@@ -63,7 +63,7 @@ pub enum PersonaRetired {
 
 impl Engine {
     /// The model `persona` answers with now; `None` when the host cannot tell.
-    pub fn persona_model(&self, persona: &str) -> Option<bosco_core::extension::ModelNow> {
+    pub fn persona_model(&self, persona: &str) -> Option<bosco_core::app::ModelNow> {
         let agents = self
             .agents
             .read()

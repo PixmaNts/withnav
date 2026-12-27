@@ -9,7 +9,7 @@
 //!   long it may run and how many bytes it may produce, kills it on a breach and
 //!   always reaps it.
 //!
-//! [`call`] is the same process for one function of an extension: it asks its host
+//! [`call`] is the same process for one function of an app: it asks its host
 //! for each thing outside, one line at a time.
 //!
 //! The protocol is in [`protocol`], the sandboxed execution in [`engine`], the

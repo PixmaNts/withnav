@@ -229,7 +229,7 @@ impl Engine {
         let mut firings = self
             .store
             .firings(unread_only, persona.map(str::to_owned))?;
-        // What extensions tell him is his alone: no persona reads it.
+        // What apps tell him is his alone: no persona reads it.
         if persona.is_none() {
             firings.extend(self.message_firings(unread_only)?);
             firings.sort_by(|a, b| b.fired_at.cmp(&a.fired_at));

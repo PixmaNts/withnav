@@ -2,7 +2,7 @@
 //!
 //! A question is bound to exactly what it shows. A step question's binding is the SHA-256 of the RFC 8785
 //! canonical JSON of the subject, the request shown and the options. A change question is an
-//! extension's: its binding is the SHA-256 of its request alone, which holds the digests of the
+//! app's: its binding is the SHA-256 of its request alone, which holds the digests of the
 //! proposed version, so the binding names the exact version an approval puts in service. An answer names the binding it saw, so an answer to a version the owner
 //! did not see is refused. The deadline is fixed at creation,
 //! a day later; no answer by then counts as a refusal. Answering is one compare-and-swap from

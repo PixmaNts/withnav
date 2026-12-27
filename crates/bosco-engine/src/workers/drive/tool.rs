@@ -14,9 +14,9 @@ use crate::store::effects::{
     DispatchRefusal, NEEDS_RULE, TEXT_TRUNCATED, ToolDispatch, ToolSettlement, ToolTarget,
 };
 use crate::store::runs::FinishOutcome;
+use bosco_core::app::WORKFLOW_SERVER;
 use bosco_core::definitions::rights::{self, NATIVE_SERVER};
 use bosco_core::execution::EffectClass;
-use bosco_core::extension::WORKFLOW_SERVER;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
 
@@ -203,8 +203,8 @@ async fn call_tool<'d>(
         ),
     };
     let effect_id = crate::ids::tool_effect(token.run_id(), &at.next_node, at.iteration);
-    let extension = server.starts_with(WORKFLOW_SERVER);
-    let class = match (native, extension) {
+    let app = server.starts_with(WORKFLOW_SERVER);
+    let class = match (native, app) {
         (Some(_), _) => EffectClass::Read,
         (None, false) => EffectClass::NonIdempotent,
         (None, true) if call.tool["access"] == "read" => EffectClass::Read,
@@ -248,7 +248,7 @@ async fn call_tool<'d>(
         requester: token.run_id().to_owned(),
         server: server.to_owned(),
         name: name.to_owned(),
-        step: extension.then(|| call.tool.clone()),
+        step: app.then(|| call.tool.clone()),
         arguments,
         sites: call.sites,
         timeout,
@@ -331,8 +331,8 @@ async fn call_tool<'d>(
             ToolSettlement::Failed("the native tool gave no answer in time".into())
         }
         // Nothing left Bosco, and the step is never resent: nothing to ask the owner about.
-        EffectOutcome::InDoubt if extension => {
-            ToolSettlement::Failed("the extension gave no answer in time".into())
+        EffectOutcome::InDoubt if app => {
+            ToolSettlement::Failed("the app gave no answer in time".into())
         }
         EffectOutcome::InDoubt => ToolSettlement::Unknown {
             reason: "MCP tool call outcome unknown; it is never sent again".into(),

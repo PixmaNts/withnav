@@ -14,16 +14,16 @@ use crate::personas::{Persona, Roster};
 /// every start, so an upgrade replaces them and a local edit does not survive.
 pub const COORDINATOR_SKILLS: [(&str, &str); 9] = [
     (
-        "extension-authoring",
-        include_str!("../assets/skills/extension-authoring/SKILL.md"),
+        "app-authoring",
+        include_str!("../assets/skills/app-authoring/SKILL.md"),
     ),
     (
-        "extension-triggers",
-        include_str!("../assets/skills/extension-triggers/SKILL.md"),
+        "app-triggers",
+        include_str!("../assets/skills/app-triggers/SKILL.md"),
     ),
     (
-        "extension-pages",
-        include_str!("../assets/skills/extension-pages/SKILL.md"),
+        "app-pages",
+        include_str!("../assets/skills/app-pages/SKILL.md"),
     ),
     (
         "display-authoring",
@@ -296,10 +296,10 @@ pub(crate) mod tests {
                 assert_eq!(
                     names,
                     [
+                        "app-authoring",
+                        "app-pages",
+                        "app-triggers",
                         "display-authoring",
-                        "extension-authoring",
-                        "extension-pages",
-                        "extension-triggers",
                         "persona-authoring",
                         "workflow-authoring",
                         "workflow-steps",
@@ -359,10 +359,10 @@ pub(crate) mod tests {
         assert_eq!(
             names,
             [
+                "app-authoring",
+                "app-pages",
+                "app-triggers",
                 "display-authoring",
-                "extension-authoring",
-                "extension-pages",
-                "extension-triggers",
                 "persona-authoring",
                 "workflow-authoring",
                 "workflow-steps",

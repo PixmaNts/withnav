@@ -276,10 +276,10 @@ pub const TOOL_GROUPS: [ToolGroup; 16] = [
         whole: false,
         coordinator_only: true,
     },
-    // Writes, tries and proposes extensions; only the owner's question puts one in service.
+    // Writes, tries and proposes apps; only the owner's question puts one in service.
     ToolGroup {
-        id: "extensions",
-        members: &crate::extensions::TOOLS,
+        id: "apps",
+        members: &crate::apps::TOOLS,
         whole: true,
         coordinator_only: true,
     },
@@ -367,9 +367,9 @@ pub fn refusal(persona: &Persona, name: &str) -> Option<String> {
             format!("{name} runs the owner's workflows, granted to the Coordinator only")
         });
     }
-    if crate::extensions::TOOLS.contains(&name) {
+    if crate::apps::TOOLS.contains(&name) {
         return (!persona.is_coordinator())
-            .then(|| format!("{name} makes extensions, granted to the Coordinator only"));
+            .then(|| format!("{name} makes apps, granted to the Coordinator only"));
     }
     if crate::scheduled_task_tools::TOOLS.contains(&name) {
         return (!persona.is_coordinator()).then(|| {
@@ -1264,7 +1264,7 @@ mod tests {
                     "display_keep",
                 ]
                 .into_iter()
-                .chain(crate::extensions::TOOLS)
+                .chain(crate::apps::TOOLS)
                 .chain(crate::settings_tools::TOOLS)
                 .chain(crate::connections::TOOLS)
                 .chain(files)
@@ -1713,7 +1713,7 @@ mod tests {
                     .chain(crate::connections::TOOLS)
                     .chain(crate::displays::tool::TOOLS)
                     .chain(crate::note_runs::TOOLS)
-                    .chain(crate::extensions::TOOLS)
+                    .chain(crate::apps::TOOLS)
                     .any(|t| t == tool);
                 assert!(
                     native.contains(&tool) || engine_tool,

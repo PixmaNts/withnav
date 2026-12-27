@@ -52,7 +52,7 @@ const CALLED = {
     { workflow: "redacteur", call_steps: [], agent_steps: ["rediger"] },
   ],
 }
-const VIEW = { rules_available: true, rules: [RULE, FOLDER_RULE], workflows: [TOOL, EXECUTE, WITHDRAWN], agent_tools: [], extensions: [] }
+const VIEW = { rules_available: true, rules: [RULE, FOLDER_RULE], workflows: [TOOL, EXECUTE, WITHDRAWN], agent_tools: [], apps: [] }
 
 const show = () => render(<RightsScreen onSignedOut={vi.fn()} notify={vi.fn()} />)
 const item = (id: string) => document.querySelector(`[data-right="${id}"]`) as HTMLElement
@@ -189,17 +189,17 @@ describe("Droits", () => {
   })
 
   it("says when the saved rules cannot be listed and when there is nothing", async () => {
-    serve(() => ({ status: 200, body: { rules_available: false, rules: [], workflows: [], agent_tools: [], extensions: [] } }))
+    serve(() => ({ status: 200, body: { rules_available: false, rules: [], workflows: [], agent_tools: [], apps: [] } }))
     show()
     expect(await screen.findByText(/conversations ne sont pas servies/)).toBeTruthy()
   })
 })
 
 describe("boutons qui envoient sans demander", () => {
-  const WAIVER = { id: 3, extension_id: "notes", title: "Notes", button: "Sonner", target: "l’outil « send » du serveur maison", granted_at: 1_796_806_800_000 }
+  const WAIVER = { id: 3, app_id: "notes", title: "Notes", button: "Sonner", target: "l’outil « send » du serveur maison", granted_at: 1_796_806_800_000 }
 
   it("lists each with its button and target, and takes one back once confirmed", async () => {
-    let view: unknown = { ...VIEW, extensions: [WAIVER] }
+    let view: unknown = { ...VIEW, apps: [WAIVER] }
     const calls = serve((call) => {
       if (call.method === "GET") return { status: 200, body: view }
       view = VIEW
@@ -212,20 +212,20 @@ describe("boutons qui envoient sans demander", () => {
     confirm()
     await waitFor(() => expect(item("waiver-3")).toBeNull())
     const [write] = calls.filter((call) => call.method !== "GET")
-    expect(write).toMatchObject({ method: "DELETE", path: "/api/v1/admin/rights/extensions/3" })
+    expect(write).toMatchObject({ method: "DELETE", path: "/api/v1/admin/rights/apps/3" })
     expect(screen.getByText(/Aucun : chaque bouton/)).toBeTruthy()
   })
 })
 
 describe("un bouton qui tient deux « Ne plus demander »", () => {
-  const ONE = { id: 3, extension_id: "notes", title: "Notes", button: "Sonner", target: "l’adresse POST https://a.example/items/*/close", granted_at: 1_796_806_800_000 }
+  const ONE = { id: 3, app_id: "notes", title: "Notes", button: "Sonner", target: "l’adresse POST https://a.example/items/*/close", granted_at: 1_796_806_800_000 }
   const TWO = { ...ONE, id: 4, target: "l’adresse POST https://a.example/echo" }
 
   it("names the destination withdrawn and does not promise the button asks from now on", async () => {
-    let view: unknown = { ...VIEW, extensions: [ONE, TWO] }
+    let view: unknown = { ...VIEW, apps: [ONE, TWO] }
     serve((call) => {
       if (call.method === "GET") return { status: 200, body: view }
-      view = { ...VIEW, extensions: [TWO] }
+      view = { ...VIEW, apps: [TWO] }
       return { status: 204 }
     })
     const notify = vi.fn()

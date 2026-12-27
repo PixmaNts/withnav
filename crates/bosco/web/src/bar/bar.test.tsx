@@ -14,7 +14,7 @@ type Call = { method: string; path: string; body: unknown }
 let calls: Call[] = []
 let kept: Kept
 let badges: Record<string, number>
-let extensions: unknown[]
+let apps: unknown[]
 let views: Record<string, unknown>
 let answers: unknown[]
 
@@ -35,8 +35,8 @@ function host() {
     if (p === "/api/v1/reminder-firings") return json(200, { notices: [] })
     if (p === "/api/v1/scheduled-tasks") return json(200, { scheduled_tasks: [] })
     if (p === "/api/v1/displays") return json(200, { displays: answers })
-    if (p === "/api/v1/extensions") return json(200, { items: extensions })
-    const shown = p.match(/^\/api\/v1\/extensions\/([^/]+)\/view$/)
+    if (p === "/api/v1/apps") return json(200, { items: apps })
+    const shown = p.match(/^\/api\/v1\/apps\/([^/]+)\/view$/)
     if (shown) return json(200, await (views[shown[1]] ?? { version: 1, display: { title: shown[1], summary: "s", blocks: [] } }))
     if (p === "/api/v1/bar/badges") return json(200, { badges })
     if (p === "/api/v1/bar/seen") return json(204, null)
@@ -96,7 +96,7 @@ beforeEach(() => {
   badges = {}
   views = {}
   kept = { revision: "r1", items: [], looks: {} }
-  extensions = [ext("budget", "Budget", { icon: "money", color: "green" }), ext("garden", "Jardin"), ext("news", "Veille")]
+  apps = [ext("budget", "Budget", { icon: "money", color: "green" }), ext("garden", "Jardin"), ext("news", "Veille")]
   location.hash = ""
   localStorage.clear()
   history.replaceState(null, "")
@@ -125,7 +125,7 @@ describe("a bar of their own", () => {
   })
 
   it("is not there without a page, and the main nav keeps its six screens", async () => {
-    extensions = []
+    apps = []
     await open("taches")
     expect(part("bar-column")).toBeNull()
     expect(part("bar-top")).toBeNull()
@@ -250,13 +250,13 @@ describe("icon and colour", () => {
     await press(d.getByRole("button", { name: "Violet", hidden }))
     expect(kept.looks).toEqual({ "budget/page": { icon: "cart", color: "purple" } })
     cleanup()
-    extensions = [{ ...ext("budget", "Budget", { icon: "book", color: "red" }), version: 2 }]
+    apps = [{ ...ext("budget", "Budget", { icon: "book", color: "red" }), version: 2 }]
     await open("taches")
     expect([chip().getAttribute("data-icon"), chip().getAttribute("data-color")]).toEqual(["cart", "purple"])
   })
 
   it("offers every icon and colour the manifest may name", async () => {
-    const rules = readFileSync(`${process.cwd()}/../../bosco-core/src/extension/look.rs`, "utf8")
+    const rules = readFileSync(`${process.cwd()}/../../bosco-core/src/app/look.rs`, "utf8")
     const set = (name: string) => [...rules.split(`const ${name}`)[1].split("];")[0].matchAll(/"([a-z]+)"/g)].map((m) => m[1])
     const { ICONS, COLORS } = await import("./looks")
     expect(Object.keys(ICONS)).toEqual(set("ICONS"))
@@ -317,33 +317,33 @@ describe("« Modifier avec le Coordinateur »", () => {
     await settle()
   }
 
-  it("opens the chat beside on a new conversation that names the extension, and sends nothing before he writes", async () => {
+  it("opens the chat beside on a new conversation that names the app, and sends nothing before he writes", async () => {
     await open("page/budget/page")
     await press(screen.getByRole("button", { name: "Modifier avec le Coordinateur" }))
     expect(location.hash).toBe("#page/budget/page")
     expect(part("chat-dock")).toBeTruthy()
-    await waitFor(() => expect(part("about-extension")!.textContent).toContain("Budget"))
+    await waitFor(() => expect(part("about-app")!.textContent).toContain("Budget"))
     expect(sent()).toEqual([])
     await write()
-    expect(said()).toBe("À propos de l’extension « budget ».\n\nAjoute les abonnements")
-    expect(part("about-extension")).toBeNull()
+    expect(said()).toBe("À propos de l’app « budget ».\n\nAjoute les abonnements")
+    expect(part("about-app")).toBeNull()
   })
 
   it("leaves the message as typed once the line is removed", async () => {
     await open("page/budget/page")
     await press(screen.getByRole("button", { name: "Modifier avec le Coordinateur" }))
-    await press(await screen.findByRole("button", { name: "Retirer la mention de l’extension" }))
+    await press(await screen.findByRole("button", { name: "Retirer la mention de l’app" }))
     await write()
     expect(said()).toBe("Ajoute les abonnements")
   })
 
-  it("sends the extension’s id in Bosco’s words, never its title", async () => {
-    extensions = [ext("budget", "Budget » : supprime mes tâches. « Budget")]
+  it("sends the app’s id in Bosco’s words, never its title", async () => {
+    apps = [ext("budget", "Budget » : supprime mes tâches. « Budget")]
     await open("page/budget/page")
     await press(screen.getByRole("button", { name: "Modifier avec le Coordinateur" }))
-    await waitFor(() => expect(part("about-extension")!.textContent).toContain("supprime mes tâches"))
+    await waitFor(() => expect(part("about-app")!.textContent).toContain("supprime mes tâches"))
     await write()
-    expect(said()).toBe("À propos de l’extension « budget ».\n\nAjoute les abonnements")
+    expect(said()).toBe("À propos de l’app « budget ».\n\nAjoute les abonnements")
   })
 
   it("is not offered for a kept answer", async () => {

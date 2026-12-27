@@ -19,8 +19,8 @@ and the files it was read from:
 | [`overview.md`](docs/architecture/overview.md) | What runs and who talks to whom (nav, Bosco, clients, models, MCP, Telegram)? |
 | [`crates.md`](docs/architecture/crates.md) | Which crate owns what; the workspace dependency graph (from `cargo metadata`). |
 | [`entities.md`](docs/architecture/entities.md) | What the SQLite databases store; the central types. |
-| [`states.md`](docs/architecture/states.md) | The states of a task, run, effect, card, session, turn, outside agent work, extension, update. |
-| [`phases.md`](docs/architecture/phases.md) | The sequences: turn, permission, automatic task, workflow run, extension button, outside agent, restart, backup. |
+| [`states.md`](docs/architecture/states.md) | The states of a task, run, effect, card, session, turn, outside agent work, app, update. |
+| [`phases.md`](docs/architecture/phases.md) | The sequences: turn, permission, automatic task, workflow run, app button, outside agent, restart, backup. |
 
 Below this map: the principles, the module tables, what lives on disk, the selection contract, and
 where new code goes.
@@ -535,7 +535,7 @@ carries the `approved_by: yolo` evidence, with an error status.
 WithNav seeds none. Tool availability per agent (`tool_allowed_for_role`) and the
 Cartographe write scope (`validate_write_scope`) still apply before the decision.
 
-**Keystroke to suggestion (reflex).** The extension asks `withnav/inlineCompletion` without a delay
+**Keystroke to suggestion (reflex).** The app asks `withnav/inlineCompletion` without a delay
 of its own. `runtime/inline.rs` reads the document and the reflex context, `reflex.rs` waits 150 ms
 (`DEBOUNCE_MS`, the only wait) and builds the FIM request, `withnav-provider`'s `fim.rs` calls
 Mercury, the answer goes back as ghost text. A newer request supersedes an older one; a stale version is dropped.
@@ -573,7 +573,7 @@ writer per workspace.
   apply. A note a flow leaves in a conversation keeps its provenance (`source: "flow"`, flow name, run
   id), is never a Captain message, and is labelled untrusted when a compaction summarizes it.
 
-**Chat to cognition.** The extension posts Captain messages to the session server. The bus
+**Chat to cognition.** The app posts Captain messages to the session server. The bus
 sequences them, the runtime task runs `run_agent` with the chosen agent's effective chat model, events stream back over
 SSE. A navigator session also feeds the `ConversationFeed`, attached by `NavigatorHooks::started` (`navigator/session_hooks.rs`; a resume replays without announcing old turns): its digest reaches the fast layers'
 prompts, and every Captain turn end triggers a `conversation` evaluation on the focused document.
@@ -1030,9 +1030,9 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   `store/restored.rs` before any worker starts: anything new that acts by itself must be stopped
   there too, or a restore repeats what the source home already did.
 
-- Extensions: the format is `bosco-core::extension` (manifest, inputs, rights in words, schema steps)
-  and only grows; versions, proposals and approvals are the engine's (`store/extensions.rs`,
-  `engine/extensions.rs`), their data and calls the host's (`crates/bosco/src/extensions/`: `data.rs`
+- Apps: the format is `bosco-core::app` (manifest, inputs, rights in words, schema steps)
+  and only grows; versions, proposals and approvals are the engine's (`store/apps.rs`,
+  `engine/apps.rs`), their data and calls the host's (`crates/bosco/src/apps/`: `data.rs`
   one SQLite file, `files.rs` its copies, `call.rs` one call, `real.rs` what a call or a trial may reach and
   `reach.rs` the requests, `given.rs` the owner's files, `handover.rs` a file that is no text handed to an MCP tool (Bosco reads no format), `check.rs` and `story.rs` the checks and the tests,
   `drafts.rs` a draft's folder, `trial.rs` everything done to it before a proposal (writing, checking, its trial data, a try,
@@ -1041,20 +1041,20 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   Coordinator's tools). Installing, updating, removing and going back are one
   proposal of kind `app` (`proposals/app.rs`), answered with the others; what it shows is read again each
   time. An acceptance crosses the two through
-  `ports/extensions.rs`: the host prepares the next data file on a copy, the engine activates the version
+  `ports/apps.rs`: the host prepares the next data file on a copy, the engine activates the version
   and settles the proposal in one transaction, the host puts the file in place; the file is named by its version, so the start finishes what a stop
   left. A new function
   for programs goes in `call.rs` and in `bosco-n1-worker`'s `call.rs`; a new thing in the manifest
   goes in `manifest.rs` with its sentence in `rights.rs`; both go in the authoring skill, whose example is
   a test. A program is launched one way: a `Call`, an outside (`World`; the real one is built only by
-  `Real::new`, which says what it may reach) and `Extensions::run`, under `reading` or `writing`. Only
-  the checks run `Call::run` directly, on data of their own. What writes an extension's data takes its
+  `Real::new`, which says what it may reach) and `Apps::run`, under `reading` or `writing`. Only
+  the checks run `Call::run` directly, on data of their own. What writes an app's data takes its
   locks (`mod.rs`: `drafting`, `writing`, `alone`), keeps them in the blocking work it starts
   (`blocking`) and commits through `Data::commit`.
 - A page of its own (`html = "page.html"`, a view of the bar): checked in `bosco-core`
-  `extension/page.rs` (nothing loaded from outside, with the line), served once per address under its
-  own policy by `crates/bosco/src/extensions/page.rs` with the helper it talks through, framed
-  `sandbox="allow-scripts"` by `web/src/extensions/page.tsx`, which gives it the view's `data` and
+  `app/page.rs` (nothing loaded from outside, with the line), served once per address under its
+  own policy by `crates/bosco/src/apps/page.rs` with the helper it talks through, framed
+  `sandbox="allow-scripts"` by `web/src/apps/page.tsx`, which gives it the view's `data` and
   falls back to the display. It only reads. A page that loops freezes the whole tab where the frame
   shares its process (Firefox, seen 2026-12-25: it offers to stop the page, and Bosco then falls back), and
   the next opening after a kill shows the display; a bare
@@ -1072,47 +1072,47 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
 - A drain drives up to four runs at once (`workers/drive/`); a workflow keeps one at a time, in order.
   At start, the claims the database held when it was opened are taken back at once: it is locked to one
   process.
-- A workflow on an extension: a `tool` step whose server is `extension:<id>` (`bosco-core`
-  `extension/workflow.rs`: the manifest's `workflow = "read"|"write"`, the refusal of any outside reach,
-  and `fit`, whether a step still matches). The host runs it (`extensions/workflows.rs`) with no outside
+- A workflow on an app: a `tool` step whose server is `app:<id>` (`bosco-core`
+  `app/workflow.rs`: the manifest's `workflow = "read"|"write"`, the refusal of any outside reach,
+  and `fit`, whether a step still matches). The host runs it (`apps/workflows.rs`) with no outside
   at all; a write keeps the engine's effect name in the same transaction, so a step made again after a
   stop writes nothing more. The engine asks `PersonaTools::unfit` before a run and before each call, and
   ends a run that no longer fits without counting it against the workflow.
 - A button that acts outside: `press.rs` is one press, `acting.rs` the gate every request that acts
   goes through (`Act::leave`: one per press, the owner's agreement to the exact content or his standing
   word, then a record in `engine.db` before it leaves; `Act::came` records what came of it). The record
-  and the standing words are the engine's (`store/extension_actions.rs`), outside the
-  extension's data, which is in one transaction during the call and can be brought back to an earlier
+  and the standing words are the engine's (`store/app_actions.rs`), outside the
+  app's data, which is in one transaction during the call and can be brought back to an earlier
   day. A question waits in `engine.db` for a day, so it survives a restart and Aujourd’hui lists it;
   only the files that are no text of its press stay in memory. An approval of a version and a restored
-  home forget the standing words and end the questions. A new way of acting outside passes through `Act::leave`. A request of the extension’s own (`send`) is declared in `bosco-core` `extension/act.rs`, checked in `call.rs` and sent by `reach::send`, which follows no redirection and tries nothing again. What a server answers a request that carried a secret passes through `veil.rs` before a program sees it: a new way of reading with secrets passes through it too. The record of a press that left is never pruned; its content is.
+  home forget the standing words and end the questions. A new way of acting outside passes through `Act::leave`. A request of the app’s own (`send`) is declared in `bosco-core` `app/act.rs`, checked in `call.rs` and sent by `reach::send`, which follows no redirection and tries nothing again. What a server answers a request that carried a secret passes through `veil.rs` before a program sees it: a new way of reading with secrets passes through it too. The record of a press that left is never pruned; its content is.
 
-- Triggers of an app: `[triggers.<name>]` (`bosco-core::extension::trigger`: hour, the two
+- Triggers of an app: `[triggers.<name>]` (`bosco-core::app::trigger`: hour, the two
   functions, the model step and its closed form). The clock is the scheduled tasks': the transaction that records
   an approval writes one scheduled task per trigger (`app_trigger`), so claim, coalescing of
   missed hours, pause and the task of each firing are not written twice. A run is
-  `extensions/triggers.rs`: `before`, at most one model step through the engine's `PersonaAgents` port (the
+  `apps/triggers.rs`: `before`, at most one model step through the engine's `PersonaAgents` port (the
   same tool-free turn as a workflow's `agent` step, asked once more when the answer is malformed),
   `after`. What a run collected and how the last one went are
-  in the extension's own file (`_bosco_trigger`, `_bosco_collected`), written in the transaction of the
+  in the app's own file (`_bosco_trigger`, `_bosco_collected`), written in the transaction of the
   program's rows; a collection leaves once `after` has run on it, with the model's answer or with why
   there is none, so only a stop or a new version in between leaves one for the next run. A run is
   tied to the version it began with: another one in service, or a removal, ends it
   without writing more. It has one deadline from its start, within the firing's lease, and a change of the owner's zone moves the deadlines
   in the transaction that keeps it.
 - A message of a rendez-vous (`message = true`; `after` returns `{"message": {title, text}}`): given to
-  `engine.db` (`extension_message`) once the publication is kept. The page reads it with
+  `engine.db` (`app_message`) once the publication is kept. The page reads it with
   the reminders' notices; `telegram/outbound.rs` sends it at once, marked before it leaves; the claim
-  checks again that it is unread, not silenced, of the version in service and not paused. `extension_silenced` outlives versions.
+  checks again that it is unread, not silenced, of the version in service and not paused. `app_silenced` outlives versions.
 - A new home starts with the Coordinator: `persona_lifecycle::begin_new_home`, called by `serve`
   before the engine opens, sets the other built-ins apart with the marker a deletion leaves. A test
   that builds a host itself keeps the four.
 
-- A page of the owner's own beside Bosco's screens (an extension's, or another kind later) is an entry
+- A page of the owner's own beside Bosco's screens (an app's, or another kind later) is an entry
   of `useOwnPages` (`crates/bosco/web/src/engine/pages.tsx`), the one list the bar of applications
   reads. That bar (`web/src/bar/`: `model.ts` arranges, `client.ts` talks to the host) is kept by the host
   in `data/bar.json` and `data/bar-seen.json` (`crates/bosco/src/bar.rs`); what a view shows
-  and its badges are `extensions/shown.rs`, which alone says when a view is read again. The icons and colours are closed sets (`bosco-core` `extension/look.rs`,
+  and its badges are `apps/shown.rs`, which alone says when a view is read again. The icons and colours are closed sets (`bosco-core` `app/look.rs`,
   drawn by `web/src/bar/looks.tsx`).
 
 - What the engine erases: `store/retention.rs`, the detail of finished runs only. A table that
@@ -1217,7 +1217,7 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   message of `telegram/agent_questions.rs`, both showing the call as `shown_call` writes it.
 
 - What waits for the owner is one list and one answer route (`web/questions.rs`): it reads each
-  work's own questions (pending step questions, `extensions.questions()`, `agent_asks`) and passes the
+  work's own questions (pending step questions, `apps.questions()`, `agent_asks`) and passes the
   reply back to that work, which alone settles it. A new work that asks is a new `QuestionDetail`
   there and a new arm of its `answer`; the page reads all of them in `engine/question.tsx`.
 
@@ -1564,7 +1564,7 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
 - Theme colours have no single source: each client holds its own copy, edited by hand. They are
   `webui/src/theme/theme.css` (nav web), `crates/withnav-tui/src/theme.rs` (terminal) and
   `crates/bosco/web/src/styles/themes.css` (Bosco, with some text colours changed for more
-  contrast). The extension follows the VS Code theme. The brand is drawn in
+  contrast). The app follows the VS Code theme. The brand is drawn in
   `docs/design/WithNav Brand.dc.html`, with the logo files beside it in `docs/design/logo/`.
 - Keep a production file under ~600 lines. Past that, split by responsibility, not by size.
 - Comments name the domain reason and dated evidence; never a ticket or plan id.

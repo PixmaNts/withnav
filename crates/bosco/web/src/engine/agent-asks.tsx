@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react"
-import { listQuestions, type OwnerQuestion } from "../extensions/client"
+import { listQuestions, type OwnerQuestion } from "../apps/client"
 import { OutcomeLine, type Outcome } from "./proposed-definition"
 import { QuestionRow } from "./question"
 import { EngineError, reasonOf, type AgentDecision, type EngineTaskDetail } from "./api"

@@ -7,7 +7,7 @@ use axum::extract::rejection::BytesRejection;
 use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use bosco_api::extension::SendAsk;
+use bosco_api::app::SendAsk;
 use bosco_api::web::{
     AgentAsk, Question, QuestionDetail, Questions, Reply, RunQuestionQuery, RunQuestionSubject,
 };
@@ -19,7 +19,7 @@ use serde_json::json;
 use withnav_harness::session::store::{WaitingConversation, WaitingFor};
 
 use super::HostState;
-use super::extensions::{blocking, came, extensions};
+use super::apps::{apps, blocking, came};
 use super::handlers::engine_read;
 use super::problem::{self, Refusal};
 use super::request::{NO_OWN_LIMIT, object};
@@ -45,7 +45,7 @@ pub(super) async fn list(
     if task.is_none() {
         items = engine_read(state.engine.clone(), runs).await?;
         if let Some(chats) = &state.conversations {
-            let sends = blocking(&state, |extensions| extensions.questions()).await?;
+            let sends = blocking(&state, |apps| apps.questions()).await?;
             items.extend(
                 sends
                     .into_iter()
@@ -125,7 +125,7 @@ fn conversation(persona: &str, waiting: WaitingConversation) -> Question {
 pub(super) fn app(ask: SendAsk, expires_at: Option<String>) -> Question {
     Question {
         id: format!("app:{}", ask.id),
-        from: ask.extension.clone(),
+        from: ask.app.clone(),
         text: format!("Envoyer ? « {} » vers {}", ask.button, ask.target),
         href: None,
         expires_at,
@@ -161,9 +161,7 @@ pub(super) async fn answer(
                 Reply::Refuse | Reply::Ignore => (false, false),
                 Reply::Option { .. } => return Ok(not_offered()),
             };
-            Ok(came(
-                extensions(&state)?.answer(question, send, never).await,
-            ))
+            Ok(came(apps(&state)?.answer(question, send, never).await))
         }
         Some(("agent", ask)) => {
             let allow = match reply {

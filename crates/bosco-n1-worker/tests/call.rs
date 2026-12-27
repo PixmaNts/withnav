@@ -1,4 +1,4 @@
-//! One call of one function of an extension, in a process of its own: what the program may ask the
+//! One call of one function of an app, in a process of its own: what the program may ask the
 //! host for, and what the process refuses itself.
 
 use std::time::{Duration, Instant};

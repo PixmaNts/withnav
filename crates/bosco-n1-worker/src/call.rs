@@ -1,4 +1,4 @@
-//! One call of one function of an extension: a process of its own that computes, and a host that
+//! One call of one function of an app: a process of its own that computes, and a host that
 //! answers for everything outside.
 //!
 //! The process holds no file, no socket and no secret. When the program calls `sql`, `fetch`,

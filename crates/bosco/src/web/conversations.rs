@@ -98,9 +98,9 @@ pub(super) struct Chat {
 }
 
 impl Conversations {
-    /// The extensions of the host these conversations run on.
-    pub(super) fn extensions(&self) -> std::sync::Arc<crate::extensions::Extensions> {
-        std::sync::Arc::clone(&self.host.extensions)
+    /// The apps of the host these conversations run on.
+    pub(super) fn apps(&self) -> std::sync::Arc<crate::apps::Apps> {
+        std::sync::Arc::clone(&self.host.apps)
     }
 
     /// The conversational personas `host` serves, as they are at each request.

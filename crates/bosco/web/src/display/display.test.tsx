@@ -114,7 +114,7 @@ describe("a display", () => {
   })
 })
 
-describe("a view of an extension", () => {
+describe("a view of an app", () => {
   const view = displayOf({ title: "Budget", summary: "Deux mois.", do: [{ tool: "load", label: "Importer", asks: [{ name: "file", label: "Relevé", kind: "file" }] }], blocks: [
     { type: "chart", kind: "bar", x: ["2026-11", "2026-12"], series: [{ name: "Dépenses", y: [10, 20] }], open: [{ view: "page", with: { month: "2026-11" } }, null] },
     { type: "table", columns: [{ label: "" }, { label: "Prix" }], rows: [["Pain", 2]], open: [{ view: "line", with: { id: 7 } }] },

@@ -6,7 +6,7 @@
 
 -- Every definition, numbered and immutable; a proposal points at the version it proposes.
 CREATE TABLE definition_version (
-    target_kind TEXT NOT NULL CHECK (target_kind IN ('workflow', 'persona', 'input', 'event_kind', 'source', 'extension')),
+    target_kind TEXT NOT NULL CHECK (target_kind IN ('workflow', 'persona', 'input', 'event_kind', 'source', 'app')),
     target_id TEXT NOT NULL,
     version INTEGER NOT NULL CHECK (version > 0),
     content_hash TEXT NOT NULL CHECK (length(content_hash) > 0),
@@ -539,20 +539,20 @@ CREATE INDEX scheduled_task_display_of ON scheduled_task_display(display_id);
 
 CREATE TABLE app_trigger (
     scheduled_task_id TEXT PRIMARY KEY NOT NULL REFERENCES scheduled_task(id),
-    extension_id TEXT NOT NULL,
+    app_id TEXT NOT NULL,
     name TEXT NOT NULL,
     cron TEXT NOT NULL,
     paused INTEGER NOT NULL CHECK (paused IN (0, 1)),
-    UNIQUE (extension_id, name)
+    UNIQUE (app_id, name)
 ) STRICT;
 
--- Extensions
+-- Apps
 
 -- A removed one keeps its row and versions. `checked_with`: the build whose tests last passed.
-CREATE TABLE extension (
+CREATE TABLE app (
     id TEXT PRIMARY KEY NOT NULL,
     state TEXT NOT NULL CHECK (state IN ('enabled', 'suspended', 'removed')),
-    definition_kind TEXT NOT NULL DEFAULT 'extension' CHECK (definition_kind = 'extension'),
+    definition_kind TEXT NOT NULL DEFAULT 'app' CHECK (definition_kind = 'app'),
     active_version INTEGER NOT NULL,
     reason TEXT,
     checked_with TEXT,
@@ -563,16 +563,16 @@ CREATE TABLE extension (
         REFERENCES definition_version(target_kind, target_id, version)
 ) STRICT;
 
-CREATE TABLE extension_file (
+CREATE TABLE app_file (
     sha256 TEXT PRIMARY KEY NOT NULL CHECK (length(sha256) = 64),
     text TEXT NOT NULL
 ) STRICT;
 
 -- What a button sends outside, written before it leaves so the same press never acts twice.
 -- 'sent': it left and no answer was recorded.
-CREATE TABLE extension_action (
+CREATE TABLE app_action (
     n INTEGER PRIMARY KEY,
-    extension_id TEXT NOT NULL,
+    app_id TEXT NOT NULL,
     call TEXT NOT NULL,
     what TEXT NOT NULL,
     target TEXT NOT NULL,
@@ -583,28 +583,28 @@ CREATE TABLE extension_action (
     -- The HTTP status an address answered with; beside 'sent', a redirection.
     status INTEGER,
     at INTEGER NOT NULL,
-    UNIQUE (extension_id, call)
+    UNIQUE (app_id, call)
 ) STRICT;
 
 -- A send the owner is asked about. `press` is the host's own: what he reads and what runs again.
 -- Settled once answered or ended, and kept until it expires: a second answer is told what became of
 -- the press.
-CREATE TABLE extension_question (
+CREATE TABLE app_question (
     id TEXT PRIMARY KEY NOT NULL,
-    extension_id TEXT NOT NULL,
+    app_id TEXT NOT NULL,
     call TEXT NOT NULL,
     -- The digest of what was pressed: the same button pressed again asks one question.
     what TEXT NOT NULL,
     press TEXT NOT NULL,
     expires_at INTEGER NOT NULL,
     settled INTEGER NOT NULL DEFAULT 0,
-    UNIQUE (extension_id, what)
+    UNIQUE (app_id, what)
 ) STRICT;
 
 -- The owner's "do not ask again": one button, one declared target, one version.
-CREATE TABLE extension_waiver (
+CREATE TABLE app_waiver (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
-    extension_id TEXT NOT NULL,
+    app_id TEXT NOT NULL,
     version INTEGER NOT NULL,
     button TEXT NOT NULL,
     target TEXT NOT NULL,
@@ -612,15 +612,15 @@ CREATE TABLE extension_waiver (
     title TEXT NOT NULL,
     label TEXT NOT NULL,
     granted_at INTEGER NOT NULL,
-    UNIQUE (extension_id, version, button, target, declaration)
+    UNIQUE (app_id, version, button, target, declaration)
 ) STRICT;
 
 -- Sent on Telegram at most once: 'sending' is written before the request leaves.
-CREATE TABLE extension_message (
+CREATE TABLE app_message (
     id INTEGER PRIMARY KEY,
     key TEXT NOT NULL UNIQUE,
-    extension_id TEXT NOT NULL,
-    extension_title TEXT NOT NULL,
+    app_id TEXT NOT NULL,
+    app_title TEXT NOT NULL,
     trigger_name TEXT NOT NULL,
     -- The version whose trigger wrote it: once another serves, it is not sent.
     version INTEGER NOT NULL,
@@ -633,11 +633,11 @@ CREATE TABLE extension_message (
         ('waiting', 'sending', 'sent', 'failed', 'dropped', 'restored'))
 ) STRICT;
 
-CREATE UNIQUE INDEX extension_message_unread ON extension_message(extension_id, trigger_name)
+CREATE UNIQUE INDEX app_message_unread ON app_message(app_id, trigger_name)
     WHERE acknowledged_at IS NULL;
 
-CREATE TABLE extension_silenced (
-    extension_id TEXT PRIMARY KEY NOT NULL
+CREATE TABLE app_silenced (
+    app_id TEXT PRIMARY KEY NOT NULL
 ) STRICT;
 
 -- Settings and what the owner keeps

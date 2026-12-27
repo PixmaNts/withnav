@@ -1,0 +1,55 @@
+//! What triggers tell the owner, for the host that posts them and the channel that sends them.
+
+use bosco_api::web::ReminderFiring;
+
+use super::reminders::millis;
+use super::{Engine, EngineError};
+use crate::store::{Outgoing, Posted, Sending};
+
+impl Engine {
+    pub async fn post_message(&self, message: Posted) -> Result<(), EngineError> {
+        let now = millis(self.clock.now());
+        Ok(self.store.post_message(message, now).await?)
+    }
+
+    pub fn waiting_messages(&self) -> Result<Vec<Outgoing>, EngineError> {
+        Ok(self.store.waiting_messages()?)
+    }
+
+    pub async fn claim_message(&self, id: i64) -> Result<bool, EngineError> {
+        Ok(self.store.claim_message(id).await?)
+    }
+
+    pub async fn message_came_to(&self, id: i64, came: Sending) -> Result<(), EngineError> {
+        Ok(self.store.message_came_to(id, came).await?)
+    }
+
+    pub async fn silence_app(&self, id: &str, silenced: bool) -> Result<(), EngineError> {
+        Ok(self.store.silence_app(id.to_owned(), silenced).await?)
+    }
+
+    pub fn silenced(&self, id: &str) -> Result<bool, EngineError> {
+        Ok(self.store.silenced(id)?)
+    }
+
+    /// Whether the last message of this trigger may not have reached Telegram.
+    pub fn message_not_sent(&self, id: &str, trigger: &str) -> Result<bool, EngineError> {
+        Ok(self.store.message_not_sent(id, trigger)?)
+    }
+
+    pub(super) fn message_firings(
+        &self,
+        unread_only: bool,
+    ) -> Result<Vec<ReminderFiring>, EngineError> {
+        Ok(self.store.message_firings(unread_only)?)
+    }
+
+    /// Marks message `id` read, as a reminder's firing is.
+    pub async fn acknowledge_message(
+        &self,
+        id: i64,
+    ) -> Result<Option<ReminderFiring>, EngineError> {
+        let now = millis(self.clock.now());
+        Ok(self.store.acknowledge_message(id, now).await?)
+    }
+}

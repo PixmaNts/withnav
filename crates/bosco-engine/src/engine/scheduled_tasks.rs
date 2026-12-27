@@ -44,7 +44,7 @@ pub enum StopScheduledTask {
 /// it with the turn's outcome.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ClaimedScheduledTask {
-    /// The extension and the trigger this firing is for.
+    /// The app and the trigger this firing is for.
     pub trigger: Option<(String, String)>,
     /// The scheduled task as the claim left it (advanced, its last task this one).
     pub scheduled_task: ScheduledTaskItem,
@@ -203,7 +203,7 @@ impl Engine {
         })
     }
 
-    /// The triggers of extension `id`: name, paused, next due in milliseconds.
+    /// The triggers of app `id`: name, paused, next due in milliseconds.
     pub fn triggers_of(&self, id: &str) -> Result<Vec<(String, bool, Option<i64>)>, EngineError> {
         Ok(self.store.triggers_of(id.to_owned())?)
     }

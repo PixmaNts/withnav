@@ -219,7 +219,7 @@ impl Inner {
         };
         let (questions, proposals) = tokio::task::spawn_blocking(move || {
             let mut proposals = engine.open_proposals().map_err(unread)?;
-            proposals.retain(|proposal| proposal.kind == bosco_engine::extensions::PROPOSAL);
+            proposals.retain(|proposal| proposal.kind == bosco_engine::apps::PROPOSAL);
             Ok::<_, ChannelError>((pending_asks(&engine)?, proposals))
         })
         .await

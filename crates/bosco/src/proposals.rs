@@ -12,7 +12,7 @@ pub(crate) mod setting;
 
 use std::sync::Arc;
 
-use bosco_api::extension::ShownExtension;
+use bosco_api::app::ShownApp;
 use bosco_api::web::{DefinitionChange, ProposalItem};
 use bosco_engine::EngineError;
 use serde::{Deserialize, Serialize};
@@ -78,7 +78,7 @@ pub(crate) struct Sheet {
     definition: Option<DefinitionChange>,
     /// The app version accepting puts in service, or the app it takes away.
     #[serde(skip_serializing_if = "Option::is_none")]
-    app: Option<Box<ShownExtension>>,
+    app: Option<Box<ShownApp>>,
 }
 
 impl Sheet {

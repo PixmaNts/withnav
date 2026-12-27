@@ -27,6 +27,7 @@
 mod acp;
 mod admin;
 pub(crate) use admin::secret_users;
+mod apps;
 mod auto_tasks;
 mod backups;
 mod bar;
@@ -38,7 +39,6 @@ pub(crate) mod conversations;
 mod devices;
 mod displays;
 mod events;
-mod extensions;
 mod handlers;
 mod limit;
 mod mcp;
@@ -204,7 +204,7 @@ const ADMIN_UPDATE_INSTALL: &str = "/api/v1/admin/update/install";
 const ADMIN_UPDATE_STATUS: &str = "/api/v1/admin/update/status";
 const RIGHTS: &str = "/api/v1/admin/rights";
 const RIGHTS_RULE: &str = "/api/v1/admin/rights/rules/{id}";
-const RIGHTS_EXTENSION: &str = "/api/v1/admin/rights/extensions/{id}";
+const RIGHTS_APP: &str = "/api/v1/admin/rights/apps/{id}";
 const RIGHTS_WITHDRAW: &str = "/api/v1/admin/rights/workflows/{id}/withdraw";
 const AUTO_TASKS: &str = "/api/v1/auto-tasks";
 const DISPLAYS: &str = "/api/v1/displays";
@@ -220,26 +220,26 @@ const PROPOSAL_TEST_CASES: &str = "/api/v1/proposals/{id}/test-cases";
 const BAR: &str = "/api/v1/bar";
 const BAR_BADGES: &str = "/api/v1/bar/badges";
 const BAR_SEEN: &str = "/api/v1/bar/seen";
-const EXTENSIONS: &str = "/api/v1/extensions";
-const EXTENSION: &str = "/api/v1/extensions/{id}";
-const EXTENSION_VIEW: &str = "/api/v1/extensions/{id}/view";
-const EXTENSION_PRESS: &str = "/api/v1/extensions/{id}/press";
-const EXTENSION_RETRY: &str = "/api/v1/extensions/{id}/retry";
-const EXTENSION_TRIGGER: &str = "/api/v1/extensions/{id}/trigger";
-const EXTENSION_MESSAGES: &str = "/api/v1/extensions/{id}/messages";
-const EXTENSION_BACK: &str = "/api/v1/extensions/{id}/back";
-const EXTENSION_REMOVAL: &str = "/api/v1/extensions/{id}/removal";
-const EXTENSION_EXPORT: &str = "/api/v1/extensions/{id}/export";
-const EXTENSION_TABLE: &str = "/api/v1/extensions/{id}/export/{table}";
-const ASIDE: &str = "/api/v1/extensions-aside";
-const ASIDE_EXPORT: &str = "/api/v1/extensions-aside/{folder}/export";
-const ASIDE_TABLE: &str = "/api/v1/extensions-aside/{folder}/export/{table}";
-const ASIDE_ERASE: &str = "/api/v1/extensions-aside/{folder}/erase";
-const ASIDE_RESTORE: &str = "/api/v1/extensions-aside/{folder}/restore";
-const EXTENSION_FILES: &str = "/api/v1/extension-files";
-const EXTENSION_MEDIA: &str = "/api/v1/extension-media/{key}";
-const EXTENSION_PAGE_OPEN: &str = "/api/v1/extensions/{id}/page";
-const EXTENSION_PAGE: &str = "/api/v1/extension-page/{token}";
+const APPS: &str = "/api/v1/apps";
+const APP: &str = "/api/v1/apps/{id}";
+const APP_VIEW: &str = "/api/v1/apps/{id}/view";
+const APP_PRESS: &str = "/api/v1/apps/{id}/press";
+const APP_RETRY: &str = "/api/v1/apps/{id}/retry";
+const APP_TRIGGER: &str = "/api/v1/apps/{id}/trigger";
+const APP_MESSAGES: &str = "/api/v1/apps/{id}/messages";
+const APP_BACK: &str = "/api/v1/apps/{id}/back";
+const APP_REMOVAL: &str = "/api/v1/apps/{id}/removal";
+const APP_EXPORT: &str = "/api/v1/apps/{id}/export";
+const APP_TABLE: &str = "/api/v1/apps/{id}/export/{table}";
+const ASIDE: &str = "/api/v1/apps-aside";
+const ASIDE_EXPORT: &str = "/api/v1/apps-aside/{folder}/export";
+const ASIDE_TABLE: &str = "/api/v1/apps-aside/{folder}/export/{table}";
+const ASIDE_ERASE: &str = "/api/v1/apps-aside/{folder}/erase";
+const ASIDE_RESTORE: &str = "/api/v1/apps-aside/{folder}/restore";
+const APP_FILES: &str = "/api/v1/app-files";
+const APP_MEDIA: &str = "/api/v1/app-media/{key}";
+const APP_PAGE_OPEN: &str = "/api/v1/apps/{id}/page";
+const APP_PAGE: &str = "/api/v1/app-page/{token}";
 
 /// Every route the host mounts. Nothing else is reachable.
 pub const ROUTES: &[Route] = &[
@@ -366,7 +366,7 @@ pub const ROUTES: &[Route] = &[
     route("POST", WORKFLOW_ROLLBACK, Class::Owner),
     route("GET", RIGHTS, Class::Owner),
     route("DELETE", RIGHTS_RULE, Class::Owner),
-    route("DELETE", RIGHTS_EXTENSION, Class::Owner),
+    route("DELETE", RIGHTS_APP, Class::Owner),
     route("POST", RIGHTS_WITHDRAW, Class::Owner),
     route("GET", "/api/v1/runs", Class::Read),
     route("GET", "/api/v1/runs/{id}", Class::Read),
@@ -383,26 +383,26 @@ pub const ROUTES: &[Route] = &[
     route("PUT", BAR, Class::Owner),
     route("GET", BAR_BADGES, Class::Owner),
     route("POST", BAR_SEEN, Class::Owner),
-    route("GET", EXTENSIONS, Class::Owner),
-    route("GET", EXTENSION, Class::Owner),
-    route("POST", EXTENSION_VIEW, Class::Owner),
-    route("POST", EXTENSION_PRESS, Class::Owner),
-    route("POST", EXTENSION_RETRY, Class::Owner),
-    route("POST", EXTENSION_TRIGGER, Class::Owner),
-    route("POST", EXTENSION_MESSAGES, Class::Owner),
-    route("POST", EXTENSION_BACK, Class::Owner),
-    route("POST", EXTENSION_REMOVAL, Class::Owner),
-    route("GET", EXTENSION_EXPORT, Class::Owner),
-    route("GET", EXTENSION_TABLE, Class::Owner),
+    route("GET", APPS, Class::Owner),
+    route("GET", APP, Class::Owner),
+    route("POST", APP_VIEW, Class::Owner),
+    route("POST", APP_PRESS, Class::Owner),
+    route("POST", APP_RETRY, Class::Owner),
+    route("POST", APP_TRIGGER, Class::Owner),
+    route("POST", APP_MESSAGES, Class::Owner),
+    route("POST", APP_BACK, Class::Owner),
+    route("POST", APP_REMOVAL, Class::Owner),
+    route("GET", APP_EXPORT, Class::Owner),
+    route("GET", APP_TABLE, Class::Owner),
     route("GET", ASIDE, Class::Owner),
     route("GET", ASIDE_EXPORT, Class::Owner),
     route("GET", ASIDE_TABLE, Class::Owner),
     route("POST", ASIDE_ERASE, Class::Owner),
     route("POST", ASIDE_RESTORE, Class::Owner),
-    route("POST", EXTENSION_FILES, Class::Owner),
-    route("GET", EXTENSION_MEDIA, Class::Owner),
-    route("POST", EXTENSION_PAGE_OPEN, Class::Owner),
-    route("GET", EXTENSION_PAGE, Class::Owner),
+    route("POST", APP_FILES, Class::Owner),
+    route("GET", APP_MEDIA, Class::Owner),
+    route("POST", APP_PAGE_OPEN, Class::Owner),
+    route("GET", APP_PAGE, Class::Owner),
     route("GET", "/api/v1/personas", Class::Read),
     route("GET", "/api/v1/personas/{persona}/tools", Class::Read),
     route("GET", WORKFLOW_TOOLS, Class::Owner),
@@ -871,7 +871,7 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("POST", WORKFLOW_ROLLBACK) => post(rollback::rollback),
         ("GET", RIGHTS) => get(rights::view),
         ("DELETE", RIGHTS_RULE) => delete(rights::withdraw_rule),
-        ("DELETE", RIGHTS_EXTENSION) => delete(rights::withdraw_extension),
+        ("DELETE", RIGHTS_APP) => delete(rights::withdraw_app),
         ("POST", RIGHTS_WITHDRAW) => post(rights::withdraw_right),
         ("GET", "/api/v1/runs") => get(handlers::runs),
         ("GET", "/api/v1/runs/{id}") => get(handlers::run),
@@ -888,30 +888,30 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("PUT", BAR) => put(bar::put),
         ("GET", BAR_BADGES) => get(bar::badges),
         ("POST", BAR_SEEN) => post(bar::seen),
-        ("GET", EXTENSIONS) => get(extensions::list),
-        ("GET", EXTENSION) => get(extensions::detail),
-        ("POST", EXTENSION_VIEW) => post(extensions::view),
-        ("POST", EXTENSION_PRESS) => post(extensions::press),
-        ("POST", EXTENSION_RETRY) => post(extensions::retry),
-        ("POST", EXTENSION_TRIGGER) => post(extensions::trigger),
-        ("POST", EXTENSION_MESSAGES) => post(extensions::messages),
-        ("POST", EXTENSION_BACK) => post(extensions::back),
-        ("POST", EXTENSION_REMOVAL) => post(extensions::removal),
-        ("GET", EXTENSION_EXPORT) => get(extensions::export),
-        ("GET", EXTENSION_TABLE) => get(extensions::export_table),
-        ("GET", ASIDE) => get(extensions::aside),
-        ("GET", ASIDE_EXPORT) => get(extensions::aside_export),
-        ("GET", ASIDE_TABLE) => get(extensions::aside_table),
-        ("POST", ASIDE_ERASE) => post(extensions::aside_erase),
-        ("POST", ASIDE_RESTORE) => post(extensions::aside_restore),
-        ("POST", EXTENSION_FILES) => {
+        ("GET", APPS) => get(apps::list),
+        ("GET", APP) => get(apps::detail),
+        ("POST", APP_VIEW) => post(apps::view),
+        ("POST", APP_PRESS) => post(apps::press),
+        ("POST", APP_RETRY) => post(apps::retry),
+        ("POST", APP_TRIGGER) => post(apps::trigger),
+        ("POST", APP_MESSAGES) => post(apps::messages),
+        ("POST", APP_BACK) => post(apps::back),
+        ("POST", APP_REMOVAL) => post(apps::removal),
+        ("GET", APP_EXPORT) => get(apps::export),
+        ("GET", APP_TABLE) => get(apps::export_table),
+        ("GET", ASIDE) => get(apps::aside),
+        ("GET", ASIDE_EXPORT) => get(apps::aside_export),
+        ("GET", ASIDE_TABLE) => get(apps::aside_table),
+        ("POST", ASIDE_ERASE) => post(apps::aside_erase),
+        ("POST", ASIDE_RESTORE) => post(apps::aside_restore),
+        ("POST", APP_FILES) => {
             // Room past the limit, so that the refusal names the file.
-            let limit = crate::extensions::MAX_BINARY + (1 << 20);
-            post(extensions::file).layer(DefaultBodyLimit::max(limit))
+            let limit = crate::apps::MAX_BINARY + (1 << 20);
+            post(apps::file).layer(DefaultBodyLimit::max(limit))
         }
-        ("GET", EXTENSION_MEDIA) => get(extensions::media),
-        ("POST", EXTENSION_PAGE_OPEN) => post(extensions::open_page),
-        ("GET", EXTENSION_PAGE) => get(extensions::page),
+        ("GET", APP_MEDIA) => get(apps::media),
+        ("POST", APP_PAGE_OPEN) => post(apps::open_page),
+        ("GET", APP_PAGE) => get(apps::page),
         ("GET", "/api/v1/personas") => get(conversations::personas),
         ("GET", "/api/v1/personas/{persona}/tools") => get(conversations::tools),
         ("GET", WORKFLOW_TOOLS) => get(conversations::workflow_tools),

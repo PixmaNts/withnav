@@ -55,10 +55,10 @@ enum Commands {
         #[command(subcommand)]
         command: WebhookCommand,
     },
-    /// The extensions you write in your own editor.
-    Ext {
+    /// The apps you write in your own editor.
+    App {
         #[command(subcommand)]
-        command: ExtCommand,
+        command: AppCommand,
     },
     /// Start the session service, check the persona definitions and roots, print where it keeps
     /// its data, and stop.
@@ -138,11 +138,11 @@ enum Commands {
 /// How browsers reach the host through a proxy. Each option wins over the same setting of
 /// `config/bosco.json`, which the page writes.
 #[derive(Debug, Subcommand)]
-enum ExtCommand {
-    /// Check the extension in a folder: its manifest, its schema on empty data and on a copy of
+enum AppCommand {
+    /// Check the app in a folder: its manifest, its schema on empty data and on a copy of
     /// yours, its views and its tests. Reads nothing outside and changes nothing.
     Check {
-        /// The folder holding `extension.toml` and `main.py`.
+        /// The folder holding `app.toml` and `main.py`.
         folder: PathBuf,
     },
     /// Check it, then propose it to you in the Bosco service of this home. Nothing is in service
@@ -348,7 +348,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 ExitCode::FAILURE
             })
         }
-        Commands::Ext { command } => {
+        Commands::App { command } => {
             let dirs = dirs(cli.home)?;
             let told = |faults: Vec<String>| {
                 eprintln!("{} fault(s) to correct:", faults.len());
@@ -358,20 +358,17 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 ExitCode::FAILURE
             };
             Ok(match command {
-                ExtCommand::Check { folder } => {
-                    match bosco::extensions::check_folder(&dirs, &folder) {
-                        Ok(shows) => {
-                            println!("{}", shows.join("\n"));
-                            println!("checks and tests pass");
-                            ExitCode::SUCCESS
-                        }
-                        Err(faults) => told(faults),
+                AppCommand::Check { folder } => match bosco::apps::check_folder(&dirs, &folder) {
+                    Ok(shows) => {
+                        println!("{}", shows.join("\n"));
+                        println!("checks and tests pass");
+                        ExitCode::SUCCESS
                     }
-                }
-                ExtCommand::Propose { folder, sentence } => {
+                    Err(faults) => told(faults),
+                },
+                AppCommand::Propose { folder, sentence } => {
                     let patience = Duration::from_secs(120);
-                    let done =
-                        bosco::extensions::propose_folder(&dirs, &folder, &sentence, patience);
+                    let done = bosco::apps::propose_folder(&dirs, &folder, &sentence, patience);
                     match done {
                         Ok(Some(proposal)) => {
                             println!("proposed: {proposal} waits for you on Aujourd'hui");

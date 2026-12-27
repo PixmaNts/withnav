@@ -60,7 +60,7 @@ pub(super) async fn badges(State(state): State<HostState>) -> Response {
         return problem::internal();
     };
     let news = match &state.conversations {
-        Some(conversations) => conversations.extensions().news().await,
+        Some(conversations) => conversations.apps().news().await,
         None => Ok(Default::default()),
     };
     match news {
@@ -98,7 +98,7 @@ pub(super) async fn seen(
             .map(|kept| kept.id)
             .collect();
         if let Some(conversations) = &state.conversations {
-            for item in conversations.extensions().list().ok()? {
+            for item in conversations.apps().list().ok()? {
                 let views = item.views.into_iter();
                 pages.extend(views.map(|view| format!("{}/{}", item.id, view.name)));
             }
@@ -106,7 +106,7 @@ pub(super) async fn seen(
         Some(pages)
     };
     let kept = match &state.conversations {
-        Some(conversations) => conversations.extensions().seen(&opened, there).await,
+        Some(conversations) => conversations.apps().seen(&opened, there).await,
         None => crate::bar::mark_seen(data, &opened, there),
     };
     Ok(match kept {

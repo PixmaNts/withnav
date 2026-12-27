@@ -39,10 +39,10 @@ const NATIVE_RIGHT = /^native:(.+)$/
 /** The right a text call asks for, as the proposal's `rights_delta` writes it. */
 export const textRight = (call: Pick<TextCall, "server" | "name">) => call.server === undefined ? `native:${call.name}` : `mcp:${call.server}/${call.name}`
 
-/** A withdrawable tool right in words: an extension’s action by name, `<server>/<tool>` as it is, `native:<tool>` as the native tool it names. */
+/** A withdrawable tool right in words: an app’s action by name, `<server>/<tool>` as it is, `native:<tool>` as the native tool it names. */
 export const toolWords = (target: string) => {
-  const extension = /^(?:mcp:)?extension:([a-z0-9_-]+)\/(.+)$/.exec(target)
-  if (extension) return `l’action ${extension[2]} de l’extension ${extension[1]}`
+  const app = /^(?:mcp:)?app:([a-z0-9_-]+)\/(.+)$/.exec(target)
+  if (app) return `l’action ${app[2]} de l’app ${app[1]}`
   const native = NATIVE_RIGHT.exec(target)
   return native ? `l’outil natif ${native[1]}` : target
 }

@@ -6,7 +6,7 @@
 #![allow(clippy::disallowed_macros)]
 
 use bosco_api::web::{ScheduledTaskItem, ScheduledTaskTask};
-use bosco_core::extension::Manifest;
+use bosco_core::app::Manifest;
 use bosco_core::kanban::task::Task;
 use bosco_core::kanban::{Assignee, Creator, TaskKind, TaskState};
 use bosco_core::time::cron::Cron;
@@ -74,7 +74,7 @@ pub(super) fn rezone_triggers(tx: &Transaction<'_>, zone: &str, now: i64) -> rus
     Ok(())
 }
 
-/// Brings the scheduled tasks of extension `id` to what `manifest` declares, in the transaction that
+/// Brings the scheduled tasks of app `id` to what `manifest` declares, in the transaction that
 /// records the approval; `None` for a removal. A trigger left as it was keeps its hour, so
 /// that an approval never makes a missed one run; a new hour counts from now.
 pub(super) fn follow_triggers(
@@ -87,7 +87,7 @@ pub(super) fn follow_triggers(
     let had: Vec<(String, String, String, bool, String)> = tx
         .prepare(
             "SELECT mm.scheduled_task_id, mm.name, mm.cron, mm.paused, m.state FROM app_trigger mm
-             JOIN scheduled_task m ON m.id=mm.scheduled_task_id WHERE mm.extension_id=?1",
+             JOIN scheduled_task m ON m.id=mm.scheduled_task_id WHERE mm.app_id=?1",
         )?
         .query_map([id], |r| {
             Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
@@ -105,10 +105,10 @@ pub(super) fn follow_triggers(
     for trigger in declared {
         let cron = trigger.when.cron();
         let next = next_occurrence(&cron, &zone, now).ok_or(rusqlite::Error::InvalidQuery)?;
-        // The task of a firing is the Coordinator's, who wrote the extension: the persona named for
+        // The task of a firing is the Coordinator's, who wrote the app: the persona named for
         // the model step may not exist here, and a task for nobody would stop every scheduled task's claim.
         let persona = "coordinator";
-        let goal = format!("Déclencheur « {} » de l’extension « {id} »", trigger.title);
+        let goal = format!("Déclencheur « {} » de l’app « {id} »", trigger.title);
         match had.iter().find(|(_, name, ..)| *name == trigger.name) {
             None => {
                 let scheduled_task = format!("app-trigger-{id}-{}", trigger.name);
@@ -118,7 +118,7 @@ pub(super) fn follow_triggers(
                     params![scheduled_task, persona, trigger.title, goal, trigger.when.period_ms(), next, now],
                 )?;
                 tx.execute(
-                    "INSERT INTO app_trigger(scheduled_task_id,extension_id,name,cron,paused)
+                    "INSERT INTO app_trigger(scheduled_task_id,app_id,name,cron,paused)
                      VALUES (?1,?2,?3,?4,0)",
                     params![scheduled_task, id, trigger.name, cron],
                 )?;
@@ -163,7 +163,7 @@ pub(crate) fn next_occurrence(cron: &str, zone: &str, now: i64) -> Option<i64> {
 #[derive(Clone, Debug)]
 pub(crate) struct ClaimedRow {
     pub scheduled_task: ScheduledTaskItem,
-    /// The extension and the trigger this firing is for.
+    /// The app and the trigger this firing is for.
     pub trigger: Option<(String, String)>,
     pub task_id: String,
     pub generation: u64,
@@ -301,7 +301,7 @@ impl Store {
             let Some(scheduled_task) = scheduled_task_by_id(tx, &id)? else {
                 return Ok((Stopped::Missing, None));
             };
-            // A trigger is paused and resumed on its extension's page, never stopped here.
+            // A trigger is paused and resumed on its app's page, never stopped here.
             let trigger = tx
                 .prepare("SELECT 1 FROM app_trigger WHERE scheduled_task_id=?1")?
                 .exists([&id])?;
@@ -334,7 +334,7 @@ impl Store {
             let due: Vec<DueRow> = tx
                 .prepare(
                     "SELECT m.id, m.persona, m.title, m.goal, m.interval_ms, m.next_due, t.state,
-                            d.cron, d.zone, mm.cron, mm.extension_id, mm.name
+                            d.cron, d.zone, mm.cron, mm.app_id, mm.name
                      FROM scheduled_task m LEFT JOIN task t ON t.id = m.last_task_id
                      LEFT JOIN scheduled_task_display d ON d.scheduled_task_id = m.id
                      LEFT JOIN app_trigger mm ON mm.scheduled_task_id = m.id
@@ -369,7 +369,7 @@ impl Store {
                 cron,
                 zone,
                 at,
-                extension,
+                app,
                 name,
             ) in due
             {
@@ -448,7 +448,7 @@ impl Store {
                     scheduled_task_by_id(tx, &id)?.ok_or(rusqlite::Error::InvalidQuery)?;
                 return Ok(Some(ClaimedRow {
                     scheduled_task,
-                    trigger: extension.zip(name),
+                    trigger: app.zip(name),
                     task_id,
                     generation,
                 }));
@@ -469,12 +469,12 @@ impl Store {
         })
     }
 
-    /// The triggers of extension `id`, those a version no longer declares included.
+    /// The triggers of app `id`, those a version no longer declares included.
     pub(crate) fn triggers_of(&self, id: String) -> Result<Vec<TriggerRow>, StoreError> {
         self.read(|tx| {
             tx.prepare(
                 "SELECT mm.name, mm.paused, m.next_due FROM app_trigger mm
-                 JOIN scheduled_task m ON m.id=mm.scheduled_task_id WHERE mm.extension_id=?1 ORDER BY mm.name",
+                 JOIN scheduled_task m ON m.id=mm.scheduled_task_id WHERE mm.app_id=?1 ORDER BY mm.name",
             )?
             .query_map([&id], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
             .collect()
@@ -492,7 +492,7 @@ impl Store {
         self.write(move |tx| {
             let found: Option<(String, String)> = tx
                 .query_row(
-                    "SELECT scheduled_task_id, cron FROM app_trigger WHERE extension_id=?1 AND name=?2",
+                    "SELECT scheduled_task_id, cron FROM app_trigger WHERE app_id=?1 AND name=?2",
                     [&id, &name],
                     |r| Ok((r.get(0)?, r.get(1)?)),
                 )

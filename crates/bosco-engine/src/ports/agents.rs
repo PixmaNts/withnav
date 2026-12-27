@@ -120,7 +120,7 @@ pub trait PersonaAgents: Send + Sync {
     }
 
     /// The model `persona` answers with now, for what the owner reads.
-    fn model(&self, _persona: &str) -> Option<bosco_core::extension::ModelNow> {
+    fn model(&self, _persona: &str) -> Option<bosco_core::app::ModelNow> {
         None
     }
 

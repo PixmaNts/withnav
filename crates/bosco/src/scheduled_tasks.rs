@@ -73,12 +73,12 @@ pub(crate) async fn run_scheduled_tasks(host: Weak<HostCore>, engine: Engine) {
 /// Runs one claimed firing and closes its task with the turn's outcome.
 async fn run(host: Arc<HostCore>, engine: Engine, claimed: ClaimedScheduledTask) {
     let scheduled_task = &claimed.scheduled_task;
-    if let Some((extension, name)) = &claimed.trigger {
+    if let Some((app, name)) = &claimed.trigger {
         let evidence = vec![
             format!("scheduled_task:{}", scheduled_task.id),
-            format!("extension:{extension}"),
+            format!("app:{app}"),
         ];
-        let end = match host.extensions.fired(extension, name).await {
+        let end = match host.apps.fired(app, name).await {
             Ok(answer) => DelegationEnd::Done { answer, evidence },
             Err(reason) => DelegationEnd::Failed { reason, evidence },
         };

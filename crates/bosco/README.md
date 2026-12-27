@@ -285,7 +285,7 @@ task (`task_create`, recorded as created by the Coordinator), propose a new work
 an existing one (`workflow_propose`, which only stores a version and a proposal the owner answers in
 Aujourd'hui; `workflows_read {id}` includes the active `definition` to modify), test that proposal
 (`workflow_test`) and propose an HTTP source (`source_propose`), all four in the owner's conversations
-only, and write extensions there too (the eight `extension_*` tools, see Extensions); the Shopper may call `searxng_web_search` of the `searxng` MCP server, and no other tool of it;
+only, and write apps there too (the eight `app_*` tools, see Apps); the Shopper may call `searxng_web_search` of the `searxng` MCP server, and no other tool of it;
 mail extraction, a reserved id that is not served, has none. Nothing but a definition can grant a tool. The task
 board's tools, `tasks_read` and `task_create` (the `tasks` group in Personas), may be granted to
 any persona; a task it creates records that persona as creator, and `task_create` is installed
@@ -691,7 +691,7 @@ declare is granted but unavailable. The file is read at startup; remove the entr
 `enabled` to `false` and restart to disable it. `config.json`'s `mcp` map is never started.
 
 **What is asked.** Reading what Bosco holds (tasks, workflows, runs, questions, reminders, scheduled
-tasks, settings, personas, models, servers, extensions), drawing, proposing, asking a question or a
+tasks, settings, personas, models, servers, apps), drawing, proposing, asking a question or a
 secret change nothing and send nothing out: no question and no decision model, unless a written rule
 asks or denies (`Tool::approval`). What acts, creates work, runs a program, reads outside or sends
 is decided as before. A call that could only fail is refused without asking (`Tool::refusal`).
@@ -793,20 +793,20 @@ It works on a paused, retired or invalidated workflow and under a paused persona
 counts for no failure streak, sends no failure alert and opens no incident of its own. The tasks it
 created stay. Its history says that the owner cancelled it and when it ended.
 
-## Extensions: pages and widgets written for the owner
+## Apps: pages and widgets written for the owner
 
-An **extension** is a small program (a subset of Python, run by Monty) that adds pages, widgets on
+An **app** is a small program (a subset of Python, run by Monty) that adds pages, widgets on
 Aujourd'hui and buttons, with a SQLite file of its own. The Coordinator writes it from the owner's
-request (the `extensions` tools and the `extension-authoring` skill), or the owner does in his editor:
+request (the `apps` tools and the `app-authoring` skill), or the owner does in his editor:
 
 ```sh
-bosco ext check <folder>                         # manifest, schema, views, tests; needs no running Bosco
-bosco ext propose <folder> --sentence "…"        # the same check, then a question in the Bosco service of this home
+bosco app check <folder>                         # manifest, schema, views, tests; needs no running Bosco
+bosco app propose <folder> --sentence "…"        # the same check, then a question in the Bosco service of this home
 ```
 
-- **The folder**: `extension.toml` (`id`, `title`, `api = 1`, `[reach]`, `[views.<name>]`,
+- **The folder**: `app.toml` (`id`, `title`, `api = 1`, `[reach]`, `[views.<name>]`,
   `[tools.<name>]`), `main.py`, `schema.sql` in numbered steps, `tests/*.json`; 256 KiB at most. The
-  author's guide is `assets/skills/extension-authoring/SKILL.md`; its example runs in Bosco's tests.
+  author's guide is `assets/skills/app-authoring/SKILL.md`; its example runs in Bosco's tests.
 - **Approval**: one version, one hash, one proposal, on the page or on Telegram. The proposal is bound to the
   digest of the files, the sentence, what it shows, the MCP tools as their servers declare them that
   day, with each server's configuration as written (address or command, environment and headers), and the trials' data he may start with. It waits for seven days. Nothing runs on the owner's
@@ -818,21 +818,21 @@ bosco ext propose <folder> --sentence "…"        # the same check, then a ques
   what the approved `[reach]` does not name, follows no redirect out of it and adds the secrets, which
   no program sees. SQL has neither date functions nor chance. A whole call lasts 3 minutes at most, its
   queries and its waits included, and 6 run at once.
-- **Data**: `data/extensions/<id>/data.sqlite`. A call is one transaction, kept with its name in a
+- **Data**: `data/apps/<id>/data.sqlite`. A call is one transaction, kept with its name in a
   register, so the same press sent twice counts once. A change of version is made on a copy that takes
   the place of the file once the approval is recorded; the last five copies are in `copies/`. What is to
   be done with the files is written first (`.unfinished-<id>.json`): after a stop or a full disk, the next
-  use or the next start finishes it, and nothing runs on that extension before. The register keeps, for
+  use or the next start finishes it, and nothing runs on that app before. The register keeps, for
   the last 2,000 calls, a digest of what each was given and, as it is, what it returned, which may hold
   text of an imported file. A backup
-  holds every extension still while it copies the engine's database and their files, or fails saying so.
-- **Trials** run on their own data in `data/extension-drafts/<id>/`, begun as a copy of his. They
+  holds every app still while it copies the engine's database and their files, or fails saying so.
+- **Trials** run on their own data in `data/app-drafts/<id>/`, begun as a copy of his. They
   reach only the addresses and tools of the version in service and those he accepted with
-  `extension_allow`, one question for each: an address (with the secret shown there), an MCP tool, or
+  `app_allow`, one question for each: an address (with the secret shown there), an MCP tool, or
   the model of a persona, with his data and his files. Without his yes the trial runs without it, and
   the proposal says so. No trial sends an acting call.
 - **MCP tools**: one its server declares read-only (`readOnlyHint: true`) may be called anywhere; any other
-  only from a tool of the extension, never from a view or by `extension_look`, and only when the owner
+  only from a tool of the app, never from a view or by `app_look`, and only when the owner
   allowed it by name. The approval binds the server and its declaration of the tool: when one changes, the
   calls are refused and say so. The approval is the app's right to call them; a written `deny` or `ask`
   rule of the Coordinator's calls still stops it, before a button asks anything.
@@ -840,20 +840,20 @@ bosco ext propose <folder> --sentence "…"        # the same check, then a ques
   Coordinator (`data/received-files.json` holds its digest). Text the model types is never a file.
 - **A file that is no text** (10 MB at most) reaches a program as `{name, size, type, ref}`. Bosco reads
   no format: `tool("server__tool", data={"file": file["ref"], "as": "base64"})` hands the bytes to an MCP
-  tool, or `"as": "path"` a private copy in `data/extension-handover/`, only for a server Bosco starts as a
+  tool, or `"as": "path"` a private copy in `data/app-handover/`, only for a server Bosco starts as a
   command, erased when the call ends or at the next start. The tool is declared read-only, granted to the
   Coordinator and listed under `files` in `[reach]`, which the proposal says; a trial hands it a file only once
-  the owner allowed it with `extension_allow`, which covers the data the extension keeps too. A call hands
+  the owner allowed it with `app_allow`, which covers the data the app keeps too. A call hands
   over at most four files and 10 MB. The reference is good for one call, and the register keeps
   neither it nor the content.
-- **Rules**: listing and reading extensions ask nothing. At the first start Bosco writes an allow
-  rule for `extension_look`, `extension_write`, `extension_try`, `extension_propose` and
-  `extension_use`, for the Coordinator alone; Administration › Droits shows and withdraws them, and a withdrawn one stays so.
-- **Faults**: at the start, and with the tests after an update of Bosco, each extension is looked at; a
+- **Rules**: listing and reading apps ask nothing. At the first start Bosco writes an allow
+  rule for `app_look`, `app_write`, `app_try`, `app_propose` and
+  `app_use`, for the Coordinator alone; Administration › Droits shows and withdraws them, and a withdrawn one stays so.
+- **Faults**: at the start, and with the tests after an update of Bosco, each app is looked at; a
   broken one is suspended with its reason and Bosco goes on.
 
 Not yet: sources it would watch and their events (`poll`), a workflow or
-another persona that uses an extension, sending to an address (`act`), reading a PDF or any other format in Bosco itself (a file that is no text is handed to an MCP tool under `files` in `[reach]`), `persona.md` and
+another persona that uses an app, sending to an address (`act`), reading a PDF or any other format in Bosco itself (a file that is no text is handed to an MCP tool under `files` in `[reach]`), `persona.md` and
 `page.html`. The manifest refuses them in plain words.
 
 ## Sources: a public feed read on a schedule
@@ -879,7 +879,7 @@ its events already started go on without it: after an answer, a called workflow'
 
 The host performs the fixed GET independently; user code receives data and has no network
 capability. N1 provides language-level confinement and OS resource limits, not OS isolation. The
-N2 extensions of the architecture (their own process, filesystem and network isolation) remain
+N2 apps of the architecture (their own process, filesystem and network isolation) remain
 disabled pending target-host verification (ADR 0017, ADR 0032).
 
 ## Webhook wake
@@ -1057,8 +1057,8 @@ token, its provider keys); a command of a workflow's `agent` step gets the same.
 
 Shipped skills, embedded in the binary, are written to `config/personas/<persona>/.agents/skills/`
 at each start and validated for that exact content (`bosco` records the validation in
-`data/withnav.db`; revoking it keeps it revoked): the Coordinator's `extension-authoring`,
-`extension-triggers`, `display-authoring`, `workflow-authoring`,
+`data/withnav.db`; revoking it keeps it revoked): the Coordinator's `app-authoring`,
+`app-triggers`, `display-authoring`, `workflow-authoring`,
 `workflow-tasks`, `workflow-triggers`, `workflow-steps` and `persona-authoring`, and `python`
 for every persona granted `bash` (written or removed when the
 owner saves its definition). Granting `bash` does not grant `skill`: the persona lists and loads
@@ -1418,7 +1418,7 @@ seconds. An answer that never left is kept and tried again later; one whose conn
 the request left may have arrived and is not sent again. The turn is never run again.
 
 Besides its answers, Bosco writes to the private chat only what the owner asked for, each message
-alone and at once: a question waiting for him, the message of an extension he allowed to write,
+alone and at once: a question waiting for him, the message of an app he allowed to write,
 and the result of a task whose creation asked for it (the Coordinator's `task_create` with
 `send_result`, set only on the owner's own words, or a workflow's `task.create` with
 `"send_result": "telegram"`, shown on the proposal). A result is `<persona> — <title>`, the

@@ -11,7 +11,7 @@ host's `TransformRunner` port (`crates/bosco/src/n1.rs` builds this crate's `Sup
 engine itself never links it, so Monty never runs in the engine's process. This crate stays the
 worker binary plus the supervisor: one process per run, no pool, no in-process fallback.
 
-The same binary has two other modes. `call` runs one function of an extension: it reads the call on
+The same binary has two other modes. `call` runs one function of an app: it reads the call on
 stdin, asks its host for each thing outside (`sql`, `fetch`, `tool`), one JSON line at a time, and
 writes what the function returned (`src/call.rs`). `probe` says which of files, sockets and programs
 this kernel refuses such a process.

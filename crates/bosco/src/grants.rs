@@ -560,7 +560,7 @@ fn once_only(tool: &str) -> bool {
     crate::engine_tools::WRITES.contains(&tool)
         || OUTSIDE_TOOLS.contains(&tool)
         || crate::note_runs::TOOLS.contains(&tool)
-        || crate::extensions::OWNER_ASKED.contains(&tool)
+        || crate::apps::OWNER_ASKED.contains(&tool)
 }
 
 /// The refusal of `query` that follows from where the conversation runs and what the tool

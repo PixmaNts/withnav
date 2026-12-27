@@ -2,7 +2,7 @@ import { AirplaneIcon, BarbellIcon, BellIcon, BookOpenIcon, CalendarBlankIcon, C
 import { cn } from "cn"
 
 /**
- * The closed sets a page of the owner's bar is drawn from, as `bosco_core::extension::look` names them. The colours
+ * The closed sets a page of the owner's bar is drawn from, as `bosco_core::app::look` names them. The colours
  * are the palettes' own role colours, readable on their surfaces in both modes.
  */
 export const ICONS: Record<string, { icon: Icon; label: string }> = {

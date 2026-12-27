@@ -15,7 +15,7 @@
 //! drain leaves that run alone; once expired, `Store::reclaim_expired` queues it again, unless a
 //! call that may have acted was left without its answer: then the run stops with an incident. A
 //! call harmless to repeat is sent again under the same effect name: a read changes nothing, and
-//! an extension keeps a write once under that name.
+//! an app keeps a write once under that name.
 
 mod agent;
 mod compute;

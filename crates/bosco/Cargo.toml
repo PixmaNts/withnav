@@ -63,7 +63,7 @@ blake2 = "0.10.6"
 base64 = "0.22.1"
 # Reading a verified release archive (`.tar.gz`): only the two binaries are taken out of it.
 flate2 = "1.1"
-# What an extension reads outside: a feed as items, a page as text.
+# What an app reads outside: a feed as items, a page as text.
 roxmltree = "0.21"
 htmd = "0.8"
 tar = { version = "0.4.46", default-features = false }

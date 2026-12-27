@@ -77,17 +77,17 @@ async function stop(t: { id: string }): Promise<string | null> {
  * the next, stopping the reminder never hides what already fired.
  */
 export function FiringCard(props: { firing: EngineFiring; compact?: boolean; showOrigin?: boolean }) {
-  return props.firing.extension ? <MessageCard firing={props.firing} from={props.firing.extension} /> : <FiredReminder {...props} />
+  return props.firing.app ? <MessageCard firing={props.firing} from={props.firing.app} /> : <FiredReminder {...props} />
 }
 
-/** What an extension tells him: Bosco says from where, the rest is the extension's own text, quoted and drawn as text. */
+/** What an app tells him: Bosco says from where, the rest is the app's own text, quoted and drawn as text. */
 function MessageCard({ firing, from }: { firing: EngineFiring; from: { id: string; title: string } }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   return (
-    <article data-firing-id={firing.id} aria-label={`Message de l’extension ${visible(from.title)}`} className="flex flex-col gap-2 rounded-xl border border-warn/40 bg-card p-4">
+    <article data-firing-id={firing.id} aria-label={`Message de l’app ${visible(from.title)}`} className="flex flex-col gap-2 rounded-xl border border-warn/40 bg-card p-4">
       <p className="m-0 text-meta text-muted-foreground [overflow-wrap:anywhere]">
-        Message de l’extension « {visible(from.title)} », {atFr(firing.fired_at)}
+        Message de l’app « {visible(from.title)} », {atFr(firing.fired_at)}
         {firing.occurrences > 1 && <span className="font-medium text-warn"> · {firing.occurrences - 1} plus ancien{firing.occurrences > 2 ? "s" : ""} non lu{firing.occurrences > 2 ? "s" : ""}, remplacé{firing.occurrences > 2 ? "s" : ""}</span>}
       </p>
       <blockquote className="m-0 flex flex-col gap-1 border-l-2 pl-3 [overflow-wrap:anywhere]">

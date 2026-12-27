@@ -124,20 +124,20 @@ describe("reminder rules", () => {
   it("keeps one firing per reminder", () => {
     const n = (id: string, reminder_id: string) => ({ id, reminder_id }) as never
     expect(onePerReminder([n("3", "a"), n("2", "a"), n("1", "b")]).map((x: { id: string }) => x.id)).toEqual(["3", "1"])
-    // A message of an extension has no reminder: two of them are two firings.
+    // A message of an app has no reminder: two of them are two firings.
     expect(onePerReminder([n("m2", ""), n("m1", "")]).map((x: { id: string }) => x.id)).toEqual(["m2", "m1"])
   })
 })
 
-describe("a message of an extension", () => {
-  const message = { id: "m7", reminder_id: "", label: "<b>Humeur</b>", text: "Notez https://example.org", fired_at: soon(-60_000), due_at: soon(-60_000), occurrences: 1, created_by: { kind: "extension", id: "humeur" }, extension: { id: "humeur", title: "Humeur" } }
+describe("a message of an app", () => {
+  const message = { id: "m7", reminder_id: "", label: "<b>Humeur</b>", text: "Notez https://example.org", fired_at: soon(-60_000), due_at: soon(-60_000), occurrences: 1, created_by: { kind: "app", id: "humeur" }, app: { id: "humeur", title: "Humeur" } }
 
-  it("names the extension in Bosco's words and quotes its text as text, then marks it read", async () => {
+  it("names the app in Bosco's words and quotes its text as text, then marks it read", async () => {
     let read = false
     host((c) => c.path === "/api/v1/reminder-firings?state=unread" ? { status: 200, body: { firings: read ? [] : [message] } }
       : c.path === "/api/v1/reminder-firings/m7/ack" ? (read = true, { status: 200, body: message }) : undefined)
     await open("aujourdhui")
-    const card = await screen.findByRole("article", { name: "Message de l’extension Humeur" })
+    const card = await screen.findByRole("article", { name: "Message de l’app Humeur" })
     const quote = card.querySelector("blockquote")!
     expect(quote.textContent).toBe("<b>Humeur</b>Notez https://example.org")
     expect(quote.querySelector("a, img, button")).toBeNull()

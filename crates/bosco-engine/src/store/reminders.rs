@@ -68,7 +68,7 @@ fn firing_item(row: &Row<'_>) -> rusqlite::Result<ReminderFiring> {
         created_by: party(row.get(7)?, row.get(8)?),
         conversation: row.get(9)?,
         acknowledged_at: instant(row, 6)?,
-        extension: None,
+        app: None,
         text: None,
     })
 }

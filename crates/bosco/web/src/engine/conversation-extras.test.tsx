@@ -453,12 +453,12 @@ describe("what a persona can do with a file that is not plain text", () => {
     expect(chat().getByText(/12,3 Mo/)).toBeTruthy()
   })
 
-  it("says nothing of a bank's CSV that the extension tools read, and still warns of what they do not", async () => {
+  it("says nothing of a bank's CSV that the app tools read, and still warns of what they do not", async () => {
     // Windows-1252, as French banks write it: « Libellé;12€ ».
     const csv = () => bytes("releve.csv", new Uint8Array([0x4c, 0x69, 0x62, 0x65, 0x6c, 0x6c, 0xe9, 0x3b, 0x31, 0x32, 0x80, 0x0a]))
     const heavy = csv()
     Object.defineProperty(heavy, "size", { value: 3 * 1024 * 1024 + 1 })
-    const tools = ["read", "extension_look"]
+    const tools = ["read", "app_look"]
     expect(await said({ tools }, csv())).toBeNull()
     for (const [options, file] of [[{}, csv()], [{ tools }, BINARY()], [{ tools }, bytes("photo.bin", new Uint8Array([1, 0, 0xff, 2]))], [{ tools }, heavy]] as [Options, File][]) {
       cleanup()
@@ -466,9 +466,9 @@ describe("what a persona can do with a file that is not plain text", () => {
     }
   })
 
-  it("says what an extension needs to read a file that is no text", async () => {
-    const NEEDS = "Pour qu’une extension le lise, il faut un outil qui le lise, accordé à"
-    expect(await said({ tools: ["read", "extension_look"] })).toContain(NEEDS)
+  it("says what an app needs to read a file that is no text", async () => {
+    const NEEDS = "Pour qu’une app le lise, il faut un outil qui le lise, accordé à"
+    expect(await said({ tools: ["read", "app_look"] })).toContain(NEEDS)
     cleanup()
     expect(await said({})).not.toContain(NEEDS)
   })

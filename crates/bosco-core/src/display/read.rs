@@ -3,12 +3,12 @@
 
 use super::words::{dated, hidden};
 use super::{drawing, limits as max};
-use crate::extension::{Kind, Manifest, arguments};
+use crate::app::{Kind, Manifest, arguments};
+use bosco_api::app::{Open, Press, TaskOffer};
 use bosco_api::display::{
     Block, Chart, ChartKind, Column, Display, Drawing, Goal, Item, List, Scalar, Series, State,
     Table, Text, Tone, Zone,
 };
-use bosco_api::extension::{Open, Press, TaskOffer};
 use bosco_api::web::Diagnostic;
 use serde_json::{Map, Value};
 use url::Url;
@@ -41,7 +41,7 @@ pub fn read(value: &Value) -> Result<Display, Vec<Diagnostic>> {
     read_as(value, None)
 }
 
-/// Read what a view of the extension `of` returned. It may hold buttons that call the extension's
+/// Read what a view of the app `of` returned. It may hold buttons that call the app's
 /// own tools and touches that open its own views, each checked against its manifest.
 ///
 /// A program was right on the day it was approved and then meets data nobody wrote it for: a title
@@ -64,7 +64,7 @@ fn read_as(value: &Value, of: Option<&Manifest>) -> Result<Display, Vec<Diagnost
     }
 }
 
-/// The problems found so far, and the extension whose view is read, if it is one.
+/// The problems found so far, and the app whose view is read, if it is one.
 struct Problems<'m>(Vec<Diagnostic>, Option<&'m Manifest>);
 
 /// One JSON object being read: its fields and where it stands.
@@ -340,7 +340,7 @@ impl Problems<'_> {
         })
     }
 
-    /// `open`: a view of the extension and its inputs.
+    /// `open`: a view of the app and its inputs.
     fn target(&mut self, value: &Value, path: String) -> Option<Open> {
         let of = self.1?;
         let fields = self.object(value, path, &["view", "with"])?;

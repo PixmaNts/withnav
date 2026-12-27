@@ -1,8 +1,8 @@
 //! Bodies of the owner's web API under `/api/v1/`: list pages, tasks, questions, workflows, runs,
 //! the session and RFC 9457 problem details. Times are RFC 3339 strings in UTC; ids are opaque strings.
 
+use crate::app::SendAsk;
 use crate::display::Display;
-use crate::extension::SendAsk;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -453,18 +453,18 @@ pub struct ReminderFiring {
     pub conversation: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub acknowledged_at: Option<String>,
-    /// Set on a message of an extension, which has no reminder (`reminder_id` is empty): its title is
+    /// Set on a message of an app, which has no reminder (`reminder_id` is empty): its title is
     /// `label`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub extension: Option<FiringExtension>,
-    /// The text of that message: the extension's own words, never Bosco's.
+    pub app: Option<FiringApp>,
+    /// The text of that message: the app's own words, never Bosco's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
 }
 
-/// The extension a message comes from.
+/// The app a message comes from.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct FiringExtension {
+pub struct FiringApp {
     pub id: String,
     pub title: String,
 }
@@ -1398,8 +1398,8 @@ pub struct RightsView {
     pub rules: Vec<RuleGrantItem>,
     pub workflows: Vec<WorkflowRightItem>,
     pub agent_tools: Vec<AgentStepTools>,
-    /// The buttons of extensions that send without asking.
-    pub extensions: Vec<crate::extension::ExtensionWaiver>,
+    /// The buttons of apps that send without asking.
+    pub apps: Vec<crate::app::AppWaiver>,
 }
 
 /// `POST /api/v1/workflows/{id}/rollback` body: the stored version whose content is proposed
@@ -1465,7 +1465,7 @@ pub struct WorkflowDetail {
     /// Each set of the workflow's cross-run memory, ordered by set name; empty when none.
     #[serde(default)]
     pub seen: Vec<SeenSet>,
-    /// Why it cannot run as it is, in the owner's words: an extension it calls no longer fits.
+    /// Why it cannot run as it is, in the owner's words: an app it calls no longer fits.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub problem: Option<String>,
 }

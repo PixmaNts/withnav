@@ -1,6 +1,6 @@
 //! Workflow and source versions as the owner accepts them: a definition is proposed, the engine
 //! stores it as one numbered version with its proposal, and accepting that proposal activates
-//! exactly that version or nothing. Here too, what an extension's question and a question show.
+//! exactly that version or nothing. Here too, what an app's question and a question show.
 
 use crate::ids::fresh_id;
 use bosco_api::web::{

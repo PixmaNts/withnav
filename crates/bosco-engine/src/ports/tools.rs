@@ -26,7 +26,7 @@ pub struct ToolRequest {
     pub requester: String,
     pub server: String,
     pub name: String,
-    /// For an extension's tool, the `tool` object of the step the owner approved: what it may do,
+    /// For an app's tool, the `tool` object of the step the owner approved: what it may do,
     /// what each value it gives means and what it keeps of the answer.
     pub step: Option<Value>,
     pub arguments: Map<String, Value>,
@@ -74,7 +74,7 @@ pub enum ToolFailure {
     Invalid(String),
     /// The server refused the request with this JSON-RPC error code.
     Rejected(i32),
-    /// An extension no longer offers its tool as the step was written for it. Why, in the owner's
+    /// An app no longer offers its tool as the step was written for it. Why, in the owner's
     /// words; nothing was read nor written.
     Unfit(String),
 }
@@ -119,7 +119,7 @@ pub trait PersonaTools:
         false
     }
 
-    /// Why the `tool` object of a step that calls an extension cannot run as it is written, in the
+    /// Why the `tool` object of a step that calls an app cannot run as it is written, in the
     /// owner's words; `None` when it can, and for any other tool.
     fn unfit(&self, _tool: &Value) -> Option<String> {
         None

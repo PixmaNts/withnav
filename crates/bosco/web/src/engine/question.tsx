@@ -4,9 +4,9 @@ import { Button } from "@/components/ui/button"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { DisplayView } from "../display/display"
 import { visible } from "../display/values"
-import { why } from "../extensions/ask"
-import { answerQuestion, Unknown, type OwnerQuestion, type Pressed, type Reply, type SendAsk } from "../extensions/client"
-import { Reason } from "../extensions/words"
+import { why } from "../apps/ask"
+import { answerQuestion, Unknown, type OwnerQuestion, type Pressed, type Reply, type SendAsk } from "../apps/client"
+import { Reason } from "../apps/words"
 import { More, Observed } from "../ui"
 import type { AgentQuestion, RunQuestion } from "./api"
 import { ChooseList, listOf } from "./question-choose"
@@ -109,7 +109,7 @@ function SendCall({ ask, lost, sending, never, setNever }: { ask: SendAsk; lost:
     <>
       {ask.changed && !lost && !sending && <p role="status" className="m-0 font-medium">Votre accord ne vaut plus pour cet envoi : rien n’est parti. Relisez.</p>}
       <dl className="m-0 flex min-w-0 flex-col gap-2 [&_dd]:m-0 [&_dt]:text-meta [&_dt]:text-muted-foreground [&>div]:min-w-0 [&>div]:[overflow-wrap:anywhere]">
-        <div><dt>Extension</dt><dd className="font-medium">{ask.extension}</dd></div>
+        <div><dt>App</dt><dd className="font-medium">{ask.app}</dd></div>
         <div><dt>Bouton</dt><dd className="font-medium">{ask.button}</dd></div>
         <div><dt>Vers</dt><dd className="font-medium">{ask.target}</dd></div>
         {ask.request && ask.request.secrets.length > 0 && <div><dt>Avec votre clé</dt>{ask.request.secrets.map((s) => <dd key={s.header} className="font-medium">En-tête {s.header} : {[s.before, `votre secret « ${s.secret} »`, s.after].filter(Boolean).join(" + ")} (sa valeur n’est pas montrée)</dd>)}</div>}
@@ -129,8 +129,8 @@ function SendCall({ ask, lost, sending, never, setNever }: { ask: SendAsk; lost:
       {!lost && <label className="flex items-start gap-2">
         <input type="checkbox" className="mt-1 size-4 shrink-0 accent-primary" checked={never} onChange={(e) => setNever(e.target.checked)} />
         <span>Ne plus demander<span className="block text-meta text-muted-foreground">{ask.request
-          ? <>Ce bouton enverra ensuite sans rien montrer, à toute adresse couverte par « {ask.request.covers} », avec n’importe quel contenu, tant que l’extension ne change pas. {ask.request.covers.includes("*") ? "Chaque * désigne n’importe quel élément à cette place ; les paramètres après « ? » sont libres." : "Les paramètres après « ? » sont libres."} Retenu seulement si l’adresse répond. À retirer dans Administration › Droits.</>
-          : "Ce bouton enverra ensuite sans rien montrer, quel que soit le contenu, tant que l’extension et l’outil ne changent pas. Retenu seulement si l’outil répond. À retirer dans Administration › Droits."}</span></span>
+          ? <>Ce bouton enverra ensuite sans rien montrer, à toute adresse couverte par « {ask.request.covers} », avec n’importe quel contenu, tant que l’app ne change pas. {ask.request.covers.includes("*") ? "Chaque * désigne n’importe quel élément à cette place ; les paramètres après « ? » sont libres." : "Les paramètres après « ? » sont libres."} Retenu seulement si l’adresse répond. À retirer dans Administration › Droits.</>
+          : "Ce bouton enverra ensuite sans rien montrer, quel que soit le contenu, tant que l’app et l’outil ne changent pas. Retenu seulement si l’outil répond. À retirer dans Administration › Droits."}</span></span>
       </label>}
     </>
   )

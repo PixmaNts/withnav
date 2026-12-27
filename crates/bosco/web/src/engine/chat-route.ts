@@ -237,7 +237,7 @@ export function goThread(t: Thread, { docked, replace = false }: { docked: boole
 }
 
 /**
- * The extension the owner asked to change with the Coordinator: the new conversation names it above its composer, and
+ * The app the owner asked to change with the Coordinator: the new conversation names it above its composer, and
  * his first message carries the mention. `thread` is the conversation that message opened, so that the line stays if
  * the sending failed after it was made.
  */
@@ -251,10 +251,10 @@ export function setAbout(next: About | null) {
 }
 export const useAbout = () => useSyncExternalStore(subscribe, aboutNow, aboutNow)
 
-/** Opens a new conversation with the Coordinator about this extension: beside the page when there is room. */
-export function discuss(extension: { id: string; title: string }) {
+/** Opens a new conversation with the Coordinator about this app: beside the page when there is room. */
+export function discuss(app: { id: string; title: string }) {
   const docked = typeof matchMedia !== "function" || matchMedia("(min-width: 1024px)").matches
   if (docked) setLayout({ dock: true })
   goThread({ persona: DEFAULT_PERSONA, id: null }, { docked })
-  setAbout({ ...extension, thread: null, slot: docked ? besideSlot(current()) : current().pageSlot })
+  setAbout({ ...app, thread: null, slot: docked ? besideSlot(current()) : current().pageSlot })
 }

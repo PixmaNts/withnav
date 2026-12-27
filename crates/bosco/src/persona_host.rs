@@ -66,8 +66,8 @@ pub(crate) struct HostCore {
     wanted: std::sync::Mutex<HashMap<Persona, u64>>,
     /// What the declared MCP servers offer, for the owner's editor; started at its first read.
     pub(crate) catalog: tokio::sync::Mutex<Option<crate::persona_editor::Catalog>>,
-    /// The extensions Bosco writes and the owner approves.
-    pub(crate) extensions: Arc<crate::extensions::Extensions>,
+    /// The apps Bosco writes and the owner approves.
+    pub(crate) apps: Arc<crate::apps::Apps>,
     /// The works entrusted to outside agents running here.
     pub(crate) agent_runs: crate::agent_work::AgentRuns,
     /// The kept displays being read again now.
@@ -166,7 +166,7 @@ impl PersonaHost {
         engine.set_personas(roster.personas().map(Persona::id));
         crate::dirs::create_private(&dirs.data_dir.join("personas"))?;
         install_skills(dirs, &roster, &roots)?;
-        crate::extensions::allow_work(&dirs.data_dir)
+        crate::apps::allow_work(&dirs.data_dir)
             .map_err(|e| HostError::Skills(format!("the rules of Bosco's own tools: {e}")))?;
         let core = Arc::new(HostCore {
             dirs: dirs.clone(),
@@ -183,7 +183,7 @@ impl PersonaHost {
             proposals: Default::default(),
             wanted: Default::default(),
             catalog: tokio::sync::Mutex::new(None),
-            extensions: Arc::new(crate::extensions::Extensions::new(
+            apps: Arc::new(crate::apps::Apps::new(
                 dirs,
                 engine.clone(),
                 crate::n1::HostTransform::next_to_exe().worker(),
@@ -404,11 +404,9 @@ impl HostCore {
     /// Gives the engine what its steps reach through the host, once the personas are served. The
     /// ports hold the host weakly, so the engine never keeps it alive.
     fn connect_engine(self: &Arc<Self>) {
-        self.extensions.attach(self);
+        self.apps.attach(self);
         self.engine
-            .set_extensions(Arc::new(crate::extensions::Port(Arc::downgrade(
-                &self.extensions,
-            ))));
+            .set_apps(Arc::new(crate::apps::Port(Arc::downgrade(&self.apps))));
         let _ = self.introspected.set(Arc::downgrade(self));
         self.engine
             .set_tools(crate::persona_tools::HostTools::new(self));

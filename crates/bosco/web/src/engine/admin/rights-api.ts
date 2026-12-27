@@ -49,10 +49,10 @@ export type AgentStepTools = {
   tools: string[]
 }
 
-/** A button of an extension that sends without asking. */
-export type Waiver = { id: number; extension_id: string; title: string; button: string; target: string; granted_at: number }
+/** A button of an app that sends without asking. */
+export type Waiver = { id: number; app_id: string; title: string; button: string; target: string; granted_at: number }
 
-export type Rights = { rules_available: boolean; rules: RuleGrant[]; workflows: WorkflowRight[]; agent_tools: AgentStepTools[]; extensions: Waiver[] }
+export type Rights = { rules_available: boolean; rules: RuleGrant[]; workflows: WorkflowRight[]; agent_tools: AgentStepTools[]; apps: Waiver[] }
 
 const BASE = "/api/v1/admin/rights"
 
@@ -78,7 +78,7 @@ async function call(path: string, init: RequestInit): Promise<unknown> {
 export async function getRights(): Promise<Rights> {
   const body = await call(BASE, { method: "GET", headers: { accept: "application/json" } })
   const rights = body as Partial<Rights> | null
-  if (!rights || typeof rights.rules_available !== "boolean" || !Array.isArray(rights.rules) || !Array.isArray(rights.workflows) || !Array.isArray(rights.agent_tools) || !Array.isArray(rights.extensions))
+  if (!rights || typeof rights.rules_available !== "boolean" || !Array.isArray(rights.rules) || !Array.isArray(rights.workflows) || !Array.isArray(rights.agent_tools) || !Array.isArray(rights.apps))
     throw new EngineError(200, "réponse illisible")
   return rights as Rights
 }
@@ -88,7 +88,7 @@ export async function withdrawRule(id: number): Promise<void> {
 }
 
 export async function withdrawWaiver(id: number): Promise<void> {
-  await call(`${BASE}/extensions/${id}`, { method: "DELETE", headers: { "x-bosco-request": "1" } })
+  await call(`${BASE}/apps/${id}`, { method: "DELETE", headers: { "x-bosco-request": "1" } })
 }
 
 export async function withdrawWorkflowRight(right: WorkflowRight): Promise<void> {

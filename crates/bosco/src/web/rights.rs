@@ -81,8 +81,8 @@ fn called_action(right: &WorkflowRightItem) -> Option<String> {
         return Some("fetch".into());
     }
     let (server, tool) = right.target.split_once('/')?;
-    // An extension's tool runs by the approval alone: no written rule decides it.
-    if server.starts_with(bosco_core::extension::WORKFLOW_SERVER) {
+    // An app's tool runs by the approval alone: no written rule decides it.
+    if server.starts_with(bosco_core::app::WORKFLOW_SERVER) {
         return None;
     }
     Some(format!("mcp__{server}__{tool}"))
@@ -208,15 +208,15 @@ pub(super) async fn view(State(state): State<HostState>) -> Result<Response, Ref
     let agent_tools = engine_read(state.engine.clone(), |engine| engine.agent_step_tools())
         .await
         .map_err(unread)?;
-    let extensions = engine_read(state.engine.clone(), |engine| engine.extension_waivers())
+    let apps = engine_read(state.engine.clone(), |engine| engine.app_waivers())
         .await
         .map_err(unread)?;
-    let extensions = extensions
+    let apps = apps
         .into_iter()
         .map(|mut item| {
             item.title = exact(&item.title);
             item.button = exact(&item.button);
-            item.target = exact(&crate::extensions::target_words(&item.target));
+            item.target = exact(&crate::apps::target_words(&item.target));
             item
         })
         .collect();
@@ -226,7 +226,7 @@ pub(super) async fn view(State(state): State<HostState>) -> Result<Response, Ref
         rules: Vec::new(),
         workflows,
         agent_tools,
-        extensions,
+        apps,
     };
     if let Some(conversations) = &state.conversations {
         // Every persona's service reads the same permission database.
@@ -273,18 +273,18 @@ pub(super) async fn withdraw_rule(
     })
 }
 
-/// `DELETE /api/v1/admin/rights/extensions/{id}`: `204` once the button asks again; `404
+/// `DELETE /api/v1/admin/rights/apps/{id}`: `204` once the button asks again; `404
 /// not_found` when there is no such word; `503`.
-pub(super) async fn withdraw_extension(
+pub(super) async fn withdraw_app(
     State(state): State<HostState>,
     id: Result<Path<i64>, PathRejection>,
 ) -> Result<Response, Refusal> {
     let id = params(id)?;
-    Ok(match state.engine.withdraw_extension_waiver(id).await {
+    Ok(match state.engine.withdraw_app_waiver(id).await {
         Ok(true) => StatusCode::NO_CONTENT.into_response(),
         Ok(false) => problem::not_found(),
         Err(error) => {
-            tracing::error!(%error, "withdrawing an extension's right failed");
+            tracing::error!(%error, "withdrawing an app's right failed");
             problem::unavailable()
         }
     })

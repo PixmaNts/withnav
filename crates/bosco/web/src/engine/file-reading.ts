@@ -19,11 +19,11 @@ export async function readsAsIs(file: File): Promise<boolean | null> {
 
 const startOf = async (file: File) => { try { return new Uint8Array(await file.slice(0, LOOKED_AT).arrayBuffer()) } catch { return null } }
 
-/** The largest file the extension tools read (`MAX_GIVEN` of the host). */
+/** The largest file the app tools read (`MAX_GIVEN` of the host). */
 const GIVEN_MAX = 3 * 1024 * 1024
 
 /**
- * Whether the tools that write extensions read `file` although `read` does not: a text in another encoding, as French
+ * Whether the tools that write apps read `file` although `read` does not: a text in another encoding, as French
  * banks still write their CSV. The composer said that nothing could read a statement they had just opened (2026-12-23).
  */
 export async function readsAsGiven(file: File): Promise<boolean> {

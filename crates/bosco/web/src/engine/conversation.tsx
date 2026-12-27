@@ -25,7 +25,7 @@ import type { EngineTask, ProposalItem } from "./api"
 import { createdIn, delegationsIn, linkedWork, type Delegation, type Linked } from "./linked-work"
 import { DEFAULT_PERSONA, PersonaAvatar, colorOf, nameOf } from "./persona"
 import { setNames } from "./persona-names"
-import type { OwnerQuestion } from "../extensions/client"
+import type { OwnerQuestion } from "../apps/client"
 import { modelHref } from "./admin/shared"
 import { taskHref } from "./task-words"
 import { askedIn, Drawings, placed, proposedIn, secretsIn } from "./drawn"
@@ -356,10 +356,10 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
         </header>
         {workflow && <WorkflowPrompt key={`${workflow}:${id ?? ""}`} workflow={workflow} composer={composer} host={host} />}
         {mention && (
-          <div role="status" data-section="about-extension" className="flex shrink-0 items-center gap-2 border-b bg-tint/60 px-4 py-2 text-meta @max-[40rem]:px-2">
+          <div role="status" data-section="about-app" className="flex shrink-0 items-center gap-2 border-b bg-tint/60 px-4 py-2 text-meta @max-[40rem]:px-2">
             <PuzzlePieceIcon aria-hidden className="size-4 shrink-0 text-accent-text" />
-            <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">À propos de l’extension « {mention.title} » : votre message le dira au Coordinateur.</span>
-            <Button size="icon-sm" variant="ghost" aria-label="Retirer la mention de l’extension" className="pointer-coarse:size-11" onClick={() => setAbout(null)}><XIcon aria-hidden /></Button>
+            <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">À propos de l’app « {mention.title} » : votre message le dira au Coordinateur.</span>
+            <Button size="icon-sm" variant="ghost" aria-label="Retirer la mention de l’app" className="pointer-coarse:size-11" onClick={() => setAbout(null)}><XIcon aria-hidden /></Button>
           </div>
         )}
         <ShadowScope style={identity} host={host} outside={id && <Drawings view={chat.view} host={host} persona={persona} conversation={id} pending={String(work?.at?.getTime())} />}>
@@ -439,15 +439,15 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
   )
 }
 
-const EXTENSION_ID = /^[a-z][a-z0-9-]{1,39}$/
+const APP_ID = /^[a-z][a-z0-9-]{1,39}$/
 
 /**
- * His message with the extension it is about named first. It goes out as his own words, so only the checked id enters
+ * His message with the app it is about named first. It goes out as his own words, so only the checked id enters
  * it, in Bosco's words: a title is written by the program and could read as an order.
  */
 function mentioned<B extends { type: string; text?: string }>(about: { id: string }, content: B[]): B[] {
-  if (!EXTENSION_ID.test(about.id)) return content
-  const said = `À propos de l’extension « ${about.id} ».`
+  if (!APP_ID.test(about.id)) return content
+  const said = `À propos de l’app « ${about.id} ».`
   const at = content.findIndex((b) => b.type === "text")
   if (at < 0) return [{ type: "text", text: said } as B, ...content]
   return content.map((b, i) => (i === at ? { ...b, text: `${said}\n\n${b.text}` } : b))

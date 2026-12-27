@@ -69,8 +69,8 @@ async fn each_failure_code_writes_its_cause_record_and_streak() {
         rows.push((code, record.to_owned(), cause.to_owned(), streak));
     };
     row(
-        FailureCode::ExtensionUnfit("Le courrier n'offre plus « lire ».".into()),
-        r#"{"error":"extension_unfit","reason":"Le courrier n'offre plus « lire »."}"#,
+        FailureCode::AppUnfit("Le courrier n'offre plus « lire ».".into()),
+        r#"{"error":"app_unfit","reason":"Le courrier n'offre plus « lire »."}"#,
         "Le courrier n'offre plus « lire ».",
         0,
     );

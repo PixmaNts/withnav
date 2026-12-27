@@ -949,7 +949,7 @@ async fn the_owner_reads_a_persona_definition_from_its_file() {
             "connections",
             "delegation",
             "scheduled_tasks",
-            "extensions",
+            "apps",
             "workflow_notes",
             "workflows",
             "system"

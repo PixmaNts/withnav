@@ -63,6 +63,8 @@ macro_rules! sql_not_paused {
 
 pub(crate) mod admission;
 pub(crate) mod agent_calls;
+mod app_actions;
+mod app_messages;
 pub(crate) mod calls;
 pub(crate) mod cancel;
 pub(crate) mod checkpoint;
@@ -73,11 +75,9 @@ pub(crate) mod definitions;
 pub(crate) mod displays;
 pub(crate) mod drive;
 pub(crate) mod effects;
-mod extension_actions;
-mod extension_messages;
 pub(crate) mod run_questions;
-pub use extension_messages::{Outgoing, Posted, Sending};
-pub(crate) mod extensions;
+pub use app_messages::{Outgoing, Posted, Sending};
+pub(crate) mod apps;
 mod grants;
 mod hand_start;
 pub(crate) mod kanban;
@@ -103,7 +103,7 @@ pub(crate) mod workflow_views;
 
 /// The number of `schema.sql`: change it with every change of that file. A database of another
 /// number is refused, never converted.
-pub const SCHEMA_VERSION: i64 = 51;
+pub const SCHEMA_VERSION: i64 = 52;
 const SCHEMA: &str = include_str!("schema.sql");
 
 const QUEUE_CAPACITY: usize = 64;

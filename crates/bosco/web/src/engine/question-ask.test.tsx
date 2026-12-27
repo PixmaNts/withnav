@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, configure, fireEvent, render, screen, within } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import type { OwnerQuestion, Reply } from "../extensions/client"
+import type { OwnerQuestion, Reply } from "../apps/client"
 import { runQuestionOf, type RunQuestion } from "./api"
 import { QuestionBox, QuestionRow } from "./question"
 

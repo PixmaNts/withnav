@@ -182,14 +182,14 @@ impl Store {
                 return Ok(RestoreSettled::ClockBehind { now_ms: now });
             }
             // A backup brings back what he may have withdrawn or answered since: buttons ask again.
-            super::extension_actions::forget_consents(tx, None)?;
+            super::app_actions::forget_consents(tx, None)?;
             let runs = stop_runs(tx, coordinator, now)?;
             let schedules = skip_schedules(tx, now)?;
             let sources = super::source::skip_missed(tx, now)?;
             let scheduled_tasks = skip_scheduled_tasks(tx, now)?;
             // The source home may have sent them since the backup.
             tx.execute(
-                "UPDATE extension_message SET telegram='restored' WHERE telegram='waiting'",
+                "UPDATE app_message SET telegram='restored' WHERE telegram='waiting'",
                 [],
             )?;
             let tasks = super::kanban::block_auto_tasks(tx, &auto_personas, BLOCKED)?;

@@ -13,9 +13,9 @@ use crate::store::runs::FinishOutcome;
 /// store alone writes one other, `effect_unknown`, over whatever ending it is given when an
 /// agent's call is left in doubt.
 pub(crate) enum FailureCode {
-    /// An extension no longer offers its tool as the step expects it, or a step would hand data
+    /// An app no longer offers its tool as the step expects it, or a step would hand data
     /// to another model than a persona keeps to: the sentence the owner reads.
-    ExtensionUnfit(String),
+    AppUnfit(String),
     ToolTextMissing,
     ToolTextTooLong,
     /// No object of the persona's answers is the declared result; `fault` says why, in the
@@ -92,7 +92,7 @@ pub(crate) struct Failure {
 impl FailureCode {
     pub(crate) fn name(&self) -> &str {
         match self {
-            Self::ExtensionUnfit(_) => "extension_unfit",
+            Self::AppUnfit(_) => "app_unfit",
             Self::ToolTextMissing => "tool_text_missing",
             Self::ToolTextTooLong => "tool_text_too_long",
             Self::AgentResultMismatch { .. } => "agent_result_mismatch",
@@ -128,7 +128,7 @@ impl FailureCode {
         let name = self.name();
         // What goes with the name in the record, and the cause.
         let (detail, cause) = match self {
-            Self::ExtensionUnfit(sentence) => (json!({"reason": sentence}), Some(sentence.clone())),
+            Self::AppUnfit(sentence) => (json!({"reason": sentence}), Some(sentence.clone())),
             Self::AgentResultMismatch { fault: Some(fault) } => (
                 json!({"reason": name, "fault": fault}),
                 Some(format!("{name}: {fault}")),
@@ -193,10 +193,10 @@ impl FailureCode {
         if let (Some(fields), Some(detail)) = (record.as_object_mut(), detail.as_object()) {
             fields.extend(detail.clone());
         }
-        // An extension that does not fit does not count towards the failures that stop a
-        // workflow, which runs again once the extension fits, or once it is revised.
+        // An app that does not fit does not count towards the failures that stop a
+        // workflow, which runs again once the app fits, or once it is revised.
         let outcome = match self {
-            Self::ExtensionUnfit(_) => FinishOutcome::OutsideServiceUnavailable,
+            Self::AppUnfit(_) => FinishOutcome::OutsideServiceUnavailable,
             Self::NoDecision { error, .. } => match error {
                 ModelError::Timeout => FinishOutcome::TimedOut,
                 ModelError::Unavailable => FinishOutcome::OutsideServiceUnavailable,

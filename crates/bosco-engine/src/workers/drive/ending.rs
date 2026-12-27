@@ -30,7 +30,7 @@ pub(super) enum Stop {
 
 impl Stop {
     pub(super) fn unfit(reason: String, started: Instant) -> Self {
-        let code = FailureCode::ExtensionUnfit(reason);
+        let code = FailureCode::AppUnfit(reason);
         Self::Fail { code, started }
     }
 }

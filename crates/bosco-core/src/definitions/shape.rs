@@ -30,7 +30,7 @@ pub enum OutcomeKind {
     Decision,
     Ask,
     FindTasks,
-    Extension,
+    App,
 }
 
 #[derive(Debug)]
@@ -50,7 +50,7 @@ pub enum Outcomes<'a> {
         outcomes: &'a [&'a str],
         path: &'a str,
     },
-    Extension {
+    App {
         refused: bool,
         purpose: bool,
         path: &'a str,
@@ -64,7 +64,7 @@ impl Outcomes<'_> {
             Self::Decision { .. } => OutcomeKind::Decision,
             Self::Ask { .. } => OutcomeKind::Ask,
             Self::FindTasks { .. } => OutcomeKind::FindTasks,
-            Self::Extension { .. } => OutcomeKind::Extension,
+            Self::App { .. } => OutcomeKind::App,
         }
     }
 }
@@ -164,7 +164,7 @@ pub fn check(steps: &[Step<'_>], policy: &Policy<'_>) -> Vec<Diagnostic> {
                     }
                 }
             }
-            Outcomes::Extension {
+            Outcomes::App {
                 refused,
                 purpose,
                 path,
@@ -173,14 +173,14 @@ pub fn check(steps: &[Step<'_>], policy: &Policy<'_>) -> Vec<Diagnostic> {
                     emit(
                         "missing_refusal",
                         path,
-                        "extension requires a refusal branch".into(),
+                        "app requires a refusal branch".into(),
                     );
                 }
                 if !purpose {
                     emit(
                         "missing_purpose",
                         path,
-                        "extension requires a declared purpose".into(),
+                        "app requires a declared purpose".into(),
                     );
                 }
             }
@@ -391,11 +391,11 @@ mod tests {
             step(
                 "/steps/3",
                 "ext",
-                "extension",
-                Outcomes::Extension {
+                "app",
+                Outcomes::App {
                     refused: false,
                     purpose: false,
-                    path: "/steps/3/extension",
+                    path: "/steps/3/app",
                 },
                 &[],
             ),
@@ -408,7 +408,7 @@ mod tests {
                 ("decision", OutcomeKind::Decision),
                 ("ask", OutcomeKind::Ask),
                 ("find", OutcomeKind::FindTasks),
-                ("extension", OutcomeKind::Extension),
+                ("app", OutcomeKind::App),
             ],
             reserved_ids: &[],
         };
@@ -426,8 +426,8 @@ mod tests {
                 ("missing_match_outcome", "/steps/2/find", Some("search")),
                 ("missing_match_outcome", "/steps/2/find", Some("search")),
                 ("missing_match_outcome", "/steps/2/find", Some("search")),
-                ("missing_refusal", "/steps/3/extension", Some("ext")),
-                ("missing_purpose", "/steps/3/extension", Some("ext")),
+                ("missing_refusal", "/steps/3/app", Some("ext")),
+                ("missing_purpose", "/steps/3/app", Some("ext")),
                 ("unsupported_step_kind", "/steps/4", Some("future")),
                 ("outcome_kind_mismatch", "/steps/5", Some("bad"))
             ]
@@ -476,11 +476,11 @@ mod tests {
             step(
                 "/3",
                 "d",
-                "extension",
-                Outcomes::Extension {
+                "app",
+                Outcomes::App {
                     refused: true,
                     purpose: true,
-                    path: "/extension",
+                    path: "/app",
                 },
                 &[],
             ),
@@ -490,7 +490,7 @@ mod tests {
                 ("decision", OutcomeKind::Decision),
                 ("ask", OutcomeKind::Ask),
                 ("find", OutcomeKind::FindTasks),
-                ("extension", OutcomeKind::Extension),
+                ("app", OutcomeKind::App),
             ],
             reserved_ids: &[],
         };

@@ -1,8 +1,8 @@
 import { FrameCornersIcon, SquaresFourIcon, type Icon } from "@phosphor-icons/react"
 import { Page, useHashArg } from "../app"
 import { Loading } from "../ui"
-import { useExtensions } from "../extensions/client"
-import { ExtensionScreen } from "../extensions/screen"
+import { useApps } from "../apps/client"
+import { AppScreen } from "../apps/screen"
 import { useKept } from "./kept"
 import { KeptPage } from "./kept-views"
 
@@ -16,8 +16,8 @@ export const pageHref = (id: string) => `#page/${encodeURIComponent(id)}`
 
 export function useOwnPages(): OwnPage[] {
   const kept = useKept().kept.filter((k) => k.place === "page").map((k) => ({ id: k.id, label: k.name, href: pageHref(k.id), icon: FrameCornersIcon }))
-  const extensions = useExtensions() ?? []
-  const views = extensions.filter((e) => e.state !== "proposed").flatMap((e) =>
+  const apps = useApps() ?? []
+  const views = apps.filter((e) => e.state !== "proposed").flatMap((e) =>
     e.views.filter((v) => v.place === "bar").map((v) => {
       const id = `${e.id}/${v.name}`
       return { id, label: v.title, href: `#page/${id}`, icon: SquaresFourIcon, proposed: { ...(v.icon && { icon: v.icon }), ...(v.color && { color: v.color }) } }
@@ -29,7 +29,7 @@ export function useOwnPages(): OwnPage[] {
 export function OwnPageScreen() {
   const id = useHashArg()
   const { kept, at, error } = useKept()
-  if (id.includes("/")) return <ExtensionScreen />
+  if (id.includes("/")) return <AppScreen />
   const found = kept.find((k) => k.id === id)
   if (found) return <KeptPage kept={found} />
   if (!at && !error) return <Page><Loading rows={2} label="Lecture de la page" /></Page>

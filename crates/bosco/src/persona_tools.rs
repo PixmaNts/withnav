@@ -24,11 +24,11 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
+use bosco_core::app::WORKFLOW_SERVER;
 use bosco_core::definitions::rights::{NATIVE_SERVER, on_sites};
 use bosco_core::definitions::validator::STEP_NATIVE_TOOLS;
-use bosco_core::extension::WORKFLOW_SERVER;
 
-use crate::extensions::Refused;
+use crate::apps::Refused;
 use bosco_engine::Permit;
 use bosco_engine::ports::actuator::{Actuator, ActuatorFuture, EffectOutcome};
 use bosco_engine::ports::tools::{
@@ -543,15 +543,9 @@ pub(crate) async fn may_read_own(
 /// is its consent, and the rules are those of the Coordinator's calls.
 pub(crate) async fn app_may_call(core: &HostCore, wire: &str, args: &Value) -> bool {
     let call = (wire, args, None);
-    ruled(
-        core,
-        &Persona::Coordinator,
-        "extension",
-        call,
-        Consent::Listed,
-    )
-    .await
-    .is_ok()
+    ruled(core, &Persona::Coordinator, "app", call, Consent::Listed)
+        .await
+        .is_ok()
 }
 
 /// Whether the native tool `request` names could be called now. Nothing is called.
@@ -732,7 +726,7 @@ impl Actuator for HostTools {
     ) -> ActuatorFuture<'_, ToolAnswer, ToolFailure> {
         Box::pin(async move {
             if let Some(id) = request.server.strip_prefix(WORKFLOW_SERVER) {
-                return self.call_extension(permit, id, &request).await;
+                return self.call_app(permit, id, &request).await;
             }
             self.call_mcp(permit, request, |answer| ToolAnswer {
                 structured: answer.structured,
@@ -751,8 +745,8 @@ struct McpAnswer {
 }
 
 impl HostTools {
-    /// One call of an extension's tool for a step: its own data, never the outside.
-    async fn call_extension(
+    /// One call of an app's tool for a step: its own data, never the outside.
+    async fn call_app(
         &self,
         permit: Permit,
         id: &str,
@@ -763,7 +757,7 @@ impl HostTools {
             return EffectOutcome::Failed(ToolFailure::Unavailable(why));
         };
         let answer = core
-            .extensions
+            .apps
             .workflow_call(id, request, permit.effect_key())
             .await;
         drop(permit);
@@ -859,7 +853,7 @@ impl PersonaTools for HostTools {
         let core = self.core.upgrade()?;
         if let Some(id) = server.strip_prefix(WORKFLOW_SERVER) {
             return Some(ToolDescription {
-                input_schema: Some(core.extensions.opened(id, name)?),
+                input_schema: Some(core.apps.opened(id, name)?),
             });
         }
         if server == NATIVE_SERVER {
@@ -887,7 +881,7 @@ impl PersonaTools for HostTools {
     }
 
     fn unfit(&self, tool: &Value) -> Option<String> {
-        self.core.upgrade()?.extensions.unfit(tool)
+        self.core.upgrade()?.apps.unfit(tool)
     }
 
     fn perform_text(

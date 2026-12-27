@@ -1,4 +1,4 @@
-//! An app version, or its removal, as `extension_propose`, the app's screens and `bosco ext
+//! An app version, or its removal, as `app_propose`, the app's screens and `bosco ext
 //! propose` propose it. The engine keeps it and puts the version in service as it settles it; what
 //! the owner reads of it is read again each time.
 
@@ -9,7 +9,7 @@ use bosco_api::web::ProposalItem;
 use super::{Change, Choice, Content, Sheet};
 use crate::persona_host::HostCore;
 
-pub(super) const KIND: &str = bosco_engine::extensions::PROPOSAL;
+pub(super) const KIND: &str = bosco_engine::apps::PROPOSAL;
 
 /// What stands for the content of the engine's own proposal `item`.
 pub(super) fn content(host: &HostCore, item: &ProposalItem) -> Content {
@@ -17,7 +17,7 @@ pub(super) fn content(host: &HostCore, item: &ProposalItem) -> Content {
     // The app's page, once it is in service.
     let target = item.target.as_deref();
     sheet.link = target
-        .filter(|id| matches!(host.engine.active_extension(id), Ok(Some(_))))
+        .filter(|id| matches!(host.engine.active_app(id), Ok(Some(_))))
         .map(|id| format!("#page/{id}"));
     Content {
         sheet,
@@ -27,7 +27,7 @@ pub(super) fn content(host: &HostCore, item: &ProposalItem) -> Content {
 
 /// Adds what proposal `id` offers to `sheet`, and says why it can no longer be accepted.
 pub(super) async fn show(host: &Arc<HostCore>, id: &str, sheet: &mut Sheet) -> Option<String> {
-    match host.extensions.offered(id).await {
+    match host.apps.offered(id).await {
         Ok(Some(offer)) => {
             sheet.choices = offer
                 .choices
@@ -50,5 +50,5 @@ pub(super) async fn apply(
     choice: &str,
 ) -> Result<(), String> {
     let app = sheet.app.as_deref().ok_or("elle n’est plus lisible")?;
-    host.extensions.accept(id, choice, app).await
+    host.apps.accept(id, choice, app).await
 }

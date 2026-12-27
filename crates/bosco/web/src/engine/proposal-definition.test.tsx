@@ -3,7 +3,7 @@ import type { Offered } from "./definition"
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import type { ProposedChange, RunQuestion } from "./api"
-import { AGENT_FETCH, AGENT_LIMITS, AGENT_TOOLS_LIMITS, acceptedDefinition, ASK_STEPS_LIMITS, ProposedDefinition, CHOOSE_LIMITS, CLOCK_LIMITS, CRON_CATCH_UP, CRON_LIMITS, DECIDE_LIMITS, EXTENSION_LIMITS, FETCH_LIMITS, FETCH_RULES, NATIVE_LIMITS, OWNER_DONE_LIMITS, TOOL_LIMITS, TRANSFORM_LIMITS, WEBHOOK_LIMITS } from "./proposed-definition"
+import { AGENT_FETCH, AGENT_LIMITS, AGENT_TOOLS_LIMITS, acceptedDefinition, ASK_STEPS_LIMITS, ProposedDefinition, CHOOSE_LIMITS, CLOCK_LIMITS, CRON_CATCH_UP, CRON_LIMITS, DECIDE_LIMITS, APP_LIMITS, FETCH_LIMITS, FETCH_RULES, NATIVE_LIMITS, OWNER_DONE_LIMITS, TOOL_LIMITS, TRANSFORM_LIMITS, WEBHOOK_LIMITS } from "./proposed-definition"
 import { LOOP_LIMITS } from "./loop-words"
 import { FIND_TASKS_ROUTES } from "./task-step-facts"
 import { CALLABLE_LIMITS } from "./workflow-callable"
@@ -23,7 +23,7 @@ const spaces = (text: string) => text.replace(/\u00a0/g, " ").replace(/\u202f/g,
 /** The fixed explanations of a proposal, longest first so that none is replaced inside another. */
 const FIXED = Object.entries({
   AGENT_FETCH, AGENT_LIMITS, AGENT_TOOLS_LIMITS, ASK_STEPS_LIMITS, CALLABLE_LIMITS, CHOOSE_LIMITS, CLOCK_LIMITS, CRON_LIMITS, DECIDE_LIMITS,
-  EXTENSION_LIMITS, FETCH_LIMITS, FETCH_RULES, FIND_TASKS_ROUTES, LOOP_LIMITS, NATIVE_LIMITS, OWNER_DONE_LIMITS, TOOL_LIMITS, TRANSFORM_LIMITS, WEBHOOK_LIMITS,
+  APP_LIMITS, FETCH_LIMITS, FETCH_RULES, FIND_TASKS_ROUTES, LOOP_LIMITS, NATIVE_LIMITS, OWNER_DONE_LIMITS, TOOL_LIMITS, TRANSFORM_LIMITS, WEBHOOK_LIMITS,
   CRON_CATCH_UP_ONCE: CRON_CATCH_UP.once, CRON_CATCH_UP_ALL: CRON_CATCH_UP.all, CRON_CATCH_UP_SKIP: CRON_CATCH_UP.skip,
   TEXT_IS_DATA: "Ces textes viennent de l’extérieur du workflow : ils sont transmis comme des données, jamais comme des consignes.",
   WAITING_TASK: "Une tâche en attente reste dans « En attente » jusqu’à ce qu’un workflow la retrouve par ces clés, ou que vous la terminiez vous-même.",
@@ -72,7 +72,7 @@ const workflow = (steps: unknown, more: object = {}) => JSON.stringify({
 }, null, 2)
 
 const tool = { id: "read", tool: { server: "banque", name: "transactions", arguments: { months: "6" }, result: { rows: { type: "integer" } } } }
-const extension = { id: "note", tool: { server: "extension:watch", name: "add", access: "write", arguments: {}, result: { ok: { type: "boolean" } } } }
+const app = { id: "note", tool: { server: "app:watch", name: "add", access: "write", arguments: {}, result: { ok: { type: "boolean" } } } }
 const page = { id: "page", tool: { native: "fetch", arguments: { url: "'https://x.test'" }, text: { max_bytes: 100, too_long: "refuse" } } }
 const help = { id: "help", tool: { server: "docs", name: "get", arguments: {}, text: { max_bytes: 10, too_long: "truncate" } } }
 const agent = { id: "sum", agent: { goal: "Résume.", arguments: { a: "1" }, tools: ["bash", "read"], max_turns: 3, max_output_tokens: 64, timeout_s: 15 } }
@@ -91,7 +91,7 @@ const call = { id: "go", call: { workflow: "autre" } }
 const output = { id: "out", output: { x: "True" } }
 
 const WELL_FORMED: [string, unknown, string[]?][] = [
-  ["tool", tool, ["mcp:banque/transactions"]], ["extension", extension, ["mcp:extension:watch/add"]], ["native text", page, ["native:fetch"]], ["mcp text", help, ["mcp:docs/get"]],
+  ["tool", tool, ["mcp:banque/transactions"]], ["app", app, ["mcp:app:watch/add"]], ["native text", page, ["native:fetch"]], ["mcp text", help, ["mcp:docs/get"]],
   ["agent", agent], ["decide", decide], ["transform", transform], ["ask options", options], ["ask choose", choose], ["seen", seen], ["task create", creation], ["task find", find],
   ["find tasks", several], ["loop", loop, ["mcp:banque/transactions"]], ["if", condition], ["schedule", schedule], ["call", call], ["output", output],
 ]
@@ -224,7 +224,7 @@ const VERDICT: Record<string, string> = {
   "step ask options": "Activer",
   "step call": "Activer",
   "step decide": "Activer",
-  "step extension": "Activer",
+  "step app": "Activer",
   "step find tasks": "Activer",
   "step if": "Activer",
   "step loop": "Activer",

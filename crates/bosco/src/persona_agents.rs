@@ -7,7 +7,7 @@
 
 use std::sync::{Arc, Weak};
 
-use bosco_core::extension::ModelNow;
+use bosco_core::app::ModelNow;
 use bosco_engine::ports::agents::{
     AgentFailure, AgentFuture, AgentRequest, BoundedAgentRequest, PersonaAgents,
 };

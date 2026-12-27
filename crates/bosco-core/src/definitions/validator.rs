@@ -4,7 +4,7 @@ use super::{
     blocks, declarations, expressions::N0Checker, references, rights::NATIVE_SERVER,
     schema_validation, scope, shape, source,
 };
-use crate::extension::WORKFLOW_SERVER;
+use crate::app::WORKFLOW_SERVER;
 use crate::n0::{schema, syntax};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
@@ -1734,24 +1734,24 @@ fn tool_call(
         .tools
         .iter()
         .find(|t| t.server == server && t.name == name);
-    let extension = server.strip_prefix(WORKFLOW_SERVER);
+    let app = server.strip_prefix(WORKFLOW_SERVER);
     let access = tool.get("access").and_then(Value::as_str);
     let opened = known
         .and_then(|t| t.input_schema)
         .and_then(|schema| schema.get("workflow")?.as_str());
-    match extension {
+    match app {
         None if access.is_some() => errors.push(diag(
             "tool_access",
             &ptr(path, "access"),
             Some(id),
-            "access is only said of an extension's tool",
+            "access is only said of an app's tool",
         )),
         Some(_) if known.is_some() && access != opened => errors.push(diag(
             "tool_access",
             &ptr(path, "access"),
             Some(id),
             &format!(
-                "say \"access\": {:?}, what the extension's manifest says of this tool: the owner reads it on the proposal",
+                "say \"access\": {:?}, what the app's manifest says of this tool: the owner reads it on the proposal",
                 opened.unwrap_or("read")
             ),
         )),
@@ -1760,7 +1760,7 @@ fn tool_call(
     let takes = known
         .and_then(|t| t.input_schema)
         .and_then(|schema| schema.get("takes")?.as_object());
-    if let Some(takes) = takes.filter(|_| extension.is_some()) {
+    if let Some(takes) = takes.filter(|_| app.is_some()) {
         let expected: serde_json::Map<String, Value> = tool["arguments"]
             .as_object()
             .into_iter()
@@ -1778,33 +1778,33 @@ fn tool_call(
                 &ptr(path, "takes"),
                 Some(id),
                 &format!(
-                    "say \"takes\": {expected}, the type of each input the step gives, as the extension's manifest says it: the owner approves these meanings"
+                    "say \"takes\": {expected}, the type of each input the step gives, as the app's manifest says it: the owner approves these meanings"
                 ),
             ));
         }
-    } else if extension.is_none() && tool.get("takes").is_some() {
+    } else if app.is_none() && tool.get("takes").is_some() {
         errors.push(diag(
             "tool_takes",
             &ptr(path, "takes"),
             Some(id),
-            "takes is only said of an extension's tool",
+            "takes is only said of an app's tool",
         ));
     }
-    if extension.is_some() && tool.contains_key("text") {
+    if app.is_some() && tool.contains_key("text") {
         errors.push(diag(
             "tool_access",
             &ptr(path, "text"),
             Some(id),
-            "an extension's tool answers with fields: declare result",
+            "an app's tool answers with fields: declare result",
         ));
         return;
     }
-    if known.is_none() && extension.is_some() {
+    if known.is_none() && app.is_some() {
         errors.push(diag(
             "unavailable_tool",
             path,
             Some(id),
-            "no extension in service opens this tool to workflows: write `workflow = \"read\"` or `\"write\"` under it in extension.toml, propose the extension, wait for the owner to accept its proposal, then propose this workflow",
+            "no app in service opens this tool to workflows: write `workflow = \"read\"` or `\"write\"` under it in app.toml, propose the app, wait for the owner to accept its proposal, then propose this workflow",
         ));
     } else if known.is_none() {
         errors.push(diag(

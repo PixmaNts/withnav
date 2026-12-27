@@ -6,7 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::extension::{Open, Press};
+use crate::app::{Open, Press};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Display {
@@ -17,7 +17,7 @@ pub struct Display {
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub summary: String,
     pub blocks: Vec<Block>,
-    /// Buttons of the whole display. Only an approved extension's own views have any.
+    /// Buttons of the whole display. Only an approved app's own views have any.
     #[serde(default, rename = "do", skip_serializing_if = "Vec::is_empty")]
     pub press: Vec<Press>,
 }
@@ -79,7 +79,7 @@ pub struct List {
     pub items: Vec<Item>,
 }
 
-/// One thing of a list. `do` and `open` are read only in a view of an extension the owner approved:
+/// One thing of a list. `do` and `open` are read only in a view of an app the owner approved:
 /// anywhere else an author who writes them is refused, so no answer of a model holds a button.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Item {

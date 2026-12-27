@@ -8,7 +8,7 @@ import { noteRefusal } from "./origin-refused-store"
 // the page never holds a bearer token. Every value is untrusted and rendered as text.
 
 import { allSteps, type Reading, type Definition } from "./definition"
-import { appOf, type ShownExtension } from "../extensions/client"
+import { appOf, type ShownApp } from "../apps/client"
 import { armsOf } from "./workflow-graph"
 import { textCall, type TextCall } from "./workflow-tool-text"
 
@@ -644,7 +644,7 @@ export type ProposalView = ProposalItem & {
   /** For a workflow or a source, what accepting would activate. */
   definition?: ProposedChange
   /** For an app, what accepting would put in service or take away. */
-  app?: ShownExtension
+  app?: ShownApp
 }
 
 /** The proposals waiting for the owner, oldest first. */
@@ -725,8 +725,8 @@ export function ownerDoneBinding(definition: Definition | null): { task_id: stri
 /** One MCP call a workflow's `tool` step makes: the exact server and tool, what it sends, the fields it keeps. */
 export type McpCall = { step: string; server: string; name: string; arguments: [string, string][]; result: [string, string][]; access?: "read" | "write" }
 
-/** The extension a step's `server` names, when it names one rather than an MCP server. */
-export const extensionOf = (server: string) => /^extension:([a-z0-9_-]+)$/.exec(server)?.[1]
+/** The app a step's `server` names, when it names one rather than an MCP server. */
+export const appInServer = (server: string) => /^app:([a-z0-9_-]+)$/.exec(server)?.[1]
 
 const SERVER_ID = /^[a-z0-9_-]+$/
 
@@ -835,9 +835,9 @@ export function toolCall(step: unknown): McpCall | null {
   if (!isObject(step) || typeof step.id !== "string") return null
   const tool = step.tool
   if (!isObject(tool) || typeof tool.server !== "string" || typeof tool.name !== "string" || !tool.name) return null
-  // An extension's step says whether it reads or writes; an MCP one says nothing of it.
-  const extension = extensionOf(tool.server) !== undefined
-  if (extension ? tool.access !== "read" && tool.access !== "write" : tool.access !== undefined || !SERVER_ID.test(tool.server)) return null
+  // An app's step says whether it reads or writes; an MCP one says nothing of it.
+  const app = appInServer(tool.server) !== undefined
+  if (app ? tool.access !== "read" && tool.access !== "write" : tool.access !== undefined || !SERVER_ID.test(tool.server)) return null
   const args = tool.arguments ?? {}
   const result = tool.result
   if (!isObject(args) || !isObject(result) || Object.values(args).some((v) => typeof v !== "string")) return null
@@ -847,7 +847,7 @@ export function toolCall(step: unknown): McpCall | null {
     if (text === null) return null
     fields.push([name, text])
   }
-  return { step: step.id, server: tool.server, name: tool.name, ...(extension ? { access: tool.access as "read" | "write" } : {}),
+  return { step: step.id, server: tool.server, name: tool.name, ...(app ? { access: tool.access as "read" | "write" } : {}),
     arguments: Object.entries(args).map(([k, v]) => [k, v as string]),
     result: fields }
 }
@@ -1248,7 +1248,7 @@ export type GraphEdge = { from: string; to: string; label?: string }
 /** One set of a workflow's cross-run memory: its key count and last key added. */
 export type SeenSet = { set: string; count: number; last_key: string }
 export type WorkflowDetail = WorkflowItem & {
-  /** Why it cannot run as it is: an extension it calls no longer fits. */
+  /** Why it cannot run as it is: an app it calls no longer fits. */
   problem?: string
   definition_hash?: string
   graph?: { nodes: GraphNode[]; edges: GraphEdge[] }
@@ -1612,8 +1612,8 @@ export type EngineFiring = {
   created_by: Party
   conversation?: string
   acknowledged_at?: string
-  /** A message of an extension: `label` is its title, `text` its words. */
-  extension?: { id: string; title: string }
+  /** A message of an app: `label` is its title, `text` its words. */
+  app?: { id: string; title: string }
   text?: string
 }
 
@@ -1629,7 +1629,7 @@ function firingOf(v: unknown): EngineFiring | null {
   return {
     id: v.id, reminder_id: v.reminder_id, label: v.label, due_at: str(v.due_at) ?? "", fired_at: str(v.fired_at) ?? "",
     occurrences: Math.max(1, num(v.occurrences) ?? 1), created_by: party(v.created_by), conversation: str(v.conversation), acknowledged_at: str(v.acknowledged_at),
-    extension: isObject(v.extension) ? { id: str(v.extension.id) ?? "", title: str(v.extension.title) ?? "" } : undefined,
+    app: isObject(v.app) ? { id: str(v.app.id) ?? "", title: str(v.app.title) ?? "" } : undefined,
     text: str(v.text),
   }
 }

@@ -60,7 +60,7 @@ function transparent({ canvas, pixels }: ReturnType<typeof draw>): boolean {
   return false
 }
 
-const EXTENSION: Record<string, string> = { "image/jpeg": "jpg", "image/webp": "webp", "image/png": "png" }
+const APP: Record<string, string> = { "image/jpeg": "jpg", "image/webp": "webp", "image/png": "png" }
 
 /**
  * `file` redrawn to weigh at most `limit` bytes, or null when this browser cannot read it. An opaque picture becomes a
@@ -78,8 +78,8 @@ export async function redraw(file: File, limit: number): Promise<{ file: File; h
         const { canvas } = draw(picture, side, !keep)
         for (const quality of QUALITIES) {
           const blob = await encode(canvas, keep ? "image/webp" : "image/jpeg", quality)
-          if (blob && EXTENSION[blob.type] && blob.size <= limit) {
-            const name = `${file.name.replace(/\.[^.]*$/, "") || "image"}.${EXTENSION[blob.type]}`
+          if (blob && APP[blob.type] && blob.size <= limit) {
+            const name = `${file.name.replace(/\.[^.]*$/, "") || "image"}.${APP[blob.type]}`
             const how = { from: file.size, lostTransparency: clear && !keep, mayLoseMotion: /^image\/(gif|webp)$/.test(file.type) }
             return { file: new File([blob], name, { type: blob.type, lastModified: file.lastModified }), how }
           }

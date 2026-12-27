@@ -6,11 +6,11 @@
 export type State = "ok" | "warn" | "bad" | "info" | "off"
 export type Scalar = number | string
 export type Item = { title: string; text?: string; quote?: string; value?: Scalar; unit?: string; state?: State; state_text?: string; image?: string; url?: string; group?: string; do?: Press[]; open?: Open }
-/** A touch that shows another view of the same extension. */
+/** A touch that shows another view of the same app. */
 export type With = Record<string, unknown>
 export type Open = { view: string; with: With }
 export type Field = { name: string; label: string; kind: string; choices: string[]; optional: boolean }
-/** A button of an extension's view: one of its tools with the inputs still to ask, or a task to add, which has no words but Bosco's. */
+/** A button of an app's view: one of its tools with the inputs still to ask, or a task to add, which has no words but Bosco's. */
 export type Press = { tool?: string; label?: string; with: With; asks: Field[]; task?: { title: string; due?: string } }
 export type Column = { label: string; unit?: string }
 export type Series = { name: string; y: (number | null)[] }

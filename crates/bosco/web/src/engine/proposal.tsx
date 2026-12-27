@@ -11,8 +11,8 @@ import { McpConnect, type McpPicked } from "./mcp-connect"
 import { ScheduledTaskForm, refreshScheduledTasks } from "./scheduled-tasks"
 import { usePersonaIds } from "./persona-names"
 import { acceptedDefinition, ProposedDefinition, type Outcome } from "./proposed-definition"
-import { ProposedApp } from "../extensions/proposed"
-import { refreshExtensions } from "../extensions/client"
+import { ProposedApp } from "../apps/proposed"
+import { refreshApps } from "../apps/client"
 
 /** Tells an open Personas editor that a persona's file changed, so it reads it again unless the owner has a draft. */
 export const DEFINITION_SAVED = "bosco:definition-saved"
@@ -61,7 +61,7 @@ export function Proposal({ id, away = false, pending, onAnswered }: { id: string
       await answerProposal(view.id, view.shown, choice, edited)
       if (choice !== "refuse" && view.kind === "persona") window.dispatchEvent(new CustomEvent(DEFINITION_SAVED, { detail: view.target }))
       if (view.kind === "scheduled_task") void refreshScheduledTasks()
-      if (view.kind === "app") void refreshExtensions()
+      if (view.kind === "app") void refreshApps()
       // The session names the owner's zone, which every time on the page is said in.
       if (view.target === "timezone") void probe()
       const activated = choice !== "refuse" && view.definition ? acceptedDefinition(view.definition) : null

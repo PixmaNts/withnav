@@ -622,8 +622,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let engine = Engine::open(dir.path().join("e.db")).unwrap();
         let toml = "id = \"budget\"\ntitle = \"Budget\"\napi = 1\n";
-        let files = [("extension.toml", toml), ("main.py", "")];
-        let new = bosco_engine::extensions::NewExtension {
+        let files = [("app.toml", toml), ("main.py", "")];
+        let new = bosco_engine::apps::NewApp {
             id: "budget".into(),
             title: "Budget".into(),
             files: Some(files.map(|(n, t)| (n.to_owned(), t.to_owned())).into()),
@@ -631,11 +631,11 @@ mod tests {
             trial: None,
             sentence: "Suit.".into(),
             evidence: Default::default(),
-            options: vec![bosco_engine::extensions::APPROVE.into()],
+            options: vec![bosco_engine::apps::APPROVE.into()],
             aside: None,
             conversation: None,
         };
-        engine.propose_extension(new).await.unwrap();
+        engine.propose_app(new).await.unwrap();
         let mut inner = test_inner(dir.path().join(STATE_FILE));
         inner.api = server.uri();
         inner.config.web_url = Some("https://bosco.example".into());
@@ -647,7 +647,7 @@ mod tests {
         assert_eq!(sent.len(), 1);
         let body: Value = serde_json::from_slice(&sent[0].body).unwrap();
         let text = body["text"].as_str().unwrap();
-        assert!(text.contains("Nouvelle extension « Budget »"), "{text}");
+        assert!(text.contains("Nouvelle app « Budget »"), "{text}");
         assert!(text.contains("https://bosco.example/#aujourdhui"), "{text}");
         assert_eq!(body.get("reply_markup"), None);
     }

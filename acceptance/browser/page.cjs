@@ -152,14 +152,14 @@ async function keptAnswer(page, errors) {
   check("the page logs no console error", errors.length === 0, errors.join(" | "))
 }
 
-/** An extension's own page: what he sees of it, and everything a hostile one tries. */
+/** An app's own page: what he sees of it, and everything a hostile one tries. */
 async function ownPage(page, errors) {
   const { sink, keep } = input
   await page.goto(link)
   await shell(page).waitFor()
-  const frameOf = (p) => p.frameLocator("iframe[title^='Page de l’extension']")
-  const iframe = page.locator("iframe[title^='Page de l’extension']")
-  const header = page.getByText(/Page écrite par l’extension « Voyage », version \d+/)
+  const frameOf = (p) => p.frameLocator("iframe[title^='Page de l’app']")
+  const iframe = page.locator("iframe[title^='Page de l’app']")
+  const header = page.getByText(/Page écrite par l’app « Voyage », version \d+/)
   // Past the colours' transitions, or a change of theme is caught half way.
   const shoot = async (p, name) => { if (keep) { await p.waitForTimeout(600); await p.screenshot({ path: `${keep}/${name}.png`, fullPage: true }) } }
 
@@ -242,7 +242,7 @@ async function ownPage(page, errors) {
   await page.evaluate(async () => {
     for (;;) {
       const questions = await (await fetch("/api/v1/cards?state=pending")).json()
-      const question = questions.items.find((c) => c.change?.target_kind === "extension")
+      const question = questions.items.find((c) => c.change?.target_kind === "app")
       if (question) return fetch(`/api/v1/cards/${question.id}/answer`, { method: "POST", headers: { "content-type": "application/json", "x-bosco-request": "1" }, body: JSON.stringify({ option: "approve", binding: question.binding }) })
       await new Promise((done) => setTimeout(done, 200))
     }
@@ -251,7 +251,7 @@ async function ownPage(page, errors) {
   check("a change of version closes the old page and opens the new one", (await page.getByText("version 2").count()) > 0 && (await iframe.count()) === 1)
 
   // One address: once, and for the session that asked.
-  const mint = () => page.evaluate(async () => (await (await fetch("/api/v1/extensions/probe/page", { method: "POST", headers: { "content-type": "application/json", "x-bosco-request": "1" }, body: JSON.stringify({ view: "page", version: 1 }) })).json()).address)
+  const mint = () => page.evaluate(async () => (await (await fetch("/api/v1/apps/probe/page", { method: "POST", headers: { "content-type": "application/json", "x-bosco-request": "1" }, body: JSON.stringify({ view: "page", version: 1 }) })).json()).address)
   const status = (p, address) => p.evaluate(async (a) => (await fetch(a)).status, address)
   const other = await stranger(page)
   await other.goto(input.second)
@@ -301,7 +301,7 @@ async function ownPage(page, errors) {
   await falls("huge", "Cette page envoie ce que Bosco n’attend pas.")
   await falls("away", "Cette page a essayé d’aller ailleurs.")
   const own = []
-  page.on("response", (r) => { if (r.frame() !== page.mainFrame() && new URL(r.url()).pathname === "/api/v1/extensions") own.push(r.status()) })
+  page.on("response", (r) => { if (r.frame() !== page.mainFrame() && new URL(r.url()).pathname === "/api/v1/apps") own.push(r.status()) })
   await falls("home", "Cette page a essayé d’aller ailleurs.")
   check("home: a page that goes to an address of Bosco does not carry his session", own.join() === "401", own.join() || "no answer seen")
   await falls("submit", /Cette page (a essayé d’aller ailleurs|a une erreur)\.|Cette page ne répond/).catch(async () => {
@@ -317,7 +317,7 @@ async function ownPage(page, errors) {
   await press(page, "Toujours sans mise en page")
   await page.goto(hostile("probe"))
   await page.getByText("Sonde native", { exact: true }).waitFor()
-  check("« Toujours sans mise en page » holds for that extension", (await iframe.count()) === 0)
+  check("« Toujours sans mise en page » holds for that app", (await iframe.count()) === 0)
   await page.goto(`${url}/#page/trip/page`)
   await iframe.waitFor()
   check("and for that one alone", true)

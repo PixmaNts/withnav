@@ -1,4 +1,4 @@
-//! How a message of an extension reads on Telegram, and « Ne plus recevoir » under it.
+//! How a message of an app reads on Telegram, and « Ne plus recevoir » under it.
 
 use std::path::Path;
 #[cfg(test)]
@@ -13,7 +13,7 @@ use super::{ChannelError, Inner, TOKEN_SECRET};
 /// The start of the `callback_data` of « Ne plus recevoir ».
 pub(super) const SILENCE: &str = "mute:";
 
-/// Whether a message of an extension reaches Telegram from the home of `config_dir`, and nothing
+/// Whether a message of an app reaches Telegram from the home of `config_dir`, and nothing
 /// else of its settings.
 pub(crate) fn reaches_him(config_dir: &Path) -> bool {
     let set = super::config(config_dir)
@@ -27,7 +27,7 @@ pub(crate) fn reaches_him(config_dir: &Path) -> bool {
     set && token()
 }
 
-/// The most characters of an extension's title in Bosco's own line.
+/// The most characters of an app's title in Bosco's own line.
 const FROM: usize = 30;
 
 /// The title as Bosco's line names it: one short line, with what shows nothing and the quotation
@@ -45,11 +45,11 @@ fn named(title: &str) -> String {
     out
 }
 
-/// Bosco's words, then the extension's in a block where Telegram makes no address, command or
+/// Bosco's words, then the app's in a block where Telegram makes no address, command or
 /// mention pressable: nothing of it can pass for a sentence, a question or a button of Bosco.
 pub(super) fn body(message: &Outgoing, chat_id: i64) -> Value {
-    let from = named(&message.extension_title);
-    let opening = "Message de l’extension « ";
+    let from = named(&message.app_title);
+    let opening = "Message de l’app « ";
     let head = format!("{opening}{from} » :\n");
     let quoted = format!(
         "{}\n{}",
@@ -67,7 +67,7 @@ pub(super) fn body(message: &Outgoing, chat_id: i64) -> Value {
         "link_preview_options": {"is_disabled": true},
         "reply_markup": {"inline_keyboard": [[{
             "text": "Ne plus recevoir ses messages",
-            "callback_data": format!("{SILENCE}{}", message.extension),
+            "callback_data": format!("{SILENCE}{}", message.app),
         }]]},
     })
 }
@@ -91,16 +91,16 @@ pub(crate) async fn test_channel(
     })
 }
 
-/// « Ne plus recevoir » pressed under a message of `extension`.
+/// « Ne plus recevoir » pressed under a message of `app`.
 #[cfg(test)]
-pub(crate) async fn test_press_silence(engine: &bosco_engine::Engine, extension: &str) {
+pub(crate) async fn test_press_silence(engine: &bosco_engine::Engine, app: &str) {
     let server = wiremock::MockServer::start().await;
     let dir = tempfile::tempdir().unwrap();
     let mut inner = super::tests::test_inner(dir.path().join("state.json"));
     inner.api = server.uri();
     inner.engine = std::sync::OnceLock::from(engine.clone());
     let inner = std::sync::Arc::new(inner);
-    let callback = json!({"id": "q", "from": {"id": 7}, "message": {"chat": {"id": 7}, "message_id": 1}, "data": format!("{SILENCE}{extension}")});
+    let callback = json!({"id": "q", "from": {"id": 7}, "message": {"chat": {"id": 7}, "message_id": 1}, "data": format!("{SILENCE}{app}")});
     inner.handle_callback(&callback).await.unwrap();
 }
 
@@ -108,7 +108,7 @@ impl Inner {
     /// « Ne plus recevoir »: the trigger goes on, its messages stop.
     pub(super) async fn silence(
         &self,
-        extension: &str,
+        app: &str,
         query_id: &str,
         message: &Value,
     ) -> Result<(), ChannelError> {
@@ -116,7 +116,7 @@ impl Inner {
             return Ok(());
         };
         engine
-            .silence_extension(extension, true)
+            .silence_app(app, true)
             .await
             .map_err(|error| ChannelError::Engine(error.to_string()))?;
         let said = "C’est noté. Sa page permet de les recevoir de nouveau.";

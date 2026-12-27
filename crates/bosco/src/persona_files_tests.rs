@@ -270,14 +270,14 @@ impl Home {
             .count()
     }
 
-    /// The rules an answer saved, excluding Bosco's defaults for extensions.
+    /// The rules an answer saved, excluding Bosco's defaults for apps.
     fn rules(&self) -> usize {
         PermissionStore::open(&self.dirs.data_dir)
             .unwrap()
             .list(&Default::default())
             .unwrap()
             .iter()
-            .filter(|rule| !crate::extensions::TOOLS.contains(&rule.action.as_str()))
+            .filter(|rule| !crate::apps::TOOLS.contains(&rule.action.as_str()))
             .count()
     }
 

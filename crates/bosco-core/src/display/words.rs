@@ -254,7 +254,7 @@ pub(super) fn field_name(field: &str) -> Option<&'static str> {
         "test_report" => "rapport de test",
         "text_truncated" => "texte coupé",
         "reminder_id" => "rappel",
-        "extension" => "extension",
+        "app" => "app",
         "text" => "texte",
         "reminders" => "rappels",
         "timezone" => "fuseau horaire",

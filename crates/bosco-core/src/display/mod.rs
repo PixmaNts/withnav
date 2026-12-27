@@ -1,4 +1,4 @@
-//! Displays: information as data. An author (a model, a workflow run, later an extension) gives a
+//! Displays: information as data. An author (a model, a workflow run, later an app) gives a
 //! title, a sentence and blocks; the page draws them, and [`text`] writes them for Telegram.
 //!
 //! [`read`] is the only way in for something an author made: it refuses what the format does not

@@ -1,5 +1,5 @@
 //! One N1 transform per process: one JSON task on stdin, one JSON reply on stdout. With `call`,
-//! one function of an extension, which asks its host for what it needs ([`call`]); with `probe`,
+//! one function of an app, which asks its host for what it needs ([`call`]); with `probe`,
 //! what the kernel refuses such a process.
 //!
 //! The process is deliberately short-lived and stateless. It reads a task, bounds
@@ -55,7 +55,7 @@ fn main() -> ExitCode {
     }
 }
 
-/// Runs one call of an extension's function, bounded before a line of it is parsed.
+/// Runs one call of an app's function, bounded before a line of it is parsed.
 fn serve_call() -> Result<(), String> {
     let mut stdin = io::BufReader::new(io::stdin());
     let call = call::read_call(&mut stdin)?;

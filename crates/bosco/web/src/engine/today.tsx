@@ -12,9 +12,9 @@ import type { Data } from "./app"
 import { KIND_FR, PartyMark, StateBadge, dateFr, dueSoon, nextMove, ownerTodo, partyFr, partyInline, taskHref } from "./task-words"
 import { showWork } from "./work"
 import { Lanes, Tile } from "./lanes"
-import { useExtensions, type OwnerQuestion } from "../extensions/client"
+import { useApps, type OwnerQuestion } from "../apps/client"
 import { QuestionRow } from "./question"
-import { TodayViews } from "../extensions/view"
+import { TodayViews } from "../apps/view"
 import { useReminders } from "./reminders"
 import { KeptToday } from "./kept-views"
 import { PersonaOffers } from "./persona-offers"
@@ -85,8 +85,8 @@ export function EngineToday({ data, reread, onSignedOut }: { data: Data; reread:
   const proposals = data.proposals ?? []
   const questions = data.questions ?? []
   const count = proposals.length + questions.length + mine.length + firings.length
-  // An extension's own card on this page may ask for something: « Rien ne vous attend » stood above a list of cars to see (2026-12-23).
-  const kept = (useExtensions() ?? []).some((e) => e.state === "suspended" || e.views.some((v) => v.place === "today"))
+  // An app's own card on this page may ask for something: « Rien ne vous attend » stood above a list of cars to see (2026-12-23).
+  const kept = (useApps() ?? []).some((e) => e.state === "suspended" || e.views.some((v) => v.place === "today"))
   const { outages, error: outagesError } = useOutages(data.at, onSignedOut)
   const { backup } = outages
   const down = [

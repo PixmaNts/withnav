@@ -46,7 +46,7 @@ fn inline_script_hashes(html: &str) -> Vec<String> {
 
 /// The page's policy: its own inline scripts only, inline styles and data: fonts and images
 /// (the bundle inlines them), connections to this origin only, never framed. It frames its own origin
-/// alone, for the pages of extensions: a frame therefore cannot go anywhere else either.
+/// alone, for the pages of apps: a frame therefore cannot go anywhere else either.
 pub(crate) fn content_security_policy() -> &'static str {
     static POLICY: OnceLock<String> = OnceLock::new();
     POLICY.get_or_init(|| {

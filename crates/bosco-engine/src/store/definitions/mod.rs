@@ -17,9 +17,9 @@ use bosco_core::time::instant;
 use std::sync::Arc;
 
 use bosco_api::web::{Diagnostic, ProposalItem, WithdrawnRight, WorkflowRightKind};
+use bosco_core::app::WORKFLOW_SERVER;
 use bosco_core::definitions::{self, blocks, references, rights, validator};
 use bosco_core::display;
-use bosco_core::extension::WORKFLOW_SERVER;
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
 
@@ -250,7 +250,7 @@ pub(super) fn missing_capabilities(definition: &Value, host: &Host) -> Vec<Strin
                 .any(|t| t.server == server && t.name == name)
             {
                 missing.insert(match server.strip_prefix(WORKFLOW_SERVER) {
-                    Some(id) => format!("l’action {name} de l’extension {id}"),
+                    Some(id) => format!("l’action {name} de l’app {id}"),
                     None => format!("l’outil {server}/{name}"),
                 });
             }

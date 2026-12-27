@@ -5,10 +5,10 @@
 )]
 
 mod admission;
+pub mod apps;
 pub mod clock;
 pub mod cron;
 mod engine;
-pub mod extensions;
 mod guard;
 pub mod history;
 mod ids;

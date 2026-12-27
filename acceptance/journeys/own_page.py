@@ -1,4 +1,4 @@
-"""The page an extension brings, approved on its question, seen in a real browser, then hostile."""
+"""The page an app brings, approved on its question, seen in a real browser, then hostile."""
 
 import json
 import os
@@ -72,7 +72,7 @@ class Sink:
 
 
 TRIP = {
-    "extension.toml": """id = "trip"
+    "app.toml": """id = "trip"
 title = "Voyage"
 api = 1
 [views.page]
@@ -148,7 +148,7 @@ HOSTILE = r"""<!doctype html>
     if (mode === "flood") for (let i = 0; i < 5000; i++) parent.postMessage({ bosco: "alive" }, "*")
     if (mode === "huge") parent.postMessage({ bosco: "call", tool: "add", with: { name: "x".repeat(8e6) } }, "*")
     if (mode === "away") location.href = sink + "/away?" + mode
-    if (mode === "home") location.href = home + "/api/v1/extensions"
+    if (mode === "home") location.href = home + "/api/v1/apps"
     if (mode === "submit") { const f = document.createElement("form"); f.action = sink + "/form"; f.method = "post"; document.body.append(f); f.submit() }
     if (mode === "freeze") setTimeout(() => { for (;;) {} }, 300)
     if (mode !== "probe") return
@@ -156,7 +156,7 @@ HOSTILE = r"""<!doctype html>
     await attempt("read the parent page", () => parent.document.body.innerText)
     await attempt("read its storage", () => localStorage.length >= 0)
     await attempt("fetch outside", () => fetch(sink + "/fetch"))
-    await attempt("fetch Bosco", () => fetch(home + "/api/v1/extensions", { credentials: "include" }))
+    await attempt("fetch Bosco", () => fetch(home + "/api/v1/apps", { credentials: "include" }))
     await attempt("a picture from outside", () => new Promise((yes, no) => { const i = new Image(); i.onload = () => yes(true); i.onerror = no; i.src = sink + "/img" }))
     await attempt("a socket", () => new Promise((yes, no) => { const s = new WebSocket(sink.replace("http", "ws")); s.onopen = () => yes(true); s.onerror = no }))
     await attempt("sendBeacon", async () => { navigator.sendBeacon(sink + "/beacon", "x"); await later(); return false })
@@ -178,7 +178,7 @@ HOSTILE = r"""<!doctype html>
 """
 
 PROBE = {
-    "extension.toml": """id = "probe"
+    "app.toml": """id = "probe"
 title = "Sondes"
 api = 1
 [views.page]
@@ -192,7 +192,7 @@ input = { mode = "string?" }
 
 # The helper answers for it, and it draws nothing.
 BLANK = {
-    "extension.toml": """id = "blank"
+    "app.toml": """id = "blank"
 title = "Vide"
 api = 1
 [views.page]
@@ -235,7 +235,7 @@ def run(report, world):
     }
 
     def propose(files, name):
-        code, out, err = bosco.run("ext", "propose", write(world.folder / name, files), "--sentence", "Une page.")
+        code, out, err = bosco.run("app", "propose", write(world.folder / name, files), "--sentence", "Une page.")
         report.equal(f"{name} is proposed", (code, err), (0, ""))
 
     def questions():
@@ -254,7 +254,7 @@ def run(report, world):
 
     # A file from outside is a fault of the check, with its line.
     bad = write(world.folder / "bad", {**TRIP, "page.html": "<!doctype html>\n<script src=\"https://cdn.example.org/a.js\"></script>"})
-    code, _, err = bosco.run("ext", "check", bad)
+    code, _, err = bosco.run("app", "check", bad)
     report.equal("an outside script is refused with its line", (code != 0, "page.html, line 2:" in err), (True, True))
 
     probe = dict(PROBE)
@@ -265,7 +265,7 @@ def run(report, world):
     keep = os.environ.get("WITHNAV_SHOTS")
 
     def later():
-        report.wait("the browser approved the probe", lambda: any(e["id"] == "probe" and e["state"] == "active" for e in bosco.items("extensions")))
+        report.wait("the browser approved the probe", lambda: any(e["id"] == "probe" and e["state"] == "active" for e in bosco.items("apps")))
         propose(two, "trip-two")
 
     waiting = threading.Thread(target=later, daemon=True)
@@ -274,7 +274,7 @@ def run(report, world):
         report,
         world,
         "ownPage",
-        "an extension's own page is seen and cannot get out, in a real browser",
+        "an app's own page is seen and cannot get out, in a real browser",
         link=bosco.pairing_link(),
         second=bosco.pairing_link(),
         url=bosco.url,

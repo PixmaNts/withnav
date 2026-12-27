@@ -52,7 +52,7 @@ const TASKS = [
 ]
 const SENTENCE = "Quand un événement demo.reading@1 arrive : écrit morning = dates.hour(now) < 12."
 const PROPOSAL = {
-  id: "p-app", kind: "app", target: "notes", state: "open", summary: "Extension « Notes », version 2 à la place de la 1", persona: null, conversation: null,
+  id: "p-app", kind: "app", target: "notes", state: "open", summary: "App « Notes », version 2 à la place de la 1", persona: null, conversation: null,
   lines: [], text: null, warnings: [], link: null, edit: null, blocked: null, shown: "s".repeat(64), choices: [{ id: "approve", label: "Approuver" }],
   app: { id: "notes", title: "Notes", version: 2, base_version: 1, hash: "b".repeat(64), sentence: SENTENCE, files: [] },
 }

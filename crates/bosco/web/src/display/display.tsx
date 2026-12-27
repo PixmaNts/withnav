@@ -12,7 +12,7 @@ import { exactNumber, exactWords, number, origin, typo, words } from "./values"
  * A display: a title, a sentence and blocks, drawn the same everywhere. Its author chooses what is said; Bosco
  * alone decides the layout, by the room the display has, never by the window: the same data stands in a side sheet
  * and across a page. `literal` draws data nobody laid out letter for letter. `images` gives the address of each picture Bosco holds, by the name the display uses.
- * `acts` answers the touches and the buttons of an extension's view; without it they are drawn dead, as on the card
+ * `acts` answers the touches and the buttons of an app's view; without it they are drawn dead, as on the card
  * that proposes one. `fold` is how many lines of a list or a table show at first. `bare` leaves out the title, which a
  * page writes itself.
  */
@@ -83,7 +83,7 @@ function Drawn({ display, images, bare }: { display: DisplayData; images: Record
   )
 }
 
-/** Bosco's own button: an extension that could write on it made it say « Voir le détail » (review of 2026-12-23). */
+/** Bosco's own button: an app that could write on it made it say « Voir le détail » (review of 2026-12-23). */
 export const ADD_TASK = "Ajouter à mes tâches"
 
 /** The buttons of a line or of a whole view, dead where nobody may press them yet. */

@@ -277,13 +277,13 @@ pub(super) async fn attach_file(
     let stored = tokio::task::spawn_blocking(move || {
         let _place = place;
         let stored = persona_files::store(&folder.path, day, &query.name, &bytes)?;
-        // An extension reads only what is known to come from the owner. Without this the file still
-        // serves the conversation, and an extension asks him for it again.
+        // An app reads only what is known to come from the owner. Without this the file still
+        // serves the conversation, and an app asks him for it again.
         if persona == crate::personas::Persona::Coordinator
             && let Err(error) =
-                crate::extensions::received(&host.dirs, &folder.path, &stored.path, &bytes)
+                crate::apps::received(&host.dirs, &folder.path, &stored.path, &bytes)
         {
-            tracing::warn!(%error, "an attached file was not recorded for the extensions");
+            tracing::warn!(%error, "an attached file was not recorded for the apps");
         }
         Ok(stored)
     })

@@ -3773,10 +3773,10 @@ async fn a_conversation_runs_and_reconnects_like_nav() {
     assert_eq!(
         names,
         [
+            "app-authoring",
+            "app-pages",
+            "app-triggers",
             "display-authoring",
-            "extension-authoring",
-            "extension-pages",
-            "extension-triggers",
             "persona-authoring",
             "workflow-authoring",
             "workflow-steps",
@@ -6069,21 +6069,21 @@ async fn exact_name_admission_holds_after_the_tool_list_changes() {
 }
 
 /// What the Coordinator's model is offered, in the registry's order: its skill, the five file
-/// tools, the engine tools, the display tools, the two settings tools and the eight extension tools.
+/// tools, the engine tools, the display tools, the two settings tools and the eight app tools.
 const COORDINATOR_OFFERED: [&str; 36] = [
     "acp_agent_propose",
+    "app_allow",
+    "app_look",
+    "app_propose",
+    "app_read",
+    "app_sources",
+    "app_try",
+    "app_use",
+    "app_write",
     "ask",
     "display",
     "display_keep",
     "edit",
-    "extension_allow",
-    "extension_look",
-    "extension_propose",
-    "extension_read",
-    "extension_sources",
-    "extension_try",
-    "extension_use",
-    "extension_write",
     "glob",
     "grep",
     "mcp_propose",
@@ -6725,7 +6725,7 @@ async fn a_task_creation_the_flow_does_not_allow_waits_for_the_owner() {
     host.personas.close().await;
 }
 
-/// Saved rules, including revoked ones, excluding Bosco's defaults for extensions.
+/// Saved rules, including revoked ones, excluding Bosco's defaults for apps.
 fn rules(host: &Host) -> Vec<withnav_harness::permission::rules::Rule> {
     withnav_harness::permission::store::PermissionStore::open(&host.dirs.data_dir)
         .unwrap()
@@ -6735,7 +6735,7 @@ fn rules(host: &Host) -> Vec<withnav_harness::permission::rules::Rule> {
         })
         .unwrap()
         .into_iter()
-        .filter(|rule| !rule.action.starts_with("extension_"))
+        .filter(|rule| !rule.action.starts_with("app_"))
         .collect()
 }
 
@@ -6765,18 +6765,14 @@ async fn a_draft_is_written_without_a_question_and_the_home_network_needs_one() 
     })
     .await;
     let id = host.create_for("coordinator").await;
-    let sources = single_result(
-        &host
-            .turn("coordinator", &id, "call extension_sources {}")
-            .await,
-    );
+    let sources = single_result(&host.turn("coordinator", &id, "call app_sources {}").await);
     assert!(sources.to_string().contains("not_available"), "{sources}");
     let draft = json!({"id": "notes", "files": {
-        "extension.toml": "id = \"notes\"\ntitle = \"Notes\"\napi = 1\n[views.page]\nplace = \"bar\"\n",
+        "app.toml": "id = \"notes\"\ntitle = \"Notes\"\napi = 1\n[views.page]\nplace = \"bar\"\n",
         "main.py": "def other():\n    pass\n"
     }});
     let written = host
-        .turn("coordinator", &id, &format!("call extension_write {draft}"))
+        .turn("coordinator", &id, &format!("call app_write {draft}"))
         .await;
     let said = single_result(&written).to_string();
     assert!(said.contains("main.py has no function"), "{said}");
@@ -6786,19 +6782,18 @@ async fn a_draft_is_written_without_a_question_and_the_home_network_needs_one() 
         .mount(&site)
         .await;
     let origin = site.uri();
-    let look = format!("call extension_look {}", json!({"url": origin}));
+    let look = format!("call app_look {}", json!({"url": origin}));
     let first = host.turn("coordinator", &id, &look).await;
     let refused = single_result(&first);
     assert!(refused.to_string().contains("home network"), "{refused}");
-    let question = format!(
-        "Les essais de l’extension « notes » peuvent-ils joindre {origin} avec vos données ?"
-    );
+    let question =
+        format!("Les essais de l’app « notes » peuvent-ils joindre {origin} avec vos données ?");
     let home = json!({"id": "notes", "origin": origin, "question": question});
     let frames = host
-        .turn("coordinator", &id, &format!("call extension_allow {home}"))
+        .turn("coordinator", &id, &format!("call app_allow {home}"))
         .await;
     let asked = payloads(&frames, "permission.requested")[0].clone();
-    assert_eq!(asked["tool"], "extension_allow");
+    assert_eq!(asked["tool"], "app_allow");
     assert!(payloads(&frames, "tool.post_call").is_empty(), "{frames:?}");
     assert!(site.received_requests().await.unwrap().is_empty());
     let response = host.answer(&id, &asked, "allow_always").await;
@@ -6858,7 +6853,7 @@ async fn a_look_never_acts_and_a_file_is_the_owners() {
     );
     let look = async |args: Value| {
         let frames = host
-            .turn("coordinator", &id, &format!("call extension_look {args}"))
+            .turn("coordinator", &id, &format!("call app_look {args}"))
             .await;
         single_result(&frames).to_string()
     };
@@ -6885,7 +6880,7 @@ async fn a_look_never_acts_and_a_file_is_the_owners() {
     let ask = async |question: &str| {
         let args = json!({"id": "notes", "tool": acts, "question": question});
         let frames = host
-            .turn("coordinator", &id, &format!("call extension_allow {args}"))
+            .turn("coordinator", &id, &format!("call app_allow {args}"))
             .await;
         let asked = payloads(&frames, "permission.requested")[0].clone();
         assert!(asked.to_string().contains(question), "{asked}");
@@ -6899,11 +6894,11 @@ async fn a_look_never_acts_and_a_file_is_the_owners() {
             .await;
         payloads(&rest, "tool.post_call")[0].to_string()
     };
-    let trial = host.dirs.data_dir.join("extension-drafts/notes/trial.json");
+    let trial = host.dirs.data_dir.join("app-drafts/notes/trial.json");
     // A question Bosco would not record is not put to the owner.
     let args = json!({"id": "notes", "tool": acts, "question": "Puis-je lire la météo ?"});
     let frames = host
-        .turn("coordinator", &id, &format!("call extension_allow {args}"))
+        .turn("coordinator", &id, &format!("call app_allow {args}"))
         .await;
     assert!(
         payloads(&frames, "permission.requested").is_empty(),
@@ -6913,7 +6908,7 @@ async fn a_look_never_acts_and_a_file_is_the_owners() {
     assert!(said.contains("nothing is allowed"), "{said}");
     assert!(!trial.exists());
     let question = format!(
-        "L’outil « {} » du serveur searxng peut agir ou modifier à l’extérieur. Si vous approuvez l’extension « notes », elle ne pourra s’en servir que lorsque vous presserez un de ses boutons.",
+        "L’outil « {} » du serveur searxng peut agir ou modifier à l’extérieur. Si vous approuvez l’app « notes », elle ne pourra s’en servir que lorsque vous presserez un de ses boutons.",
         support::SEARCH
     );
     let said = ask(&question).await;
@@ -10105,12 +10100,12 @@ async fn a_saved_always_rule_is_listed_and_withdrawn_at_the_next_call() {
     );
 
     let listed = host.rights().await;
-    // Beside the host's own rules for the extension and settings tools, which he sees and withdraws there too.
+    // Beside the host's own rules for the app and settings tools, which he sees and withdraws there too.
     let rules: Vec<&Value> = listed["rules"]
         .as_array()
         .unwrap()
         .iter()
-        .filter(|rule| !rule["action"].as_str().unwrap().starts_with("extension_"))
+        .filter(|rule| !rule["action"].as_str().unwrap().starts_with("app_"))
         .collect();
     assert_eq!(rules.len(), 1, "{listed}");
     let rule = rules[0];
@@ -10154,7 +10149,7 @@ async fn a_saved_always_rule_is_listed_and_withdrawn_at_the_next_call() {
         .as_array()
         .unwrap()
         .iter()
-        .filter(|rule| !rule["action"].as_str().unwrap().starts_with("extension_"))
+        .filter(|rule| !rule["action"].as_str().unwrap().starts_with("app_"))
         .collect();
     assert!(left.is_empty(), "{left:?}");
     let again = host.turn("coordinator", &id, &said).await;

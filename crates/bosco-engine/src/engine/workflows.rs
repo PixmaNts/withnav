@@ -7,8 +7,8 @@ use bosco_api::web::{
     ClockWake, CronWake, Graph, GraphEdge, GraphNode, KindRef, Outages, OutputDeclaration,
     OwnerDoneWake, Page, SeenSet, WorkflowDefinition, WorkflowDetail, WorkflowItem, WorkflowQuery,
 };
+use bosco_core::app::WORKFLOW_SERVER;
 use bosco_core::display;
-use bosco_core::extension::WORKFLOW_SERVER;
 use bosco_core::time::instant;
 use serde_json::Value;
 
@@ -41,7 +41,7 @@ impl Engine {
     }
 
     /// Why the version in service of the workflow `id` cannot run now: the first of its steps
-    /// whose extension no longer offers the tool it was written for.
+    /// whose app no longer offers the tool it was written for.
     fn unfit_of(&self, id: &str) -> Result<Option<String>, EngineError> {
         let tools = self.tools.read().unwrap_or_else(|e| e.into_inner()).clone();
         let Some(tools) = tools else {
@@ -676,7 +676,7 @@ fn step_sentence(step: &Value) -> String {
             None if step["tool"]["access"].is_string() => {
                 let server = step["tool"]["server"].as_str().unwrap_or_default();
                 format!(
-                    "{} l’extension {} (action {})",
+                    "{} l’app {} (action {})",
                     if step["tool"]["access"] == "write" {
                         "écrit dans"
                     } else {

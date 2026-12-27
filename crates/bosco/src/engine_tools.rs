@@ -1212,7 +1212,7 @@ fn drop_reading(question: &mut Value) {
     }
 }
 
-/// A question without what makes it large: an extension's definition (the owner sees it whole in
+/// A question without what makes it large: an app's definition (the owner sees it whole in
 /// Aujourd'hui) and an oversized request. Its decision (id, state, answer, client, withdrawal,
 /// replacement and version) stays whole.
 fn compact_question(question: &mut Value) {

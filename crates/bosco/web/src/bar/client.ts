@@ -54,7 +54,7 @@ async function readBadges() {
   } catch { /* no badge is better than an invented one; the last ones stay */ }
 }
 
-/** The owner saw these keys of `page`, as shown by this version of its extension. */
+/** The owner saw these keys of `page`, as shown by this version of its app. */
 export async function markSeen(page: string, keys: string[], version: number) {
   openedAt.set(page, ++opened)
   if (state.badges[page]) emit({ badges: { ...state.badges, [page]: 0 } })

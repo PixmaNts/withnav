@@ -136,10 +136,10 @@ describe("a tool step that keeps a text", () => {
   })
 })
 
-describe("the right to use an extension", () => {
-  it("is said by the action and the extension, never by its stored name", () => {
-    expect(toolWords("extension:watch/add")).toBe("l’action add de l’extension watch")
-    expect(toolWords("mcp:extension:watch/add")).toBe("l’action add de l’extension watch")
+describe("the right to use an app", () => {
+  it("is said by the action and the app, never by its stored name", () => {
+    expect(toolWords("app:watch/add")).toBe("l’action add de l’app watch")
+    expect(toolWords("mcp:app:watch/add")).toBe("l’action add de l’app watch")
     expect(toolWords("docs/get")).toBe("docs/get")
   })
 })

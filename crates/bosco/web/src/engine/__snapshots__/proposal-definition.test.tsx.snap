@@ -1595,6 +1595,43 @@ exports[`a change proposal, for every kind of definition > step agent 1`] = `
 ]
 `;
 
+exports[`a change proposal, for every kind of definition > step app 1`] = `
+[
+  "nouveau workflow jardin · version 1",
+  "Une phrase.",
+  "[rightsAdded=true]",
+  "Ajoute : l’action add de l’app watch",
+  "Ce qu’il peut faire",
+  "- Écrit dans l’app watch (action add).",
+  "- Tourne au plus 2 exécutions par jour.",
+  "[runCap=true]",
+  "Autres workflows affectés : aucun",
+  "[proposalDetail=true]",
+  "Le détail exact",
+  "Droits demandés : ajoute mcp:app:watch/add",
+  "[section=proposal-mcp-calls]",
+  "Appels à vos apps demandés",
+  "Au nom de Shopper",
+  "[mcpCall=mcp:app:watch/add]",
+  "App",
+  "watch",
+  "Action",
+  "add : écrit dans ses données",
+  "Étape",
+  "note",
+  "Envoie",
+  "aucun argument",
+  "Garde",
+  "note.ok (boolean)",
+  "‹APP_LIMITS›",
+  "Empreinte de la version : 7c1e90ab",
+  "[action=proposal-accept]",
+  "Activer",
+  "[action=proposal-refuse]",
+  "Écarter",
+]
+`;
+
 exports[`a change proposal, for every kind of definition > step ask choose 1`] = `
 [
   "nouveau workflow jardin · version 1",
@@ -1711,43 +1748,6 @@ exports[`a change proposal, for every kind of definition > step decide 1`] = `
   "[decisionBranches=true]",
   "oui · unsure",
   "‹DECIDE_LIMITS›",
-  "Empreinte de la version : 7c1e90ab",
-  "[action=proposal-accept]",
-  "Activer",
-  "[action=proposal-refuse]",
-  "Écarter",
-]
-`;
-
-exports[`a change proposal, for every kind of definition > step extension 1`] = `
-[
-  "nouveau workflow jardin · version 1",
-  "Une phrase.",
-  "[rightsAdded=true]",
-  "Ajoute : l’action add de l’extension watch",
-  "Ce qu’il peut faire",
-  "- Écrit dans l’extension watch (action add).",
-  "- Tourne au plus 2 exécutions par jour.",
-  "[runCap=true]",
-  "Autres workflows affectés : aucun",
-  "[proposalDetail=true]",
-  "Le détail exact",
-  "Droits demandés : ajoute mcp:extension:watch/add",
-  "[section=proposal-mcp-calls]",
-  "Appels à vos extensions demandés",
-  "Au nom de Shopper",
-  "[mcpCall=mcp:extension:watch/add]",
-  "Extension",
-  "watch",
-  "Action",
-  "add : écrit dans ses données",
-  "Étape",
-  "note",
-  "Envoie",
-  "aucun argument",
-  "Garde",
-  "note.ok (boolean)",
-  "‹EXTENSION_LIMITS›",
   "Empreinte de la version : 7c1e90ab",
   "[action=proposal-accept]",
   "Activer",

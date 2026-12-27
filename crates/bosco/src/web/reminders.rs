@@ -142,7 +142,7 @@ pub(super) async fn acknowledge(
     id: Result<Path<String>, PathRejection>,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Response, Refusal> {
-    // « m12 » is a message of an extension, a bare number a reminder's firing.
+    // « m12 » is a message of an app, a bare number a reminder's firing.
     let Some((message, id)) = id
         .ok()
         .and_then(|Path(id)| {

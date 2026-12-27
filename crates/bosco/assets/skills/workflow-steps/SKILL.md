@@ -138,19 +138,19 @@ For example, **only if** server `catalog` offers `lookup` with this contract, on
 - Keep `inputs` empty. Explain the exact calls and potential effects before proposing. The proposal lists each `mcp:server/tool` right, including tools in branches. Activation does not grant tools to a persona or create permission rules. Unattended calls also require the persona's current grant and a written allow rule. A permission question means refusal, not consent.
 - A refusal sends nothing. A missing or invalid result fails the step even if the server acted. If the outcome is unknown, check what happened with the owner before any new attempt. Never retry with another reference to get past a failure.
 
-## Read or write in one of his extensions
+## Read or write in one of his apps
 
 ```json
-{"id":"before","tool":{"server":"extension:jardin","name":"recent","access":"read",
+{"id":"before","tool":{"server":"app:jardin","name":"recent","access":"read",
   "arguments":{},"result":{"told":{"type":"string"}}}}
 ```
 
-- Only a tool whose manifest says `workflow = "read"` or `"write"`, of an extension he approved; `access` repeats that word, and the proposal says it. `result` names fields of the dictionary the function returns (at most 64 KiB).
+- Only a tool whose manifest says `workflow = "read"` or `"write"`, of an app he approved; `access` repeats that word, and the proposal says it. `result` names fields of the dictionary the function returns (at most 64 KiB).
 - Arguments are scalars: to keep a list, `loop` over it and call once per item.
-- `takes` gives each argument's type as the manifest writes it (`"string"`, `"date?"`, `["a","b"]`): the owner approves that meaning. A version of the extension that changes it stops the step; a new optional input does not.
+- `takes` gives each argument's type as the manifest writes it (`"string"`, `"date?"`, `["a","b"]`): the owner approves that meaning. A version of the app that changes it stops the step; a new optional input does not.
 - No written rule and no grant to the persona: his approval of the workflow is the permission. Nothing leaves Bosco.
 - A write is made once per step and iteration, even across a stop.
-- If the extension changes that tool, the run does not make the call and says why; propose a new version of the workflow.
+- If the app changes that tool, the run does not make the call and says why; propose a new version of the workflow.
 
 ## Keep a tool's answer as text
 

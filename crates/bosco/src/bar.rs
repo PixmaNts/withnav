@@ -11,7 +11,7 @@ use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
 use bosco_api::bar::{Bar, BarItem, BarLook, BarSeen, BarWrite};
-use bosco_core::extension::look;
+use bosco_core::app::look;
 use serde::{Deserialize, Serialize};
 
 use crate::private_file::write_private;
@@ -27,7 +27,7 @@ const LAYOUT_BYTES: usize = 1 << 20;
 const SEEN_BYTES: usize = 8 << 20;
 /// Far more pages and folders than one owner arranges: a bound on what a request may store.
 const ENTRIES: usize = 500;
-/// A page is `<extension>/<view>` or a kept answer's id.
+/// A page is `<app>/<view>` or a kept answer's id.
 const PAGE_CHARS: usize = 120;
 const NAME_CHARS: usize = 40;
 
@@ -273,13 +273,13 @@ pub(crate) fn mark_seen(
     Ok(true)
 }
 
-/// Forgets what was seen of an extension that is gone: one installed later under its name starts
+/// Forgets what was seen of an app that is gone: one installed later under its name starts
 /// with everything new.
-pub(crate) fn forget(data: &Path, extension: &str) -> Result<(), String> {
+pub(crate) fn forget(data: &Path, app: &str) -> Result<(), String> {
     let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
     let mut all = seen(data);
     let before = all.len();
-    let its = format!("{extension}/");
+    let its = format!("{app}/");
     all.retain(|page, _| !page.starts_with(&its));
     if all.len() == before {
         return Ok(());

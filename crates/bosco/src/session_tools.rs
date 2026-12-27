@@ -53,7 +53,7 @@ impl SessionTools {
     }
 
     /// The tools Bosco alone holds: reading and proposing what the host is made of, entrusting
-    /// work and, where the owner is, writing extensions.
+    /// work and, where the owner is, writing apps.
     fn install_boscos(&self, session: &StartedSession, actor: &mut AgentActor) {
         let (host, engine) = (&self.host, &self.engine);
         crate::introspection::install(host, session, actor);
@@ -70,7 +70,7 @@ impl SessionTools {
         // Where the owner is not, nobody answers a question nor a question.
         if owner && let Some(core) = host.get().and_then(std::sync::Weak::upgrade) {
             let conversation = session.id.to_string();
-            crate::extensions::install(&core.extensions, &conversation, actor);
+            crate::apps::install(&core.apps, &conversation, actor);
         }
     }
 }

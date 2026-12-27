@@ -1,6 +1,6 @@
 import { HttpError, type SessionClient } from "@withnav/chat"
 import { noteRefusal } from "./origin-refused-store"
-import { questionsChanged } from "../extensions/client"
+import { questionsChanged } from "../apps/client"
 
 // The Conversation tab's transport: the owner's conversations with one persona on the engine host
 // (crates/bosco/src/web/conversations.rs, under /api/v1/personas/{persona}/), read and changed with the paired cookie

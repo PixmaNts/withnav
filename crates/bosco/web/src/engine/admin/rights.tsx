@@ -258,10 +258,10 @@ export function RightsScreen({ onSignedOut, notify }: { onSignedOut: () => void;
             </section>
           )}
           <h2 className="m-0 font-heading text-lead font-semibold">Boutons qui envoient sans demander</h2>
-          {rights.extensions.length === 0 && <p className="m-0 text-muted-foreground">Aucun : chaque bouton qui agit à l’extérieur vous demande avant d’envoyer.</p>}
-          {rights.extensions.length > 0 && (
+          {rights.apps.length === 0 && <p className="m-0 text-muted-foreground">Aucun : chaque bouton qui agit à l’extérieur vous demande avant d’envoyer.</p>}
+          {rights.apps.length > 0 && (
             <ul className="m-0 flex list-none flex-col divide-y rounded-xl border bg-card p-0">
-              {rights.extensions.map((item) => {
+              {rights.apps.map((item) => {
                 const id = `waiver-${item.id}`
                 return (
                   <Right key={id} {...controls(id)} confirm={() => void run(() => withdrawWaiver(item.id),

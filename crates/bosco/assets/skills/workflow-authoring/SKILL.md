@@ -116,17 +116,17 @@ subscription); load `workflow-triggers` before writing a `clock.once@1`, `clock.
 When he wants something on a schedule that someone must think about (choose, compare, not repeat, put in context), do not propose fixed sources summarised: propose three things, in this order, each approved by him before the next.
 
 1. **A persona** for the judgement (`persona_propose`), with the tools it needs.
-2. **An extension** to keep and show (skill `extension-authoring`): a table, a page by day, a `workflow = "read"` tool giving what was already told (and the sources being followed), a `workflow = "write"` tool keeping one item.
+2. **An app** to keep and show (skill `app-authoring`): a table, a page by day, a `workflow = "read"` tool giving what was already told (and the sources being followed), a `workflow = "write"` tool keeping one item.
 3. **This workflow**, on `clock.cron@1`, as that persona.
 
-Example, a weekly gardening page (extension `jardin`, persona `jardinier`): read what was said, let the persona decide, keep each item.
+Example, a weekly gardening page (app `jardin`, persona `jardinier`): read what was said, let the persona decide, keep each item.
 
 ```json
 {"lang": 1, "kind": "workflow", "id": "conseils-jardin", "persona": "jardinier", "mode": "queued",
  "sensitivity": "private", "inputs": [], "subscribe": [{"event": "clock.cron@1", "expression": "0 7 * * 0", "timezone": "Europe/Paris", "catch_up": "once"}],
  "limits": {"allowance_s": 600}, "outputs": {"ok": {"type": "boolean"}},
  "steps": [
-  {"id": "before", "tool": {"server": "extension:jardin", "name": "recent", "access": "read",
+  {"id": "before", "tool": {"server": "app:jardin", "name": "recent", "access": "read",
     "arguments": {}, "result": {"told": {"type": "string"}, "sources": {"type": "string"}}}},
   {"id": "think", "agent": {
     "goal": "Choose up to three gardening tasks for this week. Search the web, read pages among the sources or better ones. Say nothing already in `told`. For each, say why now, and the address you read. Nothing new is a good answer: an empty list. Answer only with the object.",
@@ -136,15 +136,15 @@ Example, a weekly gardening page (extension `jardin`, persona `jardinier`): read
       "properties": {"title": {"type": "string"}, "why": {"type": "string"}, "source": {"type": "string"}},
       "required": ["title", "why", "source"]}}}, "required": ["tasks"]}}},
   {"id": "each", "loop": {"over": "think.result.tasks", "max": 3, "as": "task", "do": [
-    {"id": "keep", "tool": {"server": "extension:jardin", "name": "keep", "access": "write",
+    {"id": "keep", "tool": {"server": "app:jardin", "name": "keep", "access": "write",
       "arguments": {"title": "task.title", "why": "task.why", "source": "task.source"},
       "takes": {"title": "string", "why": "text", "source": "string"},
       "result": {"count": {"type": "integer"}}}}]}},
   {"id": "end", "output": {"ok": "True"}}]}
 ```
 
-- **No repeats**: the extension says what it told; the persona receives it. The extension also refuses a title it already holds.
-- **Sources that move**: the persona names what it read; the extension keeps the list and gives it back.
+- **No repeats**: the app says what it told; the persona receives it. The app also refuses a title it already holds.
+- **Sources that move**: the persona names what it read; the app keeps the list and gives it back.
 - **Search and context**: list in `tools` the MCP tools the persona searches and remembers with (a web search, his memory). When the work needs his context (what concerns him, his projects, his tastes), the persona gets the memory tools you hold yourself and the step lists them (add them to `tools` above as `mcp:<server>/<tool>`; add none if you hold none): say so with the proposal. It calls them as many times as `max_turns` allows; a fixed query before the step is not research. A tool that does not answer is told to it and the run goes on; after a call of a tool that may act gets no answer, the same call is refused for the rest of the step. With `fetch` listed it chooses and changes its own sources.
 - **Room**: a research on a reasoning model takes minutes: `max_turns` 30, `max_output_tokens` 12000, `timeout_s` 900, not less. End the goal with « Answer only with the object."
 - **Try it now**: once approved he presses « Lancer maintenant » on its page, or you call `workflow_start`; never do its work yourself.

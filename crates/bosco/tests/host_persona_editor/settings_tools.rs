@@ -447,10 +447,7 @@ async fn outside_text_never_leads_to_a_proposal_and_only_the_coordinator_may_hol
         draft.contains("Only when the owner himself asks"),
         "{draft}"
     );
-    assert!(
-        draft.contains("page, a mail, a file or an extension"),
-        "{draft}"
-    );
+    assert!(draft.contains("page, a mail, a file or an app"), "{draft}");
     let (system, ..) = request_parts(&requests[0]);
     assert!(
         system.contains("ne proposez un changement de réglage que si le propriétaire"),

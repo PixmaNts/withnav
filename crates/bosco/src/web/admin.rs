@@ -295,21 +295,21 @@ pub(crate) fn secret_users(
             Err(why) => users.push(unreadable("telegram.json", &why)),
         }
     }
-    let known = match engine.known_extensions() {
+    let known = match engine.known_apps() {
         Ok(known) => known,
         Err(why) => {
-            users.push(unreadable("la liste des extensions", &why));
+            users.push(unreadable("la liste des apps", &why));
             Vec::new()
         }
     };
     for known in known {
-        let what = format!("l’extension « {} »", known.title);
-        match engine.active_extension(&known.id) {
+        let what = format!("l’app « {} »", known.title);
+        match engine.active_app(&known.id) {
             Ok(None) => {}
-            Ok(Some(active)) => match bosco_core::extension::read(&active.id, &active.files) {
+            Ok(Some(active)) => match bosco_core::app::read(&active.id, &active.files) {
                 Ok(manifest) => {
                     if manifest.reach.headers.iter().any(|h| h.secret == name) {
-                        users.push(user("extension", known.title));
+                        users.push(user("app", known.title));
                     }
                 }
                 Err(faults) => users.push(unreadable(&what, &faults.join("; "))),

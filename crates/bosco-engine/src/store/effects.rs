@@ -247,7 +247,7 @@ impl Store {
                 return Ok(Ok(Err(DispatchRefusal::PersonaPaused)));
             }
             // A call that may be made again, whose run died before its answer was recorded: recovery
-            // made it an intent. A read changes nothing; an extension's write is kept once under
+            // made it an intent. A read changes nothing; an app's write is kept once under
             // this effect's name, in the transaction of what it wrote.
             let repeated = dispatch.class.may_be_made_again()
                 && tx.execute(

@@ -20,9 +20,9 @@ requests land in `develop`.
   missed while the machine was off can give two backups that day. A failed one is tried again every
   hour, the free space is no longer measured before a backup, and nightly backups made before this
   version are no longer counted by the rotation.
-- Bosco: a backup made by an earlier version is not restored by this one, and shows as incomplete
-  in the page. A restore copies the backup as it is: file checksums are no longer kept or checked.
-  Links are named once a backup is written, no longer before.
+- Bosco: a backup made by an earlier version is not restored by this one, and the page says another
+  version made it. A restore copies the backup and refuses one with bytes missing: file checksums
+  are no longer kept or checked. Links are named once a backup is written, no longer before.
 - Bosco: the update page no longer recognises a unit that starts a fixed binary path instead of
   `bin/current` (run `bosco install-service --force` once if yours does). A failed release stays
   under `bin/` and is replaced by the next install of that version.

@@ -208,6 +208,48 @@ fn restore_refuses_a_non_empty_home_and_accepts_an_empty_one() {
     );
 }
 
+// Given a backup copied by hand to another disk and cut off: a file is missing
+// When it is restored
+// Then the restore says it is incomplete and leaves no home
+#[test]
+fn restore_refuses_a_backup_copied_in_part() {
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("source");
+    write_file(&source.join("config/models.json"), b"{}", 0o644);
+    write_file(&source.join("personas/ops/notes.md"), b"notes", 0o600);
+    let backup_dir = root.path().join("backup");
+    assert!(backup(&source, &backup_dir).status.success());
+    std::fs::remove_file(backup_dir.join("personas/ops/notes.md")).unwrap();
+
+    let home = root.path().join("fresh-home");
+    let output = restore(&backup_dir, &home);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("the backup is incomplete"), "{stderr}");
+    assert!(!home.exists());
+}
+
+// Given a backup whose manifest another version of Bosco wrote
+// When it is restored
+// Then the restore says so
+#[test]
+fn restore_says_a_backup_is_of_another_version() {
+    let root = tempfile::tempdir().unwrap();
+    let backup_dir = root.path().join("backup");
+    write_file(
+        &backup_dir.join("manifest.json"),
+        br#"{"assistant_version":"0.14.0"}"#,
+        0o600,
+    );
+    let output = restore(&backup_dir, &root.path().join("fresh-home"));
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("another version of Bosco (0.14.0)"),
+        "{stderr}"
+    );
+}
+
 #[test]
 fn restore_refuses_a_backup_of_another_schema() {
     let root = tempfile::tempdir().unwrap();

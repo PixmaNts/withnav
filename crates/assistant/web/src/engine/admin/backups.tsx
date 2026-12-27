@@ -242,7 +242,7 @@ export function BackupList({ onSignedOut, onDirty, onSaved }: {
                   <p className="m-0 [overflow-wrap:anywhere]">
                     {backup.created_at ? momentFr(backup.created_at) : "Date inconnue"}, {sizeLabel(backup.size_bytes)}
                     {backup.automatic && ", automatique"}
-                    {!backup.complete && " : incomplète, ne peut pas être restaurée"}
+                    {!backup.complete && (backup.other_version ? " : faite par une autre version, ne se restaure qu’avec elle" : " : incomplète, ne peut pas être restaurée")}
                     <span className="block font-mono text-meta text-muted-foreground">{backup.name}</span>
                   </p>
                   <LeftOut entries={backup.not_included} when="made" />

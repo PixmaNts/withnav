@@ -18,8 +18,9 @@ outside `engine.db`, so a copy of that file alone does not bring an assistant ba
   makes it at its next start, once. Several nights missed make one backup: it holds the same data.
 - **Failure.** Tried again an hour later. The manifest is written last: a folder without one is a
   cut-off attempt, removed by the next one.
-- **Rotation.** After a success, the automatic backups (their name says so) beyond the number kept
-  are deleted, the most recent ones staying and never the one just made. The settings are read again
+- **Rotation.** After a success, the automatic backups beyond the number kept are deleted, the
+  most recent ones staying and never the one just made; a folder the owner renamed is no longer
+  one. The settings are read again
   at that moment; turned off meanwhile, nothing is deleted.
 - **State** (`data/automatic-backups.json`): the last success and the last failure, readable by
   health without the host, and left out of backups, since it describes a folder a restored home does

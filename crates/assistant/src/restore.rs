@@ -18,7 +18,7 @@ use withnav_harness::permission::store::PermissionStore;
 use withnav_harness::session::store::HistoryStore;
 use withnav_harness::tools::path_key;
 
-use crate::backup::{MANIFEST_FILE, Manifest, copy_file, set_dir_mode};
+use crate::backup::{MANIFEST_FILE, Manifest, copy_file, set_dir_mode, written_by};
 use crate::dirs::{AssistantDirs, create_private};
 
 /// What `bosco restore <dir> --home <new home>` restored.
@@ -68,14 +68,22 @@ fn fill(
 ) -> anyhow::Result<(usize, (usize, usize))> {
     // Marked first: a home that holds restored data is never without its mark.
     crate::restored::mark(&home.join("data"), &manifest.created_at)?;
-    let mut files = 0;
+    let mut copied = Copied::default();
     for tree in ["config", "data", "personas"] {
-        files += copy_tree(&backup_dir.join(tree), &home.join(tree))?;
+        copy_tree(&backup_dir.join(tree), &home.join(tree), &mut copied)?;
+    }
+    // A backup copied by hand to another disk may have been cut off.
+    if copied.bytes < manifest.bytes {
+        bail!(
+            "the backup is incomplete: {} of its {} bytes are there",
+            copied.bytes,
+            manifest.bytes
+        );
     }
     drop_folder_overrides(&home.join("config").join(crate::dirs::SETTINGS_FILE))?;
     crate::restored::sign_browsers_out(&home.join("data/browser.db"))?;
     move_conversations(home, manifest)?;
-    Ok((files, rewrite_project_rules(home, manifest)?))
+    Ok((copied.files, rewrite_project_rules(home, manifest)?))
 }
 
 /// The manifest of a complete backup this binary reads.
@@ -83,8 +91,19 @@ fn read_manifest(backup_dir: &Path) -> anyhow::Result<Manifest> {
     let path = backup_dir.join(MANIFEST_FILE);
     let bytes =
         fs::read(&path).with_context(|| format!("read backup manifest {}", path.display()))?;
-    let manifest: Manifest = serde_json::from_slice(&bytes)
-        .with_context(|| format!("parse backup manifest {}", path.display()))?;
+    let manifest: Manifest = match serde_json::from_slice(&bytes) {
+        Ok(manifest) => manifest,
+        Err(error) => match written_by(&bytes) {
+            Some(version) => bail!(
+                "this backup was made by another version of Bosco ({version}): restore it with \
+                 the one that wrote it"
+            ),
+            None => {
+                return Err(error)
+                    .with_context(|| format!("parse backup manifest {}", path.display()));
+            }
+        },
+    };
     let read = assistant_engine::SCHEMA_VERSION;
     if let Some(version) = manifest.engine_schema_version
         && version != read
@@ -98,28 +117,33 @@ fn read_manifest(backup_dir: &Path) -> anyhow::Result<Manifest> {
     Ok(manifest)
 }
 
-/// Copies the files of the tree `source`, when there is one, and returns how many; a link put in
-/// the backup by hand is not followed.
-fn copy_tree(source: &Path, destination: &Path) -> anyhow::Result<usize> {
+#[derive(Default)]
+struct Copied {
+    files: usize,
+    bytes: u64,
+}
+
+/// Copies the files of the tree `source`, when there is one; a link put in the backup by hand is
+/// not followed.
+fn copy_tree(source: &Path, destination: &Path, copied: &mut Copied) -> anyhow::Result<()> {
     let read = || format!("read backup directory {}", source.display());
     let entries = match fs::read_dir(source) {
         Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error).with_context(read),
     };
-    let mut files = 0;
     for entry in entries {
         let entry = entry.with_context(read)?;
         let destination = destination.join(entry.file_name());
         let kind = entry.file_type().with_context(read)?;
         if kind.is_dir() {
-            files += copy_tree(&entry.path(), &destination)?;
+            copy_tree(&entry.path(), &destination, copied)?;
         } else if kind.is_file() {
-            copy_file(&entry.path(), &destination)?;
-            files += 1;
+            copied.bytes += copy_file(&entry.path(), &destination)?;
+            copied.files += 1;
         }
     }
-    Ok(files)
+    Ok(())
 }
 
 /// The unfinished runs of the restored home; 0 without an engine database or its run table.

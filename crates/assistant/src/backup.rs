@@ -45,7 +45,7 @@ pub(crate) struct Manifest {
     pub(crate) persona_roots: String,
     pub(crate) not_included: Vec<NotIncluded>,
     /// The bytes of the copied files.
-    bytes: u64,
+    pub(crate) bytes: u64,
 }
 
 /// Writes a backup of `dirs` into `target`, which must not exist yet.
@@ -95,6 +95,9 @@ fn backup_at(
 const PAGE_PREFIX: &str = "backup-";
 /// The prefix of those the host writes on its own, among the page's.
 const AUTO_PREFIX: &str = "backup-auto-";
+/// The length of the name Bosco gives one: the prefix, date, time and six characters. Renamed, to
+/// be kept, a backup is the owner's and is never deleted.
+const AUTO_NAME_LEN: usize = 34;
 
 /// Where the backups asked from the owner's page go: `<home>/backups` in a `--home` layout,
 /// else `<data directory>-backups` beside the data. Never inside a folder a backup copies.
@@ -118,6 +121,8 @@ pub struct PageBackup {
     pub created_at: Option<String>,
     pub size_bytes: u64,
     pub complete: bool,
+    /// Its manifest is whole and this version cannot read it.
+    pub other_version: bool,
     /// Written by the host on its own, or what such a backup left when it was cut off.
     pub automatic: bool,
     pub not_included: Vec<NotIncluded>,
@@ -132,14 +137,20 @@ pub enum PageBackupError {
     Failed(#[from] anyhow::Error),
 }
 
-fn page_entry(directory: PathBuf, name: String) -> io::Result<PageBackup> {
-    let manifest = fs::read(directory.join(MANIFEST_FILE))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Manifest>(&bytes).ok());
-    Ok(PageBackup {
-        automatic: name.starts_with(AUTO_PREFIX),
+/// The version that wrote a whole manifest, whatever else this one reads in it.
+pub(crate) fn written_by(manifest: &[u8]) -> Option<String> {
+    let manifest: serde_json::Value = serde_json::from_slice(manifest).ok()?;
+    manifest["assistant_version"].as_str().map(str::to_owned)
+}
+
+fn page_entry(directory: PathBuf, name: String) -> PageBackup {
+    let bytes = fs::read(directory.join(MANIFEST_FILE)).unwrap_or_default();
+    let manifest = serde_json::from_slice::<Manifest>(&bytes).ok();
+    PageBackup {
+        automatic: name.starts_with(AUTO_PREFIX) && name.len() == AUTO_NAME_LEN,
         size_bytes: manifest.as_ref().map_or(0, |manifest| manifest.bytes),
         complete: manifest.is_some(),
+        other_version: manifest.is_none() && written_by(&bytes).is_some(),
         not_included: manifest
             .as_ref()
             .map(|manifest| manifest.not_included.clone())
@@ -147,7 +158,7 @@ fn page_entry(directory: PathBuf, name: String) -> io::Result<PageBackup> {
         created_at: manifest.map(|manifest| manifest.created_at),
         directory,
         name,
-    })
+    }
 }
 
 /// The name of a backup of the page: its prefix, then letters, digits and dashes, so it can
@@ -191,7 +202,7 @@ pub fn list_page_backups(dirs: &AssistantDirs) -> Result<Vec<PageBackup>, PageBa
             continue;
         };
         if page_name(&name) && entry.file_type().context("inspecting a backup")?.is_dir() {
-            backups.push(page_entry(entry.path(), name).context("reading a backup")?);
+            backups.push(page_entry(entry.path(), name));
         }
     }
     // By the date and time in the name, whoever wrote it.
@@ -263,7 +274,7 @@ fn write_page_backup(
     );
     let directory = folder.join(&name);
     backup_at(dirs, &directory, now)?;
-    Ok(page_entry(directory, name).context("reading the backup back")?)
+    Ok(page_entry(directory, name))
 }
 
 /// Deletes the page's backup `name`; `false` when there is none of that name. The manifest goes
@@ -583,7 +594,7 @@ fn has_sqlite_header(path: &Path) -> anyhow::Result<bool> {
 
 /// The copy is private, and keeps only the owner's right to run it: a persona's scripts must
 /// still run once restored.
-pub(crate) fn copy_file(source: &Path, destination: &Path) -> anyhow::Result<()> {
+pub(crate) fn copy_file(source: &Path, destination: &Path) -> anyhow::Result<u64> {
     ensure_parent(destination)?;
     let mut input = File::open(source).with_context(|| format!("open {}", source.display()))?;
     let mut options = OpenOptions::new();
@@ -599,11 +610,11 @@ pub(crate) fn copy_file(source: &Path, destination: &Path) -> anyhow::Result<()>
     let mut output = options
         .open(destination)
         .with_context(|| format!("create {}", destination.display()))?;
-    io::copy(&mut input, &mut output)
+    let copied = io::copy(&mut input, &mut output)
         .with_context(|| format!("copy {} to {}", source.display(), destination.display()))?;
     output.sync_all()?;
     set_file_mode(destination, mode)?;
-    Ok(())
+    Ok(copied)
 }
 
 fn copy_sqlite(source: &Path, destination: &Path) -> anyhow::Result<()> {

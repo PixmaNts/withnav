@@ -8,7 +8,7 @@ type Reply = { status: number; body?: unknown }
 let calls: Call[] = []
 
 const ENTRY = {
-  name: "backup-20261222-101500-AB12CD", created_at: "2026-12-22T10:15:00Z", size_bytes: 3_500_000, complete: true, automatic: false, not_included: [] as { kind: string; path: string }[],
+  name: "backup-20261222-101500-AB12CD", created_at: "2026-12-22T10:15:00Z", size_bytes: 3_500_000, complete: true, other_version: false, automatic: false, not_included: [] as { kind: string; path: string }[],
   restore_command: "bosco --home NOUVEAU_DOSSIER restore '/home/x/backups/backup-20261222-101500-AB12CD'",
 }
 const AUTOMATIC = {
@@ -119,6 +119,17 @@ describe("backups", () => {
     await open()
     click(/Sauvegarder maintenant/)
     expect((await screen.findByRole("alert")).textContent).toMatch(said)
+  })
+
+  it("tells a backup of another version from one that was cut off", async () => {
+    const older = { ...ENTRY, name: "backup-20261201-101500-AB12CE", created_at: null, complete: false, other_version: true }
+    const cut = { ...older, name: "backup-20261201-101500-AB12CF", other_version: false }
+    serve(() => ({ ...LISTED, backups: [older, cut] }))
+    await open()
+    const said = (name: string) => document.querySelector(`[data-backup="${name}"] p`)!.textContent
+    expect(said(older.name)).toContain("faite par une autre version")
+    expect(said(older.name)).not.toContain("incomplète")
+    expect(said(cut.name)).toContain("incomplète")
   })
 
   it("says the copies are on the same disk, names the folder to copy elsewhere, and gives the space used", async () => {

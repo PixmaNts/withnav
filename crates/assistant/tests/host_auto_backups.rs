@@ -243,6 +243,22 @@ async fn one_backup_a_night_is_written_by_default_and_seven_are_kept() {
     assistant::restore::restore(&home.backups().join(&names[6]), &restored).unwrap();
 }
 
+// Given an automatic backup the owner renamed to keep it, with one automatic backup kept at most
+// When the following nights pass
+// Then it stays
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_renamed_automatic_backup_is_the_owners() {
+    let home = Home::new("2026-12-01T02:00:00Z").await;
+    home.save(true, "03:00", 1).await;
+    home.look("2026-12-01T02:00:00Z").await;
+    let kept = home.backups().join(format!("{}-garde", home.names()[0]));
+    std::fs::rename(home.backups().join(&home.names()[0]), &kept).unwrap();
+    home.look("2026-12-02T02:00:00Z").await;
+    home.look("2026-12-03T02:00:00Z").await;
+    assert!(kept.join("manifest.json").is_file());
+    assert_eq!(home.names().len(), 2, "{:?}", home.names());
+}
+
 // Given a host that was off at 03:00
 // When it starts at 10:00, then is stopped and started again the same day
 // Then the missed backup is made at the first look and not made again that day
@@ -379,7 +395,7 @@ async fn a_refusal_is_a_failure_with_its_reason() {
 // Given what an attempt cut off by a stop left, a folder without its manifest, and a backup whose
 //   manifest another version wrote
 // When the next backup is made
-// Then the first folder is removed and the second is kept
+// Then the first folder is removed, and the second is kept and listed as of another version
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_backup_cut_off_is_removed_by_the_next_one() {
     let home = Home::new("2026-12-01T02:00:00Z").await;
@@ -387,10 +403,21 @@ async fn a_backup_cut_off_is_removed_by_the_next_one() {
     std::fs::create_dir_all(remains.join("config")).unwrap();
     let older = home.backups().join("backup-auto-20261129-020000-ABCDEF");
     std::fs::create_dir(&older).unwrap();
-    std::fs::write(older.join("manifest.json"), "{}").unwrap();
+    std::fs::write(
+        older.join("manifest.json"),
+        r#"{"assistant_version":"0.14.0"}"#,
+    )
+    .unwrap();
     home.look("2026-12-01T02:00:00Z").await;
     assert!(!remains.exists() && older.exists());
     assert_eq!(home.names().len(), 2);
+    let listed = home.listed().await;
+    let oldest = &listed["backups"].as_array().unwrap()[1];
+    assert_eq!(
+        (&oldest["complete"], &oldest["other_version"]),
+        (&json!(false), &json!(true)),
+        "{listed}"
+    );
 }
 
 // Given nights when the clocks change in the owner's zone

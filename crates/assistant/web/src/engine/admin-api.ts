@@ -1183,7 +1183,7 @@ export async function createWebhookSource(workflow: string, generation: number |
 }
 
 export type NotIncluded = { kind: string; path: string }
-export type AdminBackup = { not_included: NotIncluded[]; name: string; automatic: boolean; created_at: string | null; size_bytes: number; complete: boolean; restore_command: string }
+export type AdminBackup = { not_included: NotIncluded[]; name: string; automatic: boolean; created_at: string | null; size_bytes: number; complete: boolean; other_version: boolean; restore_command: string }
 export type AdminBackups = {
   directory: string
   vault_key_file: string | null

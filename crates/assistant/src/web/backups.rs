@@ -48,6 +48,7 @@ fn wire(backup: PageBackup) -> AdminBackup {
         created_at: backup.created_at,
         size_bytes: backup.size_bytes,
         complete: backup.complete,
+        other_version: backup.other_version,
         not_included: backup.not_included,
     }
 }

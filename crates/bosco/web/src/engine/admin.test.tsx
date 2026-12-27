@@ -37,12 +37,12 @@ const STATE = {
     { id: "omniroute", label: "OmniRoute du homelab", base_url: "https://omniroute.example/v1", api_key_env: "ASSISTANT_OMNIROUTE_KEY", header_names: ["X-Title"], connect_timeout_ms: 5000, request_timeout_ms: 600000, catalog_format: "omniroute", enabled: true, credential: "stored", models: 1 },
   ],
   models: [
-    { alias: "omniroute/combo/deepseek-v4-flash", provider: "omniroute", model: "combo/deepseek-v4-flash", api: "chat", context_window: 1000000, max_output_tokens: 128000, max_message_tokens: 4000, supports_tools: true, supports_parallel_tool_calls: false, thinking: "medium", reasoning_history: "omit", variants: { high: { reasoning_effort: "high" } }, default_variant: "high", enabled: true, provider_enabled: true, used_by: ["agents.assistant"] },
+    { alias: "omniroute/combo/deepseek-v4-flash", provider: "omniroute", model: "combo/deepseek-v4-flash", api: "chat", context_window: 1000000, max_output_tokens: 128000, max_message_tokens: 4000, supports_tools: true, supports_parallel_tool_calls: false, thinking: "medium", reasoning_history: "omit", variants: { high: { reasoning_effort: "high" } }, default_variant: "high", enabled: true, provider_enabled: true, used_by: ["agents.bosco"] },
     { alias: "omniroute/openrouter/typesafe/jev-1.14", provider: "omniroute", model: "openrouter/typesafe/jev-1.14", api: "systemone", supports_tools: false, variants: {}, enabled: true, provider_enabled: true, used_by: ["layers.instinct"] },
   ],
-  agents: [{ role: "assistant", model: "omniroute/combo/deepseek-v4-flash", variant: "high" }],
+  agents: [{ role: "bosco", model: "omniroute/combo/deepseek-v4-flash", variant: "high" }],
   layers: [{ role: "instinct", model: "omniroute/openrouter/typesafe/jev-1.14" }],
-  default_agent: "assistant",
+  default_agent: "bosco",
   last_change: { revision: 7, at: "2026-12-16T09:00:00Z", actor: "owner" },
   files_in_sync: true,
 }
@@ -258,7 +258,7 @@ describe("Fournisseurs", () => {
     expect(first.supports_parallel_tool_calls).toBe(false)
     expect(first.thinking).toBe("medium")
     expect(first.reasoning_history).toBe("omit")
-    expect(write.headers["x-assistant-request"]).toBe("1")
+    expect(write.headers["x-bosco-request"]).toBe("1")
     await waitFor(() => expect(toast().textContent).toMatch(/Enregistré/))
     expect(screen.queryByRole("button", { name: SAVE_CATALOGUE })).toBeNull()
   })
@@ -424,14 +424,14 @@ describe("Fournisseurs", () => {
 
   describe("removing a connection", () => {
     it("is refused while a role, persona or workflow names one of its models, and says which", async () => {
-      serve((call) => (call.path === "/api/v1/admin" ? { status: 200, body: { ...STATE, models: STATE.models.map((model, at) => ({ ...model, used_by: at === 0 ? ["agents.assistant", "persona coordinator", "workflow classer-factures"] : [] })) } } : undefined))
+      serve((call) => (call.path === "/api/v1/admin" ? { status: 200, body: { ...STATE, models: STATE.models.map((model, at) => ({ ...model, used_by: at === 0 ? ["agents.bosco", "persona coordinator", "workflow classer-factures"] : [] })) } } : undefined))
       render(<Admin onSignedOut={signedOut} />)
       await screen.findByText("OmniRoute du homelab")
       editProvider()
       fireEvent.click(screen.getByRole("button", { name: /Retirer ce fournisseur/ }))
       const blocked = within(document.querySelector("[data-section=provider-in-use]") as HTMLElement)
       expect(blocked.getByText(/ne peut pas être retiré/)).toBeTruthy()
-      expect(blocked.getByText(/rôle Assistant \(défaut\), .*coordinator, .*classer-factures/)).toBeTruthy()
+      expect(blocked.getByText(/rôle Bosco \(défaut\), .*coordinator, .*classer-factures/)).toBeTruthy()
       expect(screen.queryByRole("button", { name: /Confirmer le retrait/ })).toBeNull()
       // Nothing was drafted: no save bar.
       expect(screen.queryByRole("button", { name: SAVE_CATALOGUE })).toBeNull()
@@ -570,7 +570,7 @@ describe("Modèles", () => {
     const flash = within(row(FLASH))
     expect(flash.getByText("combo/deepseek-v4-flash")).toBeTruthy()
     expect(flash.getByText("OmniRoute du homelab · Chat · high")).toBeTruthy()
-    expect(flash.getByText("rôle Assistant (défaut)")).toBeTruthy()
+    expect(flash.getByText("rôle Bosco (défaut)")).toBeTruthy()
     expect(within(row(JEV)).getByText("OmniRoute du homelab · Décision")).toBeTruthy()
     expect(flash.getByRole("switch", { name: `Modèle ${FLASH} activé` }).getAttribute("aria-checked")).toBe("true")
   })
@@ -594,7 +594,7 @@ describe("Modèles", () => {
 
   it("opens a detail with the alias, the API kind, the variant, the capabilities and who uses the model, with links", async () => {
     serve((call) => (call.path === "/api/v1/admin"
-      ? { status: 200, body: { ...STATE, models: [{ ...STATE.models[0], used_by: ["agents.assistant", "persona coordinator", "workflow classer-factures"] }, STATE.models[1]] } }
+      ? { status: 200, body: { ...STATE, models: [{ ...STATE.models[0], used_by: ["agents.bosco", "persona coordinator", "workflow classer-factures"] }, STATE.models[1]] } }
       : undefined))
     render(<Admin onSignedOut={signedOut} />)
     await screen.findByText("OmniRoute du homelab")
@@ -609,7 +609,7 @@ describe("Modèles", () => {
     const users = within(document.querySelector("[data-section=model-used-by]") as HTMLElement)
     expect(users.getByRole("link", { name: "coordinator" }).getAttribute("href")).toBe("#personas/coordinator")
     expect(users.getByRole("link", { name: "classer-factures" }).getAttribute("href")).toBe("#workflows/classer-factures")
-    fireEvent.click(users.getByRole("button", { name: "rôle Assistant (défaut)" }))
+    fireEvent.click(users.getByRole("button", { name: "rôle Bosco (défaut)" }))
     expect(screen.getByRole("heading", { level: 1, name: "Rôles" })).toBeTruthy()
   })
 
@@ -619,7 +619,7 @@ describe("Modèles", () => {
     await screen.findByText("OmniRoute du homelab")
     nav("Modèles")
     fireEvent.click(within(row(FLASH)).getByRole("switch", { name: `Modèle ${FLASH} activé` }))
-    expect(toast().textContent).toContain(`${FLASH} est utilisé par rôle Assistant (défaut) : réattribuez ces usages avant de le désactiver.`)
+    expect(toast().textContent).toContain(`${FLASH} est utilisé par rôle Bosco (défaut) : réattribuez ces usages avant de le désactiver.`)
     expect(within(row(FLASH)).getByRole("switch", { name: `Modèle ${FLASH} activé` }).getAttribute("aria-checked")).toBe("true")
     expect(screen.queryByRole("button", { name: SAVE_CATALOGUE })).toBeNull()
   })
@@ -711,7 +711,7 @@ describe("Rôles", () => {
     await open()
     for (const group of ["Conversation", "Décision", "Code", "Arrière-plan"]) expect(screen.getByRole("heading", { level: 2, name: group })).toBeTruthy()
     expect(screen.getByText(/n’est jamais un modèle de conversation/)).toBeTruthy()
-    expect(screen.getByText("Assistant (défaut)")).toBeTruthy()
+    expect(screen.getByText("Bosco (défaut)")).toBeTruthy()
     // The layer offers only enabled catalogue aliases that speak its API (systemone for Décision),
     // so it never names something absent or a model the engine would refuse.
     const layer = screen.getByLabelText("Modèle de la couche Décision") as HTMLSelectElement
@@ -748,7 +748,7 @@ describe("Rôles", () => {
     await waitFor(() => expect(assignmentWrites()).toHaveLength(1))
     expect(Object.keys(documentOf().layers)).toEqual(["metacognition"])
     expect(documentOf().layers.metacognition.model).toBe("omniroute/combo/deepseek-v4-flash")
-    expect(documentOf().agents.assistant).toMatchObject({ model: "omniroute/combo/deepseek-v4-flash", variant: "high" })
+    expect(documentOf().agents.bosco).toMatchObject({ model: "omniroute/combo/deepseek-v4-flash", variant: "high" })
   })
 
   it("adds an agent role with a model and an optional variant, and removes one", async () => {
@@ -760,16 +760,16 @@ describe("Rôles", () => {
     saveRoles()
     await waitFor(() => expect(assignmentWrites()).toHaveLength(1))
     expect(documentOf().agents).toEqual({
-      assistant: { model: "omniroute/combo/deepseek-v4-flash", variant: "high" },
+      bosco: { model: "omniroute/combo/deepseek-v4-flash", variant: "high" },
       researcher: { model: "omniroute/combo/deepseek-v4-flash", variant: "high" },
     })
   })
 
   it("refuses a role that already exists, next to the field, and states the real priority order", async () => {
     await open()
-    fireEvent.change(screen.getByLabelText("Nom du nouveau rôle"), { target: { value: "assistant" } })
+    fireEvent.change(screen.getByLabelText("Nom du nouveau rôle"), { target: { value: "bosco" } })
     fireEvent.click(screen.getByRole("button", { name: /Ajouter le rôle/ }))
-    expect(await screen.findByText(/Le rôle assistant existe déjà/)).toBeTruthy()
+    expect(await screen.findByText(/Le rôle bosco existe déjà/)).toBeTruthy()
     expect(screen.getByText(/l’affectation du rôle, puis le modèle que nomme la définition du persona, puis le rôle par défaut/)).toBeTruthy()
     expect(screen.queryByRole("button", { name: "Enregistrer les rôles" })).toBeNull()
   })
@@ -804,7 +804,7 @@ describe("Rôles", () => {
 
   it("flags a role whose model is switched off or gone, without proposing a replacement", async () => {
     await open({ ...STATE, models: STATE.models.map((model, at) => (at === 0 ? { ...model, enabled: false } : model)) })
-    const row = within(document.querySelector('[data-agent="assistant"]') as HTMLElement)
+    const row = within(document.querySelector('[data-agent="bosco"]') as HTMLElement)
     expect(row.getByText("Modèle désactivé")).toBeTruthy()
     expect(row.getByText(/\(indisponible\)/)).toBeTruthy()
     expect(screen.queryByText(/Remplacer/)).toBeNull()
@@ -814,7 +814,7 @@ describe("Rôles", () => {
     await open()
     fireEvent.change(screen.getByLabelText("Rôle par défaut"), { target: { value: "coordinator" } })
     fireEvent.click(screen.getByRole("button", { name: "Annuler les modifications des rôles" }))
-    expect((screen.getByLabelText("Rôle par défaut") as HTMLInputElement).value).toBe("assistant")
+    expect((screen.getByLabelText("Rôle par défaut") as HTMLInputElement).value).toBe("bosco")
     expect(assignmentWrites()).toHaveLength(0)
   })
 })
@@ -927,7 +927,7 @@ describe("Secrets", () => {
     await waitFor(() => expect(calls.some((call) => call.method === "PUT" && call.path === "/api/v1/admin/secrets/gateway_token")).toBe(true))
     const write = calls.find((call) => call.method === "PUT" && call.path === "/api/v1/admin/secrets/gateway_token")!
     expect(write.body).toEqual({ value: SECRET })
-    expect(write.headers["x-assistant-request"]).toBe("1")
+    expect(write.headers["x-bosco-request"]).toBe("1")
     await waitFor(() => expect((document.querySelector("[data-secret-value]") as HTMLInputElement).value).toBe(""))
     expect(await screen.findByText("gateway_token")).toBeTruthy()
     expect(document.body.textContent).not.toContain(SECRET)
@@ -1068,7 +1068,7 @@ describe("Réglages", () => {
     fireEvent.click(screen.getByRole("button", { name: /Enregistrer les réglages/ }))
     await waitFor(() => expect(settingsWrites()).toHaveLength(1))
     const write = settingsWrites()[0]
-    expect(write.headers["x-assistant-request"]).toBe("1")
+    expect(write.headers["x-bosco-request"]).toBe("1")
     expect(write.body).toMatchObject({
       revision: "sha256:settings-one",
       telegram: { web_url: "https://bosco.example/" },

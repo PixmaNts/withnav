@@ -26,7 +26,7 @@ fn main() -> std::io::Result<()> {
         "cargo:rustc-env=BOSCO_TARGET={}",
         std::env::var("TARGET").expect("cargo sets TARGET")
     );
-    // The shared assistant web app; its committed bundle is rebuilt by `npm run build` there.
+    // The shared Bosco web app; its committed bundle is rebuilt by `npm run build` there.
     let source = Path::new("web/dist-single");
     println!("cargo:rerun-if-changed=web/dist-single");
     let output = std::path::PathBuf::from(std::env::var_os("OUT_DIR").expect("cargo sets OUT_DIR"))

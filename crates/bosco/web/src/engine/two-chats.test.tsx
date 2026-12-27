@@ -73,7 +73,7 @@ const settle = () => act(async () => { for (let i = 0; i < 12; i++) await new Pr
 async function open(hash: string) {
   location.hash = hash
   // The entry a reload finds: setting the address made a new one.
-  if (kept) history.replaceState({ "assistant.chat-beside": { persona: "coordinator", id: kept } }, "")
+  if (kept) history.replaceState({ "bosco.chat-beside": { persona: "coordinator", id: kept } }, "")
   vi.resetModules()
   const { App } = await import("../app")
   render(<App />)
@@ -106,7 +106,7 @@ beforeEach(() => {
   location.hash = ""
   localStorage.clear()
   history.replaceState(null, "")
-  localStorage.setItem("assistant.layout", JSON.stringify({ nav: "top", dock: true }))
+  localStorage.setItem("bosco.layout", JSON.stringify({ nav: "top", dock: true }))
   width = 1600
   kept = null
   asking = new Set()
@@ -165,7 +165,7 @@ describe("two chats on the Conversation screen", () => {
 
   it("starts a new one beside when no other conversation was used, keeping what was typed with its conversation", async () => {
     host()
-    localStorage.setItem("assistant.layout", JSON.stringify({ nav: "top", dock: false }))
+    localStorage.setItem("bosco.layout", JSON.stringify({ nav: "top", dock: false }))
     await open("conversation/coordinator/c1")
     await type(left(), "brouillon")
     fireEvent.click(screen.getByRole("button", { name: /Chat à côté/ }))
@@ -205,12 +205,12 @@ describe("two chats on the Conversation screen", () => {
   it("keeps the chat beside on the right with the nav on the right, its edge pulling that way", async () => {
     vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1600)
     vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue({ width: 500 } as DOMRect)
-    localStorage.setItem("assistant.layout", JSON.stringify({ nav: "right", dock: true }))
+    localStorage.setItem("bosco.layout", JSON.stringify({ nav: "right", dock: true }))
     beside("c2")
     host()
     await open("conversation/coordinator/c1")
     fireEvent.keyDown(within(right()).getByRole("separator", { name: "Largeur du chat" }), { key: "ArrowLeft" })
-    expect(JSON.parse(localStorage.getItem("assistant.layout")!).dockW).toBe(524)
+    expect(JSON.parse(localStorage.getItem("bosco.layout")!).dockW).toBe(524)
     vi.restoreAllMocks()
   })
 
@@ -223,7 +223,7 @@ describe("two chats on the Conversation screen", () => {
 
   it("shows one alone where both would not stay readable, the other a press away", async () => {
     width = 1024
-    localStorage.setItem("assistant.layout", JSON.stringify({ nav: "left", dock: true }))
+    localStorage.setItem("bosco.layout", JSON.stringify({ nav: "left", dock: true }))
     beside("c2")
     host()
     await open("conversation/coordinator/c1")
@@ -258,7 +258,7 @@ describe("two chats on the Conversation screen", () => {
     fireEvent.click(within(right()).getByRole("button", { name: "Masquer le chat" }))
     await settle()
     expect(panes()).toHaveLength(1)
-    expect(JSON.parse(localStorage.getItem("assistant.layout")!).dock).toBe(false)
+    expect(JSON.parse(localStorage.getItem("bosco.layout")!).dock).toBe(false)
     expect(location.hash).toBe("#conversation/coordinator/c1")
     fireEvent.click(screen.getByRole("button", { name: /Chat à côté/ }))
     await settle()
@@ -344,7 +344,7 @@ describe("a conversation's draft", () => {
 
   it("stays in view when the one chat shown beside picks the page's conversation", async () => {
     width = 1024
-    localStorage.setItem("assistant.layout", JSON.stringify({ nav: "left", dock: true }))
+    localStorage.setItem("bosco.layout", JSON.stringify({ nav: "left", dock: true }))
     beside("c2")
     host()
     await open("conversation/coordinator/c1")
@@ -378,7 +378,7 @@ describe("a conversation's draft", () => {
   })
 
   it("does not follow him to another conversation with one chat only, and waits for him", async () => {
-    localStorage.setItem("assistant.layout", JSON.stringify({ nav: "top", dock: false }))
+    localStorage.setItem("bosco.layout", JSON.stringify({ nav: "top", dock: false }))
     host()
     await open("conversation/coordinator/c1")
     await type(left(), "one")
@@ -391,7 +391,7 @@ describe("a conversation's draft", () => {
 
   it("is not sent twice by leaving the page while it is on its way", async () => {
     // One chat only: leaving the page takes its composer away.
-    localStorage.setItem("assistant.layout", JSON.stringify({ nav: "top", dock: false }))
+    localStorage.setItem("bosco.layout", JSON.stringify({ nav: "top", dock: false }))
     host()
     await open("conversation/coordinator/c1")
     await type(left(), "one")
@@ -456,7 +456,7 @@ describe("two new conversations at once", () => {
 
   it("follows an explicit side link", async () => {
     width = 1024
-    localStorage.setItem("assistant.layout", JSON.stringify({ nav: "left", dock: true }))
+    localStorage.setItem("bosco.layout", JSON.stringify({ nav: "left", dock: true }))
     beside("c2")
     host()
     await open("conversation/coordinator/c1")

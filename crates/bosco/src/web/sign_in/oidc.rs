@@ -40,7 +40,7 @@ use crate::pairing::{
 use crate::{auth, secrets};
 
 /// Ties a round to the browser that started it.
-const ROUND_COOKIE: &str = "assistant_oidc";
+const ROUND_COOKIE: &str = "bosco_oidc";
 /// Time to sign in at the provider, a second factor included.
 const ROUND_TIME: Duration = Duration::from_secs(10 * 60);
 /// Rounds remembered at once, of a few hundred bytes each. One address cannot start as many in

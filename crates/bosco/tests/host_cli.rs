@@ -12,7 +12,7 @@ mod vault_support;
 const BIN: &str = env!("CARGO_BIN_EXE_bosco");
 const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 
-fn assistant(home: &Path) -> Command {
+fn bosco(home: &Path) -> Command {
     let mut command = Command::new(BIN);
     command.arg("--home").arg(home).env_remove("BOSCO_HOME");
     // Keep key resolution away from the user's real configuration directory.
@@ -41,7 +41,7 @@ fn seed(home: &Path) {
 
 /// `serve` on an ephemeral port; returns the child and its address once it listens.
 fn serve(home: &Path) -> (Child, String) {
-    let mut child = assistant(home)
+    let mut child = bosco(home)
         .args(["serve", "--listen", "127.0.0.1:0"])
         .env("BOSCO_TOKEN", TOKEN)
         .stderr(Stdio::piped())
@@ -64,14 +64,14 @@ fn serve(home: &Path) -> (Child, String) {
 fn serve_creates_engine_db_without_the_prototype_store_and_pair_prints_a_link() {
     let root = tempfile::tempdir().unwrap();
     let home = root.path().join("fresh");
-    let unpaired = assistant(&home)
+    let unpaired = bosco(&home)
         .args(["pair", "--url", "http://127.0.0.1:1"])
         .output()
         .unwrap();
     assert!(!unpaired.status.success());
     assert!(String::from_utf8_lossy(&unpaired.stderr).contains("run serve first"));
     let (mut child, address) = serve(&home);
-    let paired = assistant(&home)
+    let paired = bosco(&home)
         .args(["pair", "--url", &format!("http://{address}/")])
         .output()
         .unwrap();
@@ -88,8 +88,8 @@ fn serve_creates_engine_db_without_the_prototype_store_and_pair_prints_a_link() 
     assert!(data.join("engine.db").is_file());
     assert!(data.join("browser.db").is_file());
     assert!(!data.join("work.db").exists());
-    assert!(!data.join("assistant.db").exists());
-    let token = assistant(&home)
+    assert!(!data.join("bosco.db").exists());
+    let token = bosco(&home)
         .arg("serve")
         .env_remove("BOSCO_TOKEN")
         .output()
@@ -126,7 +126,7 @@ fn a_second_server_on_a_served_home_is_refused() {
     let home = root.path().join("home");
     let (mut child, _) = serve(&home);
     let second = refused_within(
-        assistant(&home)
+        bosco(&home)
             .args(["serve", "--listen", "127.0.0.1:0"])
             .env("BOSCO_TOKEN", TOKEN),
     );
@@ -166,7 +166,7 @@ fn serve_reports_a_failed_drain_at_start_and_serves_anyway() {
         )
         .unwrap();
     }
-    let mut child = assistant(&home)
+    let mut child = bosco(&home)
         .args(["serve", "--listen", "127.0.0.1:0"])
         .env("BOSCO_TOKEN", TOKEN)
         .stderr(Stdio::piped())
@@ -282,7 +282,7 @@ fn serve_reads_the_telegram_bot_token_from_the_secret_store() {
     vault_support::install_key(&config, &key, 0x21);
     bosco::secrets::set(&config, "telegram_bot_token", STORED).unwrap();
 
-    let mut child = assistant(&home)
+    let mut child = bosco(&home)
         .args(["serve", "--listen", "127.0.0.1:0"])
         .env("BOSCO_TOKEN", TOKEN)
         .env("BOSCO_TELEGRAM_API", format!("http://{bot}"))
@@ -443,7 +443,7 @@ fn the_served_program_fetches_a_page_as_markdown_for_a_workflow() {
     use withnav_harness::permission::rules::{Effect, RuleOrigin, RuleScope};
     let root = tempfile::tempdir().unwrap();
     let home = root.path().join("home");
-    let dirs = bosco::dirs::AssistantDirs::under(&home).unwrap();
+    let dirs = bosco::dirs::BoscoDirs::under(&home).unwrap();
     dirs.create().unwrap();
     std::fs::write(
         dirs.models_path(),

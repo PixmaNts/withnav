@@ -34,7 +34,7 @@ type Screen = ModelScreen | "mcp" | "acp"
 
 /**
  * Administration: the owner adds a provider, stores its key, declares or imports its models, assigns them to the
- * assistant's roles and tests each connection — from this page, without editing a file or restarting the service.
+ * Bosco's roles and tests each connection — from this page, without editing a file or restarting the service.
  * Screens under one sub-navigation: Fournisseurs, Modèles, Rôles, Secrets, Droits, Serveurs MCP, Agents extérieurs, Appareils, Connexion, Réglages, Mises à jour.
  *
  * The page never sees a key twice: a connection reports where its credential comes from, and a key is sent once when
@@ -92,7 +92,7 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
   const [models, setModels] = useState<ModelDraft[]>([])
   const [agents, setAgents] = useState<AdminAssignment[]>([])
   const [layers, setLayers] = useState<AdminAssignment[]>([])
-  const [defaultAgent, setDefaultAgent] = useState("assistant")
+  const [defaultAgent, setDefaultAgent] = useState("bosco")
   const [workflowDecision, setWorkflowDecision] = useState("")
   const [busy, setBusy] = useState(false)
   // The owner's explicit consent to move a stored key to another address: shown by the card that

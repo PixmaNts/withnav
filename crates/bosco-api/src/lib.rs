@@ -1,4 +1,4 @@
-//! Wire contracts shared by the assistant processes.
+//! Wire contracts shared by Bosco processes.
 
 pub mod admin;
 pub mod apps;

@@ -52,7 +52,7 @@ impl Engine {
 
     /// Hold the single test slot as a run in progress does, so the host's tests can meet a busy
     /// engine without racing a real run.
-    #[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
+    #[cfg(any(test, all(feature = "test-support", bosco_test_support)))]
     pub fn hold_test_slot(&self) -> tokio::sync::OwnedSemaphorePermit {
         std::sync::Arc::clone(&self.test_runs)
             .try_acquire_owned()

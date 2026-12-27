@@ -20,7 +20,7 @@ import { aboutNow, forgetConversation, goThread, setAbout, threadNow, useAbout, 
 import { ATTACHMENTS_FR, ImageDialog, useAttachmentNotice, useFolderQuestion, useReaderQuestion, usePreparedImages, useStoredFiles } from "./conversation-attachments"
 import { ConversationSearch } from "./conversation-search"
 import { adoptDraft, composerDrafts, dropDraft, useDraftKey } from "./drafts"
-import { assistantSessionClient, getDefinition, listPersonas, personaTools, type DefinitionServer, type PersonaTools } from "./conversation-client"
+import { boscoSessionClient, getDefinition, listPersonas, personaTools, type DefinitionServer, type PersonaTools } from "./conversation-client"
 import type { EngineTask, ProposalItem } from "./api"
 import { createdIn, delegationsIn, linkedWork, type Delegation, type Linked } from "./linked-work"
 import { DEFAULT_PERSONA, PersonaAvatar, colorOf, nameOf } from "./persona"
@@ -99,7 +99,7 @@ function PersonaChat({ persona, onUnauthorized, ...rest }: Omit<ChatProps, "clie
   const stored = useStoredFiles(persona, composer, onUnauthorized)
   // The model whose context size the host last asked for: the error leads to that field.
   const [toSize, setToSize] = useState<string | null>(null)
-  const client = useMemo(() => assistantSessionClient(persona, onUnauthorized, folder.ask, stored.onStored, setToSize, reader.ask), [persona, onUnauthorized, folder.ask, stored.onStored, reader.ask])
+  const client = useMemo(() => boscoSessionClient(persona, onUnauthorized, folder.ask, stored.onStored, setToSize, reader.ask), [persona, onUnauthorized, folder.ask, stored.onStored, reader.ask])
   // A refusal will not get better by asking again; the cache goes with the persona.
   const [queries] = useState(() => new QueryClient({
     defaultOptions: { queries: { refetchOnWindowFocus: true, retry: (count, error) => !(error instanceof HttpError && error.status >= 400 && error.status < 500) && count < 2 } },
@@ -190,7 +190,7 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
   const onCreated = useCallback((created: string) => {
     // `draft` is the one the message was sent from: this callback was taken when it left.
     adoptDraft(persona, created, draft)
-    listChanged(qc, `assistant:${persona}`)
+    listChanged(qc, `bosco:${persona}`)
     if (!current.current) return
     const thread = threadNow(slot)
     if (thread.persona === persona && thread.id === null && (thread.fresh ?? 0) === (fresh ?? 0)) {

@@ -225,7 +225,7 @@ impl Server {
             &[
                 ("cookie", cookie),
                 ("origin", origin),
-                ("x-assistant-request", "1"),
+                ("x-bosco-request", "1"),
             ],
             Some(body),
         )

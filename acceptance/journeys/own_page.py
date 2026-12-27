@@ -7,7 +7,7 @@ import threading
 
 from harness.browser import drive
 from harness.fakes import Model
-from harness.world import Assistant, write_config
+from harness.world import Bosco, write_config
 
 
 class Sink:
@@ -225,25 +225,25 @@ def write(folder, files):
 def run(report, world):
     sink = world.fake(Sink())
     model = world.fake(Model())
-    assistant = Assistant(world, "home")
-    assistant.env.update(write_config(assistant.home, model))
-    assistant.start()
-    assistant.pair()
+    bosco = Bosco(world, "home")
+    bosco.env.update(write_config(bosco.home, model))
+    bosco.start()
+    bosco.pair()
     at = {
         "tcp": f"http://127.0.0.1:{sink.port(sink.tcp)}",
         "udp": f"127.0.0.1:{sink.port(sink.udp)}",
     }
 
     def propose(files, name):
-        code, out, err = assistant.run("ext", "propose", write(world.folder / name, files), "--sentence", "Une page.")
+        code, out, err = bosco.run("ext", "propose", write(world.folder / name, files), "--sentence", "Une page.")
         report.equal(f"{name} is proposed", (code, err), (0, ""))
 
     def questions():
-        return [c for c in assistant.items("questions?state=pending") if c.get("change")]
+        return [c for c in bosco.items("questions?state=pending") if c.get("change")]
 
     def approve():
         question = questions()[0]
-        assistant.request("POST", f"questions/{question['id']}/answer", {"option": "approve", "binding": question["binding"]})
+        bosco.request("POST", f"questions/{question['id']}/answer", {"option": "approve", "binding": question["binding"]})
 
     propose(TRIP, "trip")
     approve()
@@ -254,18 +254,18 @@ def run(report, world):
 
     # A file from outside is a fault of the check, with its line.
     bad = write(world.folder / "bad", {**TRIP, "page.html": "<!doctype html>\n<script src=\"https://cdn.example.org/a.js\"></script>"})
-    code, _, err = assistant.run("ext", "check", bad)
+    code, _, err = bosco.run("ext", "check", bad)
     report.equal("an outside script is refused with its line", (code != 0, "page.html, line 2:" in err), (True, True))
 
     probe = dict(PROBE)
-    probe["main.py"] = probe_program(at, assistant.url)
+    probe["main.py"] = probe_program(at, bosco.url)
     probe["tests/one.json"] = '{"title": "La sonde", "steps": [{"call": "page", "expect": {"shows": ["Sonde native"]}}]}'
     propose(probe, "probe")
     # Version 2 of the trip waits behind the probe's question: the browser approves the first one.
     keep = os.environ.get("WITHNAV_SHOTS")
 
     def later():
-        report.wait("the browser approved the probe", lambda: any(e["id"] == "probe" and e["state"] == "active" for e in assistant.items("extensions")))
+        report.wait("the browser approved the probe", lambda: any(e["id"] == "probe" and e["state"] == "active" for e in bosco.items("extensions")))
         propose(two, "trip-two")
 
     waiting = threading.Thread(target=later, daemon=True)
@@ -275,9 +275,9 @@ def run(report, world):
         world,
         "ownPage",
         "an extension's own page is seen and cannot get out, in a real browser",
-        link=assistant.pairing_link(),
-        second=assistant.pairing_link(),
-        url=assistant.url,
+        link=bosco.pairing_link(),
+        second=bosco.pairing_link(),
+        url=bosco.url,
         sink=f"http://127.0.0.1:{sink.port(sink.count)}",
         keep=keep,
     )

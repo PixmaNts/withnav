@@ -112,7 +112,7 @@
       def with_curl(options, route):
           return machine.succeed(
               f"curl -sS -o /tmp/answer -w '%{{http_code}}' {options} "
-              f"-H 'Origin: {URL}' -H 'X-Assistant-Request: 1' {URL}/api/v1/{route}"
+              f"-H 'Origin: {URL}' -H 'X-Bosco-Request: 1' {URL}/api/v1/{route}"
           )
 
 

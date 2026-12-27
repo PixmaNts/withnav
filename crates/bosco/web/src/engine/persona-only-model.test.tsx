@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { assistantSessionClient } from "./conversation-client"
+import { boscoSessionClient } from "./conversation-client"
 
 const words = "Ce persona n’utilise que a/one. Avec b/two, cet autre modèle lira la conversation."
 const answer = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } })
@@ -16,7 +16,7 @@ describe("« N’utiliser que ce modèle »", () => {
         return sent.length === 1 ? refused() : answer(200, { ok: true })
       }))
       const confirm = vi.fn(async (_words: string) => yes)
-      const client = assistantSessionClient("budget", () => {}, undefined, undefined, undefined, confirm)
+      const client = boscoSessionClient("budget", () => {}, undefined, undefined, undefined, confirm)
       const chosen = client.selectModel("s1", "b/two")
       if (yes) await chosen
       else await expect(chosen).rejects.toThrow("Le modèle n’a pas été changé.")

@@ -14,7 +14,7 @@ use axum::response::Response;
 use bosco::pairing::PairingStore;
 use bosco::persona_host::PersonaHost;
 use bosco::web::{HostConfig, HostState, router};
-use bosco::{AssistantDirs, profile};
+use bosco::{BoscoDirs, profile};
 use bosco_api::web::{RunQuery, RunQuestionQuery};
 use bosco_engine::{Engine, Finish, NewTask, NoteSubmitted, Proposal};
 use http_body_util::BodyExt;
@@ -33,7 +33,7 @@ const ORIGIN: &str = "http://127.0.0.1:8711";
 const BOT_TOKEN: &str = "123456:fake-bot-token-never-shown";
 const OWNER_ID: i64 = 4242;
 
-fn assistant(home: &Path) -> Command {
+fn bosco(home: &Path) -> Command {
     let mut command = Command::new(BIN);
     command.arg("--home").arg(home).env_remove("BOSCO_HOME");
     let xdg = home
@@ -48,7 +48,7 @@ fn assistant(home: &Path) -> Command {
 }
 
 fn backup(home: &Path, target: &Path) -> Output {
-    assistant(home).arg("backup").arg(target).output().unwrap()
+    bosco(home).arg("backup").arg(target).output().unwrap()
 }
 
 fn restore(backup_dir: &Path, home: &Path) -> Output {
@@ -160,7 +160,7 @@ async fn owner_post(app: &Router, path: &str, cookie: &str, body: &Value) -> Res
         .oneshot(
             Request::post(path)
                 .header("cookie", cookie)
-                .header("x-assistant-request", "1")
+                .header("x-bosco-request", "1")
                 .header("origin", ORIGIN)
                 .header("content-type", "application/json")
                 .body(Body::from(body.to_string()))
@@ -236,7 +236,7 @@ fn restore_says_a_backup_is_of_another_version() {
     let backup_dir = root.path().join("backup");
     write_file(
         &backup_dir.join("manifest.json"),
-        br#"{"assistant_version":"0.14.0"}"#,
+        br#"{"bosco_version":"0.14.0"}"#,
         0o600,
     );
     let output = restore(&backup_dir, &root.path().join("fresh-home"));
@@ -619,7 +619,7 @@ fn restore_drops_moved_persona_folder_overrides_so_the_new_home_uses_defaults() 
         "{settings}"
     );
     assert_eq!(settings["auto_tasks"]["per_hour"], 3);
-    let configured = AssistantDirs::under(&home).unwrap().configured().unwrap();
+    let configured = BoscoDirs::under(&home).unwrap().configured().unwrap();
     assert_eq!(configured.persona_roots, home.join("personas"));
     assert_eq!(configured.personas_dir, home.join("config/personas"));
 }
@@ -763,7 +763,7 @@ fn owner_update(id: i64, text: &str) -> Value {
 async fn a_restored_home_starts_without_doing_work_twice() {
     let root = tempfile::tempdir().unwrap();
     let source_home = root.path().join("source-home");
-    let dirs = AssistantDirs::under(&source_home).unwrap();
+    let dirs = BoscoDirs::under(&source_home).unwrap();
     dirs.create().unwrap();
     std::fs::write(
         dirs.models_path(),
@@ -920,7 +920,7 @@ async fn a_restored_home_starts_without_doing_work_twice() {
     );
 
     // Start a host on the restored home with a clock at the already-run occurrence.
-    let restored_dirs = AssistantDirs::under(&restored_home)
+    let restored_dirs = BoscoDirs::under(&restored_home)
         .unwrap()
         .configured()
         .unwrap();

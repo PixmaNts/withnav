@@ -1,4 +1,4 @@
-//! The assistant process: the shared session service started over the assistant's directories
+//! Bosco process: the shared session service started over Bosco's directories
 //! and composition, a health report, and one question answered in a session.
 
 use std::sync::Arc;
@@ -10,7 +10,7 @@ use withnav_harness::bus::event::ROOT_ACTOR_ID;
 use withnav_harness::provider::openai::ClientCache;
 use withnav_harness::session::{Service, SessionId};
 
-use crate::dirs::AssistantDirs;
+use crate::dirs::BoscoDirs;
 use crate::profile;
 
 /// The source the owner's own words carry: the terminal, as WithNav's `nav run`.
@@ -257,16 +257,16 @@ pub(crate) async fn wait_turn(
     })
 }
 
-/// A running assistant: the shared session service over its own directories.
-pub struct Assistant {
-    dirs: AssistantDirs,
+/// A running Bosco: the shared session service over its own directories.
+pub struct Bosco {
+    dirs: BoscoDirs,
     service: Service,
 }
 
-impl Assistant {
+impl Bosco {
     /// Creates the directories and starts the session service. Fails when a directory overlaps
     /// WithNav's or the conversation database cannot be opened.
-    pub fn start(dirs: AssistantDirs) -> Result<Self, HostError> {
+    pub fn start(dirs: BoscoDirs) -> Result<Self, HostError> {
         dirs.check_apart_from_withnav()?;
         dirs.create()?;
         // Again once the directories exist: creating them follows whatever the missing part of
@@ -278,7 +278,7 @@ impl Assistant {
     /// [`Self::start`] without comparing against this machine's WithNav directories, for tests
     /// that already run in a temporary home.
     #[doc(hidden)]
-    pub fn start_unchecked(dirs: AssistantDirs) -> Result<Self, HostError> {
+    pub fn start_unchecked(dirs: BoscoDirs) -> Result<Self, HostError> {
         dirs.create()?;
         let service = crate::persona_mcp::start_service(
             dirs.session_config(),
@@ -289,7 +289,7 @@ impl Assistant {
         Ok(Self { dirs, service })
     }
 
-    pub fn dirs(&self) -> &AssistantDirs {
+    pub fn dirs(&self) -> &BoscoDirs {
         &self.dirs
     }
 
@@ -345,7 +345,7 @@ impl Assistant {
         })
     }
 
-    /// Opens a session as the assistant agent, sends `prompt` as the owner and waits for the
+    /// Opens a session as Bosco agent, sends `prompt` as the owner and waits for the
     /// turn to end. `model` overrides the one `config.json` assigns to the agent.
     pub async fn ask(
         &self,
@@ -373,7 +373,7 @@ impl Assistant {
 
 pub(crate) async fn run_turn(
     service: &Service,
-    dirs: &AssistantDirs,
+    dirs: &BoscoDirs,
     agent: &str,
     source: &str,
     prompt: &str,

@@ -1,10 +1,10 @@
-//! An extension written in the owner's editor: checked, then handed to the Bosco of its home.
+//! An extension written in the owner's editor: checked, then handed to the Bosco service of its home.
 
 use super::*;
 
 /// Checks the extension in `folder` as `bosco ext check` does, without a running Bosco: what its
 /// tests drew, or its faults. Its id is the one its manifest gives.
-pub fn check_folder(dirs: &AssistantDirs, folder: &Path) -> Result<Vec<String>, Vec<String>> {
+pub fn check_folder(dirs: &BoscoDirs, folder: &Path) -> Result<Vec<String>, Vec<String>> {
     let one = |why: String| vec![why];
     let files = drafts::read(folder).map_err(|error| one(error.to_string()))?;
     let id = drafts::id_in(&files).map_err(one)?;
@@ -28,10 +28,10 @@ pub fn check_folder(dirs: &AssistantDirs, folder: &Path) -> Result<Vec<String>, 
     Ok(shows.collect())
 }
 
-/// Hands the extension in `folder` to the Bosco that serves this home, and waits for its proposal.
+/// Hands the extension in `folder` to the Bosco service of this home, and waits for its proposal.
 /// `None` when no Bosco answered in time: the proposal comes at its next start.
 pub fn propose_folder(
-    dirs: &AssistantDirs,
+    dirs: &BoscoDirs,
     folder: &Path,
     sentence: &str,
     patience: Duration,

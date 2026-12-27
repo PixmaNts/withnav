@@ -220,7 +220,7 @@ async fn a_refused_origin_names_the_setting_and_the_address_received() {
     for setting in ["public_access.public_origin", "--public-origin"] {
         assert!(refused.contains(setting), "{refused}");
     }
-    let headers = [("cookie", cookie.as_str()), ("x-assistant-request", "1")];
+    let headers = [("cookie", cookie.as_str()), ("x-bosco-request", "1")];
     let absent = message(
         server
             .send(Method::POST, "/api/v1/logout", &headers, None)
@@ -565,7 +565,7 @@ async fn the_list_of_devices_gives_the_clients_addresses() {
         [
             ("host", "bosco.example"),
             ("origin", PUBLIC),
-            ("x-assistant-request", "1"),
+            ("x-bosco-request", "1"),
             ("x-forwarded-proto", "https"),
             (FORWARDED_FOR, address),
         ]
@@ -682,7 +682,7 @@ async fn a_declared_proxy_must_say_https_for_the_password() {
         let page = [
             ("host", "bosco.example"),
             ("origin", PUBLIC),
-            ("x-assistant-request", "1"),
+            ("x-bosco-request", "1"),
             ("cookie", &cookie),
         ];
         const ACCOUNT: &str = "/api/v1/admin/sign-in/password";

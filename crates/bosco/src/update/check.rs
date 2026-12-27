@@ -521,7 +521,7 @@ pub(crate) fn check_url(url: &str) -> Result<(), String> {
 }
 
 /// Starts the helper as a transient systemd user service (`systemd-run --user --unit=…`): the
-/// helper must outlive the restart of the assistant's own unit, and a process of that unit, even
+/// helper must outlive the restart of Bosco's own unit, and a process of that unit, even
 /// in its own process group, is killed with the unit's cgroup when the unit restarts. The fixed
 /// transient unit name also refuses a second helper while one runs.
 pub struct SystemdLauncher;

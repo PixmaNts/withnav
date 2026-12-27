@@ -9,7 +9,7 @@ use std::time::{Duration, SystemTime};
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use axum::response::Response;
-use bosco::AssistantDirs;
+use bosco::BoscoDirs;
 use bosco::pairing::PairingStore;
 use bosco::web::{HostConfig, HostState, router};
 use bosco_engine::Engine;
@@ -43,14 +43,14 @@ struct Home {
 impl Home {
     async fn new(now: &str) -> Self {
         let root = tempfile::tempdir().unwrap();
-        let dirs = AssistantDirs::under(root.path()).unwrap();
+        let dirs = BoscoDirs::under(root.path()).unwrap();
         dirs.create().unwrap();
         std::fs::write(dirs.config_dir.join("config.json"), "{}").unwrap();
         Self::start(root, now).await
     }
 
     async fn start(root: tempfile::TempDir, now: &str) -> Self {
-        let dirs = AssistantDirs::under(root.path()).unwrap();
+        let dirs = BoscoDirs::under(root.path()).unwrap();
         let clock = Arc::new(HandClock::new(at(now)));
         let engine = Engine::open_with_clock(dirs.engine_db(), clock.clone()).unwrap();
         let config = HostConfig {
@@ -59,7 +59,7 @@ impl Home {
         };
         let state = HostState::new(engine.clone(), dirs.browser_db(), TOKEN.into(), &config)
             .unwrap()
-            .with_assistant_dirs(&dirs);
+            .with_bosco_dirs(&dirs);
         let app = router(state.clone());
         let code = PairingStore::open(&dirs.browser_db())
             .unwrap()
@@ -126,7 +126,7 @@ impl Home {
                     .uri(path)
                     .header("cookie", &self.cookie)
                     .header("origin", ORIGIN)
-                    .header("x-assistant-request", "1")
+                    .header("x-bosco-request", "1")
                     .header("content-type", "application/json")
                     .body(body.map_or_else(Body::empty, |body| Body::from(body.to_string())))
                     .unwrap(),
@@ -403,11 +403,7 @@ async fn a_backup_cut_off_is_removed_by_the_next_one() {
     std::fs::create_dir_all(remains.join("config")).unwrap();
     let older = home.backups().join("backup-auto-20261129-020000-ABCDEF");
     std::fs::create_dir(&older).unwrap();
-    std::fs::write(
-        older.join("manifest.json"),
-        r#"{"assistant_version":"0.14.0"}"#,
-    )
-    .unwrap();
+    std::fs::write(older.join("manifest.json"), r#"{"bosco_version":"0.14.0"}"#).unwrap();
     home.look("2026-12-01T02:00:00Z").await;
     assert!(!remains.exists() && older.exists());
     assert_eq!(home.names().len(), 2);
@@ -546,7 +542,7 @@ async fn the_settings_apply_without_a_restart_and_hold_a_key_only_when_changed()
         json!({"timezone": "Europe/Paris",
             "backups": {"enabled": true, "at": "02:15", "keep": 2}})
     );
-    AssistantDirs::under(home.root.path())
+    BoscoDirs::under(home.root.path())
         .unwrap()
         .configured()
         .unwrap();
@@ -591,7 +587,7 @@ async fn the_settings_apply_without_a_restart_and_hold_a_key_only_when_changed()
 #[test]
 fn a_wrong_backups_value_is_refused_at_start() {
     let root = tempfile::tempdir().unwrap();
-    let dirs = AssistantDirs::under(root.path()).unwrap();
+    let dirs = BoscoDirs::under(root.path()).unwrap();
     dirs.create().unwrap();
     for (value, field) in [
         (json!({"keep": 31}), "keep"),

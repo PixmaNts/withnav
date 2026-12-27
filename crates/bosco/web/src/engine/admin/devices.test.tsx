@@ -80,7 +80,7 @@ describe("devices", () => {
     const field = await screen.findByRole("textbox", { name: /Lien/ }) as HTMLInputElement
     expect(field.value).toBe(`http://100.64.0.7:8711/#pair=${CODE}`)
     expect(writes()[0]).toMatchObject({ method: "POST", path: "/api/v1/admin/devices/links" })
-    expect(writes()[0].headers["x-assistant-request"]).toBe("1")
+    expect(writes()[0].headers["x-bosco-request"]).toBe("1")
     const qr = screen.getByRole("img", { name: /QR code/ })
     expect(qr.querySelector("path")!.getAttribute("d")!.length).toBeGreaterThan(500)
     expect(screen.getByRole("reminder").textContent).toMatch(/[45] min/)

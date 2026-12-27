@@ -42,7 +42,7 @@ the screenshots. Folders go under `TMPDIR`. Exit code 2: the binary or its worke
 ## Add one
 
 1. Write `journeys/<name>.py` with `run(report, world)` and add its name to `JOURNEYS` in `run.py`.
-2. `world` gives the folder, the environment and the processes: `Assistant(world, "home", env)`
+2. `world` gives the folder, the environment and the processes: `Bosco(world, "home", env)`
    starts, pairs, asks and stops; `world.fake(...)` registers a fake from `harness/`.
    Whatever `world` started is stopped at the end, whatever happens.
 3. Assert what a user would see: a message the bot received, a call the MCP server got, an answer of

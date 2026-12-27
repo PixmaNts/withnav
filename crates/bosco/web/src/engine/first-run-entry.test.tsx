@@ -19,7 +19,7 @@ const engineRoutes: Options["other"] = (call) => {
   return undefined
 }
 
-const working = { providers: [{ ...OMNIROUTE, credential: "stored" }], models: [chatModel("omniroute", "m")], agents: [{ role: "assistant", model: "omniroute/m" }] }
+const working = { providers: [{ ...OMNIROUTE, credential: "stored" }], models: [chatModel("omniroute", "m")], agents: [{ role: "bosco", model: "omniroute/m" }] }
 const settle = () => act(async () => { for (let i = 0; i < 12; i++) await new Promise((r) => setTimeout(r, 0)) })
 async function open(hash: string, options: Options = {}) {
   const host = fakeHome({ ...options, other: engineRoutes })

@@ -8,7 +8,7 @@ use axum::{
     http::{Request, StatusCode, header},
     response::Response,
 };
-use bosco::AssistantDirs;
+use bosco::BoscoDirs;
 use bosco::pairing::{CODE_TTL, PairingStore, SESSION_TTL};
 use bosco::persona_host::PersonaHost;
 use bosco::personas::Persona;
@@ -34,8 +34,8 @@ struct Host {
 }
 
 /// The directories of a test host whose database and settings sit at `root`.
-fn host_dirs(root: &std::path::Path) -> AssistantDirs {
-    let mut dirs = AssistantDirs::under(root).unwrap();
+fn host_dirs(root: &std::path::Path) -> BoscoDirs {
+    let mut dirs = BoscoDirs::under(root).unwrap();
     dirs.data_dir = root.to_path_buf();
     dirs.config_dir = root.join("config");
     dirs
@@ -83,11 +83,11 @@ impl Host {
             &config,
         )
         .unwrap()
-        .with_assistant_dirs(&host_dirs(dir.path()));
+        .with_bosco_dirs(&host_dirs(dir.path()));
         let mut state = state;
         let personas = proposing.then(|| {
             // Their own directories: a persona's folder may not sit in Bosco's data.
-            let dirs = AssistantDirs::under(&dir.path().join("bosco")).unwrap();
+            let dirs = BoscoDirs::under(&dir.path().join("bosco")).unwrap();
             dirs.create().unwrap();
             let models = json!({
                 "providers": {"mock": {"base_url": "http://127.0.0.1:9/v1",
@@ -97,7 +97,7 @@ impl Host {
             });
             std::fs::write(dirs.models_path(), models.to_string()).unwrap();
             let settings =
-                json!({"default_agent": "assistant", "agents": {"assistant": {"model": "mock/m"}}});
+                json!({"default_agent": "bosco", "agents": {"bosco": {"model": "mock/m"}}});
             std::fs::write(dirs.config_dir.join("config.json"), settings.to_string()).unwrap();
             PersonaHost::start_only(&dirs, None, &[Persona::Coordinator], &engine).unwrap()
         });
@@ -215,7 +215,7 @@ async fn mcp_http_redacts_and_preserves_references_and_refuses_invalid_files() {
     let headers = [
         ("cookie", cookie.as_str()),
         ("origin", ORIGIN),
-        ("x-assistant-request", "1"),
+        ("x-bosco-request", "1"),
     ];
     let revision = json_body(host.get(MCP_ADMIN, &headers).await).await["revision"].clone();
     let draft = json!({"revision":revision,"id":"remote","url":"https://one.test/private-path","headers":{"Authorization":"Bearer {env:PRIVATE_REF}"}});
@@ -312,7 +312,7 @@ async fn mcp_command_confirmation_and_exact_argv() {
     let headers = [
         ("cookie", cookie.as_str()),
         ("origin", ORIGIN),
-        ("x-assistant-request", "1"),
+        ("x-bosco-request", "1"),
     ];
     let revision = json_body(host.get(MCP_ADMIN, &headers).await).await["revision"].clone();
     let argv = json!(["/bin/echo", "with spaces", "$NOT_EXPANDED"]);
@@ -377,7 +377,7 @@ async fn mcp_admin_owner_and_revision() {
     let headers = [
         ("cookie", cookie.as_str()),
         ("origin", ORIGIN),
-        ("x-assistant-request", "1"),
+        ("x-bosco-request", "1"),
     ];
     let response = host.get(MCP_ADMIN, &headers).await;
     assert_eq!(response.status(), StatusCode::OK);
@@ -427,7 +427,7 @@ async fn mcp_write(
     let headers = [
         ("cookie", cookie),
         ("origin", ORIGIN),
-        ("x-assistant-request", "1"),
+        ("x-bosco-request", "1"),
     ];
     body["revision"] = json_body(host.get(MCP_ADMIN, &headers).await).await["revision"].clone();
     let response = host.send(method, path, &body.to_string(), &headers).await;
@@ -1541,7 +1541,7 @@ async fn an_unpaired_browser_gets_the_page_and_no_data() {
     let tasks = host.get("/api/v1/tasks", &[]).await;
     assert_problem(tasks, StatusCode::UNAUTHORIZED, "unauthenticated").await;
     let unknown = host
-        .get("/api/v1/tasks", &[("cookie", "assistant_session=00")])
+        .get("/api/v1/tasks", &[("cookie", "bosco_session=00")])
         .await;
     assert_problem(unknown, StatusCode::UNAUTHORIZED, "unauthenticated").await;
     let page = host.get("/", &[]).await;
@@ -1580,7 +1580,7 @@ async fn a_pairing_code_is_exchanged_once_for_a_strict_cookie() {
     assert_eq!(paired.headers()[header::CACHE_CONTROL], "no-store");
     let cookie = paired.headers()[header::SET_COOKIE].to_str().unwrap();
     let (pair, attributes) = cookie.split_once("; ").unwrap();
-    assert!(pair.starts_with("assistant_session=") && pair.len() > 20);
+    assert!(pair.starts_with("bosco_session=") && pair.len() > 20);
     assert_eq!(
         attributes,
         format!(
@@ -1713,7 +1713,7 @@ async fn the_bearer_reads_but_never_acts_as_the_owner() {
             "",
             &[
                 ("authorization", bearer.as_str()),
-                ("x-assistant-request", "1"),
+                ("x-bosco-request", "1"),
                 ("origin", ORIGIN),
             ],
         )
@@ -1743,10 +1743,10 @@ async fn logout_needs_the_csrf_header_and_the_allowed_origin_then_ends_the_sessi
     };
     let no_csrf = logout(vec![("origin", ORIGIN.into())]).await;
     assert_problem(no_csrf, StatusCode::FORBIDDEN, "csrf").await;
-    let no_origin = logout(vec![("x-assistant-request", "1".into())]).await;
+    let no_origin = logout(vec![("x-bosco-request", "1".into())]).await;
     assert_problem(no_origin, StatusCode::FORBIDDEN, "origin").await;
     let foreign = logout(vec![
-        ("x-assistant-request", "1".into()),
+        ("x-bosco-request", "1".into()),
         ("origin", "http://127.0.0.1:9999".into()),
     ])
     .await;
@@ -1755,7 +1755,7 @@ async fn logout_needs_the_csrf_header_and_the_allowed_origin_then_ends_the_sessi
     let tasks = host.get("/api/v1/tasks", &[("cookie", &cookie)]).await;
     assert_eq!(tasks.status(), StatusCode::OK);
     let done = logout(vec![
-        ("x-assistant-request", "1".into()),
+        ("x-bosco-request", "1".into()),
         ("origin", "http://localhost:8711".into()),
     ])
     .await;
@@ -1763,7 +1763,7 @@ async fn logout_needs_the_csrf_header_and_the_allowed_origin_then_ends_the_sessi
     assert_eq!(done.headers()[header::CACHE_CONTROL], "no-store");
     assert_eq!(
         done.headers()[header::SET_COOKIE],
-        "assistant_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"
+        "bosco_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0"
     );
     let after = host.get("/api/v1/tasks", &[("cookie", &cookie)]).await;
     assert_problem(after, StatusCode::UNAUTHORIZED, "unauthenticated").await;
@@ -1779,7 +1779,7 @@ async fn an_expired_session_is_unauthenticated() {
     let code = pairing.mint_code(past).unwrap();
     let (secret, expires_at) = pairing.exchange(&code, past + 1).unwrap().unwrap();
     assert!(expires_at < now_ms());
-    let cookie = format!("assistant_session={secret}");
+    let cookie = format!("bosco_session={secret}");
     let response = host.get("/api/v1/session", &[("cookie", &cookie)]).await;
     assert_problem(response, StatusCode::UNAUTHORIZED, "unauthenticated").await;
 }
@@ -1957,7 +1957,7 @@ async fn the_owner_reads_a_workflows_stored_definition() {
     let cookie = host.pair().await;
     let owner = vec![
         ("cookie", cookie.as_str()),
-        ("x-assistant-request", "1"),
+        ("x-bosco-request", "1"),
         ("origin", ORIGIN),
     ];
     let proposed = host.propose("matin", "dates.hour(now) < 12").await;
@@ -2021,7 +2021,7 @@ async fn the_owner_reads_and_activates_a_callable_workflow_contract() {
     let cookie = host.pair().await;
     let owner = vec![
         ("cookie", cookie.as_str()),
-        ("x-assistant-request", "1"),
+        ("x-bosco-request", "1"),
         ("origin", ORIGIN),
     ];
     let definition = json!({
@@ -2099,7 +2099,7 @@ async fn a_workflow_detail_carries_its_seen_summary_after_a_run() {
     let cookie = host.pair().await;
     let owner = vec![
         ("cookie", cookie.as_str()),
-        ("x-assistant-request", "1"),
+        ("x-bosco-request", "1"),
         ("origin", ORIGIN),
     ];
     let definition = json!({
@@ -2138,7 +2138,7 @@ async fn a_workflows_versions_are_listed_to_every_reader_as_metadata() {
     let cookie = host.pair().await;
     let owner = vec![
         ("cookie", cookie.as_str()),
-        ("x-assistant-request", "1"),
+        ("x-bosco-request", "1"),
         ("origin", ORIGIN),
     ];
     for expression in ["dates.hour(now) < 12", "dates.hour(now) < 11"] {
@@ -2226,7 +2226,7 @@ async fn the_owner_proposes_a_return_to_an_earlier_version() {
     let cookie = host.pair().await;
     let owner = vec![
         ("cookie", cookie.as_str()),
-        ("x-assistant-request", "1"),
+        ("x-bosco-request", "1"),
         ("origin", ORIGIN),
     ];
     for expression in ["dates.hour(now) < 12", "dates.hour(now) < 11"] {
@@ -2313,7 +2313,7 @@ async fn the_owner_proposes_a_return_to_an_earlier_version() {
             body,
             &[
                 ("cookie", cookie.as_str()),
-                ("x-assistant-request", "1"),
+                ("x-bosco-request", "1"),
                 ("origin", "http://evil.example"),
             ],
         )
@@ -2370,7 +2370,7 @@ async fn a_return_to_a_version_the_catalogue_no_longer_accepts_is_unprocessable(
     let cookie = host.pair().await;
     let owner = vec![
         ("cookie", cookie.as_str()),
-        ("x-assistant-request", "1"),
+        ("x-bosco-request", "1"),
         ("origin", ORIGIN),
     ];
     for expression in ["dates.hour(now) < 12", "dates.hour(now) < 11"] {
@@ -2433,7 +2433,7 @@ async fn the_owner_marks_a_task_done_at_its_revision() {
     let owner = |extra: &'static [(&'static str, &'static str)]| {
         let mut headers = vec![
             ("cookie", cookie.as_str()),
-            ("x-assistant-request", "1"),
+            ("x-bosco-request", "1"),
             ("origin", ORIGIN),
         ];
         headers.extend_from_slice(extra);
@@ -2452,7 +2452,7 @@ async fn the_owner_marks_a_task_done_at_its_revision() {
         (
             vec![
                 ("authorization", bearer.as_str()),
-                ("x-assistant-request", "1"),
+                ("x-bosco-request", "1"),
                 ("origin", ORIGIN),
                 ("if-match", "\"0\""),
             ],
@@ -2473,7 +2473,7 @@ async fn the_owner_marks_a_task_done_at_its_revision() {
         (
             vec![
                 ("cookie", cookie.as_str()),
-                ("x-assistant-request", "1"),
+                ("x-bosco-request", "1"),
                 ("if-match", "\"0\""),
             ],
             "",
@@ -2559,7 +2559,7 @@ async fn a_failed_task_relaunch_is_one_explicit_owner_write_with_its_own_precond
     let cookie = host.pair().await;
     let owner = [
         ("cookie", cookie.as_str()),
-        ("x-assistant-request", "1"),
+        ("x-bosco-request", "1"),
         ("origin", ORIGIN),
     ];
     let db = rusqlite::Connection::open(host.dir.path().join("engine.db")).unwrap();
@@ -2591,7 +2591,7 @@ async fn a_failed_task_relaunch_is_one_explicit_owner_write_with_its_own_precond
         (
             vec![
                 ("authorization", bearer.as_str()),
-                ("x-assistant-request", "1"),
+                ("x-bosco-request", "1"),
                 ("origin", ORIGIN),
                 ("if-match", "\"2\""),
             ],
@@ -2612,7 +2612,7 @@ async fn a_failed_task_relaunch_is_one_explicit_owner_write_with_its_own_precond
         (
             vec![
                 ("cookie", cookie.as_str()),
-                ("x-assistant-request", "1"),
+                ("x-bosco-request", "1"),
                 ("if-match", "\"2\""),
             ],
             "",
@@ -2761,7 +2761,7 @@ async fn the_owner_manages_a_manual_wait_without_dispatching_the_task() {
     let cookie = host.pair().await;
     let owner = [
         ("cookie", cookie.as_str()),
-        ("x-assistant-request", "1"),
+        ("x-bosco-request", "1"),
         ("origin", ORIGIN),
     ];
     let created = host
@@ -2857,7 +2857,7 @@ async fn the_owner_manages_a_manual_wait_without_dispatching_the_task() {
         &config(None),
     )
     .unwrap()
-    .with_assistant_dirs(&host_dirs(dir.path()));
+    .with_bosco_dirs(&host_dirs(dir.path()));
     let host = Host {
         app: router(state),
         dir,
@@ -2934,7 +2934,7 @@ async fn the_task_list_shows_a_workflow_wait_as_structured_pairs() {
     let cookie = host.pair().await;
     let owner = [
         ("cookie", cookie.as_str()),
-        ("x-assistant-request", "1"),
+        ("x-bosco-request", "1"),
         ("origin", ORIGIN),
     ];
     let db = rusqlite::Connection::open(host.dir.path().join("engine.db")).unwrap();
@@ -2969,7 +2969,7 @@ async fn the_owner_moves_a_workflow_wait_to_done_but_cannot_edit_its_fields() {
     let cookie = host.pair().await;
     let owner = [
         ("cookie", cookie.as_str()),
-        ("x-assistant-request", "1"),
+        ("x-bosco-request", "1"),
         ("origin", ORIGIN),
     ];
     let db = rusqlite::Connection::open(host.dir.path().join("engine.db")).unwrap();
@@ -3047,7 +3047,7 @@ async fn the_owner_finishes_a_workflow_wait_by_post_done() {
     let cookie = host.pair().await;
     let owner = [
         ("cookie", cookie.as_str()),
-        ("x-assistant-request", "1"),
+        ("x-bosco-request", "1"),
         ("origin", ORIGIN),
     ];
     let db = rusqlite::Connection::open(host.dir.path().join("engine.db")).unwrap();
@@ -3101,7 +3101,7 @@ async fn the_owner_creates_and_edits_a_task() {
     let owner = |extra: &[(&'static str, String)]| {
         let mut headers: Vec<(&str, String)> = vec![
             ("cookie", cookie.clone()),
-            ("x-assistant-request", "1".into()),
+            ("x-bosco-request", "1".into()),
             ("origin", ORIGIN.into()),
             ("content-type", "application/json".into()),
         ];
@@ -3127,7 +3127,7 @@ async fn the_owner_creates_and_edits_a_task() {
             new.clone(),
             vec![
                 ("authorization", bearer.clone()),
-                ("x-assistant-request", "1".into()),
+                ("x-bosco-request", "1".into()),
                 ("origin", ORIGIN.into()),
             ],
         )
@@ -3341,7 +3341,7 @@ async fn the_owner_activates_a_workflow_from_its_proposal() {
     let bearer = format!("Bearer {TOKEN}");
     let owner = vec![
         ("cookie", cookie.as_str()),
-        ("x-assistant-request", "1"),
+        ("x-bosco-request", "1"),
         ("origin", ORIGIN),
     ];
     let shown = host.proposal(&owner, &id).await["shown"]
@@ -3352,11 +3352,11 @@ async fn the_owner_activates_a_workflow_from_its_proposal() {
     let with_bearer = vec![
         ("authorization", bearer.as_str()),
         ("cookie", cookie.as_str()),
-        ("x-assistant-request", "1"),
+        ("x-bosco-request", "1"),
         ("origin", ORIGIN),
     ];
     let no_csrf = vec![("cookie", cookie.as_str()), ("origin", ORIGIN)];
-    let no_origin = vec![("cookie", cookie.as_str()), ("x-assistant-request", "1")];
+    let no_origin = vec![("cookie", cookie.as_str()), ("x-bosco-request", "1")];
     let unknown_field =
         json!({"shown": shown, "choice": "accept", "client": "telegram"}).to_string();
     let duplicate = format!(r#"{{"choice":"refuse","choice":"accept","shown":"{shown}"}}"#);
@@ -3430,7 +3430,7 @@ async fn a_refusal_a_replaced_proposal_and_a_moved_base_apply_nothing() {
     let cookie = host.pair().await;
     let owner = vec![
         ("cookie", cookie.as_str()),
-        ("x-assistant-request", "1"),
+        ("x-bosco-request", "1"),
         ("origin", ORIGIN),
     ];
 
@@ -3484,7 +3484,7 @@ async fn an_activation_survives_a_restart() {
     let proposed = host.propose("matin", "dates.hour(now) < 12").await;
     let owner = [
         ("cookie", cookie.as_str()),
-        ("x-assistant-request", "1"),
+        ("x-bosco-request", "1"),
         ("origin", ORIGIN),
     ];
     approve(&host, &owner, &proposed).await;
@@ -3535,7 +3535,7 @@ async fn a_step_question_answer_is_recorded_only() {
     .unwrap();
     let owner = [
         ("cookie", cookie.as_str()),
-        ("x-assistant-request", "1"),
+        ("x-bosco-request", "1"),
         ("origin", ORIGIN),
     ];
     let path = "/api/v1/questions/run:step";
@@ -3684,7 +3684,7 @@ async fn the_outages_are_read_through_the_web_api() {
                 &body,
                 &[
                     ("cookie", cookie.as_str()),
-                    ("x-assistant-request", "1"),
+                    ("x-bosco-request", "1"),
                     ("origin", ORIGIN),
                     ("content-type", "application/json"),
                 ],
@@ -3769,7 +3769,7 @@ async fn a_proposed_version_names_the_workflows_it_affects() {
             &retire,
             &[
                 ("cookie", cookie.as_str()),
-                ("x-assistant-request", "1"),
+                ("x-bosco-request", "1"),
                 ("origin", ORIGIN),
                 ("content-type", "application/json"),
             ],
@@ -3925,7 +3925,7 @@ async fn the_owner_stops_a_source_at_its_generation_and_a_stale_generation_confl
     let cookie = host.pair().await;
     let headers = [
         ("cookie", cookie.as_str()),
-        ("x-assistant-request", "1"),
+        ("x-bosco-request", "1"),
         ("origin", ORIGIN),
     ];
     let document = json!({
@@ -4028,7 +4028,7 @@ async fn the_owner_previews_a_pending_modification_without_raw_payloads() {
     let cookie = host.pair().await;
     let owner = [
         ("cookie", cookie.as_str()),
-        ("x-assistant-request", "1"),
+        ("x-bosco-request", "1"),
         ("origin", ORIGIN),
     ];
     let active = note_preview_workflow(
@@ -4149,7 +4149,7 @@ async fn preview_hides_planted_private_text_and_leaves_live_state_until_accepted
     let cookie = host.pair().await;
     let owner = [
         ("cookie", cookie.as_str()),
-        ("x-assistant-request", "1"),
+        ("x-bosco-request", "1"),
         ("origin", ORIGIN),
     ];
     let active = note_preview_workflow(
@@ -4265,7 +4265,7 @@ async fn preview_refuses_non_owners_bad_bodies_and_unpreviewable_proposals() {
     let cookie = host.pair().await;
     let owner = vec![
         ("cookie", cookie.as_str()),
-        ("x-assistant-request", "1"),
+        ("x-bosco-request", "1"),
         ("origin", ORIGIN),
     ];
     let definition = |value: &str| {
@@ -4287,11 +4287,11 @@ async fn preview_refuses_non_owners_bad_bodies_and_unpreviewable_proposals() {
     let with_bearer = vec![
         ("authorization", bearer.as_str()),
         ("cookie", cookie.as_str()),
-        ("x-assistant-request", "1"),
+        ("x-bosco-request", "1"),
         ("origin", ORIGIN),
     ];
     let no_csrf = vec![("cookie", cookie.as_str()), ("origin", ORIGIN)];
-    let no_origin = vec![("cookie", cookie.as_str()), ("x-assistant-request", "1")];
+    let no_origin = vec![("cookie", cookie.as_str()), ("x-bosco-request", "1")];
     let unknown = json!({"client": "web"}).to_string();
     let duplicate = r#"{"limit":1,"limit":2}"#;
     let huge = json!({"pad": "x".repeat(2000)}).to_string();
@@ -4395,11 +4395,11 @@ async fn preview_refusals_match_the_answer_route() {
     let with_bearer = vec![
         ("authorization", bearer.as_str()),
         ("cookie", cookie.as_str()),
-        ("x-assistant-request", "1"),
+        ("x-bosco-request", "1"),
         ("origin", ORIGIN),
     ];
     let no_csrf = vec![("cookie", cookie.as_str()), ("origin", ORIGIN)];
-    let no_origin = vec![("cookie", cookie.as_str()), ("x-assistant-request", "1")];
+    let no_origin = vec![("cookie", cookie.as_str()), ("x-bosco-request", "1")];
     let cases = [
         (vec![], StatusCode::UNAUTHORIZED, "unauthenticated"),
         (with_bearer, StatusCode::FORBIDDEN, "owner_only"),
@@ -4436,7 +4436,7 @@ async fn preview_maps_blocked_unavailable_and_oversized_previews() {
     let cookie = host.pair().await;
     let owner = [
         ("cookie", cookie.as_str()),
-        ("x-assistant-request", "1"),
+        ("x-bosco-request", "1"),
         ("origin", ORIGIN),
     ];
     let definition = |id: &str, value: &str| {
@@ -4553,7 +4553,7 @@ async fn preview_error_releases_the_permit_for_the_next_preview() {
     let cookie = host.pair().await;
     let owner = [
         ("cookie", cookie.as_str()),
-        ("x-assistant-request", "1"),
+        ("x-bosco-request", "1"),
         ("origin", ORIGIN),
     ];
     let definition = |value: &str| {
@@ -4642,7 +4642,7 @@ async fn a_second_concurrent_preview_is_refused() {
     let body = json!({}).to_string();
     let owner = [
         ("cookie", cookie.as_str()),
-        ("x-assistant-request", "1"),
+        ("x-bosco-request", "1"),
         ("origin", ORIGIN),
     ];
     let one = || {
@@ -4696,7 +4696,7 @@ async fn test_cases_route_is_owner_only_and_reports_each_case() {
     let bearer = format!("Bearer {TOKEN}");
     let owner = [
         ("cookie", cookie.as_str()),
-        ("x-assistant-request", "1"),
+        ("x-bosco-request", "1"),
         ("origin", ORIGIN),
     ];
     let proposal = propose_engine_workflow(
@@ -4821,7 +4821,7 @@ async fn test_cases_share_the_engine_slot_and_need_kept_cases_to_rerun() {
     let cookie = host.pair().await;
     let owner = [
         ("cookie", cookie.as_str()),
-        ("x-assistant-request", "1"),
+        ("x-bosco-request", "1"),
         ("origin", ORIGIN),
     ];
     let proposal = propose_engine_workflow(
@@ -4889,7 +4889,7 @@ async fn a_dev_build_reports_updates_disabled_and_refuses_an_install() {
     let cookie = host.pair().await;
     let with = [("cookie", cookie.as_str())];
 
-    let page = [with[0], ("x-assistant-request", "1")];
+    let page = [with[0], ("x-bosco-request", "1")];
     let response = host.get("/api/v1/admin/update", &page).await;
     assert_eq!(response.status(), StatusCode::OK);
     assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
@@ -4930,7 +4930,7 @@ async fn a_dev_build_reports_updates_disabled_and_refuses_an_install() {
     .await;
     let owner = [
         ("cookie", cookie.as_str()),
-        ("x-assistant-request", "1"),
+        ("x-bosco-request", "1"),
         ("origin", ORIGIN),
     ];
     assert_problem(
@@ -4996,7 +4996,7 @@ async fn the_owner_installs_the_release_offered_once() {
     let cookie = host.pair().await;
     let owner = [
         ("cookie", cookie.as_str()),
-        ("x-assistant-request", "1"),
+        ("x-bosco-request", "1"),
         ("origin", ORIGIN),
     ];
 

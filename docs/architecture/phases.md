@@ -76,7 +76,7 @@ A free read writes no row in `permission_decisions`; decided calls record who ap
 
 ## An automatic task (Bosco board)
 
-Sources: `assistant/src/web/serve.rs` (`run_auto_tasks`), `engine/delegation.rs`,
+Sources: `crates/bosco/src/web/serve.rs` (`run_auto_tasks`), `engine/delegation.rs`,
 `store/kanban/delegation.rs`.
 
 ```mermaid
@@ -126,7 +126,7 @@ sequenceDiagram
 
 ## An extension button
 
-Sources: `assistant/src/extensions/` (`press.rs`, `acting.rs`), `store/extension_actions.rs`.
+Sources: `crates/bosco/src/extensions/` (`press.rs`, `acting.rs`), `store/extension_actions.rs`.
 
 ```mermaid
 sequenceDiagram
@@ -154,7 +154,7 @@ sequenceDiagram
 
 ## An outside-agent request
 
-Sources: `assistant/src/agent_work.rs`, `agent_asks.rs`, `acp/`.
+Sources: `crates/bosco/src/agent_work.rs`, `agent_asks.rs`, `acp/`.
 
 ```mermaid
 sequenceDiagram
@@ -192,7 +192,7 @@ incident is opened. Running delegated tasks fail.
 
 ## Backup and restore
 
-Sources: `assistant/src/backup.rs`, `restore.rs`, `restored.rs`, `store/restored.rs`
+Sources: `crates/bosco/src/backup.rs`, `restore.rs`, `restored.rs`, `store/restored.rs`
 ([ADR 0040](../adr/0040-automatic-backups.md)).
 
 ```mermaid

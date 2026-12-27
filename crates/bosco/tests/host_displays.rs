@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use axum::Router;
 use axum::body::Body;
 use axum::http::Request;
-use bosco::AssistantDirs;
+use bosco::BoscoDirs;
 use bosco::persona_host::PersonaHost;
 use bosco::personas::Persona;
 use bosco::web::{Conversations, HostConfig, HostState, router};
@@ -33,7 +33,7 @@ type Script = fn(said: &str, answered: usize) -> ResponseTemplate;
 
 struct Host {
     _root: tempfile::TempDir,
-    dirs: AssistantDirs,
+    dirs: BoscoDirs,
     engine: Engine,
     personas: PersonaHost,
     app: Router,
@@ -65,7 +65,7 @@ impl Host {
             .mount(&model)
             .await;
         let root = tempfile::tempdir().unwrap();
-        let dirs = AssistantDirs::under(&root.path().join("assistant")).unwrap();
+        let dirs = BoscoDirs::under(&root.path().join("bosco")).unwrap();
         dirs.create().unwrap();
         let mut models = json!({
             "providers": {"mock": {"base_url": format!("{}/v1", model.uri()), "api_key_env": "BOSCO_TEST_KEY_NEVER_SET",
@@ -74,7 +74,7 @@ impl Host {
                 "context_window": 128000, "supports_tools": true}}
         });
         let mut config =
-            json!({"default_agent": "assistant", "agents": {"assistant": {"model": "mock/m"}}});
+            json!({"default_agent": "bosco", "agents": {"bosco": {"model": "mock/m"}}});
         if judged {
             models["models"][support::INSTINCT_MODEL] =
                 json!({"provider": "mock", "model": "instinct", "api": "systemone"});
@@ -122,7 +122,7 @@ impl Host {
         .unwrap()
         .without_authentication(&config)
         .unwrap()
-        .with_assistant_dirs(&dirs)
+        .with_bosco_dirs(&dirs)
         .with_conversations(Conversations::from_host(&personas));
         Self {
             _root: root,
@@ -141,7 +141,7 @@ impl Host {
             .uri(path)
             .header("host", "127.0.0.1:8711")
             .header("origin", "http://127.0.0.1:8711")
-            .header("x-assistant-request", "1")
+            .header("x-bosco-request", "1")
             .header("content-type", "application/json")
             .body(Body::from(if body.is_null() {
                 String::new()

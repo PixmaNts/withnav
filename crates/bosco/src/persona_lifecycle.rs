@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use withnav_harness::permission::rules::{RuleFilter, RuleScope};
 use withnav_harness::permission::store::PermissionStore;
 
-use crate::dirs::AssistantDirs;
+use crate::dirs::BoscoDirs;
 use crate::persona_host::HostCore;
 use crate::personas::{Persona, Roster, definition_file, deletion_marker};
 use crate::shipped_skills::SHELL_SKILLS;
@@ -67,7 +67,7 @@ impl Kept {
 /// aside as deleted ones are, so that the same button brings each of them. A home is used once it
 /// has an engine, so this is called before the engine is opened; stopped halfway, the next start
 /// finishes. A definition the owner wrote, and a persona he already talked to, stay.
-pub(crate) fn begin_new_home(dirs: &AssistantDirs) -> Result<(), String> {
+pub(crate) fn begin_new_home(dirs: &BoscoDirs) -> Result<(), String> {
     if is_there(&dirs.engine_db()) {
         return Ok(());
     }
@@ -97,18 +97,18 @@ fn is_there(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok()
 }
 
-fn history(dirs: &AssistantDirs, id: &str) -> PathBuf {
+fn history(dirs: &BoscoDirs, id: &str) -> PathBuf {
     dirs.data_dir.join("personas").join(format!("{id}.db"))
 }
 
-fn read_marker(dirs: &AssistantDirs, id: &str) -> Marker {
+fn read_marker(dirs: &BoscoDirs, id: &str) -> Marker {
     std::fs::read(deletion_marker(&dirs.personas_dir, id))
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_default()
 }
 
-fn write_marker(dirs: &AssistantDirs, id: &str, marker: &Marker) -> Result<(), String> {
+fn write_marker(dirs: &BoscoDirs, id: &str, marker: &Marker) -> Result<(), String> {
     let path = deletion_marker(&dirs.personas_dir, id);
     let bytes = serde_json::to_vec_pretty(marker).map_err(|e| e.to_string())?;
     crate::private_file::write_atomically(&path, &bytes)
@@ -342,7 +342,7 @@ fn walk(folder: &Path) -> std::io::Result<Vec<(PathBuf, Metadata)>> {
 /// to, or one a persona was told to work in. Nor is one that holds a Git checkout, or that another
 /// disk is mounted in or on: a removal would empty it.
 fn own_folder(
-    dirs: &AssistantDirs,
+    dirs: &BoscoDirs,
     persona: &Persona,
     working: &[(Persona, PathBuf)],
 ) -> Result<Option<Folder>, Kept> {
@@ -602,7 +602,7 @@ pub(crate) async fn delete(
 /// `folder` is the one the owner agreed to erase, or empty. Every step may be done again: a start
 /// repeats a deletion that was cut short, or that failed for the reason its marker keeps.
 async fn erase(
-    dirs: &AssistantDirs,
+    dirs: &BoscoDirs,
     engine: &Engine,
     persona: &Persona,
     folder: &str,
@@ -648,7 +648,7 @@ async fn erase(
 }
 
 /// The conversations, permission rules, own folder, skills and definition of `persona`.
-fn erase_files(dirs: &AssistantDirs, persona: &Persona, folder: &Path) -> Result<(), String> {
+fn erase_files(dirs: &BoscoDirs, persona: &Persona, folder: &Path) -> Result<(), String> {
     let id = persona.id();
     let database = history(dirs, id);
     // The rules first: a conversation's own are found through the database, which goes next.
@@ -676,7 +676,7 @@ fn erase_files(dirs: &AssistantDirs, persona: &Persona, folder: &Path) -> Result
 }
 
 /// The persona's standing rules, and what its conversations decided.
-fn forget_rules(dirs: &AssistantDirs, id: &str, database: &Path) -> Result<(), String> {
+fn forget_rules(dirs: &BoscoDirs, id: &str, database: &Path) -> Result<(), String> {
     let rules = PermissionStore::open(&dirs.data_dir).map_err(|e| e.to_string())?;
     for session in conversations(database)?.0 {
         rules.forget_session(&session).map_err(|e| e.to_string())?;
@@ -789,7 +789,7 @@ pub(crate) async fn restore(core: &HostCore, id: &str) -> Result<(), RestoreErro
 /// Finishes the deletions cut short before this start, and returns one line per deletion. Call it
 /// once `engine` is open and before any persona is served: nothing else then has their databases
 /// open. One that fails again is tried at the next start.
-pub async fn finish_deletions(dirs: &AssistantDirs, engine: &Engine) -> Vec<String> {
+pub async fn finish_deletions(dirs: &BoscoDirs, engine: &Engine) -> Vec<String> {
     let records = match engine.persona_deletions() {
         Ok(records) if records.is_empty() => return Vec::new(),
         Ok(records) => records,

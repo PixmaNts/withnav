@@ -57,7 +57,7 @@ use serde_json::{Map, Value, json};
 use time::format_description::well_known::Rfc3339;
 use tokio::sync::{OwnedMutexGuard, OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
 
-use crate::AssistantDirs;
+use crate::BoscoDirs;
 use crate::persona_host::{HostCore, PersonaHost};
 pub(crate) use acting::target_words;
 pub(crate) use approval::Port;
@@ -123,7 +123,7 @@ fn blocking<T: Send + 'static>(
 }
 
 pub struct Extensions {
-    dirs: AssistantDirs,
+    dirs: BoscoDirs,
     engine: Engine,
     worker: Result<PathBuf, String>,
     host: OnceLock<Weak<HostCore>>,
@@ -187,7 +187,7 @@ fn unreadable(faults: &[String]) -> String {
 }
 
 impl Extensions {
-    pub fn new(dirs: &AssistantDirs, engine: Engine, worker: Result<PathBuf, String>) -> Self {
+    pub fn new(dirs: &BoscoDirs, engine: Engine, worker: Result<PathBuf, String>) -> Self {
         Self {
             dirs: dirs.clone(),
             engine,
@@ -491,18 +491,18 @@ impl Extensions {
 }
 
 /// Where every extension's data is.
-pub(crate) fn root(dirs: &AssistantDirs) -> PathBuf {
+pub(crate) fn root(dirs: &BoscoDirs) -> PathBuf {
     dirs.data_dir.join("extensions")
 }
 
 /// Where the data of a removed extension goes when the owner keeps it.
-fn aside(dirs: &AssistantDirs) -> PathBuf {
+fn aside(dirs: &BoscoDirs) -> PathBuf {
     dirs.data_dir.join("extensions-removed")
 }
 
 /// Whether the database at `path` is one an extension wrote: it is then copied by [`copy_data`],
 /// which keeps the identity of its rows.
-pub(crate) fn owns(dirs: &AssistantDirs, path: &Path) -> bool {
+pub(crate) fn owns(dirs: &BoscoDirs, path: &Path) -> bool {
     [root(dirs), aside(dirs), drafts::root(dirs)]
         .iter()
         .any(|folder| path.starts_with(folder))

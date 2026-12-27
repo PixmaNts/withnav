@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs"
 import { expect, it } from "vitest"
 
 /**
- * The committed page the assistant embeds (dist-single/index.html) carries nav's chat but none of nav's credential
+ * The committed page Bosco embeds (dist-single/index.html) carries nav's chat but none of nav's credential
  * handling: no token key, no browser storage, no bearer, no nav session route.
  */
 it("embeds no trace of nav's credential or routes", () => {

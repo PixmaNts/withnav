@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 const BIN: &str = env!("CARGO_BIN_EXE_bosco");
 
-fn assistant(home: &Path) -> Command {
+fn bosco(home: &Path) -> Command {
     let mut command = Command::new(BIN);
     command.arg("--home").arg(home).env_remove("BOSCO_HOME");
     // Keep key lookup away from the user's real configuration directory.
@@ -36,7 +36,7 @@ fn seed(home: &Path) {
 }
 
 fn backup(home: &Path, target: &Path) -> Output {
-    assistant(home).arg("backup").arg(target).output().unwrap()
+    bosco(home).arg("backup").arg(target).output().unwrap()
 }
 
 fn write_file(path: &Path, contents: &[u8], mode: u32) {
@@ -91,10 +91,7 @@ fn verify_manifest(
 ) -> std::collections::BTreeSet<String> {
     let manifest: Value =
         serde_json::from_slice(&std::fs::read(target.join("manifest.json")).unwrap()).unwrap();
-    assert_eq!(
-        manifest["assistant_version"],
-        json!(env!("CARGO_PKG_VERSION"))
-    );
+    assert_eq!(manifest["bosco_version"], json!(env!("CARGO_PKG_VERSION")));
     assert_eq!(
         manifest["engine_schema_version"],
         json!(engine_schema_version)
@@ -175,12 +172,7 @@ fn backup_copies_databases_state_and_persona_roots_into_a_private_directory() {
         "browser-session",
         0,
     );
-    make_db(
-        &home.join("data/assistant.db"),
-        "sessions",
-        "session-one",
-        0,
-    );
+    make_db(&home.join("data/bosco.db"), "sessions", "session-one", 0);
     make_db(&home.join("data/extra.db"), "things", "extra-row", 0);
 
     // Everything below is a lock, SQLite sidecar or socket and is
@@ -208,7 +200,7 @@ fn backup_copies_databases_state_and_persona_roots_into_a_private_directory() {
         "config/auth.json",
         "config/secrets.vault",
         "config/models.json",
-        "data/assistant.db",
+        "data/bosco.db",
         "data/browser.db",
         "data/credentials/secrets.json",
         "data/engine.db",
@@ -241,7 +233,7 @@ fn backup_copies_databases_state_and_persona_roots_into_a_private_directory() {
         ["browser-session"]
     );
     assert_eq!(
-        read_rows(&target.join("data/assistant.db"), "sessions"),
+        read_rows(&target.join("data/bosco.db"), "sessions"),
         ["session-one"]
     );
     assert_eq!(
@@ -413,7 +405,7 @@ fn backup_carries_the_vault_ciphertext_and_never_the_key() {
     let outside = root.path().join("keys/vault.key");
     write_file(&outside, &[0x61; 32], 0o600);
     let target = root.path().join("backup-outside");
-    let output = assistant(&home)
+    let output = bosco(&home)
         .arg("backup")
         .arg(&target)
         .env(bosco::vault::KEY_FILE_ENV, &outside)
@@ -434,7 +426,7 @@ fn backup_carries_the_vault_ciphertext_and_never_the_key() {
     let misplaced = home.join("config/vault.key");
     write_file(&misplaced, &[0x62; 32], 0o600);
     let target = root.path().join("backup-misplaced");
-    let output = assistant(&home)
+    let output = bosco(&home)
         .arg("backup")
         .arg(&target)
         .env(bosco::vault::KEY_FILE_ENV, &misplaced)
@@ -499,7 +491,7 @@ fn what_a_backup_leaves_out_is_named_by_backup_manifest_and_restore() {
         ])
     );
     assert!(!target.join("personas/budget/elsewhere").exists());
-    let restored = assistant(&root.path().join("restored"))
+    let restored = bosco(&root.path().join("restored"))
         .arg("restore")
         .arg(&target)
         .output()

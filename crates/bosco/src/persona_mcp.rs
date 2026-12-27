@@ -12,10 +12,10 @@
 //! (`"type": "stdio"` with `command` and `env`, or `"type": "http"` with `url` and `headers`),
 //! checked by the harness as nav checks it, and more strictly here: the type is explicit, a
 //! command starts with an absolute path, and every header and environment value takes its
-//! value from the assistant's environment (`{env:NAME}`) or from its named secret store
+//! value from Bosco's environment (`{env:NAME}`) or from its named secret store
 //! (`{secret:NAME}`), never written in the file. A stdio server's process gets the harness's base
 //! environment (path, home, temporary folder, locale) and the variables declared for it, never
-//! the rest of the assistant's environment.
+//! the rest of Bosco's environment.
 //!
 //! A server nobody is granted is never contacted by a persona's service (the owner's catalogue
 //! lists every declared one); a granted server the file does not declare is granted but
@@ -35,7 +35,7 @@ use crate::grants::PersonaGrants;
 use crate::personas::{McpGrant, Persona, Roster};
 use crate::{HostError, profile};
 
-/// The owner's MCP connection declarations, in the assistant's configuration directory.
+/// The owner's MCP connection declarations, in Bosco's configuration directory.
 pub const FILE: &str = "persona-mcp.json";
 
 /// The fields a wrapped declaration (`{"withnav": {...}}`) may hold.
@@ -475,7 +475,7 @@ pub struct PersonaService<'r> {
 /// Starts the service with a fixed persona roster and the tools that persona may use.
 /// The caller supplies the persona's own history database in `config`, and in `hooks` the
 /// native tools its sessions receive (still bounded by the ceiling). `None` is the tool-less
-/// Assistant service (mail extraction and CLI).
+/// Bosco service (mail extraction and CLI).
 ///
 /// # Errors
 /// Refuses an invalid `persona-mcp.json` or a service that cannot open its history.

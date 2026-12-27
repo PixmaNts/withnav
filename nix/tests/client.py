@@ -14,7 +14,7 @@ import urllib.request
 from types import SimpleNamespace
 
 from harness.fakes import Call, Model
-from harness.world import Assistant, write_config
+from harness.world import Bosco, write_config
 
 MODEL_PORT = 8900
 COOKIES = pathlib.Path.home() / ".bosco-cookies"
@@ -69,7 +69,7 @@ def serve_model():
     http.server.ThreadingHTTPServer(("127.0.0.1", MODEL_PORT), Handler).serve_forever()
 
 
-class Browser(Assistant):
+class Browser(Bosco):
     """The harness's client, with cookies that outlive the command."""
 
     def __init__(self, url):

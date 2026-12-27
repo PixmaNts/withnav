@@ -11,7 +11,7 @@ import { Markdown, useSkillsQuery, type SessionClient } from "@withnav/chat"
 afterEach(cleanup)
 
 const client = {
-  scope: "assistant",
+  scope: "bosco",
   skills: async () => ({ skills: [{ name: "demo", description: "**loaded** from the chat entry" }] }),
 } as unknown as SessionClient
 

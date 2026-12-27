@@ -18,7 +18,7 @@ import { nameOf } from "./persona-names"
 export type Chosen = { tools: string[]; ticked: string[] | null }
 const chosen = new Map<string, Chosen>()
 /** Sent when he declines rights: `detail` names the persona and what the offer had ticked. */
-export const OFFER_DECLINED = "assistant:offer-declined"
+export const OFFER_DECLINED = "bosco:offer-declined"
 const readers = new Set<() => void>()
 let version = 0
 const touched = () => { version++; readers.forEach((r) => r()) }

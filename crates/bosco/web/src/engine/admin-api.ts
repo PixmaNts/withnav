@@ -292,7 +292,7 @@ export function adminState(v: unknown): AdminState | null {
     models: (Array.isArray(o.models) ? o.models : []).map(model).filter((m): m is AdminModel => m !== null),
     agents: (Array.isArray(o.agents) ? o.agents : []).map(assignment).filter((a): a is AdminAssignment => a !== null),
     layers: (Array.isArray(o.layers) ? o.layers : []).map(assignment).filter((a): a is AdminAssignment => a !== null),
-    default_agent: str(o.default_agent) ?? "assistant",
+    default_agent: str(o.default_agent) ?? "bosco",
     workflow_decision: str(o.workflow_decision) || null,
     workflow_decision_default: str(o.workflow_decision_default) ?? "",
     last_change: change && typeof change.revision === "number" ? { revision: change.revision, at: str(change.at) ?? "", actor: str(change.actor) ?? "" } : undefined,
@@ -420,7 +420,7 @@ function adminError(status: number, code: string | undefined, problem: Record<st
 
 /** `acts`: the host does more than read for it, so it asks for the header another website cannot send. */
 async function readAdmin(path: string, acts = false): Promise<unknown> {
-  const response = await fetch(path, { credentials: "same-origin", headers: { accept: "application/json", ...(acts ? { "x-assistant-request": "1" } : {}) } })
+  const response = await fetch(path, { credentials: "same-origin", headers: { accept: "application/json", ...(acts ? { "x-bosco-request": "1" } : {}) } })
   const body: unknown = await response.json().catch(() => null)
   if (!response.ok) {
     const problem = (response.headers.get("content-type") ?? "").startsWith("application/problem+json") && objectValue(body) ? objectValue(body)! : null
@@ -434,7 +434,7 @@ async function writeAdmin(path: string, payload: unknown): Promise<AdminState> {
   try {
     response = await fetch(path, {
       method: "POST", credentials: "same-origin",
-      headers: { "content-type": "application/json", "x-assistant-request": "1" }, body: JSON.stringify(payload),
+      headers: { "content-type": "application/json", "x-bosco-request": "1" }, body: JSON.stringify(payload),
     })
   } catch {
     const lost = new EngineError(null, null)
@@ -487,7 +487,7 @@ export async function storeAdminKey(provider: string, api_key: string): Promise<
   try {
     response = await fetch(`/api/v1/admin/providers/${encodeURIComponent(provider)}/key`, {
       method: "POST", credentials: "same-origin",
-      headers: { "content-type": "application/json", "x-assistant-request": "1" },
+      headers: { "content-type": "application/json", "x-bosco-request": "1" },
       body: JSON.stringify({ api_key }),
     })
   } catch {
@@ -508,7 +508,7 @@ export async function storeAdminKey(provider: string, api_key: string): Promise<
 export async function clearAdminKey(provider: string, only?: string): Promise<void> {
   const response = await fetch(`/api/v1/admin/providers/${encodeURIComponent(provider)}/key/clear`, {
     method: "POST", credentials: "same-origin",
-    headers: { "x-assistant-request": "1", ...(only !== undefined && { "content-type": "application/json" }) },
+    headers: { "x-bosco-request": "1", ...(only !== undefined && { "content-type": "application/json" }) },
     body: only === undefined ? undefined : JSON.stringify({ api_key: only }),
   })
   if (response.ok) return
@@ -647,7 +647,7 @@ export async function storeAdminSecret(name: string, value: string): Promise<Sec
   try {
     response = await fetch(`/api/v1/admin/secrets/${encodeURIComponent(name)}`, {
       method: "PUT", credentials: "same-origin",
-      headers: { "content-type": "application/json", "x-assistant-request": "1" },
+      headers: { "content-type": "application/json", "x-bosco-request": "1" },
       body: JSON.stringify({ value }),
     })
   } catch {
@@ -666,7 +666,7 @@ export async function deleteAdminSecret(name: string, confirmed = false): Promis
   let response: Response
   try {
     response = await fetch(`/api/v1/admin/secrets/${encodeURIComponent(name)}${confirmed ? "?confirm=true" : ""}`, {
-      method: "DELETE", credentials: "same-origin", headers: { "x-assistant-request": "1" },
+      method: "DELETE", credentials: "same-origin", headers: { "x-bosco-request": "1" },
     })
   } catch {
     const lost = new EngineError(null, null)
@@ -694,7 +694,7 @@ export async function writeAdminSettings(
   try {
     response = await fetch("/api/v1/admin/settings", {
       method: "PUT", credentials: "same-origin",
-      headers: { "content-type": "application/json", "x-assistant-request": "1" },
+      headers: { "content-type": "application/json", "x-bosco-request": "1" },
       body: JSON.stringify({ revision, telegram, auto_tasks }),
     })
   } catch {
@@ -751,7 +751,7 @@ export async function writeAdminTimeZone(revision: string, timezone: string): Pr
   try {
     response = await fetch("/api/v1/admin/timezone", {
       method: "PUT", credentials: "same-origin",
-      headers: { "content-type": "application/json", "x-assistant-request": "1" },
+      headers: { "content-type": "application/json", "x-bosco-request": "1" },
       body: JSON.stringify({ revision, timezone }),
     })
   } catch {
@@ -811,7 +811,7 @@ export async function writePublicAccess(revision: string, public_origin: string 
   try {
     response = await fetch("/api/v1/admin/public-access", {
       method: "PUT", credentials: "same-origin",
-      headers: { "content-type": "application/json", "x-assistant-request": "1" },
+      headers: { "content-type": "application/json", "x-bosco-request": "1" },
       body: JSON.stringify({ revision, public_origin, trusted_proxies }),
     })
   } catch {
@@ -859,7 +859,7 @@ export async function writeRetention(revision: number, enabled: boolean, days: n
   try {
     response = await fetch("/api/v1/admin/retention", {
       method: "PUT", credentials: "same-origin",
-      headers: { "content-type": "application/json", "x-assistant-request": "1" },
+      headers: { "content-type": "application/json", "x-bosco-request": "1" },
       body: JSON.stringify({ revision, enabled, days, confirmed_runs: confirmedRuns }),
     })
   } catch {
@@ -885,8 +885,8 @@ async function writeRaw(path: string, payload?: unknown): Promise<unknown> {
   let response: Response
   try {
     response = await fetch(path, payload === undefined
-      ? { method: "POST", credentials: "same-origin", headers: { "x-assistant-request": "1" } }
-      : { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json", "x-assistant-request": "1" }, body: JSON.stringify(payload) })
+      ? { method: "POST", credentials: "same-origin", headers: { "x-bosco-request": "1" } }
+      : { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json", "x-bosco-request": "1" }, body: JSON.stringify(payload) })
   } catch {
     const lost = new EngineError(null, null)
     lost.unknown = true
@@ -1039,7 +1039,7 @@ async function sendTelegram(method: "PUT" | "DELETE" | "POST", path: string, pay
   try {
     response = await fetch(`/api/v1/admin/telegram${path}`, {
       method, credentials: "same-origin",
-      headers: { "content-type": "application/json", "x-assistant-request": "1" },
+      headers: { "content-type": "application/json", "x-bosco-request": "1" },
       body: payload === undefined ? undefined : JSON.stringify(payload),
     })
   } catch {
@@ -1142,7 +1142,7 @@ async function callAdmin(method: "GET" | "POST" | "PUT" | "DELETE", path: string
   try {
     response = await fetch(path, {
       method, credentials: "same-origin",
-      headers: method === "GET" ? { accept: "application/json" } : { "content-type": "application/json", "x-assistant-request": "1" },
+      headers: method === "GET" ? { accept: "application/json" } : { "content-type": "application/json", "x-bosco-request": "1" },
       body: payload === undefined ? undefined : JSON.stringify(payload),
     })
   } catch {

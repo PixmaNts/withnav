@@ -173,7 +173,7 @@ describe("Aujourd’hui", () => {
     const water = () => document.querySelector<HTMLElement>('[data-firing-id="41"]')
     fireEvent.click(within(water()!).getByRole("button", { name: "Arrêter le rappel : Arroser les plantes" }))
     await settle()
-    expect(posts().map((c) => [c.path, c.headers["x-assistant-request"], c.body])).toEqual([["/api/v1/reminders/t-water/cancel", "1", null]])
+    expect(posts().map((c) => [c.path, c.headers["x-bosco-request"], c.body])).toEqual([["/api/v1/reminders/t-water/cancel", "1", null]])
     // The firing stays unread, its stop button gone with the reminder.
     expect(water()).toBeTruthy()
     expect(within(water()!).queryByRole("button", { name: /Arrêter/ })).toBeNull()
@@ -228,7 +228,7 @@ describe("Travail", () => {
     fireEvent.click(within(form).getByRole("button", { name: "Poser le rappel" }))
     await settle()
     expect(JSON.parse(posts()[0].body!)).toEqual({ label: "Relancer le plombier", in_minutes: 240 })
-    expect(posts()[0].headers["x-assistant-request"]).toBe("1")
+    expect(posts()[0].headers["x-bosco-request"]).toBe("1")
     expect(within(form).getByRole("status").textContent).toMatch(/^Rappel posé : « Relancer le plombier », prochain /)
     fireEvent.change(within(form).getByLabelText("Rappel"), { target: { value: "Boire de l’eau" } })
     fireEvent.change(within(form).getByLabelText("Quand"), { target: { value: "every" } })

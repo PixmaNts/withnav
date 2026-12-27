@@ -19,7 +19,7 @@ import { Callout, Loading } from "../ui"
 import { useHashArg } from "../app"
 import { EngineError, getAutoTasks, personaChanges, type AutoTasksStatus, type PersonaChange } from "./api"
 import {
-  assistantSessionClient, getDefinition, listPersonas, personaModels, putDefinition, type NotInService,
+  boscoSessionClient, getDefinition, listPersonas, personaModels, putDefinition, type NotInService,
   type DefinitionGroup, type DefinitionServer, type DefinitionView, type Readers,
 } from "./conversation-client"
 import { DEFAULT_PERSONA, PersonaAvatar, openConversation } from "./persona"
@@ -290,7 +290,7 @@ function Editor({ persona, atRights, paused, onPaused, onDeleted, onRenamed, onU
   useEffect(() => {
     let live = true
     personaModels(persona, onUnauthorized).then((m) => { if (live) setModels(m) }, () => { if (live) setModels([]) })
-    assistantSessionClient(persona, onUnauthorized).list().then((c) => { if (live) setConversations(c.filter((r) => !r.parent_session_id)) }, () => {})
+    boscoSessionClient(persona, onUnauthorized).list().then((c) => { if (live) setConversations(c.filter((r) => !r.parent_session_id)) }, () => {})
     return () => { live = false }
   }, [persona, onUnauthorized])
   useEffect(() => {

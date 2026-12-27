@@ -66,7 +66,7 @@ pub(super) struct ProposalSeen {
 
 pub(super) struct Home {
     _dir: tempfile::TempDir,
-    pub(super) dirs: AssistantDirs,
+    pub(super) dirs: BoscoDirs,
     pub(super) engine: Engine,
     pub(super) extensions: Arc<Extensions>,
 }
@@ -78,7 +78,7 @@ impl Home {
 
     pub(super) fn with_clock(clock: Arc<dyn bosco_engine::ports::clock::Clock>) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let dirs = AssistantDirs::under(dir.path()).unwrap();
+        let dirs = BoscoDirs::under(dir.path()).unwrap();
         dirs.create().unwrap();
         let engine = Engine::open_with_clock(dirs.engine_db(), clock).unwrap();
         engine.set_personas(["coordinator"]);
@@ -549,7 +549,7 @@ fn a_copy_keeps_the_rows_identity() {
 #[test]
 fn a_backup_leaves_out_the_temporary_copies_alone() {
     let dir = tempfile::tempdir().unwrap();
-    let dirs = AssistantDirs::under(&dir.path().join("home")).unwrap();
+    let dirs = BoscoDirs::under(&dir.path().join("home")).unwrap();
     dirs.create().unwrap();
     let write = |place: &str| {
         let at = dirs.data_dir.join(place);
@@ -561,7 +561,7 @@ fn a_backup_leaves_out_the_temporary_copies_alone() {
     let report = crate::backup::backup(dirs.clone(), &dir.path().join("copy")).unwrap();
     let home = dir.path().join("restored");
     crate::restore::restore(&report.directory, &home).unwrap();
-    let restored = AssistantDirs::under(&home).unwrap().data_dir;
+    let restored = BoscoDirs::under(&home).unwrap().data_dir;
     assert!(
         restored
             .join("extensions/extension-handover/note")
@@ -577,7 +577,7 @@ fn a_backup_leaves_out_the_temporary_copies_alone() {
 #[test]
 fn a_backup_keeps_the_rows_identity_of_every_extensions_data() {
     let dir = tempfile::tempdir().unwrap();
-    let dirs = AssistantDirs::under(dir.path()).unwrap();
+    let dirs = BoscoDirs::under(dir.path()).unwrap();
     dirs.create().unwrap();
     let kept = [
         "extensions/garden/data.sqlite",

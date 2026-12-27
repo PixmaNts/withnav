@@ -243,7 +243,7 @@ async function ownPage(page, errors) {
     for (;;) {
       const questions = await (await fetch("/api/v1/cards?state=pending")).json()
       const question = questions.items.find((c) => c.change?.target_kind === "extension")
-      if (question) return fetch(`/api/v1/cards/${question.id}/answer`, { method: "POST", headers: { "content-type": "application/json", "x-assistant-request": "1" }, body: JSON.stringify({ option: "approve", binding: question.binding }) })
+      if (question) return fetch(`/api/v1/cards/${question.id}/answer`, { method: "POST", headers: { "content-type": "application/json", "x-bosco-request": "1" }, body: JSON.stringify({ option: "approve", binding: question.binding }) })
       await new Promise((done) => setTimeout(done, 200))
     }
   })
@@ -251,7 +251,7 @@ async function ownPage(page, errors) {
   check("a change of version closes the old page and opens the new one", (await page.getByText("version 2").count()) > 0 && (await iframe.count()) === 1)
 
   // One address: once, and for the session that asked.
-  const mint = () => page.evaluate(async () => (await (await fetch("/api/v1/extensions/probe/page", { method: "POST", headers: { "content-type": "application/json", "x-assistant-request": "1" }, body: JSON.stringify({ view: "page", version: 1 }) })).json()).address)
+  const mint = () => page.evaluate(async () => (await (await fetch("/api/v1/extensions/probe/page", { method: "POST", headers: { "content-type": "application/json", "x-bosco-request": "1" }, body: JSON.stringify({ view: "page", version: 1 }) })).json()).address)
   const status = (p, address) => p.evaluate(async (a) => (await fetch(a)).status, address)
   const other = await stranger(page)
   await other.goto(input.second)

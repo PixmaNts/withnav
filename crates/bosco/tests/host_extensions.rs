@@ -166,7 +166,7 @@ impl Server {
         let answer = self
             .client
             .get(format!("{}{path}", self.address))
-            .header("x-assistant-request", "1")
+            .header("x-bosco-request", "1")
             .send()
             .await
             .unwrap();
@@ -178,7 +178,7 @@ impl Server {
         let request = self.client.put(format!("{}{path}", self.address));
         let request = request
             .header("origin", &self.address)
-            .header("x-assistant-request", "1")
+            .header("x-bosco-request", "1")
             .header("content-type", "application/json")
             .body(body.to_string());
         let answer = request.send().await.unwrap();
@@ -192,7 +192,7 @@ impl Server {
         let request = self.client.post(format!("{}{path}", self.address));
         let request = request
             .header("origin", &self.address)
-            .header("x-assistant-request", "1")
+            .header("x-bosco-request", "1")
             .body(body);
         let answer = request
             .header("content-type", "application/json")
@@ -323,7 +323,7 @@ async fn data_set_aside_is_kept_by_a_backup_and_managed_over_http() {
     let table = server
         .client
         .get(format!("{}{at}/export/note", server.address))
-        .header("x-assistant-request", "1")
+        .header("x-bosco-request", "1")
         .send()
         .await
         .unwrap();
@@ -1137,7 +1137,7 @@ async fn a_tool_granted_while_bosco_runs_is_usable_at_once() {
         .client
         .put(format!("{}{definition}", talk.bosco.address))
         .header("origin", &talk.bosco.address)
-        .header("x-assistant-request", "1")
+        .header("x-bosco-request", "1")
         .header("content-type", "application/json");
     let saved = request.body(edit.to_string()).send().await.unwrap();
     assert_eq!(saved.status(), 200, "{}", saved.text().await.unwrap());
@@ -1520,7 +1520,7 @@ async fn a_secret_an_extension_names_is_deleted_on_confirmation_only() {
             .client
             .request(method, format!("{}{path}", talk.bosco.address))
             .header("origin", &talk.bosco.address)
-            .header("x-assistant-request", "1")
+            .header("x-bosco-request", "1")
     };
     let value = owner(reqwest::Method::PUT, secret)
         .header("content-type", "application/json")
@@ -1538,7 +1538,7 @@ async fn a_secret_an_extension_names_is_deleted_on_confirmation_only() {
             .client
             .request(method, format!("{}{path}", talk.bosco.address))
             .header("origin", &talk.bosco.address)
-            .header("x-assistant-request", "1")
+            .header("x-bosco-request", "1")
     };
     let refused = owner(reqwest::Method::DELETE, secret).send().await.unwrap();
     assert_eq!(refused.status(), 409);

@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 
-use bosco::AssistantDirs;
+use bosco::BoscoDirs;
 use bosco::admin::HostAdmin;
 use bosco::personas::Roster;
 use bosco_engine::ports::admin::AdminEnvironment;
@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 
 struct Home {
     _root: tempfile::TempDir,
-    dirs: AssistantDirs,
+    dirs: BoscoDirs,
     admin: std::sync::Arc<HostAdmin>,
     engine: Engine,
 }
@@ -27,7 +27,7 @@ struct Home {
 /// A home serving the `budget` and `coordinator` personas, with `models` and `config` on disk.
 fn home(models: Value, config: Value) -> Home {
     let root = tempfile::tempdir().unwrap();
-    let dirs = AssistantDirs::under(root.path()).unwrap();
+    let dirs = BoscoDirs::under(root.path()).unwrap();
     dirs.create().unwrap();
     std::fs::write(
         dirs.models_path(),
@@ -80,8 +80,8 @@ fn runtime_models() -> Value {
 
 fn runtime_config() -> Value {
     json!({
-        "default_agent": "assistant",
-        "agents": {"assistant": {"model": "local/chat"}},
+        "default_agent": "bosco",
+        "agents": {"bosco": {"model": "local/chat"}},
         "layers": {"instinct": "local/decide"},
         "tui": {"theme": "dark"}
     })
@@ -111,7 +111,7 @@ fn refusal(outcome: AdminWrite) -> String {
     }
 }
 
-// Given an imported home whose personas run on the assistant role
+// Given an imported home whose personas run on Bosco role
 // When a role is put on a decision model, on a variant its model does not offer, or the default
 //   agent is moved to a role one persona's sessions do not know
 // Then each save is refused with the runtime's reason, and the files keep their bytes
@@ -122,7 +122,7 @@ async fn an_assignment_the_session_runtime_would_refuse_is_never_saved() {
     let before = std::fs::read(home.dirs.config_dir.join("config.json")).unwrap();
 
     let (revision, decision) = assignments_with(&home, |document| {
-        document["agents"]["assistant"]["model"] = json!("local/decide");
+        document["agents"]["bosco"]["model"] = json!("local/decide");
     });
     let message = refusal(
         home.engine
@@ -134,7 +134,7 @@ async fn an_assignment_the_session_runtime_would_refuse_is_never_saved() {
     assert!(message.contains("required API 'chat'"), "{message}");
 
     let (revision, variant) = assignments_with(&home, |document| {
-        document["agents"]["assistant"]["variant"] = json!("turbo");
+        document["agents"]["bosco"]["variant"] = json!("turbo");
     });
     let message = refusal(
         home.engine
@@ -207,8 +207,7 @@ async fn the_files_are_written_again_from_the_database_at_start() {
     documents::save_files(&home.engine, &home.dirs.config_dir).await;
     let mut models = runtime_models();
     models["providers"]["local"]["base_url"] = json!("http://127.0.0.1:10/v1");
-    let config =
-        json!({"default_agent": "assistant", "agents": {"assistant": {"model": "local/chat"}}});
+    let config = json!({"default_agent": "bosco", "agents": {"bosco": {"model": "local/chat"}}});
     home.admin.install_documents(&models, &config).unwrap();
 
     home.engine.write_admin_files(&*home.admin).unwrap();

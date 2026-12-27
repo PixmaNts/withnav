@@ -84,17 +84,17 @@ export async function getRights(): Promise<Rights> {
 }
 
 export async function withdrawRule(id: number): Promise<void> {
-  await call(`${BASE}/rules/${id}`, { method: "DELETE", headers: { "x-assistant-request": "1" } })
+  await call(`${BASE}/rules/${id}`, { method: "DELETE", headers: { "x-bosco-request": "1" } })
 }
 
 export async function withdrawWaiver(id: number): Promise<void> {
-  await call(`${BASE}/extensions/${id}`, { method: "DELETE", headers: { "x-assistant-request": "1" } })
+  await call(`${BASE}/extensions/${id}`, { method: "DELETE", headers: { "x-bosco-request": "1" } })
 }
 
 export async function withdrawWorkflowRight(right: WorkflowRight): Promise<void> {
   await call(`${BASE}/workflows/${encodeURIComponent(right.workflow)}/withdraw`, {
     method: "POST",
-    headers: { "content-type": "application/json", "x-assistant-request": "1" },
+    headers: { "content-type": "application/json", "x-bosco-request": "1" },
     body: JSON.stringify({ kind: right.kind, target: right.target }),
   })
 }

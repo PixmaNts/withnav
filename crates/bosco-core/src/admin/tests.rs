@@ -224,8 +224,8 @@ fn assignments_are_checked_against_the_catalogue_and_the_layers_api() {
     };
     let document = json!({
         "version": 1,
-        "default_agent": "assistant",
-        "agents": {"assistant": {"model": "omniroute/combo/claude-opus-5-5", "variant": "high"}},
+        "default_agent": "bosco",
+        "agents": {"bosco": {"model": "omniroute/combo/claude-opus-5-5", "variant": "high"}},
         "layers": {"instinct": {"model": "omniroute/openrouter/typesafe/jev-1.14"}}
     });
     let Checked::Ok(assignments) = Assignments::check(document) else {
@@ -235,16 +235,16 @@ fn assignments_are_checked_against_the_catalogue_and_the_layers_api() {
     assert_eq!(
         assignments.materialised(),
         json!({
-            "default_agent": "assistant",
-            "agents": {"assistant": {"model": "omniroute/combo/claude-opus-5-5", "variant": "high"}},
+            "default_agent": "bosco",
+            "agents": {"bosco": {"model": "omniroute/combo/claude-opus-5-5", "variant": "high"}},
             "layers": {"instinct": "omniroute/openrouter/typesafe/jev-1.14"}
         }),
         "a layer with no variant is the runtime's own shorthand",
     );
 
     let chat_for_decision = json!({
-        "default_agent": "assistant",
-        "agents": {"assistant": {"model": "omniroute/combo/claude-opus-5-5"}},
+        "default_agent": "bosco",
+        "agents": {"bosco": {"model": "omniroute/combo/claude-opus-5-5"}},
         "layers": {"instinct": {"model": "omniroute/combo/claude-opus-5-5"}}
     });
     let Checked::Ok(assignments) = Assignments::check(chat_for_decision) else {
@@ -256,18 +256,18 @@ fn assignments_are_checked_against_the_catalogue_and_the_layers_api() {
     );
 
     let unknown_alias = json!({
-        "default_agent": "assistant",
-        "agents": {"assistant": {"model": "omniroute/absent"}}
+        "default_agent": "bosco",
+        "agents": {"bosco": {"model": "omniroute/absent"}}
     });
     let Checked::Ok(assignments) = Assignments::check(unknown_alias) else {
         panic!("refused");
     };
-    assert!(codes(assignments.validate_against(&catalogue)).contains(&(
-        "unknown_model".to_owned(),
-        "/agents/assistant/model".to_owned()
-    )));
+    assert!(
+        codes(assignments.validate_against(&catalogue))
+            .contains(&("unknown_model".to_owned(), "/agents/bosco/model".to_owned()))
+    );
 
-    let dead_role = json!({"default_agent": "coordinateur", "agents": {"assistant": {"model": "omniroute/combo/claude-opus-5-5"}}});
+    let dead_role = json!({"default_agent": "coordinateur", "agents": {"bosco": {"model": "omniroute/combo/claude-opus-5-5"}}});
     let Checked::Ok(assignments) = Assignments::check(dead_role) else {
         panic!("refused");
     };
@@ -302,7 +302,7 @@ fn a_connection_that_omits_its_headers_keeps_the_stored_ones() {
         "providers": {
             "openrouter": {
                 "base_url": "https://openrouter.example/v1",
-                "headers": {"HTTP-Referer": "https://example.test", "X-Title": "assistant"}
+                "headers": {"HTTP-Referer": "https://example.test", "X-Title": "bosco"}
             }
         },
         "models": [{"provider": "openrouter", "model": "vendor/model"}]
@@ -334,7 +334,7 @@ fn a_connection_that_omits_its_headers_keeps_the_stored_ones() {
     );
     assert_eq!(
         kept.materialised()["providers"]["openrouter"]["headers"]["X-Title"],
-        json!("assistant")
+        json!("bosco")
     );
     // The screen's own document, unsaved, materialises none: nothing invents a header.
     assert!(
@@ -448,14 +448,14 @@ fn a_role_never_names_a_disabled_model() {
         panic!("refused");
     };
     let Checked::Ok(assignments) = Assignments::check(json!({
-        "agents": {"assistant": {"model": "p/m"}}
+        "agents": {"bosco": {"model": "p/m"}}
     })) else {
         panic!("refused");
     };
-    assert!(codes(assignments.validate_against(&catalogue)).contains(&(
-        "unknown_model".to_owned(),
-        "/agents/assistant/model".to_owned()
-    )));
+    assert!(
+        codes(assignments.validate_against(&catalogue))
+            .contains(&("unknown_model".to_owned(), "/agents/bosco/model".to_owned()))
+    );
 }
 
 /// `document` with `pointer` replaced by `value`.

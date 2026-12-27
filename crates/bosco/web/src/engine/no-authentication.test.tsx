@@ -5,7 +5,7 @@ import { ENGINE_ITEMS, POLL_MS } from "./app"
 import { OMNIROUTE, chatModel, fakeHome, json, type Options } from "./admin/first-run-host"
 
 /** The page of a host whose owner turned authentication off: it opens at once, and says so on every screen. */
-const working = { providers: [{ ...OMNIROUTE, credential: "stored" }], models: [chatModel("omniroute", "m")], agents: [{ role: "assistant", model: "omniroute/m" }] }
+const working = { providers: [{ ...OMNIROUTE, credential: "stored" }], models: [chatModel("omniroute", "m")], agents: [{ role: "bosco", model: "omniroute/m" }] }
 const OPEN = { via: "no_authentication", timezone: "Europe/Paris" }
 let session: () => Response
 

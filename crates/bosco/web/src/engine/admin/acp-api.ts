@@ -16,7 +16,7 @@ export const AcpError = McpError
 async function call<T>(path: string, method: string, body?: object, signal?: AbortSignal): Promise<T> {
   const response = await fetch(path, {
     method, credentials: "same-origin", signal,
-    ...(body && { headers: { "content-type": "application/json", "x-assistant-request": "1" }, body: JSON.stringify(body) }),
+    ...(body && { headers: { "content-type": "application/json", "x-bosco-request": "1" }, body: JSON.stringify(body) }),
   })
   if (response.ok) return response.json()
   const problem = await response.json().catch(() => null)

@@ -209,7 +209,7 @@ fn tampered_ciphertext_and_swapped_names_are_refused() {
     );
 }
 
-// Given a key file readable by a group or placed inside the assistant home
+// Given a key file readable by a group or placed inside Bosco home
 // When the vault is asked for its state
 // Then the key path is refused, naming the file and never a value
 #[test]

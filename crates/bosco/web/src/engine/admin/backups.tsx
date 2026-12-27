@@ -148,7 +148,7 @@ function AutomaticSection({ state, onSignedOut, onDirty, onSaved }: {
 }
 
 /**
- * Backups written beside the assistant's data by the same code as `bosco backup`. The page
+ * Backups written beside Bosco's data by the same code as `bosco backup`. The page
  * lists and deletes them and gives the restore command; no archive goes through the browser.
  */
 export function BackupList({ onSignedOut, onDirty, onSaved }: {

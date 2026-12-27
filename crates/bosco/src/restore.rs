@@ -19,7 +19,7 @@ use withnav_harness::session::store::HistoryStore;
 use withnav_harness::tools::path_key;
 
 use crate::backup::{MANIFEST_FILE, Manifest, copy_file, set_dir_mode, written_by};
-use crate::dirs::{AssistantDirs, create_private};
+use crate::dirs::{BoscoDirs, create_private};
 
 /// What `bosco restore <dir> --home <new home>` restored.
 #[derive(Debug, Serialize)]
@@ -35,7 +35,7 @@ pub struct RestoreReport {
 /// Restores the backup at `backup_dir` into `home`, which must be absent or an empty directory.
 pub fn restore(backup_dir: &Path, home: &Path) -> anyhow::Result<RestoreReport> {
     let home_existed = check_home(home)?;
-    AssistantDirs::under(&std::path::absolute(home)?)?.check_apart_from_withnav()?;
+    BoscoDirs::under(&std::path::absolute(home)?)?.check_apart_from_withnav()?;
     let manifest = read_manifest(backup_dir)?;
     ensure_home(home, home_existed)?;
     let filled = fill(backup_dir, home, &manifest);
@@ -111,7 +111,7 @@ fn read_manifest(backup_dir: &Path) -> anyhow::Result<Manifest> {
         bail!(
             "backup manifest engine schema version {version} is not this binary's {read}; restore \
              it with Bosco {}, which wrote it",
-            manifest.assistant_version
+            manifest.bosco_version
         );
     }
     Ok(manifest)

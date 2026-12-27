@@ -13,7 +13,7 @@ use axum::response::{IntoResponse, Response};
 use bosco_api::admin::{AdminBackup, AdminBackups};
 
 use super::{HostState, problem};
-use crate::AssistantDirs;
+use crate::BoscoDirs;
 use crate::backup::{PageBackup, PageBackupError};
 use crate::vault::KeySource;
 
@@ -75,8 +75,8 @@ fn refused(error: PageBackupError) -> Response {
 
 /// Runs `work` off the runtime with the home's directories.
 async fn blocking<T: Send + 'static>(
-    dirs: Arc<AssistantDirs>,
-    work: impl FnOnce(&AssistantDirs) -> T + Send + 'static,
+    dirs: Arc<BoscoDirs>,
+    work: impl FnOnce(&BoscoDirs) -> T + Send + 'static,
 ) -> Result<T, tokio::task::JoinError> {
     tokio::task::spawn_blocking(move || work(&dirs)).await
 }

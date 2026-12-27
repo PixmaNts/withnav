@@ -7,7 +7,7 @@ use std::time::Duration;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use axum::response::Response;
-use bosco::AssistantDirs;
+use bosco::BoscoDirs;
 use bosco::vault;
 use bosco::web::{HostConfig, HostState, router};
 use bosco_engine::Engine;
@@ -91,7 +91,7 @@ async fn health_detail_reports_counts_and_never_leaks_titles_or_ids() {
         &config,
     )
     .unwrap()
-    .with_assistant_dirs(&AssistantDirs::under(&home).unwrap());
+    .with_bosco_dirs(&BoscoDirs::under(&home).unwrap());
     let app = router(state);
 
     let probe = app
@@ -203,7 +203,7 @@ fn assistant_health_reports_the_schema_and_counts_without_starting_personas() {
     assert_eq!(report["telegram"]["configured"], true);
     assert_eq!(report["telegram"]["chat_id_set"], true);
     assert_eq!(report["vault"]["state"], "locked:key_missing");
-    assert!(!home.join("data/assistant.db").exists());
+    assert!(!home.join("data/bosco.db").exists());
     assert!(!home.join("data/withnav.db").exists());
     assert!(!home.join("data/personas").exists());
     assert!(!home.join("config/personas").exists());

@@ -6,10 +6,10 @@
 //! - **Public**: no credential, a request budget per client address.
 //! - **Read**: the paired browser cookie or the service's bearer token; `GET` only.
 //! - **Owner**: the paired browser cookie only (a bearer gets `403 owner_only`); every non-`GET`
-//!   also needs `X-Assistant-Request: 1` (`403 csrf`) and an `Origin` equal to an allowed origin
+//!   also needs `X-Bosco-Request: 1` (`403 csrf`) and an `Origin` equal to an allowed origin
 //!   (`403 origin`), a missing `Origin` included.
 //! - **OwnerAct**: a `GET` that does more than read (it calls something outside, starts a program or
-//!   stores what it found). As Owner, and it needs `X-Assistant-Request: 1` too (`403 csrf`): another
+//!   stores what it found). As Owner, and it needs `X-Bosco-Request: 1` too (`403 csrf`): another
 //!   website can make a browser send a plain `GET`, never one with that header.
 //! - **Source**: the home's webhook source token alone (never the bearer or the cookie), its own
 //!   request budget per client address; served only on a loopback listener without a public
@@ -523,12 +523,12 @@ pub struct HostState {
     /// Told each time this host revokes a browser session, so open event streams check theirs.
     /// Sent where the revocation is written, not by the handler: a caller that hangs up drops it.
     revocations: Arc<tokio::sync::watch::Sender<()>>,
-    /// The assistant's configuration directory: diagnostics read it and the owner's named secrets
+    /// Bosco's configuration directory: diagnostics read it and the owner's named secrets
     /// live there.
     config_dir: Option<PathBuf>,
     data_dir: Option<PathBuf>,
     /// The home's directories, which a backup from the owner's page copies.
-    dirs: Option<Arc<crate::AssistantDirs>>,
+    dirs: Option<Arc<crate::BoscoDirs>>,
     /// The nightly backups of `dirs`, under the same permit as those of the page.
     auto_backups: Option<Arc<crate::auto_backup::AutoBackups>>,
     /// One backup is written or deleted at a time.
@@ -668,9 +668,9 @@ impl HostState {
         self
     }
 
-    /// The assistant's real directories, for diagnostics that read `config/` and `data/`, and for
+    /// Bosco's real directories, for diagnostics that read `config/` and `data/`, and for
     /// the owner's named secrets kept in `config_dir`, served under `/api/v1/admin/secrets`.
-    pub fn with_assistant_dirs(mut self, dirs: &crate::AssistantDirs) -> Self {
+    pub fn with_bosco_dirs(mut self, dirs: &crate::BoscoDirs) -> Self {
         self.config_dir = Some(dirs.config_dir.clone());
         self.data_dir = Some(dirs.data_dir.clone());
         let dirs = Arc::new(dirs.clone());
@@ -1170,7 +1170,7 @@ async fn owner(State(state): State<HostState>, mut request: Request, next: Next)
 /// The header no other website can add: its browser would ask first, and nothing here grants it.
 fn has_page_header(headers: &HeaderMap) -> bool {
     headers
-        .get("x-assistant-request")
+        .get("x-bosco-request")
         .is_some_and(|value| value == "1")
 }
 

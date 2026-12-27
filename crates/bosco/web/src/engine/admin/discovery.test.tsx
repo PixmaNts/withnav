@@ -48,16 +48,16 @@ const STATE = {
     { id: "mistral", label: "Mistral", base_url: "https://api.mistral.ai/v1", api_key_env: "MISTRAL_API_KEY", header_names: [], connect_timeout_ms: 5000, request_timeout_ms: 600000, enabled: true, credential: "missing", models: 0 },
   ],
   models: [
-    { alias: FLASH, provider: "omniroute", model: "combo/deepseek-v4-flash", api: "chat", context_window: 1000000, max_output_tokens: 128000, supports_tools: true, variants: {}, enabled: true, provider_enabled: true, used_by: ["agents.assistant"], capability_sources: KNOWN },
+    { alias: FLASH, provider: "omniroute", model: "combo/deepseek-v4-flash", api: "chat", context_window: 1000000, max_output_tokens: 128000, supports_tools: true, variants: {}, enabled: true, provider_enabled: true, used_by: ["agents.bosco"], capability_sources: KNOWN },
     { alias: SONNET, provider: "omniroute", model: "combo/claude-sonnet-5-5", api: "chat", supports_tools: false, variants: {}, enabled: true, provider_enabled: true, used_by: [], capability_sources: UNKNOWN },
     { alias: TERRA, provider: "omniroute", model: "cx/gpt-5.6-terra-high", api: "chat", context_window: 400000, supports_tools: true, variants: {}, enabled: true, provider_enabled: true, used_by: ["agents.coordinator", "workflow classer-factures"], capability_sources: { ...KNOWN, max_output_tokens: "unknown" } },
   ],
   agents: [
-    { role: "assistant", model: FLASH },
+    { role: "bosco", model: FLASH },
     { role: "coordinator", model: TERRA },
   ],
   layers: [],
-  default_agent: "assistant",
+  default_agent: "bosco",
   workflow_decision: null,
   workflow_decision_default: "systemone/built-in",
   gone_models: [{ alias: TERRA, provider: "omniroute", model: "cx/gpt-5.6-terra-high", used_by: ["agents.coordinator", "workflow classer-factures"] }],
@@ -234,7 +234,7 @@ describe("Modèles › Découvrir", () => {
   it("refuses to untick a model a role still names, and says who", async () => {
     await openDiscover()
     fireEvent.click(tickOf("combo/deepseek-v4-flash"))
-    expect(toast().textContent).toContain(`${FLASH} est utilisé par rôle Assistant (défaut) : réattribuez ces usages avant de le retirer.`)
+    expect(toast().textContent).toContain(`${FLASH} est utilisé par rôle Bosco (défaut) : réattribuez ces usages avant de le retirer.`)
     expect(tickOf("combo/deepseek-v4-flash").checked).toBe(true)
     expect(screen.queryByRole("button", { name: "Enregistrer les fournisseurs et les modèles" })).toBeNull()
   })
@@ -473,7 +473,7 @@ describe("Capacités et leur source", () => {
     expect(proposal.getByText(/64 000/)).toBeTruthy()
     const ask = calls.find((call) => call.path.endsWith("/capability-suggestion"))!
     expect(decodeURIComponent(ask.path)).toBe(`/api/v1/admin/models/${SONNET}/capability-suggestion`)
-    expect(ask.headers["x-assistant-request"]).toBe("1")
+    expect(ask.headers["x-bosco-request"]).toBe("1")
     expect(catalogueWrites()).toHaveLength(0)
     // Still unknown on the page: a proposal is not a value.
     expect(source("context_window")).toBe("inconnu")

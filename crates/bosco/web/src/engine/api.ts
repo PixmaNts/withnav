@@ -213,7 +213,7 @@ export async function stopWebhook(generation: number): Promise<void> {
   let response: Response
   try {
     response = await fetch("/api/v1/sources/webhook/stop", { method: "POST", credentials: "same-origin",
-      headers: { "content-type": "application/json", "x-assistant-request": "1" }, body: JSON.stringify({ generation }) })
+      headers: { "content-type": "application/json", "x-bosco-request": "1" }, body: JSON.stringify({ generation }) })
   } catch { const error = new EngineError(null, null); error.unknown = true; throw error }
   if (!response.ok) {
     const error = new EngineError(response.status, await problemCode(response))
@@ -259,7 +259,7 @@ export async function confirmWorkflowRetirement(id: string, action: "retire" | "
   let response: Response
   try {
     response = await fetch(`/api/v1/workflows/${encodeURIComponent(id)}/${action}`, { method: "POST", credentials: "same-origin",
-      headers: { "content-type": "application/json", "x-assistant-request": "1" },
+      headers: { "content-type": "application/json", "x-bosco-request": "1" },
       body: JSON.stringify({ state: read.state, active_version: read.active_version }) })
   } catch { const error = new EngineError(null, null); error.unknown = true; throw error }
   if (!response.ok) {
@@ -327,7 +327,7 @@ export async function stopSource(id: string, generation: number): Promise<void> 
   let response: Response
   try {
     response = await fetch(`/api/v1/sources/${encodeURIComponent(id)}/stop`, { method: "POST", credentials: "same-origin",
-      headers: { "content-type": "application/json", "x-assistant-request": "1" }, body: JSON.stringify({ generation }) })
+      headers: { "content-type": "application/json", "x-bosco-request": "1" }, body: JSON.stringify({ generation }) })
   } catch { const error = new EngineError(null, null); error.unknown = true; throw error }
   if (!response.ok) {
     const error = new EngineError(response.status, await problemCode(response))
@@ -455,7 +455,7 @@ export async function exchange(code: string): Promise<void> {
     response = await withinFirstScreen((signal) => fetch("/api/v1/pair/exchange", {
       method: "POST",
       credentials: "same-origin",
-      headers: { "content-type": "application/json", "x-assistant-request": "1" },
+      headers: { "content-type": "application/json", "x-bosco-request": "1" },
       body: JSON.stringify({ code }),
       signal,
     }))
@@ -480,7 +480,7 @@ async function postSignIn(path: string, body?: unknown): Promise<Response> {
     response = await fetch(path, {
       method: "POST",
       credentials: "same-origin",
-      headers: { "content-type": "application/json", "x-assistant-request": "1" },
+      headers: { "content-type": "application/json", "x-bosco-request": "1" },
       body: body === undefined ? undefined : JSON.stringify(body),
     })
   } catch { throw new EngineError(null, null) }
@@ -505,7 +505,7 @@ export async function startOidc(): Promise<string> {
 export async function logout(): Promise<void> {
   let response: Response
   try {
-    response = await fetch("/api/v1/logout", { method: "POST", credentials: "same-origin", headers: { "x-assistant-request": "1" } })
+    response = await fetch("/api/v1/logout", { method: "POST", credentials: "same-origin", headers: { "x-bosco-request": "1" } })
   } catch { throw new EngineError(null, null) }
   if (response.status !== 204) throw new EngineError(response.status, await problemCode(response))
 }
@@ -623,7 +623,7 @@ export async function finishTask(task: EngineTask): Promise<void> {
     response = await fetch(`/api/v1/tasks/${encodeURIComponent(task.id)}/done`, {
       method: "POST",
       credentials: "same-origin",
-      headers: { "x-assistant-request": "1", "if-match": `"${task.revision}"` },
+      headers: { "x-bosco-request": "1", "if-match": `"${task.revision}"` },
     })
   } catch { throw new EngineError(null, null) }
   if (!response.ok) throw new EngineError(response.status, await problemCode(response))
@@ -672,7 +672,7 @@ async function writeProposal(method: "POST" | "PUT", path: string, sent: object)
   let response: Response
   try {
     response = await fetch(`/api/v1/proposals/${path}`, { method, credentials: "same-origin",
-      headers: { "content-type": "application/json", "x-assistant-request": "1" }, body: JSON.stringify(sent) })
+      headers: { "content-type": "application/json", "x-bosco-request": "1" }, body: JSON.stringify(sent) })
   } catch { throw new EngineError(null, null) }
   if (response.ok) return
   const body: unknown = await response.json().catch(() => null)
@@ -1411,7 +1411,7 @@ export async function proposeRollback(id: string, version: number): Promise<{ pr
   try {
     response = await fetch(`/api/v1/workflows/${encodeURIComponent(id)}/rollback`, {
       method: "POST", credentials: "same-origin",
-      headers: { "content-type": "application/json", "x-assistant-request": "1" }, body: JSON.stringify({ version }),
+      headers: { "content-type": "application/json", "x-bosco-request": "1" }, body: JSON.stringify({ version }),
     })
   } catch { const lost = new EngineError(null, null); lost.unknown = true; throw lost }
   const body: unknown = await response.json().catch(() => null)
@@ -1449,7 +1449,7 @@ export async function getRunCancellation(id: string): Promise<RunCancellation | 
 export async function cancelRun(id: string): Promise<void> {
   let response: Response
   try {
-    response = await fetch(`/api/v1/runs/${encodeURIComponent(id)}/cancel`, { method: "POST", credentials: "same-origin", headers: { "x-assistant-request": "1" } })
+    response = await fetch(`/api/v1/runs/${encodeURIComponent(id)}/cancel`, { method: "POST", credentials: "same-origin", headers: { "x-bosco-request": "1" } })
   } catch { const error = new EngineError(null, null); error.unknown = true; throw error }
   if (!response.ok) {
     const error = new EngineError(response.status, await problemCode(response))
@@ -1514,7 +1514,7 @@ export type TaskPatch = { title?: string; description?: string; category?: strin
 
 /** A write's answer: the task, or the refusal with its code and each refused field (422 `invalid`). */
 async function taskWrite(path: string, method: string, body: unknown, revision?: number, startedId?: string): Promise<EngineTaskDetail> {
-  const headers: Record<string, string> = { "x-assistant-request": "1" }
+  const headers: Record<string, string> = { "x-bosco-request": "1" }
   if (body !== undefined) headers["content-type"] = "application/json"
   if (revision !== undefined) headers["if-match"] = `"${revision}"`
   let response: Response
@@ -1573,7 +1573,7 @@ export async function stopTask(task: EngineTaskDetail): Promise<void> {
   try {
     response = await fetch(`/api/v1/tasks/${encodeURIComponent(task.id)}/stop`, {
       method: "POST", credentials: "same-origin", redirect: "error", signal: AbortSignal.timeout(15_000),
-      headers: { "x-assistant-request": "1", "if-match": `"${task.revision}"` },
+      headers: { "x-bosco-request": "1", "if-match": `"${task.revision}"` },
     })
   } catch {
     const lost = new EngineError(null, null)
@@ -1649,7 +1649,7 @@ export const listFirings = async () => (await getList("/api/v1/reminder-firings?
 export type NewReminder = { label: string; in_minutes?: number; at?: string; every_minutes?: number }
 
 async function ownerPost<T>(path: string, body: unknown, read: (v: unknown) => T | null, method: "POST" | "DELETE" | "PATCH" = "POST"): Promise<T> {
-  const headers: Record<string, string> = { "x-assistant-request": "1" }
+  const headers: Record<string, string> = { "x-bosco-request": "1" }
   if (body !== undefined) headers["content-type"] = "application/json"
   let response: Response
   try {

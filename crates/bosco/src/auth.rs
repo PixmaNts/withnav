@@ -1,4 +1,4 @@
-//! Authentication for the assistant HTTP API.
+//! Authentication for Bosco HTTP API.
 //!
 //! The listener requires a pre-provisioned bearer token. It is supplied to the server by
 //! environment, not by a command-line argument or URL.
@@ -6,7 +6,7 @@
 use axum::http::{HeaderMap, header};
 use subtle::ConstantTimeEq;
 
-pub(crate) const SESSION_COOKIE: &str = "assistant_session";
+pub(crate) const SESSION_COOKIE: &str = "bosco_session";
 
 pub(crate) fn session_cookie(headers: &HeaderMap) -> Option<&str> {
     cookie(headers, SESSION_COOKIE)

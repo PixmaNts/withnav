@@ -537,7 +537,7 @@ pub struct AdminSettingsWrite {
     pub applies: Option<String>,
 }
 
-/// The conversation settings of `config.json` the assistant's sessions read.
+/// The conversation settings of `config.json` Bosco's sessions read.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AdminConversationValues {
     /// `permissions.review`: `off`, `shadow` or `on`.

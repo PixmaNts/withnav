@@ -6,7 +6,7 @@
 //! a wall time that occurs twice fires once, at its first occurrence, so a daily job never runs
 //! twice in a day.
 //!
-//! Catch-up: when the assistant comes back, the firings missed while it was down produce one run
+//! Catch-up: when Bosco comes back, the firings missed while it was down produce one run
 //! by default (the 08:00 digest missed while the host was off from 06:00 to 10:00 runs once at
 //! 10:00); a schedule may instead catch up every firing, or skip them.
 

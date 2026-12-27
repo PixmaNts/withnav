@@ -15,9 +15,9 @@ import { ProposedApp } from "../extensions/proposed"
 import { refreshExtensions } from "../extensions/client"
 
 /** Tells an open Personas editor that a persona's file changed, so it reads it again unless the owner has a draft. */
-export const DEFINITION_SAVED = "assistant:definition-saved"
+export const DEFINITION_SAVED = "bosco:definition-saved"
 /** Sent once a proposal was answered, so the page reads its waiting list again. */
-export const PROPOSAL_ANSWERED = "assistant:proposal-answered"
+export const PROPOSAL_ANSWERED = "bosco:proposal-answered"
 
 const SETTLED_FR = {
   accepted: "Acceptée.",

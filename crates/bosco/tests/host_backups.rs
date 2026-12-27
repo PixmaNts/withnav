@@ -8,7 +8,7 @@ use std::time::Duration;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use axum::response::Response;
-use bosco::AssistantDirs;
+use bosco::BoscoDirs;
 use bosco::pairing::PairingStore;
 use bosco::web::{HostConfig, HostState, router};
 use bosco_engine::Engine;
@@ -30,7 +30,7 @@ struct Home {
 impl Home {
     async fn new() -> Self {
         let root = tempfile::tempdir().unwrap();
-        let dirs = AssistantDirs::under(root.path()).unwrap();
+        let dirs = BoscoDirs::under(root.path()).unwrap();
         dirs.create().unwrap();
         std::fs::write(dirs.config_dir.join("config.json"), "{}").unwrap();
         let engine = Engine::open(dirs.engine_db()).unwrap();
@@ -40,7 +40,7 @@ impl Home {
         };
         let state = HostState::new(engine.clone(), dirs.browser_db(), TOKEN.into(), &config)
             .unwrap()
-            .with_assistant_dirs(&dirs);
+            .with_bosco_dirs(&dirs);
         let app = router(state);
         let code = PairingStore::open(&dirs.browser_db())
             .unwrap()
@@ -96,7 +96,7 @@ impl Home {
             &[
                 ("cookie", &self.cookie),
                 ("origin", ORIGIN),
-                ("x-assistant-request", "1"),
+                ("x-bosco-request", "1"),
             ],
         )
         .await

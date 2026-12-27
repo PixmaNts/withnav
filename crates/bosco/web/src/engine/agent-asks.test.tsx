@@ -65,7 +65,7 @@ describe("an agent's question on the task page", () => {
     expect(box()!.textContent).toContain("ls ⟨U+202E⟩ /srv")
     expect(box()!.textContent).toContain("END")
     await press("Autoriser une fois")
-    expect(posts).toEqual([{ path: "/api/v1/questions/agent%3Aa1", body: { reply: "allow" }, headers: expect.objectContaining({ "x-assistant-request": "1" }) }])
+    expect(posts).toEqual([{ path: "/api/v1/questions/agent%3Aa1", body: { reply: "allow" }, headers: expect.objectContaining({ "x-bosco-request": "1" }) }])
     expect(box()).toBeNull()
     expect(button("Voir la demande")).toBeUndefined()
   })

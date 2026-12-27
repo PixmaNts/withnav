@@ -43,8 +43,8 @@ fn catalogue() -> serde_json::Value {
 fn assignments() -> serde_json::Value {
     json!({
         "version": 1,
-        "default_agent": "assistant",
-        "agents": {"assistant": {"model": "omniroute/combo/claude-opus-5-5", "variant": "high"}},
+        "default_agent": "bosco",
+        "agents": {"bosco": {"model": "omniroute/combo/claude-opus-5-5", "variant": "high"}},
         "layers": {"instinct": {"model": "omniroute/openrouter/typesafe/jev-1.14"}}
     })
 }
@@ -66,7 +66,7 @@ async fn a_catalogue_and_its_assignments_are_stored_read_back_and_materialised()
             gone_models: vec![],
             agents: vec![],
             layers: vec![],
-            default_agent: "assistant".into(),
+            default_agent: "bosco".into(),
             last_change: None,
             files_in_sync: true,
             workflow_decision: None,
@@ -116,11 +116,11 @@ async fn a_catalogue_and_its_assignments_are_stored_read_back_and_materialised()
         panic!("refused");
     };
     assert_eq!(state.revision, 2);
-    assert_eq!(state.default_agent, "assistant");
+    assert_eq!(state.default_agent, "bosco");
     assert_eq!(
         state.agents,
         [bosco_api::admin::AdminAssignment {
-            role: "assistant".into(),
+            role: "bosco".into(),
             model: "omniroute/combo/claude-opus-5-5".into(),
             variant: Some("high".into()),
         }]
@@ -133,7 +133,7 @@ async fn a_catalogue_and_its_assignments_are_stored_read_back_and_materialised()
         .iter()
         .find(|model| model.alias == "omniroute/combo/claude-opus-5-5")
         .unwrap();
-    assert_eq!(opus.used_by, ["agents.assistant"]);
+    assert_eq!(opus.used_by, ["agents.bosco"]);
 
     let writes = admin.writes();
     assert_eq!(
@@ -149,8 +149,8 @@ async fn a_catalogue_and_its_assignments_are_stored_read_back_and_materialised()
     assert_eq!(
         writes.assignments.as_ref().unwrap(),
         &json!({
-            "default_agent": "assistant",
-            "agents": {"assistant": {"model": "omniroute/combo/claude-opus-5-5", "variant": "high"}},
+            "default_agent": "bosco",
+            "agents": {"bosco": {"model": "omniroute/combo/claude-opus-5-5", "variant": "high"}},
             "layers": {"instinct": "omniroute/openrouter/typesafe/jev-1.14"}
         }),
         "the host is given the keys config.json reads, in the form the runtime writes"
@@ -175,8 +175,8 @@ async fn a_write_that_would_break_a_role_is_refused_before_storing() {
     assert_eq!(state.revision, 2);
 
     let chat_for_decision = json!({
-        "default_agent": "assistant",
-        "agents": {"assistant": {"model": "omniroute/combo/claude-opus-5-5"}},
+        "default_agent": "bosco",
+        "agents": {"bosco": {"model": "omniroute/combo/claude-opus-5-5"}},
         "layers": {"instinct": {"model": "omniroute/combo/claude-opus-5-5"}}
     });
     let AdminWrite::Refused(errors) = engine
@@ -193,13 +193,13 @@ async fn a_write_that_would_break_a_role_is_refused_before_storing() {
         "{errors:?}"
     );
 
-    let unknown = json!({"agents": {"assistant": {"model": "omniroute/absent"}}});
+    let unknown = json!({"agents": {"bosco": {"model": "omniroute/absent"}}});
     let AdminWrite::Refused(errors) = engine.write_assignments(2, unknown).await.unwrap() else {
         panic!("accepted an unknown model");
     };
     assert!(errors.iter().any(|error| error.code == "unknown_model"));
 
-    // Removing the connection the assistant role runs on leaves the assignments without a model.
+    // Removing the connection Bosco role runs on leaves the assignments without a model.
     let without = json!({
         "providers": {},
         "models": []
@@ -214,7 +214,7 @@ async fn a_write_that_would_break_a_role_is_refused_before_storing() {
     assert!(
         errors
             .iter()
-            .any(|error| error.code == "unknown_model" && error.path == "/agents/assistant/model"),
+            .any(|error| error.code == "unknown_model" && error.path == "/agents/bosco/model"),
         "{errors:?}"
     );
     assert_eq!(admin.writes().count, 2, "a refused write touches no file");
@@ -747,7 +747,7 @@ async fn the_usage_of_a_model_names_every_consumer() {
         .admin_model_usage("omniroute/combo/claude-opus-5-5")
         .unwrap();
     assert_eq!(usage.alias, "omniroute/combo/claude-opus-5-5");
-    assert_eq!(usage.roles, ["agents.assistant"]);
+    assert_eq!(usage.roles, ["agents.bosco"]);
     assert_eq!(usage.personas, ["budget"]);
     assert_eq!(usage.conversations, 3);
     assert!(usage.workflows.is_empty(), "{usage:?}");
@@ -897,7 +897,7 @@ async fn a_save_from_the_screen_keeps_headers_it_could_not_show() {
             "omniroute": {
                 "base_url": "https://omniroute.example/v1",
                 "api_key_env": "BOSCO_OMNIROUTE_KEY",
-                "headers": {"X-Title": "assistant", "HTTP-Referer": "https://example.test"}
+                "headers": {"X-Title": "bosco", "HTTP-Referer": "https://example.test"}
             }
         },
         "models": [{"provider": "omniroute", "model": "combo/claude-opus-5-5"}]
@@ -941,7 +941,7 @@ async fn a_save_from_the_screen_keeps_headers_it_could_not_show() {
     let written = admin.writes().catalogue.unwrap();
     assert_eq!(
         written["providers"]["omniroute"]["headers"]["X-Title"],
-        json!("assistant"),
+        json!("bosco"),
         "the runtime's file still holds the header value"
     );
 }

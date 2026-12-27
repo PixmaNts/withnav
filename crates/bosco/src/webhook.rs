@@ -2,9 +2,9 @@
 //!
 //! The command opens engine.db, so it is refused while `serve` holds the home (the engine's
 //! writer lock). It mints a 256-bit token, writes it to a new private file the administrator
-//! names, outside the assistant's folders, every persona's root and any Git checkout, and
+//! names, outside Bosco's folders, every persona's root and any Git checkout, and
 //! stores only its SHA-256 in the source's row with the generation and target. The token never
-//! appears in an argument, the standard output, a log or engine.db; nothing in the assistant can
+//! appears in an argument, the standard output, a log or engine.db; nothing in Bosco can
 //! show it again. A token lost is replaced with `--replace`, which also needs a new approval.
 
 use std::io::Write;
@@ -15,7 +15,7 @@ use bosco_engine::{Engine, WebhookProvisioned};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::AssistantDirs;
+use crate::BoscoDirs;
 
 /// A new source token, 256 random bits in lowercase hex, and its [`verifier`].
 pub(crate) fn mint() -> Result<(String, String), getrandom::Error> {
@@ -31,9 +31,9 @@ pub(crate) fn verifier(token: &str) -> String {
     hex::encode(Sha256::digest(token.as_bytes()))
 }
 
-/// The folders a token file may not lie in: the assistant's own, WithNav's, every persona's
+/// The folders a token file may not lie in: Bosco's own, WithNav's, every persona's
 /// root as its definition names it, the default roots' parent.
-fn protected(dirs: &AssistantDirs) -> anyhow::Result<Vec<PathBuf>> {
+fn protected(dirs: &BoscoDirs) -> anyhow::Result<Vec<PathBuf>> {
     let withnav = crate::dirs::withnav_dirs();
     let mut protected = vec![
         dirs.config_dir.clone(),
@@ -54,7 +54,7 @@ fn protected(dirs: &AssistantDirs) -> anyhow::Result<Vec<PathBuf>> {
 
 /// `path` resolved through its existing parent: an absolute file path that does not exist yet,
 /// in an existing folder, outside every protected folder and any Git checkout.
-fn token_path(path: &Path, dirs: &AssistantDirs) -> anyhow::Result<PathBuf> {
+fn token_path(path: &Path, dirs: &BoscoDirs) -> anyhow::Result<PathBuf> {
     let path = std::path::absolute(path)?;
     let name = path
         .file_name()
@@ -144,7 +144,7 @@ fn write_new_token(file: &Path, token: &str) -> std::io::Result<()> {
 /// new file `token_file`. With `replace`, a provisioned source moves to its next generation.
 /// Returns the report the command prints: never the token.
 pub async fn provision(
-    dirs: AssistantDirs,
+    dirs: BoscoDirs,
     workflow: &str,
     token_file: &Path,
     replace: bool,

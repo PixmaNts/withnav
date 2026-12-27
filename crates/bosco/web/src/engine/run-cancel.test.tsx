@@ -64,7 +64,7 @@ describe("cancelling a run", () => {
     expect(posts).toHaveLength(0)
     gets = []
     await click('[data-action="run-cancel-confirm"]')
-    expect(posts).toEqual([{ path: `/api/v1/runs/${encodeURIComponent(RUN)}/cancel`, body: undefined, headers: expect.objectContaining({ "x-assistant-request": "1" }) }])
+    expect(posts).toEqual([{ path: `/api/v1/runs/${encodeURIComponent(RUN)}/cancel`, body: undefined, headers: expect.objectContaining({ "x-bosco-request": "1" }) }])
     for (const path of [`/api/v1/runs/${encodeURIComponent(RUN)}`, "/api/v1/workflows/tri"]) expect(gets).toContain(path)
     expect(gets.some((path) => path.startsWith("/api/v1/runs?"))).toBe(true)
     expect(q("article[aria-label^='Exécution']")!.textContent).toMatch(/annulée par vous le .*22 déc/)

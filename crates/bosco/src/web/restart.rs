@@ -29,7 +29,7 @@ struct Ask {
     when: When,
 }
 
-/// Why the next start would fail with the settings as saved: better said than a Bosco that
+/// Why the next start would fail with the settings as saved: better said than a service that
 /// stays stopped.
 fn next_start(state: &HostState) -> Result<(), String> {
     let Some(dirs) = &state.dirs else {

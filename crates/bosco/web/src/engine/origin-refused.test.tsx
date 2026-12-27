@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, expect, it, vi } from "vitest"
 import { PairingPrompt } from "./app"
 import { exchange } from "./api"
-import { assistantSessionClient } from "./conversation-client"
+import { boscoSessionClient } from "./conversation-client"
 import { mcpRequest } from "./admin/mcp-api"
 import { OriginRefused, clearOriginRefused } from "./origin-refused"
 
@@ -15,7 +15,7 @@ const refuse = (code: string) => vi.stubGlobal("fetch", vi.fn(async () => new Re
 
 it.each([
   ["a pairing", () => exchange("code")],
-  ["a conversation", () => assistantSessionClient("coordinator", () => {}).create({})],
+  ["a conversation", () => boscoSessionClient("coordinator", () => {}).create({})],
   ["an MCP server", () => mcpRequest("POST", undefined, {})],
 ])("says why %s was refused at this address, and which setting corrects it", async (_, action) => {
   render(<OriginRefused />)

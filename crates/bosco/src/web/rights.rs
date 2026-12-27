@@ -4,7 +4,7 @@
 //! by the next call, so a withdrawal needs no restart. Nothing here creates or widens a right:
 //! deny and ask rules are restrictions, so they are neither listed nor removable.
 //!
-//! The assistant has no configuration file that writes permission rules.
+//! Bosco has no configuration file that writes permission rules.
 
 use std::collections::HashMap;
 

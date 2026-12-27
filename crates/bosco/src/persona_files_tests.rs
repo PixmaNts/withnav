@@ -78,13 +78,13 @@ async fn answer_and_wait(
 struct Home {
     _dir: tempfile::TempDir,
     base: PathBuf,
-    dirs: AssistantDirs,
+    dirs: BoscoDirs,
     engine: Engine,
     host: PersonaHost,
 }
 
 /// The model and, with `judge`, the permission flow's judge on one scripted server.
-fn configure(dirs: &AssistantDirs, base: &str, judge: bool, scratch: &Path) {
+fn configure(dirs: &BoscoDirs, base: &str, judge: bool, scratch: &Path) {
     dirs.create().unwrap();
     let mut models = json!({
         "providers": {"mock": {
@@ -118,7 +118,7 @@ fn configure(dirs: &AssistantDirs, base: &str, judge: bool, scratch: &Path) {
 }
 
 /// Budget and the Coordinator granted the five file tools (the Coordinator its skill too).
-fn define(dirs: &AssistantDirs) {
+fn define(dirs: &BoscoDirs) {
     std::fs::create_dir_all(&dirs.personas_dir).unwrap();
     std::fs::write(
         crate::personas::definition_file(&dirs.personas_dir, Persona::Budget),
@@ -147,7 +147,7 @@ impl Home {
         let model = support::scripted_model_judging(judge).await;
         let dir = tempfile::tempdir().unwrap();
         let base = dir.path().canonicalize().unwrap();
-        let dirs = AssistantDirs::under(&base.join("assistant")).unwrap();
+        let dirs = BoscoDirs::under(&base.join("bosco")).unwrap();
         configure(&dirs, &model.uri(), judge.is_some(), &base.join("scratch"));
         define(&dirs);
         for folder in ["out", "scratch"] {
@@ -846,7 +846,7 @@ async fn a_task_conversation_is_not_offered_the_engine_writes() {
 // Given Budget's service composed for this test only with a subagent (no shipped persona can
 //   delegate), and a child started from an owner conversation
 // When the child writes into the configured scratch folder, a temporary folder and the
-//   assistant's configuration
+//   Bosco's configuration
 // Then none of them is written: the child, like its root, has only the persona's root to write
 //   in freely, and the floor refuses the configuration by the host policy
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

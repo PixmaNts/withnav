@@ -40,7 +40,7 @@ its own. And a key must never leave the machine in a response, a log, an audit r
   are its projection, so a hand edit is detected (the materialised bytes no longer match) and
   reported instead of silently winning.
 - **The document is validated by the real parser.** The engine owns the shape (bounded, closed
-  objects, stable diagnostics at a JSON pointer); the `assistant` host additionally runs
+  objects, stable diagnostics at a JSON pointer); the `bosco` host additionally runs
   `ModelsConfig::parse` on the materialised catalogue before committing, so a document the
   runtime would refuse can never be stored. Two validators, one acceptance criterion.
 - **Keys stay out of the document.** A provider's secret is written with the provider crate's own

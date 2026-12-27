@@ -71,7 +71,7 @@ async function answered(onUnauthorized: () => void, method: string, path: string
   const headers: Record<string, string> = { accept: "application/json" }
   const raw = body instanceof Blob
   // Reading a definition acts too: the host asks each MCP server for its tools, and starts those that are programs.
-  if (method !== "GET" || /^\/api\/v1\/personas\/[^/]+\/definition$/.test(path)) headers["x-assistant-request"] = "1"
+  if (method !== "GET" || /^\/api\/v1\/personas\/[^/]+\/definition$/.test(path)) headers["x-bosco-request"] = "1"
   if (body !== undefined) headers["content-type"] = raw ? "application/octet-stream" : "application/json"
   let response: Response
   try {
@@ -338,11 +338,11 @@ const inTurn = <T,>(work: () => Promise<T>): Promise<T> => {
 
 /**
  * The transport of `persona`'s conversations: its own routes, and its own query keys through `scope`. `confirmFolder`
- * asks the owner before a file of a conversation is written in a folder that is not the assistant's own; without it none
+ * asks the owner before a file of a conversation is written in a folder that is not Bosco's own; without it none
  * is. `onStored` is told of each file once it is in the persona's folder, before any message names it. `onModelToSize`
  * is told of the model whose context size made the host refuse a request.
  */
-export function assistantSessionClient(persona: string, onUnauthorized: () => void, confirmFolder: (folder: string, conversation: string) => Promise<boolean> = async () => false, onStored: (stored: StoredFile) => void = () => {}, onModelToSize: (model: string) => void = () => {}, confirmReader: (words: string) => Promise<boolean> = async () => false): SessionClient {
+export function boscoSessionClient(persona: string, onUnauthorized: () => void, confirmFolder: (folder: string, conversation: string) => Promise<boolean> = async () => false, onStored: (stored: StoredFile) => void = () => {}, onModelToSize: (model: string) => void = () => {}, confirmReader: (words: string) => Promise<boolean> = async () => false): SessionClient {
   const BASE = `${personaPath(persona)}/conversations`
   const one = (id: string) => `${BASE}/${encodeURIComponent(id)}`
   const call = <T,>(method: string, path: string, body?: unknown) => request<T>(onUnauthorized, method, path, body).catch((e: unknown) => {
@@ -360,7 +360,7 @@ export function assistantSessionClient(persona: string, onUnauthorized: () => vo
 
   const reply = <T>(id: string, question: string, body: object) => call<T>("POST", `${one(id)}/questions/${encodeURIComponent(question)}`, body).finally(questionsChanged)
   return {
-    scope: `assistant:${persona}`,
+    scope: `bosco:${persona}`,
     list: () => call<{ sessions?: import("@withnav/chat").SessionListEntry[] }>("GET", BASE).then((b) => b.sessions ?? []),
     summary: (id) => call("GET", one(id)),
     // The agent is the persona's, the server's choice: the request names the model and variant only.

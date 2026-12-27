@@ -295,7 +295,7 @@ impl Reading {
             .header("content-type", "application/json")
             .header("host", "127.0.0.1:8711")
             .header("cookie", &self.host.cookie)
-            .header("x-assistant-request", "1")
+            .header("x-bosco-request", "1")
             .header("origin", ORIGIN)
             .extension(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 40_000))));
         for (name, value) in extra {
@@ -464,7 +464,7 @@ async fn a_host_without_conversations_says_so_the_same_way_everywhere() {
         &config,
     )
     .unwrap()
-    .with_assistant_dirs(&host.dirs);
+    .with_bosco_dirs(&host.dirs);
     let without = Reading {
         app: router(state),
         ..reading

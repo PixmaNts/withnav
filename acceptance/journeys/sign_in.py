@@ -8,7 +8,7 @@ import urllib.request
 from harness import provider, proxy
 from harness.browser import drive, missing
 from harness.fakes import Call, Model
-from harness.world import Assistant, write_config
+from harness.world import Bosco, write_config
 
 EMAIL = "owner@example.com"
 FIRST = "a first long sentence"
@@ -18,13 +18,13 @@ NO_AUTHENTICATION = "--dangerously-disable-authentication"
 
 def home(world, name, model):
     """A home whose page opens on its main screens: with no model it stays on the first start."""
-    assistant = Assistant(world, name)
-    assistant.env.update(write_config(assistant.home, model))
-    return assistant
+    bosco = Bosco(world, name)
+    bosco.env.update(write_config(bosco.home, model))
+    return bosco
 
 
-def ways(assistant):
-    return [way["kind"] for way in assistant.get("sign-in")["ways"]]
+def ways(bosco):
+    return [way["kind"] for way in bosco.get("sign-in")["ways"]]
 
 
 def run(report, world):
@@ -66,7 +66,7 @@ def run(report, world):
     backup = world.folder / "backup"
     code, _, err = source.run("backup", backup)
     report.require("a backup is taken with a browser connected", code == 0, err)
-    copy = Assistant(world, "restored", source.env)
+    copy = Bosco(world, "restored", source.env)
     code, _, err = world.run("restore", backup, "--home", copy.home)
     report.require("restore fills a new home", code == 0, err)
     copy.start()
@@ -97,7 +97,7 @@ def callback(url):
     return f"{url}/api/v1/sign-in/oidc/callback"
 
 
-def at_a_provider(report, world, assistant, linked):
+def at_a_provider(report, world, bosco, linked):
     """Sets a provider up and signs in there, then stops it; returns it, to be started again."""
     # The same `openssl` as the proxy's certificate signs the provider's tokens.
     reason = proxy.missing()
@@ -105,18 +105,18 @@ def at_a_provider(report, world, assistant, linked):
         report.skip("signing in at an identity provider", reason)
         return None
     identity = world.fake(provider.Provider(world.folder))
-    identity.callbacks.append(callback(assistant.url))
+    identity.callbacks.append(callback(bosco.url))
     drive(
         report,
         world,
         "identityProvider",
         "a provider is set up, an identity linked and used in a browser",
-        url=assistant.url,
-        link=assistant.pairing_link(),
+        url=bosco.url,
+        link=bosco.pairing_link(),
         issuer=identity.url,
         clientId=provider.CLIENT,
         secret=provider.SECRET,
-        callback=callback(assistant.url),
+        callback=callback(bosco.url),
         owner=provider.OWNER,
         other=provider.OTHER,
         state=str(linked),
@@ -128,21 +128,21 @@ def at_a_provider(report, world, assistant, linked):
         world,
         "providerStopped",
         "with the provider stopped the other ways still work",
-        url=assistant.url,
-        link=assistant.pairing_link(),
+        url=bosco.url,
+        link=bosco.pairing_link(),
         issuer=identity.url,
         email=EMAIL,
         second=SECOND,
     )
     # Started again, Bosco knows nothing of the provider any more.
-    assistant.stop()
-    assistant.start()
+    bosco.stop()
+    bosco.start()
     drive(
         report,
         world,
         "providerStillStopped",
         "Bosco starts without its provider",
-        url=assistant.url,
+        url=bosco.url,
     )
     return identity
 
@@ -153,14 +153,14 @@ def behind_a_proxy(report, world, model):
         report.skip("Bosco works behind an HTTPS proxy", reason)
         return
     front = world.fake(proxy.Proxy(world.folder))
-    assistant = home(world, "proxied", model)
-    assistant.start("--public-origin", front.url, "--trusted-proxy", "127.0.0.1")
-    direct = assistant.url
+    bosco = home(world, "proxied", model)
+    bosco.start("--public-origin", front.url, "--trusted-proxy", "127.0.0.1")
+    direct = bosco.url
     front.upstream = int(direct.rsplit(":", 1)[1])
 
     # The same HTTP client as elsewhere, at the public address and trusting the proxy's certificate.
-    assistant.url = front.url
-    assistant.opener = urllib.request.build_opener(
+    bosco.url = front.url
+    bosco.opener = urllib.request.build_opener(
         urllib.request.ProxyHandler({}),
         urllib.request.HTTPSHandler(
             context=ssl.create_default_context(cafile=str(front.certificate))
@@ -174,54 +174,54 @@ def behind_a_proxy(report, world, model):
         "a browser pairs, changes a setting and signs in through the proxy",
         url=front.url,
         direct=direct,
-        link=assistant.pairing_link(),
+        link=bosco.pairing_link(),
         email=EMAIL,
         first=FIRST,
         browserAddress=proxy.BROWSER_ADDRESS,
         insecure=True,
     )
 
-    assistant.pair()
+    bosco.pair()
     sentence = "Note cette tâche."
     model.replies[sentence] = Call("task_create", {"title": "Par le proxy", "category": "essai"})
     # `say` answers the question while the stream is open: an answer held until its end would never
     # show the question, and the turn would not end.
-    asked, results = assistant.say("coordinator", sentence)
+    asked, results = bosco.say("coordinator", sentence)
     report.check(
         "through the proxy a conversation shows its question while the turn waits, then finishes",
         asked == ["task_create"] and "task_create" in results,
         f"asked {asked}, results {results}",
     )
     route = "personas/coordinator/conversations"
-    conversation = assistant.request("POST", route, {})["session_id"]
-    with assistant.open("GET", f"{route}/{conversation}/events") as stream:
+    conversation = bosco.request("POST", route, {})["session_id"]
+    with bosco.open("GET", f"{route}/{conversation}/events") as stream:
         told = (stream.headers["X-Accel-Buffering"], stream.headers["Content-Type"])
     report.equal("the stream tells a proxy not to hold it back", told, ("no", "text/event-stream"))
-    assistant.stop()
+    bosco.stop()
 
 
-def without_authentication(report, world, assistant, connected):
-    assistant.stop()
-    already = assistant.log.stat().st_size
-    assistant.start(NO_AUTHENTICATION)
+def without_authentication(report, world, bosco, connected):
+    bosco.stop()
+    already = bosco.log.stat().st_size
+    bosco.start(NO_AUTHENTICATION)
 
     def terminal():
-        return assistant.log.read_bytes()[already:].decode(errors="replace")
+        return bosco.log.read_bytes()[already:].decode(errors="replace")
 
     said = terminal()
     report.check(
         "started with the flag, the terminal warns that whoever reaches the address is in control",
         "WARNING: AUTHENTICATION IS OFF" in said
-        and f"Whoever can reach {assistant.url} controls Bosco" in said,
+        and f"Whoever can reach {bosco.url} controls Bosco" in said,
         said,
     )
     report.equal(
-        "health says authentication is off", assistant.get("health/detail")["authentication"], "off"
+        "health says authentication is off", bosco.get("health/detail")["authentication"], "off"
     )
-    drive(report, world, "open", "the page opens without a link, under a notice", url=assistant.url)
+    drive(report, world, "open", "the page opens without a link, under a notice", url=bosco.url)
 
     def under(host):
-        return assistant.status("GET", "tasks", headers={"Host": host} if host else None)
+        return bosco.status("GET", "tasks", headers={"Host": host} if host else None)
 
     report.equal(
         "a request under another Host name is refused, under its own it is served",
@@ -229,9 +229,9 @@ def without_authentication(report, world, assistant, connected):
         (403, 200),
     )
 
-    assistant.stop()
-    already = assistant.log.stat().st_size
-    assistant.start()
+    bosco.stop()
+    already = bosco.log.stat().st_size
+    bosco.start()
     report.check(
         "started again without the flag, no warning is printed",
         "AUTHENTICATION IS OFF" not in terminal(),
@@ -242,6 +242,6 @@ def without_authentication(report, world, assistant, connected):
         world,
         "stillConnected",
         "the browser connected before is still connected",
-        url=assistant.url,
+        url=bosco.url,
         state=str(connected),
     )

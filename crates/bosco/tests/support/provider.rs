@@ -22,7 +22,7 @@ use openidconnect::{
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-pub const CLIENT: &str = "assistant-client";
+pub const CLIENT: &str = "bosco-client";
 pub const SECRET: &str = "client-marker-secret";
 
 /// What is wrong with the next tokens.
@@ -100,7 +100,7 @@ fn signing_key(seed: &[u8; 32], kid: &str) -> CoreEdDsaPrivateSigningKey {
     CoreEdDsaPrivateSigningKey::from_ed25519_pem(&pem, Some(JsonWebKeyId::new(kid.into()))).unwrap()
 }
 
-/// The parameters of an address the assistant sent a browser to.
+/// The parameters of an address Bosco sent a browser to.
 pub fn query(location: &str) -> HashMap<String, String> {
     openidconnect::url::Url::parse(location)
         .unwrap()

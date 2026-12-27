@@ -19,7 +19,7 @@ export function permissionReasonFr(reason: string): string {
   return `« ${again[1]} » est appelé pour la ${again[2]}e fois de suite avec les mêmes paramètres : la réponse tourne peut-être en rond. « Une fois » laisse passer cet appel. « Refuser » l’arrête, avec ceux prévus juste après lui.`
 }
 
-/** The chat's words, in the assistant: everything nav's chat says besides its labels, in French. */
+/** The chat's words, in Bosco: everything nav's chat says besides its labels, in French. */
 export const CHAT_WORDS_FR: ChatWords = {
   agentName: (id) => (id === "captain" ? "Vous" : nameOf(id)),
   cancel: "Annuler",

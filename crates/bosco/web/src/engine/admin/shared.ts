@@ -254,7 +254,7 @@ export const CREDENTIAL: Record<string, { label: string; tone: "ok" | "warn" | "
 }
 
 const ROLE_FR: Record<string, string> = {
-  assistant: "Assistant (défaut)",
+  bosco: "Bosco (défaut)",
   coordinator: "Coordinateur",
   reflex: "Réflexe (complétion)",
   instinct: "Décision",

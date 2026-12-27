@@ -59,14 +59,14 @@ const frozen = (page: string) => {
   } catch { return [] }
 }
 /** What versions never opened again left behind, long after any tab could still hold it. */
-const sweep = () => { try { for (const key of Object.keys(localStorage)) if (key.startsWith("assistant.page.open.") && Date.now() - Number(localStorage.getItem(key)) >= 86_400_000) localStorage.removeItem(key) } catch { /* private mode */ } }
+const sweep = () => { try { for (const key of Object.keys(localStorage)) if (key.startsWith("bosco.page.open.") && Date.now() - Number(localStorage.getItem(key)) >= 86_400_000) localStorage.removeItem(key) } catch { /* private mode */ } }
 /** `crypto.randomUUID` is missing where Bosco is reached without https, as at home. */
 const frameName = () => Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, "0")).join("")
 
 /** `version` names the page whose data this is; `native` is Bosco's own display of the same reading. */
 export function OwnPage({ id, title, view, version, data, native }: { id: string; title: string; view: string; version: number; data: unknown; native: ReactNode }) {
-  const always = `assistant.page.native.${id}`
-  const opened = `assistant.page.open.${id}/${view}/${version}`
+  const always = `bosco.page.native.${id}`
+  const opened = `bosco.page.open.${id}/${view}/${version}`
   const [never, setNever] = useState(() => stored(always) !== null)
   const [plain, setPlain] = useState(false)
   const [stale] = useState(() => frozen(opened))

@@ -65,7 +65,7 @@ describe("Telegram setup", () => {
     expect(await screen.findByText("Jeton enregistré dans le coffre.")).toBeTruthy()
     expect(writes()[0].body).toEqual({ token: TOKEN })
     expect(screen.queryByText(/Redémarrez Bosco/)).toBeNull()
-    expect(writes()[0].headers["x-assistant-request"]).toBe("1")
+    expect(writes()[0].headers["x-bosco-request"]).toBe("1")
     expect(input(/Jeton du bot/).value).toBe("")
     expect(document.body.textContent).not.toContain("never-shown")
   })

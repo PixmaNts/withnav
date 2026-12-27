@@ -1,8 +1,7 @@
 # Bosco
 
 Bosco, the personal assistant: a second product on the WithNav session harness (`withnav-harness`),
-with its own executable, `bosco`, configuration, data and session composition. The crates keep the
-name they were written under, `assistant`.
+with its own executable, `bosco`, configuration, data and session composition.
 
 `bosco serve` is the engine host: it serves the web app and the owner's API over
 `data/engine.db` (tasks, questions, workflows, runs), owned by `bosco-engine`. Browsers pair from
@@ -33,7 +32,7 @@ copy the configuration whole, so the key is beside it and never in it.
 | `data/engine.db` | The engine: definitions, events, runs, tasks, questions. One schema: a database written by another version is refused and left as it is. |
 | `data/engine.db.lock` | Held by the process that has `engine.db` open; a second one is refused. |
 | `data/browser.db` | Paired browser sessions and pending pairing codes, hashed; a short name, the last use of each browser and how it was opened; while the password is on, the owner's e-mail and the Argon2id hash of the password; while an identity provider is set, its address, the client identifier and the owner's `sub` there. |
-| `data/assistant.db` | Conversation history of `ask`. |
+| `data/bosco.db` | Conversation history of `ask`. |
 | `data/personas/<persona>.db` | The persona's conversations. |
 
 Bosco refuses to start when one of its directories equals, contains or is inside one of
@@ -166,7 +165,7 @@ bosco --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
 - `serve` writes an error or a warning that comes back word for word within a minute once, then
   once an hour for as long as it lasts.
 - `ask` asks one question in a new session with the model `config.json` assigns to the
-  `assistant` agent, or `--model`, and prints the answer.
+  `bosco` agent, or `--model`, and prints the answer.
 
 ## Use it from a browser
 
@@ -499,7 +498,7 @@ target, running under the target conversation while the turn runs, then `done` w
 `result: {"answer"}`, `blocked` with `block_reason`, `failure` or `cancelled` with
 `result: {"error"}`; its `evidence` is `conversation:<persona>/<id>` and `tool:<name>` per tool the
 turn started. A task already on the board is never started by it; a delegation left running by a
-stopped assistant is failed when `bosco serve` next starts (`result: {"error": "Bosco
+stopped Bosco is failed when `bosco serve` next starts (`result: {"error": "Bosco
 stopped before the delegated turn ended"}`), never run again. The tool's result is
 `{"task_id", "state", "persona", "conversation_id", "model", "tools_used", "delegated_from",
 "answer"|"reason"}`, an error (`delegation_blocked`, `delegation_failed`) unless done; a missing,
@@ -802,7 +801,7 @@ request (the `extensions` tools and the `extension-authoring` skill), or the own
 
 ```sh
 bosco ext check <folder>                         # manifest, schema, views, tests; needs no running Bosco
-bosco ext propose <folder> --sentence "…"        # the same check, then a question in the Bosco serving this home
+bosco ext propose <folder> --sentence "…"        # the same check, then a question in the Bosco service of this home
 ```
 
 - **The folder**: `extension.toml` (`id`, `title`, `api = 1`, `[reach]`, `[views.<name>]`,
@@ -940,7 +939,7 @@ contract and tool ceiling.
 
 A persona is added by writing `config/personas/<id>.md` in the same format; it is read at the next
 start. `<id>` is a WithNav agent id (lowercase letters, digits, `-` and `_`, at most 64) that is
-not a built-in persona's, not `assistant`, `mail-extraction`, `build` or `plan`, and not a name
+not a built-in persona's, not `bosco`, `mail-extraction`, `build` or `plan`, and not a name
 nav reserves or maps to another agent (`explore`, `librarian`, `review`, `oracle`, `explorer`,
 `vigie`, `lux`, `mousse`); the file must be a regular file, not a link. At most 16 personas run.
 An added persona gets its own root, conversations and task assignment
@@ -1057,7 +1056,7 @@ removes `bash`. An `agent` step of an approved workflow may list them too, witho
 token, its provider keys); a command of a workflow's `agent` step gets the same.
 
 Shipped skills, embedded in the binary, are written to `config/personas/<persona>/.agents/skills/`
-at each start and validated for that exact content (`assistant` records the validation in
+at each start and validated for that exact content (`bosco` records the validation in
 `data/withnav.db`; revoking it keeps it revoked): the Coordinator's `extension-authoring`,
 `extension-triggers`, `display-authoring`, `workflow-authoring`,
 `workflow-tasks`, `workflow-triggers`, `workflow-steps` and `persona-authoring`, and `python`
@@ -1113,7 +1112,7 @@ assignments, `default_agent`, which each roster names as an alias of the persona
 `data/withnav.db` (permission rules and skill validations) and the secrets vault. A persona keeps
 any number of conversations, continued across restarts. It uses the model
 `config.json` assigns to its agent (`coordinator`, `budget`, `ops`, `shopper`), else the
-`assistant` agent's.
+`bosco` agent's.
 
 The owner's words reach a persona through the web host's conversations, and through the owner's
 Telegram places when opted in (below: the private chat for the Coordinator, forum topics for their

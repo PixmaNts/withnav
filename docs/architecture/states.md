@@ -91,7 +91,7 @@ stateDiagram-v2
 A card takes one answer, only with the `binding` the surface showed (`Changed` otherwise), from
 `telegram` or `web`.
 
-## Proposal — `store/proposals.rs`, `assistant/src/proposals.rs`
+## Proposal — `store/proposals.rs`, `crates/bosco/src/proposals.rs`
 
 ```mermaid
 stateDiagram-v2
@@ -124,9 +124,9 @@ stateDiagram-v2
 A pending `ask` is answered by the next user text. A pending permission is only approved by a typed
 decision: user text instead settles the call as interrupted and follows as an ordinary message.
 For Bosco's restart dialog, a persona's turn is `Working` or `WaitingForYou`
-(`assistant/src/restart.rs`).
+(`crates/bosco/src/restart.rs`).
 
-## Outside agent work — `assistant/src/agent_work.rs`, `engine/delegation.rs`
+## Outside agent work — `crates/bosco/src/agent_work.rs`, `engine/delegation.rs`
 
 The work is a board task, created already running under a lock that the run renews.
 
@@ -170,7 +170,7 @@ waiting. One question per button and content: pressed again, it replaces the one
 version, a removal or a restored home withdraws it. A press that carried a file that is no text
 cannot be replayed after a restart: the owner is asked to drop the file again.
 
-## Update — `Step` in `assistant/src/update/status.rs`, `apply.rs`
+## Update — `Step` in `crates/bosco/src/update/status.rs`, `apply.rs`
 
 ```mermaid
 stateDiagram-v2

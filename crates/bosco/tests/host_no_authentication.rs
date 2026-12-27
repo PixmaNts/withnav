@@ -236,7 +236,7 @@ impl Server {
             ("content-type", "application/json".to_owned()),
         ];
         let mut headers: Vec<_> = headers.iter().map(|(n, v)| (*n, v.as_str())).collect();
-        headers.push(("x-assistant-request", "1"));
+        headers.push(("x-bosco-request", "1"));
         let body = body.to_string();
         self.send(&[&self.host()], method, path, &headers, body.as_bytes())
     }
@@ -283,7 +283,7 @@ fn anyone_who_reaches_the_address_is_the_owner() {
         )
     );
     // Also a browser that kept the cookie of a session.
-    let kept = server.get_as("/api/v1/session", ("cookie", "assistant_session=old"));
+    let kept = server.get_as("/api/v1/session", ("cookie", "bosco_session=old"));
     assert_eq!(kept.json()["via"], "no_authentication");
     let task = json!({"title": "marker", "category": "maison"});
     assert_eq!(server.change("POST", "/api/v1/tasks", &task).status, 201);
@@ -307,7 +307,7 @@ fn the_checks_of_a_change_and_the_bearers_limits_stay() {
             .send(&[&host], "POST", "/api/v1/tasks", headers, task.as_bytes())
             .code()
     };
-    let header = ("x-assistant-request", "1");
+    let header = ("x-bosco-request", "1");
     let forbidden = |code: &str| (403, code.to_owned());
     assert_eq!(create(&[("origin", &origin)]), forbidden("csrf"));
     assert_eq!(
@@ -343,7 +343,8 @@ fn with_model(home: &Home) {
         "providers": {"mock": {"base_url": "http://127.0.0.1:9/v1", "api_key_env": "BOSCO_TEST_MODEL_KEY", "headers": {}}},
         "models": {"mock/mock-model": {"provider": "mock", "model": "mock-model", "reasoning_history": "preserve", "context_window": 128000, "supports_tools": true}}
     });
-    let assigned = json!({"default_agent": "assistant", "agents": {"assistant": {"model": "mock/mock-model"}}});
+    let assigned =
+        json!({"default_agent": "bosco", "agents": {"bosco": {"model": "mock/mock-model"}}});
     std::fs::write(config.join("models.json"), models.to_string()).unwrap();
     std::fs::write(config.join("config.json"), assigned.to_string()).unwrap();
 }
@@ -367,7 +368,7 @@ fn a_website_whose_name_leads_here_reads_nothing() {
         &[&server.host()],
         "POST",
         &format!("{all}/{id}/attachments"),
-        &[("origin", &origin), ("x-assistant-request", "1")],
+        &[("origin", &origin), ("x-bosco-request", "1")],
         &image,
     );
     let stored = stored.json();
@@ -388,7 +389,7 @@ fn a_website_whose_name_leads_here_reads_nothing() {
     assert!(server.get(&stream).head.contains("text/event-stream"));
     let headers = [
         ("origin", format!("http://{rebound}")),
-        ("x-assistant-request", "1".to_owned()),
+        ("x-bosco-request", "1".to_owned()),
     ];
     let headers: Vec<_> = headers.iter().map(|(n, v)| (*n, v.as_str())).collect();
     let task = json!({"title": "marker", "category": "maison"}).to_string();
@@ -651,7 +652,7 @@ fn the_page_keeps_the_key_and_cannot_change_it() {
 }
 
 // Given authentication off in the file, or for the run of a server
-// When the owner asks how the assistant is doing, here or in the page
+// When the owner asks how Bosco is doing, here or in the page
 // Then the answer says it and still succeeds
 #[test]
 fn health_says_it_and_does_not_fail() {
@@ -736,7 +737,7 @@ fn on_nothing_changes() {
     assert_eq!(refused.code(), (401, "unauthenticated".to_owned()));
 }
 
-/// Something outside the assistant, a provider and an MCP server at once: it answers nothing useful
+/// Something outside Bosco, a provider and an MCP server at once: it answers nothing useful
 /// and counts who called.
 struct Outside {
     port: u16,
@@ -877,7 +878,7 @@ fn a_get_that_acts_asks_for_the_pages_header() {
     assert_eq!(outside.calls(), before);
     assert_eq!(acting.len(), 3);
     for path in acting {
-        let answer = server.get_as(&path, ("x-assistant-request", "1"));
+        let answer = server.get_as(&path, ("x-bosco-request", "1"));
         assert_ne!(answer.status, 403, "{path}");
     }
     assert!(outside.calls() > before);

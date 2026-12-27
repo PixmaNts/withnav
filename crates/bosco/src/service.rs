@@ -23,7 +23,7 @@ use anyhow::{Context, bail};
 use serde::Serialize;
 
 use crate::backup::{set_dir_mode, set_file_mode};
-use crate::dirs::{AssistantDirs, create_private};
+use crate::dirs::{BoscoDirs, create_private};
 use crate::public_access::{PublicAccess, parse_origin};
 use crate::telegram;
 
@@ -62,7 +62,7 @@ pub struct InstallReport {
 /// `None` for `access` writes neither of its settings.
 pub fn install(
     home: &Path,
-    dirs: &AssistantDirs,
+    dirs: &BoscoDirs,
     listen: Option<SocketAddr>,
     access: Option<PublicAccess>,
     force: bool,
@@ -227,7 +227,7 @@ fn link_pointer(folder: &Path, pointer: &Path) -> io::Result<()> {
     std::os::unix::fs::symlink(folder, pointer)
 }
 
-/// The launch pointer is a symlink the systemd unit follows; the assistant is installed as a
+/// The launch pointer is a symlink the systemd unit follows; Bosco is installed as a
 /// service on Linux only, so any other platform refuses instead of faking one.
 #[cfg(not(unix))]
 fn link_pointer(_folder: &Path, _pointer: &Path) -> io::Result<()> {

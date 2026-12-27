@@ -121,7 +121,7 @@ describe("a bar of their own", () => {
     await press(top)
     expect(part("apps-column")).toBeNull()
     expect(names(part("apps-top")!)).toEqual(["budget/page", "garden/page", "news/page"])
-    expect(JSON.parse(localStorage.getItem("assistant.layout")!)).toMatchObject({ apps: "top", appsFolded: true })
+    expect(JSON.parse(localStorage.getItem("bosco.layout")!)).toMatchObject({ apps: "top", appsFolded: true })
   })
 
   it("is not there without a page, and the main nav keeps its six screens", async () => {

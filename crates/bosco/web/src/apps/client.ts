@@ -21,7 +21,7 @@ const emit = (next: Partial<State>) => { state = { ...state, ...next }; listener
 async function call(path: string, method = "GET", body?: object): Promise<unknown> {
   const response = await fetch(path, {
     method, credentials: "same-origin",
-    ...(body && { headers: { "content-type": "application/json", "x-assistant-request": "1" }, body: JSON.stringify(body) }),
+    ...(body && { headers: { "content-type": "application/json", "x-bosco-request": "1" }, body: JSON.stringify(body) }),
   })
   if (response.status === 204) return null
   const answer = await response.json().catch(() => null) as { code?: string } | null

@@ -8,7 +8,7 @@ use clap::{Parser, Subcommand};
 
 use bosco::public_access::{Network, PublicAccess, parse_origin};
 use bosco::web::no_authentication;
-use bosco::{Assistant, AssistantDirs};
+use bosco::{Bosco, BoscoDirs};
 use time::OffsetDateTime;
 
 /// Bosco, the personal assistant, on the WithNav session harness.
@@ -126,7 +126,7 @@ enum Commands {
     Ask {
         prompt: String,
         /// The model alias from Bosco's `models.json`; defaults to the one
-        /// `config.json` assigns to the `assistant` agent.
+        /// `config.json` assigns to the `bosco` agent.
         #[arg(long)]
         model: Option<String>,
         /// Give up after this many seconds.
@@ -145,7 +145,7 @@ enum ExtCommand {
         /// The folder holding `extension.toml` and `main.py`.
         folder: PathBuf,
     },
-    /// Check it, then propose it to you in the Bosco that serves this home. Nothing is in service
+    /// Check it, then propose it to you in the Bosco service of this home. Nothing is in service
     /// before you accept the proposal.
     Propose {
         folder: PathBuf,
@@ -222,11 +222,11 @@ fn explicit_home(home: Option<PathBuf>) -> anyhow::Result<Option<PathBuf>> {
     })
 }
 
-fn dirs(home: Option<PathBuf>) -> anyhow::Result<AssistantDirs> {
+fn dirs(home: Option<PathBuf>) -> anyhow::Result<BoscoDirs> {
     let home = home.or_else(|| std::env::var_os("BOSCO_HOME").map(PathBuf::from));
     let dirs = match home {
-        Some(home) => AssistantDirs::under(&std::path::absolute(home)?)?,
-        None => AssistantDirs::user()?,
+        Some(home) => BoscoDirs::under(&std::path::absolute(home)?)?,
+        None => BoscoDirs::user()?,
     };
     Ok(dirs.configured()?)
 }
@@ -422,8 +422,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             );
             print_not_included(&bosco::backup::recorded_not_included(&dir));
             // An invalid file is refused, and explained, by the first start.
-            if let Ok(restored) =
-                AssistantDirs::under(&report.home).and_then(|dirs| dirs.configured())
+            if let Ok(restored) = BoscoDirs::under(&report.home).and_then(|dirs| dirs.configured())
                 && restored.authentication_off
             {
                 eprintln!("{}", no_authentication::warning(None, &restored.config_dir));
@@ -473,7 +472,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                     anyhow::anyhow!("install-service requires an explicit --home or BOSCO_HOME")
                 })?;
             let home = std::path::absolute(home)?;
-            let dirs = AssistantDirs::under(&home)?.configured()?;
+            let dirs = BoscoDirs::under(&home)?.configured()?;
             let report = bosco::service::install(
                 &home,
                 &dirs,
@@ -553,8 +552,8 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             model,
             timeout_secs,
         } => {
-            let assistant = Assistant::start(dirs(cli.home)?)?;
-            let code = match assistant
+            let bosco = Bosco::start(dirs(cli.home)?)?;
+            let code = match bosco
                 .ask(&prompt, model.as_deref(), Duration::from_secs(timeout_secs))
                 .await
             {
@@ -572,7 +571,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                     ExitCode::FAILURE
                 }
             };
-            assistant.close().await;
+            bosco.close().await;
             Ok(code)
         }
     }
@@ -607,7 +606,7 @@ fn main() -> ExitCode {
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_env("BOSCO_LOG")
                 .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("warn"))
-                // MCP wire and diagnostic text can contain mailbox data. The assistant
+                // MCP wire and diagnostic text can contain mailbox data. Bosco
                 // reports typed source failures instead of logging the server's text.
                 .add_directive(
                     "withnav_harness::mcp=off"

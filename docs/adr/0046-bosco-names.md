@@ -19,7 +19,7 @@ or a folder gets harder to rename with each installation, and the owner was stil
 - **These stay, because data refers to them or because they name no product**: the persona id `coordinator`
   and the agent id `assistant`; the memory scope `assistant-persona:<id>`; the databases, `secrets.vault`
   and the text inside its check value; `assistant_version` in a backup's manifest; the `"withnav"` key of
-  `persona-mcp.json`; the cookies, the header `X-Assistant-Request` and the page's storage keys; the crates,
+  `persona-mcp.json`; the cookies, the header `X-Bosco-Request` and the page's storage keys; the crates,
   the repository and the signing key.
 - **Nothing is read under an old name.** Only the list of folders personas are kept out of still holds them.
 

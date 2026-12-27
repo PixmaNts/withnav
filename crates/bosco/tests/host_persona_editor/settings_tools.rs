@@ -284,7 +284,7 @@ async fn a_proposal_says_what_accepting_would_lose() {
         },
     )
     .unwrap()
-    .with_assistant_dirs(&host.dirs);
+    .with_bosco_dirs(&host.dirs);
     for day in 2..6 {
         host.clock
             .set(std::time::SystemTime::now() + Duration::from_secs(day * 86_400));

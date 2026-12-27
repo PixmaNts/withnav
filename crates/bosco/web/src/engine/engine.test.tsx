@@ -144,8 +144,8 @@ const SHOPPER_CONVERSATIONS = [
   { id: "s1", title: "Lampe", created_at: "2026-12-11T07:00:00Z", updated_at: "2026-12-11T07:01:00Z", message_count: 2, agent: "shopper", model: "mock/mock-model", variant: null, live: false, read_only: false, resume_disabled_reason: null },
 ]
 const TOOLS: Record<string, { persona: string; root: string; tools: unknown[] }> = {
-  coordinator: { persona: "coordinator", root: "/home/o/.assistant/coordinator", tools: [{ name: "skill", kind: "native" }, { name: "task_create", kind: "native" }] },
-  shopper: { persona: "shopper", root: "/home/o/.assistant/shopper", tools: [{ name: "mcp__searxng__searxng_web_search", kind: "mcp", server: "searxng", tool: "searxng_web_search", server_state: "ready" },
+  coordinator: { persona: "coordinator", root: "/home/o/.bosco/coordinator", tools: [{ name: "skill", kind: "native" }, { name: "task_create", kind: "native" }] },
+  shopper: { persona: "shopper", root: "/home/o/.bosco/shopper", tools: [{ name: "mcp__searxng__searxng_web_search", kind: "mcp", server: "searxng", tool: "searxng_web_search", server_state: "ready" },
     // A server granted whole, as the host serves it: no tool, the name is the prefix of every tool of it.
     { name: "mcp__docs", kind: "mcp_server", server: "docs", server_state: "failed" },
     // A whole server with no state reported.
@@ -302,7 +302,7 @@ describe("engine host", () => {
     // One main landmark: the page's, around the tab.
     const shadow = document.querySelector("[data-chat-host]")!.shadowRoot!
     expect(document.querySelectorAll("main").length + shadow.querySelectorAll("main").length).toBe(1)
-    // The assistant's words for its agent and conversations, never nav's.
+    // Bosco's words for its agent and conversations, never nav's.
     expect((chat().getByRole("textbox") as HTMLTextAreaElement).placeholder).toBe("Votre message au coordinateur…  /skill pour une compétence")
     expect(screen.getByRole("button", { name: "Supprimer la conversation Bonjour" })).toBeTruthy()
     expect(chat().queryByText(/Untitled session|Delete session|\/command/)).toBeNull()
@@ -323,7 +323,7 @@ describe("engine host", () => {
     const sent = calls.filter((c) => c.method === "POST" && c.path === "/api/v1/personas/coordinator/conversations/c1/messages")
     expect(sent).toHaveLength(1)
     expect(JSON.parse(sent[0].body!)).toEqual({ mode: "next-turn", content: [{ type: "text", text: "do it" }, { type: "skill", name: "demo" }] })
-    expect(sent[0].headers["x-assistant-request"]).toBe("1")
+    expect(sent[0].headers["x-bosco-request"]).toBe("1")
   })
 
   it("starts a new conversation with the model chosen in the draft only", async () => {
@@ -462,7 +462,7 @@ describe("engine host", () => {
     expect(panel.textContent).not.toMatch(/mcp__|outil natif|Tout le serveur|Offerts par|undefined|null/)
     expect(panel.querySelectorAll("ul")).toHaveLength(0)
     expect(within(panel).getAllByRole("link").map((a) => a.getAttribute("href"))).toEqual(["#personas/shopper/outils", "#personas/shopper"])
-    expect(within(panel).getByText("/home/o/.assistant/shopper")).toBeTruthy()
+    expect(within(panel).getByText("/home/o/.bosco/shopper")).toBeTruthy()
     // Reads only: the grants, and the definition once for the whole servers.
     expect(calls.some((c) => c.path === path)).toBe(true)
     expect(calls.filter((c) => c.path === "/api/v1/personas/shopper/definition")).toHaveLength(1)
@@ -839,7 +839,7 @@ describe("engine host", () => {
     await waitFor(() => expect(screen.getByRole("heading", { name: "Appairer ce navigateur" })).toBeTruthy())
     const logout = calls.find((c) => c.path === "/api/v1/logout")!
     expect(logout.method).toBe("POST")
-    expect(logout.headers["x-assistant-request"]).toBe("1")
+    expect(logout.headers["x-bosco-request"]).toBe("1")
   })
 
   it("offers sign-out in the narrow-screen header too, where the sidebar is hidden", async () => {

@@ -19,7 +19,7 @@ use time::format_description::well_known::Rfc3339;
 use time::{OffsetDateTime, Time};
 use tokio::sync::Semaphore;
 
-use crate::AssistantDirs;
+use crate::BoscoDirs;
 use crate::backup::{self, PageBackupError};
 use crate::private_file::write_private;
 use crate::settings::{BackupSettings, read_backups};
@@ -119,7 +119,7 @@ pub(crate) fn last_success(data_dir: &Path) -> Option<String> {
 
 /// The nightly backups of one home.
 pub struct AutoBackups {
-    dirs: Arc<AssistantDirs>,
+    dirs: Arc<BoscoDirs>,
     engine: Engine,
     /// Shared with the page: one backup is written or deleted at a time.
     busy: Arc<Semaphore>,
@@ -127,7 +127,7 @@ pub struct AutoBackups {
 }
 
 impl AutoBackups {
-    pub(crate) fn new(dirs: Arc<AssistantDirs>, engine: Engine, busy: Arc<Semaphore>) -> Self {
+    pub(crate) fn new(dirs: Arc<BoscoDirs>, engine: Engine, busy: Arc<Semaphore>) -> Self {
         Self {
             dirs,
             engine,

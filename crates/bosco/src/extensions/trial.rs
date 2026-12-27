@@ -24,7 +24,7 @@ use super::handover::{self, Held};
 use super::real::{self, Real};
 use super::triggers::{Outcome, Seen};
 use super::{Draft, Extensions, Running, blocking, drafts};
-use crate::AssistantDirs;
+use crate::BoscoDirs;
 use crate::persona_host::PersonaHost;
 use withnav_harness::session::Consent;
 
@@ -66,14 +66,14 @@ pub(super) struct Rehearsed {
     pub came: String,
 }
 
-pub(super) fn record(dirs: &AssistantDirs, id: &str) -> Record {
+pub(super) fn record(dirs: &BoscoDirs, id: &str) -> Record {
     fs::read(drafts::dir(dirs, id).join("trial.json"))
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
         .unwrap_or_default()
 }
 
-pub(super) fn keep(dirs: &AssistantDirs, id: &str, record: &Record) -> Result<(), String> {
+pub(super) fn keep(dirs: &BoscoDirs, id: &str, record: &Record) -> Result<(), String> {
     let dir = drafts::dir(dirs, id);
     crate::dirs::create_private(&dir).map_err(|error| error.to_string())?;
     let bytes = serde_json::to_vec(record).map_err(|error| error.to_string())?;
@@ -86,7 +86,7 @@ pub(super) const TRIAL_CALLS: u32 = 10;
 
 /// Counts one request of a trial of `id` on the day `day`; `false` once the day's are made. The
 /// caller holds the draft.
-pub(super) fn count_call(dirs: &AssistantDirs, id: &str, day: &str) -> Result<bool, String> {
+pub(super) fn count_call(dirs: &BoscoDirs, id: &str, day: &str) -> Result<bool, String> {
     let mut record = record(dirs, id);
     if record.calls.0 != day {
         record.calls = (day.to_owned(), 0);

@@ -107,7 +107,7 @@ describe("Droits", () => {
     await waitFor(() => expect(item("tool-recherche-searxng/search")).toBeNull())
     const [write] = calls.filter((call) => call.method !== "GET")
     expect(write).toMatchObject({ method: "POST", path: "/api/v1/admin/rights/workflows/recherche/withdraw", body: { kind: "tool", target: "searxng/search" } })
-    expect(write.headers["x-assistant-request"]).toBe("1")
+    expect(write.headers["x-bosco-request"]).toBe("1")
   })
 
   it("names a native tool, and withdraws it under its own name", async () => {

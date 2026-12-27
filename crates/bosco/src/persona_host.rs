@@ -22,7 +22,7 @@ use withnav_harness::provider::config::ModelsConfig;
 use withnav_harness::provider::openai::{ClientCache, Gate, Reader};
 use withnav_harness::session::{Service, SessionConfig, SessionId};
 
-use crate::dirs::AssistantDirs;
+use crate::dirs::BoscoDirs;
 use crate::grants::{Confinement, PersonaGrants, Served};
 use crate::host::{HostError, submit};
 use crate::persona_mcp::PersonaService;
@@ -37,7 +37,7 @@ pub struct PersonaHost {
 
 /// What the host and its definition editor share.
 pub(crate) struct HostCore {
-    pub(crate) dirs: AssistantDirs,
+    pub(crate) dirs: BoscoDirs,
     /// The engine the host serves, which the editor wakes when automatic tasks are switched on
     /// or off.
     pub(crate) engine: Engine,
@@ -95,10 +95,10 @@ pub(crate) fn folder_of(root: &LiveRoot) -> PathBuf {
 impl PersonaHost {
     /// Starts one service per persona over `<data>/personas/<persona>.db`. `model` overrides
     /// every persona's model; without it a persona uses the model `config.json` assigns to its
-    /// agent, then the `model` its definition names, then the default agent's (`assistant`).
+    /// agent, then the `model` its definition names, then the default agent's (`bosco`).
     /// Bosco's engine tools work on `engine`.
     pub fn start(
-        dirs: &AssistantDirs,
+        dirs: &BoscoDirs,
         model: Option<String>,
         engine: &Engine,
     ) -> Result<Self, HostError> {
@@ -109,7 +109,7 @@ impl PersonaHost {
     /// their composition, conversation database or MCP servers is opened. Every definition, root
     /// and skill folder is checked whichever personas start.
     pub fn start_only(
-        dirs: &AssistantDirs,
+        dirs: &BoscoDirs,
         model: Option<String>,
         personas: &[Persona],
         engine: &Engine,
@@ -120,7 +120,7 @@ impl PersonaHost {
     /// [`PersonaHost::start_only`] with the persona grants read at each action from what
     /// `grants` makes of the roster, instead of the roster itself.
     pub fn start_with(
-        dirs: &AssistantDirs,
+        dirs: &BoscoDirs,
         model: Option<String>,
         personas: &[Persona],
         engine: &Engine,
@@ -133,7 +133,7 @@ impl PersonaHost {
     /// [`Roster::roots_below`]. Without `grants`, the gates read the definitions in effect
     /// ([`LiveRoster`]).
     pub(crate) fn start_below(
-        dirs: &AssistantDirs,
+        dirs: &BoscoDirs,
         model: Option<String>,
         personas: Option<&[Persona]>,
         engine: &Engine,
@@ -390,7 +390,7 @@ impl HostCore {
         Ok(())
     }
 
-    /// Where `persona`'s file tools may act: its folder, never the assistant's own.
+    /// Where `persona`'s file tools may act: its folder, never Bosco's own.
     fn confinement(&self, root: &Path) -> Result<Arc<Confinement>, HostError> {
         let protected = protected_from_personas(&self.dirs, &self.withnav);
         Ok(Arc::new(Confinement::new(root, &protected).map_err(
@@ -861,7 +861,7 @@ pub(crate) struct NotInService {
 pub(crate) struct OwnFolder {
     pub(crate) path: PathBuf,
     /// The owner pointed it, by the definition's `root` or a link, at a folder outside the one
-    /// the assistant keeps its personas' folders in.
+    /// Bosco keeps its personas' folders in.
     pub(crate) outside: bool,
 }
 
@@ -917,17 +917,17 @@ fn check_continuation(
     }
 }
 
-/// The folders no persona's file tool may touch: [`AssistantDirs::protected`], and the backups
+/// The folders no persona's file tool may touch: [`BoscoDirs::protected`], and the backups
 /// written from the owner's page, which hold the provider keys and every conversation.
-fn protected_from_personas(dirs: &AssistantDirs, withnav: &[PathBuf]) -> Vec<PathBuf> {
+fn protected_from_personas(dirs: &BoscoDirs, withnav: &[PathBuf]) -> Vec<PathBuf> {
     let mut protected = dirs.protected(withnav);
     protected.push(crate::backup::page_backups_dir(dirs));
     protected
 }
 
-/// The session configuration of `persona`'s service: the assistant's, with
+/// The session configuration of `persona`'s service: Bosco's, with
 /// `<personas_dir>/<id>` as the home its skill discovery reads `.agents/skills` from.
-pub(crate) fn persona_config(dirs: &AssistantDirs, persona: &Persona) -> SessionConfig {
+pub(crate) fn persona_config(dirs: &BoscoDirs, persona: &Persona) -> SessionConfig {
     SessionConfig {
         rules_roots: RulesRoots {
             home: Some(dirs.personas_dir.join(persona.id())),
@@ -937,11 +937,11 @@ pub(crate) fn persona_config(dirs: &AssistantDirs, persona: &Persona) -> Session
 }
 
 /// `persona`'s composition, with the configured default agent ([`crate::profile::AGENT`]) as a
-/// second name for the persona's own agent. Every service reads the assistant's one
+/// second name for the persona's own agent. Every service reads Bosco's one
 /// `config.json`, whose `default_agent` must exist in each roster for sessions to start and for
 /// a persona without its own model assignment to fall back to the default agent's model. The
 /// alias has the persona's own prompt; the contract and the tool ceiling belong to the service,
-/// so nothing of another persona or of the mail assistant comes with it. Sessions are always
+/// so nothing of another persona or of mail extraction comes with it. Sessions are always
 /// created as the persona's agent.
 pub(crate) fn service_composition(
     roster: &Roster,
@@ -979,7 +979,7 @@ pub(crate) mod tests {
     #[test]
     fn personas_cannot_touch_the_page_backups() {
         let root = tempfile::tempdir().unwrap();
-        let dirs = crate::AssistantDirs::under(root.path()).unwrap();
+        let dirs = crate::BoscoDirs::under(root.path()).unwrap();
         assert!(super::protected_from_personas(&dirs, &[]).contains(&root.path().join("backups")));
     }
 
@@ -1008,9 +1008,9 @@ pub(crate) mod tests {
         }
     }
 
-    pub(crate) fn home() -> (tempfile::TempDir, AssistantDirs, Engine) {
+    pub(crate) fn home() -> (tempfile::TempDir, BoscoDirs, Engine) {
         let root = tempfile::tempdir().unwrap();
-        let dirs = AssistantDirs::under(&root.path().join("assistant")).unwrap();
+        let dirs = BoscoDirs::under(&root.path().join("bosco")).unwrap();
         dirs.create().unwrap();
         let engine = Engine::open(dirs.engine_db()).unwrap();
         (root, dirs, engine)

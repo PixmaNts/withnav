@@ -19,7 +19,7 @@ export type Layout = {
   apps?: "top"; appsFolded?: boolean
 }
 
-export const LAYOUT_KEY = "assistant.layout"
+export const LAYOUT_KEY = "bosco.layout"
 /** From this width the dock is on by default and 680 px wide, with room for the thread list (an ultrawide screen). */
 export const WIDE_PX = 2200
 

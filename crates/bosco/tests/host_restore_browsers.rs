@@ -49,7 +49,7 @@ fn backed_up(root: &Path) -> (String, String) {
         .output()
         .unwrap();
     assert!(copied.status.success(), "{copied:?}");
-    (format!("assistant_session={session}"), link)
+    (format!("bosco_session={session}"), link)
 }
 
 fn restore(root: &Path, home: &Path) -> std::process::Command {

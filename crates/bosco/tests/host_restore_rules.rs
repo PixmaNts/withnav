@@ -4,7 +4,7 @@ use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
 
-use bosco::AssistantDirs;
+use bosco::BoscoDirs;
 use serde_json::{Value, json};
 use withnav_harness::permission::rules::{
     Effect, RuleFilter, RuleOrigin, RuleScope, agent_in_workspace, literal,
@@ -46,7 +46,7 @@ fn restore(backup_dir: &Path, home: &Path) -> Output {
 fn restore_rewrites_project_rules_for_the_new_home() {
     let root = tempfile::tempdir().unwrap();
     let source_home = root.path().join("source-home");
-    let dirs = AssistantDirs::under(&source_home).unwrap();
+    let dirs = BoscoDirs::under(&source_home).unwrap();
     dirs.create().unwrap();
     let shopper_workspace = dirs.persona_roots.join("shopper");
     fs::create_dir_all(&shopper_workspace).unwrap();
@@ -120,7 +120,7 @@ fn restore_rewrites_project_rules_for_the_new_home() {
     assert!(stdout.contains("rewrote 1"), "{stdout}");
     assert!(stdout.contains("left 1"), "{stdout}");
 
-    let new_shopper = AssistantDirs::under(&restored_home)
+    let new_shopper = BoscoDirs::under(&restored_home)
         .unwrap()
         .persona_roots
         .join("shopper");
@@ -183,7 +183,7 @@ fn restore_rewrites_project_rules_for_the_new_home() {
 fn a_restored_always_still_holds_in_the_new_home() {
     let root = tempfile::tempdir().unwrap();
     let source_home = root.path().join("source-home");
-    let dirs = AssistantDirs::under(&source_home).unwrap();
+    let dirs = BoscoDirs::under(&source_home).unwrap();
     dirs.create().unwrap();
     let budget = dirs.persona_roots.join("budget");
     fs::create_dir_all(&budget).unwrap();
@@ -263,7 +263,7 @@ fn a_restored_always_still_holds_in_the_new_home() {
 async fn restored_conversations_follow_their_personas_folder() {
     let root = tempfile::tempdir().unwrap();
     let source_home = root.path().join("source-home");
-    let dirs = AssistantDirs::under(&source_home).unwrap();
+    let dirs = BoscoDirs::under(&source_home).unwrap();
     dirs.create().unwrap();
     let budget = dirs.persona_roots.join("budget");
     let outside = root.path().join("outside");

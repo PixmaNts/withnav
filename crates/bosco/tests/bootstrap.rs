@@ -1,4 +1,4 @@
-//! The assistant starts the shared session service in its own directories, answers through a
+//! Bosco starts the shared session service in its own directories, answers through a
 //! scripted provider, refuses a code tool its model asks for, and never touches WithNav's
 //! configuration or data.
 
@@ -10,7 +10,7 @@ use serde_json::{Value, json};
 use wiremock::matchers::method;
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-use bosco::{Assistant, AssistantDirs, profile};
+use bosco::{Bosco, BoscoDirs, profile};
 
 const BIN: &str = env!("CARGO_BIN_EXE_bosco");
 
@@ -85,7 +85,7 @@ fn create_engine(path: &Path) {
 #[test]
 fn health_reports_the_engine_in_its_own_home() {
     let user = FakeUser::new();
-    let home = user.home.join("assistant-home");
+    let home = user.home.join("bosco-home");
     create_engine(&home.join("data/engine.db"));
     let (output, report) = health(&user, Some(&home));
     assert!(output.status.success(), "{output:?}");
@@ -99,7 +99,7 @@ fn health_reports_the_engine_in_its_own_home() {
     assert_eq!(report["local_instructions"], false);
     assert_eq!(report["flows"]["builtins"], json!(["permission-default"]));
     let history = PathBuf::from(report["history_db"].as_str().unwrap());
-    assert_eq!(history, home.join("data").join("assistant.db"));
+    assert_eq!(history, home.join("data").join("bosco.db"));
     assert!(
         !history.exists(),
         "health does not start the session service"
@@ -109,7 +109,7 @@ fn health_reports_the_engine_in_its_own_home() {
 }
 
 // Given no --home
-// When the assistant starts
+// When Bosco starts
 // Then it uses its own per-user directories, which are not WithNav's
 #[cfg(target_os = "linux")]
 #[test]
@@ -132,7 +132,7 @@ fn default_directories_are_the_assistants_own() {
         json!(user.home.join(".local/share/bosco"))
     );
     assert!(
-        !user.home.join(".local/share/bosco/assistant.db").exists(),
+        !user.home.join(".local/share/bosco/bosco.db").exists(),
         "health does not start the session service"
     );
     user.assert_no_withnav_dir();
@@ -160,13 +160,13 @@ fn the_default_vault_key_is_beside_the_configuration_and_in_no_backup() {
 }
 
 // Given a --home inside WithNav's data directory
-// When the assistant starts
+// When Bosco starts
 // Then it refuses, and creates nothing there
 #[cfg(target_os = "linux")]
 #[test]
 fn a_home_inside_withnav_is_refused() {
     let user = FakeUser::new();
-    let inside = user.home.join(".local/share/withnav/assistant");
+    let inside = user.home.join(".local/share/withnav/bosco");
     let (output, _) = health(&user, Some(&inside));
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
@@ -174,8 +174,8 @@ fn a_home_inside_withnav_is_refused() {
     assert!(!inside.exists());
 }
 
-/// The assistant's model catalogue and key, pointing at `server`.
-fn configure_provider(dirs: &AssistantDirs, server: &MockServer) {
+/// Bosco's model catalogue and key, pointing at `server`.
+fn configure_provider(dirs: &BoscoDirs, server: &MockServer) {
     dirs.create().unwrap();
     std::fs::write(
         dirs.models_path(),
@@ -242,14 +242,14 @@ async fn bodies(server: &MockServer) -> Vec<Value> {
         .collect()
 }
 
-// Given an assistant whose scripted model first calls bash, then answers
+// Given a Bosco whose scripted model first calls bash, then answers
 // When the owner asks a question
-// Then the request carries the assistant's contract and no tool, the bash call is refused and
-//      runs nothing, the answer comes back, and the conversation is in the assistant's database
+// Then the request carries Bosco's contract and no tool, the bash call is refused and
+//      runs nothing, the answer comes back, and the conversation is in Bosco's database
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_question_runs_one_turn_on_the_shared_service() {
     let root = tempfile::tempdir().unwrap();
-    let dirs = AssistantDirs::under(&root.path().join("assistant")).unwrap();
+    let dirs = BoscoDirs::under(&root.path().join("bosco")).unwrap();
     let server = MockServer::start().await;
     let marker = dirs.workspace.join("pwned");
     Mock::given(method("POST"))
@@ -269,8 +269,8 @@ async fn a_question_runs_one_turn_on_the_shared_service() {
     dirs.create().unwrap();
     std::fs::write(dirs.workspace.join("AGENTS.md"), "WORKSPACE-RULE-SENTINEL").unwrap();
 
-    let assistant = Assistant::start_unchecked(dirs.clone()).unwrap();
-    let reply = assistant
+    let bosco = Bosco::start_unchecked(dirs.clone()).unwrap();
+    let reply = bosco
         .ask("What is due this week?", None, Duration::from_secs(30))
         .await
         .unwrap();
@@ -301,19 +301,19 @@ async fn a_question_runs_one_turn_on_the_shared_service() {
     );
     assert!(!marker.exists(), "the refused call ran");
 
-    let listed = assistant
+    let listed = bosco
         .service()
         .history()
         .meta(reply.session_id)
         .await
         .unwrap();
     assert!(listed.is_some(), "the conversation is stored");
-    assistant.close().await;
-    drop(assistant);
+    bosco.close().await;
+    drop(bosco);
     assert!(dirs.history_db().is_file());
 
     // A restart over the same directories finds the stored conversation.
-    let again = Assistant::start_unchecked(dirs.clone()).unwrap();
+    let again = Bosco::start_unchecked(dirs.clone()).unwrap();
     assert!(
         again
             .service()
@@ -328,7 +328,7 @@ async fn a_question_runs_one_turn_on_the_shared_service() {
 
 // Given a fake user whose WithNav data directory exists
 // When `--home` reaches it through a symlinked folder or through '..'
-// Then the assistant refuses to start and writes nothing inside WithNav's directory
+// Then Bosco refuses to start and writes nothing inside WithNav's directory
 #[cfg(target_os = "linux")]
 #[test]
 fn a_home_aliasing_withnav_is_refused() {
@@ -339,12 +339,11 @@ fn a_home_aliasing_withnav_is_refused() {
         .unwrap();
     for (home, expected) in [
         (
-            user.home.join("share-link/withnav/assistant"),
+            user.home.join("share-link/withnav/bosco"),
             "overlaps WithNav",
         ),
         (
-            user.home
-                .join("elsewhere/../.local/share/withnav/assistant"),
+            user.home.join("elsewhere/../.local/share/withnav/bosco"),
             "ambiguous",
         ),
     ] {
@@ -367,7 +366,7 @@ fn a_home_aliasing_withnav_is_refused() {
 #[test]
 fn health_does_not_start_personas_or_seed_definitions() {
     let user = FakeUser::new();
-    let home = user.home.join("assistant-home");
+    let home = user.home.join("bosco-home");
     create_engine(&home.join("data/engine.db"));
     let (output, report) = health(&user, Some(&home));
     assert!(output.status.success(), "{output:?}");
@@ -385,7 +384,7 @@ fn health_does_not_start_personas_or_seed_definitions() {
 #[test]
 fn bosco_json_moves_the_reported_folders_without_starting_personas() {
     let user = FakeUser::new();
-    let home = user.home.join("assistant-home");
+    let home = user.home.join("bosco-home");
     let moved = user.home.join("moved");
     std::fs::create_dir_all(home.join("config")).unwrap();
     std::fs::write(

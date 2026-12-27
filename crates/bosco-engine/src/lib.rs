@@ -1,4 +1,4 @@
-//! Assistant runtime and its ports.
+//! Bosco runtime and its ports.
 #![cfg_attr(
     not(feature = "test-support"),
     doc = "Test support is unavailable without its feature.\n\n```compile_fail\nuse bosco_engine::test_support::definition_loader::DefinitionFixtures;\n```"
@@ -49,6 +49,6 @@ pub use store::{SCHEMA_VERSION, unfinished_run_states};
 
 // Cargo's dev-derived profiles are not necessarily tests or non-production.
 // Production builds must not enable test-support, regardless of profile.
-#[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
+#[cfg(any(test, all(feature = "test-support", bosco_test_support)))]
 #[doc(hidden)]
 pub mod test_support;

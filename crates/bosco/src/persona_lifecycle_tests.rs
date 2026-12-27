@@ -8,7 +8,7 @@ use super::*;
 fn only_a_folder_nothing_else_uses_may_be_erased() {
     let root = tempfile::tempdir().unwrap();
     let base = std::fs::canonicalize(root.path()).unwrap();
-    let dirs = AssistantDirs::under(&base.join("home")).unwrap();
+    let dirs = BoscoDirs::under(&base.join("home")).unwrap();
     dirs.create().unwrap();
     let notes = Persona::custom("notes").unwrap();
     let own = dirs.persona_roots.join("notes");

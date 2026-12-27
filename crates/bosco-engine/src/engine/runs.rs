@@ -410,7 +410,7 @@ impl Engine {
 #[cfg(test)]
 pub(crate) mod tests;
 
-#[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
+#[cfg(any(test, all(feature = "test-support", bosco_test_support)))]
 impl Engine {
     /// Admits the sample invoice's event, then drains as after a note.
     pub async fn submit_sample_invoice(

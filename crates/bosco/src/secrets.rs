@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use bosco_api::admin::AdminSecret;
 
-/// The vault file that holds the secrets, in the assistant's configuration directory.
+/// The vault file that holds the secrets, in Bosco's configuration directory.
 pub const FILE: &str = crate::vault::FILE;
 
 /// The largest secret value accepted, in bytes.

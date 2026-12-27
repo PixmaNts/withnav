@@ -15,12 +15,12 @@ const STATE = {
   models: [{
     alias: ALIAS, provider: "local", model: "alpha", api: "chat", supports_tools: false, enabled: true, provider_enabled: true,
     variants: { high: { reasoning_effort: "high", provider_pin: { only: ["a"] } }, low: { reasoning_effort: "low" }, spare: { verbosity: "low" } },
-    default_variant: "low", used_by: ["agents.assistant"],
+    default_variant: "low", used_by: ["agents.bosco"],
   }],
   gone_models: [],
-  agents: [{ role: "assistant", model: ALIAS, variant: "high" }],
+  agents: [{ role: "bosco", model: ALIAS, variant: "high" }],
   layers: [],
-  default_agent: "assistant",
+  default_agent: "bosco",
   files_in_sync: true,
 }
 
@@ -110,7 +110,7 @@ describe("variants", () => {
     expect(Object.keys((await save()).models[0].variants)).toEqual(["high", "low"])
   })
 
-  it.each([["high", "rôle Assistant (défaut)"], ["low", "variante par défaut du modèle"]])(
+  it.each([["high", "rôle Bosco (défaut)"], ["low", "variante par défaut du modèle"]])(
     "neither removes nor renames %s while %s uses it, and says so", async (name, user) => {
       await openModel()
       click(`Retirer la variante ${name}`)
@@ -213,7 +213,7 @@ describe("variants of an OmniRoute catalogue", () => {
     ...STATE,
     providers: [{ ...STATE.providers[0], catalog_format: "omniroute", proxy: true }],
     models: [{ ...STATE.models[0], variants: {}, default_variant: undefined }],
-    agents: [{ role: "assistant", model: ALIAS }],
+    agents: [{ role: "bosco", model: ALIAS }],
   }
 
   it("warns before the first one that it replaces every effort variant of the catalogue", async () => {
@@ -226,7 +226,7 @@ describe("variants of an OmniRoute catalogue", () => {
   it("does not say on Rôles that such a model has no variant", async () => {
     await open(state)
     nav("Rôles")
-    const row = document.querySelector('[data-agent="assistant"]') as HTMLElement
+    const row = document.querySelector('[data-agent="bosco"]') as HTMLElement
     expect(row.textContent).toContain("Le catalogue OmniRoute fournit les variantes de ce modèle.")
     expect(row.textContent).not.toContain("aucune variante")
   })
@@ -274,7 +274,7 @@ describe("provider proxy and model settings", () => {
 })
 
 describe("controls that cannot be used on Rôles", () => {
-  const state = { ...STATE, models: [{ ...STATE.models[0], variants: {}, default_variant: undefined }], agents: [{ role: "assistant", model: ALIAS }] }
+  const state = { ...STATE, models: [{ ...STATE.models[0], variants: {}, default_variant: undefined }], agents: [{ role: "bosco", model: ALIAS }] }
 
   it("says on the page why a layer cannot be added, and leads to the models", async () => {
     await open(state)
@@ -288,7 +288,7 @@ describe("controls that cannot be used on Rôles", () => {
   it("says on the page why the variant list is disabled, and leads to the models", async () => {
     await open(state)
     nav("Rôles")
-    const row = document.querySelector('[data-agent="assistant"]') as HTMLElement
+    const row = document.querySelector('[data-agent="bosco"]') as HTMLElement
     expect(row.textContent).toContain("Ce modèle n’a aucune variante.")
     fireEvent.click(within(row).getByRole("button", { name: "Ajouter une variante" }))
     expect(screen.getByRole("heading", { level: 1, name: "Modèles" })).toBeTruthy()

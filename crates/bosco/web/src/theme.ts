@@ -22,7 +22,7 @@ export type Mode = (typeof MODES)[number]["id"]
 export type ThemeChoice = { family: Family; mode: Mode }
 
 /** The browser key the choice is kept under; index.html reads the same one. */
-export const THEME_KEY = "assistant.theme"
+export const THEME_KEY = "bosco.theme"
 export const DEFAULT_THEME: ThemeChoice = { family: "moss", mode: "system" }
 
 const isFamily = (v: unknown): v is Family => FAMILIES.some((f) => f.id === v)

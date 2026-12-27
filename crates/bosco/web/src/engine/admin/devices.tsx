@@ -64,7 +64,7 @@ export function DevicesScreen(props: Props) {
 }
 
 /**
- * Administration › Appareils: the browsers paired with the assistant. A new link is shown once, here, until it is
+ * Administration › Appareils: the browsers paired with Bosco. A new link is shown once, here, until it is
  * used, cancelled or expired: its code is only in this component's memory, and is gone when the screen is left.
  */
 function Devices({ onSignedOut, origin = location.origin }: Props) {

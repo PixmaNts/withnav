@@ -176,7 +176,7 @@ pub struct ModelView {
     pub assignment: Option<String>,
     /// The model of `config.json`'s default agent, used when neither of the above is set.
     pub default_agent: Option<String>,
-    /// The model the assistant was started with for every persona (`--model`), if any.
+    /// The model Bosco was started with for every persona (`--model`), if any.
     pub host_override: Option<String>,
     /// What a new conversation starts with, unless it picks a model itself.
     pub effective: Option<String>,

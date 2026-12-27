@@ -52,7 +52,7 @@ describe("conversation settings", () => {
     fireEvent.click(save())
     await waitFor(() => expect(writes()).toHaveLength(1))
     expect(writes()[0].body).toEqual({ revision: "absent", review: null, compaction_writer: null, chunk_tokens: 32000, confirm_review: false })
-    expect(writes()[0].headers["x-assistant-request"]).toBe("1")
+    expect(writes()[0].headers["x-bosco-request"]).toBe("1")
     expect(await screen.findByText(/Enregistré\./)).toBeTruthy()
   })
 

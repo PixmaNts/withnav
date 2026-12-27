@@ -9,7 +9,7 @@ use axum::body::Body;
 use axum::extract::ConnectInfo;
 use axum::http::{Request, StatusCode, header};
 use axum::response::Response;
-use bosco::AssistantDirs;
+use bosco::BoscoDirs;
 use bosco::pairing::{PairingStore, SESSION_TTL};
 use bosco::web::{HostConfig, HostState, router};
 use bosco_engine::Engine;
@@ -57,8 +57,8 @@ const OLD_TABLES: [(&str, &str); 4] = [
 ];
 
 /// The directories of a test home whose database and settings sit at `root`.
-fn host_dirs(root: &std::path::Path) -> AssistantDirs {
-    let mut dirs = AssistantDirs::under(root).unwrap();
+fn host_dirs(root: &std::path::Path) -> BoscoDirs {
+    let mut dirs = BoscoDirs::under(root).unwrap();
     dirs.data_dir = root.to_path_buf();
     dirs.config_dir = root.join("config");
     dirs
@@ -99,7 +99,7 @@ impl Home {
             config,
         )
         .unwrap()
-        .with_assistant_dirs(&host_dirs(dir.path()));
+        .with_bosco_dirs(&host_dirs(dir.path()));
         Self {
             app: router(state),
             engine,
@@ -160,7 +160,7 @@ impl Home {
         let headers = [
             ("cookie", cookie),
             ("origin", self.origin.as_str()),
-            ("x-assistant-request", "1"),
+            ("x-bosco-request", "1"),
         ];
         self.send([127, 0, 0, 1], method, path, body, &headers)
             .await
@@ -701,7 +701,7 @@ async fn a_direct_visit_gets_the_link_only() {
     let as_owner = [
         ("cookie", owner.as_str()),
         ("origin", "https://bosco.example"),
-        ("x-assistant-request", "1"),
+        ("x-bosco-request", "1"),
     ];
     let direct = [
         "192.168.1.5:8711",
@@ -760,7 +760,7 @@ async fn password_tries_never_use_up_the_links_budget() {
         &config,
     )
     .unwrap()
-    .with_assistant_dirs(&host_dirs(dir.path()))
+    .with_bosco_dirs(&host_dirs(dir.path()))
     .with_public_budget(3, Duration::from_secs(60));
     let home = Home {
         app: router(state),
@@ -947,7 +947,7 @@ async fn only_a_connected_browser_manages_the_password() {
                 &[
                     ("authorization", bearer.as_str()),
                     ("origin", ORIGIN),
-                    ("x-assistant-request", "1"),
+                    ("x-bosco-request", "1"),
                 ],
             )
             .await;
@@ -958,7 +958,7 @@ async fn only_a_connected_browser_manages_the_password() {
             continue;
         }
         let cookie = ("cookie", owner.as_str());
-        let marked = ("x-assistant-request", "1");
+        let marked = ("x-bosco-request", "1");
         for (headers, code) in [
             (vec![cookie, ("origin", ORIGIN)], "csrf"),
             (vec![cookie, marked], "origin"),
@@ -1023,7 +1023,7 @@ async fn the_previous_release_can_use_a_database_with_an_account() {
         params![sha("old-secret"), "old-id", None::<String>, now_ms()],
     )
     .unwrap();
-    let by_old = "assistant_session=old-secret";
+    let by_old = "bosco_session=old-secret";
     assert_eq!(home.devices(by_old).await[0]["opened_with"], Value::Null);
     // How it was opened is not known, so it is not taken for the terminal's link.
     assert_eq!(

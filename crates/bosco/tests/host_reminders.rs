@@ -132,7 +132,7 @@ impl Host {
             &body.to_string(),
             &[
                 ("cookie", &self.cookie),
-                ("x-assistant-request", "1"),
+                ("x-bosco-request", "1"),
                 ("origin", ORIGIN),
             ],
         )
@@ -177,7 +177,7 @@ async fn the_worker_fires_the_owners_reminders_across_a_restart() {
             &once.to_string(),
             &[
                 ("authorization", &bearer),
-                ("x-assistant-request", "1"),
+                ("x-bosco-request", "1"),
                 ("origin", ORIGIN),
             ],
         )

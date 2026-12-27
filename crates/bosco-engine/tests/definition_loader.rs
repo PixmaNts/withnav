@@ -1,4 +1,4 @@
-#![cfg(all(feature = "test-support", assistant_test_support))]
+#![cfg(all(feature = "test-support", bosco_test_support))]
 
 use bosco_engine::test_support::definition_loader::DefinitionFixtures;
 use std::process::Command;

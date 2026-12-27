@@ -49,7 +49,7 @@ or specification).
   a wrong entry. For the rest (full disk, files edited by hand, two Boscos on one folder), a clear error is
   enough: no recovery, no repair, no test per combination. A review names the ordinary use that triggers
   each finding, or does not raise it, and reports needless defence as a defect.
-- **The assistant and nav are one platform**; nav is its specialization for code. Reuse the harness.
+- **Bosco and nav are one platform**; nav is its specialization for code. Reuse the harness.
   When both need something, move it to a shared crate.
 - **Ask the owner first.** Publishing a release, merging into `main` and installing on his servers need
   his explicit agreement.

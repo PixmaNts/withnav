@@ -1,10 +1,10 @@
-//! The assistant's session composition: its own contract and persona, no tool, no workspace
+//! Bosco's session composition: its own contract and persona, no tool, no workspace
 //! instruction file, and a flow catalogue without the editor.
 //!
 //! A tool reaches a session only through the ceiling ([`ToolCeiling`]), which the harness
 //! enforces both when it advertises tools to the model and when it dispatches a call, in fresh,
 //! resumed and child sessions alike. This first profile allows none: a code tool the model asks
-//! for is refused, and the assistant can only answer in text.
+//! for is refused, and Bosco can only answer in text.
 
 use std::collections::BTreeSet;
 use std::sync::{Arc, LazyLock};
@@ -15,11 +15,11 @@ use withnav_harness::agent::definitions::{
 use withnav_harness::agent::host::{HostComposition, ToolCeiling, ToolGate};
 use withnav_harness::flows::profile::FlowProfile;
 
-/// Triggers raised by an editor, which the assistant has none of.
+/// Triggers raised by an editor, which Bosco has none of.
 const EDITOR_TRIGGERS: [&str; 4] = ["conversation", "diagnostics", "idle", "save"];
 
 /// The one primary agent sessions run as.
-pub const AGENT: &str = "assistant";
+pub const AGENT: &str = "bosco";
 
 /// The first system message of every request.
 pub const CONTRACT: &str = "You are Bosco, the owner's personal assistant. You keep track of their \
@@ -35,7 +35,7 @@ when. Keep names, amounts and dates exact.";
 const PERSONA: &str = "Answer briefly. When a request needs information you were not given, \
 ask one question.";
 
-/// The assistant's composition: no tool, and a gate that refuses every action.
+/// Bosco's composition: no tool, and a gate that refuses every action.
 pub fn composition() -> Arc<HostComposition> {
     compose(
         CONTRACT,
@@ -55,9 +55,9 @@ pub fn composition() -> Arc<HostComposition> {
     )
 }
 
-/// The one way the assistant builds a composition: no workspace instruction file, the
-/// assistant's flows and summary instructions, and a tool gate, which is required: no
-/// assistant session runs without its policy consulted before each action.
+/// The one way Bosco builds a composition: no workspace instruction file, the
+/// Bosco's flows and summary instructions, and a tool gate, which is required: no
+/// Bosco session runs without its policy consulted before each action.
 pub(crate) fn compose(
     contract: &str,
     tools: ToolCeiling,

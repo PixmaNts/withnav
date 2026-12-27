@@ -74,8 +74,7 @@ fn configure(home: &Path, base: &str) {
                                    "supports_tools": true, "context_window": 128000}}
     });
     std::fs::write(config.join("models.json"), models.to_string()).unwrap();
-    let roles =
-        json!({"default_agent": "assistant", "agents": {"assistant": {"model": "local/chat"}}});
+    let roles = json!({"default_agent": "bosco", "agents": {"bosco": {"model": "local/chat"}}});
     std::fs::write(config.join("config.json"), roles.to_string()).unwrap();
 }
 
@@ -134,7 +133,7 @@ async fn post(server: &Server, cookie: &str, route: &str, body: Value) -> Value 
     let headers = [
         ("cookie", cookie),
         ("origin", server.base.as_str()),
-        ("x-assistant-request", "1"),
+        ("x-bosco-request", "1"),
     ];
     let response = server
         .send(Method::POST, route, &headers, Some(&body))

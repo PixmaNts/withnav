@@ -225,7 +225,7 @@ impl Host {
             body,
             &[
                 ("cookie", &self.cookie),
-                ("x-assistant-request", "1"),
+                ("x-bosco-request", "1"),
                 ("origin", ORIGIN),
                 ("content-type", "application/json"),
             ],
@@ -267,7 +267,7 @@ async fn only_the_owner_pauses_a_workflow() {
     let pause = "/api/v1/workflows/relance/pause";
     let bearer = format!("Bearer {TOKEN}");
     let cookie = ("cookie", host.cookie.as_str());
-    let csrf = ("x-assistant-request", "1");
+    let csrf = ("x-bosco-request", "1");
     for (method, headers, status) in [
         ("GET", vec![], StatusCode::UNAUTHORIZED),
         (
@@ -568,7 +568,7 @@ async fn the_owner_alone_cancels_a_run() {
     let owner = [
         ("cookie", host.cookie.as_str()),
         ("origin", ORIGIN),
-        ("x-assistant-request", "1"),
+        ("x-bosco-request", "1"),
         ("content-type", "application/json"),
     ];
     let refused = host

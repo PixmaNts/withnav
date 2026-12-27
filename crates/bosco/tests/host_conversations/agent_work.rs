@@ -111,7 +111,7 @@ async fn stop(host: &Host, id: &str) -> Response {
         "",
         &[
             ("cookie", &host.cookie),
-            ("x-assistant-request", "1"),
+            ("x-bosco-request", "1"),
             ("origin", ORIGIN),
             ("if-match", &revision),
         ],
@@ -321,7 +321,7 @@ async fn an_interrupted_work_is_never_started_again() {
     let revision = format!("\"{}\"", task["revision"]);
     let headers = [
         ("cookie", host.cookie.as_str()),
-        ("x-assistant-request", "1"),
+        ("x-bosco-request", "1"),
         ("origin", ORIGIN),
         ("if-match", revision.as_str()),
     ];
@@ -464,7 +464,7 @@ async fn a_task_turn_entrusts_nothing() {
     let revision = format!("\"{}\"", task["revision"]);
     let headers = [
         ("cookie", host.cookie.as_str()),
-        ("x-assistant-request", "1"),
+        ("x-bosco-request", "1"),
         ("origin", ORIGIN),
         ("if-match", revision.as_str()),
     ];

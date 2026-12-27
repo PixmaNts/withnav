@@ -5,7 +5,7 @@ Date: 2026-12-15
 Status: Accepted. Specification: [05-code-n0-n1.md](../architecture/bosco-tech/05-code-n0-n1.md)
 §§2, 3. Related: [0021](0021-n1-worker-monty-supervised-process.md) (the worker and its
 supervisor, which this decision wires). Implemented on `feat/transform-card` across
-`bosco-core`, `bosco-engine`, `assistant` and `bosco-n1-worker`.
+`bosco-core`, `bosco-engine`, `bosco` and `bosco-n1-worker`.
 
 ## Context
 
@@ -27,7 +27,7 @@ without a fallback that would run arbitrary workflow text in-process.
   limit ceilings with the same constants the worker refuses.
 - **A host port, not a dependency.** The engine talks to a `TransformRunner` trait
   (`crates/bosco-engine/src/ports/transform.rs`); `bosco-n1-worker` is a dependency of the
-  `assistant` host crate alone, which implements the port with `HostTransform` over the worker's
+  `bosco` host crate alone, which implements the port with `HostTransform` over the worker's
   `Supervisor`. Monty never runs in the engine's process, and there is no in-process interpreter
   for the no-worker case. The engine calls `run` from `tokio::task::spawn_blocking`, because the
   supervisor spawns, blocks on and kills a child process.
@@ -68,7 +68,7 @@ without a fallback that would run arbitrary workflow text in-process.
   true where the step is wired.
 - The program is not parsed at validation, so a syntax error is a run failure (`transform_error`),
   never a proposal diagnostic. The program's full text is on the card and in the inspector.
-- The worker binary must be shipped next to the `assistant` executable; `HostTransform::next_to_exe`
+- The worker binary must be shipped next to the `bosco` executable; `HostTransform::next_to_exe`
   resolves it there, and a missing binary makes every `transform` proposal fail before any card,
   never partially.
 - The bench's exactness claims are inherited: boundary precision, the usable heap under a 64 MiB

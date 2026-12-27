@@ -8,7 +8,7 @@
 //! - a catalogue is parsed by the provider crate's own parser before it is written, so a document
 //!   the runtime would refuse is never installed, and the error text is a diagnostic the operator
 //!   can act on;
-//! - `config.json` is shared with other clients, so only the keys the assistant owns are replaced.
+//! - `config.json` is shared with other clients, so only the keys Bosco owns are replaced.
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -29,7 +29,7 @@ use withnav_harness::provider::openai::ClientCache;
 
 use crate::personas::{Persona, Roster};
 
-/// The keys of `config.json` this assistant owns: everything else in the file belongs to another
+/// The keys of `config.json` Bosco owns: everything else in the file belongs to another
 /// client and is written back untouched.
 const OWNED_KEYS: [&str; 3] = ["default_agent", "agents", "layers"];
 
@@ -286,7 +286,7 @@ impl HostAdmin {
             .map_err(|error| format!("the runtime would refuse this catalogue: {error}"))
     }
 
-    /// `config.json` with the assistant-owned keys replaced by `assignments` and every other key
+    /// `config.json` with Bosco-owned keys replaced by `assignments` and every other key
     /// kept: the bytes a save installs. A file that is not a JSON object stops the save.
     fn settings_bytes(&self, assignments: &Value) -> Result<Vec<u8>, String> {
         let mut document: Map<String, Value> = match std::fs::read(&self.settings_path) {
@@ -687,7 +687,7 @@ fn read_runtime(path: &Path) -> Option<Value> {
     serde_json::from_slice(&std::fs::read(path).ok()?).ok()
 }
 
-/// `assignments` merged into the keys of `config.json` this assistant owns, leaving every other
+/// `assignments` merged into the keys of `config.json` Bosco owns, leaving every other
 /// key of that shared file where it is: the bytes a materialisation would produce.
 fn with_owned_keys(path: &Path, assignments: &Value) -> Value {
     let mut document: Map<String, Value> = std::fs::read(path)
@@ -739,7 +739,7 @@ impl bosco_engine::ports::admin::PersonaEditBatch for NoPersonaEdits {
 /// The assignments as the session runtime would resolve them, refused when it would not: every
 /// agent role on a `chat` model with a variant it offers, every layer on the API it requires, and
 /// for every persona the default agent present in its roster with a usable model. Each persona's
-/// sessions see only its own agent and the `assistant` alias of it, so a `default_agent` naming
+/// sessions see only its own agent and the `bosco` alias of it, so a `default_agent` naming
 /// another role leaves every persona but that one unable to open a conversation.
 fn check_assignments(
     config: &ModelsConfig,

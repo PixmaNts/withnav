@@ -138,7 +138,7 @@ impl SessionHooks for SessionTools {
 
 /// The `bash` of a persona, in its conversations and in an approved workflow's agent step: a
 /// command gets the host's path, home, temporary folder and locale, never the rest of its
-/// environment, where the assistant's own credentials are.
+/// environment, where Bosco's own credentials are.
 pub(crate) fn persona_bash() -> Box<dyn Tool> {
     Box::new(withnav_harness::tools::bash::BashWithEnv::new(
         withnav_harness::mcp::config::base_env(),

@@ -85,7 +85,7 @@ describe("the kept theme", () => {
     ["garbage", true, "moss-dark"],
   ] as const)("applies %j before the first paint (system dark: %s) as the app would", async (kept, dark, expected) => {
     stubSystem(dark)
-    if (kept !== null) localStorage.setItem("assistant.theme", typeof kept === "string" ? kept : JSON.stringify(kept))
+    if (kept !== null) localStorage.setItem("bosco.theme", typeof kept === "string" ? kept : JSON.stringify(kept))
     // index.html's own inline script, run as the browser runs it.
     const page = readFileSync(`${process.cwd()}/index.html`, "utf8")
     const script = page.match(/<script>([\s\S]*?)<\/script>/)![1]

@@ -102,7 +102,7 @@ describe("the v4 shell", () => {
     expect(screen.getByRole("navigation", { name: "Écrans" }).getAttribute("data-section")).toBe("nav-side")
     expect(document.querySelector('[data-section="sources-summary"]')).toBeNull()
     expect(calls.filter((c) => c.path === "/api/v1/mail/intake")).toEqual([])
-    expect(JSON.parse(localStorage.getItem("assistant.layout")!)).toEqual({ nav: "left", dock: false })
+    expect(JSON.parse(localStorage.getItem("bosco.layout")!)).toEqual({ nav: "left", dock: false })
     cleanup()
     await open("taches")
     expect(shell().getAttribute("data-nav")).toBe("left")
@@ -110,7 +110,7 @@ describe("the v4 shell", () => {
   })
 
   it("falls back to the defaults for an unreadable or invalid kept layout", async () => {
-    localStorage.setItem("assistant.layout", JSON.stringify({ nav: "diagonal", dock: "yes" }))
+    localStorage.setItem("bosco.layout", JSON.stringify({ nav: "diagonal", dock: "yes" }))
     host()
     await open("taches")
     expect([shell().getAttribute("data-nav"), shell().getAttribute("data-dock")]).toEqual(["top", "off"])
@@ -119,12 +119,12 @@ describe("the v4 shell", () => {
   it("widens the docked chat by its edge, keeps the width, and gives the usual one back", async () => {
     vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockReturnValue(1600)
     vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue({ width: 400 } as DOMRect)
-    localStorage.setItem("assistant.layout", JSON.stringify({ nav: "top", dock: true }))
+    localStorage.setItem("bosco.layout", JSON.stringify({ nav: "top", dock: true }))
     host()
     await open("taches")
     const edge = () => screen.getByRole("separator", { name: "Largeur du chat" })
     const width = () => shell().style.getPropertyValue("--dock-w")
-    const kept = () => JSON.parse(localStorage.getItem("assistant.layout")!)
+    const kept = () => JSON.parse(localStorage.getItem("bosco.layout")!)
     expect(width()).toBe("")
     // jsdom has no PointerEvent with coordinates: a mouse event under the pointer's name carries them.
     const point = (type: string, clientX: number) => fireEvent(edge(), new MouseEvent(type, { bubbles: true, cancelable: true, clientX, button: 0 }))
@@ -158,7 +158,7 @@ describe("the v4 shell", () => {
     expect([width(), kept().dockW]).toEqual(["", undefined])
     // With the nav on the right the chat is on the left: its edge pulls the other way.
     cleanup()
-    localStorage.setItem("assistant.layout", JSON.stringify({ nav: "right", dock: true }))
+    localStorage.setItem("bosco.layout", JSON.stringify({ nav: "right", dock: true }))
     await open("taches")
     fireEvent.keyDown(edge(), { key: "ArrowRight" })
     expect(kept().dockW).toBe(424)
@@ -166,12 +166,12 @@ describe("the v4 shell", () => {
   })
 
   it("reads a kept width, and ignores one that is no width", async () => {
-    localStorage.setItem("assistant.layout", JSON.stringify({ nav: "top", dock: true, dockW: 512, hideDockList: true }))
+    localStorage.setItem("bosco.layout", JSON.stringify({ nav: "top", dock: true, dockW: 512, hideDockList: true }))
     host()
     await open("taches")
     expect([shell().style.getPropertyValue("--dock-w"), within(dock()!).queryByRole("navigation", { name: "Conversations" })]).toEqual(["512px", null])
     cleanup()
-    localStorage.setItem("assistant.layout", JSON.stringify({ nav: "top", dock: true, dockW: "calc(1px)", hideDockList: "yes" }))
+    localStorage.setItem("bosco.layout", JSON.stringify({ nav: "top", dock: true, dockW: "calc(1px)", hideDockList: "yes" }))
     host()
     await open("taches")
     expect(shell().style.getPropertyValue("--dock-w")).toBe("")
@@ -179,7 +179,7 @@ describe("the v4 shell", () => {
   })
 
   it("hides and gives back the personas and conversations, in the dock and on the full screen apart", async () => {
-    localStorage.setItem("assistant.layout", JSON.stringify({ nav: "top", dock: true }))
+    localStorage.setItem("bosco.layout", JSON.stringify({ nav: "top", dock: true }))
     host()
     await open("taches")
     const toggle = () => screen.getByRole("button", { name: "Personas et conversations" })
@@ -235,7 +235,7 @@ describe("the v4 shell", () => {
     expect(dock()).toBeNull()
     expect(hosts()[0]).toBe(original)
     expect(draft.value).toBe("Un message en cours")
-    expect(JSON.parse(localStorage.getItem("assistant.layout")!).dock).toBe(false)
+    expect(JSON.parse(localStorage.getItem("bosco.layout")!).dock).toBe(false)
     history.back()
     await waitFor(() => expect(location.hash).toBe("#taches"))
     expect(dock()).toBeNull()
@@ -244,7 +244,7 @@ describe("the v4 shell", () => {
   })
 
   it("creates a thread only on explicit send, without leaving the adjacent screen", async () => {
-    localStorage.setItem("assistant.layout", JSON.stringify({ nav: "right", dock: true }))
+    localStorage.setItem("bosco.layout", JSON.stringify({ nav: "right", dock: true }))
     host()
     await open("taches")
     const input = await waitFor(() => {
@@ -260,12 +260,12 @@ describe("the v4 shell", () => {
     ]))
     expect(location.hash).toBe("#taches")
     await settle()
-    expect(history.state["assistant.chat-beside"]).toEqual({ persona: "coordinator", id: "c3" })
+    expect(history.state["bosco.chat-beside"]).toEqual({ persona: "coordinator", id: "c3" })
     expect(within(screen.getByRole("navigation", { name: "Écrans" })).getByRole("link", { name: "Conversation" }).getAttribute("href")).toBe("#conversation/coordinator")
   })
 
   it("keeps only the dock thread in history across navigation and reload, and honors explicit links", async () => {
-    localStorage.setItem("assistant.layout", JSON.stringify({ nav: "top", dock: true }))
+    localStorage.setItem("bosco.layout", JSON.stringify({ nav: "top", dock: true }))
     host()
     await open("conversation/coordinator/c1")
     await go("taches")
@@ -273,7 +273,7 @@ describe("the v4 shell", () => {
     history.replaceState({ existing: true }, "")
     fireEvent.click(row)
     expect(location.hash).toBe("#taches")
-    expect(history.state).toEqual({ existing: true, "assistant.chat-thread": { persona: "coordinator", id: "c1" }, "assistant.chat-beside": { persona: "coordinator", id: "c2" } })
+    expect(history.state).toEqual({ existing: true, "bosco.chat-thread": { persona: "coordinator", id: "c1" }, "bosco.chat-beside": { persona: "coordinator", id: "c2" } })
 
     // A new screen creates a history entry; a fresh app mount on that same URL simulates reload.
     await go("aujourdhui")
@@ -284,13 +284,13 @@ describe("the v4 shell", () => {
     // Another conversation on the page leaves the one beside where it is.
     await go("conversation/budget/b1")
     await go("taches")
-    expect(history.state["assistant.chat-thread"]).toEqual({ persona: "budget", id: "b1" })
+    expect(history.state["bosco.chat-thread"]).toEqual({ persona: "budget", id: "b1" })
     await waitFor(() => expect(chatText(dock()!)).toContain("Bonjour marker-c2"))
     expect(writes()).toEqual([])
   })
 
   it("hides the dock with its close button, and never mounts it on a phone", async () => {
-    localStorage.setItem("assistant.layout", JSON.stringify({ nav: "top", dock: true }))
+    localStorage.setItem("bosco.layout", JSON.stringify({ nav: "top", dock: true }))
     host()
     await open("taches")
     expect(dock()).toBeTruthy()
@@ -298,7 +298,7 @@ describe("the v4 shell", () => {
     expect(dock()).toBeNull()
     cleanup()
     media(true)
-    localStorage.setItem("assistant.layout", JSON.stringify({ nav: "top", dock: true }))
+    localStorage.setItem("bosco.layout", JSON.stringify({ nav: "top", dock: true }))
     await open("taches")
     expect(dock()).toBeNull()
     expect(hosts()).toHaveLength(0)

@@ -10,7 +10,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use axum::response::Response;
-use bosco::AssistantDirs;
+use bosco::BoscoDirs;
 use bosco::grants::PersonaGrants;
 use bosco::pairing::PairingStore;
 use bosco::persona_host::PersonaHost;
@@ -43,7 +43,7 @@ struct ServingSettings {
 
 struct Host {
     _root: tempfile::TempDir,
-    dirs: AssistantDirs,
+    dirs: BoscoDirs,
     /// The engine the router and the Coordinator's tools share.
     engine: Engine,
     personas: PersonaHost,
@@ -60,7 +60,7 @@ fn now_ms() -> i64 {
 
 /// The mock model at `base`; with `judged`, the same server is also the Instinct layer, so the
 /// permission flow's questions reach the scripted judge.
-fn configure_provider(dirs: &AssistantDirs, base: &str, judged: bool) {
+fn configure_provider(dirs: &BoscoDirs, base: &str, judged: bool) {
     dirs.create().unwrap();
     let mut models = json!({
         "providers": {"mock": {
@@ -158,7 +158,7 @@ impl Host {
             clock,
         } = settings;
         let root = tempfile::tempdir().unwrap();
-        let dirs = AssistantDirs::under(&root.path().join("assistant")).unwrap();
+        let dirs = BoscoDirs::under(&root.path().join("bosco")).unwrap();
         configure_provider(&dirs, base, judged);
         if let Some(global_mcp) = global_mcp {
             let mut settings = withnav_harness::settings::load(&dirs.config_dir).unwrap();
@@ -172,8 +172,8 @@ impl Host {
             )
             .unwrap();
         }
-        if let Some(assistant) = bosco_json {
-            std::fs::write(dirs.config_dir.join("bosco.json"), assistant.to_string()).unwrap();
+        if let Some(bosco) = bosco_json {
+            std::fs::write(dirs.config_dir.join("bosco.json"), bosco.to_string()).unwrap();
         }
         let dirs = dirs.configured().unwrap();
         let engine_db = dirs.data_dir.join("engine.db");
@@ -190,7 +190,7 @@ impl Host {
         };
         let state = HostState::new(engine.clone(), dirs.browser_db(), TOKEN.into(), &config)
             .unwrap()
-            .with_assistant_dirs(&dirs)
+            .with_bosco_dirs(&dirs)
             .with_conversations(conversations);
         let host_state = state.clone();
         let mut host = Self {
@@ -253,7 +253,7 @@ impl Host {
         };
         let state = HostState::new(engine.clone(), dirs.browser_db(), TOKEN.into(), &config)
             .unwrap()
-            .with_assistant_dirs(&dirs)
+            .with_bosco_dirs(&dirs)
             .with_conversations(Conversations::from_host(&personas));
         let host_state = state.clone();
         Self {
@@ -377,10 +377,7 @@ impl Host {
     /// A paired browser's read.
     /// A read of the owner's page, with the header it gives to those that act.
     async fn read(&self, path: &str) -> Response {
-        let headers = [
-            ("cookie", self.cookie.as_str()),
-            ("x-assistant-request", "1"),
-        ];
+        let headers = [("cookie", self.cookie.as_str()), ("x-bosco-request", "1")];
         self.send("GET", path, "", &headers).await
     }
 
@@ -392,7 +389,7 @@ impl Host {
             &body.to_string(),
             &[
                 ("cookie", &self.cookie),
-                ("x-assistant-request", "1"),
+                ("x-bosco-request", "1"),
                 ("origin", ORIGIN),
                 ("content-type", "application/json"),
             ],
@@ -521,7 +518,7 @@ async fn an_owner_stop_only_cancels_its_matching_live_attempt() {
         [
             ("cookie", host.cookie.as_str()),
             ("origin", ORIGIN),
-            ("x-assistant-request", "1"),
+            ("x-bosco-request", "1"),
             ("if-match", rev),
         ]
     };
@@ -673,7 +670,7 @@ async fn an_owner_stop_only_cancels_its_matching_live_attempt() {
             &[
                 ("cookie", &host.cookie),
                 ("origin", ORIGIN),
-                ("x-assistant-request", "1"),
+                ("x-bosco-request", "1"),
                 ("if-match", "\"2\""),
             ],
         )
@@ -719,7 +716,7 @@ async fn an_owner_stop_refuses_a_running_task_without_a_local_handle() {
             &[
                 ("cookie", &host.cookie),
                 ("origin", ORIGIN),
-                ("x-assistant-request", "1"),
+                ("x-bosco-request", "1"),
                 ("if-match", "\"1\""),
             ],
         )
@@ -758,7 +755,7 @@ async fn an_explicit_task_start_claims_the_same_chore_once() {
     let headers = [
         ("cookie", host.cookie.as_str()),
         ("origin", ORIGIN),
-        ("x-assistant-request", "1"),
+        ("x-bosco-request", "1"),
         ("if-match", "\"0\""),
     ];
     let bearer = format!("Bearer {TOKEN}");
@@ -845,7 +842,7 @@ async fn an_explicit_task_start_reports_quota_without_storing_provider_text_on_t
     let headers = [
         ("cookie", host.cookie.as_str()),
         ("origin", ORIGIN),
-        ("x-assistant-request", "1"),
+        ("x-bosco-request", "1"),
         ("if-match", "\"0\""),
     ];
     assert_eq!(
@@ -903,7 +900,7 @@ async fn an_explicit_task_start_blocks_on_permission_and_does_not_replay_on_rest
     let headers = [
         ("cookie", host.cookie.as_str()),
         ("origin", ORIGIN),
-        ("x-assistant-request", "1"),
+        ("x-bosco-request", "1"),
         ("if-match", "\"0\""),
     ];
     assert_eq!(
@@ -1003,7 +1000,7 @@ async fn a_manual_relaunch_of_a_failed_task_starts_once_with_the_dispatcher_enab
 
     let owner = [
         ("cookie", host.cookie.as_str()),
-        ("x-assistant-request", "1"),
+        ("x-bosco-request", "1"),
         ("origin", ORIGIN),
     ];
     let at = |tag| [owner[0], owner[1], owner[2], ("if-match", tag)];
@@ -1174,7 +1171,7 @@ async fn a_manual_relaunch_claims_a_failed_task_once_and_refuses_ineligible_ones
     );
     let owner = [
         ("cookie", host.cookie.as_str()),
-        ("x-assistant-request", "1"),
+        ("x-bosco-request", "1"),
         ("origin", ORIGIN),
     ];
     let at = |tag| [owner[0], owner[1], owner[2], ("if-match", tag)];
@@ -1572,7 +1569,7 @@ async fn a_workflow_created_task_is_started_by_hand_with_its_fields_quoted() {
     let headers = [
         ("cookie", host.cookie.as_str()),
         ("origin", ORIGIN),
-        ("x-assistant-request", "1"),
+        ("x-bosco-request", "1"),
         ("if-match", "\"0\""),
     ];
     let started = host
@@ -1676,7 +1673,7 @@ async fn a_coordinator_created_task_is_started_by_hand_with_its_fields_plain() {
     let headers = [
         ("cookie", host.cookie.as_str()),
         ("origin", ORIGIN),
-        ("x-assistant-request", "1"),
+        ("x-bosco-request", "1"),
         ("if-match", "\"0\""),
     ];
     let started = host
@@ -1762,7 +1759,7 @@ async fn a_manual_start_refuses_owner_rights_paused_and_non_todo_tasks() {
     let headers = [
         ("cookie", host.cookie.as_str()),
         ("origin", ORIGIN),
-        ("x-assistant-request", "1"),
+        ("x-bosco-request", "1"),
         ("if-match", "\"0\""),
     ];
     for id in [
@@ -1980,7 +1977,7 @@ async fn an_automatic_task_start_is_stoppable_like_a_manual_one() {
             &[
                 ("cookie", host.cookie.as_str()),
                 ("origin", ORIGIN),
-                ("x-assistant-request", "1"),
+                ("x-bosco-request", "1"),
                 ("if-match", "\"1\""),
             ],
         )
@@ -2161,7 +2158,7 @@ async fn a_task_with_an_unfinished_predecessor_is_held_and_refuses_manual_start(
             &[
                 ("cookie", host.cookie.as_str()),
                 ("origin", ORIGIN),
-                ("x-assistant-request", "1"),
+                ("x-bosco-request", "1"),
                 ("if-match", "\"0\""),
             ],
         )
@@ -2225,7 +2222,7 @@ async fn a_task_with_an_unfinished_predecessor_is_held_and_refuses_manual_start(
             &[
                 ("cookie", host.cookie.as_str()),
                 ("origin", ORIGIN),
-                ("x-assistant-request", "1"),
+                ("x-bosco-request", "1"),
                 ("if-match", "\"0\""),
             ],
         )
@@ -2241,7 +2238,7 @@ async fn a_task_with_an_unfinished_predecessor_is_held_and_refuses_manual_start(
             &[
                 ("cookie", host.cookie.as_str()),
                 ("origin", ORIGIN),
-                ("x-assistant-request", "1"),
+                ("x-bosco-request", "1"),
                 ("if-match", "\"0\""),
             ],
         )
@@ -4042,7 +4039,7 @@ async fn mutations_need_the_owner_and_a_typed_body() {
             "{}",
             &[
                 ("authorization", bearer.as_str()),
-                ("x-assistant-request", "1"),
+                ("x-bosco-request", "1"),
                 ("origin", ORIGIN),
             ],
         )
@@ -4062,7 +4059,7 @@ async fn mutations_need_the_owner_and_a_typed_body() {
             "POST",
             "/api/v1/personas/coordinator/conversations",
             "{}",
-            &[("cookie", &host.cookie), ("x-assistant-request", "1")],
+            &[("cookie", &host.cookie), ("x-bosco-request", "1")],
         )
         .await;
     assert_problem(no_origin, StatusCode::FORBIDDEN, "origin").await;
@@ -4100,7 +4097,7 @@ async fn mutations_need_the_owner_and_a_typed_body() {
             &json!({"content": [{"type": "text", "text": "hi"}]}).to_string(),
             &[
                 ("authorization", bearer.as_str()),
-                ("x-assistant-request", "1"),
+                ("x-bosco-request", "1"),
                 ("origin", ORIGIN),
             ],
         )
@@ -4175,7 +4172,7 @@ impl Host {
     async fn upload(&self, path: &str, bytes: Vec<u8>) -> Response {
         let request = Request::post(path)
             .header("cookie", &self.cookie)
-            .header("x-assistant-request", "1")
+            .header("x-bosco-request", "1")
             .header("origin", ORIGIN)
             .header("content-type", "application/octet-stream")
             .body(Body::from(bytes))
@@ -4561,7 +4558,7 @@ async fn uploads_need_the_owner_as_any_write() {
             (
                 vec![
                     ("authorization", bearer.as_str()),
-                    ("x-assistant-request", "1"),
+                    ("x-bosco-request", "1"),
                     ("origin", ORIGIN),
                 ],
                 "owner_only",
@@ -4573,7 +4570,7 @@ async fn uploads_need_the_owner_as_any_write() {
             (
                 vec![
                     ("cookie", host.cookie.as_str()),
-                    ("x-assistant-request", "1"),
+                    ("x-bosco-request", "1"),
                     ("origin", "https://evil.example"),
                 ],
                 "origin",
@@ -4780,7 +4777,7 @@ impl Host {
     async fn stream(&self, path: &str, body: Body) -> Response {
         let request = Request::post(path)
             .header("cookie", &self.cookie)
-            .header("x-assistant-request", "1")
+            .header("x-bosco-request", "1")
             .header("origin", ORIGIN)
             .body(body)
             .unwrap();
@@ -4955,7 +4952,7 @@ async fn a_persona_that_cannot_read_files_is_given_none() {
     host.personas.close().await;
 }
 
-// Given a persona whose folder the owner pointed outside the assistant's own
+// Given a persona whose folder the owner pointed outside Bosco's own
 // When a file is attached
 // Then nothing is written before the owner confirms that folder, once for each conversation
 #[cfg(unix)]
@@ -5139,7 +5136,7 @@ async fn nested_unknown_fields_and_stray_bodies_are_refused_before_acting() {
                     body,
                     &[
                         ("cookie", &host.cookie),
-                        ("x-assistant-request", "1"),
+                        ("x-bosco-request", "1"),
                         ("origin", ORIGIN),
                     ],
                 )
@@ -5168,7 +5165,7 @@ async fn nested_unknown_fields_and_stray_bodies_are_refused_before_acting() {
             "",
             &[
                 ("cookie", &host.cookie),
-                ("x-assistant-request", "1"),
+                ("x-bosco-request", "1"),
                 ("origin", ORIGIN),
             ],
         )
@@ -5667,7 +5664,7 @@ async fn the_personas_and_their_granted_tools_are_read_only() {
             })])
             .collect::<Vec<_>>(), "conversation": null})
     );
-    for persona in ["budget", "mail-extraction", "assistant", "Shopper", "%20"] {
+    for persona in ["budget", "mail-extraction", "bosco", "Shopper", "%20"] {
         for path in ["tools", "models", "conversations"] {
             assert_problem(
                 host.read(&format!("/api/v1/personas/{persona}/{path}"))
@@ -5700,7 +5697,7 @@ async fn the_personas_and_their_granted_tools_are_read_only() {
 
 // Given one Coordinator and one Shopper conversation
 // When either is addressed under the other persona, under mail extraction or under the
-//   `assistant` alias, for every conversation operation
+//   `bosco` alias, for every conversation operation
 // Then each answer is 404 not_found, each list holds its own conversation only, and both
 //   conversations still exist, with nothing sent to the model
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -5711,8 +5708,8 @@ async fn a_conversation_exists_under_its_own_persona_only() {
     let coordinator = host.create_for("coordinator").await;
     let shopper = host.create_for("shopper").await;
     for (id, others) in [
-        (&coordinator, ["shopper", "mail-extraction", "assistant"]),
-        (&shopper, ["coordinator", "mail-extraction", "assistant"]),
+        (&coordinator, ["shopper", "mail-extraction", "bosco"]),
+        (&shopper, ["coordinator", "mail-extraction", "bosco"]),
     ] {
         for persona in others {
             let one = format!("/api/v1/personas/{persona}/conversations/{id}");
@@ -8268,7 +8265,7 @@ async fn a_tool_argument_of_the_wrong_type_is_refused_before_any_proposal() {
 }
 
 // Given the Shopper's approved search workflow and its allow rule
-// When the assistant restarts and a note is sent before its MCP server is known to be ready
+// When Bosco restarts and a note is sent before its MCP server is known to be ready
 // Then the call waits for the server within its own time and the run succeeds, one call
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_tool_step_right_after_a_restart_waits_for_its_server() {
@@ -9118,7 +9115,7 @@ async fn the_owner_stops_two_automatic_tasks_in_turn() {
                 &[
                     ("cookie", &host.cookie),
                     ("origin", ORIGIN),
-                    ("x-assistant-request", "1"),
+                    ("x-bosco-request", "1"),
                     ("if-match", "\"1\""),
                 ],
             )
@@ -9176,7 +9173,7 @@ async fn a_workflow_task_reaches_the_persona_only_as_quoted_data() {
             &[
                 ("cookie", &host.cookie),
                 ("origin", ORIGIN),
-                ("x-assistant-request", "1"),
+                ("x-bosco-request", "1"),
                 ("if-match", "\"0\""),
             ],
         )
@@ -9586,7 +9583,7 @@ async fn the_owner_reads_the_workflow_tools_a_persona_is_offered() {
         )
         .await;
     assert_problem(refused, StatusCode::FORBIDDEN, "owner_only").await;
-    for persona in ["coordinator", "assistant", "Budget", "%20"] {
+    for persona in ["coordinator", "bosco", "Budget", "%20"] {
         let (status, _) = workflow_tools_of(&host, persona).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{persona}");
     }
@@ -9621,7 +9618,7 @@ async fn a_delegated_persona_turn_calls_its_authorized_workflow() {
             &[
                 ("cookie", host.cookie.as_str()),
                 ("origin", ORIGIN),
-                ("x-assistant-request", "1"),
+                ("x-bosco-request", "1"),
                 ("if-match", "\"0\""),
             ],
         )
@@ -11195,7 +11192,7 @@ async fn a_tasks_fields_are_his_request_only_when_he_read_and_started_it() {
             let path = format!("/api/v1/tasks/{id}/start");
             let headers = [
                 ("cookie", host.cookie.as_str()),
-                ("x-assistant-request", "1"),
+                ("x-bosco-request", "1"),
                 ("origin", ORIGIN),
                 ("if-match", "\"0\""),
             ];
@@ -11320,7 +11317,7 @@ async fn the_flow_receives_his_words_and_none_of_boscos() {
     let id = host.new_task("Tidy", "rm -rf keep", "persona:budget").await;
     let headers = [
         ("cookie", host.cookie.as_str()),
-        ("x-assistant-request", "1"),
+        ("x-bosco-request", "1"),
         ("origin", ORIGIN),
         ("if-match", "\"0\""),
     ];

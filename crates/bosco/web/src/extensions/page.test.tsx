@@ -60,7 +60,7 @@ describe("a page of its own", () => {
     const second = await tab()
     expect(second.frame()).not.toBeNull()
     cleanup()
-    localStorage.setItem("assistant.page.open.trip/page/1#gone", String(Date.now() - SILENT_MS))
+    localStorage.setItem("bosco.page.open.trip/page/1#gone", String(Date.now() - SILENT_MS))
     await tab()
     expect(screen.getByText(FROZE)).toBeTruthy()
     cleanup()
@@ -71,7 +71,7 @@ describe("a page of its own", () => {
     const marks: number[] = []
     const given = Element.prototype.setAttribute
     vi.spyOn(HTMLIFrameElement.prototype, "setAttribute").mockImplementation(function (this: HTMLIFrameElement, name: string, value: string) {
-      if (name === "src") marks.push(Object.keys(localStorage).filter((k) => k.startsWith("assistant.page.open.trip/page/1#")).length)
+      if (name === "src") marks.push(Object.keys(localStorage).filter((k) => k.startsWith("bosco.page.open.trip/page/1#")).length)
       given.call(this, name, value)
     })
     await tab()

@@ -7,7 +7,7 @@ use bosco_engine::{Engine, EngineError};
 use tokio::task::JoinSet;
 
 use super::{Conversations, HostConfig, HostState, router};
-use crate::AssistantDirs;
+use crate::BoscoDirs;
 use crate::persona_host::PersonaHost;
 use crate::public_access::{self, PublicAccess};
 
@@ -19,7 +19,7 @@ use crate::public_access::{self, PublicAccess};
 /// the systemd unit `install-service` wrote for it, may update itself. `flags` holds the public
 /// address and the trusted proxies given on the command line: each wins over `bosco.json`.
 pub async fn serve(
-    dirs: AssistantDirs,
+    dirs: BoscoDirs,
     home: Option<std::path::PathBuf>,
     listen: SocketAddr,
     flags: PublicAccess,
@@ -136,7 +136,7 @@ pub async fn serve(
     let mut state = HostState::new(engine.clone(), dirs.browser_db(), token, &config)
         .map_err(anyhow::Error::msg)?
         .with_conversations(conversations)
-        .with_assistant_dirs(&dirs)
+        .with_bosco_dirs(&dirs)
         .with_telegram(telegram_runtime.clone())
         .with_restarter(restarter.clone())
         .with_updates(updates.clone())

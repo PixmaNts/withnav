@@ -1,14 +1,14 @@
 //! `bosco update-apply`: the detached helper that installs one release.
 //!
 //! The host starts it in a transient systemd unit of its own, so it survives the restart of the
-//! assistant's unit, and it reports every step in the status file the host serves:
+//! Bosco's unit, and it reports every step in the status file the host serves:
 //!
 //! 1. **download**: the archive and its `.minisig`, each bounded in size and time;
 //! 2. **signature**: verified against the embedded release key before anything is extracted, and
 //!    the signed trusted comment must name this version, this target and this archive;
 //! 3. **install**: the two binaries are extracted into `<home>/bin/<version>/`, then
 //!    `<home>/bin/current` is switched to it atomically;
-//! 4. **restart**: `systemctl --user restart` of the assistant's unit;
+//! 4. **restart**: `systemctl --user restart` of Bosco's unit;
 //! 5. **health**: for up to 60 s, the host must answer its health route from the new binary.
 //!
 //! A release that reads another database schema than this one is refused before the switch: it
@@ -56,7 +56,7 @@ pub struct Layout {
     /// The status file the host serves.
     pub status_path: PathBuf,
     /// The home's folders, named when a release cannot open them.
-    pub dirs: crate::AssistantDirs,
+    pub dirs: crate::BoscoDirs,
 }
 
 impl Layout {
@@ -65,7 +65,7 @@ impl Layout {
     /// # Errors
     /// The home's directories cannot be resolved.
     pub fn of_home(home: &Path) -> anyhow::Result<Self> {
-        let dirs = crate::AssistantDirs::under(home)?.configured()?;
+        let dirs = crate::BoscoDirs::under(home)?.configured()?;
         Ok(Self {
             bin_dir: home.join("bin"),
             status_path: status::path(&dirs.data_dir),
@@ -195,7 +195,7 @@ async fn switch_to(
 fn same_schema(
     ops: &mut impl Operations,
     release_dir: &Path,
-    dirs: &crate::AssistantDirs,
+    dirs: &crate::BoscoDirs,
 ) -> Result<(), String> {
     match ops.schema_version(release_dir)? {
         SCHEMA_VERSION => Ok(()),
@@ -426,7 +426,7 @@ fn link_pointer(_target: &Path, _link: &Path) -> io::Result<()> {
     Err(io::Error::other("the launch pointer needs a Unix symlink"))
 }
 
-/// The real world: HTTP downloads, `systemctl --user` on the assistant's unit, and the health
+/// The real world: HTTP downloads, `systemctl --user` on Bosco's unit, and the health
 /// route checked against the unit's main process.
 pub struct SystemOperations {
     client: reqwest::Client,

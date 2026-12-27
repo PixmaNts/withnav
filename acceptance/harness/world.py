@@ -1,4 +1,4 @@
-"""One journey's surroundings: its folder, its processes, its fakes, and the assistant it drives."""
+"""One journey's surroundings: its folder, its processes, its fakes, and Bosco, which it drives."""
 
 import http.cookiejar
 import json
@@ -100,7 +100,7 @@ def write_json(path, value):
     path.write_text(json.dumps(value))
 
 
-class Assistant:
+class Bosco:
     """`bosco serve` on one home, and the owner's paired browser as an HTTP client."""
 
     def __init__(self, world, home, env=None):
@@ -164,7 +164,7 @@ class Assistant:
             method=method,
             headers={
                 "Origin": self.url,
-                "X-Assistant-Request": "1",
+                "X-Bosco-Request": "1",
                 "Content-Type": "application/json",
                 **(headers or {}),
             },
@@ -308,8 +308,8 @@ def write_config(home, model, mcp=None, telegram=None, zone="Europe/Paris"):
     models = {"fake/chat": {**chat, "context_window": 128000}, "fake/decision": decision}
     write_json(config / "models.json", {"providers": {"fake": provider}, "models": models})
     roles = {
-        "default_agent": "assistant",
-        "agents": {"assistant": {"model": "fake/chat"}},
+        "default_agent": "bosco",
+        "agents": {"bosco": {"model": "fake/chat"}},
         "layers": {"instinct": "fake/decision"},
     }
     write_json(config / "config.json", roles)

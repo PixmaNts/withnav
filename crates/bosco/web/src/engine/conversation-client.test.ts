@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { HttpError } from "@withnav/chat"
 import { getUpdate, discoverModels } from "./admin-api"
-import { answerSecret, assistantSessionClient, getDefinition, listPersonas, personaTools } from "./conversation-client"
+import { answerSecret, boscoSessionClient, getDefinition, listPersonas, personaTools } from "./conversation-client"
 
 /**
  * The Conversation tab's transport: the paired cookie only. Every request is recorded with its method, path, headers
@@ -25,14 +25,14 @@ const empty = () => new Response(null, { status: 204 })
 afterEach(() => vi.unstubAllGlobals())
 
 const signedOut = vi.fn()
-const client = assistantSessionClient("coordinator", signedOut)
+const client = boscoSessionClient("coordinator", signedOut)
 const last = () => calls[calls.length - 1]!
 
 /** What every request of the tab holds: the cookie, never a bearer; the CSRF header exactly on what makes the host act. */
 function expectCookieOnly(c: Call, mutation: boolean) {
   expect(c.credentials).toBe("same-origin")
   expect(c.headers.authorization).toBeUndefined()
-  expect(c.headers["x-assistant-request"]).toBe(mutation ? "1" : undefined)
+  expect(c.headers["x-bosco-request"]).toBe(mutation ? "1" : undefined)
   expect(c.path.startsWith("/api/v1/")).toBe(true)
 }
 
@@ -152,12 +152,12 @@ describe("the cookie client's routes", () => {
   })
 
   it("scopes the routes and the query keys by persona, escaping its id", async () => {
-    const shopper = assistantSessionClient("shopper", signedOut)
-    expect([client.scope, shopper.scope]).toEqual(["assistant:coordinator", "assistant:shopper"])
+    const shopper = boscoSessionClient("shopper", signedOut)
+    expect([client.scope, shopper.scope]).toEqual(["bosco:coordinator", "bosco:shopper"])
     serve(json({ sessions: [] }))
     await shopper.list()
     expect(last().path).toBe("/api/v1/personas/shopper/conversations")
-    await assistantSessionClient("a/b", signedOut).summary("s1")
+    await boscoSessionClient("a/b", signedOut).summary("s1")
     expect(last().path).toBe("/api/v1/personas/a%2Fb/conversations/s1")
   })
 
@@ -166,7 +166,7 @@ describe("the cookie client's routes", () => {
     expect(await listPersonas(signedOut)).toEqual([{ id: "coordinator" }, { id: "shopper" }])
     expect([last().method, last().path, last().body]).toEqual(["GET", "/api/v1/personas", null])
     expectCookieOnly(last(), false)
-    const tools = { persona: "shopper", root: "/home/o/.assistant/shopper", tools: [{ name: "mcp__searxng__searxng_web_search", kind: "mcp", server: "searxng", tool: "searxng_web_search", server_state: "ready" }] }
+    const tools = { persona: "shopper", root: "/home/o/.bosco/shopper", tools: [{ name: "mcp__searxng__searxng_web_search", kind: "mcp", server: "searxng", tool: "searxng_web_search", server_state: "ready" }] }
     serve(json(tools))
     expect(await personaTools("shopper", signedOut)).toEqual(tools)
     expect([last().method, last().path, last().body]).toEqual(["GET", "/api/v1/personas/shopper/tools", null])
@@ -289,7 +289,7 @@ describe("the event stream", () => {
 it("has Aujourd’hui read what waits again once a conversation's question is answered", async () => {
   serve(json({ accepted: true }))
   const told = vi.fn()
-  window.addEventListener("assistant:proposal-answered", told)
+  window.addEventListener("bosco:proposal-answered", told)
   await client.answerQuestion("c1", { question_call_id: "q1", selected: [0] })
   await client.ignoreQuestion!("c1", "q1")
   await client.answerPermission("c1", "r1", "allow_once")

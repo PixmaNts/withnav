@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
-use crate::AssistantDirs;
+use crate::BoscoDirs;
 use crate::personas::Roster;
 
 pub(crate) const MARK_FILE: &str = "restored.mark";
@@ -40,13 +40,13 @@ pub(crate) fn mark(data_dir: &Path, created_at: &str) -> anyhow::Result<()> {
 }
 
 /// Whether the home was restored and its first start has not settled it yet.
-pub fn unsettled(dirs: &AssistantDirs) -> bool {
+pub fn unsettled(dirs: &BoscoDirs) -> bool {
     dirs.data_dir.join(MARK_FILE).exists()
 }
 
 /// Settles a home restored and not used since; nothing without the mark. An error leaves the
 /// mark, and the host must not start: its workers would do again what the backup held.
-pub async fn settle(dirs: &AssistantDirs, engine: &Engine) -> anyhow::Result<()> {
+pub async fn settle(dirs: &BoscoDirs, engine: &Engine) -> anyhow::Result<()> {
     let path = dirs.data_dir.join(MARK_FILE);
     let bytes = match std::fs::read(&path) {
         Ok(bytes) => bytes,
@@ -92,7 +92,7 @@ pub(crate) fn sign_browsers_out(browser_db: &Path) -> anyhow::Result<()> {
 }
 
 async fn settle_marked(
-    dirs: &AssistantDirs,
+    dirs: &BoscoDirs,
     engine: &Engine,
     path: &Path,
     bytes: &[u8],

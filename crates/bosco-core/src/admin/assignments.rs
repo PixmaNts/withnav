@@ -1,7 +1,7 @@
-//! Role assignments: which alias each role of the assistant runs on.
+//! Role assignments: which alias each role of Bosco runs on.
 //!
 //! `config.json` is a document other clients share, so this module describes only the part the
-//! assistant owns (`default_agent`, `agents.<role>`, `layers.<layer>`); the host replaces exactly
+//! Bosco owns (`default_agent`, `agents.<role>`, `layers.<layer>`); the host replaces exactly
 //! those keys and keeps every other key of the file. A decision model is the `instinct` layer: it
 //! is the typed `SystemOne` endpoint, and it is validated as such, so a chat model can never be
 //! assigned where the engine expects a decision.
@@ -22,7 +22,7 @@ pub const LAYERS: [(&str, Api); 3] = [
 ];
 
 /// The role every session falls back to when nothing else names one.
-pub const DEFAULT_AGENT: &str = "assistant";
+pub const DEFAULT_AGENT: &str = "bosco";
 
 /// One agent role's model, and the effort variant it runs with.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,7 +48,7 @@ pub struct Assignments {
     /// The decision model a new workflow version's `decide` step runs on when it names none;
     /// unset means the built-in default. It is not the `instinct` layer: that layer decides
     /// permissions inside conversations, this one only fills workflow proposals, and the model it
-    /// fills is then part of the version the owner approves. The assistant alone reads it, so it
+    /// fills is then part of the version the owner approves. Bosco alone reads it, so it
     /// stays in the database and is never written to the shared `config.json`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workflow_decision: Option<String>,
@@ -230,7 +230,7 @@ impl Assignments {
         errors
     }
 
-    /// The document as `config.json` reads it: exactly the keys the assistant owns.
+    /// The document as `config.json` reads it: exactly the keys Bosco owns.
     pub fn materialised(&self) -> Value {
         let agents: Map<String, Value> = self
             .agents

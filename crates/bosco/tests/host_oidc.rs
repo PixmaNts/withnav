@@ -16,7 +16,7 @@ use axum::response::Response;
 use bosco::pairing::PairingStore;
 use bosco::public_access::PublicAccess;
 use bosco::web::{HostConfig, HostState, router};
-use bosco::{AssistantDirs, secrets, vault};
+use bosco::{BoscoDirs, secrets, vault};
 use bosco_engine::Engine;
 use http_body_util::BodyExt;
 use rusqlite::Connection;
@@ -88,8 +88,8 @@ impl Home {
         home
     }
 
-    fn dirs(&self) -> AssistantDirs {
-        AssistantDirs::under(&self.dir.path().join("home")).unwrap()
+    fn dirs(&self) -> BoscoDirs {
+        BoscoDirs::under(&self.dir.path().join("home")).unwrap()
     }
 
     fn key(&self) -> std::path::PathBuf {
@@ -118,13 +118,13 @@ impl Home {
         budget: u32,
         change: impl FnOnce(HostState) -> HostState,
     ) -> Self {
-        let dirs = AssistantDirs::under(&dir.path().join("home")).unwrap();
+        let dirs = BoscoDirs::under(&dir.path().join("home")).unwrap();
         dirs.create().unwrap();
         let engine = Engine::open(dirs.engine_db()).unwrap();
         let state = HostState::new(engine.clone(), dirs.browser_db(), TOKEN.into(), config)
             .unwrap()
             .with_public_budget(budget, Duration::from_secs(60))
-            .with_assistant_dirs(&dirs);
+            .with_bosco_dirs(&dirs);
         Self {
             app: router(change(state)),
             engine,
@@ -188,7 +188,7 @@ impl Home {
         let headers = [
             ("cookie", cookie.as_str()),
             ("origin", self.origin.as_str()),
-            ("x-assistant-request", "1"),
+            ("x-bosco-request", "1"),
         ];
         let body = if body.is_null() {
             String::new()
@@ -206,7 +206,7 @@ impl Home {
             .await;
         assert_eq!(paired.status(), StatusCode::NO_CONTENT);
         Browser {
-            session: set_cookie(&paired, "assistant_session"),
+            session: set_cookie(&paired, "bosco_session"),
             request: None,
         }
     }
@@ -220,7 +220,7 @@ impl Home {
     async fn depart(&self, browser: &mut Browser, path: &str, body: Value) -> String {
         let answer = self.page(browser, "POST", path, body).await;
         assert_eq!(answer.status(), StatusCode::OK);
-        browser.request = set_cookie(&answer, "assistant_oidc");
+        browser.request = set_cookie(&answer, "bosco_oidc");
         assert!(browser.request.is_some());
         let answer = json_of(answer).await;
         answer["location"].as_str().unwrap().to_owned()
@@ -233,7 +233,7 @@ impl Home {
         let headers: Vec<_> = cookie.iter().map(|it| ("cookie", it.as_str())).collect();
         let path = format!("{CALLBACK}?{parameters}");
         let answer = self.send(HERE, "GET", &path, "", &headers).await;
-        if let Some(session) = set_cookie(&answer, "assistant_session") {
+        if let Some(session) = set_cookie(&answer, "bosco_session") {
             browser.session = Some(session);
         }
         answer
@@ -314,7 +314,7 @@ impl Home {
             .await;
         assert_eq!(signed.status(), StatusCode::NO_CONTENT);
         Browser {
-            session: set_cookie(&signed, "assistant_session"),
+            session: set_cookie(&signed, "bosco_session"),
             request: None,
         }
     }
@@ -607,7 +607,7 @@ async fn the_linked_identity_opens_a_session() {
     for part in ["HttpOnly", "SameSite=Lax", "Max-Age=600", &path] {
         assert!(bound.contains(part), "{bound}");
     }
-    phone.request = set_cookie(&answer, "assistant_oidc");
+    phone.request = set_cookie(&answer, "bosco_oidc");
     let answer = json_of(answer).await;
     let location = answer["location"].as_str().unwrap();
     assert!(location.starts_with(&format!("{}/authorize?", provider.issuer)));
@@ -622,7 +622,7 @@ async fn the_linked_identity_opens_a_session() {
     let cookies = signed.headers().get_all(header::SET_COOKIE).iter();
     let cookies: Vec<_> = cookies.map(|it| it.to_str().unwrap()).collect();
     assert_eq!(cookies.len(), 1);
-    assert!(cookies[0].starts_with("assistant_session="));
+    assert!(cookies[0].starts_with("bosco_session="));
     assert!(cookies[0].contains("HttpOnly; SameSite=Strict; Max-Age=2592000"));
     assert!(home.signed_in(&phone).await);
     let listed = home.devices(&phone).await;
@@ -709,7 +709,7 @@ async fn a_callback_serves_once_in_the_browser_that_started_it() {
     // One without a request, one with another browser's cookie, one with a request of its own.
     let forged = Browser {
         session: None,
-        request: Some("assistant_oidc=another".into()),
+        request: Some("bosco_oidc=another".into()),
     };
     let mut other = Browser::default();
     home.depart(&mut other, START, Value::Null).await;
@@ -1023,7 +1023,7 @@ async fn it_exists_only_where_a_password_may_travel() {
         let back = home.send(HERE, "GET", CALLBACK, "", &[host]).await;
         assert_code(back, StatusCode::NOT_FOUND, "not_found").await;
         let cookie = ("cookie", session.as_str());
-        let headers = [host, origin, cookie, ("x-assistant-request", "1")];
+        let headers = [host, origin, cookie, ("x-bosco-request", "1")];
         let saved = settings(&provider).to_string();
         for (method, path, body) in [("PUT", PROVIDER, saved.as_str()), ("POST", LINK, "{}")] {
             let refused = home.send(HERE, method, path, body, &headers).await;
@@ -1071,7 +1071,7 @@ async fn only_the_page_starts_and_only_a_connected_browser_manages() {
         assert_code(read, StatusCode::FORBIDDEN, "owner_only").await;
         let foreign = [
             ("cookie", session.as_str()),
-            ("x-assistant-request", "1"),
+            ("x-bosco-request", "1"),
             ("origin", "http://evil.example"),
         ];
         let foreign = home.send(HERE, method, path, "{}", &foreign).await;
@@ -1460,7 +1460,7 @@ async fn a_callback_counts_only_at_the_address_it_was_made_for() {
     let left = home
         .send(PROXY, "POST", START, "", &[page[0], from, https])
         .await;
-    let cookie = set_cookie(&left, "assistant_oidc").unwrap();
+    let cookie = set_cookie(&left, "bosco_oidc").unwrap();
     let left = json_of(left).await;
     let back = signed_at(&provider, left["location"].as_str().unwrap(), OWNER);
     let path = format!("{CALLBACK}?{back}");
@@ -1481,7 +1481,7 @@ async fn a_callback_counts_only_at_the_address_it_was_made_for() {
     assert_eq!(outcome(&signed), "signed_in");
     let session = signed.headers()[header::SET_COOKIE].to_str().unwrap();
     assert!(session.contains("; Secure"), "{session}");
-    let session = set_cookie(&signed, "assistant_session").unwrap();
+    let session = set_cookie(&signed, "bosco_session").unwrap();
     let headers = [("cookie", session.as_str()), from, https];
     let listed = home.send(PROXY, "GET", DEVICES, "", &headers).await;
     let here = json_of(listed).await["devices"][0].clone();
@@ -1527,7 +1527,7 @@ async fn both_cookies_are_secure_when_the_proxy_says_https() {
             set.contains("; Secure")
         };
         assert_eq!(is_secure(&left), secure);
-        let cookie = set_cookie(&left, "assistant_oidc").unwrap();
+        let cookie = set_cookie(&left, "bosco_oidc").unwrap();
         let left = json_of(left).await;
         let back = signed_at(&provider, left["location"].as_str().unwrap(), OWNER);
         let path = format!("{CALLBACK}?{back}");
@@ -1559,7 +1559,7 @@ async fn an_older_round_leaves_the_cookie_of_a_newer_one() {
         assert_eq!(outcome(&answer), end);
         let cookies = answer.headers().get_all(header::SET_COOKIE).iter();
         let mut cookies = cookies.map(|cookie| cookie.to_str().unwrap());
-        assert!(!cookies.any(|cookie| cookie.starts_with("assistant_oidc=")));
+        assert!(!cookies.any(|cookie| cookie.starts_with("bosco_oidc=")));
     }
     let said = home.finish(&mut second, &provider, &newer, OWNER).await;
     assert_eq!(said, "signed_in");

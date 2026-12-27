@@ -226,7 +226,7 @@ const FOR: Record<string, string> = {
   shopper: "Compare des achats : il n’achète jamais.",
 }
 
-/** What the running assistant does not reflect yet: personas created, restored or deleted, and those to restore. */
+/** What the running Bosco does not reflect yet: personas created, restored or deleted, and those to restore. */
 export function PersonaChanges({ changes, onChanged, onUnauthorized }: { changes: PersonaChange[]; onChanged: () => void; onUnauthorized: () => void }) {
   const id = useId()
   const [error, setError] = useState<string | null>(null)

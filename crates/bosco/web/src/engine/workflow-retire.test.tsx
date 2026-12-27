@@ -99,7 +99,7 @@ describe("retiring and bringing back", () => {
     expect(q("[data-section='workflow-retire']")!.textContent).toContain("Workflows qui l’appellent : parent.")
     expect(posts).toHaveLength(0)
     await click('[data-action="retire-confirm"]')
-    expect(posts).toEqual([{ path: "/api/v1/workflows/actif/retire", body: { state: "enabled", active_version: 1 }, headers: expect.objectContaining({ "x-assistant-request": "1" }) }])
+    expect(posts).toEqual([{ path: "/api/v1/workflows/actif/retire", body: { state: "enabled", active_version: 1 }, headers: expect.objectContaining({ "x-bosco-request": "1" }) }])
     expect(q("[data-retired-note]")).toBeTruthy()
     expect(q("details[data-section='workflows-retired'] [data-workflow-id='actif']")).toBeTruthy()
   })

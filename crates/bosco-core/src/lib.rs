@@ -1,4 +1,4 @@
-//! Pure assistant rules.
+//! Pure Bosco rules.
 
 pub mod admin;
 pub mod canonical;

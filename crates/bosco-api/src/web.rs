@@ -1577,7 +1577,7 @@ pub struct RunOutput {
     pub provenance: Provenance,
 }
 
-/// One effect a run started, with its outcome. An empty list means nothing left the assistant.
+/// One effect a run started, with its outcome. An empty list means nothing left Bosco.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct RunEffect {
     pub node_id: String,

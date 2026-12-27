@@ -90,19 +90,19 @@ mod tests {
 
     #[test]
     fn a_protected_folder_is_found_inside_and_around_a_search() {
-        let protected = [PathBuf::from("/c/assistant"), PathBuf::from("/d/assistant")];
+        let protected = [PathBuf::from("/c/bosco"), PathBuf::from("/d/bosco")];
         assert_eq!(
-            protected_by(Path::new("/c/assistant/config.json"), &protected),
-            Some(Path::new("/c/assistant"))
+            protected_by(Path::new("/c/bosco/config.json"), &protected),
+            Some(Path::new("/c/bosco"))
         );
         assert_eq!(protected_by(Path::new("/c/assistant2/x"), &protected), None);
         assert_eq!(
             search_reaches(Path::new("/c"), &protected),
-            Some(Path::new("/c/assistant"))
+            Some(Path::new("/c/bosco"))
         );
         assert_eq!(
-            search_reaches(Path::new("/d/assistant/personas"), &protected),
-            Some(Path::new("/d/assistant"))
+            search_reaches(Path::new("/d/bosco/personas"), &protected),
+            Some(Path::new("/d/bosco"))
         );
         assert_eq!(search_reaches(Path::new("/e"), &protected), None);
     }

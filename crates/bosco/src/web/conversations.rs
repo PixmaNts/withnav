@@ -56,7 +56,7 @@ pub struct Conversations {
     /// the page may remove. Held while one is removed and while a message that names one is
     /// accepted, so a file is never removed under a message.
     pub(super) attached: std::sync::Arc<tokio::sync::Mutex<AttachedFiles>>,
-    /// Where the owner agreed to write attached files outside the assistant's own folders.
+    /// Where the owner agreed to write attached files outside Bosco's own folders.
     pub(super) outside_confirmed: std::sync::Arc<std::sync::Mutex<super::ConfirmedFolders>>,
     pub(super) limits: ConversationLimits,
     pub(super) searches: std::sync::Arc<tokio::sync::Semaphore>,
@@ -138,7 +138,7 @@ impl Conversations {
             .ok()
     }
 
-    /// The served persona whose id is `id`; mail extraction, the `assistant` alias and a
+    /// The served persona whose id is `id`; mail extraction, the `bosco` alias and a
     /// persona this host does not serve are unknown.
     fn chat(&self, id: &str) -> Option<Chat> {
         let persona = self.host.live.current().persona(id)?.clone();

@@ -39,7 +39,7 @@ export function SignInScreen(props: { onSignedOut: () => void; address?: Address
 }
 
 /**
- * Administration › Connexion: the ways to open the assistant in a browser. The link is always there; each other way is
+ * Administration › Connexion: the ways to open Bosco in a browser. The link is always there; each other way is
  * a group of its own, that the owner turns on, sets up and turns off. The e-mail is never shown: the server does not
  * give it back. `leave` takes the browser to the identity provider.
  */

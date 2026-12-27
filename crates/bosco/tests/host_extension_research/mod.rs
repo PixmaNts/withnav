@@ -455,7 +455,7 @@ fn withdrawal(talk: &Talk) -> impl Future<Output = ()> + use<> {
     let url = format!("{}/api/v1/personas/budget/definition", talk.bosco.address);
     let (client, origin) = (talk.bosco.client.clone(), talk.bosco.address.clone());
     async move {
-        let get = client.get(&url).header("x-assistant-request", "1");
+        let get = client.get(&url).header("x-bosco-request", "1");
         let view: Value = get.send().await.unwrap().json().await.unwrap();
         let tools: Vec<Value> = view["tools"]
             .as_array()
@@ -477,7 +477,7 @@ fn withdrawal(talk: &Talk) -> impl Future<Output = ()> + use<> {
             "root": view["root"]["configured"], "tools": tools, "mcp": []});
         let put = client
             .put(&url)
-            .header("x-assistant-request", "1")
+            .header("x-bosco-request", "1")
             .header("origin", &origin)
             .header("content-type", "application/json")
             .body(edit.to_string());
@@ -825,12 +825,12 @@ async fn during_the_first_answer(w: &mut Watch, path: impl Fn(&str) -> String) -
         .await;
         let runs = client
             .get(format!("{origin}/api/v1/runs"))
-            .header("x-assistant-request", "1");
+            .header("x-bosco-request", "1");
         let runs: Value = runs.send().await.unwrap().json().await.unwrap();
         let url = format!("{origin}{}", path(runs["items"][0]["id"].as_str().unwrap()));
         let answer = client
             .post(url)
-            .header("x-assistant-request", "1")
+            .header("x-bosco-request", "1")
             .header("origin", &origin)
             .send()
             .await

@@ -12,7 +12,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use time::format_description::well_known::Rfc3339;
 
-use crate::dirs::AssistantDirs;
+use crate::dirs::BoscoDirs;
 use crate::telegram;
 
 /// Above this database size `PRAGMA quick_check` is skipped instead of reading the whole file.
@@ -56,7 +56,7 @@ pub struct HealthDetail {
     /// `secret_missing`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub oidc_problem: Option<&'static str>,
-    /// `off` when whoever reaches the assistant controls it, because its file says so or because a
+    /// `off` when whoever reaches Bosco controls it, because its file says so or because a
     /// host runs so now. The owner's choice, so it does not make the health bad.
     pub authentication: &'static str,
     pub telegram: TelegramHealth,
@@ -115,7 +115,7 @@ pub fn mark_authentication_off(data_dir: &Path) -> anyhow::Result<Mark> {
     })
 }
 
-/// Whether whoever reaches the assistant controls it: its file says so, or a host runs so now.
+/// Whether whoever reaches Bosco controls it: its file says so, or a host runs so now.
 pub fn authentication_off(config_dir: &Path, data_dir: &Path) -> bool {
     crate::settings::read_authentication_off(config_dir) || held(&data_dir.join(OPEN_MARK))
 }
@@ -262,7 +262,7 @@ pub fn healthy(detail: &HealthDetail) -> bool {
 }
 
 /// The CLI report: today's version and directory lines plus the health facts.
-pub fn report(dirs: &AssistantDirs, detail: &HealthDetail) -> Value {
+pub fn report(dirs: &BoscoDirs, detail: &HealthDetail) -> Value {
     let host = crate::profile::composition();
     let config = dirs.session_config();
     let mut report = json!({

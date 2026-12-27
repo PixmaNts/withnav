@@ -4,7 +4,7 @@ import json
 from datetime import datetime, timedelta, timezone
 
 from harness.fakes import Bot, Call, Mcp, Model
-from harness.world import Assistant, write_config
+from harness.world import Bosco, write_config
 
 TOOL = "mcp__mail__send"
 SEND = {"server": "mail", "name": "send", "result": {"sent": {"type": "boolean"}}}
@@ -38,22 +38,22 @@ def run(report, world):
     model = world.fake(Model())
     bot = world.fake(Bot())
     env = write_config(world.folder / "home", model, mcp={"mail": mail}, telegram=bot)
-    source = Assistant(world, "home", env).start().pair()
+    source = Bosco(world, "home", env).start().pair()
 
     def sent():
         return sorted(call["message"] for call in mail.calls)
 
-    def note(assistant, name, text):
+    def note(bosco, name, text):
         sentence = f"Lance {name} : {text}."
         arguments = {"workflow": name, "reference": text, "text": text}
         model.replies[sentence] = Call("workflow_run_note", arguments)
-        return assistant.say("coordinator", sentence)[1]
+        return bosco.say("coordinator", sentence)[1]
 
-    def titles(assistant):
-        return {t["title"] for t in assistant.items("tasks?limit=200")}
+    def titles(bosco):
+        return {t["title"] for t in bosco.items("tasks?limit=200")}
 
-    def create(assistant, title):
-        assistant.request("POST", "tasks", {"title": title, "category": "essai"})
+    def create(bosco, title):
+        bosco.request("POST", "tasks", {"title": title, "category": "essai"})
 
     source.add_personas("budget")
     source.grant("budget", mcp=("mail", "send"))
@@ -105,7 +105,7 @@ def run(report, world):
     source.stop()
     messages = len(bot.messages)
 
-    copy = Assistant(world, "restored", env)
+    copy = Bosco(world, "restored", env)
     code, out, err = world.run("restore", backup, "--home", copy.home)
     report.require("restore fills a new home", code == 0, err)
     report.check(
@@ -139,7 +139,7 @@ def run(report, world):
     tap = bot.tap(question, "envoyer")
     report.wait("the old question's button is told off", lambda: bot.answered(tap))
     note(copy, "direct", "nouveau")
-    # Every worker of the assistant looks for work at least once a minute. A schedule set further
+    # Every worker of Bosco looks for work at least once a minute. A schedule set further
     # than that, once it ran, shows that each of them had its chance to send something again.
     later = datetime.now(timezone.utc) + timedelta(seconds=70)
     at = later.isoformat(timespec="seconds")

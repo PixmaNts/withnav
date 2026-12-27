@@ -7,24 +7,24 @@ use std::path::{Path, PathBuf};
 
 use super::files::erase;
 use super::proposal::{InboxAnswer, InboxRequest};
-use crate::AssistantDirs;
+use crate::BoscoDirs;
 use bosco_core::extension::{Files, TESTS, file_refusal};
 
-pub(super) fn root(dirs: &AssistantDirs) -> PathBuf {
+pub(super) fn root(dirs: &BoscoDirs) -> PathBuf {
     dirs.data_dir.join("extension-drafts")
 }
 
-pub(super) fn dir(dirs: &AssistantDirs, id: &str) -> PathBuf {
+pub(super) fn dir(dirs: &BoscoDirs, id: &str) -> PathBuf {
     root(dirs).join(id)
 }
 
 /// The data a draft is tried on.
-pub(super) fn data(dirs: &AssistantDirs, id: &str) -> PathBuf {
+pub(super) fn data(dirs: &BoscoDirs, id: &str) -> PathBuf {
     dir(dirs, id).join("trial.sqlite")
 }
 
 /// The data of the trials frozen for a proposal, named by its digest, which the proposal carries.
-pub(super) fn proposed(dirs: &AssistantDirs, id: &str, digest: &str) -> PathBuf {
+pub(super) fn proposed(dirs: &BoscoDirs, id: &str, digest: &str) -> PathBuf {
     dir(dirs, id).join(format!("proposed-{digest}.sqlite"))
 }
 
@@ -91,13 +91,13 @@ fn put(staged: &Path, at: &Path) -> std::io::Result<()> {
 
 /// Forgets a draft once a version is approved: left there, it would bring back in the next change
 /// what the owner just took out, and its old trial would hide his new rows (seen on 2026-12-23).
-pub(super) fn forget(dirs: &AssistantDirs, id: &str) {
+pub(super) fn forget(dirs: &BoscoDirs, id: &str) {
     let _ = fs::remove_dir_all(dir(dirs, id));
 }
 
 /// Freezes the trials' data for a proposal to come; its digest. An older proposal keeps its own until this
 /// one is there ([`thaw`]).
-pub(super) fn freeze(dirs: &AssistantDirs, id: &str) -> Result<String, String> {
+pub(super) fn freeze(dirs: &BoscoDirs, id: &str) -> Result<String, String> {
     let staged = dir(dirs, id).join("proposed.new");
     super::files::copy(&data(dirs, id), &staged)?;
     let digest = super::files::digest(&staged)?;
@@ -107,7 +107,7 @@ pub(super) fn freeze(dirs: &AssistantDirs, id: &str) -> Result<String, String> {
 }
 
 /// Forgets the data frozen for the proposals that `digest`'s replaced.
-pub(super) fn thaw(dirs: &AssistantDirs, id: &str, digest: Option<&str>) {
+pub(super) fn thaw(dirs: &BoscoDirs, id: &str, digest: Option<&str>) {
     let kept = digest.map(|digest| proposed(dirs, id, digest));
     for entry in fs::read_dir(dir(dirs, id)).into_iter().flatten().flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
@@ -118,7 +118,7 @@ pub(super) fn thaw(dirs: &AssistantDirs, id: &str, digest: Option<&str>) {
 }
 
 /// The folders of checks that a stop left behind.
-pub(super) fn forget_checks(dirs: &AssistantDirs) {
+pub(super) fn forget_checks(dirs: &BoscoDirs) {
     for entry in fs::read_dir(root(dirs)).into_iter().flatten().flatten() {
         if entry.file_name().to_string_lossy().starts_with(".check-") {
             let _ = fs::remove_dir_all(entry.path());
@@ -149,7 +149,7 @@ pub(super) fn id_in(files: &Files) -> Result<String, String> {
 
 /// Leaves a request in the inbox; its folder. It is complete once it has its name.
 pub(super) fn ask(
-    dirs: &AssistantDirs,
+    dirs: &BoscoDirs,
     request: &InboxRequest,
     files: &Files,
 ) -> Result<PathBuf, String> {
@@ -169,7 +169,7 @@ pub(super) fn ask(
 const INBOX: &str = ".inbox";
 
 /// The requests nobody answered yet, oldest first.
-pub(super) fn inbox(dirs: &AssistantDirs) -> Vec<PathBuf> {
+pub(super) fn inbox(dirs: &BoscoDirs) -> Vec<PathBuf> {
     let mut folders: Vec<PathBuf> = fs::read_dir(root(dirs).join(INBOX))
         .into_iter()
         .flatten()

@@ -131,7 +131,7 @@ impl Talk {
                 self.path("files")
             ))
             .header("origin", &self.bosco.address)
-            .header("x-assistant-request", "1")
+            .header("x-bosco-request", "1")
             .header("content-type", "application/octet-stream")
             .body(bytes.to_vec());
         let answer = request.send().await.unwrap();
@@ -551,7 +551,7 @@ async fn a_local_command_reads_a_copy_that_does_not_outlive_the_call() {
             talk.bosco.address
         ))
         .header("origin", &talk.bosco.address)
-        .header("x-assistant-request", "1")
+        .header("x-bosco-request", "1")
         .header("content-type", "application/json")
         .body(body.to_string());
     let pressed = tokio::spawn(request.send());

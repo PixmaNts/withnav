@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 
 /**
  * The Personas screen on the engine host: each persona's definition read from GET .../definition and saved whole with
- * PUT, on the revision it was read at. A fake host keeps one file per persona and answers as the assistant does
+ * PUT, on the revision it was read at. A fake host keeps one file per persona and answers as Bosco does
  * (crates/bosco/src/persona_editor.rs): 409 definition_changed for a stale revision, 422 definition_invalid naming
  * the field, and the saved view with `applied`.
  */
@@ -17,14 +17,14 @@ function viewOf(persona: string, rev: number, over: Record<string, unknown> = {}
   const coordinator = persona === "coordinator"
   return {
     persona,
-    file: `/home/o/.config/withnav-assistant/personas/${persona}.md`,
+    file: `/home/o/.config/bosco/personas/${persona}.md`,
     revision: `sha256:${persona}-${rev}`,
     description: coordinator ? "Your default contact" : "Shopping help",
     role: coordinator ? "## Votre rôle\nVous répondez au propriétaire." : "Aidez à **comparer** les achats.",
     role_note: "The persona's contract…",
     model: { configured: null, assignment: null, default_agent: "mock/mock-model", host_override: null, effective: "mock/mock-model", source: "default_agent", options: `/api/v1/personas/${persona}/models` },
     access: "full",
-    root: { configured: null, default: `/home/o/.assistant/${persona}`, running: `/home/o/.assistant/${persona}` },
+    root: { configured: null, default: `/home/o/.bosco/${persona}`, running: `/home/o/.bosco/${persona}` },
     tools: [
       { id: "files", whole: false, whole_allowed: true, tools: ["read", "grep", "glob", "write", "edit"].map((n) => tool(n, true)) },
       { id: "agentic", whole: false, whole_allowed: true, tools: [tool("ask", false), tool("skill", coordinator), tool("task", false)] },
@@ -150,7 +150,7 @@ describe("Personas", () => {
     await waitFor(() => expect(within(roster).getAllByText("mock/mock-model")).toHaveLength(2))
     expect(within(roster).queryByText(/Coordinateur dans Conversation/)).toBeNull()
     expect(await screen.findByRole("heading", { level: 1, name: "Shopper" })).toBeTruthy()
-    expect(screen.getByText("/home/o/.config/withnav-assistant/personas/shopper.md")).toBeTruthy()
+    expect(screen.getByText("/home/o/.config/bosco/personas/shopper.md")).toBeTruthy()
     expect((screen.getByLabelText("Description courte") as HTMLInputElement).value).toBe("Shopping help")
     expect((screen.getByLabelText("Rôle") as HTMLTextAreaElement).value).toBe("Aidez à **comparer** les achats.")
     // A selection of every file tool is a selection, not the whole group.
@@ -333,7 +333,7 @@ describe("Personas", () => {
     await settle()
     expect(puts()).toHaveLength(1)
     expect(puts()[0].path).toBe("/api/v1/personas/shopper/definition")
-    expect(puts()[0].headers["x-assistant-request"]).toBe("1")
+    expect(puts()[0].headers["x-bosco-request"]).toBe("1")
     expect(lastEdit()).toEqual({
       revision: "sha256:shopper-1", description: "Shopping help", role: "## Achats\n- Comparez **trois** offres", model: null, access: "full", root: null,
       tools: [
@@ -649,14 +649,14 @@ describe("Personas", () => {
   it("says when config.json's assignment wins, and when the file was edited outside the page", async () => {
     host({ view: (persona, rev) => viewOf(persona, rev, {
       model: { configured: "mock/other-model", assignment: "mock/mock-model", default_agent: "mock/mock-model", host_override: null, effective: "mock/mock-model", source: "assignment", options: "" },
-      root: { configured: "/home/o/notes", default: `/home/o/.assistant/${persona}`, running: `/home/o/.assistant/${persona}` },
+      root: { configured: "/home/o/notes", default: `/home/o/.bosco/${persona}`, running: `/home/o/.bosco/${persona}` },
       pending_restart: ["root"],
     }) })
     await open("personas/shopper")
     expect(await screen.findByText(/Imposé par la configuration globale/)).toBeTruthy()
     expect(screen.getByText("agents.shopper.model")).toBeTruthy()
     expect(screen.getByText(/Le fichier a été modifié hors de cette page/).parentElement!.textContent).toMatch(/dossier de travail/)
-    expect(screen.getByText(/^En service :/).textContent).toBe("En service : /home/o/.assistant/shopper.")
+    expect(screen.getByText(/^En service :/).textContent).toBe("En service : /home/o/.bosco/shopper.")
     fireEvent.click(screen.getByRole("button", { name: "Revenir au défaut" }))
     expect((screen.getByLabelText("Chemin") as HTMLInputElement).value).toBe("")
     fireEvent.click(screen.getByRole("button", { name: "Enregistrer" }))

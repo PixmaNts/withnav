@@ -1,7 +1,7 @@
-//! Where the assistant keeps its configuration and its data, apart from WithNav's.
+//! Where Bosco keeps its configuration and its data, apart from WithNav's.
 //!
 //! Every path the shared session service writes under (the conversation database, secrets,
-//! permission rules and validations, flow captures, logs) comes from [`AssistantDirs`], passed
+//! permission rules and validations, flow captures, logs) comes from [`BoscoDirs`], passed
 //! explicitly: nothing here reads or sets a process-wide variable, and a directory that overlaps
 //! WithNav's own configuration or data is refused, so the two products never share a database or
 //! a credential file.
@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use withnav_harness::agent::instructions::RulesRoots;
 use withnav_harness::session::SessionConfig;
 
-/// The folder name of the assistant's per-user directories. On Linux: `~/.config/bosco`, which holds
+/// The folder name of Bosco's per-user directories. On Linux: `~/.config/bosco`, which holds
 /// the service's variables and credentials and the vault's key, and the default configuration in its
 /// `config`; `~/.local/share/bosco` for the default data.
 pub const APP_NAME: &str = "bosco";
@@ -20,7 +20,7 @@ pub const APP_NAME: &str = "bosco";
 pub const SETTINGS_FILE: &str = "bosco.json";
 
 /// The conversation database, in the data directory.
-pub const HISTORY_DB: &str = "assistant.db";
+pub const HISTORY_DB: &str = "bosco.db";
 
 #[derive(Debug, thiserror::Error)]
 pub enum DirsError {
@@ -66,10 +66,10 @@ impl Default for AutoTaskSettings {
     }
 }
 
-/// The assistant's configuration and data directories, where its personas are defined and
+/// Bosco's configuration and data directories, where its personas are defined and
 /// where each of them works.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AssistantDirs {
+pub struct BoscoDirs {
     /// `models.json`, `auth.json`, `config.json`, `bosco.json`, `secrets.vault`.
     pub config_dir: PathBuf,
     /// The conversation databases, secrets, permission rules, captures and logs.
@@ -138,7 +138,7 @@ pub(crate) fn parse_auto_tasks(
     })
 }
 
-impl AssistantDirs {
+impl BoscoDirs {
     /// What a database of another version asks for: nothing is carried over from either folder.
     pub(crate) fn a_new_bosco(&self) -> String {
         format!(
@@ -417,14 +417,14 @@ impl AssistantDirs {
         self.data_dir.join("browser.db")
     }
 
-    /// The model catalogue: always the assistant's own, never one found in a workspace.
+    /// The model catalogue: always Bosco's own, never one found in a workspace.
     pub fn models_path(&self) -> PathBuf {
         self.config_dir.join("models.json")
     }
 
     /// The session service's configuration. No home directory is given for local rules and
     /// skills: the user's global instruction files are WithNav's and coding agents', not the
-    /// assistant's.
+    /// Bosco's.
     pub fn session_config(&self) -> SessionConfig {
         SessionConfig {
             models_path: Some(self.models_path()),
@@ -452,8 +452,8 @@ fn service_secrets() -> Vec<PathBuf> {
     service_dir().map_or_else(Vec::new, |dir| names.map(|name| dir.join(name)).to_vec())
 }
 
-impl AssistantDirs {
-    /// The folders no persona's file tool may touch: the assistant's configuration, its persona
+impl BoscoDirs {
+    /// The folders no persona's file tool may touch: Bosco's configuration, its persona
     /// definitions (wherever `bosco.json` puts them), its data and the tool-less profile's
     /// workspace, `withnav`'s directories, and the per-user folders of [`APP_NAME`], where the
     /// vault's key and the service's variables are whatever the home. One that holds the
@@ -559,14 +559,14 @@ mod tests {
     }
 
     fn refused(home: &Path, withnav: &[PathBuf]) -> DirsError {
-        AssistantDirs::under(home)
+        BoscoDirs::under(home)
             .unwrap()
             .check_apart_from(withnav)
             .expect_err(&home.display().to_string())
     }
 
     // Given a symlink whose target is WithNav's data directory or one of its ancestors
-    // When the assistant's home goes through it
+    // When Bosco's home goes through it
     // Then the overlap is seen on the resolved path and refused
     #[cfg(unix)]
     #[test]
@@ -576,7 +576,7 @@ mod tests {
             .unwrap();
         std::os::unix::fs::symlink(&withnav[1], base.join("withnav-link")).unwrap();
         for home in [
-            base.join("share-link/withnav/assistant"),
+            base.join("share-link/withnav/bosco"),
             base.join("withnav-link"),
         ] {
             assert!(
@@ -586,21 +586,21 @@ mod tests {
             );
         }
         // An existing data folder that is itself a symlink into WithNav's data.
-        let home = base.join("assistant");
+        let home = base.join("bosco");
         std::fs::create_dir_all(&home).unwrap();
         std::os::unix::fs::symlink(&withnav[1], home.join("data")).unwrap();
         assert!(matches!(
             refused(&home, &withnav),
             DirsError::WithNavOverlap { .. }
         ));
-        // WithNav's own directory reached through a symlink: the assistant's real path is
+        // WithNav's own directory reached through a symlink: Bosco's real path is
         // inside the symlink's target.
         let real = base.join("real-config");
         std::fs::create_dir_all(&real).unwrap();
         std::os::unix::fs::symlink(&real, base.join("home/.config/withnav-alias")).unwrap();
         let aliased = [base.join("home/.config/withnav-alias")];
         assert!(matches!(
-            refused(&real.join("assistant"), &aliased),
+            refused(&real.join("bosco"), &aliased),
             DirsError::WithNavOverlap { .. }
         ));
     }
@@ -612,7 +612,7 @@ mod tests {
     fn a_parent_traversal_is_refused() {
         let (_root, base, withnav) = fake_withnav();
         for home in [
-            base.join("home/elsewhere/../.local/share/withnav/assistant"),
+            base.join("home/elsewhere/../.local/share/withnav/bosco"),
             base.join("home/.local/share/bosco/../withnav"),
             base.join("apart/../also-apart"),
         ] {
@@ -631,7 +631,7 @@ mod tests {
     #[test]
     fn a_plain_home_apart_is_accepted_and_private() {
         let (_root, base, withnav) = fake_withnav();
-        let dirs = AssistantDirs::under(&base.join("home/.local/share/bosco")).unwrap();
+        let dirs = BoscoDirs::under(&base.join("home/.local/share/bosco")).unwrap();
         dirs.check_apart_from(&withnav).unwrap();
         dirs.create().unwrap();
         dirs.check_apart_from(&withnav).unwrap();
@@ -654,9 +654,9 @@ mod tests {
     #[test]
     fn personas_are_kept_out_of_boscos_user_folders() {
         let user = directories::ProjectDirs::from("", "", APP_NAME).unwrap();
-        let apart = AssistantDirs::under(&std::env::temp_dir().join("my-home")).unwrap();
+        let apart = BoscoDirs::under(&std::env::temp_dir().join("my-home")).unwrap();
         let data = user.data_dir().to_path_buf();
-        let inside = AssistantDirs::under(&data).unwrap();
+        let inside = BoscoDirs::under(&data).unwrap();
         for folder in [user.config_dir(), user.data_dir()] {
             let folder = folder.to_path_buf();
             assert!(apart.protected(&[]).contains(&folder), "{folder:?}");
@@ -673,7 +673,7 @@ mod tests {
     fn the_services_secrets_stay_out_of_the_personas_folders() {
         let service = service_dir().unwrap();
         let root = tempfile::tempdir().unwrap();
-        let home = AssistantDirs::under(root.path()).unwrap();
+        let home = BoscoDirs::under(root.path()).unwrap();
         std::fs::create_dir_all(&home.config_dir).unwrap();
         for field in ["personas_dir", "persona_roots"] {
             for path in [
@@ -687,7 +687,7 @@ mod tests {
                 assert!(refused.contains(field), "{path:?}: {refused}");
             }
         }
-        let protected = AssistantDirs::under(&service).unwrap().protected(&[]);
+        let protected = BoscoDirs::under(&service).unwrap().protected(&[]);
         for name in ["env", "credentials", "vault.key"] {
             assert!(protected.contains(&service.join(name)), "{name}");
         }
@@ -695,8 +695,8 @@ mod tests {
 
     #[test]
     fn a_home_holds_config_data_and_workspace() {
-        let home = std::env::temp_dir().join("assistant-home");
-        let dirs = AssistantDirs::under(&home).unwrap();
+        let home = std::env::temp_dir().join("bosco-home");
+        let dirs = BoscoDirs::under(&home).unwrap();
         assert_eq!(dirs.config_dir, home.join("config"));
         assert_eq!(dirs.data_dir, home.join("data"));
         assert_eq!(dirs.workspace, home.join("data").join("workspace"));
@@ -709,7 +709,7 @@ mod tests {
             Some(home.join("config").join("models.json"))
         );
         assert!(config.rules_roots.home.is_none());
-        assert!(AssistantDirs::under(Path::new("relative")).is_err());
+        assert!(BoscoDirs::under(Path::new("relative")).is_err());
     }
 
     #[test]
@@ -721,13 +721,13 @@ mod tests {
             root.join("shared/data/withnav"),
         ];
         // Inside WithNav's config, equal to its data's parent layout, and containing a WithNav
-        // directory in the assistant's own data folder.
+        // directory in Bosco's own data folder.
         for home in [
-            root.join(".config/withnav/assistant"),
+            root.join(".config/withnav/bosco"),
             root.join(".local/share/withnav"),
             root.join("shared"),
         ] {
-            let dirs = AssistantDirs::under(&home).unwrap();
+            let dirs = BoscoDirs::under(&home).unwrap();
             assert!(
                 matches!(
                     dirs.check_apart_from(&withnav),
@@ -737,7 +737,7 @@ mod tests {
                 home.display()
             );
         }
-        let apart = AssistantDirs::under(&root.join(".local/share/bosco")).unwrap();
+        let apart = BoscoDirs::under(&root.join(".local/share/bosco")).unwrap();
         apart.check_apart_from(&withnav).unwrap();
     }
 
@@ -749,7 +749,7 @@ mod tests {
     #[test]
     fn bosco_json_moves_the_persona_folders() {
         let root = tempfile::tempdir().unwrap();
-        let dirs = AssistantDirs::under(&root.path().join("home")).unwrap();
+        let dirs = BoscoDirs::under(&root.path().join("home")).unwrap();
         dirs.create().unwrap();
         assert_eq!(dirs.clone().configured().unwrap(), dirs);
         let file = dirs.config_dir.join(SETTINGS_FILE);
@@ -784,7 +784,7 @@ mod tests {
     #[test]
     fn bosco_json_auto_tasks_bounds_defaults_and_validation() {
         let root = tempfile::tempdir().unwrap();
-        let dirs = AssistantDirs::under(&root.path().join("home")).unwrap();
+        let dirs = BoscoDirs::under(&root.path().join("home")).unwrap();
         dirs.create().unwrap();
         assert_eq!(
             dirs.clone().configured().unwrap().auto_tasks,
@@ -830,7 +830,7 @@ mod tests {
     #[test]
     fn bosco_json_timezone_is_checked_at_start() {
         let root = tempfile::tempdir().unwrap();
-        let dirs = AssistantDirs::under(&root.path().join("home")).unwrap();
+        let dirs = BoscoDirs::under(&root.path().join("home")).unwrap();
         dirs.create().unwrap();
         let file = dirs.config_dir.join(SETTINGS_FILE);
         std::fs::write(&file, r#"{"timezone":"Asia/Kolkata"}"#).unwrap();
@@ -854,7 +854,7 @@ mod tests {
     #[test]
     fn a_root_must_stand_apart() {
         let (_root, base, withnav) = fake_withnav();
-        let dirs = AssistantDirs::under(&base.join("assistant")).unwrap();
+        let dirs = BoscoDirs::under(&base.join("bosco")).unwrap();
         dirs.create().unwrap();
         let other = base.join("roots/budget");
         let checkout = base.join("project");
@@ -876,7 +876,7 @@ mod tests {
             (dirs.config_dir.join("notes"), "configuration"),
             (dirs.data_dir.clone(), "data"),
             (dirs.personas_dir.join("budget"), "configuration"),
-            (base.join("assistant"), "configuration"),
+            (base.join("bosco"), "configuration"),
             (withnav[0].join("x"), "WithNav"),
             (other.join("inner"), "another persona's root"),
             (base.join("roots"), "another persona's root"),

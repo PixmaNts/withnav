@@ -161,7 +161,7 @@ impl Host {
             &json!({ "generation": generation }).to_string(),
             &[
                 ("cookie", &self.cookie),
-                ("x-assistant-request", "1"),
+                ("x-bosco-request", "1"),
                 ("origin", ORIGIN),
             ],
         )
@@ -302,7 +302,7 @@ async fn only_the_source_token_posts_events_and_it_opens_nothing_else() {
         ],
         vec![
             ("cookie", host.cookie.as_str()),
-            ("x-assistant-request", "1"),
+            ("x-bosco-request", "1"),
             ("origin", ORIGIN),
             ("content-type", "application/json"),
         ],
@@ -360,7 +360,7 @@ async fn only_the_source_token_posts_events_and_it_opens_nothing_else() {
                 r#"{"generation":1}"#,
                 &[
                     ("authorization", &source_bearer),
-                    ("x-assistant-request", "1"),
+                    ("x-bosco-request", "1"),
                     ("origin", ORIGIN),
                 ],
             )
@@ -528,7 +528,7 @@ async fn the_owner_stops_the_source_for_good_and_no_answer_holds_the_token() {
             &stop,
             &[
                 ("authorization", &format!("Bearer {TOKEN}")),
-                ("x-assistant-request", "1"),
+                ("x-bosco-request", "1"),
                 ("origin", ORIGIN),
             ],
         )
@@ -592,7 +592,7 @@ async fn the_owner_stops_the_source_for_good_and_no_answer_holds_the_token() {
 }
 
 #[cfg(unix)]
-fn assistant(home: &Path) -> Command {
+fn bosco(home: &Path) -> Command {
     let mut command = Command::new(BIN);
     command.arg("--home").arg(home).env_remove("BOSCO_HOME");
     command
@@ -605,7 +605,7 @@ fn provision(
     token_file: &Path,
     replace: bool,
 ) -> std::process::Output {
-    let mut command = assistant(home);
+    let mut command = bosco(home);
     command.args([
         "webhook",
         "provision",
@@ -624,7 +624,7 @@ fn provision(
 /// `serve` on an ephemeral loopback port; returns the child and its address once it listens.
 fn serve(home: &Path) -> (Child, String) {
     use std::io::BufRead;
-    let mut child = assistant(home)
+    let mut child = bosco(home)
         .args(["serve", "--listen", "127.0.0.1:0"])
         .env("BOSCO_TOKEN", TOKEN)
         .stderr(Stdio::piped())
@@ -939,7 +939,7 @@ impl Host {
             &request.to_string(),
             &[
                 ("cookie", &self.cookie),
-                ("x-assistant-request", "1"),
+                ("x-bosco-request", "1"),
                 ("origin", ORIGIN),
             ],
         )
@@ -1062,7 +1062,7 @@ async fn only_the_owner_page_creates_a_source_with_a_valid_workflow_id() {
             &request,
             &[
                 ("authorization", &format!("Bearer {TOKEN}")),
-                ("x-assistant-request", "1"),
+                ("x-bosco-request", "1"),
                 ("origin", ORIGIN),
             ],
         )

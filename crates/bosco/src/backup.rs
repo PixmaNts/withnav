@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
-use crate::dirs::{AssistantDirs, create_private};
+use crate::dirs::{BoscoDirs, create_private};
 use crate::personas::Persona;
 
 pub(crate) const MANIFEST_FILE: &str = "manifest.json";
@@ -35,7 +35,7 @@ pub struct BackupReport {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct Manifest {
-    pub(crate) assistant_version: String,
+    pub(crate) bosco_version: String,
     pub(crate) engine_schema_version: Option<i64>,
     pub(crate) created_at: String,
     /// The source home's absolute path when the backup covers a `--home` layout.
@@ -49,15 +49,11 @@ pub(crate) struct Manifest {
 }
 
 /// Writes a backup of `dirs` into `target`, which must not exist yet.
-pub fn backup(dirs: AssistantDirs, target: &Path) -> anyhow::Result<BackupReport> {
+pub fn backup(dirs: BoscoDirs, target: &Path) -> anyhow::Result<BackupReport> {
     backup_at(&dirs, target, OffsetDateTime::now_utc())
 }
 
-fn backup_at(
-    dirs: &AssistantDirs,
-    target: &Path,
-    now: OffsetDateTime,
-) -> anyhow::Result<BackupReport> {
+fn backup_at(dirs: &BoscoDirs, target: &Path, now: OffsetDateTime) -> anyhow::Result<BackupReport> {
     refuse_existing(target)?;
     let absolute = std::path::absolute(target)?;
     for source in [
@@ -101,7 +97,7 @@ const AUTO_NAME_LEN: usize = 34;
 
 /// Where the backups asked from the owner's page go: `<home>/backups` in a `--home` layout,
 /// else `<data directory>-backups` beside the data. Never inside a folder a backup copies.
-pub fn page_backups_dir(dirs: &AssistantDirs) -> PathBuf {
+pub fn page_backups_dir(dirs: &BoscoDirs) -> PathBuf {
     match home_of(dirs) {
         Some(home) => home.join("backups"),
         None => {
@@ -140,7 +136,7 @@ pub enum PageBackupError {
 /// The version that wrote a whole manifest, whatever else this one reads in it.
 pub(crate) fn written_by(manifest: &[u8]) -> Option<String> {
     let manifest: serde_json::Value = serde_json::from_slice(manifest).ok()?;
-    manifest["assistant_version"].as_str().map(str::to_owned)
+    manifest["bosco_version"].as_str().map(str::to_owned)
 }
 
 fn page_entry(directory: PathBuf, name: String) -> PageBackup {
@@ -171,7 +167,7 @@ fn page_name(name: &str) -> bool {
 
 /// The page's backup folder, refused when it is a link or lies inside a folder a backup copies:
 /// listing, writing and deleting all go through here.
-fn page_folder(dirs: &AssistantDirs) -> Result<PathBuf, PageBackupError> {
+fn page_folder(dirs: &BoscoDirs) -> Result<PathBuf, PageBackupError> {
     let folder = page_backups_dir(dirs);
     let linked = fs::symlink_metadata(&folder).is_ok_and(|metadata| metadata.is_symlink());
     let copied = copied_trees(dirs)
@@ -184,7 +180,7 @@ fn page_folder(dirs: &AssistantDirs) -> Result<PathBuf, PageBackupError> {
 }
 
 /// The page's backups, newest first.
-pub fn list_page_backups(dirs: &AssistantDirs) -> Result<Vec<PageBackup>, PageBackupError> {
+pub fn list_page_backups(dirs: &BoscoDirs) -> Result<Vec<PageBackup>, PageBackupError> {
     let folder = page_folder(dirs)?;
     let entries = match fs::read_dir(&folder) {
         Ok(entries) => entries,
@@ -217,14 +213,14 @@ pub fn list_page_backups(dirs: &AssistantDirs) -> Result<Vec<PageBackup>, PageBa
 }
 
 /// Writes the backup the owner asked for. Safe while the host serves.
-pub fn create_page_backup(dirs: &AssistantDirs) -> Result<PageBackup, PageBackupError> {
+pub fn create_page_backup(dirs: &BoscoDirs) -> Result<PageBackup, PageBackupError> {
     write_page_backup(dirs, OffsetDateTime::now_utc(), PAGE_PREFIX)
 }
 
 /// Writes an automatic backup, first removing what one cut off by a stop left: a folder without
 /// a manifest, which cannot be restored. The caller holds the permit no other backup runs under.
 pub(crate) fn create_automatic_backup(
-    dirs: &AssistantDirs,
+    dirs: &BoscoDirs,
     now: OffsetDateTime,
 ) -> Result<PageBackup, PageBackupError> {
     for backup in list_page_backups(dirs)? {
@@ -239,7 +235,7 @@ pub(crate) fn create_automatic_backup(
 /// Deletes the automatic backups beyond the `keep` most recent, never `newest`, the one just
 /// made, whatever a wrong clock dated the others.
 pub(crate) fn rotate_automatic(
-    dirs: &AssistantDirs,
+    dirs: &BoscoDirs,
     keep: u8,
     newest: &str,
 ) -> Result<(), PageBackupError> {
@@ -254,7 +250,7 @@ pub(crate) fn rotate_automatic(
 
 /// Writes one backup into the page's folder, private like the folder itself.
 fn write_page_backup(
-    dirs: &AssistantDirs,
+    dirs: &BoscoDirs,
     now: OffsetDateTime,
     prefix: &str,
 ) -> Result<PageBackup, PageBackupError> {
@@ -279,7 +275,7 @@ fn write_page_backup(
 
 /// Deletes the page's backup `name`; `false` when there is none of that name. The manifest goes
 /// first, so what an interrupted deletion leaves is shown as incomplete.
-pub fn delete_page_backup(dirs: &AssistantDirs, name: &str) -> Result<bool, PageBackupError> {
+pub fn delete_page_backup(dirs: &BoscoDirs, name: &str) -> Result<bool, PageBackupError> {
     if !page_name(name) {
         return Ok(false);
     }
@@ -313,7 +309,7 @@ fn refuse_existing(target: &Path) -> anyhow::Result<()> {
 }
 
 /// The home of a `--home` layout, absent for the spread per-user directories.
-fn home_of(dirs: &AssistantDirs) -> Option<&Path> {
+fn home_of(dirs: &BoscoDirs) -> Option<&Path> {
     let parent = dirs.config_dir.parent()?;
     let home_layout = dirs.config_dir.file_name()? == "config"
         && dirs.data_dir.file_name()? == "data"
@@ -322,7 +318,7 @@ fn home_of(dirs: &AssistantDirs) -> Option<&Path> {
 }
 
 /// The source home of a `--home` layout, absent for the spread per-user directories.
-fn recorded_source_home(dirs: &AssistantDirs) -> Option<String> {
+fn recorded_source_home(dirs: &BoscoDirs) -> Option<String> {
     home_of(dirs).map(recorded_path)
 }
 
@@ -336,7 +332,7 @@ fn recorded_path(path: &Path) -> String {
 /// The folders a backup copies, each with its place in the backup. `bosco.json` may move the
 /// persona definitions out of `config/`; they keep their logical place there, so a restore has
 /// one place for the configuration.
-fn copied_trees(dirs: &AssistantDirs) -> Vec<(&Path, &'static str)> {
+fn copied_trees(dirs: &BoscoDirs) -> Vec<(&Path, &'static str)> {
     let mut trees = vec![(dirs.config_dir.as_path(), "config")];
     if !dirs.personas_dir.starts_with(&dirs.config_dir) {
         trees.push((dirs.personas_dir.as_path(), "config/personas"));
@@ -358,7 +354,7 @@ fn left_out(kind: &str, path: &Path) -> NotIncluded {
 /// which may be whole projects. A definition that cannot be read is named too, since its folder is
 /// unknown. Read without [`crate::personas::Roster::load`], which writes the built-in definitions
 /// that are absent.
-pub fn not_included(dirs: &AssistantDirs) -> Vec<NotIncluded> {
+pub fn not_included(dirs: &BoscoDirs) -> Vec<NotIncluded> {
     let entries = match fs::read_dir(&dirs.personas_dir) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Vec::new(),
@@ -403,7 +399,7 @@ pub fn recorded_not_included(directory: &Path) -> Vec<NotIncluded> {
 }
 
 fn write_backup(
-    dirs: &AssistantDirs,
+    dirs: &BoscoDirs,
     target: &Path,
     now: OffsetDateTime,
 ) -> anyhow::Result<BackupReport> {
@@ -440,7 +436,7 @@ fn write_backup(
         not_included: not_included.clone(),
     };
     let manifest = Manifest {
-        assistant_version: env!("CARGO_PKG_VERSION").to_owned(),
+        bosco_version: env!("CARGO_PKG_VERSION").to_owned(),
         engine_schema_version,
         created_at: now.format(&Rfc3339)?,
         source_home: recorded_source_home(dirs),
@@ -462,7 +458,7 @@ struct Writer {
     /// The vault key file, never copied into a backup (when it is misplaced inside the home).
     key_file: Option<PathBuf>,
     /// The home being copied.
-    dirs: AssistantDirs,
+    dirs: BoscoDirs,
 }
 
 impl Writer {
@@ -712,7 +708,7 @@ mod tests {
     #[test]
     fn page_backups_go_beside_the_data() {
         let root = tempfile::tempdir().unwrap();
-        let mut dirs = AssistantDirs::under(root.path()).unwrap();
+        let mut dirs = BoscoDirs::under(root.path()).unwrap();
         assert_eq!(page_backups_dir(&dirs), root.path().join("backups"));
         dirs.data_dir = root.path().join("share/bosco");
         assert_eq!(

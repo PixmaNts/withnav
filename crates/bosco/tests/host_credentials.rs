@@ -38,7 +38,7 @@ fn write_credential(dir: &Path, name: &str, contents: &[u8]) {
     set_mode(&path, 0o400);
 }
 
-fn assistant(home: &Path, scratch: &Path) -> Command {
+fn bosco(home: &Path, scratch: &Path) -> Command {
     let mut command = Command::new(BIN);
     command
         .arg("--home")
@@ -139,7 +139,7 @@ fn a_0400_vault_key_credential_unlocks_the_vault() {
     let credentials = root.path().join("credentials");
     std::fs::create_dir_all(&credentials).unwrap();
 
-    let init = assistant(&home, &scratch)
+    let init = bosco(&home, &scratch)
         .args(["vault", "init"])
         .env(bosco::vault::KEY_FILE_ENV, &key_file)
         .output()
@@ -155,7 +155,7 @@ fn a_0400_vault_key_credential_unlocks_the_vault() {
     set_mode(&credential, 0o400);
     std::fs::remove_file(&key_file).unwrap();
 
-    let status = assistant(&home, &scratch)
+    let status = bosco(&home, &scratch)
         .args(["vault", "status"])
         .env(bosco::vault::CREDENTIALS_ENV, &credentials)
         .output()
@@ -170,7 +170,7 @@ fn a_0400_vault_key_credential_unlocks_the_vault() {
     assert!(stdout.contains("(credential)"), "{stdout}");
 
     set_mode(&credential, 0o440);
-    let refused = assistant(&home, &scratch)
+    let refused = bosco(&home, &scratch)
         .args(["vault", "status"])
         .env(bosco::vault::CREDENTIALS_ENV, &credentials)
         .output()
@@ -197,7 +197,7 @@ fn host_token_credential_serves_the_bearer_and_wins_over_the_env() {
         format!("{TOKEN_CREDENTIAL}\n").as_bytes(),
     );
 
-    let mut command = assistant(&home, &scratch);
+    let mut command = bosco(&home, &scratch);
     command.env(bosco::vault::CREDENTIALS_ENV, &credentials);
     let (mut child, address, received, pre) = start_serve(command);
     let response = health_detail(address, TOKEN_CREDENTIAL);
@@ -211,7 +211,7 @@ fn host_token_credential_serves_the_bearer_and_wins_over_the_env() {
     let root = tempfile::tempdir().unwrap();
     let home = root.path().join("home");
     let scratch = root.path().join("scratch");
-    let mut command = assistant(&home, &scratch);
+    let mut command = bosco(&home, &scratch);
     command
         .env(bosco::vault::CREDENTIALS_ENV, &credentials)
         .env("BOSCO_TOKEN", TOKEN_ENV);
@@ -293,7 +293,7 @@ fn telegram_bot_token_credential_wins_over_the_env() {
         CREDENTIAL_TOKEN.as_bytes(),
     );
 
-    let mut command = assistant(&home, &scratch);
+    let mut command = bosco(&home, &scratch);
     command
         .env(bosco::vault::CREDENTIALS_ENV, &credentials)
         .env("BOSCO_TOKEN", TOKEN_CREDENTIAL)
@@ -395,7 +395,7 @@ fn provider_key_credential_reaches_the_provider_and_overrides_the_env() {
         PROVIDER_KEY_CREDENTIAL.as_bytes(),
     );
 
-    let mut command = assistant(&home, &scratch);
+    let mut command = bosco(&home, &scratch);
     command
         .env(bosco::vault::CREDENTIALS_ENV, &credentials)
         .env("BOSCO_TOKEN", TOKEN_CREDENTIAL)
@@ -443,14 +443,14 @@ fn provider_key_credential_reaches_the_provider_and_overrides_the_env() {
     let saved = http(
         address,
         &format!(
-            "POST /api/v1/admin/catalogue HTTP/1.1\r\nHost: {address}\r\nOrigin: http://{address}\r\nCookie: {cookie}\r\nx-assistant-request: 1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            "POST /api/v1/admin/catalogue HTTP/1.1\r\nHost: {address}\r\nOrigin: http://{address}\r\nCookie: {cookie}\r\nx-bosco-request: 1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
         ),
     );
     assert!(saved.starts_with("HTTP/1.1 200"), "{saved}");
     // The key of a credential is read at the start, for the connections saved then.
     let mut lines = stop(&mut child, received, pre);
-    let mut command = assistant(&home, &scratch);
+    let mut command = bosco(&home, &scratch);
     command
         .env(bosco::vault::CREDENTIALS_ENV, &credentials)
         .env("BOSCO_TOKEN", TOKEN_CREDENTIAL)
@@ -460,7 +460,7 @@ fn provider_key_credential_reaches_the_provider_and_overrides_the_env() {
     let tested = http(
         address,
         &format!(
-            "POST /api/v1/admin/providers/local/test HTTP/1.1\r\nHost: {address}\r\nOrigin: http://{address}\r\nCookie: {cookie}\r\nx-assistant-request: 1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            "POST /api/v1/admin/providers/local/test HTTP/1.1\r\nHost: {address}\r\nOrigin: http://{address}\r\nCookie: {cookie}\r\nx-bosco-request: 1\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
         ),
     );
     assert!(tested.starts_with("HTTP/1.1 200"), "{tested}");
@@ -496,7 +496,7 @@ fn serving_without_a_token_names_both_sources() {
     let root = tempfile::tempdir().unwrap();
     let output = Command::new(BIN)
         .arg("--home")
-        .arg(root.path().join("assistant-home"))
+        .arg(root.path().join("bosco-home"))
         .args(["serve", "--listen", "127.0.0.1:0"])
         .env_remove("CREDENTIALS_DIRECTORY")
         .env_remove("BOSCO_TOKEN")
@@ -514,7 +514,7 @@ fn serving_without_a_token_names_both_sources() {
 
 /// Pairs a browser with the served home and reads the Telegram setup it is shown.
 fn telegram_setup(home: &Path, scratch: &Path, address: SocketAddr) -> Value {
-    let paired = assistant(home, scratch)
+    let paired = bosco(home, scratch)
         .args(["pair", "--url", &format!("http://{address}")])
         .output()
         .unwrap();
@@ -524,7 +524,7 @@ fn telegram_setup(home: &Path, scratch: &Path, address: SocketAddr) -> Value {
     let exchanged = http(
         address,
         &format!(
-            "POST /api/v1/pair/exchange HTTP/1.1\r\nHost: {address}\r\nOrigin: http://{address}\r\nX-Assistant-Request: 1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            "POST /api/v1/pair/exchange HTTP/1.1\r\nHost: {address}\r\nOrigin: http://{address}\r\nX-Bosco-Request: 1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
             body.len()
         ),
     );
@@ -563,7 +563,7 @@ fn blank_token_values_leave_the_stored_one_and_serve_reports_the_channel_running
         vault_support::install_key(&config, &key, 0x21);
         bosco::secrets::set(&config, "telegram_bot_token", "123456:stored").unwrap();
 
-        let mut command = assistant(&home, &scratch);
+        let mut command = bosco(&home, &scratch);
         command
             .env("BOSCO_TOKEN", TOKEN_ENV)
             .env(bosco::vault::KEY_FILE_ENV, &key)

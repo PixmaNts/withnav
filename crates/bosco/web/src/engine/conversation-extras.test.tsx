@@ -135,7 +135,7 @@ describe("images in a persona's conversation", () => {
     await send()
     const [upload] = posts("/attachments")
     expect(upload.path).toBe("/api/v1/personas/coordinator/conversations/c1/attachments?name=photo%20%C3%A9.png")
-    expect([upload.headers["x-assistant-request"], upload.headers.authorization, upload.headers["content-type"]]).toEqual(["1", undefined, "application/octet-stream"])
+    expect([upload.headers["x-bosco-request"], upload.headers.authorization, upload.headers["content-type"]]).toEqual(["1", undefined, "application/octet-stream"])
     expect(upload.body).toBeInstanceOf(File)
     expect(JSON.parse(String(posts("/messages")[0].body)).content).toEqual([{ type: "image", attachment_id: "up1" }])
   })
@@ -274,7 +274,7 @@ describe("files for a persona", () => {
     expect(chat().queryByRole("alert")).toBeNull()
   })
 
-  it("asks before writing in a folder outside the assistant's, and sends nothing when the owner declines", async () => {
+  it("asks before writing in a folder outside Bosco's, and sends nothing when the owner declines", async () => {
     host({ outside: true })
     await open("conversation/coordinator/c1")
     await drop([PDF(), new File(["y"], "deux.txt", { type: "text/plain" })])
@@ -400,7 +400,7 @@ describe("a file stored for a message that did not go", () => {
     await settle()
     const removed = calls.filter((c) => c.method === "DELETE")
     expect(removed.map((c) => c.path)).toEqual(["/api/v1/personas/coordinator/conversations/c1/files?path=pieces-jointes%2F2026-12-22%2Fbail.pdf"])
-    expect(removed[0].headers["x-assistant-request"]).toBe("1")
+    expect(removed[0].headers["x-bosco-request"]).toBe("1")
     expect(attached()).toEqual([])
     expect(chat().queryByRole("group", { name: /déjà enregistré/ })).toBeNull()
   })

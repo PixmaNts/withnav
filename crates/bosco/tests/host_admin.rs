@@ -10,7 +10,7 @@ use std::path::Path;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use axum::response::Response;
-use bosco::AssistantDirs;
+use bosco::BoscoDirs;
 use bosco::admin::HostAdmin;
 use bosco::pairing::PairingStore;
 use bosco::personas::Roster;
@@ -65,7 +65,7 @@ impl Home {
     async fn build(api: &str, second_decision_model: bool) -> Self {
         let root = tempfile::tempdir().unwrap();
         let key_dir = tempfile::tempdir().unwrap();
-        let dirs = AssistantDirs::under(root.path()).unwrap();
+        let dirs = BoscoDirs::under(root.path()).unwrap();
         dirs.create().unwrap();
         vault_support::install_key(&dirs.config_dir, &key_dir.path().join("vault.key"), 0x31);
         let mut models = json!({
@@ -92,7 +92,7 @@ impl Home {
         std::fs::write(
             dirs.config_dir.join("config.json"),
             serde_json::to_vec_pretty(&json!({
-                "agents": {"assistant": {"model": "local/probe"}},
+                "agents": {"bosco": {"model": "local/probe"}},
                 "tui": {"theme": "dark"}
             }))
             .unwrap(),
@@ -128,8 +128,8 @@ impl Home {
         }
     }
 
-    fn dirs(&self) -> AssistantDirs {
-        AssistantDirs::under(self.root.path()).unwrap()
+    fn dirs(&self) -> BoscoDirs {
+        BoscoDirs::under(self.root.path()).unwrap()
     }
 
     fn key_path(&self) -> std::path::PathBuf {
@@ -169,7 +169,7 @@ impl Home {
             .uri(path)
             .header(header::ORIGIN, ORIGIN)
             .header(header::COOKIE, cookie)
-            .header("x-assistant-request", "1");
+            .header("x-bosco-request", "1");
         if body.is_some() {
             request = request.header(header::CONTENT_TYPE, "application/json");
         }
@@ -192,7 +192,7 @@ impl Home {
                     .method("GET")
                     .uri(path)
                     .header(header::COOKIE, cookie)
-                    .header("x-assistant-request", "1")
+                    .header("x-bosco-request", "1")
                     .body(Body::empty())
                     .unwrap(),
             )
@@ -330,8 +330,8 @@ fn catalogue(base_url: &str) -> Value {
 fn assignments() -> Value {
     json!({
         "version": 1,
-        "default_agent": "assistant",
-        "agents": {"assistant": {"model": "local/probe"}},
+        "default_agent": "bosco",
+        "agents": {"bosco": {"model": "local/probe"}},
         "layers": {"instinct": {"model": "local/openrouter/typesafe/jev-1.14"}}
     })
 }
@@ -461,7 +461,7 @@ async fn an_invalid_assignment_is_unprocessable() {
             "/api/v1/admin/assignments",
             Some(json!({
                 "revision": revision,
-                "assignments": {"agents": {"assistant": {"model": "local/absent"}}}
+                "assignments": {"agents": {"bosco": {"model": "local/absent"}}}
             })),
         )
         .await;
@@ -473,7 +473,7 @@ async fn an_invalid_assignment_is_unprocessable() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|error| error["path"] == json!("/agents/assistant/model")),
+            .any(|error| error["path"] == json!("/agents/bosco/model")),
         "{problem}"
     );
 }
@@ -910,7 +910,7 @@ async fn usage_and_malformed_bodies_are_answered_as_the_contract_says() {
     assert_eq!(usage.status(), StatusCode::OK);
     let usage = body(usage).await;
     assert_eq!(usage["alias"], json!("local/probe"));
-    assert_eq!(usage["roles"], json!(["agents.assistant"]));
+    assert_eq!(usage["roles"], json!(["agents.bosco"]));
 
     for (path, body_value) in [
         ("/api/v1/admin/catalogue", json!({"revision": 1})),
@@ -944,7 +944,7 @@ async fn usage_and_malformed_bodies_are_answered_as_the_contract_says() {
     assert_eq!(missing.status(), StatusCode::NOT_FOUND);
 }
 
-// Given a catalogue whose assistant role names a chat model
+// Given a catalogue whose Bosco role names a chat model
 // When the owner previews a replacement with a System One model
 // Then the API refuses it without changing settings or runtime files
 #[tokio::test]
@@ -1037,7 +1037,7 @@ async fn replacement_round_trip_and_owner_boundary() {
     assert_eq!(result["proposals"], json!([]));
     let config = home.dirs().config_dir.join("config.json");
     let assignment = || {
-        serde_json::from_slice::<Value>(&std::fs::read(&config).unwrap()).unwrap()["agents"]["assistant"]["model"].clone()
+        serde_json::from_slice::<Value>(&std::fs::read(&config).unwrap()).unwrap()["agents"]["bosco"]["model"].clone()
     };
     assert_eq!(assignment(), "local/replacement");
     let undo = format!(
@@ -2497,8 +2497,8 @@ async fn conversation_settings_and_assignments_share_config_json_without_conflic
             "POST",
             "/api/v1/admin/assignments",
             Some(json!({"revision": admin["revision"], "assignments": {
-                "version": 1, "default_agent": "assistant",
-                "agents": {"assistant": {"model": "local/replacement"}}, "layers": {}
+                "version": 1, "default_agent": "bosco",
+                "agents": {"bosco": {"model": "local/replacement"}}, "layers": {}
             }})),
         )
         .await;
@@ -2515,7 +2515,7 @@ async fn conversation_settings_and_assignments_share_config_json_without_conflic
 fn the_administration_writes_config_json_under_the_settings_lock() {
     use bosco_engine::ports::admin::AdminEnvironment;
     let root = tempfile::tempdir().unwrap();
-    let dirs = AssistantDirs::under(root.path()).unwrap();
+    let dirs = BoscoDirs::under(root.path()).unwrap();
     dirs.create().unwrap();
     let admin = HostAdmin::new(
         dirs.config_dir.clone(),

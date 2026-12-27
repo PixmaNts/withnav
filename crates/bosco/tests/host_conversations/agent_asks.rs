@@ -181,10 +181,7 @@ async fn a_wrong_answer_grants_nothing() {
     let body = json!({"reply": "allow"}).to_string();
     for headers in [
         vec![("cookie", host.cookie.as_str()), ("origin", ORIGIN)],
-        vec![
-            ("cookie", host.cookie.as_str()),
-            ("x-assistant-request", "1"),
-        ],
+        vec![("cookie", host.cookie.as_str()), ("x-bosco-request", "1")],
     ] {
         let response = host.send("POST", &path, &body, &headers).await;
         assert_eq!(response.status(), StatusCode::FORBIDDEN);

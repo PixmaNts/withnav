@@ -53,16 +53,16 @@ const STATE = {
     { id: "mistral", label: "Mistral", base_url: "https://api.mistral.ai/v1", header_names: [], connect_timeout_ms: 5000, request_timeout_ms: 600000, enabled: false, credential: "stored", models: 1 },
   ],
   models: [
-    model(FLASH, { used_by: ["agents.assistant"] }),
+    model(FLASH, { used_by: ["agents.bosco"] }),
     model(SONNET, { variants: { high: { effort: "high" }, low: { effort: "low" } } }),
     model(TERRA, { used_by: ["agents.coordinator", "workflow classer-factures"] }),
     model(FIM, { api: "fim" }),
     model(OFF, { enabled: false }),
     model(ABROAD, { provider_enabled: false }),
   ],
-  agents: [{ role: "assistant", model: FLASH }, { role: "coordinator", model: TERRA }],
+  agents: [{ role: "bosco", model: FLASH }, { role: "coordinator", model: TERRA }],
   layers: [],
-  default_agent: "assistant",
+  default_agent: "bosco",
   workflow_decision: null,
   workflow_decision_default: "systemone/built-in",
   gone_models: [{ alias: TERRA, provider: "omniroute", model: "cx/gpt-5.6-terra-high", used_by: ["agents.coordinator", "workflow classer-factures"] }],
@@ -81,7 +81,7 @@ const APPLIED = {
 const UNDONE = { revision: 9 }
 
 const SOURCE_PATH = `/api/v1/admin/models/${encodeURIComponent(TERRA)}`
-const AFTER = { ...STATE, revision: 8, agents: [{ role: "assistant", model: FLASH }, { role: "coordinator", model: SONNET }], gone_models: [] }
+const AFTER = { ...STATE, revision: 8, agents: [{ role: "bosco", model: FLASH }, { role: "coordinator", model: SONNET }], gone_models: [] }
 
 type Overrides = { preview?: Reply; replace?: Reply; undo?: Reply; state?: unknown }
 const route = (over: Overrides = {}) => {
@@ -186,7 +186,7 @@ describe("Remplacer par…", () => {
     const request = posts("/replace-preview")[0]
     expect(request.path).toBe(`${SOURCE_PATH}/replace-preview`)
     expect(request.body).toEqual({ to: SONNET, variant: null })
-    expect(request.headers["x-assistant-request"]).toBe("1")
+    expect(request.headers["x-bosco-request"]).toBe("1")
     const changes = inside().getByRole("list", { name: "Ce qui change" })
     expect(within(changes).getByText(/Coordinateur/)).toBeTruthy()
     expect(within(changes).getByText(/comptable/)).toBeTruthy()
@@ -224,7 +224,7 @@ describe("Remplacer par…", () => {
     const request = posts("/replace")[0]
     expect(request.path).toBe(`${SOURCE_PATH}/replace`)
     expect(request.body).toEqual({ to: SONNET, variant: null, revision: 7 })
-    expect(request.headers["x-assistant-request"]).toBe("1")
+    expect(request.headers["x-bosco-request"]).toBe("1")
     expect(dialog()).toBeNull()
     expect(within(toast()).getByText(/Remplacé : .*claude-sonnet-5-5/)).toBeTruthy()
     expect(within(toast()).getByRole("button", { name: "Annuler" })).toBeTruthy()
@@ -257,7 +257,7 @@ describe("Remplacer par…", () => {
     await screen.findByText(/Remplacement annulé/)
     const request = posts("/undo")[0]
     expect(request.path).toBe("/api/v1/admin/models/replace/tok-1/undo")
-    expect(request.headers["x-assistant-request"]).toBe("1")
+    expect(request.headers["x-bosco-request"]).toBe("1")
     expect(document.querySelector("[data-section=replacement-result]")).toBeNull()
     expect(within(toast()).queryByRole("button", { name: "Annuler" })).toBeNull()
     expect(calls.filter((call) => call.method === "GET" && call.path === "/api/v1/admin").length).toBeGreaterThanOrEqual(3)

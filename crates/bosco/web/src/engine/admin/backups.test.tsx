@@ -15,7 +15,7 @@ const AUTOMATIC = {
   revision: "sha256:1", enabled: true, at: "03:00", keep: 7, running: false,
   next: "2026-12-23T02:00:00Z", last_success: "2026-12-22T02:00:00Z", last_failure: null as unknown,
 }
-const LISTED = { directory: "/home/x/backups", vault_key_file: "/home/x/.config/withnav-assistant/vault.key", vault_key_credential: null, not_included: [], backups: [ENTRY], automatic: null as unknown }
+const LISTED = { directory: "/home/x/backups", vault_key_file: "/home/x/.config/bosco/vault.key", vault_key_credential: null, not_included: [], backups: [ENTRY], automatic: null as unknown }
 
 function serve(state: () => unknown, route: (call: Call) => Reply | undefined = () => undefined) {
   calls = []
@@ -73,7 +73,7 @@ describe("backups", () => {
     click(/Sauvegarder maintenant/)
     expect(await screen.findByText(/Sauvegarde écrite/)).toBeTruthy()
     expect(writes()[0]).toMatchObject({ method: "POST", path: "/api/v1/admin/backups" })
-    expect(writes()[0].headers["x-assistant-request"]).toBe("1")
+    expect(writes()[0].headers["x-bosco-request"]).toBe("1")
     expect(document.body.textContent).toContain("3,5 Mo")
   })
 

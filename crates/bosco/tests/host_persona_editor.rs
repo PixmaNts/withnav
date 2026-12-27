@@ -10,7 +10,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use axum::response::Response;
-use bosco::AssistantDirs;
+use bosco::BoscoDirs;
 use bosco::pairing::PairingStore;
 use bosco::persona_host::PersonaHost;
 use bosco::personas::{Persona, definition_file};
@@ -259,7 +259,7 @@ async fn a_persona_without_a_running_service_is_replaced_like_the_others() {
 
 struct Host {
     _root: tempfile::TempDir,
-    dirs: AssistantDirs,
+    dirs: BoscoDirs,
     personas: PersonaHost,
     app: Router,
     cookie: String,
@@ -335,7 +335,7 @@ async fn fixture(tools: &[&'static str]) -> MockServer {
 }
 
 /// Two chat models of one scripted provider; the default agent uses the first.
-fn configure(dirs: &AssistantDirs, base: &str) {
+fn configure(dirs: &BoscoDirs, base: &str) {
     dirs.create().unwrap();
     let model = |name: &str| {
         json!({"provider": "mock", "model": name, "reasoning_history": "preserve",
@@ -410,10 +410,10 @@ impl Host {
         judged: bool,
     ) -> Self {
         let root = tempfile::Builder::new()
-            .prefix("assistant-dynamic-")
+            .prefix("bosco-dynamic-")
             .tempdir_in(std::env::temp_dir())
             .unwrap();
-        let dirs = AssistantDirs::under(&root.path().join("assistant")).unwrap();
+        let dirs = BoscoDirs::under(&root.path().join("bosco")).unwrap();
         vault_support::install_key(&dirs.config_dir, &root.path().join("vault.key"), 0x41);
         configure(&dirs, &provider.uri());
         if judged {
@@ -463,7 +463,7 @@ impl Host {
 
     fn serving(
         root: tempfile::TempDir,
-        dirs: AssistantDirs,
+        dirs: BoscoDirs,
         engine: Engine,
         clock: Arc<HandClock>,
         provider: MockServer,
@@ -481,7 +481,7 @@ impl Host {
         };
         let state = HostState::new(engine.clone(), dirs.browser_db(), TOKEN.into(), &config)
             .unwrap()
-            .with_assistant_dirs(&dirs)
+            .with_bosco_dirs(&dirs)
             .with_conversations(Conversations::from_host(&personas));
         Self {
             _root: root,
@@ -553,10 +553,7 @@ impl Host {
 
     /// A read of the owner's page, with the header it gives to those that act.
     async fn read(&self, path: &str) -> Response {
-        let headers = [
-            ("cookie", self.cookie.as_str()),
-            ("x-assistant-request", "1"),
-        ];
+        let headers = [("cookie", self.cookie.as_str()), ("x-bosco-request", "1")];
         self.send("GET", path, "", &headers).await
     }
 
@@ -567,7 +564,7 @@ impl Host {
             &body.to_string(),
             &[
                 ("cookie", &self.cookie),
-                ("x-assistant-request", "1"),
+                ("x-bosco-request", "1"),
                 ("origin", ORIGIN),
                 ("content-type", "application/json"),
             ],
@@ -1175,7 +1172,7 @@ async fn an_invalid_edit_changes_nothing() {
         change(&mut edit);
         assert_invalid(&host, &edit, unprocessable, "definition_invalid", path).await;
     }
-    // A root inside the assistant's own configuration is refused by the start's root checks.
+    // A root inside Bosco's own configuration is refused by the start's root checks.
     let mut edit = valid.clone();
     edit["root"] = json!(host.dirs.config_dir.join("budget"));
     assert_invalid(&host, &edit, unprocessable, "definition_invalid", "/root").await;
@@ -2055,7 +2052,7 @@ async fn the_owner_switches_automatic_tasks_on_and_off() {
             &edit.to_string(),
             &[
                 ("authorization", bearer.as_str()),
-                ("x-assistant-request", "1"),
+                ("x-bosco-request", "1"),
                 ("origin", ORIGIN),
             ],
         )
@@ -2423,7 +2420,7 @@ async fn an_owner_authored_persona_runs_beside_the_built_in_ones() {
     host.personas.close().await;
 }
 
-fn dirs_have_history(dirs: &AssistantDirs, id: &str) -> bool {
+fn dirs_have_history(dirs: &BoscoDirs, id: &str) -> bool {
     dirs.data_dir.join(format!("personas/{id}.db")).is_file()
 }
 
@@ -2517,7 +2514,7 @@ async fn the_coordinator_proposes_personas_and_only_the_owner_accepts_them() {
             &json!({"shown": edit["shown"], "choice": "accept"}).to_string(),
             &[
                 ("authorization", &bearer),
-                ("x-assistant-request", "1"),
+                ("x-bosco-request", "1"),
                 ("origin", ORIGIN),
             ],
         )
@@ -2856,7 +2853,7 @@ async fn a_granted_shell_runs_python_and_fetch_reads_a_page() {
 // Given Budget granted the shell, and the permission flow's Instinct layer
 // When the judge finds the command requested and read-only, then finds neither
 // Then the first runs with no question, as nav runs it, and the second waits on the owner's question:
-//   the assistant adds no rule of its own to nav's flow
+//   Bosco adds no rule of its own to nav's flow
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_shell_follows_navs_permission_flow() {
     for (judge, question) in [
@@ -3604,7 +3601,7 @@ impl Host {
             "",
             &[
                 ("cookie", &self.cookie),
-                ("x-assistant-request", "1"),
+                ("x-bosco-request", "1"),
                 ("origin", ORIGIN),
             ],
         )
@@ -4125,7 +4122,7 @@ mod python;
 const MCP_CHILD: &str = "BOSCO_TEST_MCP_CHILD";
 const MCP_TOKEN: &str = "mcp-token-never-shown-0003";
 
-// Given this test's own process started with a fake assistant token, an MCP token and the
+// Given this test's own process started with a fake Bosco token, an MCP token and the
 //   stdio fixture's tool list in its environment (the parent run starts it again so; no other
 //   test's environment is touched), and persona-mcp.json declaring the stdio fixture wrapped in
 //   "withnav" by absolute path, the HTTP fixture wrapped with an Authorization header from
@@ -4133,7 +4130,7 @@ const MCP_TOKEN: &str = "mcp-token-never-shown-0003";
 // When the owner grants Shopper the stdio server whole and one tool of the HTTP server, and
 //   Shopper's model calls them
 // Then the catalogue lists both servers' tools; Shopper is offered exactly those grants, Budget
-//   none; the stdio server runs and sees neither the assistant's token nor the MCP token; the
+//   none; the stdio server runs and sees neither Bosco's token nor the MCP token; the
 //   HTTP server receives the header with the token; neither the token, the fixture's path nor
 //   the server's URL appears in the editor's view or in any request to the model
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -4270,11 +4267,11 @@ async fn wrapped_mcp_declarations_reach_stdio_and_authenticated_http_servers() {
     host.personas.close().await;
 }
 
-fn store_secret(dirs: &AssistantDirs, name: &str, value: &str) {
+fn store_secret(dirs: &BoscoDirs, name: &str, value: &str) {
     bosco::secrets::set(&dirs.config_dir, name, value).unwrap();
 }
 
-// Given a named secret in the assistant home and a wrapped HTTP MCP declaration whose
+// Given a named secret in Bosco home and a wrapped HTTP MCP declaration whose
 // Authorization header names it, with Shopper granted that server's search tool
 // When the host restarts and connects Shopper's MCP server
 // Then every request to the HTTP server carries the stored value in its header, and no view

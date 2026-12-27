@@ -75,7 +75,7 @@ describe("a workflow's version history", () => {
     const post = calls.find((c) => c.method === "POST")!
     expect(post.path).toBe("/api/v1/workflows/matin/rollback")
     expect(JSON.parse(post.body!)).toEqual({ version: 1 })
-    expect(post.headers["x-assistant-request"]).toBe("1")
+    expect(post.headers["x-bosco-request"]).toBe("1")
     expect(note()!.textContent).toContain("Retour à la version 1 proposé comme version 5 : rien n’est activé")
     // The proposal is shown under the versions, and the history is read again.
     await waitFor(() => expect(calls.some((c) => c.path === "/api/v1/proposals/prop-5")).toBe(true))

@@ -9,7 +9,7 @@ use std::time::Duration;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use bosco::AssistantDirs;
+use bosco::BoscoDirs;
 use bosco::pairing::PairingStore;
 use bosco::persona_host::PersonaHost;
 use bosco::personas::{BUILTIN, Persona};
@@ -33,7 +33,7 @@ const NOTES: &str = "---\ndescription: Keeps notes\n---\nYou keep the owner's no
 
 struct Host {
     _root: tempfile::TempDir,
-    dirs: AssistantDirs,
+    dirs: BoscoDirs,
     personas: PersonaHost,
     engine: Engine,
     app: Router,
@@ -55,7 +55,7 @@ impl Host {
 
     async fn with(provider: MockServer, definitions: &[(&str, &str)]) -> Self {
         let root = tempfile::tempdir().unwrap();
-        let dirs = AssistantDirs::under(&root.path().join("assistant")).unwrap();
+        let dirs = BoscoDirs::under(&root.path().join("bosco")).unwrap();
         dirs.create().unwrap();
         let models = json!({
             "providers": {"mock": {
@@ -101,7 +101,7 @@ impl Host {
     /// once the engine is open and before any persona is served.
     async fn start(
         root: tempfile::TempDir,
-        dirs: AssistantDirs,
+        dirs: BoscoDirs,
         provider: MockServer,
         cookie: String,
     ) -> Self {
@@ -140,7 +140,7 @@ impl Host {
         Self::start(root, dirs, provider, cookie).await
     }
 
-    async fn stop(self) -> (tempfile::TempDir, AssistantDirs, MockServer, String) {
+    async fn stop(self) -> (tempfile::TempDir, BoscoDirs, MockServer, String) {
         self.personas.close().await;
         let Self {
             _root,
@@ -185,10 +185,7 @@ impl Host {
     }
 
     async fn read(&self, path: &str) -> (StatusCode, Value) {
-        let headers = [
-            ("cookie", self.cookie.as_str()),
-            ("x-assistant-request", "1"),
-        ];
+        let headers = [("cookie", self.cookie.as_str()), ("x-bosco-request", "1")];
         self.send("GET", path, &Value::Null, &headers).await.0
     }
 
@@ -199,7 +196,7 @@ impl Host {
             &body,
             &[
                 ("cookie", &self.cookie),
-                ("x-assistant-request", "1"),
+                ("x-bosco-request", "1"),
                 ("origin", ORIGIN),
                 ("content-type", "application/json"),
             ],

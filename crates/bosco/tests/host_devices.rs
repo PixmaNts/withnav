@@ -97,7 +97,7 @@ impl Home {
             &[
                 ("cookie", cookie),
                 ("origin", ORIGIN),
-                ("x-assistant-request", "1"),
+                ("x-bosco-request", "1"),
             ],
         )
         .await
@@ -479,7 +479,7 @@ async fn only_the_owners_page_reaches_the_devices() {
                 &[
                     ("authorization", bearer.as_str()),
                     ("origin", ORIGIN),
-                    ("x-assistant-request", "1"),
+                    ("x-bosco-request", "1"),
                 ],
             )
             .await;
@@ -492,13 +492,13 @@ async fn only_the_owners_page_reaches_the_devices() {
         for (headers, code) in [
             (vec![("cookie", owner.as_str()), ("origin", ORIGIN)], "csrf"),
             (
-                vec![("cookie", owner.as_str()), ("x-assistant-request", "1")],
+                vec![("cookie", owner.as_str()), ("x-bosco-request", "1")],
                 "origin",
             ),
             (
                 vec![
                     ("cookie", owner.as_str()),
-                    ("x-assistant-request", "1"),
+                    ("x-bosco-request", "1"),
                     ("origin", "http://evil.example"),
                 ],
                 "origin",
@@ -535,7 +535,7 @@ async fn browsers_paired_by_the_previous_release_stay_signed_in() {
             .unwrap();
     }
     let home = Home::over(dir);
-    let old = "assistant_session=old-secret";
+    let old = "bosco_session=old-secret";
     assert!(home.signed_in(old).await);
     let listed = home.list(old).await;
     assert_eq!(listed["devices"][0]["name"], Value::Null);
@@ -587,7 +587,7 @@ async fn the_previous_release_can_use_a_database_this_version_wrote() {
         );",
     )
     .unwrap();
-    let listed = home.list("assistant_session=old-secret").await;
+    let listed = home.list("bosco_session=old-secret").await;
     assert_eq!(listed["devices"].as_array().unwrap().len(), 2);
     assert_eq!(listed["devices"][0]["name"], Value::Null);
     assert_eq!(other(&listed)["name"], "Chrome sur Android");

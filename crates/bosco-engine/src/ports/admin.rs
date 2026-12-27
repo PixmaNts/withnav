@@ -54,14 +54,14 @@ pub trait AdminEnvironment: Send + Sync {
     }
 
     /// Check the runtime's shapes (`catalogue` as `models.json` reads it, `assignments` as the
-    /// assistant-owned keys of `config.json`) with the runtime's own rules, writing nothing: the
+    /// Bosco-owned keys of `config.json`) with the runtime's own rules, writing nothing: the
     /// provider crate's parser for the catalogue, and the session runtime's assignment resolver for
     /// every agent, layer and persona's default agent. The admin document's own validation is a
     /// subset of these rules, so a document it accepts can still leave a persona unable to open a
     /// conversation; this is the check that prevents it.
     fn validate_documents(&self, catalogue: &Value, assignments: &Value) -> Result<(), String>;
 
-    /// Replace both files with the materialised documents, each atomically. The assistant-owned
+    /// Replace both files with the materialised documents, each atomically. Bosco-owned
     /// keys of `config.json` are replaced and every other key of that file is kept. A file that
     /// already says the same is left untouched.
     fn install_documents(&self, catalogue: &Value, assignments: &Value) -> Result<(), String>;

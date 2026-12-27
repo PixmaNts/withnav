@@ -338,7 +338,7 @@ conversation keeps its snapshot, its epoch and its retired incarnations, a `cont
 `FetchContext` answer lands on the tab whose generation it carries (without marking it unread), and the
 status line shows the active tab's.
 
-**Permission request to answer.** Before each tool call of an assistant message, `run_loop`
+**Permission request to answer.** Before each tool call of a Bosco message, `run_loop`
 (`run_decided`) checks tool availability for the session and role and the call's arguments
 (`preflight`), asks the tool whether the call could only fail (`Tool::refusal`, so the Captain is
 not asked to approve it), then makes ONE decision through `agent/authorize.rs`, which calls
@@ -600,8 +600,8 @@ optional strict `<config>/bosco.json` moves either, absolute paths only, and a d
 `root` moves one persona's). It refuses a directory equal to, inside or containing WithNav's
 configuration or data directory, as resolved with the overrides above, and a persona root that
 overlaps Bosco's configuration, data or definitions folder, another root, or lies in a
-Git checkout (`AssistantDirs::root_refusal`). The data folder
-holds `assistant.db` (conversations), the harness's permission and memory database under its fixed
+Git checkout (`BoscoDirs::root_refusal`). The data folder
+holds `bosco.db` (conversations), the harness's permission and memory database under its fixed
 name `withnav.db` (rules, decisions, validations; Bosco's own file, not WithNav's), secrets,
 captures and logs; each conversational persona's conversations are in `<data>/personas/<persona>.db`,
 whatever its root, and its sessions work in its root (a conversation is reached in its persona's
@@ -813,7 +813,7 @@ kind it does not know.
 | `~/.local/share/withnav/flows/runs/<workspace hash>/` `runs.jsonl`, `scores.jsonl`, `health.json` | flow run captures (7 days, 1000 records); one score line per live run (90 days, 16 MiB: ids, model, flow digest, projection version, answers, actions; no state, input or argument); 24 hours of per-flow counters, refusals and timeouts apart | `flows/records.rs` (`Records`, written by its capture thread) |
 | `~/.local/share/withnav/instinct-calls.jsonl` | the Instinct calls of the watchdogs and the compaction judge, one line per call: caller, session, model, state size and SHA-256 (never the state), question names, answers, latency, error kind | `layers/recorded.rs` |
 | `withnav.db` tables `permission_rules`, `permission_decisions`, `validations` | permission rules (revoked, never deleted), the history of the permission decisions that were made — not of undecided calls (arguments redacted and bounded), skill and flow validations bound to a content hash | `permission/` (the agent loop, `nav permissions`, the Studio and flow store) |
-| `withnav.db` tables `memory_items`, `memory_versions`, `projects`, `project_aliases`, `memory_groups`, `project_groups`, `session_projects`, `membership_changes` | the memory register: items with every dated version (triggers refuse to update or delete a version, except for `forget_source`, which erases the quote and the link of a deleted conversation, and `erase`, which drops an item with its versions and refuses any that was ever outside the assistant's own scopes, `assistant-…`), projects and their aliases (canonical git common dir or folder), groups (retired, never deleted), the session↔project and project↔group links, and the append-only history of their changes | `memory/` (`MemoryStore`) |
+| `withnav.db` tables `memory_items`, `memory_versions`, `projects`, `project_aliases`, `memory_groups`, `project_groups`, `session_projects`, `membership_changes` | the memory register: items with every dated version (triggers refuse to update or delete a version, except for `forget_source`, which erases the quote and the link of a deleted conversation, and `erase`, which drops an item with its versions and refuses any that was ever outside Bosco's own scopes, `assistant-…`), projects and their aliases (canonical git common dir or folder), groups (retired, never deleted), the session↔project and project↔group links, and the append-only history of their changes | `memory/` (`MemoryStore`) |
 | `~/.config/withnav/flows/`, `<workspace>/.withnav/flows/` | global and workspace flow definitions; they load only once validated at their current content | the Captain, the Studio |
 | `~/.config/withnav/config.json` key `mcp` | stdio and HTTP MCP server declarations | the Captain |
 | `~/.local/share/withnav/withnav.db.owner.lock` | the owner lock: held by the one `nav serve` for its whole life, never deleted; its identity follows the database's real path, so a symlinked data dir finds the same owner | `server/owner.rs` (`OwnerLock`) |
@@ -1492,7 +1492,7 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   an event, a summary or a client type. Chat Completions captures OpenRouter's `reasoning_details`
   (`reasoning_details.rs`): one item per assembled entry (grouped by `index`, `text`/`summary`
   fragments concatenated, a later chunk at the same index adds its `signature`), kind
-  `reasoning_details`, written back as `"reasoning_details": [...]` on the assistant message for the
+  `reasoning_details`, written back as `"reasoning_details": [...]` on Bosco message for the
   same producer. Entries in `format: openai-responses-v1` are captured under kind
   `reasoning_details.openai-responses-v1`, which no wire sends until replaying them is verified.
 - A new model call goes through `ModelClient`. A new navigator layer seam goes in `ports.rs`, with

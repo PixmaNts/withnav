@@ -88,5 +88,5 @@ pub mod web;
 pub mod webhook;
 pub mod workflow_tools;
 
-pub use dirs::AssistantDirs;
-pub use host::{Assistant, HostError, Reply};
+pub use dirs::BoscoDirs;
+pub use host::{Bosco, HostError, Reply};

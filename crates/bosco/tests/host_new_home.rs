@@ -65,7 +65,7 @@ impl Server {
     async fn get(&self, path: &str) -> Value {
         let answer = reqwest::Client::new()
             .get(format!("{}{path}", self.address))
-            .header("x-assistant-request", "1")
+            .header("x-bosco-request", "1")
             .send()
             .await
             .unwrap();
@@ -95,7 +95,7 @@ impl Server {
                 self.address
             ))
             .header("origin", &self.address)
-            .header("x-assistant-request", "1")
+            .header("x-bosco-request", "1")
             .send()
             .await
             .unwrap()
@@ -233,7 +233,7 @@ async fn a_thirteenth_persona_of_his_own_is_refused_before_it_is_written() {
             server.address
         ))
         .header("origin", &server.address)
-        .header("x-assistant-request", "1")
+        .header("x-bosco-request", "1")
         .send()
         .await
         .unwrap()
@@ -257,7 +257,7 @@ async fn a_thirteenth_persona_of_his_own_is_refused_before_it_is_written() {
                 server.address
             ))
             .header("origin", &server.address)
-            .header("x-assistant-request", "1")
+            .header("x-bosco-request", "1")
             .json(&body)
             .send()
             .await

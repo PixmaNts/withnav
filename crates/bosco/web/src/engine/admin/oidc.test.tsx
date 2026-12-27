@@ -13,7 +13,7 @@ const PASSWORD_OFF: AdminPassword = { on: false, allowed_here: true, current_pas
 const PASSWORD_ON: AdminPassword = { ...PASSWORD_OFF, on: true, current_password_needed: true }
 const CALLBACK = "https://bosco.example/api/v1/sign-in/oidc/callback"
 const OFF: AdminOidc = { configured: false, linked: false, issuer: null, client_id: null, name: null, problem: null, allowed_here: true, callback: CALLBACK }
-const SAVED: AdminOidc = { ...OFF, configured: true, issuer: "https://auth.example", client_id: "assistant", name: "Authelia" }
+const SAVED: AdminOidc = { ...OFF, configured: true, issuer: "https://auth.example", client_id: "bosco", name: "Authelia" }
 const LINKED: AdminOidc = { ...SAVED, linked: true }
 const ADDRESS = "Adresse du fournisseur"
 const SECRET = "client-secret-marker"
@@ -61,12 +61,12 @@ describe("Administration › Connexion, the identity provider", () => {
     })
     const part = await open()
     type(part, ADDRESS, " https://auth.example ")
-    type(part, "Identifiant du client", "assistant")
+    type(part, "Identifiant du client", "bosco")
     type(part, "Secret du client", SECRET)
     type(part, "Nom affiché (facultatif)", "Authelia")
     click(part, "Enregistrer")
     expect(await part.findByText("À lier")).toBeTruthy()
-    expect(writes()).toEqual([{ method: "PUT", path: "/oidc", body: { issuer: "https://auth.example", client_id: "assistant", client_secret: SECRET, name: "Authelia" } }])
+    expect(writes()).toEqual([{ method: "PUT", path: "/oidc", body: { issuer: "https://auth.example", client_id: "bosco", client_secret: SECRET, name: "Authelia" } }])
     expect(part.getByText(/Il reste à lier votre identité/).getAttribute("role")).toBe("status")
     expect(part.getByRole("button", { name: "Lier mon identité" })).toBeTruthy()
     expect(document.body.innerHTML).not.toContain(SECRET)
@@ -81,7 +81,7 @@ describe("Administration › Connexion, the identity provider", () => {
     expect(document.activeElement).toBe(part.getByLabelText(ADDRESS))
     expect(writes()).toHaveLength(0)
     type(part, ADDRESS, "http://auth.example")
-    type(part, "Identifiant du client", "assistant")
+    type(part, "Identifiant du client", "bosco")
     type(part, "Secret du client", SECRET)
     click(part, "Enregistrer")
     await waitFor(() => expect(part.getAllByRole("alert").map((p) => p.textContent)).toEqual(["Le fournisseur doit être en https."]))
@@ -129,7 +129,7 @@ describe("Administration › Connexion, the identity provider", () => {
     expect(await screen.findByText(/Mot de passe actuel incorrect/)).toBeTruthy()
     type(part, "Mot de passe actuel", "right")
     click(part, "Enregistrer")
-    await waitFor(() => expect(writes().at(-1)).toEqual({ method: "PUT", path: "/oidc", body: { issuer: "https://auth.example", client_id: "assistant", name: "Authelia", current_password: "right" } }))
+    await waitFor(() => expect(writes().at(-1)).toEqual({ method: "PUT", path: "/oidc", body: { issuer: "https://auth.example", client_id: "bosco", name: "Authelia", current_password: "right" } }))
     await screen.findByText(/Réglages enregistrés/)
     type(part, "Mot de passe actuel", "right")
     click(part, "Désactiver")

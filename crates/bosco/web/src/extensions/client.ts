@@ -62,7 +62,7 @@ async function read(response: Response): Promise<Json> {
 }
 
 const get = (path: string) => fetch(path, { credentials: "same-origin" }).then(read)
-const post = (path: string, body?: object) => fetch(path, { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json", "x-assistant-request": "1" }, body: JSON.stringify(body ?? {}) })
+const post = (path: string, body?: object) => fetch(path, { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json", "x-bosco-request": "1" }, body: JSON.stringify(body ?? {}) })
 const of = (id: string, what = "") => `/api/v1/extensions/${encodeURIComponent(id)}${what}`
 
 export async function openView(id: string, view: string, given: With, again = false): Promise<ViewShown> {
@@ -132,7 +132,7 @@ const sendAsk = (o: Json): SendAsk => ({
 })
 
 export async function sendFile(file: File): Promise<string> {
-  const o = await fetch(`/api/v1/extension-files?name=${encodeURIComponent(file.name)}`, { method: "POST", credentials: "same-origin", headers: { "x-assistant-request": "1" }, body: file }).then(read)
+  const o = await fetch(`/api/v1/extension-files?name=${encodeURIComponent(file.name)}`, { method: "POST", credentials: "same-origin", headers: { "x-bosco-request": "1" }, body: file }).then(read)
   return text(o.token)
 }
 

@@ -7,7 +7,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use bosco::AssistantDirs;
+use bosco::BoscoDirs;
 use bosco::persona_host::PersonaHost;
 use bosco::personas::{Persona, definition_file};
 use bosco_engine::Engine;
@@ -20,7 +20,7 @@ mod support;
 
 const HOST_POLICY: &str = "refused by this session's host policy";
 
-fn configure(dirs: &AssistantDirs, base: &str) {
+fn configure(dirs: &BoscoDirs, base: &str) {
     dirs.create().unwrap();
     let models = json!({
         "providers": {"mock": {
@@ -100,7 +100,7 @@ async fn pass(engine_name: &str) {
     let model = support::scripted_model().await;
     let dir = tempfile::tempdir().unwrap();
     let base = dir.path().canonicalize().unwrap();
-    let dirs = AssistantDirs::under(&base.join("assistant")).unwrap();
+    let dirs = BoscoDirs::under(&base.join("bosco")).unwrap();
     configure(&dirs, &model.uri());
     let engine = Engine::open(dirs.engine_db()).unwrap();
     let host = PersonaHost::start_only(&dirs, None, &[Persona::Budget], &engine).unwrap();
@@ -144,7 +144,7 @@ fn rg_on(path: &str) -> bool {
     std::env::split_paths(path).any(|dir| Path::new(&dir).join("rg").is_file())
 }
 
-// Given Budget with a link from its root into the assistant's configuration
+// Given Budget with a link from its root into Bosco's configuration
 // When it greps through the link, over a folder holding the configuration and the configuration
 //   itself, then its own root, with rg on PATH and with only the built-in walker
 // Then the first three are refused by the host policy under either engine, and the root's search

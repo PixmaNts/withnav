@@ -292,7 +292,7 @@ impl Acting {
             .client
             .post(url)
             .header("origin", &self.talk.bosco.address)
-            .header("x-assistant-request", "1")
+            .header("x-bosco-request", "1")
             .header("content-type", "application/json")
             .body(body.to_string());
         let press = tokio::spawn(request.send());
@@ -657,7 +657,7 @@ async fn not_asking_again_covers_one_button_as_it_was() {
         let request = a.talk.bosco.client.delete(url);
         let request = request
             .header("origin", &a.talk.bosco.address)
-            .header("x-assistant-request", "1");
+            .header("x-bosco-request", "1");
         assert_eq!(request.send().await.unwrap().status(), 204);
     });
     assert!(during.1["question"].is_object(), "{during:?}");

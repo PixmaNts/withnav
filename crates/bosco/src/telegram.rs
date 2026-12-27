@@ -66,7 +66,7 @@ use crate::persona_host::{HostCore, PersonaHost};
 use crate::personas::Persona;
 use place::{GENERAL_TOPIC, Said, Target};
 
-/// The opt-in file, in the assistant's configuration directory.
+/// The opt-in file, in Bosco's configuration directory.
 pub const CONFIG_FILE: &str = "telegram.json";
 /// The environment variable `serve` reads the bot token from.
 pub const TOKEN_ENV: &str = "BOSCO_TELEGRAM_BOT_TOKEN";
@@ -94,7 +94,7 @@ const URI_COMPONENT: &AsciiSet = &NON_ALPHANUMERIC
     .remove(b'(')
     .remove(b')');
 
-/// The channel's state, in the assistant's data directory.
+/// The channel's state, in Bosco's data directory.
 const STATE_FILE: &str = "telegram-state.json";
 /// The Bot API.
 const API: &str = "https://api.telegram.org";
@@ -190,7 +190,7 @@ struct RawForum {
     topics: BTreeMap<String, String>,
 }
 
-/// `config/telegram.json`: who the owner is and where they talk to the assistant.
+/// `config/telegram.json`: who the owner is and where they talk to Bosco.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TelegramConfig {
     /// Whether the channel runs; off, the file is kept and Telegram is never contacted.
@@ -1144,7 +1144,7 @@ impl Inner {
 /// Makes the channel of a restored home replay nothing: the messages waiting at the Bot API are
 /// skipped as at a first start, since the source home may have answered them. Nothing to do
 /// without a state.
-pub(crate) fn skip_replayed(dirs: &crate::AssistantDirs) -> Result<(), String> {
+pub(crate) fn skip_replayed(dirs: &crate::BoscoDirs) -> Result<(), String> {
     let path = dirs.data_dir.join(STATE_FILE);
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
@@ -1261,8 +1261,8 @@ pub(crate) mod tests {
             ("https://bosco.example/", "https://bosco.example"),
             ("https://bosco.example", "https://bosco.example"),
             (
-                "http://127.0.0.1:8711/assistant/",
-                "http://127.0.0.1:8711/assistant",
+                "http://127.0.0.1:8711/bosco/",
+                "http://127.0.0.1:8711/bosco",
             ),
         ] {
             let config = written(&format!(

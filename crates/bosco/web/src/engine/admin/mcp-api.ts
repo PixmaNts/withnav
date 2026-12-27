@@ -25,7 +25,7 @@ export class McpError extends Error {
 export async function mcpRequest(method = "GET", id?: string, body?: object): Promise<McpState> {
   const response = await fetch(`/api/v1/admin/mcp${id === undefined ? "" : `/${encodeURIComponent(id)}`}`, {
     method, credentials: "same-origin",
-    ...(body && { headers: { "content-type": "application/json", "x-assistant-request": "1" }, body: JSON.stringify(body) }),
+    ...(body && { headers: { "content-type": "application/json", "x-bosco-request": "1" }, body: JSON.stringify(body) }),
   })
   if (response.ok) return response.json()
   const problem = await response.json().catch(() => null)
@@ -39,7 +39,7 @@ export type McpTested = { ok: true; tools: McpTool[] } | { ok: false; problem: s
 export async function testMcp(server: { url: string; headers: Record<string, string> }): Promise<McpTested> {
   const response = await fetch("/api/v1/admin/mcp-test", {
     method: "POST", credentials: "same-origin",
-    headers: { "content-type": "application/json", "x-assistant-request": "1" }, body: JSON.stringify(server),
+    headers: { "content-type": "application/json", "x-bosco-request": "1" }, body: JSON.stringify(server),
   })
   if (response.ok) return response.json()
   const problem = await response.json().catch(() => null)

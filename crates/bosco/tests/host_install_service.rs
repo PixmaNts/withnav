@@ -96,7 +96,7 @@ fn pointer_binary(home: &Path) -> String {
 fn install_service_writes_the_unit_and_the_private_env_template() {
     let root = tempfile::tempdir().unwrap();
     let config_home = xdg_root(&root, "xdg");
-    let home = home_with_provider(root.path(), "assistant-home");
+    let home = home_with_provider(root.path(), "bosco-home");
     let home_abs = std::path::absolute(&home).unwrap();
 
     let output = install(&home, &config_home, &[]);
@@ -186,7 +186,7 @@ fn install_service_loads_only_existing_credential_files() {
         0o600,
     );
     write_file(&credentials.join("unrelated.cred"), b"sealed", 0o600);
-    let home = home_with_provider(root.path(), "assistant-home");
+    let home = home_with_provider(root.path(), "bosco-home");
 
     let output = install(&home, &config_home, &[]);
     assert!(
@@ -228,7 +228,7 @@ fn install_service_prints_a_sealing_command_per_missing_credential() {
     let config_home = xdg_root(&root, "xdg");
     let credentials = config_home.join("bosco/credentials");
     write_file(&credentials.join("host-token.cred"), b"sealed", 0o600);
-    let home = home_with_provider(root.path(), "assistant-home");
+    let home = home_with_provider(root.path(), "bosco-home");
 
     let output = install(&home, &config_home, &[]);
     assert!(
@@ -280,7 +280,7 @@ fn install_service_warns_about_uncommented_env_lines_without_printing_values() {
         format!("# BOSCO_TELEGRAM_BOT_TOKEN=\nBOSCO_TOKEN={VALUE}\n").as_bytes(),
         0o600,
     );
-    let home = home_with_provider(root.path(), "assistant-home");
+    let home = home_with_provider(root.path(), "bosco-home");
 
     let output = install(&home, &config_home, &[]);
     assert!(
@@ -310,7 +310,7 @@ fn install_service_leaves_an_existing_env_file_untouched() {
     let config_home = xdg_root(&root, "xdg");
     let env_path = config_home.join("bosco/env");
     write_file(&env_path, b"BOSCO_TOKEN=already-set\n", 0o640);
-    let home = home_with_provider(root.path(), "assistant-home");
+    let home = home_with_provider(root.path(), "bosco-home");
 
     let output = install(&home, &config_home, &[]);
     assert!(
@@ -337,7 +337,7 @@ fn install_service_refuses_an_existing_unit_until_forced() {
     let unit_path = config_home.join("systemd/user/bosco.service");
     let env_path = config_home.join("bosco/env");
     write_file(&unit_path, b"[Unit]\nDescription=old\n", 0o644);
-    let home = home_with_provider(root.path(), "assistant-home");
+    let home = home_with_provider(root.path(), "bosco-home");
     let home_abs = std::path::absolute(&home).unwrap();
 
     let refused = install(&home, &config_home, &[]);
@@ -373,7 +373,7 @@ fn install_service_refuses_an_existing_unit_until_forced() {
 fn install_service_quotes_paths_with_spaces_and_takes_the_listen_address() {
     let root = tempfile::tempdir().unwrap();
     let config_home = xdg_root(&root, "xdg");
-    let home = home_with_provider(root.path(), "my assistant home");
+    let home = home_with_provider(root.path(), "my bosco home");
     let home_abs = std::path::absolute(&home).unwrap();
 
     let output = install(&home, &config_home, &["--listen", "127.0.0.1:9123"]);
@@ -406,7 +406,7 @@ fn install_service_quotes_paths_with_spaces_and_takes_the_listen_address() {
 fn install_service_creates_the_launch_pointer_once_and_keeps_an_existing_one() {
     let root = tempfile::tempdir().unwrap();
     let config_home = xdg_root(&root, "xdg");
-    let home = home_with_provider(root.path(), "assistant-home");
+    let home = home_with_provider(root.path(), "bosco-home");
     let home_abs = std::path::absolute(&home).unwrap();
 
     let output = install(&home, &config_home, &[]);
@@ -461,7 +461,7 @@ fn install_service_creates_the_launch_pointer_once_and_keeps_an_existing_one() {
 fn install_service_refuses_a_launch_pointer_that_is_not_a_symlink() {
     let root = tempfile::tempdir().unwrap();
     let config_home = xdg_root(&root, "xdg");
-    let home = home_with_provider(root.path(), "assistant-home");
+    let home = home_with_provider(root.path(), "bosco-home");
     let home_abs = std::path::absolute(&home).unwrap();
     write_file(&home_abs.join("bin/current"), b"not a link", 0o644);
 
@@ -503,7 +503,7 @@ fn serve_options(config_home: &Path) -> String {
 fn install_service_sets_and_keeps_the_public_address_and_the_trusted_proxies() {
     let root = tempfile::tempdir().unwrap();
     let config_home = xdg_root(&root, "xdg");
-    let home = home_with_provider(root.path(), "assistant-home");
+    let home = home_with_provider(root.path(), "bosco-home");
     let run = |extra: &[&str]| {
         let output = install(&home, &config_home, extra);
         assert!(
@@ -549,7 +549,7 @@ fn install_service_sets_and_keeps_the_public_address_and_the_trusted_proxies() {
 fn install_service_keeps_options_written_by_hand() {
     let root = tempfile::tempdir().unwrap();
     let config_home = xdg_root(&root, "xdg");
-    let home = home_with_provider(root.path(), "assistant-home");
+    let home = home_with_provider(root.path(), "bosco-home");
     let unit = config_home.join("systemd/user/bosco.service");
     for options in [
         "--public-origin=https://bosco.example --trusted-proxy=127.0.0.1",
@@ -581,7 +581,7 @@ fn install_service_keeps_options_written_by_hand() {
 fn install_service_refuses_a_wrong_public_address_or_proxy() {
     let root = tempfile::tempdir().unwrap();
     let config_home = xdg_root(&root, "xdg");
-    let home = home_with_provider(root.path(), "assistant-home");
+    let home = home_with_provider(root.path(), "bosco-home");
     let unit = config_home.join("systemd/user/bosco.service");
     for (option, value) in [
         ("--public-origin", "https://bosco.example/app"),
@@ -633,7 +633,7 @@ fn systemd_says(unit: &Path) -> Option<String> {
 fn reinstall_reads_the_unit_as_systemd_does() {
     let root = tempfile::tempdir().unwrap();
     let config = xdg_root(&root, "xdg");
-    let home = home_with_provider(root.path(), "assistant-home");
+    let home = home_with_provider(root.path(), "bosco-home");
     let unit = config.join("systemd/user/bosco.service");
     let kept = "--listen 100.64.0.10:9000 --public-origin https://site.example --trusted-proxy 127.0.0.1 --trusted-proxy 10.9.0.0/16";
     let plain = "--trusted-proxy 127.0.0.1 --trusted-proxy 10.9.0.0/16";
@@ -693,7 +693,7 @@ fn reinstall_reads_the_unit_as_systemd_does() {
 fn reinstall_refuses_a_unit_it_cannot_read_with_certainty() {
     let root = tempfile::tempdir().unwrap();
     let config = xdg_root(&root, "xdg");
-    let home = home_with_provider(root.path(), "assistant-home");
+    let home = home_with_provider(root.path(), "bosco-home");
     let unit = config.join("systemd/user/bosco.service");
     for line in [
         "ExecStart=/x/bosco serve $OPTIONS",

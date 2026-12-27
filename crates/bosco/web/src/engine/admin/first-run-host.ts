@@ -37,7 +37,7 @@ export const OMNIROUTE = {
   connect_timeout_ms: 5000, request_timeout_ms: 600000, catalog_format: "omniroute", proxy: true, enabled: true, credential: "missing", models: 0,
 }
 
-export const EMPTY: Home = { revision: 1, providers: [], models: [], agents: [], layers: [], default_agent: "assistant", workflow_decision: null }
+export const EMPTY: Home = { revision: 1, providers: [], models: [], agents: [], layers: [], default_agent: "bosco", workflow_decision: null }
 
 export const chatModel = (provider: string, model: string, extra: Raw = {}): Raw => ({
   alias: `${provider}/${model}`, provider, model, api: "chat", supports_tools: true, variants: {}, enabled: true, provider_enabled: true, used_by: [], ...extra,

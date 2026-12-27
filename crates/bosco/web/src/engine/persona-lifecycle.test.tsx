@@ -20,7 +20,7 @@ function viewOf(persona: string, over: Record<string, unknown> = {}) {
   return {
     persona, name: null, file: `/home/o/${persona}.md`, revision: `sha256:${persona}`, description: `Description de ${persona}`, role: `Rôle de ${persona}`, role_note: "",
     model: { configured: "mock/a", assignment: null, default_agent: "mock/a", host_override: null, effective: "mock/a", source: "definition", options: "" },
-    access: "read-only", root: { configured: null, default: `/home/o/.assistant/${persona}`, running: `/home/o/.assistant/${persona}` },
+    access: "read-only", root: { configured: null, default: `/home/o/.bosco/${persona}`, running: `/home/o/.bosco/${persona}` },
     tools: GROUPS.map((g) => {
       const allowed = coordinator || !g.coordinator
       return { id: g.id, whole: coordinator && g.coordinator, whole_allowed: allowed && g.whole_allowed, tools: g.tools.map((name) => ({ name, granted: allowed && name !== "write", available: allowed, ...(allowed ? {} : { reason: `${name} is an engine tool, granted to the Coordinator only` }) })) }
@@ -31,7 +31,7 @@ function viewOf(persona: string, over: Record<string, unknown> = {}) {
 }
 const deletionOf = (persona: string, over: Record<string, unknown> = {}) => ({
   persona, builtin: persona === "shopper", conversations: 3,
-  folder: { path: `/home/o/.assistant/${persona}`, files: 12, bytes: 2_560_000, links: 1 },
+  folder: { path: `/home/o/.bosco/${persona}`, files: 12, bytes: 2_560_000, links: 1 },
   kept: [{ path: "/home/o/projet", code: "elsewhere", detail: "you chose this folder" }], open_tasks: 2, blockers: [], ...over,
 })
 
@@ -240,7 +240,7 @@ describe("Supprimer un persona", () => {
     expect(sent("GET", /deletion$/)).toHaveLength(0)
     const section = await unfold()
     expect(section.textContent).toMatch(/3 conversations/)
-    expect(section.textContent).toMatch(/\/home\/o\/\.assistant\/shopper/)
+    expect(section.textContent).toMatch(/\/home\/o\/\.bosco\/shopper/)
     expect(section.textContent).toMatch(/12 fichiers, 2,6 Mo/)
     expect(section.textContent).toContain("Le persona disparaît aussitôt, et ses données sont effacées.")
     expect(section.textContent).toMatch(/modèle que l’administration lui attribue/)
@@ -253,7 +253,7 @@ describe("Supprimer un persona", () => {
     expect(button).toHaveProperty("disabled", true)
     type(/Tapez shopper pour confirmer/, "shopper", within(section))
     await click(button)
-    expect(sent("POST", /deletion$/).map((c) => c.body)).toEqual([{ confirm: "shopper", folder: "/home/o/.assistant/shopper" }])
+    expect(sent("POST", /deletion$/).map((c) => c.body)).toEqual([{ confirm: "shopper", folder: "/home/o/.bosco/shopper" }])
     await waitFor(() => expect(within(screen.getByRole("navigation", { name: "Personas" })).queryByText("Shopper")).toBeNull())
     expect(screen.getByRole("region", { name: "Changements en attente" }).textContent).toMatch(/shopper.*supprimé, mais sa suppression n’est pas terminée/)
   })

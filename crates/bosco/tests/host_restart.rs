@@ -14,7 +14,7 @@ use serve_support::*;
 const RESTART: &str = "/api/v1/admin/restart";
 
 async fn read(server: &Server, cookie: &str) -> Value {
-    let headers = [("cookie", cookie), ("x-assistant-request", "1")];
+    let headers = [("cookie", cookie), ("x-bosco-request", "1")];
     let response = server.send(Method::GET, RESTART, &headers, None).await;
     assert_eq!(response.status(), StatusCode::OK);
     response.json().await.unwrap()
@@ -46,22 +46,19 @@ async fn the_owner_restarts_bosco_and_it_comes_back_as_the_same_process() {
 
     let owner = [
         ("cookie", cookie.as_str()),
-        ("x-assistant-request", "1"),
+        ("x-bosco-request", "1"),
         ("origin", origin.as_str()),
     ];
     let bearer = format!("Bearer {TOKEN}");
     for headers in [
-        vec![
-            ("authorization", bearer.as_str()),
-            ("x-assistant-request", "1"),
-        ],
+        vec![("authorization", bearer.as_str()), ("x-bosco-request", "1")],
         vec![("cookie", cookie.as_str()), ("origin", origin.as_str())],
         vec![
             ("cookie", cookie.as_str()),
-            ("x-assistant-request", "1"),
+            ("x-bosco-request", "1"),
             ("origin", "http://evil.example"),
         ],
-        vec![("x-assistant-request", "1"), ("origin", origin.as_str())],
+        vec![("x-bosco-request", "1"), ("origin", origin.as_str())],
     ] {
         let body = json!({"when": "now"});
         let refused = server
@@ -89,7 +86,7 @@ async fn the_owner_restarts_bosco_and_it_comes_back_as_the_same_process() {
         let asked = client
             .get(format!("{origin}{RESTART}"))
             .header("cookie", &cookie)
-            .header("x-assistant-request", "1")
+            .header("x-bosco-request", "1")
             .send()
             .await;
         let Ok(response) = asked else { continue };

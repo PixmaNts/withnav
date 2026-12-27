@@ -8,7 +8,7 @@
 //! credential), else the file `$BOSCO_VAULT_KEY_FILE` names, else the user's
 //! `~/.config/bosco/vault.key`; it must be a regular 32-byte file in an owner-only
 //! mode (0400 or 0600: systemd credentials are 0400), owned by the user and outside the
-//! assistant home backups copy. A key file that cannot be read, has other permissions or lives
+//! Bosco home backups copy. A key file that cannot be read, has other permissions or lives
 //! in the home is refused, naming the path and never the bytes.
 //!
 //! A missing or wrong key does not stop the host: [`status`] and [`startup`] report
@@ -26,9 +26,9 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
-use crate::dirs::{APP_NAME, AssistantDirs};
+use crate::dirs::{APP_NAME, BoscoDirs};
 
-/// The vault file name, in the assistant's configuration directory.
+/// The vault file name, in Bosco's configuration directory.
 pub const FILE: &str = "secrets.vault";
 /// The environment variable naming a key file, after the service credential directory.
 pub const KEY_FILE_ENV: &str = "BOSCO_VAULT_KEY_FILE";
@@ -44,8 +44,8 @@ pub const KEY_BYTES: usize = 32;
 const VERSION: u32 = 1;
 const NONCE_LEN: usize = 12;
 const KEY_ID_LEN: usize = 16;
-const CHECK_PLAINTEXT: &[u8] = b"withnav-assistant secrets vault key check v1";
-const CHECK_DOMAIN: &[u8] = b"withnav.assistant.vault.key-check.v1";
+const CHECK_PLAINTEXT: &[u8] = b"bosco secrets vault key check v1";
+const CHECK_DOMAIN: &[u8] = b"withnav.bosco.vault.key-check.v1";
 
 /// Serialises every read-modify-write of the vault.
 static STORE_LOCK: Mutex<()> = Mutex::new(());
@@ -541,7 +541,7 @@ fn key_in_home(path: &Path, config_dir: &Path) -> bool {
 
 fn protected_roots(config_dir: &Path) -> Vec<PathBuf> {
     let mut roots = vec![config_dir.to_path_buf()];
-    let user = AssistantDirs::user().ok();
+    let user = BoscoDirs::user().ok();
     if config_dir.file_name().is_some_and(|name| name == "config")
         && user
             .as_ref()
@@ -868,7 +868,7 @@ pub(crate) fn list_names(config_dir: &Path) -> Result<Vec<(String, String)>, Vau
         .collect())
 }
 
-/// A test helper: installs a random private key in a temporary folder outside the assistant
+/// A test helper: installs a random private key in a temporary folder outside Bosco
 /// home and points `config_dir` at it. The returned guard must be kept alive for the test.
 #[cfg(test)]
 pub(crate) fn install_test_key(config_dir: &Path) -> tempfile::TempDir {

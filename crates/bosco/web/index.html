@@ -15,7 +15,7 @@
       (function () {
         var family = "moss", mode = "system"
         try {
-          var kept = JSON.parse(localStorage.getItem("assistant.theme") || "{}") || {}
+          var kept = JSON.parse(localStorage.getItem("bosco.theme") || "{}") || {}
           if (["moss", "tide", "ayu", "nord"].indexOf(kept.family) >= 0) family = kept.family
           if (["system", "light", "dark"].indexOf(kept.mode) >= 0) mode = kept.mode
         } catch (e) {}

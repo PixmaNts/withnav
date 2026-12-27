@@ -102,7 +102,7 @@ async fn discard(request: Request) {
     let _ = tokio::time::timeout(Duration::from_secs(10), reading).await;
 }
 
-/// The folders outside the assistant's own in which the owner agreed to store attached files,
+/// The folders outside Bosco's own in which the owner agreed to store attached files,
 /// each for one persona's conversation: agreeing to one folder says nothing of the next one the
 /// persona is pointed at. Kept in memory: a restarted host asks again.
 #[derive(Debug, Default)]
@@ -203,7 +203,7 @@ pub(super) async fn read_image(
 #[serde(deny_unknown_fields)]
 pub(super) struct FileUpload {
     name: String,
-    /// The owner agreed, on the page, to write in a folder that is not the assistant's.
+    /// The owner agreed, on the page, to write in a folder that is not Bosco's.
     #[serde(default)]
     outside_confirmed: bool,
 }
@@ -221,7 +221,7 @@ struct AttachedFile {
 ///
 /// `409 files_not_readable` for a persona without the `read` grant, which could never open it.
 /// `409 outside_folder` while the owner has not confirmed, for this conversation, a folder outside
-/// the assistant's own; the diagnostic's message is that folder. `503 uploads_busy` when the host
+/// Bosco's own; the diagnostic's message is that folder. `503 uploads_busy` when the host
 /// already receives as many uploads as it allows.
 pub(super) async fn attach_file(
     State(state): State<HostState>,

@@ -1,4 +1,4 @@
-//! The assistant's host tool gate: every action of a persona's session (a dispatch, a skill
+//! Bosco's host tool gate: every action of a persona's session (a dispatch, a skill
 //! read, a question to the owner, a saved rule) is checked against the persona's grants as they
 //! are at that moment, by their exact wire names. The harness consults the gate under every
 //! decision; the service's tool ceiling still decides what is offered to the model.
@@ -45,7 +45,7 @@ pub trait PersonaGrants: Send + Sync + std::fmt::Debug {
 }
 
 /// Where one persona's file tools may act: its root and the folders no file tool may touch (the
-/// assistant's configuration, definitions and data, WithNav's, earlier assistant folders). Paths
+/// Bosco's configuration, definitions and data, WithNav's, earlier folders). Paths
 /// are resolved once, when the service is composed.
 #[derive(Debug)]
 pub struct Confinement {

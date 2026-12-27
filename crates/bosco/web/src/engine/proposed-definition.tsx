@@ -126,7 +126,7 @@ export const AGENT_FETCH = "Cette étape peut lire n’importe quelle page du we
 
 export const FETCH_RULES = "Activer autorise à lire les sites publics écrits dans la définition, avec ou sans www. et en https, redirections comprises entre eux. Tout autre site, ou un site calculé à partir d’une donnée, demande une règle écrite. Une adresse de votre réseau ou de cette machine n’est lue que si une règle écrite nomme exactement cet hôte. Une règle qui refuse ou qui demande l’emporte."
 
-/** What `fetch` hands over here for a page: the assistant's program holds no HTML converter. */
+/** What `fetch` hands over here for a page: Bosco's program holds no HTML converter. */
 export const FETCH_LIMITS = "Une page HTML arrive en Markdown, ou en texte simple après une note si elle est trop grosse ou mal formée. Un fichier texte ou JSON arrive tel quel."
 
 /**

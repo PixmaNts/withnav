@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 
 /**
- * Travail and Aujourd'hui on the engine host. A fake host keeps the board and answers as the assistant does
+ * Travail and Aujourd'hui on the engine host. A fake host keeps the board and answers as Bosco does
  * (crates/bosco/API.md): POST /api/v1/tasks 201, GET /api/v1/tasks/{id} with its revision, PATCH with If-Match
  * (412 task_changed, 409 transition_refused, 422 invalid), POST .../done. Every request is recorded.
  */
@@ -295,7 +295,7 @@ describe("Travail", () => {
     await settle()
     const post = writes()[0]
     expect(post.path).toBe("/api/v1/tasks")
-    expect(post.headers["x-assistant-request"]).toBe("1")
+    expect(post.headers["x-bosco-request"]).toBe("1")
     expect(JSON.parse(post.body!)).toEqual({ title: "Relancer le plombier", category: "maison", assignee: "persona:ops" })
     expect(location.hash).toBe("#taches/t-new")
     expect(await screen.findByRole("heading", { level: 1, name: "Relancer le plombier" })).toBeTruthy()
@@ -331,7 +331,7 @@ describe("Travail", () => {
     fireEvent.click(within(form).getByRole("button", { name: "Enregistrer" }))
     await settle()
     const patch = writes()[0]
-    expect([patch.method, patch.path, patch.headers["if-match"], patch.headers["x-assistant-request"]]).toEqual(["PATCH", "/api/v1/tasks/t-mine", '"3"', "1"])
+    expect([patch.method, patch.path, patch.headers["if-match"], patch.headers["x-bosco-request"]]).toEqual(["PATCH", "/api/v1/tasks/t-mine", '"3"', "1"])
     // The due date, category and description were left alone: not sent.
     expect(JSON.parse(patch.body!)).toEqual({ title: "Payer la cantine de décembre", assignee: "persona:budget" })
     expect(screen.getByRole("status").textContent).toBe("Enregistré : titre, destinataire.")
@@ -397,7 +397,7 @@ describe("Travail", () => {
 
   it("closes an incident assigned to the owner, and leaves a persona's as it is", async () => {
     const tasks = host()
-    tasks.push(t("i-mine", { title: "Assistant restauré", kind: "incident", creator: { kind: "effect_recovery" }, revision: 4 }),
+    tasks.push(t("i-mine", { title: "Bosco restauré", kind: "incident", creator: { kind: "effect_recovery" }, revision: 4 }),
       t("i-coord", { title: "Effect outcome unknown", kind: "incident", assignee: { kind: "persona", id: "coordinator" }, creator: { kind: "effect_recovery" } }))
     await open("taches/i-mine")
     const finish = await screen.findByRole("button", { name: "Terminer" })
@@ -407,7 +407,7 @@ describe("Travail", () => {
     expect(writes()).toHaveLength(1)
     expect(writes()[0]).toMatchObject({ method: "POST", path: "/api/v1/tasks/i-mine/done", body: null })
     expect(writes()[0].headers["if-match"]).toBe('"4"')
-    expect(screen.getByRole("status").textContent).toBe("« Assistant restauré » : terminée.")
+    expect(screen.getByRole("status").textContent).toBe("« Bosco restauré » : terminée.")
     expect(screen.queryByRole("button", { name: /Terminer|Rouvrir/ })).toBeNull()
     await go("taches/i-coord")
     expect(await screen.findByText(/Incident ne se modifie pas d’ici/)).toBeTruthy()
@@ -416,7 +416,7 @@ describe("Travail", () => {
 
   it("says so when an incident changed before it was closed", async () => {
     const tasks = host()
-    tasks.push(t("i-mine", { title: "Assistant restauré", kind: "incident", revision: 4 }))
+    tasks.push(t("i-mine", { title: "Bosco restauré", kind: "incident", revision: 4 }))
     await open("taches/i-mine")
     const finish = await screen.findByRole("button", { name: "Terminer" })
     tasks.at(-1)!.revision = 5
@@ -427,7 +427,7 @@ describe("Travail", () => {
 
   it("says the outcome is unknown when the answer to closing an incident is lost", async () => {
     const tasks = host((c) => { if (c.path.endsWith("/done")) throw new TypeError("connection lost"); return undefined })
-    tasks.push(t("i-mine", { title: "Assistant restauré", kind: "incident" }))
+    tasks.push(t("i-mine", { title: "Bosco restauré", kind: "incident" }))
     await open("taches/i-mine")
     fireEvent.click(await screen.findByRole("button", { name: "Terminer" }))
     await settle()
@@ -833,7 +833,7 @@ describe("Explicit task launch", () => {
     act(() => { fireEvent.click(button); fireEvent.click(button) })
     await settle()
     expect(startCalls()).toHaveLength(1)
-    expect(startCalls()[0]).toMatchObject({ method: "POST", path: "/api/v1/tasks/startable/start", body: null, headers: { "if-match": '"7"', "x-assistant-request": "1" } })
+    expect(startCalls()[0]).toMatchObject({ method: "POST", path: "/api/v1/tasks/startable/start", body: null, headers: { "if-match": '"7"', "x-bosco-request": "1" } })
     expect(columnCards("running")).toContain(task.id)
     expect(within(card(task.id)).queryByRole("button", { name: /^Lancer|^Déplacer/ })).toBeNull()
     Object.assign(task, { revision: 9, state: "blocked", block_reason: "Une autorisation est nécessaire.", evidence: ["conversation:budget/01ARZ3NDEKTSV4RRFFQ69G5FAV"] })
@@ -927,7 +927,7 @@ describe("Explicit task launch", () => {
       ["POST", "/api/v1/tasks/t-mine/relaunch", null, '"5"'],
     ])
     expect(relaunchCalls()).toHaveLength(1)
-    expect(relaunchCalls()[0]).toMatchObject({ headers: { "x-assistant-request": "1" } })
+    expect(relaunchCalls()[0]).toMatchObject({ headers: { "x-bosco-request": "1" } })
     expect(startCalls()).toHaveLength(0)
     expect(task.state).toBe("running")
     expect(task.revision).toBe(6)
@@ -1187,7 +1187,7 @@ describe("Travail, task stop", () => {
     expect(screen.queryByText("Annulée", { exact: true })).toBeNull()
     expect(stopButton()).toBeNull()
     expect(stopCalls()).toEqual([{ method: "POST", path: `${path}/stop`, body: null,
-      headers: { "if-match": '"8"', "x-assistant-request": "1" } }])
+      headers: { "if-match": '"8"', "x-bosco-request": "1" } }])
     fireEvent.click(screen.getByRole("button", { name: "Relire la tâche" }))
     await settle()
     expect(stopButton()).toBeNull()

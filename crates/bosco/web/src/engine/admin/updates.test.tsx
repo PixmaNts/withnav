@@ -151,7 +151,7 @@ describe("the updates screen", () => {
     await screen.findByText("Installation de 0.2.0")
     const install = calls.find((call) => call.method === "POST")!
     expect(install.body).toEqual({ version: "0.2.0" })
-    expect(install.headers["x-assistant-request"]).toBe("1")
+    expect(install.headers["x-bosco-request"]).toBe("1")
     expect(document.querySelector("[data-step=download]")?.getAttribute("data-state")).toBe("run")
 
     status = { step: "restart", version: "0.2.0", from: "0.1.0" }
@@ -172,14 +172,14 @@ describe("the updates screen", () => {
       step: "failed", version: "0.2.0", from: "0.1.0", failed_step: "health",
       reason: "the new release did not answer its health check within 60 s",
       restored: { pointer: true, previous_running: true },
-      pointer: "/opt/assistant/0.1.0",
+      pointer: "/opt/bosco/0.1.0",
     }
     serve((call) => (call.path === "/api/v1/admin/update" ? { status: 200, body: OFFER } : call.path === "/api/v1/admin/update/status" ? { status: 200, body: failed } : undefined))
     render(<UpdatesScreen onSignedOut={signedOut} notify={notify} />)
     const banner = await waitFor(() => { const found = document.querySelector("[data-section=update-failed]"); expect(found).toBeTruthy(); return found as HTMLElement })
     expect(banner.textContent).toContain("La mise à jour vers 0.2.0 a échoué à l’étape « contrôle de santé ».")
     expect(banner.textContent).toContain("the new release did not answer its health check within 60 s")
-    expect(banner.textContent).toContain("le lien bin/current pointe de nouveau sur /opt/assistant/0.1.0")
+    expect(banner.textContent).toContain("le lien bin/current pointe de nouveau sur /opt/bosco/0.1.0")
     expect(banner.textContent).toContain("0.1.0 répond de nouveau.")
   })
 

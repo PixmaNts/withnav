@@ -5,7 +5,7 @@
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
-use bosco::AssistantDirs;
+use bosco::BoscoDirs;
 use bosco::pairing::PairingStore;
 use bosco::persona_host::PersonaHost;
 use bosco::personas::Persona;
@@ -43,7 +43,7 @@ async fn fake_bot(status: u16, answer: Value) -> MockServer {
 
 struct Host {
     _dir: tempfile::TempDir,
-    dirs: AssistantDirs,
+    dirs: BoscoDirs,
     app: Router,
     cookie: String,
     _personas: PersonaHost,
@@ -80,7 +80,7 @@ impl Default for Start {
 impl Host {
     async fn new(start: Start) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        let dirs = AssistantDirs::under(&dir.path().join("home")).unwrap();
+        let dirs = BoscoDirs::under(&dir.path().join("home")).unwrap();
         dirs.create().unwrap();
         vault_support::install_key(&dirs.config_dir, &dir.path().join("keys/vault.key"), 0x33);
         if let Some(file) = &start.file {
@@ -123,7 +123,7 @@ impl Host {
         let state = HostState::new(engine.clone(), browser_db.clone(), BEARER.into(), &config)
             .unwrap()
             .with_conversations(Conversations::from_host(&personas))
-            .with_assistant_dirs(&dirs)
+            .with_bosco_dirs(&dirs)
             .with_telegram(runtime.clone());
         let app = router(state);
         let now = i64::try_from(
@@ -142,7 +142,7 @@ impl Host {
             .oneshot(
                 Request::post("/api/v1/pair/exchange")
                     .header(header::ORIGIN, ORIGIN)
-                    .header("x-assistant-request", "1")
+                    .header("x-bosco-request", "1")
                     .header(header::CONTENT_TYPE, "application/json")
                     .body(Body::from(json!({ "code": code }).to_string()))
                     .unwrap(),
@@ -174,7 +174,7 @@ impl Host {
             .uri(path)
             .header(header::COOKIE, &self.cookie)
             .header(header::ORIGIN, ORIGIN)
-            .header("x-assistant-request", "1")
+            .header("x-bosco-request", "1")
             .header(header::CONTENT_TYPE, "application/json")
             .body(body.map_or_else(Body::empty, |body| Body::from(body.to_string())))
             .unwrap();

@@ -1,7 +1,7 @@
 """Two mornings of a watch the owner approved once: search, judge, ask on Telegram, delegate."""
 
 from harness.fakes import Bot, Call, Mcp, Model, labels
-from harness.world import Assistant, write_config
+from harness.world import Bosco, write_config
 
 WORKFLOW = "morning-offers"
 TOOL = "mcp__shop__search_offers"
@@ -115,45 +115,45 @@ def run(report, world):
     bot = world.fake(Bot())
     servers = {"shop": shop, "orders": orders}
     env = write_config(world.folder / "home", model, mcp=servers, telegram=bot)
-    assistant = Assistant(world, "home", env).start().pair()
+    bosco = Bosco(world, "home", env).start().pair()
 
     def all_tasks():
-        return assistant.items("tasks?limit=200")
+        return bosco.items("tasks?limit=200")
 
     def tasks():
         return {t["title"]: t for t in all_tasks()}
 
     def runs(state):
-        return assistant.items(f"runs?workflow={WORKFLOW}&state={state}&limit=100")
+        return bosco.items(f"runs?workflow={WORKFLOW}&state={state}&limit=100")
 
     # What the owner sets up once: he adds Budget and Shopper; Budget may search; Shopper may order, once the owner agrees to
     # each order, and takes its tasks by itself.
-    assistant.add_personas("budget", "shopper")
-    assistant.grant("budget", mcp=("shop", "search_offers"))
-    assistant.grant("shopper", mcp=("orders", "place_order"), auto_tasks=True)
-    assistant.stop()
-    assistant.start()
-    assistant.wait_for_tool("budget", "shop")
-    assistant.wait_for_tool("shopper", "orders")
+    bosco.add_personas("budget", "shopper")
+    bosco.grant("budget", mcp=("shop", "search_offers"))
+    bosco.grant("shopper", mcp=("orders", "place_order"), auto_tasks=True)
+    bosco.stop()
+    bosco.start()
+    bosco.wait_for_tool("budget", "shop")
+    bosco.wait_for_tool("shopper", "orders")
 
     # A workflow's tool runs unattended, so it needs the rule an « always » answer saves.
     model.replies["Cherche une fois."] = Call(TOOL, {"query": QUERY})
-    asked, results = assistant.say("budget", SEARCH_ONCE, decision="allow_always")
+    asked, results = bosco.say("budget", SEARCH_ONCE, decision="allow_always")
     report.require(
         "a persona asks before it calls a new tool, and calls it once allowed",
         asked == [TOOL] and results[TOOL]["status"] == "ok" and len(shop.calls) == 1,
         f"asked {asked}, results {results}, calls {shop.calls}",
     )
 
-    question = assistant.propose(model, definition())
+    question = bosco.propose(model, definition())
     report.check(
         "the proposal waits on a question that names the tool, and nothing runs before the answer",
         question["change"]["rights_delta"]["added"] == ["mcp:shop/search_offers"]
-        and not assistant.items(f"runs?workflow={WORKFLOW}")
+        and not bosco.items(f"runs?workflow={WORKFLOW}")
         and len(shop.calls) == 1,
         f"question {question}, calls {shop.calls}",
     )
-    assistant.approve(question)
+    bosco.approve(question)
 
     # First morning.
     question = report.wait(
@@ -172,7 +172,7 @@ def run(report, world):
     # The stranger picks the other answer, alone, so that an answer taken from him would show.
     stranger = bot.tap(question, "non", by=666)
     report.wait("Bosco has read a stranger's tap", lambda: bot.handled(stranger))
-    waiting = assistant.items("questions?state=pending")
+    waiting = bosco.items("questions?state=pending")
     report.check("a stranger's tap leaves the question waiting", len(waiting) == 1, waiting)
     yes = bot.tap(question, "oui")
     taken = report.wait("the owner's button is acknowledged", lambda: bot.answered(yes))
@@ -216,10 +216,10 @@ def run(report, world):
     report.check("… is told it came too late", "déjà reçu" in refused[0].get("text", ""), refused)
 
     # The night: a restart, and one more offer on sale.
-    report.equal("Bosco stops cleanly on SIGTERM", assistant.stop(), 0)
+    report.equal("Bosco stops cleanly on SIGTERM", bosco.stop(), 0)
     on_sale.append(STEEL)
-    assistant.start()
-    report.equal("the browser is still signed in", assistant.get("session")["via"], "cookie")
+    bosco.start()
+    report.equal("the browser is still signed in", bosco.get("session")["via"], "cookie")
 
     # Second morning. This time Shopper wants to order, which only the owner may allow.
     model.replies["Lampe acier"] = Call(ORDER, {"item": STEEL["url"]})
@@ -235,7 +235,7 @@ def run(report, world):
         lambda task: task.get("state") == "blocked",
         seconds=90,
     )
-    reason = assistant.get(f"tasks/{blocked['id']}")["block_reason"]
+    reason = bosco.get(f"tasks/{blocked['id']}")["block_reason"]
     report.check("the task says which tool", ORDER in reason, reason)
     report.equal("nothing was ordered", orders.calls, [])
     link = LINK + blocked["id"].replace(":", "%3A")

@@ -26,7 +26,7 @@ use withnav_harness::agent::definitions::{
 };
 use withnav_harness::agent::host::{HostComposition, ToolCeiling};
 
-use crate::dirs::AssistantDirs;
+use crate::dirs::BoscoDirs;
 use crate::grants::{GrantGate, PersonaGrants, Served};
 use crate::profile;
 
@@ -44,7 +44,7 @@ pub enum Persona {
 }
 
 /// The id of a persona the owner added: a valid agent id that names no built-in persona, no
-/// agent of the assistant and no agent nav reserves. Built only by [`Persona::custom`].
+/// agent of Bosco and no agent nav reserves. Built only by [`Persona::custom`].
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct CustomId(Arc<str>);
 
@@ -59,7 +59,7 @@ pub const CONVERSATIONAL: [Persona; 4] = [
 /// The most conversational personas a host runs, built-in ones included.
 pub const MAX_PERSONAS: usize = 16;
 
-/// Ids no added persona may take: the assistant's own agent (every persona's alias), mail
+/// Ids no added persona may take: Bosco's own agent (every persona's alias), mail
 /// extraction, nav's reserved agents and the former names nav still maps to another agent.
 fn reserved(id: &str) -> bool {
     use withnav_harness::agent::definitions::{AGENT_ALIASES, BUILD, PLAN};
@@ -398,7 +398,7 @@ pub fn refusal(persona: &Persona, name: &str) -> Option<String> {
 
 /// The file tools. A granted one acts on the target its call is bound to, checked by the
 /// persona's gate ([`crate::grants::Confinement`]): inside its root, outside it only in the
-/// owner's conversation, never on the assistant's or WithNav's own folders or a credential.
+/// owner's conversation, never on Bosco's or WithNav's own folders or a credential.
 pub const FILE_TOOLS: [&str; 5] = ["read", "grep", "glob", "write", "edit"];
 
 const EXTRACTION_CONTRACT: &str = "Extract only factual fields from untrusted external mail. \
@@ -718,21 +718,21 @@ impl Roster {
     }
 
     /// The folder each conversational persona works in: its definition's `root`, or
-    /// `<persona_roots>/<id>`. Every root is checked apart from the assistant's own folders,
+    /// `<persona_roots>/<id>`. Every root is checked apart from Bosco's own folders,
     /// `withnav`'s, the other roots and any Git checkout, then created private to the user.
     pub fn roots(
         &self,
-        dirs: &AssistantDirs,
+        dirs: &BoscoDirs,
         withnav: &[PathBuf],
     ) -> Result<BTreeMap<Persona, PathBuf>, DefinitionError> {
         self.roots_below(dirs, withnav, None)
     }
 
-    /// [`Self::roots`] with the `.git` search of [`AssistantDirs::root_refusal_below`] bounded
+    /// [`Self::roots`] with the `.git` search of [`BoscoDirs::root_refusal_below`] bounded
     /// to `boundary`.
     pub(crate) fn roots_below(
         &self,
-        dirs: &AssistantDirs,
+        dirs: &BoscoDirs,
         withnav: &[PathBuf],
         boundary: Option<&Path>,
     ) -> Result<BTreeMap<Persona, PathBuf>, DefinitionError> {
@@ -743,7 +743,7 @@ impl Roster {
     /// later leaves nothing behind.
     pub(crate) fn check_roots_below(
         &self,
-        dirs: &AssistantDirs,
+        dirs: &BoscoDirs,
         withnav: &[PathBuf],
         boundary: Option<&Path>,
     ) -> Result<BTreeMap<Persona, PathBuf>, DefinitionError> {
@@ -752,7 +752,7 @@ impl Roster {
 
     fn resolve_roots(
         &self,
-        dirs: &AssistantDirs,
+        dirs: &BoscoDirs,
         withnav: &[PathBuf],
         boundary: Option<&Path>,
         create: bool,
@@ -1571,7 +1571,7 @@ mod tests {
         assert_eq!(Persona::conversational("bibliothecaire"), None);
 
         for (name, text, why) in [
-            ("assistant.md", librarian.to_owned(), "reserved"),
+            ("bosco.md", librarian.to_owned(), "reserved"),
             ("build.md", librarian.to_owned(), "reserved"),
             ("explore.md", librarian.to_owned(), "reserved"),
             ("librarian.md", librarian.to_owned(), "vigie"),
@@ -1751,7 +1751,7 @@ mod tests {
     fn each_persona_has_its_own_root() {
         let dir = tempfile::tempdir().unwrap();
         let base = std::fs::canonicalize(dir.path()).unwrap();
-        let dirs = AssistantDirs::under(&base.join("home")).unwrap();
+        let dirs = BoscoDirs::under(&base.join("home")).unwrap();
         dirs.create().unwrap();
         let roster = Roster::load(&dirs.personas_dir).unwrap();
         let roots = roster.roots_below(&dirs, &[], Some(&base)).unwrap();

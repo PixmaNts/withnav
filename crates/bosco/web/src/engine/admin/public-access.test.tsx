@@ -26,7 +26,7 @@ async function open(state: Partial<State> = {}, origin = HERE, answer: (put: Put
   vi.stubGlobal("fetch", vi.fn(async (path: string, init?: RequestInit) => {
     expect(path).toBe("/api/v1/admin/public-access")
     if (init?.method !== "PUT") return json(200, { ...NONE, ...state })
-    expect((init.headers as Record<string, string>)["x-assistant-request"]).toBe("1")
+    expect((init.headers as Record<string, string>)["x-bosco-request"]).toBe("1")
     const put = JSON.parse(String(init.body)) as Put
     puts.push(put)
     return answer(put)

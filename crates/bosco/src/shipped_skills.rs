@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use crate::dirs::AssistantDirs;
+use crate::dirs::BoscoDirs;
 use crate::host::HostError;
 use crate::persona_host::persona_config;
 use crate::personas::{Persona, Roster};
@@ -78,7 +78,7 @@ fn shipped_skills(
 }
 
 /// `<personas_dir>/<id>/.agents/skills`: the only skill folder `persona`'s sessions read.
-fn skill_folder(dirs: &AssistantDirs, persona: &Persona) -> PathBuf {
+fn skill_folder(dirs: &BoscoDirs, persona: &Persona) -> PathBuf {
     dirs.personas_dir
         .join(persona.id())
         .join(".agents")
@@ -89,7 +89,7 @@ fn skill_folder(dirs: &AssistantDirs, persona: &Persona) -> PathBuf {
 /// other shipped skill it held (only the shipped file: a folder holding anything else stays,
 /// and the start then refuses it).
 fn sync_skills(
-    dirs: &AssistantDirs,
+    dirs: &BoscoDirs,
     persona: &Persona,
     definition: Option<&crate::personas::Definition>,
 ) -> Result<(), HostError> {
@@ -123,7 +123,7 @@ fn sync_skills(
 /// [`sync_skills`] for a persona whose definition was saved, and the validation of what it now
 /// ships, so its next sessions load them: the shell's skills come and go with its `bash` grant.
 pub(crate) fn resync_skills(
-    dirs: &AssistantDirs,
+    dirs: &BoscoDirs,
     persona: &Persona,
     definition: &crate::personas::Definition,
     root: &std::path::Path,
@@ -146,7 +146,7 @@ pub(crate) fn resync_skills(
 /// or in a persona's skill folder) refuses the start rather than offering a persona
 /// instructions nobody vetted.
 pub(crate) fn install_skills(
-    dirs: &AssistantDirs,
+    dirs: &BoscoDirs,
     roster: &Roster,
     roots: &BTreeMap<Persona, PathBuf>,
 ) -> Result<(), HostError> {
@@ -210,7 +210,7 @@ fn shipped_digest(text: &str) -> String {
 /// A validation of the same content the owner revoked stays revoked: the persona is then
 /// refused the skill rather than re-approved behind the owner's back.
 fn validate_skills(
-    dirs: &AssistantDirs,
+    dirs: &BoscoDirs,
     found: &withnav_harness::agent::skills::Skills,
     shipped: &[(&str, &str)],
 ) -> Result<(), HostError> {
@@ -258,7 +258,7 @@ pub(crate) mod tests {
     use crate::personas::CONVERSATIONAL;
 
     pub(crate) fn validations(
-        dirs: &AssistantDirs,
+        dirs: &BoscoDirs,
     ) -> Vec<withnav_harness::permission::validation::Validation> {
         withnav_harness::permission::store::PermissionStore::open(&dirs.data_dir)
             .unwrap()
@@ -469,7 +469,7 @@ pub(crate) mod tests {
             "config/personas/ops/.agents/skills/rogue",
         ] {
             let (root, dirs, engine) = home();
-            let dir = root.path().join("assistant").join(place);
+            let dir = root.path().join("bosco").join(place);
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(dir.join("SKILL.md"), skill).unwrap();
             let Err(HostError::Skills(why)) =

@@ -36,10 +36,10 @@ const model = (alias: string, api: string, used_by: string[] = []) => ({
 const STATE = {
   revision: 7,
   providers: [{ id: "gateway", label: "Passerelle", base_url: "https://g.example/v1", header_names: [], connect_timeout_ms: 5000, request_timeout_ms: 600000, enabled: true, credential: "stored", models: 2 }],
-  models: [model(CHAT, "chat", ["agents.assistant"]), model(SPARE, "chat")],
-  agents: [{ role: "assistant", model: CHAT }],
+  models: [model(CHAT, "chat", ["agents.bosco"]), model(SPARE, "chat")],
+  agents: [{ role: "bosco", model: CHAT }],
   layers: [] as { role: string; model: string }[],
-  default_agent: "assistant",
+  default_agent: "bosco",
   workflow_decision: null as string | null,
   workflow_decision_default: DEFAULT,
   files_in_sync: true,
@@ -91,7 +91,7 @@ describe("declaring a decision model from Rôles", () => {
     expect(catalogue.body.catalogue.models.find((m: any) => m.model === "spare")).toMatchObject({ api: "systemone", enabled: true })
     expect(assignments.body.revision).toBe(8)
     expect(assignments.body.assignments.layers).toEqual({ instinct: { model: SPARE } })
-    expect(assignments.body.assignments.agents).toEqual({ assistant: { model: CHAT } })
+    expect(assignments.body.assignments.agents).toEqual({ bosco: { model: CHAT } })
     await waitFor(() => expect(toast()).toContain(`Enregistré : ${SPARE} est déclaré et affecté`))
   })
 

@@ -1,6 +1,6 @@
-"""Loopback stand-ins for what the assistant talks to: the Bot API, a model provider, an MCP server.
+"""Loopback stand-ins for what Bosco talks to: the Bot API, a model provider, an MCP server.
 
-Each keeps what it received, so that a journey asserts on what left the assistant. A request a
+Each keeps what it received, so that a journey asserts on what left Bosco. A request a
 fake did not expect is an entry of its `errors`, which every journey checks at its end.
 """
 
@@ -38,7 +38,7 @@ class Fake:
                     self.end_headers()
                     self.wfile.write(answer)
                 except OSError:
-                    pass  # The assistant hung up, as it does when it stops.
+                    pass  # Bosco hung up, as it does when it stops.
 
         self.server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         self.server.daemon_threads = True
@@ -63,7 +63,7 @@ class Bot(Fake):
 
     `getUpdates` filters by offset as Telegram does, with one difference on purpose: an update
     already confirmed is kept and served again to whoever asks from an older offset, so an
-    assistant that forgot where it was is caught handling it twice.
+    bosco that forgot where it was is caught handling it twice.
     """
 
     TOKEN = "123456:acceptance-bot"
@@ -135,7 +135,7 @@ class Bot(Fake):
         return callback["id"]
 
     def handled(self, callback_id):
-        """Whether the assistant asked for what comes after this tap, so is done with it."""
+        """Whether Bosco asked for what comes after this tap, so is done with it."""
         after = int(callback_id.removeprefix("tap-")) + 1
         with self.changed:
             return any(offset is not None and offset >= after for offset in self.polls)

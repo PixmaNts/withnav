@@ -6,7 +6,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use bosco::AssistantDirs;
+use bosco::BoscoDirs;
 use bosco::admin::HostAdmin;
 use bosco::personas::Roster;
 use bosco_engine::{AdminWrite, Engine};
@@ -46,18 +46,18 @@ fn catalogue() -> Value {
 
 fn assignments() -> Value {
     json!({
-        "agents": {"assistant": {"model": "omniroute/combo/deepseek-v4-flash", "variant": "high"}},
+        "agents": {"bosco": {"model": "omniroute/combo/deepseek-v4-flash", "variant": "high"}},
         "layers": {"instinct": {"model": "omniroute/openrouter/typesafe/jev-1.14"}},
-        "default_agent": "assistant",
+        "default_agent": "bosco",
         "tui": {"theme": "dark"},
         "permissions": {"review": "on"}
     })
 }
 
 /// A home holding those files, with the engine and its administration environment open.
-fn home() -> (tempfile::TempDir, AssistantDirs, Engine) {
+fn home() -> (tempfile::TempDir, BoscoDirs, Engine) {
     let root = tempfile::tempdir().unwrap();
-    let dirs = AssistantDirs::under(root.path()).unwrap();
+    let dirs = BoscoDirs::under(root.path()).unwrap();
     dirs.create().unwrap();
     std::fs::write(
         dirs.models_path(),
@@ -147,7 +147,7 @@ async fn a_working_catalogue_is_saved_and_written_back_unchanged() {
     let settings = written(dirs.config_dir.join("config.json"));
     assert_eq!(settings["tui"]["theme"], json!("dark"));
     assert_eq!(settings["permissions"]["review"], json!("on"));
-    assert_eq!(settings["agents"]["assistant"]["variant"], json!("high"));
+    assert_eq!(settings["agents"]["bosco"]["variant"], json!("high"));
 }
 
 // Given a saved catalogue

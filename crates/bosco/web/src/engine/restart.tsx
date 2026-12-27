@@ -10,7 +10,7 @@ type State = { instance: string; available: boolean; why?: string; detail?: stri
 async function call(method: "GET" | "POST" | "DELETE", body?: object): Promise<State> {
   const response = await fetch("/api/v1/admin/restart", {
     method, credentials: "same-origin",
-    headers: { accept: "application/json", "x-assistant-request": "1", ...(body ? { "content-type": "application/json" } : {}) },
+    headers: { accept: "application/json", "x-bosco-request": "1", ...(body ? { "content-type": "application/json" } : {}) },
     body: body ? JSON.stringify(body) : undefined,
   })
   if (!response.ok) throw new Error(String(response.status))

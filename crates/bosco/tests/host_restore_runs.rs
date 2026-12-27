@@ -11,7 +11,7 @@ use std::time::{Duration, SystemTime};
 #[path = "support/eventually.rs"]
 mod eventually;
 
-use bosco::AssistantDirs;
+use bosco::BoscoDirs;
 use bosco::persona_host::PersonaHost;
 use bosco::restored;
 use bosco_api::web::{RunQuery, RunQuestionQuery, TaskItem, TaskQuery};
@@ -104,7 +104,7 @@ fn workflow(id: &str, subscribe: Value, steps: Value) -> Value {
 }
 
 fn open(home: &Path, clock: &Arc<HandClock>, outside: &Arc<Outside>) -> Engine {
-    let dirs = AssistantDirs::under(home).unwrap();
+    let dirs = BoscoDirs::under(home).unwrap();
     dirs.create().unwrap();
     let engine = Engine::open_with_clock(dirs.engine_db(), clock.clone()).unwrap();
     engine.set_personas(["budget"]);
@@ -311,7 +311,7 @@ fn restore(root: &Path) -> String {
 
 /// What `serve` does with a home before it starts anything.
 async fn settle(home: &Path, engine: &Engine) {
-    let dirs = AssistantDirs::under(home).unwrap();
+    let dirs = BoscoDirs::under(home).unwrap();
     restored::settle(&dirs, engine).await.unwrap();
 }
 
@@ -424,7 +424,7 @@ async fn a_first_start_cut_off_is_taken_up_again() {
     )
     .unwrap();
     let engine = copy.open();
-    let dirs = AssistantDirs::under(&copy.home()).unwrap();
+    let dirs = BoscoDirs::under(&copy.home()).unwrap();
     let error = restored::settle(&dirs, &engine).await.unwrap_err();
     let error = format!("{error:#}");
     for said in [
@@ -748,7 +748,7 @@ async fn the_summary_is_bounded() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_telegram_channel_of_a_restored_home_replays_nothing() {
     let copy = Copy::new().await;
-    let dirs = AssistantDirs::under(&copy.home()).unwrap();
+    let dirs = BoscoDirs::under(&copy.home()).unwrap();
     dirs.create().unwrap();
     std::fs::write(
         dirs.config_dir.join("telegram.json"),
@@ -917,7 +917,7 @@ async fn a_clock_behind_the_backup_refuses_the_first_start() {
     restore(home.root.path());
     home.clock.set(at("2026-12-08T12:00:00Z"));
     let copy = open(&home.home(), &home.clock, &home.outside);
-    let dirs = AssistantDirs::under(&home.home()).unwrap();
+    let dirs = BoscoDirs::under(&home.home()).unwrap();
     let error = restored::settle(&dirs, &copy).await.unwrap_err();
     let error = format!("{error:#}");
     for said in [

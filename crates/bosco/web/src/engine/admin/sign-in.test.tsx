@@ -9,7 +9,7 @@ type Call = { method: string; path: string; headers: Record<string, string>; bod
 type Reply = { status: number; body?: unknown; code?: string; errors?: unknown[] }
 let calls: Call[] = []
 
-const STATE = { revision: 1, providers: [], models: [], agents: [], layers: [], default_agent: "assistant", files_in_sync: true, gone_models: [] }
+const STATE = { revision: 1, providers: [], models: [], agents: [], layers: [], default_agent: "bosco", files_in_sync: true, gone_models: [] }
 const OFF: AdminPassword = { on: false, allowed_here: true, current_password_needed: false, replace_seconds_left: null }
 const ON = { on: true, allowed_here: true, current_password_needed: true, replace_seconds_left: null }
 const RIGHT = { ...ON, current_password_needed: false, replace_seconds_left: 480 }
@@ -61,7 +61,7 @@ describe("Administration › Connexion", () => {
     click("Activer")
     expect(await screen.findByText("Activé")).toBeTruthy()
     expect(writes()[0]).toMatchObject({ method: "PUT", path: "/api/v1/admin/sign-in/password", body: { email: "owner@example.org", password: NEW } })
-    expect(writes()[0].headers["x-assistant-request"]).toBe("1")
+    expect(writes()[0].headers["x-bosco-request"]).toBe("1")
     expect(screen.getByText(/peut maintenant se connecter/).getAttribute("role")).toBe("status")
     expect(document.body.innerHTML).not.toContain(NEW)
     expect(document.body.innerHTML).not.toContain("owner@example.org")

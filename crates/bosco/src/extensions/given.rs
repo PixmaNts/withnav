@@ -34,7 +34,7 @@ pub(super) struct Given {
     pub size: usize,
 }
 
-fn all(dirs: &AssistantDirs) -> BTreeMap<String, String> {
+fn all(dirs: &BoscoDirs) -> BTreeMap<String, String> {
     fs::read(dirs.data_dir.join(RECEIVED))
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
@@ -49,7 +49,7 @@ fn digest(bytes: &[u8]) -> String {
 /// Remembers that the owner attached the file at `root`/`path`, with these bytes. The path of an
 /// attachment starts with its day, so the names sort by age.
 pub(crate) fn received(
-    dirs: &AssistantDirs,
+    dirs: &BoscoDirs,
     root: &Path,
     path: &str,
     bytes: &[u8],

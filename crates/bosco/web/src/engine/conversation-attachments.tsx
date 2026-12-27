@@ -280,7 +280,7 @@ export function useAttachmentNotice({ persona, conversation, draft, files, model
 }
 
 /**
- * The question before a file is written in a folder that is not the assistant's own: `ask` resolves to the owner's
+ * The question before a file is written in a folder that is not Bosco's own: `ask` resolves to the owner's
  * answer, and `question` is the dialog to show meanwhile. It belongs to the conversation the file is for: opening
  * another one answers no.
  */

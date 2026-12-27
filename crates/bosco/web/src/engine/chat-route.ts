@@ -17,8 +17,8 @@ export type Thread = { persona: string; id: string | null; message?: string; fre
 /** The Conversation screen's route, with the workflow a « Change it » link names, if any. */
 export type ConversationRoute = Thread & { workflow: string | null }
 
-const KEY = "assistant.chat-thread"
-const SIDE_KEY = "assistant.chat-beside"
+const KEY = "bosco.chat-thread"
+const SIDE_KEY = "bosco.chat-beside"
 const PERSONA = /^[A-Za-z0-9_-]{1,64}$/
 const ID = /^[A-Za-z0-9_-]{1,128}$/
 const MESSAGE = /^(m:\d{1,16}|turn:[A-Za-z0-9_-]{1,64})$/

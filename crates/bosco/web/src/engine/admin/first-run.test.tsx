@@ -46,10 +46,10 @@ async function testedOmniroute(options: Options = {}) {
   return host
 }
 
-const working = { providers: [{ ...OMNIROUTE, credential: "stored" }], models: [chatModel("omniroute", "m")], agents: [{ role: "assistant", model: "omniroute/m" }] }
+const working = { providers: [{ ...OMNIROUTE, credential: "stored" }], models: [chatModel("omniroute", "m")], agents: [{ role: "bosco", model: "omniroute/m" }] }
 
 describe("when the first-run flow is needed", () => {
-  const state = (patch: Record<string, unknown>) => adminState({ revision: 1, providers: [], models: [], agents: [], layers: [], default_agent: "assistant", ...patch })!
+  const state = (patch: Record<string, unknown>) => adminState({ revision: 1, providers: [], models: [], agents: [], layers: [], default_agent: "bosco", ...patch })!
 
   it("is needed on an empty home and on one whose default role has no usable chat model", () => {
     expect(needsFirstRun(state({}))).toBe(true)
@@ -109,7 +109,7 @@ describe("the first-run flow", () => {
     expect(saved.models).toEqual([{ provider: "omniroute", model: "combo/claude-sonnet-5-5", api: "chat", enabled: true, context_window: 200000, supports_tools: true, capability_sources: { context_window: "provider", supports_tools: "provider" } }])
     expect(post(calls, "/assignments")[0].body).toEqual({
       revision: 3,
-      assignments: { version: 1, default_agent: "assistant", agents: { assistant: { model: SONNET }, coordinator: { model: SONNET } }, layers: {} },
+      assignments: { version: 1, default_agent: "bosco", agents: { bosco: { model: SONNET }, coordinator: { model: SONNET } }, layers: {} },
     })
   })
 
@@ -210,7 +210,7 @@ describe("the first-run flow", () => {
       home: {
         providers: [{ ...OMNIROUTE, credential: "stored" }],
         models: [chatModel("omniroute", "gone", { enabled: false }), chatModel("omniroute", "keep"), chatModel("omniroute", "judge", { api: "systemone" })],
-        agents: [{ role: "assistant", model: "omniroute/gone" }, { role: "reviewer", model: "omniroute/keep", variant: "high" }],
+        agents: [{ role: "bosco", model: "omniroute/gone" }, { role: "reviewer", model: "omniroute/keep", variant: "high" }],
         layers: [{ role: "instinct", model: "omniroute/judge" }],
         workflow_decision: "omniroute/judge",
       },
@@ -222,8 +222,8 @@ describe("the first-run flow", () => {
     await screen.findByRole("heading", { name: "Parlez au Coordinateur" })
     expect(post(calls, "/assignments")[0].body).toMatchObject({
       assignments: {
-        default_agent: "assistant", workflow_decision: "omniroute/judge",
-        agents: { assistant: { model: SONNET }, coordinator: { model: SONNET }, reviewer: { model: "omniroute/keep", variant: "high" } },
+        default_agent: "bosco", workflow_decision: "omniroute/judge",
+        agents: { bosco: { model: SONNET }, coordinator: { model: SONNET }, reviewer: { model: "omniroute/keep", variant: "high" } },
         layers: { instinct: { model: "omniroute/judge" } },
       },
     })

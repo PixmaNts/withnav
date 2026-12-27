@@ -81,7 +81,7 @@ describe("rapport des cas de test d’une proposition de workflow", () => {
     const post = fetchMock.mock.calls.find(([, init]) => init?.method === "POST")!
     expect(post[0]).toBe("/api/v1/proposals/proposal-notes/test-cases")
     expect(JSON.parse(String(post[1]?.body))).toEqual({ rerun: true })
-    expect(new Headers(post[1]?.headers).get("x-assistant-request")).toBe("1")
+    expect(new Headers(post[1]?.headers).get("x-bosco-request")).toBe("1")
   })
 
   it("dit pourquoi une relance est refusée", async () => {

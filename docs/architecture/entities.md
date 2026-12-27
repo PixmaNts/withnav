@@ -6,7 +6,7 @@ The schemas are read from the code, not from a live database.
 | --- | --- | --- |
 | `<data>/withnav.db` | nav | sessions, permissions, memory |
 | `<home>/data/personas/<id>.db` | Bosco | each persona's sessions (same session schema) |
-| `<home>/data/assistant.db` | Bosco | sessions of `bosco ask` |
+| `<home>/data/bosco.db` | Bosco | sessions of `bosco ask` |
 | `<home>/data/withnav.db` | Bosco | permissions |
 | `<home>/data/engine.db` | Bosco | the engine: definitions, events, runs, board, cards |
 | `<home>/data/browser.db` | Bosco | pairing codes, browser sessions and devices, password account, OIDC provider |

@@ -96,7 +96,7 @@ impl Home {
         let layout = Layout {
             bin_dir,
             status_path: status::path(&data),
-            dirs: crate::AssistantDirs::under(dir.path()).unwrap(),
+            dirs: crate::BoscoDirs::under(dir.path()).unwrap(),
         };
         Self { _dir: dir, layout }
     }

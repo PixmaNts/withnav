@@ -1,50 +1,43 @@
-# Créer votre premier workflow
+# Première conversation, premier workflow
 
-Un workflow est une suite d’étapes qui part toute seule. Vous le décrivez avec vos mots, le Coordinateur l’écrit, vous l’approuvez. Ici, vous allez recevoir une tâche chaque matin.
+Vous allez recevoir chaque matin une tâche « Arroser le jardin ».
+
+Un **workflow** est une suite d’étapes qui part toute seule. Vous le décrivez avec vos mots, Bosco l’écrit, vous l’acceptez.
 
 ## 1. Demander
 
-1. Ouvrez « Workflows », puis cliquez sur « Nouveau workflow ». La conversation avec le Coordinateur s’ouvre.
-2. Envoyez :
+1. Ouvrez « Workflows », puis cliquez sur « Nouveau workflow ». La conversation avec Bosco s’ouvre.
+2. Envoyez :
 
-   > Crée un workflow. Chaque jour à 8 h, crée une tâche pour moi intitulée Arroser les plantes, dans la catégorie maison. Si Bosco était arrêté à cette heure, rattrape une seule fois.
+   > Crée un workflow. Chaque jour à 8 h, crée une tâche pour moi intitulée Arroser le jardin, dans la catégorie maison. Si Bosco était arrêté à cette heure, rattrape une seule fois.
 
-3. Répondez à ses questions.
-4. S’il demande une autorisation pour essayer le workflow, cliquez sur « Une fois ». **Cela n’active rien.**
+3. Répondez à ses [questions](answering.md). S’il demande une autorisation pour essayer le workflow, cliquez sur « Une fois ». **Cela n’active rien.**
 
-## 2. Lire la carte et approuver
+## 2. Lire la proposition et l’accepter
 
-1. Ouvrez « Aujourd’hui ». Une carte « Changement à approuver » vous attend.
-2. Vérifiez trois points :
-   - la phrase en gras dit bien ce que vous voulez ;
-   - la ligne du dessous donne le départ, « Chaque jour à 08:00 », et votre fuseau ;
-   - « Ce qu’il peut faire » dit « Crée une tâche pour vous » et « N’appelle aucun outil » : ce workflow n’a besoin de rien d’autre.
-3. Cliquez sur « Activer ».
+La proposition s’affiche sous le message de Bosco, et dans « Aujourd’hui ».
 
-La page confirme que le workflow est activé. Cliquez sur « Ouvrir le workflow ».
+1. Vérifiez la phrase qui la résume.
+2. Vérifiez le départ et votre fuseau.
+3. Lisez « Ce qu’il peut faire » : ici, il crée une tâche pour vous et n’appelle aucun outil.
+4. Cliquez sur « Activer ». « Écarter » la refuse.
 
-**Répondez dans la journée.** La carte affiche sa date limite, vingt-quatre heures après. Passé ce délai, elle compte comme un refus et il faut refaire la demande.
+Écrire « oui » dans la conversation n’active rien. Seul le bouton compte. La proposition n’expire pas : elle vous attend.
 
-Répondre oui dans la conversation n’active rien non plus : seul le bouton de la carte compte.
-
-« Autres workflows affectés » nomme les workflows en service qui appellent celui que la carte change, ou qui partent des nouveautés de la source qu’elle change. « aucun » veut dire que Bosco a vérifié ; « non vérifié », qu’il n’a pas pu.
-
-« Le détail exact » ouvre le texte technique du workflow, ses droits et son empreinte. Vous n’avez pas à le lire pour un cas aussi simple. Ce qui demande votre attention, comme un droit que vous aviez retiré, s’affiche toujours sans rien ouvrir.
+« Le détail exact » montre le texte technique du workflow. Vous n’avez pas à le lire pour un cas aussi simple.
 
 ## 3. Voir le résultat
 
-Sur la page du workflow, cliquez sur la première étape du dessin : « Prochaine occurrence » donne le prochain départ. À 8 h, la tâche apparaît dans « Aujourd’hui ». L’onglet « Exécutions » garde la trace de chaque passage.
-
-Aucun bouton ne lance un workflow tout de suite. Pour voir le résultat sans attendre demain, demandez d’abord une heure proche, puis faites corriger l’horaire.
+1. Cliquez sur « Lancer maintenant », sur la page du workflow, sans attendre demain.
+2. La tâche apparaît dans « Aujourd’hui ». Cliquez sur « Terminer » quand le jardin est arrosé.
+3. L’onglet « Exécutions » garde la trace de chaque passage.
 
 ## 4. Modifier
 
-1. Sur la page du workflow, cliquez sur « Modifier avec le Coordinateur ». Un début de message est prêt.
-2. Complétez-le, par exemple avec : `le départ doit être à 7 h 30 en semaine seulement.`
-3. Envoyez-le.
-4. Lisez la nouvelle carte. « Avant » rappelle ce que fait la version actuelle ; « Le détail exact » montre ce qui change, ligne par ligne.
-5. Cliquez sur « Activer ».
+1. Sur la page du workflow, cliquez sur « Modifier avec Bosco ».
+2. Complétez le message, par exemple : `le départ doit être à 7 h 30, en semaine seulement`.
+3. Lisez la nouvelle proposition, puis cliquez sur « Activer ».
 
-L’ancienne version reste active jusqu’à votre clic.
+La version actuelle reste en service jusqu’à votre clic.
 
-Suite : [choisir ce qui lance un workflow](triggers.md).
+Suite : [parler à un persona](conversations.md).

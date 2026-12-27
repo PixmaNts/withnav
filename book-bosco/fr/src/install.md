@@ -86,7 +86,7 @@ Bosco listening on http://127.0.0.1:8711
 pair a browser: bosco pair --url http://127.0.0.1:8711
 ```
 
-Ne copiez pas la seconde ligne : il y manque `--home`. La bonne commande est à la page suivante, [Ouvrir Bosco dans un navigateur](devices.md).
+Ne copiez pas la seconde ligne : il y manque `--home`. La bonne commande est à la [page suivante](first-start.md#1-ouvrir-la-page).
 
 ## Essayer sans installer de service
 
@@ -97,3 +97,5 @@ BOSCO_TOKEN=$(openssl rand -hex 32) ~/bosco-home/bin/current/bosco --home ~/bosc
 ```
 
 Laissez ce terminal ouvert. `Ctrl-C` arrête Bosco, et avec lui tous les départs prévus. La page ne propose pas non plus les mises à jour dans ce mode.
+
+Suite : [ouvrir la page et connecter un modèle](first-start.md).

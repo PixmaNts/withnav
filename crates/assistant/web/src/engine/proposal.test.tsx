@@ -97,6 +97,41 @@ describe("a proposal", () => {
     window.removeEventListener(PROPOSAL_ANSWERED, answered)
   })
 
+  const workflow = (more: object = {}) => ({
+    ...VIEW, kind: "workflow", target: "matin", summary: VIEW.summary, lines: [], text: null as never, link: "#workflows/matin", choices: [{ id: "accept", label: "Activer" }],
+    definition: {
+      target_kind: "workflow", target_id: "matin", version: 1, proposed_hash: "b".repeat(64), rights_delta: { added: [], removed: [] }, affected_readers: [], sentence: "Chaque matin.",
+      definition: JSON.stringify({ lang: 1, kind: "workflow", id: "matin", persona: "budget", mode: "parallel", sensitivity: "private",
+        subscribe: [{ event: "clock.cron@1", expression: "0 9 * * *", timezone: "Europe/Paris", catch_up: "once" }], limits: { allowance_s: 60 }, outputs: {}, steps: [] }),
+      ...more,
+    },
+  })
+
+  it("reads an open proposal again on each read of the page, so the try run since shows, and a settled one no more", async () => {
+    view = workflow()
+    const { rerender } = render(<Proposal id="proposal-1" pending="1" />)
+    await screen.findByRole("button", { name: "Activer matin version 1" })
+    expect(screen.queryByRole("region", { name: "Cas de test" })).toBeNull()
+    view = workflow({ test_report: { workflow: "matin", proposed_hash: "b".repeat(64), ran_at: "2026-12-12T19:01:00Z", passed: 1, failed: 0, partial: 0, cases: [] } })
+    rerender(<Proposal id="proposal-1" pending="2" />)
+    await screen.findByRole("region", { name: "Cas de test" })
+    view = { ...workflow(), state: "withdrawn" }
+    rerender(<Proposal id="proposal-1" pending="3" />)
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("Retirée."))
+    view = workflow()
+    rerender(<Proposal id="proposal-1" pending="4" />)
+    await settle()
+    expect(screen.getByRole("status").textContent).toBe("Retirée.")
+  })
+
+  it("says when an accepted workflow will run, and links it", async () => {
+    view = workflow()
+    render(<Proposal id="proposal-1" />)
+    fireEvent.click(await screen.findByRole("button", { name: "Activer matin version 1" }))
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("« matin » version 1 est activé : il tournera à chaque occurrence de « 0 9 * * * » (Europe/Paris)."))
+    expect(screen.getByRole("link", { name: /Ouvrir/ }).getAttribute("href")).toBe("#workflows/matin")
+  })
+
   it("is refused without a write elsewhere", async () => {
     render(<Proposal id="proposal-1" />)
     fireEvent.click(await screen.findByRole("button", { name: "Écarter" }))

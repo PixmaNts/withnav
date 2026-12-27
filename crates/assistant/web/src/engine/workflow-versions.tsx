@@ -9,8 +9,8 @@ import { Proposal } from "./proposal"
 type Read = { status: "loading" } | { status: "ready"; items: WorkflowVersion[] } | { status: "missing" } | { status: "error"; error: string }
 type Note = { bad: boolean; text: string; proposal?: string }
 
-const STATE: Record<string, string> = { open: "Proposition en attente de votre réponse", accepted: "Acceptée", refused: "Écartée", replaced: "Remplacée" }
-const TONE: Record<string, "ok" | "bad" | "warn" | "muted"> = { open: "warn", accepted: "ok", refused: "bad", replaced: "muted" }
+const STATE: Record<string, string> = { open: "Proposition en attente de votre réponse", accepted: "Acceptée", refused: "Écartée", replaced: "Remplacée", withdrawn: "Retirée" }
+const TONE: Record<string, "ok" | "bad" | "warn" | "muted"> = { open: "warn", accepted: "ok", refused: "bad", replaced: "muted", withdrawn: "muted" }
 
 const describe = (e: unknown) => reasonOf(e)
 

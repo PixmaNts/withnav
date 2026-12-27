@@ -7203,6 +7203,66 @@ async fn a_workflow_proposal_the_flow_allows_is_one_waiting_proposal() {
     host.personas.close().await;
 }
 
+// Given a workflow proposed in one conversation, waiting for the owner
+// When in another conversation the Coordinator reads it with cards_read, changes its hour and
+//   proposes it again, and the owner accepts
+// Then the new proposal replaces the first, carries everything the first one did but the hour,
+//   and accepting it activates that
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_waiting_proposal_is_changed_from_another_conversation() {
+    let host = engine_host(support::Judge {
+        requested: 1.0,
+        read_only: 1.0,
+    })
+    .await;
+    let definition = json!({
+        "lang": 1, "kind": "workflow", "id": "arrosage", "persona": "coordinator",
+        "mode": "parallel", "sensitivity": "private", "inputs": [],
+        "subscribe": [{"event": "clock.cron@1", "expression": "0 8 * * *",
+            "timezone": "Europe/Paris", "catch_up": "once"}],
+        "limits": {"allowance_s": 60}, "outputs": {},
+        "steps": [{"id": "eau", "task": {"create": {"assignee": "owner",
+            "title": "'Arroser les plantes'", "category": "maison", "data": {}}}}]
+    });
+    let call = |id: &str, tool: &str, arguments: Value| {
+        let (host, id) = (&host, id.to_owned());
+        let text = format!("call {tool} {arguments}");
+        async move {
+            let result = single_result(&host.turn("coordinator", &id, &text).await);
+            assert_eq!(result["status"], "ok", "{result}");
+            let output: Value = serde_json::from_str(result["output"].as_str().unwrap()).unwrap();
+            output["result"].clone()
+        }
+    };
+    let first = host.create_for("coordinator").await;
+    let arguments = json!({"definition": definition.to_string()});
+    let proposed = call(&first, "workflow_propose", arguments).await;
+
+    let other = host.create_for("coordinator").await;
+    let waiting = call(&other, "cards_read", json!({})).await["proposals"].clone();
+    assert_eq!(waiting[0]["target"], "arrosage", "{waiting}");
+    let read = call(&other, "cards_read", json!({"id": waiting[0]["id"]})).await;
+    let mut changed = read["definition"].clone();
+    changed["subscribe"][0]["expression"] = json!("0 9 * * *");
+    let arguments = json!({"definition": changed.to_string()});
+    let second = call(&other, "workflow_propose", arguments).await;
+    assert_eq!(second["version"], 2, "{second}");
+
+    let shown = host.proposal(second["proposal"].as_str().unwrap()).await;
+    assert_eq!(host.accept(&shown).await.status(), StatusCode::NO_CONTENT);
+    let former = host.proposal(proposed["proposal"].as_str().unwrap()).await;
+    assert_eq!(former["state"], "replaced", "{former}");
+    let active = host
+        .engine
+        .workflow_definition("arrosage")
+        .unwrap()
+        .unwrap();
+    let mut expected = definition;
+    expected["subscribe"][0]["expression"] = json!("0 9 * * *");
+    assert_eq!(active.definition, expected);
+    host.personas.close().await;
+}
+
 /// The owner's request the scripted model turns into a `source_propose` call: a source `id`
 /// fetching `url` on a daily schedule.
 fn propose_source(id: &str, url: &str) -> String {

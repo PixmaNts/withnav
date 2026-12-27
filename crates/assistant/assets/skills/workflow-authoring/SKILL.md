@@ -203,8 +203,10 @@ sentence the persona can choose by, since search shows only its first 100 charac
 
 ## Modify an existing workflow
 
-Read it with `workflows_read` (list or `id`); the single result has the active `definition` and
-`definition_version`. To modify, propose the **complete** new definition with the same `id`;
+A proposal may already wait for that id, prepared in another conversation: `cards_read` lists it,
+and `cards_read {id}` gives its `definition`. Start from that one, never from the active version or
+from memory, or its changes are lost. Without one, read the workflow with `workflows_read` (list or
+`id`); the single result has the active `definition` and `definition_version`. To modify, propose the **complete** new definition with the same `id`;
 validation, rights and examples run as for a new workflow, and the proposal shows a line diff, the
 base version and MCP rights added or removed. Tell the owner what changed; a refusal or expiry
 changes nothing. If the active version moves first, the proposal can no longer be accepted: read

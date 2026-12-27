@@ -270,7 +270,7 @@ pub(crate) async fn read(
         return Ok(None);
     };
     let Content { mut sheet, change } = match item.kind.as_str() {
-        "workflow" | "source" => definition::content(&item.id),
+        "workflow" | "source" => definition::content(&item),
         _ => serde_json::from_str(&item.content).map_err(unreadable)?,
     };
     let blocked = if item.state == "open" {

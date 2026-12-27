@@ -673,7 +673,7 @@ export async function answerCard(card: EngineCard, choice: CardChoice): Promise<
 
 /** What Bosco prepared and the owner settles. */
 export type ProposalItem = {
-  id: string; kind: "persona" | "scheduled_task" | "setting" | "outside_agent" | "mcp_server" | "workflow" | "source"; target: string | null; state: "open" | "accepted" | "refused" | "replaced"
+  id: string; kind: "persona" | "scheduled_task" | "setting" | "outside_agent" | "mcp_server" | "workflow" | "source"; target: string | null; state: "open" | "accepted" | "refused" | "replaced" | "withdrawn"
   summary: string; persona: string | null; conversation: string | null
 }
 /** One as it is now. `shown` names this version: an answer is given on it. */

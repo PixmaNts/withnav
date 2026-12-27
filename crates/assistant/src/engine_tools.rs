@@ -28,7 +28,8 @@ use std::pin::Pin;
 use std::time::SystemTime;
 
 use assistant_api::web::{
-    CardQuery, DEFAULT_LIMIT, Diagnostic, MAX_LIMIT, RunQuery, TaskQuery, WorkflowQuery,
+    CardQuery, DEFAULT_LIMIT, Diagnostic, MAX_LIMIT, ProposalItem, RunQuery, TaskQuery,
+    WorkflowQuery,
 };
 use assistant_engine::HandStart;
 use assistant_engine::{
@@ -180,7 +181,7 @@ impl Kind {
                 })),
             ),
             Self::WorkflowsRead => (
-                "Read the engine's workflows, newest first, each with the sentence of its active version, or one workflow with `id` (its graph, declared outputs and, for a modification, the active `definition` JSON object to edit and propose again under the same id). `state` `disabled` means the owner retired the workflow: no trigger starts it and no persona can call it. You cannot retire a workflow or bring it back; the owner does that on the workflow's page, under Workflows.",
+                "Read the engine's workflows, newest first, each with the sentence of its active version, or one workflow with `id` (its graph, declared outputs and, for a modification, the active `definition` JSON object to edit and propose again under the same id; when a proposal already waits for that id (cards_read lists it), edit the definition cards_read gives for it instead). `state` `disabled` means the owner retired the workflow: no trigger starts it and no persona can call it. You cannot retire a workflow or bring it back; the owner does that on the workflow's page, under Workflows.",
                 page(json!({})),
             ),
             Self::RunsRead => (
@@ -191,7 +192,7 @@ impl Kind {
                 })),
             ),
             Self::CardsRead => (
-                "Read what the owner has to decide: the engine's cards (a workflow's question, an extension's change), newest first, with the proposals still waiting, or one card or proposal with `id`. A proposal is `open`, `accepted`, `refused`, `replaced` or `withdrawn`. The owner answers on his page, not here.",
+                "Read what the owner has to decide: the engine's cards (a workflow's question, an extension's change), newest first, with the proposals still waiting, or one card or proposal with `id`. A proposal is `open`, `accepted`, `refused`, `replaced` or `withdrawn`; a workflow's or a source's gives its whole `definition`, and `problems` when it can no longer be accepted. To change one that waits, whichever conversation prepared it, start from that definition and propose it again under the same id. The owner answers on his page, not here.",
                 page(json!({
                     "state": {"type": "string", "enum": ["pending", "approved", "refused", "ignored", "expired", "withdrawn"]}
                 })),
@@ -503,7 +504,7 @@ impl EngineTool {
         if let Some(id) = asked
             && let Some(proposal) = self.engine.proposal(id).map_err(failure)?
         {
-            return Ok(json!(proposal));
+            return self.read_proposal(proposal);
         }
         let one = asked.is_some();
         let mut body = read::<CardQuery, _, _, _, _>(
@@ -520,6 +521,30 @@ impl EngineTool {
         if !one {
             let open = self.engine.open_proposals().map_err(failure)?;
             body["proposals"] = json!(open);
+        }
+        Ok(body)
+    }
+
+    /// One proposal, with the definition a version proposed holds: what a change to it starts
+    /// from, in whichever conversation it is asked.
+    fn read_proposal(&self, proposal: ProposalItem) -> Result<Value, Refusal> {
+        let mut body = json!(proposal);
+        let offered = self.engine.proposed_definition(&proposal.id);
+        if let Some(offered) = offered.map_err(failure)? {
+            body["definition"] = serde_json::from_str(&offered.change.definition)
+                .map_err(|_| failure(EngineError::Store("a definition is plain JSON".into())))?;
+            if !offered.problems.is_empty() {
+                body["problems"] = json!(offered.problems);
+            }
+        }
+        // What became of it must stay readable.
+        if body.to_string().len() > MAX_BODY_BYTES
+            && let Some(definition) = body.as_object_mut().and_then(|b| b.remove("definition"))
+        {
+            body["definition_omitted"] = json!(format!(
+                "{} bytes, too large to read here: tell the owner, and never rewrite it from memory",
+                definition.to_string().len()
+            ));
         }
         Ok(body)
     }
@@ -563,16 +588,7 @@ impl EngineTool {
             Ok(Err(error)) => return Err(failure(error)),
             Err(_) => return Err(failure(EngineError::Store("the read stopped".into()))),
         };
-        let size = body.to_string().len();
-        if size > MAX_BODY_BYTES {
-            return Err(Refusal {
-                code: "record_too_large",
-                message: format!(
-                    "this record takes {size} bytes, more than the {MAX_BODY_BYTES} a result may hold, so it cannot be read here; in a list, page past it with the cursor its refusal names"
-                ),
-            });
-        }
-        Ok(body)
+        fitting(body)
     }
 
     /// The task `args` ask for and what it waits for, checked; nothing is written.
@@ -938,6 +954,20 @@ struct CreateArgs {
 /// A list read with query `Q`, or with `{"id"}` alone the one record. Engine reads are short
 /// blocking snapshots, run off the async threads.
 ///
+/// One record, refused with its size when it does not fit a result.
+fn fitting(body: Value) -> Result<Value, Refusal> {
+    let size = body.to_string().len();
+    if size > MAX_BODY_BYTES {
+        return Err(Refusal {
+            code: "record_too_large",
+            message: format!(
+                "this record takes {size} bytes, more than the {MAX_BODY_BYTES} a result may hold, so it cannot be read here; in a list, page past it with the cursor its refusal names"
+            ),
+        });
+    }
+    Ok(body)
+}
+
 /// A list page that would not fit the output bound is read again with half the limit, until it
 /// fits: the model gets whole records and a cursor to the rest, never a page cut in the middle.
 /// One record that does not fit alone is refused, with its size.
@@ -995,16 +1025,7 @@ where
         {
             shrink(&mut body);
         }
-        let size = body.to_string().len();
-        if size > MAX_BODY_BYTES {
-            return Err(Refusal {
-                code: "record_too_large",
-                message: format!(
-                    "this record takes {size} bytes, more than the {MAX_BODY_BYTES} a result may hold, so it cannot be read here; in a list, page past it with the cursor its refusal names"
-                ),
-            });
-        }
-        return Ok(body);
+        return fitting(body);
     }
     let asked = match args.get("limit") {
         None => DEFAULT_LIMIT,

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { ArrowRightIcon, CheckIcon } from "@phosphor-icons/react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -21,12 +21,13 @@ const SETTLED_FR = {
   accepted: "Acceptée.",
   refused: "Écartée : rien n’a été écrit.",
   replaced: "Remplacée par une proposition plus récente.",
+  withdrawn: "Retirée.",
 }
 
 /**
  * One proposal as Bosco has it now, to accept, correct or refuse: under the call that prepared it and in Aujourd'hui.
- * `away`: shown outside its conversation, which it then links. `pending`: the ids the page last read as waiting;
- * it is read again when they change, as one corrected or answered elsewhere must lose its buttons.
+ * `away`: shown outside its conversation, which it then links. `pending`: changes each time the page reads the
+ * engine; an open proposal is then read again, as its try may have run or it may be answered or blocked elsewhere.
  */
 export function Proposal({ id, away = false, pending, onAnswered }: { id: string; away?: boolean; pending?: string; onAnswered?: (outcome: Outcome) => void }) {
   const [view, setView] = useState<ProposalView | null>(null)
@@ -36,16 +37,20 @@ export function Proposal({ id, away = false, pending, onAnswered }: { id: string
   const [correcting, setCorrecting] = useState(false)
   // What the owner chose of an MCP server, which only a try of it gives.
   const [picked, setPicked] = useState<McpPicked | null>(null)
+  // What accepting a version just did: when it will run, which the settled proposal no longer says.
+  const [done, setDone] = useState<string | null>(null)
+  const settled = useRef(false)
   const read = useCallback(async () => {
     try {
       const next = await getProposal(id)
       setView(next)
+      settled.current = !!next && next.state !== "open"
       setUnread(next ? null : "Bosco n’a plus cette proposition.")
     } catch (e) {
       setUnread(`Proposition illisible (${reasonOf(e)}) : son état n’est pas connu.`)
     }
   }, [id])
-  useEffect(() => { void read() }, [read, pending])
+  useEffect(() => { if (!settled.current) void read() }, [read, pending])
   if (!view) return <p role="status" className="m-0 text-meta text-muted-foreground">{unread ?? "Lecture de la proposition…"}</p>
   const answer = async (choice: string, edited?: unknown) => {
     setBusy(true)
@@ -56,7 +61,9 @@ export function Proposal({ id, away = false, pending, onAnswered }: { id: string
       if (view.kind === "scheduled_task") void refreshMissions()
       // The session names the owner's zone, which every time on the page is said in.
       if (view.target === "timezone") void probe()
-      onAnswered?.(choice !== "refuse" && view.definition ? acceptedDefinition(view.definition) : { text: `${view.summary} : ${choice === "refuse" ? "écartée" : "acceptée"}.`, bad: false })
+      const activated = choice !== "refuse" && view.definition ? acceptedDefinition(view.definition) : null
+      setDone(activated?.text ?? null)
+      onAnswered?.(activated ?? { text: `${view.summary} : ${choice === "refuse" ? "écartée" : "acceptée"}.`, bad: false })
     } catch (e) {
       const why = e instanceof EngineError ? e : null
       setNotice(why?.code === "proposal_changed" ? "Elle a changé depuis son affichage : la voici telle qu’elle est."
@@ -90,7 +97,7 @@ export function Proposal({ id, away = false, pending, onAnswered }: { id: string
       {view.blocked && <p role="alert" className="m-0 text-meta text-warn">Ne peut plus être acceptée : {typo(view.blocked)}</p>}
       {notice && <p role="status" className="m-0 text-meta text-destructive [overflow-wrap:anywhere]">{typo(notice)}</p>}
       {unread && <p role="status" className="m-0 text-meta text-destructive">{unread}</p>}
-      {view.state !== "open" ? <p role="status" className="m-0 text-muted-foreground">{SETTLED_FR[view.state]}</p> : !view.definition && (
+      {view.state !== "open" ? <p role="status" className="m-0 text-muted-foreground">{done ?? SETTLED_FR[view.state]}</p> : !view.definition && (
         <>
           <p className="m-0 text-meta text-muted-foreground">Rien n’est enregistré tant que vous n’avez pas accepté ; un message dans la conversation ne vaut pas accord.</p>
           {view.kind === "mcp_server" && <McpConnect view={view} reread={read} pick={setPicked} />}

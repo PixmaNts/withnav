@@ -2,17 +2,23 @@
 //! earlier version or a model replacement proposes it. The engine keeps it, checks it and accepts
 //! it itself: what the owner reads is read again each time, against the home as it is.
 
-use assistant_api::web::Diagnostic;
+use assistant_api::web::{Diagnostic, ProposalItem};
 use assistant_engine::Offered;
 
 use super::{Change, Content, Sheet};
 use crate::persona_host::HostCore;
 
-/// What stands for the content of the engine's own proposal `id`.
-pub(super) fn content(id: &str) -> Content {
+/// What stands for the content of the engine's own proposal `item`.
+pub(super) fn content(item: &ProposalItem) -> Content {
+    let mut sheet = Sheet::accepted_by("Activer");
+    // A source has no page of its own: the workflows' page lists them.
+    sheet.link = Some(match &item.target {
+        Some(id) if item.kind == "workflow" => format!("#workflows/{id}"),
+        _ => "#workflows".to_owned(),
+    });
     Content {
-        sheet: Sheet::accepted_by("Activer"),
-        change: Change::Definition(id.to_owned()),
+        sheet,
+        change: Change::Definition(item.id.clone()),
     }
 }
 

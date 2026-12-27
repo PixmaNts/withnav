@@ -588,6 +588,8 @@ async fn cards_read_gives_the_waiting_proposals_and_what_became_of_one() {
         let alone = call(&read, json!({"id": id})).await;
         let alone: Value = serde_json::from_str(&alone.output).unwrap();
         assert_eq!(alone["result"]["state"], state, "{alone}");
+        // Too large for a result: said, the rest kept.
+        assert!(alone["result"]["definition_omitted"].is_string(), "{alone}");
     }
 }
 

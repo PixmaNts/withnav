@@ -141,7 +141,7 @@ export function EngineToday({ data, reread, onSignedOut }: { data: Data; reread:
         <section aria-labelledby="e-cards" className="contents">
           <h2 id="e-cards" className="sr-only">Pour vous</h2>
           {notices.map((n) => <Tile key={n.id}><NoticeCard notice={n} /></Tile>)}
-          {proposals.map((p) => <Tile key={p.id}><Proposal id={p.id} away onAnswered={setNotice} /></Tile>)}
+          {proposals.map((p) => <Tile key={p.id}><Proposal id={p.id} away pending={String(data.at.getTime())} onAnswered={setNotice} /></Tile>)}
           {cards.map((c) => <Tile key={c.id}><CardView card={c} onAnswer={answer} /></Tile>)}
           {questions.map((q) => <Tile key={q.id}><QuestionRow q={q} answered={setNotice} /></Tile>)}
           {mine.map((t) => <Tile key={t.id}><OwnerTask task={t} onFinish={finish} /></Tile>)}

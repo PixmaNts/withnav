@@ -84,7 +84,7 @@ Every route has one class; any other method or path answers `404 not_found`, nev
 | `PATCH /api/v1/admin/mcp/{id}` | Owner | `{revision, enabled, confirm_in_use?, confirm_command?}`, nothing else, enables or disables a server; `200` with the list |
 | `DELETE /api/v1/admin/mcp/{id}` | Owner | `{revision, confirm_in_use?}` removes a server; `200` with the list |
 | `PUT /api/v1/admin/settings` | Owner | the same document with the revision read: written atomically to `telegram.json` and `bosco.json`, other fields kept; `applies`, when sent back, is ignored; `409 settings_changed` on a moved revision; `400 invalid` with one diagnostic per bad field; the two files are replaced together or not at all; answers `applies: "now"`: the Telegram channel is replaced and the next look at the board counts with the new limits |
-| `GET /api/v1/admin/backups` | Owner | `{directory, vault_key_file, vault_key_credential, not_included: [{kind, path}], backups: [{name, automatic, created_at, size_bytes, complete, restore_command, not_included}], automatic: {revision, enabled, at, keep, running, next, last_success, last_failure: {at, reason, message} \| null} \| null}` (`kind`: `persona_root`, a folder outside `persona_roots`; `link`, named in a written backup only; `definition`, unreadable so its folder is unknown), newest first: the backups written from the page and the nightly ones (`automatic`), in `<home>/backups` (or `<data directory>-backups` beside the per-user data). `503 backups_unavailable` on a host without its directories; `409 backup_location` when the backup folder is a link or inside a copied folder |
+| `GET /api/v1/admin/backups` | Owner | `{directory, vault_key_file, vault_key_credential, not_included: [{kind, path}], backups: [{name, automatic, created_at, size_bytes, complete, other_version, restore_command, not_included}], automatic: {revision, enabled, at, keep, running, next, last_success, last_failure: {at, reason, message} \| null} \| null}` (`kind`: `persona_root`, a folder outside `persona_roots`; `link`, named in a written backup only; `definition`, unreadable so its folder is unknown) (`other_version`: not `complete` here because another version wrote it), newest first: the backups written from the page and the nightly ones (`automatic`), in `<home>/backups` (or `<data directory>-backups` beside the per-user data). `503 backups_unavailable` on a host without its directories; `409 backup_location` when the backup folder is a link or inside a copied folder |
 | `PUT /api/v1/admin/backups` | Owner | `{revision, enabled, at, keep}`: the nightly backups, `at` `HH:MM` in the owner's zone (`03:00`), `keep` 1 to 30 (7), on by default; written in `bosco.json` (no `backups` key while all are at their default), followed without a restart; answers the `automatic` object of the `GET`, where `next` is `null` while they are off, `last_failure` stays after a success and `reason` is `backup_location` or `failed`; that object is `null` while `bosco.json` cannot be read. `409 settings_changed` on a moved revision; `400 invalid` naming `/at` or `/keep` |
 | `POST /api/v1/admin/backups` | Owner | writes one backup as `bosco backup` does, folders 0700 and files 0600, or 0700 when their owner may run them: `201` with the entry; `409 backup_running` while one, nightly included, is written or deleted; `409 backup_location` when the backup folder lies inside a copied folder or is a link |
 | `DELETE /api/v1/admin/backups/{name}` | Owner | `204`; `404` for no backup of the page by that name; `409 backup_running` or `backup_location`. The manifest is removed first |
@@ -726,8 +726,7 @@ sessions and use the same code (`withnav-session-http`); only security differs:
   digits and plain punctuation only, a taken name gets a number, and each file is `0600`.
 - The host receives 2 uploads at once, images and files of every persona together. One more waits
   10 seconds, then is refused with `503 uploads_busy`; one that takes over 5 minutes to arrive with
-  `408 upload_too_slow`. An upload that would leave less than 500 MB free on its disk is
-  `507 disk_full`. There is no quota per persona.
+  `408 upload_too_slow`. There is no quota per persona.
 - The owner's agreement to a folder outside Bosco's own holds for one persona, one
   conversation and that folder, until the host stops.
 - The event stream is `nav`'s: `id:` is the event `seq`, `Last-Event-ID: <seq>` resumes after
@@ -747,8 +746,7 @@ sessions and use the same code (`withnav-session-http`); only security differs:
 `{"status": 401, "title": "Unauthorized", "code": "unauthenticated"}`. Codes: `400 malformed`
 (bad JSON, an unknown body field or query parameter, a body over 2 MiB, except on the two upload routes, which have their own limits), `401 unauthenticated`, `403 owner_only`,
 `403 csrf`, `403 origin`, `403 host` and `409 authentication_off` (only while authentication is off), `404 not_found` (also for an id that is not UTF-8), `422 invalid` (with `errors: [{code, path,
-message}]`), `429 rate_limited`, `500 internal`, and `507 disk_full` instead of it while the disk that
-holds the home has less than 10 MB free: any route can answer it. The event route adds `409 conflict`,
+message}]`), `429 rate_limited`, `500 internal`. The event route adds `409 conflict`,
 `413 too_large`, `415 unsupported_media_type`, `422 invalid_event` and `503 unavailable` (with
 `Retry-After`). Every `/api/` answer is `Cache-Control: no-store`.
 

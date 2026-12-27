@@ -23,7 +23,8 @@ use super::trial::{self, Tables};
 use super::veil::Veil;
 use super::{Extensions, Running};
 use crate::AssistantDirs;
-use crate::persona_host::{GrantedMcpTool, PersonaHost};
+use crate::off_conversation::GrantedMcpTool;
+use crate::persona_host::PersonaHost;
 use crate::personas::Persona;
 
 /// Where a root timer of the machine Bosco runs on writes its state, for `machine://<name>/state`.

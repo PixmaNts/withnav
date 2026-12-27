@@ -6,7 +6,7 @@
 //! skills and working folder, exactly as a conversation the owner starts with it. Only three
 //! things differ, all of them restrictions. The goal reaches it as the Coordinator's message,
 //! never as the owner's (`delegation:coordinator`). Its
-//! session is a task turn of its persona's [`crate::grants::Confinement`] from before the
+//! session is a task turn ([`crate::task_turns`]) from before the
 //! first prompt: file tools inside its root only, a granted shell or fetch judged with nobody to
 //! ask, no engine write, no question to the owner, no further delegation. A call that would be a
 //! question is refused to the model, which goes on.
@@ -40,11 +40,12 @@ use withnav_harness::provider::openai::{ChatMessage, UserProvenance};
 use withnav_harness::session::{SessionId, StartedSession};
 use withnav_harness::tools::{Tool, ToolContext, ToolResult};
 
-use crate::grants::Opening;
+use crate::grants::Confinement;
 use crate::host::HostError;
 use crate::introspection::HostCell;
 use crate::persona_host::HostCore;
 use crate::personas::Persona;
+use crate::task_turns::{Opening, TaskTurn};
 
 pub const PERSONA_DELEGATE: &str = "persona_delegate";
 /// The `delegation` group's tools.
@@ -295,15 +296,9 @@ async fn delegate(
     };
     let task_id = started.task.item.id.clone();
     let prompt = format!("{BRIEF}{goal}");
-    let (end, tools) = match track_attempt(
-        host,
-        engine,
-        &turn,
-        &task_id,
-        &conversation,
-        started.generation,
-    )
-    .await
+    let (end, tools) = match turn
+        .journal(engine, &task_id, &conversation, started.generation)
+        .await
     {
         true => run_turn(&turn, SOURCE, &prompt, &cancel, Vec::new()).await,
         false => (attempt_open_failed(vec![]), vec![]),
@@ -416,7 +411,8 @@ pub(crate) struct Turn {
     pub service: withnav_harness::session::Service,
     pub id: SessionId,
     pub target: Persona,
-    files: Option<Arc<crate::grants::Confinement>>,
+    files: Arc<Confinement>,
+    task: Arc<TaskTurn>,
 }
 
 /// Opens a new conversation of `target` in its own service, as a conversation the owner starts
@@ -427,8 +423,8 @@ pub(crate) async fn open_turn(
     target: &Persona,
     opening: Opening,
 ) -> Result<Turn, (&'static str, String)> {
-    let (Some(service), Some(root), Some(files)) =
-        (host.service(target), host.root(target), host.files(target))
+    let (Some(service), Some(root), Some(served)) =
+        (host.service(target), host.root(target), host.served(target))
     else {
         return Err((
             "not_served",
@@ -439,13 +435,44 @@ pub(crate) async fn open_turn(
         .create_session_as(&root, host.model.as_deref(), false, Some(target.id()))
         .await
         .map_err(|error| ("unavailable", format!("{}: {error}", target.id())))?;
-    files.open_task(&id.to_string(), opening);
+    let task = served.tasks.open(&id.to_string(), opening);
     Ok(Turn {
         service,
         id,
         target: target.clone(),
-        files: Some(files),
+        files: served.files,
+        task,
     })
+}
+
+impl Turn {
+    /// Records the conversation of `task`'s attempt before its first prompt, so that its calls
+    /// are journaled there; a turn that cannot be recorded is closed.
+    pub(crate) async fn journal(
+        &self,
+        engine: &Engine,
+        task: &str,
+        lock: &str,
+        generation: u64,
+    ) -> bool {
+        let conversation = self.id.to_string();
+        match engine
+            .open_delegation_attempt(task, generation, lock, &conversation)
+            .await
+        {
+            Ok(true) => {
+                self.task.journal(engine.clone(), task.into(), generation);
+                true
+            }
+            result => {
+                tracing::warn!(task, ?result, "could not open a delegated task attempt");
+                if let Err(error) = self.service.close_session(self.id).await {
+                    tracing::warn!(%error, conversation, "closing an unrecorded task conversation");
+                }
+                false
+            }
+        }
+    }
 }
 
 /// Why a task turn's conversation could not be opened.
@@ -474,28 +501,20 @@ pub(crate) async fn open_task_turn(
     }
     let opening_host = host.clone();
     let opening_target = target.clone();
-    let mut pending = tokio::spawn(async move {
-        open_turn(&opening_host, &opening_target, opening)
-            .await
-            .map(|turn| (turn.service.clone(), turn.id))
-    });
+    let mut pending =
+        tokio::spawn(async move { open_turn(&opening_host, &opening_target, opening).await });
     match tokio::time::timeout(LEASE_MARGIN, &mut pending).await {
-        Ok(Ok(Ok((service, id)))) => Ok(Turn {
-            service,
-            id,
-            target: target.clone(),
-            files: host.files(target),
-        }),
+        Ok(Ok(Ok(turn))) => Ok(turn),
         Ok(Ok(Err((_, reason)))) => Err(OpenTaskError::Failed(reason)),
         Ok(Err(_)) => Err(OpenTaskError::Failed(
             "the opening task ended without a conversation".into(),
         )),
         Err(_) => {
             tokio::spawn(async move {
-                if let Ok(Ok((service, id))) = pending.await
-                    && let Err(error) = service.close_session(id).await
+                if let Ok(Ok(turn)) = pending.await
+                    && let Err(error) = turn.service.close_session(turn.id).await
                 {
-                    tracing::warn!(%error, conversation = %id, "closing a late task conversation");
+                    tracing::warn!(%error, conversation = %turn.id, "closing a late task conversation");
                 }
             });
             Err(OpenTaskError::TimedOut)
@@ -580,7 +599,10 @@ pub(crate) async fn run_owner_task(
     };
     let end = match open_task_turn(&host, &target, opening, cancel).await {
         Ok(turn) => {
-            if track_attempt(&host, &engine, &turn, &task.id, &lock, started.generation).await {
+            if turn
+                .journal(&engine, &task.id, &lock, started.generation)
+                .await
+            {
                 let prompt = task_instruction(&started.task, start);
                 let end = run_turn_inner(&turn, source, &prompt, cancel, vec![], true)
                     .await
@@ -614,35 +636,6 @@ pub(crate) async fn run_owner_task(
         Ok(None) => tracing::warn!(task_id = %task.id, "owner task no longer held its turn fence"),
         Err(error) => {
             tracing::error!(%error, task_id = %task.id, "recording an owner task's outcome failed")
-        }
-    }
-}
-
-pub(crate) async fn track_attempt(
-    host: &HostCore,
-    engine: &Engine,
-    turn: &Turn,
-    task: &str,
-    lock: &str,
-    generation: u64,
-) -> bool {
-    let session = turn.id.to_string();
-    match engine
-        .open_delegation_attempt(task, generation, lock, &session)
-        .await
-    {
-        Ok(true) => {
-            host.files(&turn.target)
-                .expect("a served persona")
-                .track_attempt(session, engine.clone(), task.into(), generation);
-            true
-        }
-        result => {
-            tracing::warn!(task, ?result, "could not open a delegated task attempt");
-            if let Err(error) = turn.service.close_session(turn.id).await {
-                tracing::warn!(%error, conversation = %turn.id, "closing an unrecorded task conversation");
-            }
-            false
         }
     }
 }
@@ -784,18 +777,15 @@ async fn run_turn_inner(
             evidence,
         },
     };
-    let end = match turn.files.as_ref() {
-        Some(files) => {
-            let secrets = turn.service.secret_access(turn.id, files.canonical_root());
-            let hide = |text: &str| {
-                let mut shown = decisions::redact_text(text);
-                secrets.redact_in_place(&mut shown);
-                shown
-            };
-            files.settle(&turn.id.to_string(), target, end, &hide)
-        }
-        None => end,
+    let secrets = turn
+        .service
+        .secret_access(turn.id, turn.files.canonical_root());
+    let hide = |text: &str| {
+        let mut shown = decisions::redact_text(text);
+        secrets.redact_in_place(&mut shown);
+        shown
     };
+    let end = turn.task.settle(target, end, &hide);
     // Judged after the refusals: a turn they stopped is blocked with what was refused, even when
     // the persona ends it without a word.
     let end = match end {

@@ -662,7 +662,7 @@ impl PersonaEditor {
         }
         if let Some(root) = self.core.root(persona)
             && let Err(error) =
-                crate::persona_host::resync_skills(&self.core.dirs, persona, &after, &root)
+                crate::shipped_skills::resync_skills(&self.core.dirs, persona, &after, &root)
         {
             tracing::warn!(persona = persona.id(), %error, "shipped skills not updated");
         }

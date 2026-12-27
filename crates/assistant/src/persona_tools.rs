@@ -44,7 +44,8 @@ use withnav_harness::tools::fetch::{FetchGuard, FetchTool, FetchVerdict, UNAVAIL
 use withnav_harness::tools::{Tool, ToolContext, ToolResult, ToolStatus};
 
 use crate::grants::{Confinement, WorkflowGate};
-use crate::persona_host::{GrantedMcpTool, HostCore, PersonaHost};
+use crate::off_conversation::GrantedMcpTool;
+use crate::persona_host::{HostCore, PersonaHost};
 use crate::personas::{FILE_TOOLS, Persona};
 
 /// The port the host gives the engine ([`assistant_engine::Engine::set_tools`]).

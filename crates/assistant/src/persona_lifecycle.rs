@@ -16,8 +16,9 @@ use withnav_harness::permission::rules::{RuleFilter, RuleScope};
 use withnav_harness::permission::store::PermissionStore;
 
 use crate::dirs::AssistantDirs;
-use crate::persona_host::{HostCore, SHELL_SKILLS};
+use crate::persona_host::HostCore;
 use crate::personas::{Persona, Roster, definition_file, deletion_marker};
+use crate::shipped_skills::SHELL_SKILLS;
 
 /// Why nothing written to a paused persona is delivered.
 pub(crate) const PAUSED: &str = "this persona is paused: resume it in Personas to write to it";
@@ -74,10 +75,7 @@ pub(crate) fn begin_new_home(dirs: &AssistantDirs) -> Result<(), String> {
         let id = persona.id();
         let definition = definition_file(&dirs.personas_dir, &persona);
         // Bosco's own text may be there already: installing the service reads the definitions.
-        let found = std::fs::read(&definition).ok();
-        let boscos = std::iter::once(&(persona.clone(), text))
-            .chain(&crate::personas::EARLIER)
-            .any(|(of, text)| *of == persona && found.as_deref() == Some(text.as_bytes()));
+        let boscos = std::fs::read(&definition).is_ok_and(|found| found == text.as_bytes());
         let his = is_there(&definition) && !boscos;
         if persona.is_coordinator()
             || his

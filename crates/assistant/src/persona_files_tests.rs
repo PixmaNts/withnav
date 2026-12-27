@@ -217,8 +217,8 @@ impl Home {
             .create_session_as(&self.root(persona.clone()), None, false, Some(persona.id()))
             .await
             .unwrap();
-        let files = self.host.core().files(&persona).unwrap();
-        files.open_task(&id.to_string(), Default::default());
+        let served = self.host.core().served(&persona).unwrap();
+        served.tasks.open(&id.to_string(), Default::default());
         id
     }
 
@@ -860,7 +860,10 @@ async fn a_child_has_only_its_personas_root_to_write_in() {
         &roster,
         &Persona::Budget,
         roster.clone(),
-        Some(files.clone()),
+        Some(crate::grants::Served {
+            files: files.clone(),
+            tasks: Default::default(),
+        }),
     ))
     .clone();
     let own = host
@@ -889,16 +892,11 @@ async fn a_child_has_only_its_personas_root_to_write_in() {
             history_db: home.base.join("child-test.db"),
             ..persona_config(&home.dirs, &Persona::Budget)
         },
-        Arc::new(PersonaHooks {
-            root: std::sync::Arc::new(std::sync::RwLock::new(files.canonical_root().to_path_buf())),
-            engine: None,
-            introspection: None,
-            delegation: None,
-            persona: Persona::Budget,
-            host: Arc::default(),
-            workflows: home.engine.clone(),
-            news: Default::default(),
-        }),
+        Arc::new(SessionTools::of(
+            home.host.core(),
+            &Persona::Budget,
+            Arc::new(std::sync::RwLock::new(files.canonical_root().to_path_buf())),
+        )),
         Arc::new(host),
         Arc::new(ClientCache::new()),
     )
@@ -1055,4 +1053,25 @@ async fn an_always_rule_stays_with_its_persona_and_root() {
     assert_eq!(home.root(Persona::Ops), root);
     let ops = home.call(Persona::Ops, None, "write", &write).await;
     assert!(ops.end.permission.is_some(), "{ops:?}");
+}
+
+// Given a task conversation of a persona
+// When the persona's folder moves
+// Then it is still one: nobody is there to be asked
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_moved_folder_keeps_which_conversations_nobody_attends() {
+    let (home, _model) = Home::new(None).await;
+    let task = home.task(Persona::Budget).await.to_string();
+    let moved = home.base.join("moved");
+    std::fs::create_dir(&moved).unwrap();
+    let file = crate::personas::definition_file(&home.dirs.personas_dir, Persona::Budget);
+    let text = std::fs::read_to_string(&file).unwrap();
+    let rooted = format!("---\nroot: {}\n", moved.display());
+    std::fs::write(&file, text.replacen("---\n", &rooted, 1)).unwrap();
+    let roster = Roster::load(&home.dirs.personas_dir).unwrap();
+    let core = home.host.core();
+    core.move_root(&roster, &Persona::Budget).await.unwrap();
+    assert_eq!(home.root(Persona::Budget), moved);
+    let served = core.served(&Persona::Budget).unwrap();
+    assert!(served.tasks.get(&task).is_some());
 }

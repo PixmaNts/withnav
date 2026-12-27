@@ -20,13 +20,11 @@ use assistant_engine::{ClaimedMission, DelegationEnd, Engine};
 use tokio_util::sync::CancellationToken;
 use withnav_harness::agent::host::SuppliedRequest;
 
-use crate::grants::Opening;
-
 use crate::delegation::{
     LEASE_MARGIN, OpenTaskError, TURN_TIMEOUT, attempt_open_failed, open_task_turn, run_turn,
-    track_attempt,
 };
 use crate::persona_host::HostCore;
+use crate::task_turns::Opening;
 
 /// The source of a mission's goal in the persona's conversation: the owner's schedule.
 const SOURCE: &str = "schedule:owner";
@@ -98,15 +96,9 @@ async fn run(host: Arc<HostCore>, engine: Engine, claimed: ClaimedMission) {
         Some(target) => match open_task_turn(&host, &target, opening(&mission.goal), &cancel).await
         {
             Ok(turn) => {
-                if track_attempt(
-                    &host,
-                    &engine,
-                    &turn,
-                    &claimed.task_id,
-                    &claimed.lock,
-                    claimed.generation,
-                )
-                .await
+                if turn
+                    .journal(&engine, &claimed.task_id, &claimed.lock, claimed.generation)
+                    .await
                 {
                     let prompt = format!("{BRIEF}{}", mission.goal);
                     run_turn(&turn, SOURCE, &prompt, &cancel, evidence).await.0

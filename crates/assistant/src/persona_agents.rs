@@ -14,7 +14,8 @@ use assistant_engine::ports::agents::{
 use tokio_util::sync::CancellationToken;
 use withnav_harness::session::OneShotError;
 
-use crate::persona_host::{HostCore, OneShotLimits, PersonaHost};
+use crate::off_conversation::OneShotLimits;
+use crate::persona_host::{HostCore, PersonaHost};
 
 /// The port the host gives the engine ([`assistant_engine::Engine::set_agents`]).
 pub(crate) struct HostAgents {

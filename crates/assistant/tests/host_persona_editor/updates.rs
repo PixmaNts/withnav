@@ -1,16 +1,54 @@
 //! What an update of Bosco brings to a built-in persona whose file the owner keeps.
 
+use sha2::{Digest, Sha256};
+
 use super::*;
 
 const UPDATES: &str = "/api/v1/persona-updates";
 const COORDINATOR_UPDATE: &str = "/api/v1/personas/coordinator/update";
 const SHIPPED: &str = include_str!("../../assets/personas/coordinator.md");
-const SHIPPED_0_13: &str = include_str!("../../assets/personas/earlier/coordinator-0.13.md");
+/// The tools a former Bosco did not ship yet.
+const SINCE: [&str; 4] = [
+    "workflow_start",
+    "settings_propose",
+    "mcp_propose",
+    "acp_agent_propose",
+];
 
 fn without(text: &str, tools: &[&str]) -> String {
     tools.iter().fold(text.to_owned(), |text, tool| {
         text.replace(&format!("\n  {tool}: true"), "")
     })
+}
+
+/// A definition a former Bosco wrote: fewer tools and another role.
+fn former() -> String {
+    let (head, _) = SHIPPED.split_once("\n---\n").unwrap();
+    format!("{}\n---\nAncien rôle.\n", without(head, &SINCE))
+}
+
+/// The record of the home that Bosco left: his file's tools and role were its own.
+fn record_of_former(host: &Host, answered: Option<&str>) {
+    let tools: Vec<String> = former()
+        .lines()
+        .filter_map(|line| Some(line.trim().strip_suffix(": true")?.to_owned()))
+        .collect();
+    let held = format!("sha256:{}", hex::encode(Sha256::digest("Ancien rôle.")));
+    let record = json!({"coordinator": {
+        "tools": tools, "held": held, "role": answered, "sure": true,
+    }});
+    std::fs::write(
+        host.dirs.config_dir.join("persona-defaults.json"),
+        record.to_string(),
+    )
+    .unwrap();
+}
+
+/// A home a former Bosco wrote, served by today's.
+async fn upgraded() -> Host {
+    let host = host(&former()).await;
+    record_of_former(&host, None);
+    host
 }
 
 async fn host(coordinator: &str) -> Host {
@@ -65,20 +103,15 @@ async fn a_right_the_owner_removed_is_never_proposed() {
     assert_eq!(update_of(&host, "coordinator").await, None);
 }
 
-// Given the untouched definition of an earlier version
+// Given the untouched definition of a former version
 // When the owner reads the updates
 // Then the new rights are proposed as new, with the new role, and the file is not changed
 #[tokio::test]
 async fn an_untouched_former_definition_is_proposed_the_new_rights_and_role() {
-    let host = host(SHIPPED_0_13).await;
+    let host = upgraded().await;
     let update = update_of(&host, "coordinator").await.expect("an update");
     let offered = tools(&update);
-    for tool in [
-        "workflow_start",
-        "settings_propose",
-        "mcp_propose",
-        "acp_agent_propose",
-    ] {
+    for tool in SINCE {
         assert!(offered.contains(&tool.to_owned()), "{offered:?}");
     }
     assert!(!offered.contains(&"read".to_owned()));
@@ -90,7 +123,18 @@ async fn an_untouched_former_definition_is_proposed_the_new_rights_and_role() {
             .unwrap()
             .contains("Vous")
     );
-    assert_eq!(file(&host), SHIPPED_0_13);
+    assert_eq!(file(&host), former());
+}
+
+// Given an untouched former role, after an answer about another release's role
+// When the owner reads the updates
+// Then today's role is still offered to be taken
+#[tokio::test]
+async fn a_declined_role_leaves_the_former_one_untouched() {
+    let host = upgraded().await;
+    record_of_former(&host, Some("sha256:00"));
+    let update = update_of(&host, "coordinator").await.expect("an update");
+    assert_eq!(update["role"]["edited"], false);
 }
 
 // Given an edited definition in a home that never recorded what it had
@@ -134,7 +178,7 @@ async fn giving_the_rights_takes_effect_and_is_not_asked_twice() {
 // Then the file is unchanged and nothing is proposed, even after a restart
 #[tokio::test]
 async fn a_declined_update_is_not_proposed_again() {
-    let host = host(SHIPPED_0_13).await;
+    let host = upgraded().await;
     let update = update_of(&host, "coordinator").await.expect("an update");
     let response = host
         .owner(
@@ -144,7 +188,7 @@ async fn a_declined_update_is_not_proposed_again() {
         )
         .await;
     assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(file(&host), SHIPPED_0_13);
+    assert_eq!(file(&host), former());
     let host = host.restart().await;
     assert_eq!(update_of(&host, "coordinator").await, None);
 }
@@ -154,7 +198,7 @@ async fn a_declined_update_is_not_proposed_again() {
 // Then the answer is refused and nothing changes
 #[tokio::test]
 async fn a_stale_or_foreign_answer_changes_nothing() {
-    let host = host(SHIPPED_0_13).await;
+    let host = upgraded().await;
     let update = update_of(&host, "coordinator").await.expect("an update");
     let offered = tools(&update);
     let answer = |take: bool, tools: &[String], role: &Value| json!({"revision": update["revision"], "take": take, "tools": tools, "role": role});
@@ -168,7 +212,7 @@ async fn a_stale_or_foreign_answer_changes_nothing() {
         let response = host.owner("POST", COORDINATOR_UPDATE, &body).await;
         assert_eq!(response.status(), status);
     }
-    let changed = SHIPPED_0_13.replace("\n  read: true", "");
+    let changed = former().replace("\n  read: true", "");
     std::fs::write(host.dirs.personas_dir.join("coordinator.md"), &changed).unwrap();
     for take in [true, false] {
         let response = host
@@ -192,7 +236,7 @@ async fn a_stale_or_foreign_answer_changes_nothing() {
 // Then the file holds it and no right is changed by that answer
 #[tokio::test]
 async fn taking_the_role_gives_no_right() {
-    let host = host(SHIPPED_0_13).await;
+    let host = upgraded().await;
     let update = update_of(&host, "coordinator").await.expect("an update");
     let before = host.definition_of("coordinator").await;
     let response = host
@@ -264,7 +308,7 @@ async fn answer(host: &Host, body: Value) -> StatusCode {
 // Then the acceptance is refused and the file is unchanged
 #[tokio::test]
 async fn an_offer_declined_elsewhere_cannot_be_accepted() {
-    let host = host(SHIPPED_0_13).await;
+    let host = upgraded().await;
     let update = update_of(&host, "coordinator").await.expect("an update");
     let rights = json!({"revision": update["revision"], "take": false, "tools": tools(&update)});
     let role =
@@ -275,7 +319,7 @@ async fn an_offer_declined_elsewhere_cannot_be_accepted() {
         stale["take"] = json!(true);
         assert_eq!(answer(&host, stale).await, StatusCode::CONFLICT);
     }
-    assert_eq!(file(&host), SHIPPED_0_13);
+    assert_eq!(file(&host), former());
 }
 
 // Given a role the owner edited
@@ -298,7 +342,7 @@ async fn an_edited_role_is_never_replaced() {
 #[tokio::test]
 async fn rights_are_not_given_when_the_answer_cannot_be_recorded() {
     use std::os::unix::fs::PermissionsExt;
-    let host = host(SHIPPED_0_13).await;
+    let host = upgraded().await;
     let update = update_of(&host, "coordinator").await.expect("an update");
     let mode = |mode| {
         std::fs::set_permissions(&host.dirs.config_dir, std::fs::Permissions::from_mode(mode))
@@ -312,7 +356,7 @@ async fn rights_are_not_given_when_the_answer_cannot_be_recorded() {
     .await;
     mode(0o700);
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
-    assert_eq!(file(&host), SHIPPED_0_13);
+    assert_eq!(file(&host), former());
     assert!(
         !host
             .personas
@@ -331,7 +375,7 @@ async fn rights_are_not_given_when_the_answer_cannot_be_recorded() {
 // Then it is not offered and cannot be turned on that way
 #[tokio::test]
 async fn a_tool_written_false_is_a_refusal() {
-    let mine = SHIPPED_0_13.replace(
+    let mine = former().replace(
         "\n  skill: true",
         "\n  skill: true\n  workflow_start: false",
     );
@@ -348,7 +392,7 @@ async fn a_tool_written_false_is_a_refusal() {
 // Then they are offered once, said possibly removed, and the damaged file is kept aside
 #[tokio::test]
 async fn a_damaged_record_is_kept_aside_and_offers_again() {
-    let host = host(SHIPPED_0_13).await;
+    let host = upgraded().await;
     let record = host.dirs.config_dir.join("persona-defaults.json");
     std::fs::write(&record, "{broken").unwrap();
     let update = update_of(&host, "coordinator").await.expect("an update");

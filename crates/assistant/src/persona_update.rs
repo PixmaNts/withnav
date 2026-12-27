@@ -2,12 +2,11 @@
 //! tools and the role that are new in the shipped default. His file is never changed without his
 //! answer.
 //!
-//! A tool he took away is told from a new one by `<config>/persona-defaults.json`, which keeps per
-//! persona the shipped tools already seen for his definition: those of the definition Bosco wrote,
-//! those he ever held, and those he answered for. Only a shipped tool outside that set is
-//! proposed. A home that never recorded it, with a role that is not a former shipped one, cannot
-//! tell: the difference with today's default is proposed, said to hold tools he may have removed
-//! (`sure: false`), until he answers.
+//! `<config>/persona-defaults.json` keeps per persona what tells his writing from Bosco's: the
+//! shipped tools he ever held or answered for, so that one he took away is not taken for a new
+//! one, and the shipped role his file holds, so that one he never edited can be replaced. A home
+//! that never recorded them, with a role of its own, cannot tell: the difference with today's
+//! default is proposed, said to hold tools he may have removed (`sure: false`), until he answers.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -15,9 +14,7 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 use crate::persona_editor::digest;
-use crate::personas::{
-    BUILTIN, Definition, Persona, definition_file, parse_definition, refusal, shipped_earlier,
-};
+use crate::personas::{BUILTIN, Definition, Persona, definition_file, parse_definition, refusal};
 use crate::private_file::write_atomically;
 
 const FILE: &str = "persona-defaults.json";
@@ -26,7 +23,9 @@ const FILE: &str = "persona-defaults.json";
 pub(crate) struct Seen {
     /// Shipped tools this definition has had or been asked about.
     pub tools: BTreeSet<String>,
-    /// Digest of the last shipped role written or answered for.
+    /// Digest of the shipped role his file was last seen holding.
+    pub held: Option<String>,
+    /// Digest of the last shipped role he answered for.
     pub role: Option<String>,
     /// Whether `tools` is known to be complete.
     pub sure: bool,
@@ -142,11 +141,6 @@ fn role_digest(role: &str) -> String {
     digest(role.trim().as_bytes())
 }
 
-fn earlier(persona: &Persona) -> impl Iterator<Item = Definition> + '_ {
-    shipped_earlier(persona)
-        .filter_map(|text| parse_definition(persona, Path::new("earlier.md"), text).ok())
-}
-
 /// The tools of `held` that today's default ships.
 fn of_default(default: &Definition, held: &[String]) -> impl Iterator<Item = String> {
     held.iter()
@@ -160,28 +154,18 @@ fn settle(record: &mut Record, persona: &Persona, text: &str, definition: &Defin
         return;
     };
     let shipped_text = BUILTIN.iter().any(|(of, t)| of == persona && *t == text);
-    if shipped_text {
-        let seen = record.entry(persona.id().to_owned()).or_default();
+    let todays_role = definition.contract == default.contract;
+    let new = !record.contains_key(persona.id());
+    let seen = record.entry(persona.id().to_owned()).or_default();
+    // Bosco's writing: he has had every tool it ships. With nothing recorded yet, today's role is
+    // enough to say so.
+    if shipped_text || (new && todays_role) {
         seen.tools.extend(default.tools.iter().cloned());
-        seen.role = Some(role_digest(&default.contract));
         seen.sure = true;
-        return;
     }
-    let seen = record.entry(persona.id().to_owned()).or_insert_with(|| {
-        // The oldest shipped text with this role: what Bosco wrote then, so what he had. Today's
-        // comes last: a role unchanged since an earlier release keeps that release's tools.
-        match earlier(persona)
-            .chain([default.clone()])
-            .find(|was| was.contract == definition.contract)
-        {
-            Some(was) => Seen {
-                tools: was.tools.into_iter().collect(),
-                role: None,
-                sure: true,
-            },
-            None => Seen::default(),
-        }
-    });
+    if todays_role {
+        seen.held = Some(role_digest(&default.contract));
+    }
     seen.tools.extend(of_default(&default, &definition.tools));
     // A tool written `false` is his refusal, kept even if he removes the line.
     seen.tools.extend(
@@ -257,9 +241,9 @@ pub(crate) fn updates(
             .collect();
         let digest = role_digest(&default.contract);
         let his = role_digest(&definition.contract);
-        let role = (his != digest && seen.role.as_ref() != Some(&digest)).then(|| Role {
-            edited: seen.role.as_ref() != Some(&his)
-                && !earlier(persona).any(|was| was.contract == definition.contract),
+        let known = [seen.held.as_ref(), seen.role.as_ref()].contains(&Some(&digest));
+        let role = (his != digest && !known).then(|| Role {
+            edited: seen.held.as_ref() != Some(&his),
             current: definition.contract.clone(),
             proposed: default.contract.clone(),
             digest,
@@ -338,7 +322,7 @@ mod tests {
         }
     }
 
-    // Given a record holding a tool an earlier default shipped
+    // Given a record holding a tool a former default shipped
     // When his file is today's default again
     // Then what was seen is added to, never replaced
     #[test]

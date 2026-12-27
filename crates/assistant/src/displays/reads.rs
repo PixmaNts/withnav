@@ -16,7 +16,8 @@ use withnav_harness::mcp::DirectOutcome;
 use withnav_harness::session::{AdmittedMcpTool, Consent};
 
 use super::{Answered, ReadCall, data_of, named};
-use crate::persona_host::{GrantedMcpTool, HostCore, PersonaHost};
+use crate::off_conversation::GrantedMcpTool;
+use crate::persona_host::{HostCore, PersonaHost};
 use crate::persona_tools;
 use crate::personas::Persona;
 

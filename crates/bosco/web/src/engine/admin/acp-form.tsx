@@ -82,16 +82,13 @@ const overSsh = (program: string) => program.split("/").pop() === "ssh"
  * One agent's declaration, edited and tried. Nothing starts before « Essayer », which sends exactly what is shown;
  * any change, or leaving, gives the try up.
  */
-export function AgentForm({ initial, existing, label, saveDisabled, busy, onSave, onId, onUnauthorized, children }: {
+export function AgentForm({ initial, existing, label, busy, onSave, onUnauthorized, children }: {
   initial: AcpDeclared
   /** A stored agent: its id stays, and its last try shows until what starts it changes. */
   existing?: { tried?: AcpTried | null; failed?: AcpFailed | null }
   label: string
-  saveDisabled?: boolean
   busy: boolean
   onSave: (agent: AcpDeclared) => void
-  /** The identifier as it is typed, for whoever tells whether it is taken. */
-  onId?: (id: string) => void
   onUnauthorized: () => void
   /** What stands between the fields and the buttons, and the buttons beside « Enregistrer ». */
   children?: { before?: ReactNode; after?: ReactNode }
@@ -149,11 +146,11 @@ export function AgentForm({ initial, existing, label, saveDisabled, busy, onSave
   const uid = `acp-${initial.id || "new"}`
 
   return (
-    <form aria-label={label} className="flex min-w-0 flex-col gap-3" onSubmit={(event) => { event.preventDefault(); if (complete && !saveDisabled) onSave(agent) }}>
+    <form aria-label={label} className="flex min-w-0 flex-col gap-3" onSubmit={(event) => { event.preventDefault(); if (complete) onSave(agent) }}>
       <fieldset disabled={busy} className="m-0 flex min-w-0 flex-col gap-3 border-0 p-0">
         {!existing && <Field>
           <FieldLabel htmlFor={`${uid}-id`}>Identifiant</FieldLabel>
-          <Input id={`${uid}-id`} required maxLength={24} autoCapitalize="none" autoComplete="off" value={id} onChange={(event: { target: { value: string } }) => { setId(event.target.value); onId?.(event.target.value.trim()) }} />
+          <Input id={`${uid}-id`} required maxLength={24} autoCapitalize="none" autoComplete="off" value={id} onChange={(event: { target: { value: string } }) => setId(event.target.value)} />
         </Field>}
         <Field>
           <FieldLabel htmlFor={`${uid}-name`}>Nom</FieldLabel>
@@ -203,7 +200,7 @@ export function AgentForm({ initial, existing, label, saveDisabled, busy, onSave
           {!result && (sameStart && existing?.failed ? <FailedTry failed={existing.failed} /> : <p className="m-0 text-meta text-muted-foreground">{typo(triedLine(known))}</p>)}
         </div>
         <div className="flex flex-wrap gap-2">
-          <Button type="submit" className="pointer-coarse:min-h-11" disabled={!complete || saveDisabled || testing}>Enregistrer</Button>
+          <Button type="submit" className="pointer-coarse:min-h-11" disabled={!complete || testing}>Enregistrer</Button>
           {children?.after}
         </div>
       </fieldset>

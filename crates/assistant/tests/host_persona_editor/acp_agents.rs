@@ -1,5 +1,5 @@
 //! Outside agents: declared by the owner, tried only on his press, prepared by the Coordinator's
-//! `acp_agent_draft`, which writes and starts nothing.
+//! `acp_agent_propose`, which writes and starts nothing.
 
 use super::*;
 
@@ -247,29 +247,29 @@ async fn a_try_given_up_stops_the_process() {
 }
 
 // Given the Coordinator
-// When it prepares an agent, with or without a token in its arguments
-// Then a draft comes back on the file's revision, nothing is written or started, and a token is
-//   refused without being repeated
+// When it proposes an agent, with or without a token in its arguments, and the owner accepts it
+//   once as it is and once corrected, then proposes the same id again
+// Then nothing is written or started before he accepts, a token is refused without being
+//   repeated, the accepted agent is declared as the page declares it, and another of the same id
+//   only replaces the one he was shown
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_draft_prepares_an_agent_and_starts_nothing() {
+async fn a_proposed_agent_is_declared_only_when_accepted_and_starts_nothing() {
     let host = Host::with_provider(support::scripted_model().await, None).await;
     let id = host.create("coordinator").await;
     let marker = host._root.path().join("started");
     let args = json!({"id": "nav", "command": ["touch", marker], "folder": "/srv"});
-    let requests = host
-        .turn_all("coordinator", &id, &format!("call acp_agent_draft {args}"))
-        .await;
-    assert!(support::offered(&requests[0]).contains(&"acp_agent_draft".to_owned()));
-    let draft = tool_json(requests.last().unwrap());
-    assert_eq!(draft["saved"], false, "{draft}");
-    assert_eq!(draft["draft"]["command"], args["command"]);
-    assert_eq!(draft["draft"]["mode"], "bypass");
+    let call = |args: &Value| format!("call acp_agent_propose {args}");
+    let requests = host.turn_all("coordinator", &id, &call(&args)).await;
+    assert!(support::offered(&requests[0]).contains(&"acp_agent_propose".to_owned()));
+    let first = tool_json(requests.last().unwrap())["proposal"].clone();
+    let shown = host.proposal(first.as_str().unwrap()).await;
     assert_eq!(
-        draft["draft"]["base_revision"],
-        listed(&host).await["revision"]
+        line(&shown, "Commande"),
+        format!("touch\n{}", marker.display())
     );
+    assert_eq!(line(&shown, "Mode"), "Bypass : il agit sans demander");
+    assert_eq!(shown["choices"][0]["id"], "accept");
     assert_eq!(file(&host), None);
-    assert!(!marker.exists());
 
     let secret = "ghp_AbCdEf0123456789AbCdEf0123456789";
     for extra in [
@@ -281,13 +281,63 @@ async fn a_draft_prepares_an_agent_and_starts_nothing() {
         for (key, value) in extra.as_object().unwrap() {
             args[key] = value.clone();
         }
-        let requests = host
-            .turn_all("coordinator", &id, &format!("call acp_agent_draft {args}"))
-            .await;
+        let requests = host.turn_all("coordinator", &id, &call(&args)).await;
         let result = tool_result(requests.last().unwrap());
         assert!(result.contains("Administration › Secrets"), "{result}");
         assert!(!result.contains(secret), "{result}");
     }
+
+    let mut edited = shown["edit"].clone();
+    edited["folder"] = json!("/nowhere-at-all");
+    let id_of = shown["id"].as_str().unwrap();
+    let refused = host.correct(id_of, &shown["shown"], &edited).await;
+    assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        json_body(refused).await["errors"][0]["message"],
+        "folder_missing"
+    );
+    edited["folder"] = json!("/srv");
+    edited["name"] = json!("Nav");
+    let accepted = host.correct(id_of, &shown["shown"], &edited).await;
+    assert_eq!(accepted.status(), StatusCode::NO_CONTENT);
+    assert_eq!(listed(&host).await["agents"][0]["name"], "Nav");
+    assert!(!marker.exists(), "declaring starts nothing");
+
+    let mut args = args.clone();
+    args["command"] = json!(["true"]);
+    let replacing = host.propose(&id, &call(&args)).await;
+    let shown = host.proposal(&replacing).await;
+    assert_eq!(shown["choices"][0]["id"], "replace");
+    let listed_now = listed(&host).await;
+    let toggled = json!({"revision": listed_now["revision"], "enabled": false});
+    let (status, _) = answer(&host, "PATCH", &format!("{AGENTS}/nav"), &toggled).await;
+    assert_eq!(status, StatusCode::OK);
+    let outdated = host.proposal(&replacing).await;
+    assert!(
+        outdated["blocked"].as_str().unwrap().contains("ont changé"),
+        "{outdated}"
+    );
+    let refused = host.answer(&replacing, &outdated["shown"], "replace").await;
+    assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let again = host.propose(&id, &call(&args)).await;
+    let shown = host.proposal(&again).await;
+    let mut other = shown["edit"].clone();
+    other["id"] = json!("other");
+    other["command"] = json!(["false"]);
+    let mut declared = agent(&host, "bypass");
+    declared["id"] = json!("other");
+    let (status, _) = create(&host, declared).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let body = json!({"shown": shown["shown"], "choice": "replace", "edited": other});
+    let refused = host
+        .owner("POST", &format!("/api/v1/proposals/{again}/answer"), &body)
+        .await;
+    assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let accepted = host.answer(&again, &shown["shown"], "replace").await;
+    assert_eq!(accepted.status(), StatusCode::NO_CONTENT);
+    let agents = listed(&host).await;
+    assert_eq!(agents["agents"][0]["command"], json!(["true"]), "{agents}");
+    assert_eq!(agents["agents"][0]["enabled"], false, "{agents}");
 }
 
 // Given a saved agent whose try succeeded

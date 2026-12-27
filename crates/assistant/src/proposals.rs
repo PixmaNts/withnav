@@ -2,8 +2,10 @@
 //! he reads is fixed when it is prepared, his answer names the version he was shown, and the thing
 //! exists only once he accepts.
 
+pub(crate) mod outside_agent;
 pub(crate) mod persona;
 pub(crate) mod scheduled_task;
+pub(crate) mod setting;
 
 use std::sync::Arc;
 
@@ -13,6 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use withnav_harness::tools::ToolResult;
 
+use crate::administration::Administration;
 use crate::persona_editor::digest;
 use crate::persona_host::HostCore;
 use crate::personas::Persona;
@@ -46,6 +49,15 @@ pub(crate) struct Choice {
     label: String,
 }
 
+impl Choice {
+    fn new(id: &str, label: &str) -> Self {
+        Self {
+            id: id.to_owned(),
+            label: label.to_owned(),
+        }
+    }
+}
+
 /// What the owner reads of a proposal.
 #[derive(Default, Serialize, Deserialize)]
 pub(crate) struct Sheet {
@@ -62,10 +74,7 @@ pub(crate) struct Sheet {
 impl Sheet {
     fn accepted_by(label: &str) -> Self {
         Self {
-            choices: vec![Choice {
-                id: "accept".to_owned(),
-                label: label.to_owned(),
-            }],
+            choices: vec![Choice::new("accept", label)],
             ..Self::default()
         }
     }
@@ -77,6 +86,8 @@ impl Sheet {
 pub(crate) enum Change {
     Persona(persona::Change),
     ScheduledTask(scheduled_task::Change),
+    Setting(setting::Change),
+    OutsideAgent(outside_agent::Change),
 }
 
 impl Change {
@@ -84,6 +95,8 @@ impl Change {
         match self {
             Self::Persona(_) => "persona",
             Self::ScheduledTask(_) => "scheduled_task",
+            Self::Setting(_) => "setting",
+            Self::OutsideAgent(_) => "outside_agent",
         }
     }
 
@@ -92,18 +105,24 @@ impl Change {
         match self {
             Self::Persona(change) => change.blocked(host).await,
             Self::ScheduledTask(change) => change.blocked(host),
+            Self::Setting(change) => change.blocked(host),
+            Self::OutsideAgent(change) => change.blocked(&host.dirs.config_dir),
         }
     }
 
     async fn apply(
         self,
         host: &Arc<HostCore>,
+        admin: &Administration,
         id: &str,
+        choice: &str,
         edited: Option<Value>,
     ) -> Result<(), String> {
         match self {
             Self::Persona(change) => change.apply(host).await,
             Self::ScheduledTask(change) => change.apply(host, id, edited).await,
+            Self::Setting(change) => change.apply(host, admin).await,
+            Self::OutsideAgent(change) => change.apply(admin, choice == "replace", edited).await,
         }
     }
 }
@@ -233,6 +252,7 @@ pub(crate) enum Answered {
 /// Applies proposal `id` once, or refuses it, as `reply` says.
 pub(crate) async fn answer(
     host: &Arc<HostCore>,
+    admin: &Administration,
     id: &str,
     reply: Reply,
 ) -> Result<Answered, EngineError> {
@@ -252,7 +272,8 @@ pub(crate) async fn answer(
         if let (Some(why), None) = (view.blocked, &reply.edited) {
             return Ok(Answered::Invalid(why));
         }
-        if let Err(why) = change.apply(host, id, reply.edited).await {
+        let applied = change.apply(host, admin, id, &reply.choice, reply.edited);
+        if let Err(why) = applied.await {
             return Ok(Answered::Invalid(why));
         }
         "accepted"

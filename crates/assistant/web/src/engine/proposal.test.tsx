@@ -115,7 +115,7 @@ describe("a proposal", () => {
 
   it.each([
     [{ status: 409, body: { code: "proposal_changed", errors: [] } }, /a changé depuis son affichage/],
-    [{ status: 422, body: { code: "proposal_invalid", errors: [{ code: "proposal_invalid", path: "", message: "the disk is full" }] } }, /^Refusé : the disk is full$/],
+    [{ status: 422, body: { code: "proposal_invalid", errors: [{ code: "proposal_invalid", path: "", message: "the disk is full" }] } }, /^Refusé\s: the disk is full$/],
     [{ status: 502 }, /^Réponse non confirmée/],
   ])("reads what Bosco says after %o, and sends the answer once", async (refusal, text) => {
     answer = refusal
@@ -146,6 +146,25 @@ describe("a proposed scheduled task", () => {
     fireEvent.click(card.getByRole("button", { name: "Programmer" }))
     await waitFor(() => expect(card.getByRole("status").textContent).toBe("Acceptée."))
     expect(posted).toEqual([{ shown: "v1", choice: "accept", edited: { persona: "budget", goal: "Relève les prix", title: "Prix", every_minutes: 120 } }])
+  })
+})
+
+describe("a proposed outside agent", () => {
+  const AGENT = { ...VIEW, kind: "outside_agent", summary: "Agent extérieur « nav »", choices: [{ id: "replace", label: "Remplacer l’agent déclaré" }], link: "#administration/acp",
+    edit: { id: "nav", name: "nav", command: ["nav", "acp"], folder: "/srv", env: {}, mode: "bypass" } }
+
+  it("says what such an agent can do, and is corrected in Administration's own form", async () => {
+    view = AGENT
+    answer = { status: 422, body: { code: "proposal_invalid", errors: [{ code: "proposal_invalid", path: "", message: "folder_missing" }] } }
+    render(<Proposal id="proposal-1" />)
+    const card = within(await screen.findByRole("article", { name: AGENT.summary }))
+    expect(card.getByText(/suit ses propres règles/)).toBeTruthy()
+    fireEvent.click(card.getByRole("button", { name: "Corriger" }))
+    expect(card.getByRole("button", { name: "Essayer" })).toBeTruthy()
+    fireEvent.change(card.getByLabelText("Nom"), { target: { value: "Nav" } })
+    fireEvent.click(card.getByRole("button", { name: "Enregistrer" }))
+    await waitFor(() => expect(card.getByText(/Ce dossier n’existe pas/)).toBeTruthy())
+    expect(posted).toEqual([{ shown: "v1", choice: "replace", edited: { ...AGENT.edit, name: "Nav" } }])
   })
 })
 

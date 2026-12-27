@@ -24,6 +24,7 @@
 pub mod acp;
 pub mod acp_agents;
 pub mod admin;
+mod administration;
 mod agent_asks;
 mod agent_work;
 pub(crate) mod apps;

@@ -47,8 +47,12 @@ pub(super) async fn answer(
     let id = params(id)?;
     let reply: Reply = object(body, NO_OWN_LIMIT)?;
     let host = host(&state)?;
+    let Some(admin) = state.administration() else {
+        return Err(problem::internal().into());
+    };
     // A phone that drops the connection must not stop an acceptance half way.
-    let answered = tokio::spawn(async move { proposals::answer(&host, &id, reply).await }).await;
+    let answered =
+        tokio::spawn(async move { proposals::answer(&host, &admin, &id, reply).await }).await;
     Ok(match answered {
         Ok(Ok(Answered::Done)) => StatusCode::NO_CONTENT.into_response(),
         Ok(Ok(Answered::Missing)) => problem::not_found(),

@@ -2,8 +2,11 @@ import { useCallback, useEffect, useState } from "react"
 import { ArrowRightIcon, CheckIcon } from "@phosphor-icons/react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
+import { typo } from "../display/values"
 import { Markdown } from "../lib/markdown"
-import { EngineError, answerProposal, getProposal, reasonOf, type NewMission, type ProposalView } from "./api"
+import type { AcpDeclared } from "./admin/acp-api"
+import { AgentForm, LIMITS, REASONS } from "./admin/acp-form"
+import { EngineError, answerProposal, getProposal, probe, reasonOf, type NewMission, type ProposalView } from "./api"
 import { MissionForm, refreshMissions } from "./missions"
 import { usePersonaIds } from "./persona-names"
 import type { Outcome } from "./cards"
@@ -48,11 +51,13 @@ export function Proposal({ id, away = false, pending, onAnswered }: { id: string
       await answerProposal(view.id, view.shown, choice, edited)
       if (choice !== "refuse" && view.kind === "persona") window.dispatchEvent(new CustomEvent(DEFINITION_SAVED, { detail: view.target }))
       if (view.kind === "scheduled_task") void refreshMissions()
+      // The session names the owner's zone, which every time on the page is said in.
+      if (view.target === "timezone") void probe()
       onAnswered?.({ text: `${view.summary} : ${choice === "refuse" ? "écartée" : "acceptée"}.`, bad: false })
     } catch (e) {
       const why = e instanceof EngineError ? e : null
       setNotice(why?.code === "proposal_changed" ? "Elle a changé depuis son affichage : la voici telle qu’elle est."
-        : why?.told ? `Refusé : ${why.told}` : `Réponse non confirmée (${reasonOf(e)}) : voici son état.`)
+        : why?.told ? `Refusé : ${REASONS[why.told] ?? why.told}` : `Réponse non confirmée (${reasonOf(e)}) : voici son état.`)
     }
     // What happened is what Bosco says.
     await read()
@@ -63,10 +68,10 @@ export function Proposal({ id, away = false, pending, onAnswered }: { id: string
     <article aria-label={view.summary} data-proposal={view.id} className="flex min-w-0 flex-col gap-3 rounded-xl border bg-card p-4 text-card-foreground">
       <div className="flex flex-wrap items-center gap-2">
         <Badge variant="outline">Proposition</Badge>
-        <span className="font-semibold [overflow-wrap:anywhere]">{view.summary}</span>
+        <span className="font-semibold [overflow-wrap:anywhere]">{typo(view.summary)}</span>
       </div>
       <dl aria-label="Ce qui est proposé" className="m-0 grid grid-cols-[minmax(7rem,auto)_minmax(0,1fr)] gap-x-3 gap-y-1.5">
-        {view.lines.map((l) => <div key={l.label} className="contents"><dt className="text-muted-foreground">{l.label}</dt><dd className="m-0 [overflow-wrap:anywhere]">{l.value}</dd></div>)}
+        {view.lines.map((l) => <div key={l.label} className="contents"><dt className="text-muted-foreground">{typo(l.label)}</dt><dd className="m-0 whitespace-pre-wrap [overflow-wrap:anywhere]">{l.value}</dd></div>)}
       </dl>
       {view.text && (
         <details open={view.state === "open"}>
@@ -74,9 +79,10 @@ export function Proposal({ id, away = false, pending, onAnswered }: { id: string
           <Markdown text={view.text.markdown} className="mt-2 rounded-md bg-muted/50 p-2.5 text-meta [&_p]:my-1 [&_ul]:list-disc [&_ul]:pl-5" />
         </details>
       )}
-      {view.warnings.map((w) => <p key={w} className="m-0 text-meta text-warn">{w}</p>)}
-      {view.blocked && <p role="alert" className="m-0 text-meta text-warn">{view.blocked}</p>}
-      {notice && <p role="status" className="m-0 text-meta text-destructive [overflow-wrap:anywhere]">{notice}</p>}
+      {view.kind === "outside_agent" && <p className="m-0 text-meta text-warn">{typo(LIMITS)}</p>}
+      {view.warnings.map((w) => <p key={w} className="m-0 text-meta text-warn">{typo(w)}</p>)}
+      {view.blocked && <p role="alert" className="m-0 text-meta text-warn">{typo(view.blocked)}</p>}
+      {notice && <p role="status" className="m-0 text-meta text-destructive [overflow-wrap:anywhere]">{typo(notice)}</p>}
       {unread && <p role="status" className="m-0 text-meta text-destructive">{unread}</p>}
       {view.state === "open" ? (
         <>
@@ -102,7 +108,11 @@ function Correction({ view, answer }: { view: ProposalView; answer: (edited: unk
   const personas = usePersonaIds(() => {})
   return (
     <div className="@container -mx-4 min-w-0">
-      <MissionForm personas={personas} initial={view.edit as NewMission} submitLabel={view.choices[0].label} send={answer} />
+      {view.kind === "outside_agent" ? (
+        <div className="px-4">
+          <AgentForm initial={view.edit as AcpDeclared} label={view.summary} busy={false} onUnauthorized={() => {}} onSave={(agent) => void answer(agent)} />
+        </div>
+      ) : <MissionForm personas={personas} initial={view.edit as NewMission} submitLabel={view.choices[0].label} send={answer} />}
     </div>
   )
 }

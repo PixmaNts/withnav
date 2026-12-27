@@ -690,7 +690,7 @@ export async function answerAgentAsk(ask: AgentQuestion, allow: boolean): Promis
 
 /** What Bosco prepared and the owner settles. */
 export type ProposalItem = {
-  id: string; kind: "persona" | "scheduled_task"; target: string | null; state: "open" | "accepted" | "refused" | "replaced"
+  id: string; kind: "persona" | "scheduled_task" | "setting" | "outside_agent"; target: string | null; state: "open" | "accepted" | "refused" | "replaced"
   summary: string; persona: string | null; conversation: string | null
 }
 /** One as it is now. `shown` names this version: an answer is given on it. */

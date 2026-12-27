@@ -11,6 +11,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     io::ErrorKind,
     path::Path,
+    time::Duration,
 };
 
 use assistant_api::web::Diagnostic;
@@ -26,7 +27,7 @@ use axum::{
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
-use withnav_harness::mcp::probe::ProbedTool;
+use withnav_harness::mcp::probe::{ProbeFailure, ProbedTool, probe};
 
 use super::problem::issue;
 use super::request::object;
@@ -35,7 +36,7 @@ use super::{
     problem::{self, Refusal},
 };
 use crate::administration::{NotWritten, write_servers};
-use crate::connections::{self, Unreached};
+use crate::connections;
 use crate::{persona_editor::present_option, persona_mcp, settings::revision_of};
 
 /// Variables that decide which program, library or start-up code an interpreter or the loader runs.
@@ -310,6 +311,8 @@ struct Server {
     headers: BTreeMap<String, String>,
 }
 
+/// How long a server has to answer and list its tools.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(10);
 /// The most of a server's words shown under a tool.
 const MAX_DESCRIPTION: usize = 120;
 
@@ -333,30 +336,68 @@ fn told(tool: ProbedTool) -> Value {
 }
 
 /// `POST /api/v1/admin/mcp-test`: `200` with `{ok: true, tools}` or `{ok: false, problem}`;
-/// nothing is written.
+/// the server is reached with its references resolved, and nothing is written.
 pub(super) async fn test(State(state): State<HostState>, body: Body) -> Result<Response, Refusal> {
     let Some(dir) = state.config_dir.as_deref() else {
         return Err(problem::internal().into());
     };
     let Server { url, headers } = object(body, MAX_BODY_BYTES)?;
-    if !connections::sendable(&url, &headers) {
+    let invalid = || {
         let why = "an http(s) URL without credentials, one reference to a stored secret per header";
-        return Err(issue(StatusCode::BAD_REQUEST, "mcp_invalid", why).into());
+        Refusal::from(issue(StatusCode::BAD_REQUEST, "mcp_invalid", why))
+    };
+    let address = reqwest::Url::parse(&url).is_ok_and(|url| {
+        matches!(url.scheme(), "http" | "https")
+            && url.username().is_empty()
+            && url.password().is_none()
+    });
+    if !address || url.contains("{env:") {
+        return Err(invalid());
     }
-    Ok(match connections::connect(dir, &url, &headers).await {
-        Ok(tools) => {
+    let mut sent = Vec::new();
+    let mut secrets = Vec::new();
+    for (name, value) in &headers {
+        let header = reqwest::header::HeaderName::from_bytes(name.as_bytes()).is_ok();
+        let Some(secret) = connections::named_secret(value).filter(|_| header) else {
+            return Err(invalid());
+        };
+        let Ok(stored) = crate::secrets::get(dir, secret) else {
+            let why = "the secrets vault is locked";
+            return Err(issue(StatusCode::CONFLICT, "vault_locked", why).into());
+        };
+        let Some(stored) = stored else {
+            return Err(issue(StatusCode::CONFLICT, "secret_missing", secret).into());
+        };
+        sent.push((
+            name.clone(),
+            value.replace(&format!("{{secret:{secret}}}"), &stored),
+        ));
+        secrets.push(stored);
+    }
+    Ok(match probe(&url, &sent, PROBE_TIMEOUT).await {
+        Ok(mut tools) => {
+            // A name is shown, written in a definition and told to a model: never one holding
+            // a token.
+            let holds = |text: &str| secrets.iter().any(|secret| text.contains(secret.as_str()));
+            tools.retain(|tool| !holds(&tool.name));
+            for tool in &mut tools {
+                if holds(&tool.description) {
+                    tool.description.clear();
+                }
+            }
             let tools: Vec<Value> = tools.into_iter().map(told).collect();
             Json(json!({"ok": true, "tools": tools})).into_response()
         }
-        Err(Unreached::Server(problem)) => {
+        Err(failure) => {
+            let problem = match failure {
+                ProbeFailure::Unauthorized => "token_refused",
+                ProbeFailure::OAuth => "oauth",
+                ProbeFailure::Unreachable => "unreachable",
+                ProbeFailure::Certificate => "certificate",
+                ProbeFailure::Redirected => "redirected",
+                ProbeFailure::NotMcp => "not_mcp",
+            };
             Json(json!({"ok": false, "problem": problem})).into_response()
-        }
-        Err(Unreached::Missing(secret)) => {
-            return Err(issue(StatusCode::CONFLICT, "secret_missing", secret).into());
-        }
-        Err(Unreached::VaultLocked) => {
-            let why = "the secrets vault is locked";
-            return Err(issue(StatusCode::CONFLICT, "vault_locked", why).into());
         }
     })
 }

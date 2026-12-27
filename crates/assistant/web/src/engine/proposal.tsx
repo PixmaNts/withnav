@@ -7,7 +7,7 @@ import { Markdown } from "../lib/markdown"
 import type { AcpDeclared } from "./admin/acp-api"
 import { AgentForm, LIMITS, REASONS } from "./admin/acp-form"
 import { EngineError, answerProposal, getProposal, probe, reasonOf, type NewMission, type ProposalView } from "./api"
-import { MCP_PROBLEMS, McpConnect, type McpPicked } from "./mcp-connect"
+import { McpConnect, type McpPicked } from "./mcp-connect"
 import { MissionForm, refreshMissions } from "./missions"
 import { usePersonaIds } from "./persona-names"
 import type { Outcome } from "./cards"
@@ -60,7 +60,7 @@ export function Proposal({ id, away = false, pending, onAnswered }: { id: string
     } catch (e) {
       const why = e instanceof EngineError ? e : null
       setNotice(why?.code === "proposal_changed" ? "Elle a changé depuis son affichage : la voici telle qu’elle est."
-        : why?.told ? `Refusé : ${REASONS[why.told] ?? MCP_PROBLEMS[why.told] ?? why.told}` : `Réponse non confirmée (${reasonOf(e)}) : voici son état.`)
+        : why?.told ? `Refusé : ${REASONS[why.told] ?? why.told}` : `Réponse non confirmée (${reasonOf(e)}) : voici son état.`)
     }
     // What happened is what Bosco says.
     await read()

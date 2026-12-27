@@ -554,7 +554,8 @@ impl Tool for ProposeTool {
                     "command": {"type": "array", "items": {"type": "string"}, "description": "program then each argument, never a shell line, e.g. [\"ssh\", \"host\", \"nav\", \"acp\"]"},
                     "folder": {"type": "string", "description": "absolute folder the agent works in; with ssh, the folder on the other machine"},
                     "env": {"type": "object", "description": "variables the agent needs, each a reference to a stored secret: {secret:name}"},
-                    "mode": {"type": "string", "description": "bypass (default: it acts without asking) or own (its own mode)"}
+                    "mode": {"type": "string", "description": "bypass (default: it acts without asking) or own (its own mode)"},
+                    "replaces": {"type": "string", "description": "the id of the waiting proposal this one corrects, when its agent id changes"}
                 },
                 "required": ["id", "command", "folder"],
                 "additionalProperties": false

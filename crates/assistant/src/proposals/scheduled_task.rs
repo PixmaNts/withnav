@@ -9,7 +9,7 @@ use assistant_engine::EngineError;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{Change as Accepted, Content, Line, Prepared, Refused, Sheet, name_of};
+use super::{Change as Accepted, Content, Line, Prepared, Refused, Sheet};
 use crate::persona_host::HostCore;
 
 #[derive(Serialize, Deserialize)]
@@ -64,7 +64,7 @@ pub(crate) fn prepare(host: &Arc<HostCore>, mut args: Value) -> Result<Prepared,
     mission.persona = checked.persona;
     mission.goal = checked.goal;
     mission.title = Some(checked.title.clone());
-    let name = name_of(host, &mission.persona);
+    let name = host.live.current().shown_name(&mission.persona);
     let sheet = Sheet {
         lines: vec![
             Line::new("Persona", name.clone()),

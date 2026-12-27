@@ -701,7 +701,7 @@ allowing the card asks again instead of writing over the change. Search terms ar
 A persona granted `request_secret` (the Coordinator by default) asks for a secret on a field of its
 conversation on Bosco's page. The value goes to the vault under the asked name in lower case, and the
 model learns that name only, to cite it as `{secret:name}`. Telegram only says the request waits on
-the page; « Ignorer » or a written message ends it with nothing stored.
+the page, with a link to the conversation when `web_url` is set; « Ignorer » or a written message ends it with nothing stored.
 
 ## Proposals
 

@@ -44,8 +44,9 @@ pub const KEY_BYTES: usize = 32;
 const VERSION: u32 = 1;
 const NONCE_LEN: usize = 12;
 const KEY_ID_LEN: usize = 16;
-const CHECK_PLAINTEXT: &[u8] = b"bosco secrets vault key check v1";
-const CHECK_DOMAIN: &[u8] = b"withnav.bosco.vault.key-check.v1";
+// Part of the file format: another text here makes every existing vault read as locked by a wrong key.
+const CHECK_PLAINTEXT: &[u8] = b"withnav-assistant secrets vault key check v1";
+const CHECK_DOMAIN: &[u8] = b"withnav.assistant.vault.key-check.v1";
 
 /// Serialises every read-modify-write of the vault.
 static STORE_LOCK: Mutex<()> = Mutex::new(());

@@ -236,8 +236,8 @@ fn output_of(outputs: &[(String, Value)], name: &str) -> Option<Value> {
 }
 
 // Given the catalogue tool granted to Budget, and its workflow proposed
-// When the card is read, then approved, and notes about a lamp and a table are sent
-// Then the card's rights add the tool's right and its sentence calls it; approval grants that version
+// When the proposal is read, then approved, and notes about a lamp and a table are sent
+// Then the proposal's rights add the tool's right and its sentence calls it; approval grants that version
 //   the call; each note calls the tool once with the note as its argument, and the real answer
 //   picks the branch and the label: the lamp is available, the table is not; only the declared
 //   fields of the answer are stored
@@ -245,14 +245,18 @@ fn output_of(outputs: &[(String, Value)], name: &str) -> Option<Value> {
 async fn a_tool_answer_picks_the_branch_and_the_output() {
     let (_dir, _clock, engine) = fresh();
     let tools = with_tools(&engine);
-    let Proposal::Proposed { proposal: card, .. } = engine
+    let Proposal::Proposed { proposal, .. } = engine
         .propose_workflow(serde_json::to_vec(&stock_workflow("stock")).unwrap())
         .await
         .unwrap()
     else {
         panic!("the tool workflow is refused");
     };
-    let change = engine.proposed_definition(&card).unwrap().unwrap().change;
+    let change = engine
+        .proposed_definition(&proposal)
+        .unwrap()
+        .unwrap()
+        .change;
     assert_eq!(
         change.rights_delta,
         json!({"added": ["mcp:catalogue/stock"], "removed": []})
@@ -265,7 +269,7 @@ async fn a_tool_answer_picks_the_branch_and_the_output() {
         change.sentence
     );
     engine
-        .accept_definition(&card, Vec::new())
+        .accept_definition(&proposal, Vec::new())
         .await
         .unwrap()
         .unwrap();
@@ -328,9 +332,9 @@ async fn a_tool_answer_picks_the_branch_and_the_output() {
 // Given a home whose host gives no tools, or describes no such tool, or an argument whose type
 //   is not the tool's
 // When the workflow is proposed
-// Then it is refused before any card, with nothing stored
+// Then it is refused before any proposal, with nothing stored
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_tool_the_persona_cannot_call_is_refused_before_any_card() {
+async fn a_tool_the_persona_cannot_call_is_refused_before_any_proposal() {
     let (_dir, _clock, engine) = fresh();
     engine.install_owner_note().await.unwrap();
     let codes = |proposal: Proposal| match proposal {
@@ -376,7 +380,7 @@ async fn a_tool_the_persona_cannot_call_is_refused_before_any_card() {
             .contains(&"unknown_tool_argument".to_owned())
     );
     assert_eq!(
-        text(&engine, "SELECT CAST(COUNT(*) AS TEXT) FROM card"),
+        text(&engine, "SELECT CAST(COUNT(*) AS TEXT) FROM run_question"),
         "0"
     );
 }
@@ -837,7 +841,7 @@ async fn a_startup_drain_recovers_a_run_once_its_claim_expires() {
 async fn a_run_pinned_to_the_previous_version_still_calls_its_tool_after_a_modification() {
     let (_dir, clock, engine) = fresh();
     let tools = with_tools(&engine);
-    let Proposal::Proposed { proposal: card, .. } = engine
+    let Proposal::Proposed { proposal, .. } = engine
         .propose_workflow(serde_json::to_vec(&stock_workflow("stock")).unwrap())
         .await
         .unwrap()
@@ -845,7 +849,7 @@ async fn a_run_pinned_to_the_previous_version_still_calls_its_tool_after_a_modif
         panic!("the tool workflow is refused");
     };
     engine
-        .accept_definition(&card, Vec::new())
+        .accept_definition(&proposal, Vec::new())
         .await
         .unwrap()
         .unwrap();
@@ -862,7 +866,7 @@ async fn a_run_pinned_to_the_previous_version_still_calls_its_tool_after_a_modif
         .unwrap();
     let mut modified = stock_workflow("stock");
     modified["mode"] = json!("queued");
-    let Proposal::Proposed { proposal: card, .. } = engine
+    let Proposal::Proposed { proposal, .. } = engine
         .propose_workflow(serde_json::to_vec(&modified).unwrap())
         .await
         .unwrap()
@@ -870,7 +874,7 @@ async fn a_run_pinned_to_the_previous_version_still_calls_its_tool_after_a_modif
         panic!("the modification is refused");
     };
     engine
-        .accept_definition(&card, Vec::new())
+        .accept_definition(&proposal, Vec::new())
         .await
         .unwrap()
         .unwrap();
@@ -1434,10 +1438,11 @@ async fn a_slow_tool_in_a_loop_body_keeps_its_claim_renewed_between_iterations()
 
 // Given a workflow whose loop body calls one tool directly and another in a nested `if` branch
 // When it is proposed, then proposed for a persona without those tool grants
-// Then the card's rights delta lists both calls, approval grants both, and the ungranted
+// Then the proposal's rights delta lists both calls, approval grants both, and the ungranted
 //   persona is refused at proposal with `unavailable_tool` at the loop body step
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_loop_body_tool_call_is_listed_in_the_card_rights_and_an_ungranted_persona_is_refused() {
+async fn a_loop_body_tool_call_is_listed_in_the_proposal_rights_and_an_ungranted_persona_is_refused()
+ {
     let (_dir, _clock, engine) = fresh();
     let _tools = with_tools(&engine);
     let body = json!([
@@ -1460,14 +1465,18 @@ async fn a_loop_body_tool_call_is_listed_in_the_card_rights_and_an_ungranted_per
             }}],
             "else": []}]
     });
-    let Proposal::Proposed { proposal: card, .. } = engine
+    let Proposal::Proposed { proposal, .. } = engine
         .propose_workflow(serde_json::to_vec(&flow).unwrap())
         .await
         .unwrap()
     else {
         panic!("the loop tool workflow is refused");
     };
-    let change = engine.proposed_definition(&card).unwrap().unwrap().change;
+    let change = engine
+        .proposed_definition(&proposal)
+        .unwrap()
+        .unwrap()
+        .change;
     assert_eq!(
         change.rights_delta,
         json!({"added": ["mcp:catalogue/notify", "mcp:catalogue/stock"], "removed": []})
@@ -1479,7 +1488,7 @@ async fn a_loop_body_tool_call_is_listed_in_the_card_rights_and_an_ungranted_per
         change.sentence
     );
     engine
-        .accept_definition(&card, Vec::new())
+        .accept_definition(&proposal, Vec::new())
         .await
         .unwrap()
         .unwrap();

@@ -403,7 +403,7 @@ async fn a_throttled_get_file_is_tried_again() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_album_while_a_card_waits_is_delivered_and_sets_the_card_aside() {
+async fn an_album_while_a_question_waits_is_delivered_and_sets_the_question_aside() {
     let (bot, host) = opened(true).await;
     bot.file("a", png());
     bot.file("b", png());

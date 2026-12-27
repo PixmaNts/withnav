@@ -1013,7 +1013,7 @@ pub(super) async fn answer_question(
     })
 }
 
-/// The owner's decision on a permission request, as `nav`'s. What one card may allow for good is
+/// The owner's decision on a permission request, as `nav`'s. What one question may allow for good is
 /// the persona's gate's to say, when the request is raised (`grants.rs`).
 async fn decide(
     chat: &Chat,

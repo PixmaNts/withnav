@@ -2,9 +2,9 @@
 import { createRef } from "react"
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { activatable, transformAsks, type EngineCard, type RunDetail, type WorkflowDetail } from "./api"
+import { activatable, transformAsks, type RunQuestion, type RunDetail, type WorkflowDetail } from "./api"
 import { readDefinitions, parseDefinition } from "./definition"
-import { ProposedDefinition } from "./cards"
+import { ProposedDefinition } from "./proposed-definition"
 import { WorkflowCanvas } from "./workflow-canvas"
 import { definitionSteps, layoutGraph, runTrace, type WorkflowGraph } from "./workflow-graph"
 import { EngineWorkflows } from "./workflows"
@@ -15,7 +15,7 @@ const settle = () => act(async () => { for (let i = 0; i < 8; i++) await new Pro
 
 const transform = { id: "shape", transform: { program: "invoice = source['invoice']\n{'total_cents': invoice['amount_cents'], 'label': invoice['supplier']}", arguments: { source: "event.payload" }, result: { total_cents: { type: "integer" }, label: { type: "string" } } } }
 const definition = { lang: 1, kind: "workflow", id: "invoice-shape", mode: "parallel", sensitivity: "private", inputs: [], subscribe: [], limits: { allowance_s: 60 }, outputs: {}, steps: [{ id: "check", if: "True", then: [transform], else: [{ id: "loop", loop: { over: "items", as: "item", max: 1, do: [transform] } }] }] }
-const card = (body = definition): EngineCard & Offered => ({ id: "card", state: "pending", subject: { kind: "change" }, request: {}, options: ["approve"], binding: "a".repeat(64), created_at: "", expires_at: "2099-01-01T00:00:00Z", change: { target_kind: "workflow", target_id: "invoice-shape", version: 1, proposed_hash: "b".repeat(64), rights_delta: { added: [], removed: [] }, affected_readers: [], sentence: "Transforme une facture", definition: JSON.stringify(body) } })
+const proposal = (body = definition): RunQuestion & Offered => ({ id: "proposal", state: "pending", subject: { kind: "change" }, request: {}, options: ["approve"], binding: "a".repeat(64), created_at: "", expires_at: "2099-01-01T00:00:00Z", change: { target_kind: "workflow", target_id: "invoice-shape", version: 1, proposed_hash: "b".repeat(64), rights_delta: { added: [], removed: [] }, affected_readers: [], sentence: "Transforme une facture", definition: JSON.stringify(body) } })
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); window.location.hash = "" })
 
@@ -34,14 +34,14 @@ describe("transformations N1", () => {
   })
 
   it("montre le programme, les données, la sortie, les limites et bloque l’activation si nécessaire", () => {
-    expect(activatable(readDefinitions(card()))).toBe(true)
-    render(<ProposedDefinition offered={card()} answer={async () => {}} />)
-    const section = document.querySelector<HTMLElement>('[data-section="card-transform-steps"]')!
+    expect(activatable(readDefinitions(proposal()))).toBe(true)
+    render(<ProposedDefinition offered={proposal()} answer={async () => {}} />)
+    const section = document.querySelector<HTMLElement>('[data-section="proposal-transform-steps"]')!
     expect(section.textContent).toContain(transform.transform.program)
     expect(section.textContent).toContain("source = event.payload")
     expect(section.textContent).toContain("shape.total_cents (integer)")
     for (const words of ["sans fichier", "réseau", "horloge", "variable d’environnement"]) expect(section.textContent).toContain(words)
-    const malformed = card({ ...definition, steps: [{ ...transform, transform: { ...transform.transform, program: "" } }] } as unknown as typeof definition)
+    const malformed = proposal({ ...definition, steps: [{ ...transform, transform: { ...transform.transform, program: "" } }] } as unknown as typeof definition)
     expect(activatable(readDefinitions(malformed))).toBe(false)
     cleanup(); render(<ProposedDefinition offered={malformed} answer={async () => {}} />)
     expect(document.querySelector('[data-transform-check="unreadable"]')).toBeTruthy()
@@ -64,8 +64,8 @@ describe("transformations N1", () => {
       ["offers", "liste de : title (string), url (string), price (number), note (string, facultatif)"],
       ["meta", "objet : name (string), tags (liste de string), description (string, facultatif)"],
     ])
-    render(<ProposedDefinition offered={card(body)} answer={async () => {}} />)
-    const section = document.querySelector<HTMLElement>('[data-section="card-transform-steps"]')!
+    render(<ProposedDefinition offered={proposal(body)} answer={async () => {}} />)
+    const section = document.querySelector<HTMLElement>('[data-section="proposal-transform-steps"]')!
     expect(section.textContent).toContain("shape.tags (liste de string)")
     expect(section.textContent).toContain("shape.offers (liste de : title (string), url (string), price (number), note (string, facultatif))")
     expect(section.textContent).toContain("shape.meta (objet : name (string), tags (liste de string), description (string, facultatif))")
@@ -78,7 +78,7 @@ describe("transformations N1", () => {
   ])("rend la transformation illisible pour %s", (_, field) => {
     const bad = { ...transform, transform: { ...transform.transform, result: { offers: field } } }
     expect(transformAsks(parseDefinition(JSON.stringify({ ...definition, steps: [bad] })))).toBeNull()
-    const malformed = card({ ...definition, steps: [bad] } as unknown as typeof definition)
+    const malformed = proposal({ ...definition, steps: [bad] } as unknown as typeof definition)
     expect(activatable(readDefinitions(malformed))).toBe(false)
     render(<ProposedDefinition offered={malformed} answer={async () => {}} />)
     expect(document.querySelector('[data-transform-check="unreadable"]')).toBeTruthy()

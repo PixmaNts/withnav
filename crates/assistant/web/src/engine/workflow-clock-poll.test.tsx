@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
 import { act, cleanup, render } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import type { EngineCard } from "./api"
+import type { RunQuestion } from "./api"
 import { EngineWorkflows } from "./workflows"
 
 // A clock workflow whose one instant passes while its detail is open. The engine app re-reads
-// tasks and cards every 30 s and re-renders this screen with a new `cards` array each time; the
+// tasks and proposals every 30 s and re-renders this screen with a new `proposals` array each time; the
 // detail must still re-read the workflow on its own 30 s pace and show the start without a reload
 // (observed 2026-12-12 on an isolated host: the page stayed « scheduled » past 70 s while the run
 // had succeeded at its instant).
@@ -53,7 +53,7 @@ describe("an open clock workflow while the app keeps re-rendering it", () => {
     await flush()
     expect(state()).toBe("scheduled")
     started = true
-    // The parent re-renders every 10 s with a fresh cards array, as the app's own poll does.
+    // The parent re-renders every 10 s with a fresh proposals array, as the app's own poll does.
     for (let s = 0; s < 40; s += 10) {
       await act(async () => { await vi.advanceTimersByTimeAsync(10_000) })
       view.rerender(<EngineWorkflows onSignedOut={signedOut} proposals={[]} />)

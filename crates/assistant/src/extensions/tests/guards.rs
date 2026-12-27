@@ -52,7 +52,7 @@ async fn a_cancelled_press_holds_its_data_until_its_write_ends() {
 
 // Given a trial whose write waits for its data
 // When the Coordinator's turn is cancelled
-// Then the draft stays held until the trial's write ended: no card is made of half a trial
+// Then the draft stays held until the trial's write ended: no proposal is made of half a trial
 #[tokio::test]
 async fn a_cancelled_trial_holds_its_draft_until_it_ends() {
     let home = Home::new();

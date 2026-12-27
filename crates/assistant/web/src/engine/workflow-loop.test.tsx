@@ -2,9 +2,9 @@
 import { createRef } from "react"
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { askSteps, type EngineCard, type WorkflowDetail } from "./api"
+import { askSteps, type RunQuestion, type WorkflowDetail } from "./api"
 import { parseDefinition } from "./definition"
-import { ProposedDefinition } from "./cards"
+import { ProposedDefinition } from "./proposed-definition"
 import { LOOP_LIMITS, loopLimits } from "./loop-words"
 import { WorkflowCanvas } from "./workflow-canvas"
 import { definitionPlaces, definitionSteps, layoutGraph, type WorkflowGraph } from "./workflow-graph"
@@ -20,8 +20,8 @@ const pick = { id: "pick", model: "provider/model", decide: { question: "Garder 
 const question = { id: "question", ask: { context: "item", options: ["garder", "ignorer"], on_answer: { garder: [], ignorer: [] }, on_refused: [] } }
 const task = { id: "made", task: { create: { assignee: "owner", title: "item", category: "notes", data: {} } } }
 
-const cardWith = (definition: object, added: string[] = []): EngineCard & Offered => ({
-  id: "card-loop", state: "pending", subject: { kind: "change" },
+const proposalWith = (definition: object, added: string[] = []): RunQuestion & Offered => ({
+  id: "proposal-loop", state: "pending", subject: { kind: "change" },
   request: { target: { kind: "workflow", id: "loop-flow" }, base_hash: null, proposed_hash: "a".repeat(64), rights_delta: { added, removed: [] } },
   options: ["approve"], binding: "b".repeat(64), created_at: "2026-12-12T19:00:00Z", expires_at: "2099-12-12T20:00:00Z",
   change: { target_kind: "workflow", target_id: "loop-flow", version: 1, proposed_hash: "a".repeat(64), rights_delta: { added, removed: [] },
@@ -45,7 +45,7 @@ describe("the loop limits sentence", () => {
     expect(text).toContain("Au plus 20 éléments, donc au plus 20 tâches créées.")
   })
 
-  it("counts each kind at any depth, names tool and decide as external or billable, and asks as waiting cards", () => {
+  it("counts each kind at any depth, names tool and decide as external or billable, and asks as waiting proposals", () => {
     const toolAndIf = loopLimits([
       lookup,
       { id: "check", if: "lookup.matched", then: [], else: [] },
@@ -79,7 +79,7 @@ describe("the loop limits sentence", () => {
   })
 })
 
-describe("the approval card loop section", () => {
+describe("the approval proposal loop section", () => {
   it("finds a loop nested inside an if branch and shows the per-kind sentence", () => {
     const definition = {
       lang: 1, kind: "workflow", id: "loop-flow", persona: "budget", mode: "parallel", sensitivity: "private", inputs: [],
@@ -88,8 +88,8 @@ describe("the approval card loop section", () => {
         { id: "each", loop: { over: "event.payload.items", max: 4, as: "item", do: [lookup, { id: "check", if: "lookup.matched", then: [], else: [] }] } },
       ], else: [] }],
     }
-    render(<ProposedDefinition offered={cardWith(definition, ["mcp:fixture/lookup"])} answer={async () => {}} />)
-    const section = document.querySelector<HTMLElement>('[data-section="card-loop"]')!
+    render(<ProposedDefinition offered={proposalWith(definition, ["mcp:fixture/lookup"])} answer={async () => {}} />)
+    const section = document.querySelector<HTMLElement>('[data-section="proposal-loop"]')!
     expect(section).toBeTruthy()
     expect(section.textContent).toContain("each")
     expect(section.textContent).toContain("event.payload.items")
@@ -107,11 +107,11 @@ describe("the approval card loop section", () => {
         { id: "two", loop: { over: "items", max: 2, as: "b", do: [task] } },
       ],
     }
-    render(<ProposedDefinition offered={cardWith(twoLoops)} answer={async () => {}} />)
+    render(<ProposedDefinition offered={proposalWith(twoLoops)} answer={async () => {}} />)
     expect(document.querySelector('[data-loop-check="unreadable"]')?.textContent).toContain("Boucle illisible")
     cleanup()
     const malformed = { steps: [{ id: "each", loop: { over: "items", max: "2", as: "item", do: [task] } }] }
-    render(<ProposedDefinition offered={cardWith(malformed)} answer={async () => {}} />)
+    render(<ProposedDefinition offered={proposalWith(malformed)} answer={async () => {}} />)
     expect(document.querySelector('[data-loop-check="unreadable"]')).toBeTruthy()
     expect(screen.queryByRole("region", { name: "Boucle sur une liste" })).toBeNull()
   })
@@ -122,13 +122,13 @@ describe("the approval card loop section", () => {
       subscribe: [{ event: "owner.note@1" }], limits: { allowance_s: 600 }, outputs: {},
       steps: [{ id: "each", loop: { over: "event.payload.items", max: 3, as: "item", do: [lookup, pick, shape, question] } }],
     }
-    const card = cardWith(definition, ["mcp:fixture/lookup"])
+    const proposal = proposalWith(definition, ["mcp:fixture/lookup"])
     expect(askSteps(parseDefinition(JSON.stringify(definition)))?.asks.map((ask) => ask.step)).toEqual(["question"])
-    render(<ProposedDefinition offered={card} answer={async () => {}} />)
-    expect(document.querySelector('[data-section="card-mcp-calls"] [data-mcp-call="mcp:fixture/lookup"]')).toBeTruthy()
-    expect(document.querySelector('[data-section="card-decision"] [data-decision-step="pick"]')).toBeTruthy()
-    expect(document.querySelector('[data-section="card-transform-steps"] [data-transform-step="shape"]')).toBeTruthy()
-    const ask = document.querySelector<HTMLElement>('[data-section="card-ask-steps"] [data-ask-step="question"]')
+    render(<ProposedDefinition offered={proposal} answer={async () => {}} />)
+    expect(document.querySelector('[data-section="proposal-mcp-calls"] [data-mcp-call="mcp:fixture/lookup"]')).toBeTruthy()
+    expect(document.querySelector('[data-section="proposal-decision"] [data-decision-step="pick"]')).toBeTruthy()
+    expect(document.querySelector('[data-section="proposal-transform-steps"] [data-transform-step="shape"]')).toBeTruthy()
+    const ask = document.querySelector<HTMLElement>('[data-section="proposal-ask-steps"] [data-ask-step="question"]')
     expect(ask).toBeTruthy()
     expect(ask!.textContent).toContain("garder")
     expect(ask!.textContent).toContain("ignorer")
@@ -141,10 +141,10 @@ describe("the approval card loop section", () => {
       lang: 1, kind: "workflow", id: "loop-flow", persona: "budget", mode: "parallel", sensitivity: "private", inputs: [],
       subscribe: [{ event: "owner.note@1" }], limits: { allowance_s: 600 }, outputs: {}, steps: [question],
     }
-    render(<ProposedDefinition offered={cardWith(definition)} answer={async () => {}} />)
+    render(<ProposedDefinition offered={proposalWith(definition)} answer={async () => {}} />)
     expect(document.querySelector("[data-ask-telegram]")!.textContent).toBe("Ses questions attendent dans Aujourd’hui : rien ne vous est envoyé sur Telegram.")
     cleanup()
-    render(<ProposedDefinition offered={cardWith({ ...definition, ask_on_telegram: true })} answer={async () => {}} />)
+    render(<ProposedDefinition offered={proposalWith({ ...definition, ask_on_telegram: true })} answer={async () => {}} />)
     const said = document.querySelector("[data-ask-telegram]")!
     expect(said.textContent).toBe("Ses questions vous sont aussi envoyées sur Telegram.")
     expect(said.closest("details")).toBeNull()
@@ -191,8 +191,8 @@ describe("the graph and the inspector of a loop body", () => {
     render(<WorkflowCanvas id="loop-flow" graph={loopGraph} steps={steps} selected={null} onSelect={() => {}} zoom={1} trace={undefined}
       layout={layoutGraph(loopGraph, steps)} positions={new Map()} move={() => {}} viewport={createRef()} movable />)
     for (const [id, kind] of [["lookup", "tool"], ["shape", "transform"], ["pick", "decide"], ["question", "ask"], ["check", "if"], ["made", "task"]] as const) {
-      const card = document.querySelector<HTMLElement>(`[data-node-id="${id}"]`)
-      expect(card?.dataset.nodeKind, id).toBe(kind)
+      const proposal = document.querySelector<HTMLElement>(`[data-node-id="${id}"]`)
+      expect(proposal?.dataset.nodeKind, id).toBe(kind)
     }
   })
 

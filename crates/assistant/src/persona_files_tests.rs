@@ -322,7 +322,7 @@ impl Home {
 }
 
 /// Asserts that the call of `reply` was refused by the host policy before any question: no
-/// card, no request event, no pending decision.
+/// question, no request event, no pending decision.
 async fn assert_floor(home: &Home, persona: Persona, reply: &PersonaReply, what: &str) {
     assert!(reply.end.permission.is_none(), "{what}: {reply:?}");
     let id = reply.session_id;
@@ -456,11 +456,11 @@ fn plant_links(home: &Home) {
 //   to the configuration folder and to nowhere
 // When the model reads, writes, edits, greps or globs every floor target, by name, through a
 //   link, a dangling link, a `..` or a search reaching it, fresh and after a restart
-// Then each call is refused by the host policy before any question: no card, no request, no
+// Then each call is refused by the host policy before any question: no question, no request, no
 //   pending decision, and nothing under the home changes
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_floor_is_refused_before_any_card() {
+async fn the_floor_is_refused_before_any_question() {
     let (mut home, _model) = Home::new(None).await;
     plant_links(&home);
     // One conversation, continued across the restart: the second pass resumes it.
@@ -532,9 +532,9 @@ async fn inside_the_root_the_file_tools_run() {
 // Given the permission flow's judge, asked about a write in Budget's root, answers that the
 //   owner did not request it
 // When the model writes there
-// Then the owner's card is raised: the root is not a free pass past the decision
+// Then the owner's question is raised: the root is not a free pass past the decision
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_judged_write_in_the_root_still_raises_the_card() {
+async fn a_judged_write_in_the_root_still_raises_the_question() {
     let judge = Judge {
         requested: 0.0,
         read_only: 0.0,
@@ -572,7 +572,7 @@ async fn answer(
 }
 
 /// Writes `path` in Budget's owner conversation `session` (continued when it exists), which
-/// raises the card; returns the reply.
+/// raises the question; returns the reply.
 async fn write_outside(home: &Home, session: &mut Option<SessionId>, path: &Path) -> PersonaReply {
     let reply = home
         .call(
@@ -599,7 +599,7 @@ async fn write_outside(home: &Home, session: &mut Option<SessionId>, path: &Path
 // Given the owner's conversation with Budget, continued across a restart
 // When the model writes outside its root (a temporary folder, the configured scratch folder,
 //   another persona's root), and the owner allows once, rejects, or answers Always
-// Then each raises the owner's card, in the fresh and in the resumed session alike (neither has
+// Then each raises the owner's question, in the fresh and in the resumed session alike (neither has
 //   a temporary or scratch folder to write in freely); allowed once writes once, rejected writes
 //   nothing, and Always stores no rule
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -625,7 +625,7 @@ async fn outside_the_root_the_owner_decides_once() {
         let reply = write_outside(&home, &mut session, &other).await;
         let ask = reply.end.permission.clone().unwrap();
         let rules = home.rules();
-        // Refused as stale (the card keeps waiting) or run once: either way no rule.
+        // Refused as stale (the question keeps waiting) or run once: either way no rule.
         let _ = answer_and_wait(
             &home.host.service(Persona::Budget).unwrap(),
             reply.session_id,
@@ -640,7 +640,7 @@ async fn outside_the_root_the_owner_decides_once() {
 
 // Given a task turn of Budget
 // When it writes or reads outside its root
-// Then each is refused by the host policy with no card, and inside the root it writes
+// Then each is refused by the host policy with no question, and inside the root it writes
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_task_turn_stays_in_its_personas_root() {
     let (home, _model) = Home::new(None).await;

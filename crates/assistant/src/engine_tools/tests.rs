@@ -331,7 +331,7 @@ async fn workflow_propose_returns_the_waiting_proposal() {
 // When the Coordinator runs test cases with workflow_test
 // Then the answer gives the counts, one verdict per case with its steps path and, for the wrong
 //   expectation, expected against got; the note says canned results check wiring only; and an
-//   unknown card, no case or an unknown argument is refused as the model can read
+//   unknown proposal, no case or an unknown argument is refused as the model can read
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn workflow_test_answers_a_bounded_report() {
     let root = tempfile::tempdir().unwrap();
@@ -558,10 +558,10 @@ fn wide_proposal(id: &str, outputs: usize) -> String {
 }
 
 // Given two workflow proposals, one accepted and one waiting
-// When the model reads the cards, then each proposal by its id
+// When the model reads the proposals, then each proposal by its id
 // Then the list holds the waiting one, and each is read with its state
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn cards_read_gives_the_waiting_proposals_and_what_became_of_one() {
+async fn proposals_read_gives_the_waiting_proposals_and_what_became_of_one() {
     let root = tempfile::tempdir().unwrap();
     let engine = Engine::open(root.path().join("engine.db")).unwrap();
     let propose = tool(Kind::WorkflowPropose, &engine);
@@ -578,7 +578,7 @@ async fn cards_read_gives_the_waiting_proposals_and_what_became_of_one() {
         .await
         .unwrap()
         .unwrap();
-    let read = tool(Kind::CardsRead, &engine);
+    let read = tool(Kind::QuestionsRead, &engine);
     let list = call(&read, json!({})).await;
     let list: Value = serde_json::from_str(&list.output).unwrap();
     let waiting = &list["result"]["proposals"];

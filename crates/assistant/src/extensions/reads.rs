@@ -158,7 +158,7 @@ impl Extensions {
         }))
     }
 
-    fn shown(&self, proposed: ProposedExtension) -> ExtensionCard {
+    fn shown(&self, proposed: ProposedExtension) -> ShownExtension {
         let read = |files: &Option<Files>| {
             let files = files.as_ref()?;
             rules::read(&proposed.id, files).ok()
@@ -185,7 +185,7 @@ impl Extensions {
         let models = |persona: &str| self.engine.persona_model(persona);
         let names: std::collections::BTreeSet<&String> =
             new_files.keys().chain(old_files.keys()).collect();
-        ExtensionCard {
+        ShownExtension {
             id: proposed.id.clone(),
             title: proposed.title.clone(),
             version: u64::try_from(proposed.version).unwrap_or_default(),
@@ -377,7 +377,7 @@ impl Extensions {
 
 /// An app's proposal as the owner sees it now.
 pub(crate) struct Offer {
-    pub app: ExtensionCard,
+    pub app: ShownExtension,
     /// Each answer that accepts, with its button.
     pub choices: Vec<(String, &'static str)>,
     /// Why it can no longer be accepted as it is.

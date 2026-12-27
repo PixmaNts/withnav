@@ -2,7 +2,7 @@
 import { act, cleanup, render, screen, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { getProposal } from "./api"
-import { ProposedDefinition } from "./cards"
+import { ProposedDefinition } from "./proposed-definition"
 import { EngineToday } from "./today"
 
 /** The services that do not answer (GET /api/v1/outages) on Aujourd'hui, and what a proposed version says it affects. */

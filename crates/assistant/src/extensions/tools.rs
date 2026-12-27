@@ -661,7 +661,7 @@ impl ExtensionTool {
                 .map_or_else(String::new, |display| {
                     as_text(&display, extensions.engine.owner_zone().1)
                 }),
-            Value::Null => "None: a card with nothing to say disappears.".to_owned(),
+            Value::Null => "None: a proposal with nothing to say disappears.".to_owned(),
             other => listing(other),
         };
         Ok(format!(
@@ -924,17 +924,17 @@ mod tests {
     }
 
     // Given data set aside, and the extension installed again
-    // When the Coordinator looks at what there is, then asks for the card of one of them
-    // Then he reads it with its rows, the card waits for the owner, nothing changed, and no tool of
+    // When the Coordinator looks at what there is, then asks for the proposal of one of them
+    // Then he reads it with its rows, the proposal waits for the owner, nothing changed, and no tool of
     //   his erases
     #[tokio::test]
-    async fn the_coordinator_lists_what_is_set_aside_and_prepares_the_card() {
+    async fn the_coordinator_lists_what_is_set_aside_and_prepares_the_proposal() {
         let home = Home::new();
         home.approve(garden()).await;
         home.add("Basilic").await;
         let id = home.extensions.propose_removal("garden").await.unwrap();
-        let card = home.card(&id).await;
-        home.answer(&card, APPROVE).await.unwrap();
+        let proposal = home.proposal(&id).await;
+        home.answer(&proposal, APPROVE).await.unwrap();
         let said = tool(&home, SOURCES).sources(&json!({})).await.unwrap();
         let said: Value = serde_json::from_str(&said).unwrap();
         let aside = &said["set_aside"][0];
@@ -943,15 +943,15 @@ mod tests {
         let args = json!({"id": "garden", "sentence": "Remet.", "back_to": 1});
         let put = tool(&home, PROPOSE).propose(&args).await.unwrap();
         let put: Value = serde_json::from_str(&put).unwrap();
-        let card = put["proposal"].as_str().unwrap();
-        let card = home.card(card).await;
-        assert_eq!(card.options, [APPROVE_KEPT, APPROVE]);
+        let proposal = put["proposal"].as_str().unwrap();
+        let proposal = home.proposal(proposal).await;
+        assert_eq!(proposal.options, [APPROVE_KEPT, APPROVE]);
         assert!(home.extensions.active_files("garden").is_empty());
         assert_eq!(home.extensions.aside_list().unwrap().len(), 1);
     }
 
     // Given an owner in Tokyo and an extension whose page and button show an instant
-    // When the Coordinator writes it, tries it, puts it on a card, then uses it
+    // When the Coordinator writes it, tries it, puts it on a proposal, then uses it
     // Then each tells the hour of his zone
     #[tokio::test]
     async fn an_instant_is_told_in_the_owners_zone_wherever_it_is_read() {
@@ -983,8 +983,8 @@ mod tests {
             )
             .await
             .unwrap();
-        let card = home.card(&proposed.proposal).await;
-        home.answer(&card, APPROVE).await.unwrap();
+        let proposal = home.proposal(&proposed.proposal).await;
+        home.answer(&proposal, APPROVE).await.unwrap();
         let used = tool(&home, "extension_use");
         for call in ["page", "last"] {
             let said = used

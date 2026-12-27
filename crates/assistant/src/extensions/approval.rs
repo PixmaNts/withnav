@@ -4,7 +4,7 @@
 //! The file made ready is named by its version, `next-<v>.sqlite`: a stop between the answer and
 //! the rename leaves all the start needs to finish it.
 
-use assistant_api::extension::{DataEffect, Evidence, ExtensionCard};
+use assistant_api::extension::{DataEffect, Evidence, ShownExtension};
 use assistant_engine::extensions::{APPROVE, APPROVE_ERASE, APPROVE_KEPT, NewExtension};
 
 use super::proposal::install_options;
@@ -47,7 +47,7 @@ impl Extensions {
 
     /// Makes at `next` the data a version with this `schema` would have, from the owner's at
     /// `live`, and tells what that changes; nothing when the version knows the data as it is. The
-    /// card is made of it on a copy, and the approval does it again. Blocking.
+    /// proposal is made of it on a copy, and the approval does it again. Blocking.
     fn follow(
         &self,
         id: &str,
@@ -103,7 +103,7 @@ impl Extensions {
         &self,
         id: &str,
         choice: &str,
-        read: &ExtensionCard,
+        read: &ShownExtension,
     ) -> Result<(), String> {
         let data = read.evidence.data.as_ref();
         let compared = data.and_then(|data| data.digest.clone());

@@ -15,7 +15,7 @@
 //! No turn is waited for, and the channel holds no question, so a button answers after a restart.
 //!
 //! State (`data/telegram-state.json`): the next update to read, the conversation of each place
-//! with the last event shown and its cards not settled, and the task results already sent. The
+//! with the last event shown and its questions not settled, and the task results already sent. The
 //! offset is saved before an update is handled, so an
 //! update is handled at most once, across restarts too; a message older than [`STALE`] is not
 //! answered, and the first start skips whatever waited before it (the whole pending queue,
@@ -28,16 +28,16 @@
 //! An automatic notice that never left is kept for the next sweep; one whose outcome is unknown
 //! is not repeated.
 //!
-//! What Bosco sends on its own is `telegram/outbound.rs`; the cards of workflows and apps are
-//! `telegram/engine_cards.rs`, an outside agent's `telegram/agent_cards.rs`.
+//! What Bosco sends on its own is `telegram/outbound.rs`; the questions of workflows and apps are
+//! `telegram/run_questions.rs`, an outside agent's `telegram/agent_questions.rs`.
 
 mod admin;
-mod agent_cards;
-mod card;
+mod agent_questions;
 mod conversation;
-mod engine_cards;
-pub(crate) use card::{shown_call, shown_line};
-pub(crate) use engine_cards::settled_card_fr;
+mod phone_question;
+mod run_questions;
+pub(crate) use phone_question::{shown_call, shown_line};
+pub(crate) use run_questions::settled_question_fr;
 mod media;
 mod messages;
 mod outbound;
@@ -359,14 +359,14 @@ pub(crate) fn web_app_url(value: &str) -> Result<String, String> {
 }
 
 /// The conversation Telegram follows in one place: which persona's, which session, the number
-/// of the last event shown, and the message of each permission card not settled, by request.
+/// of the last event shown, and the message of each permission question not settled, by request.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Thread {
     persona: String,
     session: String,
     shown: u64,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    cards: BTreeMap<String, i64>,
+    questions: BTreeMap<String, i64>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -384,9 +384,9 @@ struct State {
     /// already ended is recorded without being sent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     results_sent: Option<Vec<String>>,
-    /// The ask-card ids the channel already sent a question for, so a restart, a rescan or a card
-    /// answered from the web never sends the same question twice. Kept to the cards that are still
-    /// pending, so it never grows with the card history.
+    /// The ask-question ids the channel already sent a question for, so a restart, a rescan or a question
+    /// answered from the web never sends the same question twice. Kept to the questions that are still
+    /// pending, so it never grows with the question history.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     asks_sent: BTreeSet<String>,
     /// The updates that are not text and are neither submitted nor refused yet, with their chat
@@ -706,7 +706,7 @@ impl TelegramChannel {
     async fn run_until(&self, mut stop: tokio::sync::watch::Receiver<bool>) {
         let mut jobs = JoinSet::new();
         // Beside the polling: an agent's question must not wait for the end of a long read.
-        // A stop is heeded between two cards, never halfway through sending one.
+        // A stop is heeded between two questions, never halfway through sending one.
         let inner = Arc::clone(&self.inner);
         let mut stopping = stop.clone();
         tokio::spawn(async move {
@@ -947,7 +947,7 @@ impl Inner {
     }
 
     /// Answers one `callback_query` of a question button, if it is the owner's in an expected
-    /// chat and the card is still pending. Anything else is ignored; an invalid or stale click
+    /// chat and the question is still pending. Anything else is ignored; an invalid or stale click
     /// never records an answer and never resumes a run twice.
     async fn handle_callback(self: &Arc<Self>, callback: &Value) -> Result<(), ChannelError> {
         if !self.callback_is_owners(callback) {
@@ -967,11 +967,11 @@ impl Inner {
         if let Some(rest) = data.strip_prefix(conversation::PREFIX) {
             return self.press(rest, &query_id, message).await;
         }
-        if let Some(rest) = data.strip_prefix(agent_cards::PREFIX) {
-            self.press_agent_card(rest, &query_id, message).await;
+        if let Some(rest) = data.strip_prefix(agent_questions::PREFIX) {
+            self.press_agent_question(rest, &query_id, message).await;
             return Ok(());
         }
-        self.press_engine_card(data, &query_id, message).await
+        self.press_engine_question(data, &query_id, message).await
     }
 
     /// Acknowledges a callback so Telegram stops the spinner; best effort, never a failure.
@@ -999,7 +999,7 @@ impl Inner {
             "reply_markup": {"inline_keyboard": []},
         });
         if let Err(error) = self.call("editMessageReplyMarkup", &body).await {
-            tracing::warn!(%error, "an ask card's keyboard was not cleared");
+            tracing::warn!(%error, "an ask question's keyboard was not cleared");
         }
     }
 
@@ -1009,7 +1009,7 @@ impl Inner {
         self.clear_keyboard(message).await;
     }
 
-    /// Writes what was decided under the card and removes its buttons; best effort.
+    /// Writes what was decided under the question and removes its buttons; best effort.
     async fn settle(&self, message: &Value, said: &str) {
         let (Some(chat), Some(id), Some(text)) = (
             message.pointer("/chat/id").and_then(Value::as_i64),
@@ -1029,7 +1029,7 @@ impl Inner {
             body["entities"] = message["entities"].clone();
         }
         if let Err(error) = self.call("editMessageText", &body).await {
-            tracing::warn!(%error, "a permission card was not rewritten");
+            tracing::warn!(%error, "a permission question was not rewritten");
             self.clear_keyboard(message).await;
         }
     }

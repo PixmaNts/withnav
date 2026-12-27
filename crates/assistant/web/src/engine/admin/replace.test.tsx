@@ -181,7 +181,7 @@ describe("Remplacer par…", () => {
     expect(inside().getByText(/Aucun autre modèle activé de même type/)).toBeTruthy()
   })
 
-  it("loads the preview of a choice: roles, personas, workflows with their approval card, and what stays as it is", async () => {
+  it("loads the preview of a choice: roles, personas, workflows with their approval proposal, and what stays as it is", async () => {
     await preview()
     const request = posts("/replace-preview")[0]
     expect(request.path).toBe(`${SOURCE_PATH}/replace-preview`)
@@ -219,7 +219,7 @@ describe("Remplacer par…", () => {
     expect((inside().getByRole("button", { name: /^Remplacer dans|^Remplacer$/ }) as HTMLButtonElement).disabled).toBe(true)
   })
 
-  it("replaces with the revision read, closes, and keeps what the owner needs: toast with Annuler, cards, models left alone, fresh state", async () => {
+  it("replaces with the revision read, closes, and keeps what the owner needs: toast with Annuler, proposals, models left alone, fresh state", async () => {
     await applied()
     const request = posts("/replace")[0]
     expect(request.path).toBe(`${SOURCE_PATH}/replace`)

@@ -203,8 +203,8 @@ sentence the persona can choose by, since search shows only its first 100 charac
 
 ## Modify an existing workflow
 
-A proposal may already wait for that id, prepared in another conversation: `cards_read` lists it,
-and `cards_read {id}` gives its `definition`. Start from that one, never from the active version or
+A proposal may already wait for that id, prepared in another conversation: `questions_read` lists it,
+and `questions_read {id}` gives its `definition`. Start from that one, never from the active version or
 from memory, or its changes are lost. Without one, read the workflow with `workflows_read` (list or
 `id`); the single result has the active `definition` and `definition_version`. To modify, propose the **complete** new definition with the same `id`;
 validation, rights and examples run as for a new workflow, and the proposal shows a line diff, the
@@ -257,4 +257,4 @@ Read each failed case's mismatches (expected against got) and its steps path, an
 - Allowing the `workflow_propose` call in the conversation only lets the proposal be stored. It is not approval.
 - Only the owner activates a workflow, by pressing Activer on its proposal; Écarter refuses it. A yes in the chat is never activation.
 - Never say a workflow is active before `workflows_read` lists it, and never say a task was created before `tasks_read` or `runs_read` shows it.
-- Read the outcome with `cards_read {id}`: `open`, `accepted`, `refused`, `replaced` (by a newer proposal) or `withdrawn`. A proposal does not expire.
+- Read the outcome with `questions_read {id}`: `open`, `accepted`, `refused`, `replaced` (by a newer proposal) or `withdrawn`. A proposal does not expire.

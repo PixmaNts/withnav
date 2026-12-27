@@ -26,7 +26,7 @@ function changeParts(changes: PersonaChanges): string[] {
   return parts
 }
 
-/** The callable contract of a change card: the surface a persona would see, who may execute it,
+/** The callable contract of a change proposal: the surface a persona would see, who may execute it,
  * who sees it pinned, and what changes against the active version. */
 export function CallableRequest({ reading, part }: { reading: Reading; part: "alert" | "detail" }) {
   const change = reading.change
@@ -48,7 +48,7 @@ export function CallableRequest({ reading, part }: { reading: Reading; part: "al
   const removed = proposed === undefined
   const parts = changeParts(personaChanges(base, proposed))
   return (
-    <section data-section="card-callable" aria-label="Outil appelable" className="flex flex-col gap-2 rounded-lg border bg-background p-3">
+    <section data-section="proposal-callable" aria-label="Outil appelable" className="flex flex-col gap-2 rounded-lg border bg-background p-3">
       <p className="m-0 font-medium">{removed ? "Outil appelable retiré" : "Outil appelable"}</p>
       {removed ? (
         <p data-callable-removed className="m-0">Cette version retire le contrat d’outil : plus aucun persona n’est autorisé à exécuter ce workflow par ce contrat.</p>

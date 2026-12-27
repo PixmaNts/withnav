@@ -6,16 +6,16 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use assistant_api::web::{CardQuery, CardSubject, RunQuery};
+use assistant_api::web::{RunQuery, RunQuestionQuery, RunQuestionSubject};
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 
 use super::*;
-use crate::cards::Client;
 use crate::ports::agents::{AgentFuture, AgentRequest, PersonaAgents};
+use crate::run_questions::Client;
 use crate::test_support::clock::ControlledClock;
 use crate::workers::drive::BeforeStep;
-use crate::{CardAnswered, Proposal};
+use crate::{Proposal, QuestionAnswered};
 
 const SOURCE: &str = "source.prices";
 
@@ -32,11 +32,11 @@ fn open(path: &Path, clock: &ControlledClock) -> Engine {
 
 async fn answer(engine: &Engine, id: &str, binding: &str, option: &str) {
     let answered = engine
-        .answer_card(id, binding, option, Client::Web)
+        .answer_run_question(id, binding, option, Client::Web)
         .await
         .unwrap();
     assert!(
-        matches!(answered, CardAnswered::Answered(_)),
+        matches!(answered, QuestionAnswered::Answered(_)),
         "{answered:?}"
     );
 }
@@ -48,11 +48,11 @@ async fn approve(engine: &Engine, document: &Value) {
     } else {
         engine.propose_workflow(bytes).await.unwrap()
     };
-    let Proposal::Proposed { proposal: card, .. } = proposal else {
+    let Proposal::Proposed { proposal, .. } = proposal else {
         panic!("refused: {proposal:?}");
     };
     engine
-        .accept_definition(&card, Vec::new())
+        .accept_definition(&proposal, Vec::new())
         .await
         .unwrap()
         .unwrap();
@@ -202,16 +202,16 @@ async fn an_ask_on_a_stopped_source_resumes_at_its_answer_or_expiry() {
         tokio::time::sleep(Duration::from_millis(100)).await;
         assert_eq!(states(&engine, "choix"), ["waiting"]);
         if answered {
-            let query = CardQuery {
+            let query = RunQuestionQuery {
                 state: Some("pending".into()),
-                ..CardQuery::default()
+                ..RunQuestionQuery::default()
             };
-            let cards = engine.cards(&query).unwrap().items;
-            let card = cards
+            let questions = engine.run_questions(&query).unwrap().items;
+            let question = questions
                 .iter()
-                .find(|card| matches!(card.subject, CardSubject::Step { .. }))
+                .find(|question| matches!(question.subject, RunQuestionSubject::Step { .. }))
                 .unwrap();
-            answer(&engine, &card.id, &card.binding, "keep").await;
+            answer(&engine, &question.id, &question.binding, "keep").await;
         } else {
             clock.advance(Duration::from_secs(30 * 24 * 3600));
         }
@@ -410,16 +410,16 @@ async fn an_answer_resumes_its_run_while_the_event_worker_is_in_a_slow_step() {
     })
     .await;
     started.expect("the worker reaches the persona's turn");
-    let query = CardQuery {
+    let query = RunQuestionQuery {
         state: Some("pending".into()),
-        ..CardQuery::default()
+        ..RunQuestionQuery::default()
     };
-    let cards = engine.cards(&query).unwrap().items;
-    let card = cards
+    let questions = engine.run_questions(&query).unwrap().items;
+    let question = questions
         .iter()
-        .find(|card| matches!(card.subject, CardSubject::Step { .. }))
+        .find(|question| matches!(question.subject, RunQuestionSubject::Step { .. }))
         .unwrap();
-    answer(&engine, &card.id, &card.binding, "keep").await;
+    answer(&engine, &question.id, &question.binding, "keep").await;
     let resumed = tokio::time::timeout(Duration::from_secs(5), async {
         while !states(&engine, "choix").contains(&"succeeded".to_owned()) {
             tokio::time::sleep(Duration::from_millis(5)).await;

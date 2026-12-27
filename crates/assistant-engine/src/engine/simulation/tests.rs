@@ -252,7 +252,7 @@ impl Home {
                 self.count("SELECT CAST(COUNT(*) AS TEXT) FROM event"),
                 self.count("SELECT CAST(COUNT(*) AS TEXT) FROM run"),
                 self.count("SELECT CAST(COUNT(*) AS TEXT) FROM task"),
-                self.count("SELECT CAST(COUNT(*) AS TEXT) FROM card"),
+                self.count("SELECT CAST(COUNT(*) AS TEXT) FROM run_question"),
                 self.count("SELECT CAST(COUNT(*) AS TEXT) FROM seen_key"),
                 self.count("SELECT CAST(COUNT(*) AS TEXT) FROM output"),
             ],
@@ -375,14 +375,14 @@ fn ready(outcome: ReplaySnapshotOutcome) -> ReplayInputSnapshot {
 // When the owner asks for a snapshot, then again once more events than it replays were admitted
 // Then the snapshot names the exact base, proposed version and hash, keeps the snapshot time,
 //   returns the most recent inputs in ascending admission order with exact event times and stored
-//   payloads, says when history was truncated, and leaves the card and runs unchanged
+//   payloads, says when history was truncated, and leaves the proposal and runs unchanged
 #[test]
 fn simulation_snapshot_loads_recent_routed_inputs_in_admission_order() {
     let home = home();
     home.activate(&definition("matin", "dates.hour(now) < 12"));
-    let card = home.proposed(&definition("matin", "dates.hour(now) < 11"));
-    let change = card.change.clone();
-    let card_before = home.engine.proposal(&card.id).unwrap().unwrap();
+    let proposal = home.proposed(&definition("matin", "dates.hour(now) < 11"));
+    let change = proposal.change.clone();
+    let proposal_before = home.engine.proposal(&proposal.id).unwrap().unwrap();
     let routed = [("matin", 1)];
     let first = home.admit(
         "e1",
@@ -416,7 +416,7 @@ fn simulation_snapshot_loads_recent_routed_inputs_in_admission_order() {
     );
     let runs_before = home.runs("matin");
 
-    let all = ready(home.snapshot(&card));
+    let all = ready(home.snapshot(&proposal));
     assert_eq!(all.workflow_id, "matin");
     assert_eq!(all.base_version, 1);
     assert_eq!(
@@ -476,8 +476,8 @@ fn simulation_snapshot_loads_recent_routed_inputs_in_admission_order() {
 
     assert_eq!(all.inputs[1].payload, json!({"kwh": 2}));
     assert_eq!(
-        home.engine.proposal(&card.id).unwrap().unwrap(),
-        card_before
+        home.engine.proposal(&proposal.id).unwrap().unwrap(),
+        proposal_before
     );
     assert_eq!(home.runs("matin"), runs_before);
     for n in 5..=11 {
@@ -489,7 +489,7 @@ fn simulation_snapshot_loads_recent_routed_inputs_in_admission_order() {
             &routed,
         );
     }
-    let recent = ready(home.snapshot(&card));
+    let recent = ready(home.snapshot(&proposal));
     assert!(recent.truncated);
     assert_eq!(recent.inputs.len(), 10);
     assert_eq!(recent.inputs[0].admission_id, second);
@@ -506,9 +506,10 @@ fn simulation_snapshot_filters_by_workflow_and_candidate_subscriptions() {
     home.activate(&definition("matin", "dates.hour(now) < 12"));
     home.activate(&definition("soir", "dates.hour(now) < 13"));
     home.activate(&definition("aube", "dates.hour(now) < 10"));
-    let matin_card = home.proposed(&subscribed("matin", "dates.hour(now) < 11", "demo.other@1"));
-    let soir_card = home.proposed(&definition("soir", "dates.hour(now) < 14"));
-    let aube_card = home.proposed(&subscribed("aube", "dates.hour(now) < 9", "demo.other@1"));
+    let matin_proposal =
+        home.proposed(&subscribed("matin", "dates.hour(now) < 11", "demo.other@1"));
+    let soir_proposal = home.proposed(&definition("soir", "dates.hour(now) < 14"));
+    let aube_proposal = home.proposed(&subscribed("aube", "dates.hour(now) < 9", "demo.other@1"));
 
     let old_matin = home.admit(
         "old-matin",
@@ -553,7 +554,7 @@ fn simulation_snapshot_filters_by_workflow_and_candidate_subscriptions() {
         &[],
     );
 
-    let matin = ready(home.snapshot(&matin_card));
+    let matin = ready(home.snapshot(&matin_proposal));
     assert_eq!(
         matin
             .inputs
@@ -562,7 +563,7 @@ fn simulation_snapshot_filters_by_workflow_and_candidate_subscriptions() {
             .collect::<Vec<_>>(),
         [new_matin, shared]
     );
-    let soir = ready(home.snapshot(&soir_card));
+    let soir = ready(home.snapshot(&soir_proposal));
     assert_eq!(
         soir.inputs
             .iter()
@@ -570,7 +571,7 @@ fn simulation_snapshot_filters_by_workflow_and_candidate_subscriptions() {
             .collect::<Vec<_>>(),
         [old_soir]
     );
-    let aube = ready(home.snapshot(&aube_card));
+    let aube = ready(home.snapshot(&aube_proposal));
     assert_eq!(aube.workflow_id, "aube");
     assert!(aube.inputs.is_empty());
     assert!(!aube.truncated);
@@ -585,7 +586,7 @@ fn simulation_snapshot_filters_by_workflow_and_candidate_subscriptions() {
 fn simulation_snapshot_refuses_a_moved_base_without_changing_proposals_or_runs() {
     let home = home();
     home.activate(&definition("matin", "dates.hour(now) < 12"));
-    let card = home.proposed(&definition("matin", "dates.hour(now) < 11"));
+    let proposal = home.proposed(&definition("matin", "dates.hour(now) < 11"));
     home.admit(
         "e1",
         "demo.reading@1",
@@ -600,19 +601,19 @@ fn simulation_snapshot_refuses_a_moved_base_without_changing_proposals_or_runs()
     );
     let before = home.live("matin");
 
-    let ReplaySnapshotOutcome::Blocked(why) = home.snapshot(&card) else {
+    let ReplaySnapshotOutcome::Blocked(why) = home.snapshot(&proposal) else {
         panic!("not stale");
     };
     assert_eq!(codes(&why), ["stale_base"]);
     assert_eq!(home.live("matin"), before);
-    assert_eq!(home.state(&card), "open");
+    assert_eq!(home.state(&proposal), "open");
 }
 
 // Given a selected event whose retained payload was purged, changed, or whose event time is
 //   unreadable
 // When the replay snapshot is requested
 // Then it is refused with that admission id and explicit reason, never replaying a changed or
-//   missing input, and leaves the card and runs unchanged
+//   missing input, and leaves the proposal and runs unchanged
 #[test]
 fn simulation_snapshot_reports_changed_or_missing_inputs() {
     let cases = [
@@ -636,7 +637,7 @@ fn simulation_snapshot_reports_changed_or_missing_inputs() {
     for (mutation, reason) in cases {
         let home = home();
         home.activate(&definition("matin", "dates.hour(now) < 12"));
-        let card = home.proposed(&definition("matin", "dates.hour(now) < 11"));
+        let proposal = home.proposed(&definition("matin", "dates.hour(now) < 11"));
         let admission_id = home.admit(
             "e1",
             "demo.reading@1",
@@ -645,11 +646,11 @@ fn simulation_snapshot_reports_changed_or_missing_inputs() {
             &[("matin", 1)],
         );
         home.execute(format!("{mutation} WHERE admission_id={admission_id};"));
-        let card_before = home.engine.proposal(&card.id).unwrap().unwrap();
+        let proposal_before = home.engine.proposal(&proposal.id).unwrap().unwrap();
         let runs_before = home.runs("matin");
 
         assert_eq!(
-            home.snapshot(&card),
+            home.snapshot(&proposal),
             ReplaySnapshotOutcome::InputUnavailable {
                 admission_id,
                 reason,
@@ -657,8 +658,8 @@ fn simulation_snapshot_reports_changed_or_missing_inputs() {
             "{mutation}"
         );
         assert_eq!(
-            home.engine.proposal(&card.id).unwrap().unwrap(),
-            card_before
+            home.engine.proposal(&proposal.id).unwrap().unwrap(),
+            proposal_before
         );
         assert_eq!(home.runs("matin"), runs_before);
     }
@@ -671,7 +672,7 @@ fn simulation_snapshot_reports_changed_or_missing_inputs() {
 fn simulation_snapshot_refuses_creation_source_and_settled_proposals() {
     let home = home();
     home.activate(&definition("matin", "dates.hour(now) < 12"));
-    let card = home.proposed(&definition("matin", "dates.hour(now) < 11"));
+    let proposal = home.proposed(&definition("matin", "dates.hour(now) < 11"));
     let creation = home.proposed(&definition("autre", "dates.hour(now) < 12"));
     let source = home.proposed_source(&source_definition(
         "prices",
@@ -684,9 +685,9 @@ fn simulation_snapshot_refuses_creation_source_and_settled_proposals() {
         ReplaySnapshotOutcome::NotModification
     );
     assert_eq!(home.snapshot(&source), ReplaySnapshotOutcome::NotWorkflow);
-    home.refuse(&card);
-    assert_eq!(home.snapshot(&card), ReplaySnapshotOutcome::Missing);
-    assert_eq!(home.state(&card), "refused");
+    home.refuse(&proposal);
+    assert_eq!(home.snapshot(&proposal), ReplaySnapshotOutcome::Missing);
+    assert_eq!(home.state(&proposal), "refused");
     assert_eq!(home.state(&creation), "open");
     assert_eq!(home.state(&source), "open");
 }
@@ -766,7 +767,7 @@ fn note_close_workflow(id: &str) -> Value {
 //   a waiting task when none matches and closes it when one does
 // When the modification is previewed over the two events
 // Then the second event sees the first event's simulated waiting task (create then close), in
-//   ascending admission order with each event's retained time, and the live cards, runs, tasks
+//   ascending admission order with each event's retained time, and the live proposals, runs, tasks
 //   and counts are unchanged
 #[test]
 fn simulation_replay_two_events_see_sequential_private_writes() {
@@ -778,11 +779,11 @@ fn simulation_replay_two_events_see_sequential_private_writes() {
     home.clock.advance(Duration::from_secs(60));
     let second_live = home.run_note("matin", "R-2", "invoice-1");
     assert_eq!(second_live.state.as_deref(), Some("succeeded"));
-    let card = home.proposed(&note_close_workflow("matin"));
+    let proposal = home.proposed(&note_close_workflow("matin"));
     let before = home.live("matin");
 
-    let report = preview(home.replay(&card));
-    assert_eq!(report.proposal, card.id);
+    let report = preview(home.replay(&proposal));
+    assert_eq!(report.proposal, proposal.id);
     assert_eq!(report.workflow, "matin");
     assert_eq!((report.base_version, report.proposed_version), (1, 2));
     assert_eq!(
@@ -898,10 +899,10 @@ fn simulation_replay_uses_isolated_pre_existing_state() {
             {"id": "out", "output": {"seen": "known.seen"}}
         ]),
     );
-    let card = home.proposed(&closing);
+    let proposal = home.proposed(&closing);
     let before = home.live("target");
 
-    let report = preview(home.replay(&card));
+    let report = preview(home.replay(&proposal));
     assert_eq!(report.events.len(), 1);
     let event = &report.events[0];
     assert_eq!(event.outcome, ProposalPreviewOutcome::Completed);
@@ -1023,7 +1024,7 @@ fn ports(home: &Home) -> Ports {
 // When each pending modification is previewed over a retained note event
 // Then each stops before the external or interactive step with its explicit partial/would-ask
 //   outcome, keeps the task created before the stop, never calls a host port, never leaks the
-//   note's text in the summary, and leaves live cards, runs and tasks unchanged
+//   note's text in the summary, and leaves live proposals, runs and tasks unchanged
 fn create_step() -> Value {
     json!({"id": "make", "task": {"create": {
         "assignee": "owner", "title": "event.payload.text", "category": "notes", "data": {}
@@ -1187,9 +1188,9 @@ fn simulation_replay_marks_partial_and_would_ask_without_calling_ports() {
         let live_ports = ports(&home);
         let (outputs, steps, check) = build();
         let candidate = note_workflow("matin", outputs, steps);
-        let card = home.proposed(&candidate);
+        let proposal = home.proposed(&candidate);
         let before = home.live("matin");
-        let report = preview(home.replay(&card));
+        let report = preview(home.replay(&proposal));
         assert_eq!(report.events.len(), 1, "{label}");
         check(&report, secret);
         assert_eq!(home.live("matin"), before, "{label}");
@@ -1216,8 +1217,8 @@ fn simulation_preview_leaves_real_execution_unchanged() {
             "assignee": "owner", "title": "event.payload.text", "category": "notes", "data": {}
         }}}]),
     );
-    let card = home.proposed(&ticket);
-    let report = preview(home.replay(&card));
+    let proposal = home.proposed(&ticket);
+    let report = preview(home.replay(&proposal));
     assert_eq!(report.events.len(), 1);
     assert_eq!(report.events[0].outcome, ProposalPreviewOutcome::Completed);
     assert_eq!(report.events[0].tasks.len(), 1);
@@ -1240,7 +1241,7 @@ fn simulation_preview_leaves_real_execution_unchanged() {
             .definition_hash,
         active_hash
     );
-    assert_eq!(home.state(&card), "open");
+    assert_eq!(home.state(&proposal), "open");
 }
 
 // Given a pending modification, one home with no retained input and one whose selected event lost
@@ -1253,9 +1254,9 @@ fn simulation_replay_distinguishes_no_history_and_missing_data() {
     let empty = home();
     empty.install_note();
     empty.activate(&note_echo("matin"));
-    let card = empty.proposed(&note_close_workflow("matin"));
+    let proposal = empty.proposed(&note_close_workflow("matin"));
 
-    let nothing = preview(empty.replay(&card));
+    let nothing = preview(empty.replay(&proposal));
     assert_eq!(
         (
             nothing.workflow.as_str(),
@@ -1280,11 +1281,11 @@ fn simulation_replay_distinguishes_no_history_and_missing_data() {
         home.install_note();
         home.activate(&note_echo("matin"));
         let live = home.run_note("matin", "R-1", "first");
-        let card = home.proposed(&note_close_workflow("matin"));
+        let proposal = home.proposed(&note_close_workflow("matin"));
         home.execute(format!("{mutation}{}{}", live.admission_id, ";"));
         let before = home.live("matin");
         assert_eq!(
-            home.replay(&card),
+            home.replay(&proposal),
             ReplayOutcome::InputUnavailable {
                 admission_id: live.admission_id,
                 reason,
@@ -1298,7 +1299,7 @@ fn simulation_replay_distinguishes_no_history_and_missing_data() {
 //   modification proposed after the snapshot clock moved to 13:00
 // When the modification is previewed
 // Then the replay clock is the event's 11:00 time (not the snapshot time) and the live run and
-//   card are unchanged
+//   proposal are unchanged
 #[test]
 fn simulation_replay_preserves_event_time_for_clock_triggers() {
     let home = home();
@@ -1318,9 +1319,9 @@ fn simulation_replay_preserves_event_time_for_clock_triggers() {
     assert_eq!(live[0].state, "succeeded");
     assert_eq!(live[0].event_kind.as_deref(), Some("clock.once@1"));
     home.clock.advance(2 * HOUR);
-    let card = home.proposed(&clock_workflow("batch", "2026-12-09T14:00:00+01:00"));
+    let proposal = home.proposed(&clock_workflow("batch", "2026-12-09T14:00:00+01:00"));
     let before = home.live("batch");
-    let report = preview(home.replay(&card));
+    let report = preview(home.replay(&proposal));
     assert_eq!(report.events.len(), 1);
     let event = &report.events[0];
     assert_eq!(
@@ -1362,9 +1363,9 @@ fn simulation_replay_records_a_deterministic_failure_by_its_closed_code() {
             "category": "'factures'", "waiting_for": {"reference": "event.payload.text"}
         }}}]),
     );
-    let card = home.proposed(&failing);
+    let proposal = home.proposed(&failing);
     let before = home.live("matin");
-    let report = preview(home.replay(&card));
+    let report = preview(home.replay(&proposal));
     assert_eq!(report.events.len(), 1);
     let event = &report.events[0];
     assert_eq!(
@@ -1400,8 +1401,8 @@ fn simulation_replay_attributes_failure_to_the_failing_step_not_an_output_error_
             }}}
         ]),
     );
-    let card = home.proposed(&failing);
-    let report = preview(home.replay(&card));
+    let proposal = home.proposed(&failing);
+    let report = preview(home.replay(&proposal));
     assert_eq!(report.events.len(), 1);
     assert_eq!(
         report.events[0].outcome,
@@ -1447,9 +1448,9 @@ fn simulation_replay_validation_calls_no_host_port_metadata() {
             "result": {"n": {"type": "integer"}}
         }}]),
     );
-    let card = home.proposed(&candidate);
+    let proposal = home.proposed(&candidate);
     recorder.0.store(0, Ordering::SeqCst);
-    let report = preview(home.replay(&card));
+    let report = preview(home.replay(&proposal));
     assert!(report.partial);
     assert_eq!(
         report.events[0].outcome,
@@ -1518,10 +1519,10 @@ fn simulation_replay_rejects_pre_epoch_trigger_time_as_input_unavailable() {
     );
     let mut candidate = webhook_clock_workflow();
     candidate["steps"][0]["id"] = json!("when_new");
-    let card = home.proposed(&candidate);
+    let proposal = home.proposed(&candidate);
     let before = home.live("archive");
     assert_eq!(
-        home.replay(&card),
+        home.replay(&proposal),
         ReplayOutcome::InputUnavailable {
             admission_id: early.unwrap(),
             reason: ReplayInputUnavailable::InvalidEventTime,
@@ -1553,14 +1554,14 @@ fn simulation_replay_owner_done_matches_exact_task_revision_binding() {
         .block_on(home.engine.finish_task_as_owner(&a, 0))
         .unwrap();
     assert_eq!(home.rt.block_on(home.engine.drive_owner_done()).unwrap(), 1);
-    let card = home.proposed(&definition(&b));
-    let before = home.replay(&card);
+    let proposal = home.proposed(&definition(&b));
+    let before = home.replay(&proposal);
     assert!(empty_preview(&before), "{before:?}");
     home.rt
         .block_on(home.engine.finish_task_as_owner(&b, 0))
         .unwrap();
     assert_eq!(home.rt.block_on(home.engine.drive_owner_done()).unwrap(), 0);
-    let ReplayOutcome::Blocked(why) = home.replay(&card) else {
+    let ReplayOutcome::Blocked(why) = home.replay(&proposal) else {
         panic!("not blocked");
     };
     assert_eq!(codes(&why), ["task_not_todo"]);
@@ -1585,12 +1586,12 @@ fn simulation_replay_effect_bound_marks_only_omitted_effects() {
         }));
     }
     steps.push(json!({"id": "stored", "output": {"ok": "True"}}));
-    let card = summary.proposed(&note_workflow(
+    let proposal = summary.proposed(&note_workflow(
         "summary",
         json!({"ok": {"type": "boolean"}}),
         json!(steps),
     ));
-    let report = preview(summary.replay(&card));
+    let report = preview(summary.replay(&proposal));
     let event = &report.events[0];
     assert_eq!(event.outcome, ProposalPreviewOutcome::Completed);
     assert_eq!((event.seen.len(), event.outputs.len()), (31, 1));
@@ -1618,8 +1619,8 @@ fn simulation_replay_effect_bound_marks_only_omitted_effects() {
             {"id": "audit", "if": "False", "then": [create_step()], "else": []}
         ]),
     );
-    let card = loop_home.proposed(&candidate);
-    let report = preview(loop_home.replay(&card));
+    let proposal = loop_home.proposed(&candidate);
+    let report = preview(loop_home.replay(&proposal));
     let event = &report.events[0];
     assert_eq!(event.outcome, ProposalPreviewOutcome::Completed);
     assert_eq!(
@@ -1630,7 +1631,7 @@ fn simulation_replay_effect_bound_marks_only_omitted_effects() {
 
     let items17 = (0..17).map(|i| format!("line{i}")).collect();
     loop_home.run_note_items("loopcap", "r17", "order", Some(items17));
-    let report = preview(loop_home.replay(&card));
+    let report = preview(loop_home.replay(&proposal));
     let event = &report.events[1];
     assert_eq!(event.outcome, ProposalPreviewOutcome::Completed);
     assert_eq!(
@@ -1665,8 +1666,8 @@ fn simulation_snapshot_skips_unused_current_state() {
     empty.install_note();
     empty.owner_task("unrelated");
     empty.activate(&note_echo("inbox"));
-    let card = empty.proposed(&note_close_workflow("inbox"));
-    let snapshot = ready(empty.snapshot(&card));
+    let proposal = empty.proposed(&note_close_workflow("inbox"));
+    let snapshot = ready(empty.snapshot(&proposal));
     assert!(snapshot.inputs.is_empty());
     assert!(snapshot.tasks.is_empty());
     assert!(snapshot.waiting_keys.is_empty());
@@ -1688,7 +1689,7 @@ fn simulation_replay_truncates_each_event_independently() {
         let items = (0..n).map(|i| format!("line{i}")).collect();
         home.run_note_items("loopcap", &format!("r{n}"), "order", Some(items));
     }
-    let card = home.proposed(&note_workflow(
+    let proposal = home.proposed(&note_workflow(
         "loopcap",
         json!({"ok": {"type": "boolean"}}),
         json!([
@@ -1705,7 +1706,7 @@ fn simulation_replay_truncates_each_event_independently() {
             {"id": "out", "output": {"ok": "True"}}
         ]),
     ));
-    let report = preview(home.replay(&card));
+    let report = preview(home.replay(&proposal));
     assert!(report.truncated);
     assert_eq!(report.events.len(), 3);
     for (event, (effects, truncated)) in
@@ -1764,8 +1765,8 @@ fn simulation_snapshot_state_row_bound_is_exact_and_unused_tasks_are_skipped() {
     drop(exact);
     home.owner_task("over the limit");
     assert_eq!(home.replay(&read), ReplayOutcome::StateTooLarge);
-    for card in [&empty, &echo] {
-        let snapshot = ready(home.snapshot(card));
+    for proposal in [&empty, &echo] {
+        let snapshot = ready(home.snapshot(proposal));
         assert!(
             snapshot.tasks.is_empty()
                 && snapshot.waiting_keys.is_empty()
@@ -1912,10 +1913,10 @@ fn simulation_replay_skips_port_capability_checks_only_while_previewing() {
             "{reason:?} {errors:?}"
         );
         gate.enabled.store(true, Ordering::SeqCst);
-        let card = home.proposed(&candidate);
+        let proposal = home.proposed(&candidate);
         gate.enabled.store(false, Ordering::SeqCst);
         assert!(gate.calls.swap(0, Ordering::SeqCst) > 0);
-        let report = preview(home.replay(&card));
+        let report = preview(home.replay(&proposal));
         assert_eq!(
             report.events[0].outcome,
             ProposalPreviewOutcome::Partial {
@@ -1924,7 +1925,7 @@ fn simulation_replay_skips_port_capability_checks_only_while_previewing() {
             }
         );
         assert_eq!(gate.calls.load(Ordering::SeqCst), 0, "{reason:?}");
-        assert!(home.accept(&card).is_err(), "{reason:?}");
+        assert!(home.accept(&proposal).is_err(), "{reason:?}");
         assert!(gate.calls.load(Ordering::SeqCst) > 0, "{reason:?}");
         assert_eq!(
             home.engine
@@ -1954,9 +1955,9 @@ fn simulation_snapshot_refuses_oversized_current_state_explicitly() {
                           required_rights,evidence)
          SELECT 'bulk-'||x,'t','d','task','c','todo','owner','owner','[]','[]' FROM n;"
     ));
-    let card = home.proposed(&note_close_workflow("big"));
+    let proposal = home.proposed(&note_close_workflow("big"));
     let before = home.live("big");
-    assert_eq!(home.replay(&card), ReplayOutcome::StateTooLarge);
+    assert_eq!(home.replay(&proposal), ReplayOutcome::StateTooLarge);
     assert_eq!(home.live("big"), before);
 }
 
@@ -1986,10 +1987,10 @@ fn ran(outcome: TestCasesOutcome) -> TestCasesReport {
 }
 
 impl Home {
-    fn test_cases(&self, card: &Made, cases: &[TestCase]) -> TestCasesReport {
+    fn test_cases(&self, proposal: &Made, cases: &[TestCase]) -> TestCasesReport {
         ran(self
             .rt
-            .block_on(self.engine.test_proposal(&card.id, cases))
+            .block_on(self.engine.test_proposal(&proposal.id, cases))
             .unwrap())
     }
 
@@ -2001,7 +2002,7 @@ impl Home {
             "SELECT CAST(COUNT(*) AS TEXT) FROM event",
             "SELECT CAST(COUNT(*) AS TEXT) FROM effect",
             "SELECT CAST(COUNT(*) AS TEXT) FROM output",
-            "SELECT CAST(COUNT(*) AS TEXT) FROM card",
+            "SELECT CAST(COUNT(*) AS TEXT) FROM run_question",
             "SELECT CAST(COUNT(*) AS TEXT) FROM grant_right",
         ]
         .into_iter()
@@ -2034,10 +2035,10 @@ fn test_cases_pass_on_every_decision_branch_without_touching_the_live_store() {
     let home = home();
     home.install_note();
     let ports = ports(&home);
-    let card = home.proposed(&triage_workflow("triage"));
+    let proposal = home.proposed(&triage_workflow("triage"));
     let before = home.live_counts();
     let report = home.test_cases(
-        &card,
+        &proposal,
         &[
             test_case(
                 "première",
@@ -2063,7 +2064,7 @@ fn test_cases_pass_on_every_decision_branch_without_touching_the_live_store() {
     assert_eq!(ports.models.counts(), (0, 0));
     assert_eq!(home.live_counts(), before);
     // The proposal carries the report.
-    assert_eq!(home.change(&card.id).test_report.unwrap().passed, 3);
+    assert_eq!(home.change(&proposal.id).test_report.unwrap().passed, 3);
 }
 
 // Given a workflow whose agent declares a result and a tool step with a declared result
@@ -2075,7 +2076,7 @@ fn test_cases_use_agent_and_tool_fixtures_downstream_and_dispatch_nothing() {
     let home = home();
     home.install_note();
     let ports = ports(&home);
-    let card = home.proposed(&note_workflow(
+    let proposal = home.proposed(&note_workflow(
         "chain",
         json!({"label": {"type": "string"}, "ok": {"type": "boolean"}}),
         json!([
@@ -2096,7 +2097,7 @@ fn test_cases_use_agent_and_tool_fixtures_downstream_and_dispatch_nothing() {
     ));
     let before = home.live_counts();
     let report = home.test_cases(
-        &card,
+        &proposal,
         &[test_case(
             "chaîne",
             json!({"classify": {"label": "urgent"}, "call": {"ok": true}}),
@@ -2119,9 +2120,9 @@ fn test_cases_report_a_missing_fixture_and_a_wrong_expectation() {
     let home = home();
     home.install_note();
     ports(&home);
-    let card = home.proposed(&triage_workflow("triage"));
+    let proposal = home.proposed(&triage_workflow("triage"));
     let report = home.test_cases(
-        &card,
+        &proposal,
         &[
             test_case("sans réponse", json!({}), json!({})),
             test_case(
@@ -2179,7 +2180,7 @@ fn test_cases_cover_ask_call_tasks_and_invalid_events() {
         "outputs": {"total": {"type": "integer"}},
         "steps": [{"id": "sum", "output": {"total": "1"}}]
     }));
-    let card = home.proposed(&note_workflow(
+    let proposal = home.proposed(&note_workflow(
         "parent",
         json!({"answer": {"type": "string"}, "total": {"type": "integer"}}),
         json!([
@@ -2208,7 +2209,7 @@ fn test_cases_cover_ask_call_tasks_and_invalid_events() {
     let mut bad_event = test_case("événement", json!({}), json!({}));
     bad_event.event.payload = json!({"text": 3});
     let report = home.test_cases(
-        &card,
+        &proposal,
         &[
             test_case(
                 "oui",
@@ -2265,13 +2266,13 @@ fn test_cases_pick_an_item_by_its_number() {
     let home = home();
     home.install_note();
     ports(&home);
-    let card = home.proposed(&crate::engine::runs::tests::choose::choose_workflow());
+    let proposal = home.proposed(&crate::engine::runs::tests::choose::choose_workflow());
     let cars = json!({"cars": [{"name": "A", "price": 1, "seller": "x"}, {"name": "B", "price": 2, "seller": "y"}]});
     let case = |answer: Value, expect: Value| {
         test_case("c", json!({"tri": cars.clone(), "which": answer}), expect)
     };
     let report = home.test_cases(
-        &card,
+        &proposal,
         &[
             case(json!(2), json!({"outputs": {"chosen": "y", "price": 2}})),
             case(Value::Null, json!({"outputs": {"chosen": "aucune"}})),
@@ -2301,9 +2302,9 @@ fn test_cases_support_a_modification_and_refuse_a_bad_request() {
     let mut changed = triage_workflow("triage");
     changed["steps"][0]["decide"]["answers"]["first"] =
         json!([{"id": "first_out", "output": {"urgent": "False"}}]);
-    let card = home.proposed(&changed);
+    let proposal = home.proposed(&changed);
     let report = home.test_cases(
-        &card,
+        &proposal,
         &[test_case(
             "p",
             json!({"triage": "first"}),
@@ -2314,21 +2315,32 @@ fn test_cases_support_a_modification_and_refuse_a_bad_request() {
 
     let case = test_case("p", json!({"triage": "first"}), json!({}));
     let run = |id: &str, cases: &[TestCase]| home.rt.block_on(home.engine.test_proposal(id, cases));
-    assert!(matches!(run(&card.id, &[]), Err(EngineError::Invalid(_))));
     assert!(matches!(
-        run(&card.id, &vec![case.clone(); 21]),
+        run(&proposal.id, &[]),
+        Err(EngineError::Invalid(_))
+    ));
+    assert!(matches!(
+        run(&proposal.id, &vec![case.clone(); 21]),
         Err(EngineError::Invalid(_))
     ));
     assert_eq!(
         run("nope", std::slice::from_ref(&case)).unwrap(),
         TestCasesOutcome::Missing
     );
-    home.refuse(&card);
-    assert_eq!(run(&card.id, &[case]).unwrap(), TestCasesOutcome::Missing);
+    home.refuse(&proposal);
+    assert_eq!(
+        run(&proposal.id, &[case]).unwrap(),
+        TestCasesOutcome::Missing
+    );
 }
 
-fn tested(home: &Home, card: &Made, cases: &[TestCase]) -> Result<TestCasesOutcome, EngineError> {
-    home.rt.block_on(home.engine.test_proposal(&card.id, cases))
+fn tested(
+    home: &Home,
+    proposal: &Made,
+    cases: &[TestCase],
+) -> Result<TestCasesOutcome, EngineError> {
+    home.rt
+        .block_on(home.engine.test_proposal(&proposal.id, cases))
 }
 
 // Given a test run already holding the engine's single test slot
@@ -2339,23 +2351,23 @@ fn test_cases_share_one_slot_inside_the_engine() {
     let home = home();
     home.install_note();
     ports(&home);
-    let card = home.proposed(&triage_workflow("triage"));
+    let proposal = home.proposed(&triage_workflow("triage"));
     let cases = [test_case("a", json!({"triage": "first"}), json!({}))];
     let slot = Arc::clone(&home.engine.test_runs)
         .try_acquire_owned()
         .unwrap();
     assert_eq!(
-        tested(&home, &card, &cases).unwrap(),
+        tested(&home, &proposal, &cases).unwrap(),
         TestCasesOutcome::Busy
     );
     assert_eq!(
         home.rt
-            .block_on(home.engine.rerun_test_cases(&card.id))
+            .block_on(home.engine.rerun_test_cases(&proposal.id))
             .unwrap(),
         TestCasesOutcome::Busy
     );
     drop(slot);
-    ran(tested(&home, &card, &cases).unwrap());
+    ran(tested(&home, &proposal, &cases).unwrap());
 }
 
 // Given a case whose event time is before 1970, next to a valid case
@@ -2366,11 +2378,11 @@ fn test_cases_fail_an_event_before_1970_as_an_event_mismatch() {
     let home = home();
     home.install_note();
     ports(&home);
-    let card = home.proposed(&triage_workflow("triage"));
+    let proposal = home.proposed(&triage_workflow("triage"));
     let mut old = test_case("ancien", json!({"triage": "first"}), json!({}));
     old.event.occurred = Some("1969-12-31T23:59:59Z".into());
     let good = test_case("bon", json!({"triage": "first"}), json!({}));
-    let report = home.test_cases(&card, &[old, good]);
+    let report = home.test_cases(&proposal, &[old, good]);
     assert_eq!((report.passed, report.failed), (1, 1), "{report:#?}");
     assert_eq!(report.cases[0].mismatches[0].code, "event");
 }
@@ -2383,18 +2395,21 @@ fn test_cases_bound_the_name_and_know_the_run_states() {
     let home = home();
     home.install_note();
     ports(&home);
-    let card = home.proposed(&triage_workflow("triage"));
+    let proposal = home.proposed(&triage_workflow("triage"));
     let named = |name: String| test_case(&name, json!({"triage": "first"}), json!({}));
     for case in [
         named("é".repeat(121)),
         test_case("état", json!({"triage": "first"}), json!({"state": "done"})),
     ] {
         assert!(
-            matches!(tested(&home, &card, &[case]), Err(EngineError::Invalid(_))),
+            matches!(
+                tested(&home, &proposal, &[case]),
+                Err(EngineError::Invalid(_))
+            ),
             "refused"
         );
     }
-    home.test_cases(&card, &[named("é".repeat(120))]);
+    home.test_cases(&proposal, &[named("é".repeat(120))]);
 }
 
 // Given outputs expected as 1.0 and 2 where the run produced the integer 1
@@ -2405,13 +2420,13 @@ fn test_cases_compare_numbers_by_value() {
     let home = home();
     home.install_note();
     ports(&home);
-    let card = home.proposed(&note_workflow(
+    let proposal = home.proposed(&note_workflow(
         "count",
         json!({"n": {"type": "integer"}, "m": {"type": "integer"}}),
         json!([{"id": "emit", "output": {"n": "1", "m": "1"}}]),
     ));
     let report = home.test_cases(
-        &card,
+        &proposal,
         &[test_case(
             "valeur",
             json!({}),
@@ -2431,9 +2446,9 @@ fn test_cases_warn_about_fixtures_for_unknown_steps() {
     let home = home();
     home.install_note();
     ports(&home);
-    let card = home.proposed(&triage_workflow("triage"));
+    let proposal = home.proposed(&triage_workflow("triage"));
     let report = home.test_cases(
-        &card,
+        &proposal,
         &[test_case(
             "fautif",
             json!({"triage": "first", "triege": "second"}),
@@ -2455,9 +2470,9 @@ fn test_cases_refuse_a_decide_fixture_outside_the_answers() {
     let home = home();
     home.install_note();
     ports(&home);
-    let card = home.proposed(&triage_workflow("triage"));
+    let proposal = home.proposed(&triage_workflow("triage"));
     let report = home.test_cases(
-        &card,
+        &proposal,
         &[test_case(
             "hors liste",
             json!({"triage": "third"}),
@@ -2479,15 +2494,15 @@ fn test_cases_are_kept_and_can_be_rerun_exactly() {
     let home = home();
     home.install_note();
     ports(&home);
-    let card = home.proposed(&triage_workflow("triage"));
+    let proposal = home.proposed(&triage_workflow("triage"));
     assert_eq!(
         home.rt
-            .block_on(home.engine.rerun_test_cases(&card.id))
+            .block_on(home.engine.rerun_test_cases(&proposal.id))
             .unwrap(),
         TestCasesOutcome::NoKeptCases
     );
     let first = home.test_cases(
-        &card,
+        &proposal,
         &[
             test_case(
                 "a",
@@ -2503,7 +2518,7 @@ fn test_cases_are_kept_and_can_be_rerun_exactly() {
     );
     let again = ran(home
         .rt
-        .block_on(home.engine.rerun_test_cases(&card.id))
+        .block_on(home.engine.rerun_test_cases(&proposal.id))
         .unwrap());
     assert_eq!(again.cases, first.cases);
     assert_eq!((again.passed, again.failed), (1, 1));
@@ -2517,7 +2532,7 @@ fn test_cases_are_kept_and_can_be_rerun_exactly() {
 fn simulation_passes_over_the_events_the_retention_purge_erased() {
     let home = home();
     home.activate(&definition("matin", "dates.hour(now) < 12"));
-    let card = home.proposed(&definition("matin", "dates.hour(now) < 11"));
+    let proposal = home.proposed(&definition("matin", "dates.hour(now) < 11"));
     let old = home.admit(
         "e1",
         "demo.reading@1",
@@ -2539,12 +2554,12 @@ fn simulation_passes_over_the_events_the_retention_purge_erased() {
         ));
     };
     erase(old);
-    let shown = preview(home.replay(&card));
+    let shown = preview(home.replay(&proposal));
     assert_eq!(shown.events.len(), 1);
     assert_eq!(shown.events[0].admission_sequence, recent);
     assert!(shown.history_truncated);
     erase(recent);
-    assert!(empty_preview(&home.replay(&card)));
+    assert!(empty_preview(&home.replay(&proposal)));
 }
 
 // Given a modification that offers the tasks a loop over the note's items just made
@@ -2571,8 +2586,8 @@ fn simulation_replay_of_a_list_to_choose_from_asks_only_when_it_has_items() {
                 ],
                 "else": [{"id": "no_items", "output": {"ok": "False"}}]}]),
         );
-        let card = home.proposed(&candidate);
-        let report = preview(home.replay(&card));
+        let proposal = home.proposed(&candidate);
+        let report = preview(home.replay(&proposal));
         let expected = if asked {
             ProposalPreviewOutcome::WouldAsk {
                 step: "which".into(),

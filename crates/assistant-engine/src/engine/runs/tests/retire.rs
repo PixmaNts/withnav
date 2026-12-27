@@ -340,13 +340,13 @@ async fn runs_admitted_before_retiring_finish_and_count_as_a_dependency_until_th
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_new_version_approved_while_retired_stays_retired_and_its_card_says_so() {
+async fn a_new_version_approved_while_retired_stays_retired_and_its_proposal_says_so() {
     let (_dir, _clock, engine) = fresh();
     propose(&engine, &note("tri"), true).await;
     retire(&engine, "tri").await;
     let mut next = note("tri");
     next["limits"] = json!({"allowance_s": 30});
-    let Proposal::Proposed { proposal: card, .. } = engine
+    let Proposal::Proposed { proposal, .. } = engine
         .propose_workflow(serde_json::to_vec(&next).unwrap())
         .await
         .unwrap()
@@ -354,14 +354,14 @@ async fn a_new_version_approved_while_retired_stays_retired_and_its_card_says_so
         panic!("refused");
     };
     let sentence = &engine
-        .proposed_definition(&card)
+        .proposed_definition(&proposal)
         .unwrap()
         .unwrap()
         .change
         .sentence;
     assert!(sentence.contains("retiré"), "{sentence}");
     engine
-        .accept_definition(&card, Vec::new())
+        .accept_definition(&proposal, Vec::new())
         .await
         .unwrap()
         .unwrap();

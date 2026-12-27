@@ -17,18 +17,18 @@ async fn removed() -> (Home, AsideItem) {
 
 async fn remove(home: &Home) -> AsideItem {
     let id = home.extensions.propose_removal("garden").await.unwrap();
-    let card = home.card(&id).await;
-    home.answer(&card, APPROVE).await.unwrap();
+    let proposal = home.proposal(&id).await;
+    home.answer(&proposal, APPROVE).await.unwrap();
     home.extensions.aside_list().unwrap().remove(0)
 }
 
-async fn restore_card(home: &Home, aside: &AsideItem) -> Card {
+async fn restore_proposal(home: &Home, aside: &AsideItem) -> ProposalSeen {
     let id = home.extensions.propose_restore(&aside.folder).await;
-    home.card(&id.unwrap()).await
+    home.proposal(&id.unwrap()).await
 }
 
-fn said(card: &Card) -> String {
-    let data = card.app.evidence.data.as_ref().unwrap();
+fn said(proposal: &ProposalSeen) -> String {
+    let data = proposal.app.evidence.data.as_ref().unwrap();
     data.changes
         .iter()
         .map(|change| change.text.clone() + "\n")
@@ -89,26 +89,26 @@ async fn what_was_set_aside_is_listed_downloaded_and_erased() {
 // Given an extension removed with its data kept
 // When he asks to have it back from that folder, and starts from zero, then asks again and takes
 //   the data back
-// Then the card counts the data and offers both, the first leaves it aside, the second brings it
+// Then the proposal counts the data and offers both, the first leaves it aside, the second brings it
 //   back and keeps the folder, and an app in service takes none back
 #[tokio::test]
 async fn a_removed_app_comes_back_with_its_data_or_from_zero() {
     let (home, aside) = removed().await;
     assert_eq!((aside.state.as_str(), aside.back), ("none", Some(1)));
-    let card = restore_card(&home, &aside).await;
-    assert_eq!(card.options, [APPROVE_KEPT, APPROVE]);
-    let text = said(&card);
+    let proposal = restore_proposal(&home, &aside).await;
+    assert_eq!(proposal.options, [APPROVE_KEPT, APPROVE]);
+    let text = said(&proposal);
     assert!(text.contains("« plant » : 1 ligne."), "{text}");
-    assert_eq!(card.app.base_version, None);
-    assert!(!card.app.abilities.is_empty());
-    home.answer(&card, APPROVE).await.unwrap();
+    assert_eq!(proposal.app.base_version, None);
+    assert!(!proposal.app.abilities.is_empty());
+    home.answer(&proposal, APPROVE).await.unwrap();
     assert_eq!(home.rows(), 0);
     let why = home.extensions.propose_restore(&aside.folder).await;
     assert!(why.unwrap_err().contains("est en service"));
     home.add("Thym").await;
     remove(&home).await;
-    let card = restore_card(&home, &aside).await;
-    home.answer(&card, APPROVE_KEPT).await.unwrap();
+    let proposal = restore_proposal(&home, &aside).await;
+    home.answer(&proposal, APPROVE_KEPT).await.unwrap();
     assert_eq!(
         names(&home.extensions.data("garden")),
         r#"[{"name":"Basilic"}]"#
@@ -126,8 +126,8 @@ async fn another_shape_is_followed_forward_or_refused() {
     let (home, aside) = removed().await;
     home.approve(second()).await;
     remove(&home).await;
-    let card = restore_card(&home, &aside).await;
-    home.answer(&card, APPROVE_KEPT).await.unwrap();
+    let proposal = restore_proposal(&home, &aside).await;
+    home.answer(&proposal, APPROVE_KEPT).await.unwrap();
     let applied = |path: &Path| Data::existing(path).unwrap().applied().unwrap().len();
     assert_eq!(applied(&home.extensions.data("garden")), 2);
     assert_eq!(
@@ -165,9 +165,9 @@ async fn another_shape_is_followed_forward_or_refused() {
 #[tokio::test]
 async fn a_stop_after_the_approval_still_takes_the_data_back() {
     let (home, aside) = removed().await;
-    let card = restore_card(&home, &aside).await;
+    let proposal = restore_proposal(&home, &aside).await;
     let again = home.killed();
-    home.answer(&card, APPROVE_KEPT).await.unwrap();
+    home.answer(&proposal, APPROVE_KEPT).await.unwrap();
     assert!(!again.data("garden").exists());
     Arc::clone(&again).start().await;
     assert_eq!(names(&again.data("garden")), r#"[{"name":"Basilic"}]"#);
@@ -207,6 +207,6 @@ async fn reading_what_is_set_aside_writes_nothing() {
         .aside_table(&aside.folder, "plant")
         .await
         .unwrap();
-    restore_card(&home, &aside).await;
+    restore_proposal(&home, &aside).await;
     assert_eq!(fs::read(&file).unwrap(), before);
 }

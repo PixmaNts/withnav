@@ -14,13 +14,13 @@ mod eventually;
 use assistant::AssistantDirs;
 use assistant::persona_host::PersonaHost;
 use assistant::restored;
-use assistant_api::web::{CardQuery, RunQuery, TaskItem, TaskQuery};
-use assistant_engine::cards::Client;
+use assistant_api::web::{RunQuery, RunQuestionQuery, TaskItem, TaskQuery};
 use assistant_engine::ports::actuator::{Actuator, ActuatorFuture, EffectOutcome};
 use assistant_engine::ports::clock::Clock;
 use assistant_engine::ports::tools::{
     PersonaTools, ToolAnswer, ToolDescription, ToolFailure, ToolRequest,
 };
+use assistant_engine::run_questions::Client;
 use assistant_engine::{
     Edit, Engine, NewMission, NewTask, NewTimer, NoteSubmitted, Permit, Proposal, TaskEdit,
     TimerCreator, WebhookEvent,
@@ -135,18 +135,18 @@ async fn note(engine: &Engine, workflow: &str, text: &str) -> String {
     run.state.unwrap()
 }
 
-/// Approves the card a run waits on.
+/// Approves the question a run waits on.
 async fn answer(engine: &Engine) {
-    let cards = engine
-        .cards(&CardQuery {
+    let questions = engine
+        .run_questions(&RunQuestionQuery {
             state: Some("pending".into()),
-            ..CardQuery::default()
+            ..RunQuestionQuery::default()
         })
         .unwrap()
         .items;
-    assert_eq!(cards.len(), 1);
+    assert_eq!(questions.len(), 1);
     engine
-        .answer_card(&cards[0].id, &cards[0].binding, "yes", Client::Web)
+        .answer_run_question(&questions[0].id, &questions[0].binding, "yes", Client::Web)
         .await
         .unwrap();
 }
@@ -366,11 +366,11 @@ async fn a_restored_home_stops_its_unfinished_runs_and_sends_nothing_again() {
         assert_eq!(run.failure_cause.as_deref(), Some("home_restored"));
         assert!(run.finished_at.is_some());
     }
-    let pending = CardQuery {
+    let pending = RunQuestionQuery {
         state: Some("pending".into()),
-        ..CardQuery::default()
+        ..RunQuestionQuery::default()
     };
-    assert!(engine.cards(&pending).unwrap().items.is_empty());
+    assert!(engine.run_questions(&pending).unwrap().items.is_empty());
     assert_eq!(tasks(&engine, "effect_recovery").len(), 1);
     let (incident, text) = summary(&engine);
     assert_eq!(incident.kind, "incident");

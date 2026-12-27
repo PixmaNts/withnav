@@ -101,7 +101,7 @@ fn to(state: &str) -> TaskEdit {
 
 // Given an owner's task to do at revision 0 and a workflow approved for its completion there
 // When the owner finishes it with the finish request, an hour later, and the worker drives
-// Then the card and the view name the task and the revision; before, it is pending; the task's
+// Then the question and the view name the task and the revision; before, it is pending; the task's
 //   new revision, one data-free event and one queued run commit together; the run succeeds with
 //   `now` the transition's time; the view says started with that run; a retry with the old
 //   revision changes nothing
@@ -109,7 +109,7 @@ fn to(state: &str) -> TaskEdit {
 async fn the_owner_finishing_the_task_wakes_its_workflow_once() {
     let (_dir, clock, engine) = fresh();
     let task = owner_task(&engine, &clock).await;
-    let Proposal::Proposed { proposal: card, .. } = engine
+    let Proposal::Proposed { proposal, .. } = engine
         .propose_workflow(serde_json::to_vec(&done_workflow("suite", &task, 0)).unwrap())
         .await
         .unwrap()
@@ -117,7 +117,7 @@ async fn the_owner_finishing_the_task_wakes_its_workflow_once() {
         panic!("the owner-completion workflow is refused");
     };
     let sentence = &engine
-        .proposed_definition(&card)
+        .proposed_definition(&proposal)
         .unwrap()
         .unwrap()
         .change
@@ -129,7 +129,7 @@ async fn the_owner_finishing_the_task_wakes_its_workflow_once() {
         "{sentence}"
     );
     engine
-        .accept_definition(&card, Vec::new())
+        .accept_definition(&proposal, Vec::new())
         .await
         .unwrap()
         .unwrap();
@@ -201,11 +201,11 @@ async fn the_owner_finishing_the_task_wakes_its_workflow_once() {
 }
 
 // Given an owner's task and a workflow approved for its completion at revision 0
-// When the owner moves the card to done on the board, changing its title in the same edit
+// When the owner moves the task to done on the board, changing its title in the same edit
 // Then the edit and the wake commit together and the run succeeds; reopening the task and
 //   finishing it again wakes nothing more
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn moving_the_card_to_done_wakes_once_and_a_reopening_never_again() {
+async fn moving_the_task_to_done_wakes_once_and_a_reopening_never_again() {
     let (_dir, clock, engine) = fresh();
     let task = owner_task(&engine, &clock).await;
     propose(&engine, &done_workflow("suite", &task, 0), true).await;
@@ -214,7 +214,7 @@ async fn moving_the_card_to_done_wakes_once_and_a_reopening_never_again() {
         ..to("done")
     };
     let Edit::Edited(done) = edit(&engine, &task, 0, moved).await else {
-        panic!("the board could not move the card");
+        panic!("the board could not move the task");
     };
     assert_eq!((done.item.state.as_str(), done.item.revision), ("done", 1));
     assert_eq!(engine.drive_owner_done().await.unwrap(), 1);
@@ -709,7 +709,7 @@ async fn a_completion_committed_before_a_stop_runs_once_after_restarts() {
 async fn a_binding_is_checked_at_proposal_and_again_at_approval() {
     let (_dir, clock, engine) = fresh();
     let task = owner_task(&engine, &clock).await;
-    let Proposal::Proposed { proposal: card, .. } = engine
+    let Proposal::Proposed { proposal, .. } = engine
         .propose_workflow(serde_json::to_vec(&done_workflow("late", &task, 0)).unwrap())
         .await
         .unwrap()
@@ -725,7 +725,7 @@ async fn a_binding_is_checked_at_proposal_and_again_at_approval() {
         Edit::Edited(_)
     ));
     let why = engine
-        .accept_definition(&card, Vec::new())
+        .accept_definition(&proposal, Vec::new())
         .await
         .unwrap()
         .unwrap_err();
@@ -802,7 +802,10 @@ async fn a_binding_is_checked_at_proposal_and_again_at_approval() {
         Proposal::Invalid(_)
     ));
     assert_eq!(
-        count(&engine, "SELECT COUNT(*) FROM card WHERE state='pending'"),
+        count(
+            &engine,
+            "SELECT COUNT(*) FROM run_question WHERE state='pending'"
+        ),
         0
     );
     assert_eq!(kanban_events(&engine), 0);

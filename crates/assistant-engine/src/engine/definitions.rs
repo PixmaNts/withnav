@@ -1,21 +1,21 @@
 //! Workflow and source versions as the owner accepts them: a definition is proposed, the engine
 //! stores it as one numbered version with its proposal, and accepting that proposal activates
-//! exactly that version or nothing. Here too, what an extension's card and a question show.
+//! exactly that version or nothing. Here too, what an extension's question and a question show.
 
 use crate::ids::fresh_id;
 use assistant_api::web::{
-    CallableWorkflowItem, CardItem, CardQuery, DefinitionChange, Diagnostic, KindRef, Page,
-    SourceItem, WithdrawnRight, WorkflowVersionItem,
+    CallableWorkflowItem, DefinitionChange, Diagnostic, KindRef, Page, RunQuestion,
+    RunQuestionQuery, SourceItem, WithdrawnRight, WorkflowVersionItem,
 };
 use assistant_core::{definitions, display};
 use serde_json::Value;
 
 use super::query::{cursor, diagnostic, limit};
 use super::{Engine, EngineError, workflows};
-use crate::cards::{Answer, AnswerOutcome, Answering, Client, REFUSE};
-use crate::store::cards::AnswerResult;
+use crate::run_questions::{Answer, AnswerOutcome, Answering, Client, REFUSE};
 use crate::store::definitions::{Author, OfferedDefinition, Proposed, RolledBack, callable};
-use crate::store::views::CardFilter;
+use crate::store::run_questions::AnswerResult;
+use crate::store::views::QuestionFilter;
 
 /// The most bytes a proposed definition may take. The supported subset fits in a few kilobytes;
 /// the bound keeps a runaway model output out of the writer.
@@ -53,23 +53,23 @@ pub struct Offered {
     pub problems: Vec<Diagnostic>,
 }
 
-/// What the owner's answer to a card did. Every variant but [`CardAnswered::Missing`] and
-/// [`CardAnswered::UnknownOption`] carries the card as it is after the answer was processed.
+/// What the owner's answer to a question did. Every variant but [`QuestionAnswered::Missing`] and
+/// [`QuestionAnswered::UnknownOption`] carries the question as it is after the answer was processed.
 #[derive(Clone, Debug, PartialEq)]
-pub enum CardAnswered {
-    /// This answer is the card's answer.
-    Answered(Box<CardItem>),
-    /// The binding is not the card's: the owner saw another version. Nothing recorded.
-    Changed(Box<CardItem>),
-    /// The card was replaced or withdrawn before this answer.
-    Withdrawn(Box<CardItem>),
-    /// Already answered (the card says by whom and how), or expired, now included.
-    NotPending(Box<CardItem>),
+pub enum QuestionAnswered {
+    /// This answer is the question's answer.
+    Answered(Box<RunQuestion>),
+    /// The binding is not the question's: the owner saw another version. Nothing recorded.
+    Changed(Box<RunQuestion>),
+    /// The question was replaced or withdrawn before this answer.
+    Withdrawn(Box<RunQuestion>),
+    /// Already answered (the question says by whom and how), or expired, now included.
+    NotPending(Box<RunQuestion>),
     UnknownOption,
     Missing,
 }
 
-const CARD_STATES: &[&str] = &[
+const QUESTION_STATES: &[&str] = &[
     "pending",
     "approved",
     "refused",
@@ -79,20 +79,23 @@ const CARD_STATES: &[&str] = &[
 ];
 
 impl Engine {
-    /// Cards, newest first, filtered by state.
-    pub fn cards(&self, query: &CardQuery) -> Result<Page<CardItem>, EngineError> {
+    /// Questions, newest first, filtered by state.
+    pub fn run_questions(
+        &self,
+        query: &RunQuestionQuery,
+    ) -> Result<Page<RunQuestion>, EngineError> {
         let mut errors = Vec::new();
         if let Some(state) = &query.state
-            && !CARD_STATES.contains(&state.as_str())
+            && !QUESTION_STATES.contains(&state.as_str())
         {
-            errors.push(diagnostic("state", "unknown card state"));
+            errors.push(diagnostic("state", "unknown question state"));
         }
         let after = cursor(query.cursor.as_deref(), &mut errors);
         let limit = limit(query.limit, &mut errors);
         if !errors.is_empty() {
             return Err(EngineError::Invalid(errors));
         }
-        let page = self.store.card_page(CardFilter {
+        let page = self.store.question_page(QuestionFilter {
             state: query.state.clone(),
             after,
             limit,
@@ -104,8 +107,8 @@ impl Engine {
         })
     }
 
-    pub fn card(&self, id: &str) -> Result<Option<CardItem>, EngineError> {
-        Ok(self.store.card_detail(id.to_owned())?.map(render))
+    pub fn run_question(&self, id: &str) -> Result<Option<RunQuestion>, EngineError> {
+        Ok(self.store.question_detail(id.to_owned())?.map(render))
     }
 
     /// The MCP tools the agent steps of `definition` list that the host knows to only read.
@@ -417,22 +420,22 @@ impl Engine {
             .persona_callables(persona.to_owned(), self.now_ms())?)
     }
 
-    /// Answer card `card_id` with `option` (one of its options, or `refuse`), naming the binding
+    /// Answer question `question_id` with `option` (one of its options, or `refuse`), naming the binding
     /// the owner was shown, from `client`. The caller authenticated the owner.
-    pub async fn answer_card(
+    pub async fn answer_run_question(
         &self,
-        card_id: &str,
+        question_id: &str,
         binding: &str,
         option: &str,
         client: Client,
-    ) -> Result<CardAnswered, EngineError> {
+    ) -> Result<QuestionAnswered, EngineError> {
         let answer = if option == REFUSE {
             Answer::Refuse
         } else {
             Answer::Option(option.to_owned())
         };
         self.record_answer(Answering {
-            card_id: card_id.to_owned(),
+            question_id: question_id.to_owned(),
             binding: binding.to_owned(),
             answer,
             client,
@@ -440,30 +443,37 @@ impl Engine {
         .await
     }
 
-    /// [`Engine::answer_card`] for an answer already read, « Ignorer » included.
-    pub async fn record_answer(&self, answering: Answering) -> Result<CardAnswered, EngineError> {
+    /// [`Engine::answer_run_question`] for an answer already read, « Ignorer » included.
+    pub async fn record_answer(
+        &self,
+        answering: Answering,
+    ) -> Result<QuestionAnswered, EngineError> {
         let (store, clock) = (self.store.clone(), self.clock.clone());
-        let AnswerResult { answered, card } = store.answer_card(answering, clock).await?;
-        // An answered step card resumes its run (the store moved it to `queued`): the event-run
+        let AnswerResult { answered, question } =
+            store.answer_run_question(answering, clock).await?;
+        // An answered step question resumes its run (the store moved it to `queued`): the event-run
         // worker drives it, never here, so the owner's answer is not held up by the run.
-        if card.is_some() {
+        if question.is_some() {
             self.answers.notify_one();
         }
-        // The card as the answer's own transaction left it: no later read on this thread.
-        let card = || {
-            card.clone()
+        // The question as the answer's own transaction left it: no later read on this thread.
+        let question = || {
+            question
+                .clone()
                 .map(|item| Box::new(render(item)))
-                .ok_or_else(|| EngineError::Store("an answered card could not be read back".into()))
+                .ok_or_else(|| {
+                    EngineError::Store("an answered question could not be read back".into())
+                })
         };
         Ok(match answered {
-            AnswerOutcome::Accepted(_) => CardAnswered::Answered(card()?),
+            AnswerOutcome::Accepted(_) => QuestionAnswered::Answered(question()?),
             AnswerOutcome::AlreadyAnswered { .. } | AnswerOutcome::Expired => {
-                CardAnswered::NotPending(card()?)
+                QuestionAnswered::NotPending(question()?)
             }
-            AnswerOutcome::Changed => CardAnswered::Changed(card()?),
-            AnswerOutcome::Withdrawn => CardAnswered::Withdrawn(card()?),
-            AnswerOutcome::UnknownOption => CardAnswered::UnknownOption,
-            AnswerOutcome::Missing => CardAnswered::Missing,
+            AnswerOutcome::Changed => QuestionAnswered::Changed(question()?),
+            AnswerOutcome::Withdrawn => QuestionAnswered::Withdrawn(question()?),
+            AnswerOutcome::UnknownOption => QuestionAnswered::UnknownOption,
+            AnswerOutcome::Missing => QuestionAnswered::Missing,
             AnswerOutcome::InvalidClock => {
                 return Err(EngineError::Store("the clock is out of range".into()));
             }
@@ -503,8 +513,8 @@ fn subscriptions(value: &Value) -> Vec<KindRef> {
         .collect()
 }
 
-/// A stored card as the API shows it, with what its question asks drawn.
-pub(super) fn render(mut item: CardItem) -> CardItem {
+/// A stored question as the API shows it, with what its question asks drawn.
+pub(super) fn render(mut item: RunQuestion) -> RunQuestion {
     item.display = item.request.get("context").map(display::of_data);
     if let Some(list) = chosen_from(&item.request) {
         item.display.get_or_insert_default().blocks.push(list);
@@ -512,7 +522,7 @@ pub(super) fn render(mut item: CardItem) -> CardItem {
     item
 }
 
-/// The list a question has the owner pick from, as frozen with its card.
+/// The list a question has the owner pick from, as frozen with its question.
 fn chosen_from(request: &Value) -> Option<assistant_api::display::Block> {
     let shown = request.pointer("/choose/shown")?;
     serde_json::from_value(

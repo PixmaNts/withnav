@@ -33,14 +33,18 @@ async fn decide_takes_branch_and_exposes_answer_or_unsure() {
         let clock = ControlledClock::new(morning());
         let engine = open(&dir.path().join("engine.db"), &clock);
         let models = models(&engine, answer);
-        let Proposal::Proposed { proposal: card, .. } = engine
+        let Proposal::Proposed { proposal, .. } = engine
             .propose_workflow(serde_json::to_vec(&workflow()).unwrap())
             .await
             .unwrap()
         else {
             panic!("workflow refused")
         };
-        let change = engine.proposed_definition(&card).unwrap().unwrap().change;
+        let change = engine
+            .proposed_definition(&proposal)
+            .unwrap()
+            .unwrap()
+            .change;
         assert!(
             change
                 .sentence
@@ -52,7 +56,7 @@ async fn decide_takes_branch_and_exposes_answer_or_unsure() {
             change.sentence
         );
         engine
-            .accept_definition(&card, Vec::new())
+            .accept_definition(&proposal, Vec::new())
             .await
             .unwrap()
             .unwrap();
@@ -86,7 +90,7 @@ async fn decide_takes_branch_and_exposes_answer_or_unsure() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn decide_validation_rejects_bad_shapes_before_a_card() {
+async fn decide_validation_rejects_bad_shapes_before_a_proposal() {
     let dir = tempfile::tempdir().unwrap();
     let clock = ControlledClock::new(morning());
     let engine = open(&dir.path().join("engine.db"), &clock);
@@ -128,7 +132,13 @@ async fn decide_validation_rejects_bad_shapes_before_a_card() {
             Proposal::Invalid(_)
         ));
     }
-    assert!(engine.cards(&Default::default()).unwrap().items.is_empty());
+    assert!(
+        engine
+            .run_questions(&Default::default())
+            .unwrap()
+            .items
+            .is_empty()
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -145,7 +155,7 @@ async fn decide_projects_only_declared_note_fields_and_executes_unsure_branch() 
     let mut definition = workflow();
     definition["steps"][0]["decide"]["arguments"] = json!({"text":"event.payload.text"});
     definition["steps"][0]["decide"]["answers"]["unsure"] = json!([{"id":"uncertain_task","task":{"create":{"assignee":"owner","title":"'Unsure'","category":"notes","data":{}}}}]);
-    let Proposal::Proposed { proposal: card, .. } = engine
+    let Proposal::Proposed { proposal, .. } = engine
         .propose_workflow(serde_json::to_vec(&definition).unwrap())
         .await
         .unwrap()
@@ -154,7 +164,7 @@ async fn decide_projects_only_declared_note_fields_and_executes_unsure_branch() 
     };
     assert!(
         engine
-            .proposed_definition(&card)
+            .proposed_definition(&proposal)
             .unwrap()
             .unwrap()
             .change
@@ -162,7 +172,7 @@ async fn decide_projects_only_declared_note_fields_and_executes_unsure_branch() 
             .contains("event.payload.text")
     );
     engine
-        .accept_definition(&card, Vec::new())
+        .accept_definition(&proposal, Vec::new())
         .await
         .unwrap()
         .unwrap();
@@ -545,14 +555,18 @@ async fn decide_accepts_another_resolved_model_and_never_applies_jevs_price_to_i
     engine.set_models(Arc::new(AdvancingModels(clock)));
     let mut definition = workflow();
     definition["steps"][0]["model"] = json!("other/model");
-    let Proposal::Proposed { proposal: card, .. } = engine
+    let Proposal::Proposed { proposal, .. } = engine
         .propose_workflow(serde_json::to_vec(&definition).unwrap())
         .await
         .unwrap()
     else {
         panic!("known model refused")
     };
-    let change = engine.proposed_definition(&card).unwrap().unwrap().change;
+    let change = engine
+        .proposed_definition(&proposal)
+        .unwrap()
+        .unwrap()
+        .change;
     assert!(change.definition.contains("other/model"));
     assert!(!change.sentence.contains("0,042"));
 }
@@ -650,12 +664,12 @@ async fn a_decide_step_without_a_model_runs_on_the_configured_workflow_decision_
         .propose_workflow(serde_json::to_vec(&workflow()).unwrap())
         .await
         .unwrap();
-    let Proposal::Proposed { proposal: card, .. } = proposal else {
+    let Proposal::Proposed { proposal, .. } = proposal else {
         panic!("workflow refused: {proposal:?}")
     };
     let definition: Value = serde_json::from_str(
         &engine
-            .proposed_definition(&card)
+            .proposed_definition(&proposal)
             .unwrap()
             .unwrap()
             .change
@@ -664,7 +678,7 @@ async fn a_decide_step_without_a_model_runs_on_the_configured_workflow_decision_
     .unwrap();
     assert_eq!(definition["steps"][0]["model"], "omniroute/other-decider");
     engine
-        .accept_definition(&card, Vec::new())
+        .accept_definition(&proposal, Vec::new())
         .await
         .unwrap()
         .unwrap();
@@ -684,7 +698,7 @@ async fn a_decide_step_without_a_model_runs_on_the_configured_workflow_decision_
         .unwrap();
     let mut next = workflow();
     next["id"] = json!("tri2");
-    let Proposal::Proposed { proposal: card, .. } = engine
+    let Proposal::Proposed { proposal, .. } = engine
         .propose_workflow(serde_json::to_vec(&next).unwrap())
         .await
         .unwrap()
@@ -693,7 +707,7 @@ async fn a_decide_step_without_a_model_runs_on_the_configured_workflow_decision_
     };
     let definition: Value = serde_json::from_str(
         &engine
-            .proposed_definition(&card)
+            .proposed_definition(&proposal)
             .unwrap()
             .unwrap()
             .change

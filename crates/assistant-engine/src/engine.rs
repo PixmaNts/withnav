@@ -51,7 +51,7 @@ pub use assistant_api::web::NewMission;
 pub use calls::{WorkflowCall, WorkflowCallState};
 pub use cancel::RunCancelOutcome;
 pub use definitions::{
-    ALREADY_ACTIVE, CardAnswered, MAX_DEFINITION_BYTES, NOT_FOUND, Offered, Proposal,
+    ALREADY_ACTIVE, MAX_DEFINITION_BYTES, NOT_FOUND, Offered, Proposal, QuestionAnswered,
     UNKNOWN_VERSION,
 };
 pub use delegation::{
@@ -139,9 +139,9 @@ pub struct Engine {
     transforms: Arc<RwLock<Option<Arc<dyn crate::ports::transform::TransformRunner>>>>,
     /// The host's side of extensions, where their data is.
     extensions: Arc<RwLock<Option<Arc<dyn crate::ports::extensions::ExtensionHost>>>>,
-    /// Woken when a card is answered, so the clock worker reads the instants waiting again.
+    /// Woken when a question is answered, so the clock worker reads the instants waiting again.
     clocks: Arc<tokio::sync::Notify>,
-    /// Woken when a card is answered, so the recurring clock worker reads the schedules again.
+    /// Woken when a question is answered, so the recurring clock worker reads the schedules again.
     crons: Arc<tokio::sync::Notify>,
     /// Woken after recurring occurrences are admitted, so the recurring clock's driver runs them.
     cron_drive: Arc<tokio::sync::Notify>,
@@ -164,7 +164,7 @@ pub struct Engine {
     test_runs: Arc<tokio::sync::Semaphore>,
     /// Woken after a webhook event is admitted, so the webhook worker drives its run.
     webhook: Arc<tokio::sync::Notify>,
-    /// Woken after an ask step's card is answered, so the event-run worker resumes the run (a note
+    /// Woken after an ask step's question is answered, so the event-run worker resumes the run (a note
     /// run has no other periodic driver).
     answers: Arc<tokio::sync::Notify>,
     /// Woken after a persona call is admitted, so the event-run worker drives its run at once.
@@ -185,7 +185,7 @@ impl Engine {
         Self::open_with_clock(path, Arc::new(SystemClock))
     }
 
-    /// [`Engine::open`] with the clock card deadlines and answers are timed by (tests).
+    /// [`Engine::open`] with the clock question deadlines and answers are timed by (tests).
     pub fn open_with_clock(
         path: impl AsRef<Path>,
         clock: Arc<dyn Clock>,
@@ -254,7 +254,7 @@ impl Engine {
     }
 
     /// Name the personas the host runs: a proposed workflow must link to one of them, checked
-    /// again when its card is approved. Every clone of this handle sees the new roster.
+    /// again when its question is approved. Every clone of this handle sees the new roster.
     pub fn set_personas<I, S>(&self, ids: I)
     where
         I: IntoIterator<Item = S>,

@@ -1,8 +1,8 @@
-//! The life of an extension through the engine's own cards, with the author's guide as the
+//! The life of an extension through the engine's own proposals, with the author's guide as the
 //! extension: what the model copies must do what the guide says.
 
 use assistant_api::display::Block;
-use assistant_api::extension::{Evidence, ExtensionCard};
+use assistant_api::extension::{Evidence, ShownExtension};
 use assistant_engine::extensions::{APPROVE, APPROVE_ERASE};
 
 use assistant_engine::extensions::NewExtension;
@@ -58,10 +58,10 @@ fn guide() -> Files {
 }
 
 /// A proposal read by the owner: its answers and what it shows of the app.
-pub(super) struct Card {
+pub(super) struct ProposalSeen {
     pub(super) id: String,
     pub(super) options: Vec<String>,
-    pub(super) app: ExtensionCard,
+    pub(super) app: ShownExtension,
 }
 
 pub(super) struct Home {
@@ -96,7 +96,7 @@ impl Home {
         }
     }
 
-    pub(super) async fn propose(&self, files: Option<Files>, options: &[&str]) -> Card {
+    pub(super) async fn propose(&self, files: Option<Files>, options: &[&str]) -> ProposalSeen {
         let new = NewExtension {
             id: "garden".into(),
             title: "Jardin".into(),
@@ -110,13 +110,13 @@ impl Home {
             conversation: None,
         };
         let (id, _) = self.engine.propose_extension(new).await.unwrap();
-        self.card(&id).await
+        self.proposal(&id).await
     }
 
     /// The proposal `id` as the owner reads it now.
-    pub(super) async fn card(&self, id: &str) -> Card {
+    pub(super) async fn proposal(&self, id: &str) -> ProposalSeen {
         let offer = self.extensions.offered(id).await.unwrap().unwrap();
-        Card {
+        ProposalSeen {
             id: id.to_owned(),
             options: offer
                 .choices
@@ -128,13 +128,15 @@ impl Home {
     }
 
     /// His answer to what he read.
-    pub(super) async fn answer(&self, card: &Card, option: &str) -> Result<(), String> {
-        self.extensions.accept(&card.id, option, &card.app).await
+    pub(super) async fn answer(&self, proposal: &ProposalSeen, option: &str) -> Result<(), String> {
+        self.extensions
+            .accept(&proposal.id, option, &proposal.app)
+            .await
     }
 
     pub(super) async fn approve(&self, files: Files) {
-        let card = self.propose(Some(files), &[APPROVE]).await;
-        assert_eq!(self.answer(&card, APPROVE).await, Ok(()));
+        let proposal = self.propose(Some(files), &[APPROVE]).await;
+        assert_eq!(self.answer(&proposal, APPROVE).await, Ok(()));
     }
 
     async fn press(&self, tool: &str, with: Value, call: &str) -> Result<Pressed, String> {
@@ -425,9 +427,9 @@ async fn a_change_of_schema_keeps_a_copy_and_the_way_back_says_what_it_takes() {
     let home = Home::new();
     home.approve(garden()).await;
     home.add("Basilic").await;
-    let card = home.propose(Some(second()), &[APPROVE]).await;
+    let proposal = home.propose(Some(second()), &[APPROVE]).await;
     home.engine
-        .settle_proposal(&card.id, "refused")
+        .settle_proposal(&proposal.id, "refused")
         .await
         .unwrap();
     assert_eq!(
@@ -445,8 +447,8 @@ async fn a_change_of_schema_keeps_a_copy_and_the_way_back_says_what_it_takes() {
     home.add("Menthe").await;
 
     let back = home.extensions.propose_back("garden", 1).await.unwrap();
-    let card = home.card(&back).await.app;
-    let data = card.evidence.data.unwrap();
+    let proposal = home.proposal(&back).await.app;
+    let data = proposal.evidence.data.unwrap();
     assert_eq!(data.title, "Ce que ce retour change pour vos données");
     assert!(
         data.changes[0].text.contains("mises de côté, pas effacées"),
@@ -455,7 +457,7 @@ async fn a_change_of_schema_keeps_a_copy_and_the_way_back_says_what_it_takes() {
     assert_eq!(data.changes[1].text, "« plant » : 1 ligne retirée.");
     assert!(data.changes[1].rows[0].contains("Menthe"), "{data:?}");
     assert_eq!(home.rows(), 2);
-    let item = home.card(&back).await;
+    let item = home.proposal(&back).await;
     home.answer(&item, APPROVE).await.unwrap();
     assert_eq!(home.rows(), 1);
     assert_eq!(
@@ -483,8 +485,8 @@ async fn a_step_that_fails_on_his_data_changes_nothing() {
     let mut files = garden();
     let schema = format!("{}-- step 2\nCREATE TABLE plant(x);\n", files[SCHEMA]);
     files.insert(SCHEMA.into(), schema);
-    let card = home.propose(Some(files), &[APPROVE]).await;
-    let why = home.answer(&card, APPROVE).await.unwrap_err();
+    let proposal = home.propose(Some(files), &[APPROVE]).await;
+    let why = home.answer(&proposal, APPROVE).await.unwrap_err();
     assert!(why.contains("rien n’a changé"), "{why}");
     assert_eq!(
         home.engine
@@ -657,9 +659,9 @@ async fn a_removal_asks_about_the_data() {
         home.approve(garden()).await;
         home.add("Basilic").await;
         let id = home.extensions.propose_removal("garden").await.unwrap();
-        let card = home.card(&id).await;
-        assert_eq!(card.options, [APPROVE, APPROVE_ERASE]);
-        let shown = home.card(&id).await.app;
+        let proposal = home.proposal(&id).await;
+        assert_eq!(proposal.options, [APPROVE, APPROVE_ERASE]);
+        let shown = home.proposal(&id).await.app;
         assert!(shown.removal);
         // He reads where it goes, and where to find it again.
         let data = shown.evidence.data.unwrap();
@@ -668,7 +670,7 @@ async fn a_removal_asks_about_the_data() {
                 && data.changes[0].text.contains("« Données de côté »"),
             "{data:?}"
         );
-        home.answer(&card, option).await.unwrap();
+        home.answer(&proposal, option).await.unwrap();
         assert!(home.extensions.list().unwrap().is_empty());
         assert!(!home.extensions.dir("garden").exists());
         assert_eq!(fs::read_dir(&aside).unwrap().count(), left);
@@ -797,18 +799,18 @@ async fn a_change_of_zone_does_not_suspend_an_extension_whose_test_names_an_hour
 }
 
 // Given an owner in Tokyo
-// When the same draft is checked by `bosco ext check` and for its card
+// When the same draft is checked by `bosco ext check` and for its proposal
 // Then both find the same faults
 #[tokio::test]
-async fn ext_check_and_the_card_read_the_tests_alike() {
+async fn ext_check_and_the_proposal_read_the_tests_alike() {
     let home = Home::new();
     home.engine.set_owner_zone("Asia/Tokyo").await.unwrap();
     let files = dated_garden();
     let worker = crate::n1::test_worker().worker().unwrap();
     let alone = check::Bench::new(&std::env::temp_dir(), &worker).unwrap();
     let by_command = check::check(&alone, "garden", &files, None).faults;
-    let by_card = home.extensions.checked("garden", &files).await.unwrap();
-    assert_eq!(by_command, by_card.faults);
+    let by_proposal = home.extensions.checked("garden", &files).await.unwrap();
+    assert_eq!(by_command, by_proposal.faults);
 }
 
 // Given a dropped file, and a press that names it with an argument the tool does not know

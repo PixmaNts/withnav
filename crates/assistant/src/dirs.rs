@@ -407,7 +407,7 @@ impl AssistantDirs {
         self.data_dir.join(HISTORY_DB)
     }
 
-    /// The engine's database: definitions, events, runs, tasks and cards.
+    /// The engine's database: definitions, events, runs, tasks and questions.
     pub fn engine_db(&self) -> PathBuf {
         self.data_dir.join("engine.db")
     }

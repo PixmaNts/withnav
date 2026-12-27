@@ -145,15 +145,15 @@ def run(report, world):
         f"asked {asked}, results {results}, calls {shop.calls}",
     )
 
-    card = assistant.propose(model, definition())
+    question = assistant.propose(model, definition())
     report.check(
-        "the proposal waits on a card that names the tool, and nothing runs before the answer",
-        card["change"]["rights_delta"]["added"] == ["mcp:shop/search_offers"]
+        "the proposal waits on a question that names the tool, and nothing runs before the answer",
+        question["change"]["rights_delta"]["added"] == ["mcp:shop/search_offers"]
         and not assistant.items(f"runs?workflow={WORKFLOW}")
         and len(shop.calls) == 1,
-        f"card {card}, calls {shop.calls}",
+        f"question {question}, calls {shop.calls}",
     )
-    assistant.approve(card)
+    assistant.approve(question)
 
     # First morning.
     question = report.wait(
@@ -172,7 +172,7 @@ def run(report, world):
     # The stranger picks the other answer, alone, so that an answer taken from him would show.
     stranger = bot.tap(question, "non", by=666)
     report.wait("Bosco has read a stranger's tap", lambda: bot.handled(stranger))
-    waiting = assistant.items("cards?state=pending")
+    waiting = assistant.items("questions?state=pending")
     report.check("a stranger's tap leaves the question waiting", len(waiting) == 1, waiting)
     yes = bot.tap(question, "oui")
     taken = report.wait("the owner's button is acknowledged", lambda: bot.answered(yes))

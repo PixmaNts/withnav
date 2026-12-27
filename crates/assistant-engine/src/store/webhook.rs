@@ -134,7 +134,7 @@ fn install_kind(tx: &Transaction<'_>, kind: &StoredDefinition) -> rusqlite::Resu
 /// A `webhook.wake@1` subscription names this home's source, active, at its current
 /// generation, provisioned for exactly the workflow being stored or activated: checked in the
 /// transaction that stores or activates the version, so a source stopped, replaced or bound to
-/// another workflow since the owner read the card is never approved.
+/// another workflow since the owner read the question is never approved.
 pub(super) fn source_binding_checks(
     tx: &Transaction<'_>,
     value: &Value,

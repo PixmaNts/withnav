@@ -184,11 +184,11 @@ def behind_a_proxy(report, world, model):
     assistant.pair()
     sentence = "Note cette tâche."
     model.replies[sentence] = Call("task_create", {"title": "Par le proxy", "category": "essai"})
-    # `say` answers the card while the stream is open: an answer held until its end would never
-    # show the card, and the turn would not end.
+    # `say` answers the question while the stream is open: an answer held until its end would never
+    # show the question, and the turn would not end.
     asked, results = assistant.say("coordinator", sentence)
     report.check(
-        "through the proxy a conversation shows its card while the turn waits, then finishes",
+        "through the proxy a conversation shows its question while the turn waits, then finishes",
         asked == ["task_create"] and "task_create" in results,
         f"asked {asked}, results {results}",
     )

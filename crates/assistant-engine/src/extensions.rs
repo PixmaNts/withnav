@@ -8,7 +8,7 @@ pub const KIND: &str = "extension";
 /// The kind of their proposals.
 pub const PROPOSAL: &str = "app";
 
-/// What the owner may answer an app's proposal with, beside [`crate::cards::REFUSE`]: put the
+/// What the owner may answer an app's proposal with, beside [`crate::run_questions::REFUSE`]: put the
 /// version shown in service, or take the app away with its data set aside.
 pub const APPROVE: &str = "approve";
 /// A first version starts empty; with this, it starts with what the trials collected.

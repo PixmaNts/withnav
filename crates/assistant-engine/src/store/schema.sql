@@ -68,21 +68,21 @@ CREATE TABLE grant_right (
     target_kind TEXT NOT NULL,
     target_id TEXT NOT NULL,
     right_name TEXT NOT NULL,
-    provenance TEXT NOT NULL CHECK (provenance IN ('definition', 'card')),
+    provenance TEXT NOT NULL CHECK (provenance IN ('definition', 'question')),
     definition_kind TEXT,
     definition_id TEXT,
     definition_version INTEGER,
-    card_id TEXT,
+    question_id TEXT,
     task_id TEXT,
     expires_at INTEGER,
     revoked_at INTEGER,
     conditions TEXT,
     CHECK (
         (provenance = 'definition' AND definition_kind IS NOT NULL AND definition_id IS NOT NULL
-         AND definition_version IS NOT NULL AND card_id IS NULL AND task_id IS NULL)
+         AND definition_version IS NOT NULL AND question_id IS NULL AND task_id IS NULL)
         OR
-        (provenance = 'card' AND holder_kind = 'persona' AND definition_kind IS NULL AND definition_id IS NULL
-         AND definition_version IS NULL AND card_id IS NOT NULL AND expires_at IS NOT NULL)
+        (provenance = 'question' AND holder_kind = 'persona' AND definition_kind IS NULL AND definition_id IS NULL
+         AND definition_version IS NULL AND question_id IS NOT NULL AND expires_at IS NOT NULL)
     ),
     FOREIGN KEY (definition_kind, definition_id, definition_version)
         REFERENCES definition_version(target_kind, target_id, version)
@@ -310,10 +310,10 @@ CREATE TABLE proposal (
 ) STRICT;
 CREATE UNIQUE INDEX proposal_open ON proposal(kind, target) WHERE state='open';
 
--- Cards: authorization requests
+-- Questions: authorization requests
 
 -- About one step iteration of a run; answered once.
-CREATE TABLE card (
+CREATE TABLE run_question (
     id TEXT PRIMARY KEY NOT NULL,
     request_id TEXT NOT NULL UNIQUE,
     run_id TEXT NOT NULL REFERENCES run(id),
@@ -334,20 +334,20 @@ CREATE TABLE card (
     CHECK (answered_at IS NULL OR answered_at < expires_at)
 ) STRICT;
 
-CREATE INDEX card_pending_by_expiry ON card(expires_at) WHERE state = 'pending';
+CREATE INDEX run_question_pending_by_expiry ON run_question(expires_at) WHERE state = 'pending';
 
-CREATE UNIQUE INDEX card_pending_step ON card(run_id, node_id, iteration)
+CREATE UNIQUE INDEX run_question_pending_step ON run_question(run_id, node_id, iteration)
     WHERE state = 'pending';
 
-CREATE TABLE card_withdrawal (
-    card_id TEXT PRIMARY KEY NOT NULL REFERENCES card(id),
+CREATE TABLE run_question_withdrawal (
+    question_id TEXT PRIMARY KEY NOT NULL REFERENCES run_question(id),
     reason TEXT NOT NULL CHECK (reason = 'run_cancelled')
 ) STRICT;
 
-CREATE TRIGGER card_withdrawal_of_withdrawn BEFORE INSERT ON card_withdrawal
-WHEN (SELECT state FROM card WHERE id = NEW.card_id) IS NOT 'withdrawn'
+CREATE TRIGGER run_question_withdrawal_of_withdrawn BEFORE INSERT ON run_question_withdrawal
+WHEN (SELECT state FROM run_question WHERE id = NEW.question_id) IS NOT 'withdrawn'
 BEGIN
-    SELECT RAISE(ABORT, 'only a withdrawn card has a withdrawal reason');
+    SELECT RAISE(ABORT, 'only a withdrawn question has a withdrawal reason');
 END;
 
 -- Tasks and their automatic start

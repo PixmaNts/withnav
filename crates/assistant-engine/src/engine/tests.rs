@@ -2,8 +2,8 @@ use super::*;
 use crate::test_support::clock::ControlledClock;
 use crate::test_support::sample;
 use assistant_api::web::{
-    CardQuery, Graph, GraphEdge, GraphNode, KindRef, OutputDeclaration, Page, RunItem, RunOutput,
-    RunQuery, TaskItem, TaskQuery, WorkflowItem, WorkflowQuery,
+    Graph, GraphEdge, GraphNode, KindRef, OutputDeclaration, Page, RunItem, RunOutput, RunQuery,
+    RunQuestionQuery, TaskItem, TaskQuery, WorkflowItem, WorkflowQuery,
 };
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -55,14 +55,14 @@ fn a_fresh_engine_lists_nothing_at_watermark_zero() {
     assert!(tasks.items.is_empty());
     assert_eq!(tasks.next_cursor, None);
     assert_eq!(tasks.watermark, 0);
-    let cards = engine.cards(&CardQuery::default()).unwrap();
-    assert!(cards.items.is_empty());
+    let questions = engine.run_questions(&RunQuestionQuery::default()).unwrap();
+    assert!(questions.items.is_empty());
     assert_eq!(engine.task("missing").unwrap(), None);
-    assert_eq!(engine.card("missing").unwrap(), None);
+    assert_eq!(engine.run_question("missing").unwrap(), None);
 }
 
 #[test]
-fn tasks_are_listed_newest_first_and_no_card() {
+fn tasks_are_listed_newest_first_and_no_question() {
     let (_dir, engine) = seeded();
     let tasks = engine.tasks(&TaskQuery::default()).unwrap();
     assert_eq!(
@@ -86,10 +86,10 @@ fn tasks_are_listed_newest_first_and_no_card() {
             id: Some("shopper".into())
         }
     );
-    // A seeded home holds no card: a card only comes from a proposal.
+    // A seeded home holds no question: a question only comes from a proposal.
     assert!(
         engine
-            .cards(&CardQuery::default())
+            .run_questions(&RunQuestionQuery::default())
             .unwrap()
             .items
             .is_empty()
@@ -132,16 +132,16 @@ fn filters_are_equality_on_list_fields() {
         ids(&list(query(|q| q.category = Some("maison".into())))),
         ["demo-task-insurance"]
     );
-    let pending = CardQuery {
+    let pending = RunQuestionQuery {
         state: Some("pending".into()),
-        ..CardQuery::default()
+        ..RunQuestionQuery::default()
     };
-    assert!(engine.cards(&pending).unwrap().items.is_empty());
-    let expired = CardQuery {
+    assert!(engine.run_questions(&pending).unwrap().items.is_empty());
+    let expired = RunQuestionQuery {
         state: Some("expired".into()),
-        ..CardQuery::default()
+        ..RunQuestionQuery::default()
     };
-    assert!(engine.cards(&expired).unwrap().items.is_empty());
+    assert!(engine.run_questions(&expired).unwrap().items.is_empty());
 }
 
 #[test]
@@ -161,12 +161,12 @@ fn invalid_queries_name_every_bad_parameter() {
     assert_eq!(paths, ["state", "assignee", "category", "cursor", "limit"]);
     assert!(errors.iter().all(|e| e.code == "invalid_query"));
     for cursor in ["0", "-3", "x"] {
-        let bad = CardQuery {
+        let bad = RunQuestionQuery {
             cursor: Some(cursor.into()),
             limit: Some(0),
-            ..CardQuery::default()
+            ..RunQuestionQuery::default()
         };
-        let Err(EngineError::Invalid(errors)) = engine.cards(&bad) else {
+        let Err(EngineError::Invalid(errors)) = engine.run_questions(&bad) else {
             panic!("expected invalid");
         };
         assert_eq!(errors.len(), 2);
@@ -195,11 +195,16 @@ fn keyset_pages_follow_the_creation_order_without_gaps() {
 fn reopening_shows_the_same_ids_and_revisions() {
     let (dir, engine) = seeded();
     let before = engine.tasks(&TaskQuery::default()).unwrap();
-    let cards = engine.cards(&CardQuery::default()).unwrap();
+    let questions = engine.run_questions(&RunQuestionQuery::default()).unwrap();
     engine.close();
     let reopened = Engine::open(dir.path().join("engine.db")).unwrap();
     assert_eq!(reopened.tasks(&TaskQuery::default()).unwrap(), before);
-    assert_eq!(reopened.cards(&CardQuery::default()).unwrap(), cards);
+    assert_eq!(
+        reopened
+            .run_questions(&RunQuestionQuery::default())
+            .unwrap(),
+        questions
+    );
 }
 
 #[test]

@@ -98,7 +98,7 @@ pub(crate) fn kind_definition(
     StoredDefinition::of(target_id, &value)
 }
 
-/// The source's schedule in the same plain-French sentence a workflow's card shows.
+/// The source's schedule in the same plain-French sentence a workflow's question shows.
 pub(crate) fn schedule_sentence(definition: &Value) -> Option<String> {
     let schedule = Schedule::parse(
         definition["schedule"]["expression"].as_str()?,
@@ -109,7 +109,7 @@ pub(crate) fn schedule_sentence(definition: &Value) -> Option<String> {
     Some(crate::cron::sentence(&schedule))
 }
 
-/// The source in one sentence the card shows: what it reads, from where and when.
+/// The source in one sentence the question shows: what it reads, from where and when.
 pub(crate) fn sentence(definition: &Value) -> String {
     let description = definition["description"].as_str().unwrap_or_default();
     let url = definition["fetch"]["url"].as_str().unwrap_or_default();
@@ -122,7 +122,7 @@ pub(crate) fn sentence(definition: &Value) -> String {
     assistant_core::display::visible(&format!("{description} : GET {url} ({when})"))
 }
 
-/// When the source reads and what it does, each in one sentence of its card.
+/// When the source reads and what it does, each in one sentence of its question.
 pub(crate) fn reading(definition: &Value) -> (String, String) {
     let host = definition["fetch"]["url"]
         .as_str()

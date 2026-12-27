@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react"
 import { WITHHELD } from "../display/display"
 import { displayOf, fieldOf, type DisplayData, type Field, type With } from "../display/read"
-import { cardOf, EngineError, type AgentDecision, type AgentQuestion, type EngineCard } from "../engine/api"
+import { runQuestionOf, EngineError, type AgentDecision, type AgentQuestion, type RunQuestion } from "../engine/api"
 import { PROPOSAL_ANSWERED } from "../engine/proposal"
 
 /** What the page knows of the owner's extensions: read on its own clock, and again after each thing he does. */
@@ -20,7 +20,7 @@ export type Evidence = { shows: Shown[]; tests: string[]; rehearsals: string[]; 
 export type FileChange = { name: string; text?: string; old?: string }
 export type Aside = { folder: string; id: string; title: string; at: string; size: number; version?: number; tables: [string, number][]; state: string; reason?: string; back?: number }
 /** What an app's proposal shows. */
-export type ExtensionCard = {
+export type ShownExtension = {
   id: string; title: string; version: number; base_version?: number; sentence: string; hash: string; removal: boolean
   abilities: Ability[]; added: string[]; dropped: string[]; evidence: Evidence; files: FileChange[]
 }
@@ -29,7 +29,7 @@ export type SendAsk = { id: string; extension: string; button: string; target: s
 export type Pressed = { sent?: string; said?: string; display?: DisplayData; warn?: string; question?: OwnerQuestion }
 /** One thing that waits for the owner's answer, whichever work asks it (`GET /api/v1/questions`). */
 export type OwnerQuestion = { id: string; from: string; text: string; href?: string; expires_at?: string } & (
-  { kind: "run"; detail: EngineCard } | { kind: "app"; detail: SendAsk } | { kind: "agent"; detail: AgentQuestion } | { kind: "conversation" })
+  { kind: "run"; detail: RunQuestion } | { kind: "app"; detail: SendAsk } | { kind: "agent"; detail: AgentQuestion } | { kind: "conversation" })
 export type Reply = { reply: "option"; option: string } | { reply: "allow"; always?: boolean } | { reply: "refuse" } | { reply: "ignore" }
 
 type Json = Record<string, unknown>
@@ -121,8 +121,8 @@ function questionOf(o: unknown): OwnerQuestion | null {
   if (!isObject(o.detail)) return null
   if (o.kind === "app") return { ...of, kind: o.kind, detail: sendAsk(o.detail) }
   if (o.kind === "agent") return { ...of, kind: o.kind, detail: o.detail as unknown as AgentQuestion }
-  const card = o.kind === "run" ? cardOf(o.detail) : null
-  return card && { ...of, kind: "run", detail: card }
+  const proposal = o.kind === "run" ? runQuestionOf(o.detail) : null
+  return proposal && { ...of, kind: "run", detail: proposal }
 }
 
 const sendAsk = (o: Json): SendAsk => ({
@@ -159,7 +159,7 @@ export async function readDetail(id: string): Promise<Detail> {
 }
 
 /** The `app` of a proposal, every list it may omit made empty. */
-export function appOf(o: unknown): ExtensionCard | undefined {
+export function appOf(o: unknown): ShownExtension | undefined {
   if (!isObject(o)) return undefined
   const e = isObject(o.evidence) ? o.evidence : {}
   return {

@@ -1618,7 +1618,7 @@ async fn the_cookie_is_secure_behind_a_trusted_https_origin() {
 }
 
 #[tokio::test]
-async fn a_paired_browser_reads_tasks_and_cards() {
+async fn a_paired_browser_reads_tasks_and_proposals() {
     let host = Host::proposing().await;
     let cookie = host.pair().await;
     let with = [("cookie", cookie.as_str())];
@@ -1945,7 +1945,7 @@ async fn workflows_and_runs_are_read_routes_for_a_paired_browser_or_the_bearer()
     }
 }
 
-// Given the seeded demo workflows and one the owner approved from its card
+// Given the seeded demo workflows and one the owner approved from its question
 // When the owner, the bearer and an unpaired caller read a workflow's stored definition, and
 //   the list and detail are read
 // Then the owner gets the stored JSON object, its persona and active version for both; the
@@ -2011,8 +2011,8 @@ async fn the_owner_reads_a_workflows_stored_definition() {
 
 // Given a callable workflow proposed with no event subscription, allowed to coordinator and budget
 //   and pinned for coordinator
-// When the owner reads its card, approves it, then reads the definition and the workflow detail
-// Then the card carries both execute rights and the callable contract; the definition endpoint
+// When the owner reads its proposal, approves it, then reads the definition and the workflow detail
+// Then the proposal carries both execute rights and the callable contract; the definition endpoint
 //   returns the callable contract at version 1; the detail sentence names the callable personas;
 //   coordinator reads it pinned, budget searchable, ops absent; no subscription or run exists
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -3291,15 +3291,15 @@ async fn the_owner_creates_and_edits_a_task() {
     .await;
 }
 
-/// Card `id`'s state, answer and client, read with its own connection.
-fn card_row(host: &Host, id: &str) -> (String, Option<String>, Option<String>) {
+/// Question `id`'s state, answer and client, read with its own connection.
+fn question_row(host: &Host, id: &str) -> (String, Option<String>, Option<String>) {
     let db = rusqlite::Connection::open_with_flags(
         host.dir.path().join("engine.db"),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )
     .unwrap();
     db.query_row(
-        "SELECT state, answer, client FROM card WHERE id=?1",
+        "SELECT state, answer, client FROM run_question WHERE id=?1",
         [id],
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     )
@@ -3509,12 +3509,12 @@ async fn an_activation_survives_a_restart() {
     );
 }
 
-// Given a run of the demo home waiting on a step card
+// Given a run of the demo home waiting on a step proposal
 // When the owner answers it with one of its options
 // Then the answer is recorded on the web and nothing else happens: no application, the run as it
-//   was; Activer's option is not one of a step card's
+//   was; Activer's option is not one of a step proposal's
 #[tokio::test]
-async fn a_step_card_answer_is_recorded_only() {
+async fn a_step_question_answer_is_recorded_only() {
     let host = Host::new().await;
     let cookie = host.pair().await;
     let binding = "ab".repeat(32);
@@ -3528,7 +3528,7 @@ async fn a_step_card_answer_is_recorded_only() {
     };
     let before = state(&db);
     db.execute(
-        "INSERT INTO card (id, request_id, run_id, node_id, iteration, binding, request, options, state, created_at, expires_at)
+        "INSERT INTO run_question (id, request_id, run_id, node_id, iteration, binding, request, options, state, created_at, expires_at)
          VALUES ('step', 'step-request', ?1, 'confirm', 0, ?2, '{\"shown\":\"Payer ?\"}', '[\"pay\",\"later\"]', 'pending', 1, 9999999999999)",
         rusqlite::params![run, binding],
     )
@@ -3546,12 +3546,12 @@ async fn a_step_card_answer_is_recorded_only() {
         "invalid",
     )
     .await;
-    assert_eq!(card_row(&host, "step"), pending());
+    assert_eq!(question_row(&host, "step"), pending());
     let pay = json!({"reply": "option", "option": "pay"}).to_string();
     let answered = host.send("POST", path, &pay, &owner).await;
     assert_eq!(answered.status(), StatusCode::OK);
     assert_eq!(
-        card_row(&host, "step"),
+        question_row(&host, "step"),
         ("approved".into(), Some("pay".into()), Some("web".into()))
     );
     assert_eq!(state(&db), before);
@@ -4060,8 +4060,8 @@ async fn the_owner_previews_a_pending_modification_without_raw_payloads() {
             {"id": "out", "output": {"saved": "'ok'"}}
         ]),
     );
-    let card = propose_engine_workflow(&host, &candidate).await;
-    let path = format!("/api/v1/proposals/{card}/preview");
+    let proposal = propose_engine_workflow(&host, &candidate).await;
+    let path = format!("/api/v1/proposals/{proposal}/preview");
     let body = json!({}).to_string();
     let tasks_before: Vec<String> = host
         .engine
@@ -4076,7 +4076,7 @@ async fn the_owner_previews_a_pending_modification_without_raw_payloads() {
     let bytes = response.into_body().collect().await.unwrap().to_bytes();
     let text = String::from_utf8(bytes.to_vec()).unwrap();
     let preview: Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(preview["proposal"], card.as_str());
+    assert_eq!(preview["proposal"], proposal.as_str());
     assert_eq!(preview["workflow"], "notes");
     assert_eq!(preview["base_version"], 1);
     assert_eq!(preview["proposed_version"], 2);
@@ -4126,7 +4126,7 @@ async fn the_owner_previews_a_pending_modification_without_raw_payloads() {
         .map(|task| task.id)
         .collect();
     assert_eq!(tasks_after, tasks_before);
-    assert_eq!(host.proposal_state(&card), "open");
+    assert_eq!(host.proposal_state(&proposal), "open");
     let again = host.send("POST", &path, &body, &owner).await;
     assert_eq!(again.status(), StatusCode::OK);
     let mut repeat = json_body(again).await;
@@ -4176,7 +4176,7 @@ async fn preview_hides_planted_private_text_and_leaves_live_state_until_accepted
             {"id": "out", "output": {"saved": "'ok'"}}
         ]),
     );
-    let card = propose_engine_workflow(&host, &candidate).await;
+    let proposal = propose_engine_workflow(&host, &candidate).await;
     let tasks_before: Vec<String> = host
         .engine
         .tasks(&assistant_api::web::TaskQuery::default())
@@ -4197,7 +4197,7 @@ async fn preview_hides_planted_private_text_and_leaves_live_state_until_accepted
     let response = host
         .send(
             "POST",
-            &format!("/api/v1/proposals/{card}/preview"),
+            &format!("/api/v1/proposals/{proposal}/preview"),
             &json!({}).to_string(),
             &owner,
         )
@@ -4240,8 +4240,8 @@ async fn preview_hides_planted_private_text_and_leaves_live_state_until_accepted
         workflow_after.definition_hash,
         workflow_before.definition_hash
     );
-    assert_eq!(host.proposal_state(&card), "open");
-    approve(&host, &owner, &card).await;
+    assert_eq!(host.proposal_state(&proposal), "open");
+    approve(&host, &owner, &proposal).await;
     assert_eq!(
         host.engine
             .workflow("notes")
@@ -4280,8 +4280,8 @@ async fn preview_refuses_non_owners_bad_bodies_and_unpreviewable_proposals() {
         .run_owner_note("notes", "R-1", "hello", None)
         .await
         .unwrap();
-    let card = propose_engine_workflow(&host, &definition("False")).await;
-    let path = format!("/api/v1/proposals/{card}/preview");
+    let proposal = propose_engine_workflow(&host, &definition("False")).await;
+    let path = format!("/api/v1/proposals/{proposal}/preview");
     let body = json!({}).to_string();
     let bearer = format!("Bearer {TOKEN}");
     let with_bearer = vec![
@@ -4324,7 +4324,7 @@ async fn preview_refuses_non_owners_bad_bodies_and_unpreviewable_proposals() {
             code,
         )
         .await;
-        assert_eq!(host.proposal_state(&card), "open", "{code}");
+        assert_eq!(host.proposal_state(&proposal), "open", "{code}");
     }
     assert_problem(
         host.send("POST", "/api/v1/proposals/missing/preview", &body, &owner)
@@ -4357,7 +4357,7 @@ async fn preview_refuses_non_owners_bad_bodies_and_unpreviewable_proposals() {
     .await;
 
     // A refused one waits no more.
-    let refused = host.answer(&owner, &card, "refuse").await;
+    let refused = host.answer(&owner, &proposal, "refuse").await;
     assert_eq!(refused.status(), StatusCode::NO_CONTENT);
     assert_problem(
         host.send("POST", &path, &body, &owner).await,
@@ -4386,9 +4386,9 @@ async fn preview_refusals_match_the_answer_route() {
         .run_owner_note("notes", "R-1", "hello", None)
         .await
         .unwrap();
-    let card = propose_engine_workflow(&host, &definition("False")).await;
-    let preview_path = format!("/api/v1/proposals/{card}/preview");
-    let answer_path = format!("/api/v1/proposals/{card}/answer");
+    let proposal = propose_engine_workflow(&host, &definition("False")).await;
+    let preview_path = format!("/api/v1/proposals/{proposal}/preview");
+    let answer_path = format!("/api/v1/proposals/{proposal}/answer");
     let preview_body = json!({}).to_string();
     let answer_body = json!({"shown": "0".repeat(64), "choice": "refuse"}).to_string();
     let bearer = format!("Bearer {TOKEN}");
@@ -4420,7 +4420,7 @@ async fn preview_refusals_match_the_answer_route() {
             code,
         )
         .await;
-        assert_eq!(host.proposal_state(&card), "open", "{code}");
+        assert_eq!(host.proposal_state(&proposal), "open", "{code}");
     }
 }
 
@@ -4568,12 +4568,12 @@ async fn preview_error_releases_the_permit_for_the_next_preview() {
         .run_owner_note("notes", "R-1", "hello", None)
         .await
         .unwrap();
-    let card = propose_engine_workflow(&host, &definition("False")).await;
+    let proposal = propose_engine_workflow(&host, &definition("False")).await;
     let db = rusqlite::Connection::open(host.dir.path().join("engine.db")).unwrap();
     db.execute("UPDATE event SET payload=NULL WHERE kind='owner.note'", [])
         .unwrap();
     drop(db);
-    let path = format!("/api/v1/proposals/{card}/preview");
+    let path = format!("/api/v1/proposals/{proposal}/preview");
     let body = json!({}).to_string();
     for _ in 0..2 {
         assert_problem(
@@ -4594,7 +4594,7 @@ async fn preview_error_releases_the_permit_for_the_next_preview() {
     assert_eq!(response.status(), StatusCode::OK);
     let preview = json_body(response).await;
     assert_eq!(preview["events"].as_array().unwrap().len(), 1);
-    assert_eq!(host.proposal_state(&card), "open");
+    assert_eq!(host.proposal_state(&proposal), "open");
 }
 
 // Given a pending modification with enough retained events and effects that one preview keeps the
@@ -4602,7 +4602,7 @@ async fn preview_error_releases_the_permit_for_the_next_preview() {
 // When others for the same host arrive while the first is still running, then another after it
 //   finished
 // Then the first answers 200, the others are refused with 409 preview_in_progress, the later
-//   preview answers 200, and the card stays pending with no live effects
+//   preview answers 200, and the proposal stays pending with no live effects
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_second_concurrent_preview_is_refused() {
     let host = Host::new().await;
@@ -4637,8 +4637,8 @@ async fn a_second_concurrent_preview_is_refused() {
             {"id": "out", "output": {"ok": "True"}}
         ]),
     );
-    let card = propose_engine_workflow(&host, &candidate).await;
-    let path = format!("/api/v1/proposals/{card}/preview");
+    let proposal = propose_engine_workflow(&host, &candidate).await;
+    let path = format!("/api/v1/proposals/{proposal}/preview");
     let body = json!({}).to_string();
     let owner = [
         ("cookie", cookie.as_str()),
@@ -4675,11 +4675,11 @@ async fn a_second_concurrent_preview_is_refused() {
     for other in refused {
         assert_problem(other, StatusCode::CONFLICT, "preview_in_progress").await;
     }
-    assert_eq!(host.proposal_state(&card), "open");
+    assert_eq!(host.proposal_state(&proposal), "open");
     // The first is finished, so the permit was released and a later preview succeeds.
     let third = host.send("POST", &path, &body, &owner).await;
     assert_eq!(third.status(), StatusCode::OK);
-    assert_eq!(host.proposal_state(&card), "open");
+    assert_eq!(host.proposal_state(&proposal), "open");
 }
 
 // Given a pending workflow proposal
@@ -4699,7 +4699,7 @@ async fn test_cases_route_is_owner_only_and_reports_each_case() {
         ("x-assistant-request", "1"),
         ("origin", ORIGIN),
     ];
-    let card = propose_engine_workflow(
+    let proposal = propose_engine_workflow(
         &host,
         &note_preview_workflow(
             "echo",
@@ -4708,7 +4708,7 @@ async fn test_cases_route_is_owner_only_and_reports_each_case() {
         ),
     )
     .await;
-    let path = format!("/api/v1/proposals/{card}/test-cases");
+    let path = format!("/api/v1/proposals/{proposal}/test-cases");
     let case = |text: &str, ok: bool| {
         json!({
             "name": text,
@@ -4754,7 +4754,7 @@ async fn test_cases_route_is_owner_only_and_reports_each_case() {
         (&wrong["code"], &wrong["expected"], &wrong["got"]),
         (&json!("output"), &json!("true"), &json!("false"))
     );
-    let shown = host.proposal(&owner, &card).await;
+    let shown = host.proposal(&owner, &proposal).await;
     assert_eq!(shown["definition"]["test_report"]["failed"], 1);
 
     for malformed in ["[]", "{}", r#"{"cases":[],"extra":1}"#, "not json"] {
@@ -4824,7 +4824,7 @@ async fn test_cases_share_the_engine_slot_and_need_kept_cases_to_rerun() {
         ("x-assistant-request", "1"),
         ("origin", ORIGIN),
     ];
-    let card = propose_engine_workflow(
+    let proposal = propose_engine_workflow(
         &host,
         &note_preview_workflow(
             "echo",
@@ -4833,7 +4833,7 @@ async fn test_cases_share_the_engine_slot_and_need_kept_cases_to_rerun() {
         ),
     )
     .await;
-    let path = format!("/api/v1/proposals/{card}/test-cases");
+    let path = format!("/api/v1/proposals/{proposal}/test-cases");
     let cases = json!({"cases": [{
         "event": {"payload": {"reference": "R-1", "text": "x"}},
         "expect": {"outputs": {"ok": true}}

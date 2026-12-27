@@ -69,7 +69,7 @@ pub const MAX_AGENT_ARGUMENTS: usize = 8;
 pub const MAX_AGENT_OUTPUT_TOKENS: i64 = 16_384;
 /// The longest timeout an `agent` step may set, in seconds.
 pub const MAX_AGENT_TIMEOUT_S: i64 = 1_800;
-/// The most tools one `agent` step may list: the approval card names each one, so the list has to
+/// The most tools one `agent` step may list: the approval question names each one, so the list has to
 /// stay readable at a glance.
 pub const MAX_AGENT_TOOLS: usize = 16;
 /// The native tools an `agent` step may list by name. Closed: a tool the host adds later is
@@ -81,7 +81,7 @@ pub const AGENT_NATIVE_TOOLS: [&str; 7] = {
     [read, grep, glob, fetch, write, edit, bash]
 };
 /// The native tools that can change something outside the run or reach beyond the machine, so the
-/// approval card says so. Workflow tools are in the same class: the callee's own steps decide what
+/// approval question says so. Workflow tools are in the same class: the callee's own steps decide what
 /// it touches.
 pub const AGENT_OUTSIDE_NATIVE_TOOLS: [&str; 4] = ["fetch", "write", "edit", "bash"];
 /// The native tools a `tool` step may call: those that only read, on the machine or on the web.
@@ -1067,7 +1067,7 @@ fn walk(
                         ));
                     }
                 }
-                // Every `on_answer` key names an option: a branch for an option the card never
+                // Every `on_answer` key names an option: a branch for an option the question never
                 // offers could never run, so it is a typo, not a dead branch to keep.
                 for name in answers.keys() {
                     if !offered.contains(&name.as_str()) {
@@ -1751,7 +1751,7 @@ fn tool_call(
             &ptr(path, "access"),
             Some(id),
             &format!(
-                "say \"access\": {:?}, what the extension's manifest says of this tool: the owner reads it on the card",
+                "say \"access\": {:?}, what the extension's manifest says of this tool: the owner reads it on the question",
                 opened.unwrap_or("read")
             ),
         )),
@@ -1804,7 +1804,7 @@ fn tool_call(
             "unavailable_tool",
             path,
             Some(id),
-            "no extension in service opens this tool to workflows: write `workflow = \"read\"` or `\"write\"` under it in extension.toml, propose the extension, wait for the owner to approve its card, then propose this workflow",
+            "no extension in service opens this tool to workflows: write `workflow = \"read\"` or `\"write\"` under it in extension.toml, propose the extension, wait for the owner to approve its question, then propose this workflow",
         ));
     } else if known.is_none() {
         errors.push(diag(

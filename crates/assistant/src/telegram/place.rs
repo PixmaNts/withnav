@@ -153,7 +153,7 @@ impl Inner {
     }
 
     /// Whether a `callback_query` comes from the configured owner, a person (never a bot), in a
-    /// chat the owner answers in. Anything else is ignored without touching a card.
+    /// chat the owner answers in. Anything else is ignored without touching a question.
     pub(super) fn callback_is_owners(&self, callback: &Value) -> bool {
         let Some(from) = callback.get("from") else {
             return false;

@@ -1,6 +1,6 @@
 //! The recurring clock worker: it admits each approved cron workflow's occurrences as they come
 //! due, and a driver of its own runs what was admitted. [`Engine::run_workers`] starts the loop,
-//! which sleeps until the next occurrence of any schedule, a card is
+//! which sleeps until the next occurrence of any schedule, a question is
 //! answered, or a minute has passed, so a changed wall clock is noticed. It drives only these
 //! runs: an owner's note, a one-shot instant, a reminder or a mission is never run here.
 //!

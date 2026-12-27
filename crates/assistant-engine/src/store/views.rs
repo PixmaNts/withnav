@@ -1,11 +1,11 @@
-//! Read-only projections of tasks and cards as the web API shows them. Each page is one short
+//! Read-only projections of tasks and questions as the web API shows them. Each page is one short
 //! read transaction, and its watermark is the change log's highest sequence in that snapshot.
 #![allow(clippy::disallowed_macros)]
 
 use super::{Store, StoreError};
 use assistant_api::web::{
-    CardItem, CardSubject, Page, Party, Provenance, TaskAgent, TaskDependencyItem, TaskDetail,
-    TaskItem,
+    Page, Party, Provenance, RunQuestion, RunQuestionSubject, TaskAgent, TaskDependencyItem,
+    TaskDetail, TaskItem,
 };
 use assistant_core::time::instant;
 use rusqlite::{OptionalExtension, Row, Transaction, params, types::Type};
@@ -22,20 +22,21 @@ pub(crate) struct TaskFilter {
     pub(crate) limit: u32,
 }
 
-/// Validated card list filters.
+/// Validated question list filters.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct CardFilter {
+pub(crate) struct QuestionFilter {
     pub(crate) state: Option<String>,
     pub(crate) after: Option<i64>,
     pub(crate) limit: u32,
 }
 
-// The creation sequence is the row id. Tasks and cards are never deleted, and the store never
+// The creation sequence is the row id. Tasks and questions are never deleted, and the store never
 // runs a plain VACUUM (only incremental vacuum and VACUUM INTO a backup), the one operation that
 // may renumber row ids of a table keyed by text; a renumbering would reorder pages.
 const TASK_COLUMNS: &str = "rowid,id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,creator_id,parent_id,due_at,expires_at,source_label,revision,required_rights,evidence,data,result,waiting_for,block_reason,wake_reason,EXISTS(SELECT 1 FROM task_external_text x WHERE x.task_id=task.id),EXISTS(SELECT 1 FROM waiting_task_key WHERE task_id=task.id),lock_owner,EXISTS(SELECT 1 FROM task_auto_start a WHERE a.task_id=task.id),last_lock_generation,EXISTS(SELECT 1 FROM task_result_request r WHERE r.task_id=task.id)";
-const CARD_COLUMNS: &str = "card.rowid,card.id,card.state,card.run_id,card.node_id,card.iteration,card.request,card.options,card.binding,card.created_at,card.expires_at,card.answered_at,card.answer,card.client,w.reason";
-const CARD_FROM: &str = "card LEFT JOIN card_withdrawal w ON w.card_id=card.id";
+const QUESTION_COLUMNS: &str = "run_question.rowid,run_question.id,run_question.state,run_question.run_id,run_question.node_id,run_question.iteration,run_question.request,run_question.options,run_question.binding,run_question.created_at,run_question.expires_at,run_question.answered_at,run_question.answer,run_question.client,w.reason";
+const QUESTION_FROM: &str =
+    "run_question LEFT JOIN run_question_withdrawal w ON w.question_id=run_question.id";
 
 /// Terminal tasks whose creation asked for their result on Telegram.
 const ASKED: &str = "state IN ('done','blocked','failure','cancelled')
@@ -142,34 +143,40 @@ impl Store {
         })
     }
 
-    pub(crate) fn card_page(&self, filter: CardFilter) -> Result<Page<CardItem>, StoreError> {
+    pub(crate) fn question_page(
+        &self,
+        filter: QuestionFilter,
+    ) -> Result<Page<RunQuestion>, StoreError> {
         self.read(move |tx| {
             let rows = tx
                 .prepare(&format!(
-                    "SELECT {CARD_COLUMNS} FROM {CARD_FROM}
-                     WHERE (?1 IS NULL OR card.state=?1) AND (?2 IS NULL OR card.rowid<?2)
-                     ORDER BY card.rowid DESC LIMIT ?3"
+                    "SELECT {QUESTION_COLUMNS} FROM {QUESTION_FROM}
+                     WHERE (?1 IS NULL OR run_question.state=?1) AND (?2 IS NULL OR run_question.rowid<?2)
+                     ORDER BY run_question.rowid DESC LIMIT ?3"
                 ))?
                 .query_map(
                     params![filter.state, filter.after, i64::from(filter.limit) + 1],
-                    |row| Ok((row.get::<_, i64>(0)?, card_item(row)?)),
+                    |row| Ok((row.get::<_, i64>(0)?, question_item(row)?)),
                 )?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             page(tx, rows, filter.limit)
         })
     }
 
-    pub(crate) fn card_detail(&self, id: String) -> Result<Option<CardItem>, StoreError> {
-        self.read(move |tx| card_by_id(tx, &id))
+    pub(crate) fn question_detail(&self, id: String) -> Result<Option<RunQuestion>, StoreError> {
+        self.read(move |tx| question_by_id(tx, &id))
     }
 }
 
-/// Card `id` as `tx` sees it: a writer reads the card it just wrote in the same transaction.
-pub(super) fn card_by_id(tx: &Transaction<'_>, id: &str) -> rusqlite::Result<Option<CardItem>> {
+/// Question `id` as `tx` sees it: a writer reads the question it just wrote in the same transaction.
+pub(super) fn question_by_id(
+    tx: &Transaction<'_>,
+    id: &str,
+) -> rusqlite::Result<Option<RunQuestion>> {
     tx.query_row(
-        &format!("SELECT {CARD_COLUMNS} FROM {CARD_FROM} WHERE card.id=?1"),
+        &format!("SELECT {QUESTION_COLUMNS} FROM {QUESTION_FROM} WHERE run_question.id=?1"),
         [id],
-        card_item,
+        question_item,
     )
     .optional()
 }
@@ -366,12 +373,12 @@ fn structured_wait(value: &serde_json::Value) -> Option<BTreeMap<String, String>
         .collect()
 }
 
-fn card_item(row: &Row<'_>) -> rusqlite::Result<CardItem> {
+fn question_item(row: &Row<'_>) -> rusqlite::Result<RunQuestion> {
     let iteration: i64 = row.get(5)?;
-    Ok(CardItem {
+    Ok(RunQuestion {
         id: row.get(1)?,
         state: row.get(2)?,
-        subject: CardSubject::Step {
+        subject: RunQuestionSubject::Step {
             run_id: row.get(3)?,
             node_id: row.get(4)?,
             iteration: u64::try_from(iteration).map_err(|_| invalid(5, "negative iteration"))?,
@@ -405,18 +412,18 @@ mod tests {
         store
             .write(|tx| {
                 tx.execute_batch(
-                    "INSERT INTO change_log(entity_type,revision,projection) VALUES ('task',1,'{}'),('card',1,'{}');",
+                    "INSERT INTO change_log(entity_type,revision,projection) VALUES ('task',1,'{}'),('question',1,'{}');",
                 )
             })
             .await
             .unwrap();
         assert_eq!(store.task_page(filter()).unwrap().watermark, 2);
-        let cards = store
-            .card_page(CardFilter {
+        let questions = store
+            .question_page(QuestionFilter {
                 limit: 50,
-                ..CardFilter::default()
+                ..QuestionFilter::default()
             })
             .unwrap();
-        assert_eq!(cards.watermark, 2);
+        assert_eq!(questions.watermark, 2);
     }
 }

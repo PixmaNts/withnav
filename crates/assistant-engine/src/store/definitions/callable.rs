@@ -4,10 +4,10 @@
 //! separate subset pinned into their context (`pin`). The allowlist is a right derived from the
 //! approved version, written as `grant_right` rows with `holder_kind='persona'`,
 //! `target_kind='workflow'`, `right_name='execute'`; the pinned subset is never a right. The
-//! rights delta the approval card binds includes one `execute:<persona>` right per allowed
+//! rights delta the approval question binds includes one `execute:<persona>` right per allowed
 //! persona, merged with the definition's own inputs and MCP calls. A new version derives its own
 //! rows (runs and checks are scoped to the version they read), and an owner revocation of an
-//! execute right is carried into later rows: only approving a card that names the withdrawn
+//! execute right is carried into later rows: only approving a question that names the withdrawn
 //! right gives it back.
 #![allow(clippy::disallowed_macros)]
 
@@ -78,7 +78,7 @@ fn execute_rights(definition: &Value) -> BTreeSet<String> {
 
 /// The rights delta from `base` to `proposed`: the shared definition rights (inputs and MCP
 /// calls) plus the callable contract's per-persona execute rights, sorted and distinct in one
-/// list, as the approval card binds them.
+/// list, as the approval question binds them.
 pub(crate) fn rights_delta(base: Option<&Value>, proposed: &Value) -> RightsDelta {
     let shared = rights::delta(base, proposed);
     let before = base.map(execute_rights).unwrap_or_default();
@@ -96,7 +96,7 @@ pub(crate) fn rights_delta(base: Option<&Value>, proposed: &Value) -> RightsDelt
 /// Derive the approved version's execute grants for its allowed personas. A persona whose
 /// execute right on this workflow the owner withdrew gets a revoked row, so a new version or a
 /// rollback never restores it, unless it is in `restored`: the withdrawn rights the approved
-/// card named.
+/// question named.
 pub(crate) fn activate(
     tx: &Transaction<'_>,
     workflow_id: &str,

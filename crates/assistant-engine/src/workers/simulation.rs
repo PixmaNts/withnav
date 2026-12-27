@@ -3,7 +3,7 @@
 //! Each event runs through the production driver and checkpoint operations on a private
 //! in-memory store seeded from one read snapshot. The driver's only host ports are absent: a step
 //! that would call a tool, model, persona or transform is stopped before it, and an `ask` step is
-//! recorded as "would ask" before any card is created. The private workflow is reset between
+//! recorded as "would ask" before any question is created. The private workflow is reset between
 //! events so a simulated failure never invalidates it or creates an incident for later events.
 
 use assistant_api::web::{
@@ -35,7 +35,7 @@ const OWNER: &str = "replay-driver";
 const MAX_EFFECTS_PER_EVENT: usize = 32;
 /// The largest serialized output value shown for one event output.
 const MAX_OUTPUT_VALUE_BYTES: usize = 512;
-/// The most ask options listed in a would-ask outcome; the validator bounds cards to four.
+/// The most ask options listed in a would-ask outcome; the validator bounds questions to four.
 const MAX_ASK_OPTIONS: usize = 8;
 
 /// What the replay blocks before the production driver executes it.
@@ -234,7 +234,7 @@ pub(crate) async fn replay(snapshot: ReplayInputSnapshot) -> Result<ProposalPrev
             }
             ReplayDriven::Waited => {
                 return Err(EngineError::Store(
-                    "a replay run parked on a private card".into(),
+                    "a replay run parked on a private question".into(),
                 ));
             }
         };

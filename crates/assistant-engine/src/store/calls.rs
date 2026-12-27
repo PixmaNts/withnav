@@ -18,8 +18,8 @@ use serde_json::Value;
 
 use super::admission::next_admission_sequence;
 use super::admission::pinned_allowance_ms;
-use super::cards::WaitReason;
 use super::definitions::callable;
+use super::run_questions::WaitReason;
 use super::views::occurred_text;
 use super::{Store, StoreError};
 use crate::admission::ParsedEvent;
@@ -492,7 +492,7 @@ impl Store {
                         });
                     }
                     if pending {
-                        if !super::cards::park_run(
+                        if !super::run_questions::park_run(
                             tx,
                             token.run_id(),
                             token.owner(),

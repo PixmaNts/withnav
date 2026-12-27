@@ -92,10 +92,10 @@ async fn received(server: &MockServer) -> Vec<Value> {
 }
 
 // Given a rendez-vous that begins to write to him
-// When its card is written
+// When its proposal is written
 // Then one sentence says so with when and how often, and it counts as a new right
 #[tokio::test]
-async fn the_card_says_that_it_may_write_and_a_version_that_begins_to_has_a_new_right() {
+async fn the_proposal_says_that_it_may_write_and_a_version_that_begins_to_has_a_new_right() {
     let origin = "http://127.0.0.1:1";
     let read = |files: Files| assistant_core::extension::read("garden", &files).unwrap();
     let (before, after) = (
@@ -407,8 +407,8 @@ async fn a_message_does_not_leave_once_its_right_to_write_is_gone() {
             }
             _ => {
                 let id = rdv.home.extensions.propose_removal("garden").await.unwrap();
-                let card = rdv.home.card(&id).await;
-                rdv.home.answer(&card, APPROVE).await.unwrap();
+                let proposal = rdv.home.proposal(&id).await;
+                rdv.home.answer(&proposal, APPROVE).await.unwrap();
                 rdv.home
                     .approve(writes(&rdv.feed.origin, "v2", "Humeur"))
                     .await;
@@ -485,10 +485,10 @@ async fn a_message_read_while_another_leaves_does_not_leave() {
 }
 
 // Given an extension that keeps data and writes, with no access to the web
-// When its card is written
+// When its proposal is written
 // Then Telegram is said to carry the text, and it counts as a way out
 #[tokio::test]
-async fn the_card_says_what_leaves_by_telegram() {
+async fn the_proposal_says_what_leaves_by_telegram() {
     let mut files = writes("http://127.0.0.1:1", "v2", "Humeur");
     let toml = files.get_mut("extension.toml").unwrap();
     *toml = toml.replace("fetch = [\"http://127.0.0.1:1\"]", "");

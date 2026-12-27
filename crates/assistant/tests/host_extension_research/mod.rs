@@ -284,18 +284,22 @@ fn search(query: &str) -> (&'static str, Value) {
 
 // Given a persona that may search, and a workflow whose step lists that tool by name
 // When its step searches twice, then answers
-// Then the card named the tool as outside, both searches were made, and what it found is kept;
+// Then the proposal named the tool as outside, both searches were made, and what it found is kept;
 //   a later run that finds nothing new ends well and keeps nothing
 #[tokio::test(flavor = "multi_thread")]
 async fn a_step_researches_in_several_turns_and_keeps_what_it_found() {
     let mut w = Watch::new().await;
-    let card = w.install(&research(&[SEARCH], "budget")).await;
-    let sentence = card["definition"]["does"].as_str().unwrap();
+    let proposal = w.install(&research(&[SEARCH], "budget")).await;
+    let sentence = proposal["definition"]["does"].as_str().unwrap();
     assert!(
         sentence.contains("avec l’outil searxng_web_search (searxng)"),
         "{sentence}"
     );
-    assert_eq!(card["definition"]["reading_tools"], Value::Null, "{card}");
+    assert_eq!(
+        proposal["definition"]["reading_tools"],
+        Value::Null,
+        "{proposal}"
+    );
     w.searches(vec![search("rust"), search("lamp")], &["Une nouveauté"]);
     let run = w.run("n1").await;
     assert_eq!(run["state"], "succeeded", "{run}");
@@ -433,16 +437,16 @@ async fn a_grant_withdrawn_between_two_turns_stops_the_next_call() {
 
 // Given a tool its server declares read-only, and one it does not
 // When a step lists both
-// Then the card knows which only reads; the other may act outside
+// Then the proposal knows which only reads; the other may act outside
 #[tokio::test(flavor = "multi_thread")]
 async fn a_tool_declared_read_only_is_not_said_to_act() {
     let mut w = Watch::new().await;
     let reads = "mcp:searxng/searxng_status";
-    let card = w.install(&research(&[SEARCH, reads], "budget")).await;
+    let proposal = w.install(&research(&[SEARCH, reads], "budget")).await;
     assert_eq!(
-        card["definition"]["reading_tools"],
+        proposal["definition"]["reading_tools"],
         json!([reads]),
-        "{card}"
+        "{proposal}"
     );
 }
 
@@ -559,7 +563,7 @@ async fn an_unknown_outcome_is_not_repeated_unless_the_tool_only_reads() {
 
 // Given a step that lists `fetch`, and no rule written for any site
 // When its persona reads pages
-// Then a public address is read on the card's word, a written deny still refuses, and an address
+// Then a public address is read on the proposal's word, a written deny still refuses, and an address
 //   of this machine needs a rule that names it
 #[tokio::test(flavor = "multi_thread")]
 async fn a_listed_fetch_reads_the_web_without_a_rule_for_each_site() {
@@ -570,8 +574,8 @@ async fn a_listed_fetch_reads_the_web_without_a_rule_for_each_site() {
         .respond_with(wiremock::ResponseTemplate::new(200).set_body_string("chez moi"))
         .mount(&local)
         .await;
-    let card = w.install(&research(&["fetch"], "budget")).await;
-    let sentence = card["definition"]["does"].as_str().unwrap();
+    let proposal = w.install(&research(&["fetch"], "budget")).await;
+    let sentence = proposal["definition"]["does"].as_str().unwrap();
     assert!(
         sentence.contains("peut lire n’importe quelle page du web"),
         "{sentence}"

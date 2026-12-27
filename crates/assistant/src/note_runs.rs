@@ -2,7 +2,7 @@
 //! workflow subscribed to `owner.note@1`, which runs it now
 //! ([`assistant_engine::Engine::run_owner_note`]). Granted by name only (the `workflow_notes`
 //! group of Personas, the Coordinator's alone, none by default), run only in the owner's own
-//! conversations ([`crate::grants`]) and through the usual permission flow, a card for it
+//! conversations ([`crate::grants`]) and through the usual permission flow, a question for it
 //! allowing that one call. It never activates a workflow, never reaches a workflow it does not
 //! name and never runs on a message by itself: the Coordinator calls it when the owner asks.
 

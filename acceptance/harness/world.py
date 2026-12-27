@@ -245,7 +245,7 @@ class Assistant:
         )
 
     def say(self, persona, text, decision="allow_once"):
-        """Sends `text` in a new conversation, answers each permission card with `decision`, and
+        """Sends `text` in a new conversation, answers each permission question with `decision`, and
         returns `(the tools it was asked about, {tool: result})` once the turn ended."""
         route = f"personas/{persona}/conversations"
         route += "/" + self.request("POST", route, {})["session_id"]
@@ -275,22 +275,22 @@ class Assistant:
         raise AssertionError(f"the events of « {text} » stopped before the end of the turn")
 
     def propose(self, model, definition):
-        """Has the Coordinator propose `definition`; returns the card the owner then sees."""
+        """Has the Coordinator propose `definition`; returns the question the owner then sees."""
         from .fakes import Call
 
         workflow = definition["id"]
         sentence = f"Propose le workflow {workflow}."
         model.replies[sentence] = Call("workflow_propose", {"definition": json.dumps(definition)})
         _, results = self.say("coordinator", sentence)
-        cards = self.items("cards?state=pending")
-        card = next((c for c in cards if (c.get("change") or {}).get("target_id") == workflow), None)
-        if card is None:
-            raise AssertionError(f"no card for {workflow}: {results}")
-        return card
+        questions = self.items("questions?state=pending")
+        question = next((c for c in questions if (c.get("change") or {}).get("target_id") == workflow), None)
+        if question is None:
+            raise AssertionError(f"no question for {workflow}: {results}")
+        return question
 
-    def approve(self, card):
-        body = {"binding": card["binding"], "option": "approve"}
-        return self.request("POST", f"cards/{card['id']}/answer", body)
+    def approve(self, question):
+        body = {"binding": question["binding"], "option": "approve"}
+        return self.request("POST", f"questions/{question['id']}/answer", body)
 
 
 def write_config(home, model, mcp=None, telegram=None, zone="Europe/Paris"):

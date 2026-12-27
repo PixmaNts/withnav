@@ -1,7 +1,7 @@
 import type { ProposedChange } from "./api"
 import { armsOf, objectValue, type ObjectValue } from "./workflow-graph"
 
-/** A parsed definition text. Every question a card asks of it starts from this; null is unreadable. */
+/** A parsed definition text. Every question a proposal asks of it starts from this; null is unreadable. */
 export type Definition = {
   root: ObjectValue
   /** Every step of `root.steps`, at any depth. */

@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { cleanup, render, screen } from "@testing-library/react"
 import { afterEach, describe, expect, it } from "vitest"
-import type { EngineCard } from "./api"
-import { ProposedDefinition } from "./cards"
+import type { RunQuestion } from "./api"
+import { ProposedDefinition } from "./proposed-definition"
 import type { Offered } from "./definition"
 
 const WITHDRAWN = [
@@ -10,7 +10,7 @@ const WITHDRAWN = [
   { kind: "execute" as const, target: "budget", withdrawn_at: 1_796_806_800_000 },
 ]
 
-const card = (withdrawn?: typeof WITHDRAWN): EngineCard & Offered => ({
+const proposal = (withdrawn?: typeof WITHDRAWN): RunQuestion & Offered => ({
   id: "c1", state: "pending", subject: { kind: "change" }, request: {}, options: ["approve"],
   binding: "a".repeat(64), created_at: "2026-12-20T10:00:00Z", expires_at: "2099-01-01T00:00:00Z",
   change: {
@@ -24,7 +24,7 @@ afterEach(cleanup)
 
 describe("a proposal that asks again for a withdrawn right", () => {
   it("names each right with the date of its withdrawal and says accepting gives it back", () => {
-    render(<ProposedDefinition offered={card(WITHDRAWN)} />)
+    render(<ProposedDefinition offered={proposal(WITHDRAWN)} />)
     const warning = screen.getByRole("region", { name: "Droits retirés redemandés" })
     expect(warning.textContent).toMatch(/appeler searxng\/search/)
     expect(warning.textContent).toMatch(/budget.*lancer/)
@@ -32,12 +32,12 @@ describe("a proposal that asks again for a withdrawn right", () => {
   })
 
   it("names a withdrawn native tool", () => {
-    render(<ProposedDefinition offered={card([{ ...WITHDRAWN[0], target: "native:read" }] as typeof WITHDRAWN)} />)
+    render(<ProposedDefinition offered={proposal([{ ...WITHDRAWN[0], target: "native:read" }] as typeof WITHDRAWN)} />)
     expect(screen.getByRole("region", { name: "Droits retirés redemandés" }).textContent).toMatch(/recherche : appeler l’outil natif read/)
   })
 
   it("says nothing on a proposal that asks for none", () => {
-    render(<ProposedDefinition offered={card()} />)
+    render(<ProposedDefinition offered={proposal()} />)
     expect(screen.queryByRole("region", { name: "Droits retirés redemandés" })).toBeNull()
   })
 })

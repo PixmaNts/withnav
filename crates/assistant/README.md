@@ -281,7 +281,7 @@ See [ADR 0044](../../docs/adr/0044-no-authentication-option.md).
 
 Each persona's tools are granted by its definition (see Personas). The built-in definitions:
 every one of them holds the file tools (`read`, `grep`, `glob`, `write`, `edit`). The Coordinator may
-also use `skill`, read the engine (`tasks_read`, `workflows_read`, `runs_read`, `cards_read`), create a
+also use `skill`, read the engine (`tasks_read`, `workflows_read`, `runs_read`, `questions_read`), create a
 task (`task_create`, recorded as created by the Coordinator), propose a new workflow or a new version of
 an existing one (`workflow_propose`, which only stores a version and a proposal the owner answers in
 Aujourd'hui; `workflows_read {id}` includes the active `definition` to modify), test that proposal
@@ -291,7 +291,7 @@ mail extraction, a reserved id that is not served, has none. Nothing but a defin
 board's tools, `tasks_read` and `task_create` (the `tasks` group in Personas), may be granted to
 any persona; a task it creates records that persona as creator, and `task_create` is installed
 only in the owner's conversations of a persona with full access. The other engine tools
-(`workflows_read`, `runs_read`, `cards_read`, `workflow_propose`, `workflow_test`, `source_propose`)
+(`workflows_read`, `runs_read`, `questions_read`, `workflow_propose`, `workflow_test`, `source_propose`)
 reach only the Coordinator's sessions whatever another definition grants.
 
 Every home has the approved event kind `owner.note@1`, installed with the owner
@@ -802,7 +802,7 @@ request (the `extensions` tools and the `extension-authoring` skill), or the own
 
 ```sh
 bosco ext check <folder>                         # manifest, schema, views, tests; needs no running Bosco
-bosco ext propose <folder> --sentence "…"        # the same check, then a card in the Bosco serving this home
+bosco ext propose <folder> --sentence "…"        # the same check, then a question in the Bosco serving this home
 ```
 
 - **The folder**: `extension.toml` (`id`, `title`, `api = 1`, `[reach]`, `[views.<name>]`,

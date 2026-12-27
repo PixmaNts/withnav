@@ -786,7 +786,7 @@ pub(crate) async fn run_cases(
             }
             ReplayDriven::Waited => {
                 return Err(EngineError::Store(
-                    "a test-case run parked on a private card".into(),
+                    "a test-case run parked on a private question".into(),
                 ));
             }
         });

@@ -1,7 +1,7 @@
-//! Authorization requests ("cards"): what the owner is asked, until when, and the single answer.
+//! Authorization requests ("questions"): what the owner is asked, until when, and the single answer.
 //!
-//! A card is bound to exactly what it shows. A step card's binding is the SHA-256 of the RFC 8785
-//! canonical JSON of the subject, the request shown and the options. A change card is an
+//! A question is bound to exactly what it shows. A step question's binding is the SHA-256 of the RFC 8785
+//! canonical JSON of the subject, the request shown and the options. A change question is an
 //! extension's: its binding is the SHA-256 of its request alone, which holds the digests of the
 //! proposed version, so the binding names the exact version an approval puts in service. An answer names the binding it saw, so an answer to a version the owner
 //! did not see is refused. The deadline is fixed at creation,
@@ -14,14 +14,14 @@ use assistant_core::time::instant;
 use serde_json::{Value, json};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// At most four option buttons fit a card (product specification 6.3).
+/// At most four option buttons fit a question (product specification 6.3).
 pub const MAX_OPTIONS: usize = 4;
 
-/// The wire value of a refusal. It is never one of a card's options, so an answer naming it is
+/// The wire value of a refusal. It is never one of a question's options, so an answer naming it is
 /// always the refusal and never an approval with that choice.
 pub const REFUSE: &str = "refuse";
 
-/// What a card asks about.
+/// What a question asks about.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Subject {
     /// An `ask` step of a run, at one loop iteration.
@@ -32,9 +32,9 @@ pub enum Subject {
     },
 }
 
-/// A card to create. `request` is exactly what the card shows and asks to approve.
+/// A question to create. `request` is exactly what the question shows and asks to approve.
 #[derive(Clone, Debug)]
-pub struct NewCard {
+pub struct NewQuestion {
     pub id: String,
     pub request_id: String,
     pub subject: Subject,
@@ -50,7 +50,7 @@ pub enum Client {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Answer {
-    /// One of the card's options: the request is approved with that choice.
+    /// One of the question's options: the request is approved with that choice.
     Option(String),
     /// The owner refuses.
     Refuse,
@@ -61,14 +61,14 @@ pub enum Answer {
 /// An answer as submitted, with the binding the answering client showed.
 #[derive(Clone, Debug)]
 pub struct Answering {
-    pub card_id: String,
+    pub question_id: String,
     pub binding: String,
     pub answer: Answer,
     pub client: Client,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum CardState {
+pub enum QuestionState {
     Pending,
     Approved,
     Refused,
@@ -83,31 +83,31 @@ pub enum CreateOutcome {
         binding: String,
         expires_at_ms: i64,
     },
-    /// A card with this request id exists: creation is idempotent by request.
+    /// A question with this request id exists: creation is idempotent by request.
     DuplicateRequest {
-        card_id: String,
+        question_id: String,
     },
-    /// The step iteration already has a pending card.
+    /// The step iteration already has a pending question.
     PendingExists {
-        card_id: String,
+        question_id: String,
     },
     Invalid(&'static str),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum AnswerOutcome {
-    /// This answer is the card's answer.
-    Accepted(CardState),
+    /// This answer is the question's answer.
+    Accepted(QuestionState),
     /// Another answer came first (or this one, retried): its state, chosen option and client.
     AlreadyAnswered {
-        state: CardState,
+        state: QuestionState,
         answer: Option<String>,
         client: Option<Client>,
     },
-    /// The submitted binding is not the card's: the owner saw another version.
+    /// The submitted binding is not the question's: the owner saw another version.
     Changed,
     Withdrawn,
-    /// Past the deadline when processed; the card is now expired, which counts as a refusal.
+    /// Past the deadline when processed; the question is now expired, which counts as a refusal.
     Expired,
     UnknownOption,
     Missing,
@@ -115,20 +115,20 @@ pub enum AnswerOutcome {
     InvalidClock,
 }
 
-/// Why a card cannot be created.
-pub(crate) fn validate(card: &NewCard) -> Result<(), &'static str> {
-    let options = &card.options;
-    if card.id.is_empty() || card.request_id.is_empty() {
-        return Err("card and request ids must not be empty");
+/// Why a question cannot be created.
+pub(crate) fn validate(question: &NewQuestion) -> Result<(), &'static str> {
+    let options = &question.options;
+    if question.id.is_empty() || question.request_id.is_empty() {
+        return Err("question and request ids must not be empty");
     }
     // A list to choose from offers one option per item.
-    let most = if card.request.get("choose").is_some() {
+    let most = if question.request.get("choose").is_some() {
         crate::workers::choose::MAX_ITEMS
     } else {
         MAX_OPTIONS
     };
     if options.is_empty() || options.len() > most {
-        return Err("a card has one to four options");
+        return Err("a question has one to four options");
     }
     if options.iter().any(String::is_empty)
         || (1..options.len()).any(|i| options[..i].contains(&options[i]))
@@ -142,14 +142,14 @@ pub(crate) fn validate(card: &NewCard) -> Result<(), &'static str> {
 }
 
 /// The binding digest, as 64 lowercase hex digits, of the subject, the request and the options.
-pub(crate) fn binding(card: &NewCard) -> Result<String, &'static str> {
+pub(crate) fn binding(question: &NewQuestion) -> Result<String, &'static str> {
     let Subject::Step {
         run_id,
         node_id,
         iteration,
-    } = &card.subject;
+    } = &question.subject;
     let subject = json!({"run": run_id, "step": node_id, "iteration": iteration});
-    digest(&json!({"subject": subject, "request": card.request, "options": card.options}))
+    digest(&json!({"subject": subject, "request": question.request, "options": question.options}))
 }
 
 /// SHA-256 of the RFC 8785 canonical JSON of `bound`, as 64 lowercase hex digits.
@@ -164,17 +164,17 @@ pub(crate) fn digest(bound: &Value) -> Result<String, &'static str> {
     Ok(hex::encode(canonical.sha256))
 }
 
-/// How long a card waits for its answer: a day, so that one asked in the night is still there in
+/// How long a question waits for its answer: a day, so that one asked in the night is still there in
 /// the morning.
-pub const CARD_LIFETIME: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+pub const QUESTION_LIFETIME: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
 
-/// The card's creation and deadline in Unix milliseconds.
+/// The question's creation and deadline in Unix milliseconds.
 pub(crate) fn deadline_ms(created: SystemTime) -> Result<(i64, i64), &'static str> {
     if created < UNIX_EPOCH {
         return Err("clock before 1970");
     }
     let created = instant::since_epoch_ms(created).ok_or("clock out of range")?;
-    let expires = i64::try_from(CARD_LIFETIME.as_millis())
+    let expires = i64::try_from(QUESTION_LIFETIME.as_millis())
         .ok()
         .and_then(|lifetime| created.checked_add(lifetime))
         .filter(|ms| instant::from_ms(*ms).is_some())
@@ -182,25 +182,25 @@ pub(crate) fn deadline_ms(created: SystemTime) -> Result<(i64, i64), &'static st
     Ok((created, expires))
 }
 
-pub(crate) fn state_name(state: &CardState) -> &'static str {
+pub(crate) fn state_name(state: &QuestionState) -> &'static str {
     match state {
-        CardState::Pending => "pending",
-        CardState::Approved => "approved",
-        CardState::Refused => "refused",
-        CardState::Ignored => "ignored",
-        CardState::Expired => "expired",
-        CardState::Withdrawn => "withdrawn",
+        QuestionState::Pending => "pending",
+        QuestionState::Approved => "approved",
+        QuestionState::Refused => "refused",
+        QuestionState::Ignored => "ignored",
+        QuestionState::Expired => "expired",
+        QuestionState::Withdrawn => "withdrawn",
     }
 }
 
-pub(crate) fn parse_state(text: &str) -> Option<CardState> {
+pub(crate) fn parse_state(text: &str) -> Option<QuestionState> {
     Some(match text {
-        "pending" => CardState::Pending,
-        "approved" => CardState::Approved,
-        "refused" => CardState::Refused,
-        "ignored" => CardState::Ignored,
-        "expired" => CardState::Expired,
-        "withdrawn" => CardState::Withdrawn,
+        "pending" => QuestionState::Pending,
+        "approved" => QuestionState::Approved,
+        "refused" => QuestionState::Refused,
+        "ignored" => QuestionState::Ignored,
+        "expired" => QuestionState::Expired,
+        "withdrawn" => QuestionState::Withdrawn,
         _ => return None,
     })
 }
@@ -220,16 +220,16 @@ pub(crate) fn parse_client(text: &str) -> Option<Client> {
     }
 }
 
-/// Time a new card from the clock and record it; the store validates and binds it. Tests and
-/// fixtures only: production cards are created inside the transaction that records what they ask.
+/// Time a new question from the clock and record it; the store validates and binds it. Tests and
+/// fixtures only: production questions are created inside the transaction that records what they ask.
 #[cfg(test)]
 pub(crate) async fn create(
     store: &crate::store::Store,
     clock: &dyn crate::ports::clock::Clock,
-    card: NewCard,
+    question: NewQuestion,
 ) -> Result<CreateOutcome, crate::store::StoreError> {
     match deadline_ms(clock.now()) {
-        Ok((created, expires)) => store.create_card(card, created, expires).await,
+        Ok((created, expires)) => store.create_question(question, created, expires).await,
         Err(reason) => Ok(CreateOutcome::Invalid(reason)),
     }
 }
@@ -243,8 +243,8 @@ pub(crate) fn now_ms(clock: &dyn crate::ports::clock::Clock) -> Option<i64> {
 mod tests {
     use super::*;
 
-    fn step_card() -> NewCard {
-        NewCard {
+    fn step_question() -> NewQuestion {
+        NewQuestion {
             id: "c".into(),
             request_id: "r".into(),
             subject: Subject::Step {
@@ -259,15 +259,15 @@ mod tests {
 
     #[test]
     fn the_refusal_is_never_an_option() {
-        let mut card = step_card();
-        card.options = vec!["pay".into(), REFUSE.into()];
-        assert_eq!(validate(&card), Err("the refusal is not an option"));
+        let mut question = step_question();
+        question.options = vec!["pay".into(), REFUSE.into()];
+        assert_eq!(validate(&question), Err("the refusal is not an option"));
     }
 
     #[test]
-    fn card_binding_covers_subject_request_and_options() {
-        let base = step_card();
-        let digest = |card: &NewCard| binding(card).unwrap();
+    fn question_binding_covers_subject_request_and_options() {
+        let base = step_question();
+        let digest = |question: &NewQuestion| binding(question).unwrap();
         let reference = digest(&base);
         assert_eq!(reference.len(), 64);
         // Ids are not part of what the owner approves; everything shown is.

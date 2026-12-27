@@ -165,11 +165,11 @@ async fn find_exposes_its_revision_and_a_stale_update_is_refused_without_overwri
             .propose_workflow(serde_json::to_vec(&flow).unwrap())
             .await
             .unwrap();
-        let Proposal::Proposed { proposal: card, .. } = &proposal else {
+        let Proposal::Proposed { proposal, .. } = &proposal else {
             panic!("{id}: {proposal:?}");
         };
         engine
-            .accept_definition(card, Vec::new())
+            .accept_definition(proposal, Vec::new())
             .await
             .unwrap()
             .unwrap();
@@ -276,7 +276,7 @@ async fn a_transform_result_feeds_a_task_on_the_clock() {
 // When a workflow is proposed
 // Then it is refused with `unknown_assignee` and nothing is stored
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_unknown_assignee_is_refused_before_any_card() {
+async fn an_unknown_assignee_is_refused_before_any_proposal() {
     let (_dir, _clock, engine) = fresh();
     for assignee in ["persona:mails", "shopper"] {
         let mut flow = clock_workflow(

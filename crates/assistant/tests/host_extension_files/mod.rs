@@ -12,7 +12,7 @@ use super::*;
 const ID: &str = "notes";
 /// A statement that is no text: it starts as a PDF does and holds a zero byte.
 const PDF: &[u8] = b"%PDF-1.7\n\0loyer;-700\nsalaire;2000\n";
-/// What the card, Telegram and the added rights say.
+/// What the proposal, Telegram and the added rights say.
 const SENTENCE: &str =
     "Confie les fichiers que vous lui donnez à l’outil « read » du serveur docs.";
 const READ: &str = "docs__read";
@@ -188,7 +188,7 @@ fn kept(home: &Home) -> String {
 
 // Given a draft that hands a statement to a read-only tool granted to the Coordinator
 // When it is tried and looked at before the owner's word, then after it, then approved and used
-// Then nothing leaves before his word, the tool then receives exactly the file's bytes, the card
+// Then nothing leaves before his word, the tool then receives exactly the file's bytes, the proposal
 //   and its rights say so in Bosco's words, and the register keeps neither content nor reference
 #[tokio::test(flavor = "multi_thread")]
 async fn a_file_reaches_a_tool_only_as_the_owner_allowed() {
@@ -257,7 +257,7 @@ async fn a_file_reaches_a_tool_only_as_the_owner_allowed() {
 
 // Given a version in service that reads its tool without receiving files
 // When a new version declares that it does
-// Then its card names that as a right added
+// Then its proposal names that as a right added
 #[tokio::test(flavor = "multi_thread")]
 async fn handing_files_to_a_tool_is_a_new_right() {
     let server = documents(Arc::new(Mutex::new(declared())), Log::default(), false).await;

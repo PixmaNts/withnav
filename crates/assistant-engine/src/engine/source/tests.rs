@@ -73,7 +73,7 @@ impl Home {
     }
 
     async fn approve(&self, document: &Value) {
-        let Proposal::Proposed { proposal: card, .. } = self
+        let Proposal::Proposed { proposal, .. } = self
             .engine
             .propose_source(serde_json::to_vec(document).unwrap())
             .await
@@ -82,7 +82,7 @@ impl Home {
             panic!("the source was refused");
         };
         self.engine
-            .accept_definition(&card, Vec::new())
+            .accept_definition(&proposal, Vec::new())
             .await
             .unwrap()
             .unwrap();

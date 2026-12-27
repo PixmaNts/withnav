@@ -197,7 +197,7 @@ async fn erasing_blanks_every_content_and_keeps_every_identity() {
 }
 
 // Given old finished runs something still needs: a call being sent, an unknown outcome whose
-//   incident is open or missing, an agent's tool call in doubt, a pending card, a waiting
+//   incident is open or missing, an agent's tool call in doubt, a pending question, a waiting
 //   caller, an open task the run created, an open incident naming the run, a live owning task
 // When the purge runs, then the owner settles each, then it runs again
 // Then nothing is erased the first time, and everything the second
@@ -209,7 +209,7 @@ async fn a_run_something_still_needs_is_kept_until_it_is_settled() {
         "unknown",
         "unnamed",
         "agent",
-        "card",
+        "question",
         "child",
         "created",
         "incident",
@@ -232,8 +232,8 @@ async fn a_run_something_still_needs_is_kept_until_it_is_settled() {
          UPDATE effect SET state='unknown',incident_task_id='effect-recovery:effect-unknown' WHERE id='effect-unknown';
          UPDATE effect SET state='unknown' WHERE id='effect-unnamed';
          INSERT INTO agent_call VALUES ('agent','step',1,0,'mail',0,1,1,'ok'),('agent','step',2,0,'mail',0,1,NULL,NULL),('agent','step',3,0,'mail',0,1,2,'interrupted');
-         INSERT INTO card(id,request_id,run_id,node_id,iteration,binding,request,options,state,created_at,expires_at)
-           VALUES ('c','c','card','step',0,'{}','{{}}','[]','pending',1,2);
+         INSERT INTO run_question(id,request_id,run_id,node_id,iteration,binding,request,options,state,created_at,expires_at)
+           VALUES ('c','c','question','step',0,'{}','{{}}','[]','pending',1,2);
          INSERT INTO nested_call VALUES ('parent','step','child',1,1);
          UPDATE run SET owning_task_id='owner-task' WHERE id='owned';",
         task("effect-recovery:effect-unknown", "incident", recovery),
@@ -253,7 +253,7 @@ async fn a_run_something_still_needs_is_kept_until_it_is_settled() {
     home.sql(
         "UPDATE effect SET state='sent' WHERE id IN ('effect-dispatching','effect-unnamed');
          UPDATE task SET state='done',ever_terminal=1;
-         UPDATE card SET state='expired';
+         UPDATE run_question SET state='expired';
          UPDATE run SET state='cancelled' WHERE id='parent';",
     )
     .await;

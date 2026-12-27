@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { activatable, cronSchedule, listWorkflows, type EngineCard, type GraphNode, type WorkflowItem } from "./api"
+import { activatable, cronSchedule, listWorkflows, type RunQuestion, type GraphNode, type WorkflowItem } from "./api"
 import { readDefinitions, parseDefinition } from "./definition"
-import { acceptedDefinition, ProposedDefinition } from "./cards"
+import { acceptedDefinition, ProposedDefinition } from "./proposed-definition"
 import { nodeDescription, nodeRunStatus } from "./workflow-canvas"
 import { CronStatus, inZone } from "./workflows"
 import type { Offered } from "./definition"
@@ -15,8 +15,8 @@ const definition = {
   subscribe: [schedule], limits: { allowance_s: 60 },
   outputs: { done: { type: "boolean" } }, steps: [{ id: "mark", output: { done: "True" } }],
 }
-const cardOf = (body: object, state = "pending"): EngineCard & Offered => ({
-  id: "card-cron", state, subject: { kind: "change" },
+const runQuestionOf = (body: object, state = "pending"): RunQuestion & Offered => ({
+  id: "proposal-cron", state, subject: { kind: "change" },
   request: { target: { kind: "workflow", id: "daily" }, base_hash: null, proposed_hash: "a".repeat(64), rights_delta: { added: [], removed: [] } },
   options: ["approve"], binding: "b".repeat(64), created_at: "2026-12-12T21:00:00Z", expires_at: "2099-12-12T21:00:00Z",
   change: { target_kind: "workflow", target_id: "daily", version: 1, proposed_hash: "a".repeat(64), rights_delta: { added: [], removed: [] },
@@ -41,11 +41,11 @@ describe("a recurring workflow, before activation", () => {
     expect(cronSchedule(parseDefinition(JSON.stringify({ ...definition, subscribe: [schedule, { event: "owner.note@1" }] })))).toBeNull()
   })
 
-  it("shows the schedule, the zone and the catch-up on the card, and activates it", () => {
+  it("shows the schedule, the zone and the catch-up on the proposal, and activates it", () => {
     const answer = vi.fn(async () => {})
-    const card = cardOf(definition)
-    expect(activatable(readDefinitions(card))).toBe(true)
-    render(<ProposedDefinition offered={card} answer={answer} />)
+    const proposal = runQuestionOf(definition)
+    expect(activatable(readDefinitions(proposal))).toBe(true)
+    render(<ProposedDefinition offered={proposal} answer={answer} />)
     const section = screen.getByRole("region", { name: "Départ récurrent" })
     expect(section.querySelector("[data-cron-expression]")!.textContent).toBe("0 14 * * *")
     expect(section.querySelector("[data-cron-timezone]")!.textContent).toBe("Europe/Paris")
@@ -56,16 +56,16 @@ describe("a recurring workflow, before activation", () => {
   })
 
   it("never activates a schedule it cannot read", () => {
-    const card = cardOf({ ...definition, subscribe: [{ event: "clock.cron@1", expression: "" }] })
-    expect(activatable(readDefinitions(card))).toBe(false)
-    render(<ProposedDefinition offered={card} answer={async () => {}} />)
+    const proposal = runQuestionOf({ ...definition, subscribe: [{ event: "clock.cron@1", expression: "" }] })
+    expect(activatable(readDefinitions(proposal))).toBe(false)
+    render(<ProposedDefinition offered={proposal} answer={async () => {}} />)
     expect(document.querySelector('[data-cron-check="unreadable"]')).toBeTruthy()
     expect(screen.queryByRole("button", { name: /^Activer/ })).toBeNull()
   })
 
   it("says what the approved workflow will do instead of « aucune exécution automatique »", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(cardOf(definition, "approved")), { status: 200, headers: { "content-type": "application/json" } })))
-    const outcome = acceptedDefinition(cardOf(definition).change!)
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(runQuestionOf(definition, "approved")), { status: 200, headers: { "content-type": "application/json" } })))
+    const outcome = acceptedDefinition(runQuestionOf(definition).change!)
     expect(outcome?.text).toBe("« daily » version 1 est activé : il tournera à chaque occurrence de « 0 14 * * * » (Europe/Paris).")
   })
 })

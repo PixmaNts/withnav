@@ -94,7 +94,7 @@ pub(super) fn if_match(headers: &HeaderMap) -> Result<u64, Refusal> {
         .ok_or_else(|| problem::malformed().into())
 }
 
-/// The form of a card's binding and of a webhook token: 64 lowercase hex digits.
+/// The form of a question's binding and of a webhook token: 64 lowercase hex digits.
 pub(super) fn is_digest(text: &str) -> bool {
     text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }

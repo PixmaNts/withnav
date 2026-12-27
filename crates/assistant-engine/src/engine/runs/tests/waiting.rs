@@ -2,7 +2,7 @@
 
 use super::*;
 
-use super::ask::{approved, pending_card, run_state, step_cards};
+use super::ask::{approved, pending_question, run_state, step_questions};
 use super::branch::{fresh, reopen, started};
 use crate::engine::{Edit, TaskEdit};
 use std::collections::BTreeMap;
@@ -882,7 +882,7 @@ async fn a_find_tasks_several_route_runs_its_block_and_changes_no_task() {
 
 // Given two waiting tasks holding the same pair and a routed find whose `several` block asks
 // When the note runs, the owner answers an option or refuses, and the engine drains
-// Then the run waits behind one card, resumes into the chosen or refused branch, and no task
+// Then the run waits behind one question, resumes into the chosen or refused branch, and no task
 //   changes
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_find_tasks_several_route_can_ask_the_owner_and_resume() {
@@ -908,22 +908,22 @@ async fn a_find_tasks_several_route_can_ask_the_owner_and_resume() {
                 .unwrap(),
         );
         assert_eq!(run.state.as_deref(), Some("waiting"));
-        let card = pending_card(&engine, &run.run_id).await;
-        assert_eq!(card.options, ["keep", "drop"]);
+        let question = pending_question(&engine, &run.run_id).await;
+        assert_eq!(question.options, ["keep", "drop"]);
         assert_eq!(
-            card.subject,
-            assistant_api::web::CardSubject::Step {
+            question.subject,
+            assistant_api::web::RunQuestionSubject::Step {
                 run_id: run.run_id.clone(),
                 node_id: "choose".into(),
                 iteration: 0,
             }
         );
         engine
-            .answer_card(&card.id, &card.binding, option, Client::Web)
+            .answer_run_question(&question.id, &question.binding, option, Client::Web)
             .await
             .unwrap();
         assert_eq!(engine.drain_runs().await.unwrap(), 1);
-        assert_eq!(step_cards(&engine), 1);
+        assert_eq!(step_questions(&engine), 1);
         assert_eq!(run_state(&engine, &run.run_id), "succeeded");
         let detail = engine.run(&run.run_id).unwrap().unwrap();
         assert_eq!(

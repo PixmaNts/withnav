@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import type { EngineCard } from "./api"
+import type { RunQuestion } from "./api"
 import { readDefinitions } from "./definition"
-import { ProposedDefinition, definitionDiff } from "./cards"
+import { ProposedDefinition, definitionDiff } from "./proposed-definition"
 import type { Offered } from "./definition"
 
 const lookup = { id: "lookup", tool: { server: "fixture", name: "lookup", arguments: { value: "event.payload.reference" }, result: { matched: { type: "boolean" } } } }
@@ -17,8 +17,8 @@ const newDefinition = {
   ...baseDefinition,
   steps: [{ id: "yes", output: { matched: "False" } }],
 }
-const modificationCard = (definition: unknown = newDefinition, delta = { added: [], removed: ["mcp:fixture/lookup"] }): EngineCard & Offered => ({
-  id: "card-mod", state: "pending", subject: { kind: "change" },
+const modificationProposal = (definition: unknown = newDefinition, delta = { added: [], removed: ["mcp:fixture/lookup"] }): RunQuestion & Offered => ({
+  id: "proposal-mod", state: "pending", subject: { kind: "change" },
   request: { target: { kind: "workflow", id: "fixture-note" }, base_hash: "a".repeat(64), proposed_hash: "b".repeat(64), rights_delta: delta },
   options: ["approve"], binding: "e".repeat(64), created_at: "2026-12-12T19:00:00Z", expires_at: "2099-12-12T20:00:00Z",
   change: {
@@ -31,10 +31,10 @@ const modificationCard = (definition: unknown = newDefinition, delta = { added: 
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
-describe("a modification card", () => {
+describe("a modification proposal", () => {
   it("shows the base version, a line diff and the removed right before activation", () => {
     const answer = vi.fn(async () => {})
-    render(<ProposedDefinition offered={modificationCard()} answer={answer} />)
+    render(<ProposedDefinition offered={modificationProposal()} answer={answer} />)
     expect(screen.getByText("modification de fixture-note · version 2 (remplace la version 1)")).toBeTruthy()
     expect(document.querySelector('[data-diff="remove"]')).toBeTruthy()
     expect(document.querySelector('[data-diff="add"]')).toBeTruthy()

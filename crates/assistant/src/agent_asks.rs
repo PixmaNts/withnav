@@ -215,7 +215,7 @@ impl Drop for Waiting {
 pub(crate) struct Asks {
     state: Mutex<State>,
     changed: watch::Sender<()>,
-    /// Shorter wait, set by a test that cannot wait out a card's deadline.
+    /// Shorter wait, set by a test that cannot wait out a question's deadline.
     limit: Mutex<Option<Duration>>,
 }
 
@@ -236,10 +236,10 @@ impl Asks {
         *self.limit.lock().unwrap_or_else(PoisonError::into_inner) = Some(limit);
     }
 
-    /// When a question asked now is refused for lack of an answer: as a card's.
+    /// When a question asked now is refused for lack of an answer: as a question's.
     pub(crate) fn deadline(&self) -> SystemTime {
         let limit = *self.limit.lock().unwrap_or_else(PoisonError::into_inner);
-        SystemTime::now() + limit.unwrap_or(assistant_engine::CARD_LIFETIME)
+        SystemTime::now() + limit.unwrap_or(assistant_engine::QUESTION_LIFETIME)
     }
 
     /// Opens the questions of the run of `task`.
@@ -400,7 +400,7 @@ impl Asks {
         (asks, decided)
     }
 
-    /// Gives the question `id`, if it still waits, to the phone once more: the card it was on
+    /// Gives the question `id`, if it still waits, to the phone once more: the question it was on
     /// no longer answers.
     pub(crate) fn send_again(&self, id: &str) {
         let mut state = self.state();

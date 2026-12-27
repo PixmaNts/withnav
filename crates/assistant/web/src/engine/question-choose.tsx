@@ -3,26 +3,26 @@ import type { Item, ListBlock } from "../display/read"
 import { exactWords, visible } from "../display/values"
 import { Observed } from "../ui"
 import { Button } from "@/components/ui/button"
-import type { CardChoice, EngineCard } from "./api"
+import type { QuestionChoice, RunQuestion } from "./api"
 
-/** The list an `ask` step has the owner pick from, as frozen with its card; null for a question with options. */
-export function listOf(card: EngineCard): Item[] | null {
-  const request = card.request as { choose?: unknown } | null | undefined
-  if (card.subject.kind !== "step" || !request?.choose) return null
-  const last = card.display?.blocks.at(-1)
-  return last?.type === "list" && last.items.length === card.options.length ? (last as ListBlock).items : null
+/** The list an `ask` step has the owner pick from, as frozen with its question; null for a question with options. */
+export function listOf(question: RunQuestion): Item[] | null {
+  const request = question.request as { choose?: unknown } | null | undefined
+  if (question.subject.kind !== "step" || !request?.choose) return null
+  const last = question.display?.blocks.at(-1)
+  return last?.type === "list" && last.items.length === question.options.length ? (last as ListBlock).items : null
 }
 
 /**
  * The items, each drawn as outside data with its own button. They come from the run and may quote a
  * stranger, so nothing in them is a picture, and the one link is the item's page, by its address.
  */
-export function ChooseList({ card, items, sending, onAnswer }: { card: EngineCard; items: Item[]; sending: boolean; onAnswer: (choice: CardChoice) => void }) {
+export function ChooseList({ question, items, sending, onAnswer }: { question: RunQuestion; items: Item[]; sending: boolean; onAnswer: (choice: QuestionChoice) => void }) {
   return (
     <Observed block label="Données de l’exécution">
       <ol role="list" className="m-0 flex list-none flex-col divide-y p-0">
         {items.map((item, i) => {
-          const number = card.options[i]
+          const number = question.options[i]
           return (
             <li key={number} data-choose-item={number} className="flex flex-wrap items-start gap-x-3 gap-y-1 py-2">
               <span className="num flex size-5 shrink-0 items-center justify-center rounded-full bg-tint text-meta font-semibold text-accent-text">{number}</span>

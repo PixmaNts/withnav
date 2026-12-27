@@ -12,7 +12,7 @@ pub(crate) mod setting;
 
 use std::sync::Arc;
 
-use assistant_api::extension::ExtensionCard;
+use assistant_api::extension::ShownExtension;
 use assistant_api::web::{DefinitionChange, ProposalItem};
 use assistant_engine::EngineError;
 use serde::{Deserialize, Serialize};
@@ -78,7 +78,7 @@ pub(crate) struct Sheet {
     definition: Option<DefinitionChange>,
     /// The app version accepting puts in service, or the app it takes away.
     #[serde(skip_serializing_if = "Option::is_none")]
-    app: Option<Box<ExtensionCard>>,
+    app: Option<Box<ShownExtension>>,
 }
 
 impl Sheet {

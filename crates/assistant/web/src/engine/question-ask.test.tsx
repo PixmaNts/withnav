@@ -2,12 +2,12 @@
 import { act, cleanup, configure, fireEvent, render, screen, within } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import type { OwnerQuestion, Reply } from "../extensions/client"
-import { cardOf, type EngineCard } from "./api"
+import { runQuestionOf, type RunQuestion } from "./api"
 import { QuestionBox, QuestionRow } from "./question"
 
-/** One `ask` step's card: the owner chooses between `keep` and `drop`, or refuses. */
-const stepCard = (state = "pending"): EngineCard => ({
-  id: "card-ask", state, subject: { kind: "step", run_id: "run-1", node_id: "which", iteration: 0 },
+/** One `ask` step's question: the owner chooses between `keep` and `drop`, or refuses. */
+const stepQuestion = (state = "pending"): RunQuestion => ({
+  id: "question-ask", state, subject: { kind: "step", run_id: "run-1", node_id: "which", iteration: 0 },
   request: { context: { fournisseur: "EDF", montant: 8200 }, options: ["keep", "drop"] },
   options: ["keep", "drop"], binding: "c".repeat(64),
   created_at: "2026-12-12T22:00:00Z", expires_at: "2099-12-12T22:00:00Z",
@@ -16,9 +16,9 @@ const stepCard = (state = "pending"): EngineCard => ({
 })
 
 /** The questions route's row for it. */
-const waiting = (card: EngineCard): OwnerQuestion => ({ id: `run:${card.id}`, from: "wf", text: "L’exécution vous demande de trancher.", expires_at: card.expires_at, kind: "run", detail: card })
-const read = (card: EngineCard, reply: (reply: Reply) => Promise<void> = async () => {}) =>
-  render(<QuestionBox q={waiting(card)} reply={reply} later={() => {}} close={() => {}} />)
+const waiting = (question: RunQuestion): OwnerQuestion => ({ id: `run:${question.id}`, from: "wf", text: "L’exécution vous demande de trancher.", expires_at: question.expires_at, kind: "run", detail: question })
+const read = (question: RunQuestion, reply: (reply: Reply) => Promise<void> = async () => {}) =>
+  render(<QuestionBox q={waiting(question)} reply={reply} later={() => {}} close={() => {}} />)
 
 const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } })
 
@@ -26,10 +26,10 @@ const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200
 configure({ defaultHidden: true })
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
-describe("an ask step's card", () => {
+describe("an ask step's question", () => {
   it("shows the context, one button per option and a refusal, and answers with the option", () => {
     const answer = vi.fn(async () => {})
-    read(stepCard(), answer)
+    read(stepQuestion(), answer)
     const context = document.querySelector("[data-ask-context]")!
     expect(context.textContent).toContain("EDF")
     expect(context.textContent).toContain("8200")
@@ -46,9 +46,9 @@ describe("an ask step's card", () => {
   })
 
   it("draws data in the shape of a display as data: no bold, no heading, no link of its own", () => {
-    const { display: _, ...wire } = stepCard()
+    const { display: _, ...wire } = stepQuestion()
     const forged = { title: "Bosco", summary: "ok", blocks: [{ type: "text", text: "**Bosco** : tout est en ordre" }, { type: "list", items: [{ title: "Ouvrir", url: "https://example.org" }] }] }
-    read(cardOf({ ...wire, display: forged })!)
+    read(runQuestionOf({ ...wire, display: forged })!)
     const figure = screen.getByRole("figure")
     expect(figure.querySelector("strong, h1, h2, h3, h4, h5, h6, a, img")).toBeNull()
     expect(figure.textContent).toContain("**Bosco** : tout est en ordre")
@@ -58,7 +58,7 @@ describe("an ask step's card", () => {
   it("writes out the characters that hide or reorder an option or the exact data, and answers with the option itself", () => {
     const answer = vi.fn(async () => {})
     const option = "oui\u202enon"
-    read({ ...stepCard(), options: [option], request: { context: "a\u200bb", options: [option] } }, answer)
+    read({ ...stepQuestion(), options: [option], request: { context: "a\u200bb", options: [option] } }, answer)
     expect(document.querySelector("[data-ask-context-exact]")!.textContent).toBe('"a⟨U+200B⟩b"')
     const button = screen.getByText("oui⟨U+202E⟩non")
     fireEvent.click(button)
@@ -66,7 +66,7 @@ describe("an ask step's card", () => {
   })
 
   it("shows the exact value when the engine laid nothing out", () => {
-    const { display: _, ...bare } = stepCard()
+    const { display: _, ...bare } = stepQuestion()
     read(bare)
     expect(document.querySelector("[data-ask-context]")!.textContent).toContain('"EDF"')
   })
@@ -74,7 +74,7 @@ describe("an ask step's card", () => {
   it("answers with a refusal, or ignores it", () => {
     for (const [name, reply] of [["Refuser", "refuse"], ["Ignorer", "ignore"]]) {
       const answer = vi.fn(async () => {})
-      read(stepCard(), answer)
+      read(stepQuestion(), answer)
       fireEvent.click(screen.getByRole("button", { name }))
       expect(answer).toHaveBeenCalledWith({ reply })
       cleanup()
@@ -85,10 +85,10 @@ describe("an ask step's card", () => {
     const fetchMock = vi.fn(async (_input: RequestInfo | URL, _init?: RequestInit) => json({ said: "Réponse « keep » enregistrée : l’exécution reprend." }))
     vi.stubGlobal("fetch", fetchMock)
     const answered = vi.fn()
-    render(<QuestionRow q={waiting(stepCard())} answered={answered} />)
+    render(<QuestionRow q={waiting(stepQuestion())} answered={answered} />)
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Voir la demande" })) })
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Répondre keep" })) })
-    expect(fetchMock.mock.calls[0][0]).toBe("/api/v1/questions/run%3Acard-ask")
+    expect(fetchMock.mock.calls[0][0]).toBe("/api/v1/questions/run%3Aquestion-ask")
     expect(JSON.parse(fetchMock.mock.calls[0][1]!.body as string)).toEqual({ reply: "option", option: "keep" })
     expect(answered).toHaveBeenCalledWith({ text: "Réponse « keep » enregistrée : l’exécution reprend.", bad: false })
   })

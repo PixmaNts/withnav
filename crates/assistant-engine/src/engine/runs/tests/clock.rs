@@ -74,7 +74,7 @@ async fn pending_of(engine: &Engine, workflow: &str) -> crate::store::clock::Pen
 }
 
 // Given a workflow proposed to wake once at 11:00 Paris, an hour ahead
-// When its card is read, it is approved, the clock is woken before and after the instant, and
+// When its proposal is read, it is approved, the clock is woken before and after the instant, and
 //   twice more at once after it
 // Then the proposal names the instant as written; nothing runs before the
 //   instant; at it, one run on that version, whose `now` is the instant; the owner's view says
@@ -83,7 +83,7 @@ async fn pending_of(engine: &Engine, workflow: &str) -> crate::store::clock::Pen
 async fn a_clock_workflow_runs_once_at_its_instant() {
     let (_dir, clock, engine) = fresh();
     let at = paris(11, 0);
-    let Proposal::Proposed { proposal: card, .. } = engine
+    let Proposal::Proposed { proposal, .. } = engine
         .propose_workflow(serde_json::to_vec(&clock_workflow("matin", &at)).unwrap())
         .await
         .unwrap()
@@ -91,7 +91,7 @@ async fn a_clock_workflow_runs_once_at_its_instant() {
         panic!("the clock workflow is refused");
     };
     let sentence = &engine
-        .proposed_definition(&card)
+        .proposed_definition(&proposal)
         .unwrap()
         .unwrap()
         .change
@@ -101,7 +101,7 @@ async fn a_clock_workflow_runs_once_at_its_instant() {
         "{sentence}"
     );
     engine
-        .accept_definition(&card, Vec::new())
+        .accept_definition(&proposal, Vec::new())
         .await
         .unwrap()
         .unwrap();
@@ -195,9 +195,9 @@ async fn the_clock_wakes_only_the_workflows_whose_instant_came() {
 // When workflows name an instant passed, one more than a year away, one without an offset, a
 //   clock subscription without instant or beside another, an instant on another kind, or read
 //   the clock's event
-// Then each is refused before any card
+// Then each is refused before any question
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_clock_instant_outside_the_contract_is_refused_before_any_card() {
+async fn a_clock_instant_outside_the_contract_is_refused_before_any_proposal() {
     let (_dir, _clock, engine) = fresh();
     let codes = |proposal: Proposal| match proposal {
         Proposal::Invalid(errors) => errors.into_iter().map(|e| e.code).collect::<Vec<_>>(),
@@ -258,7 +258,7 @@ async fn a_clock_instant_outside_the_contract_is_refused_before_any_card() {
         assert!(found.contains(&code.to_owned()), "{code}: {found:?}");
     }
     assert_eq!(
-        text(&engine, "SELECT CAST(COUNT(*) AS TEXT) FROM card"),
+        text(&engine, "SELECT CAST(COUNT(*) AS TEXT) FROM run_question"),
         "0"
     );
 }
@@ -270,7 +270,7 @@ async fn a_clock_instant_outside_the_contract_is_refused_before_any_card() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_proposal_accepted_after_its_instant_activates_nothing() {
     let (_dir, clock, engine) = fresh();
-    let Proposal::Proposed { proposal: card, .. } = engine
+    let Proposal::Proposed { proposal, .. } = engine
         .propose_workflow(serde_json::to_vec(&clock_workflow("vite", &paris(10, 30))).unwrap())
         .await
         .unwrap()
@@ -279,14 +279,14 @@ async fn a_proposal_accepted_after_its_instant_activates_nothing() {
     };
     clock.advance(Duration::from_secs(31 * 60));
     let why = engine
-        .accept_definition(&card, Vec::new())
+        .accept_definition(&proposal, Vec::new())
         .await
         .unwrap()
         .unwrap_err();
     assert_eq!(why[0].code, "instant_passed", "{why:?}");
-    let shown = engine.proposed_definition(&card).unwrap().unwrap();
+    let shown = engine.proposed_definition(&proposal).unwrap().unwrap();
     assert_eq!(shown.problems[0].code, "instant_passed");
-    assert_eq!(engine.proposal(&card).unwrap().unwrap().state, "open");
+    assert_eq!(engine.proposal(&proposal).unwrap().unwrap().state, "open");
     assert!(engine.workflow("vite").unwrap().is_none());
     assert_eq!(engine.wake_due_clocks().await.unwrap(), 0);
     assert_eq!(
@@ -477,7 +477,7 @@ async fn a_clock_workflow_calls_its_tool_once_and_a_cancelled_one_never() {
 }
 
 // Given a clock workflow whose instant falls half a millisecond after 10:30 Paris
-// When its card is approved at 10:30:00.000, and the clock woken then and a millisecond later
+// When its proposal is approved at 10:30:00.000, and the clock woken then and a millisecond later
 // Then the proposal is still accepted; nothing runs at 10:30:00.000, and
 //   its one run starts at the next millisecond: an instant between two milliseconds is due at
 //   the later one
@@ -485,7 +485,7 @@ async fn a_clock_workflow_calls_its_tool_once_and_a_cancelled_one_never() {
 async fn an_instant_finer_than_a_millisecond_is_never_reached_early() {
     let (_dir, clock, engine) = fresh();
     let at = "2026-12-09T10:30:00.0005+01:00";
-    let Proposal::Proposed { proposal: card, .. } = engine
+    let Proposal::Proposed { proposal, .. } = engine
         .propose_workflow(serde_json::to_vec(&clock_workflow("fin", at)).unwrap())
         .await
         .unwrap()
@@ -494,7 +494,7 @@ async fn an_instant_finer_than_a_millisecond_is_never_reached_early() {
     };
     clock.advance(Duration::from_secs(30 * 60));
     engine
-        .accept_definition(&card, Vec::new())
+        .accept_definition(&proposal, Vec::new())
         .await
         .unwrap()
         .unwrap();

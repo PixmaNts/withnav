@@ -159,7 +159,7 @@ impl Host {
 //   not hold
 // When the owner replaces the model
 // Then the persona editor refuses it as 422 `persona_refused`, and no assignment, runtime file,
-//   persona file or card changed
+//   persona file or question changed
 #[tokio::test]
 async fn a_persona_the_editor_refuses_stops_the_replacement_with_nothing_written() {
     let host = administered(&[("budget.md", BUDGET_AUTO), ("shopper.md", SHOPPER_ON_MODEL)]).await;
@@ -179,8 +179,8 @@ async fn a_persona_the_editor_refuses_stops_the_replacement_with_nothing_written
     assert_eq!(answer["errors"][0]["code"], "persona_refused", "{answer}");
     assert_eq!(host.administered_files(), files);
     assert_eq!(host.engine.admin_state().unwrap(), state);
-    let cards = json_body(host.read("/api/v1/questions").await).await;
-    assert_eq!(cards["items"], json!([]));
+    let questions = json_body(host.read("/api/v1/questions").await).await;
+    assert_eq!(questions["items"], json!([]));
 }
 
 // Given Budget and a second persona on one model, the second one's file no longer readable by
@@ -705,7 +705,7 @@ impl Host {
             .await;
         assert_eq!(sent.status(), StatusCode::OK);
         let events = self.until_turn_end(persona, id, cursor).await;
-        self.allow_cards(persona, id, events).await;
+        self.allow_questions(persona, id, events).await;
         let requests = self.provider.received_requests().await.unwrap();
         requests[before..]
             .iter()
@@ -745,15 +745,22 @@ impl Host {
             .collect()
     }
 
-    /// Answers `allow_once` to every permission card of `persona`'s conversation `id` until its
+    /// Answers `allow_once` to every permission question of `persona`'s conversation `id` until its
     /// turn ends without one; `events` are those of the turn so far.
-    async fn allow_cards(&self, persona: &str, id: &str, events: Vec<Value>) {
-        self.answer_cards(persona, id, events, "allow_once").await;
+    async fn allow_questions(&self, persona: &str, id: &str, events: Vec<Value>) {
+        self.answer_questions(persona, id, events, "allow_once")
+            .await;
     }
 
-    /// Answers `decision` to every permission card of `persona`'s conversation `id` until its
+    /// Answers `decision` to every permission question of `persona`'s conversation `id` until its
     /// turn ends without one.
-    async fn answer_cards(&self, persona: &str, id: &str, mut events: Vec<Value>, decision: &str) {
+    async fn answer_questions(
+        &self,
+        persona: &str,
+        id: &str,
+        mut events: Vec<Value>,
+        decision: &str,
+    ) {
         let found = self.personas.roster().persona(persona).cloned().unwrap();
         let service = self.personas.service(&found).unwrap();
         for _ in 0..4 {
@@ -782,7 +789,7 @@ impl Host {
             assert_eq!(answered.status(), StatusCode::OK);
             events = self.until_turn_end(persona, id, cursor).await;
         }
-        panic!("the cards never stopped");
+        panic!("the questions never stopped");
     }
 }
 
@@ -2727,8 +2734,8 @@ async fn kinds(host: &Host, persona: &str, id: &str) -> Vec<String> {
 
 // Given Budget as installed, a scripted model, no Instinct layer and a local page
 // When the owner grants Budget bash, fetch and skill in Personas and asks in a new conversation
-//   for a Python computation and a fetch, answering the cards the permission flow raises once;
-//   answers Always on a card; rejects one; then revokes bash
+//   for a Python computation and a fetch, answering the questions the permission flow raises once;
+//   answers Always on a question; rejects one; then revokes bash
 // Then before the grant neither tool is offered; after it the conversation is offered bash,
 //   fetch and the python skill alone; Python runs in the shell and its output comes back; the
 //   page is fetched; Always is refused and the rejected or revoked command never runs; Shopper
@@ -2777,7 +2784,7 @@ async fn a_granted_shell_runs_python_and_fetch_reads_a_page() {
     assert!(tool_result(requests.last().unwrap()).contains("FIXTURE-PAGE ok"));
     assert_eq!(page.received_requests().await.unwrap().len(), 1);
 
-    // Always is refused (a card answered here allows one call); a rejected command never runs.
+    // Always is refused (a question answered here allows one call); a rejected command never runs.
     let marker = root.join("ran.txt");
     let touch = format!("call bash touch {}", marker.display());
     let found = host.personas.roster().persona("budget").cloned().unwrap();
@@ -2811,7 +2818,7 @@ async fn a_granted_shell_runs_python_and_fetch_reads_a_page() {
         .await;
     assert_eq!(always.status(), StatusCode::CONFLICT);
     assert_eq!(json_body(always).await["code"], "permission_stale");
-    host.answer_cards("budget", &id, events, "reject").await;
+    host.answer_questions("budget", &id, events, "reject").await;
     assert!(!marker.exists(), "a rejected command ran");
 
     // Revoked: the same conversation's next call is refused before it runs.
@@ -2848,11 +2855,11 @@ async fn a_granted_shell_runs_python_and_fetch_reads_a_page() {
 
 // Given Budget granted the shell, and the permission flow's Instinct layer
 // When the judge finds the command requested and read-only, then finds neither
-// Then the first runs with no card, as nav runs it, and the second waits on the owner's card:
+// Then the first runs with no question, as nav runs it, and the second waits on the owner's question:
 //   the assistant adds no rule of its own to nav's flow
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_shell_follows_navs_permission_flow() {
-    for (judge, card) in [
+    for (judge, question) in [
         (
             support::Judge {
                 requested: 1.0,
@@ -2883,7 +2890,7 @@ async fn the_shell_follows_navs_permission_flow() {
             .await
             .iter()
             .any(|k| k == "permission.requested");
-        assert_eq!(asked, card, "{judge:?}");
+        assert_eq!(asked, question, "{judge:?}");
         host.personas.close().await;
     }
 }
@@ -3297,11 +3304,11 @@ async fn a_delegated_turn_that_ends_without_text_fails_its_task() {
 }
 
 // Given the Coordinator, and no Instinct layer, so every call asks the owner
-// When it calls persona_delegate before the grant; then granted, the owner rejects its card;
+// When it calls persona_delegate before the grant; then granted, the owner rejects its question;
 //   names a missing persona; itself; Budget for a goal whose granted search needs the owner's
 //   approval
 // Then ungranted it is neither offered nor run; a rejected call starts nothing; a missing or
-//   self target is refused before anything starts; Budget's card is never answered: its
+//   self target is refused before anything starts; Budget's question is never answered: its
 //   conversation is stopped, the call reported blocked with the tool to allow, and the task
 //   blocked with that reason; the search never ran
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -3356,7 +3363,7 @@ async fn a_delegation_fails_cleanly() {
         events.iter().any(|e| e["kind"] == "permission.requested"),
         "without an Instinct layer the flow asks the owner"
     );
-    host.answer_cards("coordinator", &id, events, "reject")
+    host.answer_questions("coordinator", &id, events, "reject")
         .await;
     assert_eq!(host.conversation_count("shopper").await, 0);
     let none = assistant_api::web::TaskQuery::default();
@@ -3408,7 +3415,7 @@ async fn a_delegation_fails_cleanly() {
             .service(&shopper)
             .unwrap()
             .session_has_runtime(conversation.parse().unwrap()),
-        "the blocked conversation is stopped, not left on its card"
+        "the blocked conversation is stopped, not left on its question"
     );
     host.personas.close().await;
 }
@@ -3865,8 +3872,8 @@ async fn a_mission_whose_conversation_does_not_open_in_time_fails_and_closes_the
 }
 
 // Given no Instinct layer, so every call asks the owner
-// When a mission's turn calls a tool that needs the owner's card
-// Then the card is never answered: the task is blocked with the tool to allow, and the tool
+// When a mission's turn calls a tool that needs the owner's question
+// Then the question is never answered: the task is blocked with the tool to allow, and the tool
 //   never ran
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_mission_needing_the_owner_is_reported_blocked() {
@@ -4684,7 +4691,7 @@ impl Host {
         .unwrap();
     }
 
-    /// The channel, given the engine to send cards and results from.
+    /// The channel, given the engine to send questions and results from.
     fn notifying_channel(&self, bot: &FakeBot) -> assistant::telegram::TelegramChannel {
         self.channel(bot).with_engine(self.engine.clone())
     }
@@ -4853,12 +4860,12 @@ async fn a_drawn_answer_is_read_as_text_on_telegram() {
 // When the channel polls: the backlog; a first fresh message; then messages from another user,
 //   a group, a forwarded message, a bot, an old one sent again and the owner; the same updates
 //   again; after a host restart; /new; and a message the Coordinator answers with a call that
-//   waits on the owner's card, then "oui"
+//   waits on the owner's question, then "oui"
 // Then the first request asks for offset -1 and the whole backlog is skipped, the fresh message
 //   alone reaching the Coordinator; only the owner's message reaches it and only it is
 //   answered; nothing is handled twice, across the restart too, where the thread goes on; /new
 //   closes the thread, which the web app lists and continues, and the next message starts
-//   another; "oui" answers no card: it is delivered and the card set aside; the token is in no
+//   another; "oui" answers no question: it is delivered and the question set aside; the token is in no
 //   message, state file or model request
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_owner_talks_to_the_coordinator_from_telegram() {
@@ -4990,7 +4997,7 @@ async fn the_owner_talks_to_the_coordinator_from_telegram() {
         .session_summary(fresh.parse().unwrap())
         .await
         .unwrap();
-    assert_eq!(summary.actor_state, "idle", "the card is set aside");
+    assert_eq!(summary.actor_state, "idle", "the question is set aside");
 
     let state = std::fs::read_to_string(host.dirs.data_dir.join("telegram-state.json")).unwrap();
     assert!(!state.contains(BOT_TOKEN), "{state}");
@@ -5244,7 +5251,7 @@ async fn a_throttled_answer_is_retried_a_few_times_and_then_kept() {
     host.personas.close().await;
 }
 
-/// A workflow whose `ask` step parks a run behind a card.
+/// A workflow whose `ask` step parks a run behind a question.
 fn ask_workflow(id: &str) -> Value {
     let ask = json!({
         "context": "event.payload.text",
@@ -5441,11 +5448,11 @@ async fn a_result_that_never_left_is_sent_later() {
     host.personas.close().await;
 }
 
-// Given a card waiting on the owner
+// Given a question waiting on the owner
 // When Telegram refuses it, or the connection drops under it
 // Then it is not sent again: it would be refused again, or it may have reached him
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_refused_or_cut_ask_card_is_not_sent_again() {
+async fn a_refused_or_cut_ask_question_is_not_sent_again() {
     for cut in [false, true] {
         let bot = FakeBot::start().await;
         let host = Host::with_provider(support::scripted_model().await, None).await;
@@ -6243,7 +6250,7 @@ impl Host {
 // Given a fresh home that is not a demo home, the Coordinator granted workflow_run_note by name,
 //   a scripted model and a permission flow that finds the calls requested and harmless
 // When the Coordinator sends a note before any workflow exists; proposes two note workflows and
-//   sends a note before the owner's approval; the owner approves both cards; the Coordinator
+//   sends a note before the owner's approval; the owner approves both questions; the Coordinator
 //   sends a note to the first, the same note again, the same reference with another text; and,
 //   after a restart, the first note again
 // Then nothing runs before the approval; the approved note runs the first workflow alone, once:
@@ -6274,7 +6281,7 @@ async fn the_coordinator_runs_an_approved_workflow_on_an_owners_note() {
 
     let early = host.coordinator_call(&id, "workflow_run_note", &note).await;
     assert_eq!(early["error"]["code"], "workflow_unavailable", "{early}");
-    let mut cards = Vec::new();
+    let mut proposals = Vec::new();
     for workflow in ["notes-a", "notes-b"] {
         let proposed = host
             .coordinator_call(
@@ -6283,7 +6290,7 @@ async fn the_coordinator_runs_an_approved_workflow_on_an_owners_note() {
                 &json!({"definition": note_workflow(workflow).to_string()}),
             )
             .await;
-        cards.push(
+        proposals.push(
             proposed["result"]["proposal"]
                 .as_str()
                 .unwrap_or_else(|| panic!("{proposed}"))
@@ -6302,8 +6309,8 @@ async fn the_coordinator_runs_an_approved_workflow_on_an_owners_note() {
         "nothing runs before the approval"
     );
 
-    for card in &cards {
-        host.approve(card).await;
+    for proposal in &proposals {
+        host.approve(proposal).await;
     }
     let started = host.coordinator_call(&id, "workflow_run_note", &note).await;
     assert_eq!(started["outcome"], "started", "{started}");
@@ -6375,8 +6382,8 @@ async fn the_coordinator_is_told_when_the_workflow_is_paused() {
             &json!({"definition": note_workflow("notes-a").to_string()}),
         )
         .await;
-    let card = proposed["result"]["proposal"].as_str().unwrap().to_owned();
-    host.approve(&card).await;
+    let proposal = proposed["result"]["proposal"].as_str().unwrap().to_owned();
+    host.approve(&proposal).await;
     host.engine.pause_workflow("notes-a").await.unwrap();
     let note = json!({"workflow": "notes-a", "reference": "R-1", "text": "Rappeler le plombier"});
     let refused = host.coordinator_call(&id, "workflow_run_note", &note).await;
@@ -6420,8 +6427,8 @@ async fn the_coordinator_is_told_when_the_daily_cap_is_reached() {
             &json!({"definition": capped.to_string()}),
         )
         .await;
-    let card = proposed["result"]["proposal"].as_str().unwrap().to_owned();
-    host.approve(&card).await;
+    let proposal = proposed["result"]["proposal"].as_str().unwrap().to_owned();
+    host.approve(&proposal).await;
     let first = json!({"workflow": "capped", "reference": "R-1", "text": "Rappeler le plombier"});
     let started = host
         .coordinator_call(&id, "workflow_run_note", &first)
@@ -7171,7 +7178,7 @@ async fn withdrawing_an_mcp_server_says_when_the_personas_cannot_be_checked() {
 
 // Given the Budget persona, granted `ask`, waiting on a choice its model asked for
 // When the owner ignores it, then, on a second one, Bosco restarts and the owner picks an option
-// Then the first card is closed as ignored and the model reads that it got no answer; the second
+// Then the first question is closed as ignored and the model reads that it got no answer; the second
 //   resumes the conversation and the model reads the option picked
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_choice_is_ignored_or_answered_on_its_own_route_after_a_restart_too() {

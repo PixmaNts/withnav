@@ -1,4 +1,4 @@
-//! What a draft may reach and read before the owner has approved it, and what his card then holds.
+//! What a draft may reach and read before the owner has approved it, and what his proposal then holds.
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -162,12 +162,12 @@ async fn an_address_is_accepted_with_the_secret_it_is_shown() {
     assert_eq!(summary(&page(&home).await), "bonjour");
 }
 
-// Given a draft that reads a new site, put on a card without the owner's yes, then with it
-// When each card is read
+// Given a draft that reads a new site, put on a proposal without the owner's yes, then with it
+// When each proposal is read
 // Then the first shows his page without the site and says so, the second the real page, and both
 //   say first that his data could leave
 #[tokio::test]
-async fn the_card_shows_one_page_and_says_what_it_did_not_reach() {
+async fn the_proposal_shows_one_page_and_says_what_it_did_not_reach() {
     let (known, new) = (Site::new().await, Site::new().await);
     let home = Home::new();
     home.approve(reading(&[&known.origin], &format!("{}/", known.origin)))
@@ -182,33 +182,34 @@ async fn the_card_shows_one_page_and_says_what_it_did_not_reach() {
             .propose_draft("garden", "Lit un site de plus.", None, &held)
             .await
             .unwrap();
-        home.card(&proposed.proposal).await.app
+        home.proposal(&proposed.proposal).await.app
     };
-    let pages = |card: &assistant_api::extension::ExtensionCard| {
-        card.evidence
+    let pages = |proposal: &assistant_api::extension::ShownExtension| {
+        proposal
+            .evidence
             .shows
             .iter()
             .filter(|show| show.view == "page" && show.from == "real")
             .map(|show| show.display.summary.clone())
             .collect::<Vec<_>>()
     };
-    let card = proposed().await;
-    let [page] = &pages(&card)[..] else {
-        panic!("{:?}", card.evidence.shows);
+    let proposal = proposed().await;
+    let [page] = &pages(&proposal)[..] else {
+        panic!("{:?}", proposal.evidence.shows);
     };
     assert!(page.contains("pas encore approuvé"), "{page}");
     assert_eq!(
-        card.evidence.withheld,
+        proposal.evidence.withheld,
         [new.origin.trim_start_matches("http://")]
     );
-    assert!(card.abilities[0].warn && card.abilities[0].text.contains("garde vos données"));
-    assert_eq!(card.added.len(), 1, "{:?}", card.added);
+    assert!(proposal.abilities[0].warn && proposal.abilities[0].text.contains("garde vos données"));
+    assert_eq!(proposal.added.len(), 1, "{:?}", proposal.added);
     assert_eq!(new.hits(), 0);
 
     allow(&home, &new.origin, None).await;
-    let card = proposed().await;
-    assert_eq!(pages(&card), ["bonjour"]);
-    assert!(card.evidence.withheld.is_empty());
+    let proposal = proposed().await;
+    assert_eq!(pages(&proposal), ["bonjour"]);
+    assert!(proposal.evidence.withheld.is_empty());
 }
 
 // Given a picture on an approved site, one on another, and one on the approved site that sends to
@@ -316,11 +317,11 @@ async fn try_add(home: &Home, name: &str) {
     done.result.unwrap();
 }
 
-// Given a draft whose trials read one plant, on a card that offers to start with it
-// When the trials go on after the card, and the owner approves with the data already read
-// Then he starts with the data the card was made of, never with later one
+// Given a draft whose trials read one plant, on a proposal that offers to start with it
+// When the trials go on after the proposal, and the owner approves with the data already read
+// Then he starts with the data the proposal was made of, never with later one
 #[tokio::test]
-async fn he_starts_with_the_data_the_card_showed() {
+async fn he_starts_with_the_data_the_proposal_showed() {
     let home = Home::new();
     home.draft(&reading(&["https://rien.invalid"], "https://rien.invalid/"));
     try_add(&home, "Thym").await;
@@ -335,9 +336,9 @@ async fn he_starts_with_the_data_the_card_showed() {
         .await
         .unwrap();
     try_add(&home, "Inventé").await;
-    let card = home.card(&proposed.proposal).await;
-    assert!(card.options.contains(&APPROVE_TRIED.to_owned()));
-    home.answer(&card, APPROVE_TRIED).await.unwrap();
+    let proposal = home.proposal(&proposed.proposal).await;
+    assert!(proposal.options.contains(&APPROVE_TRIED.to_owned()));
+    home.answer(&proposal, APPROVE_TRIED).await.unwrap();
     assert_eq!(home.rows(), 1);
     assert!(!drafts::dir(&home.dirs, "garden").exists());
 }

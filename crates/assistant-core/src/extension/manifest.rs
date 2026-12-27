@@ -76,7 +76,7 @@ pub struct Header {
 pub enum Place {
     /// A page of the bar.
     Bar,
-    /// A card on Aujourd'hui.
+    /// A question on Aujourd'hui.
     Today,
 }
 
@@ -493,7 +493,7 @@ impl Faults {
             Some(Some("today")) => Some(Place::Today),
             Some(_) => {
                 self.say(format!(
-                    "{at}: place is \"bar\" (a page) or \"today\" (a card on Aujourd'hui)"
+                    "{at}: place is \"bar\" (a page) or \"today\" (a question on Aujourd'hui)"
                 ));
                 None
             }

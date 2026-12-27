@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { activatable, callableContract, type EngineCard } from "./api"
+import { activatable, callableContract, type RunQuestion } from "./api"
 import { readDefinitions, parseDefinition } from "./definition"
-import { ProposedDefinition } from "./cards"
+import { ProposedDefinition } from "./proposed-definition"
 import { CALLABLE_LIMITS } from "./workflow-callable"
 import type { Offered } from "./definition"
 
@@ -39,12 +39,12 @@ const withoutCallable = () => {
   return plain
 }
 
-const card = (
+const proposal = (
   proposed: unknown,
   base: unknown | undefined,
   delta: { added: string[]; removed: string[] },
-): EngineCard & Offered => ({
-  id: "card-callable", state: "pending", subject: { kind: "change" },
+): RunQuestion & Offered => ({
+  id: "proposal-callable", state: "pending", subject: { kind: "change" },
   request: { target: { kind: "workflow", id: "classeur" }, base_hash: base ? "a".repeat(64) : null, proposed_hash: "b".repeat(64), rights_delta: delta },
   options: ["approve"], binding: "e".repeat(64), created_at: "2026-12-20T19:00:00Z", expires_at: "2099-12-20T20:00:00Z",
   change: {
@@ -56,7 +56,7 @@ const card = (
   },
 })
 
-const newCard = () => card(definition(), undefined, { added: ["execute:budget", "execute:coordinator"], removed: [] })
+const newProposal = () => proposal(definition(), undefined, { added: ["execute:budget", "execute:coordinator"], removed: [] })
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
@@ -82,7 +82,7 @@ describe("a callable workflow contract", () => {
 
   it("shows the callable surface and personas before activation, with the pending-call limit", () => {
     const answer = vi.fn(async () => {})
-    const subject = newCard()
+    const subject = newProposal()
     expect(activatable(readDefinitions(subject))).toBe(true)
     render(<ProposedDefinition offered={subject} answer={answer} />)
     expect(screen.getByText("Outil appelable")).toBeTruthy()
@@ -105,9 +105,9 @@ describe("a callable workflow contract", () => {
   it("shows persona additions and removals against the base version and a removed contract", () => {
     const base = definition({ ...callable, allow: ["coordinator", "ops"], pin: ["ops"] })
     const modified = definition({ ...callable, allow: ["coordinator", "budget"], pin: ["coordinator"] })
-    const modifiedCard = card(modified, base, { added: ["execute:budget"], removed: ["execute:ops"] })
-    expect(activatable(readDefinitions(modifiedCard))).toBe(true)
-    render(<ProposedDefinition offered={modifiedCard} answer={async () => {}} />)
+    const modifiedProposal = proposal(modified, base, { added: ["execute:budget"], removed: ["execute:ops"] })
+    expect(activatable(readDefinitions(modifiedProposal))).toBe(true)
+    render(<ProposedDefinition offered={modifiedProposal} answer={async () => {}} />)
     const changes = document.querySelector('[data-callable-changes]')?.textContent ?? ""
     expect(changes).toContain("ajoute l’exécution pour budget")
     expect(changes).toContain("retire l’exécution pour ops")
@@ -115,7 +115,7 @@ describe("a callable workflow contract", () => {
     expect(changes).toContain("désépingle ops")
 
     cleanup()
-    const removed = card(
+    const removed = proposal(
       withoutCallable(),
       definition(),
       { added: [], removed: ["execute:budget", "execute:coordinator"] },
@@ -128,7 +128,7 @@ describe("a callable workflow contract", () => {
   })
 
   it("refuses activation when the callable declaration cannot be read", () => {
-    const inconsistent = card(
+    const inconsistent = proposal(
       definition({ ...callable, allow: ["coordinator"], pin: ["budget"] }),
       undefined,
       { added: ["execute:coordinator"], removed: [] },
@@ -143,13 +143,13 @@ describe("a callable workflow contract", () => {
     const withTool = definition(callable, {
       steps: [lookup, { id: "yes", output: { matched: "True" } }],
     })
-    const subject = card(withTool, undefined, {
+    const subject = proposal(withTool, undefined, {
       added: ["execute:budget", "execute:coordinator", "mcp:fixture/lookup"],
       removed: [],
     })
     expect(activatable(readDefinitions(subject))).toBe(true)
     render(<ProposedDefinition offered={subject} answer={async () => {}} />)
-    expect(document.querySelector('[data-section="card-mcp-calls"]')).toBeTruthy()
-    expect(document.querySelector('[data-section="card-callable"]')).toBeTruthy()
+    expect(document.querySelector('[data-section="proposal-mcp-calls"]')).toBeTruthy()
+    expect(document.querySelector('[data-section="proposal-callable"]')).toBeTruthy()
   })
 })

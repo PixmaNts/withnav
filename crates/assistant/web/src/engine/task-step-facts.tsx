@@ -3,7 +3,7 @@ import { Facts } from "../ui"
 import { objectValue, type ObjectValue } from "./workflow-graph"
 
 /**
- * The task step facts the workflow inspector and the approval card both show: what a task creation asks for, what a
+ * The task step facts the workflow inspector and the approval proposal both show: what a task creation asks for, what a
  * task lookup matches, and what a routed find does with each outcome.
  */
 

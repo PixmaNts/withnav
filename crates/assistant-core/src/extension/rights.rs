@@ -102,7 +102,7 @@ fn writes_to_him(meeting: &Meeting) -> Option<String> {
 }
 
 /// The rendez-vous that changed their name and kept their words: each old one with the one new one
-/// of which the card would say the same. What they do may differ ([`changed_meetings`]).
+/// of which the question would say the same. What they do may differ ([`changed_meetings`]).
 fn renamed_alone<'a>(old: &'a Manifest, new: &'a Manifest) -> Vec<(&'a Meeting, &'a Meeting)> {
     let mut left: Vec<&Meeting> = new
         .meetings
@@ -123,7 +123,7 @@ fn renamed_alone<'a>(old: &'a Manifest, new: &'a Manifest) -> Vec<(&'a Meeting, 
         .collect()
 }
 
-/// What the card says of a rendez-vous that only changed its name: no right comes or goes, but its
+/// What the question says of a rendez-vous that only changed its name: no right comes or goes, but its
 /// clock is a new one. Unsaid, a rendez-vous the owner had paused ran again (found on 2026-12-23).
 pub fn renamed_meetings(old: &Manifest, new: &Manifest) -> Vec<Ability> {
     renamed_alone(old, new)

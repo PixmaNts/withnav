@@ -458,7 +458,7 @@ async fn the_record_of_failed_tries_is_only_a_record() {
 // Given a declaration that cannot be tried: its secret is not stored, a variable is not set, the
 //   file is a link
 // When the owner tries or saves
-// Then each says why; the failed try is kept for the card, and a link is never replaced
+// Then each says why; the failed try is kept for the question, and a link is never replaced
 #[tokio::test]
 async fn what_stops_a_try_or_a_save_is_said() {
     let host = Host::new().await;

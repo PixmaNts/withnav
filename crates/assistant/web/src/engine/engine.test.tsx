@@ -7,7 +7,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
  * Each request is recorded with its method, path, headers and body, to prove what the page sends.
  */
 type Call = { method: string; path: string; headers: Record<string, string>; body: string | null }
-type Reply = { status: number; body?: unknown; raw?: string; problem?: string; card?: unknown; errors?: unknown[]; sse?: string }
+type Reply = { status: number; body?: unknown; raw?: string; problem?: string; question?: unknown; errors?: unknown[]; sse?: string }
 let calls: Call[] = []
 /** The abort signal of each event stream the page opened, by path. */
 let streams: { path: string; signal: AbortSignal | null | undefined }[] = []
@@ -25,7 +25,7 @@ function serve(handler: (c: Call) => Reply | undefined | Promise<Reply | undefin
     calls.push(c)
     if (c.path.endsWith("/events")) streams.push({ path: c.path, signal: init?.signal })
     const r = (await handler(c)) ?? { status: 404 }
-    if (r.problem) return new Response(JSON.stringify({ status: r.status, title: "x", code: r.problem, ...(r.card ? { card: r.card } : {}), ...(r.errors ? { errors: r.errors } : {}) }), { status: r.status, headers: { "content-type": "application/problem+json" } })
+    if (r.problem) return new Response(JSON.stringify({ status: r.status, title: "x", code: r.problem, ...(r.question ? { question: r.question } : {}), ...(r.errors ? { errors: r.errors } : {}) }), { status: r.status, headers: { "content-type": "application/problem+json" } })
     if (r.status === 204) return new Response(null, { status: 204 })
     if (r.sse === "hold") {
       // The replay, then an open stream that ends only when the page aborts it.

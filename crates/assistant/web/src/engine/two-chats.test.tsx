@@ -265,7 +265,7 @@ describe("two chats on the Conversation screen", () => {
     await waitFor(() => expect(text(right())).toContain("marker-c2"))
   })
 
-  it("lets a card take the keyboard only in the chat he is in", async () => {
+  it("lets a question take the keyboard only in the chat he is in", async () => {
     beside("c2")
     asking = new Set(["c2"])
     host()
@@ -276,7 +276,7 @@ describe("two chats on the Conversation screen", () => {
     expect(allow()).not.toBe(document.activeElement)
   })
 
-  it("gives the card of the page's chat the keyboard, as when it is alone", async () => {
+  it("gives the question of the page's chat the keyboard, as when it is alone", async () => {
     beside("c2")
     asking = new Set(["c1"])
     host()

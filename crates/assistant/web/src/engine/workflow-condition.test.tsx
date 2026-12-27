@@ -55,8 +55,8 @@ function draw(run?: RunDetail) {
   return render(<WorkflowCanvas id="tri-notes" graph={graph} steps={steps} selected={null} onSelect={() => {}} zoom={1} trace={trace} run={run}
     layout={layoutGraph(graph, steps)} positions={new Map()} move={() => {}} viewport={createRef()} movable />)
 }
-const card = (id: string) => document.querySelector<HTMLElement>(`[data-node-id="${id}"]`)!
-const ports = (id: string) => [...card(id).querySelectorAll<HTMLElement>(".wf-port")].map((port) => [port.dataset.portLabel, port.textContent, port.dataset.route])
+const proposal = (id: string) => document.querySelector<HTMLElement>(`[data-node-id="${id}"]`)!
+const ports = (id: string) => [...proposal(id).querySelectorAll<HTMLElement>(".wf-port")].map((port) => [port.dataset.portLabel, port.textContent, port.dataset.route])
 
 afterEach(cleanup)
 
@@ -80,8 +80,8 @@ describe("a condition step on the workflow canvas", () => {
 
   it("names both branches in French and leaves them untaken without a run", () => {
     draw()
-    expect(card("triage").textContent).toContain("Condition")
-    expect(card("triage").textContent).toContain("si event.payload.text == 'urgent'")
+    expect(proposal("triage").textContent).toContain("Condition")
+    expect(proposal("triage").textContent).toContain("si event.payload.text == 'urgent'")
     expect(ports("triage")).toEqual([["then", "si vrai", undefined], ["else", "sinon", undefined]])
   })
 
@@ -89,10 +89,10 @@ describe("a condition step on the workflow canvas", () => {
     const run = runOf("succeeded", ["triage", "mark_routine", "done"])
     draw(run)
     expect(ports("triage")).toEqual([["then", "si vrai", "skipped"], ["else", "sinon", "taken"]])
-    expect(card("triage").getAttribute("aria-label")).toBe("Condition : triage. Branche prise : sinon")
-    expect(card("urgent_task").dataset.trace).toBe("off")
-    expect(card("mark_urgent").dataset.trace).toBe("off")
-    expect(card("done").dataset.trace).toBe("reached")
+    expect(proposal("triage").getAttribute("aria-label")).toBe("Condition : triage. Branche prise : sinon")
+    expect(proposal("urgent_task").dataset.trace).toBe("off")
+    expect(proposal("mark_urgent").dataset.trace).toBe("off")
+    expect(proposal("done").dataset.trace).toBe("reached")
     const taken = [...document.querySelectorAll<SVGPathElement>('path[data-trace="taken"]')].map((p) => `${p.dataset.edgeFrom}>${p.dataset.edgeTo}`)
     expect(taken).toEqual(["event>triage", "triage>mark_routine", "mark_routine>done"])
   })
@@ -100,11 +100,11 @@ describe("a condition step on the workflow canvas", () => {
   it("keeps a condition that failed as a failure, with no branch taken", () => {
     const run = runOf("failed", [])
     draw(run)
-    expect(card("triage").dataset.trace).toBe("stopped")
+    expect(proposal("triage").dataset.trace).toBe("stopped")
     expect(nodeRunStatus(graph.nodes[1], runTrace(graph, workflow, run), run)).toBe("Échec à cette étape : aucune branche prise")
     expect(ports("triage").map(([, , route]) => route)).toEqual([undefined, undefined])
     expect(document.querySelectorAll('path[data-trace="taken"]')).toHaveLength(0)
-    expect(["urgent_task", "mark_routine", "done"].map((id) => card(id).dataset.trace)).toEqual(["off", "off", "off"])
+    expect(["urgent_task", "mark_routine", "done"].map((id) => proposal(id).dataset.trace)).toEqual(["off", "off", "off"])
   })
 
   it("does not guess where a run failed after the condition chose a branch it did not record", () => {
@@ -142,7 +142,7 @@ describe("a condition with an empty else branch", () => {
     render(<WorkflowCanvas id="empty-end" graph={endGraph} steps={endSteps} selected={null} onSelect={() => {}} zoom={1} trace={trace} run={run}
       layout={layoutGraph(endGraph, endSteps)} positions={new Map()} move={() => {}} viewport={createRef()} movable />)
     expect(ports("triage")).toEqual([["then", "si vrai", "skipped"], ["else", "sinon", "taken"]])
-    expect(card("urgent_task").dataset.trace).toBe("off")
+    expect(proposal("urgent_task").dataset.trace).toBe("off")
     expect(document.querySelectorAll('path[data-trace="taken"]')).toHaveLength(1)
   })
 

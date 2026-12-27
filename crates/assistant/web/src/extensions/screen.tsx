@@ -7,7 +7,7 @@ import type { With } from "../display/read"
 import { typo, visible } from "../display/values"
 import { Callout, Loading, plural } from "../ui"
 import { why } from "./ask"
-import { Abilities } from "./card"
+import { Abilities } from "./proposed"
 import { askBack, askMeeting, askRemoval, askSilence, lookAgain, readDetail, refreshExtensions, useExtensions, type Detail, type ExtensionItem } from "./client"
 import { Guard, ViewBox } from "./view"
 import { Reason, whenFr } from "./words"
@@ -87,7 +87,7 @@ function Meetings({ of }: { of: ExtensionItem }) {
 
 const STATE_FR: Record<string, string> = { accepted: "acceptée", refused: "refusée", open: "attend votre réponse", withdrawn: "retirée" }
 
-/** What he may do with an extension. Going back and removing go through a card, like every change. */
+/** What he may do with an extension. Going back and removing go through a proposal, like every change. */
 function Manage({ of, open }: { of: ExtensionItem; open: boolean }) {
   const [shown, setShown] = useState(open)
   const [detail, setDetail] = useState<Detail | null>(null)

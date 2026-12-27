@@ -19,7 +19,7 @@ use crate::personas::Persona;
 #[serde(rename_all = "snake_case")]
 pub(crate) enum TurnState {
     Working,
-    /// Stopped on a permission card: it goes on once answered, after a restart too.
+    /// Stopped on a permission question: it goes on once answered, after a restart too.
     WaitingForYou,
 }
 
@@ -59,7 +59,7 @@ pub(crate) async fn turn_state(
         .await
         .map_err(|error| error.to_string())?;
     for row in rows.iter().filter(|row| row.live) {
-        // A turn stopped on a permission card is not running, and goes on once answered.
+        // A turn stopped on a permission question is not running, and goes on once answered.
         if let Ok(handle) = service.routable_handle(row.id).await
             && handle.status.waiting_request().is_some()
         {

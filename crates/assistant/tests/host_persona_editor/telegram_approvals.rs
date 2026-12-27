@@ -17,27 +17,27 @@ async fn opened() -> (FakeBot, Host) {
     (bot, host)
 }
 
-/// A card as sent: its `sendMessage` body and the message id the fake Bot API gave it.
-struct Card {
+/// A question as sent: its `sendMessage` body and the message id the fake Bot API gave it.
+struct PhoneQuestion {
     body: Value,
     id: usize,
 }
 
-async fn cards(bot: &FakeBot) -> Vec<Card> {
+async fn questions(bot: &FakeBot) -> Vec<PhoneQuestion> {
     bot.send_bodies()
         .await
         .into_iter()
         .zip(1..)
         .filter(|(body, _)| body["reply_markup"].is_object())
-        .map(|(body, id)| Card { body, id })
+        .map(|(body, id)| PhoneQuestion { body, id })
         .collect()
 }
 
-async fn card(bot: &FakeBot) -> Card {
-    cards(bot).await.pop().expect("a card")
+async fn question(bot: &FakeBot) -> PhoneQuestion {
+    questions(bot).await.pop().expect("a question")
 }
 
-impl Card {
+impl PhoneQuestion {
     fn text(&self) -> &str {
         self.body["text"].as_str().unwrap()
     }
@@ -65,12 +65,12 @@ impl Card {
     }
 }
 
-/// Update `id`: `from` presses `data` under `card`, in the chat and topic it was sent to.
-fn press(id: i64, from: i64, card: &Card, data: &str) -> Value {
-    let (message_id, card) = (card.id, &card.body);
-    let mut message = json!({"message_id": message_id, "chat": {"id": card["chat_id"]},
-                             "text": card["text"]});
-    if let Some(topic) = card["message_thread_id"].as_i64() {
+/// Update `id`: `from` presses `data` under `question`, in the chat and topic it was sent to.
+fn press(id: i64, from: i64, question: &PhoneQuestion, data: &str) -> Value {
+    let (message_id, question) = (question.id, &question.body);
+    let mut message = json!({"message_id": message_id, "chat": {"id": question["chat_id"]},
+                             "text": question["text"]});
+    if let Some(topic) = question["message_thread_id"].as_i64() {
         message["is_topic_message"] = json!(true);
         message["message_thread_id"] = json!(topic);
     }
@@ -108,7 +108,7 @@ async fn ran(host: &Host) -> usize {
         .count()
 }
 
-// One channel for a whole test: its cards are its own, as in `bosco serve`.
+// One channel for a whole test: its questions are its own, as in `bosco serve`.
 async fn say(bot: &FakeBot, channel: &assistant::telegram::TelegramChannel, update: Value) {
     bot.queue(vec![update]);
     channel.poll_once().await.unwrap();
@@ -177,12 +177,12 @@ async fn answered_on_the_page(host: &Host, persona: &str) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_card_says_the_whole_call_and_one_press_runs_it_once() {
+async fn the_question_says_the_whole_call_and_one_press_runs_it_once() {
     let (bot, host) = with_shell().await;
     let channel = host.channel(&bot);
     let ran = marker(&host, "ran");
     say(&bot, &channel, budget(10, &touch(&ran))).await;
-    let asked = card(&bot).await;
+    let asked = question(&bot).await;
     assert_eq!(
         asked.text(),
         format!(
@@ -198,7 +198,7 @@ async fn the_card_says_the_whole_call_and_one_press_runs_it_once() {
     for choice in ["o", "a", "r"] {
         assert!(asked.data(choice).len() <= 64);
     }
-    assert_eq!(bot.send_bodies().await.len(), 1, "the card alone");
+    assert_eq!(bot.send_bodies().await.len(), 1, "the question alone");
     assert!(!ran.exists());
 
     say(&bot, &channel, asked.press(11, "o")).await;
@@ -228,7 +228,7 @@ async fn a_refusal_runs_nothing_and_the_turn_goes_on() {
     let channel = host.channel(&bot);
     let ran = marker(&host, "ran");
     say(&bot, &channel, budget(10, &touch(&ran))).await;
-    let asked = card(&bot).await;
+    let asked = question(&bot).await;
     say(&bot, &channel, asked.press(11, "r")).await;
     assert!(!ran.exists());
     assert_eq!(super::telegram_approvals::ran(&host).await, 1);
@@ -238,19 +238,19 @@ async fn a_refusal_runs_nothing_and_the_turn_goes_on() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn only_the_owner_pressing_the_card_where_it_stands_answers() {
+async fn only_the_owner_pressing_the_question_where_it_stands_answers() {
     let (bot, host) = with_shell().await;
     let channel = host.channel(&bot);
     let ran = marker(&host, "ran");
     say(&bot, &channel, budget(10, &touch(&ran))).await;
-    let asked = card(&bot).await;
+    let asked = question(&bot).await;
     say(&bot, &channel, press(11, 999, &asked, &asked.data("o"))).await;
     assert!(toasts(&bot).await.is_empty(), "a stranger gets no answer");
     let elsewhere = asked.data("o").replacen(":3:", ":5:", 1);
     say(&bot, &channel, press(12, OWNER_ID, &asked, &elsewhere)).await;
     assert!(!ran.exists());
     assert!(toasts(&bot).await[0].starts_with("Cette demande n’attend plus"));
-    // The card still waits for him.
+    // The question still waits for him.
     say(&bot, &channel, asked.press(13, "o")).await;
     assert!(ran.exists());
 }
@@ -261,7 +261,7 @@ async fn two_opposite_presses_at_once_take_one_answer() {
     let channel = host.channel(&bot);
     let ran = marker(&host, "ran");
     say(&bot, &channel, budget(10, &touch(&ran))).await;
-    let asked = card(&bot).await;
+    let asked = question(&bot).await;
     bot.queue(vec![asked.press(11, "o"), asked.press(12, "r")]);
     channel.poll_once().await.unwrap();
     assert_eq!(super::telegram_approvals::ran(&host).await, 1);
@@ -278,12 +278,12 @@ async fn two_opposite_presses_at_once_take_one_answer() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_card_of_a_closed_conversation_runs_nothing() {
+async fn a_question_of_a_closed_conversation_runs_nothing() {
     let (bot, host) = with_shell().await;
     let channel = host.channel(&bot);
     let ran = marker(&host, "ran");
     say(&bot, &channel, budget(10, &touch(&ran))).await;
-    let closed = card(&bot).await;
+    let closed = question(&bot).await;
     say(&bot, &channel, budget(11, "/new")).await;
     let stripped = calls(&bot, "/editMessageReplyMarkup").await;
     assert_eq!(stripped[0]["message_id"], json!(closed.id));
@@ -292,7 +292,7 @@ async fn a_card_of_a_closed_conversation_runs_nothing() {
     assert!(toasts(&bot).await[0].starts_with("Cette demande n’attend plus"));
 }
 
-// Given a card waiting, and Bosco restarted since
+// Given a question waiting, and Bosco restarted since
 // When the owner presses it
 // Then the conversation is resumed, the call runs once and its answer comes to the same topic
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -300,7 +300,7 @@ async fn the_button_of_before_a_restart_answers_and_the_turn_goes_on() {
     let (bot, host) = with_shell().await;
     let ran = marker(&host, "count");
     say(&bot, &host.channel(&bot), budget(10, &count(&ran))).await;
-    let before = card(&bot).await;
+    let before = question(&bot).await;
     let host = host.restart().await;
     let channel = host.channel(&bot);
     say(&bot, &channel, before.press(11, "o")).await;
@@ -317,21 +317,25 @@ async fn the_button_of_before_a_restart_answers_and_the_turn_goes_on() {
     assert_eq!(answer, (FORUM, Some(BUDGET), "done".to_owned()));
     say(&bot, &channel, before.press(12, "o")).await;
     assert_eq!(runs(&ran), 1);
-    assert_eq!(bot.deliveries().await.len(), 2, "the card, then the answer");
+    assert_eq!(
+        bot.deliveries().await.len(),
+        2,
+        "the question, then the answer"
+    );
     host.personas.close().await;
 }
 
-// Given a card waiting in a forum topic for hours: Telegram then gives of it only the chat, the
+// Given a question waiting in a forum topic for hours: Telegram then gives of it only the chat, the
 //   number and no date
 // When the owner presses it
-// Then its own conversation is answered, and he is told so though the card cannot be rewritten
+// Then its own conversation is answered, and he is told so though the question cannot be rewritten
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_button_of_hours_ago_in_a_topic_still_answers_there() {
     let (bot, host) = with_shell().await;
     let channel = host.channel(&bot);
     let ran = marker(&host, "count");
     say(&bot, &channel, budget(10, &count(&ran))).await;
-    let asked = card(&bot).await;
+    let asked = question(&bot).await;
     let mut late = asked.press(11, "o");
     late["callback_query"]["message"] =
         json!({"message_id": asked.id, "chat": {"id": FORUM}, "date": 0});
@@ -342,16 +346,16 @@ async fn a_button_of_hours_ago_in_a_topic_still_answers_there() {
     assert_eq!(answer, (FORUM, Some(BUDGET), "done".to_owned()));
 }
 
-// Given a card waiting
+// Given a question waiting
 // When the owner writes instead of pressing, before and after a restart
 // Then the message reaches the persona, the request is set aside and a press later runs nothing
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_message_sets_the_card_aside_and_is_delivered() {
+async fn a_message_sets_the_question_aside_and_is_delivered() {
     for restart in [false, true] {
         let (bot, host) = with_shell().await;
         let ran = marker(&host, "ran");
         say(&bot, &host.channel(&bot), budget(10, &touch(&ran))).await;
-        let asked = card(&bot).await;
+        let asked = question(&bot).await;
         let host = if restart { host.restart().await } else { host };
         let channel = host.channel(&bot);
         say(&bot, &channel, budget(11, "Laisse tomber")).await;
@@ -376,13 +380,13 @@ async fn answered_on_the_page_a_press_says_so_and_never_answers_the_next_request
     let channel = host.channel(&bot);
     let (first, second) = (marker(&host, "first"), marker(&host, "second"));
     say(&bot, &channel, budget(10, &touch(&first))).await;
-    let old = card(&bot).await;
+    let old = question(&bot).await;
     answered_on_the_page(&host, "budget").await;
     say(&bot, &channel, old.press(11, "o")).await;
     assert!(!first.exists());
 
     say(&bot, &channel, budget(12, &touch(&second))).await;
-    let new = card(&bot).await;
+    let new = question(&bot).await;
     say(&bot, &channel, old.press(13, "o")).await;
     assert!(!first.exists() && !second.exists());
     for toast in toasts(&bot).await {
@@ -392,16 +396,16 @@ async fn answered_on_the_page_a_press_says_so_and_never_answers_the_next_request
     assert!(second.exists() && !first.exists());
 }
 
-// Given a card waiting on Telegram, and the channel running as in `bosco serve`
+// Given a question waiting on Telegram, and the channel running as in `bosco serve`
 // When the owner answers on the page
-// Then the card loses its buttons and the rest of the turn arrives in the topic, once, after a
+// Then the question loses its buttons and the rest of the turn arrives in the topic, once, after a
 //   restart too
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn answered_on_the_page_the_rest_of_the_turn_arrives_on_telegram() {
     let (bot, host) = with_shell().await;
     let ran = marker(&host, "ran");
     say(&bot, &host.channel(&bot), budget(10, &touch(&ran))).await;
-    let asked = card(&bot).await;
+    let asked = question(&bot).await;
     let running = tokio::spawn(host.channel(&bot).run());
     answered_on_the_page(&host, "budget").await;
     delivered(&bot, "done").await;
@@ -411,7 +415,11 @@ async fn answered_on_the_page_the_rest_of_the_turn_arrives_on_telegram() {
     running.abort();
     let host = host.restart().await;
     host.channel(&bot).poll_once().await.unwrap();
-    assert_eq!(bot.deliveries().await.len(), 2, "the card, then the answer");
+    assert_eq!(
+        bot.deliveries().await.len(),
+        2,
+        "the question, then the answer"
+    );
 }
 
 /// Waits for the running channel to send `text` in Budget's topic.
@@ -463,7 +471,7 @@ impl withnav_harness::session::permission_review::PermissionReviewer for Held {
 
 // Given the automatic review on, as by default, and the channel running
 // When a call asks for a permission and the review then allows it
-// Then Telegram shows no card, only the answer, well before the follower's idle wait
+// Then Telegram shows no question, only the answer, well before the follower's idle wait
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_request_the_review_allows_never_rings() {
     let bot = FakeBot::start().await;
@@ -573,14 +581,14 @@ async fn a_call_that_cannot_be_read_as_it_is_can_only_be_refused() {
     let ran = marker(&host, "ran");
     let long = format!("touch {} # {}", ran.display(), "x".repeat(5000));
     // Held whole by the harness (4 KiB), and still more than a message holds.
-    let mut longer_than_the_card = format!("touch {} # ", ran.display());
-    longer_than_the_card.push_str(&"y".repeat(4000 - longer_than_the_card.len()));
+    let mut longer_than_the_question = format!("touch {} # ", ran.display());
+    longer_than_the_question.push_str(&"y".repeat(4000 - longer_than_the_question.len()));
     let hidden = format!("touch {} # \u{202e}fdp.exe", ran.display());
     let invisible = format!("touch {} # a\u{2060}b", ran.display());
     let odd_space = format!("touch {}\u{a0}x", ran.display());
     for (id, (command, why)) in [
         (long, "ne tient pas en entier"),
-        (longer_than_the_card, "ne tient pas en entier"),
+        (longer_than_the_question, "ne tient pas en entier"),
         (hidden, "⟨U+202E⟩"),
         (invisible, "⟨U+2060⟩"),
         (odd_space, "⟨U+00A0⟩"),
@@ -590,7 +598,7 @@ async fn a_call_that_cannot_be_read_as_it_is_can_only_be_refused() {
     {
         let id = 10 * (id as i64 + 1);
         say(&bot, &channel, budget(id, &bash(&command))).await;
-        let asked = card(&bot).await;
+        let asked = question(&bot).await;
         assert_eq!(asked.buttons(), ["Refuser"]);
         assert!(asked.text().contains(why), "{}", asked.text());
         assert!(asked.text().contains("page de Bosco"));
@@ -609,14 +617,14 @@ async fn always_is_offered_and_taken_only_where_the_page_offers_it() {
     let ran = marker(&host, "ran");
     say(&bot, &channel, budget(10, &touch(&ran))).await;
     assert_eq!(
-        card(&bot).await.buttons(),
+        question(&bot).await.buttons(),
         ["Autoriser une fois", "Refuser"]
     );
     say(&bot, &channel, budget(12, "/new")).await;
 
     let write = r#"call write {"path": "notes.md", "content": "un\ndeux"}"#;
     say(&bot, &channel, budget(13, write)).await;
-    let asked = card(&bot).await;
+    let asked = question(&bot).await;
     assert_eq!(
         asked.buttons(),
         ["Autoriser une fois", "Toujours", "Refuser"]
@@ -635,7 +643,7 @@ async fn always_is_offered_and_taken_only_where_the_page_offers_it() {
     assert!(host.personas.workspace(&found).join("notes.md").exists());
     say(&bot, &channel, budget(15, "/new")).await;
     say(&bot, &channel, budget(16, write)).await;
-    assert_eq!(cards(&bot).await.len(), 2, "the rule was saved");
+    assert_eq!(questions(&bot).await.len(), 2, "the rule was saved");
 }
 
 // Given a persona that may ask
@@ -657,7 +665,7 @@ async fn a_question_is_shown_with_its_options_and_answered_by_writing() {
         told,
         "Lequel ?\n\n- Rouge\n- Vert : le plus cher\n\nRépondez par un message."
     );
-    assert!(cards(&bot).await.is_empty());
+    assert!(questions(&bot).await.is_empty());
     let host = host.restart().await;
     say(&bot, &host.channel(&bot), budget(11, "Le vert")).await;
     let requests = support::model_requests(&host.provider).await;
@@ -706,7 +714,7 @@ async fn a_secret_request_is_only_announced_on_telegram() {
         bot.deliveries().await.pop().unwrap().2,
         "Une demande de secret vous attend dans la conversation de Budget, dans l’interface web.\nNe l’envoyez pas ici."
     );
-    assert!(cards(&bot).await.is_empty());
+    assert!(questions(&bot).await.is_empty());
     say(
         &bot,
         &host.channel(&bot),
@@ -734,16 +742,16 @@ async fn model_runs(host: &Host, said: &str, command: &str, times: u64) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_further_request_gets_a_new_card_and_the_old_one_is_spent() {
+async fn a_further_request_gets_a_new_question_and_the_old_one_is_spent() {
     let (bot, host) = with_shell().await;
     let channel = host.channel(&bot);
     let ran = marker(&host, "ran");
     model_runs(&host, "Deux fois", &format!("touch {}", ran.display()), 2).await;
     say(&bot, &channel, budget(10, "Deux fois")).await;
-    let first = card(&bot).await;
+    let first = question(&bot).await;
     say(&bot, &channel, first.press(11, "r")).await;
-    let second = card(&bot).await;
-    assert_eq!(cards(&bot).await.len(), 2);
+    let second = question(&bot).await;
+    assert_eq!(questions(&bot).await.len(), 2);
     assert_ne!(first.data("o"), second.data("o"));
     say(&bot, &channel, first.press(12, "o")).await;
     assert!(!ran.exists(), "the same tool, another request");
@@ -752,7 +760,7 @@ async fn a_further_request_gets_a_new_card_and_the_old_one_is_spent() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_waiting_card_leaves_the_other_places_served() {
+async fn a_waiting_question_leaves_the_other_places_served() {
     let (bot, host) = with_shell().await;
     let channel = host.channel(&bot);
     say(&bot, &channel, budget(10, &touch(&marker(&host, "ran")))).await;
@@ -792,16 +800,16 @@ async fn keeps_a_secret(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_stored_secret_is_hidden_on_the_card() {
+async fn a_stored_secret_is_hidden_on_the_question() {
     let (bot, host) = with_shell().await;
     let channel = host.channel(&bot);
     keeps_a_secret(&bot, &host, &channel).await;
     model_runs(&host, "Avec la cle", &format!("echo {SECRET}"), 1).await;
     say(&bot, &channel, budget(11, "Avec la cle")).await;
-    let asked = card(&bot).await;
+    let asked = question(&bot).await;
     assert!(!asked.text().contains(SECRET), "{}", asked.text());
     assert!(asked.text().contains("API_KEY"), "{}", asked.text());
-    // What runs is the secret itself, which the card does not show.
+    // What runs is the secret itself, which the question does not show.
     assert_eq!(asked.buttons(), ["Refuser"]);
 }
 
@@ -816,7 +824,7 @@ async fn a_secret_in_the_file_reached_leaves_no_approval_either() {
     std::os::unix::fs::symlink(&outside, folder(&host).join("lien")).unwrap();
     let call = r#"call write {"path": "lien/note.md", "content": "un"}"#;
     say(&bot, &channel, budget(11, call)).await;
-    let asked = card(&bot).await;
+    let asked = question(&bot).await;
     assert!(!asked.text().contains(SECRET), "{}", asked.text());
     assert!(asked.text().contains("Fichier visé"), "{}", asked.text());
     assert_eq!(asked.buttons(), ["Refuser"]);
@@ -831,11 +839,11 @@ fn runs(path: &std::path::Path) -> usize {
     std::fs::read_to_string(path).map_or(0, |text| text.lines().count())
 }
 
-/// The texts of `card`'s `pre` blocks.
-fn blocks(card: &Card) -> Vec<String> {
-    let units: Vec<u16> = card.text().encode_utf16().collect();
+/// The texts of `question`'s `pre` blocks.
+fn blocks(question: &PhoneQuestion) -> Vec<String> {
+    let units: Vec<u16> = question.text().encode_utf16().collect();
     let number = |value: &Value| value.as_u64().unwrap() as usize;
-    card.body["entities"]
+    question.body["entities"]
         .as_array()
         .into_iter()
         .flatten()
@@ -866,21 +874,21 @@ async fn pressed_twice_or_both_ways_at_once_a_call_runs_once() {
     let channel = host.channel(&bot);
     let ran = marker(&host, "count");
     say(&bot, &channel, budget(10, &count(&ran))).await;
-    let asked = card(&bot).await;
+    let asked = question(&bot).await;
     bot.queue(vec![asked.press(11, "o"), asked.press(12, "o")]);
     channel.poll_once().await.unwrap();
     say(&bot, &channel, asked.press(13, "o")).await;
     assert_eq!(runs(&ran), 1);
     say(&bot, &channel, budget(14, "/new")).await;
     say(&bot, &channel, budget(15, &count(&ran))).await;
-    let asked = card(&bot).await;
+    let asked = question(&bot).await;
     bot.queue(vec![asked.press(16, "o"), asked.press(17, "r")]);
     channel.poll_once().await.unwrap();
     assert!(runs(&ran) <= 2);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_card_does_not_answer_once_its_place_left_the_settings() {
+async fn a_question_does_not_answer_once_its_place_left_the_settings() {
     let mut moved = forum_file();
     moved["forum"]["topics"]["3"] = json!("shopper");
     let mut removed = forum_file();
@@ -895,7 +903,7 @@ async fn a_card_does_not_answer_once_its_place_left_the_settings() {
         let channel = host.channel(&bot);
         let ran = marker(&host, "count");
         say(&bot, &channel, budget(10, &count(&ran))).await;
-        let asked = card(&bot).await;
+        let asked = question(&bot).await;
         let next = saved(&host, &bot, &channel, &file);
         say(&bot, &next, asked.press(11, "o")).await;
         assert_eq!(runs(&ran), 0, "{file}");
@@ -909,7 +917,7 @@ async fn a_command_is_shown_to_the_letter_with_its_folder() {
     let command = "cat <<'FIN'\n  deux  espaces\n\tune tabulation\nFIN";
     model_runs(&host, "Plusieurs lignes", command, 1).await;
     say(&bot, &channel, budget(10, "Plusieurs lignes")).await;
-    let asked = card(&bot).await;
+    let asked = question(&bot).await;
     assert_eq!(blocks(&asked), [command]);
     let found = host.personas.roster().persona("budget").cloned().unwrap();
     let folder = host.personas.workspace(&found);
@@ -941,7 +949,7 @@ async fn the_arguments_of_a_tool_keep_their_types() {
         support::SEARCH
     );
     say(&bot, &channel, budget(10, &call)).await;
-    let asked = card(&bot).await;
+    let asked = question(&bot).await;
     let shown: Value = serde_json::from_str(&blocks(&asked)[0]).expect("typed JSON");
     assert_eq!(
         shown,
@@ -967,7 +975,7 @@ async fn a_file_call_says_the_file_it_reaches_and_that_it_leaves_the_folder() {
     let channel = host.channel(&bot);
     let call = r#"call write {"path": "../dehors.md", "content": "un"}"#;
     say(&bot, &channel, budget(10, call)).await;
-    let asked = card(&bot).await;
+    let asked = question(&bot).await;
     let found = host.personas.roster().persona("budget").cloned().unwrap();
     let folder = host.personas.workspace(&found).canonicalize().unwrap();
     let target = folder.parent().unwrap().join("dehors.md");
@@ -986,7 +994,7 @@ async fn a_rule_that_was_not_saved_is_not_said_saved() {
     let channel = host.channel(&bot);
     let write = r#"call write {"path": "notes.md", "content": "un"}"#;
     say(&bot, &channel, budget(10, write)).await;
-    let asked = card(&bot).await;
+    let asked = question(&bot).await;
     rusqlite::Connection::open(host.dirs.data_dir.join("withnav.db"))
         .unwrap()
         .execute_batch(
@@ -1035,5 +1043,5 @@ async fn a_persona_has_no_sub_agent_that_could_ask_him_anything() {
         let result = tool_result(requests.last().unwrap());
         assert!(result.contains("subagent_error"), "{agent}: {result}");
     }
-    assert!(cards(&bot).await.is_empty());
+    assert!(questions(&bot).await.is_empty());
 }

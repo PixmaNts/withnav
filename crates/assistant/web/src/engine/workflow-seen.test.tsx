@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { activatable, seenSteps, type EngineCard, type WorkflowDetail } from "./api"
+import { activatable, seenSteps, type RunQuestion, type WorkflowDetail } from "./api"
 import { readDefinitions, parseDefinition } from "./definition"
-import { ProposedDefinition } from "./cards"
+import { ProposedDefinition } from "./proposed-definition"
 import { EngineWorkflows } from "./workflows"
 import type { Offered } from "./definition"
 
@@ -15,8 +15,8 @@ const definition = (steps: unknown[], id = "veille") => ({
   lang: 1, kind: "workflow", id, persona: "budget", mode: "parallel", sensitivity: "private", inputs: [],
   subscribe: [{ event: "owner.note@1" }], limits: { allowance_s: 60 }, outputs: {}, steps,
 })
-const card = (body: object): EngineCard & Offered => ({
-  id: "card-seen", state: "pending", subject: { kind: "change" },
+const proposal = (body: object): RunQuestion & Offered => ({
+  id: "proposal-seen", state: "pending", subject: { kind: "change" },
   request: { target: { kind: "workflow", id: "veille" }, base_hash: null, proposed_hash: "a".repeat(64), rights_delta: { added: [], removed: [] } },
   options: ["approve"], binding: "b".repeat(64), created_at: "2026-12-12T19:00:00Z", expires_at: "2099-12-12T20:00:00Z",
   change: { target_kind: "workflow", target_id: "veille", version: 1, proposed_hash: "a".repeat(64), rights_delta: { added: [], removed: [] },
@@ -37,53 +37,53 @@ describe("mémoire entre exécutions sur la carte d’approbation", () => {
       { step: "known", set: "offers", key: "item.url", mode: "check" },
       { step: "remember", set: "offers", key: "item.url", mode: "add" },
     ])
-    expect(activatable(readDefinitions(card(nested)))).toBe(true)
+    expect(activatable(readDefinitions(proposal(nested)))).toBe(true)
     for (const bad of [
       { ...seenStep("x", "offers", "'u'", "check"), seen: { set: "Offers", key: "'u'", mode: "check" } },
       { ...seenStep("x", "offers", "'u'", "check"), seen: { set: "offers", key: "'u'", mode: "delete" } },
       { ...seenStep("x", "offers", "'u'", "check"), seen: { set: "offers", key: "'u'", mode: "check", extra: 1 } },
     ]) {
       expect(seenSteps(parseDefinition(JSON.stringify(definition([bad]))))).toBeNull()
-      expect(activatable(readDefinitions(card(definition([bad]))))).toBe(false)
+      expect(activatable(readDefinitions(proposal(definition([bad]))))).toBe(false)
     }
     expect(seenSteps(parseDefinition("not json"))).toBeNull()
     expect(seenSteps(parseDefinition(JSON.stringify(definition([{ id: "out", output: { x: "True" } }]))))).toEqual({ steps: [] })
   })
 
   it("montre les ensembles lus, ajoutés ou les deux, y compris dans une boucle", () => {
-    render(<ProposedDefinition offered={card(definition([seenStep("known", "offers", "'u'", "check")]))} answer={async () => {}} />)
-    let section = document.querySelector<HTMLElement>('[data-section="card-seen"]')!
+    render(<ProposedDefinition offered={proposal(definition([seenStep("known", "offers", "'u'", "check")]))} answer={async () => {}} />)
+    let section = document.querySelector<HTMLElement>('[data-section="proposal-seen"]')!
     expect(section.getAttribute("aria-label")).toBe("Mémoire entre exécutions")
     expect(section.textContent).toContain("Mémoire entre exécutions")
     expect(section.textContent).toContain("Lit des clés dans « offers »")
     cleanup()
 
-    render(<ProposedDefinition offered={card(definition([seenStep("remember", "offers", "'u'", "add")]))} answer={async () => {}} />)
-    section = document.querySelector<HTMLElement>('[data-section="card-seen"]')!
+    render(<ProposedDefinition offered={proposal(definition([seenStep("remember", "offers", "'u'", "add")]))} answer={async () => {}} />)
+    section = document.querySelector<HTMLElement>('[data-section="proposal-seen"]')!
     expect(section.textContent).toContain("Ajoute des clés dans « offers »")
     cleanup()
 
-    render(<ProposedDefinition offered={card(definition([
+    render(<ProposedDefinition offered={proposal(definition([
       seenStep("known", "offers", "'u'", "check"),
       seenStep("remember", "offers", "'u'", "add"),
     ]))} answer={() => {}} />)
-    section = document.querySelector<HTMLElement>('[data-section="card-seen"]')!
+    section = document.querySelector<HTMLElement>('[data-section="proposal-seen"]')!
     expect(section.textContent).toContain("Lit et ajoute des clés dans « offers »")
     cleanup()
 
-    render(<ProposedDefinition offered={card(definition([{
+    render(<ProposedDefinition offered={proposal(definition([{
       id: "each", loop: { over: "event.payload.items", max: 2, as: "item", do: [
         seenStep("known", "offers", "item", "check"),
         seenStep("remember", "offers", "item", "add"),
       ] },
     }]))} answer={() => {}} />)
-    section = document.querySelector<HTMLElement>('[data-section="card-seen"]')!
+    section = document.querySelector<HTMLElement>('[data-section="proposal-seen"]')!
     expect(section.textContent).toContain("Lit et ajoute des clés dans « offers »")
   })
 
   it("n’affiche rien pour une définition sans étape seen", () => {
-    render(<ProposedDefinition offered={card(definition([{ id: "out", output: { x: "True" } }]))} answer={async () => {}} />)
-    expect(document.querySelector('[data-section="card-seen"]')).toBeNull()
+    render(<ProposedDefinition offered={proposal(definition([{ id: "out", output: { x: "True" } }]))} answer={async () => {}} />)
+    expect(document.querySelector('[data-section="proposal-seen"]')).toBeNull()
     expect(screen.queryByText("Mémoire entre exécutions")).toBeNull()
   })
 })

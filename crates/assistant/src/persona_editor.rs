@@ -45,7 +45,7 @@ apart and are not edited here.";
 
 /// What granting `fetch` means.
 const WEB_NOTE: &str = "fetch reads any http(s) address, local networks included, through the \
-same permission flow as nav. In the owner's conversations it may run or ask him on a card, which \
+same permission flow as nav. In the owner's conversations it may run or ask him on a question, which \
 allows that one call. It also runs without him in delegated work and tasks, each call judged by \
 his rules then by the Decision model; without that model only his rules let one run. Web search \
 is an MCP server's tool, granted per server below.";
@@ -53,7 +53,7 @@ is an MCP server's tool, granted per server below.";
 /// What granting the shell means.
 const SHELL_NOTE: &str = "bash runs any command, starting in the persona's folder, Python \
 included (python3), with the owner's account: it is not confined to the folder and not a \
-sandbox. In the owner's conversations it may run or ask him on a card, which allows that one \
+sandbox. In the owner's conversations it may run or ask him on a question, which allows that one \
 call. It also runs without him in delegated work and tasks, each command judged by his rules \
 then by the Decision model; without that model only his rules let one run. Bosco's own \
 credentials are not passed to it. The python skill comes with bash for a persona also granted \
@@ -64,7 +64,7 @@ workflow's approved definition asked for an automatic start; each task runs one 
 turn, which may incur charges.";
 const WORKFLOW_NOTES_NOTE: &str = "workflow_run_note runs one approved, enabled workflow \
 subscribed to owner.note@1 on one note the owner asks the Coordinator to send it, in the owner's \
-conversations only; a card for it allows that one call. It never activates a workflow.";
+conversations only; a question for it allows that one call. It never activates a workflow.";
 const MISSIONS_NOTE: &str = "scheduled_task_propose proposes a scheduled task (a persona, a \
 goal, once or repeated); it schedules nothing. missions_read lists those scheduled and their last \
 task. Only the owner's acceptance schedules one, and each firing then runs a model turn.";

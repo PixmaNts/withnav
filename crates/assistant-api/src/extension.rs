@@ -80,7 +80,7 @@ pub struct ExtensionItem {
     /// Moves each time something was written in its data, when a workflow may write there.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub written: Option<u64>,
-    /// The pending card that proposes, changes or removes it.
+    /// The pending question that proposes, changes or removes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proposal: Option<String>,
     /// Its views that have a place, in the order of the manifest.
@@ -226,7 +226,7 @@ pub struct AsideItem {
     pub back: Option<u64>,
 }
 
-/// A display on a card, and where it comes from.
+/// A display on a question, and where it comes from.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Shown {
     pub label: String,
@@ -257,14 +257,14 @@ pub struct DataEffect {
     pub title: String,
     pub changes: Vec<DataChange>,
     /// Of every row that goes or changes, those not shown included, and of every count of his rows
-    /// that the card shows: an approval that would do something else is refused. Absent when the
-    /// card says neither.
+    /// that the question shows: an approval that would do something else is refused. Absent when the
+    /// question says neither.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub digest: Option<String>,
 }
 
-/// What a card of an extension shows beyond the change itself. Written by Bosco when the version is
-/// proposed, bound to the card by its digest.
+/// What a question of an extension shows beyond the change itself. Written by Bosco when the version is
+/// proposed, bound to the question by its digest.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Evidence {
     pub shows: Vec<Shown>,
@@ -277,7 +277,7 @@ pub struct Evidence {
     /// What came of running each rendez-vous once in the trial, one sentence each.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rehearsals: Vec<String>,
-    /// The trials left data in its tables: the card offers to start with it.
+    /// The trials left data in its tables: the question offers to start with it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub tried: bool,
     /// Some of that data was typed by the model for a trial: it is not the owner's.
@@ -304,7 +304,7 @@ pub struct FileChange {
 
 /// What an app's proposal shows: what an approval activates and what the owner needs to decide.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct ExtensionCard {
+pub struct ShownExtension {
     pub id: String,
     pub title: String,
     pub version: u64,

@@ -448,7 +448,7 @@ async fn a_paused_or_invalid_workflow_keeps_its_occurrences_until_it_takes_them(
 // When workflows name an invalid expression, a step faster than a minute, a field out of range,
 //   an unknown zone or policy, a schedule beside another subscription or on another kind, or no
 //   expression at all
-// Then each is refused with a diagnostic naming what is wrong, before any card
+// Then each is refused with a diagnostic naming what is wrong, before any question
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_invalid_schedule_is_refused_with_a_diagnostic() {
     let (_dir, _clock, engine) = fresh();
@@ -504,7 +504,7 @@ async fn an_invalid_schedule_is_refused_with_a_diagnostic() {
         "names the step: {found:?}"
     );
     assert_eq!(
-        text(&engine, "SELECT CAST(COUNT(*) AS TEXT) FROM card"),
+        text(&engine, "SELECT CAST(COUNT(*) AS TEXT) FROM run_question"),
         "0"
     );
 }
@@ -815,9 +815,9 @@ async fn an_answered_cron_run_resumes_while_its_driver_sleeps() {
     })
     .await
     .unwrap();
-    let card = super::ask::pending_card(&engine, &run).await;
+    let question = super::ask::pending_question(&engine, &run).await;
     engine
-        .answer_card(&card.id, &card.binding, "keep", Client::Telegram)
+        .answer_run_question(&question.id, &question.binding, "keep", Client::Telegram)
         .await
         .unwrap();
     let ended = tokio::time::timeout(Duration::from_secs(5), async {

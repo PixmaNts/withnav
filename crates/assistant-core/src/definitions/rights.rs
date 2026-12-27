@@ -1,8 +1,8 @@
 //! The rights a definition change asks for: which declared inputs it adds and which it drops.
 //!
 //! A workflow reads only the inputs it declares (`inputs`), so the difference between the base
-//! and the proposed `inputs` is what an approval would grant or take away. The owner's card shows
-//! it even when empty, and its exact form is part of the card's binding, so it is always written
+//! and the proposed `inputs` is what an approval would grant or take away. The owner's question shows
+//! it even when empty, and its exact form is part of the question's binding, so it is always written
 //! the same way: two sorted lists of distinct names.
 //!
 //! A workflow also calls the MCP tools its `tool` steps name, as its persona: an approval grants
@@ -51,7 +51,7 @@ impl RightsDelta {
         self.added.is_empty() && self.removed.is_empty()
     }
 
-    /// The JSON the binding hashes and the card shows: `{"added":[..],"removed":[..]}`.
+    /// The JSON the binding hashes and the question shows: `{"added":[..],"removed":[..]}`.
     pub fn to_value(&self) -> Value {
         json!({"added": self.added, "removed": self.removed})
     }

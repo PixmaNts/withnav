@@ -44,7 +44,7 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
 use assistant_api::extension::{
-    ExtensionCard, ExtensionDetail, ExtensionItem, FileChange, ToolItem, ViewItem, ViewShown,
+    ExtensionDetail, ExtensionItem, FileChange, ShownExtension, ToolItem, ViewItem, ViewShown,
 };
 use assistant_core::extension::{
     self as rules, Files, Kind, Manifest, PROGRAM, Place, SCHEMA, Tools as Pins, arguments,

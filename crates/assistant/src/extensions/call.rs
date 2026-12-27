@@ -19,7 +19,7 @@ const REQUESTS: usize = 40;
 const QUERIES: usize = 20_000;
 /// The time of a whole call, its waits, its queries and its computing together.
 pub(super) const PATIENCE: Duration = Duration::from_secs(180);
-/// The processes of extensions at once, each with up to 256 MiB: a page of many cards waits for
+/// The processes of extensions at once, each with up to 256 MiB: a page of many proposals waits for
 /// its turn instead of filling the memory of a small server.
 const AT_ONCE: usize = 6;
 static BUSY: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());

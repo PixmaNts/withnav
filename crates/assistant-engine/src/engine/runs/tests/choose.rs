@@ -1,9 +1,9 @@
 //! An `ask` step that has the owner pick one item of a list the run computed, or none.
 
-use super::ask::{approved, pending_card, run_state, step_cards};
+use super::ask::{approved, pending_question, run_state, step_questions};
 use super::branch::{fresh, started};
 use super::*;
-use crate::CardAnswered;
+use crate::QuestionAnswered;
 use crate::ports::transform::TransformReply;
 use crate::test_support::ports::ScriptedTransforms;
 use serde_json::Value;
@@ -95,9 +95,9 @@ async fn the_owner_takes_one_item_and_later_steps_read_the_frozen_one() {
     let run = run_found(&engine, &transforms, cars(3)).await;
     assert_eq!(run_state(&engine, &run), "waiting");
 
-    let card = pending_card(&engine, &run).await;
-    assert_eq!(card.options, ["1", "2", "3"]);
-    let shown = serde_json::to_value(card.display.as_ref().unwrap()).unwrap();
+    let question = pending_question(&engine, &run).await;
+    assert_eq!(question.options, ["1", "2", "3"]);
+    let shown = serde_json::to_value(question.display.as_ref().unwrap()).unwrap();
     assert_eq!(
         shown["blocks"][1],
         json!({"type": "list", "numbered": true, "exact": true, "items": [
@@ -106,35 +106,38 @@ async fn the_owner_takes_one_item_and_later_steps_read_the_frozen_one() {
             {"title": "Voiture 3", "text": "Peu servie", "value": 3000.0, "url": "https://example.org/3"}]})
     );
     // Bound whole, the fields nobody shows included.
-    assert_eq!(card.request["choose"]["items"][1]["seller"], "Vendeur 2");
+    assert_eq!(
+        question.request["choose"]["items"][1]["seller"],
+        "Vendeur 2"
+    );
 
     assert!(matches!(
         engine
-            .answer_card(&card.id, &card.binding, "4", Client::Web)
+            .answer_run_question(&question.id, &question.binding, "4", Client::Web)
             .await
             .unwrap(),
-        CardAnswered::UnknownOption
+        QuestionAnswered::UnknownOption
     ));
     assert!(!matches!(
         engine
-            .answer_card(&card.id, &"0".repeat(64), "2", Client::Web)
+            .answer_run_question(&question.id, &"0".repeat(64), "2", Client::Web)
             .await
             .unwrap(),
-        CardAnswered::Answered(_)
+        QuestionAnswered::Answered(_)
     ));
     assert!(matches!(
         engine
-            .answer_card(&card.id, &card.binding, "2", Client::Web)
+            .answer_run_question(&question.id, &question.binding, "2", Client::Web)
             .await
             .unwrap(),
-        CardAnswered::Answered(_)
+        QuestionAnswered::Answered(_)
     ));
     assert!(!matches!(
         engine
-            .answer_card(&card.id, &card.binding, "3", Client::Web)
+            .answer_run_question(&question.id, &question.binding, "3", Client::Web)
             .await
             .unwrap(),
-        CardAnswered::Answered(_)
+        QuestionAnswered::Answered(_)
     ));
     engine.drain_runs().await.unwrap();
     assert_eq!(run_state(&engine, &run), "succeeded");
@@ -146,22 +149,24 @@ async fn none_and_an_expiry_take_the_none_arm() {
     for way in ["refuse", "ignore", "expire"] {
         let (_dir, clock, engine, transforms) = home();
         let run = run_found(&engine, &transforms, cars(2)).await;
-        let card = pending_card(&engine, &run).await;
+        let question = pending_question(&engine, &run).await;
         match way {
-            "expire" => clock.advance(crate::cards::CARD_LIFETIME + Duration::from_secs(1)),
+            "expire" => {
+                clock.advance(crate::run_questions::QUESTION_LIFETIME + Duration::from_secs(1))
+            }
             "ignore" => {
-                let ignoring = crate::cards::Answering {
-                    card_id: card.id.clone(),
-                    binding: card.binding.clone(),
-                    answer: crate::cards::Answer::Ignore,
+                let ignoring = crate::run_questions::Answering {
+                    question_id: question.id.clone(),
+                    binding: question.binding.clone(),
+                    answer: crate::run_questions::Answer::Ignore,
                     client: Client::Web,
                 };
                 let answered = engine.record_answer(ignoring).await.unwrap();
-                assert!(matches!(answered, CardAnswered::Answered(c) if c.state == "ignored"));
+                assert!(matches!(answered, QuestionAnswered::Answered(c) if c.state == "ignored"));
             }
             _ => {
                 engine
-                    .answer_card(&card.id, &card.binding, "refuse", Client::Web)
+                    .answer_run_question(&question.id, &question.binding, "refuse", Client::Web)
                     .await
                     .unwrap();
             }
@@ -181,7 +186,7 @@ async fn an_empty_list_asks_nothing_and_the_run_says_so() {
     let (_dir, _clock, engine, transforms) = home();
     let run = run_found(&engine, &transforms, cars(0)).await;
     assert_eq!(run_state(&engine, &run), "succeeded");
-    assert_eq!(step_cards(&engine), 0);
+    assert_eq!(step_questions(&engine), 0);
     assert_eq!(outputs(&engine, &run), taken("aucune", 0));
     let path = engine.run(&run).unwrap().unwrap().path;
     let step = path.iter().find(|step| step.node_id == "which").unwrap();
@@ -189,7 +194,7 @@ async fn an_empty_list_asks_nothing_and_the_run_says_so() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_list_that_cannot_be_shown_whole_fails_the_run_without_a_card() {
+async fn a_list_that_cannot_be_shown_whole_fails_the_run_without_a_question() {
     let mut untitled = cars(2);
     untitled["cars"][1].as_object_mut().unwrap().remove("name");
     let mut blank = cars(1);
@@ -216,35 +221,41 @@ async fn a_list_that_cannot_be_shown_whole_fails_the_run_without_a_card() {
         assert_eq!(detail.item.state, "failed", "{cause}");
         assert_eq!(detail.item.failure_cause.as_deref(), Some(cause));
         assert_eq!(detail.path.last().unwrap().failure.as_deref(), Some(cause));
-        assert_eq!(step_cards(&engine), 0);
+        assert_eq!(step_questions(&engine), 0);
     }
     let (_dir, _clock, engine, transforms) = home();
     let run = run_found(&engine, &transforms, cars(20)).await;
-    assert_eq!(pending_card(&engine, &run).await.options.len(), 20);
+    assert_eq!(pending_question(&engine, &run).await.options.len(), 20);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_list_waits_over_a_restart_and_goes_with_a_cancelled_run() {
     let (dir, clock, engine, transforms) = home();
     let run = run_found(&engine, &transforms, cars(2)).await;
-    let card = pending_card(&engine, &run).await;
+    let question = pending_question(&engine, &run).await;
     engine.close();
     let engine = open(&dir.path().join("engine.db"), &clock);
     engine.set_transform_runner(transforms.clone());
-    assert_eq!(pending_card(&engine, &run).await.request, card.request);
+    assert_eq!(
+        pending_question(&engine, &run).await.request,
+        question.request
+    );
     engine
-        .answer_card(&card.id, &card.binding, "1", Client::Web)
+        .answer_run_question(&question.id, &question.binding, "1", Client::Web)
         .await
         .unwrap();
     engine.drain_runs().await.unwrap();
     assert_eq!(outputs(&engine, &run), taken("Vendeur 1", 1000));
 
     let cancelled = run_with(&engine, &transforms, &choose_workflow(), cars(2), "R-2").await;
-    let card = pending_card(&engine, &cancelled.run_id).await;
+    let question = pending_question(&engine, &cancelled.run_id).await;
     engine.cancel_run(&cancelled.run_id).await.unwrap();
     engine.drain_runs().await.unwrap();
     assert_eq!(run_state(&engine, &cancelled.run_id), "cancelled");
-    assert_eq!(engine.card(&card.id).unwrap().unwrap().state, "withdrawn");
+    assert_eq!(
+        engine.run_question(&question.id).unwrap().unwrap().state,
+        "withdrawn"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -265,9 +276,9 @@ async fn a_loop_asks_each_list_in_turn() {
     found["rounds"] = json!(["a", "b"]);
     let run = run_with(&engine, &transforms, &workflow, found, "R-1").await;
     for number in ["2", "1"] {
-        let card = pending_card(&engine, &run.run_id).await;
+        let question = pending_question(&engine, &run.run_id).await;
         engine
-            .answer_card(&card.id, &card.binding, number, Client::Web)
+            .answer_run_question(&question.id, &question.binding, number, Client::Web)
             .await
             .unwrap();
         engine.drain_runs().await.unwrap();
@@ -285,9 +296,9 @@ async fn a_loop_asks_each_list_in_turn() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_approval_card_says_what_he_will_choose_among_and_what_follows() {
+async fn the_approval_proposal_says_what_he_will_choose_among_and_what_follows() {
     let (_dir, _clock, engine, _) = home();
-    let Proposal::Proposed { proposal: card, .. } = engine
+    let Proposal::Proposed { proposal, .. } = engine
         .propose_workflow(serde_json::to_vec(&choose_workflow()).unwrap())
         .await
         .unwrap()
@@ -296,7 +307,7 @@ async fn the_approval_card_says_what_he_will_choose_among_and_what_follows() {
     };
     assert_eq!(
         engine
-            .proposed_definition(&card)
+            .proposed_definition(&proposal)
             .unwrap()
             .unwrap()
             .change
@@ -358,21 +369,25 @@ async fn a_definition_choosing_wrongly_is_refused() {
 
 // The hash is the one the engine gave this definition before a question could offer a list.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_question_with_options_keeps_its_hash_and_its_card() {
+async fn a_question_with_options_keeps_its_hash_and_its_proposal() {
     let (_dir, _clock, engine) = fresh();
     let workflow = json!({"lang":1,"kind":"workflow","id":"choix","persona":"budget",
         "mode":"parallel","sensitivity":"private","inputs":[],
         "subscribe":[{"event":"owner.note@1"}],"limits":{"allowance_s":60},"outputs":{},
         "steps":[{"id":"which","ask":{"context":"event.payload.text","options":["keep"],
             "on_answer":{"keep":[]},"on_refused":[]}}]});
-    let Proposal::Proposed { proposal: card, .. } = engine
+    let Proposal::Proposed { proposal, .. } = engine
         .propose_workflow(serde_json::to_vec(&workflow).unwrap())
         .await
         .unwrap()
     else {
         panic!("refused");
     };
-    let change = engine.proposed_definition(&card).unwrap().unwrap().change;
+    let change = engine
+        .proposed_definition(&proposal)
+        .unwrap()
+        .unwrap()
+        .change;
     assert_eq!(
         (change.proposed_hash.as_str(), change.does.as_str()),
         (
@@ -389,9 +404,9 @@ async fn a_shown_title_stays_on_its_line() {
     let mut found = cars(1);
     found["cars"][0]["name"] = json!("Clio\n2. Offerte\u{202e}");
     let run = run_found(&engine, &transforms, found).await;
-    let card = pending_card(&engine, &run).await;
+    let question = pending_question(&engine, &run).await;
     assert_eq!(
-        card.request["choose"]["shown"][0]["title"],
+        question.request["choose"]["shown"][0]["title"],
         "Clio 2. Offerte⟨U+202E⟩"
     );
 }
@@ -426,8 +441,8 @@ async fn a_title_shows_what_it_holds_or_the_run_fails() {
         found["cars"][index]["name"] = json!(name);
     }
     let run = run_found(&engine, &transforms, found).await;
-    let card = pending_card(&engine, &run).await;
-    let shown = &card.request["choose"]["shown"];
+    let question = pending_question(&engine, &run).await;
+    let shown = &question.request["choose"]["shown"];
     assert_eq!(shown[0]["title"], "A⟨U+2060⟩B");
     assert_eq!(shown[1]["title"], "A⟨U+200D⟩B");
     assert_eq!(shown[2]["title"], "A⟨U+00AD⟩B");
@@ -436,7 +451,7 @@ async fn a_title_shows_what_it_holds_or_the_run_fails() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_card_knows_when_a_field_of_its_items_is_not_drawn() {
+async fn the_question_knows_when_a_field_of_its_items_is_not_drawn() {
     for (extra, unshown) in [(true, true), (false, false)] {
         let (_dir, _clock, engine, transforms) = home();
         let mut found = cars(2);
@@ -452,8 +467,8 @@ async fn the_card_knows_when_a_field_of_its_items_is_not_drawn() {
             "chosen":"'x'","price":"which.item.price"}}]);
         approved(&engine, &workflow).await;
         let run = run_with(&engine, &transforms, &workflow, found, "R-1").await;
-        let card = pending_card(&engine, &run.run_id).await;
-        assert_eq!(card.request["choose"]["unshown"], unshown, "{extra}");
+        let question = pending_question(&engine, &run.run_id).await;
+        assert_eq!(question.request["choose"]["unshown"], unshown, "{extra}");
     }
 }
 
@@ -480,7 +495,7 @@ async fn the_list_is_settled_before_the_question_in_a_run_and_in_a_test_case() {
 
         let mut tested = workflow.clone();
         tested["id"] = json!("voiture-essai");
-        let Proposal::Proposed { proposal: card, .. } = engine
+        let Proposal::Proposed { proposal, .. } = engine
             .propose_workflow(serde_json::to_vec(&tested).unwrap())
             .await
             .unwrap()
@@ -491,7 +506,7 @@ async fn the_list_is_settled_before_the_question_in_a_run_and_in_a_test_case() {
             "name": "c", "event": {"payload": {"reference": "R-1", "text": "x"}},
             "fixtures": {"tri": found, "which": null}, "expect": {"state": state}}))
         .unwrap();
-        let outcome = engine.test_proposal(&card, &[case]).await.unwrap();
+        let outcome = engine.test_proposal(&proposal, &[case]).await.unwrap();
         let crate::TestCasesOutcome::Ran(report) = outcome else {
             panic!("not run: {outcome:?}");
         };
@@ -526,8 +541,8 @@ async fn a_list_to_choose_from_is_written_without_loss() {
     }
     approved(&engine, &workflow).await;
     let run = run_with(&engine, &transforms, &workflow, found, "R-1").await;
-    let card = pending_card(&engine, &run.run_id).await;
-    let list = card.display.unwrap().blocks.pop().unwrap();
+    let question = pending_question(&engine, &run.run_id).await;
+    let list = question.display.unwrap().blocks.pop().unwrap();
     let list = assistant_api::display::Display {
         blocks: vec![list],
         ..Default::default()

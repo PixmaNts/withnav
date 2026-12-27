@@ -2,9 +2,9 @@
 import { createRef } from "react"
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { activatable, agentAsk, agentAsks, type EngineCard, type RunDetail, type WorkflowDetail } from "./api"
+import { activatable, agentAsk, agentAsks, type RunQuestion, type RunDetail, type WorkflowDetail } from "./api"
 import { readDefinitions, parseDefinition } from "./definition"
-import { AgentAskFacts, ProposedDefinition } from "./cards"
+import { AgentAskFacts, ProposedDefinition } from "./proposed-definition"
 import { nodeRunStatus, WorkflowCanvas } from "./workflow-canvas"
 import { definitionSteps, layoutGraph, runTrace, takenBranch, type WorkflowGraph } from "./workflow-graph"
 import type { Offered } from "./definition"
@@ -27,8 +27,8 @@ const definition = {
   ],
 }
 const lookup = { id: "lookup", tool: { server: "fixture", name: "lookup", arguments: { value: "event.payload.reference" }, result: { matched: { type: "boolean" } } } }
-const cardOf = (body: object, added: string[] = []): EngineCard & Offered => ({
-  id: "card-agent", state: "pending", subject: { kind: "change" },
+const runQuestionOf = (body: object, added: string[] = []): RunQuestion & Offered => ({
+  id: "proposal-agent", state: "pending", subject: { kind: "change" },
   request: { target: { kind: "workflow", id: "persona-note" }, base_hash: null, proposed_hash: "e".repeat(64), rights_delta: { added, removed: [] } },
   options: ["approve"], binding: "f".repeat(64), created_at: "2026-12-12T20:30:00Z", expires_at: "2099-12-12T21:00:00Z",
   change: { target_kind: "workflow", target_id: "persona-note", version: 1, proposed_hash: "e".repeat(64), rights_delta: { added, removed: [] },
@@ -37,7 +37,7 @@ const cardOf = (body: object, added: string[] = []): EngineCard & Offered => ({
 
 afterEach(cleanup)
 
-describe("a change card with persona steps", () => {
+describe("a change proposal with persona steps", () => {
   it("reads every agent step, nested ones included, under the workflow's persona", () => {
     const read = agentAsks(parseDefinition(JSON.stringify(definition)))!
     expect(read.persona).toBe("shopper")
@@ -47,11 +47,11 @@ describe("a change card with persona steps", () => {
     ])
   })
 
-  it("shows the persona, goal, data sent, ceilings and answer of an agent-only card that asks for no right, and activates it", () => {
+  it("shows the persona, goal, data sent, ceilings and answer of an agent-only proposal that asks for no right, and activates it", () => {
     const answer = vi.fn(async () => {})
-    const card = cardOf(definition)
-    expect(activatable(readDefinitions(card))).toBe(true)
-    render(<ProposedDefinition offered={card} answer={answer} />)
+    const proposal = runQuestionOf(definition)
+    expect(activatable(readDefinitions(proposal))).toBe(true)
+    render(<ProposedDefinition offered={proposal} answer={answer} />)
     expect(screen.getByText("Droits demandés : aucun")).toBeTruthy()
     const section = screen.getByRole("region", { name: "Questions posées au persona" })
     expect(within(section).getByTitle("Shopper")).toBeTruthy()
@@ -65,17 +65,17 @@ describe("a change card with persona steps", () => {
     for (const words of ["ni outil, ni historique de vos conversations, ni faits mémorisés", "pas le coût total", "peut être facturé", "le modèle configuré pour lui au moment de l’exécution"]) {
       expect(section.textContent).toContain(words)
     }
-    expect(document.querySelector('[data-section="card-mcp-calls"]')).toBeNull()
+    expect(document.querySelector('[data-section="proposal-mcp-calls"]')).toBeNull()
     fireEvent.click(screen.getByRole("button", { name: "Activer persona-note version 1" }))
     expect(answer).toHaveBeenCalledWith("accept")
   })
 
-  it("shows both the MCP call and the persona steps of a mixed card", () => {
-    const card = cardOf({ ...definition, steps: [lookup, ...definition.steps] }, ["mcp:fixture/lookup"])
-    expect(activatable(readDefinitions(card))).toBe(true)
-    render(<ProposedDefinition offered={card} answer={async () => {}} />)
-    expect(document.querySelector('[data-section="card-mcp-calls"] [data-mcp-call="mcp:fixture/lookup"]')).toBeTruthy()
-    expect(document.querySelectorAll('[data-section="card-agent-steps"] [data-agent-step]')).toHaveLength(2)
+  it("shows both the MCP call and the persona steps of a mixed proposal", () => {
+    const proposal = runQuestionOf({ ...definition, steps: [lookup, ...definition.steps] }, ["mcp:fixture/lookup"])
+    expect(activatable(readDefinitions(proposal))).toBe(true)
+    render(<ProposedDefinition offered={proposal} answer={async () => {}} />)
+    expect(document.querySelector('[data-section="proposal-mcp-calls"] [data-mcp-call="mcp:fixture/lookup"]')).toBeTruthy()
+    expect(document.querySelectorAll('[data-section="proposal-agent-steps"] [data-agent-step]')).toHaveLength(2)
   })
 
   it.each([
@@ -87,9 +87,9 @@ describe("a change card with persona steps", () => {
     ["a blank goal", { ...classify, agent: { ...classify.agent, goal: "  " } }],
     ["no output ceiling", { ...classify, agent: { ...classify.agent, max_output_tokens: undefined } }],
   ])("refuses to activate a persona step with %s it cannot show as the engine runs it", (_, step) => {
-    const card = cardOf({ ...definition, steps: [{ ...definition.steps[1], then: [step] }] })
-    expect(activatable(readDefinitions(card))).toBe(false)
-    render(<ProposedDefinition offered={card} answer={async () => {}} />)
+    const proposal = runQuestionOf({ ...definition, steps: [{ ...definition.steps[1], then: [step] }] })
+    expect(activatable(readDefinitions(proposal))).toBe(false)
+    render(<ProposedDefinition offered={proposal} answer={async () => {}} />)
     expect(document.querySelector('[data-agent-check="unreadable"]')).toBeTruthy()
     expect(screen.queryByRole("button", { name: /^Activer/ })).toBeNull()
   })
@@ -97,9 +97,9 @@ describe("a change card with persona steps", () => {
   it("shows the tools of an agent step with the outside marker on the ones that can act, the turn limit and the result fields", () => {
     const research = { id: "research", agent: { ...classify.agent, tools: ["read", "grep", "bash", "write", "edit", "fetch", "workflow:send-report"], max_turns: 8,
       result: { type: "object", properties: { priority: { type: "string" }, count: { type: "integer" } }, required: ["priority"] } } }
-    const card = cardOf({ ...definition, steps: [research, ...definition.steps.slice(1)] })
-    expect(activatable(readDefinitions(card))).toBe(true)
-    render(<ProposedDefinition offered={card} answer={async () => {}} />)
+    const proposal = runQuestionOf({ ...definition, steps: [research, ...definition.steps.slice(1)] })
+    expect(activatable(readDefinitions(proposal))).toBe(true)
+    render(<ProposedDefinition offered={proposal} answer={async () => {}} />)
     const step = document.querySelector<HTMLElement>('[data-agent-step="research"]')!
     expect([...step.querySelectorAll("[data-agent-tool]")].map((el) => [el.getAttribute("data-agent-tool"), !!el.querySelector("[data-agent-outside]")])).toEqual([
       ["read", false], ["grep", false], ["bash", true], ["write", true], ["edit", true], ["fetch", true], ["workflow:send-report", true],
@@ -113,7 +113,7 @@ describe("a change card with persona steps", () => {
   })
 
   it("keeps a tool-free one-turn step as it was shown, with no tool list and no outside marker", () => {
-    render(<ProposedDefinition offered={cardOf(definition)} answer={async () => {}} />)
+    render(<ProposedDefinition offered={runQuestionOf(definition)} answer={async () => {}} />)
     const step = document.querySelector<HTMLElement>('[data-agent-step="classify"]')!
     expect(step.textContent).toContain("un seul, sans outil")
     expect(step.querySelector("[data-agent-tools], [data-agent-outside], [data-agent-result]")).toBeNull()
@@ -128,7 +128,7 @@ describe("a change card with persona steps", () => {
 
   it("refuses a persona step with no workflow persona to show", () => {
     const { persona: _, ...anonymous } = definition
-    expect(activatable(readDefinitions(cardOf(anonymous)))).toBe(false)
+    expect(activatable(readDefinitions(runQuestionOf(anonymous)))).toBe(false)
   })
 })
 
@@ -159,7 +159,7 @@ const draw = (run?: RunDetail) => render(<WorkflowCanvas id="persona-note" graph
 const node = (id: string) => document.querySelector<HTMLElement>(`[data-node-id="${id}"]`)!
 
 describe("a persona step on the canvas and in a run", () => {
-  it("draws the step as a Persona card with the engine's label", () => {
+  it("draws the step as a Persona proposal with the engine's label", () => {
     draw()
     expect(node("classify").dataset.nodeKind).toBe("agent")
     expect(node("classify").textContent).toContain("Persona")
@@ -205,11 +205,11 @@ describe("a step whose result may be asked again", () => {
     const agent = { goal: "g", arguments: {}, tools: ["fetch"], max_turns: 8, max_output_tokens: 10, timeout_s: 5 }
     const typed = { id: "typed", agent: { ...agent, result: { type: "object", properties: { n: { type: "integer" } }, required: ["n"] } } }
     const free = { id: "free", agent: { ...agent, tools: [], max_turns: 1 } }
-    render(<ProposedDefinition offered={cardOf({ ...definition, steps: [typed, free] })} answer={async () => {}} />)
+    render(<ProposedDefinition offered={runQuestionOf({ ...definition, steps: [typed, free] })} answer={async () => {}} />)
     const said = "redemandée deux fois au plus"
     expect(document.querySelector('[data-agent-step="typed"]')!.textContent).toContain(said)
     expect(document.querySelector('[data-agent-step="free"]')!.textContent).not.toContain(said)
-    expect(document.querySelector('[data-section="card-agent-steps"]')!.textContent).not.toContain("deux de plus")
+    expect(document.querySelector('[data-section="proposal-agent-steps"]')!.textContent).not.toContain("deux de plus")
     expect(document.body.textContent!.split(said).length - 1).toBeGreaterThanOrEqual(2)
   })
 })

@@ -54,7 +54,7 @@ async fn propose(engine: &Engine, definition: &Value) -> String {
         .await
         .unwrap()
     {
-        Proposal::Proposed { proposal: card, .. } => card,
+        Proposal::Proposed { proposal, .. } => proposal,
         Proposal::Invalid(errors) => panic!("refused: {errors:?}"),
     }
 }
@@ -70,8 +70,14 @@ async fn refused(engine: &Engine, definition: &Value) -> Vec<String> {
     }
 }
 
-async fn approve(engine: &Engine, card: &str) -> Result<(), Vec<assistant_api::web::Diagnostic>> {
-    engine.accept_definition(card, Vec::new()).await.unwrap()
+async fn approve(
+    engine: &Engine,
+    proposal: &str,
+) -> Result<(), Vec<assistant_api::web::Diagnostic>> {
+    engine
+        .accept_definition(proposal, Vec::new())
+        .await
+        .unwrap()
 }
 
 /// A home whose webhook source is provisioned for `id` and whose owner approved it.
@@ -79,8 +85,8 @@ async fn approved_home(definition: &Value) -> (tempfile::TempDir, ControlledCloc
     let (dir, clock, engine) = fresh();
     let id = definition["id"].as_str().unwrap();
     assert_eq!(provision(&engine, id, VERIFIER, false).await, 1);
-    let card = propose(&engine, definition).await;
-    approve(&engine, &card).await.unwrap();
+    let proposal = propose(&engine, definition).await;
+    approve(&engine, &proposal).await.unwrap();
     (dir, clock, engine)
 }
 
@@ -226,7 +232,7 @@ async fn without_provisioning_nothing_can_bind_or_wake() {
 // Given a source provisioned for « relance »
 // When events are sent before the proposal, before approval, then after it
 // Then only after approval is an event admitted, with one queued run of « relance » that the
-//   webhook worker drives, `now` the sender's time; the card says it may start many times and
+//   webhook worker drives, `now` the sender's time; the question says it may start many times and
 //   carries no data; the same event again is the same admission and nothing new; other content
 //   under the same id is a recorded conflict; a new id starts a second run
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -238,9 +244,9 @@ async fn an_approved_source_wakes_its_one_workflow_each_time_without_data() {
         send(&engine, VERIFIER, &first).await,
         WebhookEvent::Unauthorized
     );
-    let card = propose(&engine, &wake_workflow("relance", 1)).await;
+    let proposal = propose(&engine, &wake_workflow("relance", 1)).await;
     let sentence = &engine
-        .proposed_definition(&card)
+        .proposed_definition(&proposal)
         .unwrap()
         .unwrap()
         .change
@@ -260,7 +266,7 @@ async fn an_approved_source_wakes_its_one_workflow_each_time_without_data() {
         send(&engine, VERIFIER, &first).await,
         WebhookEvent::Unauthorized
     );
-    approve(&engine, &card).await.unwrap();
+    approve(&engine, &proposal).await.unwrap();
     assert!(engine.webhook_source().unwrap().unwrap().approved);
 
     let id = admitted(send(&engine, VERIFIER, &first).await);
@@ -414,8 +420,8 @@ async fn only_the_exact_target_at_its_generation_can_bind() {
             .unwrap(),
         WebhookProvisioned::Exists
     );
-    let card = propose(&engine, &wake_workflow("relance", 1)).await;
-    approve(&engine, &card).await.unwrap();
+    let proposal = propose(&engine, &wake_workflow("relance", 1)).await;
+    approve(&engine, &proposal).await.unwrap();
     assert_eq!(
         engine
             .provision_webhook("relance", OTHER, true)
@@ -428,14 +434,14 @@ async fn only_the_exact_target_at_its_generation_can_bind() {
 
 // Given a pending card for « relance » at generation 1
 // When the source is stopped, or replaced, before the owner approves
-// Then the approval is invalidated and the card withdrawn: nothing is activated, and no event
+// Then the approval is invalidated and the proposal withdrawn: nothing is activated, and no event
 //   is admitted
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_stale_card_never_approves_a_stopped_or_replaced_source() {
+async fn a_stale_proposal_never_approves_a_stopped_or_replaced_source() {
     for replaced in [false, true] {
         let (_dir, _clock, engine) = fresh();
         provision(&engine, "relance", VERIFIER, false).await;
-        let card = propose(&engine, &wake_workflow("relance", 1)).await;
+        let proposal = propose(&engine, &wake_workflow("relance", 1)).await;
         if replaced {
             assert_eq!(provision(&engine, "relance", OTHER, true).await, 2);
         } else {
@@ -445,7 +451,7 @@ async fn a_stale_card_never_approves_a_stopped_or_replaced_source() {
             ));
         }
         assert!(
-            approve(&engine, &card).await.is_err(),
+            approve(&engine, &proposal).await.is_err(),
             "replaced: {replaced}"
         );
         assert!(engine.workflow("relance").unwrap().is_none());
@@ -638,8 +644,8 @@ async fn a_woken_workflow_reads_with_its_own_tool_once_per_event() {
         {"id": "say", "output": {"available": "stock.in_stock"}}
     ]);
     provision(&engine, "stock", VERIFIER, false).await;
-    let card = propose(&engine, &definition).await;
-    approve(&engine, &card).await.unwrap();
+    let proposal = propose(&engine, &definition).await;
+    approve(&engine, &proposal).await.unwrap();
     admitted(send(&engine, VERIFIER, &event("e-1", "2026-12-09T09:00:00Z")).await);
     admitted(send(&engine, VERIFIER, &event("e-2", "2026-12-09T09:00:00Z")).await);
     assert!(matches!(
@@ -658,12 +664,13 @@ async fn a_woken_workflow_reads_with_its_own_tool_once_per_event() {
 
 // Given a source provisioned for « relance » and its card pending at generation 1
 // When the source is replaced offline for the same, still uncreated, target before approval
-// Then the stale card is refused at approval; a fresh proposal at generation 2 is approved and
+// Then the stale proposal is refused at approval; a fresh proposal at generation 2 is approved and
 //   only the new token admits. Once « relance » exists, a replacement targeting it is refused
 //   before anything changes: the read check and the write agree, and the generation, the
 //   verifier and the binding still admit as before
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_replacement_before_approval_needs_a_fresh_card_and_never_targets_a_created_workflow() {
+async fn a_replacement_before_approval_needs_a_fresh_proposal_and_never_targets_a_created_workflow()
+{
     let (_dir, _clock, engine) = fresh();
     provision(&engine, "relance", VERIFIER, false).await;
     let stale = propose(&engine, &wake_workflow("relance", 1)).await;
@@ -674,8 +681,8 @@ async fn a_replacement_before_approval_needs_a_fresh_card_and_never_targets_a_cr
     assert_eq!(provision(&engine, "relance", OTHER, true).await, 2);
     assert!(approve(&engine, &stale).await.is_err());
     assert!(engine.workflow("relance").unwrap().is_none());
-    let fresh_card = propose(&engine, &wake_workflow("relance", 2)).await;
-    approve(&engine, &fresh_card).await.unwrap();
+    let fresh_proposal = propose(&engine, &wake_workflow("relance", 2)).await;
+    approve(&engine, &fresh_proposal).await.unwrap();
     assert_eq!(
         send(&engine, VERIFIER, &event("e-1", "2026-12-09T09:00:00Z")).await,
         WebhookEvent::Unauthorized

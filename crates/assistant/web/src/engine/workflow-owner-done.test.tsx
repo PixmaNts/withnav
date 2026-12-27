@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { activatable, listWorkflows, ownerDoneBinding, type EngineCard, type GraphNode, type WorkflowItem } from "./api"
+import { activatable, listWorkflows, ownerDoneBinding, type RunQuestion, type GraphNode, type WorkflowItem } from "./api"
 import { readDefinitions, parseDefinition } from "./definition"
-import { acceptedDefinition, ProposedDefinition } from "./cards"
+import { acceptedDefinition, ProposedDefinition } from "./proposed-definition"
 import { nodeDescription, nodeRunStatus } from "./workflow-canvas"
 import { EngineWorkflows, OwnerDoneStatus } from "./workflows"
 import type { Offered } from "./definition"
@@ -18,8 +18,8 @@ const definition = {
 }
 const lookup = { id: "lookup", tool: { server: "fixture", name: "lookup", arguments: { value: "'N0'" }, result: { matched: { type: "boolean" } } } }
 const ask = { id: "sum", agent: { goal: "Say done.", arguments: {}, tools: [], max_turns: 1, max_output_tokens: 32, timeout_s: 10 } }
-const cardOf = (body: object, added: string[] = [], state = "pending"): EngineCard & Offered => ({
-  id: "card-done", state, subject: { kind: "change" },
+const runQuestionOf = (body: object, added: string[] = [], state = "pending"): RunQuestion & Offered => ({
+  id: "proposal-done", state, subject: { kind: "change" },
   request: { target: { kind: "workflow", id: "after-task" }, base_hash: null, proposed_hash: "a".repeat(64), rights_delta: { added, removed: [] } },
   options: ["approve"], binding: "b".repeat(64), created_at: "2026-12-12T22:00:00Z", expires_at: "2099-12-12T22:00:00Z",
   change: { target_kind: "workflow", target_id: "after-task", version: 1, proposed_hash: "a".repeat(64), rights_delta: { added, removed: [] },
@@ -42,11 +42,11 @@ describe("a workflow started when the owner finishes a task, before activation",
     }
   })
 
-  it("shows the task, its revision and the limits on the card, asks for no right and activates it", () => {
+  it("shows the task, its revision and the limits on the proposal, asks for no right and activates it", () => {
     const answer = vi.fn(async () => {})
-    const card = cardOf(definition)
-    expect(activatable(readDefinitions(card))).toBe(true)
-    render(<ProposedDefinition offered={card} answer={answer} />)
+    const proposal = runQuestionOf(definition)
+    expect(activatable(readDefinitions(proposal))).toBe(true)
+    render(<ProposedDefinition offered={proposal} answer={answer} />)
     const section = screen.getByRole("region", { name: "Départ quand vous terminez une tâche" })
     const link = section.querySelector<HTMLAnchorElement>("[data-owner-done-task]")!
     expect([link.textContent, link.getAttribute("href"), section.querySelector("[data-owner-done-revision]")!.textContent]).toEqual([TASK, `#taches/${TASK}`, "2"])
@@ -61,22 +61,22 @@ describe("a workflow started when the owner finishes a task, before activation",
 
   it("keeps the persona step check on this trigger", () => {
     const withTool = { ...definition, steps: [lookup, ...definition.steps] }
-    expect(activatable(readDefinitions(cardOf(withTool, ["mcp:fixture/lookup"])))).toBe(true)
-    expect(activatable(readDefinitions(cardOf({ ...definition, steps: [ask, ...definition.steps] })))).toBe(true)
-    expect(activatable(readDefinitions(cardOf({ ...definition, steps: [{ ...ask, agent: { ...ask.agent, tools: ["curl"] } }] })))).toBe(false)
+    expect(activatable(readDefinitions(runQuestionOf(withTool, ["mcp:fixture/lookup"])))).toBe(true)
+    expect(activatable(readDefinitions(runQuestionOf({ ...definition, steps: [ask, ...definition.steps] })))).toBe(true)
+    expect(activatable(readDefinitions(runQuestionOf({ ...definition, steps: [{ ...ask, agent: { ...ask.agent, tools: ["curl"] } }] })))).toBe(false)
   })
 
   it("never activates a task subscription it cannot read", () => {
-    const card = cardOf({ ...definition, subscribe: [{ event: "kanban.owner_done@1", task_id: TASK }] })
-    expect(activatable(readDefinitions(card))).toBe(false)
-    render(<ProposedDefinition offered={card} answer={async () => {}} />)
+    const proposal = runQuestionOf({ ...definition, subscribe: [{ event: "kanban.owner_done@1", task_id: TASK }] })
+    expect(activatable(readDefinitions(proposal))).toBe(false)
+    render(<ProposedDefinition offered={proposal} answer={async () => {}} />)
     expect(document.querySelector('[data-owner-done-check="unreadable"]')).toBeTruthy()
     expect(screen.queryByRole("button", { name: /^Activer/ })).toBeNull()
   })
 
   it("says what will start the approved workflow instead of « aucune exécution automatique »", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => json(cardOf(definition, [], "approved"))))
-    const outcome = acceptedDefinition(cardOf(definition).change!)
+    vi.stubGlobal("fetch", vi.fn(async () => json(runQuestionOf(definition, [], "approved"))))
+    const outcome = acceptedDefinition(runQuestionOf(definition).change!)
     expect(outcome).toEqual({ text: `« after-task » version 1 est activé : il tournera une fois, quand vous terminerez la tâche ${TASK} (révision 2).`, bad: false, workflow: "after-task" })
   })
 })

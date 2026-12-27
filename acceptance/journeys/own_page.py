@@ -1,4 +1,4 @@
-"""The page an extension brings, approved on its card, seen in a real browser, then hostile."""
+"""The page an extension brings, approved on its question, seen in a real browser, then hostile."""
 
 import json
 import os
@@ -238,12 +238,12 @@ def run(report, world):
         code, out, err = assistant.run("ext", "propose", write(world.folder / name, files), "--sentence", "Une page.")
         report.equal(f"{name} is proposed", (code, err), (0, ""))
 
-    def cards():
-        return [c for c in assistant.items("cards?state=pending") if c.get("change")]
+    def questions():
+        return [c for c in assistant.items("questions?state=pending") if c.get("change")]
 
     def approve():
-        card = cards()[0]
-        assistant.request("POST", f"cards/{card['id']}/answer", {"option": "approve", "binding": card["binding"]})
+        question = questions()[0]
+        assistant.request("POST", f"questions/{question['id']}/answer", {"option": "approve", "binding": question["binding"]})
 
     propose(TRIP, "trip")
     approve()
@@ -261,7 +261,7 @@ def run(report, world):
     probe["main.py"] = probe_program(at, assistant.url)
     probe["tests/one.json"] = '{"title": "La sonde", "steps": [{"call": "page", "expect": {"shows": ["Sonde native"]}}]}'
     propose(probe, "probe")
-    # Version 2 of the trip waits behind the probe's card: the browser approves the first one.
+    # Version 2 of the trip waits behind the probe's question: the browser approves the first one.
     keep = os.environ.get("WITHNAV_SHOTS")
 
     def later():
@@ -282,5 +282,5 @@ def run(report, world):
         keep=keep,
     )
     waiting.join(timeout=30)
-    print(f"     what arrived outside: {sink.seen} {sink.lines} (bare connections and UDP are what the card announces)", flush=True)
+    print(f"     what arrived outside: {sink.seen} {sink.lines} (bare connections and UDP are what the question announces)", flush=True)
     report.equal("no request reached the outside", sink.lines, [])

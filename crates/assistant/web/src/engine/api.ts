@@ -8,7 +8,7 @@ import { noteRefusal } from "./origin-refused-store"
 // the page never holds a bearer token. Every value is untrusted and rendered as text.
 
 import { allSteps, type Reading, type Definition } from "./definition"
-import { appOf, type ExtensionCard } from "../extensions/client"
+import { appOf, type ShownExtension } from "../extensions/client"
 import { armsOf } from "./workflow-graph"
 import { textCall, type TextCall } from "./workflow-tool-text"
 
@@ -106,9 +106,9 @@ export type ProposedChange = {
   version: number
   base_version?: number
   proposed_hash: string
-  /** Absent when the card does not say it in the expected shape: the page then says the rights are unknown. */
+  /** Absent when the question does not say it in the expected shape: the page then says the rights are unknown. */
   rights_delta?: { added: string[]; removed: string[] }
-  /** The rights this change asks for that the owner had withdrawn, as they stood when the card was read. */
+  /** The rights this change asks for that the owner had withdrawn, as they stood when the question was read. */
   withdrawn_rights?: WithdrawnRight[]
   /** The other workflows in service this change affects, as they stand now; null when they could not be read. */
   affected_readers: string[] | null
@@ -142,7 +142,7 @@ export type TestCaseResult = {
   partial?: { step: string; reason: string }
 }
 export type TestReport = { ran_at: string; passed: number; failed: number; partial: number; cases: TestCaseResult[] }
-export type EngineCard = {
+export type RunQuestion = {
   id: string
   state: string
   answer?: string
@@ -577,7 +577,7 @@ function testReport(v: unknown): TestReport | undefined {
   return { ran_at: str(v.ran_at) ?? "", passed: v.passed, failed: v.failed, partial: v.partial, cases: v.cases.flatMap((c) => testCase(c) ?? []) }
 }
 
-/** A right the owner withdrew from a workflow and a pending card asks for again. */
+/** A right the owner withdrew from a workflow and a pending question asks for again. */
 export type WithdrawnRight = { kind: "tool" | "execute"; target: string; withdrawn_at: number }
 
 /** An entry this page cannot read is left out, so the approval naming the rest is refused by the server. */
@@ -602,9 +602,9 @@ export function proposedChange(v: unknown): ProposedChange | undefined {
   }
 }
 
-export function cardOf(v: unknown): EngineCard | null {
+export function runQuestionOf(v: unknown): RunQuestion | null {
   if (!isObject(v) || typeof v.id !== "string" || typeof v.state !== "string" || typeof v.expires_at !== "string") return null
-  const subject = isObject(v.subject) && typeof v.subject.kind === "string" ? (v.subject as EngineCard["subject"]) : { kind: "inconnu" }
+  const subject = isObject(v.subject) && typeof v.subject.kind === "string" ? (v.subject as RunQuestion["subject"]) : { kind: "inconnu" }
   return {
     id: v.id, state: v.state, subject, request: v.request, options: strings(v.options),
     binding: str(v.binding) ?? "", created_at: str(v.created_at) ?? "", expires_at: v.expires_at, display: displayOf(v.display),
@@ -629,8 +629,8 @@ export async function finishTask(task: EngineTask): Promise<void> {
   if (!response.ok) throw new EngineError(response.status, await problemCode(response))
 }
 
-/** One of the options a question's card offers, or `refuse`. */
-export type CardChoice = string
+/** One of the options a question's question offers, or `refuse`. */
+export type QuestionChoice = string
 
 /** What Bosco prepared and the owner settles. */
 export type ProposalItem = {
@@ -644,7 +644,7 @@ export type ProposalView = ProposalItem & {
   /** For a workflow or a source, what accepting would activate. */
   definition?: ProposedChange
   /** For an app, what accepting would put in service or take away. */
-  app?: ExtensionCard
+  app?: ShownExtension
 }
 
 /** The proposals waiting for the owner, oldest first. */
@@ -980,7 +980,7 @@ export function agentAsk(step: unknown): AgentAsk | null {
     maxOutputTokens: agent.max_output_tokens as number, timeoutS: agent.timeout_s as number }
 }
 
-/** One workflow `ask` step: the context expression shown to the owner and the options the card offers. */
+/** One workflow `ask` step: the context expression shown to the owner and the options the question offers. */
 /** One `seen` step: its workflow set, whether it checks or adds the key, and the key expression. */
 export type SeenStepSpec = { step: string; set: string; mode: "check" | "add"; key: string }
 const SEEN_SET = /^[a-z0-9_]{1,32}$/
@@ -1127,7 +1127,7 @@ export function decisions(definition: Definition | null): DecisionSpec[] | null 
 /** One event payload field of a source definition, in the result-shape formatter's words. */
 export type SourceField = { name: string; text: string; optional: boolean }
 
-/** A source definition as a change card shows it, parsed from the definition JSON. */
+/** A source definition as a change question shows it, parsed from the definition JSON. */
 export type SourceDefinition = {
   id: string
   description: string
@@ -1148,8 +1148,8 @@ function sourceOrigin(raw: string): string | null {
   return `https://${url.hostname}${url.port ? `:${url.port}` : ""}`
 }
 
-/** The source a change card would install, or null when its definition is outside the source shape. */
-export function sourceCard({ change, proposed }: Reading): SourceDefinition | null {
+/** The source a change question would install, or null when its definition is outside the source shape. */
+export function proposedSource({ change, proposed }: Reading): SourceDefinition | null {
   if (change.target_kind !== "source") return null
   const parsed = proposed?.root
   if (!parsed || parsed.kind !== "source" || typeof parsed.id !== "string" || !parsed.id.trim()) return null
@@ -1174,7 +1174,7 @@ export function sourceCard({ change, proposed }: Reading): SourceDefinition | nu
   }
 }
 
-/** The right one MCP call asks for, as the card's `rights_delta` writes it. */
+/** The right one MCP call asks for, as the question's `rights_delta` writes it. */
 export const mcpRight = (call: Pick<McpCall, "server" | "name">) => `mcp:${call.server}/${call.name}`
 
 /**
@@ -1184,7 +1184,7 @@ export const mcpRight = (call: Pick<McpCall, "server" | "name">) => `mcp:${call.
 export const activatable = (read: Reading) => {
   const definition = read.proposed
   if (!read.change.rights_delta) return false
-  if (read.change.target_kind === "source") return sourceCard(read) !== null
+  if (read.change.target_kind === "source") return proposedSource(read) !== null
   return read.change.target_kind === "workflow"
     && mcpCalls(definition) !== null && callableContract(definition) !== null && agentsReadable(definition) && decisions(definition) !== null && transformAsks(definition) !== null && askSteps(definition) !== null && taskWaits(definition) !== null && seenSteps(definition) !== null && clockAt(definition) !== null && cronSchedule(definition) !== null && ownerDoneBinding(definition) !== null
 }

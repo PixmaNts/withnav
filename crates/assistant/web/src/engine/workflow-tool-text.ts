@@ -36,7 +36,7 @@ export const callsNative = (step: ObjectValue | undefined) => typeof objectValue
 
 const NATIVE_RIGHT = /^native:(.+)$/
 
-/** The right a text call asks for, as the card's `rights_delta` writes it. */
+/** The right a text call asks for, as the proposal's `rights_delta` writes it. */
 export const textRight = (call: Pick<TextCall, "server" | "name">) => call.server === undefined ? `native:${call.name}` : `mcp:${call.server}/${call.name}`
 
 /** A withdrawable tool right in words: an extension’s action by name, `<server>/<tool>` as it is, `native:<tool>` as the native tool it names. */

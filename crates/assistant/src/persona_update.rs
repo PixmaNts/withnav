@@ -78,7 +78,7 @@ pub(crate) fn words(tool: &str) -> Option<&'static str> {
         "task_create" => "créer une tâche à votre demande",
         "workflows_read" => "lire les workflows",
         "runs_read" => "lire les exécutions des workflows",
-        "cards_read" => "lire les cartes",
+        "questions_read" => "lire les cartes",
         "workflow_propose" => "proposer un workflow",
         "workflow_test" => "essayer un workflow proposé",
         "workflow_start" => "lancer un workflow à la demande",

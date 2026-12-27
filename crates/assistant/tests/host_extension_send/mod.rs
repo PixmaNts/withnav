@@ -576,12 +576,12 @@ async fn a_file_or_too_much_never_leaves() {
     assert_eq!(s.received().await, []);
 }
 
-// Given the card of a version that sends, a trial of it and the box ticked on its button
-// When the card is read, the draft tried, and other addresses sent to
-// Then the card says each address, the trial sends nothing and tells what would have left, and the
+// Given the proposal of a version that sends, a trial of it and the box ticked on its button
+// When the proposal is read, the draft tried, and other addresses sent to
+// Then the proposal says each address, the trial sends nothing and tells what would have left, and the
 //   standing word covers that button, method and declared address alone
 #[tokio::test(flavor = "multi_thread")]
-async fn the_card_the_trial_and_the_standing_word_name_the_address() {
+async fn the_proposal_the_trial_and_the_standing_word_name_the_address() {
     let mut s = Sending::new().await;
     let detail = s.talk.bosco.get("/api/v1/extensions/notes").await;
     let abilities: Vec<&str> = detail["abilities"]

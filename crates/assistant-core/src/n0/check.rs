@@ -5,7 +5,7 @@
 //! the definition does not control: an unknown name or field raises at run time, a comparison
 //! between a string and a number raises or is always false, and reading a field that may be
 //! `None` raises as soon as it is compared or computed with. Refusing at validation turns those
-//! run-time failures into diagnostics the author fixes before any card.
+//! run-time failures into diagnostics the author fixes before any question.
 //!
 //! Guards: a read of a value that may be `None` is accepted only where a test has proven it is
 //! not: on the right of `and` after `x is not None`, on the right of `or` after `x is None`, and in

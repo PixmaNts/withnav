@@ -1,6 +1,6 @@
 //! What a permission request says on Telegram, for a persona's call and for an outside agent's:
 //! the whole call, stored secrets hidden, and the buttons. A call that cannot be read whole on the
-//! card can only be refused from here.
+//! question can only be refused from here.
 
 use std::path::{Path, PathBuf};
 
@@ -19,7 +19,7 @@ use crate::persona_host::PersonaHost;
 use crate::personas::Persona;
 
 /// A request as his phone shows it.
-pub(super) struct Card {
+pub(super) struct PhoneQuestion {
     /// The request's id, which the buttons carry.
     pub id: String,
     pub text: String,
@@ -31,8 +31,8 @@ pub(super) struct Card {
     always: bool,
 }
 
-impl Card {
-    /// The card's `sendMessage` body, its buttons carrying `<prefix><id>:<o|a|r>`.
+impl PhoneQuestion {
+    /// The question's `sendMessage` body, its buttons carrying `<prefix><id>:<o|a|r>`.
     pub(super) fn body(&self, prefix: &str, target: &Target) -> Value {
         let button = |text: &str, choice: &str| json!({"text": text, "callback_data": format!("{prefix}{}:{choice}", self.id)});
         let mut row = Vec::new();
@@ -223,13 +223,13 @@ pub(crate) fn shown_call(call: &Value) -> Shown {
     shown
 }
 
-/// The card of an agent's question, approving under the rules of a persona's: whole, unmasked
+/// The question of an agent's question, approving under the rules of a persona's: whole, unmasked
 /// and shown as it is.
-pub(super) fn agent_card(untold: &Untold, deadline: &str) -> Card {
+pub(super) fn agent_question(untold: &Untold, deadline: &str) -> PhoneQuestion {
     let ask: &AgentAsk = &untold.ask;
     let one_line = |text: &str| text.replace(['\n', '\t'], " ");
-    let mut card = Written::default();
-    card.push(
+    let mut question = Written::default();
+    question.push(
         &format!(
             "L’agent « {} » demande votre accord pour la tâche « {} ».",
             one_line(&ask.agent),
@@ -237,37 +237,37 @@ pub(super) fn agent_card(untold: &Untold, deadline: &str) -> Card {
         ),
         false,
     );
-    card.misleading = untold.misleading;
-    let head = units(&card.text);
+    question.misleading = untold.misleading;
+    let head = units(&question.text);
     for part in &ask.parts {
         // Already written out by `shown_call`.
-        card.block(&part.label, &part.text, false);
+        question.block(&part.label, &part.text, false);
     }
     if let Some(name) = &ask.allow_name {
-        card.line(
+        question.line(
             &format!("« Autoriser » choisit l’option que l’agent appelle « {name} »."),
             false,
         );
     }
-    card.line(
+    question.line(
         &format!("Sans réponse avant {deadline} : rien n’est accordé."),
         false,
     );
     let refusal = if let Some(why) = &ask.why_not {
         Some(format!("{why} : vous pouvez seulement refuser."))
     } else {
-        let why = if units(&card.text) > CHUNK {
+        let why = if units(&question.text) > CHUNK {
             Some("L’appel ne tient pas en entier dans un message")
         } else if untold.ask.masked {
             Some("L’appel contient un secret, masqué ici")
-        } else if card.misleading {
+        } else if question.misleading {
             Some("L’appel contient des caractères cachés ou trompeurs, écrits ici entre ⟨ ⟩")
         } else {
             None
         };
         why.map(page_only)
     };
-    finish(ask.id.clone(), card, head, refusal, false)
+    finish(ask.id.clone(), question, head, refusal, false)
 }
 
 fn page_only(why: &str) -> String {
@@ -276,9 +276,15 @@ fn page_only(why: &str) -> String {
     )
 }
 
-/// The card as written, cut to one message when it cannot approve, with why it cannot.
-fn finish(id: String, card: Written, head: usize, refusal: Option<String>, always: bool) -> Card {
-    let mut text = card.text;
+/// The question as written, cut to one message when it cannot approve, with why it cannot.
+fn finish(
+    id: String,
+    question: Written,
+    head: usize,
+    refusal: Option<String>,
+    always: bool,
+) -> PhoneQuestion {
+    let mut text = question.text;
     if let Some(refusal) = &refusal {
         // Room for the line that says why.
         let mut used = 0;
@@ -292,9 +298,9 @@ fn finish(id: String, card: Written, head: usize, refusal: Option<String>, alway
         text.push_str(&format!("\n\n{refusal}"));
     }
     let kept = units(&text);
-    Card {
+    PhoneQuestion {
         id,
-        blocks: card
+        blocks: question
             .blocks
             .into_iter()
             .filter(|(from, _)| *from < kept)
@@ -313,7 +319,7 @@ fn tool_words(tool: &str) -> String {
         .unwrap_or_else(|| format!("utiliser {}", display::tool_name(tool)))
 }
 
-/// A character the card would not show as it is: what is approved must be what is read.
+/// A character the question would not show as it is: what is approved must be what is read.
 fn misleads(c: char) -> bool {
     !matches!(c, '\n' | '\t')
         && (display::invisible(c) || display::visible(&c.to_string()) != c.to_string())
@@ -324,7 +330,7 @@ fn odd_space(c: char) -> bool {
     c.is_whitespace() && !matches!(c, ' ' | '\n' | '\t')
 }
 
-/// The card's words as they are written: Bosco's lines, and the call's own text in blocks that
+/// The question's words as they are written: Bosco's lines, and the call's own text in blocks that
 /// keep every space and line.
 #[derive(Default)]
 struct Written {
@@ -374,7 +380,7 @@ fn units(text: &str) -> usize {
     text.encode_utf16().count()
 }
 
-/// The harness's reason as the page's card says it (`permissionReasonFr` in `chat-words.ts`).
+/// The harness's reason as the page's question says it (`permissionReasonFr` in `chat-words.ts`).
 fn reason_words(reason: &str) -> String {
     if reason == "no permission rule covers this call" {
         return "Aucune règle ne dit si cet appel est permis : à vous de décider.".to_owned();
@@ -433,14 +439,14 @@ fn reached(path: &str, folder: &Path) -> Option<PathBuf> {
     floor::resolve_path(path, &cx)
 }
 
-/// The card of `ask`, stored secrets hidden. It approves only a call it holds whole and shows as
+/// The question of `ask`, stored secrets hidden. It approves only a call it holds whole and shows as
 /// it is, and offers Always only when it can say all that Always would allow.
-pub(super) fn permission_card(
+pub(super) fn permission_question(
     host: &PersonaHost,
     persona: &Persona,
     session: SessionId,
     ask: &PermissionAsk,
-) -> Card {
+) -> PhoneQuestion {
     let folder = host.workspace(persona);
     let secrets = host
         .service(persona)
@@ -456,12 +462,12 @@ pub(super) fn permission_card(
         shown
     };
     let name = host.roster().shown_name(persona.id());
-    let mut card = Written::default();
-    card.push(
+    let mut question = Written::default();
+    question.push(
         &format!("Le persona {name} demande à {}.", tool_words(&ask.tool)),
         false,
     );
-    let head = units(&card.text);
+    let head = units(&question.text);
     // Shortened by the harness, the arguments are no JSON any more, and half a stored secret
     // would pass the redaction: nothing of such a call is written.
     let parsed = serde_json::from_str::<Value>(&ask.arguments).ok();
@@ -497,39 +503,39 @@ pub(super) fn permission_card(
             if matches!(ask.tool.as_str(), "write" | "edit")
                 && let Some(Value::String(path)) = object.get("path")
             {
-                card.path("Chemin", path);
+                question.path("Chemin", path);
                 object.remove("path");
             }
             for (field, label) in texts {
                 if let Some(Value::String(text)) = object.get(*field) {
-                    card.block(label, text, command);
+                    question.block(label, text, command);
                     object.remove(*field);
                 }
             }
         }
         if !arguments.as_object().is_some_and(serde_json::Map::is_empty) {
             let json = serde_json::to_string_pretty(&arguments).unwrap_or_default();
-            card.block("Arguments", &json, true);
+            question.block("Arguments", &json, true);
         }
         match target {
             Some((asked, Some(target))) => {
                 let root = folder.canonicalize().unwrap_or_else(|_| folder.clone());
                 if target != root.join(&asked) {
-                    card.path("Fichier visé", &hide(&target.to_string_lossy()));
+                    question.path("Fichier visé", &hide(&target.to_string_lossy()));
                 }
                 if !confinement::confined(&target, &root) {
-                    card.text.push_str("\n⚠️ Hors du dossier du persona.");
+                    question.text.push_str("\n⚠️ Hors du dossier du persona.");
                 }
             }
             Some((_, None)) => unresolved = true,
             None => {}
         }
         if command {
-            card.path("Dossier", &hide(&folder.to_string_lossy()));
+            question.path("Dossier", &hide(&folder.to_string_lossy()));
         }
     }
     if !ask.reason.is_empty() {
-        card.line(&hide(&reason_words(&ask.reason)), false);
+        question.line(&hide(&reason_words(&ask.reason)), false);
     }
     let mut always = false;
     if let Some(label) = &ask.always_label
@@ -540,23 +546,23 @@ pub(super) fn permission_card(
             &hide(&folder.to_string_lossy()),
         )
     {
-        card.line(&said, true);
+        question.line(&said, true);
         always = true;
     }
-    let why = if cut || units(&card.text) > CHUNK {
+    let why = if cut || units(&question.text) > CHUNK {
         Some("L’appel ne tient pas en entier dans un message")
     } else if unresolved {
         Some("Le fichier que vise cet appel ne peut pas être établi")
     } else if masked.get() {
         Some("L’appel contient un secret enregistré, masqué ici")
-    } else if card.misleading {
+    } else if question.misleading {
         Some("L’appel contient des caractères cachés ou trompeurs, écrits ici entre ⟨ ⟩")
     } else {
         None
     };
     finish(
         ask.request_id.clone(),
-        card,
+        question,
         head,
         why.map(page_only),
         always,

@@ -273,7 +273,7 @@ async fn a_write_is_kept_once_across_a_stop() {
 // Given a workflow that writes in an extension
 // When a version that asks another input takes over, then one without the tool, then the
 //   extension is removed, and at last a version that fits comes back
-// Then the card of each change names the workflow it would break, the workflow says why it does
+// Then the proposal of each change names the workflow it would break, the workflow says why it does
 //   not run and writes nothing, and it works again once the tool fits again
 #[tokio::test(flavor = "multi_thread")]
 async fn a_workflow_is_not_run_blindly_against_another_version() {
@@ -284,8 +284,8 @@ async fn a_workflow_is_not_run_blindly_against_another_version() {
         "input = { title = \"string\", day = \"date\" }\nlabels = { title = \"Titre\", day = \"Jour\" }",
     );
     let program = PROGRAM.replace("def add(title):", "def add(title, day):");
-    let card = s.change_extension(&other, &program).await;
-    let first = abilities(&card).first().cloned().unwrap_or_default();
+    let proposal = s.change_extension(&other, &program).await;
+    let first = abilities(&proposal).first().cloned().unwrap_or_default();
     assert_eq!(
         first,
         "Le workflow « veille » ne fonctionnera plus tant qu’il n’aura pas été revu. L’action « add » de l’extension « Étagère » demande maintenant « day »."
@@ -537,7 +537,7 @@ async fn each_item_of_a_list_is_kept_once_by_runs_at_once() {
 
 // Given a workflow that writes a text in an extension
 // When a version takes over where the same input takes a number
-// Then the card warns of it, and the run says in French that the action no longer takes what it
+// Then the proposal warns of it, and the run says in French that the action no longer takes what it
 //   gives, without counting against the workflow
 #[tokio::test(flavor = "multi_thread")]
 async fn an_input_that_changes_its_type_is_said_too() {
@@ -547,11 +547,11 @@ async fn an_input_that_changes_its_type_is_said_too() {
         "input = { title = \"string\" }",
         "input = { title = \"integer\" }",
     );
-    let card = s.change_extension(&other, PROGRAM).await;
+    let proposal = s.change_extension(&other, PROGRAM).await;
     let changed =
         "L’action « add » de l’extension « Étagère » change ce qu’elle attend pour « title ».";
     assert_eq!(
-        abilities(&card)[0],
+        abilities(&proposal)[0],
         format!(
             "Le workflow « veille » ne fonctionnera plus tant qu’il n’aura pas été revu. {changed}"
         )
@@ -657,7 +657,7 @@ async fn a_write_by_a_workflow_sends_nothing_by_itself() {
 
 // Given a workflow that gives a text to an input
 // When a version makes that input optional, where an empty text means nothing was given
-// Then the card warns of it and the run does not make the call
+// Then the proposal warns of it and the run does not make the call
 #[tokio::test(flavor = "multi_thread")]
 async fn an_input_that_becomes_optional_is_said_too() {
     let mut s = Shelf::new().await;
@@ -666,10 +666,10 @@ async fn an_input_that_becomes_optional_is_said_too() {
         "input = { title = \"string\" }",
         "input = { title = \"string?\" }",
     );
-    let card = s.change_extension(&other, PROGRAM).await;
+    let proposal = s.change_extension(&other, PROGRAM).await;
     let changed =
         "L’action « add » de l’extension « Étagère » change ce qu’elle attend pour « title ».";
-    assert!(abilities(&card)[0].ends_with(changed), "{card}");
+    assert!(abilities(&proposal)[0].ends_with(changed), "{proposal}");
     let run = s.run("veille", "n1").await;
     assert_eq!(run["failure_cause"], changed);
     assert_eq!(s.titles().await, [""; 0]);

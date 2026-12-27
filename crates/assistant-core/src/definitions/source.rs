@@ -20,7 +20,7 @@ pub const KIND: &str = "source";
 pub const MAX_SOURCE_URL: usize = 2048;
 
 /// Why a source fetch URL is refused. The scheme, userinfo and fragment keep their own refusals
-/// so a card can name the faulting part; every other malformation is an invalid URL.
+/// so a question can name the faulting part; every other malformation is an invalid URL.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum UrlProblem {
     NotHttps,

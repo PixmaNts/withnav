@@ -9,7 +9,7 @@ import { previewReplacement, type AdminState, type ReplacementDone, type Replace
 import { Banner, SELECT } from "./parts"
 import { API_LABEL, describe, roleLabel } from "./shared"
 
-/** The pending approval cards (a workflow proposal waits there) are decided from « Aujourd’hui », where every card is. */
+/** The pending approval proposals (a workflow proposal waits there) are decided from « Aujourd’hui », where every card is. */
 const PROPOSALS_HREF = "#aujourdhui"
 
 type Phase = "preview" | "apply" | "undo"

@@ -1,4 +1,4 @@
-//! What a version may not be, found by its checks before any card: a program that outlives its own
+//! What a version may not be, found by its checks before any proposal: a program that outlives its own
 //! transaction, a clock Bosco does not give, a test that is not one, a button that pretends.
 
 use super::*;

@@ -29,11 +29,11 @@ async fn bounded_note_loop_creates_one_task_per_item() {
         .propose_workflow(serde_json::to_vec(&workflow()).unwrap())
         .await
         .unwrap();
-    let Proposal::Proposed { proposal: card, .. } = proposal else {
+    let Proposal::Proposed { proposal, .. } = proposal else {
         panic!("{proposal:?}")
     };
     engine
-        .accept_definition(&card, Vec::new())
+        .accept_definition(&proposal, Vec::new())
         .await
         .unwrap()
         .unwrap();
@@ -222,11 +222,11 @@ async fn loop_approval_sentence_names_bound_and_body() {
         .propose_workflow(serde_json::to_vec(&workflow()).unwrap())
         .await
         .unwrap();
-    let Proposal::Proposed { proposal: card, .. } = proposal else {
+    let Proposal::Proposed { proposal, .. } = proposal else {
         panic!("{proposal:?}")
     };
     let sentence = &engine
-        .proposed_definition(&card)
+        .proposed_definition(&proposal)
         .unwrap()
         .unwrap()
         .change
@@ -974,11 +974,11 @@ fn step_task(engine: &Engine, run_id: &str, node: &str, iteration: i64) -> TaskI
 }
 
 // Given an approved workflow whose loop body asks the owner on every item
-// When a note with three items runs and the owner answers each card in turn
-// Then the run waits on one pending card per iteration, answering resumes it to the next
-//   iteration's card, and the three tasks match the answers given
+// When a note with three items runs and the owner answers each question in turn
+// Then the run waits on one pending question per iteration, answering resumes it to the next
+//   iteration's question, and the three tasks match the answers given
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_ask_in_a_loop_body_waits_on_each_iteration_card_in_order() {
+async fn an_ask_in_a_loop_body_waits_on_each_iteration_question_in_order() {
     let (_dir, _clock, engine) = fresh();
     let id = super::ask::approved(
         &engine,
@@ -997,39 +997,39 @@ async fn an_ask_in_a_loop_body_waits_on_each_iteration_card_in_order() {
             .unwrap(),
     );
     assert_eq!(run.state.as_deref(), Some("waiting"));
-    let card = super::ask::pending_card(&engine, &run.run_id).await;
+    let question = super::ask::pending_question(&engine, &run.run_id).await;
     assert_eq!(
-        card.subject,
-        assistant_api::web::CardSubject::Step {
+        question.subject,
+        assistant_api::web::RunQuestionSubject::Step {
             run_id: run.run_id.clone(),
             node_id: "which".into(),
             iteration: 0,
         }
     );
-    assert_eq!(card.request["context"], "one");
-    assert_eq!(super::ask::step_cards(&engine), 1);
+    assert_eq!(question.request["context"], "one");
+    assert_eq!(super::ask::step_questions(&engine), 1);
 
     for (iteration, option, expected_node, expected_title) in [
         (0, "keep", "kept", "one"),
         (1, "drop", "dropped", "two"),
         (2, "keep", "kept", "three"),
     ] {
-        let card = super::ask::pending_card(&engine, &run.run_id).await;
+        let question = super::ask::pending_question(&engine, &run.run_id).await;
         assert_eq!(
-            card.subject,
-            assistant_api::web::CardSubject::Step {
+            question.subject,
+            assistant_api::web::RunQuestionSubject::Step {
                 run_id: run.run_id.clone(),
                 node_id: "which".into(),
                 iteration: iteration as u64,
             }
         );
-        assert_eq!(card.request["context"], expected_title);
+        assert_eq!(question.request["context"], expected_title);
         let answered = engine
-            .answer_card(&card.id, &card.binding, option, Client::Web)
+            .answer_run_question(&question.id, &question.binding, option, Client::Web)
             .await
             .unwrap();
         assert!(
-            matches!(answered, crate::CardAnswered::Answered(_)),
+            matches!(answered, crate::QuestionAnswered::Answered(_)),
             "{answered:?}"
         );
         let finished = engine.drain_runs().await.unwrap();
@@ -1037,7 +1037,7 @@ async fn an_ask_in_a_loop_body_waits_on_each_iteration_card_in_order() {
         let task = step_task(&engine, &run.run_id, expected_node, iteration);
         assert_eq!(task.title, expected_title);
         assert_eq!(
-            super::ask::step_cards(&engine),
+            super::ask::step_questions(&engine),
             (iteration as usize + 2).min(3)
         );
         if iteration < 2 {
@@ -1054,13 +1054,13 @@ async fn an_ask_in_a_loop_body_waits_on_each_iteration_card_in_order() {
     assert_eq!(step_task(&engine, &run.run_id, "kept", 2).category, "keep");
 }
 
-// Given a loop body asking on every item, a run waiting on iteration 1's card and the engine
+// Given a loop body asking on every item, a run waiting on iteration 1's question and the engine
 //   closed and reopened on the same file
-// When the card is read and answered after the reopen
-// Then the same card is the only pending one, no iteration 0 step ran again, and answering it
+// When the question is read and answered after the reopen
+// Then the same question is the only pending one, no iteration 0 step ran again, and answering it
 //   continues at iteration 1
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_loop_ask_waiting_on_an_iteration_card_survives_a_reopen() {
+async fn a_loop_ask_waiting_on_an_iteration_question_survives_a_reopen() {
     let (dir, clock, engine) = fresh();
     let id = super::ask::approved(
         &engine,
@@ -1078,16 +1078,16 @@ async fn a_loop_ask_waiting_on_an_iteration_card_survives_a_reopen() {
             .await
             .unwrap(),
     );
-    let card0 = super::ask::pending_card(&engine, &run.run_id).await;
+    let question0 = super::ask::pending_question(&engine, &run.run_id).await;
     engine
-        .answer_card(&card0.id, &card0.binding, "keep", Client::Web)
+        .answer_run_question(&question0.id, &question0.binding, "keep", Client::Web)
         .await
         .unwrap();
     assert_eq!(engine.drain_runs().await.unwrap(), 0);
-    let card1 = super::ask::pending_card(&engine, &run.run_id).await;
+    let question1 = super::ask::pending_question(&engine, &run.run_id).await;
     assert_eq!(
-        card1.subject,
-        assistant_api::web::CardSubject::Step {
+        question1.subject,
+        assistant_api::web::RunQuestionSubject::Step {
             run_id: run.run_id.clone(),
             node_id: "which".into(),
             iteration: 1,
@@ -1097,22 +1097,22 @@ async fn a_loop_ask_waiting_on_an_iteration_card_survives_a_reopen() {
     engine.close();
 
     let engine = super::open(&dir.path().join("engine.db"), &clock);
-    let same = super::ask::pending_card(&engine, &run.run_id).await;
-    assert_eq!(same.id, card1.id);
-    assert_eq!(same.subject, card1.subject);
-    assert_eq!(super::ask::step_cards(&engine), 2);
+    let same = super::ask::pending_question(&engine, &run.run_id).await;
+    assert_eq!(same.id, question1.id);
+    assert_eq!(same.subject, question1.subject);
+    assert_eq!(super::ask::step_questions(&engine), 2);
     assert_eq!(engine.tasks(&TaskQuery::default()).unwrap().items.len(), 1);
     assert_eq!(step_task(&engine, &run.run_id, "kept", 0).title, "one");
 
     engine
-        .answer_card(&same.id, &same.binding, "drop", Client::Web)
+        .answer_run_question(&same.id, &same.binding, "drop", Client::Web)
         .await
         .unwrap();
     assert_eq!(engine.drain_runs().await.unwrap(), 0);
-    let card2 = super::ask::pending_card(&engine, &run.run_id).await;
+    let question2 = super::ask::pending_question(&engine, &run.run_id).await;
     assert_eq!(
-        card2.subject,
-        assistant_api::web::CardSubject::Step {
+        question2.subject,
+        assistant_api::web::RunQuestionSubject::Step {
             run_id: run.run_id.clone(),
             node_id: "which".into(),
             iteration: 2,
@@ -1120,7 +1120,7 @@ async fn a_loop_ask_waiting_on_an_iteration_card_survives_a_reopen() {
     );
     assert_eq!(step_task(&engine, &run.run_id, "dropped", 1).title, "two");
     engine
-        .answer_card(&card2.id, &card2.binding, "keep", Client::Web)
+        .answer_run_question(&question2.id, &question2.binding, "keep", Client::Web)
         .await
         .unwrap();
     assert_eq!(engine.drain_runs().await.unwrap(), 1);
@@ -1128,12 +1128,12 @@ async fn a_loop_ask_waiting_on_an_iteration_card_survives_a_reopen() {
     assert_eq!(engine.tasks(&TaskQuery::default()).unwrap().items.len(), 3);
 }
 
-// Given a run waiting on iteration 1's card after iteration 0's card was answered
-// When an answer is submitted again with iteration 0's card id and binding
-// Then it is refused as already answered, iteration 1's card is still the only pending one, and
+// Given a run waiting on iteration 1's question after iteration 0's question was answered
+// When an answer is submitted again with iteration 0's question id and binding
+// Then it is refused as already answered, iteration 1's question is still the only pending one, and
 //   its own answer continues the loop
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_answer_to_an_older_card_never_answers_the_next_iteration() {
+async fn an_answer_to_an_older_question_never_answers_the_next_iteration() {
     let (_dir, _clock, engine) = fresh();
     let id = super::ask::approved(
         &engine,
@@ -1151,47 +1151,47 @@ async fn an_answer_to_an_older_card_never_answers_the_next_iteration() {
             .await
             .unwrap(),
     );
-    let card0 = super::ask::pending_card(&engine, &run.run_id).await;
+    let question0 = super::ask::pending_question(&engine, &run.run_id).await;
     engine
-        .answer_card(&card0.id, &card0.binding, "keep", Client::Web)
+        .answer_run_question(&question0.id, &question0.binding, "keep", Client::Web)
         .await
         .unwrap();
     assert_eq!(engine.drain_runs().await.unwrap(), 0);
-    let card1 = super::ask::pending_card(&engine, &run.run_id).await;
+    let question1 = super::ask::pending_question(&engine, &run.run_id).await;
     assert_eq!(
-        card1.subject,
-        assistant_api::web::CardSubject::Step {
+        question1.subject,
+        assistant_api::web::RunQuestionSubject::Step {
             run_id: run.run_id.clone(),
             node_id: "which".into(),
             iteration: 1,
         }
     );
     let stale = engine
-        .answer_card(&card0.id, &card0.binding, "drop", Client::Web)
+        .answer_run_question(&question0.id, &question0.binding, "drop", Client::Web)
         .await
         .unwrap();
     assert!(
-        matches!(stale, crate::CardAnswered::NotPending(_)),
+        matches!(stale, crate::QuestionAnswered::NotPending(_)),
         "{stale:?}"
     );
-    let still = super::ask::pending_card(&engine, &run.run_id).await;
-    assert_eq!(still.id, card1.id);
-    assert_eq!(still.subject, card1.subject);
-    assert_eq!(super::ask::step_cards(&engine), 2);
+    let still = super::ask::pending_question(&engine, &run.run_id).await;
+    assert_eq!(still.id, question1.id);
+    assert_eq!(still.subject, question1.subject);
+    assert_eq!(super::ask::step_questions(&engine), 2);
     assert_eq!(engine.tasks(&TaskQuery::default()).unwrap().items.len(), 1);
     assert_eq!(engine.drain_runs().await.unwrap(), 0);
-    let still = super::ask::pending_card(&engine, &run.run_id).await;
-    assert_eq!(still.id, card1.id);
+    let still = super::ask::pending_question(&engine, &run.run_id).await;
+    assert_eq!(still.id, question1.id);
     assert_eq!(super::ask::run_state(&engine, &run.run_id), "waiting");
 
     engine
-        .answer_card(&card1.id, &card1.binding, "drop", Client::Web)
+        .answer_run_question(&question1.id, &question1.binding, "drop", Client::Web)
         .await
         .unwrap();
     assert_eq!(engine.drain_runs().await.unwrap(), 0);
-    let card2 = super::ask::pending_card(&engine, &run.run_id).await;
+    let question2 = super::ask::pending_question(&engine, &run.run_id).await;
     engine
-        .answer_card(&card2.id, &card2.binding, "keep", Client::Web)
+        .answer_run_question(&question2.id, &question2.binding, "keep", Client::Web)
         .await
         .unwrap();
     assert_eq!(engine.drain_runs().await.unwrap(), 1);
@@ -1202,11 +1202,11 @@ async fn an_answer_to_an_older_card_never_answers_the_next_iteration() {
     assert_eq!(engine.tasks(&TaskQuery::default()).unwrap().items.len(), 3);
 }
 
-// Given a run waiting on iteration 1's card of a loop over three items
-// When iteration 1's card is refused
-// Then its item takes the `on_refused` branch alone and the loop goes on to iteration 2's card
+// Given a run waiting on iteration 1's question of a loop over three items
+// When iteration 1's question is refused
+// Then its item takes the `on_refused` branch alone and the loop goes on to iteration 2's question
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn refusing_a_loop_iterations_card_takes_on_refused_and_continues_the_loop() {
+async fn refusing_a_loop_iterations_question_takes_on_refused_and_continues_the_loop() {
     let (_dir, _clock, engine) = fresh();
     let id = super::ask::approved(
         &engine,
@@ -1224,26 +1224,26 @@ async fn refusing_a_loop_iterations_card_takes_on_refused_and_continues_the_loop
             .await
             .unwrap(),
     );
-    let card0 = super::ask::pending_card(&engine, &run.run_id).await;
+    let question0 = super::ask::pending_question(&engine, &run.run_id).await;
     engine
-        .answer_card(&card0.id, &card0.binding, "keep", Client::Web)
+        .answer_run_question(&question0.id, &question0.binding, "keep", Client::Web)
         .await
         .unwrap();
     assert_eq!(engine.drain_runs().await.unwrap(), 0);
-    let card1 = super::ask::pending_card(&engine, &run.run_id).await;
+    let question1 = super::ask::pending_question(&engine, &run.run_id).await;
     let refused = engine
-        .answer_card(&card1.id, &card1.binding, "refuse", Client::Web)
+        .answer_run_question(&question1.id, &question1.binding, "refuse", Client::Web)
         .await
         .unwrap();
     assert!(
-        matches!(refused, crate::CardAnswered::Answered(_)),
+        matches!(refused, crate::QuestionAnswered::Answered(_)),
         "{refused:?}"
     );
     assert_eq!(engine.drain_runs().await.unwrap(), 0);
-    let card2 = super::ask::pending_card(&engine, &run.run_id).await;
+    let question2 = super::ask::pending_question(&engine, &run.run_id).await;
     assert_eq!(
-        card2.subject,
-        assistant_api::web::CardSubject::Step {
+        question2.subject,
+        assistant_api::web::RunQuestionSubject::Step {
             run_id: run.run_id.clone(),
             node_id: "which".into(),
             iteration: 2,
@@ -1253,7 +1253,7 @@ async fn refusing_a_loop_iterations_card_takes_on_refused_and_continues_the_loop
     assert_eq!(step_task(&engine, &run.run_id, "kept", 0).title, "one");
     assert_eq!(step_task(&engine, &run.run_id, "refused", 1).title, "two");
     engine
-        .answer_card(&card2.id, &card2.binding, "keep", Client::Web)
+        .answer_run_question(&question2.id, &question2.binding, "keep", Client::Web)
         .await
         .unwrap();
     assert_eq!(engine.drain_runs().await.unwrap(), 1);
@@ -1262,11 +1262,11 @@ async fn refusing_a_loop_iterations_card_takes_on_refused_and_continues_the_loop
     assert_eq!(step_task(&engine, &run.run_id, "kept", 2).title, "three");
 }
 
-// Given a run waiting on iteration 1's card of a loop over three items
-// When iteration 1's card expires on the controlled clock and the engine drains
-// Then its item takes the `on_refused` branch alone and the loop goes on to iteration 2's card
+// Given a run waiting on iteration 1's question of a loop over three items
+// When iteration 1's question expires on the controlled clock and the engine drains
+// Then its item takes the `on_refused` branch alone and the loop goes on to iteration 2's question
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_expired_loop_iterations_card_takes_on_refused_and_continues_the_loop() {
+async fn an_expired_loop_iterations_question_takes_on_refused_and_continues_the_loop() {
     let (_dir, clock, engine) = fresh();
     let id = super::ask::approved(
         &engine,
@@ -1284,21 +1284,24 @@ async fn an_expired_loop_iterations_card_takes_on_refused_and_continues_the_loop
             .await
             .unwrap(),
     );
-    let card0 = super::ask::pending_card(&engine, &run.run_id).await;
+    let question0 = super::ask::pending_question(&engine, &run.run_id).await;
     engine
-        .answer_card(&card0.id, &card0.binding, "keep", Client::Web)
+        .answer_run_question(&question0.id, &question0.binding, "keep", Client::Web)
         .await
         .unwrap();
     assert_eq!(engine.drain_runs().await.unwrap(), 0);
-    let card1 = super::ask::pending_card(&engine, &run.run_id).await;
-    clock.advance(crate::cards::CARD_LIFETIME + Duration::from_secs(1));
+    let question1 = super::ask::pending_question(&engine, &run.run_id).await;
+    clock.advance(crate::run_questions::QUESTION_LIFETIME + Duration::from_secs(1));
     assert_eq!(engine.drain_runs().await.unwrap(), 0);
-    assert_eq!(engine.card(&card1.id).unwrap().unwrap().state, "expired");
-    let card2 = super::ask::pending_card(&engine, &run.run_id).await;
-    assert_ne!(card2.id, card1.id);
     assert_eq!(
-        card2.subject,
-        assistant_api::web::CardSubject::Step {
+        engine.run_question(&question1.id).unwrap().unwrap().state,
+        "expired"
+    );
+    let question2 = super::ask::pending_question(&engine, &run.run_id).await;
+    assert_ne!(question2.id, question1.id);
+    assert_eq!(
+        question2.subject,
+        assistant_api::web::RunQuestionSubject::Step {
             run_id: run.run_id.clone(),
             node_id: "which".into(),
             iteration: 2,
@@ -1308,7 +1311,7 @@ async fn an_expired_loop_iterations_card_takes_on_refused_and_continues_the_loop
     assert_eq!(step_task(&engine, &run.run_id, "kept", 0).title, "one");
     assert_eq!(step_task(&engine, &run.run_id, "refused", 1).title, "two");
     engine
-        .answer_card(&card2.id, &card2.binding, "keep", Client::Web)
+        .answer_run_question(&question2.id, &question2.binding, "keep", Client::Web)
         .await
         .unwrap();
     assert_eq!(engine.drain_runs().await.unwrap(), 1);
@@ -1319,7 +1322,7 @@ async fn an_expired_loop_iterations_card_takes_on_refused_and_continues_the_loop
 
 // Given a loop body whose `ask` sits in an `if` branch reached only when the item says `ask`
 // When a run sends mixed items and another run sends none matching
-// Then only the matching item's iteration asks (one card for iteration 1) and creates its task,
+// Then only the matching item's iteration asks (one question for iteration 1) and creates its task,
 //   and the second run finishes without asking
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_ask_inside_an_if_branch_of_a_loop_body_is_reached_only_for_matching_items() {
@@ -1341,19 +1344,19 @@ async fn an_ask_inside_an_if_branch_of_a_loop_body_is_reached_only_for_matching_
             .unwrap(),
     );
     assert_eq!(run.state.as_deref(), Some("waiting"));
-    let card = super::ask::pending_card(&engine, &run.run_id).await;
-    assert_eq!(card.request["context"], "ask");
+    let question = super::ask::pending_question(&engine, &run.run_id).await;
+    assert_eq!(question.request["context"], "ask");
     assert_eq!(
-        card.subject,
-        assistant_api::web::CardSubject::Step {
+        question.subject,
+        assistant_api::web::RunQuestionSubject::Step {
             run_id: run.run_id.clone(),
             node_id: "which".into(),
             iteration: 1,
         }
     );
-    assert_eq!(super::ask::step_cards(&engine), 1);
+    assert_eq!(super::ask::step_questions(&engine), 1);
     engine
-        .answer_card(&card.id, &card.binding, "keep", Client::Web)
+        .answer_run_question(&question.id, &question.binding, "keep", Client::Web)
         .await
         .unwrap();
     assert_eq!(engine.drain_runs().await.unwrap(), 1);
@@ -1373,6 +1376,6 @@ async fn an_ask_inside_an_if_branch_of_a_loop_body_is_reached_only_for_matching_
             .unwrap(),
     );
     assert_eq!(quiet.state.as_deref(), Some("succeeded"));
-    assert_eq!(super::ask::step_cards(&engine), 1);
+    assert_eq!(super::ask::step_questions(&engine), 1);
     assert_eq!(engine.tasks(&TaskQuery::default()).unwrap().items.len(), 1);
 }

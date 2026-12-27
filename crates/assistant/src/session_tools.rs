@@ -67,7 +67,7 @@ impl SessionTools {
             .engine_tools
             .granted(session)
             .contains(&crate::engine_tools::WORKFLOW_PROPOSE);
-        // Where the owner is not, nobody answers a card nor a question.
+        // Where the owner is not, nobody answers a question nor a question.
         if owner && let Some(core) = host.get().and_then(std::sync::Weak::upgrade) {
             let conversation = session.id.to_string();
             crate::extensions::install(&core.extensions, &conversation, actor);

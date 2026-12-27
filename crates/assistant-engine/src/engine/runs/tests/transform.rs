@@ -120,7 +120,7 @@ async fn a_transform_step_needs_an_available_worker_and_a_valid_scope() {
     );
 
     let transforms = runner(&engine);
-    let Proposal::Proposed { proposal: card, .. } = engine
+    let Proposal::Proposed { proposal, .. } = engine
         .propose_workflow(serde_json::to_vec(&transform_workflow()).unwrap())
         .await
         .unwrap()
@@ -129,7 +129,7 @@ async fn a_transform_step_needs_an_available_worker_and_a_valid_scope() {
     };
     assert!(
         engine
-            .proposed_definition(&card)
+            .proposed_definition(&proposal)
             .unwrap()
             .unwrap()
             .change

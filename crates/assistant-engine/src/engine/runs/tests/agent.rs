@@ -263,11 +263,11 @@ async fn bounded_agent_returns_typed_result() {
         .propose_workflow(workflow.to_string().into_bytes())
         .await
         .unwrap();
-    let Proposal::Proposed { proposal: card, .. } = proposal else {
+    let Proposal::Proposed { proposal, .. } = proposal else {
         panic!("the typed workflow was refused: {proposal:?}");
     };
     engine
-        .accept_definition(&card, Vec::new())
+        .accept_definition(&proposal, Vec::new())
         .await
         .unwrap()
         .unwrap();
@@ -462,22 +462,26 @@ async fn bounded_agent_finishes_when_dispatch_is_cancelled_or_revoked() {
 }
 
 // Given Budget served by the host, and the classification workflow proposed
-// When the card is read and approved, then an urgent and an ordinary note are sent
-// Then the card names the persona, the goal and the limits and asks for no right; each note is
+// When the proposal is read and approved, then an urgent and an ordinary note are sent
+// Then the proposal names the persona, the goal and the limits and asks for no right; each note is
 //   one turn of Budget with the goal, the note's text alone as data and the step's limits; the
 //   answer picks the branch and is written out
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_answer_picks_the_branch_and_the_output() {
     let (_dir, _clock, engine) = fresh();
     let agents = with_agents(&engine);
-    let Proposal::Proposed { proposal: card, .. } = engine
+    let Proposal::Proposed { proposal, .. } = engine
         .propose_workflow(serde_json::to_vec(&classify_workflow("tri")).unwrap())
         .await
         .unwrap()
     else {
         panic!("the agent workflow is refused");
     };
-    let change = engine.proposed_definition(&card).unwrap().unwrap().change;
+    let change = engine
+        .proposed_definition(&proposal)
+        .unwrap()
+        .unwrap()
+        .change;
     assert_eq!(change.rights_delta, json!({"added": [], "removed": []}));
     assert!(
         change
@@ -487,7 +491,7 @@ async fn an_agent_answer_picks_the_branch_and_the_output() {
         change.sentence
     );
     engine
-        .accept_definition(&card, Vec::new())
+        .accept_definition(&proposal, Vec::new())
         .await
         .unwrap()
         .unwrap();
@@ -536,9 +540,9 @@ async fn an_agent_answer_picks_the_branch_and_the_output() {
 // Given a home whose host gives no personas, or serves another one, or a step outside the
 //   declared shape or bounds
 // When the workflow is proposed
-// Then it is refused before any card
+// Then it is refused before any proposal
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_agent_step_outside_its_contract_is_refused_before_any_card() {
+async fn an_agent_step_outside_its_contract_is_refused_before_any_proposal() {
     let (_dir, _clock, engine) = fresh();
     engine.install_owner_note().await.unwrap();
     let codes = |proposal: Proposal| match proposal {
@@ -602,7 +606,7 @@ async fn an_agent_step_outside_its_contract_is_refused_before_any_card() {
     extra["steps"][0]["agent"]["persona"] = json!("ops");
     assert!(propose(extra).await.contains(&"schema".to_owned()));
     assert_eq!(
-        text(&engine, "SELECT CAST(COUNT(*) AS TEXT) FROM card"),
+        text(&engine, "SELECT CAST(COUNT(*) AS TEXT) FROM run_question"),
         "0"
     );
 }

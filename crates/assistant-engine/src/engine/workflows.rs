@@ -507,7 +507,7 @@ fn webhook(definition: &Value) -> Option<(String, i64)> {
     assistant_core::definitions::validator::webhook_binding(definition)
 }
 
-/// How a webhook workflow starts, for its card and its graph: the source, its generation, that
+/// How a webhook workflow starts, for its question and its graph: the source, its generation, that
 /// it may start many times, and that the signal carries no data.
 fn webhook_trigger(source: &str, generation: i64) -> String {
     format!(
@@ -872,7 +872,7 @@ fn trigger(definition: &Value, subscriptions: &[KindRef]) -> String {
     }
 }
 
-/// When the definition starts and what it does, each as a sentence of its card.
+/// When the definition starts and what it does, each as a sentence of its question.
 pub(super) fn reading(definition: &Value, subscriptions: &[KindRef]) -> (String, String) {
     (
         display::visible(&trigger(definition, subscriptions)),

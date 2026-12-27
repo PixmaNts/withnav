@@ -2,9 +2,9 @@
 import { toolWords } from "./workflow-tool-text"
 import { cleanup, render, screen, within } from "@testing-library/react"
 import { afterEach, describe, expect, it } from "vitest"
-import { activatable, type EngineCard, type RunDetail, type WorkflowDetail } from "./api"
+import { activatable, type RunQuestion, type RunDetail, type WorkflowDetail } from "./api"
 import { readDefinitions } from "./definition"
-import { ProposedDefinition } from "./cards"
+import { ProposedDefinition } from "./proposed-definition"
 import { kindOf, nodeDescription, nodeRunStatus } from "./workflow-canvas"
 import { runTrace, type WorkflowGraph } from "./workflow-graph"
 import { textCall } from "./workflow-tool-text"
@@ -12,11 +12,11 @@ import type { Offered } from "./definition"
 
 const read = { id: "page", tool: { native: "read", arguments: { path: "'notes.md'" }, text: { max_bytes: 4000, too_long: "truncate" } } }
 const mcp = { id: "help", tool: { server: "docs", name: "get", arguments: {}, text: { max_bytes: 10, too_long: "refuse" } } }
-const cardOf = (added: string[]): EngineCard & Offered => {
+const runQuestionOf = (added: string[]): RunQuestion & Offered => {
   const delta = { added, removed: [] }
   const definition = { lang: 1, kind: "workflow", id: "lire", persona: "budget", steps: [{ id: "c", if: "True", then: [read], else: [mcp] }] }
   return {
-    id: "card", state: "pending", subject: { kind: "change" }, request: { rights_delta: delta }, options: ["approve"],
+    id: "proposal", state: "pending", subject: { kind: "change" }, request: { rights_delta: delta }, options: ["approve"],
     binding: "d".repeat(64), created_at: "2026-12-22T09:00:00Z", expires_at: "2099-12-22T09:00:00Z",
     change: { target_kind: "workflow", target_id: "lire", version: 1, proposed_hash: "c".repeat(64), rights_delta: delta, affected_readers: [], sentence: "…", definition: JSON.stringify(definition) },
   }
@@ -34,8 +34,8 @@ describe("a tool step that keeps a text", () => {
     ]) expect(textCall({ id: "x", tool })).toBeNull()
   })
 
-  it("is shown on the card with its exact tool, what it sends and what a longer text does", () => {
-    render(<ProposedDefinition offered={cardOf(["mcp:docs/get", "native:read"])} answer={async () => {}} />)
+  it("is shown on the proposal with its exact tool, what it sends and what a longer text does", () => {
+    render(<ProposedDefinition offered={runQuestionOf(["mcp:docs/get", "native:read"])} answer={async () => {}} />)
     const section = screen.getByRole("region", { name: "Textes lus par des outils" })
     expect([...section.querySelectorAll("[data-text-call]")].map((item) => item.getAttribute("data-text-call"))).toEqual(["native:read", "mcp:docs/get"])
     expect(section.textContent).toContain("read (outil natif, lecture seule)")
@@ -46,47 +46,47 @@ describe("a tool step that keeps a text", () => {
   })
 
   it("is approvable only when its text calls can be read", () => {
-    const card = cardOf(["mcp:docs/get", "native:read"])
-    expect(activatable(readDefinitions(card))).toBe(true)
-    card.change!.definition = card.change!.definition.replace('"truncate"', '"ask"')
-    expect(activatable(readDefinitions(card))).toBe(false)
+    const proposal = runQuestionOf(["mcp:docs/get", "native:read"])
+    expect(activatable(readDefinitions(proposal))).toBe(true)
+    proposal.change!.definition = proposal.change!.definition.replace('"truncate"', '"ask"')
+    expect(activatable(readDefinitions(proposal))).toBe(false)
   })
 
   it("offers Activer and names the persona, without an empty MCP list", () => {
-    render(<ProposedDefinition offered={cardOf(["mcp:docs/get", "native:read"])} answer={async () => {}} />)
+    render(<ProposedDefinition offered={runQuestionOf(["mcp:docs/get", "native:read"])} answer={async () => {}} />)
     expect(screen.getByRole("button", { name: "Activer lire version 1" })).toBeTruthy()
     expect(screen.queryByRole("region", { name: "Appels d’outils MCP demandés" })).toBeNull()
     expect(within(screen.getByRole("region", { name: "Textes lus par des outils" })).getByTitle("Budget")).toBeTruthy()
   })
 
   it("lists a native right a modification drops", () => {
-    const card = cardOf([])
-    const change = card.change!
+    const proposal = runQuestionOf([])
+    const change = proposal.change!
     change.base_version = 1
     change.base_definition = change.definition
     change.definition = JSON.stringify({ lang: 1, kind: "workflow", id: "lire", persona: "budget", steps: [] })
     change.rights_delta = { added: [], removed: ["mcp:docs/get", "native:read"] }
-    card.request = { rights_delta: change.rights_delta }
-    expect(activatable(readDefinitions(card))).toBe(true)
-    render(<ProposedDefinition offered={card} answer={async () => {}} />)
+    proposal.request = { rights_delta: change.rights_delta }
+    expect(activatable(readDefinitions(proposal))).toBe(true)
+    render(<ProposedDefinition offered={proposal} answer={async () => {}} />)
     expect(document.querySelector("[data-rights-removed]")?.textContent).toBe("Retire : docs/get, l’outil natif read")
   })
 
   it("says what fetch makes of an HTML page", () => {
-    const card = cardOf(["native:fetch"])
-    card.change!.definition = JSON.stringify({ persona: "budget", steps: [{ ...read, tool: { ...read.tool, native: "fetch", arguments: { url: "'https://example.org'" } } }] })
-    render(<ProposedDefinition offered={card} answer={async () => {}} />)
+    const proposal = runQuestionOf(["native:fetch"])
+    proposal.change!.definition = JSON.stringify({ persona: "budget", steps: [{ ...read, tool: { ...read.tool, native: "fetch", arguments: { url: "'https://example.org'" } } }] })
+    render(<ProposedDefinition offered={proposal} answer={async () => {}} />)
     expect(screen.getByRole("region", { name: "Textes lus par des outils" }).textContent).toContain("Une page HTML arrive en Markdown, ou en texte simple après une note")
   })
 
   it("says a local server needs a rule naming it, on a tool step and on an agent step", () => {
     const words = "Une adresse de votre réseau ou de cette machine n’est lue que si une règle écrite nomme exactement cet hôte"
-    const card = cardOf(["native:fetch"])
+    const proposal = runQuestionOf(["native:fetch"])
     const fetching = { ...read, tool: { ...read.tool, native: "fetch", arguments: { url: "'https://example.org'" } } }
     const agent = { id: "a", agent: { goal: "g", arguments: {}, tools: ["fetch"], max_turns: 2, max_output_tokens: 10, timeout_s: 5 } }
     for (const [steps, name] of [[[fetching], "Textes lus par des outils"], [[agent], "Questions posées au persona"]] as const) {
-      card.change!.definition = JSON.stringify({ persona: "budget", steps })
-      render(<ProposedDefinition offered={card} answer={async () => {}} />)
+      proposal.change!.definition = JSON.stringify({ persona: "budget", steps })
+      render(<ProposedDefinition offered={proposal} answer={async () => {}} />)
       expect(screen.getByRole("region", { name }).textContent).toContain(words)
       cleanup()
     }

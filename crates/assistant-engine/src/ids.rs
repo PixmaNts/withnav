@@ -5,7 +5,7 @@
 //! An identifier with a single writer that is looked up only through that writer stays with it:
 //! `cron::event_id` (built on [`cron_prefix`]), `notes::event_id`, the `persona-attempt:` incident
 //! (`store/kanban/delegation.rs`), the `home-restored:` and `home-restored-in-use:` incidents
-//! (`store/restored.rs`), and the request ids of cards (`ask:` in `workers/drive/waits.rs`;
+//! (`store/restored.rs`), and the request ids of questions (`ask:` in `workers/drive/waits.rs`;
 //! `<kind>:<id>:<version>` in `store/definitions` and `store/extensions.rs`).
 
 use std::collections::hash_map::RandomState;

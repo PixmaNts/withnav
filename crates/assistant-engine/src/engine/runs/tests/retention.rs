@@ -1,7 +1,7 @@
 //! The retention purge over runs real workflows made: what a reader sees afterwards, that an
 //! erased event is still a duplicate, and when the worker purges.
 
-use super::ask::{approved, pending_card};
+use super::ask::{approved, pending_question};
 use super::branch::{fresh, started};
 use super::callable::callable_definition;
 use super::*;
@@ -164,7 +164,7 @@ async fn an_erased_run_says_so_and_its_event_is_still_refused_as_a_duplicate() {
 }
 
 // Given a run waiting for the owner's answer to a question
-// When 40 days pass, the purge runs, and the question's card expires
+// When 40 days pass, the purge runs, and the question's question expires
 // Then the waiting run kept what it needs and finishes on its refusal branch
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_run_waiting_for_an_answer_survives_the_purge_and_finishes() {
@@ -185,7 +185,7 @@ async fn a_run_waiting_for_an_answer_survives_the_purge_and_finishes() {
             .await
             .unwrap(),
     );
-    pending_card(&engine, &run.run_id).await;
+    pending_question(&engine, &run.run_id).await;
     assert_eq!(engine.purge_finished_runs().await.unwrap(), 0);
     assert_eq!(days(&engine, &clock, 40).await, 0);
     engine.drain_runs().await.unwrap();

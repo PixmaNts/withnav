@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { ProposedApp } from "./card"
+import { ProposedApp } from "./proposed"
 import { appOf } from "./client"
 import { HELLO_MS, OwnPage, PING_MS, SILENT_MS } from "./page"
 

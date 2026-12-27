@@ -113,7 +113,7 @@ pub trait PersonaTools:
     /// is granted it now.
     fn describe(&self, persona: &str, server: &str, name: &str) -> Option<ToolDescription>;
 
-    /// Whether the tool is known to change nothing: what a card says of it otherwise is that it
+    /// Whether the tool is known to change nothing: what a question says of it otherwise is that it
     /// may act outside.
     fn only_reads(&self, _persona: &str, _server: &str, _name: &str) -> bool {
         false

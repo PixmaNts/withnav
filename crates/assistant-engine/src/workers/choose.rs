@@ -1,5 +1,5 @@
 //! The list an `ask` step has the owner pick from: computed from the run, checked whole, and frozen
-//! into the card with what is shown of each item.
+//! into the question with what is shown of each item.
 
 use assistant_core::display;
 use assistant_core::n0::eval;
@@ -15,7 +15,7 @@ const MAX_BYTES: usize = 64 * 1024;
 /// A test case named a number the computed list does not have.
 pub(crate) const UNLISTED: &str = "choose_fixture_unlisted";
 
-/// A list as frozen with its card: each item whole, what is shown of each, and whether some field
+/// A list as frozen with its question: each item whole, what is shown of each, and whether some field
 /// is shown nowhere.
 pub(super) struct Listed {
     pub items: Vec<Value>,
@@ -84,12 +84,12 @@ pub(super) fn listed(choose: &Value, env: &eval::Env) -> Result<Listed, FailureC
     if json!(items).to_string().len() > MAX_BYTES {
         return Err(FailureCode::ChooseTooLarge);
     }
-    // The bounds and the addresses a display accepts are the ones a card may show.
+    // The bounds and the addresses a display accepts are the ones a question may show.
     let block = json!({"type": "list", "numbered": true, "items": shown});
     display::read(&json!({"title": "-", "summary": "-", "blocks": [block]}))
         .map_err(|_| FailureCode::ChooseUnshowable)?;
-    // A number too large to be bound exactly would leave the card without its binding.
-    crate::cards::digest(&json!(items)).map_err(|_| FailureCode::ChooseUnshowable)?;
+    // A number too large to be bound exactly would leave the question without its binding.
+    crate::run_questions::digest(&json!(items)).map_err(|_| FailureCode::ChooseUnshowable)?;
     Ok(Listed {
         items,
         shown,

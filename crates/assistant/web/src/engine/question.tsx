@@ -8,8 +8,8 @@ import { why } from "../extensions/ask"
 import { answerQuestion, Unknown, type OwnerQuestion, type Pressed, type Reply, type SendAsk } from "../extensions/client"
 import { Reason } from "../extensions/words"
 import { More, Observed } from "../ui"
-import type { AgentQuestion, EngineCard } from "./api"
-import { ChooseList, listOf } from "./cards-choose"
+import type { AgentQuestion, RunQuestion } from "./api"
+import { ChooseList, listOf } from "./question-choose"
 import { dateTimeFr } from "./owner-zone"
 import { nameOf } from "./persona-names"
 
@@ -43,7 +43,7 @@ export function QuestionBox({ q, reply, later, close }: { q: OwnerQuestion; repl
         <DialogHeader><DialogTitle>{title}</DialogTitle><DialogDescription>{q.kind === "agent" && !lost ? <a href={q.href} className="text-info">{status}</a> : status}</DialogDescription></DialogHeader>
         {q.kind === "app" && <SendCall ask={q.detail} lost={lost} sending={sending} never={never} setNever={setNever} />}
         {q.kind === "agent" && <AgentCall ask={q.detail} />}
-        {q.kind === "run" && <RunCall card={q.detail} busy={busy} choose={(option) => void answer({ reply: "option", option })} />}
+        {q.kind === "run" && <RunCall question={q.detail} busy={busy} choose={(option) => void answer({ reply: "option", option })} />}
         {error && <div role="alert" className="text-destructive"><Reason text={error} /></div>}
         <DialogFooter className="flex-wrap">
           {lost ? <>
@@ -165,23 +165,23 @@ function AgentCall({ ask }: { ask: AgentQuestion }) {
  * choose from. The context comes from the run, and may quote a mail: it stands inside the mark of outside text, so
  * none of it reads as a sentence of Bosco. The exact value the answer is bound to is one click away.
  */
-function RunCall({ card, busy, choose }: { card: EngineCard; busy: boolean; choose: (option: string) => void }) {
-  const request = card.request as { context?: unknown; choose?: { items?: unknown; unshown?: boolean } }
+function RunCall({ question, busy, choose }: { question: RunQuestion; busy: boolean; choose: (option: string) => void }) {
+  const request = question.request as { context?: unknown; choose?: { items?: unknown; unshown?: boolean } }
   const context = request.context
-  const list = listOf(card)
-  const display = list && card.display ? { ...card.display, blocks: card.display.blocks.slice(0, -1) } : card.display
+  const list = listOf(question)
+  const display = list && question.display ? { ...question.display, blocks: question.display.blocks.slice(0, -1) } : question.display
   const exact = <pre data-ask-context-exact className="m-0 max-h-72 overflow-auto rounded-lg border bg-background p-3 font-mono text-meta leading-snug whitespace-pre-wrap [overflow-wrap:anywhere]">{visible(JSON.stringify(list ? { question: context, éléments: request.choose!.items } : context, null, 2))}</pre>
   return (
-    <section data-section="card-ask" aria-label="Question posée" className="flex min-w-0 flex-col gap-2">
-      <p className="m-0 text-meta text-muted-foreground">Étape <code className="font-mono">{card.subject.node_id}</code>{card.subject.iteration ? ` · itération ${card.subject.iteration}` : ""}</p>
+    <section data-section="question-ask" aria-label="Question posée" className="flex min-w-0 flex-col gap-2">
+      <p className="m-0 text-meta text-muted-foreground">Étape <code className="font-mono">{question.subject.node_id}</code>{question.subject.iteration ? ` · itération ${question.subject.iteration}` : ""}</p>
       <div data-ask-context={context === undefined ? "empty" : ""} className="min-w-0">
         {context === undefined ? <p className="m-0 text-meta text-muted-foreground">Aucun contexte.</p>
           : <Observed block label="Données de l’exécution">{display ? <DisplayView literal display={display} /> : exact}</Observed>}
       </div>
-      {context !== undefined && card.display && <More label="Les données exactes" className="max-w-none">{exact}</More>}
+      {context !== undefined && question.display && <More label="Les données exactes" className="max-w-none">{exact}</More>}
       {list && <>
         <p className="m-0 font-medium">Éléments à choisir, numérotés par Bosco</p>
-        <ChooseList card={card} items={list} sending={busy} onAnswer={choose} />
+        <ChooseList question={question} items={list} sending={busy} onAnswer={choose} />
         {request.choose!.unshown && <p className="m-0 text-meta text-muted-foreground">Certains champs de ces éléments ne sont pas affichés ; ils sont dans « Les données exactes ».</p>}
       </>}
     </section>

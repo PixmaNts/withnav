@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { getProposal } from "./api"
-import { ProposedDefinition } from "./cards"
+import { ProposedDefinition } from "./proposed-definition"
 
 const definition = {
   lang: 1, kind: "workflow", id: "notes", persona: "coordinator", mode: "parallel", sensitivity: "private", inputs: [],
@@ -11,8 +11,8 @@ const definition = {
 }
 
 /** A workflow creation proposal as the server sends it, with the last test-case report when given. */
-const wireCard = (testReport?: unknown) => ({
-  id: "card-notes",
+const wireProposal = (testReport?: unknown) => ({
+  id: "proposal-notes",
   definition: {
     target_kind: "workflow", target_id: "notes", version: 1, proposed_hash: "b".repeat(64),
     rights_delta: { added: [], removed: [] }, affected_readers: [], sentence: "Quand une note arrive : écrit saved.",
@@ -21,7 +21,7 @@ const wireCard = (testReport?: unknown) => ({
 })
 
 const report = {
-  card_id: "card-notes", workflow: "notes", proposed_hash: "b".repeat(64), ran_at: "2026-12-12T19:01:00Z",
+  question_id: "proposal-notes", workflow: "notes", proposed_hash: "b".repeat(64), ran_at: "2026-12-12T19:01:00Z",
   passed: 1, failed: 2, partial: 1,
   cases: [
     { index: 0, name: "chemin nominal", verdict: "pass", state: "succeeded", steps: ["out"], steps_truncated: false, mismatches: [] },
@@ -35,12 +35,12 @@ const report = {
 }
 
 async function offered() {
-  const read = (await getProposal("card-notes"))!
+  const read = (await getProposal("proposal-notes"))!
   return { id: read.id, change: read.definition }
 }
 
-async function shown(card: unknown) {
-  vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(card), { status: 200, headers: { "content-type": "application/json" } })))
+async function shown(proposal: unknown) {
+  vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(proposal), { status: 200, headers: { "content-type": "application/json" } })))
   const read = await offered()
   render(<ProposedDefinition offered={read} answer={async () => {}} />)
 }
@@ -49,7 +49,7 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
 describe("rapport des cas de test d’une proposition de workflow", () => {
   it("montre chaque cas, attendu contre obtenu, et dit que les réponses sont simulées", async () => {
-    await shown(wireCard(report))
+    await shown(wireProposal(report))
     expect(screen.getByText("Les réponses des modèles et des outils sont simulées : ce test vérifie l'enchaînement, pas la qualité des réponses.")).toBeTruthy()
     const cases = [...document.querySelectorAll("[data-test-case]")]
     expect(cases.map((node) => node.getAttribute("data-test-case"))).toEqual(["pass", "fail", "fail", "partial"])
@@ -63,14 +63,14 @@ describe("rapport des cas de test d’une proposition de workflow", () => {
   })
 
   it("ne montre rien tant qu’aucun test n’a tourné sur cette définition", async () => {
-    await shown(wireCard())
+    await shown(wireProposal())
     expect(document.querySelector("[data-test-report]")).toBeNull()
   })
 
   it("relance exactement les cas gardés et montre le nouveau rapport", async () => {
     const fresh = { ...report, ran_at: "2026-12-12T19:05:00Z", passed: 4, failed: 0, partial: 0, cases: [report.cases[0]] }
     const fetchMock = vi.fn(async (_path: string, init?: RequestInit) => new Response(
-      JSON.stringify(init?.method === "POST" ? fresh : wireCard(report)), { status: 200, headers: { "content-type": "application/json" } },
+      JSON.stringify(init?.method === "POST" ? fresh : wireProposal(report)), { status: 200, headers: { "content-type": "application/json" } },
     ))
     vi.stubGlobal("fetch", fetchMock)
     const read = await offered()
@@ -79,7 +79,7 @@ describe("rapport des cas de test d’une proposition de workflow", () => {
     fireEvent.click(screen.getByRole("button", { name: "Relancer les cas" }))
     await waitFor(() => expect(document.body.textContent).toContain("4 réussis, 0 en échec, 0 partiel"))
     const post = fetchMock.mock.calls.find(([, init]) => init?.method === "POST")!
-    expect(post[0]).toBe("/api/v1/proposals/card-notes/test-cases")
+    expect(post[0]).toBe("/api/v1/proposals/proposal-notes/test-cases")
     expect(JSON.parse(String(post[1]?.body))).toEqual({ rerun: true })
     expect(new Headers(post[1]?.headers).get("x-assistant-request")).toBe("1")
   })
@@ -88,7 +88,7 @@ describe("rapport des cas de test d’une proposition de workflow", () => {
     const problem = { code: "no_kept_cases", status: 409, title: "x" }
     vi.stubGlobal("fetch", vi.fn(async (_path: string, init?: RequestInit) => init?.method === "POST"
       ? new Response(JSON.stringify(problem), { status: 409, headers: { "content-type": "application/problem+json" } })
-      : new Response(JSON.stringify(wireCard(report)), { status: 200, headers: { "content-type": "application/json" } })))
+      : new Response(JSON.stringify(wireProposal(report)), { status: 200, headers: { "content-type": "application/json" } })))
     const read = await offered()
     render(<ProposedDefinition offered={read} answer={async () => {}} />)
     fireEvent.click(screen.getByRole("button", { name: "Relancer les cas" }))
@@ -97,7 +97,7 @@ describe("rapport des cas de test d’une proposition de workflow", () => {
 
   it("signale une clé de résultat simulé sans étape, sans en faire un échec", async () => {
     const warned = { ...report, passed: 1, failed: 0, partial: 0, cases: [{ ...report.cases[0], warnings: [{ code: "unused_fixture", path: "fixtures/triege" }] }] }
-    await shown(wireCard(warned))
+    await shown(wireProposal(warned))
     expect(document.querySelector("[data-test-warning]")?.textContent).toContain("triege")
   })
 })

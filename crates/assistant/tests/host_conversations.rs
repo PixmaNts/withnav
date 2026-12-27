@@ -981,7 +981,7 @@ async fn a_manual_relaunch_of_a_failed_task_starts_once_with_the_dispatcher_enab
     assert_eq!(failed["evidence"][0], "start:board:1", "{failed}");
     assert_eq!(support::model_requests(&host.provider).await.len(), 1);
 
-    // The live dispatcher runs for another task; the failed task keeps its card, reason and
+    // The live dispatcher runs for another task; the failed task keeps its question, reason and
     // revision while no confirmation was ever requested.
     let other = host
         .new_task("Other automatic task", "Handle it too", "persona:budget")
@@ -5368,9 +5368,9 @@ async fn a_turn_finished_offline_is_replayed_once_on_reconnect() {
 }
 
 // Given an `ask` rule on the Coordinator's shipped skill (a fixture: no extra tool is enabled)
-// When the owner names the skill in a message, the card is asked, and the owner answers it with
+// When the owner names the skill in a message, the proposal is asked, and the owner answers it with
 //   another call's digest, holds it, answers it bound to the call shown, and answers it again
-// Then the foreign digest is stale and changes nothing, the hold keeps the card, the bound
+// Then the foreign digest is stale and changes nothing, the hold keeps the proposal, the bound
 //   answer is accepted and the skill loads, and the second answer is stale
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_permission_answer_is_bound_to_the_call_shown() {
@@ -5434,7 +5434,7 @@ async fn a_permission_answer_is_bound_to_the_call_shown() {
     let accepted = host.owner("POST", &path, bound.clone()).await;
     assert_eq!(accepted.status(), StatusCode::OK);
     assert_eq!(json_body(accepted).await, json!({"accepted": true}));
-    // The turn yielded for the card; the one the answer resumes ends the exchange.
+    // The turn yielded for the question; the one the answer resumes ends the exchange.
     let after = host
         .frames(&id, asked["seq"].as_u64(), |f| {
             f.kind() == Some("turn.end")
@@ -5513,7 +5513,7 @@ impl Host {
     }
 
     /// Sends `text` to `persona`'s conversation `id` and returns its frames up to the end of
-    /// the turn (a card yields the turn).
+    /// the turn (a question yields the turn).
     async fn turn(&self, persona: &str, id: &str, text: &str) -> Vec<Frame> {
         let cursor = self
             .personas
@@ -5785,10 +5785,10 @@ async fn a_conversation_exists_under_its_own_persona_only() {
 // Given the Coordinator and the Shopper, the Shopper's search server declared, and a
 //   config.json MCP server that would leave a marker
 // When the Coordinator's model calls bash and search, and the Shopper's calls search, which the
-//   owner allows on its card as in nav, then the server's sibling tool; then both
+//   owner allows on its question as in nav, then the server's sibling tool; then both
 //   conversations are stopped and resumed
 // Then only the Shopper's search runs, exactly once, after the owner's answer; every other
-//   call is refused before it runs, with no card, no child session, no MCP call and no
+//   call is refused before it runs, with no question, no child session, no MCP call and no
 //   command; the config.json server never starts; each list, result and refusal stays with
 //   its persona across the resume
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -5980,7 +5980,7 @@ async fn a_missing_or_program_declaration_runs_nothing() {
 
 // Given the Shopper, who is not granted `skill`, and the Coordinator's shipped skill on disk
 // When the Shopper's model calls `skill` for that skill
-// Then the host's gate refuses it by policy before any skill is looked up, without a card or a
+// Then the host's gate refuses it by policy before any skill is looked up, without a question or a
 //   decision, and no model request carries any of the skill's text
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_persona_without_skill_reads_no_skill_text() {
@@ -6076,7 +6076,6 @@ async fn exact_name_admission_holds_after_the_tool_list_changes() {
 const COORDINATOR_OFFERED: [&str; 36] = [
     "acp_agent_propose",
     "ask",
-    "cards_read",
     "display",
     "display_keep",
     "edit",
@@ -6095,6 +6094,7 @@ const COORDINATOR_OFFERED: [&str; 36] = [
     "models_list",
     "persona_propose",
     "personas_list",
+    "questions_read",
     "read",
     "request_secret",
     "runs_read",
@@ -6220,7 +6220,7 @@ async fn engine_host(judge: support::Judge) -> Host {
     .await
 }
 
-/// The one `tool.post_call` of `frames`, after no permission card.
+/// The one `tool.post_call` of `frames`, after no permission question.
 fn single_result(frames: &[Frame]) -> Value {
     assert!(
         payloads(frames, "permission.requested").is_empty(),
@@ -6233,7 +6233,7 @@ fn single_result(frames: &[Frame]) -> Value {
 
 // Given the sample engine and a permission flow whose judge finds every call requested and
 //   read-only
-// When the owner's Coordinator conversation reads tasks, one task, workflows, runs and cards,
+// When the owner's Coordinator conversation reads tasks, one task, workflows, runs and questions,
 //   then creates a task, then sends a creation naming its own creator, then one without a
 //   title, and creates again after a stop and resume
 // Then the reads return the engine's demo records with today's date and ask nothing; each
@@ -6282,9 +6282,16 @@ async fn the_coordinator_reads_the_engine_and_creates_a_task() {
     let runs = single_result(&host.turn("coordinator", &id, "call runs_read {}").await);
     assert_eq!(runs["status"], "ok", "{runs}");
     assert!(runs.to_string().contains("demo-releve-matin"), "{runs}");
-    let cards = single_result(&host.turn("coordinator", &id, "call cards_read {}").await);
-    assert_eq!(cards["status"], "ok", "{cards}");
-    assert!(cards.to_string().contains(r#"\"items\":[]"#), "{cards}");
+    let questions = single_result(
+        &host
+            .turn("coordinator", &id, "call questions_read {}")
+            .await,
+    );
+    assert_eq!(questions["status"], "ok", "{questions}");
+    assert!(
+        questions.to_string().contains(r#"\"items\":[]"#),
+        "{questions}"
+    );
     assert_eq!(task_rows(&host).len(), 3, "reads write nothing");
 
     let week = next_week();
@@ -6481,11 +6488,11 @@ async fn the_coordinator_creates_a_task_waiting_for_an_earlier_task() {
     host.personas.close().await;
 }
 
-// Given a permission card waiting in a conversation
+// Given a permission question waiting in a conversation
 // When the owner writes something else instead of answering it
-// Then the card ends as ignored, nothing was created, and the model reads that it got no answer
+// Then the question ends as ignored, nothing was created, and the model reads that it got no answer
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_message_written_past_a_permission_card_ignores_it() {
+async fn a_message_written_past_a_permission_question_ignores_it() {
     let host = engine_host(support::Judge {
         requested: 0.0,
         read_only: 0.0,
@@ -6502,12 +6509,12 @@ async fn a_message_written_past_a_permission_card_ignores_it() {
     host.personas.close().await;
 }
 
-// Given a permission card waiting in a conversation
+// Given a permission question waiting in a conversation
 // When the owner ignores it, then ignores it again
-// Then the card ends as ignored, nothing was created, the turn goes on with the model reading that
+// Then the question ends as ignored, nothing was created, the turn goes on with the model reading that
 //   it got no answer, and the second time is stale
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_ignored_permission_card_lets_the_turn_go_on() {
+async fn an_ignored_permission_question_lets_the_turn_go_on() {
     let host = engine_host(support::Judge {
         requested: 0.0,
         read_only: 0.0,
@@ -6547,11 +6554,11 @@ async fn an_ignored_permission_card_lets_the_turn_go_on() {
     host.personas.close().await;
 }
 
-// Given a permission card waiting in a conversation
-// When Bosco restarts, then the owner allows the call on the card shown before
-// Then the card still waits, the answer resumes the conversation and the call runs once
+// Given a permission question waiting in a conversation
+// When Bosco restarts, then the owner allows the call on the question shown before
+// Then the question still waits, the answer resumes the conversation and the call runs once
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_permission_card_survives_a_restart() {
+async fn a_permission_question_survives_a_restart() {
     let host = engine_host(support::Judge {
         requested: 0.0,
         read_only: 0.0,
@@ -6608,7 +6615,7 @@ impl Host {
     }
 }
 
-// Given a conversation that waits on a permission card and another on a question, then a restart
+// Given a conversation that waits on a permission question and another on a question, then a restart
 // When what waits is read, then the owner stops both
 // Then both wait on Aujourd'hui though nothing runs them, and then neither does
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -6626,8 +6633,8 @@ async fn a_waiting_conversation_is_listed_after_a_restart_until_it_is_settled() 
     std::fs::write(&definition, granted).unwrap();
     let both = [Persona::Coordinator, Persona::Shopper];
     let host = host.restart(&both).await;
-    let card = host.create_for("coordinator").await;
-    host.turn("coordinator", &card, &create_edf()).await;
+    let permitting = host.create_for("coordinator").await;
+    host.turn("coordinator", &permitting, &create_edf()).await;
     let asked = host.create_for("shopper").await;
     let question = r#"call ask {"question": "Quelle lampe ?"}"#;
     let frames = host.turn("shopper", &asked, question).await;
@@ -6637,14 +6644,14 @@ async fn a_waiting_conversation_is_listed_after_a_restart_until_it_is_settled() 
     let questions = host.waiting_conversations().await;
     let href = |persona: &str, id: &str| format!("#conversation/{persona}/{id}");
     assert_eq!(questions.len(), 2, "{questions:?}");
-    assert_eq!(questions[0].0, href("coordinator", &card));
+    assert_eq!(questions[0].0, href("coordinator", &permitting));
     assert!(questions[0].1.starts_with("Autorisation"), "{questions:?}");
     assert_eq!(
         questions[1],
         (href("shopper", &asked), "Quelle lampe ?".to_owned())
     );
 
-    for (persona, id) in [("shopper", &asked), ("coordinator", &card)] {
+    for (persona, id) in [("shopper", &asked), ("coordinator", &permitting)] {
         let path = format!("/api/v1/personas/{persona}/conversations/{id}/stop");
         let stopped = host.owner("POST", &path, json!({})).await;
         assert_eq!(stopped.status(), StatusCode::OK);
@@ -6662,9 +6669,9 @@ async fn a_waiting_conversation_is_listed_after_a_restart_until_it_is_settled() 
 }
 
 // Given a permission flow whose judge finds a task creation neither requested nor harmless
-// When the Coordinator's model calls task_create, the owner rejects the card, and then allows
+// When the Coordinator's model calls task_create, the owner rejects the question, and then allows
 //   the next one
-// Then each call waits on a permission card with nothing written; the rejected call never runs
+// Then each call waits on a permission question with nothing written; the rejected call never runs
 //   and writes nothing; the allowed one writes exactly one row, created by the coordinator
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_task_creation_the_flow_does_not_allow_waits_for_the_owner() {
@@ -6690,7 +6697,7 @@ async fn a_task_creation_the_flow_does_not_allow_waits_for_the_owner() {
             )
             .await;
         assert_eq!(answered.status(), StatusCode::OK);
-        // The asking turn yielded for the card; the one the answer resumes ends the exchange.
+        // The asking turn yielded for the question; the one the answer resumes ends the exchange.
         let after = host
             .frames(&id, frames.last().unwrap().id, |f| {
                 f.kind() == Some("turn.end")
@@ -6736,7 +6743,7 @@ fn rules(host: &Host) -> Vec<withnav_harness::permission::rules::Rule> {
 }
 
 impl Host {
-    /// The owner's answer `decision` to the card `asked` of the Coordinator's conversation `id`.
+    /// The owner's answer `decision` to the question `asked` of the Coordinator's conversation `id`.
     async fn answer(&self, id: &str, asked: &Value, decision: &str) -> Response {
         let request = asked["request_id"].as_str().unwrap();
         self.owner(
@@ -6920,11 +6927,11 @@ async fn a_look_never_acts_and_a_file_is_the_owners() {
 }
 
 // Given a permission flow whose judge finds no call requested or read-only
-// When the Coordinator's model calls task_create and the owner answers its card Always, for
+// When the Coordinator's model calls task_create and the owner answers its question Always, for
 //   the folder and for the session's configuration, then Once, and the model calls
 //   task_create again; and the model reads the tasks
 // Then each lasting answer to the write is refused with nothing written and no rule stored,
-//   the card still waits and Once creates one task; the next creation asks again; the read asks
+//   the question still waits and Once creates one task; the next creation asks again; the read asks
 //   nothing
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_task_creation_is_allowed_once_never_always() {
@@ -6972,7 +6979,7 @@ async fn a_task_creation_is_allowed_once_never_always() {
 // Given a permission flow that would allow any requested call
 // When the Shopper's model calls task_create and tasks_read in a fresh conversation, and again
 //   after the conversation was stopped and resumed
-// Then every call is refused by the Shopper's policy before it runs, with no card, and
+// Then every call is refused by the Shopper's policy before it runs, with no question, and
 //   engine.db keeps exactly its three demo tasks
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_shopper_cannot_reach_the_engine_tools() {
@@ -7053,7 +7060,7 @@ async fn service_turn(host: &Host, id: ulid::Ulid, text: &str) -> Vec<Frame> {
 //   that are not the owner's conversations: an editor session in the Coordinator's workspace,
 //   and a session in another folder
 // When each session's model calls task_create, fresh and again after it was stopped and resumed
-// Then every call is refused by the session's own registry before it runs, with no card, and
+// Then every call is refused by the session's own registry before it runs, with no question, and
 //   engine.db keeps exactly its demo tasks; the reads stay available to both
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn task_create_reaches_only_the_owners_conversations() {
@@ -7202,7 +7209,7 @@ fn one_open() -> Vec<String> {
 
 // Given a permission flow that finds the proposal requested and harmless
 // When the Coordinator's model calls workflow_propose
-// Then the call runs without a permission card and leaves exactly one version and one pending
+// Then the call runs without a permission question and leaves exactly one version and one pending
 //   proposal, shown under the call: nothing is active until the owner accepts it
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_workflow_proposal_the_flow_allows_is_one_waiting_proposal() {
@@ -7230,7 +7237,7 @@ async fn a_workflow_proposal_the_flow_allows_is_one_waiting_proposal() {
 }
 
 // Given a workflow proposed in one conversation, waiting for the owner
-// When in another conversation the Coordinator reads it with cards_read, changes its hour and
+// When in another conversation the Coordinator reads it with questions_read, changes its hour and
 //   proposes it again, and the owner accepts
 // Then the new proposal replaces the first, carries everything the first one did but the hour,
 //   and accepting it activates that
@@ -7265,9 +7272,9 @@ async fn a_waiting_proposal_is_changed_from_another_conversation() {
     let proposed = call(&first, "workflow_propose", arguments).await;
 
     let other = host.create_for("coordinator").await;
-    let waiting = call(&other, "cards_read", json!({})).await["proposals"].clone();
+    let waiting = call(&other, "questions_read", json!({})).await["proposals"].clone();
     assert_eq!(waiting[0]["target"], "arrosage", "{waiting}");
-    let read = call(&other, "cards_read", json!({"id": waiting[0]["id"]})).await;
+    let read = call(&other, "questions_read", json!({"id": waiting[0]["id"]})).await;
     let mut changed = read["definition"].clone();
     changed["subscribe"][0]["expression"] = json!("0 9 * * *");
     let arguments = json!({"definition": changed.to_string()});
@@ -7315,7 +7322,7 @@ fn propose_source(id: &str, url: &str) -> String {
 
 // Given a permission flow that finds the proposal requested and harmless
 // When the Coordinator's model calls source_propose
-// Then the call runs without a permission card and leaves one proposal whose rights hold the
+// Then the call runs without a permission question and leaves one proposal whose rights hold the
 //   canonical network origin, with no source installed until the owner accepts it
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_source_proposal_the_flow_allows_waits_with_its_net_right() {
@@ -7486,7 +7493,7 @@ async fn workflow_propose_reaches_only_the_owners_conversations() {
 
 // Given a permission flow whose judge finds no call requested
 // When the Coordinator's model writes a file inside its root, and the owner answers Always
-// Then the card offers Always; Always stores exactly one rule, for that write of that file, for
+// Then the question offers Always; Always stores exactly one rule, for that write of that file, for
 //   the Coordinator in its root, and the same write next asks nothing
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_file_write_inside_the_root_may_be_allowed_always() {
@@ -7539,7 +7546,7 @@ async fn a_file_write_inside_the_root_may_be_allowed_always() {
 }
 
 // Given a permission flow whose judge finds no call requested
-// When the Coordinator's model writes a file outside its root and the owner answers the card
+// When the Coordinator's model writes a file outside its root and the owner answers the question
 //   Always, for the folder and for the session's configuration, then Once
 // Then each lasting answer is refused with nothing written and no rule stored, and Once writes
 //   the file
@@ -7576,9 +7583,9 @@ async fn a_file_write_outside_the_root_is_allowed_once_never_always() {
 
 // Given the page already reading the Coordinator's conversation
 // When its model calls task_create
-// Then the card that arrives carries no always_label either
+// Then the question that arrives carries no always_label either
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_once_only_card_that_arrives_live_carries_no_always_label() {
+async fn a_once_only_question_that_arrives_live_carries_no_always_label() {
     let host = engine_host(support::Judge {
         requested: 0.0,
         read_only: 0.0,
@@ -7616,12 +7623,12 @@ impl PersonaGrants for Revocable {
     }
 }
 
-// Given the Coordinator's task_create card waiting for the owner
-// When task_create is revoked from the Coordinator and the owner then allows the card once
+// Given the Coordinator's task_create question waiting for the owner
+// When task_create is revoked from the Coordinator and the owner then allows the question once
 // Then the answer runs nothing: the model reads the host's refusal and engine.db keeps its three
-//   demo tasks; the next task_create is refused before any card
+//   demo tasks; the next task_create is refused before any question
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_grant_revoked_while_its_card_waits_runs_nothing() {
+async fn a_grant_revoked_while_its_question_waits_runs_nothing() {
     let model = support::scripted_model_judging(Some(support::Judge {
         requested: 0.0,
         read_only: 0.0,
@@ -8099,9 +8106,9 @@ fn search_workflow() -> Value {
 
 // Given the Shopper granted the search tool of its ready server, a written allow rule for it,
 //   and the Shopper's search workflow proposed
-// When the card is read and approved, notes about a lamp and a chair are sent, then the allow
+// When the proposal is read and approved, notes about a lamp and a chair are sent, then the allow
 //   rule is revoked and three more notes are sent
-// Then the card's rights name the tool; each of the first two notes makes one real call with
+// Then the proposal's rights name the tool; each of the first two notes makes one real call with
 //   the note's text, and the server's answer picks the branch and the output; each later run
 //   fails at the tool step as revoked, its refusal recorded and no request to the server, and
 //   the workflow stays enabled with no failure counted against it
@@ -8233,10 +8240,10 @@ async fn an_approved_workflow_calls_its_personas_mcp_tool() {
 
 // Given the Shopper's search tool, whose server advertises its `text` argument as a string
 // When a workflow passes it a number
-// Then the proposal is refused before any card, with the argument's type mismatch: the tool's
+// Then the proposal is refused before any question, with the argument's type mismatch: the tool's
 //   real input schema is what the argument is checked against
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_tool_argument_of_the_wrong_type_is_refused_before_any_card() {
+async fn a_tool_argument_of_the_wrong_type_is_refused_before_any_proposal() {
     use assistant_engine::Proposal;
     let mcp = support::mcp_server().await;
     let host = unattended_host(&mcp, Arc::new(Revocable::default())).await;
@@ -8461,7 +8468,7 @@ async fn a_workflow_reads_only_inside_its_personas_folder_and_grants() {
 // Given Budget without `fetch`, then granted it by its definition, and a page on the network
 // When a workflow fetching the note's address is proposed, then run with no permission rule, with
 //   a written allow rule for that page, and on a page that sends elsewhere
-// Then it is refused before any card without the grant; without the rule nothing is requested;
+// Then it is refused before any question without the grant; without the rule nothing is requested;
 //   with it the page's text is read once; a page that moved to another site is not read as text
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_workflow_fetches_only_what_a_written_rule_allows() {
@@ -9247,7 +9254,7 @@ impl Host {
         assert_eq!(answered.status(), StatusCode::NO_CONTENT);
     }
 
-    /// Lets `persona` use `wires` without a permission card.
+    /// Lets `persona` use `wires` without a permission question.
     fn allow_tools(&self, persona: Persona, wires: &[&str]) {
         for wire in wires {
             self.persona_rule(
@@ -11595,8 +11602,8 @@ async fn only_what_changes_something_is_asked() {
     );
     let after_nothing =
         r#"call task_create {"title": "Pain", "category": "maison", "after": ["task-absent"]}"#;
-    let no_card = r#"call workflow_test {"card_id": "absent", "cases": []}"#;
-    for said in [unfit.as_str(), after_nothing, no_card] {
+    let no_question = r#"call workflow_test {"question_id": "absent", "cases": []}"#;
+    for said in [unfit.as_str(), after_nothing, no_question] {
         let refused = single_result(&host.turn("coordinator", &id, said).await);
         assert_eq!(refused["status"], "error", "{said}: {refused}");
     }

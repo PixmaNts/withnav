@@ -7,7 +7,7 @@
 //! harness would run anyway go on. A file tool (`read`, `grep`, `glob`, `write`, `edit`) is
 //! checked on the target the harness bound it to as well ([`Confinement`]): never a protected
 //! folder or a credential, inside the persona's root, or outside it only in the owner's own
-//! conversation, where the harness's decision (a rule, the permission flow, the owner's card)
+//! conversation, where the harness's decision (a rule, the permission flow, the owner's question)
 //! still applies.
 //!
 //! A task turn (a delegation, a task of the board, a scheduled one) is a conversation with nobody
@@ -418,7 +418,7 @@ impl ToolGate for GrantGate {
             .task(session)
             .and_then(|task| task.refused(tool, command_of(args), owner));
         let Some(had) = had else {
-            // The owner's conversation: his card for a question, the reason for a denial.
+            // The owner's conversation: his question for a question, the reason for a denial.
             return (!refusal.asks)
                 .then(|| format!("{said} Accepted instead: {}.", accepted(&refusal.by)));
         };
@@ -552,8 +552,8 @@ impl PersonaPolicy {
     }
 }
 
-/// Whether the card of `tool` allows one call only, on every client: Always stores an allow rule,
-/// which skips the permission flow for every later call, so one card would become standing
+/// Whether the question of `tool` allows one call only, on every client: Always stores an allow rule,
+/// which skips the permission flow for every later call, so one question would become standing
 /// consent. A file write is judged on its target instead ([`Confinement`]): in the persona's root
 /// the rule names that exact file.
 fn once_only(tool: &str) -> bool {
@@ -1199,7 +1199,7 @@ mod tests {
                     runs,
                     "{session} {tool}"
                 );
-                // Allowed once only, wherever it runs: no card of it saves a rule.
+                // Allowed once only, wherever it runs: no question of it saves a rule.
                 assert!(refused(&check(GatePoint::SaveRule)), "{session} {tool}");
             }
         }

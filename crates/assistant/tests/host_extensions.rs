@@ -405,9 +405,9 @@ fn a_folder_is_checked_without_a_running_bosco() {
 }
 
 // Given a running Bosco
-// When the owner proposes his folder, reads the card and approves it, writes a note twice under one
+// When the owner proposes his folder, reads the proposal and approves it, writes a note twice under one
 //   name, drops a file, then backs up and stops Bosco without warning
-// Then the card carries what he must read, the note is there once, the backup holds the version and
+// Then the proposal carries what he must read, the note is there once, the backup holds the version and
 //   its rows, and the next start finds everything as it was
 #[tokio::test(flavor = "multi_thread")]
 async fn an_extension_lives_from_the_editor_to_a_restart() {
@@ -889,7 +889,7 @@ async fn a_tool_that_acts_runs_only_on_the_owners_press() {
         .await;
     talk.approve().await;
     let calls = async || support::calls(&mcp).await.len();
-    assert_eq!(calls().await, 0, "the card's evidence");
+    assert_eq!(calls().await, 0, "the proposal's evidence");
 
     let (_, page) = talk
         .bosco

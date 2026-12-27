@@ -41,7 +41,7 @@ pub enum Refusal {
 /// Why a workflow takes no note: what the words of [`Refusal::NoteNotTaken`] say.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum NoteReason {
-    /// Unknown, or its card still waits for the owner.
+    /// Unknown, or its question still waits for the owner.
     NotApproved,
     NoActiveVersion,
     Retired,
@@ -89,7 +89,7 @@ impl fmt::Display for Refusal {
             Self::NoteNotTaken { workflow, why } => match why {
                 NoteReason::NotApproved => write!(
                     out,
-                    "no approved workflow {workflow}: it is unknown, or its card waits for the owner"
+                    "no approved workflow {workflow}: it is unknown, or its question waits for the owner"
                 ),
                 NoteReason::NoActiveVersion => write!(out, "{workflow} has no active version"),
                 NoteReason::Retired => write!(out, "{workflow} is retired by its owner"),
@@ -148,7 +148,7 @@ mod tests {
         for (why, words) in [
             (
                 NoteReason::NotApproved,
-                "no approved workflow tri: it is unknown, or its card waits for the owner",
+                "no approved workflow tri: it is unknown, or its question waits for the owner",
             ),
             (NoteReason::NoActiveVersion, "tri has no active version"),
             (NoteReason::Retired, "tri is retired by its owner"),

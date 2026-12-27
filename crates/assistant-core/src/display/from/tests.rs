@@ -206,7 +206,7 @@ fn every_fault_says_where_and_what_is_there_instead() {
         }
     };
     said(
-        from(json!({"read": "cards_read", "rows": "a", "cells": ["b", "c"]})),
+        from(json!({"read": "questions_read", "rows": "a", "cells": ["b", "c"]})),
         "blocks[0].from.read",
         &["tasks_read", "runs_read#1", "runs_read#2"],
     );
@@ -560,7 +560,7 @@ fn boscos_own_fields_are_named_in_french() {
     // A card's request and a task's waited pairs are a workflow's data.
     assert_eq!(
         label(
-            "cards_read",
+            "questions_read",
             "result.items",
             "request.context.title",
             "state"
@@ -585,7 +585,7 @@ fn every_field_of_boscos_reads_has_a_french_name() {
     let types = "TaskItem TaskDetail Party TaskDependencyItem TaskInterruption UncertainCall \
         WorkflowItem WorkflowDetail KindRef ClockWake CronWake OwnerDoneWake Graph GraphNode \
         GraphEdge OutputDeclaration SeenSet RunItem RunDetail PathStep ModelUsage RunOutput \
-        RunEffect CardItem DefinitionChange ProposalItem WithdrawnRight TestCasesReport TestCaseReport TestMismatch \
+        RunEffect RunQuestion DefinitionChange ProposalItem WithdrawnRight TestCasesReport TestCaseReport TestMismatch \
         TestPartial TimerItem NoticeItem MissionItem MissionTask";
     // What the tools put around those types, and the fields of a card's subject.
     let mut fields: Vec<&str> = "today timezone more detail_erased definition definition_version \

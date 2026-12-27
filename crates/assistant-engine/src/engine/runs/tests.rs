@@ -1,6 +1,6 @@
 use super::*;
 use crate::Proposal;
-use crate::cards::Client;
+use crate::run_questions::Client;
 use crate::test_support::clock::ControlledClock;
 use crate::test_support::sample::{self, INVOICE_LABEL as LABEL, SampleInvoice, Submitted};
 use assistant_api::web::{Provenance, RunQuery, TaskItem, TaskQuery};
@@ -48,14 +48,14 @@ fn open(path: &Path, clock: &ControlledClock) -> Engine {
     engine
 }
 
-/// A seeded home whose owner approved `workflow`'s card.
+/// A seeded home whose owner approved `workflow`'s question.
 async fn sample_home(workflow: Value) -> Home {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("engine.db");
     sample::seed(&path, morning()).await.unwrap();
     let clock = ControlledClock::new(morning());
     let engine = open(&path, &clock);
-    let Proposal::Proposed { proposal: card, .. } = engine
+    let Proposal::Proposed { proposal, .. } = engine
         .propose_workflow(serde_json::to_vec(&workflow).unwrap())
         .await
         .unwrap()
@@ -63,7 +63,7 @@ async fn sample_home(workflow: Value) -> Home {
         panic!("the invoice workflow is refused");
     };
     engine
-        .accept_definition(&card, Vec::new())
+        .accept_definition(&proposal, Vec::new())
         .await
         .unwrap()
         .unwrap();
@@ -276,7 +276,7 @@ async fn a_run_stopped_after_its_task_resumes_without_a_second_task() {
 // Given a seeded home
 // When a task workflow subscribes to the reading kind (no payload schema) with a literal title or
 //   with a title reading the event, links to an unknown persona, or the engine has no roster
-// Then the literal task is proposed, the event reading is refused before any card, and an unknown
+// Then the literal task is proposed, the event reading is refused before any proposal, and an unknown
 //   persona or absent roster is refused with its code
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_task_workflow_needs_a_known_persona_and_reads_only_typed_events() {
@@ -419,9 +419,9 @@ fn note_workflow(id: &str) -> Value {
     })
 }
 
-/// Proposes `workflow` and, with `approve`, approves its card as the owner.
+/// Proposes `workflow` and, with `approve`, approves its question as the owner.
 async fn propose(engine: &Engine, workflow: &Value, approve: bool) {
-    let Proposal::Proposed { proposal: card, .. } = engine
+    let Proposal::Proposed { proposal, .. } = engine
         .propose_workflow(serde_json::to_vec(workflow).unwrap())
         .await
         .unwrap()
@@ -430,7 +430,7 @@ async fn propose(engine: &Engine, workflow: &Value, approve: bool) {
     };
     if approve {
         engine
-            .accept_definition(&card, Vec::new())
+            .accept_definition(&proposal, Vec::new())
             .await
             .unwrap()
             .unwrap();

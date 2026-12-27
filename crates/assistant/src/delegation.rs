@@ -10,9 +10,9 @@
 //! first prompt: file tools inside its root only, a granted shell or fetch judged with nobody to
 //! ask, no engine write, no question to the owner, no further delegation. A call that would be a
 //! question is refused to the model, which goes on.
-//! A turn that stops on a permission card all the same is not left waiting: the conversation is
+//! A turn that stops on a permission question all the same is not left waiting: the conversation is
 //! stopped and the delegation reported blocked, with the tool it needed. Nothing here answers a
-//! card.
+//! question.
 //!
 //! The job is a real task of the engine's board, created by the Coordinator and assigned to
 //! the target ([`assistant_engine::Engine::start_delegated_task`]): running under the target
@@ -650,8 +650,8 @@ pub(crate) fn attempt_open_failed(evidence: Vec<String>) -> DelegationEnd {
 /// Runs one turn of `turn` on `prompt`, sent under `source` (never the owner's), until it ends,
 /// [`TURN_TIMEOUT`] passes or `cancel` fires, and says how it ended for its task, with
 /// `evidence` first, then the conversation and each tool the turn started; and those tools. A
-/// turn that stops on a card, fails or is cancelled has its conversation stopped: nothing is
-/// left waiting on the owner or running past this call, and nothing answers the card.
+/// turn that stops on a question, fails or is cancelled has its conversation stopped: nothing is
+/// left waiting on the owner or running past this call, and nothing answers the question.
 pub(crate) async fn run_turn(
     turn: &Turn,
     source: &str,

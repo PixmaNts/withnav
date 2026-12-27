@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { activatable, sourceCard, type EngineCard, type EngineSource } from "./api"
+import { activatable, proposedSource, type RunQuestion, type EngineSource } from "./api"
 import { readDefinitions } from "./definition"
-import { ProposedDefinition } from "./cards"
+import { ProposedDefinition } from "./proposed-definition"
 import { EngineWorkflows } from "./workflows"
 import type { Offered } from "./definition"
 
@@ -22,8 +22,8 @@ const definition = {
   },
 }
 
-const sourceCardOf = (body: object = definition, added = ["net:https://example.org"]): EngineCard & Offered => ({
-  id: "card-source", state: "pending", subject: { kind: "change" },
+const proposedSourceOf = (body: object = definition, added = ["net:https://example.org"]): RunQuestion & Offered => ({
+  id: "proposal-source", state: "pending", subject: { kind: "change" },
   request: { target: { kind: "source", id: "source.prices" }, base_hash: null, proposed_hash: "a".repeat(64), rights_delta: { added, removed: [] } },
   options: ["approve"], binding: "b".repeat(64), created_at: "2026-12-15T10:00:00Z", expires_at: "2099-12-15T11:00:00Z",
   change: {
@@ -38,13 +38,13 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.restoreAllMocks() })
 
-describe("a source change card", () => {
+describe("a source change proposal", () => {
   it("shows its description, exact network access, schedule, program and event fields, and activates", () => {
     const answer = vi.fn(async () => {})
-    const card = sourceCardOf()
-    expect(sourceCard(readDefinitions(card))).toMatchObject({ eventKind: "source.prices@1", schedule: "toutes les 5 minutes (UTC)" })
-    expect(activatable(readDefinitions(card))).toBe(true)
-    render(<ProposedDefinition offered={card} answer={answer} />)
+    const proposal = proposedSourceOf()
+    expect(proposedSource(readDefinitions(proposal))).toMatchObject({ eventKind: "source.prices@1", schedule: "toutes les 5 minutes (UTC)" })
+    expect(activatable(readDefinitions(proposal))).toBe(true)
+    render(<ProposedDefinition offered={proposal} answer={answer} />)
     const section = screen.getByRole("region", { name: "Source HTTP" })
     expect(section.querySelector("[data-source-description]")!.textContent).toBe("Lit le flux des prix")
     expect(section.querySelector("[data-source-access]")!.textContent).toBe("Accès réseau : https://example.org/feed.json (lecture seule, GET)")
@@ -58,8 +58,8 @@ describe("a source change card", () => {
   })
 
   it("refuses activation when the definition is unreadable", () => {
-    expect(activatable(readDefinitions(sourceCardOf({ ...definition, program: "" })))).toBe(false)
-    expect(sourceCard(readDefinitions(sourceCardOf(definition)))?.fields).toEqual([
+    expect(activatable(readDefinitions(proposedSourceOf({ ...definition, program: "" })))).toBe(false)
+    expect(proposedSource(readDefinitions(proposedSourceOf(definition)))?.fields).toEqual([
       { name: "id", text: "string", optional: false },
       { name: "amount", text: "integer", optional: false },
     ])

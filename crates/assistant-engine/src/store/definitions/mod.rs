@@ -27,11 +27,11 @@ use super::effects::ToolTarget;
 use super::grants;
 use super::source::schema_conflict;
 use super::{Store, StoreError};
-use crate::cards;
 use crate::ports::agents::PersonaAgents;
 use crate::ports::clock::Clock;
 use crate::ports::tools::PersonaTools;
 use crate::ports::transform::TransformRunner;
+use crate::run_questions;
 use crate::source::{self, Configuration, SourceState};
 
 pub(crate) mod callable;
@@ -549,7 +549,7 @@ fn engine_checks(
     }
     let mut errors = refused;
     // A clock instant is checked against the time of the transaction that stores or activates
-    // the version: never one already past, so nothing runs because a card waited.
+    // the version: never one already past, so nothing runs because a question waited.
     if let Some((_, at_ms)) = validator::clock_instant(value) {
         if at_ms <= now_ms {
             errors.push(diagnostic(
@@ -983,8 +983,8 @@ impl Store {
         host: Host,
     ) -> Result<Result<(), Vec<Diagnostic>>, StoreError> {
         self.write(move |tx| {
-            let now_ms =
-                cards::now_ms(clock.as_ref()).ok_or_else(|| abort("the clock is out of range"))?;
+            let now_ms = run_questions::now_ms(clock.as_ref())
+                .ok_or_else(|| abort("the clock is out of range"))?;
             accept(tx, &id, &restores, now_ms, &host)
         })
         .await
@@ -1185,7 +1185,7 @@ fn propose(
     host: &Host,
     expected_kind: &'static str,
 ) -> rusqlite::Result<Proposed> {
-    let now_ms = cards::now_ms(clock).ok_or_else(|| abort("the clock is out of range"))?;
+    let now_ms = run_questions::now_ms(clock).ok_or_else(|| abort("the clock is out of range"))?;
     let checked = match checked(tx, bytes, host, now_ms, expected_kind, true)? {
         Ok(checked) => checked,
         Err(errors) => return Ok(Proposed::Invalid(errors)),

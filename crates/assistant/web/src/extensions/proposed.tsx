@@ -6,7 +6,7 @@ import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { DisplayView } from "../display/display"
 import { typo, visible } from "../display/values"
 import { Callout, More, plural } from "../ui"
-import { picturesOf, type Ability, type DataEffect, type ExtensionCard, type FileChange, type Shown } from "./client"
+import { picturesOf, type Ability, type DataEffect, type ShownExtension, type FileChange, type Shown } from "./client"
 
 const ICONS: Record<string, Icon> = { risk: WarningIcon, page: SquaresFourIcon, today: SunHorizonIcon, web: BookOpenIcon, machine: HardDrivesIcon, tool: PlugsIcon, send: PaperPlaneTiltIcon, workflow: FlowArrowIcon, none: ProhibitIcon, key: KeyIcon, message: ChatCircleTextIcon, file: FileIcon, data: DatabaseIcon }
 
@@ -21,12 +21,12 @@ export function Abilities({ all }: { all: Ability[] }) {
 }
 
 const FROM_FR: Record<string, string> = { real: "Calculé à l’instant avec vos vraies sources", test: "Exemple sur des données inventées pour l’essai", empty: "Au premier jour, avant d’avoir rien lu" }
-const from = ({ from }: Shown, { tried, made_up }: ExtensionCard["evidence"]) => {
+const from = ({ from }: Shown, { tried, made_up }: ShownExtension["evidence"]) => {
   return from !== "real" || !tried ? FROM_FR[from] : made_up ? "Calculé à l’instant ; une partie des données a été saisie par le Coordinateur, pas lue dans un fichier" : "Calculé à l’instant avec vos vraies sources et les fichiers déjà lus"
 }
 
 /** What an app's proposal shows: what he will see, what it may do, then its code, folded. */
-export function ProposedApp({ app }: { app: ExtensionCard }) {
+export function ProposedApp({ app }: { app: ShownExtension }) {
   const { evidence, removal } = app
   // What could leave his home is read before what the page looks like.
   const risks = removal ? [] : app.abilities.filter((a) => a.about === "risk")
@@ -71,7 +71,7 @@ const Part = ({ title, children }: { title: string; children: ReactNode }) => <s
 const SHORT = 14
 
 /** What he will see: his real page first, then the stories of the tests, then the first day. */
-function Examples({ app }: { app: ExtensionCard }) {
+function Examples({ app }: { app: ShownExtension }) {
   const [at, setAt] = useState(0)
   const rank: Record<string, number> = { real: 0, test: 1, empty: 2 }
   const shows = [...app.evidence.shows].sort((a, b) => (rank[a.from] ?? 2) - (rank[b.from] ?? 2))

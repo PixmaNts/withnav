@@ -1,4 +1,4 @@
-//! Bodies of the owner's web API under `/api/v1/`: list pages, tasks, cards, workflows, runs,
+//! Bodies of the owner's web API under `/api/v1/`: list pages, tasks, questions, workflows, runs,
 //! the session and RFC 9457 problem details. Times are RFC 3339 strings in UTC; ids are opaque strings.
 
 use crate::display::Display;
@@ -128,7 +128,7 @@ pub struct Question {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "detail", rename_all = "lowercase")]
 pub enum QuestionDetail {
-    Run(Box<CardItem>),
+    Run(Box<RunQuestion>),
     App(Box<SendAsk>),
     Agent(Box<AgentAsk>),
     Conversation,
@@ -516,10 +516,10 @@ pub struct UncertainCall {
     pub call_id: String,
 }
 
-/// What a card asks about.
+/// What a question asks about.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
-pub enum CardSubject {
+pub enum RunQuestionSubject {
     /// One iteration of a run's step.
     Step {
         run_id: String,
@@ -530,12 +530,12 @@ pub enum CardSubject {
 
 /// An authorization request as lists and the change stream show it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct CardItem {
+pub struct RunQuestion {
     pub id: String,
     /// `pending`, `approved`, `refused`, `expired` or `withdrawn`.
     pub state: String,
-    pub subject: CardSubject,
-    /// Exactly what the card shows and asks to approve.
+    pub subject: RunQuestionSubject,
+    /// Exactly what the question shows and asks to approve.
     pub request: Value,
     pub options: Vec<String>,
     /// The digest an answer must name, so an answer to another version is refused.
@@ -547,20 +547,20 @@ pub struct CardItem {
     pub answered_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub answer: Option<String>,
-    /// `telegram` or `web`, for an answered card.
+    /// `telegram` or `web`, for an answered question.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub client: Option<String>,
-    /// For a withdrawn card, why: `run_cancelled`.
+    /// For a withdrawn question, why: `run_cancelled`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub withdrawal: Option<String>,
-    /// For a step card, its request's `context` laid out for reading: the context itself when it
+    /// For a step question, its request's `context` laid out for reading: the context itself when it
     /// is a valid display, else its facts. Data of the run, never words of Bosco; the page and
     /// Telegram both draw this. `request` still holds the exact value the binding covers.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display: Option<Display>,
 }
 
-/// A version to accept: of a workflow or a source in its proposal, of an app in its card.
+/// A version to accept: of a workflow or a source in its proposal, of an app in its question.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct DefinitionChange {
     /// `workflow` today.
@@ -578,11 +578,11 @@ pub struct DefinitionChange {
     /// `/`), `native:<tool>` for each native one, `net:<origin>` for each site a `fetch` step writes, and `execute:<persona>` for each persona a callable contract allows to execute it.
     pub rights_delta: Value,
     /// For a pending workflow change, the rights it asks for that the owner had withdrawn, as
-    /// they stand when the card is read: approving gives them back to this version.
+    /// they stand when the question is read: approving gives them back to this version.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub withdrawn_rights: Vec<WithdrawnRight>,
     /// The other workflows whose behaviour the change can alter, by id, as they stand when the
-    /// card is read: those not retired whose active version calls the workflow, or starts on the
+    /// question is read: those not retired whose active version calls the workflow, or starts on the
     /// source's event. Absent when they could not be read.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub affected_readers: Option<Vec<String>>,
@@ -606,7 +606,7 @@ pub struct DefinitionChange {
     /// is an addition.
     pub definition: String,
     /// For a modification, the active version's definition the change would replace, as indented
-    /// JSON; absent for a new workflow. Lets the card show the difference.
+    /// JSON; absent for a new workflow. Lets the question show the difference.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_definition: Option<String>,
     /// The last test-case report run on exactly this proposed version, while the host has kept
@@ -669,7 +669,7 @@ pub enum ProposalPreviewOutcome {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         code: Option<String>,
     },
-    /// The run reached an `ask` step: it would ask the owner; no card was created.
+    /// The run reached an `ask` step: it would ask the owner; no question was created.
     WouldAsk { step: String, options: Vec<String> },
     /// The run stopped before external or unsupported work; earlier effects were kept.
     Partial {
@@ -734,7 +734,7 @@ pub enum ProposalPreviewSeenMode {
 /// The most test cases one request may carry.
 pub const MAX_TEST_CASES: usize = 20;
 
-/// The longest test-case name, in characters: a label is read in a card, not a document.
+/// The longest test-case name, in characters: a label is read in a question, not a document.
 pub const MAX_TEST_CASE_NAME: usize = 120;
 
 /// `POST /api/v1/proposals/{id}/test-cases` body: bounded test cases for the workflow the
@@ -860,7 +860,7 @@ pub struct TestCaseReport {
     pub partial: Option<TestPartial>,
 }
 
-/// The report of one test-case run, kept in memory for the card until the host restarts.
+/// The report of one test-case run, kept in memory for the question until the host restarts.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TestCasesReport {
     pub proposal: String,
@@ -888,7 +888,7 @@ pub struct TaskQuery {
 /// `GET /api/v1/cards` query.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct CardQuery {
+pub struct RunQuestionQuery {
     pub state: Option<String>,
     pub cursor: Option<String>,
     pub limit: Option<u32>,
@@ -1745,10 +1745,10 @@ pub struct Problem {
     pub code: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub errors: Vec<Diagnostic>,
-    /// For a refused card answer, the card as it is now: who answered first and how, its
-    /// expiry, or the card that replaced it.
+    /// For a refused question answer, the question as it is now: who answered first and how, its
+    /// expiry, or the question that replaced it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub card: Option<Box<CardItem>>,
+    pub question: Option<Box<RunQuestion>>,
 }
 
 /// The media type of every error body.

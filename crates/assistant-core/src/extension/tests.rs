@@ -675,10 +675,10 @@ fn a_header_that_reroutes_a_request_is_refused() {
 }
 
 // Given an address with a `*` and a header with a fixed text around a secret
-// When the card is written
+// When the question is written
 // Then it says what `*` and the parameters leave free, and shows the fixed text
 #[test]
-fn the_card_says_what_is_left_free_and_what_goes_with_a_secret() {
+fn the_question_says_what_is_left_free_and_what_goes_with_a_secret() {
     let text = sending("Authorization = \"Bearer {secret:x}\"");
     let manifest = super::read("garden", &files(&text)).unwrap();
     let said: Vec<String> = super::abilities(&manifest, &Tools::new(), &|_| None)
@@ -772,7 +772,7 @@ fn a_page_that_loads_from_outside_is_a_fault_that_names_the_line() {
 // The sentences the owner approves: what the page receives and could send, and no « n'a aucun
 // accès à Internet » beside it, which the page would make untrue.
 #[test]
-fn the_card_says_what_the_page_receives_and_keeps_the_no_access_to_the_program() {
+fn the_question_says_what_the_page_receives_and_keeps_the_no_access_to_the_program() {
     let toml = page_toml().replace("fetch = [\"https://api.example.org\"]", "fetch = []");
     let manifest = super::read("garden", &with_page(&toml, PAGE)).unwrap();
     let all = abilities(&manifest, &Tools::new(), &|_| None);

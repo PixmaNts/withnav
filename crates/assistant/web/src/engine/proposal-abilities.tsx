@@ -1,6 +1,6 @@
 import type { ReactNode } from "react"
 import { BookOpenIcon, CalculatorIcon, CheckSquareIcon, GaugeIcon, HandPointingIcon, HourglassIcon, LightningIcon, PlugIcon, ProhibitIcon, RepeatIcon, RobotIcon, SparkleIcon, TextAlignLeftIcon, type Icon } from "@phosphor-icons/react"
-import { extensionOf, agentAsks, agentToolActsOutside, agentToolWords, callableContract, decisions, sourceCard, taskWaits, type AgentAsk } from "./api"
+import { extensionOf, agentAsks, agentToolActsOutside, agentToolWords, callableContract, decisions, proposedSource, taskWaits, type AgentAsk } from "./api"
 import { typo, words } from "../display/values"
 import type { Reading } from "./definition"
 import { loopTotals } from "./loop-words"
@@ -9,7 +9,7 @@ import { objectValue, type ObjectValue } from "./workflow-graph"
 
 /**
  * What approving a version lets it do, in short sentences Bosco derives from the definition: never from what its
- * author says of it. The exact facts stand folded under them, and what cannot be read is said by the card.
+ * author says of it. The exact facts stand folded under them, and what cannot be read is said by the proposal.
  */
 type Ability = { icon: Icon; text: ReactNode; key: string }
 
@@ -39,7 +39,7 @@ const ceilings = (ask: AgentAsk) =>
 function abilities(reading: Reading): Ability[] {
   const change = reading.change, definition = reading.proposed
   if (change.target_kind === "source") {
-    const source = sourceCard(reading)
+    const source = proposedSource(reading)
     return source ? [
       { key: "read", icon: BookOpenIcon, text: <>Lit <B>{source.url}</B>, sans rien y envoyer.</> },
       { key: "program", icon: CalculatorIcon, text: "Trie la réponse avec un petit programme, sans fichier ni réseau." },
@@ -113,7 +113,7 @@ function abilities(reading: Reading): Ability[] {
   return [...found.values()]
 }
 
-export function CardAbilities({ reading }: { reading: Reading }) {
+export function ProposalAbilities({ reading }: { reading: Reading }) {
   const found = abilities(reading)
   if (!found.length) return null
   const title = reading.change.target_kind === "source" ? "Ce qu’elle peut faire" : "Ce qu’il peut faire"

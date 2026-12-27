@@ -619,8 +619,8 @@ async fn a_new_installation_is_not_told_of_a_run_launched_before_it() {
 
 async fn remove(rdv: &Rdv) {
     let id = rdv.home.extensions.propose_removal("garden").await.unwrap();
-    let card = rdv.home.card(&id).await;
-    rdv.home.answer(&card, APPROVE).await.unwrap();
+    let proposal = rdv.home.proposal(&id).await;
+    rdv.home.answer(&proposal, APPROVE).await.unwrap();
 }
 
 // Given a run of version 1 waiting for its model
@@ -656,8 +656,8 @@ async fn a_run_of_a_removed_installation_writes_nothing() {
     rdv.home.extensions.launch("garden", "digest").unwrap();
     until(|| rdv.model.calls() == 1).await;
     let id = rdv.home.extensions.propose_removal("garden").await.unwrap();
-    let card = rdv.home.card(&id).await;
-    rdv.home.answer(&card, APPROVE).await.unwrap();
+    let proposal = rdv.home.proposal(&id).await;
+    rdv.home.answer(&proposal, APPROVE).await.unwrap();
     rdv.home.approve(veille(&rdv.feed.origin, "v1", true)).await;
     go.notify_one();
     until(|| !rdv.item().running).await;
@@ -700,8 +700,8 @@ async fn a_paused_rendez_vous_runs_nothing_until_it_is_resumed() {
 async fn a_removed_extension_has_no_rendez_vous_left() {
     let rdv = Rdv::new(true).await;
     let id = rdv.home.extensions.propose_removal("garden").await.unwrap();
-    let card = rdv.home.card(&id).await;
-    rdv.home.answer(&card, APPROVE).await.unwrap();
+    let proposal = rdv.home.proposal(&id).await;
+    rdv.home.answer(&proposal, APPROVE).await.unwrap();
     rdv.at("2026-03-05T08:00:00Z");
     assert!(rdv.claimed().await.is_none());
     assert!(rdv.home.extensions.launch("garden", "digest").is_err());
@@ -726,9 +726,9 @@ async fn the_requests_to_the_model_are_bounded_by_day() {
 // Given a draft with a rendez-vous
 // When the Coordinator runs it once in a trial and proposes it
 // Then the model was asked once on the trial's data, the owner's data holds nothing of it, and the
-//   card says what came of it, what it will do by itself and who reads it
+//   proposal says what came of it, what it will do by itself and who reads it
 #[tokio::test]
-async fn a_trial_runs_it_once_and_the_card_says_what_came_of_it() {
+async fn a_trial_runs_it_once_and_the_proposal_says_what_came_of_it() {
     let clock = Arc::new(FakeClock(Mutex::new(instant("2026-03-02T05:00:00Z"))));
     let home = Home::with_clock(clock as Arc<dyn Clock>);
     let model = Arc::new(Model::default());
@@ -766,15 +766,15 @@ async fn a_trial_runs_it_once_and_the_card_says_what_came_of_it() {
         .await
         .unwrap();
     assert_eq!(model.calls(), 1);
-    let card = home.card(&proposed.proposal).await.app;
-    assert_eq!(card.evidence.tests, ["Une matinée"]);
+    let proposal = home.proposal(&proposed.proposal).await.app;
+    assert_eq!(proposal.evidence.tests, ["Une matinée"]);
     assert_eq!(
-        card.evidence.rehearsals,
+        proposal.evidence.rehearsals,
         [
             "« Veille du matin » : 1 essai, 1 appel au modèle. Dernier essai : le modèle a répondu et le résultat a été publié dans les données d’essai."
         ]
     );
-    let said: Vec<&str> = card.abilities.iter().map(|a| a.text.as_str()).collect();
+    let said: Vec<&str> = proposal.abilities.iter().map(|a| a.text.as_str()).collect();
     assert!(
         said.contains(
             &"Se lance seule chaque jour à 07:30 (« Veille du matin »), sans que vous la demandiez."
@@ -871,10 +871,10 @@ async fn a_trial_reaches_only_the_model_and_addresses_he_accepted() {
 }
 
 // Given a draft tried eleven times, its trial data begun again each time
-// When the card is made
-// Then the model was asked ten times in the day, and the card says how many trials and requests
+// When the proposal is made
+// Then the model was asked ten times in the day, and the proposal says how many trials and requests
 #[tokio::test]
-async fn trials_ask_a_model_ten_times_a_day_at_most_and_the_card_counts_them() {
+async fn trials_ask_a_model_ten_times_a_day_at_most_and_the_proposal_counts_them() {
     let (home, model) = trial_home();
     let feed = Feed::new("alpha\n").await;
     let mut files = veille(&feed.origin, "v1", true);
@@ -901,12 +901,12 @@ async fn trials_ask_a_model_ten_times_a_day_at_most_and_the_card_counts_them() {
         )
         .await
         .unwrap();
-    let card = home.card(&proposed.proposal).await.app;
+    let proposal = home.proposal(&proposed.proposal).await.app;
     assert!(
-        card.evidence.rehearsals[0]
+        proposal.evidence.rehearsals[0]
             .starts_with("« Veille du matin » : 11 essais, 10 appels au modèle. Dernier essai : "),
         "{:?}",
-        card.evidence.rehearsals
+        proposal.evidence.rehearsals
     );
 }
 
@@ -1059,23 +1059,23 @@ async fn what_is_collected_drops_the_kept_views() {
 async fn the_proposal_says_a_changed_program_and_a_renamed_rendez_vous() {
     const CHANGED: &str = "Le programme que ce rendez-vous lance seul a changé.";
     let rdv = Rdv::new(true).await;
-    let card = rdv
+    let proposal = rdv
         .home
         .propose(Some(veille(&rdv.feed.origin, "v2", true)), &[APPROVE])
         .await;
-    let seen = &card.app;
-    let warned = |all: &assistant_api::extension::ExtensionCard| {
+    let seen = &proposal.app;
+    let warned = |all: &assistant_api::extension::ShownExtension| {
         all.abilities.iter().any(|a| a.text == CHANGED && a.warn)
     };
     assert!(warned(seen), "{:?}", seen.abilities);
-    rdv.home.answer(&card, APPROVE).await.unwrap();
+    rdv.home.answer(&proposal, APPROVE).await.unwrap();
 
     // Renamed and nothing else: one sentence, and no right said to come or go.
     let mut renamed = veille(&rdv.feed.origin, "v2", true);
     let toml = renamed["extension.toml"].replace("meetings.digest", "meetings.matin");
     renamed.insert("extension.toml".into(), toml.clone());
-    let card = rdv.home.propose(Some(renamed.clone()), &[APPROVE]).await;
-    let seen = &card.app;
+    let proposal = rdv.home.propose(Some(renamed.clone()), &[APPROVE]).await;
+    let seen = &proposal.app;
     let now = "Le rendez-vous « digest » s’appelle maintenant « matin ». Il repart de zéro : une pause ou une collecte en attente ne suit pas.";
     assert!(
         seen.abilities.iter().any(|a| a.text == now),
@@ -1093,8 +1093,8 @@ async fn the_proposal_says_a_changed_program_and_a_renamed_rendez_vous() {
         "extension.toml".into(),
         toml.replace("Pick the lines", "Send the lines"),
     );
-    let card = rdv.home.propose(Some(renamed), &[APPROVE]).await;
-    let seen = &card.app;
+    let proposal = rdv.home.propose(Some(renamed), &[APPROVE]).await;
+    let seen = &proposal.app;
     let does = "changer ce que fait le rendez-vous « Veille du matin »";
     assert!(seen.abilities.iter().any(|a| a.text == now && a.warn));
     assert_eq!(seen.added, [does]);
@@ -1107,12 +1107,12 @@ async fn the_proposal_says_a_changed_program_and_a_renamed_rendez_vous() {
 #[tokio::test]
 async fn the_model_that_reads_is_named_as_configured_now() {
     let rdv = Rdv::new(true).await;
-    let card = rdv
+    let proposal = rdv
         .home
         .propose(Some(veille(&rdv.feed.origin, "v2", true)), &[APPROVE])
         .await;
     let said = "Le modèle du Coordinateur, aujourd’hui claude-4 (chez maison), lit alors ce qu’elle a collecté";
-    let seen = rdv.home.card(&card.id).await.app;
+    let seen = rdv.home.proposal(&proposal.id).await.app;
     assert!(
         seen.abilities.iter().any(|a| a.text.starts_with(said)),
         "{:?}",

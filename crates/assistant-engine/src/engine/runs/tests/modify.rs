@@ -35,9 +35,7 @@ async fn a_new_version_replaces_the_active_one_while_a_queued_run_keeps_its_pinn
 
     let modified = note_workflow("'v2'");
     let Proposal::Proposed {
-        proposal: card,
-        version,
-        ..
+        proposal, version, ..
     } = engine
         .propose_workflow(serde_json::to_vec(&modified).unwrap())
         .await
@@ -47,7 +45,7 @@ async fn a_new_version_replaces_the_active_one_while_a_queued_run_keeps_its_pinn
     };
     assert_eq!(version, 2);
     engine
-        .accept_definition(&card, Vec::new())
+        .accept_definition(&proposal, Vec::new())
         .await
         .unwrap()
         .unwrap();
@@ -110,16 +108,14 @@ async fn a_rollback_activates_the_old_content_while_a_queued_run_keeps_its_pinne
         .unwrap();
 
     let Proposal::Proposed {
-        proposal: card,
-        version,
-        ..
+        proposal, version, ..
     } = engine.propose_workflow_rollback("change", 1).await.unwrap()
     else {
         panic!("the rollback is refused");
     };
     assert_eq!(version, 3);
     engine
-        .accept_definition(&card, Vec::new())
+        .accept_definition(&proposal, Vec::new())
         .await
         .unwrap()
         .unwrap();

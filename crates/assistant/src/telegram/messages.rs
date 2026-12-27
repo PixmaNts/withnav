@@ -46,7 +46,7 @@ fn named(title: &str) -> String {
 }
 
 /// Bosco's words, then the extension's in a block where Telegram makes no address, command or
-/// mention pressable: nothing of it can pass for a sentence, a card or a button of Bosco.
+/// mention pressable: nothing of it can pass for a sentence, a question or a button of Bosco.
 pub(super) fn body(message: &Outgoing, chat_id: i64) -> Value {
     let from = named(&message.extension_title);
     let opening = "Message de l’extension « ";

@@ -312,7 +312,7 @@ pub(crate) fn agent_step_fetch(
 const STEP_ANSWER: usize = 16 << 10;
 
 /// One MCP tool an approved agent step lists, for one turn of its persona: the persona must hold
-/// it at this call, and the version's card naming it is the consent.
+/// it at this call, and the version's question naming it is the consent.
 struct StepTool {
     core: Weak<HostCore>,
     persona: Persona,

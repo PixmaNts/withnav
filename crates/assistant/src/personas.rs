@@ -276,7 +276,7 @@ pub const TOOL_GROUPS: [ToolGroup; 16] = [
         whole: false,
         coordinator_only: true,
     },
-    // Writes, tries and proposes extensions; only the owner's card puts one in service.
+    // Writes, tries and proposes extensions; only the owner's question puts one in service.
     ToolGroup {
         id: "extensions",
         members: &crate::extensions::TOOLS,
@@ -295,7 +295,7 @@ pub const TOOL_GROUPS: [ToolGroup; 16] = [
         members: &[
             "workflows_read",
             "runs_read",
-            "cards_read",
+            "questions_read",
             "workflow_propose",
             "workflow_test",
             "workflow_start",
@@ -1250,7 +1250,7 @@ mod tests {
                     "tasks_read",
                     "workflows_read",
                     "runs_read",
-                    "cards_read",
+                    "questions_read",
                     "task_create",
                     "workflow_propose",
                     "workflow_test",

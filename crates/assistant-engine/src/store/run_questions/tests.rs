@@ -1,6 +1,7 @@
 use super::WaitReason;
-use crate::cards::{
-    self, Answer, AnswerOutcome, Answering, CardState, Client, CreateOutcome, NewCard, Subject,
+use crate::run_questions::{
+    self, Answer, AnswerOutcome, Answering, Client, CreateOutcome, NewQuestion, QuestionState,
+    Subject,
 };
 use crate::store::{Store, open_writer};
 use crate::test_support::clock::ControlledClock;
@@ -24,8 +25,8 @@ fn morning() -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(1_796_806_800)
 }
 
-fn step_card(id: &str, request: &str) -> NewCard {
-    NewCard {
+fn step_question(id: &str, request: &str) -> NewQuestion {
+    NewQuestion {
         id: id.into(),
         request_id: request.into(),
         subject: Subject::Step {
@@ -40,7 +41,7 @@ fn step_card(id: &str, request: &str) -> NewCard {
 
 /// The owner's answer as production records it.
 async fn answered(store: &Store, clock: &ControlledClock, answering: Answering) -> AnswerOutcome {
-    let result = store.answer_card(answering, Arc::new(clock.clone()));
+    let result = store.answer_run_question(answering, Arc::new(clock.clone()));
     result.await.unwrap().answered
 }
 
@@ -54,10 +55,10 @@ fn store() -> (tempfile::TempDir, Store) {
 }
 
 #[tokio::test]
-async fn card_answer_is_bound_timed_and_single() {
+async fn question_answer_is_bound_timed_and_single() {
     let (_dir, store) = store();
     let clock = ControlledClock::new(morning());
-    let created = cards::create(&store, &clock, step_card("c1", "r1"))
+    let created = run_questions::create(&store, &clock, step_question("c1", "r1"))
         .await
         .unwrap();
     let CreateOutcome::Created {
@@ -68,24 +69,24 @@ async fn card_answer_is_bound_timed_and_single() {
         panic!("{created:?}")
     };
     assert_eq!(expires_at_ms, 1_796_893_200_000, "a day after creation");
-    // Creation is idempotent by request id; one pending card per step iteration.
-    let again = cards::create(&store, &clock, step_card("c2", "r1")).await;
+    // Creation is idempotent by request id; one pending question per step iteration.
+    let again = run_questions::create(&store, &clock, step_question("c2", "r1")).await;
     assert_eq!(
         again.unwrap(),
         CreateOutcome::DuplicateRequest {
-            card_id: "c1".into()
+            question_id: "c1".into()
         }
     );
-    let other = cards::create(&store, &clock, step_card("c3", "r3")).await;
+    let other = run_questions::create(&store, &clock, step_question("c3", "r3")).await;
     assert_eq!(
         other.unwrap(),
         CreateOutcome::PendingExists {
-            card_id: "c1".into()
+            question_id: "c1".into()
         }
     );
 
     let answering = |binding: &str, answer: Answer, client| Answering {
-        card_id: "c1".into(),
+        question_id: "c1".into(),
         binding: binding.into(),
         answer,
         client,
@@ -101,19 +102,19 @@ async fn card_answer_is_bound_timed_and_single() {
     let web = answering(&binding, Answer::Option("pay".into()), Client::Web);
     assert_eq!(
         answer(web).await,
-        AnswerOutcome::Accepted(CardState::Approved)
+        AnswerOutcome::Accepted(QuestionState::Approved)
     );
     let telegram = answering(&binding, Answer::Refuse, Client::Telegram);
     assert_eq!(
         answer(telegram).await,
         AnswerOutcome::AlreadyAnswered {
-            state: CardState::Approved,
+            state: QuestionState::Approved,
             answer: Some("pay".into()),
             client: Some(Client::Web)
         }
     );
-    // An answer processed at the deadline is too late, and the card is expired by it.
-    let late = cards::create(&store, &clock, step_card("c4", "r4"))
+    // An answer processed at the deadline is too late, and the question is expired by it.
+    let late = run_questions::create(&store, &clock, step_question("c4", "r4"))
         .await
         .unwrap();
     let CreateOutcome::Created { binding, .. } = late else {
@@ -121,7 +122,7 @@ async fn card_answer_is_bound_timed_and_single() {
     };
     clock.advance(Duration::from_secs(24 * 3600));
     let answering = Answering {
-        card_id: "c4".into(),
+        question_id: "c4".into(),
         binding,
         answer: Answer::Option("pay".into()),
         client: Client::Web,
@@ -142,11 +143,11 @@ async fn card_answer_is_bound_timed_and_single() {
 }
 
 #[tokio::test]
-async fn card_deadline_is_a_day_and_withdrawal_is_final() {
+async fn question_deadline_is_a_day_and_withdrawal_is_final() {
     let (_dir, store) = store();
     let night = morning() + Duration::from_secs(13 * 3600);
     let clock = ControlledClock::new(night);
-    let created = cards::create(&store, &clock, step_card("c2", "r2"))
+    let created = run_questions::create(&store, &clock, step_question("c2", "r2"))
         .await
         .unwrap();
     let CreateOutcome::Created {
@@ -158,11 +159,11 @@ async fn card_deadline_is_a_day_and_withdrawal_is_final() {
     };
     assert_eq!(expires_at_ms, 1_796_940_000_000);
 
-    // A cancelled run withdraws its card, which then takes no answer.
-    assert!(store.withdraw_card("c2".into()).await.unwrap());
-    assert!(!store.withdraw_card("c2".into()).await.unwrap());
+    // A cancelled run withdraws its question, which then takes no answer.
+    assert!(store.withdraw_question("c2".into()).await.unwrap());
+    assert!(!store.withdraw_question("c2".into()).await.unwrap());
     let answering = Answering {
-        card_id: "c2".into(),
+        question_id: "c2".into(),
         binding,
         answer: Answer::Option("pay".into()),
         client: Client::Telegram,
@@ -172,24 +173,24 @@ async fn card_deadline_is_a_day_and_withdrawal_is_final() {
         AnswerOutcome::Withdrawn
     );
     // Integers beyond 2^53 cannot be bound exactly, so such a request is refused.
-    let mut huge = step_card("c7", "r7");
+    let mut huge = step_question("c7", "r7");
     huge.request = serde_json::json!({"invoice": 9_007_199_254_740_993u64});
     assert!(matches!(
-        cards::create(&store, &clock, huge).await.unwrap(),
+        run_questions::create(&store, &clock, huge).await.unwrap(),
         CreateOutcome::Invalid(_)
     ));
 
-    // Invalid cards are refused before any write.
-    let mut bad = step_card("c5", "r5");
+    // Invalid questions are refused before any write.
+    let mut bad = step_question("c5", "r5");
     bad.options = vec!["a".into(), "a".into()];
     assert!(matches!(
-        cards::create(&store, &clock, bad).await.unwrap(),
+        run_questions::create(&store, &clock, bad).await.unwrap(),
         CreateOutcome::Invalid(_)
     ));
-    let mut bad = step_card("c6", "r6");
+    let mut bad = step_question("c6", "r6");
     bad.options = (0..5).map(|i| i.to_string()).collect();
     assert!(matches!(
-        cards::create(&store, &clock, bad).await.unwrap(),
+        run_questions::create(&store, &clock, bad).await.unwrap(),
         CreateOutcome::Invalid(_)
     ));
 }

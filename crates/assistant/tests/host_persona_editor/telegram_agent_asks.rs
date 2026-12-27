@@ -17,7 +17,7 @@ async fn working(questions: Value) -> (FakeBot, Host, assistant::telegram::Teleg
     working_within(questions, None).await
 }
 
-/// [`working`], each question waiting `limit` instead of a card's deadline.
+/// [`working`], each question waiting `limit` instead of a question's deadline.
 async fn working_within(
     questions: Value,
     limit: Option<Duration>,
@@ -67,30 +67,30 @@ async fn work(
         update(10, OWNER_ID, OWNER_ID, "private", text),
     )
     .await;
-    let delegation = card(&bot).await;
+    let delegation = question(&bot).await;
     say(&bot, &channel, delegation.press(11, "o")).await;
     (bot, host, channel)
 }
 
-/// The cards of the agent's questions, once there are `count`.
+/// The questions of the agent's questions, once there are `count`.
 async fn asked(
     bot: &FakeBot,
     channel: &assistant::telegram::TelegramChannel,
     count: usize,
-) -> Vec<Card> {
+) -> Vec<PhoneQuestion> {
     for _ in 0..400 {
         channel.poll_once().await.unwrap();
-        let cards: Vec<Card> = cards(bot)
+        let questions: Vec<PhoneQuestion> = questions(bot)
             .await
             .into_iter()
-            .filter(|card| card.text().starts_with("L’agent"))
+            .filter(|question| question.text().starts_with("L’agent"))
             .collect();
-        if cards.len() >= count {
-            return cards;
+        if questions.len() >= count {
+            return questions;
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
-    panic!("no card: {:?}", bot.send_bodies().await);
+    panic!("no question: {:?}", bot.send_bodies().await);
 }
 
 async fn on_the_page(host: &Host) -> Value {
@@ -123,20 +123,20 @@ async fn got(host: &Host) -> String {
     panic!("the work never ended");
 }
 
-/// The text the card of `card` was last rewritten with.
-async fn rewritten(bot: &FakeBot, card: &Card) -> String {
+/// The text the question of `question` was last rewritten with.
+async fn rewritten(bot: &FakeBot, question: &PhoneQuestion) -> String {
     for _ in 0..200 {
         let edit = calls(bot, "/editMessageText")
             .await
             .into_iter()
-            .rfind(|edit| edit["message_id"] == json!(card.id));
+            .rfind(|edit| edit["message_id"] == json!(question.id));
         if let Some(edit) = edit {
             assert_eq!(edit["reply_markup"], json!({"inline_keyboard": []}));
             return edit["text"].as_str().unwrap().to_owned();
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
-    panic!("the card was never rewritten");
+    panic!("the question was never rewritten");
 }
 
 async fn last_toast(bot: &FakeBot) -> String {
@@ -145,22 +145,26 @@ async fn last_toast(bot: &FakeBot) -> String {
 
 // Given an agent with two questions waiting at once
 // When the owner presses « Refuser » on one, then « Autoriser une fois » on the other
-// Then each question has its own card in his private chat, one press answers it once, and a
+// Then each question has its own question in his private chat, one press answers it once, and a
 //   stranger's press does nothing
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_press_answers_its_own_question_once() {
     let (bot, host, channel) = working(json!([command("ls one"), command("ls two")])).await;
     let mut asked = asked(&bot, &channel, 2).await;
-    asked.sort_by_key(|card| !card.text().contains("ls one"));
-    for card in &asked {
-        assert_eq!(card.body["chat_id"], json!(OWNER_ID));
-        assert_eq!(card.buttons(), ["Autoriser une fois", "Refuser"]);
-        assert!(card.data("o").len() <= 64);
-        assert!(card.text().contains("tâche « Shelf »"), "{}", card.text());
+    asked.sort_by_key(|question| !question.text().contains("ls one"));
+    for question in &asked {
+        assert_eq!(question.body["chat_id"], json!(OWNER_ID));
+        assert_eq!(question.buttons(), ["Autoriser une fois", "Refuser"]);
+        assert!(question.data("o").len() <= 64);
         assert!(
-            card.text().contains("Sans réponse avant"),
+            question.text().contains("tâche « Shelf »"),
             "{}",
-            card.text()
+            question.text()
+        );
+        assert!(
+            question.text().contains("Sans réponse avant"),
+            "{}",
+            question.text()
         );
     }
     assert!(
@@ -201,13 +205,13 @@ async fn a_press_answers_its_own_question_once() {
 async fn the_page_and_the_phone_share_one_answer() {
     for first in ["page", "phone", "both"] {
         let (bot, host, channel) = working(json!([command("ls")])).await;
-        let card = asked(&bot, &channel, 1).await.remove(0);
+        let question = asked(&bot, &channel, 1).await.remove(0);
         let ask = on_the_page(&host).await;
         match first {
             "page" => {
                 assert_eq!(page_answers(&host, &ask, false).await, StatusCode::OK);
-                assert!(rewritten(&bot, &card).await.ends_with("❌ Refusé."));
-                say(&bot, &channel, card.press(20, "o")).await;
+                assert!(rewritten(&bot, &question).await.ends_with("❌ Refusé."));
+                say(&bot, &channel, question.press(20, "o")).await;
                 assert!(
                     last_toast(&bot)
                         .await
@@ -216,17 +220,17 @@ async fn the_page_and_the_phone_share_one_answer() {
                 assert_eq!(got(&host).await, "q1=r");
             }
             "phone" => {
-                say(&bot, &channel, card.press(20, "o")).await;
+                say(&bot, &channel, question.press(20, "o")).await;
                 assert_eq!(page_answers(&host, &ask, false).await, StatusCode::CONFLICT);
                 assert_eq!(got(&host).await, "q1=a");
             }
             _ => {
                 let (status, ()) = tokio::join!(
                     page_answers(&host, &ask, false),
-                    say(&bot, &channel, card.press(20, "o"))
+                    say(&bot, &channel, question.press(20, "o"))
                 );
                 let got = got(&host).await;
-                let said = rewritten(&bot, &card).await;
+                let said = rewritten(&bot, &question).await;
                 if status == StatusCode::OK {
                     assert_eq!(got, "q1=r");
                     assert!(said.contains("Refusé"), "{said}");
@@ -242,7 +246,7 @@ async fn the_page_and_the_phone_share_one_answer() {
 
 // Given a call too long, or holding a secret or a hidden character, or with no single
 // `allow_once`
-// When its card is sent
+// When its question is sent
 // Then the phone can only refuse it, says why, and never shows the secret
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_phone_only_refuses_what_it_cannot_show_as_it_is() {
@@ -260,38 +264,38 @@ async fn the_phone_only_refuses_what_it_cannot_show_as_it_is() {
         (always, "vous pouvez seulement refuser", false),
     ] {
         let (bot, host, channel) = working(json!([question])).await;
-        let card = asked(&bot, &channel, 1).await.remove(0);
-        assert_eq!(card.buttons(), ["Refuser"], "{why}");
-        assert!(card.text().contains(why), "{why}: {}", card.text());
-        assert!(!card.text().contains(&home), "{}", card.text());
-        assert!(card.text().encode_utf16().count() <= 4096);
+        let question = asked(&bot, &channel, 1).await.remove(0);
+        assert_eq!(question.buttons(), ["Refuser"], "{why}");
+        assert!(question.text().contains(why), "{why}: {}", question.text());
+        assert!(!question.text().contains(&home), "{}", question.text());
+        assert!(question.text().encode_utf16().count() <= 4096);
         assert_eq!(on_the_page(&host).await["can_allow"], on_page, "{why}");
-        say(&bot, &channel, card.press(21, "r")).await;
-        rewritten(&bot, &card).await;
+        say(&bot, &channel, question.press(21, "r")).await;
+        rewritten(&bot, &question).await;
         host.personas.close().await;
     }
 }
 
-// Given a card waiting
+// Given a question waiting
 // When its deadline passes, then another is withdrawn with its run
 // Then each is rewritten with no button, and a late press grants nothing
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_card_is_rewritten_at_its_deadline_and_when_its_run_ends() {
+async fn a_question_is_rewritten_at_its_deadline_and_when_its_run_ends() {
     for way in ["deadline", "stopped"] {
         let limit = (way == "deadline").then(|| Duration::from_millis(1500));
         let (bot, host, channel) = working_within(json!([command("ls")]), limit).await;
-        let card = asked(&bot, &channel, 1).await.remove(0);
+        let question = asked(&bot, &channel, 1).await.remove(0);
         if way == "stopped" {
             host.personas.stop_agent_works().await;
         }
-        let said = rewritten(&bot, &card).await;
+        let said = rewritten(&bot, &question).await;
         let expected = if way == "deadline" {
             "Sans réponse à temps : rien n’est accordé."
         } else {
             "l’agent ne l’attend plus."
         };
         assert!(said.ends_with(expected), "{way}: {said}");
-        say(&bot, &channel, card.press(20, "o")).await;
+        say(&bot, &channel, question.press(20, "o")).await;
         assert!(
             last_toast(&bot)
                 .await
@@ -302,9 +306,9 @@ async fn a_card_is_rewritten_at_its_deadline_and_when_its_run_ends() {
 }
 
 // Given an agent's question on its way to his phone
-// When the connection drops under the card, Telegram refuses it, fails under it or asks to wait
+// When the connection drops under the question, Telegram refuses it, fails under it or asks to wait
 //   an hour
-// Then one card is tried and no other: it may have reached him, would be refused again, or the
+// Then one question is tried and no other: it may have reached him, would be refused again, or the
 //   hour is waited
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_agent_question_is_not_sent_twice() {
@@ -332,16 +336,16 @@ async fn an_agent_question_is_not_sent_twice() {
         let channel = channel.with_retry_pause(Duration::from_millis(50));
         ask_now(&host);
         polled(&bot, &channel, 1).await;
-        assert_eq!(agent_cards(&bot).await.len(), 1, "{way}");
+        assert_eq!(agent_questions(&bot).await.len(), 1, "{way}");
         host.personas.close().await;
     }
 }
 
-/// Polls until `count` agent's cards were tried, then for several pauses more.
+/// Polls until `count` agent's questions were tried, then for several pauses more.
 async fn polled(bot: &FakeBot, channel: &assistant::telegram::TelegramChannel, count: usize) {
     for _ in 0..400 {
         channel.poll_once().await.unwrap();
-        if agent_cards(bot).await.len() >= count {
+        if agent_questions(bot).await.len() >= count {
             break;
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
@@ -352,8 +356,8 @@ async fn polled(bot: &FakeBot, channel: &assistant::telegram::TelegramChannel, c
     }
 }
 
-/// Every `sendMessage` of an agent's card, the failed ones too.
-async fn agent_cards(bot: &FakeBot) -> Vec<Value> {
+/// Every `sendMessage` of an agent's question, the failed ones too.
+async fn agent_questions(bot: &FakeBot) -> Vec<Value> {
     bot.send_bodies()
         .await
         .into_iter()
@@ -370,12 +374,12 @@ fn ask_now(host: &Host) {
     std::fs::remove_file(host._root.path().join("hold")).unwrap();
 }
 
-// Given a channel running as in `bosco serve`, and a Bot API that makes the card wait
-// When the channel is stopped while the card is being sent
-// Then the card still arrives, sent by no poll but the background sender, and the page's answer
+// Given a channel running as in `bosco serve`, and a Bot API that makes the question wait
+// When the channel is stopped while the question is being sent
+// Then the question still arrives, sent by no poll but the background sender, and the page's answer
 //   rewrites it
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_background_sender_never_leaves_a_card_halfway() {
+async fn the_background_sender_never_leaves_a_question_halfway() {
     let (bot, host, _) = holding(json!([command("ls")])).await;
     bot.throttled.lock().unwrap().push_back(1);
     let before = bot.send_bodies().await.len();
@@ -399,17 +403,21 @@ async fn the_background_sender_never_leaves_a_card_halfway() {
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
-    let mut card = card(&bot).await;
+    let mut question = question(&bot).await;
     // The refused attempt got no message id.
-    card.id -= 1;
-    assert!(card.text().starts_with("L’agent"), "{}", card.text());
+    question.id -= 1;
+    assert!(
+        question.text().starts_with("L’agent"),
+        "{}",
+        question.text()
+    );
     let ask = on_the_page(&host).await;
     assert_eq!(page_answers(&host, &ask, false).await, StatusCode::OK);
-    assert!(rewritten(&bot, &card).await.ends_with("❌ Refusé."));
+    assert!(rewritten(&bot, &question).await.ends_with("❌ Refusé."));
     host.personas.close().await;
 }
 
-// Given a Bot API that refuses every card
+// Given a Bot API that refuses every question
 // When the agent asks
 // Then the page still shows the question and its answer reaches the agent
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -426,24 +434,27 @@ async fn a_failing_telegram_leaves_the_page_answering() {
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
-    assert!(bot.send_bodies().await.len() > before, "no card was tried");
+    assert!(
+        bot.send_bodies().await.len() > before,
+        "no question was tried"
+    );
     let ask = on_the_page(&host).await;
     assert_eq!(page_answers(&host, &ask, true).await, StatusCode::OK);
     assert_eq!(got(&host).await, "q1=a");
     host.personas.close().await;
 }
 
-// Given a card waiting
+// Given a question waiting
 // When the agent changes what the call does
-// Then the card is rewritten as refused and the page no longer shows the question
+// Then the question is rewritten as refused and the page no longer shows the question
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_changed_call_settles_the_card_too() {
+async fn a_changed_call_settles_the_question_too() {
     let (bot, host, channel) = working_as("ask-changes", json!([command("ls")])).await;
-    let card = asked(&bot, &channel, 1).await.remove(0);
+    let question = asked(&bot, &channel, 1).await.remove(0);
     for step in ["retitle", "change"] {
         std::fs::write(host._root.path().join(step), "").unwrap();
     }
-    let said = rewritten(&bot, &card).await;
+    let said = rewritten(&bot, &question).await;
     assert!(
         said.ends_with("l’appel a changé pendant l’attente."),
         "{said}"

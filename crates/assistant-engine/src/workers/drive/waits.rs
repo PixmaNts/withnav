@@ -5,10 +5,10 @@ use super::super::failure::FailureCode;
 use super::reading::{evaluate, evaluate_value, value_to_json};
 use super::step::{Step, StepEnd};
 use super::{Driven, run_error};
-use crate::cards::{NewCard, Subject};
 use crate::engine::EngineError;
 use crate::refusal::Refusal;
 use crate::run::RunError;
+use crate::run_questions::{NewQuestion, Subject};
 use crate::store::runs::FinishOutcome;
 use assistant_core::definitions::blocks;
 use assistant_core::n0::eval;
@@ -17,31 +17,31 @@ use serde_json::{Value, json};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
-/// How an `ask` step resolved on its card's state.
+/// How an `ask` step resolved on its question's state.
 enum AskStep {
-    /// A card was created (or is still pending): the run is now `waiting`, worker released.
+    /// A question was created (or is still pending): the run is now `waiting`, worker released.
     Waited,
     /// The owner chose this option: continue into `on_answer[option]`. With a list, the option is
-    /// the number of the item and the item comes with it, as the card froze it.
+    /// the number of the item and the item comes with it, as the question froze it.
     Answered(String, Option<Value>),
-    /// The list to choose from was empty: continue into `on_refused` without a card.
+    /// The list to choose from was empty: continue into `on_refused` without a question.
     Nothing,
     /// The owner refused: continue into `on_refused`.
     Refused,
     /// Ignored or expired: `on_refused` too, and the run says « sans réponse ».
     Unanswered,
-    /// The card was withdrawn: the run it asked for was cancelled.
+    /// The question was withdrawn: the run it asked for was cancelled.
     Cancelled,
-    /// The context could not be shown: the run fails without a card.
+    /// The context could not be shown: the run fails without a question.
     Failed(FinishOutcome),
-    /// The list could not be offered: the run fails without a card, saying why.
+    /// The list could not be offered: the run fails without a question, saying why.
     Code(FailureCode),
     /// The claim was lost under the driver.
     Lost,
 }
 
 /// A test case's canned answer to an `ask` step: the chosen option when the step offers it, a
-/// refusal for `None`; an option the step does not offer fails the run as a card would refuse it.
+/// refusal for `None`; an option the step does not offer fails the run as a question would refuse it.
 fn canned_ask(ask: &Value, choice: Option<&str>, env: &eval::Env) -> AskStep {
     if ask.get("choose").is_some() {
         let items = match prepare(ask, env) {
@@ -77,7 +77,7 @@ fn canned_ask(ask: &Value, choice: Option<&str>, env: &eval::Env) -> AskStep {
     }
 }
 
-/// The most bytes an `ask` step's evaluated context may take, serialised: a card shows a short,
+/// The most bytes an `ask` step's evaluated context may take, serialised: a question shows a short,
 /// whole question, never an unbounded dump of event data.
 const MAX_ASK_CONTEXT_BYTES: usize = 16 * 1024;
 
@@ -102,9 +102,9 @@ fn prepare(ask: &Value, env: &eval::Env) -> Result<(Value, Option<choose::Listed
     }
 }
 
-/// Park a run at its `ask` step behind a card, or read the card that already answers it. The
-/// context is evaluated here: a value that does not evaluate, or whose JSON does not fit a card,
-/// fails the run without a card, exactly as an invalid expression would.
+/// Park a run at its `ask` step behind a question, or read the question that already answers it. The
+/// context is evaluated here: a value that does not evaluate, or whose JSON does not fit a question,
+/// fails the run without a question, exactly as an invalid expression would.
 async fn drive_ask(step: &Step<'_, '_>, ask: &Value) -> Result<AskStep, EngineError> {
     let (token, at) = (step.token, step.at);
     let clock = step.clock.clone();
@@ -132,8 +132,8 @@ async fn drive_ask(step: &Step<'_, '_>, ask: &Value) -> Result<AskStep, EngineEr
         });
     }
     let iteration = u64::try_from(at.iteration).unwrap_or_default();
-    let card = NewCard {
-        id: crate::ids::fresh_id("card", clock.now()),
+    let question = NewQuestion {
+        id: crate::ids::fresh_id("question", clock.now()),
         request_id: format!("ask:{}:{}:{iteration}", token.run_id(), at.next_node),
         subject: Subject::Step {
             run_id: token.run_id().to_owned(),
@@ -143,10 +143,10 @@ async fn drive_ask(step: &Step<'_, '_>, ask: &Value) -> Result<AskStep, EngineEr
         request,
         options,
     };
-    match step.store.run_ask(clock, token, card).await {
-        Ok(crate::store::cards::AskResolved::Wait) => Ok(AskStep::Waited),
-        Ok(crate::store::cards::AskResolved::Answered(option, request)) => {
-            // The item is read from the card, never from the list as computed now.
+    match step.store.run_ask(clock, token, question).await {
+        Ok(crate::store::run_questions::AskResolved::Wait) => Ok(AskStep::Waited),
+        Ok(crate::store::run_questions::AskResolved::Answered(option, request)) => {
+            // The item is read from the question, never from the list as computed now.
             let item = option
                 .parse::<usize>()
                 .ok()
@@ -155,15 +155,15 @@ async fn drive_ask(step: &Step<'_, '_>, ask: &Value) -> Result<AskStep, EngineEr
                 .cloned();
             Ok(AskStep::Answered(option, item))
         }
-        Ok(crate::store::cards::AskResolved::Refused) => Ok(AskStep::Refused),
-        Ok(crate::store::cards::AskResolved::Unanswered) => Ok(AskStep::Unanswered),
-        Ok(crate::store::cards::AskResolved::Withdrawn) => Ok(AskStep::Cancelled),
+        Ok(crate::store::run_questions::AskResolved::Refused) => Ok(AskStep::Refused),
+        Ok(crate::store::run_questions::AskResolved::Unanswered) => Ok(AskStep::Unanswered),
+        Ok(crate::store::run_questions::AskResolved::Withdrawn) => Ok(AskStep::Cancelled),
         Err(RunError::StaleClaim) => Ok(AskStep::Lost),
         Err(error) => Err(run_error(error)),
     }
 }
 
-/// An `ask` step: put its question, or read what its card answers, and go down the matching arm.
+/// An `ask` step: put its question, or read what its question answers, and go down the matching arm.
 pub(super) async fn ask_step<'d>(
     step: &Step<'_, 'd>,
     ask: &'d Value,

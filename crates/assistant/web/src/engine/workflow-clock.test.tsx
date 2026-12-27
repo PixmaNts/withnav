@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { activatable, clockAt, listWorkflows, type EngineCard, type GraphNode, type WorkflowItem } from "./api"
+import { activatable, clockAt, listWorkflows, type RunQuestion, type GraphNode, type WorkflowItem } from "./api"
 import { readDefinitions, parseDefinition } from "./definition"
-import { acceptedDefinition, ProposedDefinition } from "./cards"
+import { acceptedDefinition, ProposedDefinition } from "./proposed-definition"
 import { nodeDescription, nodeRunStatus } from "./workflow-canvas"
 import { ClockStatus } from "./workflows"
 import type { Offered } from "./definition"
@@ -15,8 +15,8 @@ const definition = {
   subscribe: [{ event: "clock.once@1", at: AT }], limits: { allowance_s: 60 },
   outputs: { done: { type: "boolean" } }, steps: [{ id: "mark", output: { done: "True" } }],
 }
-const cardOf = (body: object, added: string[] = [], state = "pending"): EngineCard & Offered => ({
-  id: "card-clock", state, subject: { kind: "change" },
+const runQuestionOf = (body: object, added: string[] = [], state = "pending"): RunQuestion & Offered => ({
+  id: "proposal-clock", state, subject: { kind: "change" },
   request: { target: { kind: "workflow", id: "clock-out" }, base_hash: null, proposed_hash: "a".repeat(64), rights_delta: { added, removed: [] } },
   options: ["approve"], binding: "b".repeat(64), created_at: "2026-12-12T21:00:00Z", expires_at: "2099-12-12T21:00:00Z",
   change: { target_kind: "workflow", target_id: "clock-out", version: 1, proposed_hash: "a".repeat(64), rights_delta: { added, removed: [] },
@@ -35,11 +35,11 @@ describe("a workflow started once by the clock, before activation", () => {
     expect(clockAt(parseDefinition(JSON.stringify({ ...definition, subscribe: [{ event: "clock.once@1" }] })))).toBeNull()
   })
 
-  it("shows the instant and its limits on the card, and activates it", () => {
+  it("shows the instant and its limits on the proposal, and activates it", () => {
     const answer = vi.fn(async () => {})
-    const card = cardOf(definition)
-    expect(activatable(readDefinitions(card))).toBe(true)
-    render(<ProposedDefinition offered={card} answer={answer} />)
+    const proposal = runQuestionOf(definition)
+    expect(activatable(readDefinitions(proposal))).toBe(true)
+    render(<ProposedDefinition offered={proposal} answer={answer} />)
     const section = screen.getByRole("region", { name: "Départ à heure fixe" })
     expect(section.querySelector("[data-clock-at]")!.textContent).toBe(AT)
     expect(section.querySelector("[data-clock-at]")!.getAttribute("datetime")).toBe(AT)
@@ -51,22 +51,22 @@ describe("a workflow started once by the clock, before activation", () => {
   })
 
   it("never activates a clock subscription without a readable instant", () => {
-    const card = cardOf({ ...definition, subscribe: [{ event: "clock.once@1", at: "" }] })
-    expect(activatable(readDefinitions(card))).toBe(false)
-    render(<ProposedDefinition offered={card} answer={async () => {}} />)
+    const proposal = runQuestionOf({ ...definition, subscribe: [{ event: "clock.once@1", at: "" }] })
+    expect(activatable(readDefinitions(proposal))).toBe(false)
+    render(<ProposedDefinition offered={proposal} answer={async () => {}} />)
     expect(document.querySelector('[data-clock-check="unreadable"]')).toBeTruthy()
     expect(screen.queryByRole("button", { name: /^Activer/ })).toBeNull()
   })
 
   it("says when the approved workflow will run instead of « aucune exécution automatique »", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(cardOf(definition, [], "approved")), { status: 200, headers: { "content-type": "application/json" } })))
-    const outcome = acceptedDefinition(cardOf(definition).change!)
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(runQuestionOf(definition, [], "approved")), { status: 200, headers: { "content-type": "application/json" } })))
+    const outcome = acceptedDefinition(runQuestionOf(definition).change!)
     expect(outcome).toEqual({ text: `« clock-out » version 1 est activé : il tournera une fois, à ${AT}.`, bad: false, workflow: "clock-out" })
   })
 })
 
 it("says that a new version of a retired workflow starts nothing", async () => {
-  const retired = cardOf(definition)
+  const retired = runQuestionOf(definition)
   retired.change!.retired = true
   vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ ...retired, state: "approved" }), { status: 200, headers: { "content-type": "application/json" } })))
   const outcome = acceptedDefinition(retired.change!)
@@ -117,13 +117,13 @@ describe("a clock workflow after activation", () => {
   })
 })
 
-describe("a workflow's daily cap on the approval card", () => {
+describe("a workflow's daily cap on the approval proposal", () => {
   it("shows the cap when the definition sets one and shows nothing new when absent", () => {
     const capped = { ...definition, limits: { ...definition.limits, runs_per_day: 3 } }
-    render(<ProposedDefinition offered={cardOf(capped)} answer={async () => {}} />)
+    render(<ProposedDefinition offered={runQuestionOf(capped)} answer={async () => {}} />)
     expect(document.querySelector("[data-run-cap]")!.textContent).toBe("Tourne au plus 3 exécutions par jour.")
     cleanup()
-    render(<ProposedDefinition offered={cardOf(definition)} answer={async () => {}} />)
+    render(<ProposedDefinition offered={runQuestionOf(definition)} answer={async () => {}} />)
     expect(document.querySelector("[data-run-cap]")).toBeNull()
   })
 })

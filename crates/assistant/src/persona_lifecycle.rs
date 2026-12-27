@@ -292,7 +292,7 @@ async fn turn_running(core: &HostCore, persona: &Persona) -> Result<bool, String
         .await
         .map_err(|error| error.to_string())?;
     for row in rows.iter().filter(|row| row.live) {
-        // A turn stopped on a permission card is not running, and goes on once answered.
+        // A turn stopped on a permission question is not running, and goes on once answered.
         if let Ok(handle) = service.routable_handle(row.id).await
             && handle.status.waiting_request().is_some()
         {

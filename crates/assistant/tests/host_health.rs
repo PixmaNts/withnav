@@ -48,8 +48,8 @@ fn home_with_health_conditions(home: &Path) -> Engine {
     let binding = "a".repeat(64);
     let old_claim = now_ms() - 10 * 60 * 1000;
     db.execute_batch(&format!(
-        "INSERT INTO card(id,request_id,run_id,node_id,iteration,binding,request,options,state,created_at,expires_at)
-           VALUES ('secret-card-id','secret-request-id','secret-run-id','secret-step',0,'{binding}','{{}}','[\"approve\"]','pending',1,2);
+        "INSERT INTO run_question(id,request_id,run_id,node_id,iteration,binding,request,options,state,created_at,expires_at)
+           VALUES ('secret-question-id','secret-request-id','secret-run-id','secret-step',0,'{binding}','{{}}','[\"approve\"]','pending',1,2);
          INSERT INTO workflow(id,mode,state) VALUES ('secret-workflow-id','parallel','invalid');
          INSERT INTO workflow(id,mode,state) VALUES ('secret-retired-id','parallel','disabled');
          INSERT INTO run(id,workflow_id,definition_version,state,admission_sequence,claim_owner,claim_generation,claim_expiry,remaining_allowance_ms)
@@ -130,7 +130,7 @@ async fn health_detail_reports_counts_and_never_leaks_titles_or_ids() {
     assert_eq!(body["release"], "dev");
     assert_eq!(body["engine_schema"], assistant_engine::SCHEMA_VERSION);
     assert_eq!(body["quick_check"], "ok");
-    assert_eq!(body["pending_cards"], 1);
+    assert_eq!(body["pending_questions"], 1);
     assert_eq!(body["unresolved_incidents"], 1);
     assert_eq!(body["stalled_runs"], 1);
     assert_eq!(body["disabled_workflows"], 1);
@@ -149,7 +149,7 @@ async fn health_detail_reports_counts_and_never_leaks_titles_or_ids() {
     for forbidden in [
         SECRET_TITLE,
         "secret-task-id",
-        "secret-card-id",
+        "secret-question-id",
         "secret-run-id",
         "secret-workflow-id",
     ] {
@@ -195,7 +195,7 @@ fn assistant_health_reports_the_schema_and_counts_without_starting_personas() {
     assert_eq!(report["status"], "ok");
     assert_eq!(report["engine_schema"], assistant_engine::SCHEMA_VERSION);
     assert_eq!(report["quick_check"], "ok");
-    assert_eq!(report["pending_cards"], 1);
+    assert_eq!(report["pending_questions"], 1);
     assert_eq!(report["unresolved_incidents"], 1);
     assert_eq!(report["stalled_runs"], 1);
     assert_eq!(report["disabled_workflows"], 1);

@@ -18,12 +18,12 @@ use sha2::{Digest, Sha256};
 
 use super::definitions::intact;
 use super::{Store, StoreError, proposals};
-use crate::cards::now_ms;
 use crate::extensions::{
     APPROVE_ERASE, ActiveExtension, KIND, KnownExtension, NewExtension, PROPOSAL, ProposedExtension,
 };
 use crate::ports::clock::Clock;
 use crate::ports::extensions::Approval;
+use crate::run_questions::now_ms;
 
 fn abort(reason: &'static str) -> rusqlite::Error {
     rusqlite::Error::ToSqlConversionFailure(reason.into())

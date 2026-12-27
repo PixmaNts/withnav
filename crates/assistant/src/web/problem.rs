@@ -29,7 +29,7 @@ pub(crate) fn problem(status: StatusCode, code: &str, errors: Vec<Diagnostic>) -
         title: status.canonical_reason().unwrap_or("Error").to_owned(),
         code: code.to_owned(),
         errors,
-        card: None,
+        question: None,
     })
 }
 

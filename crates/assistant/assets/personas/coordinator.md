@@ -16,7 +16,7 @@ tools:
   mcp_propose: true
   acp_agent_propose: true
   runs_read: true
-  cards_read: true
+  questions_read: true
   task_create: true
   workflow_propose: true
   workflow_test: true

@@ -568,7 +568,7 @@ export async function modelUsage(alias: string): Promise<AdminModelUsage> {
   throw new EngineError(200, "réponse illisible")
 }
 
-/** An approved workflow a replacement leaves as it is: `one_shot_past` (nothing left to run) or `proposal_refused` (no card could be made). */
+/** An approved workflow a replacement leaves as it is: `one_shot_past` (nothing left to run) or `proposal_refused` (no proposal could be made). */
 export type ReplacementExclusion = { workflow: string; reason: string }
 
 /** What replacing a model would change, read without writing anything. */

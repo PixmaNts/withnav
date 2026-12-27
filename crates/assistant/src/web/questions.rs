@@ -3,11 +3,11 @@
 
 use assistant_api::extension::SendAsk;
 use assistant_api::web::{
-    AgentAsk, CardQuery, CardSubject, Question, QuestionDetail, Questions, Reply,
+    AgentAsk, Question, QuestionDetail, Questions, Reply, RunQuestionQuery, RunQuestionSubject,
 };
 use assistant_core::display::visible;
-use assistant_engine::cards::{Answer, Answering, Client};
-use assistant_engine::{CardAnswered, Engine, EngineError};
+use assistant_engine::run_questions::{Answer, Answering, Client};
+use assistant_engine::{Engine, EngineError, QuestionAnswered};
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
@@ -24,7 +24,7 @@ use super::handlers::engine_read;
 use super::problem::{self, Refusal};
 use super::request::{NO_OWN_LIMIT, object};
 use crate::agent_asks::NotAnswered;
-use crate::telegram::settled_card_fr;
+use crate::telegram::settled_question_fr;
 
 #[derive(Deserialize)]
 pub(super) struct Of {
@@ -67,34 +67,34 @@ pub(super) async fn list(
 
 /// The pending questions of workflows, the soonest to expire first.
 fn runs(engine: &Engine) -> Result<Vec<Question>, EngineError> {
-    let pending = engine.cards(&CardQuery {
+    let pending = engine.run_questions(&RunQuestionQuery {
         state: Some("pending".into()),
         limit: Some(200),
-        ..CardQuery::default()
+        ..RunQuestionQuery::default()
     })?;
     let mut questions = Vec::new();
-    for card in pending.items {
-        let CardSubject::Step {
+    for question in pending.items {
+        let RunQuestionSubject::Step {
             run_id, node_id, ..
-        } = &card.subject;
+        } = &question.subject;
         let Some(run) = engine.run(run_id)? else {
             continue;
         };
         let workflow = run.item.workflow_id;
         // The step and its options are the approved definition's words; the context may quote a
         // stranger and stays in the box.
-        let asked = match card.request.get("choose") {
+        let asked = match question.request.get("choose") {
             Some(_) => "choisir un élément, ou aucun".to_owned(),
-            None => visible(&card.options.join(" ou ")),
+            None => visible(&question.options.join(" ou ")),
         };
         let text = format!("Étape {node_id} : {asked}");
         questions.push(Question {
-            id: format!("run:{}", card.id),
+            id: format!("run:{}", question.id),
             href: Some(format!("#workflows/{workflow}")),
             from: workflow,
             text,
-            expires_at: Some(card.expires_at.clone()),
-            detail: QuestionDetail::Run(Box::new(card)),
+            expires_at: Some(question.expires_at.clone()),
+            detail: QuestionDetail::Run(Box::new(question)),
         });
     }
     questions.sort_by(|a, b| a.expires_at.cmp(&b.expires_at));
@@ -154,7 +154,7 @@ pub(super) async fn answer(
 ) -> Result<Response, Refusal> {
     let reply: Reply = object(body, NO_OWN_LIMIT)?;
     match id.split_once(':') {
-        Some(("run", card)) => run(&state, card.to_owned(), reply).await,
+        Some(("run", question)) => run(&state, question.to_owned(), reply).await,
         Some(("app", question)) => {
             let (send, never) = match reply {
                 Reply::Allow { always } => (true, always),
@@ -187,9 +187,14 @@ pub(super) async fn answer(
 }
 
 /// His answer to a workflow's question.
-async fn run(state: &HostState, card: String, reply: Reply) -> Result<Response, Refusal> {
-    let card = engine_read(state.engine.clone(), move |engine| engine.card(&card)).await?;
-    let Some(card) = card.filter(|card| matches!(card.subject, CardSubject::Step { .. })) else {
+async fn run(state: &HostState, question: String, reply: Reply) -> Result<Response, Refusal> {
+    let question = engine_read(state.engine.clone(), move |engine| {
+        engine.run_question(&question)
+    })
+    .await?;
+    let Some(question) =
+        question.filter(|question| matches!(question.subject, RunQuestionSubject::Step { .. }))
+    else {
         return Ok(problem::not_found());
     };
     let (answer, said) = match reply {
@@ -205,19 +210,19 @@ async fn run(state: &HostState, card: String, reply: Reply) -> Result<Response, 
         Reply::Allow { .. } => return Ok(not_offered()),
     };
     let answering = Answering {
-        card_id: card.id,
-        binding: card.binding,
+        question_id: question.id,
+        binding: question.binding,
         answer,
         client: Client::Web,
     };
     let outcome = state.engine.record_answer(answering).await;
     Ok(match outcome {
-        Ok(CardAnswered::Answered(_)) => Json(json!({"said": said})).into_response(),
-        Ok(CardAnswered::NotPending(card) | CardAnswered::Withdrawn(card)) => {
-            gone(settled_card_fr(&card).to_owned())
+        Ok(QuestionAnswered::Answered(_)) => Json(json!({"said": said})).into_response(),
+        Ok(QuestionAnswered::NotPending(question) | QuestionAnswered::Withdrawn(question)) => {
+            gone(settled_question_fr(&question).to_owned())
         }
-        Ok(CardAnswered::UnknownOption) => not_offered(),
-        Ok(CardAnswered::Missing) => problem::not_found(),
+        Ok(QuestionAnswered::UnknownOption) => not_offered(),
+        Ok(QuestionAnswered::Missing) => problem::not_found(),
         Ok(_) => problem::internal(),
         Err(error) => {
             tracing::error!(%error, "answering a question failed");

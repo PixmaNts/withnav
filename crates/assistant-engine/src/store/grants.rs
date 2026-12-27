@@ -5,7 +5,7 @@
 //! A right is identified by (holder, target, right name), not by version, and its current state is
 //! that of the latest version that holds it. A withdrawal revokes it on every version at once, so
 //! a draining run of an older version is refused too. A version activated later is born revoked
-//! ([`withdrawn_at`], read where activation inserts the grants), unless the owner approved a card
+//! ([`withdrawn_at`], read where activation inserts the grants), unless the owner approved a question
 //! that named the withdrawn right: then that version holds it, older ones staying revoked.
 
 #![allow(clippy::disallowed_macros)]

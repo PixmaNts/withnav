@@ -2,8 +2,8 @@
 import type { Offered } from "./definition"
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import type { EngineCard } from "./api"
-import { ProposedDefinition } from "./cards"
+import type { RunQuestion } from "./api"
+import { ProposedDefinition } from "./proposed-definition"
 
 const baseDefinition = {
   lang: 1, kind: "workflow", id: "notes", persona: "coordinator", mode: "parallel", sensitivity: "private", inputs: [],
@@ -18,11 +18,11 @@ const candidate = {
   ],
 }
 
-function modificationCard(
+function modificationProposal(
   definition: object = candidate,
   base: object = baseDefinition,
-  id = "card-notes",
-): EngineCard & Offered {
+  id = "proposal-notes",
+): RunQuestion & Offered {
   return {
     id, state: "pending", subject: { kind: "change" },
     request: { target: { kind: "workflow", id: "notes" }, base_hash: "a".repeat(64), proposed_hash: "b".repeat(64), rights_delta: { added: [], removed: [] } },
@@ -40,7 +40,7 @@ const json = (body: unknown, status = 200) =>
   new Response(JSON.stringify(body), { status, headers: { "content-type": status >= 400 ? "application/problem+json" : "application/json" } })
 
 const report = (overrides: object = {}) => ({
-  proposal: "card-notes", workflow: "notes", base_version: 1,
+  proposal: "proposal-notes", workflow: "notes", base_version: 1,
   proposed_version: 2, snapshot_at: "2026-12-09T10:00:00Z",
   history_truncated: false, partial: false, truncated: false,
   events: [
@@ -67,10 +67,10 @@ describe("prévisualisation d’une modification de workflow", () => {
       return json(report())
     }))
     const answer = vi.fn(async () => {})
-    render(<ProposedDefinition offered={modificationCard()} answer={answer} />)
+    render(<ProposedDefinition offered={modificationProposal()} answer={answer} />)
     fireEvent.click(screen.getByRole("button", { name: "Prévisualiser sur les derniers événements" }))
     await waitFor(() => expect(screen.getByText(/Simulé sur l'état du/)).toBeTruthy())
-    expect(calls).toEqual([{ url: "/api/v1/proposals/card-notes/preview", method: "POST", body: {} }])
+    expect(calls).toEqual([{ url: "/api/v1/proposals/proposal-notes/preview", method: "POST", body: {} }])
     const events = [...document.querySelectorAll("[data-preview-event]")]
     expect(events.map((node) => node.getAttribute("data-preview-event"))).toEqual(["4", "5"])
     expect(events[0].textContent).toContain("créerait la tâche")
@@ -88,7 +88,7 @@ describe("prévisualisation d’une modification de workflow", () => {
       { admission_sequence: 7, occurred: "2026-12-09T09:00:00Z", kind: "owner.note", outcome: { state: "completed" }, outputs: [], tasks: [], seen: [], truncated: false },
     ]
     vi.stubGlobal("fetch", vi.fn(async () => json(report({ events }))))
-    render(<ProposedDefinition offered={modificationCard()} answer={async () => {}} />)
+    render(<ProposedDefinition offered={modificationProposal()} answer={async () => {}} />)
     fireEvent.click(screen.getByRole("button", { name: "Prévisualiser sur les derniers événements" }))
     await waitFor(() => expect(document.querySelector("[data-preview-panel]")).toBeTruthy())
     const rendered = [...document.querySelectorAll("[data-preview-event]")]
@@ -99,7 +99,7 @@ describe("prévisualisation d’une modification de workflow", () => {
     const clockBase = { ...baseDefinition, subscribe: [{ event: "clock.cron@1", expression: "0 8 * * *", timezone: "Europe/Paris", catch_up: "once" }] }
     const clockCandidate = { ...candidate, subscribe: [{ event: "clock.cron@1", expression: "0 9 * * *", timezone: "Europe/Paris", catch_up: "once" }] }
     vi.stubGlobal("fetch", vi.fn(async () => json(report({ events: [] }))))
-    render(<ProposedDefinition offered={modificationCard(clockCandidate, clockBase)} answer={async () => {}} />)
+    render(<ProposedDefinition offered={modificationProposal(clockCandidate, clockBase)} answer={async () => {}} />)
     fireEvent.click(screen.getByRole("button", { name: "Prévisualiser sur les derniers événements" }))
     await waitFor(() => expect(document.querySelector("[data-preview-actions-only]")).toBeTruthy())
     expect(document.body.textContent).toContain("Rejoue les événements passés pour tester les actions, pas le nouvel horaire / déclencheur")
@@ -109,7 +109,7 @@ describe("prévisualisation d’une modification de workflow", () => {
     let release: ((response: Response) => void) | null = null
     vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((resolve) => { release = resolve })))
     const answer = vi.fn(async () => {})
-    render(<ProposedDefinition offered={modificationCard()} answer={answer} />)
+    render(<ProposedDefinition offered={modificationProposal()} answer={answer} />)
     const activate = screen.getByRole("button", { name: "Activer notes version 2" }) as HTMLButtonElement
     const refuse = screen.getByRole("button", { name: "Écarter notes version 2" }) as HTMLButtonElement
     fireEvent.click(screen.getByRole("button", { name: "Prévisualiser sur les derniers événements" }))
@@ -125,29 +125,29 @@ describe("prévisualisation d’une modification de workflow", () => {
 
   it("retire le panneau affiché quand la proposition change", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => json(report())))
-    const { rerender } = render(<ProposedDefinition offered={modificationCard()} answer={async () => {}} />)
+    const { rerender } = render(<ProposedDefinition offered={modificationProposal()} answer={async () => {}} />)
     fireEvent.click(screen.getByRole("button", { name: "Prévisualiser sur les derniers événements" }))
     await waitFor(() => expect(document.querySelector("[data-preview-panel]")).toBeTruthy())
-    rerender(<ProposedDefinition offered={modificationCard(candidate, baseDefinition, "card-other")} answer={async () => {}} />)
+    rerender(<ProposedDefinition offered={modificationProposal(candidate, baseDefinition, "proposal-other")} answer={async () => {}} />)
     expect(document.querySelector("[data-preview-panel]")).toBeNull()
     expect(screen.queryByText(/Simulé sur l'état du/)).toBeNull()
   })
 
   it("dit qu’aucun événement passé n’existe, nomme les données indisponibles et marque les résultats tronqués", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => json(report({ events: [] }))))
-    render(<ProposedDefinition offered={modificationCard()} answer={async () => {}} />)
+    render(<ProposedDefinition offered={modificationProposal()} answer={async () => {}} />)
     fireEvent.click(screen.getByRole("button", { name: "Prévisualiser sur les derniers événements" }))
     await waitFor(() => expect(document.body.textContent).toContain("Aucun événement passé pour ce déclencheur"))
     cleanup()
 
     vi.stubGlobal("fetch", vi.fn(async () => json({ status: 422, code: "input_unavailable", errors: [{ code: "missing_payload", path: "events", message: "gone" }] }, 422)))
-    render(<ProposedDefinition offered={modificationCard()} answer={async () => {}} />)
+    render(<ProposedDefinition offered={modificationProposal()} answer={async () => {}} />)
     fireEvent.click(screen.getByRole("button", { name: "Prévisualiser sur les derniers événements" }))
     await waitFor(() => expect(document.body.textContent).toContain("données indisponibles"))
     cleanup()
 
     vi.stubGlobal("fetch", vi.fn(async () => json(report({ truncated: true }))))
-    render(<ProposedDefinition offered={modificationCard()} answer={async () => {}} />)
+    render(<ProposedDefinition offered={modificationProposal()} answer={async () => {}} />)
     fireEvent.click(screen.getByRole("button", { name: "Prévisualiser sur les derniers événements" }))
     await waitFor(() => expect(document.body.textContent).toContain("résultats tronqués"))
   })
@@ -160,7 +160,7 @@ describe("prévisualisation d’une modification de workflow", () => {
         { admission_sequence: 8, occurred: "2026-12-09T09:30:00Z", kind: "owner.note", outcome: { state: "failed", step: "found", code: "task_not_found" }, outputs: [], tasks: [], seen: [], truncated: false },
       ],
     }))))
-    render(<ProposedDefinition offered={modificationCard()} answer={async () => {}} />)
+    render(<ProposedDefinition offered={modificationProposal()} answer={async () => {}} />)
     fireEvent.click(screen.getByRole("button", { name: "Prévisualiser sur les derniers événements" }))
     await waitFor(() => expect(document.body.textContent).toContain("poserait la question : yes, no"))
     expect(document.body.textContent).toContain("échouerait")
@@ -171,13 +171,13 @@ describe("prévisualisation d’une modification de workflow", () => {
     const clockBase = { ...baseDefinition, subscribe: [{ event: "clock.cron@1", expression: "0 8 * * *", timezone: "Europe/Paris", catch_up: "once" }] }
     const clockCandidate = { ...candidate, subscribe: [{ event: "clock.cron@1", expression: "0 9 * * *", timezone: "Europe/Paris", catch_up: "once" }] }
     vi.stubGlobal("fetch", vi.fn(async () => json(report({ events: [] }))))
-    render(<ProposedDefinition offered={modificationCard(clockCandidate, clockBase)} answer={async () => {}} />)
+    render(<ProposedDefinition offered={modificationProposal(clockCandidate, clockBase)} answer={async () => {}} />)
     fireEvent.click(screen.getByRole("button", { name: "Prévisualiser sur les derniers événements" }))
     await waitFor(() => expect(document.body.textContent).toContain("Rejoue les événements passés pour tester les actions, pas le nouvel horaire / déclencheur"))
     cleanup()
 
     const changedBase = { ...baseDefinition, subscribe: [{ event: "demo.reading@1" }] }
-    render(<ProposedDefinition offered={modificationCard(candidate, changedBase)} answer={async () => {}} />)
+    render(<ProposedDefinition offered={modificationProposal(candidate, changedBase)} answer={async () => {}} />)
     fireEvent.click(screen.getByRole("button", { name: "Prévisualiser sur les derniers événements" }))
     await waitFor(() => expect(document.body.textContent).toContain("Rejoue les événements passés pour tester les actions, pas le nouvel horaire / déclencheur"))
   })

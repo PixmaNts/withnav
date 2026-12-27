@@ -1,6 +1,6 @@
 //! The clock worker: it admits each approved workflow's instant once it has come, then drives
 //! the runs it started. [`Engine::run_workers`] starts it; it sleeps
-//! until the next instant waiting, a card is answered, or a minute has passed, so a changed
+//! until the next instant waiting, a question is answered, or a minute has passed, so a changed
 //! wall clock is noticed. It drives only the clock's runs: an owner's note or a demonstration
 //! invoice is never run here, and the timers and missions have workers of their own.
 //!

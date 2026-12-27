@@ -7,9 +7,9 @@ import { Button } from "@/components/ui/button"
 import { DisplayView } from "../display/display"
 import { typo, visible } from "../display/values"
 import { Callout, More, Observed, Pill } from "../ui"
-import { CardAbilities } from "./card-abilities"
+import { ProposalAbilities } from "./proposal-abilities"
 import { readDefinitions, parseDefinition, type Definition, type Offered, type Reading } from "./definition"
-import { activatable, agentAsks, agentToolActsOutside, agentToolWords, askSteps, callableContract, decisions, clockAt, cronSchedule, ownerDoneBinding, extensionOf, mcpCalls, mcpRight, seenSteps, sourceCard, taskWaits, transformAsks, type AgentAsk, type ProposedChange, type McpCall, type TransformAsk } from "./api"
+import { activatable, agentAsks, agentToolActsOutside, agentToolWords, askSteps, callableContract, decisions, clockAt, cronSchedule, ownerDoneBinding, extensionOf, mcpCalls, mcpRight, seenSteps, proposedSource, taskWaits, transformAsks, type AgentAsk, type ProposedChange, type McpCall, type TransformAsk } from "./api"
 import { CallableRequest } from "./workflow-callable"
 import { PersonaMark } from "./workflow-canvas"
 import { loopLimits } from "./loop-words"
@@ -84,7 +84,7 @@ function rightsFr(c: ProposedChange) {
   return [added.length > 0 && `ajoute ${added.join(", ")}`, removed.length > 0 && `retire ${removed.join(", ")}`].filter(Boolean).join(" ; ")
 }
 
-/** One MCP call as the card asks for it: the server and tool, what it sends and the fields the run keeps. */
+/** One MCP call as the proposal asks for it: the server and tool, what it sends and the fields the run keeps. */
 export function McpCallFacts({ call }: { call: McpCall }) {
   const extension = extensionOf(call.server)
   return (
@@ -130,19 +130,19 @@ export const FETCH_RULES = "Activer autorise à lire les sites publics écrits d
 export const FETCH_LIMITS = "Une page HTML arrive en Markdown, ou en texte simple après une note si elle est trop grosse ou mal formée. Un fichier texte ou JSON arrive tel quel."
 
 /**
- * What a change card asks for, one component per kind of request. Each has two parts, drawn apart: what the page
+ * What a change proposal asks for, one component per kind of request. Each has two parts, drawn apart: what the page
  * cannot read or must not let pass stays in sight, and the exact facts stand under « Le détail exact ».
  */
 type RequestProps = { reading: Reading; part: "alert" | "detail" }
 
-/** The calls of a change card whose answer is kept as text. */
+/** The calls of a change proposal whose answer is kept as text. */
 function TextRequest({ reading: { change, proposed }, part }: RequestProps) {
   if (part === "alert" || change.target_kind !== "workflow") return null
   const calls = textCalls(proposed?.root)
   if (!calls.length) return null
   const persona = mcpCalls(proposed)?.persona
   return (
-    <section data-section="card-text-calls" aria-label="Textes lus par des outils" className="flex flex-col gap-2 rounded-lg border bg-background p-3">
+    <section data-section="proposal-text-calls" aria-label="Textes lus par des outils" className="flex flex-col gap-2 rounded-lg border bg-background p-3">
       <p className="m-0 font-medium">Textes lus par des outils</p>
       {persona && <p className="m-0 flex flex-wrap items-center gap-1.5 text-meta">Au nom de <PersonaMark persona={persona} /></p>}
       <ul className="m-0 flex list-none flex-col gap-2 p-0">
@@ -175,7 +175,7 @@ export function TransformAskFacts({ ask }: { ask: TransformAsk }) {
   </dl>
 }
 
-/** The cross-run sets a change card's workflow reads or adds keys to, or why the page cannot show them. */
+/** The cross-run sets a change proposal's workflow reads or adds keys to, or why the page cannot show them. */
 function SeenRequest({ reading: { change, proposed }, part }: RequestProps) {
   const read = seenSteps(proposed)
   if (!read) return part === "alert" ? <p role="alert" data-seen-check="unreadable" className="m-0 text-meta text-destructive">Mémoire entre exécutions illisible : cette page ne peut pas montrer les ensembles de clés du workflow.</p> : null
@@ -189,7 +189,7 @@ function SeenRequest({ reading: { change, proposed }, part }: RequestProps) {
     sets.set(spec.set, entry)
   }
   return (
-    <section data-section="card-seen" aria-label="Mémoire entre exécutions" className="flex flex-col gap-2 rounded-lg border bg-background p-3">
+    <section data-section="proposal-seen" aria-label="Mémoire entre exécutions" className="flex flex-col gap-2 rounded-lg border bg-background p-3">
       <p className="m-0 font-medium">Mémoire entre exécutions</p>
       <ul className="m-0 flex list-none flex-col gap-2 p-0">
         {[...sets].map(([set, { reads, adds }]) => (
@@ -207,14 +207,14 @@ function TransformRequest({ reading: { change, proposed }, part }: RequestProps)
   if (!read) return part === "alert" ? <p role="alert" data-transform-check="unreadable" className="m-0 text-meta text-destructive">Transformation N1 illisible : cette page ne peut pas montrer son programme, ses données, sa sortie ou ses limites. Cette proposition ne peut pas être activée.</p> : null
   if (!read.asks.length) return null
   if (part === "alert") return null
-  return <section data-section="card-transform-steps" aria-label="Transformations N1" className="flex flex-col gap-2 rounded-lg border bg-background p-3">
+  return <section data-section="proposal-transform-steps" aria-label="Transformations N1" className="flex flex-col gap-2 rounded-lg border bg-background p-3">
     <p className="m-0 font-medium">Transformations N1</p>
     <ul className="m-0 flex list-none flex-col gap-2 p-0">{read.asks.map((ask) => <li key={ask.step} data-transform-step={ask.step} className="border-t pt-2 first:border-t-0 first:pt-0"><TransformAskFacts ask={ask} /></li>)}</ul>
     <p className="m-0 text-meta text-muted-foreground">{TRANSFORM_LIMITS}</p>
   </section>
 }
 
-/** One persona step as the card and the inspector show it: its fixed goal, the data sent, its ceilings and answer. */
+/** One persona step as the proposal and the inspector show it: its fixed goal, the data sent, its ceilings and answer. */
 export function AgentAskFacts({ ask, reading }: { ask: AgentAsk; reading?: string[] }) {
   return (
     <dl className="m-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-meta">
@@ -255,7 +255,7 @@ function DecisionRequest({ reading: { change, proposed }, part }: RequestProps) 
   if (!parsed) return part === "alert" ? <p role="alert" data-decision-check="unreadable" className="m-0 text-meta text-destructive">Décision illisible : cette page ne peut pas vérifier son modèle, sa question, ses données ou ses branches. Cette proposition ne peut pas être activée.</p> : null
   if (!parsed.length) return null
   if (part === "alert") return null
-  return <section data-section="card-decision" aria-label="Décision du modèle" className="flex flex-col gap-2 rounded-lg border bg-background p-3">
+  return <section data-section="proposal-decision" aria-label="Décision du modèle" className="flex flex-col gap-2 rounded-lg border bg-background p-3">
     <p className="m-0 font-medium">Décision du modèle</p>
     <ul className="m-0 flex list-none flex-col gap-3 p-0">{parsed.map((decision) => <li key={decision.step} data-decision-step={decision.step} className="border-t pt-2 first:border-t-0 first:pt-0">
       <dl className="m-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-1 text-meta">
@@ -288,7 +288,7 @@ function WebhookRequest({ reading: { change, proposed }, part }: RequestProps) {
   if (binding === undefined) return null
   if (!binding) return part === "alert" ? <p data-webhook-check="unreadable" className="m-0 text-meta text-destructive">Association de la source illisible : cette page ne peut pas vérifier ce que ce workflow recevrait, ni activer cette proposition.</p> : null
   if (part === "alert") return null
-  return <section data-section="card-webhook" aria-label="Départ sur événement webhook" className="flex flex-col gap-1 rounded-lg border bg-background p-3">
+  return <section data-section="proposal-webhook" aria-label="Départ sur événement webhook" className="flex flex-col gap-1 rounded-lg border bg-background p-3">
     <p className="m-0 font-medium">Départ sur événement webhook</p>
     <p className="m-0">Source <code className="font-mono">{binding.source}</code>, génération <code className="font-mono">{binding.generation}</code> · workflow <code className="font-mono">{change.target_id}</code>.</p>
     <p className="m-0 text-meta text-muted-foreground">{WEBHOOK_LIMITS}</p>
@@ -302,7 +302,7 @@ function ClockRequest({ reading: { change, proposed }, part }: RequestProps) {
   if (at === null) return part === "alert" ? <p data-clock-check="unreadable" className="m-0 text-meta text-destructive">Instant de départ illisible : cette page ne peut pas dire quand ce workflow partirait, ni activer cette proposition.</p> : null
   if (part === "alert") return null
   return (
-    <section data-section="card-clock" aria-label="Départ à heure fixe" className="flex flex-col gap-1 rounded-lg border bg-background p-3">
+    <section data-section="proposal-clock" aria-label="Départ à heure fixe" className="flex flex-col gap-1 rounded-lg border bg-background p-3">
       <p className="m-0 font-medium">Départ à heure fixe</p>
       <p className="m-0">Une fois, à <time data-clock-at dateTime={at} className="font-mono [overflow-wrap:anywhere]">{at}</time></p>
       <p className="m-0 text-meta text-muted-foreground">{CLOCK_LIMITS}</p>
@@ -317,7 +317,7 @@ function CronRequest({ reading: { change, proposed }, part }: RequestProps) {
   if (schedule === null) return part === "alert" ? <p data-cron-check="unreadable" className="m-0 text-meta text-destructive">Planification illisible : cette page ne peut pas dire quand ce workflow partirait, ni activer cette proposition.</p> : null
   if (part === "alert") return null
   return (
-    <section data-section="card-cron" aria-label="Départ récurrent" className="flex flex-col gap-1 rounded-lg border bg-background p-3">
+    <section data-section="proposal-cron" aria-label="Départ récurrent" className="flex flex-col gap-1 rounded-lg border bg-background p-3">
       <p className="m-0 font-medium">Départ récurrent</p>
       <p className="m-0"><code data-cron-expression className="font-mono">{schedule.expression}</code> · fuseau <code data-cron-timezone className="font-mono">{schedule.timezone}</code></p>
       <p data-cron-catch-up={schedule.catch_up} className="m-0">{CRON_CATCH_UP[schedule.catch_up] ?? schedule.catch_up}</p>
@@ -344,7 +344,7 @@ function LoopRequest({ reading: { change, proposed }, part }: RequestProps) {
     return part === "alert" ? <p data-loop-check="unreadable" className="m-0 text-meta text-destructive">Boucle illisible : cette page ne peut pas vérifier ses limites, ni activer cette proposition.</p> : null
   }
   if (part === "alert") return null
-  return <section data-section="card-loop" aria-label="Boucle sur une liste" className="flex flex-col gap-1 rounded-lg border bg-background p-3">
+  return <section data-section="proposal-loop" aria-label="Boucle sur une liste" className="flex flex-col gap-1 rounded-lg border bg-background p-3">
     <p className="m-0 font-medium">Boucle sur une liste</p>
     <dl className="m-0 grid grid-cols-[auto_minmax(0,1fr)] gap-x-3 gap-y-0.5 text-meta">
       <dt className="text-muted-foreground">Étape</dt><dd className="m-0 font-mono">{id}</dd>
@@ -372,7 +372,7 @@ function OwnerDoneRequest({ reading: { change, proposed }, part }: RequestProps)
   if (binding === null) return part === "alert" ? <p data-owner-done-check="unreadable" className="m-0 text-meta text-destructive">Tâche attendue illisible : cette page ne peut pas dire quelle tâche lancerait ce workflow, ni activer cette proposition.</p> : null
   if (part === "alert") return null
   return (
-    <section data-section="card-owner-done" aria-label="Départ quand vous terminez une tâche" className="flex flex-col gap-1 rounded-lg border bg-background p-3">
+    <section data-section="proposal-owner-done" aria-label="Départ quand vous terminez une tâche" className="flex flex-col gap-1 rounded-lg border bg-background p-3">
       <p className="m-0 font-medium">Départ quand vous terminez une tâche</p>
       <p className="m-0">Une fois, quand vous terminez <OwnerDoneTask task={binding.task_id} revision={binding.revision} />.</p>
       <p className="m-0 text-meta text-muted-foreground">{OWNER_DONE_LIMITS}</p>
@@ -380,7 +380,7 @@ function OwnerDoneRequest({ reading: { change, proposed }, part }: RequestProps)
   )
 }
 
-/** The persona steps a change card would activate, or why the page cannot show them. */
+/** The persona steps a change proposal would activate, or why the page cannot show them. */
 function AgentRequest({ reading: { change, proposed }, part }: RequestProps) {
   const read = agentAsks(proposed)
   if (read?.asks.length === 0) return null
@@ -389,7 +389,7 @@ function AgentRequest({ reading: { change, proposed }, part }: RequestProps) {
   }
   if (part === "alert") return null
   return (
-    <section data-agent-check="ok" data-section="card-agent-steps" aria-label="Questions posées au persona" className="flex flex-col gap-2 rounded-lg border bg-background p-3">
+    <section data-agent-check="ok" data-section="proposal-agent-steps" aria-label="Questions posées au persona" className="flex flex-col gap-2 rounded-lg border bg-background p-3">
       <p className="m-0 font-medium">Questions posées au persona</p>
       <p className="m-0 flex flex-wrap items-center gap-1.5 text-meta">Persona du workflow : <PersonaMark persona={read.persona} /></p>
       <ul className="m-0 flex list-none flex-col gap-2 p-0">
@@ -401,7 +401,7 @@ function AgentRequest({ reading: { change, proposed }, part }: RequestProps) {
   )
 }
 
-/** What waits and task searches a change card would activate, or why the page cannot show them. */
+/** What waits and task searches a change proposal would activate, or why the page cannot show them. */
 function WaitsRequest({ reading: { change, proposed }, part }: RequestProps) {
   const read = taskWaits(proposed)
   if (!read) return part === "alert" ? <p role="alert" data-waits-check="unreadable" className="m-0 text-meta text-destructive">Attentes et recherches de tâches illisibles : cette page ne peut pas dire ce que ce workflow attendrait. Cette proposition ne peut pas être activée.</p> : null
@@ -409,7 +409,7 @@ function WaitsRequest({ reading: { change, proposed }, part }: RequestProps) {
   const hasWaitsOrFinds = read.creations.length > 0 || read.finds.length > 0
   if (part === "alert") return null
   return (
-    <section data-section="card-waits" aria-label="Attentes et recherches de tâches" className="flex flex-col gap-2 rounded-lg border bg-background p-3">
+    <section data-section="proposal-waits" aria-label="Attentes et recherches de tâches" className="flex flex-col gap-2 rounded-lg border bg-background p-3">
       <p className="m-0 font-medium">Attentes et recherches de tâches</p>
       <ul className="m-0 flex list-none flex-col gap-2 p-0">
         {read.autoStarts.map(({ step, persona }) => (
@@ -457,7 +457,7 @@ function AskStepsRequest({ reading: { change, proposed }, part }: RequestProps) 
   if (part === "alert") return <p data-ask-telegram className="m-0 font-medium">{proposed?.root.ask_on_telegram === true ? "Ses questions vous sont aussi envoyées sur Telegram."
     : "Ses questions attendent dans Aujourd’hui : rien ne vous est envoyé sur Telegram."}</p>
   return (
-    <section data-section="card-ask-steps" aria-label="Questions posées au propriétaire" className="flex flex-col gap-2 rounded-lg border bg-background p-3">
+    <section data-section="proposal-ask-steps" aria-label="Questions posées au propriétaire" className="flex flex-col gap-2 rounded-lg border bg-background p-3">
       <p className="m-0 font-medium">Questions posées au propriétaire</p>
       <ul className="m-0 flex list-none flex-col gap-2 p-0">
         {read.asks.map((ask) => <li key={ask.step} data-ask-step={ask.step} className="border-t pt-2 first:border-t-0 first:pt-0">
@@ -475,16 +475,16 @@ function AskStepsRequest({ reading: { change, proposed }, part }: RequestProps) 
   )
 }
 
-/** The source a change card would install: what it reads, its network access, schedule, program and event fields. */
+/** The source a change proposal would install: what it reads, its network access, schedule, program and event fields. */
 function SourceRequest({ reading, part }: RequestProps) {
   if (reading.change.target_kind !== "source") return null
-  const source = sourceCard(reading)
+  const source = proposedSource(reading)
   if (!source) {
     return part === "alert" ? <p role="alert" data-source-check="unreadable" className="m-0 text-meta text-destructive">Définition de source illisible : cette page ne peut pas montrer son accès réseau, sa planification, son programme ou ses champs. Cette proposition ne peut pas être activée.</p> : null
   }
   if (part === "alert") return null
   return (
-    <section data-section="card-source" aria-label="Source HTTP" className="flex flex-col gap-2 rounded-lg border bg-background p-3">
+    <section data-section="proposal-source" aria-label="Source HTTP" className="flex flex-col gap-2 rounded-lg border bg-background p-3">
       <p className="m-0 font-medium">Source HTTP</p>
       <p data-source-description className="m-0 [overflow-wrap:anywhere]">{source.description}</p>
       <p data-source-access className="m-0 [overflow-wrap:anywhere]">Accès réseau : <code className="font-mono">{source.url}</code> (lecture seule, GET)</p>
@@ -516,7 +516,7 @@ function RightsAlert({ reading }: { reading: Reading }) {
   </>
 }
 
-/** The MCP calls a change card asks for. The calls that keep a text are described by [TextRequest]. */
+/** The MCP calls a change proposal asks for. The calls that keep a text are described by [TextRequest]. */
 function ToolRequest({ reading, part }: RequestProps) {
   if (reading.change.target_kind !== "workflow") return null
   const check = mcpCalls(reading.proposed)
@@ -524,7 +524,7 @@ function ToolRequest({ reading, part }: RequestProps) {
   if (!check?.calls.length) return null
   const title = check.calls.every((call) => extensionOf(call.server)) ? "Appels à vos extensions demandés" : "Appels d’outils MCP demandés"
   return (
-    <section data-section="card-mcp-calls" aria-label={title} className="flex flex-col gap-2 rounded-lg border bg-background p-3">
+    <section data-section="proposal-mcp-calls" aria-label={title} className="flex flex-col gap-2 rounded-lg border bg-background p-3">
       <p className="m-0 font-medium">{title}</p>
       {check.persona && <p className="m-0 flex flex-wrap items-center gap-1.5 text-meta">Au nom de <PersonaMark persona={check.persona} /></p>}
       <ul className="m-0 flex list-none flex-col gap-2 p-0">
@@ -554,16 +554,16 @@ function ChangeRequest({ reading }: { reading: Reading }) {
   return (
     <>
       <p className="m-0 text-lead font-semibold [overflow-wrap:anywhere]">{typo(change.does ?? change.sentence)}</p>
-      {change.starts && <p data-card-starts className="m-0 flex items-start gap-1.5 [overflow-wrap:anywhere]"><ClockIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-muted-foreground" /><span>{typo(change.starts)}{cron && <span className="block text-meta text-muted-foreground">{CRON_CATCH_UP[cron.catch_up]}</span>}{again && <span className="block text-meta text-muted-foreground">{again}</span>}</span></p>}
+      {change.starts && <p data-proposal-starts className="m-0 flex items-start gap-1.5 [overflow-wrap:anywhere]"><ClockIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-muted-foreground" /><span>{typo(change.starts)}{cron && <span className="block text-meta text-muted-foreground">{CRON_CATCH_UP[cron.catch_up]}</span>}{again && <span className="block text-meta text-muted-foreground">{again}</span>}</span></p>}
       {change.retired && <Callout tone="warn" className="p-3"><p className="m-0">Ce workflow est retiré : accepter cette version ne le remet pas en service.</p></Callout>}
-      {change.base_sentence !== undefined && <p data-card-before className="m-0 text-muted-foreground [overflow-wrap:anywhere]">{change.base_sentence === plainSentence(change)
+      {change.base_sentence !== undefined && <p data-proposal-before className="m-0 text-muted-foreground [overflow-wrap:anywhere]">{change.base_sentence === plainSentence(change)
         ? "Dit en une phrase, rien ne change : les différences sont dans le détail exact." : typo(`Avant : ${change.base_sentence}`)}</p>}
       <RightsAlert reading={reading} />
       <WithdrawnRequest change={change} />
       {REQUESTS.map((Request, i) => <Request key={i} reading={reading} part="alert" />)}
-      <CardAbilities reading={drawn} />
+      <ProposalAbilities reading={drawn} />
       <p className="m-0 text-meta text-muted-foreground">Autres workflows affectés : {change.affected_readers === null ? "non vérifié" : change.affected_readers.length === 0 ? "aucun" : change.affected_readers.join(", ")}</p>
-      <details data-card-detail className="more min-w-0">
+      <details data-proposal-detail className="more min-w-0">
         <summary className="inline-flex min-h-7 items-center gap-1 rounded text-accent-text underline-offset-4 hover:underline pointer-coarse:min-h-11">Le détail exact{lines && ` (${added} ${added > 1 ? "lignes ajoutées" : "ligne ajoutée"}, ${removed} ${removed > 1 ? "retirées" : "retirée"})`}</summary>
         <div className="flex min-w-0 flex-col gap-2 pt-1 pb-1">
           {lines ? <DefinitionDiff lines={lines} baseVersion={change.base_version} /> : <Additions text={change.definition} />}
@@ -583,7 +583,7 @@ const startAgain = (definition: Definition | null) => clockAt(definition) ? "Si 
 /** The sentence of the proposed version alone, without the note on a retired workflow the engine adds to it. */
 const plainSentence = (change: ProposedChange) => change.sentence.replace(/ Ce workflow est retiré :.*$/, "")
 
-/** The rights a change card asks for although the owner withdrew them from this workflow. */
+/** The rights a change proposal asks for although the owner withdrew them from this workflow. */
 function WithdrawnRequest({ change }: { change: ProposedChange }) {
   const withdrawn = change.withdrawn_rights
   if (!withdrawn?.length) return null
@@ -602,7 +602,7 @@ function WithdrawnRequest({ change }: { change: ProposedChange }) {
   )
 }
 
-/** An id may be long: on a phone the line that names it wraps instead of leaving the card. */
+/** An id may be long: on a phone the line that names it wraps instead of leaving the proposal. */
 const WRAP = "max-w-full shrink whitespace-normal [overflow-wrap:anywhere]"
 
 /** A workflow or source to accept: what it will do, what it may do, its tries, and the buttons when `answer` is given. */

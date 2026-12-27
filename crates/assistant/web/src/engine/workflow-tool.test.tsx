@@ -2,9 +2,9 @@
 import { createRef } from "react"
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { activatable, decisions, mcpCalls, toolCall, type EngineCard, type RunDetail, type WorkflowDetail } from "./api"
+import { activatable, decisions, mcpCalls, toolCall, type RunQuestion, type RunDetail, type WorkflowDetail } from "./api"
 import { readDefinitions, parseDefinition } from "./definition"
-import { acceptedDefinition, ProposedDefinition } from "./cards"
+import { acceptedDefinition, ProposedDefinition } from "./proposed-definition"
 import { nodeRunStatus, WorkflowCanvas } from "./workflow-canvas"
 import { definitionSteps, layoutGraph, runTrace, type WorkflowGraph } from "./workflow-graph"
 import { EngineWorkflows } from "./workflows"
@@ -37,10 +37,10 @@ const decideDefinition = (model: string | undefined, args: unknown = { text: "ev
   } } }],
 })
 const RIGHTS = ["mcp:fixture/lookup", "mcp:fixture/notify"]
-const cardWith = (added: string[], extra: { removed?: string[]; definition?: unknown } = {}): EngineCard & Offered => {
+const proposalWith = (added: string[], extra: { removed?: string[]; definition?: unknown } = {}): RunQuestion & Offered => {
   const delta = { added, removed: extra.removed ?? [] }
   return {
-    id: "card-mcp", state: "pending", subject: { kind: "change" },
+    id: "proposal-mcp", state: "pending", subject: { kind: "change" },
     request: { target: { kind: "workflow", id: "fixture-note" }, base_hash: null, proposed_hash: "c".repeat(64), rights_delta: delta },
     options: ["approve"], binding: "d".repeat(64), created_at: "2026-12-12T19:00:00Z", expires_at: "2099-12-12T20:00:00Z",
     change: { target_kind: "workflow", target_id: "fixture-note", version: 1, proposed_hash: "c".repeat(64), rights_delta: delta,
@@ -50,13 +50,13 @@ const cardWith = (added: string[], extra: { removed?: string[]; definition?: unk
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); window.location.hash = "" })
 
-describe("a change card asking for MCP calls", () => {
+describe("a change proposal asking for MCP calls", () => {
   it("reads every call of its tool steps, nested ones included", () => {
-    const card = cardWith(RIGHTS)
-    const read = mcpCalls(readDefinitions(card).proposed)!
+    const proposal = proposalWith(RIGHTS)
+    const read = mcpCalls(readDefinitions(proposal).proposed)!
     expect([read.persona, read.calls.map((call) => `${call.step}:${call.server}/${call.name}`)])
       .toEqual(["coordinator", ["lookup:fixture/lookup", "notify:fixture/notify", "again:fixture/lookup"]])
-    expect(activatable(readDefinitions(card))).toBe(true)
+    expect(activatable(readDefinitions(proposal))).toBe(true)
   })
 
   it("reads a tool call inside a loop body", () => {
@@ -66,15 +66,15 @@ describe("a change card asking for MCP calls", () => {
       ] } },
       { id: "reference", output: { reference: "event.payload.reference" } },
     ] }
-    const card = cardWith(["mcp:fixture/lookup"], { definition: loopDefinition })
-    expect(mcpCalls(readDefinitions(card).proposed)!.calls.map((call) => `${call.step}:${call.server}/${call.name}`))
+    const proposal = proposalWith(["mcp:fixture/lookup"], { definition: loopDefinition })
+    expect(mcpCalls(readDefinitions(proposal).proposed)!.calls.map((call) => `${call.step}:${call.server}/${call.name}`))
       .toEqual(["loop_lookup:fixture/lookup"])
-    expect(activatable(readDefinitions(card))).toBe(true)
+    expect(activatable(readDefinitions(proposal))).toBe(true)
   })
 
   it("shows the persona, each call, what it sends and keeps, and what activation does not grant", () => {
     const answer = vi.fn(async () => {})
-    render(<ProposedDefinition offered={cardWith(RIGHTS)} answer={answer} />)
+    render(<ProposedDefinition offered={proposalWith(RIGHTS)} answer={answer} />)
     const calls = screen.getByRole("region", { name: "Appels d’outils MCP demandés" })
     expect(within(calls).getByTitle("Coordinateur")).toBeTruthy()
     expect([...calls.querySelectorAll("[data-mcp-call]")].map((li) => li.getAttribute("data-mcp-call"))).toEqual(["mcp:fixture/lookup", "mcp:fixture/notify", "mcp:fixture/lookup"])
@@ -87,7 +87,7 @@ describe("a change card asking for MCP calls", () => {
     expect(answer).toHaveBeenCalledWith("accept")
   })
 
-  it("describes list and object result shapes in French on the card and in the call reader", () => {
+  it("describes list and object result shapes in French on the proposal and in the call reader", () => {
     const offers = { type: "array", items: { type: "object", required: ["title", "url", "price"], properties: {
       title: { type: "string" }, url: { type: "string" }, price: { type: "number" }, note: { type: "string" },
     } } }
@@ -104,7 +104,7 @@ describe("a change card asking for MCP calls", () => {
       ["deep", "liste de : tags (liste de string)"],
     ])
     const body = { ...definition, steps: [shaped, { id: "reference", output: { reference: "event.payload.reference" } }] }
-    render(<ProposedDefinition offered={cardWith(["mcp:fixture/lookup"], { definition: body })} answer={async () => {}} />)
+    render(<ProposedDefinition offered={proposalWith(["mcp:fixture/lookup"], { definition: body })} answer={async () => {}} />)
     const section = screen.getByRole("region", { name: "Appels d’outils MCP demandés" })
     expect(section.textContent).toContain("lookup.offers (liste de : title (string), url (string), price (number), note (string, facultatif))")
     expect(section.textContent).toContain("lookup.meta (objet : name (string), tags (liste de string), description (string, facultatif))")
@@ -117,17 +117,17 @@ describe("a change card asking for MCP calls", () => {
   ])("treats %s in a tool result field as unreadable", (_, field) => {
     const bad = { ...lookup, tool: { ...lookup.tool, result: { offers: field } } }
     expect(toolCall(bad)).toBeNull()
-    const badCard = cardWith(["mcp:fixture/lookup"], { definition: { ...definition, steps: [bad, definition.steps[2]] } })
-    expect(activatable(readDefinitions(badCard))).toBe(false)
-    render(<ProposedDefinition offered={badCard} answer={async () => {}} />)
+    const badProposal = proposalWith(["mcp:fixture/lookup"], { definition: { ...definition, steps: [bad, definition.steps[2]] } })
+    expect(activatable(readDefinitions(badProposal))).toBe(false)
+    render(<ProposedDefinition offered={badProposal} answer={async () => {}} />)
     expect(screen.getByText(/Appel d’outil illisible/)).toBeTruthy()
   })
 
   it("shows explicit and normalized default decision models, declared data, branches and cost limits", () => {
-    const explicit = cardWith([], { definition: decideDefinition("vendor/other-model") })
+    const explicit = proposalWith([], { definition: decideDefinition("vendor/other-model") })
     const answer = vi.fn(async () => {})
     const { container, rerender } = render(<ProposedDefinition offered={explicit} answer={answer} />)
-    const section = container.querySelector<HTMLElement>('[data-section="card-decision"]')!
+    const section = container.querySelector<HTMLElement>('[data-section="proposal-decision"]')!
     expect(section.textContent).toContain("vendor/other-model")
     expect(section.textContent).toContain("text = event.payload.text")
     expect(section.textContent).toContain("keep · skip · unsure")
@@ -137,7 +137,7 @@ describe("a change card asking for MCP calls", () => {
     expect(activatable(readDefinitions(explicit))).toBe(true)
     expect(decisions(parseDefinition(JSON.stringify(decideDefinition(undefined))))?.[0]).toMatchObject({ model: "omniroute/openrouter/typesafe/jev-1.14", defaultModel: true })
     const normalizedDefault = decideDefinition("omniroute/openrouter/typesafe/jev-1.14")
-    rerender(<ProposedDefinition offered={cardWith([], { definition: normalizedDefault })} answer={answer} />)
+    rerender(<ProposedDefinition offered={proposalWith([], { definition: normalizedDefault })} answer={answer} />)
     expect(container.querySelector('[data-decision-model]')?.textContent).toContain("modèle par défaut")
   })
 
@@ -145,40 +145,40 @@ describe("a change card asking for MCP calls", () => {
     ["malformed arguments", { ...decideDefinition("vendor/model"), steps: [{ id: "choose", model: "vendor/model", decide: { question: "Q?", arguments: [], answers: { yes: [], no: [], unsure: [] } } }] }],
     ["malformed branches", { ...decideDefinition("vendor/model"), steps: [{ id: "choose", model: "vendor/model", decide: { question: "Q?", arguments: {}, answers: { yes: [], no: [] } } }] }],
   ])("blocks approval for %s", (_, invalidDefinition) => {
-    const card = cardWith([], { definition: invalidDefinition })
-    const { container } = render(<ProposedDefinition offered={card} answer={async () => {}} />)
-    expect(activatable(readDefinitions(card))).toBe(false)
+    const proposal = proposalWith([], { definition: invalidDefinition })
+    const { container } = render(<ProposedDefinition offered={proposal} answer={async () => {}} />)
+    expect(activatable(readDefinitions(proposal))).toBe(false)
     expect(container.querySelector('[data-decision-check="unreadable"]')).toBeTruthy()
     expect(screen.queryByRole("button", { name: /^Activer/ })).toBeNull()
   })
 
-  it("renders decision cards as a responsive single-column detail list", () => {
-    const { container } = render(<ProposedDefinition offered={cardWith([], { definition: decideDefinition("vendor/model") })} answer={async () => {}} />)
-    const section = container.querySelector('[data-section="card-decision"]')!
+  it("renders decision proposals as a responsive single-column detail list", () => {
+    const { container } = render(<ProposedDefinition offered={proposalWith([], { definition: decideDefinition("vendor/model") })} answer={async () => {}} />)
+    const section = container.querySelector('[data-section="proposal-decision"]')!
     expect(section.className).toContain("flex-col")
     expect(section.querySelector("dl")?.className).toContain("minmax(0,1fr)")
   })
 
   it("treats omitted arguments as no projected data and uses the normalized default model", () => {
-    const card = cardWith([], { definition: { ...decideDefinition("omniroute/openrouter/typesafe/jev-1.14"), steps: [{ id: "choose", decide: { question: "Q?", answers: { yes: [], no: [], unsure: [] } } }] } })
-    const { container } = render(<ProposedDefinition offered={card} answer={async () => {}} />)
-    const section = container.querySelector<HTMLElement>('[data-section="card-decision"]')!
+    const proposal = proposalWith([], { definition: { ...decideDefinition("omniroute/openrouter/typesafe/jev-1.14"), steps: [{ id: "choose", decide: { question: "Q?", answers: { yes: [], no: [], unsure: [] } } }] } })
+    const { container } = render(<ProposedDefinition offered={proposal} answer={async () => {}} />)
+    const section = container.querySelector<HTMLElement>('[data-section="proposal-decision"]')!
     expect(section.textContent).toContain("aucun argument déclaré")
     expect(section.textContent).toContain("modèle par défaut")
-    expect(activatable(readDefinitions(card))).toBe(true)
+    expect(activatable(readDefinitions(proposal))).toBe(true)
   })
 
   it("accepts empty arguments and long nonempty expressions without parsing N0 in the browser", () => {
     const empty = { ...decideDefinition("vendor/model"), steps: [{ id: "choose", model: "vendor/model", decide: { question: "Q?", arguments: {}, answers: { yes: [], no: [], unsure: [] } } }] }
-    const emptyCard = cardWith([], { definition: empty })
-    const { container, rerender } = render(<ProposedDefinition offered={emptyCard} answer={async () => {}} />)
-    expect(activatable(readDefinitions(emptyCard))).toBe(true)
+    const emptyProposal = proposalWith([], { definition: empty })
+    const { container, rerender } = render(<ProposedDefinition offered={emptyProposal} answer={async () => {}} />)
+    expect(activatable(readDefinitions(emptyProposal))).toBe(true)
     expect(container.querySelector('[data-decision-arguments]')?.textContent).toContain("aucun argument déclaré")
     const expression = `dates.hour(${"now.".repeat(1300)}now)`
     const long = { ...decideDefinition("vendor/model"), steps: [{ id: "choose", model: "vendor/model", decide: { question: "Q?", arguments: { derived: expression }, answers: { yes: [], no: [], unsure: [] } } }] }
-    const longCard = cardWith([], { definition: long })
-    rerender(<ProposedDefinition offered={longCard} answer={async () => {}} />)
-    expect(activatable(readDefinitions(longCard))).toBe(true)
+    const longProposal = proposalWith([], { definition: long })
+    rerender(<ProposedDefinition offered={longProposal} answer={async () => {}} />)
+    expect(activatable(readDefinitions(longProposal))).toBe(true)
     expect(container.querySelector('[data-decision-arguments]')?.textContent).toContain(expression)
     expect(container.querySelector('[data-decision-arguments] script')).toBeNull()
   })
@@ -186,18 +186,18 @@ describe("a change card asking for MCP calls", () => {
   it("displays valid N0 literal and function expressions as text", () => {
     const expressive = { ...decideDefinition("vendor/model", { level: "'HIGH'", hour: "dates.hour(now)" }),
       steps: [{ id: "choose", model: "vendor/model", decide: { question: "Q?", arguments: { level: "'HIGH'", hour: "dates.hour(now)" }, answers: { yes: [], no: [], unsure: [] } } }] }
-    const card = cardWith([], { definition: expressive })
-    const { container } = render(<ProposedDefinition offered={card} answer={async () => {}} />)
-    const section = container.querySelector<HTMLElement>('[data-section="card-decision"]')!
+    const proposal = proposalWith([], { definition: expressive })
+    const { container } = render(<ProposedDefinition offered={proposal} answer={async () => {}} />)
+    const section = container.querySelector<HTMLElement>('[data-section="proposal-decision"]')!
     expect(section.textContent).toContain("level = 'HIGH'")
     expect(section.textContent).toContain("hour = dates.hour(now)")
     expect(section.querySelector("script")).toBeNull()
-    expect(activatable(readDefinitions(card))).toBe(true)
+    expect(activatable(readDefinitions(proposal))).toBe(true)
   })
 
   it("says why a proposal with a call it cannot read cannot be approved, and offers no Activer", () => {
     const bad = { ...definition, steps: [{ id: "x", tool: { server: "Bad/Server", name: "lookup", result: {} } }] }
-    render(<ProposedDefinition offered={cardWith(RIGHTS, { definition: bad })} answer={async () => {}} />)
+    render(<ProposedDefinition offered={proposalWith(RIGHTS, { definition: bad })} answer={async () => {}} />)
     expect(document.querySelector('[data-tool-check="unreadable"]')?.textContent).toContain("Appel d’outil illisible")
     expect(screen.queryByRole("button", { name: /^Activer/ })).toBeNull()
     expect(screen.getByText("Cette proposition ne s’active pas depuis cette page.")).toBeTruthy()
@@ -231,13 +231,13 @@ const runOf = (state: string, path: string[], effect?: string): RunDetail => ({
 const status = (run: RunDetail) => nodeRunStatus(graph.nodes[1], runTrace(graph, workflow, run), run)
 
 describe("an MCP tool step on the canvas and in a run", () => {
-  it("draws the call as an Outil MCP card naming its server and tool", () => {
+  it("draws the call as an Outil MCP proposal naming its server and tool", () => {
     render(<WorkflowCanvas id="fixture-note" graph={graph} steps={steps} selected={null} onSelect={() => {}} zoom={1} trace={undefined}
       layout={layoutGraph(graph, steps)} positions={new Map()} move={() => {}} viewport={createRef()} movable />)
-    const card = document.querySelector<HTMLElement>('[data-node-id="lookup"]')!
-    expect(card.dataset.nodeKind).toBe("tool")
-    expect(card.textContent).toContain("Outil MCP")
-    expect(card.textContent).toContain("outil fixture/lookup")
+    const proposal = document.querySelector<HTMLElement>('[data-node-id="lookup"]')!
+    expect(proposal.dataset.nodeKind).toBe("tool")
+    expect(proposal.textContent).toContain("Outil MCP")
+    expect(proposal.textContent).toContain("outil fixture/lookup")
   })
 
   it("reads each effect state without calling a sent call a success", () => {
@@ -250,13 +250,13 @@ describe("an MCP tool step on the canvas and in a run", () => {
     expect(status(runOf("failed", []))).toBe("Échec à cette étape")
   })
 
-  it("marks a refused call on its card and leaves the rest of the path untaken", () => {
+  it("marks a refused call on its proposal and leaves the rest of the path untaken", () => {
     const run = runOf("failed", [], "refused")
     render(<WorkflowCanvas id="fixture-note" graph={graph} steps={steps} selected={null} onSelect={() => {}} zoom={1} trace={runTrace(graph, workflow, run)} run={run}
       layout={layoutGraph(graph, steps)} positions={new Map()} move={() => {}} viewport={createRef()} movable />)
-    const card = document.querySelector<HTMLElement>('[data-node-id="lookup"]')!
-    expect([card.dataset.effect, card.dataset.trace]).toEqual(["refused", "stopped"])
-    expect(card.getAttribute("aria-label")).toBe("Outil MCP : lookup. Appel refusé avant l’envoi : rien n’est parti")
+    const proposal = document.querySelector<HTMLElement>('[data-node-id="lookup"]')!
+    expect([proposal.dataset.effect, proposal.dataset.trace]).toEqual(["refused", "stopped"])
+    expect(proposal.getAttribute("aria-label")).toBe("Outil MCP : lookup. Appel refusé avant l’envoi : rien n’est parti")
     expect(["match", "yes", "no", "reference"].map((id) => document.querySelector<HTMLElement>(`[data-node-id="${id}"]`)!.dataset.trace)).toEqual(["off", "off", "off", "off"])
   })
 })
@@ -299,13 +299,13 @@ describe("the workflow inspector of a tool step", () => {
 describe("a step on an extension", () => {
   const step = { id: "put", tool: { server: "extension:watch", name: "add", access: "write", arguments: { title: "found.title" }, result: { count: { type: "integer" } } } }
   const calls = { ...definition, steps: [step] }
-  const card = cardWith(["mcp:extension:watch/add"], { definition: calls })
+  const proposal = proposalWith(["mcp:extension:watch/add"], { definition: calls })
 
   it("can be approved, and says which extension, which action and that it writes", async () => {
-    expect(activatable(readDefinitions(card))).toBe(true)
-    render(<ProposedDefinition offered={card} answer={async () => {}} />)
+    expect(activatable(readDefinitions(proposal))).toBe(true)
+    render(<ProposedDefinition offered={proposal} answer={async () => {}} />)
     await settle()
-    const section = document.querySelector<HTMLElement>("[data-section=card-mcp-calls]")!
+    const section = document.querySelector<HTMLElement>("[data-section=proposal-mcp-calls]")!
     expect(section.textContent).toContain("Extension")
     expect(section.textContent).toContain("watch")
     expect(section.textContent).toContain("écrit dans ses données")
@@ -316,7 +316,7 @@ describe("a step on an extension", () => {
 
   it("is not approvable when it claims an access that is no access", () => {
     const bad = { ...definition, steps: [{ id: "put", tool: { ...step.tool, access: "both" } }] }
-    expect(activatable(readDefinitions(cardWith(["mcp:extension:watch/add"], { definition: bad })))).toBe(false)
+    expect(activatable(readDefinitions(proposalWith(["mcp:extension:watch/add"], { definition: bad })))).toBe(false)
   })
 })
 

@@ -35,7 +35,7 @@ const READ_ONLY: &[&str] = &[
     "tasks_read",
     "workflows_read",
     "runs_read",
-    "cards_read",
+    "questions_read",
     "timers_read",
     "workflow_search",
 ];
@@ -281,7 +281,7 @@ impl Work {
     }
 
     /// What ran on its own and what was refused join the evidence. A turn that had a refusal
-    /// is blocked when it stopped on a card, says it cannot go on, or got nothing done since;
+    /// is blocked when it stopped on a question, says it cannot go on, or got nothing done since;
     /// otherwise whether what it did replaces the refused call is not knowable, and the answer
     /// itself lists the refusals.
     fn settle(

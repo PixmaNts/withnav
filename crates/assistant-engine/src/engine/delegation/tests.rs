@@ -297,7 +297,7 @@ async fn attempt_open_keeps_the_conversation_after_recovery_and_relaunch() {
         .unwrap()
         .unwrap();
 
-    // Then the card reads it as stopped, with nothing in doubt.
+    // Then the question reads it as stopped, with nothing in doubt.
     let stopped = engine.task(&id).unwrap().unwrap();
     assert_eq!(
         stopped.interruption,

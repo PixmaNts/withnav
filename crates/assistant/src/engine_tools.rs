@@ -13,7 +13,7 @@
 //! names its own tools admit, which no engine tool is.
 //!
 //! Every call still passes the permission decision: a read the flow does not find read-only,
-//! and a creation it does not find requested, waits on the owner's card. That card permits the
+//! and a creation it does not find requested, waits on the owner's question. That question permits the
 //! one call: the owner's route refuses an answer that would leave a standing rule for a write
 //! (`web/conversations.rs`), and it is never consent to a structural change.
 //!
@@ -28,7 +28,7 @@ use std::pin::Pin;
 use std::time::SystemTime;
 
 use assistant_api::web::{
-    CardQuery, DEFAULT_LIMIT, Diagnostic, MAX_LIMIT, ProposalItem, RunQuery, TaskQuery,
+    DEFAULT_LIMIT, Diagnostic, MAX_LIMIT, ProposalItem, RunQuery, RunQuestionQuery, TaskQuery,
     WorkflowQuery,
 };
 use assistant_core::definitions::rights::fetched_sites;
@@ -51,7 +51,7 @@ use crate::personas::Persona;
 pub const TASKS_READ: &str = "tasks_read";
 pub const WORKFLOWS_READ: &str = "workflows_read";
 pub const RUNS_READ: &str = "runs_read";
-pub const CARDS_READ: &str = "cards_read";
+pub const QUESTIONS_READ: &str = "questions_read";
 pub const TASK_CREATE: &str = "task_create";
 pub const WORKFLOW_PROPOSE: &str = "workflow_propose";
 pub const WORKFLOW_TEST: &str = "workflow_test";
@@ -66,7 +66,7 @@ pub const READS: [&str; 5] = [
     TASKS_READ,
     WORKFLOWS_READ,
     RUNS_READ,
-    CARDS_READ,
+    QUESTIONS_READ,
     TIMERS_READ,
 ];
 /// The tools offered to the owner's conversations only: the writes, and `workflow_test`, which
@@ -115,7 +115,7 @@ enum Kind {
     TasksRead,
     WorkflowsRead,
     RunsRead,
-    CardsRead,
+    QuestionsRead,
     TaskCreate,
     WorkflowPropose,
     WorkflowTest,
@@ -131,7 +131,7 @@ impl Kind {
         Self::TasksRead,
         Self::WorkflowsRead,
         Self::RunsRead,
-        Self::CardsRead,
+        Self::QuestionsRead,
         Self::TimersRead,
         Self::TaskCreate,
         Self::WorkflowPropose,
@@ -147,7 +147,7 @@ impl Kind {
             Self::TasksRead => TASKS_READ,
             Self::WorkflowsRead => WORKFLOWS_READ,
             Self::RunsRead => RUNS_READ,
-            Self::CardsRead => CARDS_READ,
+            Self::QuestionsRead => QUESTIONS_READ,
             Self::TaskCreate => TASK_CREATE,
             Self::WorkflowPropose => WORKFLOW_PROPOSE,
             Self::WorkflowTest => WORKFLOW_TEST,
@@ -182,7 +182,7 @@ impl Kind {
                 })),
             ),
             Self::WorkflowsRead => (
-                "Read the engine's workflows, newest first, each with the sentence of its active version, or one workflow with `id` (its graph, declared outputs and, for a modification, the active `definition` JSON object to edit and propose again under the same id; when a proposal already waits for that id (cards_read lists it), edit the definition cards_read gives for it instead). `state` `disabled` means the owner retired the workflow: no trigger starts it and no persona can call it. You cannot retire a workflow or bring it back; the owner does that on the workflow's page, under Workflows.",
+                "Read the engine's workflows, newest first, each with the sentence of its active version, or one workflow with `id` (its graph, declared outputs and, for a modification, the active `definition` JSON object to edit and propose again under the same id; when a proposal already waits for that id (questions_read lists it), edit the definition questions_read gives for it instead). `state` `disabled` means the owner retired the workflow: no trigger starts it and no persona can call it. You cannot retire a workflow or bring it back; the owner does that on the workflow's page, under Workflows.",
                 page(json!({})),
             ),
             Self::RunsRead => (
@@ -192,8 +192,8 @@ impl Kind {
                     "state": {"type": "string", "enum": ["held", "queued", "running", "waiting", "succeeded", "failed", "timed_out", "stopped", "cancelled"]}
                 })),
             ),
-            Self::CardsRead => (
-                "Read what the owner has to decide: the engine's cards (a workflow's question, an extension's change), newest first, with the proposals still waiting, or one card or proposal with `id`. A proposal is `open`, `accepted`, `refused`, `replaced` or `withdrawn`; a workflow's or a source's gives its whole `definition`, and `problems` when it can no longer be accepted. To change one that waits, whichever conversation prepared it, start from that definition and propose it again under the same id. The owner answers on his page, not here.",
+            Self::QuestionsRead => (
+                "Read what the owner has to decide: the engine's questions (a workflow's question, an extension's change), newest first, with the proposals still waiting, or one question or proposal with `id`. A proposal is `open`, `accepted`, `refused`, `replaced` or `withdrawn`; a workflow's or a source's gives its whole `definition`, and `problems` when it can no longer be accepted. To change one that waits, whichever conversation prepared it, start from that definition and propose it again under the same id. The owner answers on his page, not here.",
                 page(json!({
                     "state": {"type": "string", "enum": ["pending", "approved", "refused", "ignored", "expired", "withdrawn"]}
                 })),
@@ -353,7 +353,7 @@ impl Tool for EngineTool {
             Kind::TasksRead
             | Kind::WorkflowsRead
             | Kind::RunsRead
-            | Kind::CardsRead
+            | Kind::QuestionsRead
             | Kind::TimersRead
             | Kind::WorkflowPropose
             | Kind::SourcePropose => Approval::Unasked,
@@ -447,7 +447,7 @@ impl EngineTool {
                 )
                 .await
             }
-            Kind::CardsRead => self.read_cards(args).await,
+            Kind::QuestionsRead => self.read_questions(args).await,
             Kind::TaskCreate => self.create(args, now).await,
             Kind::WorkflowPropose => self.propose(args, false).await,
             Kind::WorkflowTest => self.test_cases(args).await,
@@ -499,8 +499,8 @@ pub(crate) async fn read_again(
 }
 
 impl EngineTool {
-    /// The cards, with the proposals still waiting; or the card or proposal `id` names.
-    async fn read_cards(&self, args: Value) -> Result<Value, Refusal> {
+    /// The questions, with the proposals still waiting; or the question or proposal `id` names.
+    async fn read_questions(&self, args: Value) -> Result<Value, Refusal> {
         let asked = args.get("id").and_then(Value::as_str);
         if let Some(id) = asked
             && let Some(proposal) = self.engine.proposal(id).map_err(failure)?
@@ -508,14 +508,14 @@ impl EngineTool {
             return self.read_proposal(proposal);
         }
         let one = asked.is_some();
-        let mut body = read::<CardQuery, _, _, _, _>(
+        let mut body = read::<RunQuestionQuery, _, _, _, _>(
             &self.engine,
             args,
-            |e, q| e.cards(q),
-            |e, id| e.card(id),
+            |e, q| e.run_questions(q),
+            |e, id| e.run_question(id),
             Shape {
                 quote: Some(drop_reading),
-                shrink: Some(compact_card),
+                shrink: Some(compact_question),
             },
         )
         .await?;
@@ -1183,7 +1183,7 @@ const MAX_SENTENCE_CHARS: usize = 600;
 const MAX_MESSAGE_CHARS: usize = 300;
 /// The most diagnostics a refused proposal lists; the rest are counted.
 const MAX_DIAGNOSTICS: usize = 10;
-/// A step card's request larger than this is left out of a compact card.
+/// A step question's request larger than this is left out of a compact question.
 const MAX_REQUEST_BYTES: usize = 4 * 1024;
 
 /// `text` cut to `max` characters, an ellipsis marking the cut.
@@ -1196,24 +1196,24 @@ pub(crate) fn bounded(text: &str, max: usize) -> String {
     cut
 }
 
-/// A card without what is only there for the page to draw: the same words a second time would
-/// push the older cards out of a result's 32 KiB.
-fn drop_reading(card: &mut Value) {
-    if let Some(card) = card.as_object_mut() {
-        card.remove("display");
+/// A question without what is only there for the page to draw: the same words a second time would
+/// push the older questions out of a result's 32 KiB.
+fn drop_reading(question: &mut Value) {
+    if let Some(question) = question.as_object_mut() {
+        question.remove("display");
     }
-    if let Some(change) = card.get_mut("change").and_then(Value::as_object_mut) {
+    if let Some(change) = question.get_mut("change").and_then(Value::as_object_mut) {
         for repeated in ["does", "starts", "base_sentence"] {
             change.remove(repeated);
         }
     }
 }
 
-/// A card without what makes it large: an extension's definition (the owner sees it whole in
+/// A question without what makes it large: an extension's definition (the owner sees it whole in
 /// Aujourd'hui) and an oversized request. Its decision (id, state, answer, client, withdrawal,
 /// replacement and version) stays whole.
-fn compact_card(card: &mut Value) {
-    if let Some(change) = card.get_mut("change").and_then(Value::as_object_mut) {
+fn compact_question(question: &mut Value) {
+    if let Some(change) = question.get_mut("change").and_then(Value::as_object_mut) {
         if let Some(Value::String(definition)) = change.remove("definition") {
             change.insert(
                 "definition_omitted".into(),
@@ -1228,11 +1228,11 @@ fn compact_card(card: &mut Value) {
             change.insert("sentence".into(), json!(sentence));
         }
     }
-    if card
+    if question
         .get("request")
         .is_some_and(|request| request.to_string().len() > MAX_REQUEST_BYTES)
     {
-        card["request"] = json!("left out: too large for a tool result");
+        question["request"] = json!("left out: too large for a tool result");
     }
 }
 

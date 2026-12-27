@@ -95,7 +95,7 @@ beforeEach(() => { location.hash = ""; localStorage.clear(); Element.prototype.g
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
 describe("Délégué depuis ce fil", () => {
-  it.each([[QUOTA, QUOTA_FR, UNAVAILABLE], [UNAVAILABLE, UNAVAILABLE_FR, QUOTA]])("explains %s on the card and task without translating quoted answers", async (failure, expected, answer) => {
+  it.each([[QUOTA, QUOTA_FR, UNAVAILABLE], [UNAVAILABLE, UNAVAILABLE_FR, QUOTA]])("explains %s on the question and task without translating quoted answers", async (failure, expected, answer) => {
     host({ diagnostics: { failure, answer } })
     await open("conversation/coordinator/c1")
     const context = screen.getByRole("complementary", { name: "Contexte de la conversation" })

@@ -60,7 +60,7 @@ impl ToolTarget {
         }
     }
 
-    /// The one name of this right outside the store, on a card and on the rights screen:
+    /// The one name of this right outside the store, on a question and on the rights screen:
     /// `<server>/<tool>`, or `native:<tool>`. A server id holds no `:`, so neither form can be
     /// read as the other.
     pub(crate) fn name(&self) -> String {

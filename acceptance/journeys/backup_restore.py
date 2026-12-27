@@ -134,7 +134,7 @@ def run(report, world):
         [r["state"] for r in copy.items("runs?workflow=asked")],
         ["stopped"],
     )
-    report.equal("no question is left pending", copy.items("cards?state=pending"), [])
+    report.equal("no question is left pending", copy.items("questions?state=pending"), [])
     # The old button, tapped again, then new work: were a message to go twice, it would go first.
     tap = bot.tap(question, "envoyer")
     report.wait("the old question's button is told off", lambda: bot.answered(tap))

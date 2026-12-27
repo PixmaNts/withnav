@@ -1,6 +1,6 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
-exports[`a change card, for every kind of definition > bad agent in ask answer 1`] = `
+exports[`a change proposal, for every kind of definition > bad agent in ask answer 1`] = `
 [
   "nouveau workflow jardin · version 1",
   "Une phrase.",
@@ -13,10 +13,10 @@ exports[`a change card, for every kind of definition > bad agent in ask answer 1
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact",
   "Droits demandés : aucun",
-  "[section=card-ask-steps]",
+  "[section=proposal-ask-steps]",
   "Questions posées au propriétaire",
   "[askStep=pick]",
   "Étape",
@@ -33,7 +33,7 @@ exports[`a change card, for every kind of definition > bad agent in ask answer 1
 ]
 `;
 
-exports[`a change card, for every kind of definition > bad agent in ask refused 1`] = `
+exports[`a change proposal, for every kind of definition > bad agent in ask refused 1`] = `
 [
   "nouveau workflow jardin · version 1",
   "Une phrase.",
@@ -46,10 +46,10 @@ exports[`a change card, for every kind of definition > bad agent in ask refused 
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact",
   "Droits demandés : aucun",
-  "[section=card-ask-steps]",
+  "[section=proposal-ask-steps]",
   "Questions posées au propriétaire",
   "[askStep=pick]",
   "Étape",
@@ -66,7 +66,7 @@ exports[`a change card, for every kind of definition > bad agent in ask refused 
 ]
 `;
 
-exports[`a change card, for every kind of definition > bad agent in decide answer 1`] = `
+exports[`a change proposal, for every kind of definition > bad agent in decide answer 1`] = `
 [
   "nouveau workflow jardin · version 1",
   "Une phrase.",
@@ -78,10 +78,10 @@ exports[`a change card, for every kind of definition > bad agent in decide answe
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact",
   "Droits demandés : aucun",
-  "[section=card-decision]",
+  "[section=proposal-decision]",
   "Décision du modèle",
   "[decisionStep=sort]",
   "Étape",
@@ -105,7 +105,7 @@ exports[`a change card, for every kind of definition > bad agent in decide answe
 ]
 `;
 
-exports[`a change card, for every kind of definition > bad agent in else 1`] = `
+exports[`a change proposal, for every kind of definition > bad agent in else 1`] = `
 [
   "nouveau workflow jardin · version 1",
   "Une phrase.",
@@ -115,7 +115,7 @@ exports[`a change card, for every kind of definition > bad agent in else 1`] = `
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact",
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
@@ -125,7 +125,7 @@ exports[`a change card, for every kind of definition > bad agent in else 1`] = `
 ]
 `;
 
-exports[`a change card, for every kind of definition > bad agent in find none 1`] = `
+exports[`a change proposal, for every kind of definition > bad agent in find none 1`] = `
 [
   "nouveau workflow jardin · version 1",
   "Une phrase.",
@@ -136,10 +136,10 @@ exports[`a change card, for every kind of definition > bad agent in find none 1`
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact",
   "Droits demandés : aucun",
-  "[section=card-waits]",
+  "[section=proposal-waits]",
   "Attentes et recherches de tâches",
   "[waitStep=many waitKind=find_tasks]",
   "Étape many",
@@ -154,7 +154,7 @@ exports[`a change card, for every kind of definition > bad agent in find none 1`
 ]
 `;
 
-exports[`a change card, for every kind of definition > bad agent in find one 1`] = `
+exports[`a change proposal, for every kind of definition > bad agent in find one 1`] = `
 [
   "nouveau workflow jardin · version 1",
   "Une phrase.",
@@ -165,10 +165,10 @@ exports[`a change card, for every kind of definition > bad agent in find one 1`]
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact",
   "Droits demandés : aucun",
-  "[section=card-waits]",
+  "[section=proposal-waits]",
   "Attentes et recherches de tâches",
   "[waitStep=many waitKind=find_tasks]",
   "Étape many",
@@ -183,7 +183,7 @@ exports[`a change card, for every kind of definition > bad agent in find one 1`]
 ]
 `;
 
-exports[`a change card, for every kind of definition > bad agent in find several 1`] = `
+exports[`a change proposal, for every kind of definition > bad agent in find several 1`] = `
 [
   "nouveau workflow jardin · version 1",
   "Une phrase.",
@@ -194,10 +194,10 @@ exports[`a change card, for every kind of definition > bad agent in find several
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact",
   "Droits demandés : aucun",
-  "[section=card-waits]",
+  "[section=proposal-waits]",
   "Attentes et recherches de tâches",
   "[waitStep=many waitKind=find_tasks]",
   "Étape many",
@@ -212,7 +212,7 @@ exports[`a change card, for every kind of definition > bad agent in find several
 ]
 `;
 
-exports[`a change card, for every kind of definition > bad agent in loop body 1`] = `
+exports[`a change proposal, for every kind of definition > bad agent in loop body 1`] = `
 [
   "nouveau workflow jardin · version 1",
   "Une phrase.",
@@ -223,10 +223,10 @@ exports[`a change card, for every kind of definition > bad agent in loop body 1`
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact",
   "Droits demandés : aucun",
-  "[section=card-loop]",
+  "[section=proposal-loop]",
   "Boucle sur une liste",
   "Étape",
   "each",
@@ -246,7 +246,7 @@ exports[`a change card, for every kind of definition > bad agent in loop body 1`
 ]
 `;
 
-exports[`a change card, for every kind of definition > bad agent in then 1`] = `
+exports[`a change proposal, for every kind of definition > bad agent in then 1`] = `
 [
   "nouveau workflow jardin · version 1",
   "Une phrase.",
@@ -256,7 +256,7 @@ exports[`a change card, for every kind of definition > bad agent in then 1`] = `
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact",
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
@@ -266,7 +266,7 @@ exports[`a change card, for every kind of definition > bad agent in then 1`] = `
 ]
 `;
 
-exports[`a change card, for every kind of definition > bad agent in then without if 1`] = `
+exports[`a change proposal, for every kind of definition > bad agent in then without if 1`] = `
 [
   "nouveau workflow jardin · version 1",
   "Une phrase.",
@@ -277,7 +277,7 @@ exports[`a change card, for every kind of definition > bad agent in then without
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact",
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
@@ -287,11 +287,11 @@ exports[`a change card, for every kind of definition > bad agent in then without
 ]
 `;
 
-exports[`a change card, for every kind of definition > base a list 1`] = `
+exports[`a change proposal, for every kind of definition > base a list 1`] = `
 [
   "modification de jardin · version 2 (remplace la version 1)",
   "Une phrase.",
-  "[cardBefore=true]",
+  "[proposalBefore=true]",
   "Avant : Avant.",
   "Ce qu’il peut faire",
   "- Garde comme résultat : x.",
@@ -299,7 +299,7 @@ exports[`a change card, for every kind of definition > base a list 1`] = `
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact (22 lignes ajoutées, 1 retirée)",
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
@@ -307,16 +307,16 @@ exports[`a change card, for every kind of definition > base a list 1`] = `
   "Activer",
   "[action=proposal-refuse]",
   "Écarter",
-  "[action=card-preview]",
+  "[action=proposal-preview]",
   "Prévisualiser sur les derniers événements",
 ]
 `;
 
-exports[`a change card, for every kind of definition > base a string 1`] = `
+exports[`a change proposal, for every kind of definition > base a string 1`] = `
 [
   "modification de jardin · version 2 (remplace la version 1)",
   "Une phrase.",
-  "[cardBefore=true]",
+  "[proposalBefore=true]",
   "Avant : Avant.",
   "Ce qu’il peut faire",
   "- Garde comme résultat : x.",
@@ -324,7 +324,7 @@ exports[`a change card, for every kind of definition > base a string 1`] = `
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact (22 lignes ajoutées, 1 retirée)",
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
@@ -332,16 +332,16 @@ exports[`a change card, for every kind of definition > base a string 1`] = `
   "Activer",
   "[action=proposal-refuse]",
   "Écarter",
-  "[action=card-preview]",
+  "[action=proposal-preview]",
   "Prévisualiser sur les derniers événements",
 ]
 `;
 
-exports[`a change card, for every kind of definition > base missing 1`] = `
+exports[`a change proposal, for every kind of definition > base missing 1`] = `
 [
   "modification de jardin · version 2 (remplace la version 1)",
   "Une phrase.",
-  "[cardBefore=true]",
+  "[proposalBefore=true]",
   "Avant : Avant.",
   "Ce qu’il peut faire",
   "- Garde comme résultat : x.",
@@ -349,7 +349,7 @@ exports[`a change card, for every kind of definition > base missing 1`] = `
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact",
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
@@ -357,16 +357,16 @@ exports[`a change card, for every kind of definition > base missing 1`] = `
   "Activer",
   "[action=proposal-refuse]",
   "Écarter",
-  "[action=card-preview]",
+  "[action=proposal-preview]",
   "Prévisualiser sur les derniers événements",
 ]
 `;
 
-exports[`a change card, for every kind of definition > base no steps 1`] = `
+exports[`a change proposal, for every kind of definition > base no steps 1`] = `
 [
   "modification de jardin · version 2 (remplace la version 1)",
   "Une phrase.",
-  "[cardBefore=true]",
+  "[proposalBefore=true]",
   "Avant : Avant.",
   "Ce qu’il peut faire",
   "- Garde comme résultat : x.",
@@ -374,7 +374,7 @@ exports[`a change card, for every kind of definition > base no steps 1`] = `
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact (22 lignes ajoutées, 1 retirée)",
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
@@ -382,16 +382,16 @@ exports[`a change card, for every kind of definition > base no steps 1`] = `
   "Activer",
   "[action=proposal-refuse]",
   "Écarter",
-  "[action=card-preview]",
+  "[action=proposal-preview]",
   "Prévisualiser sur les derniers événements",
 ]
 `;
 
-exports[`a change card, for every kind of definition > base not JSON 1`] = `
+exports[`a change proposal, for every kind of definition > base not JSON 1`] = `
 [
   "modification de jardin · version 2 (remplace la version 1)",
   "Une phrase.",
-  "[cardBefore=true]",
+  "[proposalBefore=true]",
   "Avant : Avant.",
   "Ce qu’il peut faire",
   "- Garde comme résultat : x.",
@@ -399,7 +399,7 @@ exports[`a change card, for every kind of definition > base not JSON 1`] = `
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact (21 lignes ajoutées, 0 retirée)",
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
@@ -407,16 +407,16 @@ exports[`a change card, for every kind of definition > base not JSON 1`] = `
   "Activer",
   "[action=proposal-refuse]",
   "Écarter",
-  "[action=card-preview]",
+  "[action=proposal-preview]",
   "Prévisualiser sur les derniers événements",
 ]
 `;
 
-exports[`a change card, for every kind of definition > base null 1`] = `
+exports[`a change proposal, for every kind of definition > base null 1`] = `
 [
   "modification de jardin · version 2 (remplace la version 1)",
   "Une phrase.",
-  "[cardBefore=true]",
+  "[proposalBefore=true]",
   "Avant : Avant.",
   "Ce qu’il peut faire",
   "- Garde comme résultat : x.",
@@ -424,7 +424,7 @@ exports[`a change card, for every kind of definition > base null 1`] = `
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact (22 lignes ajoutées, 1 retirée)",
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
@@ -432,16 +432,16 @@ exports[`a change card, for every kind of definition > base null 1`] = `
   "Activer",
   "[action=proposal-refuse]",
   "Écarter",
-  "[action=card-preview]",
+  "[action=proposal-preview]",
   "Prévisualiser sur les derniers événements",
 ]
 `;
 
-exports[`a change card, for every kind of definition > base steps not a list 1`] = `
+exports[`a change proposal, for every kind of definition > base steps not a list 1`] = `
 [
   "modification de jardin · version 2 (remplace la version 1)",
   "Une phrase.",
-  "[cardBefore=true]",
+  "[proposalBefore=true]",
   "Avant : Avant.",
   "Ce qu’il peut faire",
   "- Garde comme résultat : x.",
@@ -449,7 +449,7 @@ exports[`a change card, for every kind of definition > base steps not a list 1`]
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact (8 lignes ajoutées, 1 retirée)",
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
@@ -457,12 +457,12 @@ exports[`a change card, for every kind of definition > base steps not a list 1`]
   "Activer",
   "[action=proposal-refuse]",
   "Écarter",
-  "[action=card-preview]",
+  "[action=proposal-preview]",
   "Prévisualiser sur les derniers événements",
 ]
 `;
 
-exports[`a change card, for every kind of definition > branch not a list 1`] = `
+exports[`a change proposal, for every kind of definition > branch not a list 1`] = `
 [
   "nouveau workflow jardin · version 1",
   "Une phrase.",
@@ -473,7 +473,7 @@ exports[`a change card, for every kind of definition > branch not a list 1`] = `
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact",
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
@@ -483,7 +483,7 @@ exports[`a change card, for every kind of definition > branch not a list 1`] = `
 ]
 `;
 
-exports[`a change card, for every kind of definition > callable 1`] = `
+exports[`a change proposal, for every kind of definition > callable 1`] = `
 [
   "nouveau workflow jardin · version 1",
   "Une phrase.",
@@ -496,10 +496,10 @@ exports[`a change card, for every kind of definition > callable 1`] = `
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact",
   "Droits demandés : ajoute execute:shopper",
-  "[section=card-callable]",
+  "[section=proposal-callable]",
   "Outil appelable",
   "[callableDescription=true]",
   "Range.",
@@ -522,11 +522,11 @@ exports[`a change card, for every kind of definition > callable 1`] = `
 ]
 `;
 
-exports[`a change card, for every kind of definition > callable removed 1`] = `
+exports[`a change proposal, for every kind of definition > callable removed 1`] = `
 [
   "modification de jardin · version 2 (remplace la version 1)",
   "Une phrase.",
-  "[cardBefore=true]",
+  "[proposalBefore=true]",
   "Avant : Avant.",
   "[rightsRemoved=true]",
   "Retire : être lancé par Shopper",
@@ -537,10 +537,10 @@ exports[`a change card, for every kind of definition > callable removed 1`] = `
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact (1 ligne ajoutée, 21 retirées)",
   "Droits demandés : retire execute:shopper",
-  "[section=card-callable]",
+  "[section=proposal-callable]",
   "Outil appelable retiré",
   "[callableRemoved=true]",
   "Cette version retire le contrat d’outil : plus aucun persona n’est autorisé à exécuter ce workflow par ce contrat.",
@@ -553,12 +553,12 @@ exports[`a change card, for every kind of definition > callable removed 1`] = `
   "Activer",
   "[action=proposal-refuse]",
   "Écarter",
-  "[action=card-preview]",
+  "[action=proposal-preview]",
   "Prévisualiser sur les derniers événements",
 ]
 `;
 
-exports[`a change card, for every kind of definition > callable unreadable 1`] = `
+exports[`a change proposal, for every kind of definition > callable unreadable 1`] = `
 [
   "nouveau workflow jardin · version 1",
   "Une phrase.",
@@ -570,7 +570,7 @@ exports[`a change card, for every kind of definition > callable unreadable 1`] =
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact",
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
@@ -580,7 +580,7 @@ exports[`a change card, for every kind of definition > callable unreadable 1`] =
 ]
 `;
 
-exports[`a change card, for every kind of definition > decide answers not an object 1`] = `
+exports[`a change proposal, for every kind of definition > decide answers not an object 1`] = `
 [
   "nouveau workflow jardin · version 1",
   "Une phrase.",
@@ -590,7 +590,7 @@ exports[`a change card, for every kind of definition > decide answers not an obj
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact",
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
@@ -600,7 +600,7 @@ exports[`a change card, for every kind of definition > decide answers not an obj
 ]
 `;
 
-exports[`a change card, for every kind of definition > definition a list 1`] = `
+exports[`a change proposal, for every kind of definition > definition a list 1`] = `
 [
   "nouveau workflow jardin · version 1",
   "Une phrase.",
@@ -619,7 +619,7 @@ exports[`a change card, for every kind of definition > definition a list 1`] = `
   "[askStepsCheck=unreadable]",
   "Étape « demander » illisible : …",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact",
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
@@ -629,7 +629,7 @@ exports[`a change card, for every kind of definition > definition a list 1`] = `
 ]
 `;
 
-exports[`a change card, for every kind of definition > definition a string 1`] = `
+exports[`a change proposal, for every kind of definition > definition a string 1`] = `
 [
   "nouveau workflow jardin · version 1",
   "Une phrase.",
@@ -648,7 +648,7 @@ exports[`a change card, for every kind of definition > definition a string 1`] =
   "[askStepsCheck=unreadable]",
   "Étape « demander » illisible : …",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact",
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
@@ -658,7 +658,7 @@ exports[`a change card, for every kind of definition > definition a string 1`] =
 ]
 `;
 
-exports[`a change card, for every kind of definition > definition no steps 1`] = `
+exports[`a change proposal, for every kind of definition > definition no steps 1`] = `
 [
   "nouveau workflow jardin · version 1",
   "Une phrase.",
@@ -671,7 +671,7 @@ exports[`a change card, for every kind of definition > definition no steps 1`] =
   "[askStepsCheck=unreadable]",
   "Étape « demander » illisible : …",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact",
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
@@ -681,36 +681,7 @@ exports[`a change card, for every kind of definition > definition no steps 1`] =
 ]
 `;
 
-exports[`a change card, for every kind of definition > definition not JSON 1`] = `
-[
-  "nouveau workflow jardin · version 1",
-  "Une phrase.",
-  "[toolCheck=unreadable]",
-  "Appel d’outil illisible : …",
-  "[callableCheck=unreadable]",
-  "Contrat d’outil illisible : …",
-  "[agentCheck=unreadable]",
-  "Étape persona illisible : …",
-  "[transformCheck=unreadable]",
-  "Transformation N1 illisible : …",
-  "[seenCheck=unreadable]",
-  "Mémoire entre exécutions illisible : …",
-  "[waitsCheck=unreadable]",
-  "Attentes et recherches de tâches illisibles : …",
-  "[askStepsCheck=unreadable]",
-  "Étape « demander » illisible : …",
-  "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
-  "Le détail exact",
-  "Droits demandés : aucun",
-  "Empreinte de la version : 7c1e90ab",
-  "Cette proposition ne s’active pas depuis cette page.",
-  "[action=proposal-refuse]",
-  "Écarter",
-]
-`;
-
-exports[`a change card, for every kind of definition > definition null 1`] = `
+exports[`a change proposal, for every kind of definition > definition not JSON 1`] = `
 [
   "nouveau workflow jardin · version 1",
   "Une phrase.",
@@ -729,7 +700,7 @@ exports[`a change card, for every kind of definition > definition null 1`] = `
   "[askStepsCheck=unreadable]",
   "Étape « demander » illisible : …",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact",
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
@@ -739,7 +710,36 @@ exports[`a change card, for every kind of definition > definition null 1`] = `
 ]
 `;
 
-exports[`a change card, for every kind of definition > definition steps not a list 1`] = `
+exports[`a change proposal, for every kind of definition > definition null 1`] = `
+[
+  "nouveau workflow jardin · version 1",
+  "Une phrase.",
+  "[toolCheck=unreadable]",
+  "Appel d’outil illisible : …",
+  "[callableCheck=unreadable]",
+  "Contrat d’outil illisible : …",
+  "[agentCheck=unreadable]",
+  "Étape persona illisible : …",
+  "[transformCheck=unreadable]",
+  "Transformation N1 illisible : …",
+  "[seenCheck=unreadable]",
+  "Mémoire entre exécutions illisible : …",
+  "[waitsCheck=unreadable]",
+  "Attentes et recherches de tâches illisibles : …",
+  "[askStepsCheck=unreadable]",
+  "Étape « demander » illisible : …",
+  "Autres workflows affectés : aucun",
+  "[proposalDetail=true]",
+  "Le détail exact",
+  "Droits demandés : aucun",
+  "Empreinte de la version : 7c1e90ab",
+  "Cette proposition ne s’active pas depuis cette page.",
+  "[action=proposal-refuse]",
+  "Écarter",
+]
+`;
+
+exports[`a change proposal, for every kind of definition > definition steps not a list 1`] = `
 [
   "nouveau workflow jardin · version 1",
   "Une phrase.",
@@ -757,7 +757,7 @@ exports[`a change card, for every kind of definition > definition steps not a li
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact",
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
@@ -767,7 +767,7 @@ exports[`a change card, for every kind of definition > definition steps not a li
 ]
 `;
 
-exports[`a change card, for every kind of definition > hidden character in a tool 1`] = `
+exports[`a change proposal, for every kind of definition > hidden character in a tool 1`] = `
 [
   "nouveau workflow jardin · version 1",
   "Une phrase.",
@@ -779,10 +779,10 @@ exports[`a change card, for every kind of definition > hidden character in a too
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact",
   "Droits demandés : ajoute mcp:banque/a‮b",
-  "[section=card-mcp-calls]",
+  "[section=proposal-mcp-calls]",
   "Appels d’outils MCP demandés",
   "Au nom de Shopper",
   "[mcpCall=mcp:banque/a⟨U+202E⟩b]",
@@ -805,7 +805,7 @@ exports[`a change card, for every kind of definition > hidden character in a too
 ]
 `;
 
-exports[`a change card, for every kind of definition > malformed agent 1`] = `
+exports[`a change proposal, for every kind of definition > malformed agent 1`] = `
 [
   "nouveau workflow jardin · version 1",
   "Une phrase.",
@@ -815,7 +815,7 @@ exports[`a change card, for every kind of definition > malformed agent 1`] = `
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact",
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
@@ -825,7 +825,7 @@ exports[`a change card, for every kind of definition > malformed agent 1`] = `
 ]
 `;
 
-exports[`a change card, for every kind of definition > malformed ask 1`] = `
+exports[`a change proposal, for every kind of definition > malformed ask 1`] = `
 [
   "nouveau workflow jardin · version 1",
   "Une phrase.",
@@ -837,7 +837,7 @@ exports[`a change card, for every kind of definition > malformed ask 1`] = `
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact",
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
@@ -847,7 +847,7 @@ exports[`a change card, for every kind of definition > malformed ask 1`] = `
 ]
 `;
 
-exports[`a change card, for every kind of definition > malformed decide 1`] = `
+exports[`a change proposal, for every kind of definition > malformed decide 1`] = `
 [
   "nouveau workflow jardin · version 1",
   "Une phrase.",
@@ -857,7 +857,7 @@ exports[`a change card, for every kind of definition > malformed decide 1`] = `
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact",
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
@@ -867,7 +867,7 @@ exports[`a change card, for every kind of definition > malformed decide 1`] = `
 ]
 `;
 
-exports[`a change card, for every kind of definition > malformed loop 1`] = `
+exports[`a change proposal, for every kind of definition > malformed loop 1`] = `
 [
   "nouveau workflow jardin · version 1",
   "Une phrase.",
@@ -879,7 +879,7 @@ exports[`a change card, for every kind of definition > malformed loop 1`] = `
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact",
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
@@ -890,7 +890,7 @@ exports[`a change card, for every kind of definition > malformed loop 1`] = `
 ]
 `;
 
-exports[`a change card, for every kind of definition > malformed seen 1`] = `
+exports[`a change proposal, for every kind of definition > malformed seen 1`] = `
 [
   "nouveau workflow jardin · version 1",
   "Une phrase.",
@@ -902,7 +902,7 @@ exports[`a change card, for every kind of definition > malformed seen 1`] = `
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact",
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
@@ -912,7 +912,7 @@ exports[`a change card, for every kind of definition > malformed seen 1`] = `
 ]
 `;
 
-exports[`a change card, for every kind of definition > malformed step not an object 1`] = `
+exports[`a change proposal, for every kind of definition > malformed step not an object 1`] = `
 [
   "nouveau workflow jardin · version 1",
   "Une phrase.",
@@ -922,7 +922,7 @@ exports[`a change card, for every kind of definition > malformed step not an obj
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact",
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
@@ -932,7 +932,7 @@ exports[`a change card, for every kind of definition > malformed step not an obj
 ]
 `;
 
-exports[`a change card, for every kind of definition > malformed text call 1`] = `
+exports[`a change proposal, for every kind of definition > malformed text call 1`] = `
 [
   "nouveau workflow jardin · version 1",
   "Une phrase.",
@@ -944,7 +944,7 @@ exports[`a change card, for every kind of definition > malformed text call 1`] =
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact",
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
@@ -954,7 +954,7 @@ exports[`a change card, for every kind of definition > malformed text call 1`] =
 ]
 `;
 
-exports[`a change card, for every kind of definition > malformed tool 1`] = `
+exports[`a change proposal, for every kind of definition > malformed tool 1`] = `
 [
   "nouveau workflow jardin · version 1",
   "Une phrase.",
@@ -966,7 +966,7 @@ exports[`a change card, for every kind of definition > malformed tool 1`] = `
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact",
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
@@ -976,7 +976,7 @@ exports[`a change card, for every kind of definition > malformed tool 1`] = `
 ]
 `;
 
-exports[`a change card, for every kind of definition > malformed transform 1`] = `
+exports[`a change proposal, for every kind of definition > malformed transform 1`] = `
 [
   "nouveau workflow jardin · version 1",
   "Une phrase.",
@@ -988,7 +988,7 @@ exports[`a change card, for every kind of definition > malformed transform 1`] =
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact",
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
@@ -998,7 +998,7 @@ exports[`a change card, for every kind of definition > malformed transform 1`] =
 ]
 `;
 
-exports[`a change card, for every kind of definition > malformed two loops 1`] = `
+exports[`a change proposal, for every kind of definition > malformed two loops 1`] = `
 [
   "nouveau workflow jardin · version 1",
   "Une phrase.",
@@ -1014,10 +1014,10 @@ exports[`a change card, for every kind of definition > malformed two loops 1`] =
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact",
   "Droits demandés : ajoute mcp:banque/transactions",
-  "[section=card-mcp-calls]",
+  "[section=proposal-mcp-calls]",
   "Appels d’outils MCP demandés",
   "Au nom de Shopper",
   "[mcpCall=mcp:banque/transactions]",
@@ -1051,11 +1051,11 @@ exports[`a change card, for every kind of definition > malformed two loops 1`] =
 ]
 `;
 
-exports[`a change card, for every kind of definition > modification 1`] = `
+exports[`a change proposal, for every kind of definition > modification 1`] = `
 [
   "modification de jardin · version 2 (remplace la version 1)",
   "Une phrase.",
-  "[cardBefore=true]",
+  "[proposalBefore=true]",
   "Avant : Avant.",
   "[rightsAdded=true]",
   "Ajoute : banque/transactions",
@@ -1065,10 +1065,10 @@ exports[`a change card, for every kind of definition > modification 1`] = `
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact (12 lignes ajoutées, 3 retirées)",
   "Droits demandés : ajoute mcp:banque/transactions",
-  "[section=card-mcp-calls]",
+  "[section=proposal-mcp-calls]",
   "Appels d’outils MCP demandés",
   "Au nom de Shopper",
   "[mcpCall=mcp:banque/transactions]",
@@ -1088,16 +1088,16 @@ exports[`a change card, for every kind of definition > modification 1`] = `
   "Activer",
   "[action=proposal-refuse]",
   "Écarter",
-  "[action=card-preview]",
+  "[action=proposal-preview]",
   "Prévisualiser sur les derniers événements",
 ]
 `;
 
-exports[`a change card, for every kind of definition > modification new trigger 1`] = `
+exports[`a change proposal, for every kind of definition > modification new trigger 1`] = `
 [
   "modification de jardin · version 2 (remplace la version 1)",
   "Une phrase.",
-  "[cardBefore=true]",
+  "[proposalBefore=true]",
   "Avant : Avant.",
   "Ce qu’il peut faire",
   "- Garde comme résultat : x.",
@@ -1105,10 +1105,10 @@ exports[`a change card, for every kind of definition > modification new trigger 
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact (2 lignes ajoutées, 1 retirée)",
   "Droits demandés : aucun",
-  "[section=card-clock]",
+  "[section=proposal-clock]",
   "Départ à heure fixe",
   "Une fois, à 2027-01-02T08:00:00Z",
   "[clockAt=true]",
@@ -1118,12 +1118,12 @@ exports[`a change card, for every kind of definition > modification new trigger 
   "Activer",
   "[action=proposal-refuse]",
   "Écarter",
-  "[action=card-preview]",
+  "[action=proposal-preview]",
   "Prévisualiser sur les derniers événements",
 ]
 `;
 
-exports[`a change card, for every kind of definition > rights the definition does not ask 1`] = `
+exports[`a change proposal, for every kind of definition > rights the definition does not ask 1`] = `
 [
   "nouveau workflow jardin · version 1",
   "Une phrase.",
@@ -1133,10 +1133,10 @@ exports[`a change card, for every kind of definition > rights the definition doe
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact",
   "Droits demandés : aucun",
-  "[section=card-mcp-calls]",
+  "[section=proposal-mcp-calls]",
   "Appels d’outils MCP demandés",
   "Au nom de Shopper",
   "[mcpCall=mcp:banque/transactions]",
@@ -1159,25 +1159,25 @@ exports[`a change card, for every kind of definition > rights the definition doe
 ]
 `;
 
-exports[`a change card, for every kind of definition > says after approval when clock starts it 1`] = `"« jardin » version 1 est activé : il tournera une fois, à 2027-01-02T08:00:00Z."`;
+exports[`a change proposal, for every kind of definition > says after approval when clock starts it 1`] = `"« jardin » version 1 est activé : il tournera une fois, à 2027-01-02T08:00:00Z."`;
 
-exports[`a change card, for every kind of definition > says after approval when clock unreadable starts it 1`] = `"« jardin » version 1 est activé, aucune exécution automatique pour l’instant."`;
+exports[`a change proposal, for every kind of definition > says after approval when clock unreadable starts it 1`] = `"« jardin » version 1 est activé, aucune exécution automatique pour l’instant."`;
 
-exports[`a change card, for every kind of definition > says after approval when cron starts it 1`] = `"« jardin » version 1 est activé : il tournera à chaque occurrence de « 0 7 * * * » (Europe/Paris)."`;
+exports[`a change proposal, for every kind of definition > says after approval when cron starts it 1`] = `"« jardin » version 1 est activé : il tournera à chaque occurrence de « 0 7 * * * » (Europe/Paris)."`;
 
-exports[`a change card, for every kind of definition > says after approval when cron unreadable starts it 1`] = `"« jardin » version 1 est activé, aucune exécution automatique pour l’instant."`;
+exports[`a change proposal, for every kind of definition > says after approval when cron unreadable starts it 1`] = `"« jardin » version 1 est activé, aucune exécution automatique pour l’instant."`;
 
-exports[`a change card, for every kind of definition > says after approval when note starts it 1`] = `"« jardin » version 1 est activé, aucune exécution automatique pour l’instant."`;
+exports[`a change proposal, for every kind of definition > says after approval when note starts it 1`] = `"« jardin » version 1 est activé, aucune exécution automatique pour l’instant."`;
 
-exports[`a change card, for every kind of definition > says after approval when owner done starts it 1`] = `"« jardin » version 1 est activé : il tournera une fois, quand vous terminerez la tâche t-1 (révision 2)."`;
+exports[`a change proposal, for every kind of definition > says after approval when owner done starts it 1`] = `"« jardin » version 1 est activé : il tournera une fois, quand vous terminerez la tâche t-1 (révision 2)."`;
 
-exports[`a change card, for every kind of definition > says after approval when owner done unreadable starts it 1`] = `"« jardin » version 1 est activé, aucune exécution automatique pour l’instant."`;
+exports[`a change proposal, for every kind of definition > says after approval when owner done unreadable starts it 1`] = `"« jardin » version 1 est activé, aucune exécution automatique pour l’instant."`;
 
-exports[`a change card, for every kind of definition > says after approval when webhook starts it 1`] = `"« jardin » version 1 est activé : il tournera à chaque événement admis de la source webhook."`;
+exports[`a change proposal, for every kind of definition > says after approval when webhook starts it 1`] = `"« jardin » version 1 est activé : il tournera à chaque événement admis de la source webhook."`;
 
-exports[`a change card, for every kind of definition > says after approval when webhook unreadable starts it 1`] = `"« jardin » version 1 est activé, aucune exécution automatique pour l’instant."`;
+exports[`a change proposal, for every kind of definition > says after approval when webhook unreadable starts it 1`] = `"« jardin » version 1 est activé, aucune exécution automatique pour l’instant."`;
 
-exports[`a change card, for every kind of definition > source 1`] = `
+exports[`a change proposal, for every kind of definition > source 1`] = `
 [
   "nouvelle source jardin · version 1",
   "Une phrase.",
@@ -1196,10 +1196,10 @@ exports[`a change card, for every kind of definition > source 1`] = `
   "- Trie la réponse avec un petit programme, sans fichier ni réseau.",
   "- Prévient les workflows qui attendent source.prices@1.",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact",
   "Droits demandés : ajoute net:https://example.org",
-  "[section=card-source]",
+  "[section=proposal-source]",
   "Source HTTP",
   "[sourceDescription=true]",
   "Lit les prix",
@@ -1225,7 +1225,7 @@ exports[`a change card, for every kind of definition > source 1`] = `
 ]
 `;
 
-exports[`a change card, for every kind of definition > source base unreadable 1`] = `
+exports[`a change proposal, for every kind of definition > source base unreadable 1`] = `
 [
   "modification de la source jardin · version 1 (remplace la version 1)",
   "Une phrase.",
@@ -1244,10 +1244,10 @@ exports[`a change card, for every kind of definition > source base unreadable 1`
   "- Trie la réponse avec un petit programme, sans fichier ni réseau.",
   "- Prévient les workflows qui attendent source.prices@1.",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact (1 ligne ajoutée, 1 retirée)",
   "Droits demandés : ajoute net:https://example.org",
-  "[section=card-source]",
+  "[section=proposal-source]",
   "Source HTTP",
   "[sourceDescription=true]",
   "Lit les prix",
@@ -1273,7 +1273,7 @@ exports[`a change card, for every kind of definition > source base unreadable 1`
 ]
 `;
 
-exports[`a change card, for every kind of definition > source unreadable 1`] = `
+exports[`a change proposal, for every kind of definition > source unreadable 1`] = `
 [
   "nouvelle source jardin · version 1",
   "Une phrase.",
@@ -1292,7 +1292,7 @@ exports[`a change card, for every kind of definition > source unreadable 1`] = `
   "[askStepsCheck=unreadable]",
   "Étape « demander » illisible : …",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact",
   "Droits demandés : ajoute net:https://example.org",
   "Empreinte de la version : 7c1e90ab",
@@ -1302,7 +1302,7 @@ exports[`a change card, for every kind of definition > source unreadable 1`] = `
 ]
 `;
 
-exports[`a change card, for every kind of definition > source without program 1`] = `
+exports[`a change proposal, for every kind of definition > source without program 1`] = `
 [
   "nouvelle source jardin · version 1",
   "Une phrase.",
@@ -1319,7 +1319,7 @@ exports[`a change card, for every kind of definition > source without program 1`
   "[askStepsCheck=unreadable]",
   "Étape « demander » illisible : …",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact",
   "Droits demandés : ajoute net:https://example.org",
   "Empreinte de la version : 7c1e90ab",
@@ -1329,7 +1329,7 @@ exports[`a change card, for every kind of definition > source without program 1`
 ]
 `;
 
-exports[`a change card, for every kind of definition > start clock 1`] = `
+exports[`a change proposal, for every kind of definition > start clock 1`] = `
 [
   "nouveau workflow jardin · version 1",
   "Une phrase.",
@@ -1339,10 +1339,10 @@ exports[`a change card, for every kind of definition > start clock 1`] = `
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact",
   "Droits demandés : aucun",
-  "[section=card-clock]",
+  "[section=proposal-clock]",
   "Départ à heure fixe",
   "Une fois, à 2027-01-02T08:00:00Z",
   "[clockAt=true]",
@@ -1355,7 +1355,7 @@ exports[`a change card, for every kind of definition > start clock 1`] = `
 ]
 `;
 
-exports[`a change card, for every kind of definition > start clock unreadable 1`] = `
+exports[`a change proposal, for every kind of definition > start clock unreadable 1`] = `
 [
   "nouveau workflow jardin · version 1",
   "Une phrase.",
@@ -1367,7 +1367,7 @@ exports[`a change card, for every kind of definition > start clock unreadable 1`
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact",
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
@@ -1377,7 +1377,7 @@ exports[`a change card, for every kind of definition > start clock unreadable 1`
 ]
 `;
 
-exports[`a change card, for every kind of definition > start cron 1`] = `
+exports[`a change proposal, for every kind of definition > start cron 1`] = `
 [
   "nouveau workflow jardin · version 1",
   "Une phrase.",
@@ -1387,10 +1387,10 @@ exports[`a change card, for every kind of definition > start cron 1`] = `
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact",
   "Droits demandés : aucun",
-  "[section=card-cron]",
+  "[section=proposal-cron]",
   "Départ récurrent",
   "0 7 * * * · fuseau Europe/Paris",
   "[cronExpression=true]",
@@ -1406,7 +1406,7 @@ exports[`a change card, for every kind of definition > start cron 1`] = `
 ]
 `;
 
-exports[`a change card, for every kind of definition > start cron unreadable 1`] = `
+exports[`a change proposal, for every kind of definition > start cron unreadable 1`] = `
 [
   "nouveau workflow jardin · version 1",
   "Une phrase.",
@@ -1418,7 +1418,7 @@ exports[`a change card, for every kind of definition > start cron unreadable 1`]
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact",
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
@@ -1428,7 +1428,7 @@ exports[`a change card, for every kind of definition > start cron unreadable 1`]
 ]
 `;
 
-exports[`a change card, for every kind of definition > start note 1`] = `
+exports[`a change proposal, for every kind of definition > start note 1`] = `
 [
   "nouveau workflow jardin · version 1",
   "Une phrase.",
@@ -1438,7 +1438,7 @@ exports[`a change card, for every kind of definition > start note 1`] = `
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact",
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
@@ -1449,7 +1449,7 @@ exports[`a change card, for every kind of definition > start note 1`] = `
 ]
 `;
 
-exports[`a change card, for every kind of definition > start owner done 1`] = `
+exports[`a change proposal, for every kind of definition > start owner done 1`] = `
 [
   "nouveau workflow jardin · version 1",
   "Une phrase.",
@@ -1459,10 +1459,10 @@ exports[`a change card, for every kind of definition > start owner done 1`] = `
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact",
   "Droits demandés : aucun",
-  "[section=card-owner-done]",
+  "[section=proposal-owner-done]",
   "Départ quand vous terminez une tâche",
   "Une fois, quand vous terminez la tâche t-1 (révision 2).",
   "[ownerDoneTask=t-1]",
@@ -1476,7 +1476,7 @@ exports[`a change card, for every kind of definition > start owner done 1`] = `
 ]
 `;
 
-exports[`a change card, for every kind of definition > start owner done unreadable 1`] = `
+exports[`a change proposal, for every kind of definition > start owner done unreadable 1`] = `
 [
   "nouveau workflow jardin · version 1",
   "Une phrase.",
@@ -1488,7 +1488,7 @@ exports[`a change card, for every kind of definition > start owner done unreadab
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact",
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
@@ -1498,7 +1498,7 @@ exports[`a change card, for every kind of definition > start owner done unreadab
 ]
 `;
 
-exports[`a change card, for every kind of definition > start webhook 1`] = `
+exports[`a change proposal, for every kind of definition > start webhook 1`] = `
 [
   "nouveau workflow jardin · version 1",
   "Une phrase.",
@@ -1508,10 +1508,10 @@ exports[`a change card, for every kind of definition > start webhook 1`] = `
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact",
   "Droits demandés : aucun",
-  "[section=card-webhook]",
+  "[section=proposal-webhook]",
   "Départ sur événement webhook",
   "Source s, génération 1 · workflow jardin.",
   "‹WEBHOOK_LIMITS›",
@@ -1523,7 +1523,7 @@ exports[`a change card, for every kind of definition > start webhook 1`] = `
 ]
 `;
 
-exports[`a change card, for every kind of definition > start webhook unreadable 1`] = `
+exports[`a change proposal, for every kind of definition > start webhook unreadable 1`] = `
 [
   "nouveau workflow jardin · version 1",
   "Une phrase.",
@@ -1535,7 +1535,7 @@ exports[`a change card, for every kind of definition > start webhook unreadable 
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact",
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
@@ -1546,7 +1546,7 @@ exports[`a change card, for every kind of definition > start webhook unreadable 
 ]
 `;
 
-exports[`a change card, for every kind of definition > step agent 1`] = `
+exports[`a change proposal, for every kind of definition > step agent 1`] = `
 [
   "nouveau workflow jardin · version 1",
   "Une phrase.",
@@ -1557,10 +1557,10 @@ exports[`a change card, for every kind of definition > step agent 1`] = `
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact",
   "Droits demandés : aucun",
-  "[agentCheck=ok section=card-agent-steps]",
+  "[agentCheck=ok section=proposal-agent-steps]",
   "Questions posées au persona",
   "Persona du workflow : Shopper",
   "[agentStep=sum]",
@@ -1595,7 +1595,7 @@ exports[`a change card, for every kind of definition > step agent 1`] = `
 ]
 `;
 
-exports[`a change card, for every kind of definition > step ask choose 1`] = `
+exports[`a change proposal, for every kind of definition > step ask choose 1`] = `
 [
   "nouveau workflow jardin · version 1",
   "Une phrase.",
@@ -1607,10 +1607,10 @@ exports[`a change card, for every kind of definition > step ask choose 1`] = `
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact",
   "Droits demandés : aucun",
-  "[section=card-ask-steps]",
+  "[section=proposal-ask-steps]",
   "Questions posées au propriétaire",
   "[askStep=which]",
   "Étape",
@@ -1628,7 +1628,7 @@ exports[`a change card, for every kind of definition > step ask choose 1`] = `
 ]
 `;
 
-exports[`a change card, for every kind of definition > step ask options 1`] = `
+exports[`a change proposal, for every kind of definition > step ask options 1`] = `
 [
   "nouveau workflow jardin · version 1",
   "Une phrase.",
@@ -1640,10 +1640,10 @@ exports[`a change card, for every kind of definition > step ask options 1`] = `
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact",
   "Droits demandés : aucun",
-  "[section=card-ask-steps]",
+  "[section=proposal-ask-steps]",
   "Questions posées au propriétaire",
   "[askStep=pick]",
   "Étape",
@@ -1661,7 +1661,7 @@ exports[`a change card, for every kind of definition > step ask options 1`] = `
 ]
 `;
 
-exports[`a change card, for every kind of definition > step call 1`] = `
+exports[`a change proposal, for every kind of definition > step call 1`] = `
 [
   "nouveau workflow jardin · version 1",
   "Une phrase.",
@@ -1670,7 +1670,7 @@ exports[`a change card, for every kind of definition > step call 1`] = `
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact",
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
@@ -1681,7 +1681,7 @@ exports[`a change card, for every kind of definition > step call 1`] = `
 ]
 `;
 
-exports[`a change card, for every kind of definition > step decide 1`] = `
+exports[`a change proposal, for every kind of definition > step decide 1`] = `
 [
   "nouveau workflow jardin · version 1",
   "Une phrase.",
@@ -1691,10 +1691,10 @@ exports[`a change card, for every kind of definition > step decide 1`] = `
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact",
   "Droits demandés : aucun",
-  "[section=card-decision]",
+  "[section=proposal-decision]",
   "Décision du modèle",
   "[decisionStep=sort]",
   "Étape",
@@ -1719,7 +1719,7 @@ exports[`a change card, for every kind of definition > step decide 1`] = `
 ]
 `;
 
-exports[`a change card, for every kind of definition > step extension 1`] = `
+exports[`a change proposal, for every kind of definition > step extension 1`] = `
 [
   "nouveau workflow jardin · version 1",
   "Une phrase.",
@@ -1730,10 +1730,10 @@ exports[`a change card, for every kind of definition > step extension 1`] = `
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact",
   "Droits demandés : ajoute mcp:extension:watch/add",
-  "[section=card-mcp-calls]",
+  "[section=proposal-mcp-calls]",
   "Appels à vos extensions demandés",
   "Au nom de Shopper",
   "[mcpCall=mcp:extension:watch/add]",
@@ -1756,7 +1756,7 @@ exports[`a change card, for every kind of definition > step extension 1`] = `
 ]
 `;
 
-exports[`a change card, for every kind of definition > step find tasks 1`] = `
+exports[`a change proposal, for every kind of definition > step find tasks 1`] = `
 [
   "nouveau workflow jardin · version 1",
   "Une phrase.",
@@ -1766,10 +1766,10 @@ exports[`a change card, for every kind of definition > step find tasks 1`] = `
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact",
   "Droits demandés : aucun",
-  "[section=card-waits]",
+  "[section=proposal-waits]",
   "Attentes et recherches de tâches",
   "[waitStep=many waitKind=find_tasks]",
   "Étape many",
@@ -1785,7 +1785,7 @@ exports[`a change card, for every kind of definition > step find tasks 1`] = `
 ]
 `;
 
-exports[`a change card, for every kind of definition > step if 1`] = `
+exports[`a change proposal, for every kind of definition > step if 1`] = `
 [
   "nouveau workflow jardin · version 1",
   "Une phrase.",
@@ -1794,7 +1794,7 @@ exports[`a change card, for every kind of definition > step if 1`] = `
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact",
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
@@ -1805,7 +1805,7 @@ exports[`a change card, for every kind of definition > step if 1`] = `
 ]
 `;
 
-exports[`a change card, for every kind of definition > step loop 1`] = `
+exports[`a change proposal, for every kind of definition > step loop 1`] = `
 [
   "nouveau workflow jardin · version 1",
   "Une phrase.",
@@ -1818,10 +1818,10 @@ exports[`a change card, for every kind of definition > step loop 1`] = `
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact",
   "Droits demandés : ajoute mcp:banque/transactions",
-  "[section=card-loop]",
+  "[section=proposal-loop]",
   "Boucle sur une liste",
   "Étape",
   "each",
@@ -1834,7 +1834,7 @@ exports[`a change card, for every kind of definition > step loop 1`] = `
   "Corps",
   "1 étape",
   "‹LOOP_LIMITS› Par élément : 1 appel d’outil MCP (action externe). Au plus 3 éléments, donc au plus 3 appels d’outil.",
-  "[section=card-mcp-calls]",
+  "[section=proposal-mcp-calls]",
   "Appels d’outils MCP demandés",
   "Au nom de Shopper",
   "[mcpCall=mcp:banque/transactions]",
@@ -1857,7 +1857,7 @@ exports[`a change card, for every kind of definition > step loop 1`] = `
 ]
 `;
 
-exports[`a change card, for every kind of definition > step mcp text 1`] = `
+exports[`a change proposal, for every kind of definition > step mcp text 1`] = `
 [
   "nouveau workflow jardin · version 1",
   "Une phrase.",
@@ -1869,10 +1869,10 @@ exports[`a change card, for every kind of definition > step mcp text 1`] = `
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact",
   "Droits demandés : ajoute mcp:docs/get",
-  "[section=card-text-calls]",
+  "[section=proposal-text-calls]",
   "Textes lus par des outils",
   "Au nom de Shopper",
   "[textCall=mcp:docs/get]",
@@ -1896,7 +1896,7 @@ exports[`a change card, for every kind of definition > step mcp text 1`] = `
 ]
 `;
 
-exports[`a change card, for every kind of definition > step native text 1`] = `
+exports[`a change proposal, for every kind of definition > step native text 1`] = `
 [
   "nouveau workflow jardin · version 1",
   "Une phrase.",
@@ -1907,10 +1907,10 @@ exports[`a change card, for every kind of definition > step native text 1`] = `
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact",
   "Droits demandés : ajoute native:fetch",
-  "[section=card-text-calls]",
+  "[section=proposal-text-calls]",
   "Textes lus par des outils",
   "Au nom de Shopper",
   "[textCall=native:fetch]",
@@ -1933,7 +1933,7 @@ exports[`a change card, for every kind of definition > step native text 1`] = `
 ]
 `;
 
-exports[`a change card, for every kind of definition > step output 1`] = `
+exports[`a change proposal, for every kind of definition > step output 1`] = `
 [
   "nouveau workflow jardin · version 1",
   "Une phrase.",
@@ -1943,7 +1943,7 @@ exports[`a change card, for every kind of definition > step output 1`] = `
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact",
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
@@ -1954,7 +1954,7 @@ exports[`a change card, for every kind of definition > step output 1`] = `
 ]
 `;
 
-exports[`a change card, for every kind of definition > step schedule 1`] = `
+exports[`a change proposal, for every kind of definition > step schedule 1`] = `
 [
   "nouveau workflow jardin · version 1",
   "Une phrase.",
@@ -1964,7 +1964,7 @@ exports[`a change card, for every kind of definition > step schedule 1`] = `
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact",
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
@@ -1975,7 +1975,7 @@ exports[`a change card, for every kind of definition > step schedule 1`] = `
 ]
 `;
 
-exports[`a change card, for every kind of definition > step seen 1`] = `
+exports[`a change proposal, for every kind of definition > step seen 1`] = `
 [
   "nouveau workflow jardin · version 1",
   "Une phrase.",
@@ -1985,10 +1985,10 @@ exports[`a change card, for every kind of definition > step seen 1`] = `
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact",
   "Droits demandés : aucun",
-  "[section=card-seen]",
+  "[section=proposal-seen]",
   "Mémoire entre exécutions",
   "[seenSet=offers]",
   "Lit des clés dans « offers »",
@@ -2000,7 +2000,7 @@ exports[`a change card, for every kind of definition > step seen 1`] = `
 ]
 `;
 
-exports[`a change card, for every kind of definition > step task create 1`] = `
+exports[`a change proposal, for every kind of definition > step task create 1`] = `
 [
   "nouveau workflow jardin · version 1",
   "Une phrase.",
@@ -2011,10 +2011,10 @@ exports[`a change card, for every kind of definition > step task create 1`] = `
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact",
   "Droits demandés : aucun",
-  "[section=card-waits]",
+  "[section=proposal-waits]",
   "Attentes et recherches de tâches",
   "[autoStartStep=make]",
   "Étape make",
@@ -2047,7 +2047,7 @@ exports[`a change card, for every kind of definition > step task create 1`] = `
 ]
 `;
 
-exports[`a change card, for every kind of definition > step task find 1`] = `
+exports[`a change proposal, for every kind of definition > step task find 1`] = `
 [
   "nouveau workflow jardin · version 1",
   "Une phrase.",
@@ -2057,10 +2057,10 @@ exports[`a change card, for every kind of definition > step task find 1`] = `
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact",
   "Droits demandés : aucun",
-  "[section=card-waits]",
+  "[section=proposal-waits]",
   "Attentes et recherches de tâches",
   "[waitStep=look waitKind=task.find]",
   "Étape look",
@@ -2075,7 +2075,7 @@ exports[`a change card, for every kind of definition > step task find 1`] = `
 ]
 `;
 
-exports[`a change card, for every kind of definition > step tool 1`] = `
+exports[`a change proposal, for every kind of definition > step tool 1`] = `
 [
   "nouveau workflow jardin · version 1",
   "Une phrase.",
@@ -2087,10 +2087,10 @@ exports[`a change card, for every kind of definition > step tool 1`] = `
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact",
   "Droits demandés : ajoute mcp:banque/transactions",
-  "[section=card-mcp-calls]",
+  "[section=proposal-mcp-calls]",
   "Appels d’outils MCP demandés",
   "Au nom de Shopper",
   "[mcpCall=mcp:banque/transactions]",
@@ -2113,7 +2113,7 @@ exports[`a change card, for every kind of definition > step tool 1`] = `
 ]
 `;
 
-exports[`a change card, for every kind of definition > step transform 1`] = `
+exports[`a change proposal, for every kind of definition > step transform 1`] = `
 [
   "nouveau workflow jardin · version 1",
   "Une phrase.",
@@ -2123,10 +2123,10 @@ exports[`a change card, for every kind of definition > step transform 1`] = `
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact",
   "Droits demandés : aucun",
-  "[section=card-transform-steps]",
+  "[section=proposal-transform-steps]",
   "Transformations N1",
   "[transformStep=calc]",
   "Étape",
@@ -2152,7 +2152,7 @@ exports[`a change card, for every kind of definition > step transform 1`] = `
 ]
 `;
 
-exports[`a change card, for every kind of definition > tool in ask answer 1`] = `
+exports[`a change proposal, for every kind of definition > tool in ask answer 1`] = `
 [
   "nouveau workflow jardin · version 1",
   "Une phrase.",
@@ -2167,10 +2167,10 @@ exports[`a change card, for every kind of definition > tool in ask answer 1`] = 
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact",
   "Droits demandés : ajoute mcp:banque/transactions",
-  "[section=card-mcp-calls]",
+  "[section=proposal-mcp-calls]",
   "Appels d’outils MCP demandés",
   "Au nom de Shopper",
   "[mcpCall=mcp:banque/transactions]",
@@ -2185,7 +2185,7 @@ exports[`a change card, for every kind of definition > tool in ask answer 1`] = 
   "Garde",
   "read.rows (integer)",
   "‹TOOL_LIMITS›",
-  "[section=card-ask-steps]",
+  "[section=proposal-ask-steps]",
   "Questions posées au propriétaire",
   "[askStep=pick]",
   "Étape",
@@ -2203,7 +2203,7 @@ exports[`a change card, for every kind of definition > tool in ask answer 1`] = 
 ]
 `;
 
-exports[`a change card, for every kind of definition > tool in ask refused 1`] = `
+exports[`a change proposal, for every kind of definition > tool in ask refused 1`] = `
 [
   "nouveau workflow jardin · version 1",
   "Une phrase.",
@@ -2218,10 +2218,10 @@ exports[`a change card, for every kind of definition > tool in ask refused 1`] =
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact",
   "Droits demandés : ajoute mcp:banque/transactions",
-  "[section=card-mcp-calls]",
+  "[section=proposal-mcp-calls]",
   "Appels d’outils MCP demandés",
   "Au nom de Shopper",
   "[mcpCall=mcp:banque/transactions]",
@@ -2236,7 +2236,7 @@ exports[`a change card, for every kind of definition > tool in ask refused 1`] =
   "Garde",
   "read.rows (integer)",
   "‹TOOL_LIMITS›",
-  "[section=card-ask-steps]",
+  "[section=proposal-ask-steps]",
   "Questions posées au propriétaire",
   "[askStep=pick]",
   "Étape",
@@ -2254,7 +2254,7 @@ exports[`a change card, for every kind of definition > tool in ask refused 1`] =
 ]
 `;
 
-exports[`a change card, for every kind of definition > tool in decide answer 1`] = `
+exports[`a change proposal, for every kind of definition > tool in decide answer 1`] = `
 [
   "nouveau workflow jardin · version 1",
   "Une phrase.",
@@ -2268,10 +2268,10 @@ exports[`a change card, for every kind of definition > tool in decide answer 1`]
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact",
   "Droits demandés : ajoute mcp:banque/transactions",
-  "[section=card-decision]",
+  "[section=proposal-decision]",
   "Décision du modèle",
   "[decisionStep=sort]",
   "Étape",
@@ -2288,7 +2288,7 @@ exports[`a change card, for every kind of definition > tool in decide answer 1`]
   "[decisionBranches=true]",
   "oui · unsure",
   "‹DECIDE_LIMITS›",
-  "[section=card-mcp-calls]",
+  "[section=proposal-mcp-calls]",
   "Appels d’outils MCP demandés",
   "Au nom de Shopper",
   "[mcpCall=mcp:banque/transactions]",
@@ -2311,7 +2311,7 @@ exports[`a change card, for every kind of definition > tool in decide answer 1`]
 ]
 `;
 
-exports[`a change card, for every kind of definition > tool in else 1`] = `
+exports[`a change proposal, for every kind of definition > tool in else 1`] = `
 [
   "nouveau workflow jardin · version 1",
   "Une phrase.",
@@ -2323,10 +2323,10 @@ exports[`a change card, for every kind of definition > tool in else 1`] = `
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact",
   "Droits demandés : ajoute mcp:banque/transactions",
-  "[section=card-mcp-calls]",
+  "[section=proposal-mcp-calls]",
   "Appels d’outils MCP demandés",
   "Au nom de Shopper",
   "[mcpCall=mcp:banque/transactions]",
@@ -2349,7 +2349,7 @@ exports[`a change card, for every kind of definition > tool in else 1`] = `
 ]
 `;
 
-exports[`a change card, for every kind of definition > tool in find none 1`] = `
+exports[`a change proposal, for every kind of definition > tool in find none 1`] = `
 [
   "nouveau workflow jardin · version 1",
   "Une phrase.",
@@ -2362,10 +2362,10 @@ exports[`a change card, for every kind of definition > tool in find none 1`] = `
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact",
   "Droits demandés : ajoute mcp:banque/transactions",
-  "[section=card-mcp-calls]",
+  "[section=proposal-mcp-calls]",
   "Appels d’outils MCP demandés",
   "Au nom de Shopper",
   "[mcpCall=mcp:banque/transactions]",
@@ -2380,7 +2380,7 @@ exports[`a change card, for every kind of definition > tool in find none 1`] = `
   "Garde",
   "read.rows (integer)",
   "‹TOOL_LIMITS›",
-  "[section=card-waits]",
+  "[section=proposal-waits]",
   "Attentes et recherches de tâches",
   "[waitStep=many waitKind=find_tasks]",
   "Étape many",
@@ -2396,7 +2396,7 @@ exports[`a change card, for every kind of definition > tool in find none 1`] = `
 ]
 `;
 
-exports[`a change card, for every kind of definition > tool in find one 1`] = `
+exports[`a change proposal, for every kind of definition > tool in find one 1`] = `
 [
   "nouveau workflow jardin · version 1",
   "Une phrase.",
@@ -2409,10 +2409,10 @@ exports[`a change card, for every kind of definition > tool in find one 1`] = `
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact",
   "Droits demandés : ajoute mcp:banque/transactions",
-  "[section=card-mcp-calls]",
+  "[section=proposal-mcp-calls]",
   "Appels d’outils MCP demandés",
   "Au nom de Shopper",
   "[mcpCall=mcp:banque/transactions]",
@@ -2427,7 +2427,7 @@ exports[`a change card, for every kind of definition > tool in find one 1`] = `
   "Garde",
   "read.rows (integer)",
   "‹TOOL_LIMITS›",
-  "[section=card-waits]",
+  "[section=proposal-waits]",
   "Attentes et recherches de tâches",
   "[waitStep=many waitKind=find_tasks]",
   "Étape many",
@@ -2443,7 +2443,7 @@ exports[`a change card, for every kind of definition > tool in find one 1`] = `
 ]
 `;
 
-exports[`a change card, for every kind of definition > tool in find several 1`] = `
+exports[`a change proposal, for every kind of definition > tool in find several 1`] = `
 [
   "nouveau workflow jardin · version 1",
   "Une phrase.",
@@ -2456,10 +2456,10 @@ exports[`a change card, for every kind of definition > tool in find several 1`] 
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact",
   "Droits demandés : ajoute mcp:banque/transactions",
-  "[section=card-mcp-calls]",
+  "[section=proposal-mcp-calls]",
   "Appels d’outils MCP demandés",
   "Au nom de Shopper",
   "[mcpCall=mcp:banque/transactions]",
@@ -2474,7 +2474,7 @@ exports[`a change card, for every kind of definition > tool in find several 1`] 
   "Garde",
   "read.rows (integer)",
   "‹TOOL_LIMITS›",
-  "[section=card-waits]",
+  "[section=proposal-waits]",
   "Attentes et recherches de tâches",
   "[waitStep=many waitKind=find_tasks]",
   "Étape many",
@@ -2490,7 +2490,7 @@ exports[`a change card, for every kind of definition > tool in find several 1`] 
 ]
 `;
 
-exports[`a change card, for every kind of definition > tool in loop body 1`] = `
+exports[`a change proposal, for every kind of definition > tool in loop body 1`] = `
 [
   "nouveau workflow jardin · version 1",
   "Une phrase.",
@@ -2503,10 +2503,10 @@ exports[`a change card, for every kind of definition > tool in loop body 1`] = `
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact",
   "Droits demandés : ajoute mcp:banque/transactions",
-  "[section=card-loop]",
+  "[section=proposal-loop]",
   "Boucle sur une liste",
   "Étape",
   "each",
@@ -2519,7 +2519,7 @@ exports[`a change card, for every kind of definition > tool in loop body 1`] = `
   "Corps",
   "1 étape",
   "‹LOOP_LIMITS› Par élément : 1 appel d’outil MCP (action externe). Au plus 3 éléments, donc au plus 3 appels d’outil.",
-  "[section=card-mcp-calls]",
+  "[section=proposal-mcp-calls]",
   "Appels d’outils MCP demandés",
   "Au nom de Shopper",
   "[mcpCall=mcp:banque/transactions]",
@@ -2542,7 +2542,7 @@ exports[`a change card, for every kind of definition > tool in loop body 1`] = `
 ]
 `;
 
-exports[`a change card, for every kind of definition > tool in then 1`] = `
+exports[`a change proposal, for every kind of definition > tool in then 1`] = `
 [
   "nouveau workflow jardin · version 1",
   "Une phrase.",
@@ -2554,10 +2554,10 @@ exports[`a change card, for every kind of definition > tool in then 1`] = `
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact",
   "Droits demandés : ajoute mcp:banque/transactions",
-  "[section=card-mcp-calls]",
+  "[section=proposal-mcp-calls]",
   "Appels d’outils MCP demandés",
   "Au nom de Shopper",
   "[mcpCall=mcp:banque/transactions]",
@@ -2580,7 +2580,7 @@ exports[`a change card, for every kind of definition > tool in then 1`] = `
 ]
 `;
 
-exports[`a change card, for every kind of definition > tool in then without if 1`] = `
+exports[`a change proposal, for every kind of definition > tool in then without if 1`] = `
 [
   "nouveau workflow jardin · version 1",
   "Une phrase.",
@@ -2593,10 +2593,10 @@ exports[`a change card, for every kind of definition > tool in then without if 1
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
+  "[proposalDetail=true]",
   "Le détail exact",
   "Droits demandés : ajoute mcp:banque/transactions",
-  "[section=card-mcp-calls]",
+  "[section=proposal-mcp-calls]",
   "Appels d’outils MCP demandés",
   "Au nom de Shopper",
   "[mcpCall=mcp:banque/transactions]",

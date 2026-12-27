@@ -274,8 +274,8 @@ async fn a_step_reads_only_what_it_declares() {
 
 // Given a persona holding the native tool `read` but not `glob`
 // When workflows naming `read`, `glob`, `write` and `bash` are proposed, and the first approved
-// Then the card asks for exactly `native:read`, approval grants it to that version, the call is
-//   recorded as a read; an unheld tool, a writing one and a shell are refused with no card
+// Then the proposal asks for exactly `native:read`, approval grants it to that version, the call is
+//   recorded as a read; an unheld tool, a writing one and a shell are refused with no proposal
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_native_read_is_approved_by_name_and_a_writing_tool_is_refused() {
     let (_dir, _clock, engine) = fresh();
@@ -297,10 +297,10 @@ async fn a_native_read_is_approved_by_name_and_a_writing_tool_is_refused() {
         assert!(errors.iter().any(|e| e.code == code), "{name}: {errors:?}");
     }
     assert_eq!(
-        text(&engine, "SELECT CAST(COUNT(*) AS TEXT) FROM card"),
+        text(&engine, "SELECT CAST(COUNT(*) AS TEXT) FROM run_question"),
         "0"
     );
-    let Proposal::Proposed { proposal: card, .. } = engine
+    let Proposal::Proposed { proposal, .. } = engine
         .propose_workflow(bytes(native_step("read")))
         .await
         .unwrap()
@@ -309,7 +309,7 @@ async fn a_native_read_is_approved_by_name_and_a_writing_tool_is_refused() {
     };
     assert_eq!(
         engine
-            .proposed_definition(&card)
+            .proposed_definition(&proposal)
             .unwrap()
             .unwrap()
             .change
@@ -317,7 +317,7 @@ async fn a_native_read_is_approved_by_name_and_a_writing_tool_is_refused() {
         json!({"added": ["native:read"], "removed": []})
     );
     engine
-        .accept_definition(&card, Vec::new())
+        .accept_definition(&proposal, Vec::new())
         .await
         .unwrap()
         .unwrap();
@@ -386,7 +386,7 @@ async fn a_test_case_answers_a_text_step_with_a_bounded_string() {
     engine.install_owner_note().await.unwrap();
     let mut step = native_step("read");
     step["tool"]["text"] = json!({"max_bytes": 7, "too_long": "truncate"});
-    let Proposal::Proposed { proposal: card, .. } = engine
+    let Proposal::Proposed { proposal, .. } = engine
         .propose_workflow(serde_json::to_vec(&page_workflow("t", step)).unwrap())
         .await
         .unwrap()
@@ -405,7 +405,7 @@ async fn a_test_case_answers_a_text_step_with_a_bounded_string() {
     ]))
     .unwrap();
     let crate::engine::test_cases::TestCasesOutcome::Ran(report) =
-        engine.test_proposal(&card, &cases).await.unwrap()
+        engine.test_proposal(&proposal, &cases).await.unwrap()
     else {
         panic!("the cases did not run");
     };

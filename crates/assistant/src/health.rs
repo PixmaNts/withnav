@@ -36,7 +36,7 @@ pub struct HealthDetail {
     pub release: &'static str,
     pub engine_schema: i64,
     pub quick_check: String,
-    pub pending_cards: u64,
+    pub pending_questions: u64,
     pub unresolved_incidents: u64,
     pub stalled_runs: u64,
     /// Workflows stopped after three failures (`invalid`), which need the owner.
@@ -167,9 +167,9 @@ pub fn detail(engine_db: &Path, config_dir: &Path, data_dir: &Path, now_ms: i64)
                         .unwrap_or_else(|error| error.to_string()),
                 )
             };
-            let pending_cards = count(
+            let pending_questions = count(
                 &connection,
-                "SELECT count(*) FROM card WHERE state='pending'",
+                "SELECT count(*) FROM run_question WHERE state='pending'",
                 [],
             );
             let unresolved_incidents = count(
@@ -206,7 +206,7 @@ pub fn detail(engine_db: &Path, config_dir: &Path, data_dir: &Path, now_ms: i64)
                 release: crate::update::RELEASE,
                 engine_schema,
                 quick_check,
-                pending_cards,
+                pending_questions,
                 unresolved_incidents,
                 stalled_runs,
                 disabled_workflows,
@@ -226,7 +226,7 @@ pub fn detail(engine_db: &Path, config_dir: &Path, data_dir: &Path, now_ms: i64)
             release: crate::update::RELEASE,
             engine_schema: 0,
             quick_check: safe_quick_check(error.to_string()),
-            pending_cards: 0,
+            pending_questions: 0,
             unresolved_incidents: 0,
             stalled_runs: 0,
             disabled_workflows: 0,

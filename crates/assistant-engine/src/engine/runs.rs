@@ -138,7 +138,7 @@ impl Engine {
 
     /// Drives the runs of notes, those resumed by an answer or left
     /// queued by a stopped process included; returns how many finished. Also expires overdue ask
-    /// cards on the way, so a run that waited for an owner who never answered resumes on its own.
+    /// questions on the way, so a run that waited for an owner who never answered resumes on its own.
     pub async fn drive_event_runs(&self) -> Result<u64, EngineError> {
         drive::drain(
             &self.store,
@@ -170,8 +170,8 @@ impl Engine {
 
     /// Drives the runs of notes and persona calls, and resumes those of
     /// every source (`resumable_sources`), for as long as the host serves: a run goes on as soon
-    /// as its card is answered or the workflow it called ends, whatever started it, an overdue
-    /// card expires on the same tick, and a call a persona just admitted runs at once.
+    /// as its question is answered or the workflow it called ends, whatever started it, an overdue
+    /// question expires on the same tick, and a call a persona just admitted runs at once.
     ///
     /// Each drive is a task of its own, so a slow step delays no answer; they end with this
     /// future. Several may look at one source: a run is claimed by one of them at a time.
@@ -227,7 +227,7 @@ impl Engine {
     async fn wake_resumable(&self) -> Result<Vec<String>, EngineError> {
         let now = self.clock_now_ms()?;
         // One overdue question that cannot be closed must not hold the runs that can go on.
-        if let Err(error) = self.store.expire_step_cards(now).await {
+        if let Err(error) = self.store.expire_step_questions(now).await {
             tracing::error!(%error, "closing the overdue questions failed");
         }
         self.store.wake_schedules(now, None).await?;

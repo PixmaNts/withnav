@@ -5,7 +5,7 @@ import { useOwnPages } from "../engine/pages"
 import { Proposal } from "../engine/proposal"
 import { EngineToday } from "../engine/today"
 import { appOf, forgetExtensions, refreshExtensions } from "./client"
-import { ProposedApp } from "./card"
+import { ProposedApp } from "./proposed"
 import { ExtensionScreen, pageOf } from "./screen"
 import { TodayViews, ViewBox, pageHref } from "./view"
 

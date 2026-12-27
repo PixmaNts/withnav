@@ -243,17 +243,17 @@ fn an_invalid_proposal_stores_nothing() {
 #[test]
 fn a_modification_is_based_on_the_active_version_and_replaces_it_on_approval() {
     let home = home();
-    let (card1, ..) = home.proposed(bytes(&definition("matin", "dates.hour(now) < 12")));
-    home.accept(&card1).unwrap();
+    let (proposal1, ..) = home.proposed(bytes(&definition("matin", "dates.hour(now) < 12")));
+    home.accept(&proposal1).unwrap();
     let workflow = home.engine.workflow("matin").unwrap().unwrap();
     assert_eq!(workflow.item.active_version, Some(1));
 
     let mut modified = definition("matin", "dates.hour(now) < 11");
     modified["persona"] = json!("coordinator");
     modified["mode"] = json!("queued");
-    let (card2, version, reused) = home.proposed(bytes(&modified));
+    let (proposal2, version, reused) = home.proposed(bytes(&modified));
     assert_eq!((version, reused), (2, false));
-    let change = &card2.change;
+    let change = &proposal2.change;
     assert_eq!(
         (
             change.target_id.as_str(),
@@ -267,12 +267,12 @@ fn a_modification_is_based_on_the_active_version_and_replaces_it_on_approval() {
         "{}",
         change.definition
     );
-    // Only an expression changed: the card can say that the sentence did not.
+    // Only an expression changed: the proposal can say that the sentence did not.
     assert_eq!(change.does, "Note le résultat morning.");
     assert_eq!(change.starts, "Quand un événement demo.reading@1 arrive");
     assert_eq!(change.base_sentence.as_ref(), Some(&change.sentence));
-    home.accept(&card2).unwrap();
-    assert_eq!(home.state(&card2), "accepted");
+    home.accept(&proposal2).unwrap();
+    assert_eq!(home.state(&proposal2), "accepted");
     let workflow = home.engine.workflow("matin").unwrap().unwrap();
     assert_eq!(
         (
@@ -293,7 +293,7 @@ fn a_modification_is_based_on_the_active_version_and_replaces_it_on_approval() {
         1
     );
     // Accepting again does nothing.
-    assert_eq!(why(home.accept(&card2)), ["not_open"]);
+    assert_eq!(why(home.accept(&proposal2)), ["not_open"]);
 }
 
 // Given an active version 1 and a pending modification based on it
@@ -302,8 +302,8 @@ fn a_modification_is_based_on_the_active_version_and_replaces_it_on_approval() {
 #[test]
 fn a_moved_workflow_base_blocks_a_modification() {
     let home = home();
-    let (card1, ..) = home.proposed(bytes(&definition("matin", "dates.hour(now) < 12")));
-    home.accept(&card1).unwrap();
+    let (proposal1, ..) = home.proposed(bytes(&definition("matin", "dates.hour(now) < 12")));
+    home.accept(&proposal1).unwrap();
     let (pending, ..) = home.proposed(bytes(&definition("matin", "dates.hour(now) < 11")));
     home.rt.block_on(
         home.engine.store.execute_batch_for_test(
@@ -326,11 +326,11 @@ fn a_moved_workflow_base_blocks_a_modification() {
 #[test]
 fn a_refused_modification_changes_nothing() {
     let home = home();
-    let (card1, ..) = home.proposed(bytes(&definition("matin", "dates.hour(now) < 12")));
-    home.accept(&card1).unwrap();
-    let (card2, ..) = home.proposed(bytes(&definition("matin", "dates.hour(now) < 11")));
-    home.refuse(&card2);
-    assert_eq!(home.state(&card2), "refused");
+    let (proposal1, ..) = home.proposed(bytes(&definition("matin", "dates.hour(now) < 12")));
+    home.accept(&proposal1).unwrap();
+    let (proposal2, ..) = home.proposed(bytes(&definition("matin", "dates.hour(now) < 11")));
+    home.refuse(&proposal2);
+    assert_eq!(home.state(&proposal2), "refused");
     let workflow = home.engine.workflow("matin").unwrap().unwrap();
     assert_eq!(workflow.item.active_version, Some(1));
     assert_eq!(workflow.item.subscriptions.len(), 1);
@@ -367,13 +367,13 @@ fn a_modification_lists_the_tools_it_removes_from_the_base() {
          UPDATE definition_version SET definition='{stored}' WHERE target_id='outil' AND version=1;"
     )));
     let value = definition("outil", "dates.hour(now) < 12");
-    let (card, version, _) = home.proposed(bytes(&value));
+    let (proposal, version, _) = home.proposed(bytes(&value));
     assert_eq!(version, 2);
     assert_eq!(
-        card.change.rights_delta,
+        proposal.change.rights_delta,
         json!({"added": [], "removed": ["mcp:s/t"]})
     );
-    home.accept(&card).unwrap();
+    home.accept(&proposal).unwrap();
     assert_eq!(
         home.engine
             .workflow("outil")
@@ -392,9 +392,9 @@ fn a_modification_lists_the_tools_it_removes_from_the_base() {
 fn a_valid_definition_is_one_version_and_one_proposal() {
     let home = home();
     let value = definition("matin", "dates.hour(now) < 12");
-    let (card, version, reused) = home.proposed(bytes(&value));
+    let (proposal, version, reused) = home.proposed(bytes(&value));
     assert_eq!((version, reused), (1, false));
-    let item = home.engine.proposal(&card.id).unwrap().unwrap();
+    let item = home.engine.proposal(&proposal.id).unwrap().unwrap();
     assert_eq!(
         (
             item.kind.as_str(),
@@ -404,7 +404,7 @@ fn a_valid_definition_is_one_version_and_one_proposal() {
         ("workflow", Some("matin"), "open")
     );
     assert_eq!(item.summary, "Nouveau workflow « matin »");
-    let change = card.change.clone();
+    let change = proposal.change.clone();
     assert_eq!(
         (
             change.target_kind.as_str(),
@@ -420,7 +420,7 @@ fn a_valid_definition_is_one_version_and_one_proposal() {
     let broken = |sql: &str| {
         home.rt
             .block_on(home.engine.store.execute_batch_for_test(sql.into()));
-        home.change(&card.id).affected_readers
+        home.change(&proposal.id).affected_readers
     };
     assert_eq!(
         broken(
@@ -451,7 +451,7 @@ fn a_valid_definition_is_one_version_and_one_proposal() {
     let (again, version, reused) = home.proposed(text.into_bytes());
     assert_eq!(
         (again.id.as_str(), version, reused),
-        (card.id.as_str(), 1, true)
+        (proposal.id.as_str(), 1, true)
     );
     assert_eq!(home.rows(), [1, 1, 0, 0]);
 }
@@ -489,14 +489,14 @@ fn a_changed_proposal_replaces_the_first_and_accepting_activates_that_version() 
 #[test]
 fn a_refused_version_is_kept_and_the_next_proposal_takes_the_next_number() {
     let home = home();
-    let (card, ..) = home.proposed(bytes(&definition("matin", "dates.hour(now) < 12")));
-    home.refuse(&card);
-    assert_eq!(home.state(&card), "refused");
-    assert!(!home.applied(&card));
+    let (proposal, ..) = home.proposed(bytes(&definition("matin", "dates.hour(now) < 12")));
+    home.refuse(&proposal);
+    assert_eq!(home.state(&proposal), "refused");
+    assert!(!home.applied(&proposal));
     let (again, version, reused) =
         home.proposed(bytes(&definition("matin", "dates.hour(now) < 12")));
     assert_eq!((version, reused), (2, false));
-    assert_ne!(again.id, card.id);
+    assert_ne!(again.id, proposal.id);
     assert_eq!(home.rows(), [2, 2, 0, 0]);
 }
 
@@ -506,14 +506,14 @@ fn a_refused_version_is_kept_and_the_next_proposal_takes_the_next_number() {
 #[test]
 fn a_workflow_appearing_meanwhile_blocks_the_proposal() {
     let home = home();
-    let (card, ..) = home.proposed(bytes(&definition("matin", "dates.hour(now) < 12")));
+    let (proposal, ..) = home.proposed(bytes(&definition("matin", "dates.hour(now) < 12")));
     home.rt.block_on(home.engine.store.execute_batch_for_test(
         "INSERT INTO definition_version(target_kind,target_id,version,content_hash,definition) VALUES ('workflow','matin',7,'h7','{}');
          INSERT INTO workflow(id,mode,state,active_version) VALUES ('matin','queued','disabled',7);"
             .into(),
     ));
-    assert_eq!(why(home.accept(&card)), ["stale_base"]);
-    assert_eq!(home.state(&card), "open");
+    assert_eq!(why(home.accept(&proposal)), ["stale_base"]);
+    assert_eq!(home.state(&proposal), "open");
     assert_eq!(
         home.count("SELECT CAST(COUNT(*) AS TEXT) FROM workflow WHERE state='enabled'"),
         0
@@ -527,14 +527,14 @@ fn a_workflow_appearing_meanwhile_blocks_the_proposal() {
 fn a_proposal_does_not_expire() {
     let home = home();
     let value = definition("matin", "dates.hour(now) < 12");
-    let (card, ..) = home.proposed(bytes(&value));
+    let (proposal, ..) = home.proposed(bytes(&value));
     home.clock.advance(Duration::from_secs(30 * 24 * 60 * 60));
     let (again, version, reused) = home.proposed(bytes(&value));
     assert_eq!(
         (again.id.as_str(), version, reused),
-        (card.id.as_str(), 1, true)
+        (proposal.id.as_str(), 1, true)
     );
-    home.accept(&card).unwrap();
+    home.accept(&proposal).unwrap();
 }
 
 // Given an open proposal
@@ -543,11 +543,11 @@ fn a_proposal_does_not_expire() {
 #[test]
 fn of_two_racing_acceptances_one_applies() {
     let home = home();
-    let (card, ..) = home.proposed(bytes(&definition("matin", "dates.hour(now) < 12")));
+    let (proposal, ..) = home.proposed(bytes(&definition("matin", "dates.hour(now) < 12")));
     let (a, b) = home.rt.block_on(async {
         tokio::join!(
-            home.engine.accept_definition(&card.id, Vec::new()),
-            home.engine.accept_definition(&card.id, Vec::new()),
+            home.engine.accept_definition(&proposal.id, Vec::new()),
+            home.engine.accept_definition(&proposal.id, Vec::new()),
         )
     });
     assert_eq!(a.unwrap(), Ok(()));
@@ -561,7 +561,7 @@ fn of_two_racing_acceptances_one_applies() {
 #[test]
 fn a_failed_activation_rolls_back_and_a_replay_applies_once() {
     let home = home();
-    let (card, ..) = home.proposed(bytes(&definition("matin", "dates.hour(now) < 12")));
+    let (proposal, ..) = home.proposed(bytes(&definition("matin", "dates.hour(now) < 12")));
     home.rt.block_on(
         home.engine.store.execute_batch_for_test(
             "CREATE TRIGGER refuse_workflow BEFORE INSERT ON workflow
@@ -571,17 +571,17 @@ fn a_failed_activation_rolls_back_and_a_replay_applies_once() {
     );
     let failed = home
         .rt
-        .block_on(home.engine.accept_definition(&card.id, Vec::new()));
+        .block_on(home.engine.accept_definition(&proposal.id, Vec::new()));
     assert!(failed.is_err());
-    assert_eq!(home.state(&card), "open");
-    assert!(!home.applied(&card));
+    assert_eq!(home.state(&proposal), "open");
+    assert!(!home.applied(&proposal));
     home.rt.block_on(
         home.engine
             .store
             .execute_batch_for_test("DROP TRIGGER refuse_workflow;".into()),
     );
-    home.accept(&card).unwrap();
-    assert_eq!(why(home.accept(&card)), ["not_open"]);
+    home.accept(&proposal).unwrap();
+    assert_eq!(why(home.accept(&proposal)), ["not_open"]);
     assert_eq!(home.rows(), [1, 1, 1, 1]);
 }
 
@@ -592,9 +592,9 @@ fn approve_all(home: &Home, expressions: &[&str]) -> Vec<Made> {
     expressions
         .iter()
         .map(|expression| {
-            let (card, ..) = home.proposed(bytes(&definition("matin", expression)));
-            home.accept(&card).unwrap();
-            card
+            let (proposal, ..) = home.proposed(bytes(&definition("matin", expression)));
+            home.accept(&proposal).unwrap();
+            proposal
         })
         .collect()
 }
@@ -630,7 +630,7 @@ fn refusal(home: &Home, id: &str, version: u64) -> (String, String) {
 #[test]
 fn versions_are_listed_newest_first_with_their_base_and_proposal_state() {
     let home = home();
-    let cards = approve_all(
+    let proposals = approve_all(
         &home,
         &[
             "dates.hour(now) < 12",
@@ -658,8 +658,8 @@ fn versions_are_listed_newest_first_with_their_base_and_proposal_state() {
             (1, None, false, Some("accepted")),
         ]
     );
-    for (version, card) in versions[2..].iter().zip(cards.iter().rev()) {
-        assert_eq!(version.hash, card.change.proposed_hash);
+    for (version, proposal) in versions[2..].iter().zip(proposals.iter().rev()) {
+        assert_eq!(version.hash, proposal.change.proposed_hash);
         assert!(version.created_at.is_some());
     }
     assert!(
@@ -698,8 +698,8 @@ fn a_rollback_proposes_the_old_content_as_the_next_version_and_activates_only_wh
     second["persona"] = json!("coordinator");
     second["mode"] = json!("queued");
     second["subscribe"] = json!([]);
-    let (card, ..) = home.proposed(bytes(&second));
-    home.accept(&card).unwrap();
+    let (proposal, ..) = home.proposed(bytes(&second));
+    home.accept(&proposal).unwrap();
     approve_all(&home, &["dates.hour(now) < 10"]);
     home.rt.block_on(
         home.engine.store.execute_batch_for_test(
@@ -708,9 +708,9 @@ fn a_rollback_proposes_the_old_content_as_the_next_version_and_activates_only_wh
     );
     let v1 = home.engine.workflow_versions("matin").unwrap().unwrap()[2].clone();
 
-    let (card, version, reused) = rolled_back(&home, 1);
+    let (proposal, version, reused) = rolled_back(&home, 1);
     assert_eq!((version, reused), (4, false));
-    let change = &card.change;
+    let change = &proposal.change;
     assert_eq!(
         (
             change.version,
@@ -738,12 +738,12 @@ fn a_rollback_proposes_the_old_content_as_the_next_version_and_activates_only_wh
     let (again, version, reused) = rolled_back(&home, 1);
     assert_eq!(
         (again.id.as_str(), version, reused),
-        (card.id.as_str(), 4, true)
+        (proposal.id.as_str(), 4, true)
     );
     assert_eq!(home.rows(), rows);
 
-    home.accept(&card).unwrap();
-    assert!(home.applied(&card));
+    home.accept(&proposal).unwrap();
+    assert!(home.applied(&proposal));
     let workflow = home.engine.workflow("matin").unwrap().unwrap();
     assert_eq!(
         (
@@ -827,7 +827,7 @@ fn a_rollback_to_nothing_new_is_refused_without_storing_anything() {
 fn a_rollback_is_blocked_when_another_version_activates() {
     let home = home();
     approve_all(&home, &["dates.hour(now) < 12", "dates.hour(now) < 11"]);
-    let (card, version, _) = rolled_back(&home, 1);
+    let (proposal, version, _) = rolled_back(&home, 1);
     assert_eq!(version, 3);
     home.rt.block_on(
         home.engine.store.execute_batch_for_test(
@@ -836,8 +836,8 @@ fn a_rollback_is_blocked_when_another_version_activates() {
                 .into(),
         ),
     );
-    assert_eq!(why(home.accept(&card)), ["stale_base"]);
-    assert!(!home.applied(&card));
+    assert_eq!(why(home.accept(&proposal)), ["stale_base"]);
+    assert!(!home.applied(&proposal));
     assert_eq!(
         home.count("SELECT CAST(active_version AS TEXT) FROM workflow WHERE id='matin'"),
         4
@@ -898,26 +898,26 @@ fn a_rollback_recomputes_the_rights_and_is_refused_once_the_catalogue_drops_the_
         {"id": "call", "tool": {"server": "s", "name": "t", "arguments": {}, "result": {"ok": {"type": "boolean"}}}},
         {"id": "morning_check", "output": {"morning": "True"}}
     ]);
-    let (card, ..) = home.proposed(bytes(&with_tool));
+    let (proposal, ..) = home.proposed(bytes(&with_tool));
     assert_eq!(
-        card.change.rights_delta,
+        proposal.change.rights_delta,
         json!({"added": ["mcp:s/t"], "removed": []})
     );
-    home.accept(&card).unwrap();
-    let (card, ..) = home.proposed(bytes(&definition("matin", "dates.hour(now) < 12")));
+    home.accept(&proposal).unwrap();
+    let (proposal, ..) = home.proposed(bytes(&definition("matin", "dates.hour(now) < 12")));
     assert_eq!(
-        card.change.rights_delta,
+        proposal.change.rights_delta,
         json!({"added": [], "removed": ["mcp:s/t"]})
     );
-    home.accept(&card).unwrap();
+    home.accept(&proposal).unwrap();
 
-    let (card, version, _) = rolled_back(&home, 1);
+    let (proposal, version, _) = rolled_back(&home, 1);
     assert_eq!(version, 3);
     assert_eq!(
-        card.change.rights_delta,
+        proposal.change.rights_delta,
         json!({"added": ["mcp:s/t"], "removed": []})
     );
-    home.accept(&card).unwrap();
+    home.accept(&proposal).unwrap();
     assert_eq!(
         home.count(
             "SELECT CAST(COUNT(*) AS TEXT) FROM grant_right
@@ -927,9 +927,9 @@ fn a_rollback_recomputes_the_rights_and_is_refused_once_the_catalogue_drops_the_
     );
 
     // Back to the tool-less version 2 is a plain modification again; the tool is then gone.
-    let (card, version, _) = rolled_back(&home, 2);
+    let (proposal, version, _) = rolled_back(&home, 2);
     assert_eq!(version, 4);
-    home.accept(&card).unwrap();
+    home.accept(&proposal).unwrap();
     shelf
         .offered
         .store(false, std::sync::atomic::Ordering::SeqCst);
@@ -1028,9 +1028,9 @@ fn installed_kind(home: &Home) -> String {
 fn an_accepted_source_installs_its_event_kind_and_source_row() {
     let home = home();
     let document = source_definition("prices", "https://Example.ORG/feed.json");
-    let (card, version) = proposed_source(&home, &document);
+    let (proposal, version) = proposed_source(&home, &document);
     assert_eq!(version, 1);
-    let change = &card.change;
+    let change = &proposal.change;
     assert_eq!(change.target_kind, "source");
     assert_eq!(change.target_id, "source.prices");
     assert_eq!(
@@ -1060,7 +1060,7 @@ fn an_accepted_source_installs_its_event_kind_and_source_row() {
         0
     );
 
-    home.accept(&card).unwrap();
+    home.accept(&proposal).unwrap();
     let row: Value = serde_json::from_str(
         &home
             .engine
@@ -1093,8 +1093,8 @@ fn an_accepted_source_installs_its_event_kind_and_source_row() {
 fn a_later_source_version_keeps_the_payload_schema_and_advances_the_generation() {
     let home = home();
     let document = source_definition("prices", "https://example.org/feed.json");
-    let (card, _) = proposed_source(&home, &document);
-    home.accept(&card).unwrap();
+    let (proposal, _) = proposed_source(&home, &document);
+    home.accept(&proposal).unwrap();
     let mut next = source_definition("prices", "https://example.org/feed.json");
     next["description"] = json!("Lit le nouveau flux des prix");
     let (second, version) = proposed_source(&home, &next);
@@ -1144,8 +1144,8 @@ fn a_later_source_version_keeps_the_payload_schema_and_advances_the_generation()
 fn a_source_proposal_is_blocked_when_the_active_version_moves() {
     let home = home();
     let document = source_definition("prices", "https://example.org/feed.json");
-    let (card, _) = proposed_source(&home, &document);
-    home.accept(&card).unwrap();
+    let (proposal, _) = proposed_source(&home, &document);
+    home.accept(&proposal).unwrap();
     let mut next = source_definition("prices", "https://example.org/feed.json");
     next["description"] = json!("Lit le nouveau flux des prix");
     let (pending, _) = proposed_source(&home, &next);
@@ -1170,8 +1170,8 @@ fn a_source_proposal_is_blocked_when_the_active_version_moves() {
 fn the_sources_list_shows_approved_http_inputs() {
     let home = home();
     let document = source_definition("prices", "https://example.org/feed.json");
-    let (card, _) = proposed_source(&home, &document);
-    home.accept(&card).unwrap();
+    let (proposal, _) = proposed_source(&home, &document);
+    home.accept(&proposal).unwrap();
     let sources = home.engine.sources().unwrap();
     assert_eq!(
         sources,
@@ -1212,8 +1212,8 @@ fn source_health(home: &Home) -> serde_json::Value {
 fn source_admission_dedupes_by_id_and_checks_generation_state_and_health() {
     let home = home();
     let document = source_definition("prices", "https://example.org/feed.json");
-    let (card, _) = proposed_source(&home, &document);
-    home.accept(&card).unwrap();
+    let (proposal, _) = proposed_source(&home, &document);
+    home.accept(&proposal).unwrap();
     let (reader, ..) = home.proposed(bytes(&prices_reader()));
     home.accept(&reader).unwrap();
 
@@ -1317,8 +1317,8 @@ fn source_admission_dedupes_by_id_and_checks_generation_state_and_health() {
 fn source_health_failure_is_recorded_only_for_the_active_generation() {
     let home = home();
     let document = source_definition("prices", "https://example.org/feed.json");
-    let (card, _) = proposed_source(&home, &document);
-    home.accept(&card).unwrap();
+    let (proposal, _) = proposed_source(&home, &document);
+    home.accept(&proposal).unwrap();
     home.rt
         .block_on(
             home.engine
@@ -1402,9 +1402,9 @@ fn rolled_back_named(home: &Home, id: &str, version: u64) -> (Made, u64, bool) {
 fn a_callable_contract_activates_execute_grants_and_round_trips_persona_visibility() {
     let home = home();
     let definition = callable_definition("classeur", &["coordinator", "budget"], &["coordinator"]);
-    let (card, version, _) = home.proposed(bytes(&definition));
+    let (proposal, version, _) = home.proposed(bytes(&definition));
     assert_eq!(version, 1);
-    let change = &card.change;
+    let change = &proposal.change;
     assert_eq!(
         change.rights_delta,
         json!({"added": ["execute:budget", "execute:coordinator"], "removed": []})
@@ -1413,7 +1413,7 @@ fn a_callable_contract_activates_execute_grants_and_round_trips_persona_visibili
         change.definition,
         serde_json::to_string_pretty(&definition).unwrap()
     );
-    home.accept(&card).unwrap();
+    home.accept(&proposal).unwrap();
     let workflow = home.engine.workflow("classeur").unwrap().unwrap();
     assert_eq!(workflow.item.active_version, Some(1));
     assert_eq!(workflow.item.state, "enabled");
@@ -1467,8 +1467,8 @@ fn a_linked_persona_is_not_an_execute_right() {
     let home = home();
     let mut definition = callable_definition("classeur", &["coordinator"], &["coordinator"]);
     definition["persona"] = json!("budget");
-    let (card, ..) = home.proposed(bytes(&definition));
-    home.accept(&card).unwrap();
+    let (proposal, ..) = home.proposed(bytes(&definition));
+    home.accept(&proposal).unwrap();
     assert_eq!(home.callers(), ["coordinator"]);
     assert_eq!(
         home.count(
@@ -1518,13 +1518,13 @@ fn a_callable_proposal_rejects_unknown_duplicate_and_inconsistent_personas() {
     }
     assert_eq!(home.rows(), [0, 0, 0, 0]);
     // A proposal whose allowed persona the host stops serving can no longer be accepted.
-    let (card, ..) = home.proposed(bytes(&callable_definition(
+    let (proposal, ..) = home.proposed(bytes(&callable_definition(
         "classeur",
         &["coordinator"],
         &[],
     )));
     home.engine.set_personas(["budget"]);
-    assert_eq!(why(home.accept(&card)), ["unknown_callable_persona"]);
+    assert_eq!(why(home.accept(&proposal)), ["unknown_callable_persona"]);
     assert_eq!(home.rows(), [1, 1, 0, 0]);
 }
 
@@ -1535,19 +1535,19 @@ fn a_callable_proposal_rejects_unknown_duplicate_and_inconsistent_personas() {
 #[test]
 fn callable_pin_changes_carry_no_rights_and_removal_and_rollback_round_trip() {
     let home = home();
-    let (card1, ..) = home.proposed(bytes(&callable_definition(
+    let (proposal1, ..) = home.proposed(bytes(&callable_definition(
         "classeur",
         &["coordinator", "budget"],
         &["coordinator"],
     )));
-    home.accept(&card1).unwrap();
+    home.accept(&proposal1).unwrap();
 
     let pin_only = callable_definition("classeur", &["coordinator", "budget"], &["budget"]);
-    let (card2, version, _) = home.proposed(bytes(&pin_only));
+    let (proposal2, version, _) = home.proposed(bytes(&pin_only));
     assert_eq!(version, 2);
-    let change = &card2.change;
+    let change = &proposal2.change;
     assert_eq!(change.rights_delta, json!({"added": [], "removed": []}));
-    home.accept(&card2).unwrap();
+    home.accept(&proposal2).unwrap();
     let budget = home.engine.callable_workflows("budget").unwrap();
     assert_eq!(budget.len(), 1);
     assert!(budget[0].pinned, "budget became the pinned persona");
@@ -1556,13 +1556,13 @@ fn callable_pin_changes_carry_no_rights_and_removal_and_rollback_round_trip() {
 
     let mut removed = definition("classeur", "dates.hour(now) < 12");
     removed["subscribe"] = json!([]);
-    let (card3, version, _) = home.proposed(bytes(&removed));
+    let (proposal3, version, _) = home.proposed(bytes(&removed));
     assert_eq!(version, 3);
     assert_eq!(
-        card3.change.rights_delta,
+        proposal3.change.rights_delta,
         json!({"added": [], "removed": ["execute:budget", "execute:coordinator"]})
     );
-    home.accept(&card3).unwrap();
+    home.accept(&proposal3).unwrap();
     assert!(home.callers().is_empty());
     // The workflow still exists, enabled, with no event subscription.
     let workflow = home.engine.workflow("classeur").unwrap().unwrap();
@@ -1571,13 +1571,13 @@ fn callable_pin_changes_carry_no_rights_and_removal_and_rollback_round_trip() {
         (Some(3), "enabled")
     );
 
-    let (card4, version, _) = rolled_back_named(&home, "classeur", 2);
+    let (proposal4, version, _) = rolled_back_named(&home, "classeur", 2);
     assert_eq!(version, 4);
     assert_eq!(
-        card4.change.rights_delta,
+        proposal4.change.rights_delta,
         json!({"added": ["execute:budget", "execute:coordinator"], "removed": []})
     );
-    home.accept(&card4).unwrap();
+    home.accept(&proposal4).unwrap();
     assert_eq!(home.callers(), ["coordinator", "budget"]);
     assert!(home.engine.callable_workflows("budget").unwrap()[0].pinned);
 }
@@ -1590,12 +1590,12 @@ fn callable_pin_changes_carry_no_rights_and_removal_and_rollback_round_trip() {
 #[test]
 fn a_callable_revocation_survives_a_new_version_and_a_rollback() {
     let home = home();
-    let (card1, ..) = home.proposed(bytes(&callable_definition(
+    let (proposal1, ..) = home.proposed(bytes(&callable_definition(
         "classeur",
         &["coordinator", "budget"],
         &["coordinator", "budget"],
     )));
-    home.accept(&card1).unwrap();
+    home.accept(&proposal1).unwrap();
     home.rt.block_on(
         home.engine.store.execute_batch_for_test(
             "UPDATE grant_right SET revoked_at=1000
@@ -1607,19 +1607,19 @@ fn a_callable_revocation_survives_a_new_version_and_a_rollback() {
     assert_eq!(home.callers(), ["coordinator"]);
     assert!(home.engine.callable_workflows("coordinator").unwrap()[0].pinned);
 
-    let (card2, ..) = home.proposed(bytes(&callable_definition(
+    let (proposal2, ..) = home.proposed(bytes(&callable_definition(
         "classeur",
         &["coordinator"],
         &["coordinator"],
     )));
-    home.accept(&card2).unwrap();
-    let (card3, version, _) = rolled_back_named(&home, "classeur", 1);
+    home.accept(&proposal2).unwrap();
+    let (proposal3, version, _) = rolled_back_named(&home, "classeur", 1);
     assert_eq!(version, 3);
     assert_eq!(
-        card3.change.rights_delta,
+        proposal3.change.rights_delta,
         json!({"added": ["execute:budget"], "removed": []})
     );
-    home.accept_restoring(&card3).unwrap();
+    home.accept_restoring(&proposal3).unwrap();
     assert_eq!(home.callers(), ["coordinator", "budget"]);
     assert_eq!(
         home.count(
@@ -1640,12 +1640,12 @@ fn a_callable_revocation_survives_a_new_version_and_a_rollback() {
 #[test]
 fn callable_revocation_survives_a_new_version_that_still_allows_the_persona() {
     let home = home();
-    let (card1, ..) = home.proposed(bytes(&callable_definition(
+    let (proposal1, ..) = home.proposed(bytes(&callable_definition(
         "classeur",
         &["coordinator", "budget"],
         &["coordinator", "budget"],
     )));
-    home.accept(&card1).unwrap();
+    home.accept(&proposal1).unwrap();
     home.rt.block_on(
         home.engine.store.execute_batch_for_test(
             "UPDATE grant_right SET revoked_at=1000
@@ -1654,13 +1654,13 @@ fn callable_revocation_survives_a_new_version_that_still_allows_the_persona() {
                 .into(),
         ),
     );
-    let (card2, version, _) = home.proposed(bytes(&callable_definition(
+    let (proposal2, version, _) = home.proposed(bytes(&callable_definition(
         "classeur",
         &["coordinator", "budget"],
         &["coordinator"],
     )));
     assert_eq!(version, 2);
-    home.accept(&card2).unwrap();
+    home.accept(&proposal2).unwrap();
     assert_eq!(
         home.callers(),
         ["coordinator"],
@@ -1674,12 +1674,12 @@ fn callable_revocation_survives_a_new_version_that_still_allows_the_persona() {
 #[test]
 fn a_callable_proposal_is_blocked_when_its_base_moves() {
     let home = home();
-    let (card1, ..) = home.proposed(bytes(&callable_definition(
+    let (proposal1, ..) = home.proposed(bytes(&callable_definition(
         "classeur",
         &["coordinator"],
         &[],
     )));
-    home.accept(&card1).unwrap();
+    home.accept(&proposal1).unwrap();
     let (pending, version, _) = home.proposed(bytes(&callable_definition(
         "classeur",
         &["coordinator", "budget"],
@@ -1711,14 +1711,14 @@ fn a_callable_proposal_is_blocked_when_its_base_moves() {
 #[test]
 fn an_event_only_definition_keeps_its_hash_rights_and_behavior() {
     let home = home();
-    let (card, ..) = home.proposed(bytes(&definition("matin", "dates.hour(now) < 12")));
-    let change = &card.change;
+    let (proposal, ..) = home.proposed(bytes(&definition("matin", "dates.hour(now) < 12")));
+    let change = &proposal.change;
     assert_eq!(
         change.proposed_hash,
         "b07dc267d8dad58caedd526744506d84a24c3172342f9c9b5fb1b75708d53f52"
     );
     assert_eq!(change.rights_delta, json!({"added": [], "removed": []}));
-    home.accept(&card).unwrap();
+    home.accept(&proposal).unwrap();
     let workflow = home.engine.workflow("matin").unwrap().unwrap();
     assert_eq!(workflow.item.subscriptions.len(), 1);
     assert!(
@@ -1746,8 +1746,8 @@ fn a_source_event_starts_no_run_of_a_retired_workflow_and_is_not_replayed() {
 
     let home = home();
     let document = source_definition("prices", "https://example.org/feed.json");
-    let (card, _) = proposed_source(&home, &document);
-    home.accept(&card).unwrap();
+    let (proposal, _) = proposed_source(&home, &document);
+    home.accept(&proposal).unwrap();
     let (reader, ..) = home.proposed(bytes(&prices_reader()));
     home.accept(&reader).unwrap();
     let act = |action, state: &str| {

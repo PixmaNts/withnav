@@ -24,17 +24,17 @@ use crate::ports::clock::Clock;
 /// The `failure_cause` of a run its owner cancelled.
 const BY_OWNER: &str = "cancelled_by_owner";
 
-/// Withdraws the pending cards of a run ended before its last step.
-pub(super) fn withdraw_cards(tx: &Transaction<'_>, run: &str) -> rusqlite::Result<()> {
-    let cards: Vec<String> = tx
+/// Withdraws the pending questions of a run ended before its last step.
+pub(super) fn withdraw_questions(tx: &Transaction<'_>, run: &str) -> rusqlite::Result<()> {
+    let questions: Vec<String> = tx
         .prepare(
-            "UPDATE card SET state='withdrawn' WHERE run_id=?1 AND state='pending'
+            "UPDATE run_question SET state='withdrawn' WHERE run_id=?1 AND state='pending'
              RETURNING id",
         )?
         .query_map([run], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
-    for card in cards {
-        super::cards::record_withdrawal(tx, &card, "run_cancelled")?;
+    for question in questions {
+        super::run_questions::record_withdrawal(tx, &question, "run_cancelled")?;
     }
     Ok(())
 }
@@ -58,7 +58,7 @@ fn in_doubt(
     )
 }
 
-/// Ends as cancelled a run no worker holds: its pending cards are withdrawn and the run a waiting
+/// Ends as cancelled a run no worker holds: its pending questions are withdrawn and the run a waiting
 /// one had called is asked to stop. A run with a call in doubt is only asked to stop.
 pub(super) fn end_run(
     tx: &Transaction<'_>,
@@ -81,7 +81,7 @@ pub(super) fn end_run(
     Ok(())
 }
 
-/// Ends a run in `state` and withdraws its pending cards. No worker holds it and its calls are
+/// Ends a run in `state` and withdraws its pending questions. No worker holds it and its calls are
 /// settled: the caller made sure.
 pub(super) fn end_as(
     tx: &Transaction<'_>,
@@ -97,7 +97,7 @@ pub(super) fn end_as(
          WHERE id=?1",
         params![run, now_ms, cause, state],
     )?;
-    withdraw_cards(tx, run)
+    withdraw_questions(tx, run)
 }
 
 fn ask_to_stop(tx: &Transaction<'_>, run: &str, cause: Option<&str>) -> rusqlite::Result<()> {
@@ -229,10 +229,10 @@ fn sentences(tx: &Transaction<'_>, run: &str, facts: &Facts) -> rusqlite::Result
         out.push("Un appel externe n’a pas encore de résultat enregistré. S’il pouvait agir et reste inconnu, un incident est ouvert et l’exécution n’est pas présentée comme annulée.".into());
     }
     let count = |sql: &str| tx.query_row(sql, [run], |r| r.get::<_, i64>(0));
-    let cards = count("SELECT count(*) FROM card WHERE run_id=?1 AND state='pending'")?;
-    if cards > 0 {
+    let questions = count("SELECT count(*) FROM run_question WHERE run_id=?1 AND state='pending'")?;
+    if questions > 0 {
         out.push(format!(
-            "Questions en attente : {cards}. Elles seront retirées."
+            "Questions en attente : {questions}. Elles seront retirées."
         ));
     }
     if let Some((child, workflow)) = called(tx, run, facts)? {

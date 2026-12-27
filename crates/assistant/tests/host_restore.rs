@@ -11,7 +11,7 @@ use assistant::pairing::PairingStore;
 use assistant::persona_host::PersonaHost;
 use assistant::web::{HostConfig, HostState, router};
 use assistant::{AssistantDirs, profile};
-use assistant_api::web::{CardQuery, RunQuery};
+use assistant_api::web::{RunQuery, RunQuestionQuery};
 use assistant_engine::{Engine, Finish, NewTask, NoteSubmitted, Proposal};
 use axum::Router;
 use axum::body::Body;
@@ -847,7 +847,7 @@ async fn a_restored_home_starts_without_doing_work_twice() {
     };
     assert_eq!(seen_note.state.as_deref(), Some("succeeded"));
 
-    // A pending ask card.
+    // A pending ask question.
     approve(&engine, ask_definition()).await;
     let NoteSubmitted::Started(ask_note) = engine
         .run_owner_note("owner-question", "R-ASK", "On garde cette offre ?", None)
@@ -858,24 +858,24 @@ async fn a_restored_home_starts_without_doing_work_twice() {
     };
     assert_eq!(ask_note.state.as_deref(), Some("waiting"));
     let pending = engine
-        .cards(&CardQuery {
+        .run_questions(&RunQuestionQuery {
             state: Some("pending".into()),
-            ..CardQuery::default()
+            ..RunQuestionQuery::default()
         })
         .unwrap()
         .items;
-    let ask_card = pending
+    let ask_question = pending
         .into_iter()
-        .find(|card| {
+        .find(|question| {
             matches!(
-                &card.subject,
-                assistant_api::web::CardSubject::Step { run_id, .. }
+                &question.subject,
+                assistant_api::web::RunQuestionSubject::Step { run_id, .. }
                     if run_id == &ask_note.run_id
             )
         })
-        .expect("the ask step has a pending card");
-    let ask_card_id = ask_card.id.clone();
-    let ask_binding = ask_card.binding.clone();
+        .expect("the ask step has a pending question");
+    let ask_question_id = ask_question.id.clone();
+    let ask_binding = ask_question.binding.clone();
 
     // A done task.
     let created = engine
@@ -974,18 +974,18 @@ async fn a_restored_home_starts_without_doing_work_twice() {
         json!([{"set": "offers", "count": 1, "last_key": "https://offer.example/1"}])
     );
 
-    // The ask card is still pending and answerable through the owner route.
-    let cards = get_json(&app, "/api/v1/questions", &cookie).await;
-    let card = cards["items"]
+    // The ask question is still pending and answerable through the owner route.
+    let questions = get_json(&app, "/api/v1/questions", &cookie).await;
+    let question = questions["items"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|card| card["id"] == format!("run:{ask_card_id}"))
-        .expect("the ask card is still pending");
-    assert_eq!(card["detail"]["binding"], json!(ask_binding));
+        .find(|question| question["id"] == format!("run:{ask_question_id}"))
+        .expect("the ask question is still pending");
+    assert_eq!(question["detail"]["binding"], json!(ask_binding));
     let answered = owner_post(
         &app,
-        &format!("/api/v1/questions/run:{ask_card_id}"),
+        &format!("/api/v1/questions/run:{ask_question_id}"),
         &cookie,
         &json!({"reply": "option", "option": "keep"}),
     )

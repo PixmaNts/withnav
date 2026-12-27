@@ -1,16 +1,16 @@
 // @vitest-environment jsdom
 import { cleanup, render, screen, within } from "@testing-library/react"
 import { afterEach, describe, expect, it } from "vitest"
-import type { ProposedChange, EngineCard } from "./api"
-import { ProposedDefinition } from "./cards"
+import type { ProposedChange, RunQuestion } from "./api"
+import { ProposedDefinition } from "./proposed-definition"
 import type { Offered } from "./definition"
 
 /** A pending proposal as the engine sends it, for a workflow with these steps. */
-function proposal(steps: unknown[], change: Partial<ProposedChange> = {}, more: object = {}): EngineCard & Offered {
+function proposal(steps: unknown[], change: Partial<ProposedChange> = {}, more: object = {}): RunQuestion & Offered {
   const definition = JSON.stringify({ lang: 1, kind: "workflow", id: "jardin", persona: "shopper", mode: "parallel", sensitivity: "private",
     subscribe: [{ event: "clock.cron@1", expression: "0 7 * * *", timezone: "Europe/Paris", catch_up: "once" }], limits: { allowance_s: 60, runs_per_day: 2 }, steps, outputs: {}, ...more }, null, 2)
   return {
-    id: "card-1", state: "pending", subject: { kind: "change" }, request: {}, options: ["approve"],
+    id: "proposal-1", state: "pending", subject: { kind: "change" }, request: {}, options: ["approve"],
     binding: "7c1e90ab".padEnd(64, "0"), created_at: "2026-12-23T07:00:00Z", expires_at: "2099-12-30T07:20:00Z",
     change: { target_kind: "workflow", target_id: "jardin", version: 1, proposed_hash: "7c1e90ab".padEnd(64, "0"), rights_delta: { added: [], removed: [] }, withdrawn_rights: [], affected_readers: [],
       sentence: "Chaque jour à 07:00 (Europe/Paris) : vous crée la tâche « Arroser les plantes ».",
@@ -19,9 +19,9 @@ function proposal(steps: unknown[], change: Partial<ProposedChange> = {}, more: 
 }
 const water = { id: "eau", task: { create: { assignee: "owner", title: "'Arroser les plantes'", category: "maison", data: {} } } }
 const lookup = { id: "read", tool: { server: "banque", name: "transactions", arguments: { months: "6" }, result: { rows: { type: "integer" } } } }
-const show = (card: EngineCard & Offered) => render(<ProposedDefinition offered={card} answer={async () => {}} />)
+const show = (shown: RunQuestion & Offered) => render(<ProposedDefinition offered={shown} answer={async () => {}} />)
 const article = () => document.body
-/** What is read without opening anything, one string per line of the card. */
+/** What is read without opening anything, one string per line of the proposal. */
 function open(): string {
   const copy = article().cloneNode(true) as HTMLElement
   for (const folded of copy.querySelectorAll("details > :not(summary)")) folded.remove()
@@ -31,7 +31,7 @@ const mayDo = () => within(screen.getByRole("region", { name: "Ce qu’il peut f
 
 afterEach(cleanup)
 
-describe("an approval card", () => {
+describe("an approval proposal", () => {
   it("says what will happen, then when, then what it may do, and folds the definition", () => {
     show(proposal([water]))
     const text = open()
@@ -41,7 +41,7 @@ describe("an approval card", () => {
     expect(text).not.toContain("'Arroser")
     expect(text).not.toContain('"lang"')
     expect(mayDo()).toEqual(["Crée une tâche pour vous.", "N’appelle aucun outil et n’interroge aucun modèle.", "Tourne au plus 2 exécutions par jour."])
-    const detail = document.querySelector("[data-card-detail]")!
+    const detail = document.querySelector("[data-proposal-detail]")!
     expect(detail.hasAttribute("open")).toBe(false)
     expect(detail.textContent).toContain('"lang": 1')
     expect(detail.textContent).toContain("7c1e90ab")
@@ -103,7 +103,7 @@ describe("an approval card", () => {
     expect(article().textContent).not.toMatch(/[\u200b\u202e]/)
     expect(open()).toContain("Vous⟨U+200B⟩ demande.")
     expect(mayDo()[0]).toContain("oui⟨U+202E⟩non")
-    expect(document.querySelector("[data-card-detail]")!.textContent).toContain("⟨U+202E⟩")
+    expect(document.querySelector("[data-proposal-detail]")!.textContent).toContain("⟨U+202E⟩")
   })
 
   it("checks the proposed text as it is, not as it is drawn with its hidden characters written out", () => {
@@ -168,22 +168,22 @@ describe("an approval card", () => {
   })
 
   it("keeps in sight what weighs on the decision", () => {
-    const card = proposal([water], { retired: true, affected_readers: ["appelant"], base_version: 1,
+    const shown = proposal([water], { retired: true, affected_readers: ["appelant"], base_version: 1,
       base_definition: JSON.stringify({ lang: 1, kind: "workflow", id: "jardin", persona: "shopper", subscribe: [], steps: [lookup], outputs: {} }),
       base_sentence: "Chaque lundi à 07:00 (Europe/Paris) : appelle l’outil transactions de banque.",
       rights_delta: { added: [], removed: ["mcp:banque/transactions"] },
       withdrawn_rights: [{ kind: "tool", target: "mcp:searxng/search", withdrawn_at: 1_766_000_000_000 }] })
-    show(card)
+    show(shown)
     const text = open()
     for (const words of ["Ce workflow est retiré : accepter cette version ne le remet pas en service.", "Retire : banque/transactions",
       "Vous aviez retiré ce droit", "Autres workflows affectés : appelant",
       "Avant : Chaque lundi à 07:00 (Europe/Paris) : appelle l’outil transactions de banque."]) expect(text, words).toContain(words)
-    expect(document.querySelector("[data-card-detail] > summary")!.textContent).toMatch(/^Le détail exact \(\d+ lignes ajoutées, \d+ retirées?\)$/)
+    expect(document.querySelector("[data-proposal-detail] > summary")!.textContent).toMatch(/^Le détail exact \(\d+ lignes ajoutées, \d+ retirées?\)$/)
   })
 
   it("says that a modification changes only the detail when its sentence is the same", () => {
-    const card = proposal([water])
-    show({ ...card, change: { ...card.change!, base_version: 1, base_definition: card.change!.definition, base_sentence: card.change!.sentence } })
+    const shown = proposal([water])
+    show({ ...shown, change: { ...shown.change!, base_version: 1, base_definition: shown.change!.definition, base_sentence: shown.change!.sentence } })
     expect(open()).toContain("Dit en une phrase, rien ne change : les différences sont dans le détail exact.")
   })
 

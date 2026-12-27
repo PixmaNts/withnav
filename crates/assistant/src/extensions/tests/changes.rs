@@ -1,8 +1,8 @@
-//! What a card says of the data: the rows a program brings by itself, and what a new version does
-//! to those the owner has. In a trial, a second version deleted a stored operation while its card
+//! What a proposal says of the data: the rows a program brings by itself, and what a new version does
+//! to those the owner has. In a trial, a second version deleted a stored operation while its proposal
 //! said « Vos données restent » (2026-12-23).
 
-use assistant_api::extension::{DataEffect, ExtensionCard};
+use assistant_api::extension::{DataEffect, ShownExtension};
 
 use super::*;
 
@@ -24,9 +24,9 @@ fn bare(step: &str) -> Files {
     files
 }
 
-async fn proposed(home: &Home, files: &Files) -> (ExtensionCard, Card) {
+async fn proposed(home: &Home, files: &Files) -> (ShownExtension, ProposalSeen) {
     home.draft(files);
-    let card = home
+    let proposal = home
         .extensions
         .propose_draft(
             "garden",
@@ -37,8 +37,8 @@ async fn proposed(home: &Home, files: &Files) -> (ExtensionCard, Card) {
         .await
         .unwrap();
     (
-        home.card(&card.proposal).await.app,
-        home.card(&card.proposal).await,
+        home.proposal(&proposal.proposal).await.app,
+        home.proposal(&proposal.proposal).await,
     )
 }
 
@@ -54,7 +54,7 @@ const KEPT: &str = "Une copie de vos données d’avant ce changement est gardé
 
 // Given a first version whose schema writes rows by itself
 // When it is proposed untried, then after a trial added a plant, and approved without that trial
-// Then the card says how many rows come from the program and in which table, offers the trial's
+// Then the proposal says how many rows come from the program and in which table, offers the trial's
 //   data only once a trial left some, and he starts with exactly the rows of the program
 #[tokio::test]
 async fn the_rows_a_program_brings_are_allowed_and_said() {
@@ -66,12 +66,12 @@ async fn the_rows_a_program_brings_are_allowed_and_said() {
         "« plant » : 1 ligne, écrite par le programme et non lue chez vous.",
         "« soil » : 2 lignes, écrites par le programme et non lues chez vous.",
     ];
-    let (shown, card) = proposed(&home, &seeded).await;
+    let (shown, proposal) = proposed(&home, &seeded).await;
     let data = shown.evidence.data.unwrap();
     assert_eq!(data.title, "Des lignes viennent du programme lui-même");
     assert_eq!(texts(&data), said);
     assert!(!shown.evidence.tried);
-    assert_eq!(card.options, [APPROVE]);
+    assert_eq!(proposal.options, [APPROVE]);
     let empty = shown.evidence.shows.iter().find(|s| s.from == "empty");
     assert_eq!(
         empty.unwrap().label,
@@ -93,11 +93,11 @@ async fn the_rows_a_program_brings_are_allowed_and_said() {
     let call = Some(Writes::new("try:1".to_owned(), "add", &args));
     let done = trial_call(&home, &draft, "add", args, call).await;
     done.result.unwrap();
-    let (shown, card) = proposed(&home, &files).await;
+    let (shown, proposal) = proposed(&home, &files).await;
     assert!(shown.evidence.tried);
     assert_eq!(texts(&shown.evidence.data.unwrap()), said);
-    assert_eq!(card.options, [APPROVE_TRIED, APPROVE]);
-    home.answer(&card, APPROVE).await.unwrap();
+    assert_eq!(proposal.options, [APPROVE_TRIED, APPROVE]);
+    home.answer(&proposal, APPROVE).await.unwrap();
     assert_eq!(home.rows(), 1);
     // They are his from then on: a later version does not bring them again, nor say so.
     let (shown, _) = proposed(&home, &seeded).await;
@@ -106,7 +106,7 @@ async fn the_rows_a_program_brings_are_allowed_and_said() {
 
 // Given a garden of three plants, and versions that delete, rewrite, rebuild, drop or only add
 // When each is proposed
-// Then its card says table by table what goes, first, with the rows themselves, then what changes
+// Then its proposal says table by table what goes, first, with the rows themselves, then what changes
 //   and what comes; a deletion with an insertion is not hidden by equal counts
 #[tokio::test]
 async fn a_new_version_says_what_it_does_to_each_table() {
@@ -231,13 +231,13 @@ async fn a_long_loss_is_counted() {
     assert!(data.changes[0].warn && !data.changes[2].warn);
 }
 
-// Given a card that says a version removes the plants watered every nine days, one of them there
-// When another such plant comes before his answer, then a card is made again and only a plant it
+// Given a proposal that says a version removes the plants watered every nine days, one of them there
+// When another such plant comes before his answer, then a proposal is made again and only a plant it
 //   does not touch is added
 // Then the first approval is refused in plain words with everything as it was, and the second is
 //   done, the new plant kept
 #[tokio::test]
-async fn an_approval_does_only_what_its_card_said() {
+async fn an_approval_does_only_what_its_proposal_said() {
     let home = Home::new();
     home.approve(garden()).await;
     let add = async |name: &str, every: i64| {
@@ -246,9 +246,9 @@ async fn an_approval_does_only_what_its_card_said() {
     };
     add("Menthe", 9).await;
     let files = stepped("DELETE FROM plant WHERE every = 9;");
-    let (_, card) = proposed(&home, &files).await;
+    let (_, proposal) = proposed(&home, &files).await;
     add("Sauge", 9).await;
-    let why = home.answer(&card, APPROVE).await.unwrap_err();
+    let why = home.answer(&proposal, APPROVE).await.unwrap_err();
     assert!(
         why.contains("Vos données viennent de changer") && why.contains("Rien n’a été fait"),
         "{why}"
@@ -257,48 +257,48 @@ async fn an_approval_does_only_what_its_card_said() {
     assert_eq!((active.version, home.rows()), (1, 2));
     assert!(home.page().await.error.is_none());
 
-    let (shown, card) = proposed(&home, &files).await;
+    let (shown, proposal) = proposed(&home, &files).await;
     assert_eq!(
         texts(&shown.evidence.data.unwrap())[0],
         "« plant » : 2 lignes retirées."
     );
     add("Thym", 3).await;
-    let answered = home.answer(&card, APPROVE).await;
+    let answered = home.answer(&proposal, APPROVE).await;
     assert!(answered == Ok(()), "{answered:?}");
     assert_eq!(home.rows(), 1);
 }
 
-// Given a card that goes back to the first version, whose copy has one plant
+// Given a proposal that goes back to the first version, whose copy has one plant
 // When a plant is added before his answer
-// Then the way back is refused too: it would set aside a row its card did not name
+// Then the way back is refused too: it would set aside a row its proposal did not name
 #[tokio::test]
-async fn a_way_back_does_only_what_its_card_said() {
+async fn a_way_back_does_only_what_its_proposal_said() {
     let home = Home::new();
     home.approve(garden()).await;
     home.add("Basilic").await;
     home.approve(second()).await;
     let back = home.extensions.propose_back("garden", 1).await.unwrap();
-    let card = home.card(&back).await;
+    let proposal = home.proposal(&back).await;
     home.add("Menthe").await;
-    home.answer(&card, APPROVE).await.unwrap_err();
+    home.answer(&proposal, APPROVE).await.unwrap_err();
     assert_eq!(home.rows(), 2);
 }
 
-// Given a garden with one plant, and a card whose step copies the plants into a new table
+// Given a garden with one plant, and a proposal whose step copies the plants into a new table
 // When a plant is added before the owner approves
-// Then the approval is refused and both plants are still there: the card said one row would be
+// Then the approval is refused and both plants are still there: the proposal said one row would be
 //   copied, and two would have been (2026-12-23)
 #[tokio::test]
-async fn a_count_the_card_shows_is_compared_again() {
+async fn a_count_the_proposal_shows_is_compared_again() {
     let home = Home::new();
     home.approve(garden()).await;
     home.add("Thym").await;
     let copying = bare("CREATE TABLE archive AS SELECT * FROM plant;");
-    let (shown, card) = proposed(&home, &copying).await;
+    let (shown, proposal) = proposed(&home, &copying).await;
     let said = texts(&shown.evidence.data.unwrap()).join(" ");
     assert!(said.contains("« archive », avec 1 ligne"), "{said}");
     home.add("Menthe").await;
-    let why = home.answer(&card, APPROVE).await.unwrap_err();
+    let why = home.answer(&proposal, APPROVE).await.unwrap_err();
     assert!(why.contains("Vos données viennent de changer"), "{why}");
     assert_eq!(home.rows(), 2);
 }

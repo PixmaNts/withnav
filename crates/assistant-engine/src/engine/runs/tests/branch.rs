@@ -90,11 +90,11 @@ fn owner_tasks(engine: &Engine) -> Vec<TaskItem> {
 // When an urgent note and a routine note are sent
 // Then the urgent one runs the `then` arm alone: one owner task, then matched = true; the routine
 //   one runs the `else` arm alone: no task and matched = false; both go on after the join and
-//   write the note's reference once; each run's path shows the branch it took and the card sentence names both arms
+//   write the note's reference once; each run's path shows the branch it took and the question sentence names both arms
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_note_runs_exactly_the_branch_its_condition_selects() {
     let (_dir, _clock, engine) = fresh();
-    let Proposal::Proposed { proposal: card, .. } = engine
+    let Proposal::Proposed { proposal, .. } = engine
         .propose_workflow(serde_json::to_vec(&triage_workflow("tri", URGENT)).unwrap())
         .await
         .unwrap()
@@ -102,7 +102,7 @@ async fn a_note_runs_exactly_the_branch_its_condition_selects() {
         panic!("the branching workflow is refused");
     };
     let sentence = &engine
-        .proposed_definition(&card)
+        .proposed_definition(&proposal)
         .unwrap()
         .unwrap()
         .change
@@ -112,7 +112,7 @@ async fn a_note_runs_exactly_the_branch_its_condition_selects() {
         "{sentence}"
     );
     engine
-        .accept_definition(&card, Vec::new())
+        .accept_definition(&proposal, Vec::new())
         .await
         .unwrap()
         .unwrap();
@@ -286,9 +286,9 @@ async fn a_run_stopped_after_its_branch_task_resumes_within_the_branch_without_a
 // When a branching workflow puts its task in an arm while reading a kind without a server-built
 //   payload, nests a step the schema does not support, has a condition that is not a bool, or
 //   omits `else`
-// Then each is refused with its code before any card, and nothing is stored
+// Then each is refused with its code before any question, and nothing is stored
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_unsupported_branch_is_refused_before_any_card() {
+async fn an_unsupported_branch_is_refused_before_any_proposal() {
     let (_dir, _clock, engine) = fresh();
     engine
         .store
@@ -429,7 +429,7 @@ async fn a_resumed_run_reads_the_task_id_its_committed_step_recorded() {
 // When a note workflow reads a step's result before it runs, from inside itself, from the other
 //   arm, after the join from inside an arm, a field the result does not have, or with the wrong
 //   type
-// Then each is refused before any card
+// Then each is refused before any question
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_result_read_out_of_scope_or_with_a_wrong_field_is_refused() {
     let (_dir, _clock, engine) = fresh();

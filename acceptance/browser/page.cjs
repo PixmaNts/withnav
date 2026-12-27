@@ -163,20 +163,20 @@ async function ownPage(page, errors) {
   // Past the colours' transitions, or a change of theme is caught half way.
   const shoot = async (p, name) => { if (keep) { await p.waitForTimeout(600); await p.screenshot({ path: `${keep}/${name}.png`, fullPage: true }) } }
 
-  // The card: its sentence, and the page among the files.
+  // The question: its sentence, and the page among the files.
   await page.goto(`${url}/#aujourdhui`)
   await page.getByText("Elle apporte sa propre page « Sondes »").waitFor()
-  const card = await page.locator("main").innerText()
-  check("the card says what the page receives and could send", card.includes("même celles qu’elle n’affiche pas"), card.slice(0, 600))
-  check("and does not say there is no access to the Internet at all", card.includes("Son programme n’a pas accès à Internet.") && !card.includes("N’a aucun accès"), card.slice(0, 900))
+  const question = await page.locator("main").innerText()
+  check("the card says what the page receives and could send", question.includes("même celles qu’elle n’affiche pas"), question.slice(0, 600))
+  check("and does not say there is no access to the Internet at all", question.includes("Son programme n’a pas accès à Internet.") && !question.includes("N’a aucun accès"), question.slice(0, 900))
   await page.getByText(/Le code : \d+ fichiers/).first().click()
-  check("the card shows the HTML like the other files", (await page.getByText("page.html", { exact: true }).count()) > 0)
+  check("the question shows the HTML like the other files", (await page.getByText("page.html", { exact: true }).count()) > 0)
   for (const [width, height] of [[390, 844], [1280, 800]]) {
     for (const scheme of ["dark", "light"]) {
       await page.emulateMedia({ colorScheme: scheme })
       await page.setViewportSize({ width, height })
       await painted(page)
-      await shoot(page, `card-${width}-${scheme}`)
+      await shoot(page, `question-${width}-${scheme}`)
     }
   }
   await page.getByRole("button", { name: "Approuver", exact: true }).click()
@@ -241,9 +241,9 @@ async function ownPage(page, errors) {
   // Version 2 is approved while version 1 is open.
   await page.evaluate(async () => {
     for (;;) {
-      const cards = await (await fetch("/api/v1/cards?state=pending")).json()
-      const card = cards.items.find((c) => c.change?.target_kind === "extension")
-      if (card) return fetch(`/api/v1/cards/${card.id}/answer`, { method: "POST", headers: { "content-type": "application/json", "x-assistant-request": "1" }, body: JSON.stringify({ option: "approve", binding: card.binding }) })
+      const questions = await (await fetch("/api/v1/cards?state=pending")).json()
+      const question = questions.items.find((c) => c.change?.target_kind === "extension")
+      if (question) return fetch(`/api/v1/cards/${card.id}/answer`, { method: "POST", headers: { "content-type": "application/json", "x-assistant-request": "1" }, body: JSON.stringify({ option: "approve", binding: question.binding }) })
       await new Promise((done) => setTimeout(done, 200))
     }
   })
@@ -630,14 +630,14 @@ async function pictures(page) {
         await rights.getByRole("group", { name: new RegExp(`^${name}`) }).evaluate((group, end) => group.setAttribute("data-picture", end), name)
       await save(persona, "tools", around(persona, ["[data-picture=Web]", "[data-picture=Shell]"], 2))
     }
-    if (names.includes("card")) {
-      // Wide to open the card from the conversation's side column, then as narrow as a phone.
+    if (names.includes("question")) {
+      // Wide to open the question from the conversation's side column, then as narrow as a phone.
       const talk = await open(`conversation/coordinator/${conversation}`, 1280)
-      await talk.locator("button[data-action=card-open]").first().click()
-      await talk.locator("article[data-card-id]").waitFor()
+      await talk.locator("button[data-action=question-open]").first().click()
+      await talk.locator("article[data-question-id]").waitFor()
       for (const [size, width] of [["wide", 560], ["narrow", 390]]) {
         await talk.setViewportSize({ width, height: 4000 })
-        await save(talk, `card-${size}`, around(talk, ["article[data-card-id]"]))
+        await save(talk, `question-${size}`, around(talk, ["article[data-question-id]"]))
       }
     }
   }

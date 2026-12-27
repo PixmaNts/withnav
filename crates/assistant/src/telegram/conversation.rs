@@ -18,7 +18,7 @@ use withnav_harness::error::ServerError;
 use withnav_harness::session::{CaptainAnswer, Service, SessionId};
 
 use super::place::{Incoming, Place, Said};
-use super::{CHUNK, ChannelError, Inner, MAX_RETRY_WAIT, Thread, card};
+use super::{CHUNK, ChannelError, Inner, MAX_RETRY_WAIT, Thread, phone_question};
 use crate::host::PermissionAsk;
 use crate::persona_host::{OwnerText, PersonaHost, say};
 
@@ -59,9 +59,9 @@ impl Blocked {
 /// What one event of a conversation does on Telegram.
 enum Line {
     Text(String),
-    /// A permission request and its card's `sendMessage` body.
-    Card(String, Value),
-    /// A request that was settled: the card sent for it loses its buttons.
+    /// A permission request and its question's `sendMessage` body.
+    PhoneQuestion(String, Value),
+    /// A request that was settled: the question sent for it loses its buttons.
     Settled(String),
     /// Nothing yet, and nothing after it: the automatic review still reads this request.
     Wait,
@@ -263,7 +263,7 @@ impl Inner {
                 persona: place.persona.id().to_owned(),
                 session: session.to_string(),
                 shown: 0,
-                cards: Default::default(),
+                questions: Default::default(),
             };
             self.update_state(|state| state.followed.insert(place.key.clone(), thread))?;
         }
@@ -299,8 +299,8 @@ impl Inner {
         let thread = self.thread_of(place)?;
         // Forgotten first: how the closing ends its turn is not news.
         let former = self.update_state(|state| state.followed.remove(&place.key))?;
-        for card in former.iter().flat_map(|former| former.cards.values()) {
-            self.strip_card(place, *card).await;
+        for question in former.iter().flat_map(|former| former.questions.values()) {
+            self.strip_question(place, *question).await;
         }
         if let Some(service) = host.service(&place.persona)
             && let Some((session, _)) = thread
@@ -389,13 +389,13 @@ impl Inner {
             };
             let sent = match line {
                 Line::Text(text) => self.send(&place.target, &text).await,
-                Line::Card(request, body) => match self.send_message(&body).await {
-                    Ok(sent) => self.keep_card(place, request, &sent),
+                Line::PhoneQuestion(request, body) => match self.send_message(&body).await {
+                    Ok(sent) => self.keep_question(place, request, &sent),
                     Err(error) => Err(error),
                 },
                 Line::Settled(request) => {
-                    if let Some(card) = self.take_card(place, &request)? {
-                        self.strip_card(place, card).await;
+                    if let Some(question) = self.take_question(place, &request)? {
+                        self.strip_question(place, question).await;
                     }
                     Ok(())
                 }
@@ -430,25 +430,36 @@ impl Inner {
         })
     }
 
-    /// Remembers the message of `request`'s card, to take its buttons once it is settled.
-    fn keep_card(&self, place: &Place, request: String, sent: &Value) -> Result<(), ChannelError> {
-        let Some(card) = sent["message_id"].as_i64() else {
+    /// Remembers the message of `request`'s question, to take its buttons once it is settled.
+    fn keep_question(
+        &self,
+        place: &Place,
+        request: String,
+        sent: &Value,
+    ) -> Result<(), ChannelError> {
+        let Some(question) = sent["message_id"].as_i64() else {
             return Ok(());
         };
         self.update_state(|state| {
             if let Some(thread) = state.followed.get_mut(&place.key) {
-                thread.cards.insert(request, card);
+                thread.questions.insert(request, question);
             }
         })
     }
 
-    /// The card still to be settled for `request`, forgotten from now on.
-    fn take_card(&self, place: &Place, request: &str) -> Result<Option<i64>, ChannelError> {
-        self.update_state(|state| state.followed.get_mut(&place.key)?.cards.remove(request))
+    /// The question still to be settled for `request`, forgotten from now on.
+    fn take_question(&self, place: &Place, request: &str) -> Result<Option<i64>, ChannelError> {
+        self.update_state(|state| {
+            state
+                .followed
+                .get_mut(&place.key)?
+                .questions
+                .remove(request)
+        })
     }
 
-    async fn strip_card(&self, place: &Place, card: i64) {
-        let message = json!({"chat": {"id": place.target.chat_id}, "message_id": card});
+    async fn strip_question(&self, place: &Place, question: i64) {
+        let message = json!({"chat": {"id": place.target.chat_id}, "message_id": question});
         self.clear_keyboard(&message).await;
     }
 
@@ -489,10 +500,15 @@ impl Inner {
                     Some(Line::Wait)
                 } else {
                     PermissionAsk::read(payload).map(|ask| {
-                        let card = card::permission_card(host, &place.persona, session, &ask);
+                        let question = phone_question::permission_question(
+                            host,
+                            &place.persona,
+                            session,
+                            &ask,
+                        );
                         let prefix = format!("{PREFIX}{}:", place.target.topic.unwrap_or(0));
-                        let body = card.body(&prefix, &place.target);
-                        Line::Card(ask.request_id, body)
+                        let body = question.body(&prefix, &place.target);
+                        Line::PhoneQuestion(ask.request_id, body)
                     })
                 }
             }
@@ -557,7 +573,7 @@ impl Inner {
         }
     }
 
-    /// His press `<topic>:<request id>:<o|a|r>` under a permission request. The card holds nothing: the
+    /// His press `<topic>:<request id>:<o|a|r>` under a permission request. The question holds nothing: the
     /// place says which conversation, and the conversation whether it still waits for this one.
     pub(super) async fn press(
         &self,
@@ -613,8 +629,8 @@ impl Inner {
                 return Ok(());
             }
         };
-        // The card is rewritten here: the follower has no buttons left to take.
-        self.take_card(&place, request)?;
+        // The question is rewritten here: the follower has no buttons left to take.
+        self.take_question(&place, request)?;
         // Said in passing too: a message of hours ago can no longer be rewritten.
         self.answer_callback(query, Some(said)).await;
         self.settle(message, said).await;

@@ -54,7 +54,7 @@ pub(crate) enum RetentionWrite {
 /// - none of its effects is being sent, or has an unknown outcome the owner has not settled by
 ///   closing its incident (a missing incident counts as open); the same for an agent step's tool
 ///   calls, whose one incident per step and iteration is named after the first call in doubt;
-/// - no card of it waits for an answer, and no run that called it goes on;
+/// - no question of it waits for an answer, and no run that called it goes on;
 /// - no open task was created by it, owns it, or is the incident naming it as the failure that
 ///   invalidated its workflow.
 ///
@@ -81,7 +81,7 @@ const ELIGIBLE: &str = concat!(
                     AND (d.outcome IS NULL OR d.outcome='interrupted'))"
     ),
     "))
-    AND NOT EXISTS (SELECT 1 FROM card c WHERE c.run_id=r.id AND c.state='pending')
+    AND NOT EXISTS (SELECT 1 FROM run_question c WHERE c.run_id=r.id AND c.state='pending')
     AND NOT EXISTS (SELECT 1 FROM nested_call n JOIN run p ON p.id=n.parent_run_id
         WHERE n.child_run_id=r.id
           AND p.state NOT IN (",

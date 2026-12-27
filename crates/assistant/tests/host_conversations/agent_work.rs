@@ -624,9 +624,9 @@ async fn who_reads_names_the_ticked_agent() {
 
 // Given no rule of the owner's about agent_delegate and no « Décision » model
 // When the Coordinator calls it
-// Then the card is asked and nothing starts before the owner answers
+// Then the question is asked and nothing starts before the owner answers
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn nothing_starts_before_the_card_is_answered() {
+async fn nothing_starts_before_the_question_is_answered() {
     let provider = model_calling_together(vec![call()]).await;
     let base = provider.uri();
     let host = Host::serving(provider, &base, &[Persona::Coordinator], None, None, false).await;

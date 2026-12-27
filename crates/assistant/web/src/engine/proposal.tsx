@@ -10,8 +10,8 @@ import { EngineError, answerProposal, getProposal, probe, reasonOf, type NewMiss
 import { McpConnect, type McpPicked } from "./mcp-connect"
 import { MissionForm, refreshMissions } from "./missions"
 import { usePersonaIds } from "./persona-names"
-import { acceptedDefinition, ProposedDefinition, type Outcome } from "./cards"
-import { ProposedApp } from "../extensions/card"
+import { acceptedDefinition, ProposedDefinition, type Outcome } from "./proposed-definition"
+import { ProposedApp } from "../extensions/proposed"
 import { refreshExtensions } from "../extensions/client"
 
 /** Tells an open Personas editor that a persona's file changed, so it reads it again unless the owner has a draft. */

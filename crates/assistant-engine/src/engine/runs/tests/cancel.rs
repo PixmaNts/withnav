@@ -3,7 +3,7 @@
 
 use std::sync::Mutex;
 
-use super::ask::{approved, pending_card};
+use super::ask::{approved, pending_question};
 use super::branch::{fresh, reopen, route, started};
 use super::callable::callable_definition;
 use super::*;
@@ -12,7 +12,7 @@ use crate::ports::agents::{
     AgentFailure, AgentFuture, AgentRequest, BoundedAgentRequest, PersonaAgents,
 };
 use crate::ports::tools::{PersonaTools, ToolAnswer, ToolDescription, ToolFailure, ToolRequest};
-use crate::{CardAnswered, Permit, RunCancelOutcome, WorkflowCall};
+use crate::{Permit, QuestionAnswered, RunCancelOutcome, WorkflowCall};
 use assistant_api::web::{RunCancellation, RunCancelled, RunItem};
 
 const BY_OWNER: Option<&str> = Some("cancelled_by_owner");
@@ -206,16 +206,16 @@ impl PersonaTools for Interrupted {
 }
 
 // Given a run waiting for an answer after it created a task
-// When the owner reads what cancelling does, cancels it, and the card is then answered
-// Then it ends at once as cancelled by the owner, its card is withdrawn and takes no answer, its
+// When the owner reads what cancelling does, cancels it, and the question is then answered
+// Then it ends at once as cancelled by the owner, its question is withdrawn and takes no answer, its
 //   task is untouched, nothing counts as a failure, and cancelling again is refused
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_waiting_run_ends_at_once_with_its_card_withdrawn_and_its_task_kept() {
+async fn a_waiting_run_ends_at_once_with_its_question_withdrawn_and_its_task_kept() {
     let (_dir, _clock, engine) = fresh();
     approved(&engine, &asking()).await;
     sql(&engine, "UPDATE workflow SET failure_streak=2;").await;
     let run = note(&engine, "choix", "R-1").await;
-    let card = pending_card(&engine, &run).await;
+    let question = pending_question(&engine, &run).await;
     let read = preview(&engine, &run);
     assert_eq!((read.state.as_str(), read.refusal), ("waiting", None));
     let said = read.sentences.join("\n");
@@ -239,12 +239,15 @@ async fn a_waiting_run_ends_at_once_with_its_card_withdrawn_and_its_task_kept() 
     assert_eq!(ended.finished_at.as_deref(), Some("2026-12-09T09:00:00Z"));
     assert!(!ended.cancel_requested);
     let answer = engine
-        .answer_card(&card.id, &card.binding, "keep", Client::Web)
+        .answer_run_question(&question.id, &question.binding, "keep", Client::Web)
         .await
         .unwrap();
-    assert!(!matches!(answer, CardAnswered::Answered(_)), "{answer:?}");
+    assert!(
+        !matches!(answer, QuestionAnswered::Answered(_)),
+        "{answer:?}"
+    );
     assert_eq!(
-        text(&engine, "SELECT reason FROM card_withdrawal"),
+        text(&engine, "SELECT reason FROM run_question_withdrawal"),
         "run_cancelled"
     );
     engine.drain_runs().await.unwrap();
@@ -277,7 +280,7 @@ async fn a_waiting_run_ends_at_once_with_its_card_withdrawn_and_its_task_kept() 
     );
 }
 
-// Given a run whose card the owner just answered, not driven yet
+// Given a run whose question the owner just answered, not driven yet
 // When the owner cancels it
 // Then the answer stays recorded and none of its branches runs
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -285,9 +288,9 @@ async fn a_run_answered_just_before_is_still_cancelled() {
     let (_dir, _clock, engine) = fresh();
     approved(&engine, &asking()).await;
     let run = note(&engine, "choix", "R-1").await;
-    let card = pending_card(&engine, &run).await;
+    let question = pending_question(&engine, &run).await;
     engine
-        .answer_card(&card.id, &card.binding, "keep", Client::Web)
+        .answer_run_question(&question.id, &question.binding, "keep", Client::Web)
         .await
         .unwrap();
     assert_eq!(
@@ -329,7 +332,7 @@ async fn a_cancelled_schedule_never_wakes() {
 // Given a parent waiting for a child that waits for the owner
 // When the owner cancels the child, or the parent
 // Then the parent of the cancelled child fails as for any cancelled child; the child of the
-//   cancelled parent ends too, its card withdrawn, and only the run the owner named says so
+//   cancelled parent ends too, its proposal withdrawn, and only the run the owner named says so
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancelling_reaches_the_caller_and_the_called_run() {
     let (_dir, _clock, engine) = fresh();
@@ -366,7 +369,7 @@ async fn cancelling_reaches_the_caller_and_the_called_run() {
     assert_eq!(
         text(
             &engine,
-            "SELECT group_concat(state) FROM card WHERE run_id IS NOT NULL"
+            "SELECT group_concat(state) FROM run_question WHERE run_id IS NOT NULL"
         ),
         "withdrawn"
     );
@@ -437,7 +440,7 @@ async fn a_request_racing_with_the_last_step_wins() {
 
 // Given a run about to ask the owner when the cancellation is asked for
 // When the driver reaches the question
-// Then no card appears and the run ends cancelled instead of waiting for an answer
+// Then no question appears and the run ends cancelled instead of waiting for an answer
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_run_asked_to_stop_never_parks_on_a_question() {
     let (_dir, clock, engine) = fresh();
@@ -447,7 +450,7 @@ async fn a_run_asked_to_stop_never_parks_on_a_question() {
     let cancel = move |id: &str, step: &str| step != "which" || cancel_now(&owner, id);
     engine.drain_stopping(&cancel).await.unwrap();
     assert_eq!(state(&engine, &run), "cancelled");
-    assert_eq!(super::ask::step_cards(&engine), 0);
+    assert_eq!(super::ask::step_questions(&engine), 0);
 }
 
 // Given a run a release without this cancellation asked to stop, which then parked on a question
@@ -465,10 +468,10 @@ async fn a_run_parked_after_an_earlier_stop_is_ended_by_the_owner() {
     assert!(!facts.cancel_requested, "{facts:?}");
     assert!(cancel_now(&engine, &run));
     assert_eq!(state(&engine, &run), "cancelled");
-    assert_eq!(super::ask::step_cards(&engine), 1, "kept, withdrawn");
+    assert_eq!(super::ask::step_questions(&engine), 1, "kept, withdrawn");
     let pending = text(
         &engine,
-        "SELECT CAST(count(*) AS TEXT) FROM card WHERE state='pending'",
+        "SELECT CAST(count(*) AS TEXT) FROM run_question WHERE state='pending'",
     );
     assert_eq!(pending, "0");
 }

@@ -140,7 +140,7 @@ pub(crate) struct HostPorts {
 
 /// What a test-case run answers in place of the owner and of a called workflow, by step id.
 /// An `ask` step gets the option chosen (`None`: a refusal); a `call` step the outputs its
-/// child produced. Neither reaches a card or a child run.
+/// child produced. Neither reaches a question or a child run.
 #[derive(Debug, Default)]
 pub(crate) struct CannedSteps {
     pub(crate) asks: BTreeMap<String, Option<String>>,
@@ -149,7 +149,7 @@ pub(crate) struct CannedSteps {
     pub(crate) stops_at_lists: bool,
 }
 
-/// Requeue the expired claims of the runs `sources` started, expire the pending step cards past
+/// Requeue the expired claims of the runs `sources` started, expire the pending step questions past
 /// their deadline, then drive every queued one of them to its end; returns how many runs it
 /// finished. The hooks stop the drain at a chosen point (tests).
 pub(crate) async fn drain(
@@ -192,11 +192,11 @@ async fn drain_ids(
     before_finish: Option<&BeforeFinish>,
     before_step: Option<&BeforeStep>,
 ) -> Result<u64, EngineError> {
-    // An expired ask card counts as a refusal: mark it so and requeue its run, so a run that
+    // An expired ask question counts as a refusal: mark it so and requeue its run, so a run that
     // waited for an owner who never answered resumes on its own route, without the owner.
     let now = crate::run::clock_ms(clock.as_ref()).map_err(run_error)?;
-    if let Err(error) = store.expire_step_cards(now).await {
-        tracing::error!(%error, "expiring overdue step cards failed; they are retried next drain");
+    if let Err(error) = store.expire_step_questions(now).await {
+        tracing::error!(%error, "expiring overdue step questions failed; they are retried next drain");
     }
     let mut expired = Vec::new();
     for source in &sources {
@@ -419,7 +419,7 @@ pub(crate) enum ReplayDriven {
     Stopped,
     /// The claim was lost under the driver.
     Lost,
-    /// The run parked on a card (the replay hook blocks ask steps before this).
+    /// The run parked on a question (the replay hook blocks ask steps before this).
     Waited,
 }
 

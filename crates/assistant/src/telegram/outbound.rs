@@ -12,8 +12,8 @@ use assistant_core::time::instant;
 use assistant_engine::{Engine, EngineError, Sending};
 use serde_json::{Value, json};
 
-use super::engine_cards::{ask_body, format_ask, pending_asks};
 use super::place::Target;
+use super::run_questions::{ask_body, format_ask, pending_asks};
 use super::{ChannelError, Inner, messages, result_message, task_end_line};
 use crate::agent_asks::Untold;
 
@@ -32,7 +32,7 @@ enum Outbound {
         target: Target,
         text: String,
     },
-    /// The question of a workflow's pending card, or an app's open proposal, under its id.
+    /// The question of a workflow's pending question, or an app's open proposal, under its id.
     Question { id: String, body: Value },
     /// A call an outside agent asks to make, answered by buttons while its work waits.
     AgentQuestion(Untold),
@@ -217,26 +217,28 @@ impl Inner {
         let (Some(target), Some(engine)) = (self.ask_target(), self.engine.get().cloned()) else {
             return Ok(Vec::new());
         };
-        let (cards, proposals) = tokio::task::spawn_blocking(move || {
+        let (questions, proposals) = tokio::task::spawn_blocking(move || {
             let mut proposals = engine.open_proposals().map_err(unread)?;
             proposals.retain(|proposal| proposal.kind == assistant_engine::extensions::PROPOSAL);
             Ok::<_, ChannelError>((pending_asks(&engine)?, proposals))
         })
         .await
         .map_err(|_| ChannelError::Stopped)??;
-        let pending: BTreeSet<&str> = cards
+        let pending: BTreeSet<&str> = questions
             .iter()
-            .map(|card| card.id.as_str())
+            .map(|question| question.id.as_str())
             .chain(proposals.iter().map(|proposal| proposal.id.as_str()))
             .collect();
         let sent = self.update_state(|state| {
             state.asks_sent.retain(|id| pending.contains(id.as_str()));
             state.asks_sent.clone()
         })?;
-        let fresh = cards.iter().filter(|card| !sent.contains(&card.id));
-        let questions = fresh.map(|card| Outbound::Question {
-            id: card.id.clone(),
-            body: ask_body(card, &format_ask(card, self.zone()), &target),
+        let fresh = questions
+            .iter()
+            .filter(|question| !sent.contains(&question.id));
+        let questions = fresh.map(|question| Outbound::Question {
+            id: question.id.clone(),
+            body: ask_body(question, &format_ask(question, self.zone()), &target),
         });
         let fresh = proposals
             .iter()

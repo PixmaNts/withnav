@@ -125,7 +125,7 @@ export function WorkflowPreview({ reading }: { reading: Reading }) {
   return (
     <div className="flex flex-col gap-2">
       <div className="flex flex-wrap gap-2">
-        <Button size="sm" variant="outline" data-action="card-preview" disabled={busy} onClick={() => void run()}>
+        <Button size="sm" variant="outline" data-action="proposal-preview" disabled={busy} onClick={() => void run()}>
           Prévisualiser sur les derniers événements
         </Button>
       </div>

@@ -1,5 +1,5 @@
 //! Read-only projections of workflows and runs as the web API shows them. Each page is one short
-//! read transaction with its change-log watermark, like the task and card pages ([`super::views`]).
+//! read transaction with its change-log watermark, like the task and question pages ([`super::views`]).
 //!
 //! A run shows its path (node id, iteration, duration), its declared outputs and its effects with
 //! their outcome and numeric model usage; never a node's input or result, nor the event's payload.
@@ -145,7 +145,7 @@ macro_rules! cron_last_event {
     };
 }
 
-// Creation sequences are row ids, as for tasks and cards: workflows and runs are never deleted
+// Creation sequences are row ids, as for tasks and questions: workflows and runs are never deleted
 // and the store never runs a plain VACUUM, so the order of a page never changes.
 const WORKFLOW_COLUMNS: &str = concat!(
     "w.rowid,w.id,w.state,w.mode,w.active_version,w.failure_streak,v.content_hash,v.definition,w.persona_id,

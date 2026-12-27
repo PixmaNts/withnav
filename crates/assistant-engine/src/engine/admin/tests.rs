@@ -1200,7 +1200,7 @@ async fn approved_decision_home(
         .unwrap();
     engine.write_assignments(1, assignments()).await.unwrap();
     for id in ["tri-a", "tri-b"] {
-        let crate::Proposal::Proposed { proposal: card, .. } = engine
+        let crate::Proposal::Proposed { proposal, .. } = engine
             .propose_workflow(serde_json::to_vec(&decision_workflow(id, DECISION)).unwrap())
             .await
             .unwrap()
@@ -1208,7 +1208,7 @@ async fn approved_decision_home(
             panic!("workflow refused");
         };
         engine
-            .accept_definition(&card, Vec::new())
+            .accept_definition(&proposal, Vec::new())
             .await
             .unwrap()
             .unwrap();
@@ -1309,7 +1309,7 @@ async fn replacing_a_model_by_itself_is_refused_and_writes_nothing() {
     assert_eq!(engine.admin_state().unwrap().revision, revision);
     assert!(
         engine
-            .cards(&assistant_api::web::CardQuery {
+            .run_questions(&assistant_api::web::RunQuestionQuery {
                 state: Some("pending".into()),
                 ..Default::default()
             })

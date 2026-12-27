@@ -106,9 +106,9 @@ async fn a_stop_right_after_a_removal_is_finished_at_the_next_start() {
     home.approve(garden()).await;
     home.add("Basilic").await;
     let id = home.extensions.propose_removal("garden").await.unwrap();
-    let card = home.card(&id).await;
+    let proposal = home.proposal(&id).await;
     let again = home.killed();
-    home.answer(&card, APPROVE_ERASE).await.unwrap();
+    home.answer(&proposal, APPROVE_ERASE).await.unwrap();
     assert!(again.data("garden").exists());
     Arc::clone(&again).start().await;
     assert!(!again.dir("garden").exists());

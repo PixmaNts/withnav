@@ -80,16 +80,16 @@ describe("a proposal", () => {
     const onAnswered = vi.fn()
     window.addEventListener(PROPOSAL_ANSWERED, answered)
     render(<Proposal id="proposal-1" away onAnswered={onAnswered} />)
-    const card = within(await proposal())
-    expect(card.getByText("Household budget")).toBeTruthy()
-    expect(card.getByText("Tenez le budget.")).toBeTruthy()
-    expect(card.getByRole("link", { name: /Sa conversation/ }).getAttribute("href")).toBe("#conversation/coordinator/c1")
+    const shown = within(await proposal())
+    expect(shown.getByText("Household budget")).toBeTruthy()
+    expect(shown.getByText("Tenez le budget.")).toBeTruthy()
+    expect(shown.getByRole("link", { name: /Sa conversation/ }).getAttribute("href")).toBe("#conversation/coordinator/c1")
     expect(posted).toEqual([])
-    fireEvent.click(card.getByRole("button", { name: "Enregistrer" }))
-    await waitFor(() => expect(card.getByRole("status").textContent).toBe("Acceptée."))
+    fireEvent.click(shown.getByRole("button", { name: "Enregistrer" }))
+    await waitFor(() => expect(shown.getByRole("status").textContent).toBe("Acceptée."))
     expect(posted).toEqual([{ shown: "v1", choice: "accept" }])
-    expect(card.queryByRole("button")).toBeNull()
-    expect(card.getByRole("link", { name: /Ouvrir/ }).getAttribute("href")).toBe("#personas/budget")
+    expect(shown.queryByRole("button")).toBeNull()
+    expect(shown.getByRole("link", { name: /Ouvrir/ }).getAttribute("href")).toBe("#personas/budget")
     expect(saved).toEqual(["budget"])
     expect(answered).toHaveBeenCalledOnce()
     expect(onAnswered).toHaveBeenCalledWith({ text: "Modifier le persona « budget » : acceptée.", bad: false })
@@ -142,10 +142,10 @@ describe("a proposal", () => {
   it("says why it can no longer be accepted", async () => {
     view = { ...VIEW, blocked: "Ce persona a changé depuis cette proposition." }
     render(<Proposal id="proposal-1" />)
-    const card = within(await proposal())
-    expect(card.getByRole("alert").textContent).toBe("Ne peut plus être acceptée : Ce persona a changé depuis cette proposition.")
-    expect((card.getByRole("button", { name: "Enregistrer" }) as HTMLButtonElement).disabled).toBe(true)
-    expect((card.getByRole("button", { name: "Écarter" }) as HTMLButtonElement).disabled).toBe(false)
+    const shown = within(await proposal())
+    expect(shown.getByRole("alert").textContent).toBe("Ne peut plus être acceptée : Ce persona a changé depuis cette proposition.")
+    expect((shown.getByRole("button", { name: "Enregistrer" }) as HTMLButtonElement).disabled).toBe(true)
+    expect((shown.getByRole("button", { name: "Écarter" }) as HTMLButtonElement).disabled).toBe(false)
   })
 
   it.each([
@@ -170,16 +170,16 @@ describe("a proposed scheduled task", () => {
   it("is corrected in the owner's own form, and the correction is what he accepts", async () => {
     view = TASK
     render(<Proposal id="proposal-1" />)
-    const card = within(await screen.findByRole("article", { name: TASK.summary }))
-    expect(card.getByText("Il peut consommer des jetons.")).toBeTruthy()
+    const shown = within(await screen.findByRole("article", { name: TASK.summary }))
+    expect(shown.getByText("Il peut consommer des jetons.")).toBeTruthy()
     // Blocked as it is: only a correction can be accepted.
-    expect((card.getByRole("button", { name: "Programmer" }) as HTMLButtonElement).disabled).toBe(true)
-    fireEvent.click(card.getByRole("button", { name: "Corriger" }))
-    expect((card.getByLabelText("But") as HTMLTextAreaElement).value).toBe("Relève les prix")
-    expect((card.getByLabelText("Durée") as HTMLInputElement).value).toBe("1")
-    fireEvent.change(card.getByLabelText("Durée"), { target: { value: "2" } })
-    fireEvent.click(card.getByRole("button", { name: "Programmer" }))
-    await waitFor(() => expect(card.getByRole("status").textContent).toBe("Acceptée."))
+    expect((shown.getByRole("button", { name: "Programmer" }) as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.click(shown.getByRole("button", { name: "Corriger" }))
+    expect((shown.getByLabelText("But") as HTMLTextAreaElement).value).toBe("Relève les prix")
+    expect((shown.getByLabelText("Durée") as HTMLInputElement).value).toBe("1")
+    fireEvent.change(shown.getByLabelText("Durée"), { target: { value: "2" } })
+    fireEvent.click(shown.getByRole("button", { name: "Programmer" }))
+    await waitFor(() => expect(shown.getByRole("status").textContent).toBe("Acceptée."))
     expect(posted).toEqual([{ shown: "v1", choice: "accept", edited: { persona: "budget", goal: "Relève les prix", title: "Prix", every_minutes: 120 } }])
   })
 })
@@ -192,13 +192,13 @@ describe("a proposed outside agent", () => {
     view = AGENT
     answer = { status: 422, body: { code: "proposal_invalid", errors: [{ code: "proposal_invalid", path: "", message: "folder_missing" }] } }
     render(<Proposal id="proposal-1" />)
-    const card = within(await screen.findByRole("article", { name: AGENT.summary }))
-    expect(card.getByText(/suit ses propres règles/)).toBeTruthy()
-    fireEvent.click(card.getByRole("button", { name: "Corriger" }))
-    expect(card.getByRole("button", { name: "Essayer" })).toBeTruthy()
-    fireEvent.change(card.getByLabelText("Nom"), { target: { value: "Nav" } })
-    fireEvent.click(card.getByRole("button", { name: "Enregistrer" }))
-    await waitFor(() => expect(card.getByText(/Ce dossier n’existe pas/)).toBeTruthy())
+    const shown = within(await screen.findByRole("article", { name: AGENT.summary }))
+    expect(shown.getByText(/suit ses propres règles/)).toBeTruthy()
+    fireEvent.click(shown.getByRole("button", { name: "Corriger" }))
+    expect(shown.getByRole("button", { name: "Essayer" })).toBeTruthy()
+    fireEvent.change(shown.getByLabelText("Nom"), { target: { value: "Nav" } })
+    fireEvent.click(shown.getByRole("button", { name: "Enregistrer" }))
+    await waitFor(() => expect(shown.getByText(/Ce dossier n’existe pas/)).toBeTruthy())
     expect(posted).toEqual([{ shown: "v1", choice: "replace", edited: { ...AGENT.edit, name: "Nav" } }])
   })
 })
@@ -222,25 +222,25 @@ describe("a proposed MCP server", () => {
       return path.endsWith("/secret") ? new Response(null, { status: 204 }) : new Response(JSON.stringify(tested), { status: 200 })
     })
   })
-  const button = (card: ReturnType<typeof within>, name: string) => card.getByRole("button", { name }) as HTMLButtonElement
+  const button = (shown: ReturnType<typeof within>, name: string) => shown.getByRole("button", { name }) as HTMLButtonElement
 
   it("takes the token to the vault, tries the server by its name and accepts what is ticked", async () => {
     render(<Proposal id="proposal-1" />)
-    const card = within(await screen.findByRole("article", { name: SERVER.summary }))
-    expect(button(card, "Tester").disabled).toBe(true)
-    expect(button(card, "Enregistrer").disabled).toBe(true)
-    expect(card.queryByRole("button", { name: "Corriger" })).toBeNull()
-    const field = card.getByLabelText("Jeton (en-tête Authorization)") as HTMLInputElement
+    const shown = within(await screen.findByRole("article", { name: SERVER.summary }))
+    expect(button(shown, "Tester").disabled).toBe(true)
+    expect(button(shown, "Enregistrer").disabled).toBe(true)
+    expect(shown.queryByRole("button", { name: "Corriger" })).toBeNull()
+    const field = shown.getByLabelText("Jeton (en-tête Authorization)") as HTMLInputElement
     fireEvent.change(field, { target: { value: "typed-token" } })
-    fireEvent.click(button(card, "Enregistrer dans le coffre"))
-    await waitFor(() => expect(button(card, "Tester").disabled).toBe(false))
-    expect((card.getByLabelText("Remplacer le jeton enregistré (en-tête Authorization)") as HTMLInputElement).value).toBe("")
-    fireEvent.click(button(card, "Tester"))
-    await waitFor(() => expect((card.getByRole("checkbox", { name: /browse/ }) as HTMLInputElement).checked).toBe(true))
-    expect((card.getByRole("checkbox", { name: /click/ }) as HTMLInputElement).checked).toBe(false)
-    fireEvent.click(card.getByRole("checkbox", { name: /click/ }))
-    fireEvent.click(button(card, "Enregistrer"))
-    await waitFor(() => expect(card.getByRole("status").textContent).toBe("Acceptée."))
+    fireEvent.click(button(shown, "Enregistrer dans le coffre"))
+    await waitFor(() => expect(button(shown, "Tester").disabled).toBe(false))
+    expect((shown.getByLabelText("Remplacer le jeton enregistré (en-tête Authorization)") as HTMLInputElement).value).toBe("")
+    fireEvent.click(button(shown, "Tester"))
+    await waitFor(() => expect((shown.getByRole("checkbox", { name: /browse/ }) as HTMLInputElement).checked).toBe(true))
+    expect((shown.getByRole("checkbox", { name: /click/ }) as HTMLInputElement).checked).toBe(false)
+    fireEvent.click(shown.getByRole("checkbox", { name: /click/ }))
+    fireEvent.click(button(shown, "Enregistrer"))
+    await waitFor(() => expect(shown.getByRole("status").textContent).toBe("Acceptée."))
     expect(sent).toEqual([
       { path: "/api/v1/proposals/proposal-1/secret", body: { value: "typed-token" } },
       { path: "/api/v1/admin/mcp-test", body: { url: SERVER.edit.url, headers: HELD } },
@@ -252,10 +252,10 @@ describe("a proposed MCP server", () => {
     view = { ...SERVER, edit: { ...SERVER.edit, headers: HELD } }
     tested = { ok: false, problem: "token_refused" }
     render(<Proposal id="proposal-1" />)
-    const card = within(await screen.findByRole("article", { name: SERVER.summary }))
-    fireEvent.click(button(card, "Tester"))
-    await waitFor(() => expect(card.getByText(/Jeton refusé par le serveur/)).toBeTruthy())
-    expect(button(card, "Enregistrer").disabled).toBe(true)
+    const shown = within(await screen.findByRole("article", { name: SERVER.summary }))
+    fireEvent.click(button(shown, "Tester"))
+    await waitFor(() => expect(shown.getByText(/Jeton refusé par le serveur/)).toBeTruthy())
+    expect(button(shown, "Enregistrer").disabled).toBe(true)
   })
 })
 
@@ -283,32 +283,32 @@ describe("a secret a persona asks for", () => {
 
   it("stands in the thread with its own field, which sends the value to the vault", async () => {
     render(<Thread view={asking()} />)
-    const card = within(await screen.findByRole("article", { name: "Secret demandé : Clé météo" }))
+    const shown = within(await screen.findByRole("article", { name: "Secret demandé : Clé météo" }))
     const shadow = screen.getByTestId("host").shadowRoot!
     await waitFor(() => expect(shadow.querySelector("slot")?.name).toBe("drawn-s1"))
-    expect(shadow.querySelector(".secret-card")).toBeNull()
-    await waitFor(() => expect(card.getByText(/existe déjà/)).toBeTruthy())
-    const field = card.getByLabelText("Valeur du secret « weather_key »") as HTMLInputElement
+    expect(shadow.querySelector(".secret-proposal")).toBeNull()
+    await waitFor(() => expect(shown.getByText(/existe déjà/)).toBeTruthy())
+    const field = shown.getByLabelText("Valeur du secret « weather_key »") as HTMLInputElement
     expect(field.type).toBe("password")
     status = 409
     fireEvent.change(field, { target: { value: "typed-value" } })
-    fireEvent.click(card.getByRole("button", { name: "Enregistrer dans le coffre" }))
-    await waitFor(() => expect(card.getByText(/le coffre est ouvert/)).toBeTruthy())
+    fireEvent.click(shown.getByRole("button", { name: "Enregistrer dans le coffre" }))
+    await waitFor(() => expect(shown.getByText(/le coffre est ouvert/)).toBeTruthy())
     expect(field.value).toBe("typed-value")
     status = 200
-    fireEvent.click(card.getByRole("button", { name: "Enregistrer dans le coffre" }))
+    fireEvent.click(shown.getByRole("button", { name: "Enregistrer dans le coffre" }))
     await waitFor(() => expect(field.value).toBe(""))
-    fireEvent.click(card.getByRole("button", { name: "Ignorer" }))
+    fireEvent.click(shown.getByRole("button", { name: "Ignorer" }))
     await waitFor(() => expect(sent).toEqual([{ kind: "secret", value: "typed-value" }, { kind: "secret", value: "typed-value" }, { kind: "ignore" }]))
   })
 
   it("says what became of it, with no field left", async () => {
     const stored = asking(["message.received", { source: "user:http", content: "stored", message_id: "n", secret: { request_id: "s1", name: "WEATHER_KEY", outcome: "stored" } }])
     render(<Thread view={stored} />)
-    const card = within(await screen.findByRole("article", { name: "Secret demandé : Clé météo" }))
-    expect(card.getByRole("status").textContent?.replace(/\u00a0/g, " ")).toBe("Enregistré sous « weather_key ».")
-    expect(card.queryByRole("button")).toBeNull()
-    expect(card.queryByLabelText(/Valeur du secret/)).toBeNull()
+    const shown = within(await screen.findByRole("article", { name: "Secret demandé : Clé météo" }))
+    expect(shown.getByRole("status").textContent?.replace(/\u00a0/g, " ")).toBe("Enregistré sous « weather_key ».")
+    expect(shown.queryByRole("button")).toBeNull()
+    expect(shown.queryByLabelText(/Valeur du secret/)).toBeNull()
   })
 })
 
@@ -359,13 +359,13 @@ describe("a proposal waiting", () => {
 
   it("loses its buttons in its conversation once corrected or answered elsewhere", async () => {
     await app("conversation/coordinator/c1")
-    const card = within(await proposal())
-    expect(card.getByRole("button", { name: "Enregistrer" })).toBeTruthy()
+    const shown = within(await proposal())
+    expect(shown.getByRole("button", { name: "Enregistrer" })).toBeTruthy()
     view = { ...view, state: "replaced" }
     // Any new read of the waiting list; here the one the page makes after an answer.
     await act(async () => { window.dispatchEvent(new Event(PROPOSAL_ANSWERED)) })
-    await waitFor(() => expect(card.getByRole("status").textContent).toBe("Remplacée par une proposition plus récente."))
-    expect(card.queryByRole("button")).toBeNull()
+    await waitFor(() => expect(shown.getByRole("status").textContent).toBe("Remplacée par une proposition plus récente."))
+    expect(shown.queryByRole("button")).toBeNull()
   })
 
   it("is counted in its conversation until it is answered there", async () => {

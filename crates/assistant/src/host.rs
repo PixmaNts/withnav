@@ -58,9 +58,9 @@ pub struct PermissionAsk {
     /// The tool the call needs, and the harness's one-line account of what it would do.
     pub tool: String,
     pub reason: String,
-    /// The call's arguments as the card holds them: JSON, unless the harness shortened them.
+    /// The call's arguments as the question holds them: JSON, unless the harness shortened them.
     pub arguments: String,
-    /// What Always would save, as the card offers it; `None` when it does not offer it.
+    /// What Always would save, as the question offers it; `None` when it does not offer it.
     pub always_label: Option<String>,
 }
 

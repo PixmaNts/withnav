@@ -280,6 +280,8 @@ impl Extensions {
         )?;
         let sentence = format!("Revient à la version {version}.");
         let new = self.going_back(&id, version, Some(folder), &sentence, None);
-        self.send(new.await?).await.map(|(card_id, _)| card_id)
+        self.send(new.await?)
+            .await
+            .map(|(question_id, _)| question_id)
     }
 }

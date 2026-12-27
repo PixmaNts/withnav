@@ -149,7 +149,6 @@ pub async fn provision(
     token_file: &Path,
     replace: bool,
 ) -> anyhow::Result<Value> {
-    dirs.check_apart_from_withnav()?;
     dirs.create()?;
     let file = token_path(token_file, &dirs)?;
     // The engine opened below makes a home pass for one already used.

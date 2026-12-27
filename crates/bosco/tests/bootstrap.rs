@@ -159,21 +159,6 @@ fn the_default_vault_key_is_beside_the_configuration_and_in_no_backup() {
     assert!(!copy.join("config/vault.key").exists());
 }
 
-// Given a --home inside WithNav's data directory
-// When Bosco starts
-// Then it refuses, and creates nothing there
-#[cfg(target_os = "linux")]
-#[test]
-fn a_home_inside_withnav_is_refused() {
-    let user = FakeUser::new();
-    let inside = user.home.join(".local/share/withnav/bosco");
-    let (output, _) = health(&user, Some(&inside));
-    assert!(!output.status.success());
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("overlaps WithNav"), "{stderr}");
-    assert!(!inside.exists());
-}
-
 /// Bosco's model catalogue and key, pointing at `server`.
 fn configure_provider(dirs: &BoscoDirs, server: &MockServer) {
     dirs.create().unwrap();
@@ -269,7 +254,7 @@ async fn a_question_runs_one_turn_on_the_shared_service() {
     dirs.create().unwrap();
     std::fs::write(dirs.workspace.join("AGENTS.md"), "WORKSPACE-RULE-SENTINEL").unwrap();
 
-    let bosco = Bosco::start_unchecked(dirs.clone()).unwrap();
+    let bosco = Bosco::start(dirs.clone()).unwrap();
     let reply = bosco
         .ask("What is due this week?", None, Duration::from_secs(30))
         .await
@@ -313,7 +298,7 @@ async fn a_question_runs_one_turn_on_the_shared_service() {
     assert!(dirs.history_db().is_file());
 
     // A restart over the same directories finds the stored conversation.
-    let again = Bosco::start_unchecked(dirs.clone()).unwrap();
+    let again = Bosco::start(dirs.clone()).unwrap();
     assert!(
         again
             .service()
@@ -324,40 +309,6 @@ async fn a_question_runs_one_turn_on_the_shared_service() {
             .is_some()
     );
     again.close().await;
-}
-
-// Given a fake user whose WithNav data directory exists
-// When `--home` reaches it through a symlinked folder or through '..'
-// Then Bosco refuses to start and writes nothing inside WithNav's directory
-#[cfg(target_os = "linux")]
-#[test]
-fn a_home_aliasing_withnav_is_refused() {
-    let user = FakeUser::new();
-    let withnav = user.home.join(".local/share/withnav");
-    std::fs::create_dir_all(&withnav).unwrap();
-    std::os::unix::fs::symlink(user.home.join(".local/share"), user.home.join("share-link"))
-        .unwrap();
-    for (home, expected) in [
-        (
-            user.home.join("share-link/withnav/bosco"),
-            "overlaps WithNav",
-        ),
-        (
-            user.home.join("elsewhere/../.local/share/withnav/bosco"),
-            "ambiguous",
-        ),
-    ] {
-        let (output, _) = health(&user, Some(&home));
-        assert!(!output.status.success(), "{}", home.display());
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        assert!(stderr.contains(expected), "{stderr}");
-        assert_eq!(
-            std::fs::read_dir(&withnav).unwrap().count(),
-            0,
-            "{} wrote inside WithNav's data",
-            home.display()
-        );
-    }
 }
 
 // Given a fresh home with an engine database

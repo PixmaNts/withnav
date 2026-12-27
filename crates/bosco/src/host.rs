@@ -264,21 +264,9 @@ pub struct Bosco {
 }
 
 impl Bosco {
-    /// Creates the directories and starts the session service. Fails when a directory overlaps
-    /// WithNav's or the conversation database cannot be opened.
+    /// Creates the directories and starts the session service. Fails when the conversation
+    /// database cannot be opened.
     pub fn start(dirs: BoscoDirs) -> Result<Self, HostError> {
-        dirs.check_apart_from_withnav()?;
-        dirs.create()?;
-        // Again once the directories exist: creating them follows whatever the missing part of
-        // a path had become in between.
-        dirs.check_apart_from_withnav()?;
-        Self::start_unchecked(dirs)
-    }
-
-    /// [`Self::start`] without comparing against this machine's WithNav directories, for tests
-    /// that already run in a temporary home.
-    #[doc(hidden)]
-    pub fn start_unchecked(dirs: BoscoDirs) -> Result<Self, HostError> {
         dirs.create()?;
         let service = crate::persona_mcp::start_service(
             dirs.session_config(),

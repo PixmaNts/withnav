@@ -330,7 +330,6 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         }
         Commands::Health => {
             let dirs = dirs(cli.home)?;
-            dirs.check_apart_from_withnav()?;
             let detail = bosco::health::detail(
                 &dirs.engine_db(),
                 &dirs.config_dir,

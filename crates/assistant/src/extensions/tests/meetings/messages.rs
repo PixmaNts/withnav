@@ -306,29 +306,6 @@ async fn a_trial_tells_the_message_and_where_it_would_arrive() {
     assert!(rdv.messages().is_empty());
 }
 
-// Given a model that stays out of reach, so the same collection is published again
-// When the next run finds nothing new
-// Then the same message for the same facts is not written again
-#[tokio::test]
-async fn the_same_message_for_the_same_facts_is_not_written_again() {
-    let rdv = Rdv::new(true).await;
-    let mut files = writes(&rdv.feed.origin, "v2", "Humeur");
-    let toml = files.get_mut("extension.toml").unwrap();
-    toml.push_str(
-        "[meetings.digest.model]\ninstruction = \"Pick.\"\nanswer = { picked = [\"string\"] }\n",
-    );
-    rdv.home.approve(files).await;
-    rdv.model.then(Reply::Fails);
-    rdv.model.then(Reply::Fails);
-    rdv.run().await.unwrap();
-    let id = rdv.home.engine.notices(true, None).unwrap()[0].id.clone();
-    let id = id.trim_start_matches('m').parse().unwrap();
-    rdv.home.engine.acknowledge_message(id).await.unwrap();
-    rdv.run().await.unwrap();
-    assert_eq!(rdv.editions().await.len(), 2);
-    assert!(rdv.messages().is_empty());
-}
-
 // Given two publications before the channel polls
 // When it polls
 // Then one message is sent, the last, and the page says one older one was replaced
@@ -409,36 +386,6 @@ async fn the_same_words_on_another_day_are_sent_again() {
         read(&rdv).await;
     }
     assert_eq!(received(&server).await.len(), 3);
-}
-
-// Given the same collection published three times, saying A, then B, then A
-// When each publication is handed over
-// Then A is not written a second time for the same facts
-#[tokio::test]
-async fn words_already_said_of_the_same_facts_are_not_said_again() {
-    let rdv = Rdv::new(true).await;
-    let mut files = veille(&rdv.feed.origin, "v2", true);
-    let toml = files.get_mut("extension.toml").unwrap();
-    *toml = toml.replace(
-        "[meetings.digest.model]",
-        "message = true\n[meetings.digest.model]",
-    );
-    let program = files.get_mut("main.py").unwrap();
-    *program = program.replace(
-        "\n\ndef page():",
-        "\n    n = sql(\"SELECT count(*) AS n FROM edition\")[0][\"n\"]\n    return {\"message\": {\"title\": \"A\" if n % 2 else \"B\", \"text\": \"x\"}}\n\ndef page():",
-    );
-    rdv.home.approve(files).await;
-    telegram_set_up(&rdv);
-    let mut said = Vec::new();
-    for _ in 0..3 {
-        rdv.model.then(Reply::Fails);
-        rdv.model.then(Reply::Fails);
-        rdv.run().await.unwrap();
-        said.extend(rdv.messages().into_iter().map(|(title, _)| title));
-        read(&rdv).await;
-    }
-    assert_eq!(said, ["A", "B"]);
 }
 
 // Given a message waiting for the channel

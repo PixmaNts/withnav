@@ -255,9 +255,9 @@ fn replace_away(from: &Path, to: &Path) {
     }
 }
 
-// Given set-aside data holding a collection waiting, and a present data that ran later
+// Given set-aside data holding a collection a stop left, and a present data that ran later
 // When it is brought back
-// Then nothing of the past waits to be published, the last run is the present's, the day's model
+// Then nothing of the past is left to publish, the last run is the present's, the day's model
 //   calls stay counted, and it is the same installation, so his pages keep what he saw
 #[tokio::test]
 async fn nothing_of_the_past_waits_to_be_told() {
@@ -276,10 +276,9 @@ async fn nothing_of_the_past_waits_to_be_told() {
     assert!(present.count_call("morning", "2026-12-24", 2).unwrap());
     drop(present);
     let card = restore_card(&home, &aside).await;
-    assert!(said(&home, &card).contains("ne sera pas publiée"));
     home.answer(&card, APPROVE).await;
     let mut data = Data::existing(&home.extensions.data("garden")).unwrap();
-    assert_eq!(data.meeting("morning").unwrap().waiting, 0);
+    assert!(data.collected("morning").unwrap().is_empty());
     let last = data.meeting("morning").unwrap().last;
     assert_eq!(last.as_deref(), Some("2026-12-24T07:30:00"));
     assert!(data.count_call("morning", "2026-12-24", 2).unwrap());

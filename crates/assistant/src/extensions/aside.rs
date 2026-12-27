@@ -208,10 +208,7 @@ impl Extensions {
         let manifest = rules::read(id, files).map_err(|faults| unreadable(&faults))?;
         erase(next);
         copy_unchanged(&at.join(DATA), next)?;
-        let (had, mut waiting) = {
-            let data = Data::existing(next)?;
-            (data.applied()?, data.waiting()?)
-        };
+        let had = Data::existing(next)?.applied()?;
         if had.len() > steps.len() {
             erase(next);
             return Err("Ces données ont une forme plus récente que celle que la version en service connaît : Bosco ne les remet pas.".to_owned());
@@ -224,12 +221,11 @@ impl Extensions {
         done.map_err(|why| {
             format!("Ces données ne peuvent pas prendre la forme de la version en service : {why}")
         })?;
-        // The counts, what waits and the digest all come from one copy of the present data: a
-        // rendez-vous may write between two readings.
+        // The counts and the digest come from one copy of the present data: a rendez-vous may
+        // write between two readings.
         let bench = self.bench()?;
         let live = bench.path("present.sqlite");
         copy(&self.data(id), &live)?;
-        waiting += Data::read(&live)?.waiting()?;
 
         let (now, back) = (Data::read(&live)?.tables(), Data::open(next)?.tables());
         let change = |text: String, warn| DataChange {
@@ -260,16 +256,6 @@ impl Extensions {
             "Les données d’aujourd’hui sont mises de côté à leur tour, pas effacées.".to_owned(),
             false,
         ));
-        if waiting > 0 {
-            changes.push(change(
-                if waiting > 1 {
-                    format!("{waiting} collectes en attente ne seront pas publiées.")
-                } else {
-                    "1 collecte en attente ne sera pas publiée.".to_owned()
-                },
-                true,
-            ));
-        }
         if !manifest.meetings.is_empty() {
             changes.push(change("Les rendez-vous gardent leur heure. Ce qu’ils ont signalé depuis que ces données ont été mises de côté pourra être signalé de nouveau.".to_owned(), false));
         }

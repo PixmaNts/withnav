@@ -7,7 +7,7 @@ import { PROPOSAL_ANSWERED } from "../engine/proposal"
 /** What the page knows of the owner's extensions: read on its own clock, and again after each thing he does. */
 export type ViewItem = { name: string; title: string; place: string; icon?: string; color?: string; held?: boolean; html?: boolean }
 export type ToolItem = { name: string; label: string; description: string; fields: Field[] }
-export type Meeting = { name: string; title: string; when: string; model?: string; paused: boolean; writes?: boolean; running: boolean; next_at?: string; last_at?: string; published_at?: string; trouble?: string; waiting: number }
+export type Meeting = { name: string; title: string; when: string; model?: string; paused: boolean; writes?: boolean; running: boolean; next_at?: string; last_at?: string; published_at?: string; trouble?: string }
 export type ExtensionItem = { id: string; title: string; state: string; version?: number; written?: number; reason?: string; card_id?: string; views: ViewItem[]; drops: ToolItem[]; meetings?: Meeting[] }
 export type Ability = { about: string; text: string; warn: boolean }
 export type Version = { version: number; hash: string; sentence: string; state: string; at: string; active: boolean }
@@ -43,7 +43,7 @@ const strings = (v: unknown) => (Array.isArray(v) ? v.filter((s): s is string =>
 const item = (o: Json): ExtensionItem => ({
   id: text(o.id), title: text(o.title), state: text(o.state), version: num(o.version), written: num(o.written), reason: str(o.reason), card_id: str(o.card_id),
   views: list(o.views, (v) => ({ name: text(v.name), title: text(v.title), place: text(v.place), icon: str(v.icon), color: str(v.color), held: v.held === true, html: v.html === true })),
-  meetings: list(o.meetings, (m) => ({ name: text(m.name), title: text(m.title), when: text(m.when), model: str(m.model), paused: m.paused === true, writes: m.writes === true, running: m.running === true, next_at: str(m.next_at), last_at: str(m.last_at), published_at: str(m.published_at), trouble: str(m.trouble), waiting: num(m.waiting) ?? 0 })),
+  meetings: list(o.meetings, (m) => ({ name: text(m.name), title: text(m.title), when: text(m.when), model: str(m.model), paused: m.paused === true, writes: m.writes === true, running: m.running === true, next_at: str(m.next_at), last_at: str(m.last_at), published_at: str(m.published_at), trouble: str(m.trouble) })),
   drops: list(o.drops, (t) => ({ name: text(t.name), label: text(t.label), description: text(t.description), fields: list(t.fields, fieldOf).filter((f) => f !== null) })),
 })
 const ability = (o: Json): Ability => ({ about: text(o.about), text: text(o.text), warn: o.warn === true })

@@ -1090,15 +1090,13 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   same tool-free turn as a workflow's `agent` step, asked once more when the answer is malformed),
   `after`. What a run collected and how the last one went are
   in the extension's own file (`_bosco_meeting`, `_bosco_collected`), written in the transaction of the
-  program's rows; a collection leaves only when `after` published it with a model that answered, or with
-  none declared; until then, after a stop too, it is offered again at the next scheduled run. At most
-  fourteen wait, then the oldest goes and the page says so. A run is
+  program's rows; a collection leaves once `after` has run on it, with the model's answer or with why
+  there is none, so only a stop or a new version in between leaves one for the next run. A run is
   tied to the version it began with: another one in service, or a removal, ends it
   without writing more. It has one deadline from its start, within the firing's lease, and a change of the owner's zone moves the deadlines
   in the transaction that keeps it.
 - A message of a rendez-vous (`message = true`; `after` returns `{"message": {title, text}}`): given to
-  `engine.db` (`extension_message`) once the publication is kept, under a key made of its
-  words and the collections it was published from, so the same ones are never said twice. The page reads it with
+  `engine.db` (`extension_message`) once the publication is kept. The page reads it with
   the reminders' notices; `telegram/outbound.rs` sends it at once, marked before it leaves; the claim
   checks again that it is unread, not silenced, of the version in service and not paused. `extension_silenced` outlives versions.
 - A new home starts with the Coordinator: `persona_lifecycle::begin_new_home`, called by `serve`

@@ -134,11 +134,9 @@ pub(super) struct Writes {
 pub(super) enum Then {
     /// What `before` returned is kept, unless it is nothing.
     Collect { name: String },
-    /// `after` published: what was given to it is done with, unless the model had failed.
+    /// `after` published: what was collected is done with.
     Publish {
         name: String,
-        upto: i64,
-        consume: bool,
         /// The rendez-vous may write to him: a message out of bounds keeps nothing.
         message: bool,
     },

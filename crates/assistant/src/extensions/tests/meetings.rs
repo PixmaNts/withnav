@@ -201,7 +201,7 @@ impl Rdv {
         *self.clock.0.lock().unwrap() = instant(text);
     }
 
-    /// Stops a run while the model answers: what it collected waits, unpublished.
+    /// Stops a run while the model answers: what it collected is kept, unpublished.
     async fn stopped(&self) {
         self.model.then(Reply::Waits(Arc::default(), GOOD));
         let extensions = Arc::clone(&self.home.extensions);
@@ -236,6 +236,14 @@ impl Rdv {
                 _ => Vec::new(),
             })
             .collect()
+    }
+
+    /// What was collected and no `after` has run on.
+    fn collected(&self) -> Vec<Value> {
+        Data::existing(&self.home.extensions.data("garden"))
+            .unwrap()
+            .collected("digest")
+            .unwrap()
     }
 
     fn item(&self) -> MeetingItem {
@@ -302,7 +310,7 @@ async fn a_run_collects_asks_once_and_publishes_and_an_empty_one_asks_nobody() {
     );
     assert_eq!(rdv.editions().await, [FIRST]);
     let item = rdv.item();
-    assert_eq!((item.trouble, item.waiting), (None, 0));
+    assert_eq!((item.trouble, rdv.collected()), (None, vec![]));
     assert!(item.last_at.is_some() && item.published_at.is_some());
 }
 
@@ -364,11 +372,11 @@ async fn a_slow_rendez_vous_does_not_fail_the_other_of_the_same_app() {
 }
 
 // Given a model that is out of reach at the first run
-// When the run ends, and the next one collects a new line
-// Then the failure is published and said, what was collected waits, and the next run is given
-//   both collections
+// When the run ends, then one finds nothing new, then one a new line
+// Then the collection is published raw with the reason and done with: the next run asks nobody,
+//   and the third is given the new line only
 #[tokio::test]
-async fn a_failed_model_loses_nothing() {
+async fn a_failed_model_publishes_the_collection_as_it_is() {
     let rdv = Rdv::new(true).await;
     rdv.model.then(Reply::Fails);
     let outcome = rdv.run().await.unwrap();
@@ -376,26 +384,29 @@ async fn a_failed_model_loses_nothing() {
         matches!(&outcome, Outcome::Trouble(why) if why.contains("modèle")),
         "{outcome:?}"
     );
-    assert_eq!(
-        rdv.editions().await,
-        ["v1 seen=alpha,beta picked= trouble=yes"]
+    let raw = "v1 seen=alpha,beta picked= trouble=yes";
+    assert_eq!(rdv.editions().await, [raw]);
+    assert!(
+        rdv.item()
+            .trouble
+            .unwrap()
+            .contains("Le modèle n’a pas répondu")
     );
-    let item = rdv.item();
-    assert!(item.trouble.unwrap().contains("Le modèle n’a pas répondu"));
-    assert_eq!(item.waiting, 1);
+    assert_eq!(rdv.run().await, Ok(Outcome::Nothing));
+    assert_eq!(rdv.model.calls(), 1);
     rdv.feed.set(Some("gamma\n"));
     assert_eq!(rdv.run().await, Ok(Outcome::Published));
     assert_eq!(
-        rdv.editions().await[1],
-        "v1 seen=alpha,beta,gamma picked=alpha trouble=no"
+        rdv.editions().await,
+        [raw, "v1 seen=gamma picked=alpha trouble=no"]
     );
-    assert_eq!((rdv.item().waiting, rdv.item().trouble), (0, None));
+    assert_eq!(rdv.item().trouble, None);
 }
 
 // Given a model that answers out of the form once, then twice in a row
 // When each run is made
 // Then the first is asked again and published, the second gives up after two requests, says so and
-//   keeps what was collected
+//   publishes what was collected as it is
 #[tokio::test]
 async fn a_malformed_answer_is_asked_again_once() {
     let rdv = Rdv::new(true).await;
@@ -408,7 +419,7 @@ async fn a_malformed_answer_is_asked_again_once() {
     assert!(matches!(rdv.run().await, Ok(Outcome::Trouble(_))));
     assert_eq!(rdv.model.calls(), 4);
     assert!(rdv.item().trouble.unwrap().contains("hors du format"));
-    assert_eq!(rdv.item().waiting, 1);
+    assert_eq!(rdv.editions().await[1], "v1 seen=gamma picked= trouble=yes");
 }
 
 // Given a feed that does not answer
@@ -512,7 +523,6 @@ async fn a_launch_refused_at_the_start_is_told_on_the_page_and_leaves_the_data()
             .meeting("digest")
             .unwrap()
     };
-    let before = stored();
     rdv.home.extensions.launch("garden", "digest").unwrap();
     rdv.home
         .engine
@@ -521,7 +531,7 @@ async fn a_launch_refused_at_the_start_is_told_on_the_page_and_leaves_the_data()
         .unwrap();
     until(|| !rdv.item().running).await;
     let after = stored();
-    assert_eq!(after.waiting, before.waiting);
+    assert_eq!(rdv.collected().len(), 1);
     // Kept in the app's file, so a restart does not lose why.
     let why = after.trouble.unwrap_or_default();
     assert!(why.contains("suspendue"), "{why}");
@@ -578,7 +588,6 @@ async fn a_run_overtaken_by_a_new_version_ends_without_publishing() {
     go.notify_one();
     until(|| !rdv.item().running).await;
     assert!(rdv.editions().await.is_empty());
-    assert_eq!(rdv.item().waiting, 1);
     assert_eq!(rdv.run().await, Ok(Outcome::Published));
     assert_eq!(
         rdv.editions().await,
@@ -604,10 +613,8 @@ async fn a_run_of_a_removed_installation_writes_nothing() {
     until(|| !rdv.item().running).await;
     assert!(rdv.editions().await.is_empty());
     let item = rdv.item();
-    assert_eq!(
-        (item.last_at, item.published_at, item.waiting),
-        (None, None, 0)
-    );
+    assert_eq!((item.last_at, item.published_at), (None, None));
+    assert!(rdv.collected().is_empty());
 }
 
 // Given a paused rendez-vous
@@ -653,7 +660,7 @@ async fn a_removed_extension_has_no_rendez_vous_left() {
 
 // Given a rendez-vous launched by hand again and again in one day
 // When the day's requests to the model are spent
-// Then the next run says so without asking, and keeps what it collected
+// Then the next run says so without asking, and publishes what it collected as it is
 #[tokio::test]
 async fn the_requests_to_the_model_are_bounded_by_day() {
     let rdv = Rdv::new(true).await;
@@ -663,7 +670,7 @@ async fn the_requests_to_the_model_are_bounded_by_day() {
     }
     assert_eq!(rdv.model.calls(), 6);
     assert!(rdv.item().trouble.unwrap().contains("6 appels"));
-    assert_eq!(rdv.item().waiting, 1);
+    assert_eq!(rdv.editions().await[6], "v1 seen=line6 picked= trouble=yes");
 }
 
 // Given a draft with a rendez-vous
@@ -891,20 +898,6 @@ async fn a_clock_set_back_gives_no_more_requests() {
     line(7);
     let _ = rdv.run().await.unwrap();
     assert_eq!(rdv.model.calls(), 7);
-}
-
-// Given a collection the model never answered
-// When a run finds nothing new, and a later one has nothing new and nothing waiting
-// Then the first gives the model what waited, the second asks nobody
-#[tokio::test]
-async fn what_waits_is_asked_again_even_with_nothing_new() {
-    let rdv = Rdv::new(true).await;
-    rdv.model.then(Reply::Fails);
-    let _ = rdv.run().await.unwrap();
-    assert_eq!(rdv.run().await, Ok(Outcome::Published));
-    assert_eq!(rdv.model.calls(), 2);
-    assert_eq!(rdv.run().await, Ok(Outcome::Nothing));
-    assert_eq!(rdv.model.calls(), 2);
 }
 
 // Given rendez-vous due at 07:30 in Paris

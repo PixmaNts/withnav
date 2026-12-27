@@ -124,9 +124,6 @@ pub struct MeetingItem {
     /// What went wrong in the last run, in the owner's words.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trouble: Option<String>,
-    /// Collections kept for a next run.
-    #[serde(default)]
-    pub waiting: u32,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

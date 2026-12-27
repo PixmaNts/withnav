@@ -27,10 +27,8 @@ const QUERY: Duration = Duration::from_secs(2);
 /// The calls the register remembers: far more than anything asks twice.
 const CALLS: i64 = 2_000;
 
-/// The most one collection of a rendez-vous weighs, and the collections kept waiting: what is
-/// older than that is dropped and counted on the page.
-pub(super) const COLLECTION: usize = 32 << 10;
-pub(super) const WAITING: i64 = 14;
+/// The most one collection of a rendez-vous weighs.
+const COLLECTION: usize = 32 << 10;
 /// The most a workflow's step keeps of an answer, as the engine bounds it.
 const STEP_ANSWER: usize = 64 << 10;
 
@@ -127,8 +125,7 @@ impl Data {
                    n INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, what TEXT NOT NULL,
                    result TEXT NOT NULL, at TEXT NOT NULL);
                  CREATE TABLE IF NOT EXISTS _bosco_meeting(
-                   name TEXT PRIMARY KEY, trouble TEXT,
-                   last TEXT, published TEXT, dropped INTEGER NOT NULL DEFAULT 0);
+                   name TEXT PRIMARY KEY, trouble TEXT, last TEXT, published TEXT);
                  CREATE TABLE IF NOT EXISTS _bosco_model_call(
                    name TEXT NOT NULL, day TEXT NOT NULL, calls INTEGER NOT NULL,
                    PRIMARY KEY(name, day));
@@ -400,29 +397,14 @@ impl Data {
                         (name, result.to_string(), now),
                     )?;
                 }
-                let dropped = self.db.execute(
-                    "DELETE FROM _bosco_collected WHERE name = ?1 AND n NOT IN
-                       (SELECT n FROM _bosco_collected WHERE name = ?1 ORDER BY n DESC LIMIT ?2)",
-                    (name, WAITING),
-                )?;
                 self.db.execute(
-                    "INSERT INTO _bosco_meeting(name, dropped) VALUES (?1, ?2)
-                     ON CONFLICT(name) DO UPDATE SET dropped = dropped + excluded.dropped",
-                    (name, i64::try_from(dropped).unwrap_or_default()),
+                    "INSERT OR IGNORE INTO _bosco_meeting(name) VALUES (?1)",
+                    [name],
                 )?;
             }
-            Then::Publish {
-                name,
-                upto,
-                consume,
-                message: _,
-            } => {
-                if *consume {
-                    self.db.execute(
-                        "DELETE FROM _bosco_collected WHERE name = ?1 AND n <= ?2",
-                        (name, upto),
-                    )?;
-                }
+            Then::Publish { name, message: _ } => {
+                self.db
+                    .execute("DELETE FROM _bosco_collected WHERE name = ?1", [name])?;
                 self.db.execute(
                     "UPDATE _bosco_meeting SET published = ?2 WHERE name = ?1",
                     (name, now),
@@ -439,50 +421,42 @@ impl Data {
         let row = self
             .db
             .query_row(
-                "SELECT trouble, last, published, dropped FROM _bosco_meeting WHERE name = ?1",
+                "SELECT trouble, last, published FROM _bosco_meeting WHERE name = ?1",
                 [name],
                 |row| {
                     Ok(MeetingState {
                         trouble: row.get(0)?,
                         last: row.get(1)?,
                         published: row.get(2)?,
-                        dropped: row.get(3)?,
-                        waiting: 0,
                     })
                 },
             )
             .optional()
             .map_err(words)?;
-        let mut state = row.unwrap_or_default();
-        state.waiting = self
-            .db
-            .query_row(
-                "SELECT count(*) FROM _bosco_collected WHERE name = ?1",
-                [name],
-                |row| row.get(0),
-            )
-            .map_err(words)?;
-        Ok(state)
+        Ok(row.unwrap_or_default())
     }
 
-    /// What waits for the rendez-vous `name`, oldest first.
-    pub(super) fn collected(&mut self, name: &str) -> Result<Vec<Collected>, String> {
+    /// What `before` returned and `after` has not run on yet, oldest first.
+    pub(super) fn collected(&mut self, name: &str) -> Result<Vec<Value>, String> {
         let words = |error: rusqlite::Error| format!("the rendez-vous cannot be read: {error}");
         self.guarded(None).map_err(words)?;
-        let rows: Vec<(i64, String, String)> = self
+        let rows: Vec<String> = self
             .db
-            .prepare("SELECT n, at, seen FROM _bosco_collected WHERE name = ?1 ORDER BY n")
-            .and_then(|mut rows| {
-                rows.query_map([name], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?
-                    .collect()
-            })
+            .prepare("SELECT seen FROM _bosco_collected WHERE name = ?1 ORDER BY n")
+            .and_then(|mut rows| rows.query_map([name], |row| row.get(0))?.collect())
             .map_err(words)?;
-        rows.into_iter()
-            .map(|(n, at, seen)| {
-                let seen = serde_json::from_str(&seen).map_err(|error| error.to_string())?;
-                Ok(Collected { n, at, seen })
-            })
+        rows.iter()
+            .map(|seen| serde_json::from_str(seen).map_err(|error| error.to_string()))
             .collect()
+    }
+
+    pub(super) fn forget_collected(&mut self, name: &str) -> Result<(), String> {
+        let words = |error: rusqlite::Error| format!("the rendez-vous cannot be kept: {error}");
+        self.guarded(None).map_err(words)?;
+        self.db
+            .execute("DELETE FROM _bosco_collected WHERE name = ?1", [name])
+            .map(drop)
+            .map_err(words)
     }
 
     /// Counts one request to a model before it leaves, on the day `day`; `false` once `most` were
@@ -523,15 +497,6 @@ impl Data {
         let _ = self.guarded(None);
         let _ = self.db.execute_batch("ROLLBACK");
         self.begun = false;
-    }
-
-    /// The collections waiting for a rendez-vous.
-    pub(super) fn waiting(&self) -> Result<i64, String> {
-        self.db
-            .query_row("SELECT count(*) FROM _bosco_collected", [], |row| {
-                row.get(0)
-            })
-            .map_err(|error| format!("the rendez-vous cannot be read: {error}"))
     }
 
     /// For data brought back: Bosco's own records are those of the data at `present`, and nothing
@@ -745,15 +710,6 @@ pub(super) struct MeetingState {
     pub trouble: Option<String>,
     pub last: Option<String>,
     pub published: Option<String>,
-    pub dropped: i64,
-    pub waiting: u32,
-}
-
-/// What `before` returned once, waiting to be published.
-pub(super) struct Collected {
-    pub n: i64,
-    pub at: String,
-    pub seen: Value,
 }
 
 /// The rows of one table, and the columns of its key.

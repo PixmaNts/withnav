@@ -75,7 +75,6 @@ function Meetings({ of }: { of: ExtensionItem }) {
           {m.writes && <p className="m-0 text-meta text-muted-foreground">{typo(m.paused ? "Peut vous écrire. En pause, « Lancer maintenant » met la page à jour sans vous écrire." : "Peut vous écrire. « Lancer maintenant » aussi, s’il y a du nouveau.")}</p>}
           {m.running && <p role="status" className="m-0 text-meta">{typo("En cours : la page montre ce qui est déjà enregistré.")}</p>}
           {m.trouble && <Callout tone="warn"><Reason text={m.trouble} /></Callout>}
-          {m.waiting > 0 && !m.running && <p className="m-0 text-meta">{typo(m.waiting === 1 ? "Une collecte attend : elle sera reprise au prochain passage, même sans rien de neuf." : `${m.waiting} collectes attendent : elles seront reprises au prochain passage, même sans rien de neuf.`)}</p>}
           <span className="flex flex-wrap gap-2">
             <Button size="sm" variant="outline" disabled={m.running} onClick={() => void ask(m.name, "run")}>Lancer maintenant</Button>
             <Button size="sm" variant="ghost" onClick={() => void ask(m.name, m.paused ? "resume" : "pause")}>{m.paused ? "Reprendre" : "Mettre en pause"}</Button>

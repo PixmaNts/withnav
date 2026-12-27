@@ -501,6 +501,7 @@ describe("the data set aside", () => {
 describe("a button that acts outside", () => {
   const ASK = { id: "q1", extension: "Budget", button: "Envoyer le total", target: "l’outil « send » du serveur maison", fields: [{ name: "text", value: "a⟨U+202E⟩b\nsecond line", data: false }] }
   const BUTTONS = { ...PAGE, do: [{ tool: "ring", label: "Envoyer le total", with: {}, asks: [] }] }
+  const presses = () => sent.filter((s) => s.path.endsWith("/press"))
   const replies = () => sent.filter((s) => s.path.endsWith("/extension-questions/q1")).map((s) => s.body)
 
   beforeEach(() => { answers["/api/v1/extensions/budget/view"] = () => ({ body: { version: 1, display: BUTTONS } }) })
@@ -533,6 +534,17 @@ describe("a button that acts outside", () => {
     expect(replies()).toEqual([{ send: false, never: false }])
   })
 
+  it("presses once for two clicks", async () => {
+    let reply!: (value: { body: unknown }) => void
+    answers["/api/v1/extensions/budget/press"] = () => new Promise((done) => { reply = done })
+    await open()
+    const button = await screen.findByRole("button", { name: "Envoyer le total" })
+    await act(async () => { fireEvent.click(button) })
+    await act(async () => { fireEvent.click(button) })
+    expect(presses()).toHaveLength(1)
+    await act(async () => { reply({ body: { said: "Noté." } }) })
+  })
+
   it("answers nothing when he only closes the question: it waits on Aujourd’hui", async () => {
     answers["/api/v1/extensions/budget/press"] = () => ({ body: { ask: ASK } })
     await open()
@@ -554,9 +566,9 @@ describe("a button that acts outside", () => {
     expect(screen.getByText("Bosco : la demande a été reçue.")).toBeTruthy()
   })
 
-  it("only says to drop the file again when Bosco no longer holds it", async () => {
+  it("says why a send that waits can no longer leave, and only takes it off", async () => {
     answers["/api/v1/extension-questions/q1"] = () => ({ body: { said: "Rien n’est parti." } })
-    await act(async () => { render(<EngineToday data={{ tasks: [], cards: [], sends: [{ ...ASK, changed: false, lost: true }], at: new Date() }} reread={() => {}} onSignedOut={() => {}} />) })
+    await act(async () => { render(<EngineToday data={{ tasks: [], cards: [], sends: [{ ...ASK, changed: false, over: "Bosco n’a plus le fichier : déposez-le de nouveau." }], at: new Date() }} reread={() => {}} onSignedOut={() => {}} />) })
     expect(screen.getByText(/déposez-le de nouveau/)).toBeTruthy()
     expect(screen.queryByRole("button", { name: "Voir la demande" })).toBeNull()
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Retirer" })) })

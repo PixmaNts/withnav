@@ -67,7 +67,7 @@ use data::Data;
 pub(crate) use files::copy as copy_data;
 use files::{copy, erase, replace};
 pub use folder::{check_folder, propose_folder};
-pub(crate) use given::received;
+pub(crate) use given::{Giver, received};
 pub(crate) use handover::COPIES as HANDOVER;
 pub(crate) use page::POLICY as PAGE_POLICY;
 pub use press::Pressed;

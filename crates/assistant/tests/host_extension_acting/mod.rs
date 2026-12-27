@@ -323,8 +323,7 @@ const PRESS: &str = "/api/v1/extensions/notes/press";
 
 /// The answer of a press whose request left, with Bosco's own sentence beside the extension's.
 fn sent_and(said: &str) -> (u16, Value) {
-    let sent =
-        "Bosco : la demande a été reçue par l’outil « send » du serveur maison, qui a répondu.";
+    let sent = "Bosco : L’outil « send » du serveur maison a reçu la demande et répondu.";
     (200, json!({"said": said, "sent": sent}))
 }
 
@@ -416,6 +415,8 @@ async fn a_stop_of_bosco_never_makes_an_action_twice() {
         .unwrap();
     assert_eq!(written, r#"{"text":"Bonjour"}"#);
     drop(db);
+    let over = a.waiting().await[0]["over"].to_string();
+    assert!(over.contains("Résultat inconnu"), "{over}");
     for _ in 0..2 {
         warned(&a.answer(&ask, true, false).await, "Résultat inconnu");
         warned(
@@ -425,6 +426,18 @@ async fn a_stop_of_bosco_never_makes_an_action_twice() {
     }
     assert_eq!(a.sent().await, ["Bonjour", "Bonjour"]);
     assert_eq!(a.notes().await, ["sent"], "nothing of the unfinished press");
+    assert_eq!(a.waiting().await, Vec::<Value>::new());
+
+    // After « Envoyer », before anything left: the question still waits, and serves once.
+    let ask = a.asked("before", "call-early").await;
+    a.mood.lock().unwrap().slow = 30_000;
+    a.stop_during("slow", &of_question(&ask), json!({"send": true}))
+        .await;
+    a.mood.lock().unwrap().slow = 0;
+    assert_eq!(a.waiting().await, std::slice::from_ref(&ask));
+    assert_eq!(a.sent().await.len(), 2);
+    assert_eq!(a.answer(&ask, true, false).await, sent_and("Envoyé"));
+    assert_eq!(a.sent().await, ["Bonjour", "Bonjour", "Bonjour"]);
 
     // A new press is a new question.
     let ask = a.asked("after", "call-after").await;
@@ -529,11 +542,12 @@ async fn an_agreement_holds_only_for_what_was_read() {
     assert_eq!(said, sent_and("Envoyé").1);
     assert_eq!(a.sent().await, ["1"]);
 
-    // Two pages: each has its own question, and one answer ends its own alone.
+    // Two contents: each has its own question, and one answer ends its own alone.
     let one = a.asked("plain", "call-page-1").await;
-    let two = a.asked("plain", "call-page-2").await;
+    let (_, two) = a.ring("Autre", "plain", "call-page-2").await;
     a.answer(&one, false, false).await;
-    assert_eq!(a.waiting().await, [two]);
+    assert_eq!(a.waiting().await, std::slice::from_ref(&two["ask"]));
+    a.answer(&two["ask"], false, false).await;
 
     let ask = a.asked("quiet", "call-quiet").await;
     let had = a.notes().await;
@@ -648,7 +662,8 @@ async fn not_asking_again_covers_one_button_as_it_was() {
     assert!(a.rights().await.is_empty(), "another version");
     a.asked("plain", "call-newer").await;
 
-    let waiting = a.asked("plain", "call-waiting").await;
+    let (_, waiting) = a.ring("Autre texte", "plain", "call-waiting").await;
+    let waiting = waiting["ask"].clone();
     tick(&a, "call-tick-3").await;
     let had = a.sent().await.len();
     a.mood.lock().unwrap().about = "autrement".to_owned();
@@ -856,8 +871,7 @@ async fn bosco_says_apart_that_the_request_was_received() {
     let (_, said) = a.send("plain", "call-sent").await;
     assert_eq!(said["said"], "Envoyé");
     assert_eq!(
-        said["sent"],
-        "Bosco : la demande a été reçue par l’outil « send » du serveur maison, qui a répondu.",
+        said["sent"], "Bosco : L’outil « send » du serveur maison a reçu la demande et répondu.",
         "{said}"
     );
     let (_, said) = a.press_as("add", json!({}), "call-add").await;
@@ -901,12 +915,34 @@ async fn a_file_does_not_outlive_a_restart() {
     assert_eq!(a.answer(&ask, true, false).await, sent_and("Envoyé"));
     let ask = asked(&a, "call-scan-2").await;
     a.restart();
-    assert_eq!(a.waiting().await[0]["lost"], true);
+    let over = a.waiting().await[0]["over"].to_string();
+    assert!(over.contains("déposez-le de nouveau"), "{over}");
     let (status, said) = a.answer(&ask, true, false).await;
     assert!(
         status == 422 && said.to_string().contains("déposez-le de nouveau"),
         "{status} {said}"
     );
+    a.answer(&ask, false, false).await;
     assert_eq!(a.sent().await, ["releve.pdf"]);
+    assert_eq!(a.waiting().await, Vec::<Value>::new());
+}
+
+// Given a button that acts
+// When it is pressed again before its question is answered, as by a second click
+// Then one question waits, and one request leaves
+#[tokio::test(flavor = "multi_thread")]
+async fn a_button_pressed_again_asks_once() {
+    let a = Acting::new().await;
+    let (first, second) = tokio::join!(
+        a.asked("plain", "call-click-1"),
+        a.asked("plain", "call-click-2")
+    );
+    let third = a.asked("plain", "call-click-3").await;
+    assert_eq!(a.waiting().await, std::slice::from_ref(&third));
+    for gone in [first, second] {
+        assert_eq!(a.answer(&gone, true, false).await.0, 422);
+    }
+    assert_eq!(a.answer(&third, true, false).await, sent_and("Envoyé"));
+    assert_eq!(a.sent().await, ["Bonjour"]);
     assert_eq!(a.waiting().await, Vec::<Value>::new());
 }

@@ -84,9 +84,9 @@ export function Waiting({ ask, answered }: { ask: SendAsk; answered: (outcome: {
     <div data-section="today-send" className="flex flex-col gap-2 rounded-xl border border-warn bg-card p-4 [overflow-wrap:anywhere]">
       <p className="m-0 font-medium">{ask.extension} attend votre accord pour envoyer</p>
       <p className="m-0 text-muted-foreground">« {ask.button} » vers {ask.target}</p>
-      {ask.lost && <p className="m-0">Bosco a redémarré et n’a plus le fichier : déposez-le de nouveau sur la page de l’app.</p>}
+      {ask.over && <p className="m-0">{ask.over}</p>}
       {error && <div role="alert" className="text-destructive"><Reason text={error} /></div>}
-      <Button size="sm" variant="outline" className="self-start" onClick={() => ask.lost ? void answer(false, false).catch((e) => setError(why(e))) : setOpen(true)}>{ask.lost ? "Retirer" : "Voir la demande"}</Button>
+      <Button size="sm" variant="outline" className="self-start" onClick={() => ask.over ? void answer(false, false).catch((e) => setError(why(e))) : setOpen(true)}>{ask.over ? "Retirer" : "Voir la demande"}</Button>
       {open && <Send ask={ask} answer={answer} later={() => setOpen(false)} close={() => setOpen(false)} />}
     </div>
   )

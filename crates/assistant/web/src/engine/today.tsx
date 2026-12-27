@@ -144,7 +144,7 @@ export function EngineToday({ data, reread, onSignedOut }: { data: Data; reread:
             <span className="font-medium">{a.agent} attend votre accord</span>
             <a href={taskHref(a.task_id)} className="text-info no-underline hover:underline">Voir la demande : {a.task_title}</a>
           </p></Tile>)}
-          {sends.map((s) => <Tile key={s.id}><Waiting ask={s} answered={(outcome) => { setNotice(outcome); reread() }} /></Tile>)}
+          {sends.map((s) => <Tile key={s.id}><Waiting ask={s} answered={setNotice} /></Tile>)}
           {mine.map((t) => <Tile key={t.id}><OwnerTask task={t} onFinish={finish} /></Tile>)}
           {remindersError && <Tile><p role="status" className="m-0 text-meta text-muted-foreground">Rappels non relus ({remindersError}) : ceux déjà affichés restent, les nouveaux viendront à la prochaine lecture.</p></Tile>}
           {count === 0 && <Tile><p className="m-0 flex items-center gap-2 rounded-xl border border-dashed px-4 py-3 text-muted-foreground"><CheckCircleIcon aria-hidden className="size-4 text-ok" />Ni carte à décider, ni tâche, ni rappel pour vous. L’équipe demandera ici quand votre avis compte.</p></Tile>}

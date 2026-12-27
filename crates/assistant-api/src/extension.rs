@@ -352,9 +352,9 @@ pub struct SendAsk {
     /// His answer to the question before could not serve: nothing left.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub changed: bool,
-    /// Its press carried a file Bosco no longer holds since a restart: it can only be dropped again.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub lost: bool,
+    /// Why it can no longer be sent, in Bosco's words: what came of it, or a file no longer held.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub over: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

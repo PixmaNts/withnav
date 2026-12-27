@@ -72,7 +72,7 @@ type Read = (Map<String, Value>, Vec<Held>, Vec<String>);
 
 /// Who gives the inputs of a call, and so what may name a file in them.
 #[derive(Clone, Copy, PartialEq)]
-pub(super) enum From {
+pub(crate) enum Giver {
     /// The page: the token of a file dropped on it.
     Page,
     /// The Coordinator: the path of a file the owner attached to a conversation.
@@ -102,7 +102,7 @@ impl Extensions {
         &self,
         inputs: &[rules::Input],
         with: &Map<String, Value>,
-        from: From,
+        from: Giver,
         takes: bool,
     ) -> Result<Read, String> {
         let mut with = with.clone();
@@ -115,7 +115,7 @@ impl Extensions {
                 continue;
             };
             let file = match from {
-                From::Page => {
+                Giver::Page => {
                     let token = value.as_str().unwrap_or_default();
                     let all = self.given.lock().unwrap_or_else(PoisonError::into_inner);
                     let kept = all.iter().find(|(known, _)| known == token);
@@ -123,7 +123,7 @@ impl Extensions {
                     tokens.push(token.to_owned());
                     file
                 }
-                From::Conversation => {
+                Giver::Conversation => {
                     let path = value
                         .as_object()
                         .filter(|object| object.len() == 1)

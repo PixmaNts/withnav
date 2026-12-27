@@ -19,7 +19,7 @@ use super::{
     problem::{self, Refusal},
 };
 use crate::auth;
-use crate::extensions::{Extensions, PAGE_POLICY, Pressed};
+use crate::extensions::{Extensions, Giver, PAGE_POLICY, Pressed};
 
 /// `422 extension_refused`, its message in the owner's words.
 fn refused(message: String) -> Response {
@@ -166,7 +166,14 @@ pub(super) async fn press(
         return Err(problem::malformed().into());
     }
     let done = extensions
-        .press(&id, &press.tool, &press.with, &press.call, press.version)
+        .press(
+            &id,
+            &press.tool,
+            &press.with,
+            &press.call,
+            press.version,
+            Giver::Page,
+        )
         .await;
     Ok(came(done))
 }

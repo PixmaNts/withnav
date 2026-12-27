@@ -18,7 +18,7 @@ use withnav_harness::tools::{Tool, ToolContext, ToolResult};
 
 use super::call::Done;
 use super::check::{SHOWN, as_text, cut, page_data};
-use super::given::From;
+use super::given::Giver;
 use super::meetings::Seen;
 use super::proposal::By;
 use super::reach::{self, Door, Failed};
@@ -782,7 +782,7 @@ impl ExtensionTool {
         }
         let call = super::token();
         let pressed =
-            extensions.pressed(id, name, &with, &call, running.version, From::Conversation);
+            extensions.press(id, name, &with, &call, running.version, Giver::Conversation);
         match pressed.await? {
             Pressed::Said(text) => Ok(if text.is_empty() {
                 "Done.".to_owned()

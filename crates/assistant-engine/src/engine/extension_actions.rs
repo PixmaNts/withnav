@@ -17,15 +17,8 @@ impl Engine {
         Ok(self.store.extension_questions(self.now_ms())?)
     }
 
-    pub fn extension_question(&self, id: &str) -> Result<Option<KeptQuestion>, EngineError> {
-        Ok(self.store.extension_question(id.to_owned())?)
-    }
-
-    pub async fn settle_extension_question(&self, id: &str) -> Result<bool, EngineError> {
-        Ok(self
-            .store
-            .settle_extension_question(id.to_owned(), self.now_ms())
-            .await?)
+    pub async fn settle_extension_question(&self, id: &str) -> Result<(), EngineError> {
+        Ok(self.store.settle_extension_question(id.to_owned()).await?)
     }
 
     pub fn extension_action(

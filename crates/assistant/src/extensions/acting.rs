@@ -124,7 +124,7 @@ impl Record {
             request,
             fields,
             changed,
-            lost: false,
+            over: None,
         }
     }
 }
@@ -219,10 +219,19 @@ impl Act {
     }
 
     /// Records what came of the request that left; `None` when it never did.
-    pub(super) fn came(&self, runtime: &Handle, state: Option<ActionState>, status: Option<u16>) {
+    pub(super) fn came(
+        &mut self,
+        runtime: &Handle,
+        state: Option<ActionState>,
+        status: Option<u16>,
+    ) {
         let Some(action) = self.sent.clone() else {
             return;
         };
+        // It never left: the record goes, and the press has sent nothing.
+        if state.is_none() {
+            self.sent = None;
+        }
         let done = self.engine.end_extension_action(action, state, status);
         // Left as it was written, it reads as unknown, which sends nothing again.
         if let Err(error) = runtime.block_on(done) {
@@ -252,11 +261,6 @@ fn capital(words: &str) -> String {
 /// status says: a 202 is « accepted », not « done ».
 pub(super) fn outcome(made: &ActionMade) -> String {
     let target = target_words(&made.target);
-    let unknown = |why: String| {
-        format!(
-            "Résultat inconnu : {why}. Bosco ne la renverra pas : vérifiez là-bas avant d’appuyer de nouveau."
-        )
-    };
     match made.state {
         ActionState::Done => {
             let status = made
@@ -268,12 +272,19 @@ pub(super) fn outcome(made: &ActionMade) -> String {
             "{} a reçu la demande et répondu par une erreur : vérifiez là-bas ce qui a été fait. Bosco ne la renverra pas.",
             capital(&target)
         ),
-        ActionState::Unknown => unknown(format!(
-            "une demande à {target} est partie ou allait partir, et Bosco n’a pas de réponse ; elle a peut-être été faite"
-        )),
-        ActionState::Moved => unknown(format!(
-            "{target} a répondu par une redirection et Bosco ne la suit pas"
-        )),
+        ActionState::Unknown => {
+            let why = match made.status {
+                Some(status) => format!(
+                    "{target} a répondu par une redirection ({status}) et Bosco ne la suit pas"
+                ),
+                None => format!(
+                    "une demande à {target} est partie ou allait partir, et Bosco n’a pas de réponse ; elle a peut-être été faite"
+                ),
+            };
+            format!(
+                "Résultat inconnu : {why}. Bosco ne la renverra pas : vérifiez là-bas avant d’appuyer de nouveau."
+            )
+        }
     }
 }
 
@@ -286,20 +297,6 @@ pub(super) fn warning(made: &ActionMade, kept: bool) -> String {
     }
     format!(
         "{said} Les données de l’extension n’ont peut-être pas été mises à jour : ne recommencez pas sans vérifier."
-    )
-}
-
-/// Bosco's own sentence beside the answer of a button whose request was received.
-pub(super) fn note(made: &ActionMade) -> String {
-    if made.state == ActionState::Moved {
-        return format!("Bosco : {}", outcome(made));
-    }
-    let status = made
-        .status
-        .map_or_else(String::new, |status| format!(" par un succès ({status})"));
-    format!(
-        "Bosco : la demande a été reçue par {}, qui a répondu{status}.",
-        target_words(&made.target)
     )
 }
 

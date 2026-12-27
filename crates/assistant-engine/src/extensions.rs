@@ -86,9 +86,12 @@ pub struct KnownExtension {
 pub struct KeptQuestion {
     pub id: String,
     pub extension: String,
-    /// The name of the press that asks.
+    /// The name of the press that asks, and the digest of what was pressed.
     pub call: String,
+    pub what: String,
     pub press: String,
+    /// Not yet settled.
+    pub waits: bool,
 }
 
 /// One action of a press, about to leave.
@@ -130,8 +133,6 @@ pub enum ActionState {
     Done,
     /// The other side answered that it failed, after receiving it.
     Error,
-    /// It answered by sending elsewhere, which is not followed: nothing says it was done.
-    Moved,
 }
 
 /// What a press is known to have sent.

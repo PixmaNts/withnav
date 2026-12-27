@@ -573,7 +573,7 @@ impl World for Real {
             }
         });
         let answer = answer.map_err(|why| (Raise::Permission, why))?;
-        if !read_only && let Some(act) = &self.act {
+        if !read_only && let Some(act) = &mut self.act {
             act.came(&self.runtime, acting::of_tool(&answer), None);
         }
         // Its error says what it read as well as its answer does.

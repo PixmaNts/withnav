@@ -162,9 +162,13 @@ stateDiagram-v2
 
 A row left at `sent` reads as `Unknown` and is never sent again.
 
-The question asked before it leaves (`extension_question`) waits until it is answered, ignored or
-24 h old; a new version, a removal or a restored home withdraws it. A press that carried a file that
-is no text cannot be replayed after a restart: the owner is asked to drop the file again.
+A redirection stays `sent`, with its status.
+
+The question asked before it leaves (`extension_question`) waits until the owner ignores it, what
+came of his « yes » is known, or it is 24 h old: a run that sent nothing and failed leaves it
+waiting. One question per button and content: pressed again, it replaces the one before. A new
+version, a removal or a restored home withdraws it. A press that carried a file that is no text
+cannot be replayed after a restart: the owner is asked to drop the file again.
 
 ## Update — `Step` in `assistant/src/update/status.rs`, `apply.rs`
 

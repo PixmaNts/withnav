@@ -387,7 +387,7 @@ async fn a_request_is_read_before_it_leaves_and_leaves_once() {
     assert_eq!(
         done["sent"],
         format!(
-            "Bosco : la demande a été reçue par l’adresse POST {}/items/7/close, qui a répondu par un succès (200).",
+            "Bosco : L’adresse POST {}/items/7/close a reçu la demande et répondu par un succès (200).",
             s.base
         )
     );
@@ -432,8 +432,7 @@ async fn a_request_is_read_before_it_leaves_and_leaves_once() {
     assert_eq!(s.received().await.len(), 3);
 }
 
-// Given an address that sends elsewhere, one that answers an error, one that never answers and one
-//   nobody listens on
+// Given an address that sends elsewhere, one that answers an error and one that never answers
 // When each is sent to, then pressed again
 // Then no redirect is followed, and what Bosco says of each is true
 #[tokio::test(flavor = "multi_thread")]
@@ -445,10 +444,15 @@ async fn what_came_of_a_request_is_said_as_it_is() {
             && done["said"].as_str().unwrap().contains("/elsewhere"),
         "{done}"
     );
+    let sent = done["sent"].as_str().unwrap();
     assert!(
-        done["sent"].as_str().unwrap().contains("redirection")
-            && done["sent"].as_str().unwrap().contains("ne la suit pas"),
+        sent.starts_with("Bosco : Résultat inconnu") && sent.contains("une redirection (302)"),
         "{done}"
+    );
+    assert_eq!(
+        s.press("/moved", "POST", "none", "call-moved").await,
+        done,
+        "known after the fact"
     );
     let paths: Vec<String> = s.received().await.into_iter().map(|r| r.1).collect();
     assert_eq!(paths, ["/moved"]);
@@ -486,19 +490,43 @@ async fn what_came_of_a_request_is_said_as_it_is() {
         Vec::<Value>::new(),
         "no answer, no standing word"
     );
+}
 
+// Given an address nobody listens on, then one that does
+// When the owner agrees to send, then agrees again
+// Then the question waits, no standing word is kept until it answered, and one request leaves
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_is_down_leaves_the_question_waiting() {
+    let s = Sending::new().await;
     let never = format!("{}/never", s.dead);
-    let done = s.send(&never, "POST", "none", "call-dead", true).await;
-    assert!(
-        done["said"].as_str().unwrap().contains("nothing was sent"),
-        "{done}"
+    let ask = s.asked(&never, "POST", "none", "call-dead").await;
+    let url = format!(
+        "/api/v1/extension-questions/{}",
+        ask["id"].as_str().unwrap()
     );
+    let body = json!({"send": true, "never": true}).to_string();
+    let (status, said) = s.talk.bosco.post(&url, body.clone()).await;
     assert!(
-        done.get("sent").is_none() && done.get("warn").is_none(),
-        "{done}"
+        status == 422 && said.to_string().contains("Rien n’a été envoyé"),
+        "{status} {said}"
     );
     assert_eq!(s.rights().await, Vec::<Value>::new());
-    s.asked(&never, "POST", "none", "call-dead-2").await;
+    let waiting = s.talk.bosco.get("/api/v1/extension-questions").await;
+    assert_eq!(waiting["items"], json!([ask]));
+
+    let address = s.dead.strip_prefix("http://").unwrap();
+    let listener = std::net::TcpListener::bind(address).unwrap();
+    let back = MockServer::builder().listener(listener).start().await;
+    Mock::given(wiremock::matchers::any())
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&back)
+        .await;
+    for _ in 0..2 {
+        let (status, said) = s.talk.bosco.post(&url, body.clone()).await;
+        assert!(status == 200 && said["sent"].is_string(), "{status} {said}");
+    }
+    assert_eq!(back.received_requests().await.unwrap().len(), 1);
+    assert_eq!(s.rights().await.len(), 1);
 }
 
 // Given a press that was given a file, a body too large, and a rendez-vous of the same program
@@ -701,7 +729,7 @@ async fn what_bosco_says_of_an_address_claims_no_more_than_it_answered() {
     assert_eq!(
         done["sent"],
         format!(
-            "Bosco : la demande a été reçue par l’adresse POST {base}/accepted, qui a répondu par un succès (202)."
+            "Bosco : L’adresse POST {base}/accepted a reçu la demande et répondu par un succès (202)."
         ),
     );
     let shown = s

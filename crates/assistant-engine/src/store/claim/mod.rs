@@ -38,15 +38,12 @@ pub(crate) trait Limits: Send + Sync {
     }
 }
 
-// A queued run of a workflow with a pause control row is not started while the workflow is
-// paused, nor while its persona is paused or missing, whatever source started it: a paused
-// workflow keeps its new events as queued pinned runs, so this barrier is what keeps them from
-// starting. A paused persona keeps every queued run of its workflows the same way, row or not:
-// it goes on from where it stands at the resume, its allowance untouched since only a step's own
-// time is taken from it. A run asked to stop is claimed whatever holds its workflow, and ahead of
-// its turn: the claim only ends it, and nothing else would. Claims already taken, their renewal
-// and expired-claim recovery are not affected.
-const CANDIDATES: &str = "SELECT r.id, r.workflow_id, r.claim_generation, r.remaining_allowance_ms, w.mode,
+// A paused workflow or persona keeps every queued run, whatever started it: it goes on from where
+// it stands at the resume, its allowance untouched since only a step's own time is taken from it.
+// A run asked to stop is claimed whatever holds its workflow, and ahead of its turn: the claim only
+// ends it, and nothing else would. Claims already taken, their renewal and expired-claim recovery
+// are not affected.
+const CANDIDATES: &str = concat!("SELECT r.id, r.workflow_id, r.claim_generation, r.remaining_allowance_ms, w.mode,
     (SELECT count(*) FROM run busy WHERE busy.workflow_id=r.workflow_id
      AND busy.id<>r.id AND busy.state='running'),
     EXISTS(SELECT 1 FROM run prior WHERE prior.workflow_id=r.workflow_id AND prior.id<>r.id
@@ -57,12 +54,11 @@ const CANDIDATES: &str = "SELECT r.id, r.workflow_id, r.claim_generation, r.rema
     e.source_id, r.cancel_requested<>0
     FROM run r JOIN workflow w ON w.id=r.workflow_id LEFT JOIN event e ON e.admission_id=r.event_admission_id
     WHERE r.state='queued' AND r.claim_owner IS NULL
-    AND (r.cancel_requested<>0 OR (w.state<>'invalid'
-    AND NOT EXISTS(SELECT 1 FROM persona p WHERE p.id=w.persona_id AND p.state='paused')
-    AND NOT EXISTS(SELECT 1 FROM workflow_pause_control c
-      WHERE c.workflow_id=r.workflow_id AND (c.paused=1 OR (w.persona_id IS NOT NULL AND
-         NOT EXISTS(SELECT 1 FROM persona p WHERE p.id=w.persona_id AND p.state='enabled'))))))
-    ORDER BY r.admission_sequence, r.id";
+    AND (r.cancel_requested<>0 OR (w.state<>'invalid' AND ",
+    sql_not_paused!(),
+    "))
+    ORDER BY r.admission_sequence, r.id"
+);
 
 impl Store {
     /// Discover expired claims in bounded batches; reclaim rechecks under the writer lock.

@@ -41,7 +41,7 @@ text, readable with `sqlite3`; the fields that are searched are columns.
 
 | Subject | Tables |
 | --- | --- |
-| Definitions | `definition_version`, `definition_change`, `subscription`, `workflow`, `workflow_pause_control` |
+| Definitions | `definition_version`, `definition_change`, `subscription`, `workflow` |
 | Rights | `grant_right`, `persona` (enabled or paused only: a persona's definition is a file) |
 | Events | `source`, `event`, `event_conflict` |
 | Runs | `run`, `node_result`, `output`, `run_schedule`, `seen_key` |
@@ -81,5 +81,5 @@ holds a run's content must be added there. A shorter duration for one workflow i
 
 ## 7. Disk space
 
-A full disk surfaces as the SQLite error of the write that met it, and nothing is half written. The host
-names the disk in that case (`crates/assistant/src/disk.rs`).
+A full disk surfaces as the SQLite error of the write that met it, and nothing is half written.
+

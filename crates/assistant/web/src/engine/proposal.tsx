@@ -7,6 +7,7 @@ import { Markdown } from "../lib/markdown"
 import type { AcpDeclared } from "./admin/acp-api"
 import { AgentForm, LIMITS, REASONS } from "./admin/acp-form"
 import { EngineError, answerProposal, getProposal, probe, reasonOf, type NewMission, type ProposalView } from "./api"
+import { McpConnect, type McpPicked } from "./mcp-connect"
 import { MissionForm, refreshMissions } from "./missions"
 import { usePersonaIds } from "./persona-names"
 import type { Outcome } from "./cards"
@@ -33,6 +34,8 @@ export function Proposal({ id, away = false, pending, onAnswered }: { id: string
   const [notice, setNotice] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [correcting, setCorrecting] = useState(false)
+  // What the owner chose of an MCP server, which only a try of it gives.
+  const [picked, setPicked] = useState<McpPicked | null>(null)
   const read = useCallback(async () => {
     try {
       const next = await getProposal(id)
@@ -87,10 +90,11 @@ export function Proposal({ id, away = false, pending, onAnswered }: { id: string
       {view.state === "open" ? (
         <>
           <p className="m-0 text-meta text-muted-foreground">Rien n’est enregistré tant que vous n’avez pas accepté ; un message dans la conversation ne vaut pas accord.</p>
+          {view.kind === "mcp_server" && <McpConnect view={view} reread={read} pick={setPicked} />}
           {correcting && <Correction view={view} answer={(edited) => answer(view.choices[0].id, edited)} />}
           <div className="flex flex-wrap gap-2">
-            {!correcting && view.choices.map((c) => <Button key={c.id} data-action={`proposal-${c.id}`} disabled={busy || !!view.blocked} onClick={() => void answer(c.id)}><CheckIcon aria-hidden />{c.label}</Button>)}
-            {!!view.edit && <Button variant="outline" data-action="proposal-correct" aria-expanded={correcting} disabled={busy} onClick={() => setCorrecting(!correcting)}>{correcting ? "Ne pas corriger" : "Corriger"}</Button>}
+            {!correcting && view.choices.map((c) => <Button key={c.id} data-action={`proposal-${c.id}`} disabled={busy || !!view.blocked || (view.kind === "mcp_server" && !picked)} onClick={() => void answer(c.id, picked ?? undefined)}><CheckIcon aria-hidden />{c.label}</Button>)}
+            {!!view.edit && view.kind !== "mcp_server" && <Button variant="outline" data-action="proposal-correct" aria-expanded={correcting} disabled={busy} onClick={() => setCorrecting(!correcting)}>{correcting ? "Ne pas corriger" : "Corriger"}</Button>}
             <Button variant="outline" data-action="proposal-refuse" disabled={busy} onClick={() => void answer("refuse")}>Écarter</Button>
           </div>
         </>

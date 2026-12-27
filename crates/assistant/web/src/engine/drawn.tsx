@@ -10,6 +10,7 @@ import { KeepSheet, type Wishes } from "./keep-sheet"
 import { typo } from "../display/values"
 import { useKept } from "./kept"
 import { Proposal } from "./proposal"
+import { SecretRequest, type SecretAsked } from "./secret-request"
 import { pageHref } from "./pages"
 import { nameOf } from "./persona"
 
@@ -50,16 +51,30 @@ export function proposedIn(view: SessionView): { call: string; id: string }[] {
   })
 }
 
+/** The secrets a conversation's turns asked for. `request_secret` runs no tool: its question stands for the call. */
+export function secretsIn(view: SessionView): SecretAsked[] {
+  return view.items.flatMap((item) => item.kind !== "turn" ? [] : item.parts.flatMap((part) => part.type === "question" && part.secret && part.questionCallId
+    ? [{ call: part.questionCallId, name: part.secret.name, label: part.secret.label, reason: part.secret.reason,
+      state: part.secretNote?.outcome ?? (part.ignored ? "ignored" as const : "waiting" as const) }]
+    : []))
+}
+
 /**
  * `view` for nav's transcript, in which the row of each call shown here names the call instead of its arguments: a row
  * carries the first text of its arguments as its title, and nothing else in it tells one call from another.
  */
 export function placed(view: SessionView): SessionView {
+  const secrets = secretsIn(view)
   const shown = [...drawnIn(view), ...preparedIn(view), ...proposedIn(view)]
-  if (!shown.length) return view
+  if (!shown.length && !secrets.length) return view
   const tools = { ...view.tools }
   for (const { call } of shown) tools[call] = { ...tools[call], args: { call } }
-  return { ...view, tools }
+  // nav's own card for a secret asks how long and for whom, which Bosco's vault has no use for: a row stands there.
+  for (const { call, state } of secrets) tools[call] = { id: call, name: "request_secret", args: { call }, status: state === "waiting" ? "running" : state === "stored" ? "ok" : "denied" }
+  const items = !secrets.length ? view.items : view.items.map((item) => item.kind !== "turn" ? item : {
+    ...item, parts: item.parts.map((part) => part.type === "question" && part.secret && part.questionCallId ? { type: "tools" as const, calls: [part.questionCallId] } : part),
+  })
+  return { ...view, tools, items }
 }
 
 const slotOf = (call: string) => `drawn-${call}`
@@ -70,9 +85,9 @@ const slotOf = (call: string) => `drawn-${call}`
  * with this page's own styles.
  */
 export function Drawings({ view, host, persona, conversation, pending }: { view: SessionView; host: RefObject<HTMLDivElement | null>; persona: string; conversation: string; pending?: string }) {
-  const drawn = drawnIn(view), prepared = preparedIn(view), proposed = proposedIn(view)
+  const drawn = drawnIn(view), prepared = preparedIn(view), proposed = proposedIn(view), secrets = secretsIn(view)
   const wanted = useRef(new Set<string>())
-  wanted.current = new Set([...drawn, ...prepared, ...proposed].map((d) => d.call))
+  wanted.current = new Set([...drawn, ...prepared, ...proposed, ...secrets].map((d) => d.call))
   const any = wanted.current.size > 0
   useLayoutEffect(() => {
     const element = host.current
@@ -134,6 +149,9 @@ export function Drawings({ view, host, persona, conversation, pending }: { view:
       })}
       {proposed.map(({ call, id }) => (
         <div key={call} slot={slotOf(call)} className="my-1 min-w-0 text-body text-foreground"><Proposal id={id} pending={pending} /></div>
+      ))}
+      {secrets.map((asked) => (
+        <div key={asked.call} slot={slotOf(asked.call)} className="my-1 min-w-0 text-body text-foreground"><SecretRequest persona={persona} conversation={conversation} asked={asked} /></div>
       ))}
       {/* Not among the host's children, which show only where the thread has a slot for them. */}
       {keeping && createPortal(<KeepSheet key={`${conversation}:${keeping.call}`} source={{ persona, conversation, call: keeping.call }} wishes={keeping.wishes} onClose={() => setKeeping(null)} />, document.body)}

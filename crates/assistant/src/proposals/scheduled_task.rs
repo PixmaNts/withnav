@@ -64,11 +64,7 @@ pub(crate) fn prepare(host: &Arc<HostCore>, mut args: Value) -> Result<Prepared,
     mission.persona = checked.persona;
     mission.goal = checked.goal;
     mission.title = Some(checked.title.clone());
-    let live = host.live.current();
-    let name = live
-        .persona(&mission.persona)
-        .and_then(|persona| live.definition(persona)?.name.clone())
-        .unwrap_or_else(|| mission.persona.clone());
+    let name = host.live.current().shown_name(&mission.persona);
     let sheet = Sheet {
         lines: vec![
             Line::new("Persona", name.clone()),

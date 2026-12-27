@@ -225,6 +225,20 @@ export async function stopWebhook(generation: number): Promise<void> {
     throw error
   }
 }
+/** A workflow's pause: what the gesture offered now does, and the missed due times a resume catches up. */
+export type WorkflowPauseState = { paused: boolean; sentences: string[]; catch_up: string[] }
+
+const workflowPause = (v: unknown): WorkflowPauseState | null =>
+  isObject(v) && typeof v.paused === "boolean" ? { paused: v.paused, sentences: strings(v.sentences), catch_up: strings(v.catch_up) } : null
+
+export async function getWorkflowPause(id: string): Promise<WorkflowPauseState> {
+  const read = workflowPause(await getOne(`/api/v1/workflows/${encodeURIComponent(id)}/pause`))
+  if (!read) throw new EngineError(200, "réponse illisible")
+  return read
+}
+export const setWorkflowPaused = (id: string, paused: boolean) =>
+  ownerPost(`/api/v1/workflows/${encodeURIComponent(id)}/${paused ? "pause" : "resume"}`, undefined, workflowPause)
+
 /** What retiring a workflow, or bringing a retired one back, would act on; `refusal` is the code it would get now. */
 export type WorkflowRetirement = { state: string; active_version: number | null; sentences: string[]; refusal: string | null; reason?: string | null }
 
@@ -357,14 +371,11 @@ export class EngineError extends Error {
   }
 }
 
-/** What a full disk means, where a sentence of the page takes a reason. */
-export const DISK_FULL_FR = "le disque de Bosco est plein ; libérez de la place, puis réessayez"
-
 /** Why a request failed, as the page's sentences take it: the refusal's code, or the few words that say it better. */
 const UNREAD_FR = "la conversation n’a pas pu être lue, réessayez dans un instant"
 
 export const reasonOf = (e: unknown): string =>
-  e instanceof EngineError ? (e.code === "disk_full" ? DISK_FULL_FR : e.code === "conversation_unread" ? UNREAD_FR : e.code ?? e.message) : String(e)
+  e instanceof EngineError ? (e.code === "conversation_unread" ? UNREAD_FR : e.code ?? e.message) : String(e)
 
 const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v)
 const objectValue = (v: unknown): Record<string, unknown> | undefined => isObject(v) ? v : undefined
@@ -418,7 +429,7 @@ async function askSession(signal: AbortSignal): Promise<Backend> {
     return { kind: "unreachable", reason: `réponse de session illisible (HTTP ${response.status})` }
   }
   const code = await problemCode(response)
-  return { kind: "unreachable", reason: code === "disk_full" ? DISK_FULL_FR : code ?? `HTTP ${response.status}` }
+  return { kind: "unreachable", reason: code ?? `HTTP ${response.status}` }
 }
 
 /** Notices a server started again with authentication turned off or on while this page stays open. Never throws. */
@@ -666,7 +677,7 @@ export async function answerCard(card: EngineCard, choice: CardChoice): Promise<
 
 /** What Bosco prepared and the owner settles. */
 export type ProposalItem = {
-  id: string; kind: "persona" | "scheduled_task" | "setting" | "outside_agent"; target: string | null; state: "open" | "accepted" | "refused" | "replaced"
+  id: string; kind: "persona" | "scheduled_task" | "setting" | "outside_agent" | "mcp_server"; target: string | null; state: "open" | "accepted" | "refused" | "replaced"
   summary: string; persona: string | null; conversation: string | null
 }
 /** One as it is now. `shown` names this version: an answer is given on it. */
@@ -686,12 +697,20 @@ export async function getProposal(id: string): Promise<ProposalView | null> {
   return (await getOne(`/api/v1/proposals/${encodeURIComponent(id)}`)) as ProposalView | null
 }
 
-/** Answers the version `shown`: a choice of the proposal or `refuse`, with what was corrected. A refusal carries the server's reason in `told`. */
-export async function answerProposal(id: string, shown: string, choice: string, edited?: unknown): Promise<void> {
+/** Answers the version `shown`: a choice of the proposal or `refuse`, with what was corrected. */
+export const answerProposal = (id: string, shown: string, choice: string, edited?: unknown): Promise<void> =>
+  writeProposal("POST", `${encodeURIComponent(id)}/answer`, { shown, choice, edited })
+
+/** Sends a proposal's token to the vault; the proposal keeps its name. */
+export const storeProposalSecret = (id: string, value: string): Promise<void> =>
+  writeProposal("PUT", `${encodeURIComponent(id)}/secret`, { value })
+
+/** A refusal carries the server's reason in `told`. */
+async function writeProposal(method: "POST" | "PUT", path: string, sent: object): Promise<void> {
   let response: Response
   try {
-    response = await fetch(`/api/v1/proposals/${encodeURIComponent(id)}/answer`, { method: "POST", credentials: "same-origin",
-      headers: { "content-type": "application/json", "x-assistant-request": "1" }, body: JSON.stringify({ shown, choice, edited }) })
+    response = await fetch(`/api/v1/proposals/${path}`, { method, credentials: "same-origin",
+      headers: { "content-type": "application/json", "x-assistant-request": "1" }, body: JSON.stringify(sent) })
   } catch { throw new EngineError(null, null) }
   if (response.ok) return
   const body: unknown = await response.json().catch(() => null)
@@ -1829,7 +1848,7 @@ const personaPath = (persona: string) => `/api/v1/personas/${encodeURIComponent(
 
 /** A folder deleting a persona erases, counted without following its links. */
 export type PersonaFolder = { path: string; files: number; bytes: number; links: number }
-/** Something left in place, and why (`code`, as in persona_erase.rs). */
+/** Something left in place, and why (`code`, as in persona_lifecycle.rs). */
 export type KeptFolder = { path: string; code: string; detail: string }
 /** What prevents a deletion now, with the tasks, workflows, missions or topics concerned. */
 export type DeletionBlocker = { code: string; message: string; items: { id: string; title: string }[] }
@@ -1837,11 +1856,8 @@ export type DeletionBlocker = { code: string; message: string; items: { id: stri
 export type PersonaDeletion = {
   persona: string; builtin: boolean; conversations: number; folder: PersonaFolder | null; kept: KeptFolder[]; open_tasks: number; blockers: DeletionBlocker[]
 }
-/**
- * A persona the running host does not reflect yet, a deletion that failed, was not confirmed in this home (`unmatched`)
- * or left something in place, or a built-in one that can be restored.
- */
-export type PersonaChange = { persona: string; builtin: boolean; state: "created" | "erasing" | "failed" | "unmatched" | "kept" | "deleted" | (string & {}); kept: KeptFolder[]; error?: string }
+/** A persona the running host does not reflect yet, a deletion that is not finished, or a built-in one that can be restored. */
+export type PersonaChange = { persona: string; builtin: boolean; state: "created" | "erasing" | "failed" | "deleted" | "available" | (string & {}); error?: string }
 
 const keptOf = (v: unknown): KeptFolder[] => objects(v).map((k) => ({ path: str(k.path) ?? "", code: str(k.code) ?? "", detail: str(k.detail) ?? "" }))
 
@@ -1868,15 +1884,13 @@ export async function personaDeletion(persona: string): Promise<PersonaDeletion>
 /** Deletes `persona`: `confirm` is its id as typed, `folder` the folder shown as erased. */
 export const deletePersona = (persona: string, confirm: string, folder: string | null) =>
   ownerPost(`${personaPath(persona)}/deletion`, { confirm, folder }, (v) => (isObject(v) && (v.state === "deleted" || v.state === "failed") ? { tasks: num(v.tasks) ?? 0 } : null))
-/** Keeps a persona whose deletion was not confirmed in this home, or marks a finished deletion's report as read. */
-export const dismissDeletion = (persona: string) => ownerPost(`${personaPath(persona)}/deletion`, undefined, (v) => (isObject(v) ? true : null), "DELETE")
 /** A deleted built-in persona is served again, with its default definition. */
 export const restorePersona = (persona: string) => ownerPost(`${personaPath(persona)}/restore`, undefined, (v) => (isObject(v) ? true : null))
-/** The deletions that failed or left something, and the built-in personas that can be restored; none from an older host. */
+/** The deletions that are not finished, and the built-in personas that can be restored. */
 export async function personaChanges(): Promise<PersonaChange[]> {
   const body = await getOne("/api/v1/persona-changes")
   return objects(body?.changes).flatMap((c) => typeof c.persona === "string" && typeof c.state === "string"
-    ? [{ persona: c.persona, builtin: c.builtin === true, state: c.state, kept: keptOf(c.kept), error: str(c.error) }] : [])
+    ? [{ persona: c.persona, builtin: c.builtin === true, state: c.state, error: str(c.error) }] : [])
 }
 
 /** Sets a reminder for the owner; 201 with it, 422 `invalid` with each refused field. */

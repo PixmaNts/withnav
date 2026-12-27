@@ -64,8 +64,8 @@ async fn schedule_defers_for_pause_but_still_honors_cancel() {
         let run = start(&engine, &workflow(json!({"in_minutes":1}))).await;
         let (pause, resume) = if field == "workflow" {
             (
-                "INSERT INTO workflow_pause_control(workflow_id,paused) VALUES ('delay',1) ON CONFLICT(workflow_id) DO UPDATE SET paused=1",
-                "UPDATE workflow_pause_control SET paused=0 WHERE workflow_id='delay'",
+                "UPDATE workflow SET paused=1 WHERE id='delay'",
+                "UPDATE workflow SET paused=0 WHERE id='delay'",
             )
         } else {
             (

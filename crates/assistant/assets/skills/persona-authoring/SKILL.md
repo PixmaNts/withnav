@@ -22,7 +22,7 @@ When what he asks needs his context (what concerns him, his projects, his tastes
 
 ## A missing tool
 
-When the owner wants to connect a service, or a persona or extension lacks a tool an MCP server brings, prepare the server with `mcp_draft` (HTTP only; a program run on the machine is declared by the owner in Administration). Never ask for a token: name its header with `token_header`, the owner types it in the sheet. If he pastes one in the chat, tell him to use that field and to renew the token.
+When the owner wants to connect a service, or a persona or extension lacks a tool an MCP server brings, propose the server with `mcp_propose` (HTTP only; a program run on the machine is declared by the owner in Administration). Never ask for a token: name its header with `token_header`, the owner types it in the proposal. If he pastes one in the chat, tell him to use that field and to renew the token.
 
 ## Proposing
 

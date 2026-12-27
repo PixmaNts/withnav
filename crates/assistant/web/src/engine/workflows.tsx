@@ -75,10 +75,6 @@ export function EngineWorkflows({ onSignedOut, cards }: { onSignedOut: () => voi
   const [sources, readSources] = useRead(listSources, onSignedOut)
   const all = load.status === "ready" ? load.data : []
   const selected = id || (all.find((w) => w.state === "enabled") ?? all.find((w) => w.state !== "disabled") ?? all[0])?.id
-  // Bumped once the owner's stop of the source has answered, whatever the status re-read then says (it may fail): the
-  // pause panel reads its own preview again rather than keep showing the source as it was. No polling.
-  const [sourceTurn, setSourceTurn] = useState(0)
-  const sourceKey = String(sourceTurn)
   const container = useRef<HTMLDivElement>(null)
   const [wide, setWide] = useState(true)
   useLayoutEffect(() => {
@@ -95,15 +91,15 @@ export function EngineWorkflows({ onSignedOut, cards }: { onSignedOut: () => voi
     <div className="wf-shell" data-screen="workflows">
       <div ref={container} className="wf-layout">
         <div className="wf-rail">
-          <WebhookSourceStatus load={webhook} retry={() => void readWebhook()} onSignedOut={onSignedOut} onStopAnswered={() => setSourceTurn((n) => n + 1)} />
-          <HttpSources load={sources} retry={() => void readSources()} onSignedOut={onSignedOut} onStopAnswered={() => setSourceTurn((n) => n + 1)} />
+          <WebhookSourceStatus load={webhook} retry={() => void readWebhook()} onSignedOut={onSignedOut} />
+          <HttpSources load={sources} retry={() => void readSources()} onSignedOut={onSignedOut} />
           {wide ? <WorkflowList load={load} retry={retry} cards={cards} selected={selected} /> : <details className="wf-roster-narrow" open={!selected}>
             <summary>Workflows{all.length > 0 && <span className="ml-2 num text-muted-foreground">{all.length}</span>}</summary>
             <WorkflowList load={load} retry={retry} cards={cards} selected={selected} onNavigate={(e) => { e.currentTarget.closest("details")?.removeAttribute("open") }} />
           </details>}
         </div>
-        {selected ? <WorkflowPage key={selected} id={selected} wide={wide} onSignedOut={onSignedOut} sourceKey={sourceKey}
-          onChanged={() => { void retry(true); void readWebhook(true); setSourceTurn((n) => n + 1) }} /> : (
+        {selected ? <WorkflowPage key={selected} id={selected} wide={wide} onSignedOut={onSignedOut}
+          onChanged={() => { void retry(true); void readWebhook(true) }} /> : (
           <section className="wf-empty">
             <h1 className="font-heading text-title font-semibold">Workflows</h1>
             {load.status === "loading" ? <Loading rows={2} label="Lecture des workflows" />
@@ -130,18 +126,18 @@ const WEBHOOK_STATE: Record<string, string> = {
 }
 
 /** `retry` reads the status afresh, not quietly: after a stop answers, the old status is void until the new one arrives. */
-function WebhookSourceStatus({ load, retry, onSignedOut, onStopAnswered }: { load: Load<WebhookStatus>; retry: () => void; onSignedOut: () => void; onStopAnswered: () => void }) {
+function WebhookSourceStatus({ load, retry, onSignedOut, }: { load: Load<WebhookStatus>; retry: () => void; onSignedOut: () => void }) {
   const [busy, setBusy] = useState(false)
   const [note, setNote] = useState("")
   const source = load.status === "ready" ? load.data.webhook : undefined
   const stop = async () => {
     if (!source || !window.confirm("Arrêter cette source webhook ? Les exécutions déjà admises pourront se terminer.")) return
     setBusy(true); setNote("")
-    try { await stopWebhook(source.generation); setNote("Source arrêtée."); retry(); onStopAnswered() }
+    try { await stopWebhook(source.generation); setNote("Source arrêtée."); retry() }
     catch (error) {
       if (error instanceof EngineError && error.status === 401) { onSignedOut(); return }
       setNote(`Arrêt non confirmé : ${describe(error)}. Relisez le statut avant de réessayer.`)
-      retry(); onStopAnswered()
+      retry()
     } finally { setBusy(false) }
   }
   return <section data-section="webhook-source" aria-label="Source webhook" className="mx-2 mb-3 flex flex-col gap-2 rounded-xl border bg-card p-3">
@@ -175,13 +171,13 @@ function sourceHealth(source: EngineSource) {
 }
 
 /** The approved HTTP input sources: state, health with its time and reason, and the owner's stop. */
-function HttpSources({ load, retry, onSignedOut, onStopAnswered }: { load: Load<EngineSource[]>; retry: () => void; onSignedOut: () => void; onStopAnswered: () => void }) {
+function HttpSources({ load, retry, onSignedOut, }: { load: Load<EngineSource[]>; retry: () => void; onSignedOut: () => void }) {
   const [busy, setBusy] = useState<string | null>(null)
   const [note, setNote] = useState("")
   const stop = async (source: EngineSource) => {
     if (!window.confirm(`Arrêter la source ${source.id} ? Les occurrences à venir ne seront plus interrogées. Les exécutions déjà admises peuvent se terminer.`)) return
     setBusy(source.id); setNote("")
-    try { await stopSource(source.id, source.generation); setNote(`Source ${source.id} arrêtée.`); retry(); onStopAnswered() }
+    try { await stopSource(source.id, source.generation); setNote(`Source ${source.id} arrêtée.`); retry() }
     catch (error) {
       if (error instanceof EngineError && error.status === 401) { onSignedOut(); return }
       if (error instanceof EngineError && error.code === "generation_changed") {
@@ -189,7 +185,7 @@ function HttpSources({ load, retry, onSignedOut, onStopAnswered }: { load: Load<
       } else {
         setNote(`Arrêt non confirmé : ${describe(error)}. Liste relue avant de réessayer.`)
       }
-      retry(); onStopAnswered()
+      retry()
     } finally { setBusy(null) }
   }
   return <section data-section="http-sources" aria-label="Sources HTTP" className="mx-2 mb-3 flex flex-col gap-2 rounded-xl border bg-card p-3">
@@ -361,7 +357,7 @@ export function clipSeenKey(key: string): string {
   return characters.length <= 80 ? key : `${characters.slice(0, 80).join("")}…`
 }
 
-function WorkflowPage({ id, wide, onSignedOut, sourceKey, onChanged }: { id: string; wide: boolean; onSignedOut: () => void; sourceKey?: string; onChanged: () => void }) {
+function WorkflowPage({ id, wide, onSignedOut, onChanged }: { id: string; wide: boolean; onSignedOut: () => void; onChanged: () => void }) {
   const loadOne = useCallback(() => getWorkflow(id), [id])
   const [load, read] = useRead(loadOne, onSignedOut)
   useEffect(() => { document.getElementById("contenu")?.scrollTo?.({ top: 0 }) }, [id])
@@ -369,10 +365,10 @@ function WorkflowPage({ id, wide, onSignedOut, sourceKey, onChanged }: { id: str
   if (load.status === "error") return <section className="wf-empty"><Failed error={load.error} retry={() => void read()} /></section>
   if (!load.data) return <section className="wf-empty"><p role="alert" className="m-0">Le moteur n’a pas de workflow « {id} ».</p></section>
   const layoutKey = positionKey(id, load.data.active_version, load.data.definition_hash)
-  return <WorkflowStudio key={layoutKey ?? id} workflow={load.data} layoutKey={layoutKey} wide={wide} onSignedOut={onSignedOut} sourceKey={sourceKey} refresh={() => void read(true)} onChanged={() => { void read(true); onChanged() }} />
+  return <WorkflowStudio key={layoutKey ?? id} workflow={load.data} layoutKey={layoutKey} wide={wide} onSignedOut={onSignedOut} refresh={() => void read(true)} onChanged={() => { void read(true); onChanged() }} />
 }
 
-function WorkflowStudio({ workflow: w, layoutKey, wide, onSignedOut, sourceKey, refresh, onChanged }: { workflow: WorkflowDetail; layoutKey: string | null; wide: boolean; onSignedOut: () => void; sourceKey?: string; refresh: () => void; onChanged: () => void }) {
+function WorkflowStudio({ workflow: w, layoutKey, wide, onSignedOut, refresh, onChanged }: { workflow: WorkflowDetail; layoutKey: string | null; wide: boolean; onSignedOut: () => void; refresh: () => void; onChanged: () => void }) {
   const [view, setView] = useState<Tab>()
   const tab = view ?? (wide ? "canvas" : "steps")
   const [zoom, setZoom] = useState(INITIAL_ZOOM)
@@ -538,7 +534,7 @@ function WorkflowStudio({ workflow: w, layoutKey, wide, onSignedOut, sourceKey, 
         <Inspector workflow={w} definition={definition} persona={persona} steps={steps} places={places} selected={selected} onSelect={selectNode}
           clear={clearSelection} trace={trace} run={run} latestRun={latestRun} onShowRun={showRun} onRunChanged={runChanged} onSignedOut={onSignedOut} />
         {w.state === "enabled" && (w.cron || w.clock) && <RunNow id={w.id} onStarted={(run) => { showRun(run); refresh() }} onSignedOut={onSignedOut} />}
-        {!retired && <WorkflowPause workflow={w} onSignedOut={onSignedOut} sourceKey={sourceKey} />}
+        {!retired && <WorkflowPause id={w.id} onSignedOut={onSignedOut} />}
         <WorkflowRetire id={w.id} retired={retired} onChanged={onChanged} onSignedOut={onSignedOut} />
       </aside>
     </>

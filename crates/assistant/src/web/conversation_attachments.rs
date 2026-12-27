@@ -102,18 +102,6 @@ async fn discard(request: Request) {
     let _ = tokio::time::timeout(Duration::from_secs(10), reading).await;
 }
 
-/// `507 disk_full` when `size` more bytes would leave the disk of `folder` less free space than
-/// the host keeps, or when that space cannot be read.
-fn check_space(served: &Conversations, folder: &Path, size: usize) -> Result<(), Refusal> {
-    let needed = served.limits.keep_free.saturating_add(size as u64);
-    match assistant_engine::available_bytes(folder) {
-        Ok(available) if available >= needed => return Ok(()),
-        Ok(_) => {}
-        Err(error) => tracing::error!(%error, "the free space of a folder is unknown"),
-    }
-    Err(problem::problem(StatusCode::INSUFFICIENT_STORAGE, "disk_full", vec![]).into())
-}
-
 /// The folders outside the assistant's own in which the owner agreed to store attached files,
 /// each for one persona's conversation: agreeing to one folder says nothing of the next one the
 /// persona is pointed at. Kept in memory: a restarted host asks again.
@@ -163,7 +151,6 @@ pub(super) async fn upload_image(
     };
     let Received { bytes, place } = receive(served, request, "image_too_large").await?;
     // Images are kept in the persona's conversation database.
-    check_space(served, &served.host.dirs.data_dir, bytes.len())?;
     let stored = tokio::task::spawn_blocking(move || {
         let _place = place;
         if svg::looks_like_svg(&bytes) {
@@ -235,7 +222,7 @@ struct AttachedFile {
 /// `409 files_not_readable` for a persona without the `read` grant, which could never open it.
 /// `409 outside_folder` while the owner has not confirmed, for this conversation, a folder outside
 /// the assistant's own; the diagnostic's message is that folder. `503 uploads_busy` when the host
-/// already receives as many uploads as it allows, `507 disk_full` when the disk is nearly full.
+/// already receives as many uploads as it allows.
 pub(super) async fn attach_file(
     State(state): State<HostState>,
     Extension(caller): Extension<Caller>,
@@ -284,7 +271,6 @@ pub(super) async fn attach_file(
             .into());
         }
     }
-    check_space(served, &folder.path, bytes.len())?;
     let size = bytes.len();
     let day = time::OffsetDateTime::now_utc().date();
     let (host, persona) = (std::sync::Arc::clone(&served.host), chat.persona.clone());

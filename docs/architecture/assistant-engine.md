@@ -425,8 +425,8 @@ There is no universal simulator, by the owner's choice (2026-12-20).
 
 Status: **in service**. These actions are the owner's alone, on the page; no tool does them.
 
-- **Pause** keeps new work from starting; what already started goes on. The page says, for each kind of
-  trigger, what will be caught up at the resume.
+- **Pause** keeps new work from starting; what is executing goes on. The page says, for each kind of
+  trigger, what becomes of its events, and, while paused, what the resume will catch up.
 - **Retire** takes a workflow out of service. No trigger starts it and no persona can call it; admitted
   runs finish; its history, versions and settings stay. Bringing it back catches up on nothing.
 - **Cancel** ends one run. A run that is executing stops at its next step; a call already sent is not

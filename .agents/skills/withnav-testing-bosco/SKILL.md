@@ -79,7 +79,7 @@ window or another profile, or it replaces the owner's session.
   three name the expected version. For a local build, `--version` reads `<version> (dev)` and `release`
   reads `dev`: record the commit the owner gives.
 - **A2 Health.** `A health`. PASS on exit 0, `status` `ok`, `quick_check` `ok` (or `skipped`),
-  `engine_schema` equal to `latest_schema`, and `telegram.running` true when
+  and `telegram.running` true when
   Telegram is configured. When a vault is used, read `vault.state` from `GET /api/v1/health/detail`:
   it must be `unlocked`. Your shell may lack the key that the service was given, so the command can
   say locked while the service is not. Record

@@ -117,16 +117,16 @@ describe("declaring a decision model from Rôles", () => {
   })
 
   it("says exactly what was saved when the assignment is refused after the catalogue was written", async () => {
-    await open(STATE, route(problem(500, "disk_full")))
+    await open(STATE, route(problem(500, "internal")))
     pick("Modèle à déclarer", SPARE)
     declare()
     await waitFor(() => expect(toast()).toContain(`Enregistré : ${SPARE} est déclaré comme modèle de décision.`))
-    expect(toast()).toContain("Non enregistré : son affectation à la couche Décision (le disque de Bosco est plein ; libérez de la place, puis réessayez)")
+    expect(toast()).toContain("Non enregistré : son affectation à la couche Décision (internal)")
     expect(toast()).not.toContain("Rien n’a été écrit")
   })
 
   it("says nothing was written when the catalogue is refused, and does not assign", async () => {
-    await open(STATE, (call) => (call.method === "POST" ? problem(500, "disk_full") : undefined))
+    await open(STATE, (call) => (call.method === "POST" ? problem(500, "internal") : undefined))
     pick("Modèle à déclarer", SPARE)
     declare()
     await waitFor(() => expect(toast()).toContain("Rien n’a été écrit"))

@@ -1,13 +1,17 @@
 //! What Bosco proposes, on the owner's page: `GET /api/v1/proposals` lists those waiting, `GET
 //! /api/v1/proposals/{id}` shows one as it is now, `POST /api/v1/proposals/{id}/answer` answers the
-//! version shown: one of its choices, with what the owner corrected, or `refuse`. All Owner routes: a proposal holds a persona's role and grants.
+//! version shown: one of its choices, with what the owner corrected, or `refuse`. `PUT
+//! /api/v1/proposals/{id}/secret` takes a token to the vault. All Owner routes: a proposal holds
+//! a persona's role and grants.
 
+use assistant_engine::EngineError;
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::extract::rejection::BytesRejection;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
+use serde::Deserialize;
 
 use super::conversations::host;
 use super::request::{NO_OWN_LIMIT, Params, object, params};
@@ -18,6 +22,8 @@ use super::{
 use crate::proposals::{self, Answered, Reply};
 
 const WHAT: &str = "the proposals";
+/// One secret value, even fully escaped in JSON, fits well under this.
+const MAX_SECRET_BYTES: usize = 32 * 1024;
 
 pub(super) async fn list(State(state): State<HostState>) -> Response {
     match state.engine.open_proposals() {
@@ -53,7 +59,30 @@ pub(super) async fn answer(
     // A phone that drops the connection must not stop an acceptance half way.
     let answered =
         tokio::spawn(async move { proposals::answer(&host, &admin, &id, reply).await }).await;
-    Ok(match answered {
+    Ok(told(answered))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Typed {
+    value: String,
+}
+
+pub(super) async fn secret(
+    State(state): State<HostState>,
+    id: Params<String>,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Response, Refusal> {
+    let id = params(id)?;
+    let typed: Typed = object(body, MAX_SECRET_BYTES)?;
+    let host = host(&state)?;
+    let stored =
+        tokio::spawn(async move { proposals::keep_token(&host, &id, &typed.value).await }).await;
+    Ok(told(stored))
+}
+
+fn told(answered: Result<Result<Answered, EngineError>, tokio::task::JoinError>) -> Response {
+    match answered {
         Ok(Ok(Answered::Done)) => StatusCode::NO_CONTENT.into_response(),
         Ok(Ok(Answered::Missing)) => problem::not_found(),
         Ok(Ok(Answered::Changed)) => {
@@ -67,5 +96,5 @@ pub(super) async fn answer(
             tracing::error!(%error, "a proposal's answer stopped");
             problem::internal()
         }
-    })
+    }
 }

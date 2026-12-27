@@ -307,7 +307,6 @@ mod tests {
         let home = assistant_engine::RestoredHome {
             id: "mark".into(),
             backup_ms: 0,
-            position: assistant_engine::restored_position(engine.database_path()).unwrap(),
         };
         engine.settle_restored(home, vec![]).await.unwrap();
         assert_eq!(

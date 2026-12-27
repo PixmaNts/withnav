@@ -76,18 +76,6 @@ pub(super) fn object_only() -> Vec<Case> {
         .within(32 * 1024),
         case(
             "POST",
-            "/api/v1/workflows/x/pause",
-            json!({"preview_token": HEX, "acknowledge": "pause_does_not_stop_started_runs"}),
-            json!([HEX, "pause_does_not_stop_started_runs"]),
-        ),
-        case(
-            "POST",
-            "/api/v1/workflows/x/resume",
-            json!({"preview_token": HEX, "acknowledge": "resume_may_start_calls_and_costs"}),
-            json!([HEX, "resume_may_start_calls_and_costs"]),
-        ),
-        case(
-            "POST",
             "/api/v1/workflows/x/retire",
             json!({"state": "enabled", "active_version": 1}),
             json!(["enabled", 1]),
@@ -207,8 +195,8 @@ pub(super) fn object_only() -> Vec<Case> {
         case(
             "POST",
             "/api/v1/admin/mcp-test",
-            json!({"id": "a", "url": "nope"}),
-            json!(["a", "nope"]),
+            json!({"url": "nope"}),
+            json!(["nope"]),
         )
         .within(64 * 1024),
         case(

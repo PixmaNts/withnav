@@ -1,7 +1,7 @@
 //! What the owner changes of Bosco, saved in one place: by Administration's routes and by his
 //! acceptance of a proposal, with what takes each change into effect.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use assistant_api::admin::{
@@ -98,5 +98,30 @@ impl Administration {
     ) -> Result<(String, Agents), NotSaved> {
         let _guard = self.lock.lock().await;
         acp_agents::write(&self.config_dir, revision, change)
+    }
+}
+
+pub(crate) enum NotWritten {
+    /// The atomic write would leave the file the owner keeps elsewhere untouched.
+    Linked,
+    Changed,
+    Failed(std::io::Error),
+}
+
+/// Writes `persona-mcp.json` over the text `before` it was read as; the caller holds the lock.
+pub(crate) fn write_servers(
+    config_dir: &Path,
+    before: Option<&str>,
+    after: &str,
+) -> Result<(), NotWritten> {
+    let file = config_dir.join(crate::persona_mcp::FILE);
+    if std::fs::symlink_metadata(&file).is_ok_and(|found| found.file_type().is_symlink()) {
+        return Err(NotWritten::Linked);
+    }
+    match crate::private_file::replace_unchanged(&file, before.map(str::as_bytes), after.as_bytes())
+    {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(NotWritten::Changed),
+        Err(error) => Err(NotWritten::Failed(error)),
     }
 }

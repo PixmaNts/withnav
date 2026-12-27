@@ -507,7 +507,7 @@ async fn nothing_that_holds_a_workflow_keeps_a_cancelled_run_pending() {
         UPDATE run SET admission_sequence=5000 WHERE id<>'ahead';
         UPDATE workflow SET mode='queued';";
     for hold in [
-        "INSERT INTO workflow_pause_control(workflow_id,paused) VALUES ('tri',1);",
+        "UPDATE workflow SET paused=1 WHERE id='tri';",
         "UPDATE workflow SET state='disabled';",
         "UPDATE workflow SET state='invalid', failure_streak=3;",
         "UPDATE persona SET state='paused' WHERE id='budget';",
@@ -733,7 +733,6 @@ async fn a_restored_home_stops_nested_runs_and_settles_their_calls() {
     let home = crate::RestoredHome {
         id: "r1".into(),
         backup_ms: 0,
-        position: crate::restored_position(engine.database_path()).unwrap(),
     };
     for expected in [
         crate::RestoreSettled::Stopped(4),

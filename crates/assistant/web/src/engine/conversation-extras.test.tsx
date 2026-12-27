@@ -110,10 +110,7 @@ describe("a message the host refuses", () => {
     expect(within(said).getByRole("link").getAttribute("href")).toBe("#administration/modeles/local%2Ffake%20chat")
   })
 
-  it("names a full disk, and any other refusal as it came", async () => {
-    expect((await refused(() => problem(507, "disk_full", "the disk of Bosco is full"))).textContent)
-      .toBe("Rien n’a été enregistré : le disque de Bosco est plein ; libérez de la place, puis réessayez.")
-    cleanup()
+  it("shows any other refusal as it came", async () => {
     expect((await refused(() => problem(503, "inbox_full", "the inbox is full"))).textContent).toBe("the inbox is full")
   })
 })

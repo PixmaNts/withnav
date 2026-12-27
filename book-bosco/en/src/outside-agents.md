@@ -30,7 +30,7 @@ SSH_AUTH_SOCK={env:SSH_AUTH_SOCK}
 
 **Secrets.** A variable is written `NAME={secret:name}` (a Bosco secret) or `NAME={env:NAME_IN_BOSCO}`. Never write a token in the arguments.
 
-**Ask the Coordinator.** Write for example « prépare un agent Codex dans /home/moi/projet » (prepare a Codex agent in that folder). It prepares a sheet in the conversation. Check the command, click **« Essayer »**, then **« Enregistrer »**, or **« Écarter »** (dismiss). Nothing starts before you press. If it says it cannot, open **« Personas »**, **« Coordinator »**, **« Droits (outils) »**, and tick `acp_agent_draft` under **« Connexions »** (connections).
+**Ask the Coordinator.** Write for example « prépare un agent Codex dans /home/moi/projet » (prepare a Codex agent in that folder). It proposes it in the conversation and in **« Aujourd’hui »**. Check the command (**« Corriger »** opens the form, where **« Essayer »** runs it), then click **« Enregistrer »**, or **« Écarter »** (dismiss). Nothing starts before you press. If it says it cannot, open **« Personas »**, **« Coordinator »**, **« Droits (outils) »**, and tick `acp_agent_propose` under **« Connexions »** (connections).
 
 ## Choose the mode
 

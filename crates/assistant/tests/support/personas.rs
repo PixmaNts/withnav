@@ -162,7 +162,7 @@ pub async fn calls(server: &MockServer) -> Vec<String> {
         .collect()
 }
 
-fn sse(chunk: Value) -> ResponseTemplate {
+pub fn sse(chunk: Value) -> ResponseTemplate {
     ResponseTemplate::new(200).set_body_raw(
         format!("data: {chunk}\n\ndata: [DONE]\n\n"),
         "text/event-stream",

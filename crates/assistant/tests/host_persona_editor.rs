@@ -290,11 +290,30 @@ mod acp_agents;
 #[path = "host_persona_editor/live_changes.rs"]
 mod live_changes;
 
-#[path = "host_persona_editor/mcp_sheet.rs"]
-mod mcp_sheet;
+#[path = "host_persona_editor/mcp_proposal.rs"]
+mod mcp_proposal;
+
+#[path = "host_persona_editor/secret_requests.rs"]
+mod secret_requests;
 
 #[path = "host_persona_editor/settings_tools.rs"]
 mod settings_tools;
+
+/// Every file under `dir` that holds `needle`.
+fn holding(dir: &std::path::Path, needle: &str) -> Vec<std::path::PathBuf> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            found.extend(holding(&path, needle));
+        } else if let Ok(bytes) = std::fs::read(&path)
+            && bytes.windows(needle.len()).any(|w| w == needle.as_bytes())
+        {
+            found.push(path);
+        }
+    }
+    found
+}
 
 #[path = "host_persona_editor/updates.rs"]
 mod updates;
@@ -983,7 +1002,7 @@ async fn the_owner_reads_a_persona_definition_from_its_file() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|t| t["name"] == "request_secret" && t["available"] == false)
+            .any(|t| t["name"] == "session_attach" && t["available"] == false)
     );
     assert_eq!(view["mcp"]["servers"], json!([]));
     assert_eq!(view["pending_restart"], json!([]));
@@ -6204,27 +6223,6 @@ async fn the_coordinator_runs_an_approved_workflow_on_an_owners_note() {
     host.personas.close().await;
 }
 
-/// Pauses or resumes `workflow` through the engine's own transition, as the web app does.
-async fn transition_pause(
-    engine: &Engine,
-    workflow: &str,
-    action: assistant_engine::WorkflowPauseAction,
-) {
-    let preview = engine
-        .preview_workflow_pause(workflow, action)
-        .unwrap()
-        .expect("a workflow");
-    let token = preview.preview_token.expect("a token").0;
-    let outcome = engine
-        .apply_workflow_pause(workflow, action, &token)
-        .await
-        .unwrap();
-    assert!(
-        matches!(outcome, assistant_engine::WorkflowPauseOutcome::Applied(_)),
-        "{outcome:?}"
-    );
-}
-
 // Given a fresh judged home with workflow_run_note granted and an approved note workflow paused,
 //   then resumed
 // When the Coordinator calls workflow_run_note for that workflow
@@ -6250,12 +6248,7 @@ async fn the_coordinator_is_told_when_the_workflow_is_paused() {
         .await;
     let card = proposed["result"]["card_id"].as_str().unwrap().to_owned();
     host.approve(&card).await;
-    transition_pause(
-        &host.engine,
-        "notes-a",
-        assistant_engine::WorkflowPauseAction::Pause,
-    )
-    .await;
+    host.engine.pause_workflow("notes-a").await.unwrap();
     let note = json!({"workflow": "notes-a", "reference": "R-1", "text": "Rappeler le plombier"});
     let refused = host.coordinator_call(&id, "workflow_run_note", &note).await;
     assert_eq!(refused["error"]["code"], "workflow_paused", "{refused}");
@@ -6265,12 +6258,7 @@ async fn the_coordinator_is_told_when_the_workflow_is_paused() {
         "{refused}"
     );
     assert_eq!(host.engine_counts(), (0, 0));
-    transition_pause(
-        &host.engine,
-        "notes-a",
-        assistant_engine::WorkflowPauseAction::Resume,
-    )
-    .await;
+    host.engine.resume_workflow("notes-a").await.unwrap();
     let started = host.coordinator_call(&id, "workflow_run_note", &note).await;
     assert_eq!(started["outcome"], "started", "{started}");
     assert_eq!(host.engine_counts(), (1, 1));

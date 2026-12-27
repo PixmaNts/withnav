@@ -6,7 +6,6 @@
 //! database. Everything else is copied as a file, skipping locks. The destination is a new
 //! directory; an existing path is refused.
 
-use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -16,7 +15,6 @@ use anyhow::{Context, bail};
 use assistant_api::admin::NotIncluded;
 use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
@@ -24,8 +22,6 @@ use crate::dirs::{AssistantDirs, create_private};
 use crate::personas::Persona;
 
 pub(crate) const MANIFEST_FILE: &str = "manifest.json";
-const LIVE_NOTE: &str =
-    "a backup taken while the host runs may miss the last seconds of a JSON state file";
 const READ_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// What `bosco backup <dir>` prints.
@@ -42,48 +38,25 @@ pub(crate) struct Manifest {
     pub(crate) assistant_version: String,
     pub(crate) engine_schema_version: Option<i64>,
     pub(crate) created_at: String,
-    pub(crate) live: bool,
-    pub(crate) note: String,
     /// The source home's absolute path when the backup covers a `--home` layout.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) source_home: Option<String>,
     /// The source persona working-folder parent, absolute as resolved at backup time.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) persona_roots: Option<String>,
-    #[serde(default)]
+    pub(crate) persona_roots: String,
     pub(crate) not_included: Vec<NotIncluded>,
-    /// Present in a backup the host wrote on its own; absent, it is never deleted by the host.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) automatic: Option<Automatic>,
-    pub(crate) files: Vec<ManifestFile>,
-}
-
-/// What marks an automatic backup in its manifest.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub(crate) struct Automatic {
-    /// The order the automatic backups were written in, which a wrong clock does not disturb.
-    sequence: u64,
-    /// The date of the owner's calendar this backup is for.
-    day: String,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub(crate) struct ManifestFile {
-    pub(crate) path: String,
-    pub(crate) size: u64,
-    pub(crate) sha256: String,
+    /// The bytes of the copied files.
+    pub(crate) bytes: u64,
 }
 
 /// Writes a backup of `dirs` into `target`, which must not exist yet.
 pub fn backup(dirs: AssistantDirs, target: &Path) -> anyhow::Result<BackupReport> {
-    backup_at(&dirs, target, OffsetDateTime::now_utc(), None)
+    backup_at(&dirs, target, OffsetDateTime::now_utc())
 }
 
 fn backup_at(
     dirs: &AssistantDirs,
     target: &Path,
     now: OffsetDateTime,
-    automatic: Option<Automatic>,
 ) -> anyhow::Result<BackupReport> {
     refuse_existing(target)?;
     let absolute = std::path::absolute(target)?;
@@ -110,7 +83,7 @@ fn backup_at(
         return Err(error);
     }
 
-    let result = write_backup(dirs, target, now, automatic);
+    let result = write_backup(dirs, target, now);
     if let Err(error) = result {
         let _ = fs::remove_dir_all(target);
         return Err(error);
@@ -122,8 +95,9 @@ fn backup_at(
 const PAGE_PREFIX: &str = "backup-";
 /// The prefix of those the host writes on its own, among the page's.
 const AUTO_PREFIX: &str = "backup-auto-";
-/// Kept free beyond the size of what is copied: the manifest and the databases' growth meanwhile.
-const SPACE_MARGIN: u64 = 64 * 1024 * 1024;
+/// The length of the name Bosco gives one: the prefix, date, time and six characters. Renamed, to
+/// be kept, a backup is the owner's and is never deleted.
+const AUTO_NAME_LEN: usize = 34;
 
 /// Where the backups asked from the owner's page go: `<home>/backups` in a `--home` layout,
 /// else `<data directory>-backups` beside the data. Never inside a folder a backup copies.
@@ -147,11 +121,11 @@ pub struct PageBackup {
     pub created_at: Option<String>,
     pub size_bytes: u64,
     pub complete: bool,
+    /// Its manifest is whole and this version cannot read it.
+    pub other_version: bool,
     /// Written by the host on its own, or what such a backup left when it was cut off.
     pub automatic: bool,
     pub not_included: Vec<NotIncluded>,
-    /// Its rank among the automatic ones and its date.
-    marker: Option<Automatic>,
 }
 
 /// Why the page's backup was not written.
@@ -159,58 +133,24 @@ pub struct PageBackup {
 pub enum PageBackupError {
     #[error("the backup folder {0} is inside a folder the backup copies, or is a link")]
     Location(PathBuf),
-    #[error("not enough free space: {needed} bytes needed, {available} available")]
-    Space { needed: u64, available: u64 },
     #[error("{0:#}")]
     Failed(#[from] anyhow::Error),
 }
 
-/// The bytes of the regular files under `path`; links are not followed, as a backup copies none.
-fn tree_size(path: &Path) -> io::Result<u64> {
-    let metadata = match fs::symlink_metadata(path) {
-        Ok(metadata) => metadata,
-        // A database's journal files come and go while the host runs.
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
-        Err(error) => return Err(error),
-    };
-    if metadata.is_file() {
-        return Ok(metadata.len());
-    }
-    let mut total = 0_u64;
-    if metadata.is_dir() {
-        let entries = match fs::read_dir(path) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
-            Err(error) => return Err(error),
-        };
-        for entry in entries {
-            total = total.saturating_add(tree_size(&entry?.path())?);
-        }
-    }
-    Ok(total)
+/// The version that wrote a whole manifest, whatever else this one reads in it.
+pub(crate) fn written_by(manifest: &[u8]) -> Option<String> {
+    let manifest: serde_json::Value = serde_json::from_slice(manifest).ok()?;
+    manifest["assistant_version"].as_str().map(str::to_owned)
 }
 
-fn check_space(copied: u64, available: u64) -> Result<(), PageBackupError> {
-    let needed = copied.saturating_add(SPACE_MARGIN);
-    if available < needed {
-        return Err(PageBackupError::Space { needed, available });
-    }
-    Ok(())
-}
-
-fn page_entry(directory: PathBuf, name: String) -> io::Result<PageBackup> {
-    let manifest = fs::read(directory.join(MANIFEST_FILE))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Manifest>(&bytes).ok());
-    let marker = manifest
-        .as_ref()
-        .and_then(|manifest| manifest.automatic.clone())
-        .filter(|_| automatic_name(&name));
-    Ok(PageBackup {
-        automatic: marker.is_some() || (manifest.is_none() && automatic_name(&name)),
-        marker,
-        size_bytes: tree_size(&directory)?,
+fn page_entry(directory: PathBuf, name: String) -> PageBackup {
+    let bytes = fs::read(directory.join(MANIFEST_FILE)).unwrap_or_default();
+    let manifest = serde_json::from_slice::<Manifest>(&bytes).ok();
+    PageBackup {
+        automatic: name.starts_with(AUTO_PREFIX) && name.len() == AUTO_NAME_LEN,
+        size_bytes: manifest.as_ref().map_or(0, |manifest| manifest.bytes),
         complete: manifest.is_some(),
+        other_version: manifest.is_none() && written_by(&bytes).is_some(),
         not_included: manifest
             .as_ref()
             .map(|manifest| manifest.not_included.clone())
@@ -218,7 +158,7 @@ fn page_entry(directory: PathBuf, name: String) -> io::Result<PageBackup> {
         created_at: manifest.map(|manifest| manifest.created_at),
         directory,
         name,
-    })
+    }
 }
 
 /// The name of a backup of the page: its prefix, then letters, digits and dashes, so it can
@@ -227,23 +167,6 @@ fn page_name(name: &str) -> bool {
     name.len() <= 80
         && name.starts_with(PAGE_PREFIX)
         && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
-}
-
-/// Exactly the names [`write_page_backup`] gives an automatic backup: `backup-auto-`, a date, a
-/// time and six random characters. A folder of the owner with a nearby name is not one.
-fn automatic_name(name: &str) -> bool {
-    let Some(rest) = name.strip_prefix(AUTO_PREFIX) else {
-        return false;
-    };
-    let parts: Vec<&str> = rest.split('-').collect();
-    let [date, time, random] = parts[..] else {
-        return false;
-    };
-    let digits = |part: &str, len| part.len() == len && part.bytes().all(|b| b.is_ascii_digit());
-    digits(date, 8)
-        && digits(time, 6)
-        && random.len() == 6
-        && random.bytes().all(|b| b.is_ascii_alphanumeric())
 }
 
 /// The page's backup folder, refused when it is a link or lies inside a folder a backup copies:
@@ -279,7 +202,7 @@ pub fn list_page_backups(dirs: &AssistantDirs) -> Result<Vec<PageBackup>, PageBa
             continue;
         };
         if page_name(&name) && entry.file_type().context("inspecting a backup")?.is_dir() {
-            backups.push(page_entry(entry.path(), name).context("reading a backup")?);
+            backups.push(page_entry(entry.path(), name));
         }
     }
     // By the date and time in the name, whoever wrote it.
@@ -295,122 +218,49 @@ pub fn list_page_backups(dirs: &AssistantDirs) -> Result<Vec<PageBackup>, PageBa
 
 /// Writes the backup the owner asked for. Safe while the host serves.
 pub fn create_page_backup(dirs: &AssistantDirs) -> Result<PageBackup, PageBackupError> {
-    write_page_backup(dirs, OffsetDateTime::now_utc(), None)
+    write_page_backup(dirs, OffsetDateTime::now_utc(), PAGE_PREFIX)
 }
 
-/// Writes the automatic backup of the owner's date `day`, first removing what an attempt cut
-/// off by a stop left (a folder of that name without a manifest, which can never be restored and
-/// may hold the space this one needs). The caller holds the permit no other backup runs under.
+/// Writes an automatic backup, first removing what one cut off by a stop left: a folder without
+/// a manifest, which cannot be restored. The caller holds the permit no other backup runs under.
 pub(crate) fn create_automatic_backup(
     dirs: &AssistantDirs,
     now: OffsetDateTime,
-    day: &str,
 ) -> Result<PageBackup, PageBackupError> {
-    let existing = list_page_backups(dirs)?;
-    for backup in &existing {
-        let unwritten = matches!(
-            fs::symlink_metadata(backup.directory.join(MANIFEST_FILE)),
-            Err(error) if error.kind() == io::ErrorKind::NotFound
-        );
-        if backup.automatic && unwritten {
+    for backup in list_page_backups(dirs)? {
+        // Never one whose manifest is only unreadable here: another version wrote it whole.
+        if backup.automatic && !backup.directory.join(MANIFEST_FILE).exists() {
             delete_page_backup(dirs, &backup.name)?;
         }
     }
-    let last = existing
-        .iter()
-        .filter_map(|backup| Some(backup.marker.as_ref()?.sequence))
-        .max()
-        .unwrap_or(0);
-    let marker = Automatic {
-        sequence: last.saturating_add(1),
-        day: day.to_owned(),
-    };
-    let written = write_page_backup(dirs, now, Some(marker))?;
-    if let Err(error) = check_written(&written.directory) {
-        let _ = fs::remove_dir_all(&written.directory);
-        return Err(error.into());
-    }
-    Ok(written)
+    write_page_backup(dirs, now, AUTO_PREFIX)
 }
 
-/// Reads a backup's manifest back and checks that every file it names is there at its size.
-fn check_written(directory: &Path) -> anyhow::Result<()> {
-    let manifest: Manifest = serde_json::from_slice(&fs::read(directory.join(MANIFEST_FILE))?)
-        .context("reading the manifest back")?;
-    for file in &manifest.files {
-        let size = fs::symlink_metadata(directory.join(&file.path))
-            .with_context(|| format!("checking {}", file.path))?
-            .len();
-        if size != file.size {
-            bail!("{} is not complete in the backup", file.path);
-        }
-    }
-    // The new one must outlive a power cut before an older one goes.
-    File::open(directory)?.sync_all()?;
-    if let Some(parent) = directory.parent() {
-        File::open(parent)?.sync_all()?;
-    }
-    Ok(())
-}
-
-/// Deletes the automatic backups beyond the `keep` last written, never `newest`, the one just
-/// made. Only a folder with both the name and the manifest of an automatic backup is counted or
-/// deleted.
+/// Deletes the automatic backups beyond the `keep` most recent, never `newest`, the one just
+/// made, whatever a wrong clock dated the others.
 pub(crate) fn rotate_automatic(
     dirs: &AssistantDirs,
     keep: u8,
     newest: &str,
 ) -> Result<(), PageBackupError> {
-    let mut older: Vec<(u64, String)> = list_page_backups(dirs)?
+    let older = list_page_backups(dirs)?
         .into_iter()
-        .filter(|backup| backup.name != newest)
-        .filter_map(|backup| Some((backup.marker?.sequence, backup.name)))
-        .collect();
-    older.sort();
-    let excess = (older.len() + 1).saturating_sub(usize::from(keep.max(1)));
-    for (_, name) in older.into_iter().take(excess) {
-        delete_page_backup(dirs, &name)?;
+        .filter(|backup| backup.automatic && backup.complete && backup.name != newest);
+    for backup in older.skip(usize::from(keep.max(1)) - 1) {
+        delete_page_backup(dirs, &backup.name)?;
     }
     Ok(())
 }
 
-/// The owner's dates the automatic backups of the folder are for, oldest first; none when the
-/// folder cannot be read.
-pub(crate) fn automatic_days(dirs: &AssistantDirs) -> Vec<String> {
-    let mut markers: Vec<Automatic> = list_page_backups(dirs)
-        .unwrap_or_default()
-        .into_iter()
-        .filter_map(|backup| backup.marker)
-        .collect();
-    markers.sort_by_key(|marker| marker.sequence);
-    markers.into_iter().map(|marker| marker.day).collect()
-}
-
-/// Writes one backup into the page's folder, private like the folder itself, after checking
-/// that the disk can hold it.
+/// Writes one backup into the page's folder, private like the folder itself.
 fn write_page_backup(
     dirs: &AssistantDirs,
     now: OffsetDateTime,
-    automatic: Option<Automatic>,
+    prefix: &str,
 ) -> Result<PageBackup, PageBackupError> {
     let folder = page_folder(dirs)?;
     create_private(&folder).map_err(anyhow::Error::from)?;
     set_dir_mode(&folder, 0o700)?;
-    let mut copied = tree_size(&dirs.config_dir)
-        .and_then(|a| Ok(a.saturating_add(tree_size(&dirs.data_dir)?)))
-        .and_then(|a| Ok(a.saturating_add(tree_size(&dirs.persona_roots)?)))
-        .context("measuring what a backup copies")?;
-    if !dirs.personas_dir.starts_with(&dirs.config_dir) {
-        copied =
-            copied.saturating_add(tree_size(&dirs.personas_dir).context("measuring the personas")?);
-    }
-    let available = assistant_engine::available_bytes(&folder).context("reading the free space")?;
-    check_space(copied, available)?;
-    let prefix = if automatic.is_some() {
-        AUTO_PREFIX
-    } else {
-        PAGE_PREFIX
-    };
     let name = format!(
         "{prefix}{:04}{:02}{:02}-{:02}{:02}{:02}-{}",
         now.year(),
@@ -423,8 +273,8 @@ fn write_page_backup(
         &ulid::Ulid::generate().to_string()[20..]
     );
     let directory = folder.join(&name);
-    backup_at(dirs, &directory, now, automatic)?;
-    Ok(page_entry(directory, name).context("reading the backup back")?)
+    backup_at(dirs, &directory, now)?;
+    Ok(page_entry(directory, name))
 }
 
 /// Deletes the page's backup `name`; `false` when there is none of that name. The manifest goes
@@ -503,11 +353,12 @@ fn left_out(kind: &str, path: &Path) -> NotIncluded {
     }
 }
 
-/// The persona folders the owner pointed outside `persona_roots`: they may be whole projects, so
-/// they are named, not copied. A definition that cannot be read is named too, since its folder is
+/// What a backup of `dirs` written now would leave out, the links it meets apart: those are named
+/// once it is written. These are the persona folders the owner pointed outside `persona_roots`,
+/// which may be whole projects. A definition that cannot be read is named too, since its folder is
 /// unknown. Read without [`crate::personas::Roster::load`], which writes the built-in definitions
 /// that are absent.
-fn outside_roots(dirs: &AssistantDirs) -> Vec<NotIncluded> {
+pub fn not_included(dirs: &AssistantDirs) -> Vec<NotIncluded> {
     let entries = match fs::read_dir(&dirs.personas_dir) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Vec::new(),
@@ -542,44 +393,6 @@ fn outside_roots(dirs: &AssistantDirs) -> Vec<NotIncluded> {
     out
 }
 
-/// The links under `path`, which a backup does not follow; the same names are passed over as
-/// in the copy. A folder that cannot be read is left to the copy to report.
-fn links_under(path: &Path, copies: &Path, out: &mut Vec<NotIncluded>) {
-    let Ok(entries) = fs::read_dir(path) else {
-        return;
-    };
-    let mut entries: Vec<_> = entries.filter_map(Result::ok).collect();
-    entries.sort_by_key(|entry| entry.file_name());
-    for entry in entries {
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        let Ok(file_type) = entry.file_type() else {
-            continue;
-        };
-        if is_skipped(&name) || entry.path() == copies {
-            continue;
-        }
-        if file_type.is_symlink() {
-            out.push(left_out("link", &entry.path()));
-        } else if file_type.is_dir() && !name.ends_with(".instances") {
-            links_under(&entry.path(), copies, out);
-        }
-    }
-}
-
-/// What a backup of `dirs` written now would leave out.
-pub fn not_included(dirs: &AssistantDirs) -> Vec<NotIncluded> {
-    let mut out = outside_roots(dirs);
-    for (source, _) in copied_trees(dirs) {
-        links_under(
-            source,
-            &dirs.data_dir.join(crate::extensions::HANDOVER),
-            &mut out,
-        );
-    }
-    out
-}
-
 /// What the backup in `directory` left out, as its manifest records it.
 pub fn recorded_not_included(directory: &Path) -> Vec<NotIncluded> {
     fs::read(directory.join(MANIFEST_FILE))
@@ -593,10 +406,10 @@ fn write_backup(
     dirs: &AssistantDirs,
     target: &Path,
     now: OffsetDateTime,
-    automatic: Option<Automatic>,
 ) -> anyhow::Result<BackupReport> {
     let mut writer = Writer {
-        files: BTreeMap::new(),
+        files: 0,
+        bytes: 0,
         databases: 0,
         links: Vec::new(),
         key_file: crate::vault::key_file_path(&dirs.config_dir),
@@ -605,7 +418,7 @@ fn write_backup(
     for (source, place) in copied_trees(dirs) {
         writer.copy_tree(source, &target.join(place), place)?;
     }
-    let mut not_included = outside_roots(dirs);
+    let mut not_included = not_included(dirs);
     not_included.append(&mut writer.links);
 
     let engine_copy = target.join("data/engine.db");
@@ -620,24 +433,20 @@ fn write_backup(
         None
     };
 
-    let files: Vec<ManifestFile> = writer.files.into_values().collect();
     let report = BackupReport {
         directory: target.to_path_buf(),
         databases: writer.databases,
-        files: files.len(),
+        files: writer.files,
         not_included: not_included.clone(),
     };
     let manifest = Manifest {
         assistant_version: env!("CARGO_PKG_VERSION").to_owned(),
         engine_schema_version,
         created_at: now.format(&Rfc3339)?,
-        live: true,
-        note: LIVE_NOTE.to_owned(),
         source_home: recorded_source_home(dirs),
-        persona_roots: Some(recorded_path(&dirs.persona_roots)),
+        persona_roots: recorded_path(&dirs.persona_roots),
         not_included,
-        automatic,
-        files,
+        bytes: writer.bytes,
     };
     let manifest_text = serde_json::to_vec_pretty(&manifest)?;
     write_private_file(&target.join(MANIFEST_FILE), &manifest_text)?;
@@ -645,7 +454,8 @@ fn write_backup(
 }
 
 struct Writer {
-    files: BTreeMap<String, ManifestFile>,
+    files: usize,
+    bytes: u64,
     databases: usize,
     /// The links met and not followed.
     links: Vec<NotIncluded>,
@@ -744,22 +554,10 @@ impl Writer {
             } else {
                 copy_file(&entry.path(), destination)?;
             }
-            self.record(destination, relative)?;
+            self.files += 1;
+            self.bytes += fs::metadata(destination)?.len();
         }
         // Sockets, pipes and devices are never copied.
-        Ok(())
-    }
-
-    fn record(&mut self, copied: &Path, relative: String) -> anyhow::Result<()> {
-        let (size, sha256) = digest_file(copied)?;
-        let entry = ManifestFile {
-            path: relative.clone(),
-            size,
-            sha256,
-        };
-        if self.files.insert(relative.clone(), entry).is_some() {
-            bail!("two files would be backed up as {relative}");
-        }
         Ok(())
     }
 }
@@ -794,9 +592,9 @@ fn has_sqlite_header(path: &Path) -> anyhow::Result<bool> {
     }
 }
 
-/// The copy is private, and keeps only the owner's right to run it: a restore gives a file the
-/// mode of its copy, and a persona's scripts must still run.
-fn copy_file(source: &Path, destination: &Path) -> anyhow::Result<()> {
+/// The copy is private, and keeps only the owner's right to run it: a persona's scripts must
+/// still run once restored.
+pub(crate) fn copy_file(source: &Path, destination: &Path) -> anyhow::Result<u64> {
     ensure_parent(destination)?;
     let mut input = File::open(source).with_context(|| format!("open {}", source.display()))?;
     let mut options = OpenOptions::new();
@@ -812,11 +610,11 @@ fn copy_file(source: &Path, destination: &Path) -> anyhow::Result<()> {
     let mut output = options
         .open(destination)
         .with_context(|| format!("create {}", destination.display()))?;
-    io::copy(&mut input, &mut output)
+    let copied = io::copy(&mut input, &mut output)
         .with_context(|| format!("copy {} to {}", source.display(), destination.display()))?;
     output.sync_all()?;
     set_file_mode(destination, mode)?;
-    Ok(())
+    Ok(copied)
 }
 
 fn copy_sqlite(source: &Path, destination: &Path) -> anyhow::Result<()> {
@@ -880,24 +678,6 @@ fn write_private_file(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
     Ok(())
 }
 
-pub(crate) fn digest_file(path: &Path) -> anyhow::Result<(u64, String)> {
-    let mut file = File::open(path).with_context(|| format!("open {}", path.display()))?;
-    let mut hasher = Sha256::new();
-    let mut buffer = [0_u8; 64 * 1024];
-    let mut size = 0_u64;
-    loop {
-        let read = file.read(&mut buffer)?;
-        if read == 0 {
-            break;
-        }
-        hasher.update(&buffer[..read]);
-        size = size
-            .checked_add(read as u64)
-            .ok_or_else(|| anyhow::anyhow!("file size overflow for {}", path.display()))?;
-    }
-    Ok((size, hex::encode(hasher.finalize())))
-}
-
 #[cfg(unix)]
 pub(crate) fn set_dir_mode(path: &Path, mode: u32) -> anyhow::Result<()> {
     use std::os::unix::fs::PermissionsExt;
@@ -925,19 +705,6 @@ pub(crate) fn set_file_mode(_path: &Path, _mode: u32) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    // Given less free space than what is copied and its margin
-    // When the space is checked
-    // Then the backup is refused with both figures
-    #[test]
-    fn a_backup_needs_room_for_what_it_copies_and_a_margin() {
-        assert!(check_space(10, 10 + SPACE_MARGIN).is_ok());
-        assert!(matches!(
-            check_space(10, 9 + SPACE_MARGIN),
-            Err(PageBackupError::Space { needed, available })
-                if needed == 10 + SPACE_MARGIN && available == 9 + SPACE_MARGIN
-        ));
-    }
 
     // Given a home layout, then spread per-user directories
     // When the page's backup folder is chosen

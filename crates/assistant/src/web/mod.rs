@@ -26,6 +26,7 @@
 
 mod acp;
 mod admin;
+pub(crate) use admin::secret_users;
 mod apps;
 mod auto_tasks;
 mod backups;
@@ -34,7 +35,6 @@ mod cancel;
 mod conversation_attachments;
 mod conversation_search;
 pub(crate) mod conversations;
-pub(crate) use conversations::KEEP_FREE;
 mod devices;
 mod displays;
 mod events;
@@ -43,7 +43,6 @@ mod handlers;
 mod limit;
 mod mcp;
 pub(crate) use mcp::changes_loading;
-mod mcp_install;
 mod missions;
 pub mod no_authentication;
 mod page;
@@ -187,7 +186,6 @@ const ADMIN_ACP_TEST: &str = "/api/v1/admin/acp-agents-test";
 const ADMIN_MCP: &str = "/api/v1/admin/mcp";
 const ADMIN_MCP_SERVER: &str = "/api/v1/admin/mcp/{id}";
 const ADMIN_MCP_TEST: &str = "/api/v1/admin/mcp-test";
-const ADMIN_MCP_INSTALL: &str = "/api/v1/admin/mcp-install";
 const ADMIN_TELEGRAM: &str = "/api/v1/admin/telegram";
 const ADMIN_TELEGRAM_TOKEN: &str = "/api/v1/admin/telegram/token";
 const ADMIN_TELEGRAM_TEST: &str = "/api/v1/admin/telegram/test";
@@ -216,6 +214,7 @@ const DISPLAY_REFRESH: &str = "/api/v1/displays/{id}/refresh";
 const PROPOSALS: &str = "/api/v1/proposals";
 const PROPOSAL: &str = "/api/v1/proposals/{id}";
 const PROPOSAL_ANSWER: &str = "/api/v1/proposals/{id}/answer";
+const PROPOSAL_SECRET: &str = "/api/v1/proposals/{id}/secret";
 const CARD_PREVIEW: &str = "/api/v1/cards/{id}/preview";
 const CARD_TEST_CASES: &str = "/api/v1/cards/{id}/test-cases";
 const APPS: &str = "/api/v1/apps";
@@ -289,6 +288,7 @@ pub const ROUTES: &[Route] = &[
     route("GET", PROPOSALS, Class::Owner),
     route("GET", PROPOSAL, Class::Owner),
     route("POST", PROPOSAL_ANSWER, Class::Owner),
+    route("PUT", PROPOSAL_SECRET, Class::Owner),
     route("GET", "/api/v1/workflows", Class::Read),
     route("GET", "/api/v1/workflows/{id}", Class::Read),
     route("GET", "/api/v1/workflows/{id}/definition", Class::Owner),
@@ -346,7 +346,6 @@ pub const ROUTES: &[Route] = &[
     route("GET", ADMIN_MCP, Class::Owner),
     route("POST", ADMIN_MCP, Class::Owner),
     route("POST", ADMIN_MCP_TEST, Class::Owner),
-    route("POST", ADMIN_MCP_INSTALL, Class::Owner),
     route("PUT", ADMIN_MCP_SERVER, Class::Owner),
     route("PATCH", ADMIN_MCP_SERVER, Class::Owner),
     route("DELETE", ADMIN_MCP_SERVER, Class::Owner),
@@ -419,7 +418,6 @@ pub const ROUTES: &[Route] = &[
     route("POST", PERSONA_RESUME, Class::Owner),
     route("GET", PERSONA_DELETION, Class::Owner),
     route("POST", PERSONA_DELETION, Class::Owner),
-    route("DELETE", PERSONA_DELETION, Class::Owner),
     route("POST", PERSONA_RESTORE, Class::Owner),
     route("GET", PERSONA_CHANGES, Class::Owner),
     route("GET", PERSONA_UPDATES, Class::Owner),
@@ -527,8 +525,6 @@ impl PublicLimits {
 pub struct HostState {
     engine: Engine,
     browser_db: PathBuf,
-    /// Under this many free bytes, an internal error is one of a full disk.
-    full_below: u64,
     /// Told each time this host revokes a browser session, so open event streams check theirs.
     /// Sent where the revocation is written, not by the handler: a caller that hangs up drops it.
     revocations: Arc<tokio::sync::watch::Sender<()>>,
@@ -599,7 +595,6 @@ impl HostState {
         Ok(Self {
             engine,
             browser_db,
-            full_below: crate::disk::FULL_BELOW,
             revocations: Default::default(),
             config_dir: None,
             data_dir: None,
@@ -717,12 +712,6 @@ impl HostState {
         }
     }
 
-    /// Take the disk for full under `bytes` free (tests).
-    pub fn with_full_disk_below(mut self, bytes: u64) -> Self {
-        self.full_below = bytes;
-        self
-    }
-
     /// Keep the owner's named secrets in `config_dir`, served under `/api/v1/admin/secrets`.
     pub fn with_config_dir(mut self, config_dir: PathBuf) -> Self {
         self.config_dir = Some(config_dir);
@@ -796,10 +785,11 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("GET", PROPOSALS) => get(proposals::list),
         ("GET", PROPOSAL) => get(proposals::one),
         ("POST", PROPOSAL_ANSWER) => post(proposals::answer),
+        ("PUT", PROPOSAL_SECRET) => put(proposals::secret),
         ("GET", "/api/v1/workflows") => get(handlers::workflows),
         ("GET", "/api/v1/workflows/{id}") => get(handlers::workflow),
         ("GET", "/api/v1/workflows/{id}/definition") => get(handlers::workflow_definition),
-        ("GET", WORKFLOW_PAUSE) => get(pause::preview),
+        ("GET", WORKFLOW_PAUSE) => get(pause::read),
         ("POST", WORKFLOW_PAUSE) => post(pause::pause),
         ("POST", WORKFLOW_RESUME) => post(pause::resume),
         ("GET", WORKFLOW_RETIREMENT) => get(retire::read),
@@ -827,8 +817,7 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("DELETE", ADMIN_ACP_AGENT) => delete(acp::remove),
         ("GET", ADMIN_MCP) => get(mcp::get),
         ("POST", ADMIN_MCP) => post(mcp::create),
-        ("POST", ADMIN_MCP_TEST) => post(mcp_install::test),
-        ("POST", ADMIN_MCP_INSTALL) => post(mcp_install::install),
+        ("POST", ADMIN_MCP_TEST) => post(mcp::test),
         ("PUT", ADMIN_MCP_SERVER) => put(mcp::replace),
         ("PATCH", ADMIN_MCP_SERVER) => patch(mcp::toggle),
         ("DELETE", ADMIN_MCP_SERVER) => delete(mcp::remove),
@@ -942,7 +931,6 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("POST", PERSONA_RESUME) => post(persona_lifecycle::resume),
         ("GET", PERSONA_DELETION) => get(persona_lifecycle::view),
         ("POST", PERSONA_DELETION) => post(persona_lifecycle::delete),
-        ("DELETE", PERSONA_DELETION) => delete(persona_lifecycle::dismiss),
         ("POST", PERSONA_RESTORE) => post(persona_lifecycle::restore),
         ("GET", PERSONA_CHANGES) => get(persona_lifecycle::changes),
         ("GET", PERSONA_UPDATES) => get(persona_definition::updates),
@@ -1011,7 +999,6 @@ pub fn router(state: HostState) -> Router {
         .fallback(|| async { problem::not_found() })
         // A mounted path with another method is an unclassified route too.
         .method_not_allowed_fallback(|| async { problem::not_found() })
-        .layer(from_fn_with_state(state.clone(), name_full_disk))
         .layer(middleware::from_fn(no_store_api))
         .layer(from_fn_with_state(state.clone(), known_client))
         // Outermost: a request under another name learns nothing, not even which paths exist.
@@ -1020,27 +1007,6 @@ pub fn router(state: HostState) -> Router {
             no_authentication::own_names_only,
         ))
         .with_state(state)
-}
-
-/// An internal error while the disk of the home is full becomes `507 disk_full`, and the journal
-/// gets the line that names it: the stores fail in many ways for that one cause, the sessions of
-/// the browsers among them, so every request ends here.
-async fn name_full_disk(State(state): State<HostState>, request: Request, next: Next) -> Response {
-    let response = next.run(request).await;
-    if response.status() != axum::http::StatusCode::INTERNAL_SERVER_ERROR {
-        return response;
-    }
-    let folder = state.browser_db.parent().unwrap_or(&state.browser_db);
-    if !crate::disk::is_full(folder, state.full_below) {
-        return response;
-    }
-    let sentence = crate::disk::sentence(folder);
-    tracing::error!("{sentence}");
-    problem::issue(
-        axum::http::StatusCode::INSUFFICIENT_STORAGE,
-        "disk_full",
-        "the disk of Bosco is full".to_owned(),
-    )
 }
 
 /// Any method other than the route's declared one is an unclassified route: `404 not_found`.

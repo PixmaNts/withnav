@@ -129,7 +129,6 @@ async fn health_detail_reports_counts_and_never_leaks_titles_or_ids() {
     // Test builds never carry BOSCO_RELEASE_VERSION, so they identify as a dev build.
     assert_eq!(body["release"], "dev");
     assert_eq!(body["engine_schema"], assistant_engine::SCHEMA_VERSION);
-    assert_eq!(body["latest_schema"], assistant_engine::SCHEMA_VERSION);
     assert_eq!(body["quick_check"], "ok");
     assert_eq!(body["pending_cards"], 1);
     assert_eq!(body["unresolved_incidents"], 1);
@@ -195,7 +194,6 @@ fn assistant_health_reports_the_schema_and_counts_without_starting_personas() {
     assert_eq!(report["release"], "dev");
     assert_eq!(report["status"], "ok");
     assert_eq!(report["engine_schema"], assistant_engine::SCHEMA_VERSION);
-    assert_eq!(report["latest_schema"], assistant_engine::SCHEMA_VERSION);
     assert_eq!(report["quick_check"], "ok");
     assert_eq!(report["pending_cards"], 1);
     assert_eq!(report["unresolved_incidents"], 1);

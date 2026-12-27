@@ -30,7 +30,7 @@ SSH_AUTH_SOCK={env:SSH_AUTH_SOCK}
 
 **Les secrets.** Une variable s’écrit `NOM={secret:nom}` (un secret de Bosco) ou `NOM={env:NOM_CHEZ_BOSCO}`. N’écrivez jamais un jeton dans les arguments.
 
-**Le demander au Coordinateur.** Écrivez par exemple « prépare un agent Codex dans /home/moi/projet ». Il prépare une fiche dans la conversation. Vérifiez la commande, cliquez sur « Essayer », puis sur « Enregistrer », ou sur « Écarter ». Rien n’est lancé avant que vous appuyiez. S’il dit ne pas pouvoir, ouvrez « Personas », « Coordinator », « Droits (outils) », et cochez `acp_agent_draft` dans « Connexions ».
+**Le demander au Coordinateur.** Écrivez par exemple « prépare un agent Codex dans /home/moi/projet ». Il le propose dans la conversation et dans « Aujourd’hui ». Vérifiez la commande (« Corriger » ouvre le formulaire, où « Essayer » la lance), puis cliquez sur « Enregistrer », ou sur « Écarter ». Rien n’est lancé avant que vous appuyiez. S’il dit ne pas pouvoir, ouvrez « Personas », « Coordinator », « Droits (outils) », et cochez `acp_agent_propose` dans « Connexions ».
 
 ## Choisir le mode
 

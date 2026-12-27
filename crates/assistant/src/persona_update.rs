@@ -68,6 +68,7 @@ pub(crate) struct Update {
 pub(crate) fn words(tool: &str) -> Option<&'static str> {
     Some(match tool {
         "skill" => "suivre ses guides",
+        "request_secret" => "vous demander un secret",
         "read" => "lire des fichiers",
         "grep" => "chercher un texte dans des fichiers",
         "glob" => "trouver des fichiers par leur nom",
@@ -84,7 +85,7 @@ pub(crate) fn words(tool: &str) -> Option<&'static str> {
         "source_propose" => "proposer une source de données",
         "settings_read" => "lire les réglages de Bosco",
         "settings_propose" => "proposer un changement de réglage",
-        "mcp_draft" => "préparer la connexion d’un serveur MCP",
+        "mcp_propose" => "proposer un serveur MCP",
         "acp_agent_propose" => "proposer un agent extérieur",
         "personas_list" => "voir vos personas",
         "models_list" => "voir les modèles disponibles",

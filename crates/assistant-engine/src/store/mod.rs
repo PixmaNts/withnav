@@ -54,6 +54,13 @@ macro_rules! sql_unfinished_run_states {
     };
 }
 
+/// Whether runs of workflow `w` may start or go on: neither it nor its persona is paused.
+macro_rules! sql_not_paused {
+    () => {
+        "w.paused=0 AND NOT EXISTS(SELECT 1 FROM persona p WHERE p.id=w.persona_id AND p.state='paused')"
+    };
+}
+
 pub(crate) mod admission;
 pub(crate) mod agent_calls;
 pub(crate) mod calls;
@@ -96,7 +103,7 @@ pub(crate) mod workflow_views;
 
 /// The number of `schema.sql`: change it with every change of that file. A database of another
 /// number is refused, never converted.
-pub const SCHEMA_VERSION: i64 = 46;
+pub const SCHEMA_VERSION: i64 = 47;
 const SCHEMA: &str = include_str!("schema.sql");
 
 const QUEUE_CAPACITY: usize = 64;

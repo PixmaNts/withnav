@@ -302,13 +302,16 @@ impl Host {
         .await
     }
 
-    /// Confirms the deletion of `persona` while a definition no one can read stops the erasing,
-    /// as a host stopped halfway leaves it: the next start finishes it.
+    /// Confirms the deletion of `persona` while a folder of its own cannot be emptied, so that
+    /// its data is not all erased; the folder can be again once this returns.
+    #[cfg(unix)]
     async fn delete_unfinished(&self, persona: &str) {
-        let broken = self.dirs.personas_dir.join("broken.md");
-        write(&broken, "---\n");
+        use std::os::unix::fs::PermissionsExt;
+        let locked = self.folder(persona).join("locked");
+        write(&locked.join("a.txt"), "a");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o500)).unwrap();
         let (status, body) = self.delete(persona).await;
-        std::fs::remove_file(broken).unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert_eq!(status, StatusCode::ACCEPTED, "{body}");
         assert_eq!(body["state"], "failed", "{body}");
     }
@@ -806,35 +809,6 @@ async fn a_folder_the_owner_chose_is_never_erased() {
     host.personas.close().await;
 }
 
-// Given a confirmed deletion whose folder another folder came to replace before the restart: its
-//   place now holds a link to the owner's project
-// When the host starts
-// Then the link's target is untouched and the start says the folder was left in place
-#[cfg(unix)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_folder_swapped_for_a_link_before_the_restart_is_left() {
-    let host = Host::new().await;
-    write(&host.folder("notes").join("a.txt"), "a");
-    let project = host._root.path().join("project");
-    write(&project.join("precious.txt"), "precious");
-    host.delete_unfinished("notes").await;
-    let folder = host.folder("notes");
-    std::fs::rename(&folder, host._root.path().join("aside")).unwrap();
-    std::os::unix::fs::symlink(&project, &folder).unwrap();
-    let host = host.restart().await;
-    assert_eq!(
-        std::fs::read_to_string(project.join("precious.txt")).unwrap(),
-        "precious"
-    );
-    assert!(
-        host.report[0].contains("left in place"),
-        "{:?}",
-        host.report
-    );
-    assert!(host.entry("notes").await.is_none());
-    host.personas.close().await;
-}
-
 // Given Shopper, a built-in persona the owner edited
 // When the owner deletes it, restarts twice, restores it and restarts
 // Then it does not come back by itself; its restore is refused while its data waits to be erased,
@@ -885,223 +859,37 @@ async fn a_deleted_built_in_persona_comes_back_only_when_restored() {
     host.personas.close().await;
 }
 
-/// The kept paths a finished deletion reports.
-fn kept(change: &Value) -> Vec<(String, String)> {
-    change["kept"]
-        .as_array()
-        .unwrap_or_else(|| panic!("nothing kept: {change}"))
-        .iter()
-        .map(|k| {
-            (
-                k["path"].as_str().unwrap().to_owned(),
-                k["code"].as_str().unwrap().to_owned(),
-            )
-        })
-        .collect()
-}
-
-// Given a confirmed deletion whose process stopped after the conversations went, before the
-//   files and the definition did
+// Given a host stopped once the engine had let Budget go, before anything of it was erased
 // When the next host starts
-// Then it is completed, and the persona was never served in between
+// Then the deletion is finished, and the persona was never served in between
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_interrupted_deletion_is_completed_at_the_next_start() {
     let host = Host::new().await;
+    let id = host.converse("budget").await;
+    host.say("budget", &id, "Bonjour").await;
+    host.ended("budget", &id, 1).await;
     write(&host.folder("budget").join("a.txt"), "a");
-    host.delete_unfinished("budget").await;
-    let (root, dirs, provider, cookie) = host.stop().await;
-    std::fs::remove_file(dirs.data_dir.join("personas/budget.db")).unwrap();
-    let host = Host::start(root, dirs, provider, cookie).await;
+    let folder = host.folder("budget").display().to_string();
+    host.engine.retire_persona("budget", &folder).await.unwrap();
+    let host = host.restart().await;
+    assert_eq!(host.report.len(), 1, "{:?}", host.report);
     assert!(host.entry("budget").await.is_none());
-    assert!(!host.folder("budget").exists() && !host.definition("budget").exists());
+    for gone in [
+        host.history("budget"),
+        host.folder("budget"),
+        host.definition("budget"),
+    ] {
+        assert!(!gone.exists(), "{}", gone.display());
+    }
     assert_eq!(host.change("budget").await.unwrap()["state"], "deleted");
-    host.personas.close().await;
-}
-
-// Given markers the engine holds no retirement for: a host stopped before the engine let go, a
-//   forged one, one that cannot be read, and one naming a finished deletion
-// When the host starts, then the owner keeps each persona and restarts
-// Then nothing is erased or changed; each is reported, not served, and served whole once kept; a
-//   confirmed deletion cannot be dismissed
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_marker_the_engine_does_not_know_erases_nothing() {
-    let host = Host::new().await;
-    let id = host.converse("notes").await;
-    host.say("notes", &id, "Bonjour").await;
-    host.ended("notes", &id, 1).await;
-    write(&host.folder("notes").join("a.txt"), "a");
-    let task = host.task("Ouverte", "notes").await;
-    let folder = host.folder("notes");
-    let mut host = host;
-    for text in [
-        json!({"stage": "pending", "deletion": "forged", "folder": null, "root": null}).to_string(),
-        json!({"stage": "requested", "folder": folder, "root": null}).to_string(),
-        json!({"stage": "erasing", "folder": folder, "root": null}).to_string(),
-        json!({"stage": "erased", "folder": null, "root": null}).to_string(),
-        "{".to_owned(),
-    ] {
-        let (root, dirs, provider, cookie) = host.stop().await;
-        std::fs::write(dirs.personas_dir.join("notes.deleted"), &text).unwrap();
-        host = Host::start(root, dirs, provider, cookie).await;
-        assert!(host.entry("notes").await.is_none(), "{text}");
-        assert!(host.history("notes").is_file(), "{text}");
-        assert!(folder.join("a.txt").is_file(), "{text}");
-        assert_eq!(
-            host.engine.task(&task).unwrap().unwrap().item.assignee.kind,
-            "persona"
-        );
-        assert_eq!(
-            host.change("notes").await.unwrap()["state"],
-            "unmatched",
-            "{text}"
-        );
-        let kept = host
-            .owner("DELETE", "/api/v1/personas/notes/deletion", Value::Null)
-            .await;
-        assert_eq!(kept.0, StatusCode::OK, "{text}: {}", kept.1);
-        assert!(!host.marker("notes").exists());
-        host = host.restart().await;
-        assert_eq!(host.entry("notes").await.unwrap(), json!({"id": "notes"}));
-    }
-    let (_, list) = host.read("/api/v1/personas/notes/conversations").await;
-    assert_eq!(list["sessions"].as_array().unwrap().len(), 1);
-    host.delete_unfinished("notes").await;
-    for (persona, status) in [
-        ("notes", StatusCode::CONFLICT),
-        ("budget", StatusCode::NOT_FOUND),
-    ] {
-        let refused = host
-            .owner(
-                "DELETE",
-                &format!("/api/v1/personas/{persona}/deletion"),
-                Value::Null,
-            )
-            .await;
-        assert_eq!(refused.0, status, "{}", refused.1);
-    }
-    host.personas.close().await;
-}
-
-// Given a backup taken between the confirmation of a deletion and the restart
-// When it is restored into a new home and served
-// Then the deletion does not run there: it is reported, and once the owner keeps the persona it
-//   is served whole, not paused; the first home still finishes its own
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_restored_pending_deletion_waits_for_a_new_confirmation() {
-    let host = Host::new().await;
-    write(&host.folder("notes").join("a.txt"), "a");
-    host.converse("notes").await;
-    host.delete_unfinished("notes").await;
-    let (root, dirs, provider, cookie) = host.stop().await;
-    let copy = root.path().join("backup");
-    assistant::backup::backup(dirs.clone(), &copy).unwrap();
-    let home = root.path().join("restored");
-    assistant::restore::restore(&copy, &home).unwrap();
-    let restored = AssistantDirs::under(&home).unwrap();
-    let mut host = Host::start(root, restored, provider, String::new()).await;
-    host.pair().await;
-    assert_eq!(host.change("notes").await.unwrap()["state"], "unmatched");
-    assert!(host.history("notes").is_file() && host.folder("notes").join("a.txt").is_file());
-    let kept = host
-        .owner("DELETE", "/api/v1/personas/notes/deletion", Value::Null)
-        .await;
-    assert_eq!(kept.0, StatusCode::OK, "{}", kept.1);
-    let host = host.restart().await;
-    assert_eq!(host.entry("notes").await.unwrap(), json!({"id": "notes"}));
-    let (root, _, provider, _) = host.stop().await;
-    let host = Host::start(root, dirs, provider, cookie).await;
-    assert!(!host.history("notes").exists() && !host.folder("notes").exists());
-    host.personas.close().await;
-}
-
-// Given a confirmed deletion whose folder is moved away and replaced by another ordinary one, and
-//   another whose persona added a file to its own folder since
-// When the host starts
-// Then the replacement is left whole and reported; the added file goes with its folder
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_folder_that_took_the_place_of_the_confirmed_one_is_left() {
-    let host = Host::new().await;
-    for persona in ["notes", "budget"] {
-        write(&host.folder(persona).join("a.txt"), "a");
-        host.delete_unfinished(persona).await;
-    }
-    write(&host.folder("budget").join("late.txt"), "late");
-    let folder = host.folder("notes");
-    std::fs::rename(&folder, host._root.path().join("aside")).unwrap();
-    write(&folder.join("mine.txt"), "mine");
-    let host = host.restart().await;
-    assert!(!host.folder("budget").exists());
-    assert_eq!(
-        std::fs::read_to_string(folder.join("mine.txt")).unwrap(),
-        "mine"
-    );
-    let change = host.change("notes").await.unwrap();
-    assert_eq!(change["state"], "kept", "{change}");
-    assert_eq!(
-        kept(&change),
-        [(folder.display().to_string(), "replaced".to_owned())]
-    );
-    let read = host
-        .owner("DELETE", "/api/v1/personas/notes/deletion", Value::Null)
-        .await;
-    assert_eq!(read.0, StatusCode::OK);
-    assert!(host.change("notes").await.is_none());
-    assert!(folder.join("mine.txt").is_file());
-    host.personas.close().await;
-}
-
-// Given folders and links where the assistant expects files of its own, and a foreign file among
-//   the database's lock files
-// When a confirmed deletion runs
-// Then a folder in the database's way stops it with nothing erased, named, until it is moved away;
-//   then only regular files are removed, and the rest is left whole and reported
-#[cfg(unix)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn only_regular_files_are_removed_where_files_are_expected() {
-    let host = Host::new().await;
-    host.converse("notes").await;
-    host.delete_unfinished("notes").await;
-    let (root, dirs, provider, cookie) = host.stop().await;
-    let outside = root.path().join("outside.txt");
-    write(&outside, "outside");
-    let base = dirs.data_dir.join("personas");
-    let journal = base.join("notes.db-journal");
-    write(&journal.join("deep/mine.txt"), "mine");
-    let instances = base.join("notes.db.instances");
-    write(&instances.join("mine.txt"), "mine");
-    let definition = dirs.personas_dir.join("notes.md");
-    let _ = std::fs::remove_file(&definition);
-    std::os::unix::fs::symlink(&outside, &definition).unwrap();
-    let host = Host::start(root, dirs, provider, cookie).await;
-    assert!(host.history("notes").is_file() && host.entry("notes").await.is_none());
-    let change = host.change("notes").await.unwrap();
-    assert_eq!(change["state"], "failed", "{change}");
-    assert!(
-        change["error"]
-            .as_str()
-            .unwrap()
-            .contains(&journal.display().to_string()),
-        "{change}"
-    );
-    assert!(journal.join("deep/mine.txt").is_file());
-    std::fs::rename(&journal, host._root.path().join("moved")).unwrap();
-    let host = host.restart().await;
-    assert!(!host.history("notes").exists());
-    assert!(instances.join("mine.txt").is_file());
-    assert_eq!(std::fs::read_to_string(&outside).unwrap(), "outside");
-    let change = host.change("notes").await.unwrap();
-    let paths: Vec<_> = kept(&change).into_iter().map(|k| k.0).collect();
-    for path in [&instances, &definition] {
-        assert!(paths.contains(&path.display().to_string()), "{change}");
-    }
     host.personas.close().await;
 }
 
 // Given a persona granted bash, so with the shipped python skill, beside a file of the owner's; and
 //   Ops with the same whose skill the owner edited
 // When both are deleted
-// Then the untouched shipped file goes, the owner's file and the edited skill stay and are listed,
-//   before the confirmation and after
+// Then the untouched shipped file goes; the owner's file and the edited skill stay, and were listed
+//   before the confirmation
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn only_the_shipped_skills_are_removed() {
     let bash = "---\ndescription: d\ntools:\n  bash: true\n---\nYou run things.\n";
@@ -1129,14 +917,7 @@ async fn only_the_shipped_skills_are_removed() {
     assert!(!plain.exists());
     assert!(runner.join("mine.txt").is_file() && !runner.join(".agents").exists());
     assert_eq!(std::fs::read_to_string(edited).unwrap(), "edited");
-    for folder in [runner, other] {
-        let persona = folder.file_name().unwrap().to_str().unwrap().to_owned();
-        assert_eq!(
-            kept(&host.change(&persona).await.unwrap()),
-            [(folder.display().to_string(), "foreign".to_owned())]
-        );
-    }
-    assert!(host.change("plain").await.is_none());
+    assert!(other.is_dir());
     host.personas.close().await;
 }
 
@@ -1154,24 +935,6 @@ async fn a_folder_holding_a_checkout_is_left() {
     assert_eq!(host.delete("notes").await.0, StatusCode::ACCEPTED);
     let host = host.restart().await;
     assert!(work.is_file());
-    host.personas.close().await;
-}
-
-// Given a confirmed deletion not erased yet
-// When an earlier release, which knows no marker, would look for definitions
-// Then it finds none for the persona; keeping what cannot be confirmed puts it back
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_pending_deletion_leaves_no_definition_an_older_release_would_serve() {
-    let host = Host::new().await;
-    assert_eq!(host.delete("notes").await.0, StatusCode::ACCEPTED);
-    assert!(std::fs::symlink_metadata(host.definition("notes")).is_err());
-    let host = host.restart().await;
-    let left: Vec<_> = std::fs::read_dir(&host.dirs.personas_dir)
-        .unwrap()
-        .filter_map(|e| e.unwrap().file_name().into_string().ok())
-        .filter(|name| name.starts_with("notes"))
-        .collect();
-    assert!(left.is_empty(), "{left:?}");
     host.personas.close().await;
 }
 
@@ -1255,12 +1018,64 @@ async fn a_deletion_that_fails_is_told_and_tried_again() {
     assert!(host.entry("notes").await.is_none());
     assert!(host.entry("budget").await.is_some());
     assert!(
-        host.dirs.personas_dir.join("notes.md.deleted").is_file(),
+        host.definition("notes").is_file(),
         "the definition goes last"
     );
     std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o700)).unwrap();
     let host = host.restart().await;
     assert!(host.change("notes").await.is_none());
     assert!(!host.folder("notes").exists() && !host.definition("notes").exists());
+    host.personas.close().await;
+}
+
+// Given a disk mounted inside a persona's folder, as a NAS the owner put there for it to work on
+// When the owner reads what deleting the persona does, and deletes it
+// Then the folder is shown as kept because of that disk, and nothing on it is erased
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_folder_with_a_disk_mounted_in_it_is_left() {
+    const NAME: &str = "a_folder_with_a_disk_mounted_in_it_is_left";
+    const PRIVATE: &str = "BOSCO_TEST_PRIVATE_MOUNTS";
+    // Mounting needs a mount namespace of its own: the test runs itself again in one.
+    if std::env::var_os(PRIVATE).is_none() {
+        let private = ["--user", "--map-root-user", "--mount"];
+        let unshare = || std::process::Command::new("unshare");
+        let allowed = unshare().args(private).arg("true").output();
+        if !allowed.is_ok_and(|output| output.status.success()) {
+            assert!(
+                std::env::var_os("GITHUB_ACTIONS").is_none(),
+                "unshare --user --map-root-user --mount is required to verify a mounted disk"
+            );
+            eprintln!("ignored: this machine does not allow a private mount");
+            return;
+        }
+        let status = unshare()
+            .args(private)
+            .arg(std::env::current_exe().unwrap())
+            .args(["--exact", NAME, "--nocapture"])
+            .env(PRIVATE, "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let host = Host::new().await;
+    let disk = host.folder("notes").join("nas");
+    std::fs::create_dir_all(&disk).unwrap();
+    let mounted = std::process::Command::new("mount")
+        .args(["-t", "tmpfs", "none"])
+        .arg(&disk)
+        .status()
+        .unwrap();
+    assert!(mounted.success());
+    write(&disk.join("precious.txt"), "precious");
+    let (_, shown) = host.read("/api/v1/personas/notes/deletion").await;
+    assert_eq!(shown["folder"], Value::Null, "{shown}");
+    assert_eq!(shown["kept"][0]["code"], "mount", "{shown}");
+    assert_eq!(host.delete("notes").await.0, StatusCode::ACCEPTED);
+    assert_eq!(
+        std::fs::read_to_string(disk.join("precious.txt")).unwrap(),
+        "precious"
+    );
     host.personas.close().await;
 }

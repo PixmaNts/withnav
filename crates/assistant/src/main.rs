@@ -253,10 +253,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             let home = explicit_home(cli.home.clone())?;
             let mut dirs = dirs(cli.home)?;
             dirs.authentication_off |= dangerously_disable_authentication;
-            let data_dir = dirs.data_dir.clone();
-            let restart = assistant::web::serve(dirs, home, listen, access.into())
-                .await
-                .map_err(|error| assistant::disk::name_in(&data_dir, error))?;
+            let restart = assistant::web::serve(dirs, home, listen, access.into()).await?;
             RESTART.store(restart, Ordering::Release);
             Ok(ExitCode::SUCCESS)
         }

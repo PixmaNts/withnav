@@ -363,7 +363,7 @@ async fn every_refusal_is_a_plain_sentence() {
     let (status, said) = talk.bosco.give("releve.pdf", PDF, "press-0001").await;
     assert_eq!(status, 422);
     assert!(
-        said.to_string().contains("« releve.pdf » n’est pas un texte et cette app n’a aucun outil déclaré pour le lire. Demandez au Coordinateur d’en prévoir un qui lise ce type de fichier."),
+        said.to_string().contains("« releve.pdf » n’est pas un texte et cette app n’a aucun outil déclaré pour le lire. Demandez à Bosco d’en prévoir un qui lise ce type de fichier."),
         "{said}"
     );
     // Too large.
@@ -407,7 +407,7 @@ async fn a_tool_not_granted_or_silent_is_said() {
     assert_eq!(status, 422);
     assert!(
         said.to_string()
-            .contains("Le Coordinateur ne peut pas utiliser l’outil « read » du serveur docs."),
+            .contains("Bosco ne peut pas utiliser l’outil « read » du serveur docs."),
         "{said}"
     );
     assert_eq!(got.lock().unwrap().len(), calls);

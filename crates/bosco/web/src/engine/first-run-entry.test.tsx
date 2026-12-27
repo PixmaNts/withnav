@@ -98,7 +98,7 @@ describe("the first-run entry", () => {
     await act(async () => { location.hash = "aujourdhui"; window.dispatchEvent(new HashChangeEvent("hashchange")) })
     await settle()
     expect(flow()).toBeTruthy()
-    fireEvent.click(await screen.findByRole("button", { name: "Parler au Coordinateur" }))
+    fireEvent.click(await screen.findByRole("button", { name: "Parler à Bosco" }))
     await settle()
     expect(flow()).toBeNull()
     expect(shell()).toBeTruthy()

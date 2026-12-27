@@ -8,7 +8,7 @@ import { AcpError, tryAcp, type AcpDeclared, type AcpFailed, type AcpTested, typ
 import { visible } from "./mcp"
 
 /** What is true of any outside agent, said wherever one is declared. */
-export const LIMITS = "Un agent extérieur suit ses propres règles, appelle son propre modèle avec son propre compte, sur la machine où il tourne, et Bosco ne l’enferme pas. En bypass, il agit sans demander. Le Coordinateur ne lui confie un travail que si vous cochez cet agent dans sa fiche (Personas)."
+export const LIMITS = "Un agent extérieur suit ses propres règles, appelle son propre modèle avec son propre compte, sur la machine où il tourne, et Bosco ne l’enferme pas. En bypass, il agit sans demander. Bosco ne lui confie un travail que si vous cochez cet agent dans sa fiche (Personas)."
 
 export const REASONS: Record<string, string> = {
   id: "L’identifiant contient 1 à 24 lettres minuscules, chiffres, « - » ou « _ ».",

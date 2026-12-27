@@ -141,7 +141,7 @@ impl Apps {
                 && !takes
             {
                 return Err(format!(
-                    "« {} » n’est pas un texte et cette app n’a aucun outil déclaré pour le lire. Demandez au Coordinateur d’en prévoir un qui lise ce type de fichier.",
+                    "« {} » n’est pas un texte et cette app n’a aucun outil déclaré pour le lire. Demandez à Bosco d’en prévoir un qui lise ce type de fichier.",
                     file.name
                 ));
             }

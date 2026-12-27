@@ -31,11 +31,11 @@ export function AppScreen() {
   return (
     <Page wide>
       {of.state === "suspended"
-        ? <Callout tone="warn" title={`L’app « ${of.title} » est suspendue`}><p className="m-0 [overflow-wrap:anywhere]">{of.reason}</p><p className="m-0">Ses données sont intactes. Regardez-la de nouveau, revenez à une version d’avant, ou demandez au Coordinateur de la réparer.</p></Callout>
+        ? <Callout tone="warn" title={`L’app « ${of.title} » est suspendue`}><p className="m-0 [overflow-wrap:anywhere]">{of.reason}</p><p className="m-0">Ses données sont intactes. Regardez-la de nouveau, revenez à une version d’avant, ou demandez à Bosco de la réparer.</p></Callout>
         : at && <Guard key={`${id}/${at}/${JSON.stringify(given)}`}><ViewBox of={of} view={at} given={given} page /></Guard>}
       {of.state === "active" && !!of.triggers?.length && <Triggers of={of} />}
       <Button variant="outline" size="sm" className="self-start" data-action="app-discuss" onClick={() => discuss({ id: of.id, title: of.title })}>
-        <ChatsCircleIcon aria-hidden />Modifier avec le Coordinateur
+        <ChatsCircleIcon aria-hidden />Modifier avec Bosco
       </Button>
       <Manage of={of} open={of.state === "suspended"} />
     </Page>
@@ -104,7 +104,7 @@ function Manage({ of, open }: { of: AppItem; open: boolean }) {
     <details open={open} className="more border-t pt-3" data-section="app-manage" onToggle={(e) => setShown(e.currentTarget.open)}>
       <summary className="inline-flex min-h-7 items-center gap-1 rounded text-meta text-accent-text underline-offset-4 hover:underline pointer-coarse:min-h-11"><PuzzlePieceIcon aria-hidden className="size-4" />Gérer cette app</summary>
       <div className="flex max-w-prose flex-col gap-5 pt-3">
-        <p className="m-0 text-muted-foreground">Pour la changer, dites-le au Coordinateur dans une conversation.</p>
+        <p className="m-0 text-muted-foreground">Pour la changer, dites-le à Bosco dans une conversation.</p>
         {error && <div role="alert" className="text-destructive"><Reason text={error} /></div>}
         {!detail && !error && <Loading rows={2} />}
         {detail && <>

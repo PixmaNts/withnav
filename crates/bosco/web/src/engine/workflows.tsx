@@ -106,7 +106,7 @@ export function EngineWorkflows({ onSignedOut, proposals }: { onSignedOut: () =>
               : load.status === "error" ? <Failed error={load.error} retry={() => void retry()} />
                 : <Empty className="border bg-card">
                   <EmptyHeader><EmptyMedia variant="icon"><FlowArrowIcon /></EmptyMedia><EmptyTitle>Aucun workflow</EmptyTitle>
-                    <EmptyDescription>Demandez-en un au Coordinateur : il vous le proposera, et rien ne tourne avant que vous l’ayez accepté.</EmptyDescription>
+                    <EmptyDescription>Demandez-en un à Bosco : il vous le proposera, et rien ne tourne avant que vous l’ayez accepté.</EmptyDescription>
                   </EmptyHeader>
                 </Empty>}
           </section>
@@ -542,7 +542,7 @@ function WorkflowStudio({ workflow: w, layoutKey, wide, onSignedOut, refresh, on
 }
 
 function ChangeLink({ id }: { id: string }) {
-  return <a className="wf-change" data-action="workflow-change" href={boscoHref(id)}><ChatCircleIcon aria-hidden className="size-4 shrink-0" />Modifier avec le Coordinateur</a>
+  return <a className="wf-change" data-action="workflow-change" href={boscoHref(id)}><ChatCircleIcon aria-hidden className="size-4 shrink-0" />Modifier avec Bosco</a>
 }
 
 /** Where a step sits, in words: the branch holding it, or the branching step it follows whatever was chosen. */
@@ -750,7 +750,7 @@ function Inspector({ workflow: w, definition, steps, places, persona, selected, 
           <p className="m-0 mt-1"><a className="text-info" href="#administration/droits">Voir et retirer les droits accordés (outils, exécution)</a></p>
         </Part>
         {!node && run && <Part title="Exécution affichée"><Run run={run} workflow={w} onChanged={onRunChanged} onSignedOut={onSignedOut} /></Part>}
-        <p className="m-0 border-t pt-3 text-muted-foreground">Le Coordinateur prépare les propositions. Rien ne s’active sans votre accord.</p>
+        <p className="m-0 border-t pt-3 text-muted-foreground">Bosco prépare les propositions. Rien ne s’active sans votre accord.</p>
       </div>
     </>
   )

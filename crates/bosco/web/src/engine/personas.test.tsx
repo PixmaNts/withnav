@@ -148,7 +148,7 @@ describe("Personas", () => {
     await open("personas/shopper")
     const roster = await screen.findByRole("navigation", { name: "Personas" })
     await waitFor(() => expect(within(roster).getAllByText("mock/mock-model")).toHaveLength(2))
-    expect(within(roster).queryByText(/Coordinateur dans Conversation/)).toBeNull()
+    expect(within(roster).queryByText(/Bosco dans Conversation/)).toBeNull()
     expect(await screen.findByRole("heading", { level: 1, name: "Shopper" })).toBeTruthy()
     expect(screen.getByText("/home/o/.config/bosco/personas/shopper.md")).toBeTruthy()
     expect((screen.getByLabelText("Description courte") as HTMLInputElement).value).toBe("Shopping help")
@@ -166,7 +166,7 @@ describe("Personas", () => {
     expect(within(group("Tâches")).getByText("Aucun")).toBeTruthy()
     expect(box(group("Tâches"), "tasks_read").getAttribute("aria-checked")).toBe("false")
     expect(within(group("Tâches")).getByText(/ne lui est offert que dans vos conversations, et seulement avec l’accès Complet/)).toBeTruthy()
-    expect(within(group("Workflows")).getByText("Réservé au Coordinateur")).toBeTruthy()
+    expect(within(group("Workflows")).getByText("Réservé à Bosco")).toBeTruthy()
     expect(box(group("Système"), "request_secret").hasAttribute("disabled") || box(group("Système"), "request_secret").getAttribute("aria-disabled") === "true").toBe(true)
     // Every tool a server offers, granted or not, then a granted name it no longer offers; one box per server.
     const searx = within(screen.getByRole("list", { name: "Serveur MCP searxng" }))
@@ -195,7 +195,7 @@ describe("Personas", () => {
     await open("personas/shopper")
     const sw = await screen.findByRole("switch", { name: "Tâches automatiques activées" })
     expect(sw.getAttribute("aria-checked")).toBe("false")
-    expect(screen.getByText("Activé : ce persona travaille seul sur les tâches ordinaires qui lui sont confiées par vous ou par le Coordinateur. Chaque tâche lance un tour de modèle sans vous, qui peut être facturé. Une tâche créée par un workflow ne démarre seule que si son workflow approuvé l’a demandé ; sinon elle se lance à la main.")).toBeTruthy()
+    expect(screen.getByText("Activé : ce persona travaille seul sur les tâches ordinaires qui lui sont confiées par vous ou par Bosco. Chaque tâche lance un tour de modèle sans vous, qui peut être facturé. Une tâche créée par un workflow ne démarre seule que si son workflow approuvé l’a demandé ; sinon elle se lance à la main.")).toBeTruthy()
     expect(screen.queryByText(/SERVER AUTO-TASKS NOTE/)).toBeNull()
     const status = () => document.querySelector<HTMLElement>('[data-section="auto-tasks-status"]')
     await waitFor(() => expect(status()?.textContent).toBe("En cours : 1 sur 2 · lancées cette heure : 2 sur 6"))
@@ -324,7 +324,7 @@ describe("Personas", () => {
     expect((await screen.findByText("trois")).tagName).toBe("STRONG")
     // Another persona and back: the edit is still there, and the roster marks it.
     await goTo("personas/bosco")
-    expect(await screen.findByRole("heading", { level: 1, name: "Coordinateur" })).toBeTruthy()
+    expect(await screen.findByRole("heading", { level: 1, name: "Bosco" })).toBeTruthy()
     expect(within(screen.getByRole("navigation", { name: "Personas" })).getByText(", modifications non enregistrées")).toBeTruthy()
     await goTo("personas/shopper")
     fireEvent.click(await screen.findByRole("tab", { name: "Écrire" }))
@@ -469,7 +469,7 @@ describe("Personas", () => {
     await open("personas/shopper")
     const reminders = await screen.findByRole("group", { name: "Rappels" })
     expect(within(reminders).getByText("Lire, poser et arrêter des rappels pour vous")).toBeTruthy()
-    expect(within(reminders).getByText(/il ne réveille pas Shopper et ne lance rien/)).toBeTruthy()
+    expect(within(reminders).getByText(/il ne fait pas travailler Shopper et ne lance rien/)).toBeTruthy()
     expect(within(reminders).getAllByRole("checkbox").map((b) => b.getAttribute("aria-checked"))).toEqual(["false", "false", "false", "false"])
     expect(screen.queryByRole("region", { name: "Modifications non enregistrées" })).toBeNull()
     fireEvent.click(box(reminders, "reminders_read"))
@@ -484,7 +484,7 @@ describe("Personas", () => {
     host()
     await open("personas/bosco")
     const intro = await screen.findByRole("group", { name: "Introspection" })
-    expect(within(intro).getByText("Lire qui peut faire quoi, avec quel modèle, et rédiger des brouillons de persona")).toBeTruthy()
+    expect(within(intro).getByText("Lire qui peut faire quoi, avec quel modèle, et proposer des personas")).toBeTruthy()
     expect(within(intro).getByText(/^N’enregistre rien : .*ce que le service peut vraiment appeler.*propose de créer ou de modifier un persona .*vous seul acceptez/)).toBeTruthy()
     expect(within(intro).queryByText(/lecture seule/i)).toBeNull()
     fireEvent.click(box(intro, "models_list"))
@@ -497,10 +497,10 @@ describe("Personas", () => {
     cleanup()
     await open("personas/shopper")
     const other = await screen.findByRole("group", { name: "Introspection" })
-    expect(within(other).getByText("Réservé au Coordinateur")).toBeTruthy()
-    expect(within(other).getByText(/ne s’accordent qu’à lui/)).toBeTruthy()
+    expect(within(other).getByText("Réservé à Bosco")).toBeTruthy()
+    expect(within(other).getByText(/lui seul peut lire votre configuration/)).toBeTruthy()
     for (const b of within(other).getAllByRole("checkbox")) expect(b.hasAttribute("disabled") || b.getAttribute("aria-disabled") === "true" || b.hasAttribute("data-disabled")).toBe(true)
-    expect(within(other).getAllByText(/lit la configuration de Bosco, réservé au Coordinateur/)).toHaveLength(3)
+    expect(within(other).getAllByText(/lit votre configuration, réservé à Bosco/)).toHaveLength(3)
   })
 
   it("grants bash and fetch one by one, ticking nothing else, and says what they do", async () => {
@@ -512,7 +512,7 @@ describe("Personas", () => {
     fireEvent.click(box(shell, "bash"))
     expect(within(shell).getByText("Par outil · 1 sur 1")).toBeTruthy()
     // The python skill needs skill, which is not ticked for the owner.
-    expect(shell.querySelector('[data-status="no-skill"]')?.textContent).toMatch(/la compétence python ne sera pas chargée/)
+    expect(shell.querySelector('[data-status="no-skill"]')?.textContent).toMatch(/le skill python ne sera pas chargé/)
     expect(box(group("Agentique"), "skill").getAttribute("aria-checked")).toBe("false")
     fireEvent.click(box(group("Web"), "fetch"))
     expect(within(group("Web")).getByText(/réseau local compris/)).toBeTruthy()
@@ -567,8 +567,8 @@ describe("Personas", () => {
     cleanup()
     await open("personas/shopper")
     const other = await screen.findByRole("group", { name: "Délégation" })
-    expect(within(other).getByText("Réservé au Coordinateur")).toBeTruthy()
-    expect(within(other).getAllByText(/délègue à un persona, réservé au Coordinateur/).length).toBeGreaterThan(0)
+    expect(within(other).getByText("Réservé à Bosco")).toBeTruthy()
+    expect(within(other).getAllByText(/délègue à un persona, réservé à Bosco/).length).toBeGreaterThan(0)
   })
 
   it("grants Bosco scheduled_task_propose and scheduled_tasks_read one by one, never as a whole group, and keeps them from the others", async () => {
@@ -590,8 +590,8 @@ describe("Personas", () => {
     cleanup()
     await open("personas/shopper")
     const other = await screen.findByRole("group", { name: "Tâches programmées" })
-    expect(within(other).getByText("Réservé au Coordinateur")).toBeTruthy()
-    expect(within(other).getAllByText(/prépare vos tâches programmées, réservé au Coordinateur/).length).toBeGreaterThan(0)
+    expect(within(other).getByText("Réservé à Bosco")).toBeTruthy()
+    expect(within(other).getAllByText(/prépare vos tâches programmées, réservé à Bosco/).length).toBeGreaterThan(0)
   })
 
   it("promotes a native group to whole when its last missing tool is ticked, where the persona may hold it whole", async () => {
@@ -738,7 +738,7 @@ describe("Personas opened at a persona's rights", () => {
     await act(async () => { location.hash = "personas/bosco/outils"; window.dispatchEvent(new HashChangeEvent("hashchange")) })
     await settle()
     await waitFor(() => expect(document.activeElement).toBe(rights()))
-    expect(within(screen.getByRole("navigation", { name: "Personas" })).getByRole("link", { name: /Coordinateur/ }).getAttribute("aria-current")).toBe("page")
+    expect(within(screen.getByRole("navigation", { name: "Personas" })).getByRole("link", { name: /Bosco/ }).getAttribute("aria-current")).toBe("page")
   })
 })
 

@@ -127,7 +127,7 @@ export const STARTED_BY_FR: Record<string, string> = {
   board: "Lancée automatiquement",
   owner: "Lancée par vous",
   scheduled_task: "Lancée par une tâche programmée",
-  bosco: "Confiée par le Coordinateur",
+  bosco: "Confiée par Bosco",
 }
 export const startedByWords = (t: EngineTask) => (t.state === "running" && t.started_by ? STARTED_BY_FR[t.started_by] ?? null : null)
 

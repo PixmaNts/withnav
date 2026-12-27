@@ -163,7 +163,7 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
         onSignedOut()
         return
       }
-      if (loaded.current) notify({ tone: "bad", text: `Lecture impossible (${describe(error)}) : l’écran garde vos modifications en cours.` })
+      if (loaded.current) notify({ tone: "bad", text: `Lecture impossible (${describe(error)}) : la vue garde vos modifications en cours.` })
       else setLoad({ status: "error", error: describe(error) })
     }
   }, [adopt, onSignedOut, notify])

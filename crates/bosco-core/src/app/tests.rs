@@ -578,7 +578,7 @@ fn a_new_or_changed_trigger_is_an_added_right() {
             .any(|right| right.contains("modèle"))
     );
     assert!(had.contains(
-        &"faire lire ce que « Veille » collecte par le modèle du Coordinateur, au plus 6 appels par jour".to_owned()
+        &"faire lire ce que « Veille » collecte par le modèle de Bosco, au plus 6 appels par jour".to_owned()
     ));
 }
 

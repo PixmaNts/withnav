@@ -370,7 +370,7 @@ export function ReminderForm({ onSignedOut }: { onSignedOut: () => void }) {
         <TimingFields idPrefix="r" value={timing} onChange={setTiming} />
       </div>
       <FieldDescription>
-        {mode === "every" ? "Le premier rappel vient après une période, puis à chaque période jusqu’à ce que vous l’arrêtiez." : "Un rappel vous prévient ici, rien d’autre : il ne lance aucun travail et ne réveille aucun persona."}
+        {mode === "every" ? "Le premier rappel vient après une période, puis à chaque période jusqu’à ce que vous l’arrêtiez." : "Un rappel vous prévient ici, rien d’autre : il ne lance aucun travail."}
         {" "}Il s’affiche dans Aujourd’hui quand une page de Bosco est ouverte ; rien n’est envoyé quand elle est fermée.
       </FieldDescription>
       {error && <FieldError role="alert">{error}</FieldError>}

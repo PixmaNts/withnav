@@ -23,15 +23,15 @@ export function Organise({ bar, compact, className }: { bar: Bar; compact?: bool
   const [open, setOpen] = useState(false)
   return (
     <>
-      <Button variant="ghost" size={compact ? "icon-sm" : "sm"} aria-label="Organiser" title="Organiser les applications" data-action="bar-organise" className={className} disabled={!bar.kept} onClick={() => setOpen(true)}>
+      <Button variant="ghost" size={compact ? "icon-sm" : "sm"} aria-label="Organiser" title="Organiser les apps" data-action="bar-organise" className={className} disabled={!bar.kept} onClick={() => setOpen(true)}>
         <SlidersHorizontalIcon aria-hidden />{!compact && "Organiser"}
       </Button>
       {open && (
         <Dialog open onOpenChange={(next) => { if (!next) setOpen(false) }}>
           <DialogContent className="flex max-h-[min(44rem,92dvh)] flex-col gap-3 sm:max-w-xl">
             <DialogHeader>
-              <DialogTitle>Organiser vos applications</DialogTitle>
-              <DialogDescription>Glissez une ligne, ou utilisez ses boutons. Supprimer un dossier ne supprime aucune application.</DialogDescription>
+              <DialogTitle>Organiser vos apps</DialogTitle>
+              <DialogDescription>Glissez une ligne, ou utilisez ses boutons. Supprimer un dossier ne supprime aucune app.</DialogDescription>
             </DialogHeader>
             <Lines bar={bar} />
           </DialogContent>

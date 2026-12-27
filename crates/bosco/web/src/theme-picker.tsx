@@ -57,15 +57,15 @@ function LayoutChoices() {
           options={NAV_POSITIONS.map((p) => ({ value: p.id, label: p.label }))} />
       </div>
       <div className="flex flex-col gap-1.5" data-section="layout-bar">
-        <span className="text-meta text-muted-foreground">Barre des applications</span>
-        <Seg<"left" | "top"> label="Barre des applications" value={l.bar ?? "left"} onChange={(v) => setLayout({ bar: v === "top" ? "top" : undefined })} size="md"
+        <span className="text-meta text-muted-foreground">Barre des apps</span>
+        <Seg<"left" | "top"> label="Barre des apps" value={l.bar ?? "left"} onChange={(v) => setLayout({ bar: v === "top" ? "top" : undefined })} size="md"
           options={[{ value: "left", label: "Colonne à gauche" }, { value: "top", label: "En haut" }]} />
       </div>
       <div className="flex flex-col gap-1.5" data-section="layout-dock">
         <span className="text-meta text-muted-foreground">Chat à côté</span>
         <Seg<"on" | "off"> label="Chat à côté" value={l.dock ? "on" : "off"} onChange={(v) => setLayout({ dock: v === "on" })} size="md"
           options={[{ value: "on", label: "Affiché" }, { value: "off", label: "Masqué" }]} />
-        <p className="m-0 text-meta text-muted-foreground">La conversation reste ouverte à côté de chaque écran ; gardé dans ce navigateur. Sur téléphone, les onglets restent en bas.</p>
+        <p className="m-0 text-meta text-muted-foreground">La conversation reste ouverte à côté de chaque vue ; gardé dans ce navigateur. Sur téléphone, les onglets restent en bas.</p>
       </div>
     </>
   )

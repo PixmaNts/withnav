@@ -992,7 +992,7 @@ describe("Secrets", () => {
     render(<Admin onSignedOut={signedOut} />)
     await screen.findByText("OmniRoute du homelab")
     nav("Secrets")
-    expect(await screen.findByText(/Le jeton du bot Telegram se saisit dans l’écran Réglages/)).toBeTruthy()
+    expect(await screen.findByText(/Le jeton du bot Telegram se saisit dans Administration › Réglages/)).toBeTruthy()
   })
 
   it("shows an empty state when no secret is stored", async () => {

@@ -26,9 +26,9 @@ const REASONS: Record<string, string> = {
   value_form: "Une valeur est une seule référence, {env:NOM} ou {secret:nom}, éventuellement précédée de Bearer, Basic ou Token et d’une espace. Aucun autre texte n’est accepté : il serait enregistré en clair.",
   loader_name_kept: "Ce serveur garde une variable qui change la façon dont son programme est chargé (PATH, LD_PRELOAD…). Retirez cette variable pour pouvoir modifier la commande ou ses autres variables.",
   loader_name: "Une variable qui change la façon dont un programme est trouvé ou chargé (PATH, LD_PRELOAD, NODE_OPTIONS, PYTHONPATH…) n’est pas acceptée. Indiquez plutôt le chemin complet du programme.",
-  secret_missing: "Un secret nommé dans une référence n’est pas enregistré. Ajoutez-le dans l’écran Secrets.",
-  secret_unreadable: "Le coffre des secrets ne peut pas être lu. Consultez l’écran Secrets.",
-  secret_invalid: "Un secret enregistré contient des caractères refusés à cet endroit. Remplacez-le dans l’écran Secrets.",
+  secret_missing: "Un secret nommé dans une référence n’est pas enregistré. Ajoutez-le dans Administration › Secrets.",
+  secret_unreadable: "Le coffre des secrets ne peut pas être lu. Consultez Administration › Secrets.",
+  secret_invalid: "Un secret enregistré contient des caractères refusés à cet endroit. Remplacez-le dans Administration › Secrets.",
   header_name: "Un nom d’en-tête est invalide ou réservé à la connexion elle-même (Host, Accept, Content-Type…).",
   env_name: "Un nom de variable est invalide.",
   timeout: "Un délai est un nombre entier de millisecondes, au moins 1.",
@@ -223,7 +223,7 @@ export function McpScreen({ onSignedOut, notify, goSecrets }: { onSignedOut: () 
         <p className="m-0">{error.text}</p>
         {(error.reload || error.secrets) && <div className="mt-1 flex flex-wrap gap-2">
           {error.reload && <Button size="sm" variant="outline" onClick={() => setReload((n) => n + 1)}><ArrowClockwiseIcon aria-hidden />Recharger la liste</Button>}
-          {error.secrets && <Button size="sm" variant="outline" onClick={goSecrets}>Ouvrir l’écran Secrets</Button>}
+          {error.secrets && <Button size="sm" variant="outline" onClick={goSecrets}>Ouvrir les secrets</Button>}
         </div>}
       </Callout>
     </Focused>
@@ -265,7 +265,7 @@ export function McpScreen({ onSignedOut, notify, goSecrets }: { onSignedOut: () 
                 ? `Le secret « ${server.unresolved.secret} » n’est pas enregistré.` : REASONS[server.unresolved.code] ?? "Une référence ne peut pas être résolue."}>
                 <p className="m-0">Les personas ne pourront pas démarrer, même si ce serveur est désactivé, tant que sa référence n’est pas corrigée. Corrigez le secret, remplacez la référence ou supprimez ce serveur.</p>
                 <div className="mt-1 flex flex-wrap gap-2">
-                  <Button size="sm" variant="outline" onClick={goSecrets}>Ouvrir l’écran Secrets</Button>
+                  <Button size="sm" variant="outline" onClick={goSecrets}>Ouvrir les secrets</Button>
                   <Button size="sm" variant="outline" disabled={elsewhere} onClick={() => setReload((n) => n + 1)}>Vérifier à nouveau</Button>
                 </div>
               </Callout>
@@ -364,7 +364,7 @@ function McpForm({ edit, locked, onSubmit, onCancel, children }: {
           <FieldLabel htmlFor="mcp-references">{local ? "Variables à ajouter ou remplacer" : "En-têtes à ajouter ou remplacer"}</FieldLabel>
           <Textarea id="mcp-references" name="references" autoComplete="off" autoCapitalize="none" spellCheck={false}
             placeholder={local ? "API_TOKEN={secret:mon_jeton}" : "Authorization=Bearer {secret:mon_jeton}"} />
-          <p className="m-0 text-meta text-muted-foreground">Une par ligne, sous la forme Nom=référence. Une référence désigne un secret de l’écran Secrets ({"{secret:nom}"}) ou une variable de Bosco ({"{env:NOM}"}), jamais la valeur elle-même.</p>
+          <p className="m-0 text-meta text-muted-foreground">Une par ligne, sous la forme Nom=référence. Une référence désigne un secret enregistré dans Administration › Secrets ({"{secret:nom}"}) ou une variable de Bosco ({"{env:NOM}"}), jamais la valeur elle-même.</p>
         </Field>
         <Field>
           <FieldLabel htmlFor="mcp-startup">Délai de démarrage (ms)</FieldLabel>

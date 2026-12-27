@@ -98,7 +98,7 @@ describe("the first-run flow", () => {
     await pickSonnet()
     expect(button("Continuer").disabled).toBe(false)
     fireEvent.click(button("Continuer"))
-    await screen.findByRole("heading", { name: "Parlez au Coordinateur" })
+    await screen.findByRole("heading", { name: "Parlez à Bosco" })
 
     expect(sent(calls).slice(4)).toEqual(["POST /catalogue", "POST /assignments"])
     const [, saveModel] = post(calls, "/catalogue")
@@ -133,10 +133,10 @@ describe("the first-run flow", () => {
     // What a server such as Ollama starts with can be under what Bosco needs to answer at all.
     fireEvent.change(field, { target: { value: "4096" } })
     expect(button("Continuer").disabled).toBe(true)
-    expect(described()).toContain("Trop petit pour le Coordinateur")
+    expect(described()).toContain("Trop petit pour Bosco")
     fireEvent.change(field, { target: { value: "128 000" } })
     fireEvent.click(button("Continuer"))
-    await screen.findByRole("heading", { name: "Parlez au Coordinateur" })
+    await screen.findByRole("heading", { name: "Parlez à Bosco" })
     const saved = (post(calls, "/catalogue")[0].body as { catalogue: { models: unknown[] } }).catalogue.models
     expect(saved).toEqual([{ provider: "omniroute", model: "gpt-6.2-sol", api: "chat", enabled: true, context_window: 128000, capability_sources: { context_window: "owner" } }])
   })
@@ -158,7 +158,7 @@ describe("the first-run flow", () => {
     expect(screen.getByText(/^Ce fournisseur ne la donne pas/)).toBeTruthy()
     fireEvent.click(screen.getByRole("radio", { name: /combo\/un/ }))
     fireEvent.click(button("Continuer"))
-    await screen.findByRole("heading", { name: "Parlez au Coordinateur" })
+    await screen.findByRole("heading", { name: "Parlez à Bosco" })
     const saved = (post(calls, "/catalogue")[0].body as { catalogue: { models: unknown[] } }).catalogue.models
     expect(saved).toEqual([{ provider: "omniroute", model: "combo/un", api: "chat", enabled: true, context_window: 1000000, capability_sources: { context_window: "owner" } }])
   })
@@ -169,7 +169,7 @@ describe("the first-run flow", () => {
     fireEvent.click(await screen.findByRole("radio", { name: /^gpt-6.2-sol/ }))
     fireEvent.change(screen.getByLabelText(/^Taille du contexte de/), { target: { value: "32000" } })
     fireEvent.click(button("Continuer"))
-    await screen.findByRole("heading", { name: "Parlez au Coordinateur" })
+    await screen.findByRole("heading", { name: "Parlez à Bosco" })
     const saved = (post(calls, "/catalogue")[0].body as { catalogue: { models: Record<string, unknown>[] } }).catalogue.models
     expect(saved.map((model) => [model.model, model.label, model.context_window])).toEqual([["gpt-6.2-sol", "Le mien", 32000], ["other", undefined, undefined]])
   })
@@ -179,7 +179,7 @@ describe("the first-run flow", () => {
       announced: [{ id: "combo/claude-sonnet-5-5", prefix: "combo", context_window, supports_tools: true, declared: false }] })
     await pickSonnet()
     expect(button("Continuer").disabled).toBe(true)
-    expect(screen.getByText(/^Trop petit pour le Coordinateur : ce serveur annonce .* relancez votre serveur avec un contexte plus grand\.$/)).toBeTruthy()
+    expect(screen.getByText(/^Trop petit pour Bosco : ce serveur annonce .* relancez votre serveur avec un contexte plus grand\.$/)).toBeTruthy()
     expect(post(calls, "/assignments")).toHaveLength(0)
   })
 
@@ -188,19 +188,19 @@ describe("the first-run flow", () => {
       models: [chatModel("omniroute", "combo/claude-sonnet-5-5", { context_window: 4096 }), chatModel("omniroute", "combo/gpt-6.2-sol", { context_window: 8192 })] } })
     await pickSonnet()
     expect(button("Continuer").disabled).toBe(true)
-    expect(screen.getByText(/^Trop petit pour le Coordinateur : ce modèle est déclaré avec .* corrigez sa taille dans Administration › Modèles\.$/)).toBeTruthy()
+    expect(screen.getByText(/^Trop petit pour Bosco : ce modèle est déclaré avec .* corrigez sa taille dans Administration › Modèles\.$/)).toBeTruthy()
     fireEvent.click(screen.getByRole("radio", { name: /combo\/gpt-6.2-sol/ }))
     fireEvent.click(button("Continuer"))
-    await screen.findByRole("heading", { name: "Parlez au Coordinateur" })
+    await screen.findByRole("heading", { name: "Parlez à Bosco" })
     expect(home.agents[0]).toMatchObject({ model: "omniroute/combo/gpt-6.2-sol" })
   })
 
   it("opens Bosco's conversation from the last step, and states that the decision layer is optional", async () => {
     await start({ home: working })
-    await screen.findByRole("heading", { name: "Parlez au Coordinateur" })
+    await screen.findByRole("heading", { name: "Parlez à Bosco" })
     expect(screen.getByText(/La couche Décision \(SystemOne\) est facultative/)).toBeTruthy()
-    expect(button("Parler au Coordinateur").disabled).toBe(false)
-    fireEvent.click(button("Parler au Coordinateur"))
+    expect(button("Parler à Bosco").disabled).toBe(false)
+    fireEvent.click(button("Parler à Bosco"))
     expect(location.hash).toBe("#conversation/bosco")
     expect(done).toHaveBeenCalledTimes(1)
   })
@@ -219,7 +219,7 @@ describe("the first-run flow", () => {
     expect(screen.queryByText(/SystemOne|Décision/)).toBeNull()
     await pickSonnet()
     fireEvent.click(button("Continuer"))
-    await screen.findByRole("heading", { name: "Parlez au Coordinateur" })
+    await screen.findByRole("heading", { name: "Parlez à Bosco" })
     expect(post(calls, "/assignments")[0].body).toMatchObject({
       assignments: {
         default_agent: "bosco", workflow_decision: "omniroute/judge",
@@ -428,13 +428,13 @@ describe("resuming the first-run flow", () => {
     await screen.findByRole("heading", { name: "Choisissez un modèle" })
     await pickSonnet()
     fireEvent.click(button("Continuer"))
-    await screen.findByRole("heading", { name: "Parlez au Coordinateur" })
+    await screen.findByRole("heading", { name: "Parlez à Bosco" })
     expect(sent(calls)).toEqual(["GET /providers/omniroute/models", "POST /assignments"])
   })
 
   it("opens on Bosco step when everything is already in place", async () => {
     const { calls } = await start({ home: working })
-    await screen.findByRole("heading", { name: "Parlez au Coordinateur" })
+    await screen.findByRole("heading", { name: "Parlez à Bosco" })
     expect(sent(calls)).toEqual([])
   })
 

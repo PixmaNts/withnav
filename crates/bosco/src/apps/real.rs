@@ -35,7 +35,7 @@ pub(super) type Tools = BTreeMap<String, McpTool>;
 
 pub(super) fn not_granted(name: &str) -> String {
     format!(
-        "Le Coordinateur ne peut pas utiliser {}. Vérifiez ses outils dans Personas › Coordinateur et ses règles dans Administration › Droits.",
+        "Bosco ne peut pas utiliser {}. Vérifiez ses outils dans Personas › Bosco et ses règles dans Administration › Droits.",
         tool_words(name)
     )
 }
@@ -224,7 +224,7 @@ impl Grants {
         let Some(trial) = &self.trial else {
             return Err(No::Because(if pin.is_some() {
                 format!(
-                    "{words}, ou la façon dont son serveur est configuré, a changé depuis votre accord : Bosco ne s’en sert plus. Demandez une nouvelle version au Coordinateur"
+                    "{words}, ou la façon dont son serveur est configuré, a changé depuis votre accord : Bosco ne s’en sert plus. Demandez une nouvelle version à Bosco"
                 )
             } else {
                 format!("{words} n’est pas dans ce que vous avez approuvé")

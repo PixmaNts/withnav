@@ -281,7 +281,7 @@ export const CRON_CATCH_UP: Record<string, string> = {
   skip: "Si Bosco était arrêté, les occurrences manquées sont ignorées ; seule la prochaine part.",
 }
 
-export const WEBHOOK_LIMITS = "Le signal ne contient aucune donnée métier et aucun contenu n’est transmis au workflow. Chaque événement admis réveille le workflow une fois. Arrêter la source empêche les admissions futures ; les exécutions déjà admises peuvent se terminer. Aucun minuteur système n’est créé."
+export const WEBHOOK_LIMITS = "Le signal ne contient aucune donnée métier et aucun contenu n’est transmis au workflow. Chaque événement admis lance le workflow une fois. Arrêter la source empêche les admissions futures ; les exécutions déjà admises peuvent se terminer. Aucun minuteur système n’est créé."
 
 function WebhookRequest({ reading: { change, proposed }, part }: RequestProps) {
   const binding = webhookBinding(proposed)

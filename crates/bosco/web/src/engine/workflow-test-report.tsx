@@ -16,7 +16,7 @@ function whatFr(m: TestMismatch): string {
 }
 
 const RERUN_REFUSED: Record<string, string> = {
-  no_kept_cases: "les cas ne sont plus gardés (le serveur a redémarré) : demandez au Coordinateur de les relancer.",
+  no_kept_cases: "les cas ne sont plus gardés (le serveur a redémarré) : demandez à Bosco de les relancer.",
   preview_in_progress: "un autre test ou une prévisualisation est en cours : réessayez dans un instant.",
   not_found: "cette proposition n'est plus en attente.",
   change_invalid: "cette proposition ne peut plus être acceptée.",

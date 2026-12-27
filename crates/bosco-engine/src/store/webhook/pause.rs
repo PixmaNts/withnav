@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use bosco_api::web::WorkflowPause;
-use bosco_core::time::cron::{occurrence_text, policy_name};
+use bosco_core::time::cron::occurrence_text;
 use bosco_core::time::schedule::CatchUp;
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::Value;
@@ -97,10 +97,7 @@ fn trigger_sentences(tx: &Transaction<'_>, workflow: &str) -> rusqlite::Result<V
                     CatchUp::Every => "chaque échéance manquée, dans la limite habituelle",
                     CatchUp::Skip => "aucune",
                 };
-                format!(
-                    "Les échéances du cron manquées seront rattrapées à la reprise selon catch_up ({} : {effect}).",
-                    policy_name(catch_up)
-                )
+                format!("À la reprise, rattrapage des échéances manquées : {effect}.")
             }
             _ => "Les événements reçus pendant la pause sont gardés et traités à la reprise."
                 .to_owned(),

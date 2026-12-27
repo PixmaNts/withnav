@@ -80,13 +80,13 @@ pub(crate) async fn may_draw(
 ) -> Result<(), String> {
     let tool = super::tool::DISPLAY;
     if !granted(core, persona, tool) {
-        return Err("Ce persona n’a plus le droit de dessiner une réponse.".into());
+        return Err("Ce persona n’a plus le droit de composer un affichage.".into());
     }
     persona_tools::may_read_own(core, persona, tool, layout)
         .await
         .map_err(|failure| match failure {
             ToolFailure::Refused(_) | ToolFailure::NeedsRule(_) => {
-                "Vos règles ne laissent plus ce persona dessiner sans vous.".into()
+                "Vos règles ne laissent plus ce persona composer un affichage sans vous.".into()
             }
             _ => "Bosco n’a pas pu lire vos règles.".into(),
         })

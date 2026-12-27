@@ -212,7 +212,7 @@ describe("a page of an app", () => {
 })
 
 describe("the trigger of an app", () => {
-  const TRIGGER = { name: "digest", title: "Veille du matin", when: "chaque jour à 07:30", paused: false, running: false, next_at: "2027-01-02T07:30:00+01:00", last_at: "2026-03-04T07:30:00+01:00", published_at: "2026-03-03T07:30:00+01:00", trouble: "Le modèle n’a pas répondu.", model: "Lu par le modèle du Coordinateur, aujourd’hui claude-4 (chez maison)." }
+  const TRIGGER = { name: "digest", title: "Veille du matin", when: "chaque jour à 07:30", paused: false, running: false, next_at: "2027-01-02T07:30:00+01:00", last_at: "2026-03-04T07:30:00+01:00", published_at: "2026-03-03T07:30:00+01:00", trouble: "Le modèle n’a pas répondu.", model: "Lu par le modèle de Bosco, aujourd’hui claude-4 (chez maison)." }
   const list = (trigger: object) => () => ({ body: { items: [{ ...BUDGET, triggers: [{ ...TRIGGER, ...trigger }] }] } })
 
   it("says when it runs, what went wrong, and lets him start it or pause it", async () => {
@@ -227,7 +227,7 @@ describe("the trigger of an app", () => {
     expect(said).toContain("Dernière publication : 3 mars à 07:30")
     expect(said).toContain("Prochain : 2 janvier à 07:30")
     expect(said).toContain("Le modèle n’a pas répondu.")
-    expect(said).toContain("Lu par le modèle du Coordinateur, aujourd’hui claude-4 (chez maison).")
+    expect(said).toContain("Lu par le modèle de Bosco, aujourd’hui claude-4 (chez maison).")
     await act(async () => { fireEvent.click(within(section).getByRole("button", { name: "Lancer maintenant" })) })
     await act(async () => { fireEvent.click(within(section).getByRole("button", { name: "Mettre en pause" })) })
     expect(sent.filter((s) => s.path.endsWith("/trigger")).map((s) => s.body)).toEqual([{ name: "digest", action: "run" }, { name: "digest", action: "pause" }])
@@ -336,7 +336,7 @@ describe("a proposed app", () => {
     const choice = await screen.findByRole<HTMLSelectElement>("combobox", { name: "Exemples" })
     expect([...choice.options].map((o) => o.textContent)).toEqual(["Votre page", "Deux relevés qui se chevauchent, un paiement remplacé", "Au début, sans données : Budget", "Au début, sans données : Relevés du mois"])
     // Bosco knows that the model typed it, not that it is false: here it had copied a statement (2026-12-23).
-    expect(document.body.textContent).toContain("une partie des données a été saisie par le Coordinateur, pas lue dans un fichier")
+    expect(document.body.textContent).toContain("une partie des données a été saisie par le modèle, pas lue dans un fichier")
     fireEvent.change(choice, { target: { value: "1" } })
     expect(screen.getByRole("heading", { name: "Essai" })).toBeTruthy()
   })
@@ -465,7 +465,7 @@ describe("the data set aside", () => {
   it("offers no data back to an app in service, and says what to do without a version to install", async () => {
     answers["/api/v1/apps-aside"] = () => ({ body: { items: [ASIDE, { ...ASIDE, folder: "budget-2026-12-24T10h00h01", state: "none" }] } })
     await admin()
-    expect(await screen.findByText(/Demandez au Coordinateur de la réécrire/)).toBeTruthy()
+    expect(await screen.findByText(/Demandez à Bosco de la réécrire/)).toBeTruthy()
     expect(screen.queryByRole("button", { name: "Remettre l’app avec ces données" })).toBeNull()
   })
 })

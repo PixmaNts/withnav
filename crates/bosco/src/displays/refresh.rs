@@ -177,7 +177,7 @@ impl Refresh {
         let drawn = drawn.lock().unwrap_or_else(PoisonError::into_inner).take();
         match (drawn, ended) {
             (Some(answer), _) => Ok(answer),
-            (None, Ok(_)) => Err("Le modèle a répondu sans rien dessiner.".into()),
+            (None, Ok(_)) => Err("Le modèle a répondu sans composer d’affichage.".into()),
             (None, Err(error)) => Err(failed(&error).into()),
         }
     }
@@ -218,7 +218,7 @@ fn failed(error: &OneShotError) -> &'static str {
         OneShotError::TimedOut => "Le modèle n’a pas fini dans les cinq minutes.",
         OneShotError::TooLarge => "Ce qui a été relu ne tient plus dans le contexte du modèle.",
         OneShotError::ShuttingDown | OneShotError::Cancelled => "Bosco s’arrêtait.",
-        _ => "Le modèle n’a pas réussi à dessiner une réponse.",
+        _ => "Le modèle n’a pas réussi à composer un affichage.",
     }
 }
 

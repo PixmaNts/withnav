@@ -90,7 +90,7 @@ describe("the list", () => {
     expect(first.textContent).toContain("Le secret « jeton » n’est pas enregistré.")
     expect(first.textContent).toContain("Les personas ne pourront pas démarrer, même si ce serveur est désactivé")
     expect(second.textContent).not.toContain("démarrer, même")
-    click("Ouvrir l’écran Secrets")
+    click("Ouvrir les secrets")
     expect(goSecrets).toHaveBeenCalledOnce()
     expect((screen.getByRole("button", { name: "Supprimer remote" }) as HTMLButtonElement).disabled).toBe(false)
     fireEvent.click(screen.getByRole("switch", { name: "Activer remote" }))
@@ -122,7 +122,7 @@ describe("the list", () => {
   it("leads to the Secrets screen when a named secret is missing", async () => {
     await open(refusal(409, "mcp_unreadable", { code: "secret_missing", message: "x" }))
     expect(await alertText()).toContain("n’est pas enregistré")
-    click("Ouvrir l’écran Secrets")
+    click("Ouvrir les secrets")
     expect(goSecrets).toHaveBeenCalledOnce()
   })
 
@@ -315,7 +315,7 @@ describe("a refusal", () => {
     ["reference", "Une référence est mal écrite"],
     ["value_form", "Une valeur est une seule référence, {env:NOM} ou {secret:nom}, éventuellement précédée de Bearer, Basic ou Token et d’une espace"],
     ["loader_name", "Indiquez plutôt le chemin complet du programme"],
-    ["secret_missing", "Ajoutez-le dans l’écran Secrets"],
+    ["secret_missing", "Ajoutez-le dans Administration › Secrets"],
     ["secret_unreadable", "Le coffre des secrets ne peut pas être lu"],
     ["header_name", "Un nom d’en-tête est invalide ou réservé"],
     ["env_name", "Un nom de variable est invalide"],

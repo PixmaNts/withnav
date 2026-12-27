@@ -154,7 +154,7 @@ const MAX_RETRY_WAIT: Duration = Duration::from_secs(30);
 /// The most characters of a task's answer in its own result message.
 const RESULT_CHARS: usize = 1500;
 /// Appended to an answer cut to [`RESULT_CHARS`], pointing to the full result in the web app.
-const RESULT_SUFFIX: &str = "… (suite dans l'application)";
+const RESULT_SUFFIX: &str = "… (suite dans l'interface web)";
 /// The longest `web_url` the opt-in file may name, in characters.
 const WEB_URL_MAX: usize = 200;
 /// What the opt-in file looks like, in an error.
@@ -1205,7 +1205,7 @@ fn result_message(
 ) -> String {
     let reference = match web_url {
         Some(base) => task_link(base, id),
-        None => format!("voir la fiche dans l'application ({id})"),
+        None => format!("voir la tâche dans l'interface web ({id})"),
     };
     format!(
         "{persona} — {}\n\n{}\n\n{reference}",
@@ -1371,7 +1371,7 @@ pub(crate) mod tests {
         assert_eq!(result_answer(&format!("\r\t{text}")), text);
         assert_eq!(
             result_answer(&format!("{text}x")),
-            format!("{text}… (suite dans l'application)")
+            format!("{text}… (suite dans l'interface web)")
         );
         assert_eq!(result_answer("a\nb\u{7f}"), "a\nb");
         for url in ["https://x/?", "http://x/#", "file:///x", ""] {

@@ -275,7 +275,7 @@ describe("engine host", () => {
     await open("mails")
     // Mails is no screen of this page: it opens Today instead of an empty screen.
     expect(await screen.findByRole("heading", { name: "2 choses vous attendent." })).toBeTruthy()
-    const sidebar = screen.getByRole("navigation", { name: "Écrans" })
+    const sidebar = screen.getByRole("navigation", { name: "Vues" })
     expect(within(sidebar).getAllByRole("link").map((a) => a.querySelector("span")?.textContent)).toEqual(["Aujourd’hui", "Travail", "Workflows", "Conversation", "Personas", "Administration"])
     expect(screen.queryByText(/Mails/)).toBeNull()
     expect(screen.queryByText(/engine\.db/)).toBeNull()
@@ -288,11 +288,11 @@ describe("engine host", () => {
     expect(await chat().findByText("Bonjour marker-c1")).toBeTruthy()
     expect((await chat().findByText("bosco")).tagName).toBe("STRONG")
     // The list, newest first, with the open one marked, beside the thread rather than inside nav's chat.
-    const list = await screen.findByRole("list", { name: "Conversations avec Coordinateur" })
+    const list = await screen.findByRole("list", { name: "Conversations avec Bosco" })
     const rows = within(list).getAllByRole("link")
     expect(rows.map((a) => [a.querySelector("span")?.textContent, a.getAttribute("aria-current")])).toEqual([["Bonjour", "page"], ["Hier", null]])
     // The thread is the persona's: its face and name head it.
-    expect(screen.getByRole("heading", { level: 1, name: "Coordinateur" })).toBeTruthy()
+    expect(screen.getByRole("heading", { level: 1, name: "Bosco" })).toBeTruthy()
     // Only what Bosco's server offers: no image, agent, delegate, bypass or command palette.
     expect(chat().queryByRole("button", { name: "Attach images" })).toBeNull()
     expect(chat().queryByRole("button", { name: "Delegate" })).toBeNull()
@@ -303,7 +303,7 @@ describe("engine host", () => {
     const shadow = document.querySelector("[data-chat-host]")!.shadowRoot!
     expect(document.querySelectorAll("main").length + shadow.querySelectorAll("main").length).toBe(1)
     // Bosco's words for its agent and conversations, never nav's.
-    expect((chat().getByRole("textbox") as HTMLTextAreaElement).placeholder).toBe("Votre message au bosco…  /skill pour une compétence")
+    expect((chat().getByRole("textbox") as HTMLTextAreaElement).placeholder).toBe("Votre message à Bosco…  /skill pour un skill")
     expect(screen.getByRole("button", { name: "Supprimer la conversation Bonjour" })).toBeTruthy()
     expect(chat().queryByText(/Untitled session|Delete session|\/command/)).toBeNull()
     // Every request is the page's own /api/v1, cookie only; the stream is the conversation's.
@@ -376,7 +376,7 @@ describe("engine host", () => {
     await open("conversation")
     const picker = await screen.findByRole("group", { name: "Persona" })
     const pressed = () => within(picker).getAllByRole("button").map((b) => [b.lastElementChild?.textContent, b.getAttribute("aria-pressed")])
-    await waitFor(() => expect(pressed()).toEqual([["Coordinateur", "true"], ["Shopper", "false"]]))
+    await waitFor(() => expect(pressed()).toEqual([["Bosco", "true"], ["Shopper", "false"]]))
     expect((await screen.findAllByRole("link", { name: /Bonjour|Hier/ })).length).toBeGreaterThan(0)
     fireEvent.click(within(picker).getByRole("button", { name: "Shopper" }))
     await settle()
@@ -385,7 +385,7 @@ describe("engine host", () => {
     await waitFor(() => expect(within(shopperPicker).getByRole("button", { name: "Shopper" }).getAttribute("aria-pressed")).toBe("true"))
     await waitFor(() => expect(screen.getAllByRole("link", { name: /Lampe/ }).length).toBeGreaterThan(0))
     expect(screen.queryByRole("link", { name: /Bonjour|Hier/ })).toBeNull()
-    expect((chat().getByRole("textbox") as HTMLTextAreaElement).placeholder).toBe("Votre message à Shopper…  /skill pour une compétence")
+    expect((chat().getByRole("textbox") as HTMLTextAreaElement).placeholder).toBe("Votre message à Shopper…  /skill pour un skill")
     // A new Shopper conversation is created on the Shopper's route, naming no agent.
     const prompt = chat().getByRole("textbox") as HTMLTextAreaElement
     fireEvent.change(prompt, { target: { value: "Une lampe ?" } })
@@ -488,23 +488,23 @@ describe("engine host", () => {
     try {
       serve(conversationHost())
       await open("conversation/bosco/c1")
-      const panel = await screen.findByRole("region", { name: "Persona Coordinateur" })
+      const panel = await screen.findByRole("region", { name: "Persona Bosco" })
       // The grants, not the narrower live offer (skill only).
       await waitFor(() => expect(countLink(panel)?.textContent).toBe("2 outils"))
       expect(calls.some((c) => c.path.endsWith("/definition"))).toBe(false)
       cleanup()
       TOOLS.bosco.tools = [before[0]]
       await open("conversation/bosco/c1")
-      await waitFor(() => expect(countLink(screen.getByRole("region", { name: "Persona Coordinateur" }))?.textContent).toBe("1 outil"))
+      await waitFor(() => expect(countLink(screen.getByRole("region", { name: "Persona Bosco" }))?.textContent).toBe("1 outil"))
       cleanup()
       TOOLS.bosco.tools = []
       await open("conversation/bosco/c1")
-      await waitFor(() => expect(countLink(screen.getByRole("region", { name: "Persona Coordinateur" }))?.textContent).toBe("aucun outil"))
+      await waitFor(() => expect(countLink(screen.getByRole("region", { name: "Persona Bosco" }))?.textContent).toBe("aucun outil"))
       cleanup()
       const host = conversationHost()
       serve((c) => (c.path.startsWith("/api/v1/personas/bosco/tools") ? { status: 500, problem: "internal" } : host(c)))
       await open("conversation/bosco/c1")
-      const broken = screen.getByRole("region", { name: "Persona Coordinateur" })
+      const broken = screen.getByRole("region", { name: "Persona Bosco" })
       await waitFor(() => expect(summary(broken).textContent).toBe("illisibles"))
       expect(countLink(broken)).toBeNull()
     } finally { TOOLS.bosco.tools = before }
@@ -515,7 +515,7 @@ describe("engine host", () => {
     serve(conversationHost(engineHost({ paired: true }), { hold: true }))
     await open("conversation/bosco/c1")
     expect(await chat().findByText("Bonjour marker-c1")).toBeTruthy()
-    const panel = await screen.findByRole("region", { name: "Persona Coordinateur" })
+    const panel = await screen.findByRole("region", { name: "Persona Bosco" })
     await waitFor(() => expect(countLink(panel)?.textContent).toBe("2 outils"))
     try {
       TOOLS.bosco.tools = [...before, { name: "tasks_read", kind: "native" }]
@@ -632,7 +632,7 @@ describe("engine host", () => {
     const graph = screen.getByRole("list", { name: "Graphe de demo-releve-matin" })
     expect(within(graph).getByRole("button", { name: "Déclencheur : demo.reading@1" })).toBeTruthy()
     expect(within(graph).getByRole("button", { name: "Sortie : morning_check" })).toBeTruthy()
-    expect(screen.getByRole("link", { name: "Modifier avec le Coordinateur" }).getAttribute("href")).toBe("#conversation/bosco?workflow=demo-releve-matin")
+    expect(screen.getByRole("link", { name: "Modifier avec Bosco" }).getAttribute("href")).toBe("#conversation/bosco?workflow=demo-releve-matin")
     expect(calls.every((c) => c.method === "GET" || c.path === "/api/v1/pair/exchange")).toBe(true)
   })
 
@@ -834,7 +834,7 @@ describe("engine host", () => {
   it("signs this browser out with the CSRF header, then shows how to pair", async () => {
     serve(engineHost({ paired: true }))
     await open("")
-    const sidebar = await screen.findByRole("navigation", { name: "Écrans" })
+    const sidebar = await screen.findByRole("navigation", { name: "Vues" })
     fireEvent.click(within(sidebar).getByRole("button", { name: "Déconnecter ce navigateur" }))
     await waitFor(() => expect(screen.getByRole("heading", { name: "Appairer ce navigateur" })).toBeTruthy())
     const logout = calls.find((c) => c.path === "/api/v1/logout")!

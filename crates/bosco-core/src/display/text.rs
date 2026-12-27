@@ -24,11 +24,7 @@ pub fn answer_text(answer: &Answer, zone: &dyn Zone, max: usize) -> String {
     let head = match answer.author.as_str() {
         "" => String::new(),
         author => {
-            let author = if author == "bosco" {
-                "Coordinateur"
-            } else {
-                author
-            };
+            let author = if author == "bosco" { "Bosco" } else { author };
             format!("Réponse composée par {author}, {}\n\n", answer.model)
         }
     };

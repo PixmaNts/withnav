@@ -289,7 +289,7 @@ describe("Supprimer un persona", () => {
     host()
     await open("#personas/bosco")
     const section = screen.getByRole("region", { name: "Supprimer ce persona" })
-    expect(section.textContent).toMatch(/Coordinateur ne peut pas être supprimé/)
+    expect(section.textContent).toMatch(/Bosco ne peut pas être supprimé/)
     expect(section.querySelector("details")).toBeNull()
   })
 })

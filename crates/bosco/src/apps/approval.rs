@@ -35,7 +35,7 @@ impl Apps {
             }
         } else {
             if approval.option == APPROVE_TRIED {
-                const CHANGED: &str = "Les données déjà lues ne sont plus celles que cette proposition vous a montrées. Rien n’a changé : redemandez-la au Coordinateur, ou approuvez sans les données déjà lues.";
+                const CHANGED: &str = "Les données déjà lues ne sont plus celles que cette proposition vous a montrées. Rien n’a changé : redemandez-la à Bosco, ou approuvez sans les données déjà lues.";
                 let frozen = approval.trial.as_deref().ok_or(CHANGED)?;
                 let from = drafts::proposed(&self.dirs, id, frozen);
                 fs::copy(&from, &next).map_err(|_| CHANGED)?;

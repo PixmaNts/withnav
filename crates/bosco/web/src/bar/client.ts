@@ -83,7 +83,7 @@ export function changeBar(change: (bar: KeptBar) => KeptBar): Promise<void> {
       if (conflict) conflicts++
       emit({
         notice: conflict
-          ? "Vos applications ont changé sur un autre appareil : voici leur état. Vos derniers changements ne sont pas enregistrés ; recommencez-les."
+          ? "Vos apps ont changé sur un autre appareil : voici leur état. Vos derniers changements ne sont pas enregistrés ; recommencez-les."
           : `Ce changement n’est pas enregistré (${reasonOf(e)}).`,
       })
     }

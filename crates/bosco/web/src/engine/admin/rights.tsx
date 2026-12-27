@@ -38,7 +38,7 @@ const free = (target: string) =>
     : target.includes("*") ? " Chaque * désigne n’importe quel élément à cette place ; les paramètres après « ? » sont libres." : " Les paramètres après « ? » sont libres."
 
 /** How a withdrawn workflow right comes back: only by the owner's approval of a proposal naming it. */
-const GIVE_BACK = "Pour redonner ce droit : demandez au Coordinateur une nouvelle version du workflow (ou revenez à une ancienne sur sa page), puis acceptez la proposition qui nomme ce droit. Rien d’autre ne le rend."
+const GIVE_BACK = "Pour redonner ce droit : demandez à Bosco une nouvelle version du workflow (ou revenez à une ancienne sur sa page), puis acceptez la proposition qui nomme ce droit. Rien d’autre ne le rend."
 
 /** What stops working once a workflow's right is withdrawn. */
 function consequence(right: WorkflowRight): ReactNode {
@@ -210,7 +210,7 @@ export function RightsScreen({ onSignedOut, notify }: { onSignedOut: () => void;
 
   return (
     <div className="flex min-w-0 flex-col gap-4" data-screen-panel="rights">
-      <PageHead title="Droits" sub="Ce que vous avez autorisé au-delà de la définition des personas. Cet écran retire des droits, il n’en donne jamais." />
+      <PageHead title="Droits" sub="Ce que vous avez autorisé au-delà de la définition des personas. Cette vue retire des droits, elle n’en donne jamais." />
       {!rights && !error && <Loading rows={3} label="Droits" />}
       {error && <ReadError title="Impossible de lire les droits" detail={error} onRetry={() => void read()} />}
       {rights && (
@@ -241,7 +241,7 @@ export function RightsScreen({ onSignedOut, notify }: { onSignedOut: () => void;
             <section aria-label="Outils des étapes d’agent" className="flex min-w-0 flex-col gap-2">
               <h2 className="m-0 font-heading text-lead font-semibold">Outils des étapes d’agent</h2>
               <p className="m-0">
-                Accordés avec la version approuvée du workflow : cet écran ne peut pas les retirer. Pour les arrêter, mettez le workflow en pause
+                Accordés avec la version approuvée du workflow : cette vue ne peut pas les retirer. Pour les arrêter, mettez le workflow en pause
                 depuis sa page, ou approuvez une version sans ces outils. Dans les deux cas, une exécution déjà commencée continue avec les outils de sa version.
               </p>
               <ul className="m-0 flex list-none flex-col divide-y rounded-xl border bg-card p-0">

@@ -164,7 +164,7 @@ export function EngineToday({ data, reread, onSignedOut }: { data: Data; reread:
                 ))}
               </ul>
             </>}
-            {outagesError && <p role="status" className="m-0 text-meta text-muted-foreground">Pannes non relues ({outagesError}) : l’écran montre celles de la dernière lecture réussie.</p>}
+            {outagesError && <p role="status" className="m-0 text-meta text-muted-foreground">Pannes non relues ({outagesError}) : la vue montre celles de la dernière lecture réussie.</p>}
           </section></Tile>
         )}
 

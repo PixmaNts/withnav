@@ -144,7 +144,7 @@ impl Tool for RunNote {
 fn note_refused(workflow: &str, refusal: Refusal) -> ToolResult {
     let message = match &refusal {
         Refusal::WorkflowPaused => {
-            format!("le workflow « {workflow} » est en pause ; reprenez-le depuis l'application")
+            format!("le workflow « {workflow} » est en pause ; reprenez-le dans l'interface web")
         }
         Refusal::RunsPerDayReached => format!(
             "le workflow « {workflow} » a atteint son plafond d'exécutions par jour ; réessayez demain"

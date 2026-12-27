@@ -371,7 +371,7 @@ export function TelegramSetup({ settingsSaves, onSignedOut, onSaved, onDirty }: 
         </div>
         {check("Conversation privée avec le bot (son identifiant est le vôtre)", draft.privateChat, (privateChat) => update({ privateChat }))}
         {problem("/chat_id", "telegram-chat-error")}
-        <p className="m-0 text-meta text-muted-foreground">Le sujet « Général » du forum est celui du Coordinateur : ne le déclarez pas.</p>
+        <p className="m-0 text-meta text-muted-foreground">Le sujet « Général » du forum est celui de Bosco : ne le déclarez pas.</p>
         {cleared && <p role="status" className="m-0">{CLEARED}</p>}
         {draft.topics.map((row, index) => {
           const change = (patch: Partial<Draft["topics"][number]>) => update({ topics: draft.topics.map((other, at) => (at === index ? { ...other, ...patch } : other)) })

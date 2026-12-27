@@ -83,7 +83,7 @@ function movesFor(t: EngineTask): Move[] {
 
 function lockedReason(t: EngineTask): string | null {
   if (t.kind !== "task") return "Seules les tâches ordinaires se déplacent ici."
-  if (t.state === "running" && t.agent) return "Un agent extérieur y travaille : arrêtez-la depuis sa fiche."
+  if (t.state === "running" && t.agent) return "Un agent extérieur y travaille : ouvrez-la pour l’arrêter."
   if (t.state === "running") return "Cette tâche est liée à une conversation en cours."
   if (t.state === "waiting" && !manualWait(t) && !waitingPairs(t)) return "Attente automatique : cette tâche ne bouge qu’à l’arrivée de l’événement qu’elle attend."
   return null

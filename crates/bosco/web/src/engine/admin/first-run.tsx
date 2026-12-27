@@ -29,11 +29,11 @@ import {
 
 type Step = 1 | 2 | 3
 
-const STEPS = ["Fournisseur", "Modèle", "Coordinateur"]
-const TITLE: Record<Step, string> = { 1: "Connectez un fournisseur", 2: "Choisissez un modèle", 3: "Parlez au Coordinateur" }
+const STEPS = ["Fournisseur", "Modèle", "Bosco"]
+const TITLE: Record<Step, string> = { 1: "Connectez un fournisseur", 2: "Choisissez un modèle", 3: "Parlez à Bosco" }
 const LEAD: Record<Step, string> = {
   1: "Choisissez un préréglage, collez la clé, testez. C’est tout ce qu’il faut pour commencer.",
-  2: "Celui avec lequel le Coordinateur vous répondra. Un seul suffit.",
+  2: "Celui avec lequel Bosco vous répondra. Un seul suffit.",
   3: "Il connaît Bosco : il vous aidera à ajouter le reste, à votre rythme.",
 }
 
@@ -92,7 +92,7 @@ export function FirstRun({ onSignedOut, onDone }: { onSignedOut: () => void; onD
           <>
             <div className="flex flex-col gap-1.5">
               <Mark size={48} className="mb-2" />
-              <p className="m-0 text-meta font-medium tracking-wide text-muted-foreground uppercase">Premier lancement · 3 étapes, puis le Coordinateur prend le relais</p>
+              <p className="m-0 text-meta font-medium tracking-wide text-muted-foreground uppercase">Premier lancement · 3 étapes, puis Bosco prend le relais</p>
               <h1 className="m-0 font-heading text-title font-semibold tracking-tight @sm:text-3xl">{TITLE[step]}</h1>
               <p className="m-0 text-muted-foreground">{LEAD[step]}</p>
             </div>
@@ -386,11 +386,11 @@ function ModelStep({ state, providerId, onState, onSignedOut, onBack, onNext }: 
   const sizeHint = known !== undefined
     ? known >= MIN_CONTEXT ? ""
       : declared?.context_window !== undefined
-        ? `Trop petit pour le Coordinateur : ce modèle est déclaré avec ${thousands(known)} jetons, ${needs}. Choisissez un autre modèle, ou corrigez sa taille dans Administration › Modèles.`
-        : `Trop petit pour le Coordinateur : ce serveur annonce ${thousands(known)} jetons, ${needs}. Choisissez un autre modèle, ou relancez votre serveur avec un contexte plus grand.`
+        ? `Trop petit pour Bosco : ce modèle est déclaré avec ${thousands(known)} jetons, ${needs}. Choisissez un autre modèle, ou corrigez sa taille dans Administration › Modèles.`
+        : `Trop petit pour Bosco : ce serveur annonce ${thousands(known)} jetons, ${needs}. Choisissez un autre modèle, ou relancez votre serveur avec un contexte plus grand.`
     : !asksSize ? "" : size.trim() === "" ? "Indiquez la taille du contexte."
     : typed === undefined ? "La taille est un nombre entier, par exemple 128 000."
-    : typed < MIN_CONTEXT ? `Trop petit pour le Coordinateur : ${needs}. Choisissez un autre modèle, ou relancez votre serveur avec un contexte plus grand.` : ""
+    : typed < MIN_CONTEXT ? `Trop petit pour Bosco : ${needs}. Choisissez un autre modèle, ou relancez votre serveur avec un contexte plus grand.` : ""
   const needle = search.trim().toLowerCase()
   const groups = useMemo(() => {
     const byPrefix = new Map<string, typeof models>()
@@ -448,7 +448,7 @@ function ModelStep({ state, providerId, onState, onSignedOut, onBack, onNext }: 
             <Input id="first-run-search" type="search" className="pl-8" value={search} placeholder={`Chercher parmi ${plural(models.length, "modèle")}`}
               onChange={(event: { target: { value: string } }) => setSearch(event.target.value)} />
           </div>
-          <span className="text-meta text-muted-foreground">Un seul pour commencer : celui avec lequel vous parlerez. Vous en ajouterez d’autres plus tard, avec le Coordinateur ou dans Modèles.</span>
+          <span className="text-meta text-muted-foreground">Un seul pour commencer : celui avec lequel vous parlerez. Vous en ajouterez d’autres plus tard, avec Bosco ou dans Modèles.</span>
         </div>
         {listing.loading && <div className="p-3.5"><Loading rows={4} label="Lecture de la liste du fournisseur" /></div>}
         {!listing.loading && listing.failure && (
@@ -528,7 +528,7 @@ function BoscoStep({ state, onBack, onDone }: { state: AdminState; onBack: () =>
   }
   return (
     <>
-      <section aria-label="Coordinateur" className="flex flex-col gap-3.5 rounded-xl border bg-card p-4.5">
+      <section aria-label="Bosco" className="flex flex-col gap-3.5 rounded-xl border bg-card p-4.5">
         <dl className="m-0 grid grid-cols-[minmax(0,7.5rem)_minmax(0,1fr)] gap-x-3.5 gap-y-1.5">
           <dt className="text-muted-foreground">Fournisseur</dt><dd className="m-0">{connection?.label?.trim() || connection?.id || "—"}</dd>
           <dt className="text-muted-foreground">Modèle</dt><dd className="m-0 font-mono">{model?.model ?? "—"}</dd>
@@ -539,7 +539,7 @@ function BoscoStep({ state, onBack, onDone }: { state: AdminState; onBack: () =>
           <span>La couche Décision (SystemOne) est facultative. Vous pourrez la choisir plus tard dans Rôles. Les workflows qui prennent une décision ont besoin d’un modèle de ce type.</span>
         </div>
       </section>
-      <Footer back={onBack} next="Parler au Coordinateur" nextOff={false} hint="" onNext={open} />
+      <Footer back={onBack} next="Parler à Bosco" nextOff={false} hint="" onNext={open} />
     </>
   )
 }

@@ -245,7 +245,7 @@ function RosterItem({ id, current, paused }: { id: string; current: boolean; pau
 }
 
 const ROLE_HINT = "Le contrat du persona : le premier message système de ses conversations. Les règles propres à Bosco (vous demander avant une action importante) s’ajoutent à part et ne se modifient pas ici."
-const AUTO_TASKS_TEXT = "Activé : ce persona travaille seul sur les tâches ordinaires qui lui sont confiées par vous ou par le Coordinateur. Chaque tâche lance un tour de modèle sans vous, qui peut être facturé. Une tâche créée par un workflow ne démarre seule que si son workflow approuvé l’a demandé ; sinon elle se lance à la main."
+const AUTO_TASKS_TEXT = "Activé : ce persona travaille seul sur les tâches ordinaires qui lui sont confiées par vous ou par Bosco. Chaque tâche lance un tour de modèle sans vous, qui peut être facturé. Une tâche créée par un workflow ne démarre seule que si son workflow approuvé l’a demandé ; sinon elle se lance à la main."
 
 /** Which section a refused field belongs to: `/tools/files` to the rights, `/role` to the identity… */
 const sectionOf = (field: string) => {
@@ -454,7 +454,7 @@ function Editor({ persona, atRights, paused, onPaused, onDeleted, onRenamed, onU
           <Field className="@min-[40rem]:col-span-2">
             <FieldLabel htmlFor="pz-desc">Description courte</FieldLabel>
             <Input id="pz-desc" value={draft.description} aria-invalid={invalid === "description" || undefined} onChange={(ev) => { const v = ev.currentTarget.value; edit((d) => ({ ...d, description: v })) }} />
-            <FieldDescription>Une ligne : ce que fait {nameOf(persona)}{persona === DEFAULT_PERSONA ? "." : ", lue par le Coordinateur pour savoir à qui confier une tâche."}</FieldDescription>
+            <FieldDescription>Une ligne : ce que fait {nameOf(persona)}{persona === DEFAULT_PERSONA ? "." : ", lue par Bosco pour savoir à qui confier une tâche."}</FieldDescription>
           </Field>
         </div>
         <RoleField value={draft.role} invalid={invalid === "role"} onChange={(role) => edit((d) => ({ ...d, role }))} />
@@ -726,18 +726,18 @@ function RightsCount({ view, draft }: { view: DefinitionView; draft: Draft }) {
 
 const GROUP_FR: Record<string, [string, string]> = {
   files: ["Fichiers", "Lire et écrire dans le dossier de travail"],
-  agentic: ["Agentique", "Questions, compétences, sous-agents"],
+  agentic: ["Agentique", "Questions, skills, sous-agents"],
   web: ["Web", "Lire une adresse http(s) avec fetch"],
   shell: ["Shell", "Commandes générales avec bash"],
-  connections: ["Connexions", "Préparer la feuille qui connecte un service ou déclare un agent extérieur, que vous enregistrez"],
+  connections: ["Connexions", "Proposer de connecter un service ou de déclarer un agent extérieur ; vous enregistrez"],
   settings: ["Réglages de Bosco", "Lire les réglages et préparer un changement que vous enregistrez"],
-  displays: ["Réponses dessinées", "Dessiner une réponse et préparer la boîte pour la garder"],
+  displays: ["Affichages", "Mettre une réponse en forme (liste, tableau, graphique) et proposer de la garder"],
   tasks: ["Tâches", "Le tableau des tâches du moteur"],
   reminders: ["Rappels", "Lire, poser et arrêter des rappels pour vous"],
   delegation: ["Délégation", "Confier un but au tour d’un autre persona"],
   scheduled_tasks: ["Tâches programmées", "Préparer vos tâches programmées et les lire, sans rien programmer"],
-  introspection: ["Introspection", "Lire qui peut faire quoi, avec quel modèle, et rédiger des brouillons de persona"],
-  workflow_notes: ["Notes vers un workflow", "Lancer un workflow approuvé sur une de vos notes ; accordé à part, au Coordinateur seul"],
+  introspection: ["Introspection", "Lire qui peut faire quoi, avec quel modèle, et proposer des personas"],
+  workflow_notes: ["Notes vers un workflow", "Lancer un workflow approuvé sur une de vos notes ; accordé à part, à Bosco seul"],
   workflows: ["Workflows", "Lire les workflows et exécutions, proposer un changement"],
   system: ["Système", "Les autres outils de Bosco"],
 }
@@ -745,17 +745,17 @@ const GROUP_FR: Record<string, [string, string]> = {
 /** What a group with nothing grantable says, from the server's reasons rather than from the persona's name. */
 function unavailableLabel(group: DefinitionGroup) {
   const reasons = group.tools.map((t) => t.reason ?? "")
-  if (reasons.length > 0 && reasons.every((r) => /granted to Bosco only/.test(r))) return "Réservé au Coordinateur"
+  if (reasons.length > 0 && reasons.every((r) => /granted to Bosco only/.test(r))) return "Réservé à Bosco"
   return "Rien à accorder"
 }
 
 /** Why a tool cannot be granted, in French when the server's reason is one this page knows. */
 function reasonFr(reason: string | undefined) {
   if (!reason) return "indisponible"
-  if (/delegates to a persona, granted to Bosco only/.test(reason)) return "délègue à un persona, réservé au Coordinateur"
-  if (/prepares the owner's scheduled tasks, granted to Bosco only/.test(reason)) return "prépare vos tâches programmées, réservé au Coordinateur"
-  if (/reads the host, granted to Bosco only/.test(reason)) return "lit la configuration de Bosco, réservé au Coordinateur"
-  if (/granted to Bosco only/.test(reason)) return "outil du moteur, réservé au Coordinateur"
+  if (/delegates to a persona, granted to Bosco only/.test(reason)) return "délègue à un persona, réservé à Bosco"
+  if (/prepares the owner's scheduled tasks, granted to Bosco only/.test(reason)) return "prépare vos tâches programmées, réservé à Bosco"
+  if (/reads the host, granted to Bosco only/.test(reason)) return "lit votre configuration, réservé à Bosco"
+  if (/granted to Bosco only/.test(reason)) return "outil du moteur, réservé à Bosco"
   if (/never granted to a persona/.test(reason)) return "jamais accordé à un persona"
   if (/^unknown tool/.test(reason)) return "outil inconnu de cette version"
   return reason
@@ -812,10 +812,10 @@ function GroupCard({ persona, group, value, invalid, onChange, readOnly, skill, 
         <p className="m-0 px-3 pb-2.5 text-meta text-muted-foreground">
           {total > 0
             ? "N’enregistre rien : lit la description, l’accès, les droits en vigueur et le modèle de chaque persona, les modèles du catalogue, et pour chaque serveur MCP ce qui est accordé à côté de ce que le service peut vraiment appeler (un outil accordé peut être injoignable). Avec persona_propose, propose de créer ou de modifier un persona ; vous seul acceptez, dans sa conversation ou dans Aujourd’hui. Ni chemin, ni adresse, ni autre conversation ; aucun outil MCP n’est appelé."
-            : "Réservé au Coordinateur : ces lectures de la configuration de Bosco ne s’accordent qu’à lui."}
+            : "Réservé à Bosco : lui seul peut lire votre configuration."}
         </p>
       )}
-      {group.id === "reminders" && total > 0 && <p className="m-0 px-3 pb-2.5 text-meta text-muted-foreground">Un rappel posé par {nameOf(persona)} vous prévient dans Aujourd’hui et dans sa conversation ; il ne réveille pas {nameOf(persona)} et ne lance rien. Il ne pose ou n’arrête un rappel que dans vos conversations, avec l’accès Complet, et seulement les siens ; quand une question vous le demande, elle ne propose jamais « Toujours ».</p>}
+      {group.id === "reminders" && total > 0 && <p className="m-0 px-3 pb-2.5 text-meta text-muted-foreground">Un rappel posé par {nameOf(persona)} vous prévient dans Aujourd’hui et dans sa conversation ; il ne fait pas travailler {nameOf(persona)} et ne lance rien. Il ne pose ou n’arrête un rappel que dans vos conversations, avec l’accès Complet, et seulement les siens ; quand une question vous le demande, elle ne propose jamais « Toujours ».</p>}
       {state === "some" && group.whole_allowed && <p className="m-0 px-3 pb-2.5 text-meta text-muted-foreground">Sélection : un outil ajouté plus tard à {name} ne sera pas accordé tant que vous ne le cochez pas. Cocher tous ses outils accorde le groupe entier.</p>}
       {value.whole && <p className="m-0 px-3 pb-2.5 text-meta text-muted-foreground">Groupe entier : un outil ajouté plus tard à {name} sera accordé aussi. Décocher un outil passe le groupe en sélection.</p>}
       {group.tools.some((t) => !t.available) && total > 0 && <p className="m-0 px-3 pb-2.5 text-meta text-muted-foreground">Les outils barrés ne s’accordent pas : {[...new Set(group.tools.filter((t) => !t.available).map((t) => reasonFr(t.reason)))].join(" ; ")}.</p>}
@@ -837,9 +837,9 @@ function OutsideNote({ kind, granted, readOnly, skill, judged }: { kind: "shell"
         <p className="m-0"><code className="font-mono">bash</code> exécute des commandes générales avec votre compte utilisateur. Il démarre dans le dossier du persona sans y être enfermé, et ce n’est pas un bac à sable ; Python passe par lui (<code className="font-mono">python3</code>). Les identifiants de Bosco ne lui sont pas transmis.</p>
         <p className="m-0">{flow}</p>
         <p className="m-0">{alone}</p>
-        <p className="m-0">La compétence python est fournie avec bash ; pour qu’il la charge, cochez aussi <code className="font-mono">skill</code> dans Agentique.</p>
+        <p className="m-0">Le skill python est fourni avec bash ; pour qu’il le charge, cochez aussi <code className="font-mono">skill</code> dans Agentique.</p>
         {granted && readOnly && <p className="m-0 font-medium text-warn" data-status="inactive">Inactif : en lecture seule, bash est retiré au persona.</p>}
-        {granted && !readOnly && !skill && <p className="m-0 text-warn" data-status="no-skill">skill n’est pas coché : bash marche, mais la compétence python ne sera pas chargée.</p>}
+        {granted && !readOnly && !skill && <p className="m-0 text-warn" data-status="no-skill">skill n’est pas coché : bash marche, mais le skill python ne sera pas chargé.</p>}
       </> : <>
         <p className="m-0"><code className="font-mono">fetch</code> lit une adresse http(s), réseau local compris. La recherche web est un outil de serveur MCP, accordé serveur par serveur plus bas.</p>
         <p className="m-0">{flow}</p>

@@ -25,7 +25,7 @@ function serve(edited: boolean, refused = false, lost = false) {
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
-const QUESTION = "Bosco peut maintenant : lancer un workflow à la demande ; préparer un changement de réglage. Donner ces droits au Coordinateur ?"
+const QUESTION = "Bosco peut maintenant : lancer un workflow à la demande ; préparer un changement de réglage. Donner ces droits à Bosco ?"
 
 it("says what each new right lets do and gives them all in one press", async () => {
   const posted = serve(false)

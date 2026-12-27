@@ -714,7 +714,7 @@ describe("Automatic task reporting", () => {
     ["board", "Lancée automatiquement"],
     ["owner", "Lancée par vous"],
     ["scheduled_task", "Lancée par une tâche programmée"],
-    ["bosco", "Confiée par le Coordinateur"],
+    ["bosco", "Confiée par Bosco"],
   ] as const)("says who started a running task (%s) on the board card and in its detail", async (startedBy, words) => {
     const tasks = host()
     const task = t(`run-${startedBy}`, { title: `Tâche ${startedBy}`, state: "running", assignee: { kind: "persona", id: "budget" }, started_by: startedBy })
@@ -1269,7 +1269,7 @@ describe("Aujourd’hui", () => {
     host()
     await open("aujourdhui")
     expect(await screen.findByRole("heading", { level: 1, name: "1 chose vous attend." })).toBeTruthy()
-    const nav = screen.getByRole("navigation", { name: "Écrans" })
+    const nav = screen.getByRole("navigation", { name: "Vues" })
     expect(within(nav).getByRole("link", { name: /Aujourd’hui/ }).textContent).toBe("Aujourd’hui1, 1 pour vous")
     expect(within(nav).getByRole("link", { name: /Travail/ }).textContent).toBe("Travail")
     const section = (name: string) => screen.getByRole("heading", { name }).closest("section")!

@@ -6,7 +6,7 @@ import { turnFailureFr } from "./turn-failure"
 const many = (count: number, one: string, plural = `${one}s`) => `${count} ${count > 1 ? plural : one}`
 
 const SOURCE: Record<string, string> = {
-  config: "la configuration", header: "la fiche du persona", default_agent: "le persona par défaut", parent: "la conversation d’origine",
+  config: "la configuration", header: "la définition du persona", default_agent: "le persona par défaut", parent: "la conversation d’origine",
   layer_preference: "la préférence de niveau", model_default: "le réglage du modèle", override: "un choix pour cette conversation",
 }
 
@@ -28,15 +28,15 @@ export const CHAT_WORDS_FR: ChatWords = {
     commandRows: {
       new: { description: "Commencer une nouvelle conversation", args: "" },
       model: { description: "Choisir le modèle de cette conversation", args: "[modèle]" },
-      skill: { description: "Utiliser une compétence avec votre message", args: "<nom> [demande]" },
-      skills: { description: "Voir les compétences de cette conversation", args: "" },
+      skill: { description: "Utiliser un skill avec votre message", args: "<nom> [demande]" },
+      skills: { description: "Voir les skills de cette conversation", args: "" },
       theme: { description: "Choisir le thème de couleurs", args: "" },
     },
     message: "Votre message",
     notHere: (name) => `/${name} n’est pas une commande ici. Commencez la ligne par // pour l’envoyer comme texte.`,
     takesNoArguments: (name) => `/${name} ne prend rien après la commande.`,
     skillUsage: "Écrivez : /skill <nom> [demande]",
-    applySkill: (skill) => `Utilisez la compétence ${skill}.`,
+    applySkill: (skill) => `Utilisez le skill ${skill}.`,
     switchAgent: "Changer de persona",
     model: "Modèle de cette conversation",
     delegate: "Déléguer",
@@ -102,7 +102,7 @@ export const CHAT_WORDS_FR: ChatWords = {
   },
   transcript: {
     delegation: "Délégation",
-    skill: (name) => `compétence ${name}`,
+    skill: (name) => `skill ${name}`,
     thinking: "Réflexion en cours. Cela peut prendre une minute.",
     reasoning: "Réflexion",
     question: "Question",
@@ -139,7 +139,7 @@ export const CHAT_WORDS_FR: ChatWords = {
     held: "La relecture s’est arrêtée : à vous de décider.",
     noReview: "Pas de relecture : à vous de décider.",
     allowedOnce: "Autorisé une fois.",
-    allowedSkill: "Script de cette compétence autorisé sur cette machine.",
+    allowedSkill: "Script de ce skill autorisé sur cette machine.",
     allowedConfig: "Configuration autorisée pour cette conversation.",
     allowedSite: "Autorisé pour ce site.",
     allowedFolder: "Autorisé pour ce dossier.",

@@ -4852,7 +4852,7 @@ async fn a_drawn_answer_is_read_as_text_on_telegram() {
     let text = sent[0].replace(['\u{a0}', '\u{202f}'], " ");
     assert_eq!(
         text,
-        "Réponse composée par Coordinateur, mock/mock-model\n\nCourses\nStables.\n\n• octobre : 412,30 €\n• novembre : 398 €\n(donné par le modèle, non vérifié par Bosco)"
+        "Réponse composée par Bosco, mock/mock-model\n\nCourses\nStables.\n\n• octobre : 412,30 €\n• novembre : 398 €\n(donné par le modèle, non vérifié par Bosco)"
     );
     assert_eq!(sent[1], "done");
     host.personas.close().await;
@@ -5822,7 +5822,7 @@ async fn an_automatic_task_result_is_sent_once_as_its_own_message() {
     assert_eq!(
         sent,
         [format!(
-            "budget — Pay the invoice\n\n{answer}\n\nvoir la fiche dans l'application ({id})"
+            "budget — Pay the invoice\n\n{answer}\n\nvoir la tâche dans l'interface web ({id})"
         )]
     );
     assert!(!sent[0].contains("finished"), "{sent:?}");
@@ -5852,7 +5852,7 @@ async fn an_automatic_task_result_links_the_web_app_when_configured() {
             "budget — Pay the invoice\n\nfirst line\nsecond line\n\nhttps://bosco.example/#taches/{id}"
         )]
     );
-    assert!(!sent[0].contains("voir la fiche"), "{sent:?}");
+    assert!(!sent[0].contains("voir la tâche"), "{sent:?}");
     host.personas.close().await;
 }
 
@@ -5869,11 +5869,11 @@ async fn an_automatic_task_result_clips_a_long_answer() {
     host.finish_board_task(&id, &lock, generation, &"y".repeat(2000))
         .await;
     host.notifying_channel(&bot).poll_once().await.unwrap();
-    let clipped = format!("{}… (suite dans l'application)", "y".repeat(1500));
+    let clipped = format!("{}… (suite dans l'interface web)", "y".repeat(1500));
     assert_eq!(
         bot.sent().await,
         [format!(
-            "budget — Long task\n\n{clipped}\n\nvoir la fiche dans l'application ({id})"
+            "budget — Long task\n\n{clipped}\n\nvoir la tâche dans l'interface web ({id})"
         )]
     );
     host.personas.close().await;
@@ -5896,7 +5896,7 @@ async fn an_automatic_task_result_drops_control_characters_but_keeps_line_breaks
     assert_eq!(
         bot.sent().await,
         [format!(
-            "budget — Cleaned task\n\nligne un\nlignedeux\nfin\n\nvoir la fiche dans l'application ({id})"
+            "budget — Cleaned task\n\nligne un\nlignedeux\nfin\n\nvoir la tâche dans l'interface web ({id})"
         )]
     );
     host.personas.close().await;
@@ -5920,7 +5920,7 @@ async fn a_marked_hand_started_task_sends_its_result_once() {
     assert_eq!(
         sent,
         [format!(
-            "budget — Asked task\n\nthe asked answer\n\nvoir la fiche dans l'application ({manual})"
+            "budget — Asked task\n\nthe asked answer\n\nvoir la tâche dans l'interface web ({manual})"
         )]
     );
     assert!(!sent[0].contains("finished"), "{sent:?}");

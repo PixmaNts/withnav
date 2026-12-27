@@ -155,7 +155,7 @@ describe("Aujourd’hui", () => {
     host((c, l) => (c.path === "/api/v1/reminder-firings?state=unread" ? { status: 200, body: { firings: [...l.firings, { ...l.firings[0], id: "38" }] } } : undefined))
     await open("aujourdhui")
     expect(await screen.findByRole("heading", { level: 1, name: "3 choses vous attendent." })).toBeTruthy()
-    expect(within(screen.getByRole("navigation", { name: "Écrans" })).getByRole("link", { name: /Aujourd’hui/ }).textContent).toBe("Aujourd’hui3, 3 pour vous")
+    expect(within(screen.getByRole("navigation", { name: "Vues" })).getByRole("link", { name: /Aujourd’hui/ }).textContent).toBe("Aujourd’hui3, 3 pour vous")
     const firings = [...document.querySelectorAll("[data-firing-id]")].map((n) => n.getAttribute("data-firing-id"))
     expect(firings).toEqual(["41", "40", "39"])
     const water = document.querySelector<HTMLElement>('[data-firing-id="41"]')!

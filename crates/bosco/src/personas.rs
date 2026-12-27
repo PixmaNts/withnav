@@ -664,14 +664,11 @@ impl Roster {
         let given = self
             .persona(id)
             .and_then(|persona| self.definition(persona)?.name.clone());
-        given.unwrap_or_else(|| match id {
-            "bosco" => "Coordinateur".to_owned(),
-            id => {
-                let mut letters = id.chars();
-                letters.next().map_or_else(String::new, |first| {
-                    first.to_uppercase().chain(letters).collect()
-                })
-            }
+        given.unwrap_or_else(|| {
+            let mut letters = id.chars();
+            letters.next().map_or_else(String::new, |first| {
+                first.to_uppercase().chain(letters).collect()
+            })
         })
     }
 

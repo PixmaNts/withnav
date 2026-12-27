@@ -127,7 +127,7 @@ describe("the picker in the engine's page", () => {
     expect(await screen.findByRole("heading", { level: 1, name: "Rien ne vous attend." })).toBeTruthy()
     const triggers = [...document.querySelectorAll<HTMLElement>('[data-action="theme-open"]')]
     expect(triggers).toHaveLength(2)
-    expect(triggers[0].closest('nav[aria-label="Écrans"]')).toBeTruthy()
+    expect(triggers[0].closest('nav[aria-label="Vues"]')).toBeTruthy()
     expect(triggers[1].closest("header")).toBeTruthy()
     expect(triggers[0].getAttribute("aria-label")).toBe("Thème : Moss, Système")
     fireEvent.click(triggers[0])
@@ -144,7 +144,7 @@ describe("the picker in the engine's page", () => {
     expect(p.getByRole("radio", { name: "Sombre", hidden: true }).getAttribute("aria-checked")).toBe("true")
     expect(triggers[0].getAttribute("aria-label")).toBe("Thème : Tide, Sombre")
     // The six tabs are still there.
-    const nav = screen.getByRole("navigation", { name: "Écrans" })
+    const nav = screen.getByRole("navigation", { name: "Vues" })
     expect(within(nav).getAllByRole("link").map((a) => a.querySelector("span")?.textContent)).toEqual(["Aujourd’hui", "Travail", "Workflows", "Conversation", "Personas", "Administration"])
     // A reload applies the kept choice.
     cleanup()

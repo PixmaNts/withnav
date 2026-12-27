@@ -319,15 +319,15 @@ async fn the_pause_says_what_becomes_of_each_triggers_events() {
         ),
         (
             "once",
-            "Les échéances du cron manquées seront rattrapées à la reprise selon catch_up (once : une seule exécution).",
+            "À la reprise, rattrapage des échéances manquées : une seule exécution.",
         ),
         (
             "all",
-            "Les échéances du cron manquées seront rattrapées à la reprise selon catch_up (all : chaque échéance manquée, dans la limite habituelle).",
+            "À la reprise, rattrapage des échéances manquées : chaque échéance manquée, dans la limite habituelle.",
         ),
         (
             "skip",
-            "Les échéances du cron manquées seront rattrapées à la reprise selon catch_up (skip : aucune).",
+            "À la reprise, rattrapage des échéances manquées : aucune.",
         ),
     ] {
         let running = engine.workflow_pause(id).unwrap().unwrap();

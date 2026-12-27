@@ -101,7 +101,7 @@ export function WebhookSetup({ onSignedOut }: { onSignedOut: () => void }) {
   }
 
   return (
-    <Group title="Source webhook" help="Permet à un programme de cette machine de réveiller un workflow." data-section="admin-webhook">
+    <Group title="Source webhook" help="Permet à un programme de cette machine de déclencher un workflow." data-section="admin-webhook">
       <div className="flex flex-col gap-3 px-4 py-3">
         {!state && !failure && <Loading rows={2} label="Source webhook" />}
         {failure && <p role="alert" className="m-0 text-destructive">{failure}</p>}
@@ -126,7 +126,7 @@ export function WebhookSetup({ onSignedOut }: { onSignedOut: () => void }) {
                 <p className="m-0 font-medium">Copiez ce jeton maintenant : il ne sera plus affiché.</p>
                 <code className="font-mono [overflow-wrap:anywhere] select-all">{created.token}</code>
                 <p className="m-0 text-meta">
-                  Ensuite, demandez au Coordinateur : « Propose le workflow {created.workflow}, abonné à webhook.wake@1 de la source webhook,
+                  Ensuite, demandez à Bosco : « Propose le workflow {created.workflow}, abonné à webhook.wake@1 de la source webhook,
                   génération {created.generation} », puis acceptez la proposition.
                 </p>
                 <div><Button size="sm" variant="outline" onClick={() => setCreated(null)}>J’ai copié le jeton</Button></div>

@@ -329,7 +329,7 @@ async fn the_owner_pauses_and_resumes_a_cron_workflow() {
         host.pause_state("cron").await["sentences"],
         json!([
             "Aucune exécution n’est en cours.",
-            "Les échéances du cron manquées seront rattrapées à la reprise selon catch_up (once : une seule exécution)."
+            "À la reprise, rattrapage des échéances manquées : une seule exécution."
         ])
     );
     assert_eq!(host.press("cron", "pause").await["paused"], json!(true));

@@ -89,7 +89,7 @@ describe("the v4 shell", () => {
     host()
     await open("taches")
     expect(shell().getAttribute("data-nav")).toBe("top")
-    const nav = screen.getByRole("navigation", { name: "Écrans" })
+    const nav = screen.getByRole("navigation", { name: "Vues" })
     expect(nav.getAttribute("data-section")).toBe("nav-bar")
     expect(within(nav).getAllByRole("link").map((a) => a.querySelector("span")?.textContent)).toEqual(["Aujourd’hui", "Travail", "Workflows", "Conversation", "Personas", "Administration"])
     expect(within(nav).getByRole("link", { name: /Travail/ }).getAttribute("aria-current")).toBe("page")
@@ -99,7 +99,7 @@ describe("the v4 shell", () => {
     const left = await waitFor(() => { const r = [...document.querySelectorAll<HTMLElement>('[data-section="layout-nav"] [role="radio"]')].find((x) => x.tagName !== "INPUT" && x.textContent === "Gauche"); expect(r).toBeTruthy(); return r! })
     fireEvent.click(left)
     expect(shell().getAttribute("data-nav")).toBe("left")
-    expect(screen.getByRole("navigation", { name: "Écrans" }).getAttribute("data-section")).toBe("nav-side")
+    expect(screen.getByRole("navigation", { name: "Vues" }).getAttribute("data-section")).toBe("nav-side")
     expect(document.querySelector('[data-section="sources-summary"]')).toBeNull()
     expect(calls.filter((c) => c.path === "/api/v1/mail/intake")).toEqual([])
     expect(JSON.parse(localStorage.getItem("bosco.layout")!)).toEqual({ nav: "left", dock: false })
@@ -217,14 +217,14 @@ describe("the v4 shell", () => {
     expect(hosts()).toHaveLength(1)
     expect(hosts()[0]).toBe(original)
     // The Conversation link leads back to the same thread.
-    expect(within(screen.getByRole("navigation", { name: "Écrans" })).getByRole("link", { name: /Conversation/ }).getAttribute("href")).toBe("#conversation/bosco/c1")
+    expect(within(screen.getByRole("navigation", { name: "Vues" })).getByRole("link", { name: /Conversation/ }).getAttribute("href")).toBe("#conversation/bosco/c1")
     // A thread picked or a persona switched in the dock never moves the screen beside.
     const row = await waitFor(() => within(d).getAllByRole("link", { name: /Hier/ })[0])
     fireEvent.click(row)
     await settle()
     expect(location.hash).toBe("#taches")
     // The page keeps its own conversation, the one the Conversation link leads back to.
-    expect(within(screen.getByRole("navigation", { name: "Écrans" })).getByRole("link", { name: /Conversation/ }).getAttribute("href")).toBe("#conversation/bosco/c1")
+    expect(within(screen.getByRole("navigation", { name: "Vues" })).getByRole("link", { name: /Conversation/ }).getAttribute("href")).toBe("#conversation/bosco/c1")
     await waitFor(() => expect(chatText(d)).toContain("Bonjour marker-c2"))
     const draft = hosts()[0].shadowRoot!.querySelector("textarea")!
     fireEvent.change(draft, { target: { value: "Un message en cours" } })
@@ -239,7 +239,7 @@ describe("the v4 shell", () => {
     history.back()
     await waitFor(() => expect(location.hash).toBe("#taches"))
     expect(dock()).toBeNull()
-    expect(within(screen.getByRole("navigation", { name: "Écrans" })).getByRole("link", { name: "Conversation" }).getAttribute("href")).toBe("#conversation/bosco/c2")
+    expect(within(screen.getByRole("navigation", { name: "Vues" })).getByRole("link", { name: "Conversation" }).getAttribute("href")).toBe("#conversation/bosco/c2")
     expect(writes()).toEqual([])
   })
 
@@ -261,7 +261,7 @@ describe("the v4 shell", () => {
     expect(location.hash).toBe("#taches")
     await settle()
     expect(history.state["bosco.chat-beside"]).toEqual({ persona: "bosco", id: "c3" })
-    expect(within(screen.getByRole("navigation", { name: "Écrans" })).getByRole("link", { name: "Conversation" }).getAttribute("href")).toBe("#conversation/bosco")
+    expect(within(screen.getByRole("navigation", { name: "Vues" })).getByRole("link", { name: "Conversation" }).getAttribute("href")).toBe("#conversation/bosco")
   })
 
   it("keeps only the dock thread in history across navigation and reload, and honors explicit links", async () => {

@@ -129,7 +129,7 @@ export function CreatePersona({ ids, onCreated, onUnauthorized }: { ids: string[
     <form aria-labelledby={`${at}-title`} onSubmit={(ev) => void submit(ev)} className="flex min-w-0 max-w-3xl flex-1 flex-col gap-4 px-7 pt-6 pb-12 @max-[40rem]:px-4">
       <div>
         <h1 id={`${at}-title`} className="m-0 font-heading text-title font-semibold tracking-tight">Créer un persona</h1>
-        <p className="m-0 mt-1 text-muted-foreground">Il est servi aussitôt ; ses droits se règlent ensuite sur sa page. Vous pouvez aussi demander un brouillon au Coordinateur.</p>
+        <p className="m-0 mt-1 text-muted-foreground">Il est servi aussitôt ; ses droits se règlent ensuite sur sa page. Vous pouvez aussi demander à Bosco de vous le proposer.</p>
       </div>
       {created && <p role="status" className="m-0 rounded-lg bg-tint px-3 py-2 text-accent-text">« {created} » est créé.</p>}
       <Field className="max-w-md">
@@ -138,7 +138,7 @@ export function CreatePersona({ ids, onCreated, onUnauthorized }: { ids: string[
           <NativeSelectOption value="">Un modèle vide, sans aucun outil</NativeSelectOption>
           {ids.map((p) => <NativeSelectOption key={p} value={p}>Une copie de {nameOf(p)}</NativeSelectOption>)}
         </NativeSelect>
-        <FieldDescription>Une copie reprend le rôle, le modèle, l’accès et les outils, sauf ceux réservés au Coordinateur. Elle ne reprend ni les conversations, ni le dossier, ni les tâches automatiques, et remplace ce que vous avez déjà écrit ci-dessous.</FieldDescription>
+        <FieldDescription>Une copie reprend le rôle, le modèle, l’accès et les outils, sauf ceux réservés à Bosco. Elle ne reprend ni les conversations, ni le dossier, ni les tâches automatiques, et remplace ce que vous avez déjà écrit ci-dessous.</FieldDescription>
         {readError && <FieldError>Définition illisible : {readError}</FieldError>}
       </Field>
       <div className="grid gap-3.5 @min-[40rem]:grid-cols-2">
@@ -158,7 +158,7 @@ export function CreatePersona({ ids, onCreated, onUnauthorized }: { ids: string[
       <Field>
         <FieldLabel htmlFor={`${at}-description`}>Description courte</FieldLabel>
         <Input {...control("description", "description")} />
-        <FieldDescription>Une ligne, lue par le Coordinateur pour savoir à qui confier une tâche.</FieldDescription>
+        <FieldDescription>Une ligne, lue par Bosco pour savoir à qui confier une tâche.</FieldDescription>
         {error("description") && <FieldError>{error("description")}</FieldError>}
       </Field>
       <Field>

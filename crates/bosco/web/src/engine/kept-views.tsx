@@ -102,7 +102,7 @@ export function KeptToday() {
   return (
     <section aria-labelledby="e-kept" data-section="kept" className="flex flex-col gap-2">
       <H2 id="e-kept" count={here.length}>Gardé</H2>
-      {error && <p role="status" className="m-0 text-meta text-muted-foreground">Pas relu ({error}) : l’écran montre la dernière lecture réussie.</p>}
+      {error && <p role="status" className="m-0 text-meta text-muted-foreground">Pas relu ({error}) : la vue montre la dernière lecture réussie.</p>}
       {here.map((k) => <KeptAnswer key={k.id} kept={k} />)}
     </section>
   )

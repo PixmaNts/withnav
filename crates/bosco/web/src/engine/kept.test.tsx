@@ -85,13 +85,13 @@ const drawn = { id: "d", name: "display", metadata: { display: ANSWER } }
 describe("a drawn answer in the conversation", () => {
   it("stands in the place of its call, says who gave each figure and who composed it, and nothing in it can be pressed", async () => {
     render(<Thread view={conversation([{ id: "x", name: "tasks_read" }, drawn])} />)
-    const article = await screen.findByRole("article", { name: "Réponse dessinée : Courses" })
+    const article = await screen.findByRole("article", { name: "Affichage : Courses" })
     const slot = screen.getByTestId("host").shadowRoot!.querySelector("slot")!
     expect(slot.name).toBe(article.closest("[slot]")!.getAttribute("slot"))
     expect(slot.closest(".tool-wrap")!.querySelector("button")!.title).toBe("d")
     expect([...article.querySelectorAll("[data-origin]")].map(read)).toEqual(["Valeurs lues par Bosco : totals (budget) ; noms et unités donnés par le modèle", "Donné par le modèle, non vérifié par Bosco"])
     // Before its first word: a title is the model's as much as the rest.
-    expect(read(article)).toMatch(/^Réponse composée par Coordinateur, relais\/combo\/claude-opus ?Courses/)
+    expect(read(article)).toMatch(/^Réponse composée par Bosco, relais\/combo\/claude-opus ?Courses/)
     expect(within(article).queryAllByRole("button")).toHaveLength(0)
   })
 
@@ -276,5 +276,13 @@ describe("the owner's own pages", () => {
     render(<OwnPageScreen />)
     await refreshKeptList()
     expect(await screen.findByText(/n’existe plus/)).toBeTruthy()
+  })
+})
+
+describe("a picked choice", () => {
+  it("is read in French, with the owner's own words", () => {
+    const text = 'Answer to "Which \\"one\\"?": selected option(s) offered by the assistant: ["B"]\nCaptain\'s own words: C'
+    const view = { ...emptyView(), items: [{ kind: "captain" as const, key: "m", text }] }
+    expect(placed(view).items[0]).toMatchObject({ text: 'Réponse à « Which "one"? » : B, C' })
   })
 })

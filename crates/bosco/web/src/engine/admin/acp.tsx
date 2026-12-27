@@ -74,7 +74,7 @@ export function AcpScreen({ onSignedOut, notify }: { onSignedOut: () => void; no
       {state && <>
         <div><Button size="sm" disabled={busy || edit !== null} onClick={() => { setError(null); setEdit("") }}>Ajouter un agent</Button></div>
         {edit === "" && form()}
-        {state.agents.length === 0 && <EmptyState icon={<RobotIcon aria-hidden />} title="Aucun agent extérieur déclaré">Déclarez-en un, ou demandez au Coordinateur de préparer sa fiche.</EmptyState>}
+        {state.agents.length === 0 && <EmptyState icon={<RobotIcon aria-hidden />} title="Aucun agent extérieur déclaré">Déclarez-en un, ou demandez à Bosco de vous le proposer.</EmptyState>}
         <ul aria-label="Agents déclarés" className="m-0 flex list-none flex-col gap-3 p-0">{state.agents.map((agent) => (
           <li key={agent.id} data-acp-agent={agent.id} className="flex min-w-0 flex-col gap-2 rounded-xl border bg-card px-4 py-3">
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">

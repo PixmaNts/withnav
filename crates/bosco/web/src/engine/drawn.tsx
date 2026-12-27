@@ -66,11 +66,20 @@ export function askedIn(view: SessionView): string | undefined {
   return part?.type === "question" && !part.secret && !part.answer && !part.ignored ? part.text : undefined
 }
 
+/** nav writes a picked choice in English, as the model reads it: the owner reads it in French. */
+function answeredFr(text: string) {
+  const said = /^Answer to ("(?:[^"\\]|\\.)*"): selected option\(s\) offered by the assistant: (\[.*\])(?:\nCaptain's own words: ([\s\S]*))?$/.exec(text)
+  if (!said) return text
+  const [, question, picked, own] = said
+  return `Réponse à « ${JSON.parse(question)} » : ${[...JSON.parse(picked), ...(own ? [own] : [])].join(", ")}`
+}
+
 /**
  * `view` for nav's transcript, in which the row of each call shown here names the call instead of its arguments: a row
  * carries the first text of its arguments as its title, and nothing else in it tells one call from another.
  */
-export function placed(view: SessionView): SessionView {
+export function placed(said: SessionView): SessionView {
+  const view = { ...said, items: said.items.map((item) => item.kind === "captain" ? { ...item, text: answeredFr(item.text) } : item) }
   const secrets = secretsIn(view)
   const shown = [...drawnIn(view), ...preparedIn(view), ...proposedIn(view)]
   if (!shown.length && !secrets.length) return view
@@ -137,7 +146,7 @@ export function Drawings({ view, host, persona, conversation, pending }: { view:
     <>
       {drawn.map(({ call, answer }) => (
         <div key={call} slot={slotOf(call)} className="my-1 flex min-w-0 flex-col gap-2 text-body text-foreground">
-          <article aria-label={`Réponse dessinée : ${answer.display.title}`} className="min-w-0 rounded-xl border bg-card p-4 text-card-foreground">
+          <article aria-label={`Affichage : ${answer.display.title}`} className="min-w-0 rounded-xl border bg-card p-4 text-card-foreground">
             <AnswerView answer={answer} named={nameOf(answer.author)} />
           </article>
           <div className="flex flex-wrap items-center gap-x-3 gap-y-1">

@@ -25,7 +25,7 @@ export function pageHref(id: string, view: string, given: With = {}) {
 export class Guard extends Component<{ children: ReactNode }, { failed: boolean }> {
   state = { failed: false }
   static getDerivedStateFromError() { return { failed: true } }
-  render() { return this.state.failed ? <Callout tone="bad" title="Cette partie n’a pas pu être dessinée">Le reste de l’écran n’est pas touché.</Callout> : this.props.children }
+  render() { return this.state.failed ? <Callout tone="bad" title="Cette partie n’a pas pu être dessinée">Le reste de la vue n’est pas touché.</Callout> : this.props.children }
 }
 
 type Note = { bad?: boolean; text?: string } & Pick<Pressed, "display" | "sent">

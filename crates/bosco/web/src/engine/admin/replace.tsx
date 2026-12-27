@@ -31,7 +31,7 @@ export function replacementRefusal(error: unknown, phase: Phase): string {
   if (error.unknown) {
     return phase === "preview"
       ? "Aperçu impossible : la réponse s’est perdue. Choisissez le modèle à nouveau."
-      : `Réponse perdue : on ne sait pas si ${phase === "undo" ? "l’annulation" : "le remplacement"} a abouti. L’écran relit l’état ; vérifiez-le avant de réessayer.`
+      : `Réponse perdue : on ne sait pas si ${phase === "undo" ? "l’annulation" : "le remplacement"} a abouti. La vue relit l’état ; vérifiez-le avant de réessayer.`
   }
   if (error.status === 404 && phase === "undo") {
     return "L’annulation n’est plus possible : le délai de dix minutes est passé ou le service a redémarré. Réattribuez les usages à la main dans Rôles."
@@ -40,7 +40,7 @@ export function replacementRefusal(error: unknown, phase: Phase): string {
     return "Annulation impossible : un rôle ou un persona touché a été modifié depuis le remplacement. Rien n’a été restauré ; corrigez-les à la main."
   }
   if (error.status === 409 && error.code === "settings_changed") {
-    return ["Les réglages ont changé ailleurs.", nothing, "L’écran les a relus : vérifiez, puis recommencez."].filter(Boolean).join(" ")
+    return ["Les réglages ont changé ailleurs.", nothing, "La vue les a relus : vérifiez, puis recommencez."].filter(Boolean).join(" ")
   }
   const found = diagnostics(error)
   const has = (code: string) => found.find((entry) => entry.code === code)

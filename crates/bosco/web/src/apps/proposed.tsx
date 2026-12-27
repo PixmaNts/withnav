@@ -22,7 +22,7 @@ export function Abilities({ all }: { all: Ability[] }) {
 
 const FROM_FR: Record<string, string> = { real: "Calculé à l’instant avec vos vraies sources", test: "Exemple sur des données inventées pour l’essai", empty: "Au premier jour, avant d’avoir rien lu" }
 const from = ({ from }: Shown, { tried, made_up }: ShownApp["evidence"]) => {
-  return from !== "real" || !tried ? FROM_FR[from] : made_up ? "Calculé à l’instant ; une partie des données a été saisie par le Coordinateur, pas lue dans un fichier" : "Calculé à l’instant avec vos vraies sources et les fichiers déjà lus"
+  return from !== "real" || !tried ? FROM_FR[from] : made_up ? "Calculé à l’instant ; une partie des données a été saisie par le modèle, pas lue dans un fichier" : "Calculé à l’instant avec vos vraies sources et les fichiers déjà lus"
 }
 
 /** What an app's proposal shows: what he will see, what it may do, then its code, folded. */
@@ -49,7 +49,7 @@ export function ProposedApp({ app }: { app: ShownApp }) {
         <p className="m-0 text-meta text-muted-foreground">Phrases écrites par Bosco d’après ce que l’app déclare ; tout le reste lui est refusé.</p>
       </Part>}
       {!removal && <Code files={app.files} change={app.base_version !== undefined} tests={evidence.tests} />}
-      {!removal && <p className="m-0 text-meta text-muted-foreground">Pour changer quelque chose, dites-le au Coordinateur. Empreinte de la version : <code className="font-mono">{app.hash.slice(0, 8)}</code></p>}
+      {!removal && <p className="m-0 text-meta text-muted-foreground">Pour changer quelque chose, dites-le à Bosco. Empreinte de la version : <code className="font-mono">{app.hash.slice(0, 8)}</code></p>}
     </div>
   )
 }

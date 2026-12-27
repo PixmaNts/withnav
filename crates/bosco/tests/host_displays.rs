@@ -566,7 +566,7 @@ async fn a_question_is_asked_again_at_its_hour() {
     assert_eq!(host.model_calls().await, before);
     assert_eq!(closed["answer"], fresh["answer"]);
     let why = closed["failure"]["reason"].as_str().unwrap();
-    assert!(why.contains("dessin"), "{why}");
+    assert!(why.contains("affichage"), "{why}");
     let offer = host.offer(&id, &calls[1]).await;
     assert_eq!(
         (

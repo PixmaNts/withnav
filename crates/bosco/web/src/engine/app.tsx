@@ -246,11 +246,11 @@ function DockToggle({ on, className }: { on: boolean; className?: string }) {
 /** The nav as a bar, on top (the default) or at the bottom: brand, screens and badges, chat beside, settings. */
 function BarNav({ at, screen, open, chatWaiting, chatHref, dock, tools }: NavProps & { at: "top" | "bottom" }) {
   return (
-    <nav aria-label="Écrans" data-section="nav-bar" className={cn("wn-nav items-center gap-1 bg-sidebar px-3", at === "top" ? "border-b" : "border-t")}>
+    <nav aria-label="Vues" data-section="nav-bar" className={cn("wn-nav items-center gap-1 bg-sidebar px-3", at === "top" ? "border-b" : "border-t")}>
       <span className="shrink-0 pr-3 pl-1"><Brand /></span>
       <NavList screen={screen} open={open} chatWaiting={chatWaiting} chatHref={chatHref} variant="bar" />
       <span className="ml-auto" />
-      {tools.error && <span role="status" title={`Dernière lecture échouée : ${tools.error}. L’écran montre l’état lu avant.`} className="max-w-48 truncate px-2 text-meta text-destructive">Lecture échouée</span>}
+      {tools.error && <span role="status" title={`Dernière lecture échouée : ${tools.error}. La vue montre l’état lu avant.`} className="max-w-48 truncate px-2 text-meta text-destructive">Lecture échouée</span>}
       {tools.update && <UpdatePill version={tools.update} />}
       <DockToggle on={dock} />
       <ThemePicker compact layout side={at === "top" ? "bottom" : "top"} />
@@ -265,7 +265,7 @@ function BarNav({ at, screen, open, chatWaiting, chatHref, dock, tools }: NavPro
 /** The nav as a column, left or right: brand, screens, chat beside and settings at the foot. */
 function SideNav({ at, screen, open, chatWaiting, chatHref, dock, tools }: NavProps & { at: "left" | "right" }) {
   return (
-    <nav aria-label="Écrans" data-section="nav-side" className={cn("wn-nav flex-col gap-3 overflow-auto bg-sidebar p-2.5", at === "left" ? "border-r" : "border-l")}>
+    <nav aria-label="Vues" data-section="nav-side" className={cn("wn-nav flex-col gap-3 overflow-auto bg-sidebar p-2.5", at === "left" ? "border-r" : "border-l")}>
       <div className="px-2 pt-1"><Brand /></div>
       <NavList screen={screen} open={open} chatWaiting={chatWaiting} chatHref={chatHref} variant="side" />
       <div className="mt-auto flex flex-col gap-1 border-t pt-2 text-meta text-muted-foreground">
@@ -276,7 +276,7 @@ function SideNav({ at, screen, open, chatWaiting, chatHref, dock, tools }: NavPr
           <ArrowClockwiseIcon aria-hidden className={cn(tools.busy && "animate-spin motion-reduce:animate-none")} />{tools.busy ? "Actualisation…" : "Actualiser"}
         </Button>
         <Button variant="ghost" size="sm" className="w-full justify-start" onClick={tools.signOut}><SignOutIcon aria-hidden />Déconnecter ce navigateur</Button>
-        {tools.error && <p role="status" className="m-0 px-2 text-destructive [overflow-wrap:anywhere]">Dernière lecture échouée : {tools.error}. L’écran montre l’état lu avant.</p>}
+        {tools.error && <p role="status" className="m-0 px-2 text-destructive [overflow-wrap:anywhere]">Dernière lecture échouée : {tools.error}. La vue montre l’état lu avant.</p>}
       </div>
     </nav>
   )

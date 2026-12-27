@@ -1423,7 +1423,7 @@ and the result of a task whose creation asked for it (Bosco's `task_create` with
 `send_result`, set only on the owner's own words, or a workflow's `task.create` with
 `"send_result": "telegram"`, shown on the proposal). A result is `<persona> — <title>`, the
 answer (control characters removed except line breaks, clipped to 1 500 characters, then « …
-(suite dans l'application) »), and the task's link or « voir la fiche dans l'application (<task
+(suite dans l'interface web) »), and the task's link or « voir la tâche dans l'interface web (<task
 id>) »; a task that ends without an answer sends `<persona> finished: <title> (<state>)` with the
 same link. Failures, outages and backups that fail are read on the page. Delivery is best effort
 and at most once: each is marked sent just before it leaves, and unmarked only when nothing left

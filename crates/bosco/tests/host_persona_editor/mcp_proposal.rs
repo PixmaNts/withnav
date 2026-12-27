@@ -123,11 +123,7 @@ async fn a_proposal_shows_the_server_and_writes_nothing() {
     assert_eq!(told["saved"], false, "{result}");
     let view = host.proposal(told["proposal"].as_str().unwrap()).await;
     let lines = view["lines"].to_string();
-    for shown in [
-        "https://camofox.example/mcp",
-        support::SEARCH,
-        "Coordinateur",
-    ] {
+    for shown in ["https://camofox.example/mcp", support::SEARCH, "Bosco"] {
         assert!(lines.contains(shown), "{shown}: {lines}");
     }
     assert!(

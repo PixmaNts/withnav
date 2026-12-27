@@ -34,7 +34,7 @@ export function PagesGrid() {
         {bar.pages.length > 0 && <Organise bar={bar} />}
       </div>
       {bar.notice && <p role="status" className="m-0 rounded-md bg-warn/10 px-3 py-2">{bar.notice}</p>}
-      {shown.length === 0 && <p className="m-0 text-muted-foreground">{open ? "Dossier vide : « Organiser » y met des applications." : "Aucune application pour le moment : demandez au Coordinateur d’en écrire une."}</p>}
+      {shown.length === 0 && <p className="m-0 text-muted-foreground">{open ? "Dossier vide : « Organiser » y met des apps." : "Aucune app pour le moment : demandez à Bosco d’en écrire une."}</p>}
       <ul data-section="bar-grid" className="m-0 grid list-none grid-cols-[repeat(auto-fill,minmax(6rem,1fr))] gap-1 p-0">
         {shown.map((e) => (e.folder
           ? <Tile key={e.folder.folder} id={e.folder.folder} href={`#bar/${encodeURIComponent(e.folder.folder)}`} name={e.folder.name} bar={bar} fallback={FolderIcon} pages={e.pages} />

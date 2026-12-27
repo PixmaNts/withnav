@@ -186,7 +186,7 @@ describe("two chats on the Conversation screen", () => {
     expect(shown()).toHaveLength(1)
     expect([text(right()).includes("marker-c2"), area(right()).value]).toEqual([true, "brouillon c2"])
     // The nav leads back to the page's own conversation, the one beside staying beside.
-    expect(within(screen.getByRole("navigation", { name: "Écrans" })).getByRole("link", { name: /Conversation/ }).getAttribute("href")).toBe("#conversation/bosco/c1")
+    expect(within(screen.getByRole("navigation", { name: "Vues" })).getByRole("link", { name: /Conversation/ }).getAttribute("href")).toBe("#conversation/bosco/c1")
     await go("conversation/bosco/c1")
     expect([area(left()).value, area(right()).value]).toEqual(["brouillon c1", "brouillon c2"])
   })
@@ -314,7 +314,7 @@ describe("two chats on the Conversation screen", () => {
     asking = new Set(["c1", "c2"])
     host()
     await open("conversation/bosco/c1")
-    const badge = () => within(screen.getByRole("navigation", { name: "Écrans" })).getByRole("link", { name: /Conversation/ }).textContent
+    const badge = () => within(screen.getByRole("navigation", { name: "Vues" })).getByRole("link", { name: /Conversation/ }).textContent
     await waitFor(() => expect(badge()).toContain("2 pour vous"))
   })
 })

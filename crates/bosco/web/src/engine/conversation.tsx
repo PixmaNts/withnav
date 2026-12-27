@@ -142,12 +142,11 @@ function ShadowScope({ children, outside, style, host }: { children: ReactNode; 
 
 /** The chat's words for a persona and its conversations. */
 function labelsFor(persona: string): ChatLabels {
-  const bosco = persona === DEFAULT_PERSONA
-  const to = bosco ? "au bosco" : `à ${nameOf(persona)}`
-  const who = bosco ? "le bosco" : nameOf(persona)
+  const who = nameOf(persona)
+  const to = `à ${who}`
   const capital = who.charAt(0).toUpperCase() + who.slice(1)
   return {
-    placeholder: `Votre message ${to}…  /skill pour une compétence`,
+    placeholder: `Votre message ${to}…  /skill pour un skill`,
     queued: `En file : ${who} le lira à la fin de ce tour`,
     reviewing: "Relecture automatique en cours…",
     allowedByReview: "Autorisé une fois par la relecture automatique.",
@@ -236,16 +235,16 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
   /** Skills are read from a live conversation only: listing them on a stopped one would need a resume. */
   const { setError } = chat
   const openSkills = useCallback(() => {
-    if (!id) return setError("Les compétences s’affichent une fois la conversation commencée.")
-    if (!live) return setError("Cette conversation est arrêtée : envoyez un message pour la reprendre, puis choisissez une compétence.")
+    if (!id) return setError("Les skills s’affichent une fois la conversation commencée.")
+    if (!live) return setError("Cette conversation est arrêtée : envoyez un message pour la reprendre, puis choisissez un skill.")
     void qc
       .fetchQuery({ queryKey: keys.skills(id), queryFn: () => client.skills(id) })
       .then((body) => setOverlay({
         palette: {
-          title: "Compétences",
-          placeholder: "Choisir une compétence…",
-          empty: body.disabled_reason ?? "Aucune compétence n’est disponible dans cette conversation.",
-          items: body.disabled_reason ? [] : body.skills.map((s) => ({ id: s.name, group: "Compétence", label: s.name, description: s.description, run: () => composer.current?.fill(`/skill ${s.name} `) })),
+          title: "Skills",
+          placeholder: "Choisir un skill…",
+          empty: body.disabled_reason ?? "Aucun skill n’est disponible dans cette conversation.",
+          items: body.disabled_reason ? [] : body.skills.map((s) => ({ id: s.name, group: "Skill", label: s.name, description: s.description, run: () => composer.current?.fill(`/skill ${s.name} `) })),
         },
       }))
       .catch((e) => setError(e instanceof Error ? e.message : String(e)))
@@ -346,8 +345,8 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
             </p>
           </div>
           {connection && <span role="status" className="text-meta text-warn">{connection}</span>}
-          <Button variant="ghost" size="sm" onClick={openSkills} title={live ? "Compétences de cette conversation" : "Les compétences s’affichent quand la conversation est active"}>
-            <SparkleIcon aria-hidden /><span className="@max-[40rem]:sr-only">Compétences</span>
+          <Button variant="ghost" size="sm" onClick={openSkills} title={live ? "Skills de cette conversation" : "Les skills s’affichent quand la conversation est active"}>
+            <SparkleIcon aria-hidden /><span className="@max-[40rem]:sr-only">Skills</span>
           </Button>
           <Button variant="ghost" size="sm" className={cn(!plain && "@min-[55rem]:hidden")} aria-expanded={sheet === "context"} onClick={() => setSheet("context")}>
             <SidebarSimpleIcon aria-hidden className="-scale-x-100" /><span className="@max-[40rem]:sr-only">Contexte</span>
@@ -358,7 +357,7 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
         {mention && (
           <div role="status" data-section="about-app" className="flex shrink-0 items-center gap-2 border-b bg-tint/60 px-4 py-2 text-meta @max-[40rem]:px-2">
             <PuzzlePieceIcon aria-hidden className="size-4 shrink-0 text-accent-text" />
-            <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">À propos de l’app « {mention.title} » : votre message le dira au Coordinateur.</span>
+            <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">À propos de l’app « {mention.title} » : votre message le dira à Bosco.</span>
             <Button size="icon-sm" variant="ghost" aria-label="Retirer la mention de l’app" className="pointer-coarse:size-11" onClick={() => setAbout(null)}><XIcon aria-hidden /></Button>
           </div>
         )}
@@ -736,7 +735,7 @@ const toolsFr = ({ n, atLeast }: { n: number; atLeast: boolean }) =>
 
 function Empty({ id, persona, loading }: { id: string | null; persona: string; loading: boolean }) {
   if (id) return loading ? <div className="muted" style={{ margin: "auto" }}>Lecture de la conversation…</div> : null
-  const who = persona === DEFAULT_PERSONA ? "le bosco" : nameOf(persona)
+  const who = nameOf(persona)
   return (
     <EmptySession title="Nouvelle conversation">
       <div>Le premier message ouvre une conversation avec {who}. Choisissez un modèle ci-dessous avant d’envoyer, ou gardez celui configuré.</div>

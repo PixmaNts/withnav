@@ -100,7 +100,7 @@ pub(crate) fn words(tool: &str) -> Option<&'static str> {
         "app_propose" => "proposer une app",
         "app_use" => "ouvrir et utiliser une app",
         "app_allow" => "vous demander un accès pour une app",
-        "display" => "dessiner ses réponses",
+        "display" => "mettre ses réponses en forme",
         "display_keep" => "préparer la conservation d’une réponse",
         "reminder_create" => "poser un rappel",
         "reminder_cancel" => "arrêter un rappel",

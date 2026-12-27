@@ -76,7 +76,7 @@ describe("a change proposal asking for MCP calls", () => {
     const answer = vi.fn(async () => {})
     render(<ProposedDefinition offered={proposalWith(RIGHTS)} answer={answer} />)
     const calls = screen.getByRole("region", { name: "Appels d’outils MCP demandés" })
-    expect(within(calls).getByTitle("Coordinateur")).toBeTruthy()
+    expect(within(calls).getByTitle("Bosco")).toBeTruthy()
     expect([...calls.querySelectorAll("[data-mcp-call]")].map((li) => li.getAttribute("data-mcp-call"))).toEqual(["mcp:fixture/lookup", "mcp:fixture/notify", "mcp:fixture/lookup"])
     const first = calls.querySelector<HTMLElement>('[data-mcp-call="mcp:fixture/lookup"]')!
     expect(first.textContent).toContain("value = event.payload.reference")

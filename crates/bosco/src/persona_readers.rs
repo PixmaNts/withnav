@@ -25,9 +25,9 @@ la demande et vos derniers messages.";
 const GOAL: &str = "La vérification de l’objectif, à la fin d’un tour d’une conversation qui en \
 a un : ce qui a été fait et les derniers mots de la réponse.";
 const WATCH: &str = "La surveillance d’un long travail, de temps en temps : le but et les derniers appels d’outils.";
-const BOSCO: &str = "Ce que le Coordinateur lit de lui quand vous le lui demandez : ses \
+const BOSCO: &str = "Ce que Bosco lit de lui quand vous le lui demandez : ses \
 tâches, leurs résultats, et la réponse d’un travail délégué.";
-const STILL_READ: &str = "Le Coordinateur, avec son propre modèle, peut encore lire les tâches \
+const STILL_READ: &str = "Bosco, avec son propre modèle, peut encore lire les tâches \
 que ce persona écrit et ses réponses à une délégation.";
 const CHANGED: &str = "Si vous choisissez un autre modèle dans une conversation, c’est lui qui \
 la lit.";

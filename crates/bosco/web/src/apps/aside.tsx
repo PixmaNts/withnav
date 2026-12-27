@@ -48,7 +48,7 @@ export function AsideScreen() {
             <Download href={at(item, "/export")}>Tout, en SQLite</Download>
             {item.tables.map(([name, rows]) => <Download key={name} href={at(item, `/export/${encodeURIComponent(name)}`)}>{`${name}, en CSV (${plural(rows, "ligne")})`}</Download>)}
           </span>
-          {item.state === "none" && !item.back && <p className="m-0 text-meta">{typo(`Aucune app « ${item.id} » n’est en service. Demandez au Coordinateur de la réécrire : il vous proposera de reprendre ces données.`)}</p>}
+          {item.state === "none" && !item.back && <p className="m-0 text-meta">{typo(`Aucune app « ${item.id} » n’est en service. Demandez à Bosco de la réécrire : il vous proposera de reprendre ces données.`)}</p>}
           <span className="flex flex-wrap gap-2">
             {item.state === "none" && !!item.back && <Button size="sm" disabled={busy} onClick={() => void ask(askRestore(item.folder), "aujourdhui")}>Remettre l’app avec ces données</Button>}
             {erasing !== item.folder && <Button size="sm" variant="ghost" disabled={busy} onClick={() => setErasing(item.folder)}>Effacer pour de bon</Button>}

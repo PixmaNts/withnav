@@ -53,7 +53,7 @@ fn acts(tools: &Tools, name: &str) -> bool {
     tools.get(name).is_none_or(|pin| pin.acts)
 }
 
-/// « le modèle du Coordinateur, aujourd’hui X (chez Y) »: what reads for `persona` now.
+/// « le modèle de Bosco, aujourd’hui X (chez Y) »: what reads for `persona` now.
 pub fn reader(persona: &str, now: Option<&ModelNow>) -> String {
     let mut out = thinker(persona);
     if let Some(now) = now {
@@ -68,10 +68,10 @@ pub fn reader(persona: &str, now: Option<&ModelNow>) -> String {
     out
 }
 
-/// « le Coordinateur », or the persona by its id.
+/// « Bosco », or the persona by its id.
 fn thinker(persona: &str) -> String {
     if persona == "bosco" {
-        "le modèle du Coordinateur".to_owned()
+        "le modèle de Bosco".to_owned()
     } else {
         format!("le modèle du persona « {persona} »")
     }

@@ -642,7 +642,7 @@ fn a_short_mail_in_a_warning_does_not_pass_for_bosco() {
             filled(json!([{"type": "text", "tone": "warning", "label": label, "text": mail}]));
         let text = answer(filled.display, filled.reads, "bosco");
         assert!(
-            text.starts_with("Réponse composée par Coordinateur, relais/opus\n\n"),
+            text.starts_with("Réponse composée par Bosco, relais/opus\n\n"),
             "{text}"
         );
         assert!(
@@ -664,7 +664,7 @@ fn a_telegram_answer_says_who_gave_each_part() {
     let text = answer(display.clone(), reads.clone(), "bosco");
     assert!(
         text.starts_with(
-            "Réponse composée par Coordinateur, relais/opus\n\nCourses\nEn hausse.\n\n• octobre : 310,25"
+            "Réponse composée par Bosco, relais/opus\n\nCourses\nEn hausse.\n\n• octobre : 310,25"
         ),
         "{text}"
     );

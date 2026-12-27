@@ -276,7 +276,7 @@ impl Apps {
             return Err("L’app est en service : ses données de côté se téléchargent ou s’effacent, et ne se reprennent que lorsque vous la remettez.".to_owned());
         }
         let version = self.former(&id)?.ok_or(
-            "Bosco n’a plus de version de cette app qu’il sache lire : demandez au Coordinateur de la réécrire.",
+            "Bosco n’a plus de version de cette app qu’il sache lire : demandez à Bosco de la réécrire.",
         )?;
         let sentence = format!("Revient à la version {version}.");
         let new = self.going_back(&id, version, Some(folder), &sentence, None);

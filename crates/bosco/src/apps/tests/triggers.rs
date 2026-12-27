@@ -765,7 +765,7 @@ async fn a_trial_runs_it_once_and_the_proposal_says_what_came_of_it() {
         ),
         "{said:?}"
     );
-    assert!(said.contains(&"Le modèle du Coordinateur lit alors ce qu’elle a collecté, sans aucun outil : ce texte part chez le fournisseur de ce modèle. Au plus 6 appels par jour."), "{said:?}");
+    assert!(said.contains(&"Le modèle de Bosco lit alors ce qu’elle a collecté, sans aucun outil : ce texte part chez le fournisseur de ce modèle. Au plus 6 appels par jour."), "{said:?}");
 }
 
 /// The digest whose feed wants a secret: what it reads there is the owner's.
@@ -1085,14 +1085,15 @@ async fn the_model_that_reads_is_named_as_configured_now() {
         .home
         .propose(Some(veille(&rdv.feed.origin, "v2", true)), &[APPROVE])
         .await;
-    let said = "Le modèle du Coordinateur, aujourd’hui claude-4 (chez maison), lit alors ce qu’elle a collecté";
+    let said =
+        "Le modèle de Bosco, aujourd’hui claude-4 (chez maison), lit alors ce qu’elle a collecté";
     let seen = rdv.home.proposal(&proposal.id).await.app;
     assert!(
         seen.abilities.iter().any(|a| a.text.starts_with(said)),
         "{:?}",
         seen.abilities
     );
-    let now = "Lu par le modèle du Coordinateur, aujourd’hui claude-4 (chez maison).";
+    let now = "Lu par le modèle de Bosco, aujourd’hui claude-4 (chez maison).";
     assert_eq!(rdv.item().model.as_deref(), Some(now));
     *rdv.model.now.lock().unwrap() = Some("claude-5");
     assert!(rdv.item().model.unwrap().contains("claude-5"));

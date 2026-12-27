@@ -59,7 +59,7 @@ export function AgentAsksPanel({ task, onAnswered, onSignedOut }: { task: Engine
         {!running || !loaded ? "" : asks.length === 0 ? "Aucune demande n’attend votre accord."
           : asks.length === 1 ? "1 demande attend votre accord." : `${asks.length} demandes attendent votre accord.`}
       </p>
-      {running && unread !== null && <p className="m-0 text-meta text-destructive">Demandes non relues ({unread}) : l’écran montre la dernière lecture réussie.</p>}
+      {running && unread !== null && <p className="m-0 text-meta text-destructive">Demandes non relues ({unread}) : la vue montre la dernière lecture réussie.</p>}
       {outcome && <OutcomeLine outcome={outcome} />}
       {asks.map((q) => <QuestionRow key={q.id} q={q} answered={answered} />)}
       {decided.length > 0 && (

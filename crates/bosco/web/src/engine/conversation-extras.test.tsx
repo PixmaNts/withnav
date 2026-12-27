@@ -221,7 +221,7 @@ describe("images in a persona's conversation", () => {
     })
     await open("conversation/bosco/c1")
     await waitFor(() => expect(chat().getByText(/Le modèle n’a pas vu « chat\.png »/)).toBeTruthy())
-    const drawing = await screen.findByRole("article", { name: "Réponse dessinée : Courses" })
+    const drawing = await screen.findByRole("article", { name: "Affichage : Courses" })
     await waitFor(() => expect(shadow().querySelector(".tool-wrap slot")?.getAttribute("name")).toBe(drawing.closest("[slot]")!.getAttribute("slot")))
   })
 
@@ -684,6 +684,6 @@ describe("the search in the conversation list", () => {
     await type("rien")
     expect(screen.getByText("Aucune conversation trouvée.")).toBeTruthy()
     await type("")
-    expect(screen.getByRole("list", { name: "Conversations avec Coordinateur" })).toBeTruthy()
+    expect(screen.getByRole("list", { name: "Conversations avec Bosco" })).toBeTruthy()
   })
 })

@@ -1010,9 +1010,7 @@ def page():
 "#;
 
 fn refusal(name: &str) -> String {
-    format!(
-        "Le Coordinateur ne peut pas utiliser l’outil « {name} » du serveur searxng. Vérifiez ses outils"
-    )
+    format!("Bosco ne peut pas utiliser l’outil « {name} » du serveur searxng. Vérifiez ses outils")
 }
 
 fn rule(home: &Home, tool: &str, effect: withnav_harness::permission::rules::Effect) -> i64 {

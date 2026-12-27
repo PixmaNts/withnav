@@ -210,7 +210,7 @@ export function SettingsScreen({ onSignedOut, notify, onDirty }: { onSignedOut: 
         <TimeZoneSection onSignedOut={onSignedOut} notify={notify} onDirty={setZoneDirty} onSaved={() => void channelSaved()} />
       </Part>
       <Part id="lien">
-      <Group title="Lien dans Telegram" help="L’adresse de cette application, mise dans les messages Telegram.">
+      <Group title="Lien dans Telegram" help="L’adresse de l’interface web, mise dans les messages Telegram.">
         <div className="flex flex-col gap-3 px-4 py-3">
           {settings.telegram === null ? (
             <Callout tone="muted" title="Telegram n’est pas configuré">
@@ -219,7 +219,7 @@ export function SettingsScreen({ onSignedOut, notify, onDirty }: { onSignedOut: 
                 <a className="text-info underline" href={partHref("telegram")}>Configurer Telegram</a>.
               </p>
             </Callout>
-          ) : field("web_url", "URL de l’application web (facultative)", text("web_url", "https://bosco.example", { className: "font-mono" }))}
+          ) : field("web_url", "URL de l’interface web (facultative)", text("web_url", "https://bosco.example", { className: "font-mono" }))}
         </div>
       </Group>
       </Part>

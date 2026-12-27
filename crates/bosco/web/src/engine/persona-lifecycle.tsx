@@ -83,7 +83,7 @@ function KeptLine({ kept }: { kept: KeptFolder }) {
 const BLOCKER_FR: Record<string, string> = {
   turn_running: "Une conversation travaille encore ou attend votre réponse. Arrêtez-la, ou attendez sa fin.",
   task_running: "Une tâche est en cours. Arrêtez-la dans Travail, ou attendez sa fin :",
-  workflow: "Un workflow approuvé passe par ce persona. Demandez au Coordinateur une version qui en désigne un autre, puis approuvez-la :",
+  workflow: "Un workflow approuvé passe par ce persona. Demandez à Bosco une version qui en désigne un autre, puis approuvez-la :",
   scheduled_task: "Une tâche programmée existe. Arrêtez-la dans Travail :",
   telegram_topic: "Un topic Telegram parle à ce persona. Donnez-le à un autre, ou retirez-le, dans telegram.json :",
   telegram_unreadable: "telegram.json est illisible : un topic parle peut-être à ce persona. Corrigez d’abord le fichier.",
@@ -144,7 +144,7 @@ export function DeleteSection({ persona, onDeleted, onUnauthorized }: { persona:
   if (persona === DEFAULT_PERSONA) return (
     <section aria-labelledby={id} className="flex flex-col gap-3 border-t py-5.5">
       {heading}
-      <p className="m-0 text-muted-foreground">Le Coordinateur ne peut pas être supprimé : Bosco ne fonctionne pas sans lui.</p>
+      <p className="m-0 text-muted-foreground">Bosco ne peut pas être supprimé : c’est le persona d’origine, rien ne fonctionne sans lui.</p>
     </section>
   )
   return (

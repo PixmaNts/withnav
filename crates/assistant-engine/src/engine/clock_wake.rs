@@ -27,16 +27,8 @@ impl Engine {
         self.install_cron().await
     }
 
-    /// Admits every instant that has come, for the workflows that take it now, then drives the
-    /// clock's runs, those left queued or claimed by a stopped process included; returns how
-    /// many runs finished.
-    pub async fn wake_due_clocks(&self) -> Result<u64, EngineError> {
-        let now = self.clock_now_ms()?;
-        self.wake_due(now).await
-    }
-
     /// [`Engine::wake_due_clocks`] for the instants due at `cutoff`, the time its scan began.
-    async fn wake_due(&self, cutoff: i64) -> Result<u64, EngineError> {
+    pub(crate) async fn wake_due(&self, cutoff: i64) -> Result<u64, EngineError> {
         self.install_clock().await?;
         for pending in self.store.pending_clock()? {
             let Some(due) = instant_ms(&pending.at).filter(|due| *due <= cutoff) else {
@@ -71,7 +63,7 @@ impl Engine {
     }
 
     /// The engine clock's time in Unix milliseconds.
-    pub(super) fn clock_now_ms(&self) -> Result<i64, EngineError> {
+    pub(crate) fn clock_now_ms(&self) -> Result<i64, EngineError> {
         crate::run::clock_ms(self.clock.as_ref())
             .map_err(|error| EngineError::Store(format!("run: {error:?}")))
     }

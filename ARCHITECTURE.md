@@ -959,7 +959,7 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   `store/workflow_views.rs` for workflows and runs) behind an `Engine` method returning an
   `assistant-api` body, then one row in the host's route table (`crates/assistant/src/web/mod.rs`).
   A write is a public `Engine` method too (`Engine::create_task`, `Engine::finish_task_as_owner`
-  in `engine/tasks.rs`; `Engine::propose_workflow`, `Engine::accept_definition` in
+  in `engine/tasks.rs`; `Engine::propose_in`, `Engine::accept_definition` in
   `engine/definitions.rs`, over `store/definitions/`), whose caller names the authenticated actor; a model reaches one only
   through a tool of `crates/assistant/src/engine_tools.rs`, granted by exact name to its persona
   (the task board's two tools to any persona, the others to the Coordinator alone; each persona

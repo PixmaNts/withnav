@@ -58,7 +58,7 @@ impl Engine {
 
     /// Admits every occurrence due at `cutoff` for the workflows that take them now; returns
     /// whether a run was admitted.
-    async fn admit_due_crons(&self, cutoff: i64) -> Result<bool, EngineError> {
+    pub(crate) async fn admit_due_crons(&self, cutoff: i64) -> Result<bool, EngineError> {
         self.install_clock().await?;
         if instant::from_ms(cutoff).is_none() {
             return Err(EngineError::Store("the clock is out of range".into()));
@@ -166,7 +166,7 @@ impl Engine {
 
     /// Drives the recurring clock's runs, those left queued or claimed by a stopped process
     /// included; returns how many finished.
-    async fn drive_crons(&self) -> Result<u64, EngineError> {
+    pub(crate) async fn drive_crons(&self) -> Result<u64, EngineError> {
         drive::drain(
             &self.store,
             self.clock.clone(),
@@ -176,14 +176,6 @@ impl Engine {
             None,
         )
         .await
-    }
-
-    /// Admits every occurrence that has come, for the workflows that take them now, then drives
-    /// the recurring clock's runs; returns how many runs finished.
-    pub async fn wake_due_crons(&self) -> Result<u64, EngineError> {
-        let cutoff = self.clock_now_ms()?;
-        self.admit_due_crons(cutoff).await?;
-        self.drive_crons().await
     }
 
     /// The first occurrence after `cutoff` of any schedule waiting, in Unix milliseconds.

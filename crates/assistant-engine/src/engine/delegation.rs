@@ -395,31 +395,6 @@ impl Engine {
         Ok(self.store.asked_results(limit)?)
     }
 
-    /// Starts at most one automatic task among `personas` within the bounds `per_persona`,
-    /// `total` and `per_hour`, and returns its lock with the started task. The host passes the
-    /// personas served now whose definition has automatic tasks on.
-    ///
-    /// # Errors
-    /// [`EngineError::Store`] when the store cannot claim or read the task back.
-    pub async fn claim_auto_task(
-        &self,
-        personas: &[String],
-        per_persona: usize,
-        total: usize,
-        per_hour: usize,
-        attempt: &str,
-        lease: Duration,
-    ) -> Result<Option<(String, DelegatedTask)>, EngineError> {
-        let limits = AutoTaskLimits {
-            per_persona,
-            total,
-            per_hour,
-            personas: BTreeMap::new(),
-        };
-        self.claim_auto_task_with_limits(personas, &limits, attempt, lease)
-            .await
-    }
-
     /// [`Engine::claim_auto_task`] with shared defaults and optional per-persona overrides of
     /// the concurrent and UTC-hour bounds. The global `total` ceiling applies across personas
     /// regardless of overrides, and each persona's limits resolve through
@@ -470,7 +445,7 @@ impl Engine {
     /// it under `session_id`'s lock for `lease`, in one store transaction.
     ///
     /// # Errors
-    /// [`EngineError::Invalid`] for a field [`Engine::create_task`] refuses, or an assignee the
+    /// [`EngineError::Invalid`] for a field [`Engine::create_task_after`] refuses, or an assignee the
     /// owner paused; nothing written.
     pub async fn start_delegated_task(
         &self,
@@ -558,7 +533,7 @@ impl Engine {
     /// refuses a second running work of the same agent.
     ///
     /// # Errors
-    /// [`EngineError::Invalid`] for a field [`Engine::create_task`] refuses, or a persona the
+    /// [`EngineError::Invalid`] for a field [`Engine::create_task_after`] refuses, or a persona the
     /// owner paused; nothing written.
     pub async fn start_agent_task(
         &self,
@@ -675,15 +650,6 @@ impl Engine {
             self.notify_board_changed();
         }
         Ok(failed)
-    }
-
-    /// Fails every running ordinary task under a delegation lock whose lock expired more than
-    /// `margin` ago, with the result saying its turn ended without recording an outcome, and
-    /// returns how many. A turn cannot outlive its lock plus `margin`, so such a task has lost
-    /// its worker; nothing is run again.
-    pub async fn fail_expired_delegations(&self, margin: Duration) -> Result<usize, EngineError> {
-        self.fail_expired_delegations_except(margin, Vec::new())
-            .await
     }
 
     /// [`Engine::fail_expired_delegations`], leaving the tasks `alive`: their worker runs in

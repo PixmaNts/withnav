@@ -17,7 +17,7 @@
 //! one call: the owner's route refuses an answer that would leave a standing rule for a write
 //! (`web/conversations.rs`), and it is never consent to a structural change.
 //!
-//! The engine is the only writer: `task_create` calls [`Engine::create_task`] with the creator
+//! The engine is the only writer: `task_create` calls [`Engine::create_task_after`] with the creator
 //! the persona whose service installed it, never taken from the model's arguments. `workflow_propose` only proposes: the
 //! engine stores the version and its proposal, and nothing is active until the owner accepts it
 //! ([`crate::proposals`]). Allowing the tool call is never approval of the workflow.

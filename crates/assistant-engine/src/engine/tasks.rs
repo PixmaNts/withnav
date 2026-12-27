@@ -105,22 +105,13 @@ impl Engine {
     }
 
     /// Create `task` as persona `creator`, in state `todo`, and return it as the API shows it.
-    /// The caller authenticated `creator`; nothing in `task` can change who created it.
+    /// The caller authenticated `creator`; nothing in `task` can change who created it. `after`
+    /// names the predecessor tasks the new task waits for: each must exist, none may be the new
+    /// task itself, and together they may not form a cycle, checked inside the write transaction
+    /// that inserts the task.
     ///
     /// # Errors
     /// [`EngineError::Invalid`] with one diagnostic per refused field, nothing written.
-    pub async fn create_task(
-        &self,
-        creator: &str,
-        task: NewTask,
-        now: SystemTime,
-    ) -> Result<TaskDetail, EngineError> {
-        self.create_task_after(creator, task, Vec::new(), now).await
-    }
-
-    /// [`Engine::create_task`] with `after`: the predecessor tasks the new task waits for. Each
-    /// must exist, none may be the new task itself, and together they may not form a cycle;
-    /// those checks run inside the write transaction that inserts the task.
     pub async fn create_task_after(
         &self,
         creator: &str,
@@ -155,19 +146,11 @@ impl Engine {
         Ok(())
     }
 
-    /// Create `task` as the owner, in state `todo`. The caller authenticated the owner.
+    /// Create `task` as the owner, in state `todo`, waiting for the tasks `after` names. The
+    /// caller authenticated the owner.
     ///
     /// # Errors
     /// [`EngineError::Invalid`] with one diagnostic per refused field, nothing written.
-    pub async fn create_owner_task(
-        &self,
-        task: NewTask,
-        now: SystemTime,
-    ) -> Result<TaskDetail, EngineError> {
-        self.create_owner_task_after(task, Vec::new(), now).await
-    }
-
-    /// [`Engine::create_owner_task`] with `after`: the predecessor tasks the new task waits for.
     pub async fn create_owner_task_after(
         &self,
         task: NewTask,

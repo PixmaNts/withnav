@@ -99,23 +99,11 @@ impl Engine {
         reading
     }
 
-    /// Propose `bytes`, the JSON text of a lang 1 workflow definition, as a new workflow or as a
-    /// new version of the existing workflow its id names. The bytes go to the strict parser as
-    /// they are: duplicate keys and fractional numbers are refused there, never folded by an
-    /// earlier decoding.
-    pub async fn propose_workflow(&self, bytes: Vec<u8>) -> Result<Proposal, EngineError> {
-        self.propose_definition(false, bytes, None, None).await
-    }
-
-    /// Propose `bytes`, the JSON text of a lang 1 source definition: one fixed https fetch, a
-    /// cron schedule, an N1 program and the event payload schema. Accepting it installs the event
-    /// kind `source.<id>@1` and the source row.
-    pub async fn propose_source(&self, bytes: Vec<u8>) -> Result<Proposal, EngineError> {
-        self.propose_definition(true, bytes, None, None).await
-    }
-
-    /// [`Engine::propose_workflow`], or [`Engine::propose_source`] when `source`, by `persona`
-    /// in `conversation`.
+    /// Propose `bytes`, the JSON text of a lang 1 definition, by `persona` in `conversation`: a
+    /// workflow, new or a new version of the one its id names, or when `source` one fixed https
+    /// fetch on a cron schedule, whose acceptance installs the event kind `source.<id>@1`. The
+    /// bytes go to the strict parser as they are: duplicate keys and fractional numbers are
+    /// refused there, never folded by an earlier decoding.
     pub async fn propose_in(
         &self,
         source: bool,
@@ -138,7 +126,7 @@ impl Engine {
             .await
     }
 
-    async fn propose_definition(
+    pub(crate) async fn propose_definition(
         &self,
         source: bool,
         bytes: Vec<u8>,

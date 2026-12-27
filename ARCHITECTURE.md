@@ -923,8 +923,7 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
 
 - What an update brings to a built-in persona (new tools, a new role) is
   `crates/assistant/src/persona_update.rs`; `<config>/persona-defaults.json` keeps the shipped tools
-  already seen. A release that changes a shipped definition adds the former text to
-  `assets/personas/earlier` and to `personas::shipped_earlier`.
+  already seen and the digest of the shipped role his file holds.
 - A served persona is `persona_host.rs` (start, add, moved folder, put in service, retire, close);
   what a session gets as it opens is `session_tools.rs`, and a call or a turn outside any
   conversation `off_conversation.rs`.

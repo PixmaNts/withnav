@@ -144,43 +144,6 @@ pub const BUILTIN: [(Persona, &str); 4] = [
     ),
 ];
 
-/// The English definitions Bosco wrote up to 0.13.0 (2026-12-24). One still on disk, unchanged, is
-/// Bosco's own text: taken for the owner's, it would add its persona to a home never used.
-pub(crate) const EARLIER: [(Persona, &str); 3] = [
-    (
-        Persona::Budget,
-        include_str!("../assets/personas/earlier/budget.md"),
-    ),
-    (
-        Persona::Ops,
-        include_str!("../assets/personas/earlier/ops.md"),
-    ),
-    (
-        Persona::Shopper,
-        include_str!("../assets/personas/earlier/shopper.md"),
-    ),
-];
-
-/// Every definition Bosco shipped under another text than today's, oldest first: a role or a
-/// tool list still equal to one of these is Bosco's writing, not the owner's
-/// ([`crate::persona_update`]). A release that changes a shipped definition adds the former
-/// text here.
-pub(crate) fn shipped_earlier(persona: &Persona) -> impl Iterator<Item = &'static str> + '_ {
-    const COORDINATOR: [&str; 4] = [
-        include_str!("../assets/personas/earlier/coordinator-0.12.md"),
-        include_str!("../assets/personas/earlier/coordinator-0.13.md"),
-        include_str!("../assets/personas/earlier/coordinator-0.14.md"),
-        include_str!("../assets/personas/earlier/coordinator-0.15.md"),
-    ];
-    let coordinator = persona.is_coordinator().then_some(COORDINATOR);
-    coordinator.into_iter().flatten().chain(
-        EARLIER
-            .iter()
-            .filter(move |(of, _)| of == persona)
-            .map(|(_, text)| *text),
-    )
-}
-
 /// Harness tools no persona definition may grant: the editor's tools and the harness's memory
 /// register.
 pub const EXCLUDED_TOOLS: [&str; 6] = [

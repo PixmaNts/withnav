@@ -8,6 +8,9 @@ requests land in `develop`.
 
 ### After updating
 
+- Bosco: the per-user folders of its former names (`assistant`, `withnav-assistant`,
+  `withnav-assistant-poc`) are no longer closed to the personas' file tools: delete those left on
+  your machine.
 - Bosco: the Coordinator is now shipped with `ask` and `scheduled_task_propose`. A definition you
   changed gets them when you accept what the update proposes in Personas.
 - Bosco: the tools `persona_draft`, `mission_draft`, `settings_draft`, `acp_agent_draft` and

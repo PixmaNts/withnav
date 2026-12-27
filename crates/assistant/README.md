@@ -1074,8 +1074,7 @@ Every persona is granted the file tools `read`, `grep`, `glob`, `write` and `edi
 its root ("Dossier de travail" in the Tools panel). Each call is bound to the file or folder its
 path resolves to before it is decided, and refused (a tool error, never a card) when that target
 is a credential, lies in Bosco's configuration, definitions or data folders, in one of
-WithNav's, or in the per-user folders of Bosco and of its earlier names (`assistant`,
-`withnav-assistant`, `withnav-assistant-poc`), when a search would reach one of them, when a glob pattern climbs out
+WithNav's, or in Bosco's per-user folders, when a search would reach one of them, when a glob pattern climbs out
 with `..` or an absolute path, when a write lands in a skill or agent folder (`.agents`,
 `.claude`, `.opencode`, `.skills`), when a link in the path leads nowhere, or when the path
 names another file by the time the call runs. Skills are read through `skill` only. In the

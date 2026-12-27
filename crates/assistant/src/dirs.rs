@@ -436,11 +436,6 @@ impl AssistantDirs {
     }
 }
 
-/// The application names the assistant had before [`APP_NAME`]: their per-user folders may
-/// still hold an earlier configuration, database or model key on this machine.
-pub const EARLIER_APP_NAMES: [&str; 3] =
-    ["assistant", "withnav-assistant", "withnav-assistant-poc"];
-
 /// `~/.config/bosco`, where the service's variables, credentials and vault key are, whatever the
 /// home. `None` without a user's home directory.
 fn service_dir() -> Option<PathBuf> {
@@ -461,9 +456,9 @@ impl AssistantDirs {
     /// The folders no persona's file tool may touch: the assistant's configuration, its persona
     /// definitions (wherever `bosco.json` puts them), its data and the tool-less profile's
     /// workspace, `withnav`'s directories, and the per-user folders of [`APP_NAME`], where the
-    /// vault's key and the service's variables are whatever the home, and of
-    /// [`EARLIER_APP_NAMES`]. One that holds the personas' folders is left out: a home may be
-    /// there, and its own configuration, its data and the service's secrets are listed apart.
+    /// vault's key and the service's variables are whatever the home. One that holds the
+    /// personas' folders is left out: a home may be there, and its own configuration, its data
+    /// and the service's secrets are listed apart.
     pub fn protected(&self, withnav: &[PathBuf]) -> Vec<PathBuf> {
         let mut dirs = vec![
             self.config_dir.clone(),
@@ -473,15 +468,13 @@ impl AssistantDirs {
         ];
         dirs.extend(withnav.iter().cloned());
         dirs.extend(service_secrets());
-        for name in [APP_NAME].iter().chain(&EARLIER_APP_NAMES) {
-            if let Some(user) = directories::ProjectDirs::from("", "", name) {
-                dirs.extend(
-                    [user.config_dir(), user.data_dir()]
-                        .into_iter()
-                        .filter(|folder| !self.persona_roots.starts_with(folder))
-                        .map(Path::to_path_buf),
-                );
-            }
+        if let Some(user) = directories::ProjectDirs::from("", "", APP_NAME) {
+            dirs.extend(
+                [user.config_dir(), user.data_dir()]
+                    .into_iter()
+                    .filter(|folder| !self.persona_roots.starts_with(folder))
+                    .map(Path::to_path_buf),
+            );
         }
         dirs
     }
@@ -655,25 +648,21 @@ mod tests {
         }
     }
 
-    // Given a home of its own, then one in a per-user folder of an earlier name
+    // Given a home of its own, then one in Bosco's per-user data folder
     // When the folders no persona may touch are listed
-    // Then the per-user folders are there under the present name and the old ones, but the one that
-    //   holds the personas' own folders
+    // Then the per-user folders are there, but the one that holds the personas' own folders
     #[test]
-    fn personas_are_kept_out_of_the_folders_of_every_name() {
-        let user = |name| directories::ProjectDirs::from("", "", name).unwrap();
+    fn personas_are_kept_out_of_boscos_user_folders() {
+        let user = directories::ProjectDirs::from("", "", APP_NAME).unwrap();
         let apart = AssistantDirs::under(&std::env::temp_dir().join("my-home")).unwrap();
-        let old_data = user("assistant").data_dir().to_path_buf();
-        let inside = AssistantDirs::under(&old_data).unwrap();
-        for name in ["bosco", "assistant", "withnav-assistant"] {
-            let dirs = user(name);
-            for folder in [dirs.config_dir(), dirs.data_dir()] {
-                let folder = folder.to_path_buf();
-                assert!(apart.protected(&[]).contains(&folder), "{folder:?}");
-                assert_eq!(inside.protected(&[]).contains(&folder), folder != old_data);
-            }
+        let data = user.data_dir().to_path_buf();
+        let inside = AssistantDirs::under(&data).unwrap();
+        for folder in [user.config_dir(), user.data_dir()] {
+            let folder = folder.to_path_buf();
+            assert!(apart.protected(&[]).contains(&folder), "{folder:?}");
+            assert_eq!(inside.protected(&[]).contains(&folder), folder != data);
         }
-        assert!(inside.protected(&[]).contains(&old_data.join("data")));
+        assert!(inside.protected(&[]).contains(&data.join("data")));
     }
 
     // Given the folder that holds the service's token, credentials and vault key

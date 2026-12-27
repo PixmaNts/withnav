@@ -574,7 +574,7 @@ async fn outside_the_root_the_owner_decides_once() {
         let _ = crate::host::answer_and_wait(
             &home.host.service(Persona::Budget).unwrap(),
             reply.session_id,
-            &ask,
+            &ask.request_id,
             PermissionDecision::AllowAlways,
             TIMEOUT,
             tokio::sync::oneshot::channel().0,
@@ -1021,7 +1021,7 @@ async fn an_always_rule_stays_with_its_persona_and_root() {
     crate::host::answer_and_wait(
         &home.host.service(Persona::Budget).unwrap(),
         reply.session_id,
-        &ask,
+        &ask.request_id,
         PermissionDecision::AllowAlways,
         TIMEOUT,
         tokio::sync::oneshot::channel().0,

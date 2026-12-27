@@ -10,7 +10,8 @@ use serde_json::{Value, json};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
-use super::{CHUNK, ChannelError, Inner, Target, clip};
+use super::place::Target;
+use super::{CHUNK, ChannelError, Inner, clip};
 
 /// The most characters a card's context takes in its Telegram message, leaving room for the step,
 /// the deadline and the buttons.

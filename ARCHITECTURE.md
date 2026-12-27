@@ -959,10 +959,13 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
 - What Bosco sends on Telegram without being asked (a task's result, a question, an app's message)
   leaves through `telegram/outbound.rs` alone: marked just before it leaves, and sent again only
   when nothing left.
-- A permission request answered by buttons on Telegram is `telegram/approvals.rs`: `ask_owner`
-  takes a card and a place and yields the owner's press, once; a request from another source goes
-  through it. The cards live in memory. Whether Always may answer is
-  `web/conversations.rs::always_may_answer`, shared with the page.
+- Talking to a persona on Telegram is `telegram/place.rs` (whose message or press, and where) then
+  `telegram/conversation.rs` (deliver, show what came back, answer a permission button). The
+  channel keeps no question of a conversation: a button names the request and the place names the
+  conversation, which is resumed and decides. `telegram/card.rs` writes a permission request;
+  whether Always may answer is `web/conversations.rs::always_may_answer`, shared with the page.
+  The cards of workflows and apps are `telegram/engine_cards.rs`; an outside agent's, whose work
+  waits in memory, `telegram/agent_cards.rs`.
 
 - A setting of Bosco the owner edits from the page is read and written by the code that
   reads it at start, never by a second parser: `settings.rs` (`config/telegram.json`,
@@ -1162,7 +1165,7 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   the lock while it lives (`renew_task_lock`) and ends with `close_agent_task`. The store never
   starts or reopens a task that has a `task_agent` row. An agent's permission questions live in
   memory with the run (`agent_asks.rs`) and take one answer, from `web/agent_asks.rs` or from the
-  card of `telegram/approvals.rs`, both showing the call as `shown_call` writes it.
+  card of `telegram/agent_cards.rs`, both showing the call as `shown_call` writes it.
 
 - Passive timers live in `assistant-engine`: `store/timers.rs` (one transaction per creation,
   cancellation, firing and acknowledgement), `engine/timers.rs`

@@ -10,19 +10,10 @@
 //!   topic, which has no id of its own, to the Coordinator. A topic the file does not declare is
 //!   ignored without an answer.
 //!
-//! A message is the owner's only from the configured user, in one of those places, a person (not
-//! a bot) writing it themselves (not forwarded, not through a bot); anything else is ignored
-//! without an answer. The owner's text then goes to the place's persona as [`OwnerText`],
-//! through [`PersonaHost::converse`]: the same service, the same permission flow and the same
-//! owner source as the web app's messages.
-//!
-//! Each place has one conversation of its own, its active thread: a conversation of the persona
-//! that Telegram alone starts (at the first message there), continues, and `/new` closes. A
-//! closed thread is an ordinary conversation of the persona in the web app, which can continue
-//! it; Telegram never resumes it. A turn never blocks the channel: places are served side by
-//! side, and a message for a place whose previous turn still runs, or whose thread waits on a
-//! permission card, is not delivered and is answered with why (no text is ever read as an answer
-//! to a card).
+//! Reading a message or a button: `telegram/place.rs` says whether it is his and where it is,
+//! `telegram/conversation.rs` carries it to the persona and shows what comes back. A persona's
+//! conversation keeps its own question; the channel holds none, so a button answers after a
+//! restart. A turn never blocks the channel: places are served side by side.
 //!
 //! State (`data/telegram-state.json`): the next update to read, the active thread of each place
 //! and the task results already sent. The offset is saved before an update is handled, so an
@@ -37,17 +28,21 @@
 //! An automatic notice that never left is kept for the next sweep; one whose outcome is unknown
 //! is not repeated.
 //!
-//! What Bosco sends on its own is `telegram/outbound.rs`.
+//! What Bosco sends on its own is `telegram/outbound.rs`; the cards of workflows and apps are
+//! `telegram/engine_cards.rs`, an outside agent's `telegram/agent_cards.rs`.
 
 mod admin;
-mod approvals;
+mod agent_cards;
+mod card;
+mod conversation;
 mod engine_cards;
-pub(crate) use approvals::{shown_call, shown_line};
+pub(crate) use card::{shown_call, shown_line};
 #[cfg(test)]
 pub(crate) use engine_cards::extension_text;
 mod media;
 mod messages;
 mod outbound;
+mod place;
 
 pub(crate) use messages::reaches_him;
 #[cfg(test)]
@@ -67,11 +62,10 @@ use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::task::JoinSet;
-use withnav_harness::session::{Service, SessionId};
 
-use crate::host::{HostError, PermissionAsk};
-use crate::persona_host::{HostCore, OwnerText, PersonaHost, PersonaReply};
+use crate::persona_host::{HostCore, PersonaHost};
 use crate::personas::Persona;
+use place::{GENERAL_TOPIC, Said, Target};
 
 /// The opt-in file, in the assistant's configuration directory.
 pub const CONFIG_FILE: &str = "telegram.json";
@@ -160,18 +154,12 @@ const RETRY: Duration = Duration::from_secs(5);
 const SEND_ATTEMPTS: u32 = 3;
 /// The longest `retry_after` the channel waits for; a longer one drops the answer.
 const MAX_RETRY_WAIT: Duration = Duration::from_secs(30);
-/// The id Telegram gives a forum's General topic; a message there may or may not carry it.
-const GENERAL_TOPIC: i64 = 1;
 /// The most characters of a task's answer in its own result message.
 const RESULT_CHARS: usize = 1500;
 /// Appended to an answer cut to [`RESULT_CHARS`], pointing to the full result in the web app.
 const RESULT_SUFFIX: &str = "… (suite dans l'application)";
 /// The longest `web_url` the opt-in file may name, in characters.
 const WEB_URL_MAX: usize = 200;
-/// The key of the private chat's thread in the state.
-const PRIVATE: &str = "private";
-/// The key of the forum's General topic's thread in the state.
-const GENERAL: &str = "forum:general";
 /// What the opt-in file looks like, in an error.
 const SHAPE: &str = "expected {\"owner_user_id\": <number>, \"chat_id\": <number>, \
     \"forum\": {\"chat_id\": <number>, \"topics\": {\"<topic id>\": \"<persona>\"}}, \
@@ -429,44 +417,6 @@ pub enum ChannelError {
     Stopped,
 }
 
-/// Where a message goes: a chat, and a forum topic in it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Target {
-    chat_id: i64,
-    topic: Option<i64>,
-}
-
-/// A place the owner writes in, and who answers there.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Place {
-    /// Its thread's key in the state.
-    key: String,
-    persona: Persona,
-    target: Target,
-}
-
-/// What the owner sent in one place, and when.
-#[derive(Debug)]
-struct Incoming {
-    place: Place,
-    said: Said,
-    sent: SystemTime,
-}
-
-#[derive(Debug)]
-enum Said {
-    Text(String),
-    Other(media::Item),
-}
-
-/// Why a place's conversation takes no message now.
-enum Blocked {
-    NotRunning,
-    Paused,
-    Waiting,
-    Running,
-}
-
 struct Inner {
     config: TelegramConfig,
     /// The forum's topics, each with the persona it talks to.
@@ -495,9 +445,9 @@ struct Inner {
     /// The free space a received file leaves on the disk.
     keep_free: u64,
     before_submit: Option<Arc<dyn Fn() + Send + Sync>>,
-    /// The permission cards whose buttons wait, by request id; shared with the channel that
-    /// replaces this one.
-    cards: approvals::Cards,
+    /// The outside agents' cards whose buttons wait, by question id; shared with the channel
+    /// that replaces this one.
+    cards: agent_cards::Cards,
     /// Shared with the channel that replaces this one, which may read the rest of an album.
     albums: Arc<Mutex<media::Albums>>,
     /// The receipts this process wrote: any other was left by one that stopped.
@@ -571,22 +521,6 @@ impl std::fmt::Debug for TelegramChannel {
             .field("config", &self.inner.config)
             .finish_non_exhaustive()
     }
-}
-
-/// Whether `message` was not written there by its sender: forwarded, sent through a bot or on
-/// behalf of a chat.
-fn relayed(message: &Value) -> bool {
-    [
-        "forward_origin",
-        "forward_from",
-        "forward_from_chat",
-        "forward_date",
-        "is_automatic_forward",
-        "via_bot",
-        "sender_chat",
-    ]
-    .iter()
-    .any(|field| message.get(field).is_some())
 }
 
 /// A forum topic naming a persona the host does not run.
@@ -903,7 +837,7 @@ impl Inner {
             let Some(id) = update_id(&update) else {
                 continue;
             };
-            let message = self.owners(&update).filter(|message| {
+            let message = self.incoming(&update).filter(|message| {
                 !SystemTime::now()
                     .duration_since(message.sent)
                     .is_ok_and(|age| age > STALE)
@@ -966,79 +900,8 @@ impl Inner {
         }
     }
 
-    /// The owner's text in `update` and the place it was written in, if the update is the
-    /// owner's own message in the private chat or in one of the forum's declared topics (or its
-    /// General topic).
-    fn owners(&self, update: &Value) -> Option<Incoming> {
-        let message = update.get("message")?;
-        let chat = message.get("chat")?;
-        let from = message.get("from")?;
-        let person =
-            from["id"].as_i64() == Some(self.config.owner_user_id) && from["is_bot"] != true;
-        // What a bot writes through his account is not his, text or not.
-        if !person || message.get("via_bot").is_some() {
-            return None;
-        }
-        let chat_id = chat["id"].as_i64()?;
-        let place = if chat["type"] == "private" && Some(chat_id) == self.config.private_chat {
-            Place {
-                key: PRIVATE.to_owned(),
-                persona: Persona::Coordinator,
-                target: Target {
-                    chat_id,
-                    topic: None,
-                },
-            }
-        } else if chat["type"] == "supergroup"
-            && self.config.forum.as_ref().map(|forum| forum.chat_id) == Some(chat_id)
-        {
-            // A message carries its topic only when `is_topic_message` says it was written in
-            // one: a reply written in the General topic can carry the id of the message it
-            // answers, which may be any number, a declared topic's among them.
-            let topic = if message["is_topic_message"] == true {
-                Some(message["message_thread_id"].as_i64()?)
-            } else {
-                None
-            };
-            match topic.filter(|topic| *topic != GENERAL_TOPIC) {
-                None => Place {
-                    key: GENERAL.to_owned(),
-                    persona: Persona::Coordinator,
-                    target: Target {
-                        chat_id,
-                        topic: None,
-                    },
-                },
-                Some(topic) => Place {
-                    key: format!("forum:topic:{topic}"),
-                    persona: self.topics.get(&topic)?.clone(),
-                    target: Target {
-                        chat_id,
-                        topic: Some(topic),
-                    },
-                },
-            }
-        } else {
-            return None;
-        };
-        let said = match message.get("text") {
-            // Text he did not write there himself is not his word, and is not answered.
-            Some(_) if relayed(message) => return None,
-            Some(text) => {
-                let text = text.as_str()?.trim().to_owned();
-                if text.is_empty() {
-                    return None;
-                }
-                Said::Text(text)
-            }
-            None => Said::Other(media::item(message, relayed(message))?),
-        };
-        let sent = SystemTime::UNIX_EPOCH + Duration::from_secs(message.get("date")?.as_u64()?);
-        Some(Incoming { place, said, sent })
-    }
-
     /// Whether `message` is to be told as lost if a stop comes before it is submitted or refused.
-    fn to_receive(&self, message: &Incoming) -> bool {
+    fn to_receive(&self, message: &place::Incoming) -> bool {
         match &message.said {
             Said::Other(_) => true,
             Said::Text(text) => {
@@ -1050,239 +913,6 @@ impl Inner {
                         .gathering(&message.place.key)
             }
         }
-    }
-
-    /// Starts the job that answers `message`: its turn when the place is free, else the
-    /// explanation that it is not. The place is claimed here, before the job runs, so two
-    /// messages of one batch never run two turns in one conversation.
-    fn dispatch(self: &Arc<Self>, message: Incoming, update: i64, jobs: &mut JoinSet<()>) {
-        let Incoming { place, said, .. } = message;
-        let text = match said {
-            Said::Text(text) => text,
-            Said::Other(item) => return self.dispatch_media(place, item, update, jobs),
-        };
-        // A sentence written while an album of the place is gathered is its text.
-        if !text.starts_with('/')
-            && self
-                .albums
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .join(&place.key, &text, update)
-        {
-            return;
-        }
-        self.received(&[update]);
-        let this = Arc::clone(self);
-        let claimed = self
-            .busy
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(place.key.clone());
-        if !claimed {
-            jobs.spawn(async move {
-                let said = "Not delivered: the previous message in this conversation is still \
-                            being worked on. Its answer comes here, or in the web app if it takes \
-                            more than 5 minutes. Write again once it has.";
-                if let Err(error) = this.send(&place.target, said).await {
-                    tracing::warn!(%error, "a Telegram notice was not delivered");
-                }
-            });
-            return;
-        }
-        let claim = Claim {
-            inner: Arc::clone(self),
-            key: place.key.clone(),
-        };
-        jobs.spawn(async move {
-            let _claim = claim;
-            if let Err(error) = this.handle(&place, text).await {
-                tracing::warn!(%error, "a Telegram message was not answered");
-            }
-        });
-    }
-
-    /// The place's persona service and the conversation Telegram continues there, unless the
-    /// conversation takes no message now.
-    async fn free(
-        &self,
-        host: &PersonaHost,
-        place: &Place,
-    ) -> Result<Result<(Service, Option<SessionId>), Blocked>, ChannelError> {
-        let persona = &place.persona;
-        // The channel keeps the topics it started with: one may name a persona deleted since,
-        // whose service only ends with the process.
-        let served = host.roster().persona(persona.id()).is_some();
-        let Some(service) = host.service(persona).filter(|_| served) else {
-            return Ok(Err(Blocked::NotRunning));
-        };
-        // A thread belongs to the persona that started it: a topic pointed at another persona
-        // since starts afresh.
-        let thread = self
-            .load()?
-            .threads
-            .get(&place.key)
-            .filter(|thread| thread.persona == persona.id())
-            .and_then(|thread| thread.session.parse::<SessionId>().ok());
-        if matches!(host.core().engine.paused_personas(), Ok(paused) if paused.contains(persona.id()))
-        {
-            return Ok(Err(Blocked::Paused));
-        }
-        if let Some(id) = thread
-            && let Ok(summary) = service.session_summary(id).await
-        {
-            match summary.actor_state.as_str() {
-                "waiting" => return Ok(Err(Blocked::Waiting)),
-                "running" => return Ok(Err(Blocked::Running)),
-                _ => {}
-            }
-        }
-        Ok(Ok((service, thread)))
-    }
-
-    /// Closes the place's conversation: the next message starts another.
-    async fn close_thread(&self, host: &PersonaHost, place: &Place) -> Result<(), ChannelError> {
-        let thread = self.load()?.threads.get(&place.key).cloned();
-        if let (Some(service), Some(thread)) = (host.service(&place.persona), thread)
-            && thread.persona == place.persona.id()
-            && let Ok(id) = thread.session.parse::<SessionId>()
-        {
-            // Stopped, not deleted: it stays in the web app's history, where it can go on.
-            let _ = service.close_session(id).await;
-        }
-        self.update_state(|state| {
-            state.threads.remove(&place.key);
-        })?;
-        self.send(
-            &place.target,
-            "Conversation closed. It stays in the web app, where it can continue. Your \
-             next message here starts a new one.",
-        )
-        .await
-    }
-
-    async fn handle(&self, place: &Place, text: String) -> Result<(), ChannelError> {
-        let core = self.host.upgrade().ok_or(ChannelError::Stopped)?;
-        let host = PersonaHost::from_core(core);
-        let persona = &place.persona;
-        // `/new` closes even a conversation that waits or works.
-        let served = host.roster().persona(persona.id()).is_some();
-        if is_new(&text) && served && host.service(persona).is_some() {
-            return self.close_thread(&host, place).await;
-        }
-        let thread = match self.free(&host, place).await? {
-            Ok((_, thread)) => thread,
-            Err(blocked) => {
-                let why = match blocked {
-                    Blocked::NotRunning => "this persona is not running".to_owned(),
-                    Blocked::Paused => crate::persona_lifecycle::PAUSED.to_owned(),
-                    Blocked::Waiting => {
-                        return self.send(&place.target, approvals::STILL_WAITING).await;
-                    }
-                    Blocked::Running => format!(
-                        "the {persona} conversation is still working on an earlier turn. Its answer \
-                         will be in the web app; write again here once it is done"
-                    ),
-                };
-                return self
-                    .send(&place.target, &format!("Not delivered: {why}."))
-                    .await;
-            }
-        };
-        let reply = host
-            .converse(persona, thread, &OwnerText::authenticated(text), TURN)
-            .await;
-        self.answer(place, reply).await
-    }
-
-    /// Records the place's conversation and sends the persona's answer.
-    async fn answer(
-        &self,
-        place: &Place,
-        reply: Result<PersonaReply, HostError>,
-    ) -> Result<(), ChannelError> {
-        match self.deliver(place, reply).await? {
-            Some((session, ask)) => self.put_permission(place, session, ask).await,
-            None => Ok(()),
-        }
-    }
-
-    /// [`Self::answer`] but for the card: yields the request the turn stopped on.
-    async fn deliver(
-        &self,
-        place: &Place,
-        reply: Result<PersonaReply, HostError>,
-    ) -> Result<Option<(SessionId, PermissionAsk)>, ChannelError> {
-        let mut request = None;
-        let answer = match reply {
-            Ok(reply) => {
-                self.update_state(|state| {
-                    state.threads.insert(
-                        place.key.clone(),
-                        Thread {
-                            persona: place.persona.id().to_owned(),
-                            session: reply.session_id.to_string(),
-                        },
-                    );
-                })?;
-                // Telegram shows no drawing: he reads it first, as he would see it on the page.
-                let zone = self.zone().1;
-                let mut answer: String = reply
-                    .drawn
-                    .iter()
-                    .map(|drawn| assistant_core::display::answer_text(drawn, zone, CHUNK) + "\n\n")
-                    .collect();
-                answer.push_str(&reply.text);
-                if let Some(ask) = reply.permission {
-                    request = Some((reply.session_id, ask));
-                } else if reply.outcome == "yielded" {
-                    answer.push_str(
-                        "\n\nUne question attend votre réponse : répondez-y sur la page de Bosco.",
-                    );
-                } else if reply.outcome != "done" {
-                    answer.push_str(&format!("\n\n(The turn ended: {}.)", reply.outcome));
-                }
-                answer
-            }
-            Err(HostError::Timeout(_)) => "Toujours en cours : la réponse, et ce qu’elle vous \
-                demande s’il y a lieu, sera sur la page de Bosco."
-                .to_owned(),
-            Err(error) => {
-                tracing::warn!(%error, "a Telegram message was not delivered");
-                "Not delivered: Bosco could not start the turn.".to_owned()
-            }
-        };
-        // A turn that only asks says it in the card alone.
-        if request.is_none() || !answer.trim().is_empty() {
-            self.send(&place.target, &answer).await?;
-        }
-        Ok(request)
-    }
-
-    /// Whether `chat_id` is a place the owner talks to the bot: the private chat or the forum.
-    fn accepts_chat(&self, chat_id: i64) -> bool {
-        self.config.private_chat == Some(chat_id)
-            || self
-                .config
-                .forum
-                .as_ref()
-                .is_some_and(|forum| forum.chat_id == chat_id)
-    }
-
-    /// Whether a `callback_query` comes from the configured owner, a person (never a bot), in a
-    /// chat the owner answers in. Anything else is ignored without touching a card.
-    fn callback_is_owners(&self, callback: &Value) -> bool {
-        let Some(from) = callback.get("from") else {
-            return false;
-        };
-        let owner =
-            from["id"].as_i64() == Some(self.config.owner_user_id) && from["is_bot"] != true;
-        if !owner {
-            return false;
-        }
-        callback
-            .pointer("/message/chat/id")
-            .and_then(Value::as_i64)
-            .is_some_and(|chat_id| self.accepts_chat(chat_id))
     }
 
     /// One `sendMessage`, tried again when nothing left: [`SEND_ATTEMPTS`] times at most, after
@@ -1335,8 +965,11 @@ impl Inner {
         if let Some(extension) = data.strip_prefix(messages::SILENCE) {
             return self.silence(extension, &query_id, message).await;
         }
-        if let Some(rest) = data.strip_prefix(approvals::PREFIX) {
-            self.press(rest, &query_id, message).await;
+        if let Some(rest) = data.strip_prefix(conversation::PREFIX) {
+            return self.press(rest, &query_id, message).await;
+        }
+        if let Some(rest) = data.strip_prefix(agent_cards::PREFIX) {
+            self.press_agent_card(rest, &query_id, message).await;
             return Ok(());
         }
         self.press_engine_card(data, &query_id, message).await
@@ -1368,6 +1001,37 @@ impl Inner {
         });
         if let Err(error) = self.call("editMessageReplyMarkup", &body).await {
             tracing::warn!(%error, "an ask card's keyboard was not cleared");
+        }
+    }
+
+    /// Answers a press that finds nothing waiting, and takes its buttons away.
+    async fn gone(&self, said: &str, query: &str, message: &Value) {
+        self.answer_callback(query, Some(said)).await;
+        self.clear_keyboard(message).await;
+    }
+
+    /// Writes what was decided under the card and removes its buttons; best effort.
+    async fn settle(&self, message: &Value, said: &str) {
+        let (Some(chat), Some(id), Some(text)) = (
+            message.pointer("/chat/id").and_then(Value::as_i64),
+            message["message_id"].as_i64(),
+            message["text"].as_str(),
+        ) else {
+            return self.clear_keyboard(message).await;
+        };
+        let mut body = json!({
+            "chat_id": chat,
+            "message_id": id,
+            "text": format!("{text}\n\n{said}"),
+            "reply_markup": {"inline_keyboard": []},
+            "link_preview_options": {"is_disabled": true},
+        });
+        if message["entities"].is_array() {
+            body["entities"] = message["entities"].clone();
+        }
+        if let Err(error) = self.call("editMessageText", &body).await {
+            tracing::warn!(%error, "a permission card was not rewritten");
+            self.clear_keyboard(message).await;
         }
     }
 
@@ -1483,22 +1147,6 @@ impl Inner {
     }
 }
 
-/// A place's claim on its running turn, released when the turn's job ends, whatever way.
-struct Claim {
-    inner: Arc<Inner>,
-    key: String,
-}
-
-impl Drop for Claim {
-    fn drop(&mut self) {
-        self.inner
-            .busy
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(&self.key);
-    }
-}
-
 /// Makes the channel of a restored home replay nothing: the messages waiting at the Bot API are
 /// skipped as at a first start, since the source home may have answered them. Nothing to do
 /// without a state.
@@ -1579,12 +1227,6 @@ fn clip(text: &str, max: usize) -> String {
 
 fn update_id(update: &Value) -> Option<i64> {
     update.get("update_id")?.as_i64()
-}
-
-/// Whether `text` is the `/new` command, alone or addressed to the bot.
-fn is_new(text: &str) -> bool {
-    let command = text.split_whitespace().next().unwrap_or_default();
-    command == "/new" || command.starts_with("/new@")
 }
 
 #[cfg(test)]
@@ -1697,44 +1339,6 @@ pub(crate) mod tests {
         let line = clip(&long, 60);
         assert_eq!(line.chars().count(), 60);
         assert!(!line.contains('\n'));
-    }
-
-    #[test]
-    fn only_the_owners_callbacks_in_an_expected_chat_are_handled() {
-        let dir = tempfile::tempdir().unwrap();
-        let inner = Inner {
-            config: TelegramConfig {
-                enabled: true,
-                owner_user_id: 7,
-                private_chat: Some(7),
-                forum: None,
-                web_url: None,
-            },
-            topics: BTreeMap::new(),
-            token: "t".into(),
-            api: String::new(),
-            poll: Duration::ZERO,
-            client: reqwest::Client::new(),
-            state: dir.path().join(STATE_FILE),
-            host: Weak::new(),
-            engine: OnceLock::new(),
-            io: Arc::default(),
-            busy: Arc::default(),
-            now: Arc::new(SystemTime::now),
-            retry: RETRY,
-            download_timeout: Duration::from_secs(30),
-            keep_free: crate::web::KEEP_FREE,
-            before_submit: None,
-            albums: Arc::default(),
-            cards: Default::default(),
-            ours: Arc::default(),
-        };
-        let callback = |from: i64, chat: i64, bot: bool| json!({"id": "q", "from": {"id": from, "is_bot": bot}, "message": {"chat": {"id": chat}}, "data": "ask:card-0123456789abcdef:0"});
-        assert!(inner.callback_is_owners(&callback(7, 7, false)));
-        assert!(!inner.callback_is_owners(&callback(8, 7, false)));
-        assert!(!inner.callback_is_owners(&callback(7, 8, false)));
-        assert!(!inner.callback_is_owners(&callback(7, 7, true)));
-        assert!(!inner.callback_is_owners(&json!({"from": {"id": 7}})));
     }
 
     #[test]

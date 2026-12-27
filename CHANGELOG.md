@@ -20,6 +20,12 @@ requests land in `develop`.
 - Bosco: a workflow or a source scheduled with a step on a day, such as `0 8 */2 * *`, ran every
   day. It now runs on the days its schedule names, here the 1st, the 3rd, the 5th and so on.
 
+### Changed
+
+- Bosco, Telegram: a permission button answers after a restart too; a message written while a
+  request waits is delivered and sets the request aside, instead of being refused; a persona's
+  question shows with its options, and your next message answers it.
+
 ### Fixed
 
 - nav and Bosco: a long conversation can be compacted even when one round of tool results is

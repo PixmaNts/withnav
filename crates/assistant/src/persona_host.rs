@@ -49,7 +49,7 @@ use withnav_harness::tools::ToolStatus;
 
 use crate::dirs::AssistantDirs;
 use crate::grants::{Confinement, PersonaGrants, Presence};
-use crate::host::{HostError, PermissionAsk, answer_and_wait, send_content_and_wait};
+use crate::host::{Asked, HostError, PermissionAsk, answer_and_wait, send_content_and_wait};
 use crate::persona_mcp::PersonaService;
 use crate::personas::{Persona, Roster};
 
@@ -132,6 +132,8 @@ pub struct PersonaReply {
     pub text: String,
     /// Set when the turn stopped on a permission request: the session waits for the owner.
     pub permission: Option<PermissionAsk>,
+    /// Set when the turn stopped on a question, a secret or a pause.
+    pub asked: Option<Asked>,
     /// The tools the turn started calling; see [`crate::host::TurnEnd::tools_started`].
     pub tools_started: Vec<String>,
     /// The answers it drew; see [`crate::host::TurnEnd::drawn`].
@@ -607,6 +609,7 @@ impl PersonaHost {
             outcome: end.outcome,
             text: end.text,
             permission: end.permission,
+            asked: end.asked,
             tools_started: end.tools_started,
             drawn: end.drawn,
         })
@@ -614,8 +617,8 @@ impl PersonaHost {
 
     /// Gives the owner's answer to the permission request `ask` that `persona`'s session
     /// `session` stopped on, and waits for the resumed turn. `allow` runs that one call once;
-    /// otherwise the call is refused and the model reads the refusal. A session that was
-    /// stopped since (a restart) or that waits on another request refuses the answer as stale.
+    /// otherwise the call is refused and the model reads the refusal. A request that no longer
+    /// waits refuses the answer as stale.
     pub async fn answer_permission(
         &self,
         persona: impl std::borrow::Borrow<Persona>,
@@ -633,8 +636,16 @@ impl PersonaHost {
             }
         };
         let unheard = tokio::sync::oneshot::channel().0;
-        self.decide(persona.borrow(), session, ask, decision, timeout, unheard)
-            .await
+        let persona = persona.borrow();
+        self.decide(
+            persona,
+            session,
+            &ask.request_id,
+            decision,
+            timeout,
+            unheard,
+        )
+        .await
     }
 
     /// [`Self::answer_permission`] with any decision; `resolved` is told once it has taken
@@ -643,18 +654,19 @@ impl PersonaHost {
         &self,
         persona: &Persona,
         session: SessionId,
-        ask: &PermissionAsk,
+        request: &str,
         decision: withnav_harness::agent::permissions::PermissionDecision,
         timeout: Duration,
         resolved: tokio::sync::oneshot::Sender<bool>,
     ) -> Result<PersonaReply, HostError> {
         let service = self.service_of(persona)?;
-        let end = answer_and_wait(&service, session, ask, decision, timeout, resolved).await?;
+        let end = answer_and_wait(&service, session, request, decision, timeout, resolved).await?;
         Ok(PersonaReply {
             session_id: session,
             outcome: end.outcome,
             text: end.text,
             permission: end.permission,
+            asked: end.asked,
             tools_started: end.tools_started,
             drawn: end.drawn,
         })

@@ -12,7 +12,8 @@ use assistant_engine::{Engine, EngineError, Sending};
 use serde_json::Value;
 
 use super::engine_cards::{ask_body, format_ask, format_extension, of_extension, pending_asks};
-use super::{ChannelError, Inner, Target, messages, result_message, task_end_line};
+use super::place::Target;
+use super::{ChannelError, Inner, messages, result_message, task_end_line};
 use crate::agent_asks::Untold;
 
 /// The ended tasks looked at for a result to send.

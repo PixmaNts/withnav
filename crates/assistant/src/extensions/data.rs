@@ -409,7 +409,7 @@ impl Data {
                 self.db
                     .execute("DELETE FROM _bosco_retry WHERE name = ?1", [name])?;
                 self.db.execute(
-                    "UPDATE _bosco_meeting SET published = ?2, trouble = NULL WHERE name = ?1",
+                    "UPDATE _bosco_meeting SET published = ?2 WHERE name = ?1",
                     (name, now),
                 )?;
             }
@@ -512,8 +512,7 @@ impl Data {
         }
         tx.execute(
             "INSERT INTO _bosco_meeting(name, last, trouble) VALUES (?1, ?2, ?3)
-                 ON CONFLICT(name) DO UPDATE SET last = excluded.last,
-                   trouble = coalesce(excluded.trouble, trouble)",
+                 ON CONFLICT(name) DO UPDATE SET last = excluded.last, trouble = excluded.trouble",
             (name, now, trouble),
         )
         .map_err(words)?;

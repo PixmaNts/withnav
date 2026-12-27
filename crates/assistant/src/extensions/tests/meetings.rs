@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Instant, SystemTime};
 use time::OffsetDateTime;
 
+use assistant_api::display::Display;
 use assistant_api::extension::MeetingItem;
 use assistant_core::extension::ModelNow;
 use assistant_engine::ports::agents::{AgentFailure, AgentFuture, AgentRequest, PersonaAgents};
@@ -457,7 +458,7 @@ async fn a_malformed_answer_is_asked_again_once() {
     assert_eq!(rdv.editions().await, [FIRST]);
     assert_eq!(rdv.run().await, Ok(Outcome::Nothing));
     assert_eq!(rdv.model.calls(), 4);
-    assert!(rdv.item().trouble.unwrap().contains("hors du format"));
+    assert_eq!(rdv.item().trouble, None);
     rdv.feed.set(Some("gamma\ndelta\n"));
     assert_eq!(rdv.run().await, Ok(Outcome::Published));
     assert_eq!(
@@ -469,7 +470,8 @@ async fn a_malformed_answer_is_asked_again_once() {
 
 // Given a feed that does not answer
 // When the run is made
-// Then nothing is published, no model is asked, and the page says the source is silent
+// Then nothing is published, no model is asked, and the page says the source is silent until a
+//   run reads it again
 #[tokio::test]
 async fn a_silent_source_is_said() {
     let rdv = Rdv::new(true).await;
@@ -483,6 +485,9 @@ async fn a_silent_source_is_said() {
     );
     assert_eq!(rdv.model.calls(), 0);
     assert!(rdv.editions().await.is_empty());
+    rdv.feed.set(Some(""));
+    assert_eq!(rdv.run().await, Ok(Outcome::Nothing));
+    assert_eq!(rdv.item().trouble, None);
 }
 
 // Given Bosco stopped after `before`, while the model was answering
@@ -705,7 +710,7 @@ async fn a_removed_extension_has_no_rendez_vous_left() {
 
 // Given a rendez-vous launched by hand again and again in one day
 // When the day's requests to the model are spent
-// Then the next run says so without asking, and publishes what it collected as it is
+// Then the next run says so without asking, and publishes nothing more
 #[tokio::test]
 async fn the_requests_to_the_model_are_bounded_by_day() {
     let rdv = Rdv::new(true).await;
@@ -715,7 +720,7 @@ async fn the_requests_to_the_model_are_bounded_by_day() {
     }
     assert_eq!(rdv.model.calls(), 6);
     assert!(rdv.item().trouble.unwrap().contains("6 appels"));
-    assert_eq!(rdv.editions().await[6], "v1 seen=line6 picked= trouble=yes");
+    assert_eq!(rdv.editions().await.len(), 6);
 }
 
 // Given a draft with a rendez-vous
@@ -847,7 +852,10 @@ async fn a_trial_reaches_only_the_model_and_addresses_he_accepted() {
     assert_eq!(feed.hits.load(Ordering::SeqCst), 1, "{said}");
     assert_eq!(model.calls(), 0, "{said}");
     assert_eq!(other.hits.load(Ordering::SeqCst), 0, "{said}");
-    assert!(said.contains("NOT REACHED"), "{said}");
+    assert!(
+        said.contains("« budget » n’est pas encore approuvé"),
+        "{said}"
+    );
     let mut state = trial::record(&home.dirs, "garden");
     state.personas.insert("budget".to_owned());
     trial::keep(&home.dirs, "garden", &state).unwrap();

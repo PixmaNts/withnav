@@ -23,7 +23,7 @@ pub(crate) struct Change {
 pub(crate) fn schema() -> Value {
     let names = json!({"type": "array", "items": {"type": "string"}});
     json!({
-        "description": "Propose a change to a persona, or a new persona, for the owner to accept. Nothing is saved: the proposal is the exact change, checked as the owner's save checks it, which he reads and accepts under this message or in Aujourd'hui. Give only what the owner asked to change; every other setting (memory, folder, other grants, model) stays as it is. It replaces the proposal still waiting for this persona: give again every change of it that is still wanted. For a new persona give create: true, an id (lowercase letters, digits, - and _), a description and a role. Never say a persona was created or changed: say a proposal waits for the owner. Once accepted it is in effect at once: no restart and no new conversation is needed.",
+        "description": "Propose a change to a persona, or a new persona, for the owner to accept. Nothing is saved: the proposal is the exact change, checked as the owner's save checks it, which he reads and accepts under this message or in Aujourd'hui. Give only what the owner asked to change; every other setting (folder, other grants, model) stays as it is. It replaces the proposal still waiting for this persona: give again every change of it that is still wanted. For a new persona give create: true, an id (lowercase letters, digits, - and _), a description and a role. Never say a persona was created or changed: say a proposal waits for the owner. Once accepted it is in effect at once: no restart and no new conversation is needed.",
         "parameters": {
             "type": "object",
             "properties": {

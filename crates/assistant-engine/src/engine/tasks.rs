@@ -13,8 +13,8 @@ use time::{Date, Month, OffsetDateTime, Time};
 
 use super::{Engine, EngineError};
 use crate::kanban::{
-    CreateResult, CreateTask, EditTaskOutcome, MAX_OWNER_WAIT_REASON, TaskFields, UpdateResult,
-    owner_wait_reason, valid_owner_wait_reason,
+    CreateResult, CreateTask, DependencyRefusal, EditTaskOutcome, MAX_OWNER_WAIT_REASON,
+    TaskFields, UpdateResult, owner_wait_reason, valid_owner_wait_reason,
 };
 use assistant_core::kanban::Actor;
 
@@ -131,6 +131,28 @@ impl Engine {
         Self::check_creator(creator)?;
         self.create(Creator::Persona(creator.to_owned()), task, after, now)
             .await
+    }
+
+    /// Whether `task` waiting for `after` would be created; nothing is written.
+    ///
+    /// # Errors
+    /// [`EngineError::Invalid`] with one diagnostic per refused field.
+    pub fn check_new_task(
+        &self,
+        task: &NewTask,
+        after: &[String],
+        now: SystemTime,
+    ) -> Result<(), EngineError> {
+        self.checked_new_task(task.clone(), after.to_vec(), now)?;
+        for id in after {
+            if self.task(id)?.is_none() {
+                return Err(EngineError::Invalid(vec![invalid(
+                    "after",
+                    DependencyRefusal::Missing.message(),
+                )]));
+            }
+        }
+        Ok(())
     }
 
     /// Create `task` as the owner, in state `todo`. The caller authenticated the owner.

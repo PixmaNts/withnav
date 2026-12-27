@@ -892,7 +892,7 @@ async fn an_explicit_task_start_blocks_on_permission_and_does_not_replay_on_rest
             "POST",
             "/api/v1/tasks",
             json!({
-                "title":"Check the board", "description":"call tasks_read {}", "category":"test",
+                "title":"Write the note", "description":r#"call write {"path": "note.md", "content": "x"}"#, "category":"test",
                 "assignee":"persona:coordinator"
             }),
         )
@@ -924,12 +924,7 @@ async fn an_explicit_task_start_blocks_on_permission_and_does_not_replay_on_rest
     .await
     .unwrap();
     assert_eq!(blocked["state"], "blocked", "{blocked}");
-    assert!(
-        blocked["block_reason"]
-            .as_str()
-            .unwrap()
-            .contains("tasks_read")
-    );
+    assert!(blocked["block_reason"].as_str().unwrap().contains("write"));
     assert_eq!(blocked["revision"], 2);
     let calls = host.provider.received_requests().await.unwrap().len();
     let host = host
@@ -2995,7 +2990,7 @@ async fn the_loop_never_retries_a_blocked_task() {
     let blocked_id = host
         .new_task(
             "Blocked automatic task",
-            "call tasks_read {}",
+            r#"call write {"path": "note.md", "content": "x"}"#,
             "persona:coordinator",
         )
         .await;
@@ -3005,10 +3000,7 @@ async fn the_loop_never_retries_a_blocked_task() {
     })
     .await;
     assert!(
-        blocked["block_reason"]
-            .as_str()
-            .unwrap()
-            .contains("tasks_read"),
+        blocked["block_reason"].as_str().unwrap().contains("write"),
         "{blocked}"
     );
     let requests = support::model_requests(&host.provider).await;
@@ -6081,8 +6073,9 @@ async fn exact_name_admission_holds_after_the_tool_list_changes() {
 
 /// What the Coordinator's model is offered, in the registry's order: its skill, the five file
 /// tools, the engine tools, the display tools, the two settings tools and the eight extension tools.
-const COORDINATOR_OFFERED: [&str; 34] = [
+const COORDINATOR_OFFERED: [&str; 36] = [
     "acp_agent_propose",
+    "ask",
     "cards_read",
     "display",
     "display_keep",
@@ -6105,6 +6098,7 @@ const COORDINATOR_OFFERED: [&str; 34] = [
     "read",
     "request_secret",
     "runs_read",
+    "scheduled_task_propose",
     "settings_propose",
     "settings_read",
     "skill",
@@ -6727,7 +6721,7 @@ async fn a_task_creation_the_flow_does_not_allow_waits_for_the_owner() {
     host.personas.close().await;
 }
 
-/// Saved rules, including revoked ones, excluding Bosco's defaults for extensions and drawings.
+/// Saved rules, including revoked ones, excluding Bosco's defaults for extensions.
 fn rules(host: &Host) -> Vec<withnav_harness::permission::rules::Rule> {
     withnav_harness::permission::store::PermissionStore::open(&host.dirs.data_dir)
         .unwrap()
@@ -6738,20 +6732,8 @@ fn rules(host: &Host) -> Vec<withnav_harness::permission::rules::Rule> {
         .unwrap()
         .into_iter()
         .filter(|rule| !rule.action.starts_with("extension_"))
-        .filter(|rule| !rule.action.starts_with("settings_"))
-        .filter(|rule| rule.action != "display*")
-        .filter(|rule| !["mcp_propose", "acp_agent_propose"].contains(&rule.action.as_str()))
-        .filter(|rule| !BOSCO_READS.contains(&rule.action.as_str()))
         .collect()
 }
-
-/// The configuration reads Bosco allows itself.
-const BOSCO_READS: [&str; 4] = [
-    "mcp_servers",
-    "missions_read",
-    "models_list",
-    "personas_list",
-];
 
 impl Host {
     /// The owner's answer `decision` to the card `asked` of the Coordinator's conversation `id`.
@@ -6888,7 +6870,16 @@ async fn a_look_never_acts_and_a_file_is_the_owners() {
         payloads(&rest, "tool.post_call")[0].to_string()
     };
     let trial = host.dirs.data_dir.join("extension-drafts/notes/trial.json");
-    let said = ask("Puis-je lire la météo ?").await;
+    // A question Bosco would not record is not put to the owner.
+    let args = json!({"id": "notes", "tool": acts, "question": "Puis-je lire la météo ?"});
+    let frames = host
+        .turn("coordinator", &id, &format!("call extension_allow {args}"))
+        .await;
+    assert!(
+        payloads(&frames, "permission.requested").is_empty(),
+        "{frames:?}"
+    );
+    let said = payloads(&frames, "tool.post_call")[0].to_string();
     assert!(said.contains("nothing is allowed"), "{said}");
     assert!(!trial.exists());
     let question = format!(
@@ -6905,10 +6896,10 @@ async fn a_look_never_acts_and_a_file_is_the_owners() {
 // Given a permission flow whose judge finds no call requested or read-only
 // When the Coordinator's model calls task_create and the owner answers its card Always, for
 //   the folder and for the session's configuration, then Once, and the model calls
-//   task_create again; and the model reads the tasks and the owner answers that card Always
+//   task_create again; and the model reads the tasks
 // Then each lasting answer to the write is refused with nothing written and no rule stored,
-//   the card still waits and Once creates one task; the next creation asks again; Always on a
-//   read is still accepted, stores its rule, and the next read asks nothing
+//   the card still waits and Once creates one task; the next creation asks again; the read asks
+//   nothing
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_task_creation_is_allowed_once_never_always() {
     let host = engine_host(support::Judge {
@@ -6946,20 +6937,9 @@ async fn a_task_creation_is_allowed_once_never_always() {
     .await;
     assert_eq!(task_rows(&host).len(), 4);
 
-    let frames = host.turn("coordinator", &id, "call tasks_read {}").await;
-    let read = payloads(&frames, "permission.requested")[0].clone();
-    assert_eq!(read["tool"], "tasks_read");
-    let always = host.answer(&id, &read, "allow_always").await;
-    assert_eq!(always.status(), StatusCode::OK);
-    host.frames(&id, frames.last().unwrap().id, |f| {
-        f.kind() == Some("turn.end") && f.data.as_ref().unwrap()["payload"]["outcome"] != "yielded"
-    })
-    .await;
-    let stored = rules(&host);
-    assert_eq!(stored.len(), 1, "{stored:?}");
-    assert_eq!(stored[0].action, "tasks_read");
-    let next = single_result(&host.turn("coordinator", &id, "call tasks_read {}").await);
-    assert_eq!(next["status"], "ok", "{next}");
+    let read = single_result(&host.turn("coordinator", &id, "call tasks_read {}").await);
+    assert_eq!(read["status"], "ok", "{read}");
+    assert!(rules(&host).is_empty(), "{:?}", rules(&host));
     host.personas.close().await;
 }
 
@@ -7360,43 +7340,25 @@ async fn the_coordinators_invoice_workflow_activates_and_turns_invoices_into_tas
 }
 
 // Given a permission flow that finds no call requested or read-only
-// When the Coordinator's model calls workflow_propose, the owner answers its card with each
-//   lasting decision, then rejects it, and the model proposes again and the owner allows it once
-// Then the lasting answers are refused with the card still waiting, the rejected call stores
-//   nothing, and the call allowed once stores one version and one pending card, never an active
-//   workflow
+// When the Coordinator's model calls workflow_propose
+// Then the owner is asked nothing but the proposal: one version and one pending card, never an
+//   active workflow, and no rule
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_workflow_proposal_waits_for_the_owner_and_is_allowed_once_only() {
+async fn a_workflow_proposal_asks_nothing_and_waits_for_the_owner() {
     let host = engine_host(support::Judge {
         requested: 0.0,
         read_only: 0.0,
     })
     .await;
     let id = host.create_for("coordinator").await;
-    for (decision, expected) in [
-        ("reject", (0, vec![], 0)),
-        ("allow_once", (1, waiting_card(), 0)),
-    ] {
-        let frames = host
-            .turn("coordinator", &id, &propose_workflow("factures"))
-            .await;
-        let asked = payloads(&frames, "permission.requested")[0].clone();
-        assert_eq!(asked["tool"], "workflow_propose");
-        if decision == "reject" {
-            let response = host.answer(&id, &asked, "allow_always").await;
-            assert_eq!(json_body(response).await["code"], "permission_stale");
-            assert_eq!(proposal_rows(&host), (0, vec![], 0));
-            assert!(rules(&host).is_empty());
-        }
-        let answered = host.answer(&id, &asked, decision).await;
-        assert_eq!(answered.status(), StatusCode::OK);
-        host.frames(&id, frames.last().unwrap().id, |f| {
-            f.kind() == Some("turn.end")
-                && f.data.as_ref().unwrap()["payload"]["outcome"] != "yielded"
-        })
+    let frames = host
+        .turn("coordinator", &id, &propose_workflow("factures"))
         .await;
-        assert_eq!(proposal_rows(&host), expected, "{decision}");
-    }
+    assert!(
+        payloads(&frames, "permission.requested").is_empty(),
+        "{frames:?}"
+    );
+    assert_eq!(proposal_rows(&host), (1, waiting_card(), 0));
     assert!(rules(&host).is_empty(), "{:?}", rules(&host));
     host.personas.close().await;
 }
@@ -10032,15 +9994,8 @@ async fn a_saved_always_rule_is_listed_and_withdrawn_at_the_next_call() {
         .unwrap()
         .iter()
         .filter(|rule| !rule["action"].as_str().unwrap().starts_with("extension_"))
-        .filter(|rule| !rule["action"].as_str().unwrap().starts_with("settings_"))
-        .filter(|rule| {
-            !["mcp_propose", "acp_agent_propose"].contains(&rule["action"].as_str().unwrap())
-        })
-        .filter(|rule| !BOSCO_READS.contains(&rule["action"].as_str().unwrap()))
         .collect();
-    // Newest first; the last one is Bosco's own, for its drawings.
-    assert_eq!(rules.len(), 2, "{listed}");
-    assert_eq!(rules[1]["action"], "display*");
+    assert_eq!(rules.len(), 1, "{listed}");
     let rule = rules[0];
     assert_eq!(rule["action"], "write");
     assert!(
@@ -10083,14 +10038,8 @@ async fn a_saved_always_rule_is_listed_and_withdrawn_at_the_next_call() {
         .unwrap()
         .iter()
         .filter(|rule| !rule["action"].as_str().unwrap().starts_with("extension_"))
-        .filter(|rule| !rule["action"].as_str().unwrap().starts_with("settings_"))
-        .filter(|rule| {
-            !["mcp_propose", "acp_agent_propose"].contains(&rule["action"].as_str().unwrap())
-        })
-        .filter(|rule| !BOSCO_READS.contains(&rule["action"].as_str().unwrap()))
         .collect();
-    assert_eq!(left.len(), 1, "{left:?}");
-    assert_eq!(left[0]["action"], "display*");
+    assert!(left.is_empty(), "{left:?}");
     let again = host.turn("coordinator", &id, &said).await;
     assert_eq!(
         payloads(&again, "permission.requested").len(),
@@ -11516,4 +11465,88 @@ impl Host {
             )
             .await
     }
+}
+
+// Given a home with no decision model
+// When the Coordinator's model reads the board, proposes a persona, asks for a task with a
+//   creator of its own naming, one waiting for no task and a test of no proposal, then for a
+//   good one, and once the owner forbade the read, reads
+//   again
+// Then only the good task is asked, its question saying in French what it will do, here and on
+//   Aujourd'hui; the others run or are refused without a question, the calls that could only fail
+//   and the one the written rule forbids included
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_what_changes_something_is_asked() {
+    use withnav_harness::permission::rules::Effect;
+    let provider = support::scripted_model().await;
+    let base = provider.uri();
+    let host = Host::serving(provider, &base, &[Persona::Coordinator], None, None, true).await;
+    let id = host.create_for("coordinator").await;
+
+    let read = single_result(&host.turn("coordinator", &id, "call tasks_read {}").await);
+    assert_eq!(read["status"], "ok", "{read}");
+    let persona = json!({"persona": "courses", "create": true, "description": "Les courses",
+        "role": "Tu tiens la liste des courses."});
+    let said = format!("call persona_propose {persona}");
+    let proposed = single_result(&host.turn("coordinator", &id, &said).await);
+    assert_eq!(proposed["status"], "ok", "{proposed}");
+
+    let unfit = format!(
+        "call task_create {}",
+        json!({"title": "Pain", "category": "maison", "creator": "owner"})
+    );
+    let after_nothing =
+        r#"call task_create {"title": "Pain", "category": "maison", "after": ["task-absent"]}"#;
+    let no_card = r#"call workflow_test {"card_id": "absent", "cases": []}"#;
+    for said in [unfit.as_str(), after_nothing, no_card] {
+        let refused = single_result(&host.turn("coordinator", &id, said).await);
+        assert_eq!(refused["status"], "error", "{said}: {refused}");
+    }
+
+    let frames = host.turn("coordinator", &id, &create_edf()).await;
+    let asked = payloads(&frames, "permission.requested");
+    assert_eq!(asked.len(), 1, "{frames:?}");
+    assert_eq!(
+        asked[0]["summary"],
+        "Cet appel va créer une tâche à votre demande."
+    );
+    let waiting = json_body(host.read("/api/v1/questions").await).await;
+    assert_eq!(
+        waiting["items"][0]["text"],
+        "Autorisation demandée. Cet appel va créer une tâche à votre demande.",
+        "{waiting}"
+    );
+    assert_eq!(
+        host.answer(&id, asked[0], "reject").await.status(),
+        StatusCode::OK
+    );
+    host.frames(&id, frames.last().unwrap().id, |f| {
+        f.kind() == Some("turn.end") && f.data.as_ref().unwrap()["payload"]["outcome"] != "yielded"
+    })
+    .await;
+
+    host.persona_rule(Persona::Coordinator, "tasks_read", Effect::Deny);
+    let denied = single_result(&host.turn("coordinator", &id, "call tasks_read {}").await);
+    assert_ne!(denied["status"], "ok", "{denied}");
+    host.personas.close().await;
+}
+
+// Given a conversation whose persona asked for a secret
+// When the owner reads what waits for him
+// Then it is told in French by the secret's label
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_secret_that_waits_is_told_in_french() {
+    let provider = support::scripted_model().await;
+    let base = provider.uri();
+    let host = Host::serving(provider, &base, &[Persona::Coordinator], None, None, true).await;
+    let id = host.create_for("coordinator").await;
+    let asked = json!({"name": "METEO_KEY", "label": "Clé météo", "reason": "la météo"});
+    host.turn("coordinator", &id, &format!("call request_secret {asked}"))
+        .await;
+    let waiting = json_body(host.read("/api/v1/questions").await).await;
+    assert_eq!(
+        waiting["items"][0]["text"], "Secret demandé : Clé météo",
+        "{waiting}"
+    );
+    host.personas.close().await;
 }

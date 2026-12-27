@@ -502,6 +502,22 @@ pub(crate) async fn may_call_alone(
     }
 }
 
+/// Whether the rules let one of Bosco's own reads or drawings be made again, nobody watching: it
+/// changes and sends nothing, so only a written `ask` or `deny` stops it. The caller has checked
+/// that `persona` holds the tool. Nothing is called.
+pub(crate) async fn may_read_own(
+    core: &Arc<HostCore>,
+    persona: &Persona,
+    tool: &str,
+    args: &Value,
+) -> Result<(), ToolFailure> {
+    let call = (tool, args, None);
+    ruled(core, persona, "check", call, Consent::Listed)
+        .await
+        .map(drop)
+        .map_err(|withheld| failure(&withheld.refusal))
+}
+
 /// Whether the owner's rules let an app in service call the tool `wire`: the version he approved
 /// is its consent, and the rules are those of the Coordinator's calls.
 pub(crate) async fn app_may_call(core: &HostCore, wire: &str, args: &Value) -> bool {

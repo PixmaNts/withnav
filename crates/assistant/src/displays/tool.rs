@@ -3,8 +3,7 @@
 //! which are its own and which the model's. `display_keep` prepares the box in which the owner
 //! keeps an answer he asked to keep; it keeps nothing.
 //!
-//! Neither reaches anything outside the conversation, so no question precedes them: installing
-//! Bosco is the owner's approval ([`allow`]), as for the skills it ships.
+//! Neither reaches anything outside the conversation, so no one is asked before them.
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -19,10 +18,8 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use withnav_harness::agent::actor::AgentActor;
 use withnav_harness::error::ToolError;
-use withnav_harness::permission::rules::{Effect, RuleFilter, RuleOrigin, RuleScope};
-use withnav_harness::permission::store::PermissionStore;
 use withnav_harness::session::StartedSession;
-use withnav_harness::tools::{Tool, ToolContext, ToolResult};
+use withnav_harness::tools::{Approval, Tool, ToolContext, ToolResult};
 
 use super::{Answered, Turn, reads};
 use crate::introspection::HostCell;
@@ -53,32 +50,6 @@ pub(crate) fn install(
             },
         }));
     }
-}
-
-/// Lets both run without a question, once: a rule the owner withdrew in Administration stays
-/// withdrawn, and each drawing asks him then.
-pub(crate) fn allow(data_dir: &std::path::Path) -> Result<(), String> {
-    const ANY: &str = "display*";
-    let store = PermissionStore::open(data_dir).map_err(|error| error.to_string())?;
-    let rules = store
-        .list(&RuleFilter {
-            include_revoked: true,
-            ..RuleFilter::default()
-        })
-        .map_err(|error| error.to_string())?;
-    if rules.iter().any(|rule| rule.action == ANY) {
-        return Ok(());
-    }
-    store
-        .add(
-            ANY,
-            "*",
-            Effect::Allow,
-            RuleScope::Global,
-            RuleOrigin::Manual,
-        )
-        .map(|_| ())
-        .map_err(|error| error.to_string())
 }
 
 /// Where a display is drawn, and so what it may take its figures from.
@@ -166,6 +137,10 @@ fn faults(problems: &[Diagnostic]) -> ToolResult {
 }
 
 impl Tool for DisplayTool {
+    fn approval(&self) -> Approval {
+        Approval::Unasked
+    }
+
     fn name(&self) -> &str {
         self.name
     }

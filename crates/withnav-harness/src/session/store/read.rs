@@ -17,8 +17,17 @@ use crate::provider::openai::ChatMessage;
 pub struct WaitingConversation {
     pub session: Ulid,
     pub title: Option<String>,
-    /// The text or the secret it asks for; `None` for a permission.
-    pub question: Option<String>,
+    pub waits_for: WaitingFor,
+}
+
+/// What a waiting conversation waits for.
+pub enum WaitingFor {
+    /// A permission; the host's sentence for the call, when it has one.
+    Permission(Option<String>),
+    /// An answer to this question.
+    Answer(String),
+    /// The secret under this label.
+    Secret(String),
 }
 
 impl HistoryStore {
@@ -31,7 +40,10 @@ impl HistoryStore {
             with_read_tx(&path, |tx| {
                 let mut query = tx
                     .prepare(
-                        "SELECT e.session_id, s.title, json_extract(e.envelope, '$.payload.question')
+                        "SELECT e.session_id, s.title,
+                                json_extract(e.envelope, '$.payload.question'),
+                                json_extract(e.envelope, '$.payload.details.label'),
+                                json_extract(e.envelope, '$.payload.summary')
                          FROM events e JOIN sessions s ON s.id = e.session_id
                          WHERE NOT EXISTS (SELECT 1 FROM child_links c WHERE c.child_id = s.id)
                            -- Said again so that SQLite uses the `events_asked` index.
@@ -55,16 +67,23 @@ impl HistoryStore {
                     .map_err(|e| format!("prepare: {e}"))?;
                 let rows = query
                     .query_map([], |row| {
-                        Ok((row.get::<_, String>(0)?, row.get(1)?, row.get(2)?))
+                        let question: Option<String> = row.get(2)?;
+                        let secret: Option<String> = row.get(3)?;
+                        let waits_for = match (secret, question) {
+                            (Some(label), _) => WaitingFor::Secret(label),
+                            (None, Some(question)) => WaitingFor::Answer(question),
+                            (None, None) => WaitingFor::Permission(row.get(4)?),
+                        };
+                        Ok((row.get::<_, String>(0)?, row.get(1)?, waits_for))
                     })
                     .map_err(|e| format!("query: {e}"))?;
                 rows.map(|row| {
-                    let (id, title, question) = row.map_err(|e| format!("row: {e}"))?;
+                    let (id, title, waits_for) = row.map_err(|e| format!("row: {e}"))?;
                     let session = id.parse().map_err(|e| format!("session id: {e}"))?;
                     Ok(WaitingConversation {
                         session,
                         title,
-                        question,
+                        waits_for,
                     })
                 })
                 .collect()

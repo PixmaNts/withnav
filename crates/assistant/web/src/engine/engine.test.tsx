@@ -631,6 +631,21 @@ describe("engine host", () => {
     expect(within(context).queryByText("Payer la facture EDF de décembre (82,00 €)")).toBeNull()
   })
 
+  it.each([
+    ["a secret", { kind: "secret", details: { name: "METEO_KEY", label: "Clé météo", reason: "la météo" } }, "Secret demandé : Clé météo"],
+    ["a question", { kind: "question", question: "Quel jour ?" }, "Quel jour ?"],
+  ])("counts %s among what waits on the owner", async (_, asked, title) => {
+    const events = [["turn.start", { turn_id: "t" }], ["agent.yield", { turn_id: "t", question_call_id: "q1", question: "asked", ...asked }]].map(([kind, payload], i) =>
+      `id: ${i + 1}\ndata: ${JSON.stringify({ schema_version: 1, seq: i + 1, event_id: `e${i}`, session_id: "c1", actor_id: "agent:main", kind, occurred_at: "2026-12-27T08:00:00Z", payload })}\n\n`)
+    vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} })
+    const host = conversationHost()
+    serve((c) => c.path === "/api/v1/personas/coordinator/conversations/c1/events" ? { status: 200, sse: events.join("") } : host(c))
+    await open("conversation/coordinator/c1")
+    const context = await screen.findByRole("complementary", { name: "Contexte de la conversation" })
+    expect(await within(context).findByText(title)).toBeTruthy()
+    expect(within(context).queryByText("Rien à répondre dans cette conversation.")).toBeNull()
+  })
+
   describe("a proposal opened from its conversation", () => {
     /** The Coordinator's c1 proposed card-1; the engine answers its card by id and records answers. */
     function proposalHost(answer: (c: Call) => Reply | undefined = () => undefined, read?: () => Reply) {

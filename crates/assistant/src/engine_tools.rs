@@ -35,15 +35,15 @@ use assistant_engine::HandStart;
 use assistant_engine::{
     CancelTimer, Engine, EngineError, NewTask, NewTimer, Proposal, TestCasesOutcome, TimerCreator,
 };
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use withnav_harness::agent::actor::AgentActor;
 use withnav_harness::agent::definitions::AgentAccess;
 use withnav_harness::error::ToolError;
 use withnav_harness::session::{SessionHooks, StartedSession};
-use withnav_harness::tools::{Tool, ToolContext, ToolResult};
+use withnav_harness::tools::{Approval, Tool, ToolContext, ToolResult};
 
 use crate::personas::Persona;
 
@@ -347,6 +347,38 @@ struct EngineTool {
 }
 
 impl Tool for EngineTool {
+    fn approval(&self) -> Approval {
+        match self.kind {
+            Kind::TasksRead
+            | Kind::WorkflowsRead
+            | Kind::RunsRead
+            | Kind::CardsRead
+            | Kind::TimersRead
+            | Kind::WorkflowPropose
+            | Kind::SourcePropose => Approval::Unasked,
+            Kind::TaskCreate
+            | Kind::WorkflowTest
+            | Kind::TimerCreate
+            | Kind::TimerCancel
+            | Kind::WorkflowStart => Approval::Decided,
+        }
+    }
+
+    fn refusal<'a>(
+        &'a self,
+        args: &'a Value,
+    ) -> Pin<Box<dyn Future<Output = Option<ToolResult>> + Send + 'a>> {
+        Box::pin(async move {
+            let why = match self.kind {
+                Kind::TaskCreate => self.new_task(args.clone(), SystemTime::now()).err(),
+                Kind::WorkflowStart => self.known_workflow(args).err(),
+                Kind::WorkflowTest => self.testable(args).err(),
+                _ => None,
+            }?;
+            Some(ToolResult::error(why.code, why.message))
+        })
+    }
+
     fn name(&self) -> &str {
         self.kind.name()
     }
@@ -522,7 +554,8 @@ impl EngineTool {
         Ok(body)
     }
 
-    async fn create(&self, args: Value, now: SystemTime) -> Result<Value, Refusal> {
+    /// The task `args` ask for and what it waits for, checked; nothing is written.
+    fn new_task(&self, args: Value, now: SystemTime) -> Result<(NewTask, Vec<String>), Refusal> {
         let args: CreateArgs = serde_json::from_value(args)
             .map_err(|error| Refusal::invalid(format!("task_create: {error}")))?;
         // The engine checks the assignee against the personas the host runs.
@@ -536,6 +569,7 @@ impl EngineTool {
                 message,
             });
         }
+
         let task = NewTask {
             title: args.title,
             description: args.description.unwrap_or_default(),
@@ -544,9 +578,18 @@ impl EngineTool {
             assignee,
             result_request: args.send_result.unwrap_or(false),
         };
+        let after = args.after.unwrap_or_default();
+        self.engine
+            .check_new_task(&task, &after, now)
+            .map_err(failure)?;
+        Ok((task, after))
+    }
+
+    async fn create(&self, args: Value, now: SystemTime) -> Result<Value, Refusal> {
+        let (task, after) = self.new_task(args, now)?;
         let created = self
             .engine
-            .create_task_after(self.creator.id(), task, args.after.unwrap_or_default(), now)
+            .create_task_after(self.creator.id(), task, after, now)
             .await
             .map_err(failure)?;
         Ok(json!({"created": true, "task": created}))
@@ -554,6 +597,19 @@ impl EngineTool {
 }
 
 impl EngineTool {
+    /// Whether `args` name a proposal still waiting, with cases that read.
+    fn testable(&self, args: &Value) -> Result<(), Refusal> {
+        let args = TestArgs::deserialize(args)
+            .map_err(|error| Refusal::invalid(format!("{WORKFLOW_TEST}: {error}")))?;
+        match self.engine.card(&args.card_id).map_err(failure)? {
+            Some(card) if card.state == "pending" => Ok(()),
+            _ => Err(Refusal {
+                code: "not_testable",
+                message: "no proposal waits under this card_id".into(),
+            }),
+        }
+    }
+
     /// Run the cases against the pending proposal and answer the bounded report: cases past the
     /// answer bound are counted, never cut in the middle.
     async fn test_cases(&self, args: Value) -> Result<Value, Refusal> {
@@ -627,10 +683,21 @@ impl EngineTool {
         }))
     }
 
-    async fn start(&self, args: Value) -> Result<Value, Refusal> {
+    fn known_workflow<'a>(&self, args: &'a Value) -> Result<&'a str, Refusal> {
         let workflow = args["workflow"]
             .as_str()
             .ok_or_else(|| Refusal::invalid(format!("{WORKFLOW_START}: give `workflow`")))?;
+        match self.engine.workflow(workflow).map_err(failure)? {
+            Some(_) => Ok(workflow),
+            None => Err(Refusal {
+                code: "not_found",
+                message: format!("no workflow {workflow}"),
+            }),
+        }
+    }
+
+    async fn start(&self, args: Value) -> Result<Value, Refusal> {
+        let workflow = self.known_workflow(&args)?;
         let refused = |code: &'static str, message: String| Refusal { code, message };
         match self.engine.start_by_hand(workflow).await.map_err(failure)? {
             HandStart::Started(run) => Ok(json!({"started": true, "run_id": run})),

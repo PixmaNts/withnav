@@ -8,6 +8,8 @@ requests land in `develop`.
 
 ### After updating
 
+- Bosco: the Coordinator is now shipped with `ask` and `scheduled_task_propose`. A definition you
+  changed gets them when you accept what the update proposes in Personas.
 - Bosco: the tools `persona_draft`, `mission_draft`, `settings_draft`, `acp_agent_draft` and
   `mcp_draft` are now `persona_propose`, `scheduled_task_propose`, `settings_propose`,
   `acp_agent_propose` and `mcp_propose`. A persona definition you keep that ticks an old name is
@@ -45,6 +47,12 @@ requests land in `develop`.
 
 ### Changed
 
+- Bosco asks no permission for what stays with it: reading its own data, drawing an answer and
+  proposing. A new home with no decision model asks you one thing for a new persona: the proposal.
+  A written rule still asks or denies.
+- Bosco: a call that could only fail is refused before asking you. A permission card says in French
+  what the call will do, the exact call below. A secret a conversation asks for is told in French
+  on Aujourd'hui and shows beside the conversation, as does an open question.
 - Bosco: pausing or resuming a workflow is one press. The page says beforehand what it does, without
   a confirmation window or an acknowledgement; pressing twice does nothing more. A pause is no
   longer refused for a long backlog or an older version still running, and a resume is accepted

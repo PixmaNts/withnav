@@ -68,15 +68,14 @@ enum Commands {
     SchemaVersion,
     /// Write a consistent copy of the home into a new directory: every SQLite database with
     /// `VACUUM INTO`, the configuration, state files, workspace and persona roots, and a
-    /// manifest of sizes and SHA-256 digests. Refused if the directory exists; safe while
-    /// `serve` runs.
+    /// manifest. Refused if the directory exists; safe while `serve` runs.
     Backup {
         /// The new directory to create; it must not exist.
         dir: PathBuf,
     },
     /// Restore a backup into a new home (`--home` is required): refuses a non-empty home, a
-    /// manifest whose engine schema is newer than this binary or a file whose SHA-256 does not
-    /// match, then copies everything back with private modes and prints the next steps.
+    /// backup of another database schema and an incomplete one, then copies everything back with
+    /// private modes and prints the next steps.
     Restore {
         /// The backup directory holding `manifest.json`.
         dir: PathBuf,

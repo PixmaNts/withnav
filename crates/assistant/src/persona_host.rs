@@ -365,11 +365,7 @@ impl PersonaHost {
         let personas = personas.unwrap_or(&all);
         crate::dirs::create_private(&dirs.data_dir.join("personas"))?;
         install_skills(dirs, &roster, &roots)?;
-        allow_own_tools(dirs)?;
-        // A home that cannot keep the rule still starts: each drawing then asks the owner.
-        if let Err(error) = crate::displays::tool::allow(&dirs.data_dir) {
-            tracing::warn!(%error, "drawing an answer will ask for permission");
-        }
+        allow_extension_work(dirs)?;
         let core = Arc::new(HostCore {
             dirs: dirs.clone(),
             engine: engine.clone(),
@@ -1491,16 +1487,14 @@ pub(crate) fn resync_skills(
     validate_skills(dirs, &found, &shipped_skills(persona, Some(definition)))
 }
 
-/// Lets Bosco's own tools run without a question at each call: the Coordinator's to look, write
-/// drafts and try extensions, to read and prepare the settings, which write nothing (a card
-/// showing their raw arguments stood before the owner's sheet, trial of 2026-12-24; ten
-/// questions hid the one card that decides, trial of 2026-12-23), and to read the configuration
-/// the owner already sees in the page. None that writes or reaches outside. The board's reads
-/// still ask: an unattended turn and a kept answer count on the owner's own rule for them. Each is an ordinary
-/// permission rule, seen and withdrawn in Administration › Droits, under a written `deny`; one
-/// the owner withdrew is not written again. The tool that lets a trial reach his home network or
-/// carry a secret has none: he answers it each time.
-fn allow_own_tools(dirs: &AssistantDirs) -> Result<(), HostError> {
+/// Lets the Coordinator look outside, write, try and propose the drafts of extensions and use the
+/// ones in service without a question at each call (ten questions hid the one card that decides, trial of
+/// 2026-12-23). These run programs or read outside, unlike the tools that ask nothing
+/// ([`withnav_harness::tools::Approval::Unasked`]): each is an ordinary permission rule, seen and
+/// withdrawn in Administration › Droits, under a written `deny`; one the owner withdrew is not
+/// written again. The tool that lets a trial reach his home network or carry a secret has none:
+/// he answers it each time.
+fn allow_extension_work(dirs: &AssistantDirs) -> Result<(), HostError> {
     use withnav_harness::permission::rules::{Effect, RuleFilter, RuleOrigin, RuleScope};
     let failed = |e: withnav_harness::permission::store::Error| {
         HostError::Skills(format!("the rules of Bosco's own tools: {e}"))
@@ -1513,29 +1507,19 @@ fn allow_own_tools(dirs: &AssistantDirs) -> Result<(), HostError> {
     };
     let known = store.list(&filter).map_err(failed)?;
     let coordinator = RuleScope::Agent(Persona::Coordinator.id().to_owned());
-    let tools = crate::extensions::TOOLS
-        .into_iter()
-        .filter(|tool| !crate::extensions::OWNER_ASKED.contains(tool))
-        .chain(crate::settings_tools::TOOLS)
-        .chain(crate::connections::TOOLS)
-        .map(|tool| (tool, coordinator.clone()))
-        // The reads are global, the weakest scope, so a `deny` written at any scope wins; who
-        // holds each is still decided by the grants.
-        .chain(
-            [
-                crate::introspection::PERSONAS_LIST,
-                crate::introspection::MODELS_LIST,
-                crate::introspection::MCP_SERVERS,
-                crate::mission_tools::MISSIONS_READ,
-            ]
-            .map(|tool| (tool, RuleScope::Global)),
-        );
-    for (tool, scope) in tools {
+    use crate::extensions::{LOOK, PROPOSE, TRY, USE, WRITE};
+    for tool in [LOOK, WRITE, TRY, PROPOSE, USE] {
         if known.iter().any(|rule| rule.action == tool) {
             continue;
         }
         store
-            .add(tool, "*", Effect::Allow, scope, RuleOrigin::Manual)
+            .add(
+                tool,
+                "*",
+                Effect::Allow,
+                coordinator.clone(),
+                RuleOrigin::Manual,
+            )
             .map_err(failed)?;
     }
     Ok(())

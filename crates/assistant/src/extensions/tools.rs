@@ -14,7 +14,7 @@ use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
 use withnav_harness::agent::actor::AgentActor;
 use withnav_harness::error::ToolError;
-use withnav_harness::tools::{Tool, ToolContext, ToolResult};
+use withnav_harness::tools::{Approval, Tool, ToolContext, ToolResult};
 
 use super::call::Done;
 use super::check::{SHOWN, as_text, cut, page_data};
@@ -60,6 +60,29 @@ struct ExtensionTool {
 type Said = Result<String, String>;
 
 impl Tool for ExtensionTool {
+    fn approval(&self) -> Approval {
+        match self.name {
+            SOURCES | READ => Approval::Unasked,
+            // Reading outside, writing a draft, running it (a proposal draws its views on the real
+            // sources), using an app and letting a trial reach further are decided.
+            _ => Approval::Decided,
+        }
+    }
+
+    fn refusal<'a>(
+        &'a self,
+        args: &'a Value,
+    ) -> Pin<Box<dyn Future<Output = Option<ToolResult>> + Send + 'a>> {
+        Box::pin(async move {
+            let why = match self.name {
+                USE => self.callable(args).err(),
+                ALLOW => self.asked(args).await.err(),
+                _ => None,
+            }?;
+            Some(ToolResult::error("refused", why))
+        })
+    }
+
     fn name(&self) -> &str {
         self.name
     }
@@ -412,14 +435,26 @@ impl ExtensionTool {
         ))
     }
 
+    /// What `extension_allow` asks him, checked: what could not be allowed is not asked.
+    async fn asked(&self, args: &Value) -> Result<(), String> {
+        let id = id_of(args)?;
+        let text = |name: &str| args[name].as_str().filter(|text| !text.is_empty());
+        match (text("tool"), text("origin"), text("secret")) {
+            (Some(name), None, None) => {
+                let asked = self.extensions.asked_tool(id, name, text("question"));
+                asked.await.map(drop)
+            }
+            (Some(_), ..) => Err("one thing at a time: a tool, or an origin".to_owned()),
+            (None, origin, _) => super::trial::check_origin(origin.unwrap_or_default()),
+        }
+    }
+
     async fn allow(&self, args: &Value) -> Said {
+        self.asked(args).await?;
         let id = id_of(args)?;
         let extensions = &self.extensions;
         let text = |name: &str| args[name].as_str().filter(|text| !text.is_empty());
         if let Some(name) = text("tool") {
-            if text("origin").is_some() || text("secret").is_some() {
-                return Err("one thing at a time: a tool, or an origin".to_owned());
-            }
             let only_reads = extensions.allow_tool(id, name, text("question")).await?;
             return Ok(if only_reads {
                 format!(
@@ -756,11 +791,23 @@ impl ExtensionTool {
         Ok(put(&proposed.card_id, proposed.version, note))
     }
 
-    async fn use_it(&self, args: &Value) -> Said {
+    /// The extension in service `args` name, and the view or tool they call.
+    fn callable<'a>(&self, args: &'a Value) -> Result<(&'a str, &'a str, Running), String> {
         let id = id_of(args)?;
-        let extensions = &self.extensions;
         let name = args["call"].as_str().unwrap_or_default();
-        let running = extensions.serving(id)?;
+        let running = self.extensions.serving(id)?;
+        if running.manifest.view(name).is_none() && running.manifest.tool(name).is_none() {
+            return Err(format!(
+                "call names a view or a tool: {}",
+                running.manifest.callables()
+            ));
+        }
+        Ok((id, name, running))
+    }
+
+    async fn use_it(&self, args: &Value) -> Said {
+        let (id, name, running) = self.callable(args)?;
+        let extensions = &self.extensions;
         let with = given_args(args);
         if running.manifest.view(name).is_some() {
             let shown = extensions.view(id, name, &with, false).await?;
@@ -773,12 +820,6 @@ impl ExtensionTool {
             );
             let at = shown.at.unwrap_or_else(|| "never".to_owned());
             return Ok(format!("{failed}Read at {at}:\n{}", cut(&text, 8_000)));
-        }
-        if running.manifest.tool(name).is_none() {
-            return Err(format!(
-                "call names a view or a tool: {}",
-                running.manifest.callables()
-            ));
         }
         let call = super::token();
         let pressed =

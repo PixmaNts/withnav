@@ -68,6 +68,7 @@ pub(crate) struct Update {
 pub(crate) fn words(tool: &str) -> Option<&'static str> {
     Some(match tool {
         "skill" => "suivre ses guides",
+        "ask" => "vous poser une question",
         "request_secret" => "vous demander un secret",
         "read" => "lire des fichiers",
         "grep" => "chercher un texte dans des fichiers",
@@ -83,6 +84,7 @@ pub(crate) fn words(tool: &str) -> Option<&'static str> {
         "workflow_test" => "essayer un workflow proposé",
         "workflow_start" => "lancer un workflow à la demande",
         "source_propose" => "proposer une source de données",
+        "scheduled_task_propose" => "proposer une tâche programmée",
         "settings_read" => "lire les réglages de Bosco",
         "settings_propose" => "proposer un changement de réglage",
         "mcp_propose" => "proposer un serveur MCP",
@@ -101,8 +103,34 @@ pub(crate) fn words(tool: &str) -> Option<&'static str> {
         "extension_allow" => "vous demander un accès pour une extension",
         "display" => "dessiner ses réponses",
         "display_keep" => "préparer la conservation d’une réponse",
+        "timer_create" => "poser un rappel",
+        "timer_cancel" => "arrêter un rappel",
+        "persona_delegate" => "confier un travail à un autre persona",
+        "agent_delegate" => "confier un travail à un agent extérieur",
+        "workflow_run_note" => "lancer un workflow sur votre note",
+        "workflow_call" => "lancer un workflow",
         _ => return None,
     })
+}
+
+/// What one call of `tool` does, in the owner's words; `None` for a tool with no French name.
+pub(crate) fn act_words(tool: &str) -> Option<String> {
+    let mcp = tool
+        .strip_prefix("mcp__")
+        .and_then(|rest| rest.split_once("__"));
+    let said = match (tool, mcp) {
+        (_, Some((server, tool))) => {
+            return Some(format!(
+                "utiliser l’outil « {tool} » du serveur « {server} »"
+            ));
+        }
+        ("bash", None) => "exécuter une commande",
+        ("write", None) => "écrire un fichier",
+        ("edit", None) => "modifier un fichier",
+        ("fetch", None) => "aller chercher une adresse sur le web",
+        _ => words(tool)?,
+    };
+    Some(said.to_owned())
 }
 
 fn shipped(persona: &Persona) -> Option<Definition> {

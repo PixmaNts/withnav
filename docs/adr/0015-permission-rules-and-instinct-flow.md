@@ -140,6 +140,9 @@ For each tool call, in this order:
    search, `fetch` or MCP call is not a shell line whose effect the rule cannot foresee; no Instinct
    evaluation is made. Under `bash` the rule is a prefix only, so the line still goes to the flow.
    A validated skill with no matching rule also runs here, recorded as `approved_by: validation`.
+   So does, unless a written `ask` rule covers it: a call on a list the Captain accepted (a step of
+   an approved workflow, an app in service), and a call whose tool declares that it changes and
+   sends nothing (`Tool::approval`). No tool of `nav` declares the latter.
 9. **Permission flow, then the Captain**: the flow answers with the rule's result (`allow`, `ask`,
    or no rule): `allow`, `ask_captain` or `deny`. Only `bash` reaches it under an `allow` rule.
    When the flow does not decide, the Captain answers Once, Always or Reject, and, when

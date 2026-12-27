@@ -2844,6 +2844,14 @@ pub(crate) fn permission_asked(
     let mut payload = permission_requested(request);
     payload["call_digest"] = serde_json::json!(request.call_digest);
     payload["turn_id"] = serde_json::json!(turn_id);
+    if let Some(summary) = actor
+        .host
+        .gate
+        .as_ref()
+        .and_then(|gate| gate.summary(&request.tool))
+    {
+        payload["summary"] = serde_json::json!(summary);
+    }
     if actor.host.keeps_questions
         && let Some(crate::agent::question::Question::Permission {
             destination,

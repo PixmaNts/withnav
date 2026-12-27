@@ -156,6 +156,23 @@ struct Args {
 }
 
 impl Tool for Delegate {
+    fn refusal<'a>(
+        &'a self,
+        args: &'a Value,
+    ) -> Pin<Box<dyn Future<Output = Option<ToolResult>> + Send + 'a>> {
+        Box::pin(async move {
+            let args = match Args::deserialize(args) {
+                Ok(args) => args,
+                Err(error) => {
+                    return Some(ToolResult::error("invalid_arguments", error.to_string()));
+                }
+            };
+            let host = self.host.get().and_then(Weak::upgrade)?;
+            let (code, message) = entrusted_agent(&host, &args).err()?;
+            Some(ToolResult::error(code, message))
+        })
+    }
+
     fn name(&self) -> &str {
         AGENT_DELEGATE
     }
@@ -212,13 +229,11 @@ impl Tool for Delegate {
     }
 }
 
-/// Starts the work, or says why nothing was started.
-async fn delegate(
-    host: &Arc<HostCore>,
-    engine: &Engine,
-    caller: SessionId,
-    args: Args,
-) -> Result<Value, (&'static str, String)> {
+/// The outside agent `args` may be entrusted to now, and the goal.
+fn entrusted_agent<'a>(
+    host: &HostCore,
+    args: &'a Args,
+) -> Result<(Declared, &'a str), (&'static str, String)> {
     let goal = args.goal.trim();
     if goal.is_empty() {
         return Err(("invalid_arguments", "the goal is empty".into()));
@@ -257,6 +272,17 @@ async fn delegate(
             format!("the owner disabled the agent {id:?}"),
         ));
     }
+    Ok((agent, goal))
+}
+
+/// Starts the work, or says why nothing was started.
+async fn delegate(
+    host: &Arc<HostCore>,
+    engine: &Engine,
+    caller: SessionId,
+    args: Args,
+) -> Result<Value, (&'static str, String)> {
+    let (agent, goal) = entrusted_agent(host, &args)?;
     let process = runnable(
         &host.dirs.config_dir,
         agent.command.clone(),
@@ -302,7 +328,10 @@ async fn delegate(
         Ok(AgentStart::Busy(task)) => {
             return Err((
                 "agent_busy",
-                format!("{id} is busy with the task {task}: wait for its end, or ask the owner"),
+                format!(
+                    "{} is busy with the task {task}: wait for its end, or ask the owner",
+                    agent.id
+                ),
             ));
         }
         Err(EngineError::Invalid(diagnostics)) => {

@@ -48,7 +48,7 @@ On ne peut rien presser dans une réponse dessinée. Seuls les liens vers des pa
 
 Bosco coche la façon qui convient. Quand une façon est fermée, il dit pourquoi :
 
-- Une lecture demande votre accord à chaque fois, même celle de vos tâches. Donnez-lui la règle `Always`, et la façon s’ouvre.
+- Une lecture de fichier, du web ou d’un serveur MCP demande votre accord à chaque fois. Donnez-lui la règle `Always`, et la façon s’ouvre.
 - L’outil vient d’un serveur MCP qui ne déclare pas qu’il ne fait que lire. Bosco ne le relance pas sans vous : seule « Telle quelle » reste.
 
 « Relu à chaque fois » montre ce que Bosco refera pour la façon choisie. Des dates écrites dans une lecture restent les mêmes.
@@ -57,13 +57,13 @@ Bosco coche la façon qui convient. Quand une façon est fermée, il dit pourquo
 
 ## Répondre à une demande d’autorisation
 
-Quand un persona veut utiliser un outil, un encadré peut vous demander votre accord. Lisez ce qu’il veut faire, puis choisissez :
+Bosco ne demande rien pour ce qui reste chez lui : lire vos tâches, vos workflows ou ses réglages, afficher une réponse, poser une question, préparer une proposition (que vous acceptez ou écartez ensuite). Pour ce qui agit, crée du travail, lit ailleurs ou envoie, un encadré peut vous demander votre accord. Lisez ce qu’il veut faire, puis choisissez :
 
 - « Une fois » : cet appel seulement.
 - « Refuser » : rien ne se passe. Vous pouvez écrire pourquoi.
 - Un bouton qui commence par `Always` (toujours), quand il est proposé : Bosco enregistre une règle et ne redemandera plus pour ce cas. Le texte du bouton dit lequel.
 
-La création d’une tâche et la proposition d’un workflow n’offrent jamais ce dernier bouton. Pour reprendre une règle donnée, voyez [retirer un droit](personas.md#retirer-un-droit-donné).
+La création d’une tâche n’offre jamais ce dernier bouton. Pour reprendre une règle donnée, voyez [retirer un droit](personas.md#retirer-un-droit-donné).
 
 > **Bon à savoir.** Deux réglages facultatifs peuvent faire décider Bosco à votre place : un modèle de type « Décision », ou un modèle de « Réflexion d’arrière-plan », dans « Administration », « Rôles ». Sans eux, c’est vous qui décidez. Avec le second, l’encadré affiche « Me laisser décider » pour reprendre la main.
 

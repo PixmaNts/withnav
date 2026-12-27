@@ -13,7 +13,7 @@ use crate::provider::openai::ChatMessage;
 use crate::provider::{AssistantMessage, StreamDelta, ToolCall};
 use std::path::{Path, PathBuf};
 
-use crate::tools::{ToolResult, ToolStatus};
+use crate::tools::{Approval, ToolResult, ToolStatus};
 
 /// Children retain their renewable step budget.
 pub const DEFAULT_MAX_STEPS: usize = 50;
@@ -1668,10 +1668,11 @@ async fn decide_and_run(
     // children, never on files, commands or the network: no rule covers them.
     // Each child's own calls go through the decision.
     // Native memory controls enforce their own scope and confirmation rules.
-    if actor
+    let approval = actor
         .registry
         .get(&call.name)
-        .is_some_and(|tool| tool.is_memory_scope_control())
+        .map_or(Approval::Decided, |tool| tool.approval());
+    if approval == Approval::Own
         || (actor.permission_store.is_some()
             && matches!(
                 call.name.as_str(),
@@ -1682,6 +1683,13 @@ async fn decide_and_run(
             execute_and_settle(actor, call, None, None, observe).await,
             true,
         );
+    }
+    if approval == Approval::Decided
+        && let Some(tool) = actor.registry.get(&call.name)
+        && let Some(refused) = tool.refusal(&call.args).await
+    {
+        settle_unrun(actor, call, refused, observe);
+        return (One::Settled, false);
     }
     let note =
         match authorize::authorize_bound(actor, call, repeats, previous, false, bound.as_deref())
@@ -1929,6 +1937,21 @@ fn reject_call(
     message: String,
     observe: &mut (dyn for<'e> FnMut(AgentEvent<'e>) + Send),
 ) {
+    settle_unrun(
+        actor,
+        call,
+        ToolResult::error("tool_error", message),
+        observe,
+    );
+}
+
+/// Settles a call that is not dispatched with `result`.
+fn settle_unrun(
+    actor: &mut AgentActor,
+    call: &ToolCall,
+    mut result: ToolResult,
+    observe: &mut (dyn for<'e> FnMut(AgentEvent<'e>) + Send),
+) {
     // In yolo the refusal carries the same evidence as a run: nothing was asked.
     let approval = actor.yolo.then(yolo_approval);
     observe_pre_call(
@@ -1939,7 +1962,6 @@ fn reject_call(
             .and_then(|note| note.get("permission_gate")),
         observe,
     );
-    let mut result = ToolResult::error("tool_error", message);
     if let Some(note) = &approval {
         merge_approval_metadata(&mut result.metadata, note);
     }

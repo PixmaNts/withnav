@@ -17,7 +17,7 @@ use tokio_util::sync::CancellationToken;
 use withnav_harness::agent::actor::AgentActor;
 use withnav_harness::error::ToolError;
 use withnav_harness::session::{SessionId, StartedSession};
-use withnav_harness::tools::{Tool, ToolContext, ToolResult};
+use withnav_harness::tools::{Approval, Tool, ToolContext, ToolResult};
 
 use crate::introspection::HostCell;
 use crate::persona_host::HostCore;
@@ -483,6 +483,10 @@ struct SettingsTool {
 }
 
 impl Tool for SettingsTool {
+    fn approval(&self) -> Approval {
+        Approval::Unasked
+    }
+
     fn name(&self) -> &str {
         self.name
     }

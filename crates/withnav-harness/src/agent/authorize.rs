@@ -35,6 +35,7 @@ use crate::permission::{
 };
 use crate::provider::{ToolCall, openai::ChatMessage};
 use crate::settings::ReviewMode;
+use crate::tools::Approval;
 
 /// The permission flows answer within their own budget; past this the rule
 /// applies. The 500 ms past the blocking budget lets a flow that used all of it
@@ -332,7 +333,7 @@ pub(super) fn agent_name(actor: &AgentActor) -> String {
         .to_owned()
 }
 
-fn control(actor: &AgentActor) -> Control {
+fn control(actor: &AgentActor, tool: &str) -> Control {
     if actor.yolo {
         Control::Yolo
     } else if actor
@@ -342,7 +343,12 @@ fn control(actor: &AgentActor) -> Control {
         .enabled
     {
         Control::Bypass
-    } else if actor.listed {
+    } else if actor.listed
+        || actor
+            .registry
+            .get(tool)
+            .is_some_and(|tool| tool.approval() == Approval::Unasked)
+    {
         Control::Listed
     } else {
         Control::Normal
@@ -514,7 +520,7 @@ pub(super) async fn authorize_bound(
         evidence: OnceLock::new(),
         cancel: actor.cancel.clone(),
     };
-    let control = control(actor);
+    let control = control(actor, &call.name);
     // The rules, the floor and the paths are read on the blocking pool: a
     // locked database waits there, never on a runtime thread.
     let lookup = {
@@ -743,7 +749,7 @@ async fn lookup_again(
         call.clone(),
         floor_context(actor),
         agent_name(actor),
-        control(actor),
+        control(actor, &call.name),
     );
     tokio::task::spawn_blocking(move || {
         decide::lookup(&Input {

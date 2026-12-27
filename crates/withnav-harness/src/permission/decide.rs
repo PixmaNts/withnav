@@ -33,6 +33,8 @@ pub enum Control {
     Yolo,
     Bypass,
     Normal,
+    /// This tool requires the Captain's decision on the exact call.
+    Asked,
     /// The call is on a list the Captain accepted (an approved workflow or app), or its tool
     /// changes and sends nothing ([`crate::tools::Approval::Unasked`]): it runs unless a written
     /// rule asks or denies. A `Normal` call whose flows never answer is the other
@@ -459,6 +461,10 @@ async fn run(input: &Input<'_>, lookup: Lookup, flows: &dyn PermissionFlows) -> 
         Floor::Protected(target) => trace.floor = Some(format!("protected: {target}")),
         Floor::NamesProtected(target) => trace.floor = Some(format!("names protected: {target}")),
         Floor::None => {}
+    }
+
+    if input.control == Control::Asked {
+        return ask("this call needs your approval".into(), Vec::new(), trace);
     }
 
     // 4. The protected check: a write to WithNav's own configuration, database or

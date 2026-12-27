@@ -6748,7 +6748,7 @@ impl Host {
     }
 }
 
-// Given a permission flow whose judge finds no call requested or read-only
+// Given a permission flow whose judge would allow the call
 // When the Coordinator's model looks at what exists, writes a faulty draft, then asks for an
 //   address of the home network and the owner answers Always
 // Then the first two run without a question and the draft's fault is told, the third waits for the
@@ -6756,8 +6756,8 @@ impl Host {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_draft_is_written_without_a_question_and_the_home_network_needs_one() {
     let host = engine_host(support::Judge {
-        requested: 0.0,
-        read_only: 0.0,
+        requested: 1.0,
+        read_only: 1.0,
     })
     .await;
     let id = host.create_for("coordinator").await;
@@ -6776,15 +6776,40 @@ async fn a_draft_is_written_without_a_question_and_the_home_network_needs_one() 
         .await;
     let said = single_result(&written).to_string();
     assert!(said.contains("main.py has no function"), "{said}");
-    let question = "Les essais de l’extension « notes » peuvent-ils joindre http://192.168.1.4 avec vos données ?";
-    let home = json!({"id": "notes", "origin": "http://192.168.1.4", "question": question});
+    let site = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_string("bonjour"))
+        .mount(&site)
+        .await;
+    let origin = site.uri();
+    let look = format!("call extension_look {}", json!({"url": origin}));
+    let first = host.turn("coordinator", &id, &look).await;
+    let refused = single_result(&first);
+    assert!(refused.to_string().contains("home network"), "{refused}");
+    let question = format!(
+        "Les essais de l’extension « notes » peuvent-ils joindre {origin} avec vos données ?"
+    );
+    let home = json!({"id": "notes", "origin": origin, "question": question});
     let frames = host
         .turn("coordinator", &id, &format!("call extension_allow {home}"))
         .await;
     let asked = payloads(&frames, "permission.requested")[0].clone();
     assert_eq!(asked["tool"], "extension_allow");
+    assert!(payloads(&frames, "tool.post_call").is_empty(), "{frames:?}");
+    assert!(site.received_requests().await.unwrap().is_empty());
     let response = host.answer(&id, &asked, "allow_always").await;
     assert_eq!(json_body(response).await["code"], "permission_stale");
+    assert_eq!(
+        host.answer(&id, &asked, "allow_once").await.status(),
+        StatusCode::OK
+    );
+    host.frames(&id, frames.last().unwrap().id, |f| {
+        f.kind() == Some("turn.end") && f.data.as_ref().unwrap()["payload"]["outcome"] != "yielded"
+    })
+    .await;
+    let after = host.turn("coordinator", &id, &look).await;
+    assert!(single_result(&after).to_string().contains("bonjour"));
+    assert_eq!(site.received_requests().await.unwrap().len(), 1);
     host.personas.close().await;
 }
 

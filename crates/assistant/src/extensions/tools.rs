@@ -93,8 +93,7 @@ impl Tool for ExtensionTool {
     fn approval(&self) -> Approval {
         match self.name {
             SOURCES | READ => Approval::Unasked,
-            // Reading outside, writing a draft, running it (a proposal draws its views on the real
-            // sources), using an app and letting a trial reach further are decided.
+            ALLOW => Approval::Asked,
             _ => Approval::Decided,
         }
     }

@@ -1659,7 +1659,11 @@ async fn decide_and_run(
         reject_call(actor, call, message, observe);
         return (One::Settled, false);
     }
-    if actor.yolo {
+    let approval = actor
+        .registry
+        .get(&call.name)
+        .map_or(Approval::Decided, |tool| tool.approval());
+    if actor.yolo && approval != Approval::Asked {
         // Nothing was decided, so the decision table gets no row; the call's own
         // events still say `approved_by: yolo`.
         return run_yolo(actor, call, observe).await;
@@ -1668,10 +1672,6 @@ async fn decide_and_run(
     // children, never on files, commands or the network: no rule covers them.
     // Each child's own calls go through the decision.
     // Native memory controls enforce their own scope and confirmation rules.
-    let approval = actor
-        .registry
-        .get(&call.name)
-        .map_or(Approval::Decided, |tool| tool.approval());
     if approval == Approval::Own
         || (actor.permission_store.is_some()
             && matches!(
@@ -1684,7 +1684,7 @@ async fn decide_and_run(
             true,
         );
     }
-    if approval == Approval::Decided
+    if matches!(approval, Approval::Decided | Approval::Asked)
         && let Some(tool) = actor.registry.get(&call.name)
         && let Some(refused) = tool.refusal(&call.args).await
     {

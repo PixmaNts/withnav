@@ -334,7 +334,10 @@ pub(super) fn agent_name(actor: &AgentActor) -> String {
 }
 
 fn control(actor: &AgentActor, tool: &str) -> Control {
-    if actor.yolo {
+    let approval = actor.registry.get(tool).map(|tool| tool.approval());
+    if approval == Some(Approval::Asked) {
+        Control::Asked
+    } else if actor.yolo {
         Control::Yolo
     } else if actor
         .bypass
@@ -343,12 +346,7 @@ fn control(actor: &AgentActor, tool: &str) -> Control {
         .enabled
     {
         Control::Bypass
-    } else if actor.listed
-        || actor
-            .registry
-            .get(tool)
-            .is_some_and(|tool| tool.approval() == Approval::Unasked)
-    {
+    } else if actor.listed || approval == Some(Approval::Unasked) {
         Control::Listed
     } else {
         Control::Normal

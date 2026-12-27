@@ -302,6 +302,8 @@ impl ToolContext {
 pub enum Approval {
     /// The permission decision: the rules, the permission flow, the Captain.
     Decided,
+    /// Only the Captain may approve this specific call, never a reusable rule or a flow.
+    Asked,
     /// The call changes nothing and sends nothing out: it reads what the host holds, shows or
     /// proposes. No one is asked, unless a written rule asks or denies.
     Unasked,

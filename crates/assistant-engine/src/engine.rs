@@ -113,6 +113,9 @@ pub enum EngineError {
     /// Another process (a running `bosco serve`) holds this engine.db.
     #[error("{0} is in use by another process; stop `bosco serve` on this home first")]
     InUse(String),
+    /// The database has another schema than this binary's.
+    #[error("{0}")]
+    OtherVersion(String),
     /// The database could not be opened or read. The text names the cause, never data.
     #[error("engine store: {0}")]
     Store(String),
@@ -125,6 +128,9 @@ impl From<crate::store::StoreError> for EngineError {
     fn from(error: crate::store::StoreError) -> Self {
         match error {
             crate::store::StoreError::InUse(path) => Self::InUse(path.display().to_string()),
+            other @ crate::store::StoreError::Version { .. } => {
+                Self::OtherVersion(other.to_string())
+            }
             other => Self::Store(other.to_string()),
         }
     }
@@ -202,7 +208,6 @@ pub struct Engine {
     left: Arc<std::sync::Mutex<Vec<(String, i64)>>>,
     /// Woken when the retention setting is saved, so a shorter duration is applied at once.
     retention: Arc<tokio::sync::Notify>,
-    /// The clock as the purge reads it, to erase nothing on a date that cannot be right.
     /// Signs workflow pause previews; drawn at open and never stored, so a restart voids them.
     /// `None` when no random source answered: only pause operations are then refused.
     pause_key: Option<Arc<crate::store::webhook::pause::PauseKey>>,

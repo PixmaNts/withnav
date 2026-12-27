@@ -233,6 +233,8 @@ pub(super) fn field_name(field: &str) -> Option<&'static str> {
         "schedule" => "horaire",
         "seen" => "déjà vus",
         "sentence" => "phrase",
+        "summary" => "résumé",
+        "proposal" => "proposition",
         "set" => "ensemble",
         "source_label" => "source",
         "stalled" => "bloquée",

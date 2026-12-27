@@ -585,7 +585,7 @@ fn every_field_of_boscos_reads_has_a_french_name() {
     let types = "TaskItem TaskDetail Party TaskDependencyItem TaskInterruption UncertainCall \
         WorkflowItem WorkflowDetail KindRef ClockWake CronWake OwnerDoneWake Graph GraphNode \
         GraphEdge OutputDeclaration SeenSet RunItem RunDetail PathStep ModelUsage RunOutput \
-        RunEffect CardItem CardChange WithdrawnRight TestCasesReport TestCaseReport TestMismatch \
+        RunEffect CardItem DefinitionChange ProposalItem WithdrawnRight TestCasesReport TestCaseReport TestMismatch \
         TestPartial TimerItem NoticeItem MissionItem MissionTask";
     // What the tools put around those types, and the fields of a card's subject.
     let mut fields: Vec<&str> = "today timezone more detail_erased definition definition_version \
@@ -598,8 +598,8 @@ fn every_field_of_boscos_reads_has_a_french_name() {
         let body = body.split_once("\n}").expect(name).0;
         fields.extend(body.lines().filter_map(|line| {
             let (field, _) = line.trim().strip_prefix("pub ")?.split_once(':')?;
-            // `item` is flattened: no answer holds that name.
-            (field != "item").then_some(field)
+            // `item` is flattened and `content` is never serialized: no answer holds those names.
+            (!["item", "content"].contains(&field)).then_some(field)
         }));
     }
     let unnamed: Vec<&str> = fields

@@ -1,6 +1,6 @@
 //! What a conversation waits on: a text or a choice, a secret, or a permission for one held call.
-//! The actor keeps it ([`AgentActor::pending`]); here are its end without the call running, and
-//! how a restored conversation finds it again in its history.
+//! The actor keeps it ([`AgentActor::pending`]); here are its one end without the call running,
+//! and how a restored conversation finds it again in its history.
 
 use std::path::PathBuf;
 
@@ -24,10 +24,10 @@ pub(crate) const NO_ANSWER: &str = "no answer: this is neither a yes nor a no, a
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Question {
-    /// A written message or a choice is the result of the `ask` call `tool_call_id`.
-    Ask { tool_call_id: String },
-    /// The secrets route settles the `request_secret` call `tool_call_id`.
-    Secret { tool_call_id: String },
+    /// A written message or a choice is the result of its `ask` call.
+    Ask(Box<HumanRequest>),
+    /// The secrets route settles its `request_secret` call.
+    Secret(Box<HumanRequest>),
     /// `call` has not run: it waits for a decision on `request`, and the sibling calls of the
     /// same assistant message that follow it wait behind it.
     Permission {
@@ -43,19 +43,36 @@ pub enum Question {
 }
 
 impl Question {
-    pub(crate) fn about(request: &HumanRequest) -> Self {
-        let tool_call_id = request.tool_call_id.clone();
-        if request.kind.as_deref() == Some(crate::secrets::SECRET_KIND) {
-            Self::Secret { tool_call_id }
-        } else {
-            Self::Ask { tool_call_id }
+    /// What an answer names: a permission's request id, else the call that asked.
+    pub(crate) fn id(&self) -> String {
+        match self {
+            Self::Ask(request) | Self::Secret(request) => request.tool_call_id.clone(),
+            Self::Permission { request, .. } => request.id.to_string(),
         }
+    }
+
+    pub(crate) fn about(request: HumanRequest) -> Self {
+        if request.kind.as_deref() == Some(crate::secrets::SECRET_KIND) {
+            Self::Secret(Box::new(request))
+        } else {
+            Self::Ask(Box::new(request))
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn ask(tool_call_id: &str) -> Self {
+        Self::about(crate::agent::response::human_request_from(&ToolCall {
+            id: tool_call_id.into(),
+            name: crate::agent::response::ASK_TOOL.into(),
+            args: Value::Null,
+            args_valid: true,
+        }))
     }
 
     /// Whether the call `id` still waits for this question.
     fn holds(&self, id: &str) -> bool {
         match self {
-            Self::Ask { tool_call_id } | Self::Secret { tool_call_id } => tool_call_id == id,
+            Self::Ask(request) | Self::Secret(request) => request.tool_call_id == id,
             Self::Permission {
                 call,
                 remaining_calls,
@@ -74,24 +91,14 @@ pub(crate) struct KeptRequest {
 }
 
 impl AgentActor {
-    /// Settles every call a pending permission holds as not run. For a stop; another question is
-    /// left as it is.
-    pub fn interrupt_pending_permission(&mut self) {
-        self.end_skill_turn();
-        if matches!(self.pending, Some(Question::Permission { .. })) {
-            self.close_unrun(crate::agent::run_loop::NOT_RUN);
-        }
-    }
-
-    /// The owner ignores a permission or secret request. An `ask` is left: a text answers it.
-    pub(crate) fn ignore_question(&mut self) {
-        self.close_unrun(NO_ANSWER);
-    }
-
-    /// Ends a permission or secret request without running anything: the model reads `said` for
-    /// each call it held.
-    pub(super) fn close_unrun(&mut self, said: &str) {
+    /// Ends the question without running anything: the model reads `said` for each call it
+    /// held. Ignored, withdrawn and replaced by a message all come here.
+    pub(crate) fn end_question(&mut self, said: &str) {
         let held: Vec<String> = match self.pending.take() {
+            None => return,
+            Some(Question::Ask(request) | Question::Secret(request)) => {
+                vec![request.tool_call_id]
+            }
             Some(Question::Permission {
                 request,
                 call,
@@ -104,14 +111,17 @@ impl AgentActor {
                     .map(|call| call.id)
                     .collect()
             }
-            Some(Question::Secret { tool_call_id }) => vec![tool_call_id],
-            other => {
-                self.pending = other;
-                return;
-            }
         };
         for id in held {
             self.push_result(id, said);
+        }
+    }
+
+    /// A message does not answer a permission or secret request: it ignores it. An `ask` is
+    /// left: the text is its answer.
+    pub(crate) fn ignore_unless_ask(&mut self) {
+        if !matches!(self.pending, Some(Question::Ask(_))) {
+            self.end_question(NO_ANSWER);
         }
     }
 
@@ -227,9 +237,9 @@ impl AgentActor {
                 return true;
             }
         }
-        self.pending = Some(Question::about(
-            &crate::agent::response::human_request_from(&waiting),
-        ));
+        self.pending = Some(Question::about(crate::agent::response::human_request_from(
+            &waiting,
+        )));
         false
     }
 

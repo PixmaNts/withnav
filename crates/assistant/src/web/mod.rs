@@ -126,7 +126,7 @@ const PERSONA_FILES: &str = "/api/v1/personas/{persona}/files";
 const SEARCH: &str = "/api/v1/conversations/search";
 const STOP: &str = "/api/v1/personas/{persona}/conversations/{id}/stop";
 const MODEL: &str = "/api/v1/personas/{persona}/conversations/{id}/model";
-const PERMISSION: &str = "/api/v1/personas/{persona}/conversations/{id}/permissions/{request_id}";
+const QUESTION: &str = "/api/v1/personas/{persona}/conversations/{id}/questions/{question_id}";
 const EVENTS: &str = "/api/v1/personas/{persona}/conversations/{id}/events";
 const SKILLS: &str = "/api/v1/personas/{persona}/conversations/{id}/skills";
 const CONTEXT: &str = "/api/v1/personas/{persona}/conversations/{id}/context";
@@ -437,7 +437,7 @@ pub const ROUTES: &[Route] = &[
     route("DELETE", FILES, Class::Owner),
     route("POST", STOP, Class::Owner),
     route("POST", MODEL, Class::Owner),
-    route("POST", PERMISSION, Class::Owner),
+    route("POST", QUESTION, Class::Owner),
     route("GET", EVENTS, Class::Read),
     route("GET", SKILLS, Class::Read),
     route("GET", CONTEXT, Class::Read),
@@ -952,7 +952,7 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("GET", SEARCH) => get(conversation_search::search),
         ("POST", STOP) => post(conversations::stop),
         ("POST", MODEL) => post(conversations::select_model),
-        ("POST", PERMISSION) => post(conversations::answer_permission),
+        ("POST", QUESTION) => post(conversations::answer_question),
         ("GET", EVENTS) => get(conversations::events),
         ("GET", SKILLS) => get(conversations::skills),
         ("GET", CONTEXT) => get(conversations::context),

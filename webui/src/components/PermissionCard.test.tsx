@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { PermissionCard, PermissionHoldContext } from "./PermissionCard";
+import { CardActionsContext, PermissionCard } from "./PermissionCard";
 import type { Permission } from "../session/reducer";
 import { api, permissionAnswerError } from "../api/client";
 
@@ -81,7 +81,7 @@ describe("parallel review", () => {
     const host = document.createElement("div");
     const root = createRoot(host);
     const card = <PermissionCard perm={{ ...perm, ...over }} onAnswer={extra.onAnswer ?? (async () => {})} />;
-    await act(async () => root.render(extra.hold ? <PermissionHoldContext.Provider value={{ hold: extra.hold }}>{card}</PermissionHoldContext.Provider> : card));
+    await act(async () => root.render(extra.hold ? <CardActionsContext.Provider value={{ hold: extra.hold }}>{card}</CardActionsContext.Provider> : card));
     const buttons = () => [...host.querySelectorAll("button")].map((button) => button.textContent);
     return { host, buttons, unmount: () => act(async () => root.unmount()) };
   }

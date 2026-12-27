@@ -122,6 +122,11 @@ pub enum Control {
     Compact(CompactRequest),
     Model(super::model::ModelRequest),
     McpTools(super::mcp_tools::McpRefresh),
+    /// The owner ignores the question the actor waits on: `true` when it was waiting.
+    Ignore {
+        question: String,
+        reply: tokio::sync::oneshot::Sender<bool>,
+    },
 }
 
 /// The two ends of the control channel, the saver and the model switcher.

@@ -21,6 +21,14 @@ requests land in `develop`.
   to confirm it.
 - Bosco: a workflow or a source scheduled with a step on a day, such as `0 8 */2 * *`, ran every
   day. It now runs on the days its schedule names, here the 1st, the 3rd, the 5th and so on.
+- Bosco: a permission or choice card has « Ignorer »: neither a yes nor a no, nothing runs and the
+  conversation goes on. A page opened before the update has to be reloaded to answer a card.
+
+### Changed
+
+- Bosco, Telegram: a permission button answers after a restart too; a message written while a
+  request waits is delivered and sets the request aside, instead of being refused; a persona's
+  question shows with its options, and your next message answers it.
 
 ### Changed
 

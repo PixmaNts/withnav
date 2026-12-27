@@ -637,7 +637,7 @@ async fn run_steps_inner(
                         append_interrupted(actor, id);
                     }
                 }
-                actor.pending = Some(Question::about(&request));
+                actor.pending = Some(Question::about(request.clone()));
                 actor.state = AgentState::Yielded;
                 return Ok(RunOutcome::Yielded(request));
             }
@@ -858,11 +858,7 @@ pub async fn resolve_permission_with_origin(
         if let Some(id) = request.decision_id {
             authorize::update(actor, id, Outcome::Cancelled, answer.as_ref(), None);
         }
-        append_interrupted(actor, &call.id);
-        for rest in &remaining_calls {
-            append_interrupted(actor, &rest.id);
-        }
-        actor.state = AgentState::Idle;
+        stop_calls(actor, std::iter::once(&call).chain(&remaining_calls));
         return Ok(RunOutcome::Interrupted);
     }
     // A kept request may be answered days later: what it was about is read again.
@@ -889,12 +885,9 @@ pub async fn resolve_permission_with_origin(
             request.always_saved = None;
             One::Ask(request, destination)
         }
-        _ if changed => {
-            run_decided(actor, &call, observe, request.repeats, request.decision_id).await
-        }
         // Bypass decides the call again under its own control level, so a
         // deny rule written since the question still stops it.
-        PermissionDecision::AllowOnce if bypass => {
+        _ if changed || bypass => {
             run_decided(actor, &call, observe, request.repeats, request.decision_id).await
         }
         // The review answered a question raised earlier: the rules and the floor are read again
@@ -984,11 +977,7 @@ pub async fn resolve_permission_with_origin(
             return Ok(RunOutcome::PermissionRequired(*fresh));
         }
         One::Interrupted => {
-            append_interrupted(actor, &call.id);
-            for rest in &remaining_calls {
-                append_interrupted(actor, &rest.id);
-            }
-            actor.state = AgentState::Idle;
+            stop_calls(actor, std::iter::once(&call).chain(&remaining_calls));
             return Ok(RunOutcome::Interrupted);
         }
     }
@@ -1067,10 +1056,7 @@ async fn resolve_skill(
     });
     if actor.cancel.is_cancelled() {
         actor.end_skill_turn();
-        append_interrupted(actor, &call.id);
-        for rest in &remaining_calls {
-            append_interrupted(actor, &rest.id);
-        }
+        stop_calls(actor, std::iter::once(&call).chain(&remaining_calls));
         return Ok(RunOutcome::Interrupted);
     }
     if let PermissionDecision::Reject { message } = decision {
@@ -1106,10 +1092,7 @@ async fn resolve_skill(
             Admission::Run(note) => gate = Some(note),
             Admission::Done(One::Interrupted) => {
                 actor.end_skill_turn();
-                append_interrupted(actor, &call.id);
-                for rest in &remaining_calls {
-                    append_interrupted(actor, &rest.id);
-                }
+                stop_calls(actor, std::iter::once(&call).chain(&remaining_calls));
                 return Ok(RunOutcome::Interrupted);
             }
             // Refused by a rule: the refusal is in the transcript.
@@ -1506,11 +1489,7 @@ async fn run_calls(
             }
         }
         if actor.cancel.is_cancelled() {
-            append_interrupted(actor, &call.id);
-            for rest in &calls {
-                append_interrupted(actor, &rest.id);
-            }
-            actor.state = AgentState::Idle;
+            stop_calls(actor, std::iter::once(&call).chain(&calls));
             return Calls::Interrupted;
         }
         let progresses = actor
@@ -1542,11 +1521,7 @@ async fn run_calls(
                 return Calls::Permission(request);
             }
             One::Interrupted => {
-                append_interrupted(actor, &call.id);
-                for rest in &calls {
-                    append_interrupted(actor, &rest.id);
-                }
-                actor.state = AgentState::Idle;
+                stop_calls(actor, std::iter::once(&call).chain(&calls));
                 return Calls::Interrupted;
             }
         }
@@ -2226,6 +2201,14 @@ pub(crate) fn append_tool_result(actor: &mut AgentActor, tool_call_id: &str, res
 /// Settles a call that never started.
 fn append_interrupted(actor: &mut AgentActor, tool_call_id: &str) {
     append_tool_result(actor, tool_call_id, &ToolResult::not_started());
+}
+
+/// Settles the calls a stopped turn leaves unrun.
+fn stop_calls<'a>(actor: &mut AgentActor, calls: impl IntoIterator<Item = &'a ToolCall>) {
+    for call in calls {
+        append_interrupted(actor, &call.id);
+    }
+    actor.state = AgentState::Idle;
 }
 
 #[cfg(test)]
@@ -3621,9 +3604,7 @@ mod tests {
         .await;
         assert!(matches!(idle, Err(ResolveError::Rejected(_))));
 
-        actor.pending = Some(Question::Ask {
-            tool_call_id: "ask_1".into(),
-        });
+        actor.pending = Some(Question::ask("ask_1"));
         let asked = resolve_permission(
             &mut actor,
             ulid::Ulid::generate(),
@@ -3632,7 +3613,7 @@ mod tests {
         )
         .await;
         assert!(matches!(asked, Err(ResolveError::Rejected(_))));
-        assert!(matches!(actor.pending, Some(Question::Ask { .. })));
+        assert!(matches!(actor.pending, Some(Question::Ask(_))));
     }
 
     #[tokio::test]
@@ -3653,7 +3634,7 @@ mod tests {
     #[tokio::test]
     async fn a_stop_settles_every_held_call_as_interrupted() {
         let (mut actor, a, b, _server) = yielded_on_two_writes(vec![]).await;
-        actor.interrupt_pending_permission();
+        actor.end_question(NOT_RUN);
         assert!(!actor.has_pending());
         assert!(!a.exists() && !b.exists());
         // The model reads that nothing ran, never an empty success.

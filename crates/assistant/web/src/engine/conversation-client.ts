@@ -351,6 +351,7 @@ export function assistantSessionClient(persona: string, onUnauthorized: () => vo
     return call<T>("POST", path, { ...body, other_reader_confirmed: true })
   })
 
+  const reply = <T>(id: string, question: string, body: object) => call<T>("POST", `${one(id)}/questions/${encodeURIComponent(question)}`, body)
   return {
     scope: `assistant:${persona}`,
     list: () => call<{ sessions?: import("@withnav/chat").SessionListEntry[] }>("GET", BASE).then((b) => b.sessions ?? []),
@@ -363,12 +364,14 @@ export function assistantSessionClient(persona: string, onUnauthorized: () => vo
     skills: (id) => call("GET", `${one(id)}/skills`),
     context: (id) => call("GET", `${one(id)}/context`),
     send: (id, content) => call("POST", `${one(id)}/messages`, { mode: "next-turn", content }),
-    answerQuestion: (id, answer) => call("POST", `${one(id)}/messages`, { mode: "next-turn", content: [], answer }),
+    answerQuestion: (id, { question_call_id, ...choice }) => reply(id, question_call_id, { kind: "choice", ...choice }),
+    ignoreQuestion: (id, question) => reply(id, question, { kind: "ignore" }),
     stop: (id) => call("POST", `${one(id)}/stop`),
     selectModel: (id, model) => choosing(`${one(id)}/model`, { model }),
     selectVariant: (id, variant) => call("POST", `${one(id)}/model`, { variant }),
     answerPermission: (id, requestId, decision, message, binding) =>
-      call("POST", `${one(id)}/permissions/${encodeURIComponent(requestId)}`, {
+      reply(id, requestId, {
+        kind: "permission",
         decision,
         ...(message ? { message } : {}),
         ...(binding?.callDigest ? { call_digest: binding.callDigest } : {}),

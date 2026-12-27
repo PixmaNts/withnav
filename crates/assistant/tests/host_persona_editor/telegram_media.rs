@@ -403,8 +403,10 @@ async fn a_throttled_get_file_is_tried_again() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_album_while_a_card_waits_is_refused_once_and_not_fetched() {
+async fn an_album_while_a_card_waits_is_delivered_and_sets_the_card_aside() {
     let (bot, host) = opened(true).await;
+    bot.file("a", png());
+    bot.file("b", png());
     bot.queue(vec![owners(1, "call tasks_read {}")]);
     host.channel(&bot).poll_once().await.unwrap();
     bot.queue(vec![
@@ -412,14 +414,8 @@ async fn an_album_while_a_card_waits_is_refused_once_and_not_fetched() {
         media(3, in_album(photo("b"), "g")),
     ]);
     host.channel(&bot).poll_once().await.unwrap();
-    assert_eq!(
-        bot.texts().await[1..],
-        [
-            "Pas reçu : la conversation attend votre réponse à une carte. Répondez par ses boutons ou sur la page de \
-             Bosco, puis renvoyez."
-        ]
-    );
-    assert!(bot.fetched().await.is_empty());
+    assert_eq!(images_in(&said_to_model(&host).await), 2);
+    assert_eq!(bot.texts().await.pop().unwrap(), "done");
     host.personas.close().await;
 }
 
@@ -776,7 +772,7 @@ fn closing_before_the_turn(bot: &FakeBot, host: &Host) -> assistant::telegram::T
     }))
 }
 
-const NOT_STARTED: &str = "Not delivered: Bosco could not start the turn.";
+const NOT_STARTED: &str = "Pas reçu : Bosco n’a pas pu démarrer le tour.";
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_turn_that_does_not_start_leaves_the_new_conversation_it_opened() {

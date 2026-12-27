@@ -58,7 +58,7 @@ small: thousands of events and runs per month. The owner asked whether loosely s
 2026-12-22, on what `engine.db` holds today:
 
 - secrets are in a vault file, not in the database ([0033](0033-encrypted-secrets-vault.md));
-- persona definitions and most settings are files; remembered facts and permission rules are in
+- persona definitions and most settings are files; permission rules are in
   `data/withnav.db`;
 - the free-space floor is checked when an event or a call is admitted;
 - finished runs are erased after a while, and freed pages are reused without shrinking the file

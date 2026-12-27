@@ -206,14 +206,7 @@ async fn taking_the_role_gives_no_right() {
     let after = host.definition_of("coordinator").await;
     assert_eq!(after["role"], update["role"]["proposed"]);
     assert!(file(&host).ends_with(&format!("---\n{}\n", after["role"].as_str().unwrap())));
-    for kept in [
-        "description",
-        "model",
-        "access",
-        "tools",
-        "memory",
-        "auto_tasks",
-    ] {
+    for kept in ["description", "model", "access", "tools", "auto_tasks"] {
         assert_eq!(after[kept], before[kept], "{kept}");
     }
     let left = update_of(&host, "coordinator").await.expect("the rights");

@@ -7,7 +7,6 @@
 //!   `engine.db`, with browser [`pairing`] and bearer [`auth`].
 //! - [`public_access`]: the address browsers open, the proxies in front of the host and the client
 //!   they name.
-//! - [`demo_home`]: demonstration data for a home made for it.
 //! - `apps`: the owner's bar of pages, kept for all his devices.
 //! - [`backup`]: a consistent, private copy of a home, with its manifest.
 //! - [`restore`]: restore a backup into a fresh home after verifying every file.
@@ -35,7 +34,6 @@ pub mod backup;
 pub mod credentials;
 pub(crate) mod decision_models;
 pub mod delegation;
-pub mod demo_home;
 pub mod dirs;
 pub mod disk;
 pub mod displays;
@@ -46,10 +44,8 @@ pub mod health;
 pub mod host;
 pub mod introspection;
 pub mod journal;
-pub mod learning;
 pub(crate) mod mcp_journal;
 pub mod mcp_sheet;
-pub mod memory_tool;
 pub mod mission_tools;
 pub mod missions;
 pub mod n1;
@@ -64,7 +60,6 @@ pub(crate) mod persona_files;
 pub mod persona_host;
 pub mod persona_lifecycle;
 pub mod persona_mcp;
-pub mod persona_memory;
 pub mod persona_readers;
 pub(crate) mod persona_tools;
 pub(crate) mod persona_update;

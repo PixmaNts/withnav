@@ -11,7 +11,7 @@ const KINDS: [string, (view: SessionView) => { call: string }[], object][] = [
   ["persona_draft", draftsIn, { kind: "edit", persona: "p", base_revision: "r", save: { method: "PUT", body: { revision: "r", role: "", tools: [] } } }],
   ["mcp_draft", mcpDraftsIn, { id: "s", url: "u", origin: "o", persona: "p", base_revision: "r", headers: {} }],
   ["acp_agent_draft", acpDraftsIn, { id: "a", name: "n", folder: "f", mode: "m", base_revision: "r", env: {}, command: [] }],
-  ["settings_draft", settingsDraftsIn, { document: "memory", title: "t", base_revision: "r", changes: {}, lines: [] }],
+  ["settings_draft", settingsDraftsIn, { document: "backups", title: "t", base_revision: "r", changes: {}, lines: [] }],
   ["mission_draft", missionDraftsIn, { kind: "mission", status: "not_scheduled", mission: { persona: "p", goal: "g", in_minutes: 5 } }],
 ]
 

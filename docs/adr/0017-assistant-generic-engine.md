@@ -122,7 +122,7 @@ Note of 2026-12-22. The decision above is kept as it was written.
 | 2, fixed-prompt LLM call | not built; an `agent` step without tools covers it |
 | 4, N2 | postponed by the owner on 2026-12-21; nothing is built |
 | 5, starting personas | Budget, Ops and Shopper ship beside the Coordinator |
-| 5, key-value store of a persona | not built; its memory is a list of remembered facts |
+| 5, key-value store of a persona | not built |
 | 5, daily budget | postponed by the owner on 2026-12-21; the model gateway handles it |
 | 5 and 6, incidents that wake the Coordinator, with tools to act | planned; incidents are recorded and told to the owner |
 | 6, a repeatedly failing workflow becomes invalid | in service, after three failures in a row |

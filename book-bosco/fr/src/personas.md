@@ -40,19 +40,11 @@ Quand une version apporte de nouveaux droits à un persona fourni avec Bosco, «
 
 Le rôle n’est jamais changé tout seul. Si le vôtre est l’ancien, vous pouvez prendre le nouveau après comparaison. Si vous l’avez modifié, Bosco signale seulement qu’une nouvelle version existe.
 
-## Lui faire retenir des informations
-
-1. Dans « Mémoire », activez « Mémoire activée ».
-2. Écrivez une information, par exemple `La cantine est prélevée le 5 du mois.`
-3. Cliquez sur « Ajouter », puis sur « Enregistrer ».
-
-Cette information ne vaut que pour ce persona. Ce que Bosco apprend de vos conversations, et ce que vous voulez dire à tous, est sur [une autre page](memory.md). Pour qu’un persona note tout de suite ce que vous lui demandez dans une conversation, cochez aussi `memory_remember` dans ses droits.
-
 ## Créer, suspendre, supprimer
 
 - « Créer un persona » : il faut au moins un identifiant et un rôle. Il est disponible aussitôt.
 - « Mettre en pause » : le persona ne commence plus rien et refuse vos messages.
-- « Supprimer ce persona » : efface pour de bon ses conversations, sa mémoire et son dossier. La page montre la liste avant de confirmer. Le Coordinateur ne peut pas être supprimé.
+- « Supprimer ce persona » : efface pour de bon ses conversations et son dossier. La page montre la liste avant de confirmer. Le Coordinateur ne peut pas être supprimé.
 
 ## Retirer un droit donné
 

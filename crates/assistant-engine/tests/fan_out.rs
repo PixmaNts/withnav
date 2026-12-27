@@ -1,16 +1,15 @@
 #![cfg(all(unix, feature = "test-support", assistant_test_support))]
-//! One demonstration event runs both demonstration workflows, and a seeding killed before one
-//! run finishes neither blocks its sibling nor runs a step twice when seeding resumes.
+//! One event runs both workflows subscribed to it, and a process killed before one run finishes
+//! neither blocks its sibling nor runs a step twice when the drain resumes.
 
 mod common;
-use assistant_engine::demo;
 use assistant_engine::test_support::crash_points::demo_runs;
+use assistant_engine::test_support::sample::WORKFLOWS;
 use std::process::Command;
 
-fn seeded_home() -> (tempfile::TempDir, std::path::PathBuf) {
+fn home() -> (tempfile::TempDir, std::path::PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("engine.db");
-    std::fs::write(demo::marker(&path), "demo\n").unwrap();
     (dir, path)
 }
 
@@ -22,16 +21,16 @@ fn child(path: &std::path::Path, stage: &str) -> Command {
 
 #[test]
 fn a_run_killed_before_it_finishes_leaves_its_sibling_finished_and_resumes_without_a_second_step() {
-    let (_dir, path) = seeded_home();
+    let (_dir, path) = home();
     common::process::kill_at_marker(&mut child(&path, "demo-park"), "DEMO_BEFORE_FINISH");
     let [first, second] = <[_; 2]>::try_from(demo_runs(&path)).unwrap();
-    assert_eq!(first.workflow_id, demo::workflows::WORKFLOWS[0]);
+    assert_eq!(first.workflow_id, WORKFLOWS[0]);
     assert_eq!(first.state, "succeeded");
     assert_eq!(first.failure_streak, 0);
     assert!(!first.claimed);
     assert_eq!(first.outputs.len(), 1);
     // The parked run committed its step and output, and still holds its claim.
-    assert_eq!(second.workflow_id, demo::workflows::WORKFLOWS[1]);
+    assert_eq!(second.workflow_id, WORKFLOWS[1]);
     assert_eq!(second.state, "running");
     assert!(second.claimed);
     assert_eq!(second.failure_streak, 0);
@@ -61,14 +60,14 @@ fn a_run_killed_before_it_finishes_leaves_its_sibling_finished_and_resumes_witho
 
 #[test]
 fn the_first_run_killed_before_it_finishes_does_not_hold_back_its_sibling() {
-    let (_dir, path) = seeded_home();
+    let (_dir, path) = home();
     common::process::kill_at_marker(&mut child(&path, "demo-park-first"), "DEMO_BEFORE_FINISH");
     let [first, second] = <[_; 2]>::try_from(demo_runs(&path)).unwrap();
-    assert_eq!(first.workflow_id, demo::workflows::WORKFLOWS[0]);
+    assert_eq!(first.workflow_id, WORKFLOWS[0]);
     assert_eq!((first.state.as_str(), first.claimed), ("running", true));
     assert_eq!(first.node_results.len(), 1);
     assert_eq!(first.outputs.len(), 1);
-    assert_eq!(second.workflow_id, demo::workflows::WORKFLOWS[1]);
+    assert_eq!(second.workflow_id, WORKFLOWS[1]);
     assert_eq!((second.state.as_str(), second.claimed), ("queued", false));
     assert!(second.node_results.is_empty() && second.outputs.is_empty());
 

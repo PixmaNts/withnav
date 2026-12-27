@@ -257,7 +257,6 @@ export function RolesScreen({ state, agents, layers, defaultAgent, workflowDecis
 
       <Group title="Arrière-plan" help="Facultatif." data-section="admin-layer-background">
         {layerRow("metacognition", "Réflexion d’arrière-plan", "Facultatif : sans cette couche, le rôle par défaut s’applique.")}
-        {layerRow("learning", "Apprentissage", <>Relit une fois chaque conversation terminée et en garde <a href="#memoire" className="text-info no-underline hover:underline">ce qui vaut la peine de vous connaître mieux</a>.</>, "Non configurée : le modèle du persona de la conversation est utilisé.")}
       </Group>
 
       <p className="m-0 text-meta text-muted-foreground">

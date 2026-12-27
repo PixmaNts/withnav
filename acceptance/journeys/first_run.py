@@ -1,6 +1,4 @@
-"""From a new machine to the paired page, then the main screens over demonstration data."""
-
-import json
+"""From a new machine to the paired page, then the main screens over a few tasks."""
 
 from harness.browser import drive
 from harness.fakes import Model
@@ -39,20 +37,19 @@ def run(report, world):
     report.check("the token is never logged", BEARER not in log, log)
     report.equal("serve stops cleanly on SIGTERM", assistant.stop(), 0)
 
-    demo = Assistant(world, "demo")
-    code, out, err = demo.run("seed-demo")
-    report.require("seed-demo fills a new home", code == 0, err)
-    report.equal("it says what it added", json.loads(out)["tasks_created"], 3)
+    filled = Assistant(world, "filled")
     # Without a chat model the page stays on its first-start screen; no model is ever called here.
     model = world.fake(Model())
-    demo.env.update(write_config(demo.home, model))
-    demo.start()
+    filled.env.update(write_config(filled.home, model))
+    filled.start().pair()
+    for title in ("Payer la facture EDF", "Renouveler l’assurance", "Suivre le colis"):
+        filled.request("POST", "tasks", {"title": title})
     drive(
         report,
         world,
         "mainScreens",
         "the main screens open at 360 and 1280 px in a browser",
-        link=demo.pairing_link(),
-        url=demo.url,
+        link=filled.pairing_link(),
+        url=filled.url,
     )
     report.equal("no model was called", model.prompts + model.errors, [])

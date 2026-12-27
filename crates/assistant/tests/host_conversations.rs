@@ -14,7 +14,8 @@ use assistant::personas::Persona;
 use assistant::personas::Roster;
 use assistant::profile;
 use assistant::web::{ConversationLimits, Conversations, HostConfig, HostState, router};
-use assistant_engine::{DelegationEnd, Engine, demo};
+use assistant_engine::test_support::sample;
+use assistant_engine::{DelegationEnd, Engine};
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
@@ -176,8 +177,7 @@ impl Host {
         }
         let dirs = dirs.configured().unwrap();
         let engine_db = dirs.data_dir.join("engine.db");
-        std::fs::write(demo::marker(&engine_db), "demo\n").unwrap();
-        demo::seed(&engine_db, SystemTime::now()).await.unwrap();
+        sample::seed(&engine_db, SystemTime::now()).await.unwrap();
         let engine = match clock {
             Some(clock) => Engine::open_with_clock(&engine_db, clock).unwrap(),
             None => Engine::open(&engine_db).unwrap(),
@@ -6189,7 +6189,7 @@ fn task_rows(host: &Host) -> Vec<TaskRow> {
         .unwrap()
 }
 
-/// The ids of the three demonstration tasks `seed-demo` writes.
+/// The ids of the three sample tasks.
 const DEMO_TASKS: [&str; 3] = ["demo-task-edf", "demo-task-insurance", "demo-task-parcel"];
 
 /// Today in Paris, the zone of a home whose owner chose none.
@@ -6259,7 +6259,7 @@ fn single_result(frames: &[Frame]) -> Value {
     results[0].clone()
 }
 
-// Given the demo engine and a permission flow whose judge finds every call requested and
+// Given the sample engine and a permission flow whose judge finds every call requested and
 //   read-only
 // When the owner's Coordinator conversation reads tasks, one task, workflows, runs and cards,
 //   then creates a task, then sends a creation naming its own creator, then one without a
@@ -6304,7 +6304,7 @@ async fn the_coordinator_reads_the_engine_and_creates_a_task() {
             .turn("coordinator", &id, "call workflows_read {}")
             .await,
     );
-    for workflow in assistant_engine::demo::workflows::WORKFLOWS {
+    for workflow in assistant_engine::test_support::sample::WORKFLOWS {
         assert!(workflows.to_string().contains(workflow), "{workflows}");
     }
     let runs = single_result(&host.turn("coordinator", &id, "call runs_read {}").await);
@@ -6374,7 +6374,7 @@ async fn the_coordinator_reads_the_engine_and_creates_a_task() {
     host.personas.close().await;
 }
 
-// Given the demo engine and a permission flow whose judge finds every call requested and
+// Given the sample engine and a permission flow whose judge finds every call requested and
 //   read-only
 // When the owner's Coordinator conversation model creates a task with send_result true, then
 //   one without it, then one with send_result as text
@@ -6438,7 +6438,7 @@ async fn the_coordinator_requests_a_tasks_result_on_telegram_when_the_owner_asks
     host.personas.close().await;
 }
 
-// Given the demo engine and a permission flow whose judge allows the Coordinator's task_create
+// Given the sample engine and a permission flow whose judge allows the Coordinator's task_create
 // When its model creates a task after an earlier task, then one after a missing task
 // Then the first task waits for the earlier one and the second is refused at `after` with
 //   nothing written
@@ -7143,7 +7143,7 @@ async fn a_source_proposal_the_flow_allows_is_one_pending_card_with_its_net_righ
     host.personas.close().await;
 }
 
-// Given the demo engine and a permission flow that finds the proposal requested and harmless
+// Given the sample engine and a permission flow that finds the proposal requested and harmless
 // When the owner asks « une tâche pour chaque facture », the Coordinator's model proposes the
 //   invoice workflow, the owner activates its card in Aujourd'hui and sends two sample invoices
 // Then the proposal validates into one pending card, the activation lists the workflow, and each
@@ -7194,14 +7194,12 @@ async fn the_coordinators_invoice_workflow_activates_and_turns_invoices_into_tas
         .await;
     assert_eq!(answered.status(), StatusCode::OK);
     for reference in ["F-1", "F-2"] {
-        let sent = host
-            .owner(
-                "POST",
-                "/api/v1/demo/invoices",
-                json!({"reference": reference, "supplier": "EDF", "amount_cents": 8200, "issued_on": "2026-12-01"}),
-            )
-            .await;
-        assert_eq!(sent.status(), StatusCode::CREATED);
+        let invoice = sample::SampleInvoice {
+            reference: reference.into(),
+            supplier: "EDF".into(),
+            amount_cents: 8200,
+        };
+        host.engine.submit_sample_invoice(&invoice).await.unwrap();
     }
     let tasks: Vec<_> = task_rows(&host)
         .into_iter()

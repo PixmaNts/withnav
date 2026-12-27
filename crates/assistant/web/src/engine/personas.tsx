@@ -1,7 +1,7 @@
 import { hourFr } from "./owner-zone"
 import { RestartNote } from "./restart"
 import { useCallback, useEffect, useId, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react"
-import { BrainIcon, ArrowCounterClockwiseIcon, ChatsCircleIcon, CheckCircleIcon, ClockCountdownIcon, FileTextIcon, InfoIcon, LockSimpleIcon, PlugsConnectedIcon, PlusIcon, WarningIcon } from "@phosphor-icons/react"
+import { ArrowCounterClockwiseIcon, ChatsCircleIcon, CheckCircleIcon, ClockCountdownIcon, FileTextIcon, InfoIcon, LockSimpleIcon, PlugsConnectedIcon, PlusIcon, WarningIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
 import { HttpError, type SessionListEntry } from "@withnav/chat"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
@@ -30,8 +30,6 @@ import { OFFER_DECLINED, PersonaOffers, declinedElsewhere, forgetChosen, useChos
 import { answerPersonaUpdate } from "./conversation-client"
 import { DEFINITION_SAVED } from "./persona-drafts"
 import { WorkflowTools } from "./persona-workflow-tools"
-import { MemorySection, discardMemory, memoryDirty, saveMemory, useMemoryVersion } from "./persona-memory"
-import { MEMORY_HREF } from "./memory"
 import {
   changed, draftOf, editOf, fieldsFr, groupState, limitError, readLimitInput, serverState, serverToolEnabled, serverTools, toggleGroup, toggleServer, toggleServerTool, toggleTool, wholeAllowed,
   MAX_NAME_CHARS, type Draft, type DraftField, type GroupState, type Named, type ServerDraft,
@@ -66,11 +64,6 @@ const store = {
 const useStoreVersion = () => useSyncExternalStore(store.subscribe, () => version, () => 0)
 const has = (d: Draft, tool: string) => Object.values(d.groups).some((g) => g.granted.includes(tool))
 const dirtyOf = (e: Entry | undefined) => (e?.status === "ready" ? changed(e.base, e.draft) : [])
-/** Every unsaved change of a persona: its definition's fields, and « memory » for staged facts too. */
-const unsavedOf = (id: string): DraftField[] => {
-  const fields = dirtyOf(store.get(id))
-  return memoryDirty(id) && !fields.includes("memory") ? [...fields, "memory"] : fields
-}
 
 const message = (e: unknown) => (e instanceof Error ? e.message : String(e))
 
@@ -153,7 +146,7 @@ export function EnginePersonas({ onUnauthorized }: { onUnauthorized: () => void 
   }, [readRoster, readChanges])
   useEffect(() => {
     const warn = (e: BeforeUnloadEvent) => {
-      if ([...entries.keys()].some((id) => unsavedOf(id).length > 0)) e.preventDefault()
+      if ([...entries.keys()].some((id) => dirtyOf(entries.get(id)).length > 0)) e.preventDefault()
     }
     window.addEventListener("beforeunload", warn)
     return () => window.removeEventListener("beforeunload", warn)
@@ -172,10 +165,7 @@ export function EnginePersonas({ onUnauthorized }: { onUnauthorized: () => void 
     <div className="@container flex min-h-full flex-[1_0_auto] flex-col">
       <PersonaChanges changes={changes} onChanged={() => { void readRoster(); void readChanges() }} onUnauthorized={onUnauthorized} />
       <div className="flex min-w-0 flex-1 @max-[40rem]:flex-col">
-        {/* On a phone the roster is one row that scrolls to the persona shown: the link has its own row, always in sight. */}
-        <OwnerMemoryLink className="border-b @min-[40rem]:hidden" />
         <nav aria-label="Personas" className="flex w-64 shrink-0 flex-col gap-1 border-r bg-sidebar/60 p-2.5 @max-[40rem]:w-full @max-[40rem]:flex-row @max-[40rem]:gap-2 @max-[40rem]:overflow-x-auto @max-[40rem]:border-r-0 @max-[40rem]:border-b">
-          <OwnerMemoryLink className="@max-[40rem]:hidden" />
           <h2 className="m-0 flex items-center px-2 pt-1 pb-2 text-[11px] font-medium tracking-wider text-muted-foreground uppercase @max-[40rem]:hidden">
             Personas<span className="num ml-auto font-normal tracking-normal normal-case">{ids.length}</span>
           </h2>
@@ -189,20 +179,11 @@ export function EnginePersonas({ onUnauthorized }: { onUnauthorized: () => void 
         {creating ? <CreatePersona ids={ids} onUnauthorized={onUnauthorized} onCreated={() => { void readRoster(); void readChanges() }} /> : picked ? <Editor key={picked} persona={picked} atRights={wanted === picked && place === "outils"} onUnauthorized={onUnauthorized}
           paused={paused.has(picked)} onRenamed={() => setRoster((r) => ({ ...r }))}
           onPaused={(on) => setRoster((r) => (r.status === "ready" ? { ...r, list: r.list.map((p) => (p.id === picked ? { ...p, paused: on } : p)) } : r))}
-          onDeleted={() => { entries.delete(picked); discardMemory(picked); location.hash = "#personas"; void readRoster(); void readChanges() }} /> : (
+          onDeleted={() => { entries.delete(picked); location.hash = "#personas"; void readRoster(); void readChanges() }} /> : (
           <div className="p-6 text-muted-foreground">Aucun persona servi par Bosco.</div>
         )}
       </div>
     </div>
-  )
-}
-
-/** To all that Bosco knows of the owner, whichever persona reads it. */
-function OwnerMemoryLink({ className }: { className?: string }) {
-  return (
-    <a href={MEMORY_HREF} data-action="owner-memory" className={cn("flex min-h-11 shrink-0 items-center gap-2.5 rounded-lg px-2.5 py-2 font-medium text-foreground no-underline hover:bg-foreground/5", className)}>
-      <BrainIcon aria-hidden className="size-4 shrink-0" />Ce que Bosco sait de vous
-    </a>
   )
 }
 
@@ -229,9 +210,8 @@ function revealSideways(el: HTMLElement) {
 }
 
 function RosterItem({ id, current, paused }: { id: string; current: boolean; paused: boolean }) {
-  useMemoryVersion()
   const e = store.get(id)
-  const dirty = unsavedOf(id).length > 0
+  const dirty = dirtyOf(e).length > 0
   const view = e?.status === "ready" ? e.view : null
   const forced = !!view && (view.model.assignment !== null || view.model.host_override !== null)
   const counts = e?.status === "ready" ? grantedCount(e.view, e.draft) : null
@@ -277,7 +257,6 @@ function Editor({ persona, atRights, paused, onPaused, onDeleted, onRenamed, onU
   persona: string; atRights?: boolean; paused: boolean; onPaused: (paused: boolean) => void; onDeleted: () => void; onRenamed: () => void; onUnauthorized: () => void
 }) {
   useStoreVersion()
-  useMemoryVersion()
   const e = store.get(persona)
   // Opened at its rights: once the definition is shown, scroll to « Droits (outils) » and give it the keyboard focus,
   // once per arrival; a plain visit to the persona moves nothing.
@@ -350,8 +329,7 @@ function Editor({ persona, atRights, paused, onPaused, onDeleted, onRenamed, onU
     </div>
   )
   const { view, base, draft, notice, saving } = e
-  const definitionDirty = changed(base, draft)
-  const dirty = unsavedOf(persona)
+  const dirty = changed(base, draft)
   const invalid = notice?.kind === "invalid" ? sectionOf(notice.field) : null
   const autoEntry = autoStatus?.personas.find((entry) => entry.persona === persona)
   const concurrentLimit = autoEntry?.concurrent ?? autoStatus?.per_persona
@@ -385,10 +363,7 @@ function Editor({ persona, atRights, paused, onPaused, onDeleted, onRenamed, onU
       return
     }
     store.update(persona, (x) => ({ ...x, saving: true }))
-    // The definition and the memory are saved apart: what one refuses does not undo the other, and only what failed
-    // stays to be saved again.
-    if (definitionDirty.length > 0) await saveDefinition()
-    if (memoryDirty(persona)) await saveMemory(persona, onUnauthorized)
+    if (dirty.length > 0) await saveDefinition()
     await refreshAutoStatus()
     store.update(persona, (x) => ({ ...x, saving: false }))
   }
@@ -421,7 +396,7 @@ function Editor({ persona, atRights, paused, onPaused, onDeleted, onRenamed, onU
       store.update(persona, (x) => ({ ...x, saving: true, notice: n }))
     }
   }
-  const discard = () => { forgetChosen(persona); store.update(persona, (x) => ({ ...x, draft: x.base, notice: null })); discardMemory(persona) }
+  const discard = () => { forgetChosen(persona); store.update(persona, (x) => ({ ...x, draft: x.base, notice: null })) }
   const reread = async () => {
     // The owner chose to drop the edit made on a revision the file has left.
     store.update(persona, (x) => ({ ...x, draft: x.base }))
@@ -530,12 +505,6 @@ function Editor({ persona, atRights, paused, onPaused, onDeleted, onRenamed, onU
 
       <Section id="pz-h-dir" title="Dossier de travail" invalid={invalid === "root"}>
         <RootField view={view} value={draft.root} invalid={invalid === "root"} onChange={(root) => edit((d) => ({ ...d, root }))} />
-      </Section>
-
-      <Section id="pz-h-mem" title="Mémoire" invalid={invalid === "memory"}>
-        {view.memory === undefined
-          ? <p className="m-0 text-muted-foreground">Cette version de Bosco ne connaît pas encore la mémoire des personas.</p>
-          : <MemorySection persona={persona} enabled={draft.memory} onToggle={(memory) => edit((d) => ({ ...d, memory }))} onUnauthorized={onUnauthorized} />}
       </Section>
 
       <Section id="pz-h-auto" title="Tâches automatiques" invalid={invalid === "auto_tasks" || !!invalidLimit}>
@@ -760,7 +729,6 @@ const GROUP_FR: Record<string, [string, string]> = {
   agentic: ["Agentique", "Questions, compétences, sous-agents"],
   web: ["Web", "Lire une adresse http(s) avec fetch"],
   shell: ["Shell", "Commandes générales avec bash"],
-  memory: ["Mémoire", "Noter un fait que vous lui demandez de retenir"],
   connections: ["Connexions", "Préparer la feuille qui connecte un service ou déclare un agent extérieur, que vous enregistrez"],
   settings: ["Réglages de Bosco", "Lire les réglages et préparer un changement que vous enregistrez"],
   displays: ["Réponses dessinées", "Dessiner une réponse et préparer la boîte pour la garder"],
@@ -831,7 +799,7 @@ function GroupCard({ persona, group, value, invalid, onChange, readOnly, skill, 
       {group.id === "web" && total > 0 && <OutsideNote kind="web" granted={value.granted.includes("fetch")} readOnly={!!readOnly} skill={!!skill} judged={!!judged} />}
       {group.id === "delegation" && total > 0 && (
         <p className="m-0 px-3 pb-2.5 text-meta text-muted-foreground" data-section="delegation-group-note">
-          Avec <code className="font-mono">persona_delegate</code>, {nameOf(persona)} confie un but à un autre persona : un tour de celui-ci tourne tout de suite, dans une nouvelle conversation à lui, avec son modèle, sa mémoire et ses droits, mais sans vous. Il n’y a ni écriture du moteur ni question pour vous. Son shell et son fetch, s’il les a, tournent sans vous, chaque appel jugé par vos règles puis par le modèle « Décision » ; un appel qui demanderait votre accord lui est refusé avec la raison, et il essaie autrement ou se dit bloqué. Le travail est une tâche du tableau, et la réponse revient dans la conversation. Ce n’est pas l’outil <code className="font-mono">task</code> (un sous-agent), ni une simple attribution de tâche, qui ne démarre rien.
+          Avec <code className="font-mono">persona_delegate</code>, {nameOf(persona)} confie un but à un autre persona : un tour de celui-ci tourne tout de suite, dans une nouvelle conversation à lui, avec son modèle et ses droits, mais sans vous. Il n’y a ni écriture du moteur ni question pour vous. Son shell et son fetch, s’il les a, tournent sans vous, chaque appel jugé par vos règles puis par le modèle « Décision » ; un appel qui demanderait votre accord lui est refusé avec la raison, et il essaie autrement ou se dit bloqué. Le travail est une tâche du tableau, et la réponse revient dans la conversation. Ce n’est pas l’outil <code className="font-mono">task</code> (un sous-agent), ni une simple attribution de tâche, qui ne démarre rien.
         </p>
       )}
       {group.id === "missions" && total > 0 && (
@@ -845,11 +813,6 @@ function GroupCard({ persona, group, value, invalid, onChange, readOnly, skill, 
           {total > 0
             ? "N’enregistre rien : lit la description, l’accès, les droits en vigueur et le modèle de chaque persona, les modèles du catalogue, et pour chaque serveur MCP ce qui est accordé à côté de ce que le service peut vraiment appeler (un outil accordé peut être injoignable). Avec persona_draft, rédige un brouillon de création ou de modification de persona, que vous relisez dans sa conversation et que vous seul enregistrez. Ni chemin, ni adresse, ni autre conversation ; aucun outil MCP n’est appelé."
             : "Réservé au Coordinateur : ces lectures de la configuration de Bosco ne s’accordent qu’à lui."}
-        </p>
-      )}
-      {group.id === "memory" && total > 0 && (
-        <p className="m-0 px-3 pb-2.5 text-meta text-muted-foreground" data-section="memory-group-note">
-          Avec <code className="font-mono">memory_remember</code>, {nameOf(persona)} note un fait que vous lui demandez de retenir dans une de vos conversations. Il faut aussi activer sa mémoire (section Mémoire) : sans elle, rien n’est noté. Le fait apparaît dans la section Mémoire comme noté par {nameOf(persona)}, avec ses mots, et vous pouvez le supprimer. Seules les conversations nouvelles ou reprises le lisent.
         </p>
       )}
       {group.id === "reminders" && total > 0 && <p className="m-0 px-3 pb-2.5 text-meta text-muted-foreground">Un rappel posé par {nameOf(persona)} vous prévient dans Aujourd’hui et dans sa conversation ; il ne réveille pas {nameOf(persona)} et ne lance rien. Il ne pose ou n’arrête un rappel que dans vos conversations, avec l’accès Complet, et seulement les siens ; quand une carte vous le demande, elle ne propose jamais « Toujours ».</p>}

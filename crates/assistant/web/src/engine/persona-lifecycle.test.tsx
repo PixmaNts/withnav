@@ -30,7 +30,7 @@ function viewOf(persona: string, over: Record<string, unknown> = {}) {
   }
 }
 const deletionOf = (persona: string, over: Record<string, unknown> = {}) => ({
-  persona, builtin: persona === "shopper", conversations: 3, facts: 1,
+  persona, builtin: persona === "shopper", conversations: 3,
   folder: { path: `/home/o/.assistant/${persona}`, files: 12, bytes: 2_560_000, links: 1 },
   kept: [{ path: "/home/o/projet", code: "elsewhere", detail: "you chose this folder" }], open_tasks: 2, blockers: [], ...over,
 })
@@ -225,7 +225,6 @@ describe("Supprimer un persona", () => {
     expect(sent("GET", /deletion$/)).toHaveLength(0)
     const section = await unfold()
     expect(section.textContent).toMatch(/3 conversations/)
-    expect(section.textContent).toMatch(/1 fait retenu/)
     expect(section.textContent).toMatch(/\/home\/o\/\.assistant\/shopper/)
     expect(section.textContent).toMatch(/12 fichiers, 2,6 Mo/)
     expect(section.textContent).toContain("Le persona disparaît aussitôt, et ses données sont effacées.")

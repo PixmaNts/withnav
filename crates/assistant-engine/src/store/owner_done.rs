@@ -17,7 +17,7 @@ use assistant_core::kanban::TaskState;
 use rusqlite::{Transaction, params};
 
 use super::admission::{Boundary, Policy, SourceProof, admit_within};
-use super::demo::StoredDefinition;
+use super::definitions::StoredDefinition;
 use super::{Store, StoreError};
 use crate::admission::ParsedEvent;
 use crate::owner_done::{KIND, KIND_VERSION, SOURCE};

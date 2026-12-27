@@ -18,7 +18,7 @@ use super::admission::{
     Boundary, Outcome as Identity, Policy, SourceProof, check_boundary, persist_new,
     resolve_identity,
 };
-use super::demo::StoredDefinition;
+use super::definitions::StoredDefinition;
 use super::{Store, StoreError};
 use crate::admission::ParsedEvent;
 use crate::ports::clock::Clock;

@@ -62,7 +62,7 @@ macro_rules! sql_repeatable_effect_classes {
     };
 }
 
-mod admission;
+pub(crate) mod admission;
 pub(crate) mod agent_calls;
 pub(crate) mod calls;
 pub(crate) mod cancel;
@@ -76,7 +76,6 @@ pub(crate) mod clock;
 pub(crate) mod crash_fixture;
 pub(crate) mod cron;
 pub(crate) mod definitions;
-pub(crate) mod demo;
 mod disk;
 pub(crate) mod displays;
 pub(crate) mod drive;
@@ -311,7 +310,7 @@ impl Store {
 
     /// Each accepted job is committed before its result is acknowledged. Dropping
     /// the caller after admission does not cancel an already enqueued write.
-    async fn write<T, F>(&self, operation: F) -> Result<T>
+    pub(crate) async fn write<T, F>(&self, operation: F) -> Result<T>
     where
         T: Send + 'static,
         F: FnOnce(&Transaction<'_>) -> rusqlite::Result<T> + Send + 'static,
@@ -493,7 +492,7 @@ fn install_schema(connection: &mut Connection) -> Result<()> {
     Ok(tx.commit()?)
 }
 
-fn open_writer(path: &Path) -> Result<Connection> {
+pub(crate) fn open_writer(path: &Path) -> Result<Connection> {
     let mut connection = Connection::open(path)?;
     connection.busy_timeout(Duration::ZERO)?;
     // Refused before any setting below writes to the file.

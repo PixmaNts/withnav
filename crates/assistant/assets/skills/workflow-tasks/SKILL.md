@@ -20,12 +20,12 @@ rapprochement qui l'attendait »:
   "mode": "parallel",
   "sensitivity": "private",
   "inputs": [],
-  "subscribe": [{"event": "demo.invoice@1"}],
+  "subscribe": [{"event": "owner.note@1"}],
   "limits": {"allowance_s": 60},
   "outputs": {"closed": {"type": "boolean"}},
   "steps": [
     {"id": "waiting", "task": {"find": {"category": "'rapprochement'", "state": "'waiting'"}}},
-    {"id": "close", "task": {"update": "waiting.task_id", "state": "'done'", "revision": "waiting.revision", "result": "event.payload.subject"}},
+    {"id": "close", "task": {"update": "waiting.task_id", "state": "'done'", "revision": "waiting.revision", "result": "event.payload.text"}},
     {"id": "mark_closed", "output": {"closed": "True"}}
   ]
 }

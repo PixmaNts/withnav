@@ -1086,8 +1086,6 @@ exports[`a change card, for every kind of definition > says after approval when 
 
 exports[`a change card, for every kind of definition > says after approval when cron unreadable starts it 1`] = `"« jardin » version 1 est activé, aucune exécution automatique pour l’instant."`;
 
-exports[`a change card, for every kind of definition > says after approval when invoices starts it 1`] = `"« jardin » version 1 est activé : il tournera à chaque facture d’exemple envoyée depuis Workflows."`;
-
 exports[`a change card, for every kind of definition > says after approval when note starts it 1`] = `"« jardin » version 1 est activé, aucune exécution automatique pour l’instant."`;
 
 exports[`a change card, for every kind of definition > says after approval when owner done starts it 1`] = `"« jardin » version 1 est activé : il tournera une fois, quand vous terminerez la tâche t-1 (révision 2)."`;
@@ -1337,27 +1335,6 @@ exports[`a change card, for every kind of definition > start cron unreadable 1`]
   "Empreinte de la version : 7c1e90ab",
   "Réponse attendue avant 30 déc. 2099, 08:20.",
   "Cette carte ne se règle pas encore depuis cette page.",
-]
-`;
-
-exports[`a change card, for every kind of definition > start invoices 1`] = `
-[
-  "Une phrase.",
-  "Ce qu’il peut faire",
-  "- Garde comme résultat : x.",
-  "- N’appelle aucun outil et n’interroge aucun modèle.",
-  "- Tourne au plus 2 exécutions par jour.",
-  "[runCap=true]",
-  "Autres workflows affectés : aucun",
-  "[cardDetail=true]",
-  "Le détail exact",
-  "Droits demandés : aucun",
-  "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "[action=card-approve]",
-  "Activer",
-  "[action=card-refuse]",
-  "Refuser",
 ]
 `;
 

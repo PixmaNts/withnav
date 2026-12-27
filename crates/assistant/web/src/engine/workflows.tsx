@@ -1,15 +1,13 @@
 import { ownerZone, dateTimeFr } from "./owner-zone"
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react"
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { ArrowClockwiseIcon, ArrowRightIcon, CaretRightIcon, ChatCircleIcon, CheckSquareIcon, ClockIcon, CloudSlashIcon, FlowArrowIcon, LightningIcon, MinusIcon, PlusIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
 import { Button } from "@/components/ui/button"
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
-import { Field, FieldLabel } from "@/components/ui/field"
-import { Input } from "@/components/ui/input"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { useHashArg } from "../app"
 import { Facts, Loading, Observed, Pill } from "../ui"
-import { EngineError, INVOICE_KIND, extensionOf, getRun, getWorkflow, getWorkflowDefinition, getWebhookStatus, stopWebhook, listWorkflows, listSources, stopSource, recentRuns, submitDemoInvoice, toolCall, agentAsk, transformAsk, seenStep, stepFailureWords, failureDetail, reasonOf, type EngineCard, type EngineSource, type GraphNode, type InvoiceResult, type RunDetail, type RunItem, type WebhookStatus, type WorkflowDefinition, type WorkflowDetail, type WorkflowItem } from "./api"
+import { EngineError, extensionOf, getRun, getWorkflow, getWorkflowDefinition, getWebhookStatus, stopWebhook, listWorkflows, listSources, stopSource, recentRuns, toolCall, agentAsk, transformAsk, seenStep, stepFailureWords, failureDetail, reasonOf, type EngineCard, type EngineSource, type GraphNode, type RunDetail, type RunItem, type WebhookStatus, type WorkflowDefinition, type WorkflowDetail, type WorkflowItem } from "./api"
 import { kindOf, nodeDescription, neededRule, nodeRunStatus, nodeTitle, PersonaMark, TOOL_EFFECT, WorkflowCanvas } from "./workflow-canvas"
 import { textCall } from "./workflow-tool-text"
 import { RUN_STATE, unfinished } from "./run-states"
@@ -222,9 +220,6 @@ const triggerFr = (w: WorkflowItem) => w.clock ? `Une fois, à ${w.clock.at}`
   : w.owner_done ? `Une fois, quand vous terminez la tâche ${w.owner_done.task_id} (révision ${w.owner_done.revision})` : w.subscriptions.length === 0 ? "Aucun événement abonné"
   : w.subscriptions.map((s) => `${s.kind}@${s.version}`).join(" · ")
 
-const takesInvoices = (w: WorkflowItem) =>
-  w.state === "enabled" && w.subscriptions.some((s) => s.kind === INVOICE_KIND.kind && s.version === INVOICE_KIND.version)
-
 function WorkflowList({ load, retry, cards, selected, onNavigate }: {
   load: Load<WorkflowItem[]>; retry: () => Promise<void>; cards: EngineCard[]; selected?: string
   onNavigate?: React.MouseEventHandler<HTMLAnchorElement>
@@ -435,7 +430,6 @@ function WorkflowStudio({ workflow: w, layoutKey, wide, onSignedOut, sourceKey, 
     setZoom(Math.min(1, (canvas.current.clientWidth - 4) / width, (canvas.current.clientHeight - 4) / height))
     canvas.current.scrollTo?.({ top: 0, left: 0 })
   }
-  const invoices = takesInvoices(w)
   const retired = w.state === "disabled"
   const showRun = (id: string) => { setRunId(id); setView("canvas") }
   // A clock workflow changes on its own: read it, its runs and the shown run again until its one run has ended.
@@ -546,7 +540,6 @@ function WorkflowStudio({ workflow: w, layoutKey, wide, onSignedOut, sourceKey, 
         {w.state === "enabled" && (w.cron || w.clock) && <RunNow id={w.id} onStarted={(run) => { showRun(run); refresh() }} onSignedOut={onSignedOut} />}
         {!retired && <WorkflowPause workflow={w} onSignedOut={onSignedOut} sourceKey={sourceKey} />}
         <WorkflowRetire id={w.id} retired={retired} onChanged={onChanged} onSignedOut={onSignedOut} />
-        {invoices && <div className="wf-invoice"><InvoiceForm workflow={w.id} onSent={() => { refresh(); void readHistory(true); if (runId) void readRun(true) }} onSignedOut={onSignedOut} /></div>}
       </aside>
     </>
   )
@@ -892,80 +885,3 @@ function Part({ title, children }: { title: string; children: ReactNode }) {
   return <div className="flex flex-col gap-1"><p className="m-0 font-semibold">{title}</p>{children}</div>
 }
 
-const INVOICE_REFUSED: Record<string, string> = {
-  event_conflict: "cette référence a déjà été envoyée avec d’autres valeurs ; rien n’a tourné",
-  not_found: "ce foyer n’est pas un foyer de démonstration",
-  invalid: "un champ est hors limites",
-}
-const INVOICE_FIELD: Record<string, string> = { reference: "Référence", supplier: "Fournisseur", amount_cents: "Montant", issued_on: "Date" }
-
-/** `82,50` or `82.5` euros in cents; null for anything else. */
-const cents = (text: string) => {
-  const match = text.trim().match(/^(\d{1,7})(?:[.,](\d{1,2}))?$/)
-  return match ? Number(match[1]) * 100 + Number((match[2] ?? "").padEnd(2, "0")) : null
-}
-
-/**
- * What sending a sample invoice did, from its outcome and the runs the drain after it finished. A duplicate's drain
- * finishes every run left queued, possibly another invoice's, so it never says the tasks are this invoice's.
- */
-function invoiceNotice({ outcome, runs_finished: runs }: InvoiceResult): string {
-  const finished = runs === 1 ? "1 exécution" : `${runs} exécutions`
-  const tasks = runs === 1 ? "Sa tâche est dans Travail." : "Leurs tâches sont dans Travail."
-  if (outcome === "admitted") {
-    return runs === 0
-      ? "Facture admise, mais son exécution n’a pas pu tourner : renvoyez la même facture pour la relancer."
-      : `Facture admise : ${finished} ${runs === 1 ? "terminée" : "terminées"}. ${tasks}`
-  }
-  return runs === 0
-    ? "Cette facture a déjà été envoyée : rien de nouveau."
-    : `Cette facture a déjà été envoyée ; ${finished} ${runs === 1 ? "restée en attente est maintenant terminée" : "restées en attente sont maintenant terminées"}. Les tâches créées sont dans Travail.`
-}
-
-/** A synthetic sample invoice: it runs every workflow subscribed to demo.invoice@1 once. */
-function InvoiceForm({ workflow, onSent, onSignedOut }: { workflow: string; onSent: () => void; onSignedOut: () => void }) {
-  const [reference, setReference] = useState("")
-  const [supplier, setSupplier] = useState("")
-  const [amount, setAmount] = useState("")
-  const [issued, setIssued] = useState(new Date().toISOString().slice(0, 10))
-  const [sending, setSending] = useState(false)
-  const [notice, setNotice] = useState<{ text: string; bad: boolean; tasks: boolean } | null>(null)
-  const send = async (event: FormEvent) => {
-    event.preventDefault()
-    const amount_cents = cents(amount)
-    if (amount_cents === null) { setNotice({ text: "Montant illisible : écrivez par exemple 82,50.", bad: true, tasks: false }); return }
-    setSending(true)
-    try {
-      const sent = await submitDemoInvoice({ reference, supplier, amount_cents, issued_on: issued })
-      setNotice({ text: invoiceNotice(sent), bad: false, tasks: sent.runs_finished > 0 })
-      onSent()
-    } catch (e) {
-      if (e instanceof EngineError && e.status === 401) { onSignedOut(); return }
-      const fields = e instanceof EngineError ? e.fields.map((f) => `${INVOICE_FIELD[f.path] ?? f.path} : ${f.message}`).join(" ; ") : ""
-      const why = e instanceof EngineError && e.unknown ? "résultat inconnu ; renvoyer la même facture ne la compte pas deux fois"
-        : e instanceof EngineError && e.code ? (INVOICE_REFUSED[e.code] ?? e.code) : describe(e)
-      setNotice({ text: `Facture non prise en compte : ${why}${fields ? ` (${fields})` : ""}.`, bad: true, tasks: false })
-    } finally { setSending(false) }
-  }
-  return (
-    <form aria-label={`Facture d’exemple pour ${workflow}`} data-section="invoice" onSubmit={(e) => void send(e)} className="flex flex-col gap-3 rounded-xl border bg-card p-3.5">
-      <div>
-        <p className="m-0 font-medium">Facture d’exemple (synthétique)</p>
-        <p className="m-0 text-meta text-muted-foreground">Activé : il tourne à chaque facture d’exemple envoyée ci-dessous.</p>
-      </div>
-      <div className="grid gap-2.5 @md:grid-cols-2 @4xl:grid-cols-1">
-        <Field><FieldLabel htmlFor={`${workflow}-ref`}>Référence</FieldLabel><Input id={`${workflow}-ref`} required maxLength={40} value={reference} onChange={(e) => setReference(e.target.value)} /></Field>
-        <Field><FieldLabel htmlFor={`${workflow}-sup`}>Fournisseur</FieldLabel><Input id={`${workflow}-sup`} required maxLength={80} value={supplier} onChange={(e) => setSupplier(e.target.value)} /></Field>
-        <Field><FieldLabel htmlFor={`${workflow}-amt`}>Montant (€)</FieldLabel><Input id={`${workflow}-amt`} required inputMode="decimal" value={amount} onChange={(e) => setAmount(e.target.value)} /></Field>
-        <Field><FieldLabel htmlFor={`${workflow}-date`}>Date d’émission</FieldLabel><Input id={`${workflow}-date`} required type="date" value={issued} onChange={(e) => setIssued(e.target.value)} /></Field>
-      </div>
-      <Button type="submit" size="sm" className="self-start" data-action="invoice-send" disabled={sending}>Envoyer une facture d’exemple (synthétique)</Button>
-      {notice && (
-        <p role="status" className={notice.bad ? "m-0 text-meta text-destructive [overflow-wrap:anywhere]" : "m-0 text-meta text-muted-foreground"}>
-          {notice.text}
-          {notice.tasks && <> <a href="#taches" className="inline-flex items-center gap-1 text-info no-underline hover:underline">Ouvrir Travail<ArrowRightIcon aria-hidden className="size-3" /></a></>}
-        </p>
-      )}
-    </form>
-  )
-}

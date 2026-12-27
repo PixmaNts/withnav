@@ -191,10 +191,7 @@ mod tests {
             Some("high")
         );
         assert_eq!(assignments.layers["instinct"].model, "omniroute/j");
-        assert_eq!(
-            layer_names(),
-            ["reflex", "instinct", "metacognition", "learning"]
-        );
+        assert_eq!(layer_names(), ["reflex", "instinct", "metacognition"]);
     }
 
     #[test]

@@ -343,7 +343,6 @@ dependencies = [
 name = "assistant-n1-worker"
 version = "0.1.0"
 dependencies = [
- "assistant-api",
  "libc",
  "monty",
  "monty-alloc",

@@ -162,7 +162,7 @@ export function MissionForm({ personas, draft, onSignedOut, onScheduled, onOutco
         <TimingFields idPrefix="m" value={timing} onChange={setTiming} allowFirst />
       </div>
       <FieldDescription data-section="mission-cost">
-        À chaque échéance, un vrai tour de {who} tourne en arrière-plan, sur son modèle, avec ses droits et sa mémoire, dans une nouvelle conversation à lui : il peut consommer des jetons.
+        À chaque échéance, un vrai tour de {who} tourne en arrière-plan, sur son modèle, avec ses droits, dans une nouvelle conversation à lui : il peut consommer des jetons.
         {" "}<span data-section="mission-repeat">{repeatFr(timing)}</span>
         {" "}Pas de shell, de fetch ni de question pendant le tour : ce qui demande votre accord le bloque. Il ne tourne que si Bosco est lancé.
       </FieldDescription>

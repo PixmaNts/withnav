@@ -52,7 +52,7 @@ function refusalOf(e: unknown): { field: string; text: string } {
 
 /**
  * Creates a persona from an empty template or from a copy of another one's definition, through the definition route
- * the Coordinator's drafts are saved with. Everything else (rights, memory, automatic tasks) is edited once it is served.
+ * the Coordinator's drafts are saved with. Everything else (rights, automatic tasks) is edited once it is served.
  */
 export function CreatePersona({ ids, onCreated, onUnauthorized }: { ids: string[]; onCreated: () => void; onUnauthorized: () => void }) {
   const at = useId()
@@ -138,7 +138,7 @@ export function CreatePersona({ ids, onCreated, onUnauthorized }: { ids: string[
           <NativeSelectOption value="">Un modèle vide, sans aucun outil</NativeSelectOption>
           {ids.map((p) => <NativeSelectOption key={p} value={p}>Une copie de {nameOf(p)}</NativeSelectOption>)}
         </NativeSelect>
-        <FieldDescription>Une copie reprend le rôle, le modèle, l’accès et les outils, sauf ceux réservés au Coordinateur. Elle ne reprend ni les conversations, ni la mémoire, ni le dossier, ni les tâches automatiques, et remplace ce que vous avez déjà écrit ci-dessous.</FieldDescription>
+        <FieldDescription>Une copie reprend le rôle, le modèle, l’accès et les outils, sauf ceux réservés au Coordinateur. Elle ne reprend ni les conversations, ni le dossier, ni les tâches automatiques, et remplace ce que vous avez déjà écrit ci-dessous.</FieldDescription>
         {readError && <FieldError>Définition illisible : {readError}</FieldError>}
       </Field>
       <div className="grid gap-3.5 @min-[40rem]:grid-cols-2">

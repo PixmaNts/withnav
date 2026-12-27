@@ -635,7 +635,7 @@ async fn automatic_tasks_of_a_restored_home_wait_for_the_owner() {
         std::fs::write(
             personas.join(format!("{id}.md")),
             format!(
-                "---\ndescription: \"{id}\"\naccess: full\ntools: {{}}\nmemory: false\nauto_tasks: {auto}\n---\nTravaille.\n"
+                "---\ndescription: \"{id}\"\naccess: full\ntools: {{}}\nauto_tasks: {auto}\n---\nTravaille.\n"
             ),
         )
         .unwrap();

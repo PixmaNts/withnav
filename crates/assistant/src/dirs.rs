@@ -179,7 +179,7 @@ impl AssistantDirs {
 
     /// These directories with the persona folders `<config>/bosco.json` sets, when it
     /// exists: `{"personas_dir": "<absolute path>", "persona_roots": "<absolute path>"}`, both
-    /// optional, beside `auto_tasks`, `timezone`, `backups`, `memory`, `public_access` and `authentication`, no
+    /// optional, beside `auto_tasks`, `timezone`, `backups`, `public_access` and `authentication`, no
     /// other field. An
     /// unreadable or invalid file refuses the start.
     pub fn configured(mut self) -> Result<Self, DirsError> {
@@ -191,7 +191,6 @@ impl AssistantDirs {
             auto_tasks: Option<serde_json::Value>,
             timezone: Option<serde_json::Value>,
             backups: Option<serde_json::Value>,
-            memory: Option<serde_json::Value>,
             public_access: Option<serde_json::Value>,
             /// A `null` is a value like another, to be refused, not an absent key.
             #[serde(default, deserialize_with = "written")]
@@ -221,7 +220,6 @@ impl AssistantDirs {
         // Checked here so a hand edit is refused at start; the server reads the value itself.
         crate::settings::time_zone_of(settings.timezone.as_ref()).map_err(invalid)?;
         crate::settings::backups_of(settings.backups.as_ref()).map_err(invalid)?;
-        crate::settings::memory_of(settings.memory.as_ref()).map_err(invalid)?;
         // Read by `serve` alone, which can be told to use other values: a wrong address must not
         // stop the command that repairs it.
         let _ = settings.public_access;
@@ -408,12 +406,6 @@ impl AssistantDirs {
     /// Paired browser sessions and pending pairing codes, apart from the engine's data.
     pub fn browser_db(&self) -> PathBuf {
         self.data_dir.join("browser.db")
-    }
-
-    /// Present only in a home `bosco seed-demo` made for demonstration data; the engine
-    /// refuses demonstration writes without it.
-    pub fn demo_marker(&self) -> PathBuf {
-        assistant_engine::demo::marker(&self.engine_db())
     }
 
     /// The model catalogue: always the assistant's own, never one found in a workspace.

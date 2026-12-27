@@ -38,7 +38,6 @@ use crate::ports::tools::PersonaTools;
 use crate::run::{END_NODE, RunError};
 use crate::store::Store;
 use crate::store::claim::{ClaimedRun, Limits, ReclaimOutcome};
-use crate::store::demo::DEMO_SOURCE;
 use crate::store::runs::FinishOutcome;
 use crate::workers::checkpoint::CompletedNode;
 use assistant_core::definitions::blocks;
@@ -69,8 +68,7 @@ const EXPIRED_BATCH: u32 = 64;
 
 /// The sources whose runs this driver claims: their events' payloads are built by the server,
 /// or carry none (the clock, the owner finishing a task, a webhook source's data-free wake).
-pub(crate) const SOURCES: [&str; 7] = [
-    DEMO_SOURCE,
+pub(crate) const SOURCES: [&str; 6] = [
     crate::notes::SOURCE,
     crate::store::calls::SOURCE,
     crate::clock::SOURCE,
@@ -79,12 +77,12 @@ pub(crate) const SOURCES: [&str; 7] = [
     crate::webhook::SOURCE,
 ];
 
-/// The sources an owner's note or a demonstration invoice is followed by a drain of: never the
-/// clock's or the owner completions', whose runs their own workers drive.
-pub(crate) const EVENT_SOURCES: [&str; 2] = [DEMO_SOURCE, crate::notes::SOURCE];
+/// The sources an owner's note is followed by a drain of: never the clock's or the owner
+/// completions', whose runs their own workers drive.
+pub(crate) const EVENT_SOURCES: [&str; 1] = [crate::notes::SOURCE];
 
 /// The persona calls' source alone: their runs are driven by the host's event-run loop, never by
-/// the drain that follows a note or a demonstration invoice.
+/// the drain that follows a note.
 pub(crate) const CALL_SOURCES: [&str; 1] = [crate::store::calls::SOURCE];
 
 /// The clock worker's source alone.

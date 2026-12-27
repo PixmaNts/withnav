@@ -675,8 +675,7 @@ async fn the_owner_pauses_and_resumes_a_note_workflow_through_the_routes() {
 async fn a_non_webhook_workflow_can_be_paused() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("engine.db");
-    std::fs::write(assistant_engine::demo::marker(&path), "demo\n").unwrap();
-    assistant_engine::demo::seed(&path, std::time::SystemTime::now())
+    assistant_engine::test_support::sample::seed(&path, std::time::SystemTime::now())
         .await
         .unwrap();
     let host = Host::on(dir).await;

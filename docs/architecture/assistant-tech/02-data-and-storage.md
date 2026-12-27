@@ -25,7 +25,7 @@ A lock file refuses a second process on the same `engine.db`.
 | --- | --- |
 | Everything the engine coordinates | `data/engine.db` |
 | Conversations | `data/personas/<persona>.db`, the harness's own store |
-| Remembered facts, permission rules, skill validations | `data/withnav.db` |
+| Permission rules, skill validations | `data/withnav.db` |
 | Paired browsers | `data/browser.db` |
 | Named secrets | `config/secrets.vault` ([ADR 0033](../../adr/0033-encrypted-secrets-vault.md)) |
 | Personas, Telegram, MCP servers, most settings | files in `config/` |

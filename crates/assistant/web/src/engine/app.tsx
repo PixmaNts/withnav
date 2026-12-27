@@ -17,7 +17,6 @@ import { EngineWork } from "./work"
 import { EngineWorkflows } from "./workflows"
 import { EngineConversation } from "./conversation"
 import { EnginePersonas } from "./personas"
-import { MemoryPage } from "./memory"
 import { OriginRefused } from "./origin-refused"
 import { Brand } from "./mark"
 import { Admin } from "./admin"
@@ -37,7 +36,7 @@ export { PairingPrompt } from "./sign-in"
  * The page's own screens, in the order of the nav. The owner's pages (`page`) have a bar of their own, and on a phone
  * their grid (`apps`). Mail reading is not served by the engine, so it has no tab here.
  */
-type EngineScreen = "aujourdhui" | "taches" | "workflows" | "conversation" | "personas" | "memoire" | "administration" | "page" | "apps"
+type EngineScreen = "aujourdhui" | "taches" | "workflows" | "conversation" | "personas" | "administration" | "page" | "apps"
 type Item = { id: EngineScreen; label: string; tab: string; icon: typeof SunHorizonIcon }
 export const ENGINE_ITEMS: Item[] = [
   { id: "aujourdhui", label: "Aujourd’hui", tab: "Aujourd’hui", icon: SunHorizonIcon },
@@ -50,13 +49,9 @@ export const ENGINE_ITEMS: Item[] = [
 const useEngineScreen = (): EngineScreen => {
   const head = useHashHead()
   // A page of the owner's own: its address says which (`pages.tsx`).
-  if (head === "page" || head === "apps" || head === MEMORY) return head
+  if (head === "page" || head === "apps") return head
   return ENGINE_ITEMS.find((i) => i.id === head)?.id ?? "aujourdhui"
 }
-/** What Bosco knows of the owner: opened from Personas, which holds its place in the nav, and from a conversation. */
-const MEMORY = "memoire"
-const placeOf = (screen: EngineScreen): EngineScreen => (screen === MEMORY ? "personas" : screen)
-
 /** How often the page reads the engine again while it is open: the change stream is not served yet. */
 export const POLL_MS = 30_000
 
@@ -125,7 +120,7 @@ export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
   }, [onSignedOut])
   const at = useHashArg().split("?")[0]
   const own = useOwnPages().find((p) => p.id === at)?.label ?? "Page"
-  const label = screen === MEMORY ? "Ce que Bosco sait de vous" : screen === "apps" ? "Apps" : ENGINE_ITEMS.find((i) => i.id === screen)?.label ?? own
+  const label = screen === "apps" ? "Apps" : ENGINE_ITEMS.find((i) => i.id === screen)?.label ?? own
   useEffect(() => { document.title = `${label} — Bosco` }, [label])
   const signOut = async () => {
     if (authenticationOff) return askSignOut()
@@ -291,7 +286,7 @@ function NavList({ screen, open, chatWaiting, chatHref, variant }: Pick<NavProps
   return (
     <ul className={cn("m-0 list-none p-0", tabs ? "flex" : variant === "bar" ? "flex min-w-0 gap-0.5 overflow-x-auto [scrollbar-width:none]" : "flex flex-col gap-0.5")}>
       {(withApps ? ENGINE_ITEMS.slice(0, -1) : ENGINE_ITEMS).map((it) => {
-        const on = placeOf(screen) === it.id
+        const on = screen === it.id
         const badge = it.id === "aujourdhui" ? open : it.id === "conversation" ? chatWaiting : 0
         // The Conversation screen opens on the conversation the owner is in, the one the dock shows.
         const href = it.id === "conversation" ? chatHref : `#${it.id}`
@@ -445,7 +440,6 @@ function ChatContainer({ docked, two, ...props }: ComponentProps<"main"> & { doc
 }
 
 function Screen({ screen, load, retry, onSignedOut }: { screen: EngineScreen; load: Load; retry: () => void; onSignedOut: () => void }) {
-  if (screen === MEMORY) return <MemoryPage onUnauthorized={onSignedOut} />
   if (screen === "page") return <OwnPageScreen />
   if (screen === "apps") return <AppsGrid />
   if (screen === "personas") return <EnginePersonas onUnauthorized={onSignedOut} />

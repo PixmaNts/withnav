@@ -30,7 +30,7 @@ const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 const ORIGIN: &str = "http://127.0.0.1:8711";
 const BUDGET: &str = "/api/v1/personas/budget/definition";
 /// Budget's definition in the editor's canonical output shape, carrying other header fields.
-const BUDGET_AUTO: &str = "---\ndescription: \"Budgets du foyer\"\nmodel: \"mock/mock-model\"\naccess: full\ntools:\n  \"grep\": true\n  \"read\": true\nmemory: true\n---\nTiens les comptes du foyer.\n";
+const BUDGET_AUTO: &str = "---\ndescription: \"Budgets du foyer\"\nmodel: \"mock/mock-model\"\naccess: full\ntools:\n  \"grep\": true\n  \"read\": true\n---\nTiens les comptes du foyer.\n";
 
 // Given a role and a persona sharing a model
 // When the owner replaces it, then undoes the replacement
@@ -107,7 +107,7 @@ async fn replacement_round_trip_restores_exact_persona_bytes() {
 
 /// A second persona, on the same model as Budget, to show a persona failure leaves its sibling's
 /// file alone.
-const SHOPPER_ON_MODEL: &str = "---\ndescription: Compares shopping choices\nmodel: mock/mock-model\naccess: full\nmemory: true\n---\nHelp compare shopping choices. SHOPPER-CONTRACT\n";
+const SHOPPER_ON_MODEL: &str = "---\ndescription: Compares shopping choices\nmodel: mock/mock-model\naccess: full\n---\nHelp compare shopping choices. SHOPPER-CONTRACT\n";
 
 /// A host whose administration screen has adopted its files, serving `definitions`.
 async fn administered(definitions: &[(&str, &str)]) -> Host {
@@ -1012,7 +1012,6 @@ async fn the_owner_reads_a_persona_definition_from_its_file() {
             "agentic",
             "web",
             "shell",
-            "memory",
             "displays",
             "tasks",
             "reminders",
@@ -2086,174 +2085,6 @@ async fn who_can_call_follows_the_running_services() {
     host.personas.close().await;
 }
 
-impl Host {
-    async fn facts(&self, persona: &str, query: &str) -> Value {
-        let response = self
-            .read(&format!("/api/v1/personas/{persona}/memory{query}"))
-            .await;
-        assert_eq!(response.status(), StatusCode::OK);
-        json_body(response).await
-    }
-
-    /// The system text of a new conversation of `persona`'s first request.
-    async fn system_of_new(&self, persona: &str) -> String {
-        let id = self.create(persona).await;
-        request_parts(&self.turn(persona, &id, "Bonjour").await).0
-    }
-
-    async fn set_memory(&self, persona: &str, on: bool) -> Value {
-        let mut edit = edit_of(&self.definition_of(persona).await);
-        edit["memory"] = json!(on);
-        self.save(persona, &edit).await
-    }
-}
-
-// Given Budget and Shopper, and a fact the owner asks Budget to remember
-// When the owner turns Budget's memory off, then on, starts conversations, restarts, searches, turns it off
-//   and on, makes an unrelated edit, and removes the fact, through Shopper's route first
-// Then the fact reaches a new Budget conversation's request only while the memory is on, never
-//   Shopper's; it survives the restart; search finds it; off keeps it listed; an edit without
-//   the switch keeps it on; Shopper cannot remove it, Budget's removal takes it out of the next
-//   request; the bearer never reads the facts
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_owner_tells_a_persona_what_to_remember() {
-    const FACT: &str = "Le plafond des courses est de 412 euros par mois";
-    let host = Host::new().await;
-    assert_eq!(host.definition().await["memory"], true, "on as installed");
-    host.set_memory("budget", false).await;
-    assert_eq!(host.definition().await["memory"], false);
-    let added = host
-        .owner(
-            "POST",
-            "/api/v1/personas/budget/memory",
-            &json!({"text": FACT}),
-        )
-        .await;
-    assert_eq!(added.status(), StatusCode::CREATED);
-    let fact = json_body(added).await;
-    let id = fact["id"].as_str().unwrap().to_owned();
-    assert_eq!(fact["text"], FACT);
-    let listed = host.facts("budget", "").await;
-    assert_eq!(
-        (
-            listed["enabled"].as_bool(),
-            listed["facts"].as_array().unwrap().len()
-        ),
-        (Some(false), 1)
-    );
-    assert!(
-        host.facts("shopper", "").await["facts"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
-    let bearer = format!("Bearer {TOKEN}");
-    let refused = host
-        .send(
-            "GET",
-            "/api/v1/personas/budget/memory",
-            "",
-            &[("authorization", &bearer)],
-        )
-        .await;
-    assert_eq!(refused.status(), StatusCode::FORBIDDEN);
-    for bad in [json!({"text": "  "}), json!({"text": "x".repeat(1001)})] {
-        let response = host
-            .owner("POST", "/api/v1/personas/budget/memory", &bad)
-            .await;
-        assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
-    }
-    assert!(
-        !host.system_of_new("budget").await.contains("412"),
-        "memory is off"
-    );
-
-    let saved = host.set_memory("budget", true).await;
-    assert_eq!(saved["applied"]["next_message"], json!(["memory"]));
-    let text =
-        std::fs::read_to_string(definition_file(&host.dirs.personas_dir, Persona::Budget)).unwrap();
-    assert!(text.contains("memory: true"), "{text}");
-    let system = host.system_of_new("budget").await;
-    assert!(
-        system.contains("owner_memory") && system.contains("412 euros"),
-        "{system}"
-    );
-    assert!(!host.system_of_new("shopper").await.contains("412"));
-
-    let host = host.restart().await;
-    assert!(host.system_of_new("budget").await.contains("412 euros"));
-    assert_eq!(
-        host.facts("budget", "?q=COURSES").await["facts"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
-    assert!(
-        host.facts("budget", "?q=vacances").await["facts"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
-
-    host.set_memory("budget", false).await;
-    assert!(!host.system_of_new("budget").await.contains("412"));
-    assert_eq!(
-        host.facts("budget", "").await["facts"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
-    host.set_memory("budget", true).await;
-    let mut unrelated = edit_of(&host.definition().await);
-    unrelated["description"] = json!("Budget du foyer");
-    host.save("budget", &unrelated).await;
-    assert_eq!(host.definition().await["memory"], true);
-    assert!(host.system_of_new("budget").await.contains("412 euros"));
-
-    let wrong = host
-        .owner(
-            "DELETE",
-            &format!("/api/v1/personas/shopper/memory/{id}"),
-            &json!({}),
-        )
-        .await;
-    assert_eq!(wrong.status(), StatusCode::NOT_FOUND);
-    assert_eq!(
-        host.facts("budget", "").await["facts"]
-            .as_array()
-            .unwrap()
-            .len(),
-        1
-    );
-    let removed = host
-        .owner(
-            "DELETE",
-            &format!("/api/v1/personas/budget/memory/{id}"),
-            &json!({}),
-        )
-        .await;
-    assert_eq!(removed.status(), StatusCode::OK);
-    assert_eq!(json_body(removed).await["removed"], true);
-    assert!(
-        host.facts("budget", "").await["facts"]
-            .as_array()
-            .unwrap()
-            .is_empty()
-    );
-    assert!(!host.system_of_new("budget").await.contains("412"));
-    let again = host
-        .owner(
-            "DELETE",
-            &format!("/api/v1/personas/budget/memory/{id}"),
-            &json!({}),
-        )
-        .await;
-    assert_eq!(again.status(), StatusCode::NOT_FOUND);
-    host.personas.close().await;
-}
-
 // Given Budget's definition file with other header fields and a body
 // When the owner reads it, turns automatic tasks on and off, and a bearer tries to change it
 // Then the view carries the switch (off) and its note; the save reports the field applied to
@@ -2280,7 +2111,6 @@ async fn the_owner_switches_automatic_tasks_on_and_off() {
             && note.contains("asked for an automatic start"),
         "{note}"
     );
-    assert_eq!(view["memory"], true, "{view}");
     assert_eq!(view["pending_restart"], json!([]));
 
     let mut edit = edit_of(&view);
@@ -2305,7 +2135,6 @@ async fn the_owner_switches_automatic_tasks_on_and_off() {
     let saved = host.save("budget", &edit).await;
     assert_eq!(saved["auto_tasks"], true, "{saved}");
     assert_eq!(saved["auto_tasks_note"], note);
-    assert_eq!(saved["memory"], true, "{saved}");
     assert_eq!(saved["pending_restart"], json!([]));
     assert_eq!(
         saved["applied"],
@@ -2314,12 +2143,11 @@ async fn the_owner_switches_automatic_tasks_on_and_off() {
     );
     let on = String::from_utf8(baseline.clone())
         .unwrap()
-        .replace("memory: true\n---", "memory: true\nauto_tasks: true\n---");
+        .replace("\n---\n", "\nauto_tasks: true\n---\n");
     assert_ne!(on.as_bytes(), baseline.as_slice());
     assert_eq!(std::fs::read(&file).unwrap(), on.as_bytes());
     let reread = host.definition().await;
     assert_eq!(reread["auto_tasks"], true, "{reread}");
-    assert_eq!(reread["memory"], true, "{reread}");
     assert_eq!(reread["pending_restart"], json!([]));
 
     let mut off = edit_of(&reread);
@@ -2491,7 +2319,7 @@ async fn a_definition_file_with_an_invalid_automatic_task_limit_is_unreadable() 
         "auto_tasks_per_hour: 101\n",
         "auto_tasks_concurrent: \"2\"\n",
     ] {
-        let text = BUDGET_AUTO.replace("memory: true\n", &format!("memory: true\n{line}"));
+        let text = BUDGET_AUTO.replace("\n---\n", &format!("\n{line}---\n"));
         std::fs::write(&file, &text).unwrap();
         let response = host.read(BUDGET).await;
         assert_eq!(response.status(), StatusCode::CONFLICT, "{line}");
@@ -2523,10 +2351,10 @@ fn granted_names(view: &Value) -> Vec<String> {
 
 // Given an owner-authored bibliothecaire.md (`librarian` itself is a name WithNav maps to its
 //   vigie agent, refused by the creation seam below) beside the four built-in definitions
-// When the host starts, the owner reads and edits it, talks to it, gives it a task and a fact,
+// When the host starts, the owner reads and edits it, talks to it, gives it a task,
 //   the Coordinator lists the personas, and the host restarts
 // Then the librarian is served with its own isolated service: listed, editable, offered exactly
-//   its grants (no Coordinator tool), with its own conversations, memory and tasks, read by the
+//   its grants (no Coordinator tool), with its own conversations and tasks, read by the
 //   Coordinator's introspection; Budget is untouched; everything survives the restart
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_owner_authored_persona_runs_beside_the_built_in_ones() {
@@ -2613,31 +2441,12 @@ async fn an_owner_authored_persona_runs_beside_the_built_in_ones() {
         .await;
     assert_eq!(unknown.status(), StatusCode::UNPROCESSABLE_ENTITY);
 
-    let fact = host
-        .owner(
-            "POST",
-            "/api/v1/personas/bibliothecaire/memory",
-            &json!({"text": "Les romans vont sur l'étagère 7"}),
-        )
-        .await;
-    assert_eq!(fact.status(), StatusCode::CREATED);
     let mut edit = edit_of(&view);
-    edit["memory"] = json!(true);
     edit["role"] = json!("You are the librarian, edited. LIBRARIAN-EDITED");
     host.save("bibliothecaire", &edit).await;
     let id2 = host.create("bibliothecaire").await;
     let (system, _, _) = request_parts(&host.turn_all("bibliothecaire", &id2, "Bonjour").await[0]);
-    assert!(
-        system.contains("LIBRARIAN-EDITED") && system.contains("étagère 7"),
-        "{system}"
-    );
-    assert!(
-        !host.facts("budget", "").await["facts"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|f| f["text"].as_str().unwrap().contains("7"))
-    );
+    assert!(system.contains("LIBRARIAN-EDITED"), "{system}");
 
     let mut coordinator = edit_of(&host.definition_of("coordinator").await);
     set_group(&mut coordinator, "introspection", true, &[]);
@@ -2677,7 +2486,7 @@ async fn an_owner_authored_persona_runs_beside_the_built_in_ones() {
     );
     let id3 = host.create("bibliothecaire").await;
     let (system, _, _) = request_parts(&host.turn_all("bibliothecaire", &id3, "Bonjour").await[0]);
-    assert!(system.contains("étagère 7"));
+    assert!(system.contains("LIBRARIAN-EDITED"));
     assert!(dirs_have_history(&host.dirs, "bibliothecaire"));
     host.personas.close().await;
 }
@@ -2687,7 +2496,7 @@ fn dirs_have_history(dirs: &AssistantDirs, id: &str) -> bool {
 }
 
 // Given the Coordinator granted introspection, its persona-authoring skill, a declared search
-//   server, and Budget with memory on and a granted task tool
+//   server, and Budget with a granted task tool
 // When the Coordinator loads the skill and drafts a new persona and a change to Budget, and the
 //   owner saves each draft through the definition route, then the Budget draft again, then the
 //   new persona's draft again, and the host restarts
@@ -2704,7 +2513,6 @@ async fn the_coordinator_drafts_personas_and_only_the_owner_saves_them() {
     set_group(&mut coordinator, "introspection", true, &[]);
     host.save("coordinator", &coordinator).await;
     let mut budget = edit_of(&host.definition().await);
-    budget["memory"] = json!(true);
     set_group(&mut budget, "tasks", false, &["tasks_read"]);
     host.save("budget", &budget).await;
     let budget_file = definition_file(&host.dirs.personas_dir, Persona::Budget);
@@ -2764,10 +2572,6 @@ async fn the_coordinator_drafts_personas_and_only_the_owner_saves_them() {
     assert_eq!(draft["base_revision"], host.definition().await["revision"]);
     let body = draft["save"]["body"].clone();
     assert!(
-        body.get("memory").is_none(),
-        "an unrequested setting stays as it is: {body}"
-    );
-    assert!(
         body["role"]
             .as_str()
             .unwrap()
@@ -2815,12 +2619,9 @@ async fn the_coordinator_drafts_personas_and_only_the_owner_saves_them() {
     assert_eq!(refused.status(), StatusCode::FORBIDDEN);
     let saved = host.save("budget", &body).await;
     assert_eq!(saved["description"], "Household budget");
-    assert_eq!(saved["memory"], true);
     let text = std::fs::read_to_string(&budget_file).unwrap();
     assert!(
-        text.contains("memory: true")
-            && text.contains("\"tasks_read\": true")
-            && !text.contains("\"write\": true"),
+        text.contains("\"tasks_read\": true") && !text.contains("\"write\": true"),
         "{text}"
     );
     let stale = host.owner("PUT", BUDGET, &body).await;
@@ -3238,8 +3039,8 @@ async fn an_agent_steps_command_never_sees_the_hosts_environment() {
     host.personas.close().await;
 }
 
-/// Shopper as installed, but on the second model and with its memory on.
-const SHOPPER_OTHER: &str = "---\ndescription: Compares shopping choices\nmodel: mock/other-model\nmemory: true\nmcp:\n  - server: searxng\n    tool: searxng_web_search\ntools:\n  read: true\n  grep: true\n  glob: true\n  write: true\n  edit: true\n  bash: true\n  task_create: true\n---\nHelp compare shopping choices using available information. SHOPPER-CONTRACT\n";
+/// Shopper as installed, but on the second model.
+const SHOPPER_OTHER: &str = "---\ndescription: Compares shopping choices\nmodel: mock/other-model\nmcp:\n  - server: searxng\n    tool: searxng_web_search\ntools:\n  read: true\n  grep: true\n  glob: true\n  write: true\n  edit: true\n  bash: true\n  task_create: true\n---\nHelp compare shopping choices using available information. SHOPPER-CONTRACT\n";
 
 impl Host {
     /// Grants the Coordinator `persona_delegate` from Personas.
@@ -3278,21 +3079,20 @@ fn of_model<'a>(requests: &'a [Value], model: &str) -> Vec<&'a Value> {
     requests.iter().filter(|r| r["model"] == model).collect()
 }
 
-// Given the search server, Shopper on the second model with its memory on, a fact for it, its
+// Given the search server, Shopper on the second model, its
 //   search, bash and task_create granted, an owner-authored bibliothecaire, a task the owner had
 //   assigned to Shopper, the Coordinator granted persona_delegate, and an Instinct layer that
 //   finds every call requested and read-only
 // When the owner asks the Coordinator to delegate a web comparison to Shopper, then a shell
 //   command and a task creation to Shopper, then a summary to bibliothecaire
 // Then Shopper's turn runs in its own new conversation, in its own folder, on its own model,
-//   role and memory, with its own tools (no delegation of its own), calls the granted search,
+//   role, with its own tools (no delegation of its own), calls the granted search,
 //   and its answer comes back as the Coordinator's tool result with the task's id; the task is
 //   the Coordinator's, assigned to Shopper, done, with the conversation and the search as its
 //   evidence; the shell runs and the task creation is refused in the delegated turn; the owner's
 //   earlier task is untouched; bibliothecaire is delegated to the same way
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_coordinator_delegates_a_web_comparison_to_shopper() {
-    const FACT: &str = "Le budget chaises est de 90 euros";
     let mcp = support::mcp_server().await;
     let judge = support::Judge {
         requested: 1.0,
@@ -3309,14 +3109,6 @@ async fn the_coordinator_delegates_a_web_comparison_to_shopper() {
         true,
     )
     .await;
-    let added = host
-        .owner(
-            "POST",
-            "/api/v1/personas/shopper/memory",
-            &json!({"text": FACT}),
-        )
-        .await;
-    assert_eq!(added.status(), StatusCode::CREATED);
     let earlier = host
         .engine
         .create_owner_task(
@@ -3348,10 +3140,7 @@ async fn the_coordinator_delegates_a_web_comparison_to_shopper() {
     let shopper = of_model(&requests, "other-model");
     assert!(!shopper.is_empty(), "Shopper's turn ran on its own model");
     let (system, tools, _) = request_parts(shopper[0]);
-    assert!(
-        system.contains("SHOPPER-CONTRACT") && system.contains(FACT),
-        "{system}"
-    );
+    assert!(system.contains("SHOPPER-CONTRACT"), "{system}");
     assert!(
         tools.contains(&support::SEARCH_WIRE.to_owned()),
         "{tools:?}"
@@ -4403,164 +4192,6 @@ async fn an_mcp_header_reads_a_named_secret_from_the_store() {
         let body = String::from_utf8_lossy(&request.body);
         assert!(!body.contains(SECRET_VALUE));
     }
-    host.personas.close().await;
-}
-
-/// The result of `persona`'s `memory_remember` call of `text` in conversation `id`, and the
-/// first request of the turn.
-async fn remember(host: &Host, persona: &str, id: &str, text: &str) -> (Value, Value) {
-    let call = format!("call memory_remember {}", json!({ "text": text }));
-    let requests = host.turn_all(persona, id, &call).await;
-    let result = tool_json(requests.last().unwrap());
-    (result, requests[0].clone())
-}
-
-/// The persona-written facts of `persona`'s memory, as `(id, text)`.
-async fn persona_facts(host: &Host, persona: &str) -> Vec<(String, String)> {
-    host.facts(persona, "").await["facts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|f| f["source"] == "persona")
-        .map(|f| {
-            (
-                f["id"].as_str().unwrap().to_owned(),
-                f["text"].as_str().unwrap().to_owned(),
-            )
-        })
-        .collect()
-}
-
-// Given Budget and Shopper as installed and a scripted model
-// When Budget is asked to remember a fact before the grant; granted with its memory off; with
-//   its memory on, twice the same fact; the owner adds a fact of their own; Shopper and a new
-//   Budget conversation start; the host restarts; the owner removes the fact and Budget is asked
-//   again; the memory is turned off in a running conversation; and a scheduled mission asks
-//   Budget to remember
-// Then nothing is written before the grant nor with the memory off; with it on, one fact is
-//   written, marked as the persona's beside the owner's own, and asking again returns the same
-//   id; Budget's next conversations read it, Shopper's never; it survives the restart; once
-//   removed it can be remembered anew; turned off it is refused at the call; and the unattended
-//   turn writes nothing
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_persona_remembers_what_the_owner_asks_in_its_conversation() {
-    const FACT: &str = "Le loyer est payé le 5 du mois";
-    let model = support::scripted_model().await;
-    let host = Host::with_provider(model, None).await;
-    let id = host.create("budget").await;
-    let (result, request) = remember(&host, "budget", &id, FACT).await;
-    assert!(!support::offered(&request).contains(&"memory_remember".to_owned()));
-    assert_eq!(result["status"], "error", "{result}");
-    assert!(persona_facts(&host, "budget").await.is_empty());
-
-    let mut edit = edit_of(&host.definition().await);
-    set_group(&mut edit, "memory", false, &["memory_remember"]);
-    edit["memory"] = json!(false);
-    host.save("budget", &edit).await;
-    let id = host.create("budget").await;
-    let (result, request) = remember(&host, "budget", &id, FACT).await;
-    assert!(support::offered(&request).contains(&"memory_remember".to_owned()));
-    assert_eq!(result["error"]["code"], "memory_off", "{result}");
-    assert!(persona_facts(&host, "budget").await.is_empty());
-
-    host.set_memory("budget", true).await;
-    let id = host.create("budget").await;
-    let (first, _) = remember(&host, "budget", &id, FACT).await;
-    assert_eq!(first["created"], true, "{first}");
-    let (again, _) = remember(&host, "budget", &id, &format!("  {FACT} ")).await;
-    assert_eq!(
-        (again["created"].as_bool(), &again["id"]),
-        (Some(false), &first["id"])
-    );
-    let added = host
-        .owner(
-            "POST",
-            "/api/v1/personas/budget/memory",
-            &json!({"text": "Compte joint à la banque B"}),
-        )
-        .await;
-    assert_eq!(added.status(), StatusCode::CREATED);
-    let listed = host.facts("budget", "").await;
-    let sources: Vec<(&str, &str)> = listed["facts"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|f| (f["text"].as_str().unwrap(), f["source"].as_str().unwrap()))
-        .collect();
-    assert_eq!(
-        sources,
-        [("Compte joint à la banque B", "owner"), (FACT, "persona")],
-        "{listed}"
-    );
-    assert!(
-        !listed.to_string().contains(&id),
-        "no conversation id is listed"
-    );
-    assert!(host.system_of_new("budget").await.contains(FACT));
-    let shopper = host.create("shopper").await;
-    let (shopper_result, shopper_request) = remember(&host, "shopper", &shopper, FACT).await;
-    assert!(!request_parts(&shopper_request).0.contains(FACT));
-    assert!(!support::offered(&shopper_request).contains(&"memory_remember".to_owned()));
-    assert_eq!(shopper_result["status"], "error");
-    assert!(persona_facts(&host, "shopper").await.is_empty());
-
-    let host = host.restart().await;
-    assert_eq!(
-        persona_facts(&host, "budget").await,
-        [(first["id"].as_str().unwrap().to_owned(), FACT.to_owned())]
-    );
-    assert!(host.system_of_new("budget").await.contains(FACT));
-    let removed = host
-        .owner(
-            "DELETE",
-            &format!(
-                "/api/v1/personas/budget/memory/{}",
-                first["id"].as_str().unwrap()
-            ),
-            &json!({}),
-        )
-        .await;
-    assert!(removed.status().is_success(), "{}", removed.status());
-    assert!(!host.system_of_new("budget").await.contains(FACT));
-    let id = host.create("budget").await;
-    let (anew, _) = remember(&host, "budget", &id, FACT).await;
-    assert_eq!(anew["created"], true);
-    assert_ne!(anew["id"], first["id"]);
-
-    host.set_memory("budget", false).await;
-    let (off, _) = remember(&host, "budget", &id, "Autre fait").await;
-    assert_eq!(off["error"]["code"], "memory_off", "{off}");
-    host.set_memory("budget", true).await;
-
-    let goal = format!(
-        "call memory_remember {}",
-        json!({"text": "Fait non surveillé"})
-    );
-    let (status, _) = host
-        .schedule(&json!({"persona": "budget", "goal": goal, "in_minutes": 1}))
-        .await;
-    assert_eq!(status, StatusCode::CREATED);
-    host.clock.advance(Duration::from_secs(60));
-    for turn in host.personas.fire_due_missions(&host.engine).await {
-        turn.await.unwrap();
-    }
-    let texts: Vec<String> = persona_facts(&host, "budget")
-        .await
-        .into_iter()
-        .map(|(_, text)| text)
-        .collect();
-    assert_eq!(texts, [FACT], "an unattended turn remembers nothing");
-    let refused = support::model_requests(&host.provider)
-        .await
-        .iter()
-        .flat_map(|r| r["messages"].as_array().unwrap().clone())
-        .filter(|m| m["role"] == "tool")
-        .any(|m| {
-            m["content"]
-                .to_string()
-                .contains("only in the owner's own conversations")
-        });
-    assert!(refused);
     host.personas.close().await;
 }
 
@@ -8935,17 +8566,16 @@ async fn one_shot_requests(provider: &MockServer) -> Vec<Value> {
         .collect()
 }
 
-// Given Shopper on its own model with its memory on and a fact for it, its search tool granted,
+// Given Shopper on its own model, its search tool granted,
 //   and an owner conversation with Shopper holding a marker
 // When a one-shot turn asks Shopper about a lamp, then about a chair, and the owner then talks to
 //   Shopper again
 // Then each turn answers from its own data on Shopper's model and contract, with the goal; its
-//   request offers no tool, carries neither the fact nor the owner's conversation, and states the
+//   request offers no tool, carries nothing of the owner's conversation, and states the
 //   data apart from the owner's words; no conversation is added and no tool is called; the
-//   owner's conversation still has its tools and its memory
+//   owner's conversation still has its tools
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_one_shot_turn_answers_as_the_persona_with_no_tool_memory_or_history() {
-    const FACT: &str = "Le budget chaises est de 90 euros";
+async fn a_one_shot_turn_answers_as_the_persona_with_no_tool_or_history() {
     let mcp = support::mcp_server().await;
     let host = Host::build(
         one_shot_model().await,
@@ -8954,14 +8584,6 @@ async fn a_one_shot_turn_answers_as_the_persona_with_no_tool_memory_or_history()
         false,
     )
     .await;
-    let added = host
-        .owner(
-            "POST",
-            "/api/v1/personas/shopper/memory",
-            &json!({"text": FACT}),
-        )
-        .await;
-    assert_eq!(added.status(), StatusCode::CREATED);
     let id = host.create("shopper").await;
     host.turn("shopper", &id, "MARKER-OWNER-CHAT").await;
     let conversations = host.conversation_count("shopper").await;
@@ -8993,10 +8615,7 @@ async fn a_one_shot_turn_answers_as_the_persona_with_no_tool_memory_or_history()
         );
         assert_eq!(request["max_tokens"], 50);
         let text = request.to_string();
-        assert!(
-            !text.contains(FACT) && !text.contains("MARKER-OWNER-CHAT"),
-            "{text}"
-        );
+        assert!(!text.contains("MARKER-OWNER-CHAT"), "{text}");
         let user: Vec<&Value> = request["messages"]
             .as_array()
             .unwrap()
@@ -9013,8 +8632,7 @@ async fn a_one_shot_turn_answers_as_the_persona_with_no_tool_memory_or_history()
     assert_eq!(host.conversation_count("shopper").await, conversations);
     assert!(support::calls(&mcp).await.is_empty());
     let after = host.turn("shopper", &id, "MARKER-OWNER-CHAT again").await;
-    let (system, tools, _) = request_parts(&after);
-    assert!(system.contains(FACT), "{system}");
+    let (_, tools, _) = request_parts(&after);
     assert!(
         tools.contains(&support::SEARCH_WIRE.to_owned()),
         "{tools:?}"
@@ -9099,16 +8717,15 @@ fn shopper_agent_workflow() -> Value {
     })
 }
 
-// Given Shopper on its own model with its memory on and a fact, its search granted, an owner
+// Given Shopper on its own model, its search granted, an owner
 //   conversation holding a marker, and Shopper's agent workflow proposed and approved
 // When the owner sends two notes whose texts make the model answer differently
 // Then each run asks Shopper once on its own model and contract, with the note's text alone as
-//   data, no tool, no fact and no owner chat; the answers pick different branches and outputs;
+//   data, no tool and no owner chat; the answers pick different branches and outputs;
 //   no conversation is added, no tool is called, and the owner's conversation keeps its tools
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_approved_agent_step_asks_the_persona_once_per_note() {
     use assistant_engine::{NoteSubmitted, Proposal};
-    const FACT: &str = "Le budget chaises est de 90 euros";
     let mcp = support::mcp_server().await;
     let host = Host::build(
         one_shot_model().await,
@@ -9117,14 +8734,6 @@ async fn an_approved_agent_step_asks_the_persona_once_per_note() {
         false,
     )
     .await;
-    let added = host
-        .owner(
-            "POST",
-            "/api/v1/personas/shopper/memory",
-            &json!({"text": FACT}),
-        )
-        .await;
-    assert_eq!(added.status(), StatusCode::CREATED);
     let id = host.create("shopper").await;
     host.turn("shopper", &id, "MARKER-OWNER-CHAT").await;
     let conversations = host.conversation_count("shopper").await;
@@ -9187,10 +8796,7 @@ async fn an_approved_agent_step_asks_the_persona_once_per_note() {
         assert!(tools.is_empty(), "{tools:?}");
         assert_eq!(request["max_tokens"], 64);
         let text = request.to_string();
-        assert!(
-            !text.contains(FACT) && !text.contains("MARKER-OWNER-CHAT"),
-            "{text}"
-        );
+        assert!(!text.contains("MARKER-OWNER-CHAT"), "{text}");
         assert!(
             !text.contains("O-1") && !text.contains("O-2"),
             "the reference is not projected"
@@ -9214,8 +8820,7 @@ async fn an_approved_agent_step_asks_the_persona_once_per_note() {
     assert_eq!(host.conversation_count("shopper").await, conversations);
     assert!(support::calls(&mcp).await.is_empty());
     let after = host.turn("shopper", &id, "MARKER-OWNER-CHAT again").await;
-    let (system, tools, _) = request_parts(&after);
-    assert!(system.contains(FACT), "{system}");
+    let (_, tools, _) = request_parts(&after);
     assert!(
         tools.contains(&support::SEARCH_WIRE.to_owned()),
         "{tools:?}"

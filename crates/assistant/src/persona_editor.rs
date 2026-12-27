@@ -58,9 +58,6 @@ call. It also runs without him in delegated work and tasks, each command judged 
 then by the Decision model; without that model only his rules let one run. Bosco's own \
 credentials are not passed to it. The python skill comes with bash for a persona also granted \
 skill (in Agentic).";
-const MEMORY_NOTE: &str = "memory_remember lets the persona write down a fact the owner asks it \
-to remember in the owner's conversation, for its next conversations, only while its memory is \
-on. Its facts show as written by the persona; the owner removes them in Memory.";
 const AUTO_TASKS_NOTE: &str = "When on, the persona works by itself on the ordinary tasks \
 assigned to it that the owner or the Coordinator created, and on a workflow's task only when the \
 workflow's approved definition asked for an automatic start; each task runs one unattended model \
@@ -74,7 +71,7 @@ schedules nothing. missions_read lists the owner's missions and their last task.
 owner's save schedules a mission, and each firing then runs a model turn.";
 const DELEGATION_NOTE: &str = "persona_delegate hands one goal to another persona from the \
 owner's conversations with the Coordinator: that persona's turn runs now, as itself (its model, \
-tools, memory and folder), and its answer comes back. The owner is not in that conversation: it \
+tools and folder), and its answer comes back. The owner is not in that conversation: it \
 gets no engine write and no question to the owner. Its shell and fetch run without him, each call \
 judged by his rules then by the Decision model; a call that would need his approval is refused \
 with its reason, and it tries another way or reports blocked. Each delegation is a task on the board.";
@@ -137,9 +134,6 @@ pub struct DefinitionView {
     pub mcp: McpView,
     /// Fields a hand edit of the file holds that the running host does not apply yet.
     pub pending_restart: Vec<&'static str>,
-    /// Whether new conversations read the persona's remembered facts
-    /// (`/api/v1/personas/{persona}/memory`); off keeps them.
-    pub memory: bool,
     /// Whether the persona runs the ordinary tasks assigned to it that the owner or the
     /// Coordinator created; off by default.
     pub auto_tasks: bool,
@@ -303,9 +297,6 @@ pub struct DefinitionEdit {
     /// The outside agents the persona may entrust work to; absent keeps them as they are.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agents: Option<Vec<String>>,
-    /// Turns the persona's memory on or off; absent keeps it as it is.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub memory: Option<bool>,
     /// Turns automatic tasks on or off; absent keeps it as it is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_tasks: Option<bool>,
@@ -485,7 +476,6 @@ impl DefinitionView {
                 })
                 .collect(),
             agents: None,
-            memory: None,
             auto_tasks: None,
             auto_tasks_concurrent: None,
             auto_tasks_per_hour: None,
@@ -514,7 +504,6 @@ pub fn blank_edit(description: &str, role: &str) -> DefinitionEdit {
             .collect(),
         mcp: Vec::new(),
         agents: None,
-        memory: None,
         auto_tasks: None,
         auto_tasks_concurrent: None,
         auto_tasks_per_hour: None,
@@ -561,7 +550,7 @@ impl HostCore {
 }
 
 /// The fields of an edit, in the order they are reported.
-const FIELDS: [&str; 14] = [
+const FIELDS: [&str; 13] = [
     "name",
     "description",
     "role",
@@ -571,7 +560,6 @@ const FIELDS: [&str; 14] = [
     "mcp",
     "agents",
     "root",
-    "memory",
     "auto_tasks",
     "auto_tasks_concurrent",
     "auto_tasks_per_hour",
@@ -1084,7 +1072,7 @@ impl PersonaEditor {
 
     /// Writes a new persona `id` from `edit` (revision [`NEW`]), checked as an edit is, once:
     /// never over a file that exists, even one that appeared meanwhile. It runs at once, with its
-    /// own service, conversations and memory; a persona that cannot be started is not kept.
+    /// own service and conversations; a persona that cannot be started is not kept.
     ///
     /// # Errors
     /// An invalid edit, an id that is taken ([`EditError::Exists`]), or a failed write.
@@ -1278,14 +1266,6 @@ impl PersonaEditor {
             };
             line(&mut header, "root", root);
         }
-        // Off is written where it is not the default, or the next reading would turn it on again.
-        match edit.memory.unwrap_or(before.memory) {
-            true => header.push_str("memory: true\n"),
-            false if crate::personas::memory_by_default(persona) => {
-                header.push_str("memory: false\n");
-            }
-            false => {}
-        }
         if edit.only_model.unwrap_or(before.only_model) {
             header.push_str("only_model: true\n");
         }
@@ -1363,7 +1343,6 @@ impl PersonaEditor {
             tools: group_views(persona, definition),
             mcp: self.mcp_view(persona, definition, offers),
             pending_restart,
-            memory: definition.memory,
             agents: definition.agents.clone(),
             declared_agents: if persona.is_coordinator() {
                 crate::acp_agents::Agents::read(&self.core.dirs.config_dir)
@@ -1498,7 +1477,6 @@ fn group_views(persona: &Persona, definition: &Definition) -> Vec<GroupView> {
                     "delegation" => Some(DELEGATION_NOTE),
                     "missions" => Some(MISSIONS_NOTE),
                     "workflow_notes" => Some(WORKFLOW_NOTES_NOTE),
-                    "memory" => Some(MEMORY_NOTE),
                     _ => None,
                 },
             }
@@ -1715,7 +1693,6 @@ fn differs(field: &str, a: &Definition, b: &Definition) -> bool {
         "mcp" => a.mcp != b.mcp || a.mcp_servers != b.mcp_servers,
         "agents" => a.agents != b.agents,
         "root" => a.root != b.root,
-        "memory" => a.memory != b.memory,
         "only_model" => a.only_model != b.only_model,
         "auto_tasks" => a.auto_tasks != b.auto_tasks,
         "auto_tasks_concurrent" => a.auto_tasks_concurrent != b.auto_tasks_concurrent,

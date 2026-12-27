@@ -274,14 +274,6 @@ pub(super) fn object_only() -> Vec<Case> {
             json!([null, true]),
         )
         .within(256 * 1024),
-        case(
-            "POST",
-            "/api/v1/demo/invoices",
-            json!({"reference": "r", "supplier": "s", "amount_cents": 1,
-                    "issued_on": "2026-01-01"}),
-            json!(["r", "s", 1, "2026-01-01"]),
-        )
-        .within(1024),
     ]
 }
 
@@ -413,7 +405,6 @@ async fn each_stale_write_says_which_setting_moved() {
         ("/api/v1/admin/timezone", bosco),
         ("/api/v1/admin/backups", bosco),
         ("/api/v1/admin/public-access", bosco),
-        ("/api/v1/admin/memory", bosco),
         (
             "/api/v1/admin/conversations",
             ("config.json is at revision ", "; read it again"),
@@ -433,13 +424,7 @@ async fn each_stale_write_says_which_setting_moved() {
             ),
         ),
     ];
-    let memory = case(
-        "PUT",
-        "/api/v1/admin/memory",
-        json!({"revision": "r", "learn": false, "read": false}),
-        Value::Null,
-    );
-    let writes: Vec<Case> = object_only().into_iter().chain([memory]).collect();
+    let writes: Vec<Case> = object_only().into_iter().collect();
     for (path, (starts, ends)) in said {
         let write = writes
             .iter()

@@ -12,7 +12,7 @@ import { Callout, More, Observed, Pill } from "../ui"
 import { CardAbilities } from "./card-abilities"
 import { cardDefinitions, parseDefinition, type CardReading, type Definition } from "./definition"
 import { answeredWords, ChooseList, chosenWords, listOf } from "./cards-choose"
-import { EngineError, activatable, agentAsks, agentToolActsOutside, agentToolWords, askSteps, callableContract, decisions, clockAt, cronSchedule, ownerDoneBinding, answerCard, getCard, extensionOf, mcpCalls, mcpRight, rightsCheck, seenSteps, sourceCard, sourceRightsCheck, subscribesToInvoices, taskWaits, transformAsks, reasonOf, type AgentAsk, type CardChange, type CardChoice, type EngineCard, type McpCall, type TransformAsk } from "./api"
+import { EngineError, activatable, agentAsks, agentToolActsOutside, agentToolWords, askSteps, callableContract, decisions, clockAt, cronSchedule, ownerDoneBinding, answerCard, getCard, extensionOf, mcpCalls, mcpRight, rightsCheck, seenSteps, sourceCard, sourceRightsCheck, taskWaits, transformAsks, reasonOf, type AgentAsk, type CardChange, type CardChoice, type EngineCard, type McpCall, type TransformAsk } from "./api"
 import { CallableRequest } from "./workflow-callable"
 import { PersonaMark } from "./workflow-canvas"
 import { loopLimits } from "./loop-words"
@@ -826,9 +826,7 @@ export async function answerAndDescribe(card: EngineCard, choice: CardChoice, on
       return { text: at ? `${name} est activé : il tournera une fois, à ${at}.`
         : cron ? `${name} est activé : il tournera à chaque occurrence de « ${cron.expression} » (${cron.timezone}).`
         : done ? `${name} est activé : il tournera une fois, quand vous terminerez la tâche ${done.task_id} (révision ${done.revision}).` : webhook
-        ? `${name} est activé : il tournera à chaque événement admis de la source webhook.` : subscribesToInvoices(definition)
-        ? `${name} est activé : il tournera à chaque facture d’exemple envoyée depuis Workflows.`
-        : callableContract(definition) !== undefined
+        ? `${name} est activé : il tournera à chaque événement admis de la source webhook.` : callableContract(definition) !== undefined
         ? `${name} est activé : contrat d’outil enregistré, les personas autorisés le reçoivent comme outil dès leur prochaine conversation ; aucune exécution automatique pour l’instant.`
         : `${name} est activé, aucune exécution automatique pour l’instant.`, bad: false, workflow: card.change.target_id }
     }

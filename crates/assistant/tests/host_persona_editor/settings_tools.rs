@@ -69,8 +69,7 @@ async fn the_coordinator_reads_the_six_settings_documents_and_nothing_else() {
             "timezone",
             "conversations",
             "retention",
-            "backups",
-            "memory"
+            "backups"
         ]
     );
     let start = setting(&read, "settings", "quiet_start");
@@ -78,7 +77,6 @@ async fn the_coordinator_reads_the_six_settings_documents_and_nothing_else() {
     assert_eq!(start["name"], "Début des heures calmes");
     assert_eq!(start["bounds"], "HH:MM");
     assert_eq!(setting(&read, "backups", "keep")["value"], 7);
-    assert_eq!(setting(&read, "memory", "learn")["shown"], "Activé");
     assert_eq!(read["documents"][0]["applies"], "tout de suite");
     assert!(read["documents"][0]["restart"].is_null());
     let page = json_body(
@@ -302,30 +300,6 @@ async fn a_shorter_retention_is_said_as_a_rule_and_waits_with_the_clock() {
     assert_eq!(out["draft"]["warnings"], json!([rule]), "{out}");
 }
 
-// Given learning on
-// When the Coordinator drafts turning it off
-// Then the sheet says that what was already said and not yet kept is dropped too
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn turning_learning_off_says_what_waits_is_dropped() {
-    let (host, id) = coordinator().await;
-    let (requests, _) = call(
-        &host,
-        &id,
-        "settings_draft",
-        json!({"document": "memory", "changes": {"learn": false}}),
-    )
-    .await;
-    let out = tool_json(requests.last().unwrap());
-    assert_eq!(
-        out["draft"]["warnings"],
-        json!([
-            "Ce que vous avez déjà dit et qui n’est pas encore retenu ne le sera pas.",
-            "Ce que vous direz pendant que c’est éteint ne sera jamais relu, même si vous rallumez."
-        ]),
-        "{out}"
-    );
-}
-
 const FIRST: &str = "Ces réglages ont un problème à corriger d’abord : ouvrez ";
 
 // Given a configuration whose review is a word the harness refuses, so it reads as off
@@ -368,13 +342,13 @@ async fn a_broken_file_is_told_without_its_content_or_path() {
     let (host, id) = coordinator().await;
     std::fs::write(
         host.dirs.config_dir.join("bosco.json"),
-        r#"{"timezone": "Nulle/Part", "backups": {"at": "HIDDEN-WORD"}, "memory": {"HIDDEN-WORD": 1}, "auto_tasks": {"total": "HIDDEN-WORD"}}"#,
+        r#"{"timezone": "Nulle/Part", "backups": {"at": "HIDDEN-WORD"}, "auto_tasks": {"total": "HIDDEN-WORD"}}"#,
     )
     .unwrap();
     let home = host.dirs.config_dir.to_string_lossy().into_owned();
     let (requests, result) = call(&host, &id, "settings_read", json!({})).await;
     let read = tool_json(requests.last().unwrap());
-    for index in [0, 1, 4, 5] {
+    for index in [0, 1, 4] {
         let document = &read["documents"][index];
         assert!(
             document["problem"]
@@ -456,7 +430,7 @@ async fn neither_settings_tool_asks_a_question_before_the_sheet() {
         "call settings_read {}".to_owned(),
         format!(
             "call settings_draft {}",
-            json!({"document": "memory", "changes": {"learn": false}})
+            json!({"document": "backups", "changes": {"keep": 2}})
         ),
     ] {
         let service = host.personas.service(Persona::Coordinator).unwrap().clone();

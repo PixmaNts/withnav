@@ -132,21 +132,9 @@ impl Data {
                  CREATE TABLE IF NOT EXISTS _bosco_model_call(
                    name TEXT NOT NULL, day TEXT NOT NULL, calls INTEGER NOT NULL,
                    PRIMARY KEY(name, day));
-                 CREATE TABLE IF NOT EXISTS _bosco_install(id TEXT NOT NULL);
                  CREATE TABLE IF NOT EXISTS _bosco_collected(
                    n INTEGER PRIMARY KEY, name TEXT NOT NULL, seen TEXT NOT NULL, at TEXT NOT NULL);",
             )?;
-            // Asked first: an insert that adds nothing still waits for the writer's lock.
-            if db.query_row("SELECT count(*) FROM _bosco_install", [], |row| {
-                row.get::<_, i64>(0)
-            })? == 0
-            {
-                db.execute(
-                    "INSERT INTO _bosco_install SELECT lower(hex(randomblob(16)))
-                     WHERE NOT EXISTS(SELECT 1 FROM _bosco_install)",
-                    [],
-                )?;
-            }
             Ok(Self {
                 db,
                 begun: false,
@@ -497,17 +485,6 @@ impl Data {
             .collect()
     }
 
-    /// Which installation of the extension this file belongs to: a removal and a new install make
-    /// another, a change of version keeps it.
-    pub(super) fn install(&mut self) -> Result<String, String> {
-        let words =
-            |error: rusqlite::Error| format!("the extension's data cannot be read: {error}");
-        self.guarded(None).map_err(words)?;
-        self.db
-            .query_row("SELECT id FROM _bosco_install", [], |row| row.get(0))
-            .map_err(words)
-    }
-
     /// Counts one request to a model before it leaves, on the day `day`; `false` once `most` were
     /// made that day. A day keeps its count: a clock set back finds it again.
     pub(super) fn count_call(&mut self, name: &str, day: &str, most: u32) -> Result<bool, String> {
@@ -568,12 +545,7 @@ impl Data {
         db.execute("ATTACH ?1 AS present", [present.to_string_lossy()])
             .map_err(words)?;
         let mut all = String::from("BEGIN;");
-        for table in [
-            "_bosco_call",
-            "_bosco_meeting",
-            "_bosco_model_call",
-            "_bosco_install",
-        ] {
+        for table in ["_bosco_call", "_bosco_meeting", "_bosco_model_call"] {
             all.push_str(&format!(
                 "DELETE FROM main.{table}; INSERT INTO main.{table} SELECT * FROM present.{table};"
             ));

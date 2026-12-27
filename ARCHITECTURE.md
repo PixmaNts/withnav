@@ -1073,8 +1073,8 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
 - A page of the owner's own beside Bosco's screens (an extension's, or another kind later) is an entry
   of `useOwnPages` (`crates/assistant/web/src/engine/pages.tsx`), the one list the bar of applications
   reads. That bar (`web/src/apps/`: `model.ts` arranges, `client.ts` talks to the host) is kept by the host
-  in `data/apps.json` and `data/apps-seen.json` (`crates/assistant/src/apps.rs`); its badges are
-  `extensions/news.rs`. The icons and colours are closed sets (`assistant-core` `extension/look.rs`,
+  in `data/apps.json` and `data/apps-seen.json` (`crates/assistant/src/apps.rs`); what a view shows
+  and its badges are `extensions/shown.rs`, which alone says when a view is read again. The icons and colours are closed sets (`assistant-core` `extension/look.rs`,
   drawn by `web/src/apps/looks.tsx`).
 
 - What the engine erases: `store/retention.rs`, the detail of finished runs only. A table that

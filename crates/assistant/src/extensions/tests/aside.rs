@@ -274,7 +274,6 @@ async fn nothing_of_the_past_waits_to_be_told() {
     let mut present = Data::existing(&home.extensions.data("garden")).unwrap();
     present.ran("morning", "2026-12-24T07:30:00", None).unwrap();
     assert!(present.count_call("morning", "2026-12-24", 2).unwrap());
-    let install = present.install().unwrap();
     drop(present);
     let card = restore_card(&home, &aside).await;
     assert!(said(&home, &card).contains("ne sera pas publiée"));
@@ -285,7 +284,6 @@ async fn nothing_of_the_past_waits_to_be_told() {
     assert_eq!(last.as_deref(), Some("2026-12-24T07:30:00"));
     assert!(data.count_call("morning", "2026-12-24", 2).unwrap());
     assert!(!data.count_call("morning", "2026-12-24", 2).unwrap());
-    assert_eq!(data.install().unwrap(), install);
 }
 
 // Given a return prepared, and a new version of the program approved before its card is made

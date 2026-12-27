@@ -99,6 +99,20 @@ async fn a_badge_is_read_once_for_all_devices_and_waits_after_a_failure() {
     assert_eq!(site.asked(), 3);
 }
 
+// Given a view with a rhythm whose site does not answer
+// When the owner opens it, then opens it again
+// Then it is read again at once, unlike by the bar
+#[tokio::test]
+async fn an_opening_tries_again_at_once_after_a_failure() {
+    let (site, origin) = site().await;
+    let home = Home::new();
+    home.approve(watching(&origin, "")).await;
+    site.down.store(true, Ordering::SeqCst);
+    assert!(home.page().await.error.is_some());
+    home.page().await;
+    assert_eq!(site.asked(), 2);
+}
+
 // Given keys he has seen of an extension's page
 // When the extension is removed, its data erased or set aside, at once or after a stop
 // Then nothing of it is seen any more
@@ -112,7 +126,7 @@ async fn a_removed_extension_leaves_nothing_seen() {
             let opened = AppsSeen {
                 page: page.to_owned(),
                 keys: vec!["a".to_owned()],
-                install: String::new(),
+                version: 1,
             };
             crate::apps::mark_seen(data, &opened, Default::default).unwrap();
         }
@@ -126,17 +140,17 @@ async fn a_removed_extension_leaves_nothing_seen() {
 
 // Given a device that showed a page before its extension was removed
 // When it says what it saw, late, after the removal or after another installation
-// Then nothing is written: only the installation that is there is believed
+// Then nothing is written: only the version in service is believed
 #[tokio::test]
 async fn keys_seen_before_a_removal_never_come_back() {
     let home = Home::new();
     home.approve(garden()).await;
-    let shown = |install: Option<String>| AppsSeen {
+    let shown = |version: u64| AppsSeen {
         page: "garden/page".to_owned(),
         keys: vec!["a".to_owned()],
-        install: install.unwrap(),
+        version,
     };
-    let late = shown(home.page().await.install);
+    let late = shown(home.page().await.version);
     let seen = || crate::apps::seen(&home.dirs.data_dir).len();
     assert!(home.extensions.seen(&late, Default::default).await.unwrap());
     assert_eq!(seen(), 1);
@@ -148,7 +162,7 @@ async fn keys_seen_before_a_removal_never_come_back() {
     home.approve(garden()).await;
     assert!(home.extensions.seen(&late, Default::default).await.unwrap());
     assert_eq!(seen(), 0);
-    let now = shown(home.page().await.install);
+    let now = shown(home.page().await.version);
     assert!(home.extensions.seen(&now, Default::default).await.unwrap());
     assert_eq!(seen(), 1);
 }

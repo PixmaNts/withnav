@@ -22,7 +22,6 @@ mod folder;
 mod given;
 mod handover;
 mod meetings;
-mod news;
 mod page;
 mod press;
 mod proposal;
@@ -30,6 +29,7 @@ mod reach;
 mod reads;
 mod real;
 mod sending;
+mod shown;
 mod story;
 mod tools;
 mod total;
@@ -482,78 +482,6 @@ impl Extensions {
             })
             .collect()
     }
-
-    /// One view as it is now. A view with a rhythm is read again when it is older than that, when
-    /// the data changed or when he asks; the last good one stays, dated, when a reading fails.
-    pub async fn view(
-        self: &Arc<Self>,
-        id: &str,
-        name: &str,
-        with: &Map<String, Value>,
-        again: bool,
-    ) -> Result<ViewShown, String> {
-        let file = Arc::new(self.reading(id).await);
-        let version = self.serving(id)?;
-        let view = version
-            .manifest
-            .view(name)
-            .ok_or_else(|| format!("elle n’a pas de vue « {name} »"))?;
-        let args = arguments(&view.input, with).map_err(|faults| faults.join(" ; "))?;
-        let data = Data::existing(&self.data(id))?;
-        let (stamp, by_workflows) = (
-            json!([version.version, data.calls()]),
-            data.written_by_workflows(),
-        );
-        drop(data);
-        let key = format!("{name} {args}");
-        let path = self.dir(id).join("shown.json");
-        let had = shown_before(&path)[&key].clone();
-        let read_at = self.engine.current_time_ms() / 1000;
-        let age = read_at - had["read"].as_i64().unwrap_or_default();
-        let fresh = view.every.is_some_and(|every| (0..every).contains(&age))
-            && had["stamp"] == stamp
-            && had["error"].is_null();
-        let entry = if fresh && !again {
-            had
-        } else {
-            let call = Call::new(&version, name, args, self.now(), None);
-            let data = self.data(id);
-            let world = Real::new(self, &call, &data, false).await;
-            let done = self.run(call, data, world, Arc::clone(&file)).await;
-            let shown = done.result.and_then(|mut value| {
-                let page = check::page_data(&mut value, Some(view))?;
-                let value = self.pictures(value, &version.manifest.reach.fetch);
-                Ok((
-                    check::shown(&value, &version.manifest)?,
-                    check::news(&value)?,
-                    page,
-                ))
-            });
-            // Once it named something new, the bar reads it again for its badge.
-            let named = had["news"] == true;
-            let entry = match shown {
-                Ok((display, new, page)) => {
-                    let news = named || new.is_some();
-                    json!({"display": display, "data": page, "new": new, "news": news, "at": self.now(), "read": read_at, "stamp": stamp, "workflows": by_workflows, "error": null})
-                }
-                Err(why) => {
-                    json!({"display": had["display"], "data": had["data"], "new": had["new"], "news": named, "at": had["at"], "read": read_at, "stamp": stamp, "workflows": by_workflows, "error": why})
-                }
-            };
-            keep_shown(&path, &key, &entry);
-            entry
-        };
-        let install = Data::existing(&self.data(id))?.install()?;
-        Ok(ViewShown {
-            install: Some(install),
-            version: u64::try_from(version.version).unwrap_or_default(),
-            display: serde_json::from_value(entry["display"].clone()).unwrap_or_default(),
-            at: entry["at"].as_str().map(str::to_owned),
-            error: entry["error"].as_str().map(str::to_owned),
-            new: serde_json::from_value(entry["new"].clone()).unwrap_or_default(),
-            data: serde_json::from_value(entry["data"].clone()).unwrap_or_default(),
-        })
-    }
 }
 
 /// Where every extension's data is.
@@ -599,33 +527,6 @@ fn copies_in(dir: &Path) -> Vec<String> {
         .collect();
     names.sort();
     names
-}
-
-fn shown_before(path: &Path) -> Value {
-    fs::read(path)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_else(|| json!({}))
-}
-
-/// Keeps the last display of a view. Losing one costs a reading, so a failure is only logged.
-fn keep_shown(path: &Path, key: &str, entry: &Value) {
-    static ONE: Mutex<()> = Mutex::new(());
-    let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
-    let mut all = shown_before(path);
-    if let Some(many) = all.as_object_mut().filter(|all| all.len() > 60) {
-        // Which views name something new is not forgotten with the displays.
-        many.retain(|_, entry| entry["news"] == true);
-        if many.len() > 60 {
-            many.clear();
-        }
-    }
-    all[key] = entry.clone();
-    let staged = path.with_extension("new");
-    let kept = fs::write(&staged, all.to_string()).and_then(|()| fs::rename(&staged, path));
-    if let Err(error) = kept {
-        tracing::warn!(%error, "the display of an extension was not kept");
-    }
 }
 
 #[cfg(test)]

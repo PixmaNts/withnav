@@ -317,7 +317,9 @@ async fn judged_client(guarded: &Guarded, url: &Url) -> Result<Client, Box<ToolR
     let port = url.port_or_known_default().unwrap_or(80);
     // The URL already spells an address its canonical way, an IPv6 one between brackets.
     let host = url.host_str().unwrap_or_default();
+    let stand_in = destination::stood_in(host);
     let addresses = match host.trim_matches(['[', ']']).parse::<IpAddr>() {
+        _ if stand_in.is_some() => stand_in.into_iter().collect(),
         Ok(address) => vec![SocketAddr::new(address, port)],
         Err(_) => (guarded.lookup)(host.to_owned(), port)
             .await
@@ -330,6 +332,7 @@ async fn judged_client(guarded: &Guarded, url: &Url) -> Result<Client, Box<ToolR
         )));
     }
     if !names_host
+        && stand_in.is_none()
         && !addresses
             .iter()
             .all(|address| destination::is_public(address.ip()))
@@ -395,7 +398,9 @@ async fn fetch(
                 format!("redirect to {} refused: {message}", shown(target.as_str())),
             );
         }
-        if !same_origin(&start, &target) {
+        if !same_origin(&start, &target)
+            && !guarded.is_some_and(|guarded| guarded.guard.follows(&target))
+        {
             return ToolResult::ok(format!(
                 "Redirected (HTTP {}) to another origin: {}\nNothing was fetched from it; call fetch again with that URL if you want it.",
                 status.as_u16(),

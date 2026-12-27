@@ -16,14 +16,16 @@
 //! A native tool is one of the closed list a workflow step may name, all of which only read. It is
 //! called without a session: the persona's definition and grants must hold it now, its host gate
 //! judges the call, a file outside the persona's folder is refused since the owner is not there to
-//! allow it, and the harness decides it as it does every call made outside a conversation
+//! allow it, a `fetch` of a site the approved definition writes needs no written rule, and the harness decides it as it does every call made outside a conversation
 //! ([`withnav_harness::session::Service::may_call_alone`]). Its answer is always text.
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
-use assistant_core::definitions::{rights::NATIVE_SERVER, validator::STEP_NATIVE_TOOLS};
+use assistant_core::definitions::rights::{NATIVE_SERVER, on_sites};
+use assistant_core::definitions::validator::STEP_NATIVE_TOOLS;
 use assistant_core::extension::WORKFLOW_SERVER;
 
 use crate::extensions::Refused;
@@ -231,15 +233,33 @@ struct FetchRules {
     core: Arc<HostCore>,
     persona: Persona,
     requester: String,
-    /// `Written` for a tool step or a display, whose persona must still hold `fetch`; `Listed`
-    /// for an agent step, whose approved version is the grant.
-    consent: Consent,
+    /// The sites the approved definition shows, for a tool step or a display, whose persona
+    /// must still hold `fetch`; `None` for an agent step, whose approved version is the grant
+    /// of any public address.
+    sites: Option<BTreeSet<String>>,
+}
+
+impl FetchRules {
+    /// What the approval already consents to for `url`.
+    fn consent(&self, url: &str) -> Consent {
+        match &self.sites {
+            None => Consent::Listed,
+            Some(sites) if url.parse().is_ok_and(|url| on_sites(sites, &url)) => Consent::Listed,
+            Some(_) => Consent::Written,
+        }
+    }
 }
 
 impl FetchGuard for FetchRules {
+    fn follows(&self, target: &reqwest::Url) -> bool {
+        self.sites
+            .as_ref()
+            .is_some_and(|sites| on_sites(sites, target))
+    }
+
     fn check<'a>(&'a self, url: &'a str) -> futures_util::future::BoxFuture<'a, FetchVerdict> {
         Box::pin(async move {
-            if self.consent == Consent::Written
+            if self.sites.is_some()
                 && native_holder(&self.core, self.persona.id(), "fetch").is_none()
             {
                 return FetchVerdict::Refused("the persona does not hold fetch now".into());
@@ -251,7 +271,7 @@ impl FetchGuard for FetchRules {
                 &self.persona,
                 &self.requester,
                 call,
-                self.consent,
+                self.consent(url),
             )
             .await
             {
@@ -284,7 +304,7 @@ pub(crate) fn agent_step_fetch(
         core: Arc::clone(core),
         persona: persona.clone(),
         requester: requester.to_owned(),
-        consent: Consent::Listed,
+        sites: None,
     })))
 }
 
@@ -648,7 +668,7 @@ async fn prepare_native<'a>(
             core: Arc::clone(core),
             persona,
             requester: request.requester.clone(),
-            consent: Consent::Written,
+            sites: Some(request.sites.clone()),
         })))
     } else {
         let decided = (request.name.as_str(), &call.args, call.target.as_deref());

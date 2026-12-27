@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use assistant_core::n0::{schema, value};
 use serde_json::{Map, Value};
+use std::collections::BTreeSet;
 
 use super::actuator::{Actuator, ActuatorFuture, EffectOutcome};
 use crate::Permit;
@@ -29,6 +30,9 @@ pub struct ToolRequest {
     /// what each value it gives means and what it keeps of the answer.
     pub step: Option<Value>,
     pub arguments: Map<String, Value>,
+    /// For a `fetch`, the sites the accepted definition writes in plain: its approval lets
+    /// them be read.
+    pub sites: BTreeSet<String>,
     /// How long the call may take; the host gives up after it.
     pub timeout: Duration,
 }

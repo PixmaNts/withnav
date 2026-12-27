@@ -8528,8 +8528,64 @@ async fn a_workflow_fetches_only_what_a_written_rule_allows() {
     host.personas.close().await;
 }
 
-/// A host whose Budget holds `fetch`, under one written rule on `pattern`.
-async fn fetching_host(pattern: &str) -> Host {
+// Given Budget holding `fetch`, no written rule, and a workflow reading a page on a site its
+//   definition writes, the path coming from its note
+// When it is proposed, accepted and run, the page then redirects to the site's `www.` and to
+//   another site, and a workflow whose whole address comes from its note asks for that one
+// Then the proposal shows the site as a right, the page is read and the next step writes it; the
+//   `www.` is followed; the other site is never asked for
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_accepted_workflow_reads_the_sites_it_showed() {
+    use withnav_harness::tools::fetch::destination::stand_in;
+    let pages = MockServer::start().await;
+    let port = pages.address().port();
+    for host in ["prix.test", "www.prix.test", "autre.test"] {
+        stand_in(host, *pages.address());
+    }
+    for (path, to) in [("/vieux", "www.prix.test"), ("/parti", "autre.test")] {
+        Mock::given(wiremock::matchers::path(path))
+            .respond_with(
+                ResponseTemplate::new(302)
+                    .insert_header("location", format!("http://{to}:{port}/prix")),
+            )
+            .mount(&pages)
+            .await;
+    }
+    Mock::given(wiremock::matchers::path("/prix"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw("12 euros", "text/plain"))
+        .mount(&pages)
+        .await;
+    let host = host_holding_fetch().await;
+    let mut workflow = native_workflow("prix", "fetch", "url");
+    workflow["steps"][0]["tool"]["arguments"]["url"] =
+        json!(format!("'http://prix.test:{port}/' + event.payload.text"));
+    let shown = host.proposed(&workflow).await;
+    let added = shown["definition"]["rights_delta"]["added"].clone();
+    assert_eq!(
+        added,
+        json!(["native:fetch", format!("net:http://prix.test:{port}")])
+    );
+    assert_eq!(host.accept(&shown).await.status(), StatusCode::NO_CONTENT);
+
+    assert_eq!(host.note("prix", "prix").await, Ok("12 euros".into()));
+    assert_eq!(host.note("prix", "vieux").await, Ok("12 euros".into()));
+    assert_eq!(host.note("prix", "parti").await.unwrap_err().1, "sent/read");
+    let asked = async || pages.received_requests().await.unwrap().len();
+    assert_eq!(asked().await, 4, "the other site was not followed");
+
+    let computed = native_workflow("ailleurs", "fetch", "url");
+    assert_eq!(host.activate(&computed).await, Vec::<String>::new());
+    assert_eq!(
+        host.note("ailleurs", &format!("http://autre.test:{port}/prix"))
+            .await,
+        Err(("revoked".into(), "refused/read".into()))
+    );
+    assert_eq!(asked().await, 4);
+    host.personas.close().await;
+}
+
+/// A host whose Budget holds `fetch`, with no written rule.
+async fn host_holding_fetch() -> Host {
     let model = support::scripted_model().await;
     let base = model.uri();
     let personas = [Persona::Coordinator, Persona::Budget];
@@ -8539,7 +8595,12 @@ async fn fetching_host(pattern: &str) -> Host {
         .unwrap()
         .replace("  edit: true\n", "  edit: true\n  fetch: true\n");
     std::fs::write(&definition, granted).unwrap();
-    let host = host.restart(&personas).await;
+    host.restart(&personas).await
+}
+
+/// [`host_holding_fetch`] under one written rule on `pattern`.
+async fn fetching_host(pattern: &str) -> Host {
+    let host = host_holding_fetch().await;
     host.allow_fetch(pattern);
     host
 }

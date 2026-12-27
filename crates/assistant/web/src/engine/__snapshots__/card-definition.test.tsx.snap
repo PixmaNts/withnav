@@ -1903,7 +1903,7 @@ exports[`a change card, for every kind of definition > step native text 1`] = `
   "[rightsAdded=true]",
   "Ajoute : l’outil natif fetch",
   "Ce qu’il peut faire",
-  "- Lit des pages web, aux seules adresses qu’une règle écrite autorise.",
+  "- Lit des pages web, sur les seuls sites écrits dans sa définition.",
   "- Tourne au plus 2 exécutions par jour.",
   "[runCap=true]",
   "Autres workflows affectés : aucun",

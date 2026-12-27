@@ -252,6 +252,7 @@ fn native(persona: &Persona, call: &ReadCall) -> ToolRequest {
         name: call.tool.clone(),
         arguments: call.args.as_object().cloned().unwrap_or_default(),
         requester: REQUESTER.to_owned(),
+        sites: Default::default(),
         timeout: TIMEOUT,
     }
 }

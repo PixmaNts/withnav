@@ -14,10 +14,11 @@ use crate::store::effects::{
     DispatchRefusal, NEEDS_RULE, TEXT_TRUNCATED, ToolDispatch, ToolSettlement, ToolTarget,
 };
 use crate::store::runs::FinishOutcome;
-use assistant_core::definitions::rights::NATIVE_SERVER;
+use assistant_core::definitions::rights::{self, NATIVE_SERVER};
 use assistant_core::execution::EffectClass;
 use assistant_core::extension::WORKFLOW_SERVER;
 use serde_json::{Map, Value, json};
+use std::collections::BTreeSet;
 
 /// What a tool call needs besides the step: its `tool` object, where the run goes after it
 /// (node and iteration) and when the claim expires.
@@ -26,6 +27,8 @@ struct ToolCall<'a> {
     next_node: String,
     next_iteration: i64,
     expires_at: i64,
+    /// The sites the run's definition writes for its `fetch` steps.
+    sites: BTreeSet<String>,
 }
 
 /// The most a step's stored result takes, serialised.
@@ -122,6 +125,7 @@ pub(super) async fn tool_step<'d>(
         next_node: next.unwrap_or(END_NODE).to_owned(),
         next_iteration,
         expires_at,
+        sites: rights::fetched_sites(steps).into_iter().flatten().collect(),
     };
     call_tool(step, call).await
 }
@@ -246,6 +250,7 @@ async fn call_tool<'d>(
         name: name.to_owned(),
         step: extension.then(|| call.tool.clone()),
         arguments,
+        sites: call.sites,
         timeout,
     };
     let started = clock.monotonic_now();

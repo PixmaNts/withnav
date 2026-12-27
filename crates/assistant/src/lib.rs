@@ -71,6 +71,7 @@ pub mod public_access;
 pub mod restart;
 pub mod restore;
 pub mod restored;
+mod secret_requests;
 pub mod secrets;
 pub mod service;
 pub mod settings;

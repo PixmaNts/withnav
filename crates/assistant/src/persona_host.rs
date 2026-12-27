@@ -1422,6 +1422,7 @@ impl SessionHooks for PersonaHooks {
                 }
             }
         }
+        crate::secret_requests::install(actor);
         // Only a registry that already holds bash (granted, not read-only) gets it, under the
         // same name.
         if actor.registry.get("bash").is_some() {
@@ -2230,7 +2231,7 @@ mod tests {
         std::fs::create_dir_all(checkout.join(".git")).unwrap();
         let ops = crate::personas::definition_file(&dirs.personas_dir, Persona::Ops);
         for text in [
-            "---\ntools:\n  request_secret: true\n---\nPlan.".to_owned(),
+            "---\ntools:\n  session_attach: true\n---\nPlan.".to_owned(),
             format!("---\nroot: {}\n---\nPlan.", checkout.join("ops").display()),
         ] {
             std::fs::create_dir_all(&dirs.personas_dir).unwrap();

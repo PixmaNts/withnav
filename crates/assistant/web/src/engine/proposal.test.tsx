@@ -224,6 +224,59 @@ describe("a proposed MCP server", () => {
   })
 })
 
+describe("a secret a persona asks for", () => {
+  function asking(...more: [string, object][]): SessionView {
+    let seq = 0
+    const event = (kind: string, payload: object) => ({ kind, seq: ++seq, payload, schema_version: 1, event_id: `e${seq}`, session_id: "c1", actor_id: "agent:main", occurred_at: "2026-12-23T10:00:00Z" }) as unknown as Envelope
+    return [event("message.received", { source: "user:http", content: "la météo", message_id: "m" }), event("turn.start", { turn_id: "t" }),
+      event("agent.yield", { turn_id: "t", question_call_id: "s1", kind: "secret", question: "secret", details: { name: "WEATHER_KEY", label: "Clé météo", reason: "lire les prévisions" } }),
+      ...more.map(([kind, payload]) => event(kind, payload))].reduce(reduce, emptyView())
+  }
+  let sent: unknown[]
+  let status: number
+  beforeEach(() => {
+    sent = []
+    status = 200
+    const page = globalThis.fetch
+    vi.stubGlobal("fetch", async (path: string, init: RequestInit = {}) => {
+      if (path === "/api/v1/admin/secrets") return new Response(JSON.stringify({ items: [{ name: "weather_key" }] }), { status: 200 })
+      if (path !== "/api/v1/personas/coordinator/conversations/c1/questions/s1") return page(path, init)
+      sent.push(JSON.parse(String(init.body)))
+      return new Response(JSON.stringify(status === 200 ? { accepted: true } : { code: "secret_not_saved" }), { status })
+    })
+  })
+
+  it("stands in the thread with its own field, which sends the value to the vault", async () => {
+    render(<Thread view={asking()} />)
+    const card = within(await screen.findByRole("article", { name: "Secret demandé : Clé météo" }))
+    const shadow = screen.getByTestId("host").shadowRoot!
+    await waitFor(() => expect(shadow.querySelector("slot")?.name).toBe("drawn-s1"))
+    expect(shadow.querySelector(".secret-card")).toBeNull()
+    await waitFor(() => expect(card.getByText(/existe déjà/)).toBeTruthy())
+    const field = card.getByLabelText("Valeur du secret « weather_key »") as HTMLInputElement
+    expect(field.type).toBe("password")
+    status = 409
+    fireEvent.change(field, { target: { value: "typed-value" } })
+    fireEvent.click(card.getByRole("button", { name: "Enregistrer dans le coffre" }))
+    await waitFor(() => expect(card.getByText(/le coffre est ouvert/)).toBeTruthy())
+    expect(field.value).toBe("typed-value")
+    status = 200
+    fireEvent.click(card.getByRole("button", { name: "Enregistrer dans le coffre" }))
+    await waitFor(() => expect(field.value).toBe(""))
+    fireEvent.click(card.getByRole("button", { name: "Ignorer" }))
+    await waitFor(() => expect(sent).toEqual([{ kind: "secret", value: "typed-value" }, { kind: "secret", value: "typed-value" }, { kind: "ignore" }]))
+  })
+
+  it("says what became of it, with no field left", async () => {
+    const stored = asking(["message.received", { source: "user:http", content: "stored", message_id: "n", secret: { request_id: "s1", name: "WEATHER_KEY", outcome: "stored" } }])
+    render(<Thread view={stored} />)
+    const card = within(await screen.findByRole("article", { name: "Secret demandé : Clé météo" }))
+    expect(card.getByRole("status").textContent?.replace(/\u00a0/g, " ")).toBe("Enregistré sous « weather_key ».")
+    expect(card.queryByRole("button")).toBeNull()
+    expect(card.queryByLabelText(/Valeur du secret/)).toBeNull()
+  })
+})
+
 function conversation(metadata: object, status = "ok"): SessionView {
   let seq = 0
   const event = (kind: string, payload: object) => ({ kind, seq: ++seq, payload, schema_version: 1, event_id: `e${seq}`, session_id: "c1", actor_id: "agent:main", occurred_at: "2026-12-23T10:00:00Z" }) as unknown as Envelope

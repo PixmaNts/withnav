@@ -24,6 +24,8 @@ use withnav_harness::error::ToolError;
 use withnav_harness::permission::floor::{self, FloorContext};
 use withnav_harness::tools::{ToolResult, ToolStatus, path_key};
 
+use withnav_harness::tools::secret::REQUEST_SECRET_TOOL;
+
 use crate::personas::{FILE_TOOLS, OUTSIDE_TOOLS, Persona};
 
 /// Where a persona's grants are read: native tool names and MCP wire names
@@ -962,6 +964,12 @@ impl GrantGate {
         }
         if query.point == GatePoint::Offer {
             return GateVerdict::Run;
+        }
+        if query.point == GatePoint::Yield
+            && query.tool == REQUEST_SECRET_TOOL
+            && let Some(why) = crate::secret_requests::refusal(query.args)
+        {
+            return GateVerdict::Refuse(why);
         }
         if query.point == GatePoint::SaveRule && once_only(query.tool) {
             return GateVerdict::Refuse("it can be allowed once only, never as a rule".into());

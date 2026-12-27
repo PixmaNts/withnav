@@ -64,6 +64,8 @@ Ne collez jamais un mot de passe dans une conversation.
 
 La valeur n’est plus jamais affichée. Vous l’utilisez ensuite par son nom, sous la forme `{secret:nom}`, par exemple dans un serveur MCP. Les clés des modèles se règlent à part, dans « Fournisseurs ».
 
+**Quand un persona demande un secret.** La conversation affiche « Secret demandé », avec la raison et le nom sous lequel il sera rangé. Saisissez la valeur puis cliquez sur « Enregistrer dans le coffre », ou sur « Ignorer ». Le persona n’apprend que le nom. La demande ne se règle que sur la page de Bosco : Telegram dit seulement qu’elle y attend, et un message n’est jamais pris pour le secret. Le Coordinateur en a le droit d’origine ; pour un autre persona, cochez `request_secret` dans ses droits.
+
 ## Ajouter des outils avec un serveur MCP
 
 Un **serveur MCP** est un programme qui apporte des outils, comme une recherche web ou une messagerie. Il s’exécute avec votre compte : n’ajoutez que ceux auxquels vous faites confiance.

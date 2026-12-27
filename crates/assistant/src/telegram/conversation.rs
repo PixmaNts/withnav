@@ -92,6 +92,9 @@ fn asked_words(asked: &Asked) -> String {
             let gap = if options.is_empty() { "" } else { "\n" };
             format!("{question}{gap}{options}\n\nRépondez par un message.")
         }
+        Asked::Secret => {
+            "Une demande de secret vous attend dans l’interface web : ne l’envoyez pas ici.".into()
+        }
         Asked::Pause => "Le tour s’est arrêté avant la fin. Écrivez pour qu’il continue.".into(),
     }
 }

@@ -357,10 +357,7 @@ impl Change {
                 crate::web::secret_users(&host.engine, dir, name)
             })?,
         };
-        crate::secrets::set(dir, &name, value).map_err(|error| match error {
-            crate::secrets::SecretError::Locked(_) => "vault_locked".to_owned(),
-            other => other.to_string(),
-        })?;
+        crate::secrets::keep(dir, &name, value)?;
         self.secret = Some(name);
         Ok(self.sheet(host))
     }

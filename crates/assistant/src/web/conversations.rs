@@ -43,6 +43,7 @@ use super::{
 use crate::persona_editor::PersonaEditor;
 use crate::persona_host::{LiveRoster, OwnerText, PersonaHost};
 use crate::personas::Persona;
+use crate::secret_requests;
 
 /// The personas this host serves, each with its session service and the one workspace its
 /// conversations run in, and the editor of their definitions.
@@ -249,6 +250,8 @@ pub(super) fn session_problem(error: ServerError) -> Response {
             (StatusCode::CONFLICT, "permission_skip_refused")
         }
         ServerError::PermissionStale => (StatusCode::CONFLICT, "permission_stale"),
+        ServerError::SecretStale => (StatusCode::CONFLICT, "secret_stale"),
+        ServerError::SecretNotSaved => (StatusCode::CONFLICT, "secret_not_saved"),
         ServerError::SessionArchived { .. } => (StatusCode::FORBIDDEN, "session_archived"),
         ServerError::BudgetTopupLimit => (StatusCode::CONFLICT, "budget_topup_limit"),
         ServerError::NoContextWindow { .. } => {
@@ -945,7 +948,14 @@ pub(super) async fn select_model(
 enum Reply {
     Permission(AnswerPermissionRequest),
     Choice(ChoiceReply),
+    Secret(SecretReply),
     Ignore(NoFields),
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SecretReply {
+    value: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -989,6 +999,19 @@ pub(super) async fn answer_question(
             };
             let command = build_command(id, answer, DeliveryMode::NextTurn);
             json(chat.service.send(command).await)
+        }
+        Reply::Secret(SecretReply { value }) => {
+            let Some(config_dir) = state.config_dir.as_deref() else {
+                return Err(problem::internal().into());
+            };
+            chat.service.answering_handle(id).await?;
+            match secret_requests::answer(&chat.service, config_dir, id, &question, &value).await {
+                Ok(()) => {
+                    super::admin::secrets_in_service(&state).await;
+                    Json(serde_json::json!({ "accepted": true })).into_response()
+                }
+                Err(error) => session_problem(error),
+            }
         }
         Reply::Ignore(NoFields {}) => match chat.service.ignore_question(id, &question).await {
             Ok(()) => Json(serde_json::json!({ "accepted": true })).into_response(),

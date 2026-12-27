@@ -483,6 +483,37 @@ async fn a_question_is_shown_with_its_options_and_answered_by_writing() {
     host.personas.close().await;
 }
 
+// Given a persona that may ask for a secret, talked to from Telegram
+// When its turn asks for one, and the owner then writes in Telegram
+// Then Telegram only says the request waits in the web interface, and what was written there is
+//   not taken for the secret
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_secret_request_is_only_announced_on_telegram() {
+    let (bot, host) = opened().await;
+    let mut edit = edit_of(&host.definition_of("budget").await);
+    set_group(&mut edit, "agentic", false, &["request_secret"]);
+    host.save("budget", &edit).await;
+    let call = r#"call request_secret {"name": "BANK_KEY", "label": "Clé", "reason": "lire"}"#;
+    say(&bot, &host.channel(&bot), budget(10, call)).await;
+    assert_eq!(
+        bot.deliveries().await.pop().unwrap().2,
+        "Une demande de secret vous attend dans l’interface web : ne l’envoyez pas ici."
+    );
+    assert!(cards(&bot).await.is_empty());
+    say(
+        &bot,
+        &host.channel(&bot),
+        budget(11, "zz9-typed-on-telegram"),
+    )
+    .await;
+    let requests = support::model_requests(&host.provider).await;
+    let result = tool_result(requests.last().unwrap());
+    assert!(result.contains("no answer"), "{result}");
+    let secrets = assistant::secrets::list(&host.dirs.config_dir).unwrap();
+    assert!(secrets.iter().all(|s| s.name != "bank_key"));
+    host.personas.close().await;
+}
+
 /// The model calls `bash` with `command` for the next `times` requests that hold `said`,
 /// whatever Bosco hid from what it read.
 async fn model_runs(host: &Host, said: &str, command: &str, times: u64) {

@@ -488,6 +488,10 @@ other question waits). Each actor's `ToolContext.secrets` is the `SecretAccess` 
 each dispatched tool result (output and metadata), the model's response and streamed deltas, the
 request history, and `push_user`; `Service::send` redacts Captain text before `message.received`.
 A root's `session`-long secrets end with `close_session`. MCP servers are service-wide and get none.
+A host that keeps secrets itself answers with `Service::settle_secret_kept` instead: Bosco
+(`crates/assistant/src/secret_requests.rs`) stores the value in its vault under the asked name in
+lower case, gives the tool its own words, and takes the answer on the conversation's `questions`
+route only; Telegram says the request waits there.
 
 **Bypass.** `BypassState {enabled, seq}` is the actor's ephemeral setting, shared with `RuntimeStatus`;
 only `Control::Bypass` changes it, after the `session.bypass` event is durable (`commit_acked`), in the

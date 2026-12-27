@@ -6114,7 +6114,7 @@ async fn exact_name_admission_holds_after_the_tool_list_changes() {
 
 /// What the Coordinator's model is offered, in the registry's order: its skill, the five file
 /// tools, the engine tools, the display tools, the two settings tools and the eight extension tools.
-const COORDINATOR_OFFERED: [&str; 33] = [
+const COORDINATOR_OFFERED: [&str; 34] = [
     "acp_agent_propose",
     "cards_read",
     "display",
@@ -6136,6 +6136,7 @@ const COORDINATOR_OFFERED: [&str; 33] = [
     "persona_propose",
     "personas_list",
     "read",
+    "request_secret",
     "runs_read",
     "settings_propose",
     "settings_read",

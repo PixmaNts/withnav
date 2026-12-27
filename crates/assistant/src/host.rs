@@ -74,6 +74,8 @@ pub enum Asked {
         question: String,
         options: Vec<String>,
     },
+    /// A `request_secret`, answered on the web interface only.
+    Secret,
     /// The turn stopped on its step limit or the watchdog: a message goes on.
     Pause,
 }
@@ -84,6 +86,8 @@ impl Asked {
         let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
         if payload["question_call_id"].is_null() {
             Self::Pause
+        } else if payload["kind"] == "secret" {
+            Self::Secret
         } else {
             let options = payload["choices"]["options"].as_array();
             Self::Question {

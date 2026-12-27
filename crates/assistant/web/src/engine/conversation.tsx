@@ -29,7 +29,7 @@ import { DEFAULT_PERSONA, PersonaAvatar, colorOf, nameOf } from "./persona"
 import { setNames } from "./persona-names"
 import { modelHref } from "./admin/shared"
 import { taskHref } from "./task-words"
-import { Drawings, placed, proposedIn } from "./drawn"
+import { Drawings, placed, proposedIn, secretsIn } from "./drawn"
 import { useReminders } from "./reminders"
 import { NoticeCard, TimerLine } from "./reminder-views"
 import { turnFailureFr } from "./turn-failure"
@@ -317,7 +317,7 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
     search={<ConversationSearch query={query} onQuery={onQuery} selected={id} onOpen={docked ? openFound : undefined} onUnauthorized={onUnauthorized} />} searching={query.trim() !== ""} />
   const reminders = useReminders()
   const proposals = id ? (work?.proposals ?? []).filter((p) => p.conversation === id) : []
-  const waitingCount = waiting.length + proposals.length + linked.filter((l) => l.kind === "card" && l.now?.state === "pending").length
+  const waitingCount = waiting.length + secretsIn(chat.view).filter((s) => s.state === "waiting").length + proposals.length + linked.filter((l) => l.kind === "card" && l.now?.state === "pending").length
     + fromHere(reminders.notices, persona, id).length
   useEffect(() => { onWaitingChange?.(waitingCount) }, [waitingCount, onWaitingChange])
   useEffect(() => () => onWaitingChange?.(0), [onWaitingChange])

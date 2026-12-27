@@ -111,10 +111,7 @@ pub(crate) fn named_secret(value: &str) -> Option<&str> {
         .find_map(|scheme| value.strip_prefix(scheme))
         .unwrap_or(value);
     let name = reference.strip_prefix("{secret:")?.strip_suffix('}')?;
-    (crate::secrets::valid_name(name)
-        && crate::secrets::reserved(name).is_none()
-        && name != crate::telegram::TOKEN_SECRET)
-        .then_some(name)
+    crate::secrets::citable(name).then_some(name)
 }
 
 /// Whether `text` reads as a credential rather than a name: a known prefix, or a long run of

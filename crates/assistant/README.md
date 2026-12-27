@@ -717,6 +717,13 @@ same without writing anything, and the turn goes on. A card still waits after Bo
 answering it on the page resumes the conversation. If the file it would replace was changed in the meantime,
 allowing the card asks again instead of writing over the change. Search terms are sent to the configured adapter.
 
+## Secrets a persona asks for
+
+A persona granted `request_secret` (the Coordinator by default) asks for a secret on a field of its
+conversation on Bosco's page. The value goes to the vault under the asked name in lower case, and the
+model learns that name only, to cite it as `{secret:name}`. Telegram only says the request waits on
+the page; « Ignorer » or a written message ends it with nothing stored.
+
 ## Proposals
 
 What Bosco proposes is kept in `engine.db` and shown under the message that prepared it and in
@@ -970,7 +977,7 @@ the file and the field, for an unknown header key, a malformed header, an empty 
 whose name cannot name a persona (see above), an invalid MCP pair, a tool name the harness's sessions are never offered (a typo)
 or an engine tool outside `coordinator.md` (the editor's `intent` and `reveal` are such unknown
 names: the harness never offers them to a persona's sessions), a granted tool no persona may hold
-(`request_secret`, `project_group_add`, `project_group_remove`, `session_attach`,
+(`project_group_add`, `project_group_remove`, `session_attach`,
 `session_detach`), or a root that equals, contains or is
 inside Bosco's configuration, data or definitions folder, one of WithNav's, another
 persona's root, or whose written or resolved path lies under a folder holding a `.git` entry.

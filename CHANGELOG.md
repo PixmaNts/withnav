@@ -37,6 +37,8 @@ requests land in `develop`.
 - Bosco: a persona, a scheduled task, a settings change, an outside agent or an MCP server the
   Coordinator prepares is now a proposal, kept by Bosco. The token of a proposed server goes to the
   vault as soon as you type it, and is erased if you refuse the proposal.
+- Bosco: a persona can ask you for a secret (`request_secret`, the Coordinator by default): you type
+  it on Bosco's page, it goes to the vault and the model learns its name only.
   You accept, correct or refuse it under the message that prepared it or in Aujourd'hui, after a
   restart and from another device too; it is applied once.
 

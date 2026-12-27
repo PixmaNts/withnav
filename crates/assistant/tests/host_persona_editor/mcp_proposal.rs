@@ -109,22 +109,6 @@ fn warnings(view: &Value) -> String {
     view["warnings"].to_string()
 }
 
-/// Every file under `dir` that holds `needle`.
-fn holding(dir: &std::path::Path, needle: &str) -> Vec<std::path::PathBuf> {
-    let mut found = Vec::new();
-    for entry in std::fs::read_dir(dir).unwrap().flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            found.extend(holding(&path, needle));
-        } else if let Ok(bytes) = std::fs::read(&path)
-            && bytes.windows(needle.len()).any(|w| w == needle.as_bytes())
-        {
-            found.push(path);
-        }
-    }
-    found
-}
-
 // Given the Coordinator, whose definition grants it mcp_propose by default
 // When it proposes a server with a token header
 // Then it runs without asking a permission, the owner reads the address, the tools and who gets

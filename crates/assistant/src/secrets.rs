@@ -31,6 +31,21 @@ pub fn reserved(name: &str) -> Option<&'static str> {
     )
 }
 
+/// Whether a persona may name `name`, to ask for it or to send its value to a server: never
+/// the identity provider's secret or Telegram's token.
+pub(crate) fn citable(name: &str) -> bool {
+    valid_name(name) && reserved(name).is_none() && name != crate::telegram::TOKEN_SECRET
+}
+
+/// Stores a secret the owner typed where Bosco asked for it. The error is a code the page words,
+/// or a sentence.
+pub(crate) fn keep(config_dir: &Path, name: &str, value: &str) -> Result<(), String> {
+    set(config_dir, name, value).map_err(|error| match error {
+        SecretError::Locked(_) => "vault_locked".to_owned(),
+        other => other.to_string(),
+    })
+}
+
 /// Whether `value` is a secret value: 1 to 4096 bytes.
 pub fn valid_value(value: &str) -> bool {
     (1..=MAX_VALUE_BYTES).contains(&value.len())

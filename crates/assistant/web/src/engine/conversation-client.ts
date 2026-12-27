@@ -320,6 +320,15 @@ export const answerPersonaUpdate = (persona: string, answer: { revision: string;
 export const personaModels = (persona: string, onUnauthorized: () => void) =>
   request<{ models?: { name: string; gateway?: string; provider_group?: string; disabled_reason?: string }[] }>(onUnauthorized, "GET", `${personaPath(persona)}/models`).then((b) => b.models ?? [])
 
+/** Answers a conversation's request for a secret: the value, for Bosco's vault, or null for « Ignorer ». */
+export const answerSecret = (persona: string, conversation: string, question: string, value: string | null) =>
+  request(() => {}, "POST", `${personaPath(persona)}/conversations/${encodeURIComponent(conversation)}/questions/${encodeURIComponent(question)}`,
+    value === null ? { kind: "ignore" } : { kind: "secret", value })
+
+/** The names of the secrets in the vault. */
+export const secretNames = () =>
+  request<{ items?: { name: string }[] }>(() => {}, "GET", "/api/v1/admin/secrets").then((b) => (b.items ?? []).map((s) => s.name))
+
 // The host receives few uploads at once, for every page and persona together: this page sends one at a time, whichever
 // of its chats asks.
 let lastUpload: Promise<unknown> = Promise.resolve()

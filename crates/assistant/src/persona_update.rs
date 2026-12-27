@@ -68,6 +68,7 @@ pub(crate) struct Update {
 pub(crate) fn words(tool: &str) -> Option<&'static str> {
     Some(match tool {
         "skill" => "suivre ses guides",
+        "request_secret" => "vous demander un secret",
         "read" => "lire des fichiers",
         "grep" => "chercher un texte dans des fichiers",
         "glob" => "trouver des fichiers par leur nom",

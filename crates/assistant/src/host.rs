@@ -254,9 +254,9 @@ pub(crate) async fn answer_and_wait(
         .live
         .take()
         .ok_or_else(|| not_started(HostError::StreamEnded))?;
-    // Refused (stale, stopped, held): the session never took the answer, so the call did not
-    // run. Accepted, or already started by a parallel review: the call runs.
-    let answered = service
+    // Refused (stale, stopped): the session never took the answer, so the call did not run.
+    // Accepted, or already started by a parallel review: the call runs.
+    service
         .answer_permission_bound(
             id,
             waiting,
@@ -266,11 +266,6 @@ pub(crate) async fn answer_and_wait(
         )
         .await
         .map_err(not_started)?;
-    if answered == withnav_harness::session::AnswerOutcome::Held {
-        return Err(not_started(
-            withnav_harness::error::ServerError::PermissionStale,
-        ));
-    }
     wait_turn(live, timeout, false, Some((request, resolved))).await
 }
 

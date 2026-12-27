@@ -457,19 +457,6 @@ fn reached(path: &str, folder: &Path) -> Option<PathBuf> {
     floor::resolve_path(path, &cx)
 }
 
-/// Whether a stored secret stands where masking would not reach it: in a name, or in a value that
-/// is no text.
-fn secret_elsewhere(value: &Value, holds: &dyn Fn(&str) -> bool) -> bool {
-    match value {
-        Value::Object(map) => map
-            .iter()
-            .any(|(name, value)| holds(name) || secret_elsewhere(value, holds)),
-        Value::Array(items) => items.iter().any(|item| secret_elsewhere(item, holds)),
-        Value::Number(number) => holds(&number.to_string()),
-        _ => false,
-    }
-}
-
 /// The card of `ask`, stored secrets hidden. It approves only a call it holds whole and shows as
 /// it is, and offers Always only when it can say all that Always would allow.
 pub(super) fn permission_card(
@@ -518,10 +505,6 @@ pub(super) fn permission_card(
         if let Some(secrets) = &secrets {
             let asked = arguments.clone();
             secrets.redact_json(&mut arguments);
-            let holds = |text: &str| matches!(secrets.redact(text), std::borrow::Cow::Owned(_));
-            if secret_elsewhere(&asked, &holds) {
-                arguments = serde_json::json!({});
-            }
             masked.set(masked.get() || arguments != asked);
         }
         // The texts of a call, each in its own block; all else as typed JSON.
@@ -602,24 +585,4 @@ pub(super) fn permission_card(
         why.map(page_only),
         always,
     )
-}
-
-#[cfg(test)]
-mod tests {
-    use serde_json::json;
-
-    use super::*;
-
-    #[test]
-    fn a_secret_in_a_name_or_a_number_is_seen_where_masking_would_miss_it() {
-        let holds = |text: &str| text.contains("4711");
-        for hidden in [
-            json!({"key-4711": 1}),
-            json!({"a": [{"x4711": "y"}]}),
-            json!({"pin": 4711}),
-        ] {
-            assert!(secret_elsewhere(&hidden, &holds), "{hidden}");
-        }
-        assert!(!secret_elsewhere(&json!({"pin": "4711", "n": 12}), &holds));
-    }
 }

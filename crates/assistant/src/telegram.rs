@@ -1486,7 +1486,7 @@ pub(crate) mod tests {
         );
     }
 
-    pub(super) fn test_inner(state: PathBuf) -> Inner {
+    pub(in crate::telegram) fn test_inner(state: PathBuf) -> Inner {
         Inner {
             config: TelegramConfig {
                 enabled: true,

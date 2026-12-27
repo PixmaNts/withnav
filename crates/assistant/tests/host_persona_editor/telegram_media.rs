@@ -772,7 +772,7 @@ fn closing_before_the_turn(bot: &FakeBot, host: &Host) -> assistant::telegram::T
     }))
 }
 
-const NOT_STARTED: &str = "Not delivered: Bosco could not start the turn.";
+const NOT_STARTED: &str = "Pas reçu : Bosco n’a pas pu démarrer le tour.";
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_turn_that_does_not_start_leaves_the_new_conversation_it_opened() {

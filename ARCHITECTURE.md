@@ -971,8 +971,8 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   channel keeps no question of a conversation: a button names the request and the place names the
   conversation, which is resumed and decides. `telegram/card.rs` writes a permission request.
   Whether a card offers Always is the persona's gate's (`grants.rs::once_only`), for every client.
-  The cards of workflows and apps are `telegram/engine_cards.rs`; an outside agent's, whose work
-  waits in memory, `telegram/agent_cards.rs`.
+  The cards of workflows and apps are `telegram/engine_cards.rs`; an outside agent's are
+  `telegram/agent_cards.rs`, which keeps no copy of the question.
 
 - A setting of Bosco the owner edits from the page is read and written by the code that
   reads it at start, never by a second parser: `settings.rs` (`config/telegram.json`,

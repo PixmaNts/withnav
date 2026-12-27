@@ -327,9 +327,7 @@ impl Inner {
             self.say(
                 jobs,
                 place.target,
-                "Pas reçu : le message précédent est encore en cours. Renvoyez quand sa réponse \
-                 sera arrivée."
-                    .to_owned(),
+                Blocked::Running.said().to_owned(),
                 update,
             );
             return;
@@ -541,7 +539,7 @@ impl Inner {
         let host = PersonaHost::from_core(core);
         let persona = &place.persona;
         if let Err(blocked) = self.free(&host, place).await? {
-            self.blocked(place, blocked).await;
+            self.refuse(&place.target, blocked.said()).await;
             return Ok(None);
         }
         let mut images = Vec::new();
@@ -567,7 +565,7 @@ impl Inner {
         let (service, thread) = match self.free(&host, place).await? {
             Ok(free) => free,
             Err(blocked) => {
-                self.blocked(place, blocked).await;
+                self.refuse(&place.target, blocked.said()).await;
                 return Ok(None);
             }
         };
@@ -662,21 +660,6 @@ impl Inner {
             session,
             content,
         }))
-    }
-
-    async fn blocked(&self, place: &Place, blocked: Blocked) {
-        let why = match blocked {
-            Blocked::NotRunning => "ce persona ne tourne pas.",
-            Blocked::Paused => {
-                "ce persona est en pause. Reprenez-le dans « Personas », puis renvoyez."
-            }
-            Blocked::Running => {
-                "la conversation travaille encore sur un tour précédent. Renvoyez quand sa \
-                 réponse sera arrivée."
-            }
-        };
-        self.refuse(&place.target, &format!("Pas reçu : {why}"))
-            .await;
     }
 
     /// One message saying what was not read, and why.

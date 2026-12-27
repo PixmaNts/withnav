@@ -2,7 +2,7 @@
 
 use std::path::Path;
 #[cfg(test)]
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use assistant_core::display;
 use assistant_engine::Outgoing;
@@ -80,32 +80,11 @@ pub(crate) async fn test_channel(
     state: std::path::PathBuf,
     now: std::sync::Arc<dyn Fn() -> SystemTime + Send + Sync>,
 ) -> Box<dyn Fn() -> std::pin::Pin<Box<dyn Future<Output = ()>>>> {
-    let inner = std::sync::Arc::new(Inner {
-        config: super::TelegramConfig {
-            enabled: true,
-            owner_user_id: 7,
-            private_chat: Some(7),
-            forum: None,
-            web_url: None,
-        },
-        topics: Default::default(),
-        token: "t".into(),
-        api: api.to_owned(),
-        poll: Duration::ZERO,
-        client: reqwest::Client::new(),
-        state,
-        host: std::sync::Weak::new(),
-        engine: std::sync::OnceLock::from(engine),
-        io: Default::default(),
-        busy: Default::default(),
-        now,
-        retry: super::RETRY,
-        download_timeout: Duration::from_secs(30),
-        keep_free: crate::web::KEEP_FREE,
-        before_submit: None,
-        albums: Default::default(),
-        ours: Default::default(),
-    });
+    let mut inner = super::tests::test_inner(state);
+    inner.api = api.to_owned();
+    inner.engine = std::sync::OnceLock::from(engine);
+    inner.now = now;
+    let inner = std::sync::Arc::new(inner);
     Box::new(move || {
         let inner = std::sync::Arc::clone(&inner);
         Box::pin(async move { inner.send_due().await })
@@ -117,33 +96,10 @@ pub(crate) async fn test_channel(
 pub(crate) async fn test_press_silence(engine: &assistant_engine::Engine, extension: &str) {
     let server = wiremock::MockServer::start().await;
     let dir = tempfile::tempdir().unwrap();
-    let engine = engine.clone();
-    let inner = std::sync::Arc::new(Inner {
-        config: super::TelegramConfig {
-            enabled: true,
-            owner_user_id: 7,
-            private_chat: Some(7),
-            forum: None,
-            web_url: None,
-        },
-        topics: Default::default(),
-        token: "t".into(),
-        api: server.uri(),
-        poll: Duration::ZERO,
-        client: reqwest::Client::new(),
-        state: dir.path().join("state.json"),
-        host: std::sync::Weak::new(),
-        engine: std::sync::OnceLock::from(engine),
-        io: Default::default(),
-        busy: Default::default(),
-        now: std::sync::Arc::new(SystemTime::now),
-        retry: super::RETRY,
-        download_timeout: Duration::from_secs(30),
-        keep_free: crate::web::KEEP_FREE,
-        before_submit: None,
-        albums: Default::default(),
-        ours: Default::default(),
-    });
+    let mut inner = super::tests::test_inner(dir.path().join("state.json"));
+    inner.api = server.uri();
+    inner.engine = std::sync::OnceLock::from(engine.clone());
+    let inner = std::sync::Arc::new(inner);
     let callback = json!({"id": "q", "from": {"id": 7}, "message": {"chat": {"id": 7}, "message_id": 1}, "data": format!("{SILENCE}{extension}")});
     inner.handle_callback(&callback).await.unwrap();
 }

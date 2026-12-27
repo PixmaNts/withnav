@@ -4949,7 +4949,7 @@ async fn a_running_turn_never_leaves_the_channel_deaf() {
     };
     let three = in_topic(3);
     assert_eq!(three.len(), 2, "{three:?}");
-    assert!(three[0].starts_with("Not delivered") && three[0].contains("still being worked on"));
+    assert!(three[0].starts_with("Pas reçu") && three[0].contains("encore en cours"));
     assert_eq!(three[1], "Noté.");
     assert_eq!(in_topic(5), ["Noté."]);
     assert_eq!(host.asked("Long deux").await, 0);
@@ -6751,7 +6751,7 @@ async fn a_paused_or_deleted_persona_gets_nothing_from_telegram() {
     let (_, topic, said) = bot.deliveries().await.pop().unwrap();
     assert_eq!(topic, Some(5));
     assert!(
-        said.starts_with("Not delivered") && said.contains("paused"),
+        said.starts_with("Pas reçu") && said.contains("en pause"),
         "{said}"
     );
     assert_eq!(post("resume", json!({})).await, StatusCode::OK);
@@ -6766,7 +6766,7 @@ async fn a_paused_or_deleted_persona_gets_nothing_from_telegram() {
     bot.queue(vec![forum_update(12, OWNER_ID, Some(5), "Ops disparu")]);
     channel.poll_once().await.unwrap();
     let said = bot.deliveries().await.pop().unwrap().2;
-    assert!(said.contains("not running"), "{said}");
+    assert!(said.contains("ne tourne pas"), "{said}");
     assert_eq!(
         (
             host.asked("Ops en pause").await,

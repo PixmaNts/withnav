@@ -31,6 +31,21 @@ pub(super) enum Blocked {
     Running,
 }
 
+impl Blocked {
+    pub(super) fn said(&self) -> &'static str {
+        match self {
+            Self::NotRunning => "Pas reçu : ce persona ne tourne pas.",
+            Self::Paused => {
+                "Pas reçu : ce persona est en pause. Reprenez-le dans « Personas », puis renvoyez."
+            }
+            Self::Running => {
+                "Pas reçu : le message précédent est encore en cours. Renvoyez quand sa réponse \
+                 sera arrivée."
+            }
+        }
+    }
+}
+
 /// A place's claim on its running turn, released when the turn's job ends, whatever way.
 pub(super) struct Claim {
     inner: Arc<Inner>,
@@ -128,9 +143,7 @@ impl Inner {
         let this = Arc::clone(self);
         let Some(claim) = self.claim(&place.key) else {
             jobs.spawn(async move {
-                let said = "Not delivered: the previous message in this conversation is still \
-                            being worked on. Its answer comes here, or in the web app if it takes \
-                            more than 5 minutes. Write again once it has.";
+                let said = Blocked::Running.said();
                 if let Err(error) = this.send(&place.target, said).await {
                     tracing::warn!(%error, "a Telegram notice was not delivered");
                 }
@@ -195,19 +208,7 @@ impl Inner {
         }
         let thread = match self.free(&host, place).await? {
             Ok((_, thread)) => thread,
-            Err(blocked) => {
-                let why = match blocked {
-                    Blocked::NotRunning => "this persona is not running".to_owned(),
-                    Blocked::Paused => crate::persona_lifecycle::PAUSED.to_owned(),
-                    Blocked::Running => format!(
-                        "the {persona} conversation is still working on an earlier turn. Its answer \
-                         will be in the web app; write again here once it is done"
-                    ),
-                };
-                return self
-                    .send(&place.target, &format!("Not delivered: {why}."))
-                    .await;
-            }
+            Err(blocked) => return self.send(&place.target, blocked.said()).await,
         };
         let reply = host
             .converse(persona, thread, &OwnerText::authenticated(text), TURN)
@@ -250,7 +251,7 @@ impl Inner {
             }
             Err(error) => {
                 tracing::warn!(%error, "a Telegram message was not delivered");
-                let said = "Not delivered: Bosco could not start the turn.";
+                let said = "Pas reçu : Bosco n’a pas pu démarrer le tour.";
                 return self.send(&place.target, said).await;
             }
         };
@@ -265,25 +266,26 @@ impl Inner {
         })?;
         // Telegram shows no drawing: he reads it first, as he would see it on the page.
         let zone = self.zone().1;
-        let mut said: String = reply
+        let end = &reply.end;
+        let mut said: String = end
             .drawn
             .iter()
             .map(|drawn| assistant_core::display::answer_text(drawn, zone, CHUNK) + "\n\n")
             .collect();
-        said.push_str(&reply.text);
-        if let Some(asked) = &reply.asked {
+        said.push_str(&end.text);
+        if let Some(asked) = &end.asked {
             if !said.is_empty() {
                 said.push_str("\n\n");
             }
             said.push_str(&asked_words(asked));
-        } else if reply.permission.is_none() && reply.outcome != "done" {
-            said.push_str(&format!("\n\n(The turn ended: {}.)", reply.outcome));
+        } else if end.permission.is_none() && end.outcome != "done" {
+            said.push_str(&format!("\n\n(The turn ended: {}.)", end.outcome));
         }
         // A turn that only asks says it in the card alone.
-        if reply.permission.is_none() || !said.trim().is_empty() {
+        if end.permission.is_none() || !said.trim().is_empty() {
             self.send(&place.target, &said).await?;
         }
-        let Some(ask) = &reply.permission else {
+        let Some(ask) = &end.permission else {
             return Ok(());
         };
         let host = self.persona_host()?;
@@ -307,13 +309,9 @@ impl Inner {
         let decision = match choice {
             "o" => PermissionDecision::AllowOnce,
             "a" => PermissionDecision::AllowAlways,
-            "r" => PermissionDecision::Reject {
+            _ => PermissionDecision::Reject {
                 message: Some("The owner declined this.".into()),
             },
-            _ => {
-                self.answer_callback(query, None).await;
-                return Ok(());
-            }
         };
         let host = self.persona_host()?;
         let pressed_in = message.pointer("/chat/id").and_then(Value::as_i64);

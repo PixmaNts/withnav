@@ -41,7 +41,7 @@ Les échecs, les pannes et les sauvegardes ratées restent dans « Aujourd’hu
 
 Envoyez une photo, avec ou sans légende. La légende est votre message.
 
-- Huit images au plus par message, 3,75 Mo chacune, 64 par conversation. Ensuite, `/new`.
+- Huit images au plus par message, 3,9 Mo chacune, 64 par conversation. Ensuite, `/new`.
 - Le modèle du persona doit lire les images.
 - Les messages vocaux, vidéos, autres fichiers, autocollants, positions et contacts ne sont pas lus. Le bot le dit. Passez par la page pour un fichier.
 

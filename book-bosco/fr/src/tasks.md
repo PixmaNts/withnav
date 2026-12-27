@@ -55,7 +55,7 @@ Chaque passage est une tâche, avec sa réponse : « voir la tâche » l’ou
 - **Une tâche programmée n’agit pas à l’extérieur.** Pendant le passage, ni commande ni lecture de page web, et aucune question : ce qui demanderait votre accord est refusé.
 - « Arrêter les prochains » met fin à une tâche répétée. « Annuler » retire une tâche unique.
 - Une réponse gardée « Redemandée » figure dans la même liste.
-- Elle ne part que si Bosco tourne. Des passages manqués n’en font qu’un.
+- Elle ne part que si Bosco tourne. Si elle a manqué plusieurs passages, elle ne part qu’une fois au retour de Bosco.
 
 Pour des étapes précises, les mêmes à chaque fois, préférez un [workflow](workflows.md).
 

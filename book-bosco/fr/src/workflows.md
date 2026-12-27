@@ -33,7 +33,7 @@ Un seul passage, quand vous terminez cette tâche. Si vous modifiez la tâche en
 
 ### Une source
 
-Une **source** est une adresse web relue régulièrement. Chaque nouveauté lance le workflow.
+Une **source** est une adresse web publique, relue régulièrement ; une adresse de votre réseau local est refusée. Chaque nouveauté lance le workflow.
 
 1. Donnez l’adresse et la fréquence à Bosco.
 2. Acceptez la source : « Ce qu’elle peut faire » montre l’adresse exacte.

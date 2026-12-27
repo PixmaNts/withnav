@@ -56,11 +56,11 @@ impl Why {
                  Bosco, {IF_IT_READS}."
             ),
             Self::Heavy(None) => format!(
-                "L’image est trop lourde (3,75 Mo au plus). Réduisez-la, ou joignez-la comme \
+                "L’image est trop lourde (3,9 Mo au plus). Réduisez-la, ou joignez-la comme \
                  fichier sur la page de Bosco, {IF_IT_READS}."
             ),
             Self::Heavy(Some(name)) => format!(
-                "Le fichier « {name} » est trop lourd pour une image (3,75 Mo au plus). \
+                "Le fichier « {name} » est trop lourd pour une image (3,9 Mo au plus). \
                  Réduisez-le, envoyez-le comme photo, ou joignez-le sur la page de Bosco, \
                  {IF_IT_READS}."
             ),
@@ -80,7 +80,7 @@ impl Why {
     fn short(&self) -> String {
         match self {
             Self::NotRead(_) | Self::File(_) => "pas encore lu ici".to_owned(),
-            Self::Heavy(_) => "plus de 3,75 Mo".to_owned(),
+            Self::Heavy(_) => "plus de 3,9 Mo".to_owned(),
             Self::Gone => "pas reçu de Telegram".to_owned(),
             Self::Damaged => "illisible".to_owned(),
             Self::TooMany => format!("{MAX_IMAGES_PER_MESSAGE} images au plus"),

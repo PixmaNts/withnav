@@ -33,7 +33,7 @@ A single run, when you finish that task. If you change the task in the meantime,
 
 ### A source
 
-A **source** is a web address read again at regular intervals. Each new item starts the workflow.
+A **source** is a public web address, read again at regular intervals; an address of your local network is refused. Each new item starts the workflow.
 
 1. Give Bosco the address and the frequency.
 2. Accept the source: **« Ce qu’elle peut faire »** (what it can do) shows the exact address.

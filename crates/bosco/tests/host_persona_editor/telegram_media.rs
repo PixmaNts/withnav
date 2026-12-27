@@ -179,7 +179,7 @@ async fn a_document_is_taken_by_its_bytes_and_anything_else_is_named() {
         [
             "Bosco ne lit pas encore le fichier « facture.png » ici. Joignez-le sur la \
              page de Bosco, si ce persona a le droit de lire.",
-            "Le fichier « plan.png » est trop lourd pour une image (3,75 Mo au plus). Réduisez-le, \
+            "Le fichier « plan.png » est trop lourd pour une image (3,9 Mo au plus). Réduisez-le, \
              envoyez-le comme photo, ou joignez-le sur la page de Bosco, si ce persona a le droit de lire.",
         ]
     );
@@ -373,7 +373,7 @@ async fn a_file_too_large_gone_endless_or_moved_is_said_without_the_token() {
     assert_eq!(
         bot.texts().await,
         [
-            "L’image est trop lourde (3,75 Mo au plus). Réduisez-la, ou joignez-la comme fichier \
+            "L’image est trop lourde (3,9 Mo au plus). Réduisez-la, ou joignez-la comme fichier \
              sur la page de Bosco, si ce persona a le droit de lire.",
             gone,
             gone,

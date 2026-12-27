@@ -25,7 +25,7 @@ When a persona needs you, see [Answer](answering.md).
 
 ## Attach a file
 
-Add images or files to the message: 3.9 MB at most per image, 20 MB per file.
+Add images or files to the message: at most eight images per message and 3.9 MB per image, 20 MB per file.
 
 - An image is understood only by a model that reads images. Otherwise, the page tells you. If your model reads them and Bosco does not know it, tick **« Images »** (images) for it in « Administration », « Modèles ».
 - A text file is read directly.

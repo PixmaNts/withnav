@@ -25,7 +25,7 @@ Quand un persona a besoin de vous, voyez [Répondre](answering.md).
 
 ## Joindre un fichier
 
-Ajoutez des images ou des fichiers au message : 3,9 Mo au plus par image, 20 Mo par fichier.
+Ajoutez des images ou des fichiers au message : huit images au plus par message et 3,9 Mo par image, 20 Mo par fichier.
 
 - Une image n’est comprise que par un modèle qui lit les images. Sinon la page vous le dit. Si votre modèle les lit et que Bosco ne le sait pas, cochez « Images » pour lui dans « Administration », « Modèles ».
 - Un fichier texte est lu directement.

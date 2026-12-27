@@ -41,7 +41,7 @@ Failures, outages and missed backups stay in « Aujourd’hui ».
 
 Send a photo, with or without a caption. The caption is your message.
 
-- Eight images at most per message, 3.75 MB each, 64 per conversation. After that, `/new`.
+- Eight images at most per message, 3.9 MB each, 64 per conversation. After that, `/new`.
 - The persona’s model must read images.
 - Voice messages, videos, other files, stickers, locations and contacts are not read. The bot says so. Go through the page for a file.
 

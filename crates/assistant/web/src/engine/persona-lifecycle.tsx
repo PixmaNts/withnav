@@ -64,6 +64,7 @@ function sizeOf(bytes: number) {
 const KEPT_FR: Record<string, string> = {
   elsewhere: "vous avez choisi ce dossier",
   moved: "bosco.json place les dossiers des personas à un endroit que vous avez choisi",
+  mount: "un autre disque y est monté",
   overlap: "un autre persona ou un dépôt Git l’utilise aussi",
   unreadable: "son contenu n’a pas pu être lu en entier",
   foreign: "il contient autre chose que ce que Bosco y a mis",

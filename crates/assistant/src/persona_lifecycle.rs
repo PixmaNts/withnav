@@ -47,7 +47,7 @@ pub(crate) struct Folder {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct Kept {
     pub path: PathBuf,
-    /// `elsewhere`, `moved`, `overlap`, `unreadable` or `foreign`.
+    /// `elsewhere`, `moved`, `mount`, `overlap`, `unreadable` or `foreign`.
     pub code: &'static str,
     pub detail: String,
 }
@@ -141,8 +141,7 @@ pub(crate) struct DeletionView {
     /// A built-in persona can be brought back with its default definition.
     pub builtin: bool,
     pub conversations: u64,
-    /// The folder that is erased, with whatever the persona adds to it until the next start;
-    /// `null` when there is none, or it is kept.
+    /// The folder that is erased; `null` when there is none, or it is kept.
     pub folder: Option<Folder>,
     pub kept: Vec<Kept>,
     /// Tasks that become the owner's.
@@ -342,7 +341,8 @@ fn walk(folder: &Path) -> std::io::Result<Vec<(PathBuf, Metadata)>> {
 
 /// The persona's own folder, `<persona_roots>/<id>`, when deleting it erases it; `Ok(None)` when
 /// there is none. A folder the owner chose is never erased: one he moved the personas' folders
-/// to, or one a persona was told to work in. Nor is one that holds a Git checkout.
+/// to, or one a persona was told to work in. Nor is one that holds a Git checkout, or that another
+/// disk is mounted in or on: a removal would empty it.
 fn own_folder(
     dirs: &AssistantDirs,
     persona: &Persona,
@@ -374,6 +374,11 @@ fn own_folder(
             format!("it overlaps the working folder {}", root.display()),
         );
     }
+    #[cfg(unix)] // Windows builds this crate too.
+    let disk = match std::fs::metadata(&dirs.persona_roots) {
+        Ok(roots) => std::os::unix::fs::MetadataExt::dev(&roots),
+        Err(error) => return keep("unreadable", error.to_string()),
+    };
     let mut found = Folder {
         path: own.clone(),
         files: 0,
@@ -381,6 +386,10 @@ fn own_folder(
         links: 0,
     };
     for (path, meta) in entries {
+        #[cfg(unix)]
+        if std::os::unix::fs::MetadataExt::dev(&meta) != disk {
+            return keep("mount", format!("{} is on another disk", path.display()));
+        }
         if path.file_name().is_some_and(|name| name == ".git") {
             return keep("overlap", format!("{} is a Git checkout", path.display()));
         }

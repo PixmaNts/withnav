@@ -1027,3 +1027,55 @@ async fn a_deletion_that_fails_is_told_and_tried_again() {
     assert!(!host.folder("notes").exists() && !host.definition("notes").exists());
     host.personas.close().await;
 }
+
+// Given a disk mounted inside a persona's folder, as a NAS the owner put there for it to work on
+// When the owner reads what deleting the persona does, and deletes it
+// Then the folder is shown as kept because of that disk, and nothing on it is erased
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_folder_with_a_disk_mounted_in_it_is_left() {
+    const NAME: &str = "a_folder_with_a_disk_mounted_in_it_is_left";
+    const PRIVATE: &str = "BOSCO_TEST_PRIVATE_MOUNTS";
+    // Mounting needs a mount namespace of its own: the test runs itself again in one.
+    if std::env::var_os(PRIVATE).is_none() {
+        let private = ["--user", "--map-root-user", "--mount"];
+        let unshare = || std::process::Command::new("unshare");
+        let allowed = unshare().args(private).arg("true").output();
+        if !allowed.is_ok_and(|output| output.status.success()) {
+            assert!(
+                std::env::var_os("GITHUB_ACTIONS").is_none(),
+                "unshare --user --map-root-user --mount is required to verify a mounted disk"
+            );
+            eprintln!("ignored: this machine does not allow a private mount");
+            return;
+        }
+        let status = unshare()
+            .args(private)
+            .arg(std::env::current_exe().unwrap())
+            .args(["--exact", NAME, "--nocapture"])
+            .env(PRIVATE, "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+    let host = Host::new().await;
+    let disk = host.folder("notes").join("nas");
+    std::fs::create_dir_all(&disk).unwrap();
+    let mounted = std::process::Command::new("mount")
+        .args(["-t", "tmpfs", "none"])
+        .arg(&disk)
+        .status()
+        .unwrap();
+    assert!(mounted.success());
+    write(&disk.join("precious.txt"), "precious");
+    let (_, shown) = host.read("/api/v1/personas/notes/deletion").await;
+    assert_eq!(shown["folder"], Value::Null, "{shown}");
+    assert_eq!(shown["kept"][0]["code"], "mount", "{shown}");
+    assert_eq!(host.delete("notes").await.0, StatusCode::ACCEPTED);
+    assert_eq!(
+        std::fs::read_to_string(disk.join("precious.txt")).unwrap(),
+        "precious"
+    );
+    host.personas.close().await;
+}

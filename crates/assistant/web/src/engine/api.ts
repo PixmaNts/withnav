@@ -1864,7 +1864,7 @@ const personaPath = (persona: string) => `/api/v1/personas/${encodeURIComponent(
 
 /** A folder deleting a persona erases, counted without following its links. */
 export type PersonaFolder = { path: string; files: number; bytes: number; links: number }
-/** Something left in place, and why (`code`, as in persona_erase.rs). */
+/** Something left in place, and why (`code`, as in persona_lifecycle.rs). */
 export type KeptFolder = { path: string; code: string; detail: string }
 /** What prevents a deletion now, with the tasks, workflows, missions or topics concerned. */
 export type DeletionBlocker = { code: string; message: string; items: { id: string; title: string }[] }

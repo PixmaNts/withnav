@@ -20,8 +20,8 @@ explicit confirmation, and that nothing he changes waits for a restart (2026-12-
   persona from being served, and a built-in one from being written again.
 - **Only the folder the owner agreed to is erased**, `<persona_roots>/<id>`. It stays, and the page
   says so before the confirmation, when the owner chose the place (`bosco.json`), when a persona was
-  told to work in it or around it, or when it holds a Git checkout. A link in it is removed, never
-  followed.
+  told to work in it or around it, when it holds a Git checkout, or when another disk is mounted in
+  or on it (a bind mount of the same disk is not seen). A link in it is removed, never followed.
 - **The id is an identity.** It names the folder, the database, tasks, rights, workflows and
   Telegram topics. Renaming changes a displayed name only. The persona's model assignment goes with
   it, through the administration's audited write, so an id used again inherits nothing.

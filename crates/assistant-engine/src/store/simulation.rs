@@ -20,8 +20,8 @@ mod private;
 
 pub(crate) use private::{ReplayCreatedTask, ReplayRunSnapshot};
 
-/// The most recent inputs one replay snapshot may load.
-pub(crate) const MAX_REPLAY_INPUTS: u32 = 50;
+/// How many of its workflow's most recent retained events a preview replays.
+pub(crate) const REPLAYED_INPUTS: u32 = 10;
 /// The most current-state rows one snapshot copies into the private replay store; beyond it the
 /// preview is refused explicitly instead of dropping relevant tasks, waiting keys or seen keys.
 pub(crate) const MAX_REPLAY_STATE_ROWS: usize = 20_000;
@@ -127,7 +127,7 @@ pub(crate) struct ReplayInputSnapshot {
     pub(crate) definition: Value,
     /// When the snapshot was read, Unix milliseconds.
     pub(crate) snapshot_ms: i64,
-    /// At most [`MAX_REPLAY_INPUTS`] most recent matching inputs, ascending by admission sequence.
+    /// At most [`REPLAYED_INPUTS`] most recent matching inputs, ascending by admission sequence.
     pub(crate) inputs: Vec<ReplayInput>,
     /// More matching inputs were retained before the oldest input in `inputs`.
     pub(crate) truncated: bool,
@@ -168,13 +168,12 @@ pub(crate) enum ReplaySnapshotOutcome {
 }
 
 impl Store {
-    /// Read the replay input snapshot of the open workflow modification `proposal`, at most
-    /// `limit` inputs. Every check, the input selection and the relevant current state are read
-    /// in one read transaction, and nothing is written.
+    /// Read the replay input snapshot of the open workflow modification `proposal`. Every check,
+    /// the input selection and the relevant current state are read in one read transaction, and
+    /// nothing is written.
     pub(crate) fn replay_input_snapshot(
         &self,
         proposal: String,
-        limit: u32,
         host: Host,
         now_ms: i64,
     ) -> Result<ReplaySnapshotOutcome, StoreError> {
@@ -186,7 +185,7 @@ impl Store {
             let Some(base_version) = candidate.base_version else {
                 return Ok(ReplaySnapshotOutcome::NotModification);
             };
-            let (inputs, truncated) = match recent_inputs(tx, &candidate, limit)? {
+            let (inputs, truncated) = match recent_inputs(tx, &candidate)? {
                 Ok(loaded) => loaded,
                 Err(refusal) => return Ok(refusal),
             };
@@ -365,12 +364,11 @@ fn subscription_filter(subscriptions: &[(String, i64)]) -> rusqlite::Result<Opti
 const ERASED: &str = "e.payload IS NULL AND EXISTS (SELECT 1 FROM run_erasure x
     JOIN run o ON o.id=x.run_id WHERE o.event_admission_id=e.admission_id)";
 
-/// The most recent `limit` retained events routed to the candidate's workflow and matching one
+/// The [`REPLAYED_INPUTS`] most recent retained events routed to the candidate's workflow and matching one
 /// of the candidate's subscriptions, in ascending admission order, and whether more matched.
 fn recent_inputs(
     tx: &Transaction<'_>,
     candidate: &ReplayCandidate,
-    limit: u32,
 ) -> rusqlite::Result<Result<(Vec<ReplayInput>, bool), ReplaySnapshotOutcome>> {
     let subscriptions = candidate_subscriptions(&candidate.definition);
     let Some(filter) = subscription_filter(&subscriptions)? else {
@@ -409,7 +407,7 @@ fn recent_inputs(
             params![
                 candidate.workflow_id,
                 filter,
-                i64::from(limit) + 1,
+                i64::from(REPLAYED_INPUTS) + 1,
                 owner_done_event,
                 crate::owner_done::SOURCE
             ],
@@ -430,7 +428,7 @@ fn recent_inputs(
         )?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     // Erased events are older than the ones kept, so they count as history left out.
-    let truncated = rows.len() > limit as usize
+    let truncated = rows.len() > REPLAYED_INPUTS as usize
         || tx.query_row(
             &format!(
                 "SELECT EXISTS(SELECT 1 FROM run r JOIN event e ON e.admission_id=r.event_admission_id
@@ -448,8 +446,8 @@ fn recent_inputs(
             ],
             |row| row.get(0),
         )?;
-    let mut inputs = Vec::with_capacity(rows.len().min(limit as usize));
-    for row in rows.into_iter().take(limit as usize).rev() {
+    let mut inputs = Vec::with_capacity(rows.len().min(REPLAYED_INPUTS as usize));
+    for row in rows.into_iter().take(REPLAYED_INPUTS as usize).rev() {
         let admission_id = row.admission_id;
         match replay_input(row) {
             Ok(input) => inputs.push(input),

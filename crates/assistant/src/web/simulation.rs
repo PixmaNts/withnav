@@ -3,7 +3,7 @@
 //! a private copy and answers the bounded report. Nothing is activated, persisted or executed
 //! outside that copy; only one preview runs at a time per host.
 
-use assistant_api::web::{Diagnostic, MAX_TEST_CASES, ProposalPreviewRequest, TestCasesRequest};
+use assistant_api::web::{Diagnostic, MAX_TEST_CASES, TestCasesRequest};
 use assistant_engine::{ReplayInputUnavailable, ReplayOutcome, TestCasesOutcome};
 use axum::Json;
 use axum::body::Bytes;
@@ -13,19 +13,15 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 
 use super::problem::Refusal;
-use super::request::object;
+use super::request::{empty_body, object};
 use super::request::params;
 use super::{Caller, HostState, problem};
 
-/// Default number of most recent retained events a preview replays.
-const DEFAULT_PREVIEW_LIMIT: u32 = 10;
-/// The most bytes a preview body (its optional limit) may take.
-const MAX_PREVIEW_BYTES: usize = 1024;
 /// `POST /api/v1/proposals/{id}/preview`: `200` with the bounded offline report (or no events),
 /// `404 not_found` for no open proposal, `409 change_invalid` when it can no longer be accepted,
 /// `422` for one that modifies no workflow (`not_modification`), an unavailable retained input
-/// (`input_unavailable`), oversized state (`state_too_large`) or an out-of-bounds limit
-/// (`invalid`), `400 malformed` for any other body, `409 preview_in_progress` while another
+/// (`input_unavailable`) or oversized state (`state_too_large`), `400 malformed` for a body
+/// other than `{}`, `409 preview_in_progress` while another
 /// preview runs on this host, `500 internal` for a store fault.
 pub(super) async fn preview(
     State(state): State<HostState>,
@@ -38,13 +34,11 @@ pub(super) async fn preview(
         return Err(problem::forbidden("owner_only").into());
     }
     let id = params(id)?;
-    let ProposalPreviewRequest { limit } =
-        object::<ProposalPreviewRequest>(body, MAX_PREVIEW_BYTES)?;
-    let limit = limit.unwrap_or(DEFAULT_PREVIEW_LIMIT);
+    empty_body(body)?;
     let Ok(permit) = state.previews.clone().try_acquire_owned() else {
         return Err(problem::problem(StatusCode::CONFLICT, "preview_in_progress", vec![]).into());
     };
-    let response = match state.engine.replay_pending_modification(&id, limit).await {
+    let response = match state.engine.replay_pending_modification(&id).await {
         Ok(outcome) => preview_response(outcome),
         Err(error) => problem::engine_failure(error, "previewing a pending modification failed"),
     };

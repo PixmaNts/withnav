@@ -638,15 +638,6 @@ pub struct CardAnswer {
     pub binding: String,
 }
 
-/// `POST /api/v1/proposals/{id}/preview` body: how many of its workflow's most recent retained
-/// events to replay (default 10, 1 to 50).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ProposalPreviewRequest {
-    #[serde(default)]
-    pub limit: Option<u32>,
-}
-
 /// What asking for an offline preview found: the bound candidate and, per replayed event, only
 /// its outcome and bounded effects. Never an event payload, task title or data, or internal error
 /// text; nothing is persisted and no live step runs.

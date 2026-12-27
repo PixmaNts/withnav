@@ -3,7 +3,7 @@
 //! model turn: the host claims it ([`Engine::claim_due_mission`]) and runs the persona's turn
 //! as a delegation, then closes its task with [`Engine::close_delegated_task`]. The timing
 //! rules are the reminders' ([`super::reminders::schedule`]); a mission is never set by a persona and
-//! never derived from a reminder, a notice or a task already on the board.
+//! never derived from a reminder or a task already on the board.
 
 use crate::ids::fresh_id;
 use std::time::Duration;

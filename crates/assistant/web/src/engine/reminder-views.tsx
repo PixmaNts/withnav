@@ -73,7 +73,7 @@ async function stop(t: { id: string }): Promise<string | null> {
 
 /**
  * One unread firing: what was due and when, who set it and from which conversation, how many firings it stands for.
- * « Lu » marks this notice read; « Arrêter » stops a repeating timer. They are separate: reading one firing never stops
+ * « Lu » marks this firing read; « Arrêter » stops a repeating reminder. They are separate: reading one firing never stops
  * the next, stopping the reminder never hides what already fired.
  */
 export function FiringCard(props: { firing: EngineFiring; compact?: boolean; showOrigin?: boolean }) {
@@ -138,7 +138,7 @@ function FiredReminder({ firing, compact, showOrigin = true }: { firing: EngineF
   )
 }
 
-/** One active timer as a line: when it fires next, how often, who set it, and Arrêter. */
+/** One active reminder as a line: when it fires next, how often, who set it, and Arrêter. */
 export function ReminderLine({ reminder, showOrigin = true }: { reminder: EngineReminder; showOrigin?: boolean }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)

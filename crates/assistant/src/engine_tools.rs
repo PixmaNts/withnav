@@ -285,11 +285,11 @@ impl Kind {
                 }),
             ),
             Self::RemindersRead => (
-                "Read the reminders you set that are still active, and the owner's unread reminder firings you set. Each reminder gives its id, label, next due time and how often it repeats.",
+                "Read the reminders you set that are still active, and those of yours that fired and the owner has not read. Each reminder gives its id, label, next due time and how often it repeats.",
                 json!({"type": "object", "properties": {}, "additionalProperties": false}),
             ),
             Self::ReminderCreate => (
-                "Set a passive reminder for the owner: once (in_minutes, or at an RFC 3339 instant) or repeating every every_minutes (alone: first one interval from now). When it is due the owner sees a firing in Aujourd'hui and in this conversation; nothing runs, no message is sent and you are not woken. Use it only when the owner asks for a reminder. For a clock time, read today's date with tasks_read or compute from the owner's words. Say it is set only when the result shows the reminder.",
+                "Set a passive reminder for the owner: once (in_minutes, or at an RFC 3339 instant) or repeating every every_minutes (alone: first one interval from now). When it is due the owner sees the reminder in Aujourd'hui and in this conversation; nothing runs, no message is sent and you are not woken. Use it only when the owner asks for a reminder. For a clock time, read today's date with tasks_read or compute from the owner's words. Say it is set only when the result shows the reminder.",
                 json!({
                     "type": "object",
                     "properties": {
@@ -303,7 +303,7 @@ impl Kind {
                 }),
             ),
             Self::ReminderCancel => (
-                "Stop one of your active reminders by its id (from reminders_read or reminder_create). The owner's unread firing of it stays.",
+                "Stop one of your active reminders by its id (from reminders_read or reminder_create). What it already showed the owner stays until read.",
                 json!({
                     "type": "object",
                     "properties": {"id": {"type": "string"}},

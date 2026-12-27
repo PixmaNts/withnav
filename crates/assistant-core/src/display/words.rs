@@ -265,7 +265,7 @@ pub(super) fn field_name(field: &str) -> Option<&'static str> {
         "triggering_time" => "déclenché le",
         "truncated" => "coupé",
         "uncertain_calls" => "appels incertains",
-        "unread_firings" => "avis non lus",
+        "unread_firings" => "rappels non lus",
         "value" => "valeur",
         "usage" => "consommation",
         "verdict" => "verdict",

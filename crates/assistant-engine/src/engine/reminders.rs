@@ -261,7 +261,7 @@ impl Engine {
                 tracing::error!(%error, "firing due reminders failed");
             }
             let next = self.store.next_reminder_due().unwrap_or_else(|error| {
-                tracing::error!(%error, "reading the next timer failed");
+                tracing::error!(%error, "reading the next reminder failed");
                 None
             });
             self.sleep_until_due(next, self.reminders.notified()).await;

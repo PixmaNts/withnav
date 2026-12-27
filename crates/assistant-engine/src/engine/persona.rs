@@ -115,8 +115,8 @@ impl Engine {
     }
 
     /// Forgets the record and the pause left by [`Engine::retire_persona`], once the persona's data
-    /// is erased or its deletion dropped, so a persona under the same id starts enabled. Changes
-    /// nothing for one that was not retired.
+    /// is erased, so a persona under the same id starts enabled. Changes nothing for one that was
+    /// not retired.
     pub async fn forget_retired_persona(&self, id: &str) -> Result<(), EngineError> {
         Ok(self.store.forget_retired_persona(id.into()).await?)
     }

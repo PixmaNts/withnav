@@ -179,14 +179,7 @@ async fn a_signed_release_is_installed_the_pointer_switched_and_the_service_rest
     let release = home.layout.bin_dir.join("0.2.0");
     ops.healthy_dirs.push(release.clone());
 
-    let status = apply(
-        &plan("0.2.0"),
-        &home.layout,
-        &public_key(&key),
-        "0.1.0",
-        &mut ops,
-    )
-    .await;
+    let status = apply(&plan("0.2.0"), &home.layout, &public_key(&key), &mut ops).await;
 
     assert_eq!(status.step, Step::Done, "{status:?}");
     assert_eq!(
@@ -242,14 +235,7 @@ async fn a_bad_signature_extracts_nothing_and_leaves_the_pointer() {
     tampered[last] ^= 1;
     let mut ops = fake(tampered, sign(&key, &bytes, &trusted("0.2.0", TARGET)));
 
-    let status = apply(
-        &plan("0.2.0"),
-        &home.layout,
-        &public_key(&key),
-        "0.1.0",
-        &mut ops,
-    )
-    .await;
+    let status = apply(&plan("0.2.0"), &home.layout, &public_key(&key), &mut ops).await;
 
     assert_eq!(status.step, Step::Failed);
     assert_eq!(status.failed_step, Some(Step::Signature));
@@ -283,14 +269,7 @@ async fn a_signature_for_another_target_is_refused() {
         ),
     );
 
-    let status = apply(
-        &plan("0.2.0"),
-        &home.layout,
-        &public_key(&key),
-        "0.1.0",
-        &mut ops,
-    )
-    .await;
+    let status = apply(&plan("0.2.0"), &home.layout, &public_key(&key), &mut ops).await;
 
     assert_eq!(status.failed_step, Some(Step::Signature));
     assert_eq!(
@@ -310,14 +289,7 @@ async fn a_signature_for_another_version_is_refused() {
     let bytes = archive("0.2.0");
     let mut ops = fake(bytes.clone(), sign(&key, &bytes, &trusted("0.1.5", TARGET)));
 
-    let status = apply(
-        &plan("0.2.0"),
-        &home.layout,
-        &public_key(&key),
-        "0.1.0",
-        &mut ops,
-    )
-    .await;
+    let status = apply(&plan("0.2.0"), &home.layout, &public_key(&key), &mut ops).await;
 
     assert_eq!(
         status.reason.as_deref(),
@@ -326,38 +298,29 @@ async fn a_signature_for_another_version_is_refused() {
     assert!(!home.layout.bin_dir.join("0.2.0").exists());
 }
 
+// Given the folder an update cut off before the switch left
+// When the same release is installed again
+// Then it takes that folder's place and runs
 #[tokio::test]
-async fn an_existing_release_folder_is_never_overwritten() {
+async fn what_a_cut_off_update_left_does_not_block_the_next_one() {
     let home = Home::new();
-    let existing = home.layout.bin_dir.join("0.2.0");
-    fs::create_dir(&existing).unwrap();
-    fs::write(existing.join("bosco"), "hand-made").unwrap();
+    let release = home.layout.bin_dir.join("0.2.0");
+    fs::create_dir(&release).unwrap();
+    fs::write(release.join("bosco"), "half").unwrap();
+    fs::create_dir(home.layout.bin_dir.join(".staging")).unwrap();
     let key = signing_key();
     let bytes = archive("0.2.0");
     let mut ops = fake(bytes.clone(), sign(&key, &bytes, &trusted("0.2.0", TARGET)));
+    ops.healthy_dirs.push(release.clone());
 
-    let status = apply(
-        &plan("0.2.0"),
-        &home.layout,
-        &public_key(&key),
-        "0.1.0",
-        &mut ops,
-    )
-    .await;
+    let status = apply(&plan("0.2.0"), &home.layout, &public_key(&key), &mut ops).await;
 
-    assert_eq!(status.failed_step, Some(Step::Install));
-    assert!(
-        status
-            .reason
-            .unwrap()
-            .contains("already exists and is never overwritten")
-    );
+    assert_eq!(status.step, Step::Done, "{status:?}");
     assert_eq!(
-        fs::read_to_string(existing.join("bosco")).unwrap(),
-        "hand-made"
+        fs::read_to_string(release.join("bosco")).unwrap(),
+        "bosco 0.2.0"
     );
-    assert_eq!(home.pointer(), Path::new("0.1.0"));
-    assert!(!ops.actions.iter().any(|action| action == "restart"));
+    assert!(!home.layout.bin_dir.join(".staging").exists());
 }
 
 #[tokio::test]
@@ -368,14 +331,7 @@ async fn an_unhealthy_release_is_rolled_back() {
     let mut ops = fake(bytes.clone(), sign(&key, &bytes, &trusted("0.2.0", TARGET)));
     ops.healthy_dirs.push(home.layout.bin_dir.join("0.1.0"));
 
-    let status = apply(
-        &plan("0.2.0"),
-        &home.layout,
-        &public_key(&key),
-        "0.1.0",
-        &mut ops,
-    )
-    .await;
+    let status = apply(&plan("0.2.0"), &home.layout, &public_key(&key), &mut ops).await;
 
     assert_eq!(status.step, Step::Failed);
     assert_eq!(status.failed_step, Some(Step::Health));
@@ -391,11 +347,6 @@ async fn an_unhealthy_release_is_rolled_back() {
         ops.actions[2..],
         ["restart", "health 0.2.0", "restart", "health 0.1.0"]
     );
-    assert!(
-        !home.layout.bin_dir.join("0.2.0").exists(),
-        "moved out of the way"
-    );
-    assert_eq!(failed_dirs(&home).len(), 1, "kept for inspection");
     assert_eq!(status.pointer.as_deref(), Some("0.1.0"));
     assert_eq!(home.status().step, Step::Failed);
 }
@@ -408,14 +359,7 @@ async fn a_release_of_another_database_schema_is_not_switched_to() {
     let mut ops = fake(bytes.clone(), sign(&key, &bytes, &trusted("0.2.0", TARGET)));
     ops.schema = Some(SCHEMA_VERSION + 1);
 
-    let status = apply(
-        &plan("0.2.0"),
-        &home.layout,
-        &public_key(&key),
-        "0.1.0",
-        &mut ops,
-    )
-    .await;
+    let status = apply(&plan("0.2.0"), &home.layout, &public_key(&key), &mut ops).await;
 
     assert_eq!(status.failed_step, Some(Step::Install));
     let reason = status.reason.unwrap();
@@ -424,8 +368,6 @@ async fn a_release_of_another_database_schema_is_not_switched_to() {
     }
     assert_eq!(home.pointer(), Path::new("0.1.0"));
     assert!(!ops.actions.iter().any(|action| action == "restart"));
-    assert!(!home.layout.bin_dir.join("0.2.0").exists());
-    assert_eq!(failed_dirs(&home).len(), 1);
 }
 
 #[tokio::test]
@@ -450,14 +392,7 @@ async fn an_archive_without_the_worker_is_refused_and_leaves_no_release_folder()
     let bytes = builder.into_inner().unwrap().finish().unwrap();
     let mut ops = fake(bytes.clone(), sign(&key, &bytes, &trusted("0.2.0", TARGET)));
 
-    let status = apply(
-        &plan("0.2.0"),
-        &home.layout,
-        &public_key(&key),
-        "0.1.0",
-        &mut ops,
-    )
-    .await;
+    let status = apply(&plan("0.2.0"), &home.layout, &public_key(&key), &mut ops).await;
 
     assert_eq!(status.failed_step, Some(Step::Install));
     assert_eq!(
@@ -486,14 +421,7 @@ async fn a_download_failure_is_reported_and_changes_nothing() {
     let key = signing_key();
     let mut ops = Fake::default();
 
-    let status = apply(
-        &plan("0.2.0"),
-        &home.layout,
-        &public_key(&key),
-        "0.1.0",
-        &mut ops,
-    )
-    .await;
+    let status = apply(&plan("0.2.0"), &home.layout, &public_key(&key), &mut ops).await;
 
     assert_eq!(status.failed_step, Some(Step::Download));
     assert_eq!(status.reason.as_deref(), Some("404"));
@@ -560,14 +488,7 @@ async fn a_signed_comment_with_an_extra_field_is_refused() {
     let comment = format!("{} note:hello", trusted("0.2.0", TARGET));
     let mut ops = fake(bytes.clone(), sign(&key, &bytes, &comment));
 
-    let status = apply(
-        &plan("0.2.0"),
-        &home.layout,
-        &public_key(&key),
-        "0.1.0",
-        &mut ops,
-    )
-    .await;
+    let status = apply(&plan("0.2.0"), &home.layout, &public_key(&key), &mut ops).await;
 
     assert_eq!(status.failed_step, Some(Step::Signature));
     assert!(
@@ -580,47 +501,6 @@ async fn a_signed_comment_with_an_extra_field_is_refused() {
     assert_eq!(home.pointer(), Path::new("0.1.0"));
 }
 
-fn failed_dirs(home: &Home) -> Vec<String> {
-    fs::read_dir(&home.layout.bin_dir)
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-        .filter(|name| name.starts_with("0.2.0.failed-"))
-        .collect()
-}
-
-#[tokio::test]
-async fn a_release_not_newer_than_the_helper_itself_is_refused() {
-    for (own, version) in [("0.2.0", "0.2.0"), ("0.3.0", "0.2.0"), ("dev", "0.2.0")] {
-        let home = Home::new();
-        let key = signing_key();
-        let bytes = archive(version);
-        let mut ops = fake(bytes.clone(), sign(&key, &bytes, &trusted(version, TARGET)));
-
-        let status = apply(
-            &plan(version),
-            &home.layout,
-            &public_key(&key),
-            own,
-            &mut ops,
-        )
-        .await;
-
-        assert_eq!(status.failed_step, Some(Step::Download), "{own}");
-        assert_eq!(
-            status.reason.as_deref(),
-            Some(
-                format!("{version} is not newer than the running release {own}: refused").as_str()
-            )
-        );
-        assert!(
-            ops.actions.is_empty(),
-            "nothing downloaded: {:?}",
-            ops.actions
-        );
-        assert_eq!(home.pointer(), Path::new("0.1.0"));
-    }
-}
-
 #[tokio::test]
 async fn a_rolled_back_release_can_be_installed_again() {
     let home = Home::new();
@@ -628,30 +508,15 @@ async fn a_rolled_back_release_can_be_installed_again() {
     let bytes = archive("0.2.0");
     let signature = sign(&key, &bytes, &trusted("0.2.0", TARGET));
     let mut first = fake(bytes.clone(), signature.clone());
-    let failed = apply(
-        &plan("0.2.0"),
-        &home.layout,
-        &public_key(&key),
-        "0.1.0",
-        &mut first,
-    )
-    .await;
+    let failed = apply(&plan("0.2.0"), &home.layout, &public_key(&key), &mut first).await;
     assert_eq!(failed.step, Step::Failed);
 
     let mut second = fake(bytes, signature);
     second.healthy_dirs.push(home.layout.bin_dir.join("0.2.0"));
-    let done = apply(
-        &plan("0.2.0"),
-        &home.layout,
-        &public_key(&key),
-        "0.1.0",
-        &mut second,
-    )
-    .await;
+    let done = apply(&plan("0.2.0"), &home.layout, &public_key(&key), &mut second).await;
 
     assert_eq!(done.step, Step::Done, "{done:?}");
     assert_eq!(home.pointer(), Path::new("0.2.0"));
-    assert_eq!(failed_dirs(&home).len(), 1);
 }
 
 #[test]
@@ -681,14 +546,7 @@ async fn the_end_of_an_update_is_one_line_of_the_journal() {
             .iter()
             .map(|release| home.layout.bin_dir.join(release))
             .collect();
-        apply(
-            &plan("0.2.0"),
-            &home.layout,
-            &public_key(&key),
-            "0.1.0",
-            &mut ops,
-        )
-        .await;
+        apply(&plan("0.2.0"), &home.layout, &public_key(&key), &mut ops).await;
         ops.said
     };
     assert_eq!(

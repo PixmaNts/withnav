@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button"
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import {
-  EngineError, deletePersona, dismissDeletion, pausePersona, personaDeletion, restorePersona, resumePersona,
+  EngineError, deletePersona, pausePersona, personaDeletion, restorePersona, resumePersona,
   type DeletionBlocker, type KeptFolder, type PersonaChange, type PersonaDeletion,
 } from "./api"
 import { FoldSummary } from "./admin/parts"
@@ -64,14 +64,10 @@ function sizeOf(bytes: number) {
 const KEPT_FR: Record<string, string> = {
   elsewhere: "vous avez choisi ce dossier",
   moved: "bosco.json place les dossiers des personas à un endroit que vous avez choisi",
-  link: "c’est un lien vers un autre dossier",
-  overlap: "un autre persona, Bosco ou un dépôt Git l’utilise aussi",
   mount: "un autre disque y est monté",
+  overlap: "un autre persona ou un dépôt Git l’utilise aussi",
   unreadable: "son contenu n’a pas pu être lu en entier",
-  replaced: "un autre dossier a pris la place de celui que vous aviez accepté d’effacer",
   foreign: "il contient autre chose que ce que Bosco y a mis",
-  not_a_file: "un fichier était attendu à cet endroit",
-  assignment: "le modèle attribué à ce persona n’a pas pu en être retiré",
 }
 
 function KeptLine({ kept }: { kept: KeptFolder }) {
@@ -220,8 +216,6 @@ function changeText(c: PersonaChange) {
   if (c.state === "created") return "a un fichier de définition écrit hors de cette page : il sera servi au prochain démarrage de Bosco."
   if (c.state === "erasing") return "est supprimé : ses données sont en cours d’effacement."
   if (c.state === "failed") return `est supprimé, mais sa suppression n’est pas terminée (${c.error ?? "raison inconnue"}). Le prochain démarrage réessaie.`
-  if (c.state === "unmatched") return `est marqué comme supprimé, mais cette suppression n’a pas été confirmée dans cette installation : la marque vient d’une sauvegarde restaurée, ou d’un fichier écrit à la main${c.error ? ` (${c.error})` : ""}. Rien n’est effacé, et ce persona n’est pas servi. Gardez-le, ou gardez-le puis supprimez-le de nouveau.`
-  if (c.state === "kept") return "est supprimé."
   return "est un persona fourni que vous avez supprimé."
 }
 
@@ -236,25 +230,8 @@ const FOR: Record<string, string> = {
 export function PersonaChanges({ changes, onChanged, onUnauthorized }: { changes: PersonaChange[]; onChanged: () => void; onUnauthorized: () => void }) {
   const id = useId()
   const [error, setError] = useState<string | null>(null)
-  const [note, setNote] = useState<string | null>(null)
   const busy = useRef(false)
-  const said = note && <p role="status" className="m-0 text-accent-text">{note}</p>
-  if (changes.length === 0) return note ? <div className="border-b bg-muted/40 px-4 py-3">{said}</div> : null
-  const dismiss = async (c: PersonaChange) => {
-    if (busy.current) return
-    busy.current = true
-    setError(null)
-    setNote(null)
-    try {
-      await dismissDeletion(c.persona)
-      if (c.state === "unmatched") setNote(`${nameOf(c.persona)} est gardé. Les tâches qu’une suppression vous avait déjà rendues restent à vous.`)
-      onChanged()
-    } catch (e) {
-      if (signedOut(e)) { onUnauthorized(); return }
-      setError(e instanceof EngineError && e.code === "not_a_file" ? `${nameOf(c.persona)} : un dossier ou un lien occupe la place d’un fichier de Bosco ; déplacez-le à la main d’abord.`
-        : `${nameOf(c.persona)} : rien n’a changé (${reasonOf(e)}).`)
-    } finally { busy.current = false }
-  }
+  if (changes.length === 0) return null
   const restore = async (persona: string, failed = "rétabli") => {
     if (busy.current) return
     busy.current = true
@@ -278,22 +255,15 @@ export function PersonaChanges({ changes, onChanged, onUnauthorized }: { changes
         <ul className="m-0 flex list-none flex-col gap-2 p-0">
           {waiting.map((c) => (
             <li key={c.persona} data-change={c.state} className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
-              <span className="min-w-0 flex-[1_1_16rem] [overflow-wrap:anywhere]"><span className="font-mono font-medium">{c.persona}</span> <span className={c.state === "failed" ? "text-destructive" : c.state === "unmatched" ? "text-warn" : undefined}>{changeText(c)}</span>
-                {c.kept.length > 0 && <ul className="m-0 mt-1 flex list-disc flex-col gap-1 pl-5">{c.kept.map((k) => <KeptLine key={k.path} kept={k} />)}</ul>}
-              </span>
-              {c.state === "unmatched" && <Button size="sm" variant="outline" className="pointer-coarse:min-h-11" onClick={() => void dismiss(c)}>Garder {nameOf(c.persona)}</Button>}
-              {c.kept.length > 0 && <Button size="sm" variant="outline" className="pointer-coarse:min-h-11" onClick={() => void dismiss(c)}>J’ai lu, pour {nameOf(c.persona)}</Button>}
+              <span className="min-w-0 flex-[1_1_16rem] [overflow-wrap:anywhere]"><span className="font-mono font-medium">{c.persona}</span> <span className={c.state === "failed" ? "text-destructive" : undefined}>{changeText(c)}</span></span>
               {c.state === "deleted" && <Button size="sm" variant="outline" className="pointer-coarse:min-h-11" onClick={() => void restore(c.persona)}><ArrowCounterClockwiseIcon aria-hidden />Rétablir {nameOf(c.persona)}</Button>}
             </li>
           ))}
         </ul>
         {error && <p role="alert" className="m-0 text-destructive">{error}</p>}
-        {said}
       </section>
       )}
-      {waiting.length === 0 && (said || error) && (
-        <div className="border-b bg-muted/40 px-4 py-3">{said}{error && <p role="alert" className="m-0 text-destructive">{error}</p>}</div>
-      )}
+      {waiting.length === 0 && error && <p role="alert" className="m-0 border-b bg-muted/40 px-4 py-3 text-destructive">{error}</p>}
       {offered.length > 0 && (
         <details aria-label={title} className="more border-b px-4 py-1.5">
           <summary className="inline-flex min-h-7 items-center gap-1 rounded text-meta text-accent-text underline-offset-4 hover:underline pointer-coarse:min-h-11">{title}</summary>

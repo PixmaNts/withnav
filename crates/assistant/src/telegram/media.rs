@@ -45,7 +45,6 @@ pub(super) enum Why {
     Damaged,
     TooMany,
     Quota,
-    DiskFull,
 }
 
 impl Why {
@@ -74,7 +73,6 @@ impl Why {
                 "Cette conversation a atteint sa limite de {MAX_ATTACHMENTS_PER_SESSION} images. \
                  Écrivez /new, puis renvoyez l’image."
             ),
-            Self::DiskFull => "Le disque est presque plein : rien n’est enregistré.".to_owned(),
         }
     }
 
@@ -87,7 +85,6 @@ impl Why {
             Self::Damaged => "illisible".to_owned(),
             Self::TooMany => format!("{MAX_IMAGES_PER_MESSAGE} images au plus"),
             Self::Quota => format!("limite de {MAX_ATTACHMENTS_PER_SESSION} images, écrivez /new"),
-            Self::DiskFull => "disque presque plein".to_owned(),
         }
     }
 }
@@ -548,21 +545,6 @@ impl Inner {
         };
         // What can be refused is, before a conversation is opened: none is ever removed, since
         // nothing keeps a turn from starting in it meanwhile.
-        let data = host.core().dirs.data_dir.clone();
-        let mut needed = self.keep_free;
-        let mut fitting = Vec::new();
-        for image in images {
-            needed = needed.saturating_add(image.bytes.len() as u64);
-            if assistant_engine::available_bytes(&data).is_ok_and(|free| free >= needed) {
-                fitting.push(image);
-            } else {
-                refused.push((image.noun, Why::DiskFull));
-            }
-        }
-        if fitting.is_empty() {
-            self.not_read(place, album, &refused).await;
-            return Ok(None);
-        }
         let Some(store) = service.attachments() else {
             return Err(ChannelError::Request("no attachment store".into()));
         };
@@ -591,7 +573,7 @@ impl Inner {
             let mut stored = Vec::new();
             let mut captions = Vec::new();
             let mut lost = Vec::new();
-            for image in fitting {
+            for image in images {
                 match store.insert(&session.to_string(), Some(&image.name), &image.bytes) {
                     Ok(kept) => {
                         stored.push(kept);

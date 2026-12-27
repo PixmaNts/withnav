@@ -73,16 +73,14 @@ async fn a_home_whose_restore_was_killed_serves_without_the_backups_browsers() {
     let mut child = restore(root.path(), &home).spawn().unwrap();
     let many = home.join("personas/coordinator/many");
     let started = Instant::now();
-    while !many.join("0000.txt").exists() {
+    let copied = || std::fs::read_dir(&many).map_or(0, Iterator::count);
+    while copied() == 0 {
         assert!(started.elapsed() < Duration::from_secs(60));
         std::hint::spin_loop();
     }
     child.kill().unwrap();
     child.wait().unwrap();
-    assert!(
-        !many.join(format!("{:04}.txt", FILES - 1)).exists(),
-        "the restore ended before it was killed"
-    );
+    assert!(copied() < FILES, "the restore ended before it was killed");
     assert!(home.join("data/browser.db").is_file());
 
     let server = serve(&home, &[]);

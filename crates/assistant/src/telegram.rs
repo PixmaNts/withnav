@@ -442,8 +442,6 @@ struct Inner {
     retry: Duration,
     /// How long one file may take to arrive.
     download_timeout: Duration,
-    /// The free space a received file leaves on the disk.
-    keep_free: u64,
     before_submit: Option<Arc<dyn Fn() + Send + Sync>>,
     /// Shared with the channel that replaces this one, which may read the rest of an album.
     albums: Arc<Mutex<media::Albums>>,
@@ -605,7 +603,6 @@ impl PersonaHost {
                 now: Arc::new(SystemTime::now),
                 retry: RETRY,
                 download_timeout: Duration::from_secs(30),
-                keep_free: crate::web::KEEP_FREE,
                 before_submit: None,
                 albums: Arc::default(),
                 ours: Arc::default(),
@@ -640,16 +637,6 @@ impl TelegramChannel {
     pub fn with_download_timeout(mut self, timeout: Duration) -> Self {
         if let Some(inner) = Arc::get_mut(&mut self.inner) {
             inner.download_timeout = timeout;
-        }
-        self
-    }
-
-    /// Sets the free space a received file leaves on the disk (tests).
-    #[doc(hidden)]
-    #[must_use]
-    pub fn with_kept_free(mut self, bytes: u64) -> Self {
-        if let Some(inner) = Arc::get_mut(&mut self.inner) {
-            inner.keep_free = bytes;
         }
         self
     }
@@ -1508,7 +1495,6 @@ pub(crate) mod tests {
             now: Arc::new(SystemTime::now),
             retry: RETRY,
             download_timeout: Duration::from_secs(30),
-            keep_free: crate::web::KEEP_FREE,
             before_submit: None,
             albums: Arc::default(),
             ours: Arc::default(),

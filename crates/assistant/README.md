@@ -93,7 +93,7 @@ bosco --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
   database, wherever it lives in the home (recognised by its header, persona folders included),
   with `VACUUM INTO` and never its `-wal`/`-shm` files, the
   config (secrets and `auth.json` included), the Telegram state, the workspace and the persona
-  folders, and a `manifest.json` with each file's size and sha256 and the engine schema. It works
+  folders, and a `manifest.json` with the engine schema and the bytes copied. It works
   while `serve` runs, but it is then not one snapshot of the whole home: each database is
   consistent on its own, copied one after the other, and a JSON state file (the Telegram offset, for
   example) may miss its last seconds. For one instant of the whole home, stop the host before
@@ -102,12 +102,11 @@ bosco --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
   key file is skipped even if one was misplaced in the home). **A backup holds the provider keys in
   clear** (`config/auth.json`): it is as private
   as the home. Whoever reads a copy, on another disk or a remote storage, has those keys.
-- `restore <backup-dir> --home <new-empty-home>` checks every file against the manifest and the
-  engine schema against this binary before writing anything, refuses a non-empty home and any
-  symbolic link in the backup, puts the
-  files back with their modes (persona folders moved elsewhere by `bosco.json` come back under
-  the new home's defaults), points permission rules written for a persona's folder in the old
-  home at the same folder in the new one, and prints the environment the host needs, including
+- `restore <backup-dir> --home <new-empty-home>` refuses another engine schema, a non-empty home
+  and a backup holding fewer bytes than its manifest records, copies the files with their modes
+  (persona folders moved elsewhere by `bosco.json` come back under the new home's defaults), points
+  permission rules written for a persona's folder in the old home at the same folder in the new one,
+  and prints the environment the host needs, including
   that the secrets vault key must be provided again (the same key file or systemd credential).
   A restored home knows what was done up to its backup, and nothing after it, so **nothing the
   source home may have done since is done a second time**. `restore` leaves a mark
@@ -117,10 +116,6 @@ bosco --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
   first start is taken up again by the next one.
   - While the machine's clock is earlier than the backup, the first start is refused: set the clock
     and start again. The skips below count up to the present, so a clock behind would skip nothing.
-  - A home an older release served first is already in use, since that release does not read the
-    mark: its unfinished runs went on at that start. This release then stops, skips and blocks
-    nothing, removes the mark, logs it and leaves one incident saying so. It knows from counters of
-    `engine.db` recorded at the restore (events, runs, tasks, cards, schedules).
   - Every unfinished run ends `stopped` (cause `home_restored`), its pending questions withdrawn. A
     call caught without an outcome keeps its own incident. None of it counts as a failure of the
     workflow, which runs normally at its next event.
@@ -168,9 +163,8 @@ bosco --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
   kept from the unit being replaced, read as systemd reads it, and `--from-settings` writes neither of
   the last two. A command that cannot be read for certain (a variable, a specifier or a shell where an
   option stands, an option unknown here) leaves the unit as it is and says which options to give.
-- `serve` on a full disk ends with the sentence that names the disk; while it runs, the
-  requests that fail for it answer `507 disk_full`. An error or a warning that comes back word
-  for word within a minute is written once, then once an hour for as long as it lasts.
+- `serve` writes an error or a warning that comes back word for word within a minute once, then
+  once an hour for as long as it lasts.
 - `ask` asks one question in a new session with the model `config.json` assigns to the
   `assistant` agent, or `--model`, and prints the answer.
 
@@ -599,31 +593,16 @@ Telegram; a running turn or workflow step ends normally. A workflow run already 
 two steps, waits and goes on at the resume without losing its allowance.
 
 Deleting a persona is refused while a turn or task of it runs, or while an approved workflow, an
-active mission or a Telegram topic names it. Once the owner typed its id, it is gone at once and
-its open tasks become the owner's. Its data is erased at the next start, before any persona is
-served, because its conversation database stays open until the process ends: conversations,
-its « Toujours » rules, its model in the administration's
-assignments, `<persona_roots>/<id>` with whatever was added to it since, the unmodified skills
-Bosco installed in `config/personas/<id>/`, and the definition last. A folder the owner chose
-is never erased: any other `root`, a `persona_roots` moved in `bosco.json`, a symbolic link, a
-folder shared with another persona, in or around a Git checkout, with another disk mounted in it,
-or put in the place of the confirmed one; links inside the folder are removed without being
-followed. A folder is only erased on Linux, where its mounts can be read. The page lists what was
-left in place.
-
-`config/personas/<id>.deleted` records a deletion. It erases nothing unless this home's `engine.db`
-holds the confirmation of that same deletion: after `bosco restore`, or for a file written by
-hand, the page reports it and the owner keeps the persona, then deletes it again if wanted. A
-deletion cut short is finished at the next start, and for a built-in persona the file stays so it
-does not come back until restored from the page. Earlier backups and technical logs keep what they
-hold.
-
-Going back to a release that knows no deletion while one is pending: the definition waits as
-`config/personas/<id>.md.deleted`, which such a release ignores, so a persona of the owner's is not
-served. A built-in one is: that release writes its default definition again and finds its old
-conversations. Start this release once after confirming, before going back, to have them erased; a
-finished deletion of a built-in persona comes back there too, without its data.
-See `docs/adr/0036-persona-lifecycle.md`.
+active mission or a Telegram topic names it. Once the owner typed its id, it is gone at once, its
+open tasks become the owner's and its data is erased: conversations, its « Toujours » rules, its
+model in the administration's assignments, `<persona_roots>/<id>`, the unmodified skills Bosco
+installed in `config/personas/<id>/` and the definition. A folder the owner chose is never erased:
+any other `root`, a `persona_roots` moved in `bosco.json`, a folder another persona works in or
+around, one holding a Git checkout, or one with another disk mounted in or on it; links inside are
+removed without being followed. The page lists what stays before the confirmation. A deletion cut
+short is finished at the next start, before any persona is served. `config/personas/<id>.deleted`
+keeps a deleted built-in persona from coming back until it is restored from the page. Earlier
+backups and technical logs keep what they hold. See `docs/adr/0036-persona-lifecycle.md`.
 
 The `missions` group (`scheduled_task_propose`, `missions_read`) is granted to the Coordinator
 alone, each tool by name; no built-in definition and no other group grants it.
@@ -1164,23 +1143,22 @@ the restart. The helper writes each step to `data/update/status.json`, which the
 1. downloads the archive (at most 256 MiB) and its `.minisig` for this target;
 2. verifies the signature before extracting anything, and requires the signed trusted comment to
    name this version, this target and this archive;
-3. extracts only `bosco` and `bosco-n1-worker` into `<home>/bin/<version>/` (an existing
-   folder is never overwritten), asks the new binary which database schema it reads, and switches
-   `bin/current` to it in one rename;
+3. extracts only `bosco` and `bosco-n1-worker` into `<home>/bin/<version>/` (replacing what an
+   update cut off or rolled back left there), asks the new binary which database schema it reads,
+   and switches `bin/current` to it in one rename;
 4. `systemctl --user restart bosco`, then waits up to 60 s for the health route to
    answer from the new binary (the unit's main process must run from that folder).
 
 The helper's end is one line of its own journal (`journalctl --user -u bosco-update`), with both
 versions: `update from 0.12.0 to 0.12.1 done`, or `… failed at <step>: <reason>` and what runs now.
 
-The helper installs only a stable release strictly newer than its own, and downloads over HTTPS
-only. A release that reads another database schema could not open the home: it is not installed,
-and the status says it needs new data and configuration directories. If the restart fails or the new release never
-answers, the helper points `bin/current` back, restarts the previous release, renames the failed
-release folder to `bin/<version>.failed-<time>` (so the same version can be retried) and reports
-what it put back and where `bin/current` points. Previous release folders are kept; removing old
-ones is left to the owner. A host that starts while the status shows a step but no helper runs (a
-reboot, a killed helper) records the update as interrupted, and the screen offers the install again.
+Downloads are HTTPS only. A release that reads another database schema could not open the home: it
+is not installed, and the status says it needs new data and configuration directories. If the
+restart fails or the new release never answers, the helper points `bin/current` back, restarts the
+previous release and reports what it put back and where `bin/current` points. Previous release
+folders are kept; removing old ones is left to the owner. When no helper runs any more (a reboot, a
+killed helper) and the new release is not the one running, the screen says where the install stopped
+and offers it again.
 
 ## Administration
 
@@ -1195,20 +1173,14 @@ Administration › Réglages also holds:
   sets the hour, the number (1 to 30) and the switch, followed within a minute without a restart.
   Same code, folder, format and lock as « Sauvegarder maintenant »; their names start with
   `backup-auto-` and the page says « automatique ».
-  - The rule: at most one per local date, at the chosen hour. When that hour has passed without a
-    success since, because the host was off or the backups were turned on after it the same day, one
-    is due now, about a minute after the start. So a host always off at 23:30 makes one each
-    morning. A host on at 23:30 on a day that already made up for the evening before passes that
-    hour over, and is back at 23:30 the next day. A date already served is never served again,
-    whatever the clock or the zone do; a clock that jumped ahead and came back silences nothing. An hour
-    that does not exist when the clocks change is when they change, one that exists twice is the
-    first.
-  - Once a new one is complete and its manifest read back, the oldest automatic ones beyond the
-    number kept are deleted, in the order they were written. Nothing else in the folder ever is: to
-    keep an automatic one for good, rename its folder (`backup-garde-1`). A failed one leaves
-    no partial folder, deletes no older backup and is tried again an hour later, then every six hours while it keeps
-    failing, and at the next chosen hour in any case. One cut off by a stop counts as
-    a failure, and its remains go at the next attempt.
+  - The rule: one is due when none succeeded since the chosen hour last passed, so a host off at
+    that hour makes it about a minute after its next start. An hour that does not exist when the
+    clocks change is when they change, one that exists twice is the first. A failed one is tried
+    again an hour later.
+  - After a success, the automatic backups beyond the number kept are deleted, the most recent
+    ones staying. Nothing else in the folder ever is: to keep an automatic one for good, rename its
+    folder. A failed one leaves no partial folder and deletes no older backup; what one cut off by a
+    stop left goes at the next one.
   - The page gives the last success, the next one, the last failure with its reason and the space
     used. `health/detail` and `bosco health` give
     `last_automatic_backup`.

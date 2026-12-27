@@ -141,11 +141,6 @@ pub async fn serve(
     } else {
         None
     };
-    // An update this process finds in progress with no helper running was interrupted (the
-    // machine rebooted, the helper was killed): recorded as failed so the screen offers it again.
-    if updates.channel() == &crate::update::check::Channel::Enabled {
-        updates.recover_interrupted();
-    }
     let restarter = crate::restart::Restarter::of_this_process();
     let restart = restarter.clone();
     let mut state = HostState::new(engine.clone(), dirs.browser_db(), token, &config)

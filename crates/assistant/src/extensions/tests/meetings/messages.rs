@@ -360,7 +360,6 @@ async fn a_restored_home_sends_none_of_the_messages_that_waited() {
     let home = assistant_engine::RestoredHome {
         id: "r1".into(),
         backup_ms: 0,
-        position: assistant_engine::restored_position(&rdv.home.dirs.engine_db()).unwrap(),
     };
     engine.settle_restored(home, vec![]).await.unwrap();
     send().await;

@@ -1,12 +1,10 @@
 //! `bosco backup <dir>`: a consistent, private copy of a home, with its manifest.
 
-use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::{Command, Output};
 use std::time::Duration;
 
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 
 const BIN: &str = env!("CARGO_BIN_EXE_bosco");
 
@@ -86,18 +84,13 @@ fn read_rows(path: &Path, table: &str) -> Vec<String> {
         .unwrap()
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
-    hex::encode(Sha256::digest(bytes))
-}
-
-/// Checks every manifest entry against the copied file and returns `path -> (size, sha256)`.
+/// Checks the manifest of the backup at `target` and returns its files.
 fn verify_manifest(
     target: &Path,
     engine_schema_version: Option<i64>,
-) -> BTreeMap<String, (u64, String)> {
+) -> std::collections::BTreeSet<String> {
     let manifest: Value =
         serde_json::from_slice(&std::fs::read(target.join("manifest.json")).unwrap()).unwrap();
-    assert_eq!(manifest["live"], json!(true));
     assert_eq!(
         manifest["assistant_version"],
         json!(env!("CARGO_PKG_VERSION"))
@@ -108,29 +101,32 @@ fn verify_manifest(
     );
     let created = manifest["created_at"].as_str().unwrap();
     assert!(created.contains('T') && created.ends_with('Z'), "{created}");
-    assert_eq!(
-        manifest["note"],
-        json!("a backup taken while the host runs may miss the last seconds of a JSON state file")
-    );
-    let mut files = BTreeMap::new();
-    for entry in manifest["files"].as_array().unwrap() {
-        let path = entry["path"].as_str().unwrap().to_owned();
-        let size = entry["size"].as_u64().unwrap();
-        let sha256 = entry["sha256"].as_str().unwrap().to_owned();
-        assert!(!path.starts_with('/'), "{path}");
-        assert_ne!(path, "manifest.json");
-        assert!(
-            files.insert(path.clone(), (size, sha256)).is_none(),
-            "{path}"
-        );
-    }
-    for (relative, (size, sha256)) in &files {
-        let bytes = std::fs::read(target.join(relative))
-            .unwrap_or_else(|error| panic!("{relative}: {error}"));
-        assert_eq!(bytes.len() as u64, *size, "{relative}");
-        assert_eq!(sha256_hex(&bytes), *sha256, "{relative}");
-    }
+    let files = copied(target);
+    let bytes: u64 = files
+        .iter()
+        .map(|file| std::fs::metadata(target.join(file)).unwrap().len())
+        .sum();
+    assert_eq!(manifest["bytes"], json!(bytes));
     files
+}
+
+/// The files of a backup, by their path in it, the manifest left out.
+fn copied(backup_dir: &Path) -> std::collections::BTreeSet<String> {
+    let mut found = std::collections::BTreeSet::new();
+    let mut pending = vec![backup_dir.to_path_buf()];
+    while let Some(folder) = pending.pop() {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                pending.push(path);
+            } else {
+                let relative = path.strip_prefix(backup_dir).unwrap();
+                found.insert(relative.to_str().unwrap().to_owned());
+            }
+        }
+    }
+    found.remove("manifest.json");
+    found
 }
 
 #[test]
@@ -224,7 +220,7 @@ fn backup_copies_databases_state_and_persona_roots_into_a_private_directory() {
         "personas/coordinator/notes.md",
     ];
     expected.sort();
-    let mut actual: Vec<String> = files.keys().cloned().collect();
+    let mut actual: Vec<String> = files.iter().cloned().collect();
     actual.sort();
     assert_eq!(actual, expected);
     assert!(
@@ -277,7 +273,7 @@ fn backup_copies_databases_state_and_persona_roots_into_a_private_directory() {
         "data/ghost.db-journal",
         "data/agent.sock",
     ] {
-        assert!(!files.contains_key(skipped), "{skipped} was copied");
+        assert!(!files.contains(skipped), "{skipped} was copied");
         assert!(!target.join(skipped).exists(), "{skipped} exists in backup");
     }
 
@@ -317,8 +313,8 @@ fn backup_follows_persona_roots_from_bosco_json() {
         String::from_utf8_lossy(&output.stderr)
     );
     let files = verify_manifest(&target, None);
-    assert!(files.contains_key("config/bosco.json"));
-    assert!(files.contains_key("personas/budget/notes.md"));
+    assert!(files.contains("config/bosco.json"));
+    assert!(files.contains("personas/budget/notes.md"));
     assert_eq!(
         std::fs::read(target.join("personas/budget/notes.md")).unwrap(),
         b"external persona root\n"
@@ -375,7 +371,7 @@ fn backup_reads_a_consistent_snapshot_while_another_connection_holds_a_write_tra
     assert!(output.status.success(), "{stderr}");
 
     let files = verify_manifest(&target, Some(assistant_engine::SCHEMA_VERSION));
-    assert!(files.contains_key("data/engine.db"));
+    assert!(files.contains("data/engine.db"));
     let copy = target.join("data/engine.db");
     assert_eq!(read_rows(&copy, "held_items"), ["committed"]);
     let db = rusqlite::Connection::open_with_flags(
@@ -429,9 +425,9 @@ fn backup_carries_the_vault_ciphertext_and_never_the_key() {
         String::from_utf8_lossy(&output.stderr)
     );
     let files = verify_manifest(&target, None);
-    assert!(files.contains_key("config/secrets.vault"));
+    assert!(files.contains("config/secrets.vault"));
     assert!(
-        files.keys().all(|path| !path.ends_with("vault.key")),
+        files.iter().all(|path| !path.ends_with("vault.key")),
         "{files:?}"
     );
 
@@ -450,17 +446,17 @@ fn backup_carries_the_vault_ciphertext_and_never_the_key() {
         String::from_utf8_lossy(&output.stderr)
     );
     let files = verify_manifest(&target, None);
-    assert!(files.contains_key("config/secrets.vault"));
+    assert!(files.contains("config/secrets.vault"));
     assert!(
-        !files.contains_key("config/vault.key") && !target.join("config/vault.key").exists(),
+        !files.contains("config/vault.key") && !target.join("config/vault.key").exists(),
         "the key file was copied into the backup"
     );
 }
 
 // Given a persona working folder the owner pointed elsewhere, and a link inside a copied folder
 // When a backup is written and restored from the command line
-// Then neither is copied, and both are named before and after writing, in the manifest and by
-//   the restore
+// Then neither is copied; both are named once written, in the manifest and by the restore, the
+//   folder before writing too
 #[cfg(unix)]
 #[test]
 fn what_a_backup_leaves_out_is_named_by_backup_manifest_and_restore() {
@@ -488,9 +484,9 @@ fn what_a_backup_leaves_out_is_named_by_backup_manifest_and_restore() {
         String::from_utf8_lossy(&output.stderr)
     );
     let printed = String::from_utf8(output.stdout).unwrap();
-    for left_out in [&project, &link] {
+    for (left_out, times) in [(&project, 2), (&link, 1)] {
         let line = format!("Non inclus : {}", left_out.display());
-        assert_eq!(printed.matches(&line).count(), 2, "{printed}");
+        assert_eq!(printed.matches(&line).count(), times, "{printed}");
     }
     assert!(printed.find("Non inclus : ").unwrap() < printed.find("backup: ").unwrap());
     let manifest: Value =

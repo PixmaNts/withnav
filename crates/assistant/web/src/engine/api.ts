@@ -372,14 +372,11 @@ export class EngineError extends Error {
   }
 }
 
-/** What a full disk means, where a sentence of the page takes a reason. */
-export const DISK_FULL_FR = "le disque de Bosco est plein ; libérez de la place, puis réessayez"
-
 /** Why a request failed, as the page's sentences take it: the refusal's code, or the few words that say it better. */
 const UNREAD_FR = "la conversation n’a pas pu être lue, réessayez dans un instant"
 
 export const reasonOf = (e: unknown): string =>
-  e instanceof EngineError ? (e.code === "disk_full" ? DISK_FULL_FR : e.code === "conversation_unread" ? UNREAD_FR : e.code ?? e.message) : String(e)
+  e instanceof EngineError ? (e.code === "conversation_unread" ? UNREAD_FR : e.code ?? e.message) : String(e)
 
 const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v)
 const objectValue = (v: unknown): Record<string, unknown> | undefined => isObject(v) ? v : undefined
@@ -433,7 +430,7 @@ async function askSession(signal: AbortSignal): Promise<Backend> {
     return { kind: "unreachable", reason: `réponse de session illisible (HTTP ${response.status})` }
   }
   const code = await problemCode(response)
-  return { kind: "unreachable", reason: code === "disk_full" ? DISK_FULL_FR : code ?? `HTTP ${response.status}` }
+  return { kind: "unreachable", reason: code ?? `HTTP ${response.status}` }
 }
 
 /** Notices a server started again with authentication turned off or on while this page stays open. Never throws. */
@@ -1875,7 +1872,7 @@ const personaPath = (persona: string) => `/api/v1/personas/${encodeURIComponent(
 
 /** A folder deleting a persona erases, counted without following its links. */
 export type PersonaFolder = { path: string; files: number; bytes: number; links: number }
-/** Something left in place, and why (`code`, as in persona_erase.rs). */
+/** Something left in place, and why (`code`, as in persona_lifecycle.rs). */
 export type KeptFolder = { path: string; code: string; detail: string }
 /** What prevents a deletion now, with the tasks, workflows, missions or topics concerned. */
 export type DeletionBlocker = { code: string; message: string; items: { id: string; title: string }[] }
@@ -1883,11 +1880,8 @@ export type DeletionBlocker = { code: string; message: string; items: { id: stri
 export type PersonaDeletion = {
   persona: string; builtin: boolean; conversations: number; folder: PersonaFolder | null; kept: KeptFolder[]; open_tasks: number; blockers: DeletionBlocker[]
 }
-/**
- * A persona the running host does not reflect yet, a deletion that failed, was not confirmed in this home (`unmatched`)
- * or left something in place, or a built-in one that can be restored.
- */
-export type PersonaChange = { persona: string; builtin: boolean; state: "created" | "erasing" | "failed" | "unmatched" | "kept" | "deleted" | (string & {}); kept: KeptFolder[]; error?: string }
+/** A persona the running host does not reflect yet, a deletion that is not finished, or a built-in one that can be restored. */
+export type PersonaChange = { persona: string; builtin: boolean; state: "created" | "erasing" | "failed" | "deleted" | "available" | (string & {}); error?: string }
 
 const keptOf = (v: unknown): KeptFolder[] => objects(v).map((k) => ({ path: str(k.path) ?? "", code: str(k.code) ?? "", detail: str(k.detail) ?? "" }))
 
@@ -1914,15 +1908,13 @@ export async function personaDeletion(persona: string): Promise<PersonaDeletion>
 /** Deletes `persona`: `confirm` is its id as typed, `folder` the folder shown as erased. */
 export const deletePersona = (persona: string, confirm: string, folder: string | null) =>
   ownerPost(`${personaPath(persona)}/deletion`, { confirm, folder }, (v) => (isObject(v) && (v.state === "deleted" || v.state === "failed") ? { tasks: num(v.tasks) ?? 0 } : null))
-/** Keeps a persona whose deletion was not confirmed in this home, or marks a finished deletion's report as read. */
-export const dismissDeletion = (persona: string) => ownerPost(`${personaPath(persona)}/deletion`, undefined, (v) => (isObject(v) ? true : null), "DELETE")
 /** A deleted built-in persona is served again, with its default definition. */
 export const restorePersona = (persona: string) => ownerPost(`${personaPath(persona)}/restore`, undefined, (v) => (isObject(v) ? true : null))
-/** The deletions that failed or left something, and the built-in personas that can be restored; none from an older host. */
+/** The deletions that are not finished, and the built-in personas that can be restored. */
 export async function personaChanges(): Promise<PersonaChange[]> {
   const body = await getOne("/api/v1/persona-changes")
   return objects(body?.changes).flatMap((c) => typeof c.persona === "string" && typeof c.state === "string"
-    ? [{ persona: c.persona, builtin: c.builtin === true, state: c.state, kept: keptOf(c.kept), error: str(c.error) }] : [])
+    ? [{ persona: c.persona, builtin: c.builtin === true, state: c.state, error: str(c.error) }] : [])
 }
 
 /** Sets a reminder for the owner; 201 with it, 422 `invalid` with each refused field. */

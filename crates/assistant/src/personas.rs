@@ -928,9 +928,8 @@ pub fn definition_file(personas_dir: &Path, persona: impl std::borrow::Borrow<Pe
     personas_dir.join(format!("{}.md", persona.id()))
 }
 
-/// `<personas_dir>/<id>.deleted`: the owner deleted this persona. While its data is not erased
-/// yet the file says what remains to do ([`crate::persona_lifecycle`]); for a built-in persona it
-/// then stays, or the next start would write the built-in definition again.
+/// `<personas_dir>/<id>.deleted`: the owner deleted this persona ([`crate::persona_lifecycle`]).
+/// For a built-in persona it stays, or the next start would write the built-in definition again.
 pub(crate) fn deletion_marker(personas_dir: &Path, id: &str) -> PathBuf {
     personas_dir.join(format!("{id}.deleted"))
 }
@@ -943,11 +942,9 @@ pub(crate) fn own_personas(personas_dir: &Path) -> std::io::Result<usize> {
         let path = entry?.path();
         let kind = path.extension().and_then(|e| e.to_str());
         if let (Some("md" | "deleted"), Some(stem)) = (kind, path.file_stem()) {
-            // `<id>.md.deleted` is the definition a deletion set aside.
-            let id = stem.to_string_lossy();
-            let id = id.strip_suffix(".md").unwrap_or(&id);
-            if Persona::conversational(id).is_none() {
-                ids.insert(id.to_owned());
+            let id = stem.to_string_lossy().into_owned();
+            if Persona::conversational(&id).is_none() {
+                ids.insert(id);
             }
         }
     }

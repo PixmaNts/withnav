@@ -226,6 +226,20 @@ export async function stopWebhook(generation: number): Promise<void> {
     throw error
   }
 }
+/** A workflow's pause: what the gesture offered now does, and the missed due times a resume catches up. */
+export type WorkflowPauseState = { paused: boolean; sentences: string[]; catch_up: string[] }
+
+const workflowPause = (v: unknown): WorkflowPauseState | null =>
+  isObject(v) && typeof v.paused === "boolean" ? { paused: v.paused, sentences: strings(v.sentences), catch_up: strings(v.catch_up) } : null
+
+export async function getWorkflowPause(id: string): Promise<WorkflowPauseState> {
+  const read = workflowPause(await getOne(`/api/v1/workflows/${encodeURIComponent(id)}/pause`))
+  if (!read) throw new EngineError(200, "réponse illisible")
+  return read
+}
+export const setWorkflowPaused = (id: string, paused: boolean) =>
+  ownerPost(`/api/v1/workflows/${encodeURIComponent(id)}/${paused ? "pause" : "resume"}`, undefined, workflowPause)
+
 /** What retiring a workflow, or bringing a retired one back, would act on; `refusal` is the code it would get now. */
 export type WorkflowRetirement = { state: string; active_version: number | null; sentences: string[]; refusal: string | null; reason?: string | null }
 

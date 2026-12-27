@@ -27,6 +27,10 @@ requests land in `develop`.
 
 ### Changed
 
+- Bosco: pausing or resuming a workflow is one press. The page says beforehand what it does, without
+  a confirmation window or an acknowledgement; pressing twice does nothing more. A pause is no
+  longer refused for a long backlog or an older version still running, and a resume is accepted
+  while the persona is paused (nothing starts before the persona resumes).
 - Bosco, Telegram: the chat follows the conversation. The rest of a turn arrives whether you
   answered on the page, the automatic review allowed the call or the work took long, and after a
   restart too. Each thing the persona says is a message of its own. A message written while a

@@ -45,18 +45,10 @@ CREATE TABLE workflow (
     definition_kind TEXT NOT NULL DEFAULT 'workflow' CHECK (definition_kind = 'workflow'),
     active_version INTEGER,
     failure_streak INTEGER NOT NULL DEFAULT 0 CHECK (failure_streak >= 0),
+    paused INTEGER NOT NULL DEFAULT 0 CHECK (paused IN (0, 1)),
     FOREIGN KEY (definition_kind, id, active_version)
         REFERENCES definition_version(target_kind, target_id, version),
     FOREIGN KEY (persona_id) REFERENCES persona(id)
-) STRICT;
-
--- No row: never paused. `revision` orders pause and resume; `admission_watermark` moves with
--- each admission made while paused, so a resume preview read before one is seen as stale.
-CREATE TABLE workflow_pause_control (
-    workflow_id TEXT PRIMARY KEY NOT NULL REFERENCES workflow(id),
-    paused INTEGER NOT NULL DEFAULT 0 CHECK (paused IN (0, 1)),
-    revision INTEGER NOT NULL DEFAULT 0 CHECK (revision >= 0),
-    admission_watermark INTEGER NOT NULL DEFAULT 0 CHECK (admission_watermark >= 0)
 ) STRICT;
 
 CREATE TABLE subscription (

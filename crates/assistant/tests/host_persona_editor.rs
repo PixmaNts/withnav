@@ -6151,27 +6151,6 @@ async fn the_coordinator_runs_an_approved_workflow_on_an_owners_note() {
     host.personas.close().await;
 }
 
-/// Pauses or resumes `workflow` through the engine's own transition, as the web app does.
-async fn transition_pause(
-    engine: &Engine,
-    workflow: &str,
-    action: assistant_engine::WorkflowPauseAction,
-) {
-    let preview = engine
-        .preview_workflow_pause(workflow, action)
-        .unwrap()
-        .expect("a workflow");
-    let token = preview.preview_token.expect("a token").0;
-    let outcome = engine
-        .apply_workflow_pause(workflow, action, &token)
-        .await
-        .unwrap();
-    assert!(
-        matches!(outcome, assistant_engine::WorkflowPauseOutcome::Applied(_)),
-        "{outcome:?}"
-    );
-}
-
 // Given a fresh judged home with workflow_run_note granted and an approved note workflow paused,
 //   then resumed
 // When the Coordinator calls workflow_run_note for that workflow
@@ -6197,12 +6176,7 @@ async fn the_coordinator_is_told_when_the_workflow_is_paused() {
         .await;
     let card = proposed["result"]["card_id"].as_str().unwrap().to_owned();
     host.approve(&card).await;
-    transition_pause(
-        &host.engine,
-        "notes-a",
-        assistant_engine::WorkflowPauseAction::Pause,
-    )
-    .await;
+    host.engine.pause_workflow("notes-a").await.unwrap();
     let note = json!({"workflow": "notes-a", "reference": "R-1", "text": "Rappeler le plombier"});
     let refused = host.coordinator_call(&id, "workflow_run_note", &note).await;
     assert_eq!(refused["error"]["code"], "workflow_paused", "{refused}");
@@ -6212,12 +6186,7 @@ async fn the_coordinator_is_told_when_the_workflow_is_paused() {
         "{refused}"
     );
     assert_eq!(host.engine_counts(), (0, 0));
-    transition_pause(
-        &host.engine,
-        "notes-a",
-        assistant_engine::WorkflowPauseAction::Resume,
-    )
-    .await;
+    host.engine.resume_workflow("notes-a").await.unwrap();
     let started = host.coordinator_call(&id, "workflow_run_note", &note).await;
     assert_eq!(started["outcome"], "started", "{started}");
     assert_eq!(host.engine_counts(), (1, 1));

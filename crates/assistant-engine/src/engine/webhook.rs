@@ -14,8 +14,6 @@ use crate::webhook::{
 };
 use crate::workers::drive;
 
-pub(crate) mod pause;
-
 /// What provisioning did.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum WebhookProvisioned {

@@ -803,7 +803,7 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("GET", "/api/v1/workflows") => get(handlers::workflows),
         ("GET", "/api/v1/workflows/{id}") => get(handlers::workflow),
         ("GET", "/api/v1/workflows/{id}/definition") => get(handlers::workflow_definition),
-        ("GET", WORKFLOW_PAUSE) => get(pause::preview),
+        ("GET", WORKFLOW_PAUSE) => get(pause::read),
         ("POST", WORKFLOW_PAUSE) => post(pause::pause),
         ("POST", WORKFLOW_RESUME) => post(pause::resume),
         ("GET", WORKFLOW_RETIREMENT) => get(retire::read),

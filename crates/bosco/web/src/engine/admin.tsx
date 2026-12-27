@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import { ArrowClockwiseIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
 import { Button } from "@/components/ui/button"
-import { Callout, plural } from "../ui"
+import { plural } from "../ui"
 import { EngineError } from "./api"
 import {
   applyReplacement, getAdmin, testConnection, undoReplacement, writeAssignments, writeCatalogue,

@@ -6,7 +6,7 @@ import { Input } from "@/components/ui/input"
 import { Loading, plural } from "../../ui"
 import { EngineError } from "../api"
 import { getRetention, writeRetention, type AdminRetention } from "../admin-api"
-import { Banner, FieldError, Group, type Notify } from "./parts"
+import { FieldError, Group, type Notify } from "./parts"
 import { describe, explain } from "./shared"
 import { momentFr } from "../owner-zone"
 

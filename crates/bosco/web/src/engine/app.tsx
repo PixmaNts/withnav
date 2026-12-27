@@ -65,8 +65,6 @@ const BAR_FOLDED_PX = 56
 export type Data = { tasks: EngineTask[]; questions?: OwnerQuestion[]; proposals?: ProposalItem[]; at: Date }
 type Load = { status: "loading" } | { status: "ready"; data: Data; error: string | null } | { status: "error"; error: string }
 
-const describe = (e: unknown) => reasonOf(e)
-
 /**
  * The page on the engine host, for a paired browser: the nav on top by default (or left,
  * right, bottom, as the owner places it), the conversation docked opposite it beside every other screen when the owner
@@ -88,7 +86,7 @@ export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
       let unread: string | null = null
       const kept = (what: string) => (e: unknown) => {
         if (e instanceof EngineError && e.status === 401) throw e
-        unread = `${what}, ${describe(e)}`
+        unread = `${what}, ${reasonOf(e)}`
         return null
       }
       const [tasks, questions, proposals] = await Promise.all([listTasks(),
@@ -100,7 +98,7 @@ export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
     } catch (e) {
       if (e instanceof EngineError && e.status === 401) { onSignedOut(); return }
       // Keep what was read before, and say the last read failed.
-      setLoad((l) => (l.status === "ready" ? { ...l, error: describe(e) } : { status: "error", error: describe(e) }))
+      setLoad((l) => (l.status === "ready" ? { ...l, error: reasonOf(e) } : { status: "error", error: reasonOf(e) }))
     } finally { setBusy(false) }
   }, [onSignedOut])
   // Read again on every screen change too: a task Bosco just created shows when Tasks opens.

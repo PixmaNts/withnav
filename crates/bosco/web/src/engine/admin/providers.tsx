@@ -13,7 +13,7 @@ import {
 } from "../admin-api"
 import { HeadersEditor } from "./headers"
 import { FoldSummary, EmptyState, FieldError, Hint, PageHead, SELECT, type Notify } from "./parts"
-import { testFailureFr, lacksKey, CREDENTIAL, MAX_MODELS, consumerOf, declareDiscovered, explain, redirectsCredential } from "./shared"
+import { testFailureFr, lacksKey, CREDENTIAL, MAX_MODELS, consumerOf, declareDiscovered, explain, redirectsCredential, tooManyModels } from "./shared"
 
 /** The last connection test run from this page, with when it ran. Never kept across a reload: it is an observation. */
 export type TestRun = { result: AdminConnectionTest; at: number }
@@ -325,7 +325,7 @@ function ProviderEditor({ index, provider, saved, name, declared, problem, urlEr
   const importSelected = () => {
     if (chosen.length === 0) return
     if (overCapacity) {
-      notify({ tone: "bad", text: `Cet ajout dépasserait la limite de ${MAX_MODELS} modèles (${models.length} déclarés, ${chosen.length} sélectionnés) : désélectionnez-en ou retirez des modèles. Rien n’a été ajouté.` })
+      notify({ tone: "bad", text: tooManyModels(models.length, chosen.length) })
       return
     }
     const added: ModelDraft[] = chosen.map((model: AdminDiscoveredModel) => declareDiscovered(id, model))

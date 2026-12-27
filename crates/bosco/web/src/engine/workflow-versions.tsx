@@ -12,12 +12,9 @@ type Note = { bad: boolean; text: string; proposal?: string }
 const STATE: Record<string, string> = { open: "Proposition en attente de votre réponse", accepted: "Acceptée", refused: "Écartée", replaced: "Remplacée", withdrawn: "Retirée" }
 const TONE: Record<string, "ok" | "bad" | "warn" | "muted"> = { open: "warn", accepted: "ok", refused: "bad", replaced: "muted", withdrawn: "muted" }
 
-const describe = (e: unknown) => reasonOf(e)
-
-
 /** What a refused or unclear proposal of a return means to the owner; nothing is ever sent again on its own. */
 function refusal(e: unknown, version: number): string {
-  if (!(e instanceof EngineError)) return `Retour à la version ${version} non proposé : ${describe(e)}. Rien n’a été enregistré.`
+  if (!(e instanceof EngineError)) return `Retour à la version ${version} non proposé : ${reasonOf(e)}. Rien n’a été enregistré.`
   if (e.unknown) return "Réponse perdue ou illisible : on ne sait pas si la proposition a été créée. Rien n’a été renvoyé ; relisez l’historique avant de réessayer."
   if (e.status === 409 && e.code === "already_active") return `La version ${version} est déjà la version active, ou a exactement son contenu : il n’y a rien à proposer.`
   if (e.status === 404 && e.code === "unknown_version") return `La version ${version} n’existe pas pour ce workflow.`
@@ -50,7 +47,7 @@ export function WorkflowVersions({ id, activeVersion, onSignedOut }: { id: strin
     } catch (e) {
       if (mine !== sequence.current) return
       if (e instanceof EngineError && e.status === 401) { onSignedOut(); return }
-      setRead({ status: "error", error: describe(e) })
+      setRead({ status: "error", error: reasonOf(e) })
     }
   }, [id, onSignedOut])
   // Read again when the workflow's active version moved (an approval elsewhere).

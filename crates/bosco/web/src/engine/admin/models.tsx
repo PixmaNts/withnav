@@ -17,7 +17,7 @@ import { DEFAULT_PERSONA } from "../persona"
 import { Discover } from "./discover"
 import { VariantsEditor } from "./variants"
 import { FoldSummary, Banner, ConsumerLinks, EmptyState, FieldError, Hint, PageHead, SELECT, Source, type Notify } from "./parts"
-import { API_LABEL, CONTEXT_HELP, aliasFor, consumerOf, explain, providerName, roleLabel, sourceOf, thousands, withCapability } from "./shared"
+import { API_LABEL, CONTEXT_HELP, aliasFor, consumerOf, explain, providerName, roleLabel, sourceOf, thousands, usedAs, usedBy, withCapability } from "./shared"
 
 export type ModelsProps = {
   models: ModelDraft[]
@@ -104,7 +104,7 @@ export function ModelsScreen(props: ModelsProps) {
     const { users } = usersOf(state, model)
     // A model a role still names cannot be turned off: its next call would fail. Say who to reassign, and change nothing.
     if (!enabled && users.length > 0) {
-      notify({ tone: "bad", text: `${aliasFor(model.provider, model.model)} est utilisé par ${users.join(", ")} : réattribuez ces usages avant de le désactiver.` })
+      notify({ tone: "bad", text: usedBy(aliasFor(model.provider, model.model), users, "le désactiver") })
       return
     }
     replace(models.map((entry, at) => (at === index ? { ...entry, enabled } : entry)))
@@ -328,7 +328,7 @@ function ModelDetail({ index, model, providers, state, busy, replace, models, se
 
   const setApi = (api: ModelDraft["api"]) => {
     if (inUse && api !== model.api) {
-      notify({ tone: "bad", text: `Utilisé comme ${API_LABEL[model.api]} par ${users.join(", ")} : changez d’abord ces rôles.` })
+      notify({ tone: "bad", text: usedAs(model.api, users) })
       return
     }
     update({ api })

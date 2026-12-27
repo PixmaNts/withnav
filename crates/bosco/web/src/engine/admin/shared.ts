@@ -146,6 +146,18 @@ export const thousands = (n: number) => String(n).replace(/\B(?=(\d{3})+(?!\d))/
 /** The engine refuses a catalogue declaring more models than this (`MAX_MODELS`, bosco-core admin). */
 export const MAX_MODELS = 512
 
+/** Why an addition of `adding` models is refused: the catalogue has a ceiling the engine enforces too. */
+export const tooManyModels = (declared: number, adding: number) =>
+  `Cet ajout dépasserait la limite de ${MAX_MODELS} modèles (${declared} déclarés, ${adding} sélectionnés) : désélectionnez-en ou retirez des modèles. Rien n’a été ajouté.`
+
+/** Why a model cannot be turned off, removed or changed while a role, a persona or a workflow names it. */
+export const usedBy = (alias: string, consumers: string[], what: string) =>
+  `${alias} est utilisé par ${consumers.join(", ")} : réattribuez ces usages avant de ${what}.`
+
+/** Why a model's API type cannot change: a role that calls it expects the type it was assigned with. */
+export const usedAs = (api: string, consumers: string[]) =>
+  `Utilisé comme ${API_LABEL[api as keyof typeof API_LABEL] ?? api} par ${consumers.join(", ")} : changez d’abord ces rôles.`
+
 /** The alias a provider draft and upstream id make, so a form can offer what exists. */
 export const aliasFor = (provider: string, model: string) => `${provider.trim()}/${model.trim()}`
 

@@ -7,7 +7,7 @@ import { noteRefusal } from "./origin-refused-store"
 // The engine host's /api/v1 contract (crates/bosco-api/src/web.rs), read with the paired browser cookie only:
 // the page never holds a bearer token. Every value is untrusted and rendered as text.
 
-import { allSteps, type Reading, type Definition } from "./definition"
+import { type Reading, type Definition } from "./definition"
 import { appOf, type ShownApp } from "../apps/client"
 import { armsOf } from "./workflow-graph"
 import { textCall, type TextCall } from "./workflow-tool-text"
@@ -955,8 +955,6 @@ export function stepFailureWords(code: string | undefined) {
   const words: Record<string, string> = { tool_text_too_long: "Texte de l’outil plus long que la limite de l’étape", tool_text_missing: "L’outil a répondu sans texte", transform_time_limit: "Limite de temps de calcul dépassée", transform_memory_limit: "Limite de mémoire dépassée", transform_output_limit: "Limite de taille du résultat dépassée", transform_error: "Erreur du programme dans le bac à sable", transform_invalid_task: "Requête refusée par le worker", transform_worker_crashed: "Le worker N1 s’est arrêté sans réponse", transform_unavailable: "Worker N1 indisponible", transform_result_invalid: "Résultat non conforme au schéma déclaré", task_not_found: "Tâche introuvable", task_ambiguous: "Plusieurs tâches correspondent", task_transition_refused: "Transition refusée par le tableau", task_revision_changed: "La tâche a changé depuis sa lecture", choose_too_many: "La liste dépasse 20 éléments : rien n’a été demandé", choose_no_title: "Un élément de la liste n’a pas de titre : rien n’a été demandé", choose_too_large: "La liste est trop volumineuse : rien n’a été demandé", choose_unshowable: "Un élément de la liste ne peut pas être affiché en entier (texte trop long ou lien invalide) : rien n’a été demandé" }
   return code ? words[code] ?? code : "Échec de l’étape"
 }
-/** The historical name kept for the first callers of the failure vocabulary. */
-export const transformFailureWords = stepFailureWords
 
 /** An `agent` step as what it asks, or null when it is not in the shape the engine runs: known unique tools, 1 to 20 turns, a closed object result if any. */
 export function agentAsk(step: unknown): AgentAsk | null {

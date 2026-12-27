@@ -1163,7 +1163,7 @@ versions: `update from 0.12.0 to 0.12.1 done`, or `… failed at <step>: <reason
 
 The helper installs only a stable release strictly newer than its own, and downloads over HTTPS
 only. A release that reads another database schema could not open the home: it is not installed,
-and the status says it needs a new data directory. If the restart fails or the new release never
+and the status says it needs new data and configuration directories. If the restart fails or the new release never
 answers, the helper points `bin/current` back, restarts the previous release, renames the failed
 release folder to `bin/<version>.failed-<time>` (so the same version can be retried) and reports
 what it put back and where `bin/current` points. Previous release folders are kept; removing old
@@ -1220,9 +1220,9 @@ Administration › Réglages also holds:
   zone differs. The `dates` functions of workflow expressions still read Europe/Paris.
 - **One document, two files.** What the screen writes is stored in `engine.db`, under the settings
   revision, and materialised into `config/models.json` and `config/config.json` — the files the
-  sessions already read. The database is the source of truth: an edit made by hand to one of those
-  files is reported on the screen (`files_in_sync: false`) and replaced by the next save, never
-  silently kept. A model's images, context window and limits reach the conversations already open on it
+  sessions already read. The database is the source of truth: a file that no longer says what
+  is saved, edited by hand or impossible to write, is reported on the screen (`files_in_sync:
+  false`) and written again by the next save or start. A model's images, context window and limits reach the conversations already open on it
   at their next turn. Bosco's keys in `config.json` are replaced; every other key of that shared
   file is written back untouched.
 - **What the screen cannot show, a save does not erase.** A connection's extra headers are listed by

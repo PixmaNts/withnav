@@ -11380,3 +11380,101 @@ async fn a_rule_that_holds_a_stored_secret_is_masked() {
 }
 #[path = "host_conversations/request_bodies.rs"]
 mod request_bodies;
+
+// Given the Shopper's approved agent step listing `bash`, `write` and its granted search tool
+// When each call is made with no rule, under an `ask` rule and under a `deny` rule of the tool,
+//   and a command names a credential
+// Then this is what runs: the table of what the gate of an agent step lets through
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agent_steps_calls_obey_the_written_rules_and_the_floor() {
+    use withnav_harness::permission::rules::Effect;
+    let mcp = support::mcp_server().await;
+    let host = unattended_host(&mcp, Arc::new(Revocable::default())).await;
+    let root = host.personas.workspace(Persona::Shopper);
+    std::fs::write(root.join(".env"), "KEY=1").unwrap();
+    let marker = root.join("ran");
+    let search = format!("call {} {}", support::SEARCH_WIRE, json!({"text": "lamp"}));
+    let listed = format!("mcp:searxng/{}", support::SEARCH);
+    let touch = format!("call bash touch {}", marker.display());
+    let secret = format!("call bash cat .env; touch {}", marker.display());
+    let write = format!("call write {}", json!({"path": marker, "content": "x"}));
+    let cases = [
+        ("bash", "bash", touch.as_str(), [true, false, false]),
+        ("bash", "bash", secret.as_str(), [false, false, false]),
+        ("write", "write", write.as_str(), [true, false, false]),
+        (
+            support::SEARCH_WIRE,
+            listed.as_str(),
+            search.as_str(),
+            [true, false, false],
+        ),
+    ];
+    for (action, tool, data, expected) in cases {
+        let ran = async |effect: Option<Effect>| {
+            let rule = effect.map(|effect| host.shopper_rule(action, effect));
+            let before = support::calls(&mcp).await.len();
+            let ended = host.agent_step(tool, data).await;
+            assert_eq!(ended, Ok("done".into()), "{data} {effect:?}");
+            if let Some(rule) = rule {
+                host.revoke_rule(rule);
+            }
+            let file = std::fs::remove_file(&marker).is_ok();
+            file || support::calls(&mcp).await.len() > before
+        };
+        let seen = [
+            ran(None).await,
+            ran(Some(Effect::Ask)).await,
+            ran(Some(Effect::Deny)).await,
+        ];
+        assert_eq!(seen, expected, "{data}");
+    }
+    host.personas.close().await;
+}
+
+impl Host {
+    /// One turn of the Shopper for an approved agent step listing `tool`.
+    async fn agent_step(
+        &self,
+        tool: &str,
+        data: &str,
+    ) -> Result<String, withnav_harness::session::OneShotError> {
+        use assistant_engine::ports::agents::{
+            AgentCallObserver, AgentCallOutcome, AgentRequest, BoundedAgentRequest, CallRecord,
+        };
+        struct Unrecorded;
+        impl AgentCallObserver for Unrecorded {
+            fn dispatched<'a>(&'a self, _: &'a str, _: &'a str) -> CallRecord<'a> {
+                Box::pin(std::future::ready(true))
+            }
+            fn settled<'a>(
+                &'a self,
+                _: &'a str,
+                _: &'a str,
+                _: AgentCallOutcome,
+            ) -> CallRecord<'a> {
+                Box::pin(std::future::ready(true))
+            }
+        }
+        self.personas
+            .bounded_turn(
+                BoundedAgentRequest {
+                    turn: AgentRequest {
+                        persona: "shopper".into(),
+                        goal: "Fais-le.".into(),
+                        data: data.into(),
+                        max_output_tokens: 50,
+                        max_answer_bytes: 100,
+                        timeout: Duration::from_secs(20),
+                    },
+                    run_id: "run".into(),
+                    step_id: "step".into(),
+                    tools: vec![tool.into()],
+                    max_turns: 3,
+                    observer: Arc::new(Unrecorded),
+                },
+                &tokio_util::sync::CancellationToken::new(),
+            )
+            .await
+    }
+}

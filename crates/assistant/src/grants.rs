@@ -623,6 +623,17 @@ impl ToolGate for WorkflowGate {
         }
         GateVerdict::Run
     }
+
+    // Nobody is there to be asked: what would be a question is a refusal that says why.
+    fn refused(
+        &self,
+        _session: &str,
+        _tool: &str,
+        _args: &serde_json::Value,
+        refusal: &Refusal,
+    ) -> Option<String> {
+        Some(words(&refusal.by).0)
+    }
 }
 
 /// The gate of one composition: the persona its sessions act for, where its grants are read

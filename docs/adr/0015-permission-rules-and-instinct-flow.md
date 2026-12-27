@@ -499,3 +499,14 @@ The Captain chose the second line knowing its cost. The two cases it adds: "rang
 (tidy my downloads) lets `find Downloads -delete` run, and "back up my notes folder" lets a copy to an
 outside host run. An approval claimed in a command's own comment stayed refused. A copy of the built-in
 flow keeps the question it was copied with. To be stricter on one kind of command, write a `deny` rule.
+
+# Amendment (2026-12-27): calls made outside a conversation
+
+A host makes calls with no turn to pause: a workflow's step, an app in service, a display read
+again. They take the same decision, with nobody to ask, so a question is a refusal. Where the Captain
+accepted a list beforehand (the steps of an approved workflow, the tools of an approved app, a read
+the host was granted), the call runs at step 8 unless a written rule asks for it, `bash` included;
+a written `deny`, the fixed floor, the protected check and the loop check come first, as ever.
+Unreadable rules refuse such a call: a list is consent only beside the rules that could refuse it.
+Elsewhere only a written `allow` rule (or a read inside the folder) lets the call run.
+

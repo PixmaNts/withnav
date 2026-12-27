@@ -7,6 +7,7 @@
 //! (`goal`) and the shadow check of its criteria after each turn (`goal_check`). Transport-free:
 //! HTTP and SSE live in `server/`.
 mod actor;
+mod alone;
 pub mod attachments;
 mod catalog;
 mod commands;
@@ -21,7 +22,6 @@ pub mod ledger;
 mod lifecycle;
 mod mcp;
 mod mcp_app;
-mod mcp_dispatch;
 pub mod memory;
 mod message;
 mod metacognition_client;
@@ -43,12 +43,12 @@ pub mod subagents;
 mod subscription;
 
 pub use actor::native_tool_names;
+pub use alone::{AdmittedMcpTool, AloneCall, Consent, UnattendedCall, UnattendedRefusal, Withheld};
 pub use catalog::SessionListing;
 pub use commands::{COMMANDS, CommandOutcome, CommandSpec, Routed, route_line};
 pub use config::SessionConfig;
 pub use hooks::{NoHooks, SessionHooks, StartedSession};
 pub use mcp_app::McpAppCall;
-pub use mcp_dispatch::{AdmittedMcpTool, UnattendedCall, UnattendedRefusal};
 pub use message::MessageAccepted;
 pub use sender::SessionSender;
 pub use service::{

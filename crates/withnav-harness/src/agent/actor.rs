@@ -87,6 +87,9 @@ pub struct AgentActor {
     pub scratch_roots: Vec<std::path::PathBuf>,
     /// Captain setting `yolo`: no permission control at all for this session.
     pub yolo: bool,
+    /// The turn's tools are a list the host's user accepted beforehand: a call runs unless a
+    /// written rule or the floor stops it.
+    pub listed: bool,
     /// Captain setting `permissions.review`: the metacognition second opinion on eligible asks.
     /// Fixed for the session, like `yolo`. An actor nobody configured does not
     /// ask: the session sets the mode from the setting, and a child session reads the setting
@@ -326,6 +329,7 @@ impl AgentActor {
             parent_captain: Arc::default(),
             scratch_roots: Vec::new(),
             yolo: false,
+            listed: false,
             review: crate::settings::ReviewMode::Off,
             request_start: None,
             request_anchor: None,

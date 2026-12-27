@@ -472,6 +472,12 @@ same 409. With `shadow` nothing is published. Each review writes one line to
 `<data dir>/permission-reviews.jsonl` with the Captain's resolution once the request resolves.
 `GET /v1/waiting` lists the live pending requests of every session (`RuntimeStatus::waiting_request`).
 
+**Calls outside a conversation.** A workflow's step, an app in service and a display read again
+are decided by the same `permission::decide`, with nobody to ask (`session/alone.rs`:
+`Service::may_call_alone` decides, `Service::call_alone` sends one MCP call). `Consent` says what
+the caller's frame holds: a written rule alone, or a list the Captain accepted (`Control::Listed`,
+also how a bounded turn's calls go through `authorize`).
+
 **Secret request to answer.** `request_secret` (`tools/secret.rs`, never in a child or read-only
 registry) is a human call like `ask`: a valid call makes `classify_with` yield
 (`Question::Secret`, `agent.yield` kind `secret`, `question_call_id` the request id,
@@ -1037,9 +1043,9 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
 
 - MCP tools in a persona's step: `mcp:<server>/<tool>` in `agent.tools`
   (`persona_tools::agent_step_mcp`). The approved version is the consent; the persona's grant is read at
-  each call, a written `deny` or `ask` rule or a protected target refuses, and the refusal is a result the
-  model reads. The call goes through `Service::call_mcp_consented`, recorded like any call of the step, so
-  an interrupted one is never repeated.
+  each call, a written `deny` or `ask` rule refuses (in the bounded turn, as for its native tools), and the
+  refusal is a result the model reads. The call goes through `Service::call_alone`, recorded like any call
+  of the step, so an interrupted one is never repeated.
 - A start by hand (`store/hand_start.rs`) is an event of the workflow's own clock under an id no occurrence
   has, so the schedule neither counts it nor moves; its limits are checked in the admission's transaction.
 - A persona step's `result` is read by `workers/answer.rs`; the turn asks again through the call observer.

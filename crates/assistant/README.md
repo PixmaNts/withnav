@@ -465,8 +465,10 @@ persona's role and model, but no remembered facts, skills or existing conversati
 appears in the persona's history. It has no tool unless the step lists them, 16 at most: `read`, `grep`,
 `glob`, `fetch`, `write`, `edit`, `bash`, or `workflow:<id>` for a workflow its persona may call. **The
 approved version is the permission**: the card names each tool and says which can act outside, and nobody
-is asked during the run. File tools stay in the persona's folder and `fetch` needs written rules, as
-above; `bash` is not confined. The answer is saved as `<step_id>.answer` in the run, or as typed fields
+is asked during the run. Each call still goes through the permission decision: a written `ask` or `deny`
+rule and the fixed floor (a command that names a credential, for one) refuse it, and the model reads why.
+File tools stay in the persona's folder, `fetch` needs a written rule for an address that is not public,
+and `bash` is not confined to the folder. The answer is saved as `<step_id>.answer` in the run, or as typed fields
 (`<step_id>.result.<field>`) when the step declares a `result`, and a saved answer is reused on restart.
 An interrupted step is started again, and billed again, only if none of its tool calls may have acted;
 otherwise the run stops with an incident. The output token limit is not a cap on total cost. See the
@@ -826,7 +828,8 @@ bosco ext propose <folder> --sentence "…"        # the same check, then a card
 - **MCP tools**: one its server declares read-only (`readOnlyHint: true`) may be called anywhere; any other
   only from a tool of the extension, never from a view or by `extension_look`, and only when the owner
   allowed it by name. The approval binds the server and its declaration of the tool: when one changes, the
-  calls are refused and say so.
+  calls are refused and say so. The approval is the app's right to call them; a written `deny` or `ask`
+  rule of the Coordinator's calls still stops it, before a button asks anything.
 - **Files**: only one the page received from the owner, or that he attached to a conversation of the
   Coordinator (`data/received-files.json` holds its digest). Text the model types is never a file.
 - **A file that is no text** (10 MB at most) reaches a program as `{name, size, type, ref}`. Bosco reads

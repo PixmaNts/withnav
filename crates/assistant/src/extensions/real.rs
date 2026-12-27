@@ -12,7 +12,7 @@ use serde_json::{Map, Value};
 use tokio::runtime::Handle;
 use tokio_util::sync::CancellationToken;
 use withnav_harness::mcp::{DirectOutcome, McpTool, UnknownOutcome};
-use withnav_harness::session::UnattendedRefusal;
+use withnav_harness::session::{Consent, UnattendedRefusal};
 
 use super::acting::{self, Act, Record};
 use super::call::{Call, Done, Outgoing, Outside, World};
@@ -23,7 +23,7 @@ use super::trial::{self, Tables};
 use super::veil::Veil;
 use super::{Extensions, Running};
 use crate::AssistantDirs;
-use crate::persona_host::{GrantedMcpTool, PersonaHost, Sent};
+use crate::persona_host::{GrantedMcpTool, PersonaHost};
 use crate::personas::Persona;
 
 /// Where a root timer of the machine Bosco runs on writes its state, for `machine://<name>/state`.
@@ -46,16 +46,16 @@ pub(super) async fn granted_read(
     args: Map<String, Value>,
     cancel: &CancellationToken,
 ) -> Result<DirectOutcome, String> {
-    granted(host, tool, args, cancel, Sent::Read).await
+    granted(host, tool, args, cancel, Consent::Read).await
 }
 
-/// A read-only tool the Coordinator is granted, called as `sent` says.
+/// A read-only tool the Coordinator is granted, called with `consent`.
 pub(super) async fn granted(
     host: &PersonaHost,
     tool: &McpTool,
     args: Map<String, Value>,
     cancel: &CancellationToken,
-    sent: Sent,
+    consent: Consent,
 ) -> Result<DirectOutcome, String> {
     let (server, original, _) = tool.described().ok_or_else(|| not_granted(""))?;
     let wire = tool.wire();
@@ -69,7 +69,7 @@ pub(super) async fn granted(
         },
         args,
         cancel,
-        sent,
+        consent,
     )
     .await
     .map_err(|refusal| {
@@ -547,6 +547,16 @@ impl World for Real {
             Err(No::Withheld) => return self.withhold(tool_words(name)),
             Err(No::Because(why)) => return Err((Raise::Permission, why)),
         }
+        // In service, before anything is noted or asked. A trial's call is decided as it leaves.
+        if self.grants.trial.is_none() && !self.ruled(&tool, &args) {
+            return Err((
+                Raise::Permission,
+                format!(
+                    "L’appel à {} n’a pas été envoyé : une de vos règles l’arrête (Administration › Droits).",
+                    tool_words(name)
+                ),
+            ));
+        }
         if !read_only {
             let act = self
                 .act
@@ -584,6 +594,14 @@ impl World for Real {
 }
 
 impl Real {
+    fn ruled(&self, tool: &McpTool, args: &Map<String, Value>) -> bool {
+        let Some(host) = &self.host else {
+            return false;
+        };
+        let args = Value::Object(args.clone());
+        self.runtime.block_on(host.app_may_call(tool.wire(), &args))
+    }
+
     /// A call that hands a file of this call to a tool.
     fn handed(&mut self, name: &str, mut args: Map<String, Value>, until: Instant) -> Outside {
         let Some(tool) = self.tools.get(name).cloned() else {
@@ -614,7 +632,7 @@ impl Real {
             tokio::select! {
                 answer = async {
                     let host = self.host.as_ref().ok_or_else(|| not_granted(name))?;
-                    granted(host, &tool, args, &cancel, Sent::File).await
+                    granted(host, &tool, args, &cancel, Consent::File).await
                 } => answer,
                 () = tokio::time::sleep_until(until.into()) => {
                     Ok(DirectOutcome::Unknown(UnknownOutcome::Timeout))

@@ -33,6 +33,10 @@ pub enum Control {
     Yolo,
     Bypass,
     Normal,
+    /// The call is on a list the Captain accepted (an approved workflow or app): it runs unless
+    /// a written rule asks or denies. A `Normal` call whose flows never answer is the other
+    /// frame outside a conversation: only a written rule lets it run.
+    Listed,
 }
 
 /// The rules' answer for a call that no `deny` stopped.
@@ -318,6 +322,10 @@ pub fn lookup(input: &Input<'_>) -> Result<Lookup, Error> {
             doom: Ok(None),
         });
     }
+    // A list is consent only beside the rules that could refuse the call.
+    if input.control == Control::Listed && input.store.is_none() {
+        return Err(Error::Invalid("the rule table cannot be opened".into()));
+    }
     let floor = floor::check(input.call, input.commands, input.cx);
     let free_read = input.store.is_some() && floor == Floor::None && reads_inside_roots(input);
     let temp_write = input.store.is_some() && floor == Floor::None && writes_inside_temp(input);
@@ -548,8 +556,10 @@ async fn run(input: &Input<'_>, lookup: Lookup, flows: &dyn PermissionFlows) -> 
     // `bash` is the exception: a rule on a shell prefix cannot foresee the line
     // that will run, so the flow keeps judging a destructive one. A rule-less
     // `allow` is a validated skill (`lookup`); it is a different provenance from
-    // a written rule, hence the separate label.
-    if rules.result == RuleResult::Allow && input.call.name != "bash" {
+    // a written rule, hence the separate label. A list the Captain accepted is
+    // consent of that second kind, `bash` included.
+    let listed = input.control == Control::Listed && rules.result != RuleResult::Ask;
+    if listed || (rules.result == RuleResult::Allow && input.call.name != "bash") {
         return run(
             if rules.rule.is_none() {
                 ApprovedBy::Validation

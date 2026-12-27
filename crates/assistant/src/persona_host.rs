@@ -42,8 +42,8 @@ use withnav_harness::error::ServerError;
 use withnav_harness::provider::config::ModelsConfig;
 use withnav_harness::provider::openai::{ClientCache, Gate, Reader};
 use withnav_harness::session::{
-    BoundedTurn, OneShotError, OneShotTurn, Service, SessionConfig, SessionHooks, SessionId,
-    StartedSession,
+    BoundedTurn, Consent, OneShotError, OneShotTurn, Service, SessionConfig, SessionHooks,
+    SessionId, StartedSession,
 };
 use withnav_harness::tools::ToolStatus;
 
@@ -195,18 +195,6 @@ pub(crate) const LIVE: Option<GrantsOf> = None;
 
 /// Makes a persona service's grants of the roster it starts with.
 type GrantsOf = fn(Arc<Roster>) -> Arc<dyn PersonaGrants>;
-
-/// How a call outside any conversation may be approved
-/// ([`PersonaHost::call_mcp_with_rules`]).
-#[derive(Clone, Copy)]
-pub(crate) enum Sent {
-    /// By a written `allow` rule alone.
-    ByRule,
-    /// As a granted read-only tool.
-    Read,
-    /// The same, with a file of the owner's among the arguments.
-    File,
-}
 
 /// An MCP tool as a persona is granted it: its server, its name on that server and its wire
 /// name (`mcp__<server>__<tool>`). All three must name the same admitted tool.
@@ -472,6 +460,10 @@ impl PersonaHost {
         &self.core
     }
 
+    pub(crate) async fn app_may_call(&self, wire: &str, args: &serde_json::Value) -> bool {
+        crate::persona_tools::app_may_call(&self.core, wire, args).await
+    }
+
     /// The host over `core`, for a channel that holds it weakly between its turns.
     pub(crate) fn from_core(core: Arc<HostCore>) -> Self {
         Self { core }
@@ -573,7 +565,7 @@ impl PersonaHost {
     /// `requester` (a workflow run): through
     /// `persona`'s own service, its admitted servers, its current tool ceiling and live grants,
     /// and the permission rules of its root and agent, approved only by a written `allow` rule
-    /// ([`Service::call_mcp_unattended`]). `Err` means nothing was sent; a persona this host
+    /// ([`Service::call_alone`]). `Err` means nothing was sent; a persona this host
     /// does not serve has no tool to call.
     pub async fn call_mcp_tool(
         &self,
@@ -584,8 +576,15 @@ impl PersonaHost {
         cancel: &tokio_util::sync::CancellationToken,
     ) -> Result<withnav_harness::mcp::DirectOutcome, withnav_harness::session::UnattendedRefusal>
     {
-        self.call_mcp_with_rules(persona, requester, tool, arguments, cancel, Sent::ByRule)
-            .await
+        self.call_mcp_with_rules(
+            persona,
+            requester,
+            tool,
+            arguments,
+            cancel,
+            Consent::Written,
+        )
+        .await
     }
 
     pub(crate) async fn call_mcp_with_rules(
@@ -595,7 +594,7 @@ impl PersonaHost {
         tool: GrantedMcpTool<'_>,
         arguments: serde_json::Map<String, serde_json::Value>,
         cancel: &tokio_util::sync::CancellationToken,
-        sent: Sent,
+        consent: Consent,
     ) -> Result<withnav_harness::mcp::DirectOutcome, withnav_harness::session::UnattendedRefusal>
     {
         use withnav_harness::session::{UnattendedCall, UnattendedRefusal};
@@ -627,11 +626,7 @@ impl PersonaHost {
             wire: tool.wire,
             arguments,
         };
-        match sent {
-            Sent::ByRule => service.call_mcp_unattended(call, cancel).await,
-            Sent::Read => service.call_mcp_granted_read(call, cancel).await,
-            Sent::File => service.call_mcp_granted_file(call, cancel).await,
-        }
+        service.call_alone(call, consent, cancel).await
     }
 
     /// One turn of `persona` outside any conversation: its own service, agent, model and

@@ -21,8 +21,6 @@ import { PersonaOffers } from "./persona-offers"
 import { Proposal } from "./proposal"
 import { FiringCard } from "./reminder-views"
 
-const describe = (e: unknown) => reasonOf(e)
-
 /**
  * What needs the owner: the proposals and questions waiting on an answer, and the owner's own ordinary tasks to do. The
  * navigation's badge and Aujourd'hui's title count exactly these; blocked, failed, waiting and the team's work are
@@ -60,7 +58,7 @@ function useOutages(at: Date, onSignedOut: () => void) {
       (e: unknown) => {
         if (!live) return
         if (e instanceof EngineError && e.status === 401) onSignedOut()
-        else setState((last) => ({ ...last, error: describe(e) }))
+        else setState((last) => ({ ...last, error: reasonOf(e) }))
       },
     )
     return () => { live = false }
@@ -109,7 +107,7 @@ export function EngineToday({ data, reread, onSignedOut }: { data: Data; reread:
         ? { text: `« ${task.title} » a changé depuis la dernière lecture : elle a été relue, vérifiez-la avant de la terminer.`, bad: true }
         : e instanceof EngineError && e.code === "transition_refused"
           ? { text: `« ${task.title} » ne peut plus être terminée d’ici : elle a changé d’état.`, bad: true }
-          : { text: `« ${task.title} » n’a pas pu être terminée : ${describe(e)}.`, bad: true })
+          : { text: `« ${task.title} » n’a pas pu être terminée : ${reasonOf(e)}.`, bad: true })
     }
     reread()
   }

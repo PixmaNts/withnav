@@ -28,8 +28,6 @@ import "./workflows.css"
 
 type Load<T> = { status: "loading" } | { status: "ready"; data: T } | { status: "error"; error: string }
 
-const describe = (e: unknown) => reasonOf(e)
-
 /** A workflow's history opens this many newest runs, read as one page. */
 const HISTORY_RUNS = 20
 
@@ -47,7 +45,7 @@ function useRead<T>(load: () => Promise<T>, onSignedOut: () => void) {
     } catch (e) {
       if (sequence !== request.current) return
       if (e instanceof EngineError && e.status === 401) { onSignedOut(); return }
-      setState({ status: "error", error: describe(e) })
+      setState({ status: "error", error: reasonOf(e) })
     }
   }, [load, onSignedOut])
   useEffect(() => {
@@ -136,7 +134,7 @@ function WebhookSourceStatus({ load, retry, onSignedOut, }: { load: Load<Webhook
     try { await stopWebhook(source.generation); setNote("Source arrêtée."); retry() }
     catch (error) {
       if (error instanceof EngineError && error.status === 401) { onSignedOut(); return }
-      setNote(`Arrêt non confirmé : ${describe(error)}. Relisez le statut avant de réessayer.`)
+      setNote(`Arrêt non confirmé : ${reasonOf(error)}. Relisez le statut avant de réessayer.`)
       retry()
     } finally { setBusy(false) }
   }
@@ -183,7 +181,7 @@ function HttpSources({ load, retry, onSignedOut, }: { load: Load<EngineSource[]>
       if (error instanceof EngineError && error.code === "generation_changed") {
         setNote(`La source ${source.id} a changé de génération depuis la lecture : liste rechargée, vérifiez avant de réessayer.`)
       } else {
-        setNote(`Arrêt non confirmé : ${describe(error)}. Liste relue avant de réessayer.`)
+        setNote(`Arrêt non confirmé : ${reasonOf(error)}. Liste relue avant de réessayer.`)
       }
       retry()
     } finally { setBusy(null) }
@@ -344,7 +342,6 @@ export function OwnerDoneStatus({ workflow: w, show }: { workflow: WorkflowItem;
 }
 
 const runTone = (s: string) => (s === "succeeded" ? "ok" : s === "failed" || s === "timed_out" ? "bad" : "muted")
-
 
 type Tab = "canvas" | "steps" | "runs" | "versions" | "file"
 const INITIAL_ZOOM = 0.85
@@ -801,7 +798,7 @@ function RunRow({ run, workflow, onSignedOut, onRunChanged, show }: { run: RunIt
   const read = () => {
     getRun(run.id).then((d) => setDetail({ status: "ready", data: d }), (e) => {
       if (e instanceof EngineError && e.status === 401) { onSignedOut(); return }
-      setDetail({ status: "error", error: describe(e) })
+      setDetail({ status: "error", error: reasonOf(e) })
     })
   }
   const toggle = () => {

@@ -32,9 +32,9 @@ def run(report, world):
     bosco.request("POST", "tasks", {"title": "Acheter du pain", "category": "maison"})
     drawn = Call("display", DRAWING, then="Une seule tâche.")
     model.replies[ASKED] = Call("tasks_read", {"state": "todo"}, then=drawn)
-    # Read again with nobody there, the board needs a rule of the owner, as any other read.
+    # Reading the board and drawing it are available without asking the owner.
     asked, results = bosco.say("bosco", ASKED, decision="allow_always")
-    report.equal("reading the board is asked once", asked, ["tasks_read"])
+    report.equal("reading the board asks the owner nothing", asked, [])
     report.equal("drawing asks the owner nothing", "display" in asked, False)
     answer = results["display"].get("metadata", {}).get("display") or {}
     report.equal("its values are the ones Bosco read", answer.get("reads"), ["tasks_read"])

@@ -154,6 +154,8 @@ def behind_a_proxy(report, world, model):
         return
     front = world.fake(proxy.Proxy(world.folder))
     bosco = home(world, "proxied", model)
+    bosco.start()
+    bosco.stop()
     bosco.start("--public-origin", front.url, "--trusted-proxy", "127.0.0.1")
     direct = bosco.url
     front.upstream = int(direct.rsplit(":", 1)[1])

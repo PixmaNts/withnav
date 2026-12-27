@@ -1,7 +1,7 @@
 //! The owner's scheduled missions, run by the serving host: at each deadline, one unattended
 //! turn of the mission's persona, the same turn as a delegation ([`crate::delegation`]): its own
-//! service, model, definition, grants read live, memory and folder; no shell, fetch, engine
-//! write or question to the owner; a call waiting on the owner's card stops it, blocked.
+//! service, model, definition, grants read live, memory and folder, with the goal he accepted as
+//! his request.
 //!
 //! The engine claims each firing with its task before any model is called
 //! ([`assistant_engine::Engine::claim_due_mission`]): no firing overlaps the previous one's
@@ -17,6 +17,7 @@ use std::sync::{Arc, Weak};
 
 use assistant_engine::{ClaimedMission, DelegationEnd, Engine};
 use tokio_util::sync::CancellationToken;
+use withnav_harness::agent::host::SuppliedRequest;
 
 use crate::delegation::{
     LEASE_MARGIN, OpenTaskError, TURN_TIMEOUT, attempt_open_failed, open_task_turn, run_turn,
@@ -91,7 +92,18 @@ async fn run(host: Arc<HostCore>, engine: Engine, claimed: ClaimedMission) {
             reason: format!("no persona {} runs in Bosco", mission.persona),
             evidence,
         },
-        Some(target) => match open_task_turn(&host, &target, &cancel).await {
+        // He accepted the goal when he scheduled it: it is his request.
+        Some(target) => match open_task_turn(
+            &host,
+            &target,
+            Some(SuppliedRequest {
+                captain: mission.goal.clone(),
+                wording: None,
+            }),
+            &cancel,
+        )
+        .await
+        {
             Ok(turn) => {
                 if track_attempt(
                     &host,

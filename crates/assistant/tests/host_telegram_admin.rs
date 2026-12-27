@@ -3,7 +3,6 @@
 //! of the Bot API. Nothing here contacts Telegram or sends a message.
 
 use assistant::AssistantDirs;
-use assistant::grants::Presence;
 use assistant::pairing::PairingStore;
 use assistant::persona_host::PersonaHost;
 use assistant::personas::Persona;
@@ -95,7 +94,7 @@ impl Host {
             std::fs::write(dirs.personas_dir.join("budget.md"), budget).unwrap();
         }
         let engine = Engine::open(dir.path().join("engine.db")).unwrap();
-        let personas = PersonaHost::start(&dirs, None, &engine, Presence::Owner).unwrap();
+        let personas = PersonaHost::start(&dirs, None, &engine).unwrap();
         let browser_db = dir.path().join("browser.db");
         let config = HostConfig {
             listen: "127.0.0.1:8711".parse().unwrap(),

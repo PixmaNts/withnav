@@ -1,5 +1,4 @@
 use super::*;
-use crate::grants::Presence;
 use crate::personas::{CONVERSATIONAL, Roster};
 use std::sync::Arc;
 use withnav_harness::agent::definitions::AgentAccess;
@@ -26,7 +25,7 @@ fn writes_reach_only_the_owners_conversations() {
     let other = root.path().join("elsewhere");
     std::fs::create_dir_all(&owner).unwrap();
     std::fs::create_dir_all(&other).unwrap();
-    let hooks = EngineHooks::new(engine.clone(), &owner, AgentAccess::Full, Presence::Owner);
+    let hooks = EngineHooks::new(engine.clone(), &owner, AgentAccess::Full);
     let all: Vec<&str> = READS.into_iter().chain(WRITES).collect();
     assert_eq!(hooks.granted(&session(&owner, false)), all);
     // The same folder spelled through a `..` is the same place.
@@ -45,7 +44,7 @@ fn read_only_access_installs_no_engine_write() {
     let engine = Engine::open(root.path().join("engine.db")).unwrap();
     let owner = root.path().join("coordinator");
     std::fs::create_dir_all(&owner).unwrap();
-    let hooks = EngineHooks::new(engine, &owner, AgentAccess::ReadOnly, Presence::Owner);
+    let hooks = EngineHooks::new(engine, &owner, AgentAccess::ReadOnly);
     assert_eq!(hooks.granted(&session(&owner, false)), READS);
 }
 
@@ -68,8 +67,7 @@ fn another_persona_gets_the_shared_engine_tools_alone() {
         engine.clone(),
         Persona::Shopper,
         Arc::new(std::sync::RwLock::new(workspace.clone())),
-        read.clone(),
-        Presence::Owner,
+        read,
     );
     let reads = [TASKS_READ, TIMERS_READ];
     assert_eq!(
@@ -86,14 +84,6 @@ fn another_persona_gets_the_shared_engine_tools_alone() {
     *access.lock().unwrap() = AgentAccess::ReadOnly;
     assert_eq!(hooks.granted(&session(&workspace, false)), reads);
     *access.lock().unwrap() = AgentAccess::Full;
-    let unattended = EngineHooks::for_persona(
-        engine,
-        Persona::Shopper,
-        Arc::new(std::sync::RwLock::new(workspace.clone())),
-        read,
-        Presence::Unattended,
-    );
-    assert_eq!(unattended.granted(&session(&workspace, false)), reads);
 }
 
 // Given the built-in personas

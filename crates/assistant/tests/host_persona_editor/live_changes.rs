@@ -535,7 +535,7 @@ async fn deleting_a_secret_in_use_is_confirmed_and_withdraws_only_its_server() {
         state["servers"][0]["unresolved"]["code"], "secret_missing",
         "{state}"
     );
-    PersonaHost::start(&host.dirs, None, &host.engine, Presence::Owner)
+    PersonaHost::start(&host.dirs, None, &host.engine)
         .map(drop)
         .expect("a missing secret does not keep Bosco from starting");
 }

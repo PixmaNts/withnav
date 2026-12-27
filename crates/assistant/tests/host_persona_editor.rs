@@ -7,7 +7,6 @@
 use std::time::Duration;
 
 use assistant::AssistantDirs;
-use assistant::grants::Presence;
 use assistant::pairing::PairingStore;
 use assistant::persona_host::PersonaHost;
 use assistant::personas::{Persona, definition_file};
@@ -453,8 +452,8 @@ impl Host {
         only: Option<&[Persona]>,
     ) -> Self {
         let personas = match only {
-            Some(only) => PersonaHost::start_only(&dirs, None, only, &engine, Presence::Owner),
-            None => PersonaHost::start(&dirs, None, &engine, Presence::Owner),
+            Some(only) => PersonaHost::start_only(&dirs, None, only, &engine),
+            None => PersonaHost::start(&dirs, None, &engine),
         }
         .unwrap();
         let config = HostConfig {
@@ -3392,6 +3391,58 @@ async fn a_delegation_fails_cleanly() {
             .session_has_runtime(conversation.parse().unwrap()),
         "the blocked conversation is stopped, not left on its card"
     );
+    host.personas.close().await;
+}
+
+// Given Budget granted the shell, a judge that finds its commands requested, and a task the
+//   owner scheduled for it
+// When its turn runs a command naming a credential, which would be a question, then another
+// Then the first is refused to the model with why and no card, the second runs on the judge's
+//   word, and the task is done with both in its evidence
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_scheduled_task_is_refused_once_and_goes_on_with_its_shell() {
+    let judge = support::Judge {
+        requested: 1.0,
+        read_only: 1.0,
+    };
+    let model = support::scripted_model_judging(Some(judge)).await;
+    wiremock::Mock::given(wiremock::matchers::path_regex("completions$"))
+        .respond_with(|request: &wiremock::Request| {
+            if String::from_utf8_lossy(&request.body).contains("\"tool_call_id\"") {
+                return support::text("done");
+            }
+            support::call_tools(&[
+                ("c1", "bash", json!({"command": "cat .env"})),
+                ("c2", "bash", json!({"command": "echo ok"})),
+            ])
+        })
+        .with_priority(1)
+        .mount(&model)
+        .await;
+    let host = Host::judged(model).await;
+    host.grant_outside().await;
+    let (status, mission) = host
+        .schedule(&json!({"persona": "budget", "goal": "Compte.", "in_minutes": 1}))
+        .await;
+    assert_eq!(status, StatusCode::CREATED, "{mission}");
+    host.clock.advance(Duration::from_secs(60));
+    for turn in host.personas.fire_due_missions(&host.engine).await {
+        turn.await.unwrap();
+    }
+    let fired = host.settled(mission["id"].as_str().unwrap()).await;
+    let task = host
+        .task_detail(fired["last_task"]["id"].as_str().unwrap())
+        .await;
+    assert_eq!(task["state"], "done", "{task}");
+    let evidence = task["evidence"].to_string();
+    for line in [
+        "lancé : bash : echo ok → réussi, autorisé par le jugement",
+        "refusé : bash : cat .env (il touche un identifiant ou un secret)",
+    ] {
+        assert!(evidence.contains(line), "{evidence}");
+    }
+    let answer = task["result"]["answer"].as_str().unwrap();
+    assert!(answer.contains("Refusé pendant ce travail"), "{answer}");
     host.personas.close().await;
 }
 

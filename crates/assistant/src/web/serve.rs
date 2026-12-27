@@ -7,7 +7,6 @@ use assistant_engine::{Engine, EngineError};
 
 use super::{Conversations, HostConfig, HostState, router};
 use crate::AssistantDirs;
-use crate::grants::Presence;
 use crate::persona_host::PersonaHost;
 use crate::public_access::{self, PublicAccess};
 
@@ -91,7 +90,7 @@ pub async fn serve(
     for line in crate::persona_lifecycle::finish_deletions(&dirs, &engine).await {
         eprintln!("personas: {line}");
     }
-    let personas = PersonaHost::start(&dirs, None, &engine, Presence::Owner)?;
+    let personas = PersonaHost::start(&dirs, None, &engine)?;
     // Administration: the host materialises the owner's catalogue and assignments into the two
     // files the personas' sessions already read, keeps their keys in the home's private store, and
     // reports the personas' own model choices.

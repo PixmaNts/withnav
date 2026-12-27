@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use assistant::AssistantDirs;
-use assistant::grants::{PersonaGrants, Presence};
+use assistant::grants::PersonaGrants;
 use assistant::pairing::PairingStore;
 use assistant::persona_host::PersonaHost;
 use assistant::personas::Persona;
@@ -182,9 +182,7 @@ impl Host {
             Some(clock) => Engine::open_with_clock(&engine_db, clock).unwrap(),
             None => Engine::open(&engine_db).unwrap(),
         };
-        let personas =
-            PersonaHost::start_with(&dirs, None, personas, &engine, Presence::Owner, grants)
-                .unwrap();
+        let personas = PersonaHost::start_with(&dirs, None, personas, &engine, grants).unwrap();
         let conversations = Conversations::from_host(&personas);
         let config = HostConfig {
             listen: "127.0.0.1:8711".parse().unwrap(),
@@ -248,8 +246,7 @@ impl Host {
             engine = Engine::open(dirs.data_dir.join("engine.db"));
         }
         let engine = engine.unwrap();
-        let personas =
-            PersonaHost::start_only(&dirs, None, personas, &engine, Presence::Owner).unwrap();
+        let personas = PersonaHost::start_only(&dirs, None, personas, &engine).unwrap();
         let config = HostConfig {
             listen: "127.0.0.1:8711".parse().unwrap(),
             public_origin: None,
@@ -6005,13 +6002,7 @@ async fn a_missing_or_program_declaration_runs_nothing() {
     .unwrap();
     host.personas.close().await;
     assert!(matches!(
-        PersonaHost::start_only(
-            &host.dirs,
-            None,
-            &[Persona::Coordinator],
-            &host.engine,
-            Presence::Owner,
-        ),
+        PersonaHost::start_only(&host.dirs, None, &[Persona::Coordinator], &host.engine,),
         Err(assistant::HostError::PersonaMcp(_))
     ));
     tokio::time::sleep(Duration::from_millis(300)).await;

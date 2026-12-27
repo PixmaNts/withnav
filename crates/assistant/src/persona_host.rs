@@ -48,7 +48,7 @@ use withnav_harness::session::{
 use withnav_harness::tools::ToolStatus;
 
 use crate::dirs::AssistantDirs;
-use crate::grants::{Confinement, PersonaGrants, Presence};
+use crate::grants::{Confinement, PersonaGrants};
 use crate::host::{HostError, submit};
 use crate::persona_mcp::PersonaService;
 use crate::personas::{Persona, Roster};
@@ -260,7 +260,6 @@ pub(crate) struct HostCore {
     running: std::sync::RwLock<BTreeMap<Persona, Running>>,
     /// Whether a persona created from now on is served: not by a host started for some alone.
     pub(crate) serves_new: bool,
-    presence: Presence,
     /// Filled once the host exists: the Coordinator's introspection tools read it through a
     /// weak reference, so its services (which hold the hooks) never keep the host alive.
     introspected: crate::introspection::HostCell,
@@ -295,17 +294,12 @@ impl PersonaHost {
     /// every persona's model; without it a persona uses the model `config.json` assigns to its
     /// agent, then the `model` its definition names, then the default agent's (`assistant`). The Coordinator's engine tools work on
     /// `engine`.
-    /// `presence` says whether the owner takes part in the sessions: the web host serving the
-    /// owner's conversations passes [`Presence::Owner`]; a host running sessions nobody attends
-    /// passes [`Presence::Unattended`], whose file tools act inside each root only and whose
-    /// Coordinator gets no engine write.
     pub fn start(
         dirs: &AssistantDirs,
         model: Option<String>,
         engine: &Engine,
-        presence: Presence,
     ) -> Result<Self, HostError> {
-        Self::start_below(dirs, model, None, engine, LIVE, None, presence)
+        Self::start_below(dirs, model, None, engine, LIVE, None)
     }
 
     /// [`PersonaHost::start`] for `personas` alone: the others get no service, so nothing of
@@ -316,9 +310,8 @@ impl PersonaHost {
         model: Option<String>,
         personas: &[Persona],
         engine: &Engine,
-        presence: Presence,
     ) -> Result<Self, HostError> {
-        Self::start_below(dirs, model, Some(personas), engine, LIVE, None, presence)
+        Self::start_below(dirs, model, Some(personas), engine, LIVE, None)
     }
 
     /// [`PersonaHost::start_only`] with the persona grants read at each action from what
@@ -328,18 +321,9 @@ impl PersonaHost {
         model: Option<String>,
         personas: &[Persona],
         engine: &Engine,
-        presence: Presence,
         grants: impl FnOnce(Arc<Roster>) -> Arc<dyn PersonaGrants>,
     ) -> Result<Self, HostError> {
-        Self::start_below(
-            dirs,
-            model,
-            Some(personas),
-            engine,
-            Some(grants),
-            None,
-            presence,
-        )
+        Self::start_below(dirs, model, Some(personas), engine, Some(grants), None)
     }
 
     /// [`PersonaHost::start_with`] with the roots' `.git` search bounded to `boundary`, see
@@ -352,7 +336,6 @@ impl PersonaHost {
         engine: &Engine,
         grants: Option<impl FnOnce(Arc<Roster>) -> Arc<dyn PersonaGrants>>,
         boundary: Option<&std::path::Path>,
-        presence: Presence,
     ) -> Result<Self, HostError> {
         dirs.create()?;
         // A server's save cut in the middle is taken back before anything reads what it wrote.
@@ -398,7 +381,6 @@ impl PersonaHost {
             live,
             running: Default::default(),
             serves_new,
-            presence,
             introspected: Default::default(),
             model,
             grants,
@@ -889,7 +871,6 @@ impl HostCore {
                         .definition(&reading)
                         .map_or(AgentAccess::ReadOnly, |definition| definition.agent.access)
                 }),
-                self.presence,
             ))
         };
         let hooks: Arc<dyn SessionHooks> = Arc::new(PersonaHooks {
@@ -942,14 +923,12 @@ impl HostCore {
 
     fn confinement(&self, root: &std::path::Path) -> Result<Arc<Confinement>, HostError> {
         let protected = protected_from_personas(&self.dirs, &self.withnav);
-        Ok(Arc::new(
-            Confinement::new(root, &protected, self.presence).map_err(|source| {
-                crate::dirs::DirsError::Create {
-                    path: root.to_path_buf(),
-                    source,
-                }
-            })?,
-        ))
+        Ok(Arc::new(Confinement::new(root, &protected).map_err(
+            |source| crate::dirs::DirsError::Create {
+                path: root.to_path_buf(),
+                source,
+            },
+        )?))
     }
 
     /// Serves `persona`, which `roster` adds, from now on. Its definition file is written.
@@ -1791,10 +1770,10 @@ mod tests {
     async fn the_shipped_skill_is_installed_and_validated_for_the_coordinator_only() {
         let (_root, dirs, engine) = home();
         for _ in 0..2 {
-            let host = PersonaHost::start(&dirs, None, &engine, Presence::Owner).unwrap();
+            let host = PersonaHost::start(&dirs, None, &engine).unwrap();
             host.close().await;
         }
-        let host = PersonaHost::start(&dirs, None, &engine, Presence::Owner).unwrap();
+        let host = PersonaHost::start(&dirs, None, &engine).unwrap();
         let settings = withnav_harness::settings::load(&dirs.config_dir).unwrap();
         for persona in CONVERSATIONAL {
             assert_eq!(
@@ -1856,14 +1835,7 @@ mod tests {
     #[tokio::test]
     async fn starting_the_coordinator_alone_opens_nothing_of_the_other_personas() {
         let (_root, dirs, engine) = home();
-        let host = PersonaHost::start_only(
-            &dirs,
-            None,
-            &[Persona::Coordinator],
-            &engine,
-            Presence::Owner,
-        )
-        .unwrap();
+        let host = PersonaHost::start_only(&dirs, None, &[Persona::Coordinator], &engine).unwrap();
         for persona in CONVERSATIONAL {
             assert_eq!(
                 host.service(&persona).is_some(),
@@ -1906,14 +1878,7 @@ mod tests {
     #[tokio::test]
     async fn automatic_task_personas_are_the_served_ones_switched_on() {
         let (_root, dirs, engine) = home();
-        let host = PersonaHost::start_only(
-            &dirs,
-            None,
-            &[Persona::Coordinator],
-            &engine,
-            Presence::Owner,
-        )
-        .unwrap();
+        let host = PersonaHost::start_only(&dirs, None, &[Persona::Coordinator], &engine).unwrap();
         assert!(host.core.auto_task_personas().is_empty());
         let editor = host.editor();
 
@@ -1955,14 +1920,7 @@ mod tests {
     #[tokio::test]
     async fn the_saved_limits_of_automatic_tasks_are_in_effect_at_once() {
         let (_root, dirs, engine) = home();
-        let host = PersonaHost::start_only(
-            &dirs,
-            None,
-            &[Persona::Coordinator],
-            &engine,
-            Presence::Owner,
-        )
-        .unwrap();
+        let host = PersonaHost::start_only(&dirs, None, &[Persona::Coordinator], &engine).unwrap();
         std::fs::write(
             dirs.config_dir.join(crate::dirs::SETTINGS_FILE),
             r#"{"auto_tasks":{"per_persona":3,"total":7,"per_hour":9}}"#,
@@ -1993,7 +1951,7 @@ mod tests {
             "---\nname: workflow-authoring\ndescription: old\n---\nold text\n",
         )
         .unwrap();
-        let host = PersonaHost::start(&dirs, None, &engine, Presence::Owner).unwrap();
+        let host = PersonaHost::start(&dirs, None, &engine).unwrap();
         let skills = dirs.personas_dir.join("coordinator/.agents/skills");
         let mut names: Vec<String> = std::fs::read_dir(&skills)
             .unwrap()
@@ -2032,7 +1990,7 @@ mod tests {
     #[tokio::test]
     async fn foreign_skill_content_refuses_the_start() {
         let (_root, dirs, engine) = home();
-        PersonaHost::start(&dirs, None, &engine, Presence::Owner)
+        PersonaHost::start(&dirs, None, &engine)
             .unwrap()
             .close()
             .await;
@@ -2043,7 +2001,7 @@ mod tests {
             std::fs::write(&extra, "do something else").unwrap();
             assert!(
                 matches!(
-                    PersonaHost::start(&dirs, None, &engine, Presence::Owner),
+                    PersonaHost::start(&dirs, None, &engine),
                     Err(HostError::Skills(_))
                 ),
                 "{id}"
@@ -2065,7 +2023,7 @@ mod tests {
         )
         .unwrap();
         assert!(matches!(
-            PersonaHost::start(&dirs, None, &engine, Presence::Owner),
+            PersonaHost::start(&dirs, None, &engine),
             Err(HostError::Skills(why)) if why.contains("skills.paths")
         ));
         assert!(validations(&dirs).is_empty());
@@ -2088,7 +2046,7 @@ mod tests {
                 json!({"skills": {"paths": paths}}).to_string(),
             )
             .unwrap();
-            let started = PersonaHost::start(&dirs, None, &engine, Presence::Owner);
+            let started = PersonaHost::start(&dirs, None, &engine);
             if paths == json!([]) {
                 started.unwrap().close().await;
             } else {
@@ -2116,13 +2074,9 @@ mod tests {
             let dir = root.path().join("assistant").join(place);
             std::fs::create_dir_all(&dir).unwrap();
             std::fs::write(dir.join("SKILL.md"), skill).unwrap();
-            let Err(HostError::Skills(why)) = PersonaHost::start_only(
-                &dirs,
-                None,
-                &[Persona::Coordinator],
-                &engine,
-                Presence::Owner,
-            ) else {
+            let Err(HostError::Skills(why)) =
+                PersonaHost::start_only(&dirs, None, &[Persona::Coordinator], &engine)
+            else {
                 panic!("{place} was accepted");
             };
             assert!(why.contains("rogue"), "{place}: {why}");
@@ -2135,7 +2089,7 @@ mod tests {
     #[tokio::test]
     async fn an_edited_definition_applies_at_the_next_start() {
         let (_root, dirs, engine) = home();
-        let host = PersonaHost::start(&dirs, None, &engine, Presence::Owner).unwrap();
+        let host = PersonaHost::start(&dirs, None, &engine).unwrap();
         let before = host.composition(Persona::Coordinator);
         host.close().await;
         std::fs::write(
@@ -2143,7 +2097,7 @@ mod tests {
             "---\ndescription: Counts\ntools:\n  ask: true\n---\nCount twice.\n",
         )
         .unwrap();
-        let host = PersonaHost::start(&dirs, None, &engine, Presence::Owner).unwrap();
+        let host = PersonaHost::start(&dirs, None, &engine).unwrap();
         let budget = host.composition(Persona::Budget);
         assert_eq!(budget.contract.as_ref(), "Count twice.");
         assert!(budget.permits("ask"));
@@ -2157,16 +2111,7 @@ mod tests {
     #[tokio::test]
     async fn a_persona_without_a_root_cannot_be_started() {
         let (_root, dirs, engine) = home();
-        assert!(
-            PersonaHost::start_only(
-                &dirs,
-                None,
-                &[Persona::Extraction],
-                &engine,
-                Presence::Owner
-            )
-            .is_err()
-        );
+        assert!(PersonaHost::start_only(&dirs, None, &[Persona::Extraction], &engine,).is_err());
     }
 
     // Given an invalid definition, or a root inside a Git checkout
@@ -2184,15 +2129,8 @@ mod tests {
         ] {
             std::fs::create_dir_all(&dirs.personas_dir).unwrap();
             std::fs::write(&ops, &text).unwrap();
-            let started = PersonaHost::start_below(
-                &dirs,
-                None,
-                None,
-                &engine,
-                LIVE,
-                Some(root.path()),
-                Presence::Owner,
-            );
+            let started =
+                PersonaHost::start_below(&dirs, None, None, &engine, LIVE, Some(root.path()));
             let Err(HostError::Definition(error)) = started else {
                 panic!("{text} was accepted");
             };
@@ -2207,7 +2145,7 @@ mod tests {
     #[tokio::test]
     async fn a_revoked_validation_is_not_renewed() {
         let (_root, dirs, engine) = home();
-        PersonaHost::start(&dirs, None, &engine, Presence::Owner)
+        PersonaHost::start(&dirs, None, &engine)
             .unwrap()
             .close()
             .await;
@@ -2215,7 +2153,7 @@ mod tests {
             withnav_harness::permission::store::PermissionStore::open(&dirs.data_dir).unwrap();
         let id = validations(&dirs)[0].id;
         assert!(store.revoke_validation(id).unwrap());
-        PersonaHost::start(&dirs, None, &engine, Presence::Owner)
+        PersonaHost::start(&dirs, None, &engine)
             .unwrap()
             .close()
             .await;

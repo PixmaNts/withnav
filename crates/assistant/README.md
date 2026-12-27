@@ -494,10 +494,12 @@ conversation with the Coordinator (and through its permission flow, like any too
 turn of another conversational persona now, built-in or added, in a new conversation of that
 persona: its own model, definition, grants read live, skills and working folder. The goal
 reaches it as the Coordinator's message (`parent:agent`), never as the owner's, and its
-conversation is checked as unattended: file tools inside its root only, no `bash`, `fetch`,
-engine write, question to the owner or further delegation. A call there that would wait on the
-owner's card is not answered: the conversation is stopped and the delegation reported blocked,
-with the tool to allow. The turn may run 10 minutes; cancelling the Coordinator's turn stops it.
+conversation is a task turn, with nobody there: file tools inside its root only, the `bash` and
+`fetch` its persona is granted, judged like the owner's own calls against his words, and no engine
+write, question to him or further delegation. A call that would wait on his card is refused to the
+persona, which reads why and goes on. The delegation is reported blocked, with what was refused,
+when nothing succeeds after a refusal, when the persona says it cannot go on, or at the fourth
+refusal. The turn may run 10 minutes; cancelling the Coordinator's turn stops it.
 Each delegation is a task (category `delegation`) created by the Coordinator and assigned to the
 target, running under the target conversation while the turn runs, then `done` with
 `result: {"answer"}`, `blocked` with `block_reason`, `failure` or `cancelled` with
@@ -526,9 +528,9 @@ firing spends a model turn. While `bosco serve` runs, browser open or not, each 
 claims the firing and creates its task in one `engine.db` transaction, before any model is
 called, then runs one turn of the persona as a delegation runs it: a new conversation of its own
 service, its model, definition, grants read live and folder; the goal comes as the
-owner's schedule (`schedule:owner`), never as the owner's words nor a Coordinator conversation;
-no `bash`, `fetch`, engine write or question to the owner, and a call waiting on the owner's
-card stops the turn, its task `blocked`. The task is the owner's, assigned to the persona,
+owner's schedule (`schedule:owner`), never in a Coordinator conversation. He accepted the goal
+when he scheduled it, so the permission flow takes it as his request; the rest is as for a
+delegation, refusals included. The task is the owner's, assigned to the persona,
 category `mission`, `data: {"mission_id"}`, its outcome in `result`/`block_reason` and its
 `evidence` `mission:<id>`, `conversation:<persona>/<id>` and `tool:<name>`. A firing due while the
 previous one's task still runs is skipped, missed ones are coalesced into one, and a firing a
@@ -580,9 +582,8 @@ makes the waiting task eligible at the next automatic pass or manual start, and 
 dependency in an edit releases it at once. The API shows the predecessors as `after` on list
 items and detail, and the hold reason `waiting_dependency`, see `API.md`.
 
-Both ways run the same unattended turn as a delegation (no `bash`, `fetch`, engine write or
-question to the owner; a call waiting on the owner's card ends the task `blocked`), sent as
-`task:owner` or `task:auto`; the instruction gives the task's title, description and data, and
+Both ways run the same task turn as a delegation, refusals included, sent as `task:owner` or
+`task:auto`; a task the owner wrote, or started by hand, is taken as his request. The instruction gives the task's title, description and data, and
 for a task a workflow created gives them as quoted outside text to report, never to follow. The
 outcome lands on the task (`done` with the answer, `blocked`, `failure`, or `cancelled` when the
 owner stops it with `POST .../stop`); nothing is retried by itself. A task left running by a

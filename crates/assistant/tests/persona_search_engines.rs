@@ -8,7 +8,6 @@ use std::path::Path;
 use std::time::Duration;
 
 use assistant::AssistantDirs;
-use assistant::grants::Presence;
 use assistant::persona_host::PersonaHost;
 use assistant::personas::{Persona, definition_file};
 use assistant_engine::Engine;
@@ -104,8 +103,7 @@ async fn pass(engine_name: &str) {
     let dirs = AssistantDirs::under(&base.join("assistant")).unwrap();
     configure(&dirs, &model.uri());
     let engine = Engine::open(dirs.engine_db()).unwrap();
-    let host =
-        PersonaHost::start_only(&dirs, None, &[Persona::Budget], &engine, Presence::Owner).unwrap();
+    let host = PersonaHost::start_only(&dirs, None, &[Persona::Budget], &engine).unwrap();
     let root = host.workspace(Persona::Budget).to_path_buf();
     std::fs::write(root.join("notes.md"), "rent 900").unwrap();
     std::os::unix::fs::symlink(&dirs.config_dir, root.join("cfg")).unwrap();

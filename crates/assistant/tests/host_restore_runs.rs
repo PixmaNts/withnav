@@ -12,7 +12,6 @@ use std::time::{Duration, SystemTime};
 mod eventually;
 
 use assistant::AssistantDirs;
-use assistant::grants::Presence;
 use assistant::persona_host::PersonaHost;
 use assistant::restored;
 use assistant_api::web::{CardQuery, RunQuery, TaskItem, TaskQuery};
@@ -794,7 +793,7 @@ async fn the_telegram_channel_of_a_restored_home_replays_nothing() {
         })
         .mount(&server)
         .await;
-    let personas = PersonaHost::start(&dirs, None, &engine, Presence::Owner).unwrap();
+    let personas = PersonaHost::start(&dirs, None, &engine).unwrap();
     let channel = personas
         .telegram_at(Some("1:fake".into()), &server.uri(), Duration::ZERO)
         .unwrap()

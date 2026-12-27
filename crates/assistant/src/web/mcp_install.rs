@@ -594,7 +594,6 @@ mod tests {
     use wiremock::{Mock, MockServer, ResponseTemplate};
 
     use super::*;
-    use crate::grants::Presence;
     use crate::persona_host::PersonaHost;
     use crate::web::{Conversations, HostConfig};
 
@@ -631,7 +630,7 @@ mod tests {
         let dirs = crate::AssistantDirs::under(&root.path().join("assistant")).unwrap();
         dirs.create().unwrap();
         let engine = assistant_engine::Engine::open(dirs.engine_db()).unwrap();
-        let host = PersonaHost::start(&dirs, None, &engine, Presence::Owner).unwrap();
+        let host = PersonaHost::start(&dirs, None, &engine).unwrap();
         let config = HostConfig {
             listen: "127.0.0.1:8711".parse().unwrap(),
             public_origin: None,

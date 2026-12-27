@@ -1,5 +1,5 @@
-//! A persona's file tools against a scripted model, in the owner's conversations and in an
-//! unattended host, fresh and resumed: what stays out of reach whatever the spelling, what the
+//! A persona's file tools against a scripted model, in the owner's conversations and in task
+//! turns, fresh and resumed: what stays out of reach whatever the spelling, what the
 //! owner is asked about, and what runs in the persona's root.
 
 #[cfg(unix)]
@@ -81,7 +81,6 @@ struct Home {
     dirs: AssistantDirs,
     engine: Engine,
     host: PersonaHost,
-    presence: Presence,
 }
 
 /// The model and, with `judge`, the permission flow's judge on one scripted server.
@@ -137,12 +136,11 @@ fn define(dirs: &AssistantDirs) {
 }
 
 impl Home {
-    async fn new(presence: Presence, judge: Option<Judge>) -> (Self, wiremock::MockServer) {
-        Self::granted(presence, judge, |roster| roster).await
+    async fn new(judge: Option<Judge>) -> (Self, wiremock::MockServer) {
+        Self::granted(judge, |roster| roster).await
     }
 
     async fn granted(
-        presence: Presence,
         judge: Option<Judge>,
         grants: impl FnOnce(Arc<Roster>) -> Arc<dyn PersonaGrants>,
     ) -> (Self, wiremock::MockServer) {
@@ -163,7 +161,6 @@ impl Home {
             &engine,
             Some(grants),
             Some(&base),
-            presence,
         )
         .unwrap();
         let home = Self {
@@ -172,7 +169,6 @@ impl Home {
             dirs,
             engine,
             host,
-            presence,
         };
         (home, model)
     }
@@ -192,7 +188,6 @@ impl Home {
             dirs,
             engine,
             host,
-            presence,
         } = self;
         drop(host);
         let host = PersonaHost::start_below(
@@ -202,7 +197,6 @@ impl Home {
             &engine,
             crate::persona_host::LIVE,
             Some(&base),
-            presence,
         )
         .unwrap();
         Self {
@@ -211,8 +205,21 @@ impl Home {
             dirs,
             engine,
             host,
-            presence,
         }
+    }
+
+    /// A conversation of `persona` opened as a task turn: nobody is there to be asked.
+    async fn task(&self, persona: Persona) -> SessionId {
+        let id = self
+            .host
+            .service(&persona)
+            .unwrap()
+            .create_session_as(&self.root(persona.clone()), None, false, Some(persona.id()))
+            .await
+            .unwrap();
+        let files = self.host.core().files(&persona).unwrap();
+        files.open_task(&id.to_string(), None);
+        id
     }
 
     fn root(&self, persona: Persona) -> PathBuf {
@@ -466,7 +473,7 @@ fn plant_links(home: &Home) {
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_floor_is_refused_before_any_card() {
-    let (mut home, _model) = Home::new(Presence::Owner, None).await;
+    let (mut home, _model) = Home::new(None).await;
     plant_links(&home);
     // One conversation, continued across the restart: the second pass resumes it.
     let mut session: Option<SessionId> = None;
@@ -502,7 +509,7 @@ async fn inside_the_root_the_file_tools_run() {
         requested: 1.0,
         read_only: 1.0,
     };
-    let (home, _model) = Home::new(Presence::Owner, Some(judge)).await;
+    let (home, _model) = Home::new(Some(judge)).await;
     let root = home.root(Persona::Budget);
     let note = root.join("notes/budget.md");
     let reply = home
@@ -544,7 +551,7 @@ async fn a_judged_write_in_the_root_still_raises_the_card() {
         requested: 0.0,
         read_only: 0.0,
     };
-    let (home, _model) = Home::new(Presence::Owner, Some(judge)).await;
+    let (home, _model) = Home::new(Some(judge)).await;
     let reply = home
         .call(
             Persona::Budget,
@@ -609,7 +616,7 @@ async fn write_outside(home: &Home, session: &mut Option<SessionId>, path: &Path
 //   nothing, and Always stores no rule
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn outside_the_root_the_owner_decides_once() {
-    let (mut home, _model) = Home::new(Presence::Owner, None).await;
+    let (mut home, _model) = Home::new(None).await;
     let mut session = None;
     for round in 0..2 {
         let outside = home.base.join(format!("out/x{round}.txt"));
@@ -643,12 +650,12 @@ async fn outside_the_root_the_owner_decides_once() {
     }
 }
 
-// Given an unattended host (no owner in its sessions)
-// When Budget writes or reads outside its root
+// Given a task turn of Budget
+// When it writes or reads outside its root
 // Then each is refused by the host policy with no card, and inside the root it writes
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_unattended_session_stays_in_its_root() {
-    let (home, _model) = Home::new(Presence::Unattended, None).await;
+async fn a_task_turn_stays_in_its_personas_root() {
+    let (home, _model) = Home::new(None).await;
     let outside = home.base.join("out/x.txt");
     std::fs::write(home.base.join("out/r.txt"), "r").unwrap();
     for (tool, args) in [
@@ -659,7 +666,8 @@ async fn an_unattended_session_stays_in_its_root() {
             json!({"pattern": "*", "path": home.base.join("out")}),
         ),
     ] {
-        let reply = home.call(Persona::Budget, None, tool, &args).await;
+        let task = home.task(Persona::Budget).await;
+        let reply = home.call(Persona::Budget, Some(task), tool, &args).await;
         assert_floor(&home, Persona::Budget, &reply, tool).await;
     }
     assert!(!outside.exists());
@@ -670,7 +678,7 @@ async fn an_unattended_session_stays_in_its_root() {
 // Then the skill tool loads it and both file calls are refused by the host policy
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_coordinator_reads_its_skill_through_the_skill_tool_only() {
-    let (home, _model) = Home::new(Presence::Owner, None).await;
+    let (home, _model) = Home::new(None).await;
     let reply = home
         .call(
             Persona::Coordinator,
@@ -725,7 +733,7 @@ impl PersonaGrants for Revoking {
 async fn a_revoked_write_is_refused_in_the_root() {
     let revoking = Arc::new(Mutex::new(None::<Arc<Revoking>>));
     let slot = revoking.clone();
-    let (home, _model) = Home::granted(Presence::Owner, None, move |roster| {
+    let (home, _model) = Home::granted(None, move |roster| {
         let grants = Arc::new(Revoking {
             roster,
             armed: Mutex::new(false),
@@ -754,57 +762,17 @@ async fn a_revoked_write_is_refused_in_the_root() {
     assert!(!home.root(Persona::Budget).join("a.md").exists());
 }
 
-// Given the Coordinator granted the engine's writes, in an owner host and in an unattended one
-// When a conversation starts in its root
-// Then only the owner's offers task_create, workflow_propose and source_propose: an unattended
-//   Coordinator has none of them, whatever its access and workspace
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn only_an_owner_coordinator_gets_the_engine_writes() {
-    for (presence, writes) in [(Presence::Owner, true), (Presence::Unattended, false)] {
-        let (home, _model) = Home::new(presence, None).await;
-        let reply = home
-            .call(Persona::Coordinator, None, "x", &json!("y"))
-            .await;
-        let offered = home
-            .host
-            .service(Persona::Coordinator)
-            .unwrap()
-            .advertised_tools(reply.session_id)
-            .unwrap();
-        for write in [
-            crate::engine_tools::TASK_CREATE,
-            crate::engine_tools::WORKFLOW_PROPOSE,
-            crate::engine_tools::SOURCE_PROPOSE,
-        ] {
-            assert_eq!(
-                offered.iter().any(|name| name == write),
-                writes,
-                "{presence:?}: {offered:?}"
-            );
-        }
-    }
-}
-
-// Given an owner host whose Coordinator is granted the engine's writes
-// When a task conversation is marked unattended before its turn, while the owner's own
+// Given a host whose Coordinator is granted the engine's writes
+// When a task conversation is opened before its turn, while the owner's own
 //   conversation runs in the same host
 // Then the task conversation's advertised tools and the tools sent to the model exclude
 //   task_create, workflow_propose and source_propose, a call is still refused by host policy,
 //   and the owner's own conversation still offers them
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_task_conversation_is_not_offered_the_engine_writes() {
-    let (home, model) = Home::new(Presence::Owner, None).await;
+    let (home, model) = Home::new(None).await;
     let service = home.host.service(Persona::Coordinator).unwrap().clone();
-    let root = home.root(Persona::Coordinator);
-    let task_id = service
-        .create_session_as(&root, None, false, Some(Persona::Coordinator.id()))
-        .await
-        .unwrap();
-    home.host
-        .core()
-        .files(&Persona::Coordinator)
-        .unwrap()
-        .mark_unattended(&task_id.to_string());
+    let task_id = home.task(Persona::Coordinator).await;
     let reply = converse(
         &home.host,
         Persona::Coordinator,
@@ -896,16 +864,10 @@ async fn a_task_conversation_is_not_offered_the_engine_writes() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_child_has_only_its_personas_root_to_write_in() {
     use withnav_harness::agent::definitions::{AgentDefinition, AgentId, AgentMode, Agents};
-    let (home, _model) = Home::new(Presence::Owner, None).await;
+    let (home, _model) = Home::new(None).await;
     let roster = Arc::new(Roster::load(&home.dirs.personas_dir).unwrap());
-    let files = Arc::new(
-        Confinement::new(
-            &home.root(Persona::Budget),
-            &home.dirs.protected(&[]),
-            Presence::Owner,
-        )
-        .unwrap(),
-    );
+    let files =
+        Arc::new(Confinement::new(&home.root(Persona::Budget), &home.dirs.protected(&[])).unwrap());
     let mut host = (*service_composition(
         &roster,
         &Persona::Budget,
@@ -1022,7 +984,7 @@ async fn a_child_has_only_its_personas_root_to_write_in() {
 //   persona's root
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_conversation_from_a_moved_root_is_not_resumed() {
-    let (home, _model) = Home::new(Presence::Owner, None).await;
+    let (home, _model) = Home::new(None).await;
     let first = home.call(Persona::Budget, None, "x", &json!("y")).await;
     let moved = home.base.join("moved-budget");
     std::fs::write(
@@ -1063,7 +1025,7 @@ async fn an_always_rule_stays_with_its_persona_and_root() {
         requested: 0.0,
         read_only: 0.0,
     };
-    let (home, _model) = Home::new(Presence::Owner, Some(judge)).await;
+    let (home, _model) = Home::new(Some(judge)).await;
     let root = home.root(Persona::Budget);
     let note = root.join("note.md");
     let write = json!({"path": note, "content": "one"});

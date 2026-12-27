@@ -1,12 +1,15 @@
-//! Talking to a persona: each place has one conversation. A message goes to it; what the
-//! conversation says is shown by one follower, in order, whoever asked for the turn, from the
-//! event after the last one shown. The conversation keeps its own question, so a button answers it
-//! after a restart too, and nothing written is ever read as an approval.
+//! Talking to a persona: each place has one conversation. A message goes to it; one follower shows,
+//! in order and whoever asked for the turn, what of the conversation is for him
+//! ([`Inner::line`]). The conversation keeps its own question, so a button answers it after a
+//! restart too, and nothing written is ever read as an approval.
 
 use std::sync::Arc;
 use std::time::Duration;
 
-use serde_json::Value;
+use serde_json::{Value, json};
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
+use tokio::sync::watch;
 use tokio::task::JoinSet;
 use withnav_harness::agent::permissions::PermissionDecision;
 use withnav_harness::bus::command::ContentBlock;
@@ -23,8 +26,13 @@ use crate::persona_host::{OwnerText, PersonaHost, say};
 /// bytes. The button names its topic: Telegram no longer says it for a message of hours ago.
 pub(super) const PREFIX: &str = "perm:";
 
-/// How often the conversations are read for something new to show.
-const FOLLOW: Duration = Duration::from_secs(1);
+/// How long the follower waits for an event before it reads again: a review cut by a restart
+/// says nothing more.
+const IDLE: Duration = Duration::from_secs(60);
+/// Lets what comes with an event be written: a review starts just after its request.
+const SETTLE: Duration = Duration::from_millis(200);
+/// A review still reading after this long was cut: its request goes to the owner.
+const REVIEW_LOST: Duration = Duration::from_secs(120);
 
 const GONE: &str = "Cette demande n’attend plus (déjà réglée ou remplacée) : rien n’est exécuté.";
 const STARTED: &str = "Cette demande n’attend plus : la relecture automatique l’a déjà autorisée.";
@@ -48,11 +56,50 @@ impl Blocked {
     }
 }
 
-/// What one event of a conversation says on Telegram.
+/// What one event of a conversation does on Telegram.
 enum Line {
     Text(String),
-    /// A permission card's `sendMessage` body.
-    Card(Value),
+    /// A permission request and its card's `sendMessage` body.
+    Card(String, Value),
+    /// A request that was settled: the card sent for it loses its buttons.
+    Settled(String),
+    /// Nothing yet, and nothing after it: the automatic review still reads this request.
+    Wait,
+}
+
+/// The text of a `llm.response`, if it has one.
+fn said(payload: &Value) -> Option<&str> {
+    let text = payload["message"]["text"].as_str();
+    text.filter(|text| !text.trim().is_empty())
+}
+
+/// Whether a `llm.response` calls a tool that asks the owner: its text introduces the question.
+fn asks(payload: &Value) -> bool {
+    let calls = payload["message"]["tool_calls"].as_array();
+    calls
+        .into_iter()
+        .flatten()
+        .any(|call| matches!(call["name"].as_str(), Some("ask" | "request_secret")))
+}
+
+/// The last text of the turn that ends at `end`, unless it already went with its question.
+async fn last_said(
+    service: &Service,
+    session: SessionId,
+    end: u64,
+) -> Result<Option<String>, ServerError> {
+    let events = service.events_after(session, None).await?;
+    let last = events
+        .iter()
+        .rev()
+        .skip_while(|event| event.seq >= end)
+        .take_while(|event| event.kind != "turn.end")
+        .filter(|event| event.kind == "llm.response")
+        .find(|event| said(&event.payload).is_some());
+    Ok(last
+        .filter(|event| !asks(&event.payload))
+        .and_then(|event| said(&event.payload))
+        .map(str::to_owned))
 }
 
 /// Whether `text` is the `/new` command, alone or addressed to the bot.
@@ -216,6 +263,7 @@ impl Inner {
                 persona: place.persona.id().to_owned(),
                 session: session.to_string(),
                 shown: 0,
+                cards: Default::default(),
             };
             self.update_state(|state| state.followed.insert(place.key.clone(), thread))?;
         }
@@ -250,9 +298,10 @@ impl Inner {
     async fn close_thread(&self, host: &PersonaHost, place: &Place) -> Result<(), ChannelError> {
         let thread = self.thread_of(place)?;
         // Forgotten first: how the closing ends its turn is not news.
-        self.update_state(|state| {
-            state.followed.remove(&place.key);
-        })?;
+        let former = self.update_state(|state| state.followed.remove(&place.key))?;
+        for card in former.iter().flat_map(|former| former.cards.values()) {
+            self.strip_card(place, *card).await;
+        }
         if let Some(service) = host.service(&place.persona)
             && let Some((session, _)) = thread
         {
@@ -267,40 +316,56 @@ impl Inner {
         .await
     }
 
-    /// [`Self::follow_all`] until the host stops or `stop` says true, heeded between two passes.
-    pub(super) async fn follow_until(&self, mut stop: tokio::sync::watch::Receiver<bool>) {
+    /// Shows what the conversations say as they say it, until the host stops or `stop` says true.
+    pub(super) async fn follow_until(&self, mut stop: watch::Receiver<bool>) {
+        let Some(mut news) = self.host.upgrade().map(|host| host.news.subscribe()) else {
+            return;
+        };
         while self.host.strong_count() > 0 {
-            let pause = self.follow_all().await;
+            let failed = self.follow_all(&stop).await;
+            let next = async {
+                match failed {
+                    Some(pause) => tokio::time::sleep(pause).await,
+                    None => {
+                        let _ = tokio::time::timeout(IDLE, news.changed()).await;
+                        tokio::time::sleep(SETTLE).await;
+                    }
+                }
+            };
             tokio::select! {
                 biased;
                 _ = stop.wait_for(|stop| *stop) => return,
-                () = tokio::time::sleep(pause) => {}
+                () = next => {}
             }
         }
     }
 
-    /// Shows in each place what its conversation said since the last event shown, and says how
-    /// long to wait before looking again.
-    pub(super) async fn follow_all(&self) -> Duration {
-        let Ok(host) = self.persona_host() else {
-            return FOLLOW;
-        };
-        let mut pause = FOLLOW;
+    /// One pass over every place; after a failure, how long to wait before another.
+    pub(super) async fn follow_all(&self, stop: &watch::Receiver<bool>) -> Option<Duration> {
+        // The channel this one replaced may still be sending.
+        let _one = self.following.lock().await;
+        let host = self.persona_host().ok()?;
+        let mut failed = None;
         for place in self.places() {
-            if let Err(error) = self.follow(&host, &place).await {
-                pause = pause.max(match error {
+            if let Err(error) = self.follow(&host, &place, stop).await {
+                failed = failed.max(Some(match error {
                     ChannelError::RateLimited(wait) => wait.min(MAX_RETRY_WAIT),
                     _ => self.retry,
-                });
+                }));
                 tracing::warn!(%error, "a conversation was not shown on Telegram");
             }
         }
-        pause
+        failed
     }
 
     /// Each event is marked shown just before it leaves, and the mark taken back only when
     /// nothing left: what may have reached him is never sent again.
-    async fn follow(&self, host: &PersonaHost, place: &Place) -> Result<(), ChannelError> {
+    async fn follow(
+        &self,
+        host: &PersonaHost,
+        place: &Place,
+        stop: &watch::Receiver<bool>,
+    ) -> Result<(), ChannelError> {
         let Some((session, shown)) = self.thread_of(place)? else {
             return Ok(());
         };
@@ -309,15 +374,32 @@ impl Inner {
         };
         let events = service.events_after(session, Some(shown)).await?;
         for (at, event) in events.iter().enumerate() {
-            let Some(line) = self.line(host, place, session, event, &events[at + 1..]) else {
-                continue;
+            if *stop.borrow() {
+                return Ok(());
+            }
+            let later = &events[at + 1..];
+            let line = self.line(host, place, &service, session, event, later);
+            let line = match line.await? {
+                None => continue,
+                Some(Line::Wait) => return Ok(()),
+                Some(line) => line,
             };
             let Some(before) = self.mark_shown(place, session, event.seq)? else {
                 return Ok(());
             };
             let sent = match line {
                 Line::Text(text) => self.send(&place.target, &text).await,
-                Line::Card(body) => self.send_message(&body).await.map(drop),
+                Line::Card(request, body) => match self.send_message(&body).await {
+                    Ok(sent) => self.keep_card(place, request, &sent),
+                    Err(error) => Err(error),
+                },
+                Line::Settled(request) => {
+                    if let Some(card) = self.take_card(place, &request)? {
+                        self.strip_card(place, card).await;
+                    }
+                    Ok(())
+                }
+                Line::Wait => Ok(()),
             };
             if matches!(
                 sent,
@@ -348,39 +430,73 @@ impl Inner {
         })
     }
 
-    /// What `event` says, `None` for one that says nothing on Telegram.
-    fn line(
+    /// Remembers the message of `request`'s card, to take its buttons once it is settled.
+    fn keep_card(&self, place: &Place, request: String, sent: &Value) -> Result<(), ChannelError> {
+        let Some(card) = sent["message_id"].as_i64() else {
+            return Ok(());
+        };
+        self.update_state(|state| {
+            if let Some(thread) = state.followed.get_mut(&place.key) {
+                thread.cards.insert(request, card);
+            }
+        })
+    }
+
+    /// The card still to be settled for `request`, forgotten from now on.
+    fn take_card(&self, place: &Place, request: &str) -> Result<Option<i64>, ChannelError> {
+        self.update_state(|state| state.followed.get_mut(&place.key)?.cards.remove(request))
+    }
+
+    async fn strip_card(&self, place: &Place, card: i64) {
+        let message = json!({"chat": {"id": place.target.chat_id}, "message_id": card});
+        self.clear_keyboard(&message).await;
+    }
+
+    /// The rule of what reaches Telegram: his questions, the permissions still open, the displays
+    /// and the last text of each turn. `None` leaves `event` to the page.
+    async fn line(
         &self,
         host: &PersonaHost,
         place: &Place,
+        service: &Service,
         session: SessionId,
         event: &EventEnvelope,
         later: &[EventEnvelope],
-    ) -> Option<Line> {
+    ) -> Result<Option<Line>, ChannelError> {
         let payload = &event.payload;
-        match event.kind.as_str() {
-            "llm.response" => payload["message"]["text"]
-                .as_str()
-                .filter(|text| !text.trim().is_empty())
+        let request = &payload["request_id"];
+        Ok(match event.kind.as_str() {
+            // Any other text made between tool calls is a comment: see `turn.end`.
+            "llm.response" => said(payload)
+                .filter(|_| asks(payload))
                 .map(|text| Line::Text(text.to_owned())),
             // Telegram shows no drawing: he reads it, as he would see it on the page.
             "tool.post_call" => {
                 let drawn = payload["metadata"][crate::displays::tool::DISPLAY].clone();
-                let drawn = serde_json::from_value(drawn).ok()?;
-                let text = assistant_core::display::answer_text(&drawn, self.zone().1, CHUNK);
-                Some(Line::Text(text))
+                serde_json::from_value(drawn).ok().map(|drawn| {
+                    let text = assistant_core::display::answer_text(&drawn, self.zone().1, CHUNK);
+                    Line::Text(text)
+                })
             }
             "permission.requested" if payload["child_session_id"].is_null() => {
                 // Answered since: there is nothing left to press.
                 let resolved = later.iter().any(|event| {
-                    event.kind == "permission.resolved"
-                        && event.payload["request_id"] == payload["request_id"]
+                    event.kind == "permission.resolved" && event.payload["request_id"] == *request
                 });
-                let ask = PermissionAsk::read(payload).filter(|_| !resolved)?;
-                let card = card::permission_card(host, &place.persona, session, &ask);
-                let prefix = format!("{PREFIX}{}:", place.target.topic.unwrap_or(0));
-                Some(Line::Card(card.body(&prefix, &place.target)))
+                if resolved {
+                    None
+                } else if self.under_review(request, later) {
+                    Some(Line::Wait)
+                } else {
+                    PermissionAsk::read(payload).map(|ask| {
+                        let card = card::permission_card(host, &place.persona, session, &ask);
+                        let prefix = format!("{PREFIX}{}:", place.target.topic.unwrap_or(0));
+                        let body = card.body(&prefix, &place.target);
+                        Line::Card(ask.request_id, body)
+                    })
+                }
             }
+            "permission.resolved" => request.as_str().map(|id| Line::Settled(id.to_owned())),
             "agent.yield" => Some(Line::Text(yield_words(payload, || {
                 let persona = place.persona.id();
                 match &self.config.web_url {
@@ -392,11 +508,28 @@ impl Inner {
                 }
             }))),
             "turn.end" => match payload["outcome"].as_str().unwrap_or("unknown") {
-                "done" | "yielded" => None,
-                outcome => Some(Line::Text(format!("(The turn ended: {outcome}.)"))),
+                "done" => last_said(service, session, event.seq)
+                    .await?
+                    .map(Line::Text),
+                "yielded" => None,
+                outcome => Some(Line::Text(format!(
+                    "Le tour s’est arrêté avant la fin ({outcome})."
+                ))),
             },
             _ => None,
-        }
+        })
+    }
+
+    /// Whether the last word on `request` is that the automatic review is reading it.
+    fn under_review(&self, request: &Value, later: &[EventEnvelope]) -> bool {
+        let last = later.iter().rev().find(|event| {
+            event.kind == "permission.review" && event.payload["request_id"] == *request
+        });
+        last.is_some_and(|review| {
+            review.payload["state"] == "reviewing"
+                && OffsetDateTime::parse(&review.occurred_at, &Rfc3339)
+                    .is_ok_and(|since| OffsetDateTime::from((self.now)()) - since < REVIEW_LOST)
+        })
     }
 
     /// Waits until no followed conversation has a turn running or to run, for
@@ -412,15 +545,12 @@ impl Inner {
                 && let Ok(events) = service.events_after(session, None).await
                 && (handle.status.has_queued_captain()
                     || handle.actor_state() == "running"
-                    || events
-                        .iter()
-                        .rev()
-                        .find_map(|event| match event.kind.as_str() {
-                            "turn.end" => Some(false),
-                            "message.received" | "permission.resolved" | "turn.start" => Some(true),
-                            _ => None,
-                        })
-                        == Some(true))
+                    // Taken up and not running yet.
+                    || events.iter().rev().find_map(|event| match event.kind.as_str() {
+                        "turn.end" => Some(false),
+                        "message.received" | "permission.resolved" | "turn.start" => Some(true),
+                        _ => None,
+                    }) == Some(true))
             {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
@@ -449,11 +579,12 @@ impl Inner {
         let topic = topic.parse().ok().filter(|topic| *topic != 0);
         let waiting = match pressed_in.and_then(|chat| self.place_at(chat, topic)) {
             Some(place) if host.roster().persona(place.persona.id()).is_some() => {
-                self.thread_of(&place)?.zip(host.service(&place.persona))
+                let followed = self.thread_of(&place)?.zip(host.service(&place.persona));
+                followed.map(|followed| (place, followed))
             }
             _ => None,
         };
-        let Some(((session, _), service)) = waiting else {
+        let Some((place, ((session, _), service))) = waiting else {
             self.gone(GONE, query, message).await;
             return Ok(());
         };
@@ -482,6 +613,8 @@ impl Inner {
                 return Ok(());
             }
         };
+        // The card is rewritten here: the follower has no buttons left to take.
+        self.take_card(&place, request)?;
         // Said in passing too: a message of hours ago can no longer be rewritten.
         self.answer_callback(query, Some(said)).await;
         self.settle(message, said).await;

@@ -15,7 +15,8 @@
 //! No turn is waited for, and the channel holds no question, so a button answers after a restart.
 //!
 //! State (`data/telegram-state.json`): the next update to read, the conversation of each place
-//! with the last event shown, and the task results already sent. The offset is saved before an update is handled, so an
+//! with the last event shown and its cards not settled, and the task results already sent. The
+//! offset is saved before an update is handled, so an
 //! update is handled at most once, across restarts too; a message older than [`STALE`] is not
 //! answered, and the first start skips whatever waited before it (the whole pending queue,
 //! through the latest update). The bot token is never written, logged or put in an error: a
@@ -358,13 +359,15 @@ pub(crate) fn web_app_url(value: &str) -> Result<String, String> {
     Ok(normalized.to_owned())
 }
 
-/// The conversation Telegram follows in one place: which persona's, which session, and the number
-/// of the last event shown.
+/// The conversation Telegram follows in one place: which persona's, which session, the number
+/// of the last event shown, and the message of each permission card not settled, by request.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Thread {
     persona: String,
     session: String,
     shown: u64,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    cards: BTreeMap<String, i64>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -436,6 +439,8 @@ struct Inner {
     io: Arc<Mutex<()>>,
     /// Held while a place's conversation is opened. Shared too: the former channel may be at it.
     opening: Arc<tokio::sync::Mutex<()>>,
+    /// Held over a pass of the follower. Shared too: the former channel may be sending.
+    following: Arc<tokio::sync::Mutex<()>>,
     /// The wall clock a waiting message ages on; `SystemTime::now` unless a test fixes it.
     now: Arc<dyn Fn() -> SystemTime + Send + Sync>,
     /// The pause before another try after a failure; [`RETRY`] unless a test shortens it.
@@ -600,6 +605,7 @@ impl PersonaHost {
                 engine: OnceLock::new(),
                 io: Arc::default(),
                 opening: Arc::default(),
+                following: Arc::default(),
                 now: Arc::new(SystemTime::now),
                 retry: RETRY,
                 download_timeout: Duration::from_secs(30),
@@ -683,6 +689,7 @@ impl TelegramChannel {
         if let Some(inner) = Arc::get_mut(&mut self.inner) {
             inner.io = Arc::clone(&former.inner.io);
             inner.opening = Arc::clone(&former.inner.opening);
+            inner.following = Arc::clone(&former.inner.following);
             inner.albums = Arc::clone(&former.inner.albums);
             inner.ours = Arc::clone(&former.inner.ours);
         }
@@ -721,7 +728,8 @@ impl TelegramChannel {
         });
         let inner = Arc::clone(&self.inner);
         let stopping = stop.clone();
-        let follower = tokio::spawn(async move { inner.follow_until(stopping).await });
+        // A task of its own: a stop never waits for what it is sending.
+        tokio::spawn(async move { inner.follow_until(stopping).await });
         loop {
             while jobs.try_join_next().is_some() {}
             let read = tokio::select! {
@@ -754,11 +762,16 @@ impl TelegramChannel {
             if unreachable {
                 continue;
             }
-            self.inner.send_due().await;
+            // A stop leaves what is being sent to finish on its own.
+            let inner = Arc::clone(&self.inner);
+            let due = tokio::spawn(async move { inner.send_due().await });
+            tokio::select! {
+                biased;
+                _ = stop.wait_for(|stop| *stop) => break,
+                _ = due => {}
+            }
         }
         jobs.detach_all();
-        // Before the next channel follows the same conversations.
-        let _ = follower.await;
     }
 
     /// Reads one batch of updates, handles each, waits for the turns to end and then shows them
@@ -771,7 +784,8 @@ impl TelegramChannel {
         let handled = self.inner.read_batch(&mut jobs).await?;
         while jobs.join_next().await.is_some() {}
         self.inner.at_rest().await;
-        self.inner.follow_all().await;
+        let (_keep, never) = tokio::sync::watch::channel(false);
+        self.inner.follow_all(&never).await;
         self.inner.send_agent_questions().await;
         self.inner.send_due().await;
         Ok(handled)
@@ -1492,6 +1506,7 @@ pub(crate) mod tests {
             engine: OnceLock::new(),
             io: Arc::default(),
             opening: Arc::default(),
+            following: Arc::default(),
             now: Arc::new(SystemTime::now),
             retry: RETRY,
             download_timeout: Duration::from_secs(30),

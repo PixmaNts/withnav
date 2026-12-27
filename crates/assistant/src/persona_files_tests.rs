@@ -947,6 +947,7 @@ async fn a_child_has_only_its_personas_root_to_write_in() {
             persona: Persona::Budget,
             host: Arc::default(),
             workflows: home.engine.clone(),
+            news: Default::default(),
         }),
         Arc::new(host),
         Arc::new(ClientCache::new()),

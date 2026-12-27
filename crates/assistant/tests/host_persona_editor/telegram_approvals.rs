@@ -285,6 +285,8 @@ async fn a_card_of_a_closed_conversation_runs_nothing() {
     say(&bot, &channel, budget(10, &touch(&ran))).await;
     let closed = card(&bot).await;
     say(&bot, &channel, budget(11, "/new")).await;
+    let stripped = calls(&bot, "/editMessageReplyMarkup").await;
+    assert_eq!(stripped[0]["message_id"], json!(closed.id));
     say(&bot, &channel, closed.press(12, "o")).await;
     assert!(!ran.exists());
     assert!(toasts(&bot).await[0].starts_with("Cette demande n’attend plus"));
@@ -355,6 +357,12 @@ async fn a_message_sets_the_card_aside_and_is_delivered() {
         say(&bot, &channel, budget(11, "Laisse tomber")).await;
         assert_eq!(host.asked("Laisse tomber").await, 1);
         assert_eq!(bot.deliveries().await.pop().unwrap().2, "done");
+        let stripped = calls(&bot, "/editMessageReplyMarkup").await;
+        assert_eq!(
+            stripped[0]["message_id"],
+            json!(asked.id),
+            "restart: {restart}"
+        );
         say(&bot, &channel, asked.press(12, "o")).await;
         assert!(!ran.exists(), "restart: {restart}");
         assert!(toasts(&bot).await[0].starts_with("Cette demande n’attend plus"));
@@ -386,25 +394,163 @@ async fn answered_on_the_page_a_press_says_so_and_never_answers_the_next_request
 
 // Given a card waiting on Telegram, and the channel running as in `bosco serve`
 // When the owner answers on the page
-// Then the rest of the turn arrives in the topic, once, after a restart too
+// Then the card loses its buttons and the rest of the turn arrives in the topic, once, after a
+//   restart too
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn answered_on_the_page_the_rest_of_the_turn_arrives_on_telegram() {
     let (bot, host) = with_shell().await;
     let ran = marker(&host, "ran");
     say(&bot, &host.channel(&bot), budget(10, &touch(&ran))).await;
+    let asked = card(&bot).await;
     let running = tokio::spawn(host.channel(&bot).run());
     answered_on_the_page(&host, "budget").await;
-    let done = (FORUM, Some(BUDGET), "done".to_owned());
-    eventually::within(Duration::from_secs(10), "the rest on Telegram", async {
-        while !bot.deliveries().await.contains(&done) {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await;
+    delivered(&bot, "done").await;
+    let stripped = calls(&bot, "/editMessageReplyMarkup").await;
+    assert_eq!(stripped.len(), 1);
+    assert_eq!(stripped[0]["message_id"], json!(asked.id));
     running.abort();
     let host = host.restart().await;
     host.channel(&bot).poll_once().await.unwrap();
     assert_eq!(bot.deliveries().await.len(), 2, "the card, then the answer");
+}
+
+/// Waits for the running channel to send `text` in Budget's topic.
+async fn delivered(bot: &FakeBot, text: &str) {
+    let wanted = (FORUM, Some(BUDGET), text.to_owned());
+    eventually::within(Duration::from_secs(10), text, async {
+        while !bot.deliveries().await.contains(&wanted) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+}
+
+/// A reviewer that allows the call once `verdict` is released, quoting the owner's `words`.
+struct Held {
+    verdict: std::sync::Arc<tokio::sync::Notify>,
+    words: String,
+}
+
+impl withnav_harness::session::permission_review::PermissionReviewer for Held {
+    fn model(&self) -> String {
+        "held".into()
+    }
+
+    fn review<'a>(
+        &'a self,
+        _: &'a str,
+        _: &'a str,
+        _: &'a tokio_util::sync::CancellationToken,
+    ) -> futures_util::future::BoxFuture<
+        'a,
+        Result<
+            withnav_harness::session::permission_review::ReviewReply,
+            withnav_harness::session::permission_review::ReviewFailure,
+        >,
+    > {
+        Box::pin(async {
+            self.verdict.notified().await;
+            let text = json!({"decision": "allow_once", "conclusion": "Asked.", "basis": "His words.",
+                              "consequence": "One file.", "request_quote": self.words});
+            Ok(withnav_harness::session::permission_review::ReviewReply {
+                text: text.to_string(),
+                input_tokens: None,
+                output_tokens: None,
+            })
+        })
+    }
+}
+
+// Given the automatic review on, as by default, and the channel running
+// When a call asks for a permission and the review then allows it
+// Then Telegram shows no card, only the answer, well before the follower's idle wait
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_request_the_review_allows_never_rings() {
+    let bot = FakeBot::start().await;
+    let judge = support::Judge {
+        requested: 0.0,
+        read_only: 0.0,
+    };
+    let host = Host::judged(support::scripted_model_judging(Some(judge)).await).await;
+    host.telegram_file(&forum_file());
+    host.channel(&bot).poll_once().await.unwrap();
+    host.grant_outside().await;
+    let ran = marker(&host, "ran");
+    let asked = touch(&ran);
+    let verdict = std::sync::Arc::new(tokio::sync::Notify::new());
+    let reviewer = Held {
+        verdict: verdict.clone(),
+        words: asked.clone(),
+    };
+    host.personas
+        .service(Persona::Budget)
+        .unwrap()
+        .install_permission_reviewer(std::sync::Arc::new(reviewer), Duration::from_secs(30));
+    let running = tokio::spawn(host.channel(&bot).run());
+    bot.queue(vec![budget(10, &asked)]);
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    assert_eq!(bot.send_bodies().await.len(), 0, "the review still reads");
+    verdict.notify_one();
+    delivered(&bot, "done").await;
+    assert!(ran.exists());
+    assert_eq!(bot.send_bodies().await.len(), 1, "the answer alone");
+    running.abort();
+    host.personas.close().await;
+}
+
+// Given a model that comments each call it makes, and one comment before a question
+// Then Telegram shows the question with what introduces it, and at the end of a turn its last
+//   text alone, even one said while calling a tool
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn comments_made_while_calling_tools_stay_on_the_page() {
+    let (bot, host) = opened().await;
+    let mut edit = edit_of(&host.definition_of("budget").await);
+    set_group(&mut edit, "agentic", false, &["ask"]);
+    host.save("budget", &edit).await;
+    let read = json!({"path": "absent.md"});
+    let question = json!({"question": "Lequel ?"});
+    let steps = [
+        said_and_called("Je lis.", "read", &read),
+        said_and_called("Je relis.", "read", &read),
+        support::text("Voilà."),
+        said_and_called("Deux comptes existent.", "ask", &question),
+        said_and_called("Noté, je vérifie.", "read", &read),
+        support::text(""),
+    ];
+    // One after the other: of the mocks of one priority, the first not used up answers.
+    for reply in steps {
+        Mock::given(method("POST"))
+            .respond_with(reply)
+            .up_to_n_times(1)
+            .with_priority(1)
+            .mount(&host.provider)
+            .await;
+    }
+    say(&bot, &host.channel(&bot), budget(10, "Trie")).await;
+    say(&bot, &host.channel(&bot), budget(11, "Et le compte ?")).await;
+    say(&bot, &host.channel(&bot), budget(12, "Le second")).await;
+    let sent: Vec<String> = bot.deliveries().await.into_iter().map(|d| d.2).collect();
+    assert_eq!(
+        sent,
+        [
+            "Voilà.",
+            "Deux comptes existent.",
+            "Lequel ?\n\nRépondez par un message.",
+            "Noté, je vérifie.",
+        ]
+    );
+    host.personas.close().await;
+}
+
+/// A model reply that says `text` and calls `tool` in the same breath.
+fn said_and_called(text: &str, tool: &str, arguments: &Value) -> ResponseTemplate {
+    support::sse(
+        json!({"choices": [{"index": 0, "finish_reason": "tool_calls", "delta": {
+            "content": text,
+            "tool_calls": [{"index": 0, "id": "c1", "type": "function", "function": {
+                "name": tool, "arguments": arguments.to_string()}}]
+        }}]}),
+    )
 }
 
 // Given a Bot API that drops the connection under an answer

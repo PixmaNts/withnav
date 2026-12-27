@@ -297,6 +297,8 @@ pub(crate) struct HostCore {
     pub(crate) agent_runs: crate::agent_work::AgentRuns,
     /// The kept displays being read again now.
     pub(crate) refreshing: crate::displays::refresh::Running,
+    /// Marked when a conversation of a persona has something new: Telegram follows them.
+    pub(crate) news: tokio::sync::watch::Sender<()>,
 }
 
 impl PersonaHost {
@@ -419,6 +421,7 @@ impl PersonaHost {
                 crate::n1::HostTransform::next_to_exe().worker(),
             )),
             refreshing: Default::default(),
+            news: Default::default(),
             agent_runs: Default::default(),
         });
         for persona in personas {
@@ -889,6 +892,7 @@ impl HostCore {
             persona: persona.clone(),
             host: Arc::clone(&self.introspected),
             workflows: self.engine.clone(),
+            news: self.news.clone(),
         });
         let config = SessionConfig {
             history_db: self
@@ -1298,6 +1302,7 @@ struct PersonaHooks {
     host: crate::introspection::HostCell,
     /// The engine whose callable workflows the persona's workflow tools read and call.
     workflows: Engine,
+    news: tokio::sync::watch::Sender<()>,
 }
 
 impl std::fmt::Debug for PersonaHooks {
@@ -1320,9 +1325,19 @@ impl SessionHooks for PersonaHooks {
         &self,
         info: StartedSession,
         _sender: withnav_harness::session::SessionSender,
-        _subscription: withnav_harness::session::Subscription,
+        subscription: withnav_harness::session::Subscription,
         cancel: tokio_util::sync::CancellationToken,
     ) {
+        if let Some(mut live) = subscription.live {
+            let news = self.news.clone();
+            tokio::spawn(async move {
+                while let Some(event) = live.recv().await {
+                    if event.kind != "llm.delta" {
+                        news.send_replace(());
+                    }
+                }
+            });
+        }
         let session = info.id.to_string();
         tokio::spawn(async move {
             cancel.cancelled().await;

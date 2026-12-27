@@ -5,7 +5,8 @@ use assistant_api::extension::SendAsk;
 use assistant_api::web::{
     AgentAsk, CardQuery, CardSubject, Question, QuestionDetail, Questions, Reply,
 };
-use assistant_engine::cards::{REFUSE, Surface};
+use assistant_core::display::visible;
+use assistant_engine::cards::{Answer, Answering, Surface};
 use assistant_engine::{CardAnswered, Engine, EngineError};
 use axum::Json;
 use axum::body::Bytes;
@@ -45,7 +46,11 @@ pub(super) async fn list(
         items = engine_read(state.engine.clone(), runs).await?;
         if let Some(chats) = &state.conversations {
             let sends = blocking(&state, |extensions| extensions.questions()).await?;
-            items.extend(sends.into_iter().map(app));
+            items.extend(
+                sends
+                    .into_iter()
+                    .map(|(ask, expires)| app(ask, Some(expires))),
+            );
             for (persona, service) in chats.host.services() {
                 let waiting = service.history().waiting().await.map_err(|error| {
                     tracing::error!(%error, "waiting conversations were not read");
@@ -69,23 +74,28 @@ fn runs(engine: &Engine) -> Result<Vec<Question>, EngineError> {
     })?;
     let mut questions = Vec::new();
     for card in pending.items {
-        let CardSubject::Step { run_id, .. } = &card.subject else {
+        let CardSubject::Step {
+            run_id, node_id, ..
+        } = &card.subject
+        else {
             continue;
         };
         let Some(run) = engine.run(run_id)? else {
             continue;
         };
         let workflow = run.item.workflow_id;
-        let text = if card.request.get("choose").is_some() {
-            "L’exécution vous demande de choisir, ou aucun."
-        } else {
-            "L’exécution vous demande de trancher."
+        // The step and its options are the approved definition's words; the context may quote a
+        // stranger and stays in the box.
+        let asked = match card.request.get("choose") {
+            Some(_) => "choisir un élément, ou aucun".to_owned(),
+            None => visible(&card.options.join(" ou ")),
         };
+        let text = format!("Étape {node_id} : {asked}");
         questions.push(Question {
             id: format!("run:{}", card.id),
             href: Some(format!("#workflows/{workflow}")),
             from: workflow,
-            text: text.to_owned(),
+            text,
             expires_at: Some(card.expires_at.clone()),
             detail: QuestionDetail::Run(Box::new(card)),
         });
@@ -110,13 +120,13 @@ fn conversation(persona: &str, waiting: WaitingConversation) -> Question {
     }
 }
 
-pub(super) fn app(ask: SendAsk) -> Question {
+pub(super) fn app(ask: SendAsk, expires_at: Option<String>) -> Question {
     Question {
         id: format!("app:{}", ask.id),
         from: ask.extension.clone(),
         text: format!("Envoyer ? « {} » vers {}", ask.button, ask.target),
         href: None,
-        expires_at: None,
+        expires_at,
         detail: QuestionDetail::App(Box::new(ask)),
     }
 }
@@ -180,22 +190,25 @@ async fn run(state: &HostState, card: String, reply: Reply) -> Result<Response, 
     let Some(card) = card.filter(|card| matches!(card.subject, CardSubject::Step { .. })) else {
         return Ok(problem::not_found());
     };
-    let (engine, id, binding) = (&state.engine, &card.id, &card.binding);
-    let (outcome, said) = match &reply {
+    let (answer, said) = match reply {
         Reply::Option { option } => (
-            engine.answer_card(id, binding, option, Surface::Web).await,
+            Answer::Option(option),
             "Réponse enregistrée : l’exécution reprend.",
         ),
         Reply::Refuse => (
-            engine.answer_card(id, binding, REFUSE, Surface::Web).await,
+            Answer::Refuse,
             "Refusée : l’exécution reprend sur le refus.",
         ),
-        Reply::Ignore => (
-            engine.ignore_card(id, binding, Surface::Web).await,
-            "Ignorée : l’exécution reprend sans accord.",
-        ),
+        Reply::Ignore => (Answer::Ignore, "Ignorée : l’exécution reprend sans accord."),
         Reply::Allow { .. } => return Ok(not_offered()),
     };
+    let answering = Answering {
+        card_id: card.id,
+        binding: card.binding,
+        answer,
+        surface: Surface::Web,
+    };
+    let outcome = state.engine.record_answer(answering, Vec::new()).await;
     Ok(match outcome {
         Ok(CardAnswered::Answered(_)) => Json(json!({"said": said})).into_response(),
         Ok(CardAnswered::NotPending(card) | CardAnswered::Withdrawn(card)) => {

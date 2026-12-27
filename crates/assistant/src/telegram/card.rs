@@ -249,7 +249,10 @@ pub(super) fn agent_card(untold: &Untold, deadline: &str) -> Card {
             false,
         );
     }
-    card.line(&format!("Sans réponse avant {deadline} : refusé."), false);
+    card.line(
+        &format!("Sans réponse avant {deadline} : rien n’est accordé."),
+        false,
+    );
     let refusal = if let Some(why) = &ask.why_not {
         Some(format!("{why} : vous pouvez seulement refuser."))
     } else {

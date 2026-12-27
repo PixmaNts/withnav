@@ -51,51 +51,49 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); vi.useRealTimers() })
 const settle = () => act(async () => { for (let i = 0; i < 10; i++) await Promise.resolve() })
 const page = () => render(<EngineWork tasks={[task]} at={new Date()} reread={() => {}} onSignedOut={() => {}} />)
 const button = (name: string) => Array.from(document.querySelectorAll("button")).find((b) => b.textContent?.trim() === name)
+const panel = () => document.querySelector('[data-section="agent-asks"]')!
+/** The box a question is read and answered in. */
+const box = () => document.querySelector('[data-section="question-box"]')
+const open = () => act(async () => { fireEvent.click(button("Voir la demande")!) })
+const press = async (name: string) => { await act(async () => { fireEvent.click(button(name)!) }); await settle() }
 
 describe("an agent's question on the task page", () => {
   it("shows the whole call and sends one answer", async () => {
     page(); await settle()
-    const panel = document.querySelector('[data-section="agent-asks"]')!
-    expect(panel.textContent).toContain("Helper attend votre accord")
-    expect(panel.textContent).toContain("ls ⟨U+202E⟩ /srv")
-    expect(panel.textContent).toContain("END")
-    await act(async () => { fireEvent.click(button("Autoriser une fois")!) })
-    await settle()
+    await open()
+    expect(box()!.textContent).toContain("Helper attend votre accord")
+    expect(box()!.textContent).toContain("ls ⟨U+202E⟩ /srv")
+    expect(box()!.textContent).toContain("END")
+    await press("Autoriser une fois")
     expect(posts).toEqual([{ path: "/api/v1/questions/agent%3Aa1", body: { reply: "allow" }, headers: expect.objectContaining({ "x-assistant-request": "1" }) }])
-    expect(button("Autoriser une fois")).toBeUndefined()
+    expect(box()).toBeNull()
+    expect(button("Voir la demande")).toBeUndefined()
   })
 
   it("lays out the whole call before the buttons, cutting nothing", async () => {
     page(); await settle()
-    const panel = document.querySelector('[data-section="agent-asks"]')!
-    const texts = Array.from(panel.querySelectorAll("pre"))
+    await open()
+    const texts = Array.from(box()!.querySelectorAll("pre"))
     expect(texts).toHaveLength(2)
     for (const text of texts) {
-      for (let node: Element | null = text; node && node !== panel.parentElement; node = node.parentElement) {
+      // The box itself scrolls; nothing between it and the call cuts it.
+      for (let node: Element | null = text; node && node !== box(); node = node.parentElement) {
         expect(node.getAttribute("class") ?? "").not.toMatch(/max-h-|overflow-(auto|hidden|scroll|y-)|line-clamp|truncate/)
       }
       expect(text.compareDocumentPosition(button("Autoriser une fois")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     }
   })
 
-  it("announces how many questions wait, and keeps the focus after an answer", async () => {
+  it("announces how many questions wait", async () => {
     vi.useFakeTimers()
     asks = []
     page(); await settle()
-    const status = document.querySelector('[data-section="agent-asks"] [role="status"]')!
+    const status = panel().querySelector('[role="status"]')!
     expect(status.textContent).toBe("Aucune demande n’attend votre accord.")
     asks = [ask, { ...ask, id: "a2" }]
     await act(async () => { await vi.advanceTimersByTimeAsync(4_500) })
-    expect(document.querySelector('[data-section="agent-asks"] [role="status"]')).toBe(status)
+    expect(panel().querySelector('[role="status"]')).toBe(status)
     expect(status.textContent).toBe("2 demandes attendent votre accord.")
-    answer = () => { asks = [{ ...ask, id: "a2" }]; return json({ allowed: true }) }
-    await act(async () => { fireEvent.click(button("Autoriser une fois")!) })
-    await settle()
-    expect(document.activeElement!.getAttribute("data-ask")).toBe("a2")
-    answer = () => { asks = []; return json({ allowed: true }) }
-    await act(async () => { fireEvent.click(button("Refuser")!) })
-    await settle()
-    expect(document.activeElement!.textContent).toBe("Autorisations")
   })
 
   it("keeps the questions it had and says so when a read fails", async () => {
@@ -103,39 +101,51 @@ describe("an agent's question on the task page", () => {
     page(); await settle()
     asks = null as unknown as unknown[]
     await act(async () => { await vi.advanceTimersByTimeAsync(4_500) })
-    expect(button("Refuser")).toBeDefined()
+    expect(button("Voir la demande")).toBeDefined()
     expect(document.body.textContent).toContain("Demandes non relues")
   })
 
   it("offers only the refusal, with the reason, when it may not be allowed", async () => {
     asks = [{ ...ask, can_allow: false, why_not: "La demande n’est pas montrée en entier" }]
     page(); await settle()
+    await open()
     expect(button("Autoriser une fois")).toBeUndefined()
-    expect(document.body.textContent).toContain("La demande n’est pas montrée en entier")
-    await act(async () => { fireEvent.click(button("Refuser")!) })
+    expect(box()!.textContent).toContain("La demande n’est pas montrée en entier")
+    await press("Refuser")
     expect(posts[0].body).toEqual({ reply: "refuse" })
+  })
+
+  it("never turns an agreement whose reply was lost into a refusal", async () => {
+    answer = () => { throw new TypeError("network") }
+    page(); await settle()
+    await open()
+    await press("Autoriser une fois")
+    expect(box()!.textContent).toContain("on ne sait pas si c’est fait")
+    expect(button("Demander à Bosco ce qu’il en est")).toBeUndefined()
+    await press("Autoriser une fois")
+    expect(posts.map((post) => post.body)).toEqual(Array(4).fill({ reply: "allow" }))
   })
 
   it("says what happened when the question no longer waits", async () => {
     answer = () => {
       asks = []
-      return new Response(JSON.stringify({ code: "question_gone", errors: [{ message: "Sans réponse à temps : refusé." }] }), { status: 409, headers: { "content-type": "application/problem+json" } })
+      return new Response(JSON.stringify({ code: "question_gone", errors: [{ message: "Sans réponse à temps : rien n’est accordé." }] }), { status: 409, headers: { "content-type": "application/problem+json" } })
     }
     page(); await settle()
-    await act(async () => { fireEvent.click(button("Autoriser une fois")!) })
-    await settle()
-    expect(document.body.textContent).toContain("Sans réponse à temps : refusé.")
-    expect(button("Autoriser une fois")).toBeUndefined()
+    await open()
+    await press("Autoriser une fois")
+    expect(panel().textContent).toContain("Sans réponse à temps : rien n’est accordé.")
+    expect(button("Voir la demande")).toBeUndefined()
   })
 
   it("appears without a reload, and lists what was allowed and refused", async () => {
     vi.useFakeTimers()
     asks = []
     page(); await settle()
-    expect(button("Refuser")).toBeUndefined()
+    expect(button("Voir la demande")).toBeUndefined()
     asks = [ask]; decided = [{ task_id: "t1", what: "Run ls", allowed: true, by: "vous" }, { task_id: "other", what: "Elsewhere", allowed: true, by: "vous" }]
     await act(async () => { await vi.advanceTimersByTimeAsync(4_500) })
-    expect(button("Refuser")).toBeDefined()
+    expect(button("Voir la demande")).toBeDefined()
     expect(document.body.textContent).toContain("Run ls")
     expect(document.body.textContent).not.toContain("Elsewhere")
   })
@@ -144,6 +154,7 @@ describe("an agent's question on the task page", () => {
     asks = [{ ...ask, allow_name: "allow all edits", masked: true }]
     decided = [{ task_id: "t1", what: "ls", allowed: true, by: "vous" }]
     page(); await settle()
+    await open()
     expect(document.body.textContent).toContain("l’option que l’agent appelle « allow all edits »")
     expect(document.body.textContent).toContain("Un secret est masqué ici")
     expect(document.body.textContent).toContain("Vous avez autorisé · ls")
@@ -161,10 +172,10 @@ describe("an agent's question on the task page", () => {
 
   it("keeps the list once the work has ended", async () => {
     asks = []
-    detail = { ...detail, state: "done", result: { answer: "ok", tools: [], permissions: [{ what: "Run rm", allowed: false, by: "délai" }] } }
+    detail = { ...detail, state: "done", result: { answer: "ok", tools: [], permissions: [{ what: "Run rm", allowed: false, by: "délai" }, { what: "Run dd", allowed: false, by: "ignorée" }, { what: "Run cp", allowed: false, by: "vous" }] } }
     page(); await settle()
     const list = document.querySelector('[data-section="agent-permissions"]')!
-    expect(list.textContent).toContain("Refusé · délai · Run rm")
+    expect(Array.from(list.querySelectorAll("li"), (li) => li.textContent)).toEqual(["Sans accord · délai · Run rm", "Sans accord · ignorée · Run dd", "Refusé · vous · Run cp"])
   })
 })
 

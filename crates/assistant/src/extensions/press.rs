@@ -168,8 +168,9 @@ impl Extensions {
         Ok(done)
     }
 
-    /// What waits for his answer, oldest first, with why it can no longer be sent when it cannot.
-    pub fn questions(&self) -> Result<Vec<SendAsk>, String> {
+    /// What waits for his answer, oldest first, each with why it can no longer be sent when it
+    /// cannot, and when it is dropped unanswered.
+    pub fn questions(&self) -> Result<Vec<(SendAsk, String)>, String> {
         let mut asks = Vec::new();
         for kept in self.kept_questions()?.into_iter().filter(|kept| kept.waits) {
             let waiting = read(&kept)?;
@@ -181,10 +182,11 @@ impl Extensions {
                         .to_owned()
                 }),
             };
-            asks.push(SendAsk {
+            let ask = SendAsk {
                 over,
                 ..waiting.ask
-            });
+            };
+            asks.push((ask, kept.expires_at));
         }
         Ok(asks)
     }
@@ -257,6 +259,7 @@ impl Extensions {
             what: writes.what,
             press: serde_json::to_string(&waiting).map_err(|error| error.to_string())?,
             waits: true,
+            expires_at: String::new(),
         };
         self.engine
             .keep_extension_question(question)

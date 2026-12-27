@@ -19,8 +19,8 @@ const EVENTS = [
   event(4, "turn.end", { turn_id: "t1", outcome: "done" }),
 ].join("")
 
-type Options = { refusal?: () => Response; refuseMessages?: number; access?: string; granted?: { name: string; kind: string; server?: string; server_state?: string }[]; remove?: () => Response; images?: () => Promise<Response>; model?: string; tools?: string[]; outside?: boolean; search?: (q: string) => Response; events?: string }
-function host({ model = "mock/sees", tools = ["read"], outside = false, search, refusal, refuseMessages = 0, access = "full", granted, remove, images, events = EVENTS }: Options = {}) {
+type Options = { refusal?: () => Response; refuseMessages?: number; access?: string; granted?: { name: string; kind: string; server?: string; server_state?: string }[]; remove?: () => Response; asking?: string[]; images?: () => Promise<Response>; model?: string; tools?: string[]; outside?: boolean; search?: (q: string) => Response; events?: string }
+function host({ model = "mock/sees", tools = ["read"], outside = false, search, refusal, refuseMessages = 0, access = "full", granted, remove, images, events = EVENTS, asking = [] }: Options = {}) {
   let confirmed = false
   let selected = model
   calls = []
@@ -32,6 +32,7 @@ function host({ model = "mock/sees", tools = ["read"], outside = false, search, 
     calls.push({ method, path: url.pathname + url.search, headers, body: init?.body })
     if (url.pathname === "/api/v1/session") return reply(200, { via: "cookie", expires_at: "2027-01-08T09:00:00Z" })
     if (url.pathname === "/api/v1/personas") return reply(200, { personas: [{ id: "coordinator" }, { id: "shopper" }] })
+    if (url.pathname === "/api/v1/questions") return reply(200, { items: asking.map((id) => ({ id, from: "coordinator", text: "?", kind: "conversation" })) })
     if (url.pathname === "/api/v1/conversations/search") return search?.(url.searchParams.get("q")!) ?? reply(200, { results: [], truncated: null, unreadable: [] })
     const at = url.pathname.match(/^\/api\/v1\/personas\/(\w+)\/(.+)$/)
     if (!at) return reply(200, { items: [], watermark: 0 })
@@ -90,6 +91,14 @@ beforeEach(() => {
   Object.assign(URL, { createObjectURL: () => `blob:${++n}`, revokeObjectURL: () => {} })
 })
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
+
+it("says in the list which conversation waits for him, from what waits on Aujourd’hui", async () => {
+  host({ asking: ["conversation:coordinator:c2", "conversation:shopper:c1"] })
+  await open("conversation/coordinator/c1")
+  const rows = within(screen.getByRole("navigation", { name: "Conversations" }))
+  expect(rows.getByText("Autre").closest("li")!.textContent).toContain("vous attend")
+  expect(rows.getByText("Photo").closest("li")!.textContent).toContain("active")
+})
 
 describe("a message the host refuses", () => {
   const refused = async (refusal: () => Response) => {

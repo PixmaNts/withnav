@@ -700,8 +700,9 @@ Stopping a conversation, or `/new` on Telegram, withdraws its question. Search t
 
 ## What waits for you
 
-Aujourd'hui lists every question, one row each, read and answered in one box: a workflow's `ask`
-step, a send an app asks about, a call of an outside agent. You answer it, refuse it, or ignore it
+Aujourd'hui lists every question, one row each: a workflow's `ask` step, a send an app asks about,
+a call of an outside agent, and a conversation that waits. The first three are read and answered in
+one box; a conversation's row opens the conversation, which answers it. You answer it, refuse it, or ignore it
 (« Ignorer »: not now, neither yes nor no); closing the box leaves it waiting. Each work keeps its
 own question and settles it: a workflow's ignored or expired question takes its `on_refused`
 branch, and its run says « sans réponse ». `GET /api/v1/questions` lists them and

@@ -289,6 +289,7 @@ async fn a_question_waits_a_day_for_one_answer() {
     engine.set_extensions(Arc::new(Data::default()) as Arc<dyn ExtensionHost>);
     let ask = async |id: &str, what: &str| {
         let question = crate::extensions::KeptQuestion {
+            expires_at: String::new(),
             id: id.into(),
             extension: "budget".into(),
             call: id.into(),

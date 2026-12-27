@@ -1,5 +1,6 @@
 import { HttpError, type SessionClient } from "@withnav/chat"
 import { noteRefusal } from "./origin-refused-store"
+import { questionsChanged } from "../extensions/client"
 
 // The Conversation tab's transport: the owner's conversations with one persona on the engine host
 // (crates/assistant/src/web/conversations.rs, under /api/v1/personas/{persona}/), read and changed with the paired cookie
@@ -320,7 +321,7 @@ export const personaModels = (persona: string, onUnauthorized: () => void) =>
 /** Answers a conversation's request for a secret: the value, for Bosco's vault, or null for « Ignorer ». */
 export const answerSecret = (persona: string, conversation: string, question: string, value: string | null) =>
   request(() => {}, "POST", `${personaPath(persona)}/conversations/${encodeURIComponent(conversation)}/questions/${encodeURIComponent(question)}`,
-    value === null ? { kind: "ignore" } : { kind: "secret", value })
+    value === null ? { kind: "ignore" } : { kind: "secret", value }).finally(questionsChanged)
 
 /** The names of the secrets in the vault. */
 export const secretNames = () =>
@@ -357,7 +358,7 @@ export function assistantSessionClient(persona: string, onUnauthorized: () => vo
     return call<T>("POST", path, { ...body, other_reader_confirmed: true })
   })
 
-  const reply = <T>(id: string, question: string, body: object) => call<T>("POST", `${one(id)}/questions/${encodeURIComponent(question)}`, body)
+  const reply = <T>(id: string, question: string, body: object) => call<T>("POST", `${one(id)}/questions/${encodeURIComponent(question)}`, body).finally(questionsChanged)
   return {
     scope: `assistant:${persona}`,
     list: () => call<{ sessions?: import("@withnav/chat").SessionListEntry[] }>("GET", BASE).then((b) => b.sessions ?? []),

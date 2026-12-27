@@ -2045,7 +2045,9 @@ fn migrate(path: &Path) -> Result<(), String> {
             name TEXT NOT NULL, size INTEGER NOT NULL, width INTEGER NOT NULL,
             height INTEGER NOT NULL, bytes BLOB NOT NULL, created_at TEXT NOT NULL
         );
-        CREATE INDEX IF NOT EXISTS attachments_session ON attachments(session_id);",
+        CREATE INDEX IF NOT EXISTS attachments_session ON attachments(session_id);
+        CREATE INDEX IF NOT EXISTS events_asked ON events(session_id, seq)
+            WHERE kind IN ('permission.requested', 'agent.yield');",
     )
     .map_err(|e| format!("migrate: {e}"))?;
     // Editor context is explicit since October 2026. Legacy profile values are

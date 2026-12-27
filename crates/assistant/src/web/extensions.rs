@@ -189,7 +189,7 @@ fn answered(pressed: Pressed) -> Value {
     match pressed {
         Pressed::Said(text) => json!({"said": text}),
         Pressed::Shown(display) => json!({"display": display}),
-        Pressed::Ask(ask) => json!({"question": super::questions::app(*ask)}),
+        Pressed::Ask(ask) => json!({"question": super::questions::app(*ask, None)}),
         Pressed::Warned(text) => json!({"warn": text}),
         Pressed::Sent { note, answer } => {
             let mut body = answered(*answer);

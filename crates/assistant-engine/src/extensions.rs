@@ -92,6 +92,8 @@ pub struct KeptQuestion {
     pub press: String,
     /// Not yet settled.
     pub waits: bool,
+    /// When it is dropped unanswered, RFC 3339; the store sets it, whatever is kept here.
+    pub expires_at: String,
 }
 
 /// One action of a press, about to leave.

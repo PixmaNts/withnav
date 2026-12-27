@@ -34,6 +34,8 @@ impl HistoryStore {
                         "SELECT e.session_id, s.title, json_extract(e.envelope, '$.payload.question')
                          FROM events e JOIN sessions s ON s.id = e.session_id
                          WHERE NOT EXISTS (SELECT 1 FROM child_links c WHERE c.child_id = s.id)
+                           -- Said again so that SQLite uses the `events_asked` index.
+                           AND e.kind IN ('permission.requested', 'agent.yield')
                            AND (e.kind = 'permission.requested' AND NOT EXISTS (
                                   SELECT 1 FROM events r WHERE r.session_id = e.session_id
                                     AND r.seq > e.seq AND r.kind = 'permission.resolved'

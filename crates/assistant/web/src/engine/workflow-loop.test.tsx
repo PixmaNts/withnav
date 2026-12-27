@@ -135,13 +135,13 @@ describe("the approval card loop section", () => {
     expect(screen.getByRole("button", { name: "Activer loop-flow version 1" })).toBeTruthy()
   })
 
-  it("says before he activates that the workflow may send its questions to Telegram", () => {
+  it("says before he activates whether the workflow sends its questions to Telegram", () => {
     const definition = {
       lang: 1, kind: "workflow", id: "loop-flow", persona: "budget", mode: "parallel", sensitivity: "private", inputs: [],
       subscribe: [{ event: "owner.note@1" }], limits: { allowance_s: 600 }, outputs: {}, steps: [question],
     }
     render(<CardView card={cardWith(definition)} onAnswer={async () => {}} />)
-    expect(document.querySelector("[data-ask-telegram]")).toBeNull()
+    expect(document.querySelector("[data-ask-telegram]")!.textContent).toBe("Ses questions attendent dans Aujourd’hui : rien ne vous est envoyé sur Telegram.")
     cleanup()
     render(<CardView card={cardWith({ ...definition, ask_on_telegram: true })} onAnswer={async () => {}} />)
     const said = document.querySelector("[data-ask-telegram]")!

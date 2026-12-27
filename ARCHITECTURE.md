@@ -441,7 +441,8 @@ written `deny` rules and the bound file again: a new rule or a moved file sends 
 through the decision, and a `write` whose file was changed since is asked again. A child
 session's request is never kept. A stop (not a shutdown) withdraws the question, an `ask` too:
 `close_session` resumes a stopped conversation that waits for it. `HistoryStore::waiting` reads the
-waiting conversations from the kept events alone, for Aujourd'hui and the conversation list.
+waiting conversations from the kept events alone, for Aujourd'hui; the page marks its conversation
+list from the same questions.
 
 Bosco's page answers every question of a conversation on
 `POST /api/v1/personas/{persona}/conversations/{id}/questions/{question_id}` (a permission, a

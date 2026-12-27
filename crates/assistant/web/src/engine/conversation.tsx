@@ -27,6 +27,7 @@ import { getCard, type CardChoice } from "./api"
 import { CardView, OutcomeLine, answerAndDescribe, type Outcome } from "./cards"
 import { DEFAULT_PERSONA, PersonaAvatar, colorOf, nameOf } from "./persona"
 import { setNames } from "./persona-names"
+import type { OwnerQuestion } from "../extensions/client"
 import { modelHref } from "./admin/shared"
 import { taskHref } from "./task-words"
 import { Drawings, placed, proposedIn, secretsIn } from "./drawn"
@@ -38,7 +39,7 @@ import { toolsReports, withToolsChanged, type ToolsReport } from "./tools-change
 import { CHAT_WORDS_FR, permissionReasonFr } from "./chat-words"
 
 /** What the last engine read holds, to show the state of the work a conversation created. */
-export type EngineWork = { tasks: EngineTask[]; cards: EngineCard[]; proposals?: ProposalItem[] } | null
+export type EngineWork = { tasks: EngineTask[]; cards: EngineCard[]; proposals?: ProposalItem[]; questions?: OwnerQuestion[] } | null
 
 /**
  * `slot`: which of the page's two chats this is. `docked`: it is the one beside. `plain`: beside the Conversation
@@ -313,7 +314,8 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
   const waiting = pendingPermissions(chat.view)
 
   const openFound = (thread: Thread) => goThread(thread, { docked })
-  const threads = <Threads persona={persona} personas={personas} rows={rows} selected={id} listFailed={list.isError} onDelete={setDeleting} go={go} docked={docked}
+  const asking = new Set(work?.questions?.map((q) => q.id))
+  const threads = <Threads asking={asking} persona={persona} personas={personas} rows={rows} selected={id} listFailed={list.isError} onDelete={setDeleting} go={go} docked={docked}
     search={<ConversationSearch query={query} onQuery={onQuery} selected={id} onOpen={docked ? openFound : undefined} onUnauthorized={onUnauthorized} />} searching={query.trim() !== ""} />
   const reminders = useReminders()
   const proposals = id ? (work?.proposals ?? []).filter((p) => p.conversation === id) : []
@@ -524,7 +526,7 @@ function Caption({ children }: { children: ReactNode }) {
  * The search, then the personas and the conversations of the one picked: each persona keeps as many conversations as the
  * owner opens. While the owner searches, the results take the place of both.
  */
-function Threads({ persona, personas, rows, selected, listFailed, onDelete, go, docked, search, searching }: { persona: string; personas: string[]; rows: SessionListEntry[]; selected: string | null; listFailed: boolean; onDelete: (row: SessionListEntry) => void; go: (persona: string, id: string | null) => void; docked: boolean; search: ReactNode; searching: boolean }) {
+function Threads({ asking, persona, personas, rows, selected, listFailed, onDelete, go, docked, search, searching }: { asking: Set<string>; persona: string; personas: string[]; rows: SessionListEntry[]; selected: string | null; listFailed: boolean; onDelete: (row: SessionListEntry) => void; go: (persona: string, id: string | null) => void; docked: boolean; search: ReactNode; searching: boolean }) {
   return (
     <nav aria-label="Conversations" className="flex min-h-0 flex-1 flex-col gap-0.5 overflow-auto p-2">
       {search}
@@ -557,7 +559,7 @@ function Threads({ persona, personas, rows, selected, listFailed, onDelete, go, 
                 className={cn("flex min-h-10 flex-col justify-center rounded-lg py-1.5 pr-9 pl-2.5 text-foreground no-underline hover:bg-foreground/5",
                   r.id === selected && "bg-tint hover:bg-tint")}>
                 <span className="truncate font-medium">{name}</span>
-                <span className="text-meta text-muted-foreground">{timeFr(r.updated_at)}{"waiting" in r ? " · vous attend" : r.live ? " · active" : " · arrêtée"}</span>
+                <span className="text-meta text-muted-foreground">{timeFr(r.updated_at)}{asking.has(`conversation:${persona}:${r.id}`) ? " · vous attend" : r.live ? " · active" : " · arrêtée"}</span>
               </a>
               <Button variant="ghost" size="icon-sm" aria-label={`Supprimer la conversation ${name}`} onClick={() => onDelete(r)}
                 className="absolute top-1/2 right-1 -translate-y-1/2 text-muted-foreground opacity-60 group-hover/row:opacity-100 focus-visible:opacity-100">

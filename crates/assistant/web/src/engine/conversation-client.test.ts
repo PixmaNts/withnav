@@ -1,7 +1,8 @@
+// @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { HttpError } from "@withnav/chat"
 import { getUpdate, discoverModels } from "./admin-api"
-import { assistantSessionClient, getDefinition, listPersonas, personaTools } from "./conversation-client"
+import { answerSecret, assistantSessionClient, getDefinition, listPersonas, personaTools } from "./conversation-client"
 
 /**
  * The Conversation tab's transport: the paired cookie only. Every request is recorded with its method, path, headers
@@ -283,4 +284,15 @@ describe("the event stream", () => {
     expect(response.status).toBe(404)
     expect(await response.json()).toEqual({ code: "not_found" })
   })
+})
+
+it("has Aujourd’hui read what waits again once a conversation's question is answered", async () => {
+  serve(json({ accepted: true }))
+  const told = vi.fn()
+  window.addEventListener("assistant:proposal-answered", told)
+  await client.answerQuestion("c1", { question_call_id: "q1", selected: [0] })
+  await client.ignoreQuestion!("c1", "q1")
+  await client.answerPermission("c1", "r1", "allow_once")
+  await answerSecret("coordinator", "c1", "q2", null)
+  expect(told).toHaveBeenCalledTimes(4)
 })

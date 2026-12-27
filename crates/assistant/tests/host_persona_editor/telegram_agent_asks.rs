@@ -286,7 +286,7 @@ async fn a_card_is_rewritten_at_its_deadline_and_when_its_run_ends() {
         }
         let said = rewritten(&bot, &card).await;
         let expected = if way == "deadline" {
-            "Sans réponse à temps : refusé."
+            "Sans réponse à temps : rien n’est accordé."
         } else {
             "l’agent ne l’attend plus."
         };

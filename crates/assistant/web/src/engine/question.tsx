@@ -24,17 +24,18 @@ export function QuestionBox({ q, reply, later, close }: { q: OwnerQuestion; repl
   const [busy, setBusy] = useState(false)
   const [sending, setSending] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const app = q.kind === "app"
   const answer = async (chosen: Reply) => {
     setBusy(true); setSending(chosen.reply === "allow"); setError(null)
     try { await reply(chosen) } catch (e) {
-      if (chosen.reply === "allow" && e instanceof Unknown) setLost(true); else setError(why(e))
+      // Only an app's refusal reads what became of an agreement: an agent's would refuse the call.
+      if (app && chosen.reply === "allow" && e instanceof Unknown) setLost(true); else setError(why(e))
       setBusy(false); setSending(false)
     }
   }
-  const app = q.kind === "app"
   const title = lost ? "Résultat inconnu" : app ? "Envoyer ?" : q.kind === "agent" ? "Autorisation demandée" : q.text
   const status = lost ? "Vous avez répondu « Envoyer » et la réponse de Bosco s’est perdue : la demande est peut-être partie."
-    : app ? (sending ? "Envoi en cours : la demande est peut-être déjà partie." : "Rien n’est encore parti.")
+    : app ? (sending ? "Envoi en cours : la demande est peut-être déjà partie." : `Rien n’est encore parti.${unanswered(q)}`)
     : q.kind === "run" ? `Workflow ${q.from}. Réponse attendue avant ${dateTimeFr(q.expires_at!)}.` : q.text
   return (
     <Dialog open onOpenChange={(open) => { if (!open && !busy) { if (lost) close(); else later() } }}>
@@ -49,7 +50,8 @@ export function QuestionBox({ q, reply, later, close }: { q: OwnerQuestion; repl
             <Button type="button" variant="outline" disabled={busy} onClick={close}>Fermer</Button>
             <Button type="button" disabled={busy} onClick={() => void answer({ reply: "refuse" })}>{busy ? "Un instant…" : "Demander à Bosco ce qu’il en est"}</Button>
           </> : <>
-            <Button type="button" variant="ghost" data-action="question-ignore" disabled={busy} onClick={() => void answer({ reply: "ignore" })}>Ignorer</Button>
+            {/* An app's « Ne pas envoyer » ends its question like « Ignorer » would. */}
+            {!app && <Button type="button" variant="ghost" data-action="question-ignore" disabled={busy} onClick={() => void answer({ reply: "ignore" })}>Ignorer</Button>}
             <Button type="button" variant="outline" data-action="question-refuse" disabled={busy} onClick={() => void answer({ reply: "refuse" })}>
               {app ? "Ne pas envoyer" : q.kind === "run" && listOf(q.detail) ? "Aucun" : "Refuser"}
             </Button>
@@ -80,7 +82,7 @@ export function QuestionRow({ q, answered }: { q: OwnerQuestion; answered: (outc
     <div data-section="today-question" data-kind={q.kind} className="flex flex-col gap-2 rounded-xl border border-warn bg-card p-4 [overflow-wrap:anywhere]">
       <p className="m-0 font-medium">{q.kind === "conversation" ? nameOf(q.from) : q.from} attend votre réponse</p>
       <p className="m-0 text-muted-foreground">{q.text}</p>
-      {over && <p className="m-0">{over}</p>}
+      {over ? <p className="m-0">{over}</p> : q.kind === "app" && q.expires_at && <p className="m-0 text-meta text-muted-foreground">{unanswered(q).trim()}</p>}
       {error && <div role="alert" className="text-destructive"><Reason text={error} /></div>}
       {q.kind === "conversation"
         ? <a href={q.href} className="self-start text-info no-underline hover:underline">Ouvrir la conversation</a>
@@ -90,6 +92,8 @@ export function QuestionRow({ q, answered }: { q: OwnerQuestion; answered: (outc
     </div>
   )
 }
+
+const unanswered = (q: OwnerQuestion) => q.expires_at ? ` Sans réponse avant le ${dateTimeFr(q.expires_at)}, rien ne partira.` : ""
 
 function outcomeOf(done: Pressed) {
   if (done.question) return { text: "Le contenu a changé : rien n’est parti. Relisez la nouvelle demande.", bad: false }
@@ -133,7 +137,7 @@ function SendCall({ ask, lost, sending, never, setNever }: { ask: SendAsk; lost:
 }
 
 /** The call an outside agent asks to make, whole. */
-export function AgentCall({ ask }: { ask: AgentQuestion }) {
+function AgentCall({ ask }: { ask: AgentQuestion }) {
   return (
     <>
       <p className="m-0 flex items-center gap-2 font-medium"><ShieldCheckIcon aria-hidden className="size-4 shrink-0" />{ask.agent} attend votre accord</p>
@@ -151,7 +155,7 @@ export function AgentCall({ ask }: { ask: AgentQuestion }) {
       {ask.why_not && <p className="m-0 text-meta text-warn">{ask.why_not} : vous pouvez seulement refuser.</p>}
       {ask.masked && <p className="m-0 text-meta text-warn">Un secret est masqué ici : l’appel réel le contient.</p>}
       {ask.can_allow && ask.allow_name && <p className="m-0 text-meta [overflow-wrap:anywhere]">« Autoriser une fois » choisit l’option que l’agent appelle « {ask.allow_name} ».</p>}
-      <p className="m-0 text-meta text-muted-foreground">Sans réponse avant le {dateTimeFr(ask.expires_at)} : refusé.</p>
+      <p className="m-0 text-meta text-muted-foreground">Sans réponse avant le {dateTimeFr(ask.expires_at)} : rien n’est accordé.</p>
     </>
   )
 }

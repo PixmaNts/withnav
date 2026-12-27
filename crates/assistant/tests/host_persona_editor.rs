@@ -5178,6 +5178,7 @@ async fn a_workflows_question_is_listed_and_answered_once() {
     }
     assert_eq!(waiting["kind"], "run", "{waiting}");
     assert_eq!(waiting["from"], "choix");
+    assert_eq!(waiting["text"], "Étape which : keep ou drop");
     assert_eq!(waiting["detail"]["subject"]["run_id"], run.as_str());
 
     let path = format!("/api/v1/questions/{}", waiting["id"].as_str().unwrap());

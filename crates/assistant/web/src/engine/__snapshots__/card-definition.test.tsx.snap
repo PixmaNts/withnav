@@ -5,6 +5,8 @@ exports[`a change card, for every kind of definition > bad agent in ask answer 1
   "Une phrase.",
   "[agentCheck=unreadable]",
   "Étape persona illisible : …",
+  "[askTelegram=true]",
+  "Ses questions attendent dans Aujourd’hui : rien ne vous est envoyé sur Telegram.",
   "Ce qu’il peut faire",
   "- S’arrête pour vous demander de choisir : garder ou jeter. Refuser ou laisser la carte expirer suit le chemin du refus, qui ne fait rien.",
   "- Tourne au plus 2 exécutions par jour.",
@@ -34,6 +36,8 @@ exports[`a change card, for every kind of definition > bad agent in ask refused 
   "Une phrase.",
   "[agentCheck=unreadable]",
   "Étape persona illisible : …",
+  "[askTelegram=true]",
+  "Ses questions attendent dans Aujourd’hui : rien ne vous est envoyé sur Telegram.",
   "Ce qu’il peut faire",
   "- S’arrête pour vous demander de choisir : garder ou jeter. Refuser ou laisser la carte expirer suit le chemin du refus.",
   "- Tourne au plus 2 exécutions par jour.",
@@ -1502,6 +1506,8 @@ exports[`a change card, for every kind of definition > step agent 1`] = `
 exports[`a change card, for every kind of definition > step ask choose 1`] = `
 [
   "Une phrase.",
+  "[askTelegram=true]",
+  "Ses questions attendent dans Aujourd’hui : rien ne vous est envoyé sur Telegram.",
   "Ce qu’il peut faire",
   "- S’arrête pour vous faire choisir un élément, ou aucun, dans « cars » (20 au plus). « Aucun », une carte expirée ou une liste vide suivent le chemin « aucun », qui ne fait rien.",
   "- N’appelle aucun outil et n’interroge aucun modèle.",
@@ -1533,6 +1539,8 @@ exports[`a change card, for every kind of definition > step ask choose 1`] = `
 exports[`a change card, for every kind of definition > step ask options 1`] = `
 [
   "Une phrase.",
+  "[askTelegram=true]",
+  "Ses questions attendent dans Aujourd’hui : rien ne vous est envoyé sur Telegram.",
   "Ce qu’il peut faire",
   "- S’arrête pour vous demander de choisir : garder ou jeter. Refuser ou laisser la carte expirer suit le chemin du refus, qui ne fait rien.",
   "- N’appelle aucun outil et n’interroge aucun modèle.",
@@ -2057,6 +2065,8 @@ exports[`a change card, for every kind of definition > tool in ask answer 1`] = 
   "Une phrase.",
   "[rightsAdded=true]",
   "Ajoute : banque/transactions",
+  "[askTelegram=true]",
+  "Ses questions attendent dans Aujourd’hui : rien ne vous est envoyé sur Telegram.",
   "Ce qu’il peut faire",
   "- S’arrête pour vous demander de choisir : garder ou jeter. Refuser ou laisser la carte expirer suit le chemin du refus, qui ne fait rien.",
   "- Appelle l’outil transactions du serveur banque, au nom de Shopper, si une règle écrite l’autorise.",
@@ -2106,6 +2116,8 @@ exports[`a change card, for every kind of definition > tool in ask refused 1`] =
   "Une phrase.",
   "[rightsAdded=true]",
   "Ajoute : banque/transactions",
+  "[askTelegram=true]",
+  "Ses questions attendent dans Aujourd’hui : rien ne vous est envoyé sur Telegram.",
   "Ce qu’il peut faire",
   "- S’arrête pour vous demander de choisir : garder ou jeter. Refuser ou laisser la carte expirer suit le chemin du refus.",
   "- Appelle l’outil transactions du serveur banque, au nom de Shopper, si une règle écrite l’autorise.",

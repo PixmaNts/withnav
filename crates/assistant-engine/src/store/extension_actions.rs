@@ -65,7 +65,9 @@ impl Store {
     pub(crate) fn extension_questions(&self, now_ms: i64) -> Result<Vec<KeptQuestion>, StoreError> {
         self.read(|tx| {
             tx.prepare(
-                "SELECT id, extension_id, call, what, press, settled=0 FROM extension_question
+                "SELECT id, extension_id, call, what, press, settled=0,
+                   strftime('%Y-%m-%dT%H:%M:%SZ', expires_at / 1000, 'unixepoch')
+                 FROM extension_question
                  WHERE expires_at>?1 ORDER BY expires_at, id",
             )?
             .query_map([now_ms], |row| {
@@ -76,6 +78,7 @@ impl Store {
                     what: row.get(3)?,
                     press: row.get(4)?,
                     waits: row.get(5)?,
+                    expires_at: row.get(6)?,
                 })
             })?
             .collect()

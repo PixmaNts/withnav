@@ -494,7 +494,8 @@ function AskStepsRequest({ reading: { card, proposed }, part }: RequestProps) {
   if (!read) {
     return part === "alert" ? <p role="alert" data-ask-steps-check="unreadable" className="m-0 text-meta text-destructive">Étape « demander » illisible : cette page ne peut pas montrer sa question, ses options ou ce qui suit votre réponse. Cette carte ne peut pas être activée.</p> : null
   }
-  if (part === "alert") return proposed?.root.ask_on_telegram === true ? <p data-ask-telegram className="m-0 font-medium">Ses questions vous sont aussi envoyées sur Telegram.</p> : null
+  if (part === "alert") return <p data-ask-telegram className="m-0 font-medium">{proposed?.root.ask_on_telegram === true ? "Ses questions vous sont aussi envoyées sur Telegram."
+    : "Ses questions attendent dans Aujourd’hui : rien ne vous est envoyé sur Telegram."}</p>
   return (
     <section data-section="card-ask-steps" aria-label="Questions posées au propriétaire" className="flex flex-col gap-2 rounded-lg border bg-background p-3">
       <p className="m-0 font-medium">Questions posées au propriétaire</p>

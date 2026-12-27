@@ -384,23 +384,8 @@ impl Engine {
         self.record_answer(answering, restores).await
     }
 
-    /// « Ignorer » on a workflow's question: its run goes on without his agreement.
-    pub async fn ignore_card(
-        &self,
-        card_id: &str,
-        binding: &str,
-        surface: Surface,
-    ) -> Result<CardAnswered, EngineError> {
-        let answering = Answering {
-            card_id: card_id.to_owned(),
-            binding: binding.to_owned(),
-            answer: Answer::Ignore,
-            surface,
-        };
-        self.record_answer(answering, Vec::new()).await
-    }
-
-    async fn record_answer(
+    /// [`Engine::answer_card_restoring`] for an answer already read, « Ignorer » included.
+    pub async fn record_answer(
         &self,
         answering: Answering,
         restores: Vec<WithdrawnRight>,

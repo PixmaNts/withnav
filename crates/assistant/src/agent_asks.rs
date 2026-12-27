@@ -61,7 +61,7 @@ impl Settled {
             Self::Allowed => "✅ Vous avez autorisé une fois.",
             Self::Refused => "❌ Refusé.",
             Self::Ignored => "Ignorée : rien n’est accordé.",
-            Self::Expired => "⌛ Sans réponse à temps : refusé.",
+            Self::Expired => "⌛ Sans réponse à temps : rien n’est accordé.",
             Self::Withdrawn => "Demande retirée : l’agent ne l’attend plus.",
             Self::Over => "❌ Refusé : trop de demandes en attente.",
             Self::Changed => "❌ Refusé : l’appel a changé pendant l’attente.",

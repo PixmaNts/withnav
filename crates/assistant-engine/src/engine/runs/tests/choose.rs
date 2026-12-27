@@ -150,8 +150,13 @@ async fn none_and_an_expiry_take_the_none_arm() {
         match way {
             "expire" => clock.advance(crate::cards::CARD_LIFETIME + Duration::from_secs(1)),
             "ignore" => {
-                let answered = engine.ignore_card(&card.id, &card.binding, Surface::Web);
-                let answered = answered.await.unwrap();
+                let ignoring = crate::cards::Answering {
+                    card_id: card.id.clone(),
+                    binding: card.binding.clone(),
+                    answer: crate::cards::Answer::Ignore,
+                    surface: Surface::Web,
+                };
+                let answered = engine.record_answer(ignoring, Vec::new()).await.unwrap();
                 assert!(matches!(answered, CardAnswered::Answered(c) if c.state == "ignored"));
             }
             _ => {

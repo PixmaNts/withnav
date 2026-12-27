@@ -96,3 +96,21 @@ async fn missing_data_is_never_an_empty_page() {
     assert_eq!(home.extensions.list().unwrap()[0].state, "suspended");
     assert!(!home.extensions.data("garden").exists());
 }
+
+// Given a removal that erases the data, recorded, and Bosco killed before the files followed
+// When Bosco starts again
+// Then the data is erased, not set aside, and the app installed again starts from nothing
+#[tokio::test]
+async fn a_stop_right_after_a_removal_is_finished_at_the_next_start() {
+    let home = Home::new();
+    home.approve(garden()).await;
+    home.add("Basilic").await;
+    let id = home.extensions.propose_removal("garden").await.unwrap();
+    let card = home.card(&id).await;
+    let again = home.killed();
+    home.answer(&card, APPROVE_ERASE).await.unwrap();
+    assert!(again.data("garden").exists());
+    Arc::clone(&again).start().await;
+    assert!(!again.dir("garden").exists());
+    assert!(again.aside_list().unwrap().is_empty());
+}

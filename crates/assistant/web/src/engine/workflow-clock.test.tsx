@@ -6,6 +6,7 @@ import { readDefinitions, parseDefinition } from "./definition"
 import { acceptedDefinition, ProposedDefinition } from "./cards"
 import { nodeDescription, nodeRunStatus } from "./workflow-canvas"
 import { ClockStatus } from "./workflows"
+import type { Offered } from "./definition"
 
 // A workflow woken once by the clock (sprint 24 contract): one subscription with an instant as written.
 const AT = "2026-12-15T08:00:00+01:00"
@@ -14,8 +15,8 @@ const definition = {
   subscribe: [{ event: "clock.once@1", at: AT }], limits: { allowance_s: 60 },
   outputs: { done: { type: "boolean" } }, steps: [{ id: "mark", output: { done: "True" } }],
 }
-const cardOf = (body: object, added: string[] = [], state = "pending"): EngineCard => ({
-  id: "card-clock", state, subject: { kind: "change", change_id: "change-clock" },
+const cardOf = (body: object, added: string[] = [], state = "pending"): EngineCard & Offered => ({
+  id: "card-clock", state, subject: { kind: "change" },
   request: { target: { kind: "workflow", id: "clock-out" }, base_hash: null, proposed_hash: "a".repeat(64), rights_delta: { added, removed: [] } },
   options: ["approve"], binding: "b".repeat(64), created_at: "2026-12-12T21:00:00Z", expires_at: "2099-12-12T21:00:00Z",
   change: { target_kind: "workflow", target_id: "clock-out", version: 1, proposed_hash: "a".repeat(64), rights_delta: { added, removed: [] },

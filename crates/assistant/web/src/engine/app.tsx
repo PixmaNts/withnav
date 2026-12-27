@@ -9,7 +9,7 @@ import { getAdmin } from "./admin-api"
 import { FirstRun } from "./admin/first-run"
 import { UpdatePill, useUpdateOffer } from "./admin/updates"
 import { needsFirstRun } from "./admin/shared"
-import { EngineError, listPendingCards, listProposals, listTasks, logout, reasonOf, type EngineCard, type EngineTask, type ProposalItem } from "./api"
+import { EngineError, listProposals, listTasks, logout, reasonOf, type EngineTask, type ProposalItem } from "./api"
 import { PROPOSAL_ANSWERED } from "./proposal"
 import { EngineToday, needsYou } from "./today"
 import { listQuestions, type OwnerQuestion } from "../extensions/client"
@@ -62,7 +62,7 @@ const SIDE_NAV_PX = 224
 const APPS_PX = 208
 const APPS_FOLDED_PX = 56
 
-export type Data = { tasks: EngineTask[]; cards: EngineCard[]; questions?: OwnerQuestion[]; proposals?: ProposalItem[]; at: Date }
+export type Data = { tasks: EngineTask[]; questions?: OwnerQuestion[]; proposals?: ProposalItem[]; at: Date }
 type Load = { status: "loading" } | { status: "ready"; data: Data; error: string | null } | { status: "error"; error: string }
 
 const describe = (e: unknown) => reasonOf(e)
@@ -91,11 +91,11 @@ export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
         unread = `${what}, ${describe(e)}`
         return null
       }
-      const [tasks, cards, questions, proposals] = await Promise.all([listTasks(), listPendingCards(),
+      const [tasks, questions, proposals] = await Promise.all([listTasks(),
         listQuestions().then((read) => read.items, kept("questions")), listProposals().catch(kept("propositions"))])
       setLoad((l) => {
         const before = l.status === "ready" ? l.data : null
-        return { status: "ready", data: { tasks, cards, questions: questions ?? before?.questions ?? [], proposals: proposals ?? before?.proposals ?? [], at: new Date() }, error: unread }
+        return { status: "ready", data: { tasks, questions: questions ?? before?.questions ?? [], proposals: proposals ?? before?.proposals ?? [], at: new Date() }, error: unread }
       })
     } catch (e) {
       if (e instanceof EngineError && e.status === 401) { onSignedOut(); return }
@@ -136,7 +136,7 @@ export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
     try { await logout() } catch { /* the cookie may already be gone; the probe decides */ }
     onSignedOut()
   }
-  // What waits on the owner: pending cards and the owner's own tasks to do. The rest is the team's or merely expected.
+  // What waits on the owner: proposals, questions and the owner's own tasks to do. The rest is the team's or merely expected.
   // Each unread reminder is one thing to read; a timer still to come is not.
   useRemindersPolling(onSignedOut)
   const reminders = useReminders()

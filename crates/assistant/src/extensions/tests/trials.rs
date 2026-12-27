@@ -182,7 +182,7 @@ async fn the_card_shows_one_page_and_says_what_it_did_not_reach() {
             .propose_draft("garden", "Lit un site de plus.", None, &held)
             .await
             .unwrap();
-        home.extensions.card(&proposed.card_id).unwrap().unwrap()
+        home.card(&proposed.proposal).await.app
     };
     let pages = |card: &assistant_api::extension::ExtensionCard| {
         card.evidence
@@ -335,9 +335,9 @@ async fn he_starts_with_the_data_the_card_showed() {
         .await
         .unwrap();
     try_add(&home, "Inventé").await;
-    let card = home.engine.card(&proposed.card_id).unwrap().unwrap();
+    let card = home.card(&proposed.proposal).await;
     assert!(card.options.contains(&APPROVE_TRIED.to_owned()));
-    home.answer(&card, APPROVE_TRIED).await;
+    home.answer(&card, APPROVE_TRIED).await.unwrap();
     assert_eq!(home.rows(), 1);
     assert!(!drafts::dir(&home.dirs, "garden").exists());
 }

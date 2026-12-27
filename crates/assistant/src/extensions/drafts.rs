@@ -1,5 +1,5 @@
 //! What is being written: `data/extension-drafts/<id>/` with `files/`, the data of its trials and
-//! their record ([`super::trial`]) and `proposed-<digest>.sqlite` (the trials' data as a card showed
+//! their record ([`super::trial`]) and `proposed-<digest>.sqlite` (the trials' data as a proposal showed
 //! it). Nothing here is in service.
 
 use std::fs;
@@ -23,7 +23,7 @@ pub(super) fn data(dirs: &AssistantDirs, id: &str) -> PathBuf {
     dir(dirs, id).join("trial.sqlite")
 }
 
-/// The data of the trials frozen for a card, named by its digest, which the card carries.
+/// The data of the trials frozen for a proposal, named by its digest, which the proposal carries.
 pub(super) fn proposed(dirs: &AssistantDirs, id: &str, digest: &str) -> PathBuf {
     dir(dirs, id).join(format!("proposed-{digest}.sqlite"))
 }
@@ -95,7 +95,7 @@ pub(super) fn forget(dirs: &AssistantDirs, id: &str) {
     let _ = fs::remove_dir_all(dir(dirs, id));
 }
 
-/// Freezes the trials' data for a card to come; its digest. An older card keeps its own until this
+/// Freezes the trials' data for a proposal to come; its digest. An older proposal keeps its own until this
 /// one is there ([`thaw`]).
 pub(super) fn freeze(dirs: &AssistantDirs, id: &str) -> Result<String, String> {
     let staged = dir(dirs, id).join("proposed.new");
@@ -106,7 +106,7 @@ pub(super) fn freeze(dirs: &AssistantDirs, id: &str) -> Result<String, String> {
     Ok(digest)
 }
 
-/// Forgets the data frozen for the cards that `digest`'s replaced.
+/// Forgets the data frozen for the proposals that `digest`'s replaced.
 pub(super) fn thaw(dirs: &AssistantDirs, id: &str, digest: Option<&str>) {
     let kept = digest.map(|digest| proposed(dirs, id, digest));
     for entry in fs::read_dir(dir(dirs, id)).into_iter().flatten().flatten() {

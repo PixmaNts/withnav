@@ -131,8 +131,8 @@ async fn a_removed_extension_leaves_nothing_seen() {
             crate::apps::mark_seen(data, &opened, Default::default).unwrap();
         }
         let id = home.extensions.propose_removal("garden").await.unwrap();
-        let card = home.engine.card(&id).unwrap().unwrap();
-        home.answer(&card, option).await;
+        let card = home.card(&id).await;
+        home.answer(&card, option).await.unwrap();
         let seen: Vec<_> = crate::apps::seen(data).into_keys().collect();
         assert_eq!(seen, ["other/page"], "{option}");
     }
@@ -155,8 +155,8 @@ async fn keys_seen_before_a_removal_never_come_back() {
     assert!(home.extensions.seen(&late, Default::default).await.unwrap());
     assert_eq!(seen(), 1);
     let id = home.extensions.propose_removal("garden").await.unwrap();
-    let card = home.engine.card(&id).unwrap().unwrap();
-    home.answer(&card, APPROVE_ERASE).await;
+    let card = home.card(&id).await;
+    home.answer(&card, APPROVE_ERASE).await.unwrap();
     assert!(home.extensions.seen(&late, Default::default).await.unwrap());
     assert_eq!(seen(), 0);
     home.approve(garden()).await;

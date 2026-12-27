@@ -520,8 +520,6 @@ pub struct UncertainCall {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum CardSubject {
-    /// A proposed structural change.
-    Change { change_id: String },
     /// One iteration of a run's step.
     Step {
         run_id: String,
@@ -552,17 +550,9 @@ pub struct CardItem {
     /// `telegram` or `web`, for an answered card.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub surface: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub replaced_by: Option<String>,
-    /// For a withdrawn card, why: `replaced` (a newer proposal), `stale_base` (the workflow
-    /// appeared since the proposal), `invalidated` (the stored version no longer validates or
-    /// matches, or the model replacement that proposed it was undone) or `run_cancelled`; none for a card withdrawn before the engine recorded why.
+    /// For a withdrawn card, why: `run_cancelled`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub withdrawal: Option<String>,
-    /// For a change card, the change rendered from the stored version an approval activates;
-    /// absent for a step card, and for a change whose stored bytes no longer match its digest.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub change: Option<DefinitionChange>,
     /// For a step card, its request's `context` laid out for reading: the context itself when it
     /// is a valid display, else its facts. Data of the run, never words of Bosco; the page and
     /// Telegram both draw this. `request` still holds the exact value the binding covers.
@@ -1878,13 +1868,6 @@ mod tests {
         assert_eq!(
             serde_json::to_value(Session::Bearer).unwrap(),
             json!({"via": "bearer"})
-        );
-        assert_eq!(
-            serde_json::to_value(CardSubject::Change {
-                change_id: "c".into()
-            })
-            .unwrap(),
-            json!({"kind": "change", "change_id": "c"})
         );
     }
 

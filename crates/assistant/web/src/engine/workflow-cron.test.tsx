@@ -6,6 +6,7 @@ import { readDefinitions, parseDefinition } from "./definition"
 import { acceptedDefinition, ProposedDefinition } from "./cards"
 import { nodeDescription, nodeRunStatus } from "./workflow-canvas"
 import { CronStatus, inZone } from "./workflows"
+import type { Offered } from "./definition"
 
 // A workflow woken on a schedule: one subscription with the five fields, a zone and a catch-up policy.
 const schedule = { event: "clock.cron@1", expression: "0 14 * * *", timezone: "Europe/Paris", catch_up: "all" }
@@ -14,8 +15,8 @@ const definition = {
   subscribe: [schedule], limits: { allowance_s: 60 },
   outputs: { done: { type: "boolean" } }, steps: [{ id: "mark", output: { done: "True" } }],
 }
-const cardOf = (body: object, state = "pending"): EngineCard => ({
-  id: "card-cron", state, subject: { kind: "change", change_id: "change-cron" },
+const cardOf = (body: object, state = "pending"): EngineCard & Offered => ({
+  id: "card-cron", state, subject: { kind: "change" },
   request: { target: { kind: "workflow", id: "daily" }, base_hash: null, proposed_hash: "a".repeat(64), rights_delta: { added: [], removed: [] } },
   options: ["approve"], binding: "b".repeat(64), created_at: "2026-12-12T21:00:00Z", expires_at: "2099-12-12T21:00:00Z",
   change: { target_kind: "workflow", target_id: "daily", version: 1, proposed_hash: "a".repeat(64), rights_delta: { added: [], removed: [] },

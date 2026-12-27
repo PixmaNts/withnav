@@ -1,16 +1,12 @@
-import { useEffect, useState, type ReactNode } from "react"
-import { BookOpenIcon, ChatCircleTextIcon, CheckIcon, DatabaseIcon, FileIcon, FlowArrowIcon, HardDrivesIcon, KeyIcon, PaperPlaneTiltIcon, PlugsIcon, ProhibitIcon, SquaresFourIcon, SunHorizonIcon, WarningIcon, type Icon } from "@phosphor-icons/react"
+import { useState, type ReactNode } from "react"
+import { BookOpenIcon, ChatCircleTextIcon, DatabaseIcon, FileIcon, FlowArrowIcon, HardDrivesIcon, KeyIcon, PaperPlaneTiltIcon, PlugsIcon, ProhibitIcon, SquaresFourIcon, SunHorizonIcon, WarningIcon, type Icon } from "@phosphor-icons/react"
 import { cn } from "cn"
 import { Seg } from "@/components/seg"
-import { Button } from "@/components/ui/button"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { DisplayView } from "../display/display"
 import { typo, visible } from "../display/values"
-import type { CardChoice, EngineCard } from "../engine/api"
-import { Callout, Loading, More, plural } from "../ui"
-import { why } from "./ask"
-import { picturesOf, readCard, type Ability, type DataEffect, type ExtensionCard, type FileChange, type Shown } from "./client"
-import { Reason } from "./words"
+import { Callout, More, plural } from "../ui"
+import { picturesOf, type Ability, type DataEffect, type ExtensionCard, type FileChange, type Shown } from "./client"
 
 const ICONS: Record<string, Icon> = { risk: WarningIcon, page: SquaresFourIcon, today: SunHorizonIcon, web: BookOpenIcon, machine: HardDrivesIcon, tool: PlugsIcon, send: PaperPlaneTiltIcon, workflow: FlowArrowIcon, none: ProhibitIcon, key: KeyIcon, message: ChatCircleTextIcon, file: FileIcon, data: DatabaseIcon }
 
@@ -24,69 +20,36 @@ export function Abilities({ all }: { all: Ability[] }) {
   )
 }
 
-/** The words of each way to approve, the same as Telegram's buttons. */
-export function choiceFr(option: string, card: EngineCard) {
-  if (option === "approve_tried") return "Approuver, avec les données déjà lues"
-  if (option === "approve_kept") return "Approuver, avec les données mises de côté"
-  if (option === "approve_erase") return "Retirer et effacer ses données"
-  if (card.options.includes("approve_erase")) return "Retirer, garder ses données de côté"
-  if (card.options.includes("approve_kept")) return "Approuver, en repartant de zéro"
-  return card.options.length > 1 ? "Approuver, sans les données déjà lues" : "Approuver"
-}
-
 const FROM_FR: Record<string, string> = { real: "Calculé à l’instant avec vos vraies sources", test: "Exemple sur des données inventées pour l’essai", empty: "Au premier jour, avant d’avoir rien lu" }
 const from = ({ from }: Shown, { tried, made_up }: ExtensionCard["evidence"]) => {
   return from !== "real" || !tried ? FROM_FR[from] : made_up ? "Calculé à l’instant ; une partie des données a été saisie par le Coordinateur, pas lue dans un fichier" : "Calculé à l’instant avec vos vraies sources et les fichiers déjà lus"
 }
 
-/**
- * The card of an extension: what he will see, what it may do, then its code, folded. The
- * buttons come once all of it is there: he never approves what the page could not show.
- */
-export function ExtensionRequest({ card, sending, onAnswer }: { card: EngineCard; sending: boolean; onAnswer: (choice: CardChoice) => void }) {
-  const [read, setRead] = useState<ExtensionCard | null>(null)
-  const [error, setError] = useState<string | null>(null)
-  useEffect(() => {
-    let live = true
-    readCard(card.id).then((c) => { if (live) setRead(c) }, (e) => { if (live) setError(why(e)) })
-    return () => { live = false }
-  }, [card.id, card.binding])
-  const does = <p className="m-0 text-lead font-semibold [overflow-wrap:anywhere]">{typo(visible(card.change!.does ?? card.change!.sentence))}</p>
-  const refuse = <Button size="sm" variant="outline" data-action="card-refuse" disabled={sending} onClick={() => onAnswer("refuse")}>Refuser</Button>
-  if (!read) return <>{does}{error ? <Callout tone="bad" title="Ce que la carte propose n’a pas pu être lu"><Reason text={error} /></Callout> : <Loading rows={2} label="Lecture de la carte" />}{card.state === "pending" && <div>{refuse}</div>}</>
-  const { evidence, removal } = read
+/** What an app's proposal shows: what he will see, what it may do, then its code, folded. */
+export function ProposedApp({ app }: { app: ExtensionCard }) {
+  const { evidence, removal } = app
   // What could leave his home is read before what the page looks like.
-  const risks = removal ? [] : read.abilities.filter((a) => a.about === "risk")
+  const risks = removal ? [] : app.abilities.filter((a) => a.about === "risk")
   return (
     <div className="@container flex min-w-0 flex-col gap-5">
-      {does}
-      {removal && <p className="m-0">Ses pages et ses cartes disparaissent. Pour ses données, c’est vous qui choisissez.</p>}
+      <p className="m-0 text-lead font-semibold [overflow-wrap:anywhere]">{typo(visible(app.sentence))}</p>
+      {removal && <p className="m-0">Ses pages disparaissent. Pour ses données, c’est vous qui choisissez.</p>}
       {risks.map((risk) => <Callout key={risk.text} tone="warn" title="Vos données et l’extérieur">{typo(risk.text)}</Callout>)}
       {evidence.data && <Effect data={evidence.data} />}
       {evidence.withheld.length > 0 && <Callout tone="warn">Essai sans joindre {evidence.withheld.join(", ")} : vous ne l’avez pas encore approuvé.</Callout>}
-      <Examples card={read} />
+      <Examples app={app} />
       {evidence.rehearsals.length > 0 && <Part title="L’essai des rendez-vous">{evidence.rehearsals.map((came) => <p key={came} className="m-0 [overflow-wrap:anywhere]">{typo(visible(came))}</p>)}</Part>}
       {!removal && <Part title="Ce qu’elle peut faire">
-        {read.base_version !== undefined && <p className="m-0 font-medium">
-          {read.added.length ? <span className="text-warn">Ce changement lui permet en plus de : {read.added.join(" ; ")}.</span> : "Aucun droit ajouté par ce changement."}
-          {read.dropped.length > 0 && <> Elle ne pourra plus : {read.dropped.join(" ; ")}.</>}
+        {app.base_version !== undefined && <p className="m-0 font-medium">
+          {app.added.length ? <span className="text-warn">Ce changement lui permet en plus de : {app.added.join(" ; ")}.</span> : "Aucun droit ajouté par ce changement."}
+          {app.dropped.length > 0 && <> Elle ne pourra plus : {app.dropped.join(" ; ")}.</>}
         </p>}
-        <Abilities all={read.abilities.filter((a) => a.about !== "risk")} />
+        <Abilities all={app.abilities.filter((a) => a.about !== "risk")} />
         {evidence.missing_secrets.length > 0 && <Callout tone="warn">Il lui faudra le secret « {evidence.missing_secrets.join(" », « ")} », à écrire dans Administration › Secrets.</Callout>}
         <p className="m-0 text-meta text-muted-foreground">Phrases écrites par Bosco d’après ce que l’extension déclare ; tout le reste lui est refusé.</p>
       </Part>}
-      {!removal && <Code files={read.files} change={read.base_version !== undefined} tests={evidence.tests} />}
-      {card.state === "pending" && (
-        <div className="flex flex-wrap items-center gap-2">
-          {card.options.map((option, i) => (
-            <Button key={option} size="sm" variant={i === 0 ? "default" : "outline"} data-action="card-approve" data-option={option} disabled={sending} className="h-auto min-h-8 whitespace-normal" onClick={() => onAnswer(option)}>
-              {i === 0 && !removal && <CheckIcon aria-hidden />}{choiceFr(option, card)}
-            </Button>
-          ))}
-          {refuse}
-        </div>
-      )}
-      {!removal && <p className="m-0 text-meta text-muted-foreground">Pour changer quelque chose, dites-le au Coordinateur. Empreinte de la version : <code className="font-mono">{card.change!.proposed_hash.slice(0, 8)}</code></p>}
+      {!removal && <Code files={app.files} change={app.base_version !== undefined} tests={evidence.tests} />}
+      {!removal && <p className="m-0 text-meta text-muted-foreground">Pour changer quelque chose, dites-le au Coordinateur. Empreinte de la version : <code className="font-mono">{app.hash.slice(0, 8)}</code></p>}
     </div>
   )
 }
@@ -108,10 +71,10 @@ const Part = ({ title, children }: { title: string; children: ReactNode }) => <s
 const SHORT = 14
 
 /** What he will see: his real page first, then the stories of the tests, then the first day. */
-function Examples({ card }: { card: ExtensionCard }) {
+function Examples({ app }: { app: ExtensionCard }) {
   const [at, setAt] = useState(0)
   const rank: Record<string, number> = { real: 0, test: 1, empty: 2 }
-  const shows = [...card.evidence.shows].sort((a, b) => (rank[a.from] ?? 2) - (rank[b.from] ?? 2))
+  const shows = [...app.evidence.shows].sort((a, b) => (rank[a.from] ?? 2) - (rank[b.from] ?? 2))
   const shown = shows[at]
   if (!shown) return null
   const several = shows.filter((s) => s.from === "real").length > 1
@@ -124,7 +87,7 @@ function Examples({ card }: { card: ExtensionCard }) {
         ? <Seg label="Exemples" value={String(at)} onChange={(v) => setAt(Number(v))} options={options} />
         : <NativeSelect aria-label="Exemples" className="w-full max-w-lg" value={String(at)} onChange={(e) => setAt(Number(e.currentTarget.value))}>{options.map((o) => <NativeSelectOption key={o.value} value={o.value}>{o.label}</NativeSelectOption>)}</NativeSelect>)}
       <div className="max-h-[36rem] overflow-auto rounded-lg border border-dashed bg-background p-3">
-        <p className="m-0 mb-3 text-meta text-muted-foreground">{from(shown, card.evidence)}</p>
+        <p className="m-0 mb-3 text-meta text-muted-foreground">{from(shown, app.evidence)}</p>
         <DisplayView display={shown.display} images={picturesOf(shown.display)} fold={12} />
       </div>
     </Part>

@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 import type { EngineCard } from "./api"
 import { readDefinitions } from "./definition"
 import { ProposedDefinition, definitionDiff } from "./cards"
+import type { Offered } from "./definition"
 
 const lookup = { id: "lookup", tool: { server: "fixture", name: "lookup", arguments: { value: "event.payload.reference" }, result: { matched: { type: "boolean" } } } }
 const baseDefinition = {
@@ -16,8 +17,8 @@ const newDefinition = {
   ...baseDefinition,
   steps: [{ id: "yes", output: { matched: "False" } }],
 }
-const modificationCard = (definition: unknown = newDefinition, delta = { added: [], removed: ["mcp:fixture/lookup"] }): EngineCard => ({
-  id: "card-mod", state: "pending", subject: { kind: "change", change_id: "change-mod" },
+const modificationCard = (definition: unknown = newDefinition, delta = { added: [], removed: ["mcp:fixture/lookup"] }): EngineCard & Offered => ({
+  id: "card-mod", state: "pending", subject: { kind: "change" },
   request: { target: { kind: "workflow", id: "fixture-note" }, base_hash: "a".repeat(64), proposed_hash: "b".repeat(64), rights_delta: delta },
   options: ["approve"], binding: "e".repeat(64), created_at: "2026-12-12T19:00:00Z", expires_at: "2099-12-12T20:00:00Z",
   change: {

@@ -21,14 +21,9 @@ pub const MAX_OPTIONS: usize = 4;
 /// always the refusal and never an approval with that choice.
 pub const REFUSE: &str = "refuse";
 
-/// The option a change card offers: activate exactly the version shown.
-pub const APPROVE: &str = "approve";
-
 /// What a card asks about.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Subject {
-    /// A proposed structural change awaiting approval.
-    Change { change_id: String },
     /// An `ask` step of a run, at one loop iteration.
     Step {
         run_id: String,
@@ -96,8 +91,6 @@ pub enum CreateOutcome {
     PendingExists {
         card_id: String,
     },
-    /// The card to replace is no longer pending (answered, expired or withdrawn).
-    NotReplaceable,
     Invalid(&'static str),
 }
 
@@ -113,9 +106,7 @@ pub enum AnswerOutcome {
     },
     /// The submitted binding is not the card's: the owner saw another version.
     Changed,
-    Withdrawn {
-        replaced_by: Option<String>,
-    },
+    Withdrawn,
     /// Past the deadline when processed; the card is now expired, which counts as a refusal.
     Expired,
     UnknownOption,
@@ -150,21 +141,15 @@ pub(crate) fn validate(card: &NewCard) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// The binding digest, as 64 lowercase hex digits: for a change card, SHA-256 of the canonical
-/// JSON of its request; for a step card, of the subject, the request and the options.
+/// The binding digest, as 64 lowercase hex digits, of the subject, the request and the options.
 pub(crate) fn binding(card: &NewCard) -> Result<String, &'static str> {
-    let bound = match &card.subject {
-        Subject::Change { .. } => card.request.clone(),
-        Subject::Step {
-            run_id,
-            node_id,
-            iteration,
-        } => {
-            let subject = json!({"run": run_id, "step": node_id, "iteration": iteration});
-            json!({"subject": subject, "request": card.request, "options": card.options})
-        }
-    };
-    digest(&bound)
+    let Subject::Step {
+        run_id,
+        node_id,
+        iteration,
+    } = &card.subject;
+    let subject = json!({"run": run_id, "step": node_id, "iteration": iteration});
+    digest(&json!({"subject": subject, "request": card.request, "options": card.options}))
 }
 
 /// SHA-256 of the RFC 8785 canonical JSON of `bound`, as 64 lowercase hex digits.
@@ -244,7 +229,7 @@ pub(crate) async fn create(
     card: NewCard,
 ) -> Result<CreateOutcome, crate::store::StoreError> {
     match deadline_ms(clock.now()) {
-        Ok((created, expires)) => store.create_card(card, None, created, expires).await,
+        Ok((created, expires)) => store.create_card(card, created, expires).await,
         Err(reason) => Ok(CreateOutcome::Invalid(reason)),
     }
 }

@@ -2,10 +2,9 @@
 //! extension: what the model copies must do what the guide says.
 
 use assistant_api::display::Block;
-use assistant_api::extension::Evidence;
-use assistant_api::web::CardItem;
-use assistant_engine::CardAnswered;
-use assistant_engine::cards::{APPROVE, REFUSE, Surface};
+use assistant_api::extension::{Evidence, ExtensionCard};
+use assistant_engine::extensions::{APPROVE, APPROVE_ERASE};
+
 use assistant_engine::extensions::NewExtension;
 
 use super::call::Writes;
@@ -58,6 +57,13 @@ fn guide() -> Files {
         .collect()
 }
 
+/// A proposal read by the owner: its answers and what it shows of the app.
+pub(super) struct Card {
+    pub(super) id: String,
+    pub(super) options: Vec<String>,
+    pub(super) app: ExtensionCard,
+}
+
 pub(super) struct Home {
     _dir: tempfile::TempDir,
     pub(super) dirs: AssistantDirs,
@@ -90,7 +96,7 @@ impl Home {
         }
     }
 
-    pub(super) async fn propose(&self, files: Option<Files>, options: &[&str]) -> CardItem {
+    pub(super) async fn propose(&self, files: Option<Files>, options: &[&str]) -> Card {
         let new = NewExtension {
             id: "garden".into(),
             title: "Jardin".into(),
@@ -103,23 +109,32 @@ impl Home {
             aside: None,
             conversation: None,
         };
-        *self.engine.propose_extension(new).await.unwrap().unwrap().0
+        let (id, _) = self.engine.propose_extension(new).await.unwrap();
+        self.card(&id).await
     }
 
-    pub(super) async fn answer(&self, card: &CardItem, option: &str) -> CardAnswered {
-        self.engine
-            .answer_card(&card.id, &card.binding, option, Surface::Web)
-            .await
-            .unwrap()
+    /// The proposal `id` as the owner reads it now.
+    pub(super) async fn card(&self, id: &str) -> Card {
+        let offer = self.extensions.offered(id).await.unwrap().unwrap();
+        Card {
+            id: id.to_owned(),
+            options: offer
+                .choices
+                .into_iter()
+                .map(|(option, _)| option)
+                .collect(),
+            app: offer.app,
+        }
+    }
+
+    /// His answer to what he read.
+    pub(super) async fn answer(&self, card: &Card, option: &str) -> Result<(), String> {
+        self.extensions.accept(&card.id, option, &card.app).await
     }
 
     pub(super) async fn approve(&self, files: Files) {
         let card = self.propose(Some(files), &[APPROVE]).await;
-        let answered = self.answer(&card, APPROVE).await;
-        assert!(
-            matches!(answered, CardAnswered::Answered(_)),
-            "{answered:?}"
-        );
+        assert_eq!(self.answer(&card, APPROVE).await, Ok(()));
     }
 
     async fn press(&self, tool: &str, with: Value, call: &str) -> Result<Pressed, String> {
@@ -411,7 +426,10 @@ async fn a_change_of_schema_keeps_a_copy_and_the_way_back_says_what_it_takes() {
     home.approve(garden()).await;
     home.add("Basilic").await;
     let card = home.propose(Some(second()), &[APPROVE]).await;
-    home.answer(&card, REFUSE).await;
+    home.engine
+        .settle_proposal(&card.id, "refused")
+        .await
+        .unwrap();
     assert_eq!(
         home.engine
             .active_extension("garden")
@@ -427,7 +445,7 @@ async fn a_change_of_schema_keeps_a_copy_and_the_way_back_says_what_it_takes() {
     home.add("Menthe").await;
 
     let back = home.extensions.propose_back("garden", 1).await.unwrap();
-    let card = home.extensions.card(&back).unwrap().unwrap();
+    let card = home.card(&back).await.app;
     let data = card.evidence.data.unwrap();
     assert_eq!(data.title, "Ce que ce retour change pour vos données");
     assert!(
@@ -437,8 +455,8 @@ async fn a_change_of_schema_keeps_a_copy_and_the_way_back_says_what_it_takes() {
     assert_eq!(data.changes[1].text, "« plant » : 1 ligne retirée.");
     assert!(data.changes[1].rows[0].contains("Menthe"), "{data:?}");
     assert_eq!(home.rows(), 2);
-    let item = home.engine.card(&back).unwrap().unwrap();
-    home.answer(&item, APPROVE).await;
+    let item = home.card(&back).await;
+    home.answer(&item, APPROVE).await.unwrap();
     assert_eq!(home.rows(), 1);
     assert_eq!(
         home.extensions
@@ -466,12 +484,8 @@ async fn a_step_that_fails_on_his_data_changes_nothing() {
     let schema = format!("{}-- step 2\nCREATE TABLE plant(x);\n", files[SCHEMA]);
     files.insert(SCHEMA.into(), schema);
     let card = home.propose(Some(files), &[APPROVE]).await;
-    match home.answer(&card, APPROVE).await {
-        CardAnswered::Rejected(why) => {
-            assert!(why[0].message.contains("rien n’a changé"), "{why:?}")
-        }
-        other => panic!("{other:?}"),
-    }
+    let why = home.answer(&card, APPROVE).await.unwrap_err();
+    assert!(why.contains("rien n’a changé"), "{why}");
     assert_eq!(
         home.engine
             .active_extension("garden")
@@ -643,9 +657,9 @@ async fn a_removal_asks_about_the_data() {
         home.approve(garden()).await;
         home.add("Basilic").await;
         let id = home.extensions.propose_removal("garden").await.unwrap();
-        let card = home.engine.card(&id).unwrap().unwrap();
+        let card = home.card(&id).await;
         assert_eq!(card.options, [APPROVE, APPROVE_ERASE]);
-        let shown = home.extensions.card(&id).unwrap().unwrap();
+        let shown = home.card(&id).await.app;
         assert!(shown.removal);
         // He reads where it goes, and where to find it again.
         let data = shown.evidence.data.unwrap();
@@ -654,7 +668,7 @@ async fn a_removal_asks_about_the_data() {
                 && data.changes[0].text.contains("« Données de côté »"),
             "{data:?}"
         );
-        home.answer(&card, option).await;
+        home.answer(&card, option).await.unwrap();
         assert!(home.extensions.list().unwrap().is_empty());
         assert!(!home.extensions.dir("garden").exists());
         assert_eq!(fs::read_dir(&aside).unwrap().count(), left);

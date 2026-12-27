@@ -4,14 +4,12 @@ import { useMemo, useState } from "react"
 import { ArrowRightIcon, CheckIcon, ClockIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
 import { Button } from "@/components/ui/button"
-import { ExtensionRequest } from "../extensions/card"
-import { refreshExtensions } from "../extensions/client"
 import { DisplayView } from "../display/display"
 import { typo, visible } from "../display/values"
 import { Callout, More, Observed, Pill } from "../ui"
 import { CardAbilities } from "./card-abilities"
 import { readDefinitions, parseDefinition, type Definition, type Offered, type Reading } from "./definition"
-import { EngineError, activatable, agentAsks, agentToolActsOutside, agentToolWords, askSteps, callableContract, decisions, clockAt, cronSchedule, ownerDoneBinding, answerCard, getCard, extensionOf, mcpCalls, mcpRight, seenSteps, sourceCard, taskWaits, transformAsks, reasonOf, type AgentAsk, type ProposedChange, type CardChoice, type EngineCard, type McpCall, type TransformAsk } from "./api"
+import { activatable, agentAsks, agentToolActsOutside, agentToolWords, askSteps, callableContract, decisions, clockAt, cronSchedule, ownerDoneBinding, extensionOf, mcpCalls, mcpRight, seenSteps, sourceCard, taskWaits, transformAsks, type AgentAsk, type ProposedChange, type McpCall, type TransformAsk } from "./api"
 import { CallableRequest } from "./workflow-callable"
 import { PersonaMark } from "./workflow-canvas"
 import { loopLimits } from "./loop-words"
@@ -20,36 +18,6 @@ import { CreationFacts, FIND_TASKS_ROUTES, FindFacts } from "./task-step-facts"
 import { WorkflowPreview } from "./workflow-simulation"
 import { WorkflowTestReport } from "./workflow-test-report"
 import { textCalls, textRight, toolWords, type TextCall } from "./workflow-tool-text"
-
-/**
- * The owner's cards, as Aujourd'hui and a conversation's card sheet both show and answer them: one view, one answer
- * flow. An answer names the binding shown; a lost answer is read again by the card's id and never called refused.
- */
-
-const describe = (e: unknown) => reasonOf(e)
-
-/** What a refused answer means to the owner, by the problem's code. */
-const ANSWER_REFUSED: Record<string, string> = {
-  card_changed: "la carte a changé depuis la dernière lecture : relisez-la avant de répondre",
-  card_withdrawn: "une proposition plus récente l’a remplacée",
-  card_not_pending: "elle a déjà reçu une réponse ou son échéance est passée",
-  stale_base: "l’application a changé depuis la proposition ; la carte est retirée et rien n’a été activé",
-  change_invalid: "la version proposée n’est plus valide ; la carte est retirée et rien n’a été activé",
-}
-
-const CARD_STATE_FR: Record<string, string> = { pending: "en attente", approved: "approuvée", refused: "refusée", ignored: "ignorée", expired: "expirée", withdrawn: "retirée" }
-const SURFACE_FR: Record<string, string> = { web: "depuis le web", telegram: "depuis Telegram" }
-const WITHDRAWAL_FR: Record<string, string> = {
-  replaced: "remplacée par une proposition plus récente", stale_base: "l’application a changé depuis la proposition",
-  invalidated: "la version proposée n’est plus valide", run_cancelled: "son exécution a été annulée",
-}
-
-/** A card's actual state in words: who answered and how, or why it was withdrawn. */
-export function cardStateFr(c: EngineCard) {
-  const state = CARD_STATE_FR[c.state] ?? c.state
-  const details = [c.answer, c.surface && (SURFACE_FR[c.surface] ?? c.surface), c.withdrawal && (WITHDRAWAL_FR[c.withdrawal] ?? c.withdrawal)].filter(Boolean)
-  return details.length > 0 ? `${state} (${details.join(", ")})` : state
-}
 
 /** The proposed definition, every line an addition: a new workflow has no previous version to compare with. */
 function Additions({ text }: { text: string }) {
@@ -109,7 +77,7 @@ function DefinitionDiff({ lines, baseVersion }: { lines: DefinitionDiffLine[]; b
   )
 }
 
-function rightsFr(c: NonNullable<EngineCard["change"]>) {
+function rightsFr(c: ProposedChange) {
   if (!c.rights_delta) return "inconnus"
   const { added, removed } = c.rights_delta
   if (added.length === 0 && removed.length === 0) return "aucun"
@@ -637,34 +605,6 @@ function WithdrawnRequest({ change }: { change: ProposedChange }) {
 /** An id may be long: on a phone the line that names it wraps instead of leaving the card. */
 const WRAP = "max-w-full shrink whitespace-normal [overflow-wrap:anywhere]"
 
-export function CardView({ card, onAnswer }: { card: EngineCard; onAnswer: (card: EngineCard, choice: CardChoice) => Promise<void> }) {
-  const late = new Date(card.expires_at).getTime() < Date.now()
-  const [sending, setSending] = useState(false)
-  const change = card.change?.target_kind === "extension" ? card.change : undefined
-  const answer = async (choice: CardChoice) => {
-    setSending(true)
-    try { await onAnswer(card, choice) } finally { setSending(false) }
-  }
-  return (
-    <article aria-label="Carte à décider" data-card-id={card.id} className="flex flex-col gap-2 rounded-xl border border-foreground/15 bg-card p-4 shadow-xs">
-      <div className="flex flex-wrap items-center gap-2 text-meta text-muted-foreground">
-        <Pill tone="accent">Changement à approuver</Pill>
-        {change && <Pill className={WRAP}>{change.base_version === undefined ? `nouvelle extension ${change.target_id}` : `extension ${change.target_id} · en service : version ${change.base_version}`} · version {change.version}</Pill>}
-      </div>
-      {change ? <ExtensionRequest key={card.id} card={card} sending={sending} onAnswer={(choice) => void answer(choice)} /> : <UnreadCard card={card} />}
-      {card.state !== "pending" ? (
-        // An answered, expired or withdrawn card is shown as it is now: no button, its outcome in words.
-        <p className="m-0 font-medium [overflow-wrap:anywhere]" data-card-state={card.state}>{`État : ${cardStateFr(card)}.`}</p>
-      ) : (
-        <>
-          <p className="m-0 text-meta text-muted-foreground">{late ? `Échéance passée (${dateTimeFr(card.expires_at)}) : sans réponse, la carte compte comme refusée.` : `Réponse attendue avant ${dateTimeFr(card.expires_at)}.`}</p>
-          {!change && <p className="m-0 text-meta text-muted-foreground">Cette carte ne se règle pas encore depuis cette page.</p>}
-        </>
-      )}
-    </article>
-  )
-}
-
 /** A workflow or source to accept: what it will do, what it may do, its tries, and the buttons when `answer` is given. */
 export function ProposedDefinition({ offered, busy = false, blocked = false, answer }: { offered: Offered; busy?: boolean; blocked?: boolean; answer?: (choice: "accept" | "refuse") => void }) {
   const reading = useMemo(() => readDefinitions(offered), [offered])
@@ -691,52 +631,12 @@ export function ProposedDefinition({ offered, busy = false, blocked = false, ans
   )
 }
 
-/** A card this page has no words for: it says so, and what it holds is folded. */
-function UnreadCard({ card }: { card: EngineCard }) {
-  if (isObject(card.request) && typeof card.request.shown === "string") return <p className="m-0 text-lead font-semibold [overflow-wrap:anywhere]">{visible(card.request.shown)}</p>
-  return (
-    <>
-      <p className="m-0 text-lead font-semibold">Cette page ne sait pas lire cette carte : elle ne peut pas dire ce qui se passerait.</p>
-      <More label="Ce qu’elle contient" className="max-w-none"><pre className="m-0 max-h-72 overflow-auto font-mono text-meta whitespace-pre-wrap [overflow-wrap:anywhere]">{visible(JSON.stringify(card.request, null, 2))}</pre></More>
-    </>
-  )
-}
-
 function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
 }
 
-
 /** What an answer did, in words; `workflow` names the workflow an approval activated, to open it. */
 export type Outcome = { text: string; bad: boolean; workflow?: string; page?: string }
-
-/** Answers an app's `card` with `choice` and says what happened; null when this browser is no longer paired. */
-export async function answerAndDescribe(card: EngineCard, choice: CardChoice, onSignedOut: () => void): Promise<Outcome | null> {
-  const name = card.change ? `« ${card.change.target_id} » version ${card.change.version}` : "la carte"
-  try {
-    const answered = await answerCard(card, choice)
-    void refreshExtensions()
-    const done = answered.state === "approved"
-    const gone = card.options.includes("approve_erase")
-    return { text: !done ? (answered.state === "refused" ? "Refusée : rien n’a changé." : `La carte : ${cardStateFr(answered)}.`) : gone ? "L’extension est retirée." : `${name} est en service.`, bad: false, page: done && !gone ? card.change?.target_id : undefined }
-  } catch (e) {
-    if (e instanceof EngineError && e.status === 401) { onSignedOut(); return null }
-    if (e instanceof EngineError && e.unknown) {
-      // The answer may have been recorded: never call it refused. Read the card again by its id.
-      let now: string
-      try {
-        const read = await getCard(card.id)
-        now = read ? `relue : ${cardStateFr(read)}` : "la carte n’existe plus"
-      } catch { now = "la carte n’a pas pu être relue ; actualisez pour voir son état" }
-      const sent = e.status === null ? "réponse envoyée sans retour du serveur" : `réponse envoyée, retour illisible (HTTP ${e.status})`
-      return { text: `Résultat inconnu pour ${name} : ${sent} ; ${now}.`, bad: true }
-    }
-    const why = e instanceof EngineError && e.code ? ANSWER_REFUSED[e.code] : undefined
-    const told = e instanceof EngineError ? e.told : undefined
-    const now = e instanceof EngineError && e.card ? ` La carte est maintenant ${cardStateFr(e.card)}.` : ""
-    return { text: `Réponse non prise en compte pour ${name} : ${told ?? `${why ?? describe(e)}.`}${now}`, bad: true }
-  }
-}
 
 /** What accepting a workflow or a source just did, in words. */
 export function acceptedDefinition(change: ProposedChange): Outcome {

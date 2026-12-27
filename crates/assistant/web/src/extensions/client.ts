@@ -8,7 +8,7 @@ import { PROPOSAL_ANSWERED } from "../engine/proposal"
 export type ViewItem = { name: string; title: string; place: string; icon?: string; color?: string; held?: boolean; html?: boolean }
 export type ToolItem = { name: string; label: string; description: string; fields: Field[] }
 export type Meeting = { name: string; title: string; when: string; model?: string; paused: boolean; writes?: boolean; running: boolean; next_at?: string; last_at?: string; published_at?: string; trouble?: string }
-export type ExtensionItem = { id: string; title: string; state: string; version?: number; written?: number; reason?: string; card_id?: string; views: ViewItem[]; drops: ToolItem[]; meetings?: Meeting[] }
+export type ExtensionItem = { id: string; title: string; state: string; version?: number; written?: number; reason?: string; proposal?: string; views: ViewItem[]; drops: ToolItem[]; meetings?: Meeting[] }
 export type Ability = { about: string; text: string; warn: boolean }
 export type Version = { version: number; hash: string; sentence: string; state: string; at: string; active: boolean }
 export type Detail = { item: ExtensionItem; abilities: Ability[]; tables: [string, number][]; versions: Version[]; copies: string[]; silenced?: boolean }
@@ -19,8 +19,9 @@ export type DataEffect = { title: string; changes: { text: string; rows: string[
 export type Evidence = { shows: Shown[]; tests: string[]; rehearsals: string[]; tried: boolean; made_up: boolean; withheld: string[]; missing_secrets: string[]; data?: DataEffect }
 export type FileChange = { name: string; text?: string; old?: string }
 export type Aside = { folder: string; id: string; title: string; at: string; size: number; version?: number; tables: [string, number][]; state: string; reason?: string; back?: number }
+/** What an app's proposal shows. */
 export type ExtensionCard = {
-  card_id: string; id: string; title: string; version: number; base_version?: number; sentence: string; removal: boolean
+  id: string; title: string; version: number; base_version?: number; sentence: string; hash: string; removal: boolean
   abilities: Ability[]; added: string[]; dropped: string[]; evidence: Evidence; files: FileChange[]
 }
 /** What a button wants to send outside, in Bosco's words: nothing has left. */
@@ -40,7 +41,7 @@ const list = <T,>(v: unknown, read: (o: Json) => T): T[] => (Array.isArray(v) ? 
 const strings = (v: unknown) => (Array.isArray(v) ? v.filter((s): s is string => typeof s === "string") : [])
 
 const item = (o: Json): ExtensionItem => ({
-  id: text(o.id), title: text(o.title), state: text(o.state), version: num(o.version), written: num(o.written), reason: str(o.reason), card_id: str(o.card_id),
+  id: text(o.id), title: text(o.title), state: text(o.state), version: num(o.version), written: num(o.written), reason: str(o.reason), proposal: str(o.proposal),
   views: list(o.views, (v) => ({ name: text(v.name), title: text(v.title), place: text(v.place), icon: str(v.icon), color: str(v.color), held: v.held === true, html: v.html === true })),
   meetings: list(o.meetings, (m) => ({ name: text(m.name), title: text(m.title), when: text(m.when), model: str(m.model), paused: m.paused === true, writes: m.writes === true, running: m.running === true, next_at: str(m.next_at), last_at: str(m.last_at), published_at: str(m.published_at), trouble: str(m.trouble) })),
   drops: list(o.drops, (t) => ({ name: text(t.name), label: text(t.label), description: text(t.description), fields: list(t.fields, fieldOf).filter((f) => f !== null) })),
@@ -142,7 +143,7 @@ export async function readAside(): Promise<Aside[]> {
   return list(o.items, (a) => ({ folder: text(a.folder), id: text(a.id), title: text(a.title), at: text(a.at), size: num(a.size) ?? 0, version: num(a.version), tables: counts(a.tables), state: text(a.state), reason: str(a.reason), back: num(a.back) }))
 }
 const aside = (folder: string, what: string) => `/api/v1/extensions-aside/${encodeURIComponent(folder)}${what}`
-export const askRestore = (folder: string) => post(aside(folder, "/restore")).then(read).then((o) => text(o.card_id))
+export const askRestore = (folder: string) => post(aside(folder, "/restore")).then(read).then((o) => text(o.proposal))
 export async function eraseAside(folder: string): Promise<void> {
   const response = await post(aside(folder, "/erase"))
   if (!response.ok) await read(response)
@@ -157,11 +158,12 @@ export async function readDetail(id: string): Promise<Detail> {
   }
 }
 
-export async function readCard(cardId: string): Promise<ExtensionCard> {
-  const o = await get(`/api/v1/cards/${encodeURIComponent(cardId)}/extension`)
+/** The `app` of a proposal, every list it may omit made empty. */
+export function appOf(o: unknown): ExtensionCard | undefined {
+  if (!isObject(o)) return undefined
   const e = isObject(o.evidence) ? o.evidence : {}
   return {
-    card_id: text(o.card_id), id: text(o.id), title: text(o.title), version: num(o.version) ?? 0, base_version: num(o.base_version), sentence: text(o.sentence), removal: o.removal === true,
+    id: text(o.id), title: text(o.title), version: num(o.version) ?? 0, base_version: num(o.base_version), sentence: text(o.sentence), hash: text(o.hash), removal: o.removal === true,
     abilities: list(o.abilities, ability), added: strings(o.added), dropped: strings(o.dropped),
     evidence: {
       shows: list(e.shows, (s) => ({ label: text(s.label), view: text(s.view), from: text(s.from), display: displayOf(s.display) })).filter((s): s is Shown => !!s.display),
@@ -172,9 +174,9 @@ export async function readCard(cardId: string): Promise<ExtensionCard> {
   }
 }
 
-/** Asks for a card that brings a version back or takes the extension away: the owner answers it like any other. */
-export const askBack = (id: string, version: number) => post(of(id, "/back"), { version }).then(read).then((o) => text(o.card_id))
-export const askRemoval = (id: string) => post(of(id, "/removal")).then(read).then((o) => text(o.card_id))
+/** Proposes to bring a version back or to take the extension away: the owner answers it like any other. */
+export const askBack = (id: string, version: number) => post(of(id, "/back"), { version }).then(read).then((o) => text(o.proposal))
+export const askRemoval = (id: string) => post(of(id, "/removal")).then(read).then((o) => text(o.proposal))
 /** Starts a rendez-vous now, pauses or resumes it. A run goes on after the answer: the list says when it ends. */
 export async function askMeeting(id: string, name: string, action: "run" | "pause" | "resume"): Promise<void> {
   const response = await post(of(id, "/meeting"), { name, action })

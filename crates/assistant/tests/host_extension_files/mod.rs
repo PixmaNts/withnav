@@ -226,19 +226,11 @@ async fn a_file_reaches_a_tool_only_as_the_owner_allowed() {
         json!({"id": ID, "sentence": "Lit les PDF."}),
     )
     .await;
-    let card = talk.bosco.get("/api/v1/cards?state=pending").await["items"][0].clone();
-    let id = card["id"].as_str().unwrap();
-    let shown = talk
-        .bosco
-        .get(&format!("/api/v1/cards/{id}/extension"))
-        .await;
+    let read = talk.bosco.proposed().await;
+    let shown = &read["app"];
     assert!(shown["abilities"].to_string().contains(SENTENCE), "{shown}");
-    let answer = json!({"option": "approve", "binding": card["binding"]});
-    let (status, answered) = talk
-        .bosco
-        .post(&format!("/api/v1/cards/{id}/answer"), answer.to_string())
-        .await;
-    assert_eq!(status, 200, "{answered}");
+    let (status, answered) = talk.bosco.answer_app(&read, "approve").await;
+    assert_eq!(status, 204, "{answered}");
     let (status, said) = talk.bosco.give("releve.pdf", PDF, "press-0001").await;
     assert_eq!(status, 200, "{said}");
     assert_eq!(said["said"], format!("LU {} octets", PDF.len()));
@@ -297,12 +289,7 @@ async fn handing_files_to_a_tool_is_a_new_right() {
         json!({"id": ID, "sentence": "Lit les PDF."}),
     )
     .await;
-    let cards = talk.bosco.get("/api/v1/cards?state=pending").await;
-    let id = cards["items"][0]["id"].as_str().unwrap().to_owned();
-    let shown = talk
-        .bosco
-        .get(&format!("/api/v1/cards/{id}/extension"))
-        .await;
+    let shown = talk.bosco.proposed().await["app"].clone();
     let right = "confier les fichiers que vous lui donnez à l’outil « read » du serveur docs";
     assert!(
         shown["added"].as_array().unwrap().contains(&json!(right)),

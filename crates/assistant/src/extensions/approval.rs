@@ -1,11 +1,11 @@
 //! An approval, on the side of the data: the next file made on a copy, put in place once the engine
-//! has recorded the owner's answer; and the cards that go back to a version or take one away.
+//! has recorded the owner's answer; and the proposals that go back to a version or take one away.
 //!
 //! The file made ready is named by its version, `next-<v>.sqlite`: a stop between the answer and
 //! the rename leaves all the start needs to finish it.
 
-use assistant_api::extension::{DataEffect, Evidence};
-use assistant_engine::extensions::{APPROVE_KEPT, NewExtension};
+use assistant_api::extension::{DataEffect, Evidence, ExtensionCard};
+use assistant_engine::extensions::{APPROVE, APPROVE_ERASE, APPROVE_KEPT, NewExtension};
 
 use super::proposal::install_options;
 use super::*;
@@ -27,15 +27,15 @@ impl Extensions {
                 .inspect_err(|_| erase(&next))?;
         } else if approval.base.is_some() {
             let effect = self.follow(id, &self.data(id), schema, &next)?;
-            // Compared again on the data of now: he approved the sentences of the card, and a row
-            // that came since could go too, or stay when he read that it goes.
+            // Compared again on the data of now: he approved the sentences he read, and a row that
+            // came since could go too, or stay when he read that it goes.
             if effect.and_then(|effect| effect.digest) != approval.compared {
                 erase(&next);
-                return Err("Vos données ont changé depuis cette carte : elle ne dit plus exactement ce qui serait retiré ou modifié. Rien n’a été fait : demandez une nouvelle carte.".to_owned());
+                return Err("Vos données viennent de changer : relisez ce que cette version y retire ou y modifie, puis répondez à nouveau. Rien n’a été fait.".to_owned());
             }
         } else {
             if approval.option == APPROVE_TRIED {
-                const CHANGED: &str = "Les données déjà lues ne sont plus celles que cette carte vous a montrées. Rien n’a changé : redemandez la carte au Coordinateur, ou approuvez sans les données déjà lues.";
+                const CHANGED: &str = "Les données déjà lues ne sont plus celles que cette proposition vous a montrées. Rien n’a changé : redemandez-la au Coordinateur, ou approuvez sans les données déjà lues.";
                 let frozen = approval.trial.as_deref().ok_or(CHANGED)?;
                 let from = drafts::proposed(&self.dirs, id, frozen);
                 fs::copy(&from, &next).map_err(|_| CHANGED)?;
@@ -97,16 +97,36 @@ impl Extensions {
         .map_err(|_| "la comparaison des données s’est arrêtée".to_owned())?
     }
 
+    /// Accepts the proposal `id` with `choice`, one of its answers, `read` being what he was
+    /// shown of it.
+    pub(crate) async fn accept(
+        &self,
+        id: &str,
+        choice: &str,
+        read: &ExtensionCard,
+    ) -> Result<(), String> {
+        let data = read.evidence.data.as_ref();
+        let compared = data.and_then(|data| data.digest.clone());
+        let accepted = self.engine.accept_extension(id, choice, compared).await;
+        accepted.map_err(|error| error.to_string())?
+    }
+
     /// What the owner's answer leaves to do on the files, once the engine has recorded it.
     fn follow_answer(&self, approval: &Approval) -> Result<(), String> {
         let id = approval.id.as_str();
         if approval.files.is_some() {
             return self.put_in_place(id, approval.version);
         }
+        self.put_away(id, approval.option == APPROVE_ERASE)
+    }
+
+    /// Takes the data of a removed app out of the way, erased or set aside as he chose. Done
+    /// again at the start for one a stop left in place.
+    pub(super) fn put_away(&self, id: &str, erased: bool) -> Result<(), String> {
         crate::apps::forget(&self.dirs.data_dir, id)?;
         let dir = self.dir(id);
         if dir.exists() {
-            let gone = if approval.option == APPROVE_ERASE {
+            let gone = if erased {
                 fs::remove_dir_all(&dir)
             } else {
                 let aside = self.aside();
@@ -147,7 +167,7 @@ impl Extensions {
             })
     }
 
-    /// The card that puts version `version` of `id` in service again, with the tools it was
+    /// The proposal that puts version `version` of `id` in service again, with the tools it was
     /// approved with. For a removed app, its data set aside in `named`, or else the newest this
     /// version can read, is one of the two choices.
     pub(super) async fn going_back(
@@ -176,7 +196,7 @@ impl Extensions {
             .extension_versions(id)
             .map_err(|error| error.to_string())?
             .iter()
-            .any(|known| i64::try_from(known.version) == Ok(version) && known.state == "approved");
+            .any(|known| i64::try_from(known.version) == Ok(version) && known.state == "accepted");
         if !approved {
             return Err(format!("vous n’avez jamais approuvé la version {version}"));
         }
@@ -210,7 +230,7 @@ impl Extensions {
         })
     }
 
-    /// What the card of a removal shows, whoever asked for it.
+    /// What the proposal of a removal shows, whoever asked for it.
     pub(super) fn leaving(&self) -> Evidence {
         Evidence {
             data: Some(changes::removal(&self.aside())),
@@ -218,15 +238,15 @@ impl Extensions {
         }
     }
 
-    /// Puts a card before the owner that brings version `version` back; the card's id.
+    /// Proposes to bring version `version` back; the proposal's id.
     pub async fn propose_back(self: &Arc<Self>, id: &str, version: i64) -> Result<String, String> {
         let sentence = format!("Revient à la version {version}.");
         let new = self.going_back(id, version, None, &sentence, None).await?;
-        self.send(new).await.map(|(card_id, _)| card_id)
+        self.send(new).await.map(|(proposal, _)| proposal)
     }
 
-    /// Puts a card before the owner that takes `id` away, its data set aside or erased as he
-    /// answers; the card's id.
+    /// Proposes to take `id` away, its data set aside or erased as he answers; the proposal's
+    /// id.
     pub async fn propose_removal(self: &Arc<Self>, id: &str) -> Result<String, String> {
         let known = self
             .list()?
@@ -239,17 +259,14 @@ impl Extensions {
             files: None,
             tools: Pins::new(),
             trial: None,
-            sentence: "Ses pages et ses cartes disparaissent.".to_owned(),
+            sentence: "Ses pages disparaissent.".to_owned(),
             evidence: self.leaving(),
-            options: vec![
-                assistant_engine::cards::APPROVE.to_owned(),
-                APPROVE_ERASE.to_owned(),
-            ],
+            options: vec![APPROVE.to_owned(), APPROVE_ERASE.to_owned()],
             aside: None,
             conversation: None,
         })
         .await
-        .map(|(card_id, _)| card_id)
+        .map(|(proposal, _)| proposal)
     }
 }
 

@@ -51,17 +51,11 @@ const TASKS = [
   { id: "old", title: "Classer les relevés", description: "", kind: "task", category: "maison", state: "done", assignee: { kind: "owner" }, creator: { kind: "owner" }, provenance: "owner", revision: 2 },
 ]
 const SENTENCE = "Quand un événement demo.reading@1 arrive : écrit morning = dates.hour(now) < 12."
-const BINDING = "416ded6f" + "a".repeat(56)
-const CARDS = [{
-  id: "card-1", state: "pending", subject: { kind: "change", change_id: "change-1" }, request: {},
-  options: ["approve"], binding: BINDING,
-  created_at: "2026-12-09T09:00:00Z", expires_at: "2099-12-09T10:00:00Z",
-  change: {
-    target_kind: "extension", target_id: "notes", version: 2, base_version: 1, proposed_hash: "b".repeat(64),
-    rights_delta: { added: [], removed: [] }, affected_readers: [], sentence: SENTENCE, definition: "",
-  },
-}]
-
+const PROPOSAL = {
+  id: "p-app", kind: "app", target: "notes", state: "open", summary: "Extension « Notes », version 2 à la place de la 1", persona: null, conversation: null,
+  lines: [], text: null, warnings: [], link: null, edit: null, blocked: null, shown: "s".repeat(64), choices: [{ id: "approve", label: "Approuver" }],
+  app: { id: "notes", title: "Notes", version: 2, base_version: 1, hash: "b".repeat(64), sentence: SENTENCE, files: [] },
+}
 const WORKFLOWS = [
   { id: "demo-releve-weekend", state: "enabled", mode: "parallel", active_version: 1, subscriptions: [{ kind: "demo.reading", version: 1 }], sentence: "Quand un événement demo.reading@1 arrive : écrit weekend = dates.weekday(now) >= 5.", failure_streak: 0 },
   { id: "demo-releve-matin", state: "enabled", mode: "parallel", persona: "budget", active_version: 1, subscriptions: [{ kind: "demo.reading", version: 1 }], sentence: "Quand un événement demo.reading@1 arrive : écrit morning = dates.hour(now) < 12.", failure_streak: 0 },
@@ -106,8 +100,8 @@ function engineHost(opts: { paired?: boolean; codes?: string[] } = {}) {
     if (!paired && c.path.startsWith("/api/v1/")) return { status: 401, problem: "unauthenticated" }
     if (c.path === "/api/v1/session") return { status: 200, body: { via: "cookie", expires_at: "2027-01-08T09:00:00Z" } }
     if (c.path.startsWith("/api/v1/tasks?")) return { status: 200, body: { items: TASKS, watermark: 0 } }
-    if (c.path.startsWith("/api/v1/cards?")) return { status: 200, body: { items: CARDS, watermark: 0 } }
-    if (c.path === "/api/v1/cards/card-1/extension") return { status: 200, body: { card_id: "card-1", id: "notes" } }
+    if (c.path === "/api/v1/proposals") return { status: 200, body: { proposals: [PROPOSAL] } }
+    if (c.path === "/api/v1/proposals/p-app") return { status: 200, body: PROPOSAL }
     if (c.path.startsWith("/api/v1/workflows?")) return { status: 200, body: { items: WORKFLOWS, watermark: 0 } }
     if (c.path === "/api/v1/workflows/demo-releve-matin/definition") return { status: 200, body: { definition: MORNING_DEFINITION, persona: "budget", version: 1 } }
     const workflow = c.path.match(/^\/api\/v1\/workflows\/([^/?]+)$/)
@@ -238,12 +232,12 @@ describe("engine host", () => {
     expect(calls.map((c) => `${c.method} ${c.path}`)).toEqual(["GET /api/v1/session", "GET /api/v1/sign-in"])
   })
 
-  it("exchanges the link's code once, strips it, and shows the engine's tasks and pending card", async () => {
+  it("exchanges the link's code once, strips it, and shows the engine's tasks and pending proposal", async () => {
     serve(engineHost({ codes: ["abc123"] }))
     await open("pair=abc123")
     expect(await screen.findByText(SENTENCE, { selector: "article p" })).toBeTruthy()
     expect(location.hash).toBe("")
-    // The pending card and the owner's own task to do: the Shopper's task is the team's, not the owner's.
+    // The pending proposal and the owner's own task to do: the Shopper's task is the team's, not the owner's.
     expect(screen.getByRole("heading", { name: "2 choses vous attendent." })).toBeTruthy()
     expect(screen.getByText("Payer la facture EDF de décembre (82,00 €)")).toBeTruthy()
     // A finished task is not the owner's to act on: it is listed as done, apart.
@@ -592,37 +586,11 @@ describe("engine host", () => {
     expect(calls.filter((c) => c.method !== "GET")).toEqual([])
   })
 
-  it.each([
-    ["the card read again by its id", { status: 200, body: { ...CARDS[0], id: "card-9", state: "approved", answer: "approve", surface: "web" } }, "Carte · approuvée"],
-    ["no such card", { status: 404, problem: "not_found" }, "Carte · introuvable dans le moteur"],
-    ["an unreadable card", { status: 500, problem: "internal" }, "Carte · état pas encore lu"],
-  ] as const)("says what became of a proposal no longer pending from %s, never guessing", async (_, reply, words) => {
-    const host = conversationHost(engineHost({ paired: true }))
-    serve((c) => {
-      if (c.path === "/api/v1/cards/card-9") return reply as Reply
-      if (c.path === "/api/v1/personas/coordinator/conversations/c1/events") return { status: 200, sse: [
-        ...EVENTS,
-        frame(5, "turn.start", { turn_id: "t2" }),
-        frame(6, "tool.pre_call", { turn_id: "t2", tool_call_id: "k1", name: "extension_propose", args: {} }),
-        frame(7, "tool.post_call", { turn_id: "t2", tool_call_id: "k1", name: "extension_propose", status: "ok", output: JSON.stringify({ result: { card_id: "card-9", version: 1, sentence: "Le workflow du matin" } }) }),
-      ].join("") }
-      return host(c)
-    })
-    await open("conversation/coordinator/c1")
-    const context = await screen.findByRole("complementary", { name: "Contexte de la conversation" })
-    const work = await within(context).findByRole("list", { name: "Travail créé dans cette conversation" })
-    await waitFor(() => expect(within(work).getByRole("button").textContent).toBe(`Le workflow du matin${words}`))
-    expect(context.textContent).not.toMatch(/plus en attente/)
-    // Read by its id only, the other pending card untouched, and nothing written.
-    expect(calls.filter((c) => c.path.startsWith("/api/v1/cards/")).map((c) => c.path).every((p) => p === "/api/v1/cards/card-9")).toBe(true)
-    expect(calls.filter((c) => c.method !== "GET")).toEqual([])
-  })
-
   it("says a conversation that created nothing has no linked work", async () => {
     serve(conversationHost())
     await open("conversation/coordinator/c1")
     const context = await screen.findByRole("complementary", { name: "Contexte de la conversation" })
-    expect(await within(context).findByText("Aucune tâche ni proposition créée dans cette conversation.")).toBeTruthy()
+    expect(await within(context).findByText("Aucune tâche créée dans cette conversation.")).toBeTruthy()
     expect(within(context).getByText("Rien à répondre dans cette conversation.")).toBeTruthy()
     expect(within(context).queryByText("Payer la facture EDF de décembre (82,00 €)")).toBeNull()
   })
@@ -640,103 +608,6 @@ describe("engine host", () => {
     const context = await screen.findByRole("complementary", { name: "Contexte de la conversation" })
     expect(await within(context).findByText(title)).toBeTruthy()
     expect(within(context).queryByText("Rien à répondre dans cette conversation.")).toBeNull()
-  })
-
-  describe("a proposal opened from its conversation", () => {
-    /** The Coordinator's c1 proposed card-1; the engine answers its card by id and records answers. */
-    function proposalHost(answer: (c: Call) => Reply | undefined = () => undefined, read?: () => Reply) {
-      let state = "pending"
-      const host = conversationHost(engineHost({ paired: true }))
-      return (c: Call): Reply | undefined => {
-        if (c.path === "/api/v1/personas/coordinator/conversations/c1/events") return { status: 200, sse: [
-          ...EVENTS,
-          frame(5, "turn.start", { turn_id: "t2" }),
-          frame(6, "tool.pre_call", { turn_id: "t2", tool_call_id: "k1", name: "extension_propose", args: {} }),
-          frame(7, "tool.post_call", { turn_id: "t2", tool_call_id: "k1", name: "extension_propose", status: "ok", output: JSON.stringify({ result: { card_id: "card-1", version: 2, sentence: SENTENCE } }) }),
-          frame(8, "turn.end", { turn_id: "t2", outcome: "done" }),
-        ].join("") }
-        if (c.method === "POST" && c.path === "/api/v1/cards/card-1/answer") {
-          const r = answer(c)
-          if (r) return r
-          state = JSON.parse(c.body!).option === "approve" ? "approved" : "refused"
-          return { status: 200, body: { ...CARDS[0], state, answer: JSON.parse(c.body!).option, surface: "web" } }
-        }
-        if (c.path === "/api/v1/cards/card-1") return read ? read() : { status: 200, body: { ...CARDS[0], state, ...(state !== "pending" ? { answer: state === "approved" ? "approve" : "refuse", surface: "web" } : {}) } }
-        if (c.path.startsWith("/api/v1/cards?")) return { status: 200, body: { items: state === "pending" ? CARDS : [], watermark: 0 } }
-        return host(c)
-      }
-    }
-    const sheet = () => document.querySelector<HTMLElement>('[data-section="card-sheet"]')
-    async function openCard() {
-      await open("conversation/coordinator/c1")
-      const context = await screen.findByRole("complementary", { name: "Contexte de la conversation" })
-      const opener = await waitFor(() => { const b = context.querySelector<HTMLElement>('[data-action="card-open"][data-card-id="card-1"]'); expect(b).toBeTruthy(); return b! })
-      // Opening reads the card and answers nothing.
-      const before = calls.length
-      fireEvent.click(opener)
-      await waitFor(() => expect(sheet()?.querySelector('[data-card-id="card-1"]')).toBeTruthy())
-      expect(calls.slice(before).filter((c) => c.method !== "GET")).toEqual([])
-      expect(calls.slice(before).some((c) => c.path === "/api/v1/cards/card-1")).toBe(true)
-      return within(sheet()!)
-    }
-
-    it("shows the real card and approves it, refreshing Aujourd’hui and linking its page", async () => {
-      serve(proposalHost())
-      const card = await openCard()
-      expect(card.getByText(SENTENCE)).toBeTruthy()
-      const reads = () => calls.filter((c) => c.path.startsWith("/api/v1/cards?")).length
-      const before = reads()
-      fireEvent.click(await card.findByRole("button", { name: "Approuver", hidden: true }))
-      await settle()
-      const posts = calls.filter((c) => c.method === "POST")
-      expect(posts.map((c) => [c.path, JSON.parse(c.body!)])).toEqual([["/api/v1/cards/card-1/answer", { option: "approve", binding: BINDING }]])
-      expect(card.getByRole("status", { hidden: true }).textContent).toBe("« notes » version 2 est en service. Ouvrir sa page")
-      expect(card.getByRole("link", { name: "Ouvrir sa page", hidden: true }).getAttribute("href")).toBe("#page/notes")
-      // Read again: the card says what it is now, with no button left.
-      await waitFor(() => expect(sheet()!.querySelector('[data-card-state="approved"]')?.textContent).toBe("État : approuvée (approve, depuis le web)."))
-      expect(card.queryByRole("button", { name: /Approuver|Refuser/, hidden: true })).toBeNull()
-      await waitFor(() => expect(reads()).toBeGreaterThan(before))
-      expect(posts).toHaveLength(1)
-    })
-
-    it("refuses it and says nothing changed", async () => {
-      serve(proposalHost())
-      const card = await openCard()
-      // « Refuser » is also offered while the card is read, on a button the read replaces.
-      await card.findByRole("button", { name: "Approuver", hidden: true })
-      fireEvent.click(card.getByRole("button", { name: "Refuser", hidden: true }))
-      await settle()
-      expect((await card.findByRole("status", { hidden: true })).textContent).toBe("Refusée : rien n’a changé.")
-      expect(card.queryByRole("link", { name: "Ouvrir sa page", hidden: true })).toBeNull()
-    })
-
-    it("says who answered first when the card was no longer pending", async () => {
-      serve(proposalHost(() => ({ status: 409, problem: "card_not_pending", card: { ...CARDS[0], state: "approved", answer: "approve", surface: "telegram" } })))
-      const card = await openCard()
-      fireEvent.click(await card.findByRole("button", { name: "Approuver", hidden: true }))
-      await settle()
-      expect(card.getByRole("status", { hidden: true }).textContent).toBe("Réponse non prise en compte pour « notes » version 2 : elle a déjà reçu une réponse ou son échéance est passée. La carte est maintenant approuvée (approve, depuis Telegram).")
-    })
-
-    it("says a lost answer's result is unknown and reads the card again by its id", async () => {
-      const host = proposalHost(() => ({ status: 504, raw: "" }))
-      serve(host)
-      const card = await openCard()
-      fireEvent.click(await card.findByRole("button", { name: "Approuver", hidden: true }))
-      await settle()
-      expect(card.getByRole("status", { hidden: true }).textContent).toMatch(/^Résultat inconnu pour « notes » version 2 : réponse envoyée, retour illisible \(HTTP 504\) ; relue : en attente\.$/)
-      expect(calls.filter((c) => c.method === "POST")).toHaveLength(1)
-    })
-
-    it("says a card the engine no longer has cannot be read or answered", async () => {
-      serve(proposalHost(undefined, () => ({ status: 404, problem: "not_found" })))
-      await open("conversation/coordinator/c1")
-      const context = await screen.findByRole("complementary", { name: "Contexte de la conversation" })
-      const opener = await waitFor(() => { const b = context.querySelector<HTMLElement>('[data-action="card-open"]'); expect(b).toBeTruthy(); return b! })
-      fireEvent.click(opener)
-      await waitFor(() => expect(sheet()?.textContent).toMatch(/Le moteur n’a plus cette carte : elle ne peut être ni lue ni réglée\./))
-      expect(calls.filter((c) => c.method === "POST")).toEqual([])
-    })
   })
 
   it("keeps the workflow roster beside its detail and defaults to Steps in a narrow pane", async () => {
@@ -941,32 +812,6 @@ describe("engine host", () => {
     expect(screen.getByRole("alert").textContent).toBe("Le moteur n’a pas de workflow « inconnu ».")
   })
 
-  for (const [button, option, notice] of [
-    ["Approuver", "approve", "« notes » version 2 est en service."],
-    ["Refuser", "refuse", "Refusée : rien n’a changé."],
-  ] as const) {
-    it(`answers ${option} with the binding shown and the CSRF header, then reads the cards again`, async () => {
-      const host = engineHost({ paired: true })
-      serve((c) => (c.method === "POST" && c.path === "/api/v1/cards/card-1/answer" ? { status: 200, body: { ...CARDS[0], state: option === "approve" ? "approved" : "refused" } } : host(c)))
-      await open("aujourdhui")
-      const reads = () => calls.filter((c) => c.path.startsWith("/api/v1/cards?")).length
-      const before = reads()
-      await screen.findByRole("button", { name: "Approuver" })
-      fireEvent.click(screen.getByRole("button", { name: button }))
-      expect(await screen.findByText(notice)).toBeTruthy()
-      const posts = calls.filter((c) => c.method === "POST")
-      expect(posts.map((c) => c.path)).toEqual(["/api/v1/cards/card-1/answer"])
-      expect(JSON.parse(posts[0].body!)).toEqual({ option, binding: BINDING })
-      expect(posts[0].headers["x-assistant-request"]).toBe("1")
-      expect(posts[0].headers["content-type"]).toBe("application/json")
-      expect("authorization" in posts[0].headers).toBe(false)
-      await waitFor(() => expect(reads()).toBeGreaterThan(before))
-      // Only an approval links the page it put in service.
-      const link = screen.queryByRole("link", { name: "Ouvrir sa page" })
-      expect(link?.getAttribute("href") ?? null).toBe(option === "approve" ? "#page/notes" : null)
-    })
-  }
-
   it("accepts a workflow proposed for Today with the version shown", async () => {
     const view = {
       id: "p1", kind: "workflow", summary: "Workflow matin", state: "open", shown: "s".repeat(64), lines: [], choices: [], warnings: [],
@@ -984,78 +829,6 @@ describe("engine host", () => {
     expect(await screen.findByText("« matin » version 1 est activé, aucune exécution automatique pour l’instant.")).toBeTruthy()
     const posts = calls.filter((c) => c.method === "POST")
     expect(posts.map((c) => [c.path, JSON.parse(c.body!)])).toEqual([["/api/v1/proposals/p1/answer", { shown: view.shown, choice: "accept" }]])
-  })
-
-  it("says why an answer was refused and reads the cards again", async () => {
-    const host = engineHost({ paired: true })
-    serve((c) => (c.method === "POST" && c.path.endsWith("/answer") ? { status: 409, problem: "stale_base" } : host(c)))
-    await open("aujourdhui")
-    fireEvent.click(await screen.findByRole("button", { name: "Approuver" }))
-    expect(await screen.findByText(/l’application a changé depuis la proposition ; la carte est retirée et rien n’a été activé/)).toBeTruthy()
-  })
-
-  it("says a lost answer's result is unknown, then shows the card's actual state read again by its id", async () => {
-    const host = engineHost({ paired: true })
-    let committed = false
-    serve((c) => {
-      if (c.method === "POST" && c.path === "/api/v1/cards/card-1/answer") { committed = true; throw new TypeError("network down") }
-      if (c.path === "/api/v1/cards/card-1") return { status: 200, body: { ...CARDS[0], state: committed ? "approved" : "pending", answer: "approve", surface: "web", answered_at: "2026-12-09T09:10:00Z" } }
-      return host(c)
-    })
-    await open("aujourdhui")
-    fireEvent.click(await screen.findByRole("button", { name: "Approuver" }))
-    expect(await screen.findByText(/réponse envoyée sans retour du serveur.*relue : approuvée \(approve, depuis le web\)/)).toBeTruthy()
-    expect(screen.queryByText(/non prise en compte/)).toBeNull()
-    expect(calls.some((c) => c.method === "GET" && c.path === "/api/v1/cards/card-1")).toBe(true)
-  })
-
-  for (const [what, reply] of [
-    ["a committed answer whose body arrives truncated", { status: 200, raw: '{"id":"card-1","state":"appro' }],
-    ["a gateway error that may hide a committed answer", { status: 502, raw: "<html>Bad Gateway</html>" }],
-    ["a gateway timeout", { status: 504, raw: "" }],
-  ] as const) {
-    it(`treats ${what} as unknown: reads the card again by its id and never posts again`, async () => {
-      const host = engineHost({ paired: true })
-      let committed = false
-      serve((c) => {
-        if (c.method === "POST" && c.path === "/api/v1/cards/card-1/answer") { committed = true; return { ...reply } }
-        if (c.path === "/api/v1/cards/card-1") return { status: 200, body: { ...CARDS[0], state: committed ? "approved" : "pending", answer: "approve", surface: "web", answered_at: "2026-12-09T09:10:00Z" } }
-        return host(c)
-      })
-      await open("aujourdhui")
-      fireEvent.click(await screen.findByRole("button", { name: "Approuver" }))
-      expect(await screen.findByText(/Résultat inconnu pour.*relue : approuvée \(approve, depuis le web\)/)).toBeTruthy()
-      expect(screen.queryByText(/non prise en compte/)).toBeNull()
-      expect(calls.filter((c) => c.method === "POST").length).toBe(1)
-    })
-  }
-
-  it("shows the card a 409 returns as it is now: who answered first, and how", async () => {
-    const host = engineHost({ paired: true })
-    serve((c) => (c.method === "POST" && c.path.endsWith("/answer")
-      ? { status: 409, problem: "card_not_pending", card: { ...CARDS[0], state: "refused", surface: "telegram", answered_at: "2026-12-09T09:10:00Z" } }
-      : host(c)))
-    await open("aujourdhui")
-    fireEvent.click(await screen.findByRole("button", { name: "Approuver" }))
-    expect(await screen.findByText(/elle a déjà reçu une réponse ou son échéance est passée.*refusée \(depuis Telegram\)/)).toBeTruthy()
-  })
-
-  it("reads only the pending cards for Today", async () => {
-    serve(engineHost({ paired: true }))
-    await open("aujourdhui")
-    await screen.findByRole("article", { name: "Carte à décider" })
-    const reads = calls.filter((c) => c.path.startsWith("/api/v1/cards?")).map((c) => c.path)
-    expect(reads.length).toBeGreaterThan(0)
-    expect(reads.every((p) => p.includes("state=pending"))).toBe(true)
-  })
-
-  it("offers no approval on a card the page has no words for", async () => {
-    const host = engineHost({ paired: true })
-    const bare = { ...CARDS[0], id: "b", change: undefined }
-    serve((c) => (c.path.startsWith("/api/v1/cards?") ? { status: 200, body: { items: [bare], watermark: 0 } } : host(c)))
-    await open("aujourdhui")
-    expect(await screen.findByText("Cette carte ne se règle pas encore depuis cette page.")).toBeTruthy()
-    expect(screen.queryByRole("button", { name: /^(Activer|Approuver)/ })).toBeNull()
   })
 
   it("signs this browser out with the CSRF header, then shows how to pair", async () => {

@@ -15,11 +15,11 @@ pub struct Approval {
     pub base: Option<i64>,
     /// The files of the new version; `None` when the extension is removed.
     pub files: Option<Files>,
-    /// The option he chose, one of the card's.
+    /// The answer he gave, one of the proposal's.
     pub option: String,
-    /// The digest of the trials' data the card was made of; other data is not what he approves.
+    /// The digest of the trials' data the proposal was made of; other data is not what he approves.
     pub trial: Option<String>,
-    /// What the card said of the data kept, by its digest; it must still be so.
+    /// What he read of the change to his data, by its digest; it must still be so.
     pub compared: Option<String>,
     /// The set-aside data the option may take back.
     pub aside: Option<String>,

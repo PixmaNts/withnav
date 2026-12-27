@@ -5,6 +5,7 @@ import { activatable, seenSteps, type EngineCard, type WorkflowDetail } from "./
 import { readDefinitions, parseDefinition } from "./definition"
 import { ProposedDefinition } from "./cards"
 import { EngineWorkflows } from "./workflows"
+import type { Offered } from "./definition"
 
 const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } })
 const settle = () => act(async () => { for (let i = 0; i < 8; i++) await new Promise((r) => setTimeout(r, 0)) })
@@ -14,8 +15,8 @@ const definition = (steps: unknown[], id = "veille") => ({
   lang: 1, kind: "workflow", id, persona: "budget", mode: "parallel", sensitivity: "private", inputs: [],
   subscribe: [{ event: "owner.note@1" }], limits: { allowance_s: 60 }, outputs: {}, steps,
 })
-const card = (body: object): EngineCard => ({
-  id: "card-seen", state: "pending", subject: { kind: "change", change_id: "change-seen" },
+const card = (body: object): EngineCard & Offered => ({
+  id: "card-seen", state: "pending", subject: { kind: "change" },
   request: { target: { kind: "workflow", id: "veille" }, base_hash: null, proposed_hash: "a".repeat(64), rights_delta: { added: [], removed: [] } },
   options: ["approve"], binding: "b".repeat(64), created_at: "2026-12-12T19:00:00Z", expires_at: "2099-12-12T20:00:00Z",
   change: { target_kind: "workflow", target_id: "veille", version: 1, proposed_hash: "a".repeat(64), rights_delta: { added: [], removed: [] },

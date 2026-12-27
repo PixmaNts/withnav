@@ -11,6 +11,8 @@ import { McpConnect, type McpPicked } from "./mcp-connect"
 import { MissionForm, refreshMissions } from "./missions"
 import { usePersonaIds } from "./persona-names"
 import { acceptedDefinition, ProposedDefinition, type Outcome } from "./cards"
+import { ProposedApp } from "../extensions/card"
+import { refreshExtensions } from "../extensions/client"
 
 /** Tells an open Personas editor that a persona's file changed, so it reads it again unless the owner has a draft. */
 export const DEFINITION_SAVED = "assistant:definition-saved"
@@ -59,11 +61,13 @@ export function Proposal({ id, away = false, pending, onAnswered }: { id: string
       await answerProposal(view.id, view.shown, choice, edited)
       if (choice !== "refuse" && view.kind === "persona") window.dispatchEvent(new CustomEvent(DEFINITION_SAVED, { detail: view.target }))
       if (view.kind === "scheduled_task") void refreshMissions()
+      if (view.kind === "app") void refreshExtensions()
       // The session names the owner's zone, which every time on the page is said in.
       if (view.target === "timezone") void probe()
       const activated = choice !== "refuse" && view.definition ? acceptedDefinition(view.definition) : null
       setDone(activated?.text ?? null)
-      onAnswered?.(activated ?? { text: `${view.summary} : ${choice === "refuse" ? "écartée" : "acceptée"}.`, bad: false })
+      const page = choice !== "refuse" && !view.app?.removal ? view.app?.id : undefined
+      onAnswered?.(activated ?? { text: `${view.summary} : ${choice === "refuse" ? "écartée" : "acceptée"}.`, bad: false, page })
     } catch (e) {
       const why = e instanceof EngineError ? e : null
       setNotice(why?.code === "proposal_changed" ? "Elle a changé depuis son affichage : la voici telle qu’elle est."
@@ -83,6 +87,7 @@ export function Proposal({ id, away = false, pending, onAnswered }: { id: string
       {view.definition && view.state === "open" && (
         <ProposedDefinition offered={{ id: view.id, change: view.definition }} busy={busy} blocked={!!view.blocked} answer={(choice) => void answer(choice)} />
       )}
+      {view.app && view.state === "open" && <ProposedApp app={view.app} />}
       <dl aria-label="Ce qui est proposé" className="m-0 grid grid-cols-[minmax(7rem,auto)_minmax(0,1fr)] gap-x-3 gap-y-1.5">
         {view.lines.map((l) => <div key={l.label} className="contents"><dt className="text-muted-foreground">{typo(l.label)}</dt><dd className="m-0 whitespace-pre-wrap [overflow-wrap:anywhere]">{l.value}</dd></div>)}
       </dl>

@@ -220,7 +220,6 @@ const PROPOSAL_TEST_CASES: &str = "/api/v1/proposals/{id}/test-cases";
 const APPS: &str = "/api/v1/apps";
 const APPS_BADGES: &str = "/api/v1/apps/badges";
 const APPS_SEEN: &str = "/api/v1/apps/seen";
-const CARD_EXTENSION: &str = "/api/v1/cards/{id}/extension";
 const EXTENSIONS: &str = "/api/v1/extensions";
 const EXTENSION: &str = "/api/v1/extensions/{id}";
 const EXTENSION_VIEW: &str = "/api/v1/extensions/{id}/view";
@@ -387,7 +386,6 @@ pub const ROUTES: &[Route] = &[
     route("PUT", APPS, Class::Owner),
     route("GET", APPS_BADGES, Class::Owner),
     route("POST", APPS_SEEN, Class::Owner),
-    route("GET", CARD_EXTENSION, Class::Owner),
     route("GET", EXTENSIONS, Class::Owner),
     route("GET", EXTENSION, Class::Owner),
     route("POST", EXTENSION_VIEW, Class::Owner),
@@ -896,7 +894,6 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("PUT", APPS) => put(apps::put),
         ("GET", APPS_BADGES) => get(apps::badges),
         ("POST", APPS_SEEN) => post(apps::seen),
-        ("GET", CARD_EXTENSION) => get(extensions::card),
         ("GET", EXTENSIONS) => get(extensions::list),
         ("GET", EXTENSION) => get(extensions::detail),
         ("POST", EXTENSION_VIEW) => post(extensions::view),

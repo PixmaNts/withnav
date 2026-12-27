@@ -205,6 +205,34 @@ impl Server {
         )
     }
 
+    /// The app's proposal that waits, as the page reads it.
+    async fn proposed(&self) -> Value {
+        let waiting = self.get("/api/v1/proposals").await;
+        let all = waiting["proposals"].as_array().unwrap();
+        let id = all.iter().find(|one| one["kind"] == "app");
+        let id = id.unwrap_or_else(|| panic!("{waiting}"))["id"]
+            .as_str()
+            .unwrap();
+        self.get(&format!("/api/v1/proposals/{id}")).await
+    }
+
+    async fn answer_app(&self, read: &Value, choice: &str) -> (u16, Value) {
+        let path = format!("/api/v1/proposals/{}/answer", read["id"].as_str().unwrap());
+        let answer = json!({"shown": read["shown"], "choice": choice});
+        self.post(&path, answer.to_string()).await
+    }
+
+    /// He reads the app's proposal that waits and accepts it, leaving what the trials read aside
+    /// when it offers that too.
+    async fn accept_app(&self) {
+        let read = self.proposed().await;
+        let choices = read["choices"].as_array().unwrap();
+        let plain = choices.iter().any(|one| one["id"] == "approve");
+        let choice = if plain { "approve" } else { "approve_tried" };
+        let (status, said) = self.answer_app(&read, choice).await;
+        assert_eq!(status, 204, "{said}");
+    }
+
     /// The owner accepts the workflow waiting on his page; the proposal as he read it. `said` is
     /// what the tool that proposed it answered.
     async fn accept_workflow(&self, said: &str) -> Value {
@@ -259,14 +287,7 @@ async fn data_set_aside_is_kept_by_a_backup_and_managed_over_http() {
         .await;
     let (status, _) = server.post("/api/v1/extensions/notes/removal", "").await;
     assert_eq!(status, 201);
-    let cards = server.get("/api/v1/cards?state=pending").await;
-    let card = &cards["items"][0];
-    let answer = json!({"option": "approve", "binding": card["binding"]});
-    let id = card["id"].as_str().unwrap();
-    let (status, _) = server
-        .post(&format!("/api/v1/cards/{id}/answer"), answer.to_string())
-        .await;
-    assert_eq!(status, 200);
+    server.accept_app().await;
     let target = home.root.path().join("backup");
     let backup = home.command().arg("backup").arg(&target).output().unwrap();
     assert!(backup.status.success(), "{}", text(&backup.stderr));
@@ -315,6 +336,51 @@ async fn data_set_aside_is_kept_by_a_backup_and_managed_over_http() {
     assert_eq!(all["items"], json!([]));
 }
 
+// Given a new version that empties the notes, proposed twice and read with one note
+// When the replaced proposal is answered, then the newest after a second note was written
+// Then neither installs anything; read again, it counts both notes and is accepted
+#[tokio::test(flavor = "multi_thread")]
+async fn an_app_proposal_is_accepted_only_as_it_is_now() {
+    let home = Home::new();
+    let server = home.serve();
+    let propose = || {
+        let done = tokio::task::block_in_place(|| home.ext("propose", &["--sentence", "Notes."]));
+        assert!(done.status.success(), "{}", text(&done.stderr));
+    };
+    propose();
+    server.accept_app().await;
+    server
+        .press("add", json!({"text": "Pain"}), "press-0001")
+        .await;
+    std::fs::write(
+        home.folder().join("schema.sql"),
+        format!("{SCHEMA}-- step 2\nDELETE FROM note;\n"),
+    )
+    .unwrap();
+    propose();
+    let replaced = server.proposed().await;
+    propose();
+    let (status, said) = server.answer_app(&replaced, "approve").await;
+    assert_eq!(status, 409, "{said}");
+    let read = server.proposed().await;
+    server
+        .press("add", json!({"text": "Sel"}), "press-0002")
+        .await;
+    let (status, said) = server.answer_app(&read, "approve").await;
+    assert_eq!((status, &said["code"]), (409, &json!("proposal_changed")));
+    assert_eq!(server.page().await["display"]["summary"], "2 notes.");
+    let read = server.proposed().await;
+    assert!(
+        read["app"]["evidence"]["data"]
+            .to_string()
+            .contains("2 lignes retirées"),
+        "{read}"
+    );
+    let (status, said) = server.answer_app(&read, "approve").await;
+    assert_eq!(status, 204, "{said}");
+    assert_eq!(server.page().await["display"]["summary"], "0 notes.");
+}
+
 // Given an extension written in a folder, then the same with a story it does not keep
 // When `bosco ext check` reads each, without any Bosco running
 // Then the first shows what its tests drew, and the second names the step that is wrong
@@ -351,16 +417,14 @@ async fn an_extension_lives_from_the_editor_to_a_restart() {
     let proposed = tokio::task::block_in_place(|| home.ext("propose", &["--sentence", sentence]));
     assert!(proposed.status.success(), "{}", text(&proposed.stderr));
     assert!(
-        text(&proposed.stdout).contains("the card card-"),
+        text(&proposed.stdout).contains("proposed: proposal-"),
         "{}",
         text(&proposed.stdout)
     );
 
-    let cards = server.get("/api/v1/cards?state=pending").await;
-    let card = &cards["items"][0];
-    assert_eq!(card["change"]["target_kind"], "extension");
-    let id = card["id"].as_str().unwrap();
-    let shown = server.get(&format!("/api/v1/cards/{id}/extension")).await;
+    let read = server.proposed().await;
+    assert_eq!(read["target"], "notes");
+    let shown = &read["app"];
     assert_eq!(shown["sentence"], sentence);
     assert_eq!(shown["evidence"]["tests"], json!(["Deux notes"]));
     assert_eq!(shown["evidence"]["shows"][0]["from"], "real");
@@ -388,15 +452,8 @@ async fn an_extension_lives_from_the_editor_to_a_restart() {
         .await;
     assert_eq!(status, 422, "nothing runs before the approval");
 
-    let answer = json!({"option": "approve", "binding": card["binding"]});
-    let (status, answered) = server
-        .post(&format!("/api/v1/cards/{id}/answer"), answer.to_string())
-        .await;
-    assert_eq!(
-        (status, &answered["state"]),
-        (200, &json!("approved")),
-        "{answered}"
-    );
+    let (status, answered) = server.answer_app(&read, "approve").await;
+    assert_eq!(status, 204, "{answered}");
     assert_eq!(server.page().await["display"]["summary"], "0 notes.");
     for _ in 0..2 {
         let (status, said) = server
@@ -551,9 +608,8 @@ async fn an_mcp_tool_is_used_as_it_was_approved() {
     write("extension.toml", reach("\"maison__etat\""));
     let proposed = propose();
     assert!(proposed.status.success(), "{}", text(&proposed.stderr));
-    let card = bosco.get("/api/v1/cards?state=pending").await["items"][0].clone();
-    let id = card["id"].as_str().unwrap();
-    let shown = bosco.get(&format!("/api/v1/cards/{id}/extension")).await;
+    let read = bosco.proposed().await;
+    let shown = &read["app"];
     // Nobody asked him about that tool: a draft of his editor is shown without it.
     assert_eq!(
         shown["evidence"]["withheld"],
@@ -565,11 +621,8 @@ async fn an_mcp_tool_is_used_as_it_was_approved() {
             .unwrap()
             .contains("vers le serveur maison")
     );
-    let answer = json!({"option": "approve", "binding": card["binding"]});
-    let (status, _) = bosco
-        .post(&format!("/api/v1/cards/{id}/answer"), answer.to_string())
-        .await;
-    assert_eq!(status, 200);
+    let (status, said) = bosco.answer_app(&read, "approve").await;
+    assert_eq!(status, 204, "{said}");
     assert_eq!(bosco.page().await["display"]["summary"], "allumée");
     drop(bosco);
 
@@ -774,16 +827,8 @@ impl Talk {
     /// The draft is proposed and the owner approves it.
     async fn approve(&mut self) {
         let args = json!({"id": "notes", "sentence": "Des notes."});
-        let said = self.call("extension_propose", args).await;
-        let cards = self.bosco.get("/api/v1/cards?state=pending").await;
-        let card = cards["items"][0].clone();
-        let id = card["id"].as_str().unwrap_or_else(|| panic!("{said}"));
-        let answer = json!({"option": "approve", "binding": card["binding"]});
-        let (status, answered) = self
-            .bosco
-            .post(&format!("/api/v1/cards/{id}/answer"), answer.to_string())
-            .await;
-        assert_eq!((status, &answered["state"]), (200, &json!("approved")));
+        self.call("extension_propose", args).await;
+        self.bosco.accept_app().await;
     }
 }
 
@@ -1235,14 +1280,7 @@ async fn the_bar_is_kept_by_the_host_and_counts_what_the_program_calls_new() {
     let server = home.serve();
     let proposed = home.ext("propose", &["--sentence", "Des notes."]);
     assert!(proposed.status.success(), "{}", text(&proposed.stderr));
-    let cards = server.get("/api/v1/cards").await;
-    let card = &cards["items"][0];
-    let answer = json!({"option": "approve", "binding": card["binding"]});
-    let id = card["id"].as_str().unwrap();
-    let (status, _) = server
-        .post(&format!("/api/v1/cards/{id}/answer"), answer.to_string())
-        .await;
-    assert_eq!(status, 200);
+    server.accept_app().await;
 
     let view = server.get("/api/v1/extensions").await["items"][0]["views"][0].clone();
     assert_eq!(
@@ -1334,14 +1372,7 @@ async fn the_bar_is_kept_by_the_host_and_counts_what_the_program_calls_new() {
 async fn approved(home: &Home, server: &Server) {
     let proposed = home.ext("propose", &["--sentence", "Des notes."]);
     assert!(proposed.status.success(), "{}", text(&proposed.stderr));
-    let cards = server.get("/api/v1/cards").await;
-    let card = &cards["items"][0];
-    let answer = json!({"option": "approve", "binding": card["binding"]});
-    let id = card["id"].as_str().unwrap();
-    let (status, _) = server
-        .post(&format!("/api/v1/cards/{id}/answer"), answer.to_string())
-        .await;
-    assert_eq!(status, 200);
+    server.accept_app().await;
 }
 
 /// The two documents of the bar are bounded, mean one thing, and never forget more than they must.

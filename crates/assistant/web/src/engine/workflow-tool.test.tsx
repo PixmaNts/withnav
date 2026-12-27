@@ -8,6 +8,7 @@ import { acceptedDefinition, ProposedDefinition } from "./cards"
 import { nodeRunStatus, WorkflowCanvas } from "./workflow-canvas"
 import { definitionSteps, layoutGraph, runTrace, type WorkflowGraph } from "./workflow-graph"
 import { EngineWorkflows } from "./workflows"
+import type { Offered } from "./definition"
 
 const jsonReply = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } })
 const settle = () => act(async () => { for (let i = 0; i < 8; i++) await new Promise((r) => setTimeout(r, 0)) })
@@ -36,10 +37,10 @@ const decideDefinition = (model: string | undefined, args: unknown = { text: "ev
   } } }],
 })
 const RIGHTS = ["mcp:fixture/lookup", "mcp:fixture/notify"]
-const cardWith = (added: string[], extra: { removed?: string[]; definition?: unknown } = {}): EngineCard => {
+const cardWith = (added: string[], extra: { removed?: string[]; definition?: unknown } = {}): EngineCard & Offered => {
   const delta = { added, removed: extra.removed ?? [] }
   return {
-    id: "card-mcp", state: "pending", subject: { kind: "change", change_id: "change-mcp" },
+    id: "card-mcp", state: "pending", subject: { kind: "change" },
     request: { target: { kind: "workflow", id: "fixture-note" }, base_hash: null, proposed_hash: "c".repeat(64), rights_delta: delta },
     options: ["approve"], binding: "d".repeat(64), created_at: "2026-12-12T19:00:00Z", expires_at: "2099-12-12T20:00:00Z",
     change: { target_kind: "workflow", target_id: "fixture-note", version: 1, proposed_hash: "c".repeat(64), rights_delta: delta,

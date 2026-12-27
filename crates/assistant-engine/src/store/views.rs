@@ -34,32 +34,8 @@ pub(crate) struct CardFilter {
 // runs a plain VACUUM (only incremental vacuum and VACUUM INTO a backup), the one operation that
 // may renumber row ids of a table keyed by text; a renumbering would reorder pages.
 const TASK_COLUMNS: &str = "rowid,id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,creator_id,parent_id,due_at,expires_at,source_label,revision,required_rights,evidence,data,result,waiting_for,block_reason,wake_reason,EXISTS(SELECT 1 FROM task_external_text x WHERE x.task_id=task.id),EXISTS(SELECT 1 FROM waiting_task_key WHERE task_id=task.id),lock_owner,EXISTS(SELECT 1 FROM task_auto_start a WHERE a.task_id=task.id),last_lock_generation,EXISTS(SELECT 1 FROM task_result_request r WHERE r.task_id=task.id)";
-const CARD_COLUMNS: &str = "card.rowid,card.id,card.state,card.change_id,card.run_id,card.node_id,card.iteration,card.request,card.options,card.binding,card.created_at,card.expires_at,card.answered_at,card.answer,card.surface,card.replaced_by,w.reason,d.target_kind,d.target_id,d.proposed_version,d.base_version,d.proposed_hash,v.content_hash,v.definition";
-/// A change card's change and the version it proposes, joined on that exact version.
-const CARD_FROM: &str = "card
-     LEFT JOIN card_withdrawal w ON w.card_id=card.id
-     LEFT JOIN definition_change d ON d.id=card.change_id
-     LEFT JOIN definition_version v ON v.target_kind=d.target_kind AND v.target_id=d.target_id
-          AND v.version=d.proposed_version";
-
-/// A change card's change as stored; the engine renders it ([`CardRecord`]).
-#[derive(Clone, Debug)]
-pub(crate) struct StoredChange {
-    pub(crate) target_kind: String,
-    pub(crate) target_id: String,
-    pub(crate) version: i64,
-    pub(crate) base_version: Option<i64>,
-    pub(crate) proposed_hash: String,
-    pub(crate) stored_hash: String,
-    pub(crate) definition: String,
-}
-
-/// A card as stored, with its change for a change card.
-#[derive(Clone, Debug)]
-pub(crate) struct CardRecord {
-    pub(crate) item: CardItem,
-    pub(crate) change: Option<StoredChange>,
-}
+const CARD_COLUMNS: &str = "card.rowid,card.id,card.state,card.run_id,card.node_id,card.iteration,card.request,card.options,card.binding,card.created_at,card.expires_at,card.answered_at,card.answer,card.surface,w.reason";
+const CARD_FROM: &str = "card LEFT JOIN card_withdrawal w ON w.card_id=card.id";
 
 /// Terminal tasks whose creation asked for their result on Telegram.
 const ASKED: &str = "state IN ('done','blocked','failure','cancelled')
@@ -166,7 +142,7 @@ impl Store {
         })
     }
 
-    pub(crate) fn card_page(&self, filter: CardFilter) -> Result<Page<CardRecord>, StoreError> {
+    pub(crate) fn card_page(&self, filter: CardFilter) -> Result<Page<CardItem>, StoreError> {
         self.read(move |tx| {
             let rows = tx
                 .prepare(&format!(
@@ -183,13 +159,13 @@ impl Store {
         })
     }
 
-    pub(crate) fn card_detail(&self, id: String) -> Result<Option<CardRecord>, StoreError> {
-        self.read(move |tx| card_record(tx, &id))
+    pub(crate) fn card_detail(&self, id: String) -> Result<Option<CardItem>, StoreError> {
+        self.read(move |tx| card_by_id(tx, &id))
     }
 }
 
 /// Card `id` as `tx` sees it: a writer reads the card it just wrote in the same transaction.
-pub(super) fn card_record(tx: &Transaction<'_>, id: &str) -> rusqlite::Result<Option<CardRecord>> {
+pub(super) fn card_by_id(tx: &Transaction<'_>, id: &str) -> rusqlite::Result<Option<CardItem>> {
     tx.query_row(
         &format!("SELECT {CARD_COLUMNS} FROM {CARD_FROM} WHERE card.id=?1"),
         [id],
@@ -390,50 +366,27 @@ fn structured_wait(value: &serde_json::Value) -> Option<BTreeMap<String, String>
         .collect()
 }
 
-fn card_item(row: &Row<'_>) -> rusqlite::Result<CardRecord> {
-    let change_id: Option<String> = row.get(3)?;
-    let subject = match change_id {
-        Some(change_id) => CardSubject::Change { change_id },
-        None => {
-            let iteration: i64 = row.get(6)?;
-            CardSubject::Step {
-                run_id: row.get(4)?,
-                node_id: row.get(5)?,
-                iteration: u64::try_from(iteration)
-                    .map_err(|_| invalid(6, "negative iteration"))?,
-            }
-        }
-    };
-    let change = match row.get::<_, Option<String>>(17)? {
-        Some(target_kind) => Some(StoredChange {
-            target_kind,
-            target_id: row.get(18)?,
-            version: row.get(19)?,
-            base_version: row.get(20)?,
-            proposed_hash: row.get(21)?,
-            stored_hash: row.get(22)?,
-            definition: row.get(23)?,
-        }),
-        None => None,
-    };
-    let item = CardItem {
+fn card_item(row: &Row<'_>) -> rusqlite::Result<CardItem> {
+    let iteration: i64 = row.get(5)?;
+    Ok(CardItem {
         id: row.get(1)?,
         state: row.get(2)?,
-        subject,
-        request: json(row, 7)?,
-        options: strings(row, 8)?,
-        binding: row.get(9)?,
-        created_at: instant(row, 10)?.ok_or_else(|| invalid(10, "missing creation"))?,
-        expires_at: instant(row, 11)?.ok_or_else(|| invalid(11, "missing deadline"))?,
-        answered_at: instant(row, 12)?,
-        answer: row.get(13)?,
-        surface: row.get(14)?,
-        replaced_by: row.get(15)?,
-        withdrawal: row.get(16)?,
-        change: None,
+        subject: CardSubject::Step {
+            run_id: row.get(3)?,
+            node_id: row.get(4)?,
+            iteration: u64::try_from(iteration).map_err(|_| invalid(5, "negative iteration"))?,
+        },
+        request: json(row, 6)?,
+        options: strings(row, 7)?,
+        binding: row.get(8)?,
+        created_at: instant(row, 9)?.ok_or_else(|| invalid(9, "missing creation"))?,
+        expires_at: instant(row, 10)?.ok_or_else(|| invalid(10, "missing deadline"))?,
+        answered_at: instant(row, 11)?,
+        answer: row.get(12)?,
+        surface: row.get(13)?,
+        withdrawal: row.get(14)?,
         display: None,
-    };
-    Ok(CardRecord { item, change })
+    })
 }
 
 #[cfg(test)]

@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { ExtensionRequest } from "./card"
+import { ProposedApp } from "./card"
+import { appOf } from "./client"
 import { HELLO_MS, OwnPage, PING_MS, SILENT_MS } from "./page"
-import type { EngineCard } from "../engine/api"
 
 const FROZE = /La dernière fois, cette page a été interrompue/
 
@@ -90,14 +90,11 @@ describe("a page of its own", () => {
   })
 })
 
-describe("the files of a card", () => {
+describe("the files of a proposed app", () => {
   const before = Array.from({ length: 40 }, (_, i) => `line ${i}`).join("\n")
-  const card = { id: "card-1", state: "pending", options: ["approve"], binding: "b", change: { sentence: "Une page.", proposed_hash: "abcdef0123", does: "Une page." } } as unknown as EngineCard
-
   it("gives each changed file whole beside its difference", async () => {
     vi.useRealTimers()
-    vi.stubGlobal("fetch", async () => new Response(JSON.stringify({ card_id: "card-1", id: "trip", title: "Voyage", version: 2, base_version: 1, sentence: "Une page.", abilities: [], added: [], dropped: [], evidence: {}, files: [{ name: "page.html", text: `${before}\nnew`, old: before }] }), { headers: { "content-type": "application/json" } }))
-    render(<ExtensionRequest card={card} sending={false} onAnswer={() => {}} />)
+    render(<ProposedApp app={appOf({ id: "trip", title: "Voyage", version: 2, base_version: 1, hash: "abcdef0123", sentence: "Une page.", files: [{ name: "page.html", text: `${before}\nnew`, old: before }] })!} />)
     fireEvent.click(await screen.findByText(/Le code/))
     expect(document.querySelector("pre")!.textContent).not.toMatch(/line 3(?!\d)/)
     const whole = screen.getByText("Voir le fichier entier").closest("details")!

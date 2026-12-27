@@ -8,13 +8,14 @@ import { ProposedDefinition } from "./cards"
 import { WorkflowCanvas } from "./workflow-canvas"
 import { definitionSteps, layoutGraph, runTrace, type WorkflowGraph } from "./workflow-graph"
 import { EngineWorkflows } from "./workflows"
+import type { Offered } from "./definition"
 
 const jsonReply = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } })
 const settle = () => act(async () => { for (let i = 0; i < 8; i++) await new Promise((r) => setTimeout(r, 0)) })
 
 const transform = { id: "shape", transform: { program: "invoice = source['invoice']\n{'total_cents': invoice['amount_cents'], 'label': invoice['supplier']}", arguments: { source: "event.payload" }, result: { total_cents: { type: "integer" }, label: { type: "string" } } } }
 const definition = { lang: 1, kind: "workflow", id: "invoice-shape", mode: "parallel", sensitivity: "private", inputs: [], subscribe: [], limits: { allowance_s: 60 }, outputs: {}, steps: [{ id: "check", if: "True", then: [transform], else: [{ id: "loop", loop: { over: "items", as: "item", max: 1, do: [transform] } }] }] }
-const card = (body = definition): EngineCard => ({ id: "card", state: "pending", subject: { kind: "change" }, request: {}, options: ["approve"], binding: "a".repeat(64), created_at: "", expires_at: "2099-01-01T00:00:00Z", change: { target_kind: "workflow", target_id: "invoice-shape", version: 1, proposed_hash: "b".repeat(64), rights_delta: { added: [], removed: [] }, affected_readers: [], sentence: "Transforme une facture", definition: JSON.stringify(body) } })
+const card = (body = definition): EngineCard & Offered => ({ id: "card", state: "pending", subject: { kind: "change" }, request: {}, options: ["approve"], binding: "a".repeat(64), created_at: "", expires_at: "2099-01-01T00:00:00Z", change: { target_kind: "workflow", target_id: "invoice-shape", version: 1, proposed_hash: "b".repeat(64), rights_delta: { added: [], removed: [] }, affected_readers: [], sentence: "Transforme une facture", definition: JSON.stringify(body) } })
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); window.location.hash = "" })
 

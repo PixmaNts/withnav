@@ -1,12 +1,11 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import type { EngineCard } from "../engine/api"
-import { CardView, answerAndDescribe } from "../engine/cards"
 import { useOwnPages } from "../engine/pages"
+import { Proposal } from "../engine/proposal"
 import { EngineToday } from "../engine/today"
-import { forgetExtensions, refreshExtensions } from "./client"
-import { ExtensionRequest } from "./card"
+import { appOf, forgetExtensions, refreshExtensions } from "./client"
+import { ProposedApp } from "./card"
 import { ExtensionScreen, pageOf } from "./screen"
 import { TodayViews, ViewBox, pageHref } from "./view"
 
@@ -277,41 +276,37 @@ describe("Aujourd’hui", () => {
   })
 
   it("does not say that nothing waits above a card that may ask something", async () => {
-    await act(async () => { render(<EngineToday data={{ tasks: [], cards: [], at: new Date() }} reread={() => {}} onSignedOut={() => {}} />) })
+    await act(async () => { render(<EngineToday data={{ tasks: [], at: new Date() }} reread={() => {}} onSignedOut={() => {}} />) })
     expect(await screen.findByRole("heading", { level: 1, name: "Aucune décision ne vous attend." })).toBeTruthy()
     expect(screen.getByRole("region", { name: "Budget" })).toBeTruthy()
   })
 })
 
-const card = (more: object = {}): EngineCard => ({
-  id: "card-1", state: "pending", subject: { kind: "change", change_id: "c" }, request: {}, options: ["approve_tried", "approve"], binding: "b".repeat(64),
-  created_at: "2026-12-23T06:00:00Z", expires_at: "2099-12-30T06:00:00Z",
-  change: { target_kind: "extension", target_id: "budget", version: 2, base_version: 1, proposed_hash: "a".repeat(64), sentence: "", does: "Range les restaurants à part.", starts: "", definition: "{}", affected_readers: null },
-  ...more,
-} as unknown as EngineCard)
 const DETAIL = {
-  card_id: "card-1", id: "budget", title: "Budget", version: 2, base_version: 1, sentence: "Range les restaurants à part.",
+  id: "budget", title: "Budget", version: 2, base_version: 1, hash: "a".repeat(64), sentence: "Range les restaurants à part.",
   abilities: [{ about: "risk", text: "Elle reçoit vos fichiers et peut aussi joindre l’extérieur.", warn: true }, { about: "web", text: "Lit taux.example." }],
   added: ["lire taux.example"], dropped: [],
   evidence: { shows: [{ label: "Au début", view: "page", from: "empty", display: { ...PAGE, title: "Vide" } }, { label: "Vrai", view: "page", from: "real", display: PAGE }], tests: ["Deux relevés"], tried: true },
   files: [{ name: "main.py", text: "a\nc\n", old: "a\nb\n" }],
 }
 
-describe("the card of an extension", () => {
+const show = (app: object = DETAIL) => render(<ProposedApp app={appOf(app)!} />)
+
+describe("a proposed app", () => {
   it("says what came of running its rendez-vous once", async () => {
-    answers["/api/v1/cards/card-1/extension"] = () => ({ body: { ...DETAIL, evidence: { ...DETAIL.evidence, rehearsals: ["« Veille du matin » : 1 essai, 1 appel au modèle. Dernier essai : le modèle a répondu et le résultat a été publié dans les données d’essai."] } } })
-    render(<CardView card={card()} onAnswer={async () => {}} />)
+    show({ ...DETAIL, evidence: { ...DETAIL.evidence, rehearsals: ["« Veille du matin » : 1 essai, 1 appel au modèle. Dernier essai : le modèle a répondu et le résultat a été publié dans les données d’essai."] } })
     expect((await screen.findByRole("heading", { name: "L’essai des rendez-vous" })).parentElement!.textContent).toContain("1 essai, 1 appel au modèle")
   })
 
-  it("shows what he will see, what it may do, then each way to approve", async () => {
-    answers["/api/v1/cards/card-1/extension"] = () => ({ body: DETAIL })
-    const chosen: string[] = []
-    render(<CardView card={card()} onAnswer={async (_, choice) => { chosen.push(choice) }} />)
-    expect(screen.queryByRole("button", { name: /Approuver/ })).toBeNull()
+  it("shows what he will see and what it may do, then answers the version shown with his choice", async () => {
+    const view = { id: "p1", kind: "app", target: "budget", state: "open", summary: "Extension « Budget », version 2", persona: null, conversation: null, lines: [], text: null, warnings: [], link: null, edit: null, blocked: null, shown: "v1",
+      choices: [{ id: "approve_tried", label: "Approuver, avec les données déjà lues" }, { id: "approve", label: "Approuver, sans les données déjà lues" }], app: DETAIL }
+    answers["/api/v1/proposals/p1"] = () => ({ body: view })
+    answers["/api/v1/proposals/p1/answer"] = () => ({ status: 204 })
+    await act(async () => { render(<Proposal id="p1" />) })
     fireEvent.click(await screen.findByRole("button", { name: "Approuver, avec les données déjà lues" }))
-    expect(chosen).toEqual(["approve_tried"])
-    const read = document.body.textContent!
+    await waitFor(() => expect(sent.find((s) => s.path.endsWith("/answer"))?.body).toEqual({ shown: "v1", choice: "approve_tried" }))
+    const read = document.body.textContent!.replace(/\u00a0/g, " ")
     expect(read).toContain("Range les restaurants à part.")
     expect(read).toContain("Ce changement lui permet en plus de : lire taux.example.")
     expect(read).toContain("Elle reçoit vos fichiers")
@@ -325,8 +320,7 @@ describe("the card of an extension", () => {
   it("lets him choose among many examples in one line, each under its own name", async () => {
     const empty = (view: string, title: string) => ({ label: "Au début, sans données", view, from: "empty", display: { title, summary: "Rien.", blocks: [] } })
     const evidence = { ...DETAIL.evidence, made_up: true, shows: [DETAIL.evidence.shows[1], { label: "Deux relevés qui se chevauchent, un paiement remplacé", view: "page", from: "test", display: { title: "Essai", summary: "s", blocks: [] } }, empty("page", "Budget"), empty("today", "Relevés du mois")] }
-    answers["/api/v1/cards/card-1/extension"] = () => ({ body: { ...DETAIL, evidence } })
-    render(<CardView card={card()} onAnswer={async () => {}} />)
+    show({ ...DETAIL, evidence })
     const choice = await screen.findByRole<HTMLSelectElement>("combobox", { name: "Exemples" })
     expect([...choice.options].map((o) => o.textContent)).toEqual(["Votre page", "Deux relevés qui se chevauchent, un paiement remplacé", "Au début, sans données : Budget", "Au début, sans données : Relevés du mois"])
     // Bosco knows that the model typed it, not that it is false: here it had copied a statement (2026-12-23).
@@ -338,8 +332,7 @@ describe("the card of an extension", () => {
   it("says first that his data could leave, and what was not joined with it", async () => {
     const list = (image: string) => ({ title: "Cuisine", summary: "s", blocks: [{ type: "list", items: [{ title: "Four", image }] }] })
     const evidence = { ...DETAIL.evidence, withheld: ["neuf.example"], shows: [{ label: "Vrai", view: "page", from: "real", display: list("media:withheld") }] }
-    answers["/api/v1/cards/card-1/extension"] = () => ({ body: { ...DETAIL, evidence } })
-    render(<CardView card={card()} onAnswer={async () => {}} />)
+    show({ ...DETAIL, evidence })
     await screen.findByRole("heading", { name: "Cuisine" })
     const read = document.body.textContent!
     expect(read.indexOf("Elle reçoit vos fichiers")).toBeLessThan(read.indexOf("Ce que vous verrez"))
@@ -353,8 +346,7 @@ describe("the card of an extension", () => {
   it("names what was not joined even when there is only an example", async () => {
     const example = { label: "Exemple", view: "page", from: "test", display: { title: "Cuisine", summary: "s", blocks: [] } }
     const evidence = { ...DETAIL.evidence, withheld: ["neuf.example"], shows: [example] }
-    answers["/api/v1/cards/card-1/extension"] = () => ({ body: { ...DETAIL, evidence } })
-    render(<CardView card={card()} onAnswer={async () => {}} />)
+    show({ ...DETAIL, evidence })
     await screen.findByText(/sans joindre neuf\.example/)
     expect(screen.getByText(/Exemple sur des données inventées/)).toBeTruthy()
   })
@@ -362,10 +354,8 @@ describe("the card of an extension", () => {
   it("says what a new version does to his data before what he will see, with the rows that go", async () => {
     const data = { title: "Ce que cette version change dans vos données", digest: "d", changes: [
       { text: "« operation » : 1 ligne retirée.", warn: true, rows: ["id : 7 · label : PRLV\u202e Routex · cents : -5000"] }, { text: "« operation » : 1 ligne ajoutée." }] }
-    answers["/api/v1/cards/card-1/extension"] = () => ({ body: { ...DETAIL, evidence: { ...DETAIL.evidence, data } } })
-    render(<CardView card={card({ options: ["approve"] })} onAnswer={async () => {}} />)
-    await screen.findByRole("button", { name: "Approuver" })
-    const read = document.body.textContent!.replace(/\u00a0/g, " ")
+    show({ ...DETAIL, evidence: { ...DETAIL.evidence, data } })
+        const read = document.body.textContent!.replace(/\u00a0/g, " ")
     const order = ["Elle reçoit vos fichiers", data.title, "1 ligne retirée", "label : PRLV⟨U+202E⟩ Routex · cents : -5000", "1 ligne ajoutée", "Ce que vous verrez"].map((part) => read.indexOf(part))
     expect(order).toEqual([...order].sort((a, b) => a - b))
     expect(order[0]).toBeGreaterThan(-1)
@@ -374,33 +364,15 @@ describe("the card of an extension", () => {
 
   it("counts the rows a program brings, and never says that he starts without any data", async () => {
     const data = { title: "Des lignes viennent du programme lui-même", changes: [{ text: "« rayon » : 12 lignes, écrites par le programme et non lues chez vous." }] }
-    answers["/api/v1/cards/card-1/extension"] = () => ({ body: { ...DETAIL, base_version: undefined, evidence: { ...DETAIL.evidence, data, shows: [DETAIL.evidence.shows[0]] } } })
-    render(<CardView card={card()} onAnswer={async () => {}} />)
-    expect(await screen.findByRole("button", { name: "Approuver, sans les données déjà lues" })).toBeTruthy()
-    const read = document.body.textContent!.replace(/\u00a0/g, " ")
+    show({ ...DETAIL, base_version: undefined, evidence: { ...DETAIL.evidence, data, shows: [DETAIL.evidence.shows[0]] } })
+        const read = document.body.textContent!.replace(/\u00a0/g, " ")
     expect(read).toContain("« rayon » : 12 lignes, écrites par le programme")
     expect(read).not.toMatch(/sans aucune donnée|avant toute donnée/)
   })
 
-  it("offers nothing but a refusal when it could not be read", async () => {
-    render(<CardView card={card()} onAnswer={async () => {}} />)
-    expect(await screen.findByText("Ce que la carte propose n’a pas pu être lu")).toBeTruthy()
-    expect(screen.getAllByRole("button").map((b) => b.textContent)).toEqual(["Refuser"])
-  })
-
   it("asks about the data when it takes the extension away", async () => {
-    answers["/api/v1/cards/card-1/extension"] = () => ({ body: { ...DETAIL, removal: true, files: [], evidence: { data: { title: "Ce que deviennent ses données", changes: [{ text: "Gardées de côté, elles vont dans le dossier /srv/extensions-removed.", warn: true }] } } } })
-    render(<CardView card={card({ options: ["approve", "approve_erase"] })} onAnswer={async () => {}} />)
-    expect(await screen.findByRole("button", { name: "Retirer, garder ses données de côté" })).toBeTruthy()
-    expect(screen.getByRole("button", { name: "Retirer et effacer ses données" })).toBeTruthy()
+    show({ ...DETAIL, removal: true, files: [], evidence: { data: { title: "Ce que deviennent ses données", changes: [{ text: "Gardées de côté, elles vont dans le dossier /srv/extensions-removed.", warn: true }] } } })
     expect(document.body.textContent).toContain("/srv/extensions-removed")
-  })
-
-  it("says why the owner’s data could not follow, in the server’s own words", async () => {
-    answers["/api/v1/cards/card-1/answer"] = () => ({ status: 409, body: { code: "change_rejected", errors: [{ code: "extension_data", message: "Vos données ne peuvent pas prendre cette forme, rien n’a changé." }] } })
-    const outcome = await answerAndDescribe(card(), "approve", () => {})
-    expect(outcome).toMatchObject({ bad: true })
-    expect(outcome!.text).toContain("rien n’a changé.")
   })
 })
 
@@ -446,7 +418,7 @@ describe("the data set aside", () => {
     const sent: string[] = []
     answers["/api/v1/extensions-aside"] = () => ({ body: { items } })
     answers[`/api/v1/extensions-aside/${ASIDE.folder}/erase`] = () => { sent.push("erase"); items = []; return { status: 204 } }
-    answers[`/api/v1/extensions-aside/${ASIDE.folder}/restore`] = () => { sent.push("restore"); return { status: 201, body: { card_id: "card-9" } } }
+    answers[`/api/v1/extensions-aside/${ASIDE.folder}/restore`] = () => { sent.push("restore"); return { status: 201, body: { proposal: "p-9" } } }
     await admin()
     expect(await screen.findByRole("link", { name: "Tout, en SQLite" })).toHaveProperty("href", expect.stringContaining(`/extensions-aside/${ASIDE.folder}/export`))
     expect(screen.getByRole("link", { name: "line, en CSV (2 lignes)" })).toBeTruthy()
@@ -546,7 +518,7 @@ describe("a button that acts outside", () => {
 
   it("is listed on Aujourd’hui, read there whole and answered", async () => {
     answers["/api/v1/questions/app%3Aq1"] = () => ({ body: { sent: "Bosco : la demande a été reçue." } })
-    await act(async () => { render(<EngineToday data={{ tasks: [], cards: [], questions: [{ ...WAITING, detail: { ...ASK, changed: false } }], at: new Date() }} reread={() => {}} onSignedOut={() => {}} />) })
+    await act(async () => { render(<EngineToday data={{ tasks: [], questions: [{ ...WAITING, detail: { ...ASK, changed: false } }], at: new Date() }} reread={() => {}} onSignedOut={() => {}} />) })
     expect(screen.getByRole("heading", { level: 1, name: "1 chose vous attend." })).toBeTruthy()
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Voir la demande" })) })
     const dialog = await popup("[data-section=question-box]")
@@ -557,7 +529,7 @@ describe("a button that acts outside", () => {
 
   it("says why a send that waits can no longer leave, and only takes it off", async () => {
     answers["/api/v1/questions/app%3Aq1"] = () => ({ body: { said: "Rien n’est parti." } })
-    await act(async () => { render(<EngineToday data={{ tasks: [], cards: [], questions: [{ ...WAITING, detail: { ...ASK, changed: false, over: "Bosco n’a plus le fichier : déposez-le de nouveau." } }], at: new Date() }} reread={() => {}} onSignedOut={() => {}} />) })
+    await act(async () => { render(<EngineToday data={{ tasks: [], questions: [{ ...WAITING, detail: { ...ASK, changed: false, over: "Bosco n’a plus le fichier : déposez-le de nouveau." } }], at: new Date() }} reread={() => {}} onSignedOut={() => {}} />) })
     expect(screen.getByText(/déposez-le de nouveau/)).toBeTruthy()
     expect(screen.queryByRole("button", { name: "Voir la demande" })).toBeNull()
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Retirer" })) })

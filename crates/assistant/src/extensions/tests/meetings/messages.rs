@@ -407,8 +407,8 @@ async fn a_message_does_not_leave_once_its_right_to_write_is_gone() {
             }
             _ => {
                 let id = rdv.home.extensions.propose_removal("garden").await.unwrap();
-                let card = rdv.home.engine.card(&id).unwrap().unwrap();
-                rdv.home.answer(&card, APPROVE).await;
+                let card = rdv.home.card(&id).await;
+                rdv.home.answer(&card, APPROVE).await.unwrap();
                 rdv.home
                     .approve(writes(&rdv.feed.origin, "v2", "Humeur"))
                     .await;

@@ -1,11 +1,11 @@
 // @vitest-environment jsdom
 import { act, cleanup, render, screen, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { listPendingCards } from "./api"
+import { getProposal } from "./api"
 import { ProposedDefinition } from "./cards"
 import { EngineToday } from "./today"
 
-/** The services that do not answer (GET /api/v1/outages) on Aujourd'hui, and what a change card says it affects. */
+/** The services that do not answer (GET /api/v1/outages) on Aujourd'hui, and what a proposed version says it affects. */
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } })
 let answer: () => Response
 
@@ -15,7 +15,7 @@ beforeEach(() => {
 })
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
-const today = (at: Date) => <EngineToday data={{ tasks: [], cards: [], at }} reread={() => {}} onSignedOut={() => {}} />
+const today = (at: Date) => <EngineToday data={{ tasks: [], at }} reread={() => {}} onSignedOut={() => {}} />
 const settle = () => act(async () => { for (let i = 0; i < 6; i++) await new Promise((r) => setTimeout(r, 0)) })
 const OUTAGES = {
   workflows: [{ workflow_id: "tri", step: "lire", since: "2026-12-22T13:05:00Z" }],
@@ -62,14 +62,12 @@ describe("Aujourd’hui, services that do not answer", () => {
 
 describe("a proposed version's other workflows", () => {
   const read = async (affected: object) => {
-    vi.stubGlobal("fetch", vi.fn(async () => json({ watermark: 0, items: [{
-      id: "card", state: "pending", subject: { kind: "change", change_id: "c" }, request: {}, options: ["approve"],
-      binding: "a".repeat(64), created_at: "2026-12-23T08:00:00Z", expires_at: "2099-12-23T09:00:00Z",
-      change: { target_kind: "workflow", target_id: "total", version: 2, proposed_hash: "b".repeat(64),
+    vi.stubGlobal("fetch", vi.fn(async () => json({ id: "proposal",
+      definition: { target_kind: "workflow", target_id: "total", version: 2, proposed_hash: "b".repeat(64),
         rights_delta: { added: [], removed: [] }, sentence: "Un total.", definition: "{}", ...affected },
-    }] })))
-    const [card] = await listPendingCards()
-    render(<ProposedDefinition offered={card} />)
+    })))
+    const read = (await getProposal("proposal"))!
+    render(<ProposedDefinition offered={{ id: read.id, change: read.definition }} />)
     return screen.getByText(/^Autres workflows affectés/).textContent
   }
 

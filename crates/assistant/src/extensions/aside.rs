@@ -59,7 +59,7 @@ fn size(at: &Path) -> u64 {
 
 impl Extensions {
     /// The folder `folder` names and its extension's id.
-    fn set_aside(&self, folder: &str) -> Result<(PathBuf, String), String> {
+    pub(super) fn set_aside(&self, folder: &str) -> Result<(PathBuf, String), String> {
         let gone = "Ces données ne sont plus gardées de côté.";
         let id = id_of(folder).ok_or(gone)?;
         let at = self.aside().join(folder);
@@ -130,7 +130,7 @@ impl Extensions {
         let mut approved: Vec<i64> = versions
             .map_err(|error| error.to_string())?
             .iter()
-            .filter(|version| version.state == "approved")
+            .filter(|version| version.state == "accepted")
             .filter_map(|version| i64::try_from(version.version).ok())
             .collect();
         approved.sort_unstable();
@@ -268,8 +268,8 @@ impl Extensions {
             }))
     }
 
-    /// Puts a card before the owner that installs the app of `folder` again, with that data as
-    /// one of his two choices; the card's id.
+    /// Proposes to install the app of `folder` again, with that data as one of his two choices;
+    /// the proposal's id.
     pub async fn propose_restore(self: &Arc<Self>, folder: &str) -> Result<String, String> {
         let (_, id) = self.set_aside(folder)?;
         if self.approved(&id)? {

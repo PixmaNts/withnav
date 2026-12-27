@@ -28,8 +28,8 @@ pub fn check_folder(dirs: &AssistantDirs, folder: &Path) -> Result<Vec<String>, 
     Ok(shows.collect())
 }
 
-/// Hands the extension in `folder` to the Bosco that serves this home, and waits for its card.
-/// `None` when no Bosco answered in time: the card comes at its next start.
+/// Hands the extension in `folder` to the Bosco that serves this home, and waits for its proposal.
+/// `None` when no Bosco answered in time: the proposal comes at its next start.
 pub fn propose_folder(
     dirs: &AssistantDirs,
     folder: &Path,
@@ -48,8 +48,8 @@ pub fn propose_folder(
     let until = std::time::Instant::now() + patience;
     while std::time::Instant::now() < until {
         if let Some(answer) = drafts::take_answer(&asked) {
-            return match (answer.card_id, answer.error) {
-                (Some(card), _) => Ok(Some(card)),
+            return match (answer.proposal, answer.error) {
+                (Some(proposal), _) => Ok(Some(proposal)),
                 (None, why) => Err(one(why.unwrap_or_default())),
             };
         }

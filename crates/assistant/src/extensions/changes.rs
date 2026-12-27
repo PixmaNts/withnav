@@ -1,5 +1,5 @@
 //! What a change does to the data the owner has, read by comparing two files: the one before and
-//! the one made ready. A new version deleted a stored operation while its card said that the data
+//! the one made ready. A new version deleted a stored operation while its proposal said that the data
 //! stayed (trial of 2026-12-23): the sentences come from the rows, never from what a program says.
 
 use std::collections::HashMap;
@@ -14,7 +14,7 @@ use super::data::{Data, Table};
 
 /// The rows of a table shown under a sentence that counts them all.
 const SAMPLE: usize = 5;
-/// The characters of one value, and of one row, on a card.
+/// The characters of one value, and of one row, on a proposal.
 const VALUE: usize = 80;
 const ROW: usize = 400;
 
@@ -23,7 +23,7 @@ struct Found {
     /// What goes is said first, then what changes, then what comes.
     rank: u8,
     change: DataChange,
-    /// All it is about, for the digest: a card shows some of the rows, and answers for all.
+    /// All it is about, for the digest: a proposal shows some of the rows, and answers for all.
     whole: Vec<String>,
     /// It says a number of his rows or values.
     counted: bool,
@@ -67,7 +67,7 @@ fn shown(cell: &Cell, zone: &dyn Zone) -> String {
     one_line(&text, VALUE)
 }
 
-/// A value or a name on one line, so that it never looks like another sentence of the card.
+/// A value or a name on one line, so that it never looks like another sentence of the proposal.
 fn one_line(text: &str, most: usize) -> String {
     let words: Vec<&str> = text.split_whitespace().collect();
     shorter(&words.join(" "), most)
@@ -90,7 +90,7 @@ struct Pair<'a> {
 }
 
 impl Pair<'_> {
-    /// `row` as the card shows it, what changes first when `to` is what it becomes.
+    /// `row` as the proposal shows it, what changes first when `to` is what it becomes.
     fn row(&self, row: &[Cell], to: Option<&[Cell]>) -> String {
         let becomes = |at: usize| {
             let (_, after) = self.common.iter().find(|(before, _)| *before == at)?;
@@ -335,7 +335,7 @@ impl Compared {
         self.0.is_empty()
     }
 
-    /// What the card of a new version says.
+    /// What the proposal of a new version says.
     pub(super) fn of_a_change(self) -> DataEffect {
         let kept = "Une copie de vos données d’avant ce changement est gardée.";
         let mut said = Vec::new();
@@ -349,7 +349,7 @@ impl Compared {
         )
     }
 
-    /// What the card of a return says, to the copy of the day `copied`.
+    /// What the proposal of a return says, to the copy of the day `copied`.
     pub(super) fn of_a_return(self, copied: &str, zone: &dyn Zone) -> DataEffect {
         let mut first = comes(format!(
             "Cette version ne connaît pas la forme actuelle des données : elles reviennent à leur copie du {}. Les données d’aujourd’hui sont mises de côté, pas effacées.",
@@ -377,7 +377,7 @@ impl Compared {
             whole.sort();
             digest.update(format!("{:?} {whole:?}\n", found.change.text));
         }
-        // None of these: whatever he adds meanwhile, the card stays true.
+        // None of these: whatever he adds meanwhile, the proposal stays true.
         let holds = all.iter().any(|found| held(&found));
         DataEffect {
             title: title.to_owned(),
@@ -387,7 +387,7 @@ impl Compared {
     }
 }
 
-/// What the card of a first version says of the rows its own schema brings: they were read nowhere.
+/// What the proposal of a first version says of the rows its own schema brings: they were read nowhere.
 pub(super) fn seeds(tables: &[(String, i64)]) -> Option<DataEffect> {
     let changes: Vec<DataChange> = tables
         .iter()
@@ -415,7 +415,7 @@ pub(super) fn seeds(tables: &[(String, i64)]) -> Option<DataEffect> {
     })
 }
 
-/// What the card of a removal says: `aside` is where data kept aside goes.
+/// What the proposal of a removal says: `aside` is where data kept aside goes.
 pub(super) fn removal(aside: &Path) -> DataEffect {
     let change = |text: String, warn| DataChange {
         text,

@@ -1,5 +1,5 @@
 //! What the Coordinator does with extensions: see what there is, look at a real answer, write,
-//! try, propose, and use the ones in service. Only the owner's card puts a version in service.
+//! try, propose, and use the ones in service. Only the owner's answer puts a version in service.
 
 use std::collections::BTreeMap;
 use std::future::Future;
@@ -8,8 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use assistant_core::extension::{self as rules, Tools as Pins, valid_id};
-use assistant_engine::cards::APPROVE;
-use assistant_engine::extensions::{APPROVE_ERASE, NewExtension};
+use assistant_engine::extensions::{APPROVE, APPROVE_ERASE, NewExtension};
 use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
 use withnav_harness::agent::actor::AgentActor;
@@ -44,7 +43,7 @@ pub(crate) const TOOLS: [&str; 8] = [SOURCES, LOOK, READ, WRITE, TRY, PROPOSE, U
 pub const OWNER_ASKED: [&str; 1] = [ALLOW];
 
 /// Lets Bosco look outside, write, try and propose the drafts of extensions and use the ones in
-/// service without a question at each call (ten questions hid the one card that decides, trial of
+/// service without a question at each call (ten questions hid the one decision that counts, trial of
 /// 2026-12-23). These run programs or read outside, unlike the tools that ask nothing
 /// ([`Approval::Unasked`]): each is an ordinary permission rule, seen and withdrawn in
 /// Administration › Droits, under a written `deny`; one the owner withdrew is not written again.
@@ -161,7 +160,7 @@ impl Tool for ExtensionTool {
                 json!(["id", "call"]),
             ),
             PROPOSE => (
-                "Put the draft on a card for the owner to approve: Bosco checks it again, draws its views, and writes itself what it may do. It is in service only once he approves the card, never on a yes in the conversation. With `back_to`, the card asks to return to that earlier version. With `remove`, it asks to take the whole extension away. Set-aside data (`set_aside`) is taken back only as a removed app is installed again: the card of its draft or of `back_to` then lets him choose to take it back or start from zero. Only the owner erases it, in Administration.",
+                "Propose the draft to the owner: Bosco checks it again, draws its views, and writes itself what it may do. It is in service only once he accepts the proposal, never on a yes in the conversation. With `back_to`, the proposal returns to that earlier version. With `remove`, it takes the whole extension away. Set-aside data (`set_aside`) is taken back only as a removed app is installed again: the proposal of its draft or of `back_to` then lets him choose to take it back or start from zero. Only the owner erases it, in Administration.",
                 json!({
                     "id": id,
                     "sentence": {"type": "string", "description": "In French, one sentence: what it does for him, or what this version changes."},
@@ -221,6 +220,10 @@ impl Tool for ExtensionTool {
                 () = cancel.cancelled() => return Err(ToolError::Canceled),
             };
             Ok(match said {
+                Ok(said) if self.name == PROPOSE => {
+                    let answer: Value = serde_json::from_str(&said).unwrap_or_default();
+                    ToolResult::ok(said).with_metadata(json!({"proposal": answer["proposal"]}))
+                }
                 Ok(said) => ToolResult::ok(said),
                 Err(why) => ToolResult::error("refused", why),
             })
@@ -283,7 +286,7 @@ fn given_args(args: &Value) -> Map<String, Value> {
 /// What a trial could not reach, and what to do then.
 fn not_reached(withheld: &[String]) -> String {
     format!(
-        "\nNOT REACHED: {}. He has not allowed it: ask him with extension_allow, then try again. Without his yes, propose as it is: the card says what was not reached.",
+        "\nNOT REACHED: {}. He has not allowed it: ask him with extension_allow, then try again. Without his yes, propose as it is: the proposal says what was not reached.",
         withheld.join(" | ")
     )
 }
@@ -350,7 +353,7 @@ impl ExtensionTool {
             .into_iter()
             .map(|item| {
                 let titles: Vec<String> = item.views.iter().map(|view| view.title.clone()).collect();
-                json!({"id": item.id, "title": item.title, "state": item.state, "version": item.version, "shows": titles, "suspended_because": item.reason, "proposal_waits": item.card_id.is_some()})
+                json!({"id": item.id, "title": item.title, "state": item.state, "version": item.version, "shows": titles, "suspended_because": item.reason, "proposal_waits": item.proposal.is_some()})
             })
             .collect();
         let aside = extensions.aside_list()?;
@@ -360,7 +363,7 @@ impl ExtensionTool {
         Ok(json!({
             "set_aside": aside,
             "now": extensions.now(),
-            "web": "Any public address; name its origin in the manifest, the owner approves it on the card. Look at it first with extension_look. A trial reaches it only if the version in service has it or he allowed it: extension_allow.",
+            "web": "Any public address; name its origin in the manifest, the owner accepts it with the proposal. Look at it first with extension_look. A trial reaches it only if the version in service has it or he allowed it: extension_allow.",
             "mcp_servers": servers,
             "may_act": may_act,
             "about_may_act": "These tools are not declared read-only by their server: never called from a view nor by extension_look, and only once the owner allowed each by name with extension_allow.",
@@ -515,7 +518,7 @@ impl ExtensionTool {
                 " In service: {}. A proposal waits for him: {}.",
                 item.version
                     .map_or("no".to_owned(), |version| format!("version {version}")),
-                if item.card_id.is_some() { "yes" } else { "no" }
+                if item.proposal.is_some() { "yes" } else { "no" }
             ));
             if let Some(reason) = item.reason {
                 head.push_str(&format!(" It is suspended: {reason}"));
@@ -722,12 +725,11 @@ impl ExtensionTool {
             aside: None,
             conversation: Some(self.conversation.clone()),
         };
-        // The page links the card to this conversation by reading this answer.
-        let put = |card: &str, version: i64, note: String| {
-            json!({"result": {"card_id": card, "version": version, "sentence": sentence}, "note": note})
-                .to_string()
+        let put = |proposal: String, version: i64, note: String| {
+            let text = json!({"proposal": proposal, "result": {"version": version, "sentence": sentence}, "note": note});
+            Ok(text.to_string())
         };
-        const CARD: &str = "The card is shown here in the conversation and on Aujourd'hui. Nothing changes before he answers it there. The card is the decision: write no NEEDS_DECISION line.";
+        const SHOWN: &str = "The proposal is shown here in the conversation and on Aujourd'hui. Nothing changes before he answers it on Bosco's page (from Telegram, he opens the page). The proposal is the decision: write no NEEDS_DECISION line.";
         if args["remove"] == true {
             let known = self
                 .extensions
@@ -738,7 +740,7 @@ impl ExtensionTool {
                 .ok_or_else(|| format!("no extension \"{id}\" is in service"))?
                 .title;
             let options = [APPROVE, APPROVE_ERASE];
-            let (card, version) = self
+            let (proposal, version) = self
                 .extensions
                 .send(new(
                     &title,
@@ -748,23 +750,23 @@ impl ExtensionTool {
                     &options,
                 ))
                 .await?;
-            return Ok(put(&card, version, CARD.to_owned()));
+            return put(proposal, version, SHOWN.to_owned());
         }
         if let Some(version) = args["back_to"].as_i64() {
             let conversation = Some(self.conversation.clone());
             let new = self
                 .extensions
                 .going_back(id, version, None, sentence, conversation);
-            let (card, version) = self.extensions.send(new.await?).await?;
-            return Ok(put(&card, version, CARD.to_owned()));
+            let (proposal, version) = self.extensions.send(new.await?).await?;
+            return put(proposal, version, SHOWN.to_owned());
         }
         let draft = self.extensions.drafting(id).await;
         let proposed = self
             .extensions
             .propose_draft(id, sentence, Some(&self.conversation), &draft)
             .await?;
-        let note = format!("{CARD}{}", proposed.note);
-        Ok(put(&proposed.card_id, proposed.version, note))
+        let note = format!("{SHOWN}{}", proposed.note);
+        put(proposed.proposal, proposed.version, note)
     }
 
     /// The extension in service `args` name, and the view or tool they call.
@@ -959,8 +961,8 @@ mod tests {
         home.approve(garden()).await;
         home.add("Basilic").await;
         let id = home.extensions.propose_removal("garden").await.unwrap();
-        let card = home.engine.card(&id).unwrap().unwrap();
-        home.answer(&card, APPROVE).await;
+        let card = home.card(&id).await;
+        home.answer(&card, APPROVE).await.unwrap();
         let said = tool(&home, SOURCES).sources(&json!({})).await.unwrap();
         let said: Value = serde_json::from_str(&said).unwrap();
         let aside = &said["set_aside"][0];
@@ -969,8 +971,8 @@ mod tests {
         let args = json!({"id": "garden", "sentence": "Remet.", "back_to": 1});
         let put = tool(&home, PROPOSE).propose(&args).await.unwrap();
         let put: Value = serde_json::from_str(&put).unwrap();
-        let card = put["result"]["card_id"].as_str().unwrap();
-        let card = home.engine.card(card).unwrap().unwrap();
+        let card = put["proposal"].as_str().unwrap();
+        let card = home.card(card).await;
         assert_eq!(card.options, [APPROVE_KEPT, APPROVE]);
         assert!(home.extensions.active_files("garden").is_empty());
         assert_eq!(home.extensions.aside_list().unwrap().len(), 1);
@@ -1009,8 +1011,8 @@ mod tests {
             )
             .await
             .unwrap();
-        let card = home.engine.card(&proposed.card_id).unwrap().unwrap();
-        home.answer(&card, APPROVE).await;
+        let card = home.card(&proposed.proposal).await;
+        home.answer(&card, APPROVE).await.unwrap();
         let used = tool(&home, "extension_use");
         for call in ["page", "last"] {
             let said = used

@@ -1,9 +1,10 @@
-//! What the owner reads of his extensions: the list, one extension, its card, its exports and the
-//! pictures it names.
+//! What the owner reads of his extensions: the list, one extension, what a proposal shows, its
+//! exports and the pictures it names.
 
 use super::shown::held;
 use super::*;
 use assistant_core::extension::Access;
+use assistant_engine::extensions::{APPROVE_ERASE, APPROVE_KEPT, ProposedExtension};
 
 impl Extensions {
     /// Every extension in service, suspended or proposed.
@@ -44,7 +45,7 @@ impl Extensions {
                     state: state.to_owned(),
                     version: known.version.and_then(|v| u64::try_from(v).ok()),
                     reason: known.reason,
-                    card_id: known.card_id,
+                    proposal: known.proposal,
                     views: manifest
                         .as_ref()
                         .zip(source.as_deref())
@@ -116,16 +117,51 @@ impl Extensions {
         done.map_err(|error| error.to_string())
     }
 
-    /// All a card of an extension shows; `None` when `card_id` is not one, or when what it shows
-    /// is no longer what it was made of.
-    pub fn card(&self, card_id: &str) -> Result<Option<ExtensionCard>, String> {
-        let Some(proposed) = self
-            .engine
-            .proposed_extension(card_id)
-            .map_err(|error| error.to_string())?
-        else {
+    /// What the open proposal `id` offers now: the change to his data is read on the data of now,
+    /// the workflows and models are those of now. `None` when it is no app's proposal.
+    pub(crate) async fn offered(self: &Arc<Self>, id: &str) -> Result<Option<Offer>, String> {
+        let proposed = self.engine.proposed_extension(id);
+        let Some(mut proposed) = proposed.map_err(|error| error.to_string())? else {
             return Ok(None);
         };
+        let active = self.engine.active_extension(&proposed.id);
+        let active = active.map_err(|error| error.to_string())?;
+        let mut blocked = (active.map(|active| active.version) != proposed.base)
+            .then(|| "la version en service a changé depuis qu’elle a été proposée".to_owned());
+        if let (None, Some(_), Some(files)) = (&blocked, proposed.base, &proposed.files) {
+            let manifest = rules::read(&proposed.id, files).map_err(|faults| unreadable(&faults));
+            let data = match manifest {
+                Ok(manifest) => {
+                    let version = Running::unapproved(&proposed.id, files.clone(), manifest);
+                    self.forecast(&version).await
+                }
+                Err(why) => Err(why),
+            };
+            match data {
+                Ok(data) => proposed.evidence.data = data,
+                Err(why) => blocked = Some(why),
+            }
+        }
+        // The folder he could take back may have been erased since.
+        if let Some(folder) = &proposed.aside
+            && self.set_aside(folder).is_err()
+        {
+            proposed.options.retain(|option| option != APPROVE_KEPT);
+            proposed.evidence.data = None;
+        }
+        let choices = proposed
+            .options
+            .iter()
+            .map(|option| (option.clone(), label(option, &proposed.options)))
+            .collect();
+        Ok(Some(Offer {
+            app: self.shown(proposed),
+            choices,
+            blocked,
+        }))
+    }
+
+    fn shown(&self, proposed: ProposedExtension) -> ExtensionCard {
         let read = |files: &Option<Files>| {
             let files = files.as_ref()?;
             rules::read(&proposed.id, files).ok()
@@ -152,13 +188,13 @@ impl Extensions {
         let models = |persona: &str| self.engine.persona_model(persona);
         let names: std::collections::BTreeSet<&String> =
             new_files.keys().chain(old_files.keys()).collect();
-        Ok(Some(ExtensionCard {
-            card_id: proposed.card_id.clone(),
+        ExtensionCard {
             id: proposed.id.clone(),
             title: proposed.title.clone(),
             version: u64::try_from(proposed.version).unwrap_or_default(),
             base_version: proposed.base.and_then(|v| u64::try_from(v).ok()),
             sentence: proposed.sentence.clone(),
+            hash: proposed.hash,
             removal: proposed.files.is_none(),
             abilities: new
                 .as_ref()
@@ -220,7 +256,7 @@ impl Extensions {
                 })
                 .collect(),
             evidence: proposed.evidence,
-        }))
+        }
     }
 
     /// The data of `id` as one SQLite file, without waiting for a page.
@@ -339,6 +375,29 @@ impl Extensions {
         }
         let _ = fs::write(&body, &answer.body).and_then(|()| fs::write(&kind, &said));
         Some((said, answer.body))
+    }
+}
+
+/// An app's proposal as the owner sees it now.
+pub(crate) struct Offer {
+    pub app: ExtensionCard,
+    /// Each answer that accepts, with its button.
+    pub choices: Vec<(String, &'static str)>,
+    /// Why it can no longer be accepted as it is.
+    pub blocked: Option<String>,
+}
+
+/// The button of the answer `option`, among `all` the proposal offers.
+fn label(option: &str, all: &[String]) -> &'static str {
+    let offers = |one: &str| all.iter().any(|option| option == one);
+    match option {
+        APPROVE_TRIED => "Approuver, avec les données déjà lues",
+        APPROVE_KEPT => "Approuver, avec les données mises de côté",
+        APPROVE_ERASE => "Retirer et effacer ses données",
+        _ if offers(APPROVE_ERASE) => "Retirer, garder ses données de côté",
+        _ if offers(APPROVE_KEPT) => "Approuver, en repartant de zéro",
+        _ if offers(APPROVE_TRIED) => "Approuver, sans les données déjà lues",
+        _ => "Approuver",
     }
 }
 

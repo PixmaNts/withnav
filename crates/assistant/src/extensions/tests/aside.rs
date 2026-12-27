@@ -17,28 +17,21 @@ async fn removed() -> (Home, AsideItem) {
 
 async fn remove(home: &Home) -> AsideItem {
     let id = home.extensions.propose_removal("garden").await.unwrap();
-    let card = home.engine.card(&id).unwrap().unwrap();
-    home.answer(&card, APPROVE).await;
+    let card = home.card(&id).await;
+    home.answer(&card, APPROVE).await.unwrap();
     home.extensions.aside_list().unwrap().remove(0)
 }
 
-async fn restore_card(home: &Home, aside: &AsideItem) -> CardItem {
+async fn restore_card(home: &Home, aside: &AsideItem) -> Card {
     let id = home.extensions.propose_restore(&aside.folder).await;
-    home.engine.card(&id.unwrap()).unwrap().unwrap()
+    home.card(&id.unwrap()).await
 }
 
-fn said(home: &Home, card: &CardItem) -> String {
-    let data = home
-        .extensions
-        .card(&card.id)
-        .unwrap()
-        .unwrap()
-        .evidence
-        .data;
-    let changes = data.unwrap().changes;
-    changes
-        .into_iter()
-        .map(|change| change.text + "\n")
+fn said(card: &Card) -> String {
+    let data = card.app.evidence.data.as_ref().unwrap();
+    data.changes
+        .iter()
+        .map(|change| change.text.clone() + "\n")
         .collect()
 }
 
@@ -104,19 +97,18 @@ async fn a_removed_app_comes_back_with_its_data_or_from_zero() {
     assert_eq!((aside.state.as_str(), aside.back), ("none", Some(1)));
     let card = restore_card(&home, &aside).await;
     assert_eq!(card.options, [APPROVE_KEPT, APPROVE]);
-    let text = said(&home, &card);
+    let text = said(&card);
     assert!(text.contains("« plant » : 1 ligne."), "{text}");
-    let message = crate::telegram::extension_text(&home.engine, &card);
-    assert!(message.starts_with("Nouvelle extension"), "{message}");
-    assert!(message.contains("Ce qu’elle peut faire"), "{message}");
-    home.answer(&card, APPROVE).await;
+    assert_eq!(card.app.base_version, None);
+    assert!(!card.app.abilities.is_empty());
+    home.answer(&card, APPROVE).await.unwrap();
     assert_eq!(home.rows(), 0);
     let why = home.extensions.propose_restore(&aside.folder).await;
     assert!(why.unwrap_err().contains("est en service"));
     home.add("Thym").await;
     remove(&home).await;
     let card = restore_card(&home, &aside).await;
-    home.answer(&card, APPROVE_KEPT).await;
+    home.answer(&card, APPROVE_KEPT).await.unwrap();
     assert_eq!(
         names(&home.extensions.data("garden")),
         r#"[{"name":"Basilic"}]"#
@@ -135,7 +127,7 @@ async fn another_shape_is_followed_forward_or_refused() {
     home.approve(second()).await;
     remove(&home).await;
     let card = restore_card(&home, &aside).await;
-    home.answer(&card, APPROVE_KEPT).await;
+    home.answer(&card, APPROVE_KEPT).await.unwrap();
     let applied = |path: &Path| Data::existing(path).unwrap().applied().unwrap().len();
     assert_eq!(applied(&home.extensions.data("garden")), 2);
     assert_eq!(
@@ -175,7 +167,7 @@ async fn a_stop_after_the_approval_still_takes_the_data_back() {
     let (home, aside) = removed().await;
     let card = restore_card(&home, &aside).await;
     let again = home.killed();
-    home.answer(&card, APPROVE_KEPT).await;
+    home.answer(&card, APPROVE_KEPT).await.unwrap();
     assert!(!again.data("garden").exists());
     Arc::clone(&again).start().await;
     assert_eq!(names(&again.data("garden")), r#"[{"name":"Basilic"}]"#);

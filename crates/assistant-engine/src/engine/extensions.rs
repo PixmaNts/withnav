@@ -1,18 +1,14 @@
-//! Extensions through the engine's own cards: a version is proposed with one card, the owner's
-//! answer to it (page or Telegram, [`Engine::answer_card`]) puts exactly that version in service,
-//! and the host's data follows in the same answer.
+//! Extensions as proposals: a version is proposed with the others, and the owner's answer puts
+//! exactly that version in service, the host's data following it.
 
 use crate::ids::fresh_id;
 use std::sync::Arc;
 
 use assistant_api::extension::ExtensionVersion;
 
-use super::definitions::render;
 use super::{Engine, EngineError};
 use crate::extensions::{ActiveExtension, KnownExtension, NewExtension, ProposedExtension};
-use crate::ports::extensions::{ExtensionHost, Prepared};
-use crate::store::extensions::ProposalIds;
-use assistant_api::web::{CardItem, Diagnostic};
+use crate::ports::extensions::ExtensionHost;
 
 impl Engine {
     /// Give the host's side of extensions. Until then no extension can be approved.
@@ -20,35 +16,81 @@ impl Engine {
         *self.extensions.write().unwrap_or_else(|e| e.into_inner()) = Some(host);
     }
 
-    /// Propose a version with its card and number, or say why none was made. A pending card of
-    /// the same extension is replaced by this one.
+    /// Keeps a version with its number and its proposal, in place of the open one of the same
+    /// extension; returns the proposal's id and the version.
     pub async fn propose_extension(
         &self,
         proposed: NewExtension,
-    ) -> Result<Result<(Box<CardItem>, i64), Vec<Diagnostic>>, EngineError> {
-        let now = self.clock.now();
-        let ids = ProposalIds {
-            change_id: fresh_id("change", now),
-            card_id: fresh_id("card", now),
-        };
-        let done = self
+    ) -> Result<(String, i64), EngineError> {
+        let id = fresh_id("proposal", self.clock.now());
+        Ok(self
             .store
-            .propose_extension(proposed, ids, self.clock.clone())
-            .await?;
-        Ok(done.map(|(record, version)| (Box::new(render(*record)), version)))
+            .propose_extension(proposed, id, self.clock.clone())
+            .await?)
     }
 
-    /// What the card `card_id` proposes; `None` when it is not an extension's, or when what it
-    /// shows is no longer what it was made of.
-    pub fn proposed_extension(
+    /// What the proposal `id` offers; `None` when it is not an app's, or when its version is no
+    /// longer what it was made of.
+    pub fn proposed_extension(&self, id: &str) -> Result<Option<ProposedExtension>, EngineError> {
+        Ok(self.store.proposed_extension(id.to_owned())?)
+    }
+
+    /// Answers the open proposal `id` with `choice`, one of its options: the host's data is made
+    /// ready, the version put in service in one transaction, then the data put in place.
+    /// `compared` is the digest of what the owner read of the change to his data. The error is
+    /// what he reads; the proposal then stays open.
+    pub async fn accept_extension(
         &self,
-        card_id: &str,
-    ) -> Result<Option<ProposedExtension>, EngineError> {
-        Ok(self.store.proposed_extension(card_id.to_owned())?)
+        id: &str,
+        choice: &str,
+        compared: Option<String>,
+    ) -> Result<Result<(), String>, EngineError> {
+        const MOVED: &str = "Cette proposition ne peut plus être acceptée : relisez-la.";
+        let approval = self
+            .store
+            .extension_approval(id.to_owned(), choice.to_owned())?;
+        let Some(mut approval) = approval else {
+            return Ok(Err(MOVED.to_owned()));
+        };
+        approval.compared = compared;
+        let host = self
+            .extensions
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        let Some(host) = host else {
+            return Ok(Err("Bosco ne fait pas tourner d’extension ici.".to_owned()));
+        };
+        let prepared = match host.prepare(approval).await {
+            Ok(prepared) => prepared,
+            Err(why) => return Ok(Err(why)),
+        };
+        let (store, clock) = (self.store.clone(), self.clock.clone());
+        let (id, choice) = (id.to_owned(), choice.to_owned());
+        // On its own: the page that asked may go away at any moment, and the data must then still
+        // follow the answer that was recorded.
+        let accepted = tokio::spawn(async move {
+            let accepted = store.accept_extension(id, choice, clock).await?;
+            if accepted {
+                prepared.commit();
+            }
+            Ok::<_, EngineError>(accepted)
+        })
+        .await
+        .map_err(|_| EngineError::Store("the answer stopped before its end".into()))??;
+        // A rendez-vous may be due before the worker expects it.
+        self.clocks.notify_one();
+        self.crons.notify_one();
+        Ok(accepted.then_some(()).ok_or_else(|| MOVED.to_owned()))
+    }
+
+    /// The removed extensions, each with whether the owner had its data erased.
+    pub fn removed_extensions(&self) -> Result<Vec<(String, bool)>, EngineError> {
+        Ok(self.store.removed_extensions()?)
     }
 
     pub fn known_extensions(&self) -> Result<Vec<KnownExtension>, EngineError> {
-        Ok(self.store.known_extensions(self.now_ms())?)
+        Ok(self.store.known_extensions()?)
     }
 
     pub fn active_extension(&self, id: &str) -> Result<Option<ActiveExtension>, EngineError> {
@@ -104,33 +146,6 @@ impl Engine {
             self.store
                 .mark_extension(id.to_owned(), version, None, Some(checked_with.to_owned()));
         Ok(marked.await?)
-    }
-
-    /// The host's data made ready when this answer approves an extension; `Ok(None)` for every
-    /// other answer. The error is why the data cannot follow.
-    pub(super) async fn prepare_extension(
-        &self,
-        card_id: &str,
-        binding: &str,
-        option: &str,
-    ) -> Result<Result<Option<Box<dyn Prepared>>, String>, EngineError> {
-        let approval = self.store.extension_approval(
-            card_id.to_owned(),
-            binding.to_owned(),
-            option.to_owned(),
-        )?;
-        let Some(approval) = approval else {
-            return Ok(Ok(None));
-        };
-        let host = self
-            .extensions
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        let Some(host) = host else {
-            return Ok(Err("Bosco ne fait pas tourner d’extension ici.".to_owned()));
-        };
-        Ok(host.prepare(approval).await.map(Some))
     }
 }
 

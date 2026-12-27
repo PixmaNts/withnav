@@ -4,7 +4,7 @@
 //! `data/extensions/<id>/` holds one extension's data: `data.sqlite`, `copies/` (the data before
 //! each change of version) and `shown.json` (the last display of each view).
 //! `data/extension-drafts/<id>/` holds what is being written: the files, the data of its trials
-//! and, while a card waits, that data as the card showed it.
+//! and, while a proposal waits, that data as the proposal showed it.
 //!
 //! An approval never writes on the owner's data in place: the next data file is made beside it, on
 //! a copy, and takes its place once the engine has recorded the answer ([`approval`]).
@@ -50,7 +50,7 @@ use assistant_core::extension::{
     self as rules, Files, Kind, Manifest, PROGRAM, Place, SCHEMA, Tools as Pins, arguments,
 };
 use assistant_engine::Engine;
-use assistant_engine::extensions::{APPROVE_ERASE, APPROVE_TRIED, ActiveExtension};
+use assistant_engine::extensions::{APPROVE_TRIED, ActiveExtension};
 use assistant_engine::ports::agents::PersonaAgents;
 use assistant_engine::ports::extensions::{Approval, ExtensionHost, Prepared, PreparedFuture};
 use serde_json::{Map, Value, json};
@@ -92,7 +92,7 @@ fn token() -> String {
 
 #[derive(Clone, Default)]
 struct Locks {
-    /// One thing at a time on the draft: writing it, trying it, putting it on a card.
+    /// One thing at a time on the draft: writing it, trying it, putting it on a proposal.
     draft: Arc<tokio::sync::Mutex<()>>,
     /// One call that writes at a time.
     write: Arc<tokio::sync::Mutex<()>>,
@@ -357,10 +357,21 @@ impl Extensions {
     pub async fn start(self: Arc<Self>) {
         drafts::forget_checks(&self.dirs);
         handover::forget_copies(&self.dirs.data_dir);
-        let Ok(known) = self.engine.known_extensions() else {
+        let (Ok(known), Ok(removed)) = (
+            self.engine.known_extensions(),
+            self.engine.removed_extensions(),
+        ) else {
             tracing::error!("the extensions could not be read at the start");
             return;
         };
+        // A stop right after he accepted a removal left its data in place.
+        for (id, erased) in removed {
+            if self.data(&id).exists()
+                && let Err(why) = self.put_away(&id, erased)
+            {
+                tracing::warn!(id, why, "the data of a removed app stays where it was");
+            }
+        }
         if known.iter().any(|known| known.version.is_some())
             && let Ok(worker) = self.worker()
         {

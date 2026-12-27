@@ -619,8 +619,8 @@ async fn a_new_installation_is_not_told_of_a_run_launched_before_it() {
 
 async fn remove(rdv: &Rdv) {
     let id = rdv.home.extensions.propose_removal("garden").await.unwrap();
-    let card = rdv.home.engine.card(&id).unwrap().unwrap();
-    rdv.home.answer(&card, APPROVE).await;
+    let card = rdv.home.card(&id).await;
+    rdv.home.answer(&card, APPROVE).await.unwrap();
 }
 
 // Given a run of version 1 waiting for its model
@@ -656,8 +656,8 @@ async fn a_run_of_a_removed_installation_writes_nothing() {
     rdv.home.extensions.launch("garden", "digest").unwrap();
     until(|| rdv.model.calls() == 1).await;
     let id = rdv.home.extensions.propose_removal("garden").await.unwrap();
-    let card = rdv.home.engine.card(&id).unwrap().unwrap();
-    rdv.home.answer(&card, APPROVE).await;
+    let card = rdv.home.card(&id).await;
+    rdv.home.answer(&card, APPROVE).await.unwrap();
     rdv.home.approve(veille(&rdv.feed.origin, "v1", true)).await;
     go.notify_one();
     until(|| !rdv.item().running).await;
@@ -700,8 +700,8 @@ async fn a_paused_rendez_vous_runs_nothing_until_it_is_resumed() {
 async fn a_removed_extension_has_no_rendez_vous_left() {
     let rdv = Rdv::new(true).await;
     let id = rdv.home.extensions.propose_removal("garden").await.unwrap();
-    let card = rdv.home.engine.card(&id).unwrap().unwrap();
-    rdv.home.answer(&card, APPROVE).await;
+    let card = rdv.home.card(&id).await;
+    rdv.home.answer(&card, APPROVE).await.unwrap();
     rdv.at("2026-03-05T08:00:00Z");
     assert!(rdv.claimed().await.is_none());
     assert!(rdv.home.extensions.launch("garden", "digest").is_err());
@@ -766,7 +766,7 @@ async fn a_trial_runs_it_once_and_the_card_says_what_came_of_it() {
         .await
         .unwrap();
     assert_eq!(model.calls(), 1);
-    let card = home.extensions.card(&proposed.card_id).unwrap().unwrap();
+    let card = home.card(&proposed.proposal).await.app;
     assert_eq!(card.evidence.tests, ["Une matinée"]);
     assert_eq!(
         card.evidence.rehearsals,
@@ -901,7 +901,7 @@ async fn trials_ask_a_model_ten_times_a_day_at_most_and_the_card_counts_them() {
         )
         .await
         .unwrap();
-    let card = home.extensions.card(&proposed.card_id).unwrap().unwrap();
+    let card = home.card(&proposed.proposal).await.app;
     assert!(
         card.evidence.rehearsals[0]
             .starts_with("« Veille du matin » : 11 essais, 10 appels au modèle. Dernier essai : "),
@@ -1054,34 +1054,28 @@ async fn what_is_collected_drops_the_kept_views() {
 
 // Given a digest in service
 // When a new version changes its program only, then renames its rendez-vous
-// Then the card and Telegram say the first, and show the second as removed and added
+// Then the proposal says the first, and shows the second as removed and added
 #[tokio::test]
-async fn the_card_and_telegram_say_a_changed_program_and_a_renamed_rendez_vous() {
+async fn the_proposal_says_a_changed_program_and_a_renamed_rendez_vous() {
     const CHANGED: &str = "Le programme que ce rendez-vous lance seul a changé.";
     let rdv = Rdv::new(true).await;
-    let read = |card: &CardItem| {
-        let seen = rdv.home.extensions.card(&card.id).unwrap().unwrap();
-        let text = crate::telegram::extension_text(&rdv.home.engine, card);
-        (seen, text)
-    };
     let card = rdv
         .home
         .propose(Some(veille(&rdv.feed.origin, "v2", true)), &[APPROVE])
         .await;
-    let (seen, text) = read(&card);
+    let seen = &card.app;
     let warned = |all: &assistant_api::extension::ExtensionCard| {
         all.abilities.iter().any(|a| a.text == CHANGED && a.warn)
     };
-    assert!(warned(&seen), "{:?}", seen.abilities);
-    assert!(text.contains(CHANGED), "{text}");
-    rdv.home.answer(&card, APPROVE).await;
+    assert!(warned(seen), "{:?}", seen.abilities);
+    rdv.home.answer(&card, APPROVE).await.unwrap();
 
     // Renamed and nothing else: one sentence, and no right said to come or go.
     let mut renamed = veille(&rdv.feed.origin, "v2", true);
     let toml = renamed["extension.toml"].replace("meetings.digest", "meetings.matin");
     renamed.insert("extension.toml".into(), toml.clone());
     let card = rdv.home.propose(Some(renamed.clone()), &[APPROVE]).await;
-    let (seen, text) = read(&card);
+    let seen = &card.app;
     let now = "Le rendez-vous « digest » s’appelle maintenant « matin ». Il repart de zéro : une pause ou une collecte en attente ne suit pas.";
     assert!(
         seen.abilities.iter().any(|a| a.text == now),
@@ -1089,13 +1083,8 @@ async fn the_card_and_telegram_say_a_changed_program_and_a_renamed_rendez_vous()
         seen.abilities
     );
     assert_eq!(
-        (seen.added, seen.dropped),
-        (Vec::<String>::new(), Vec::<String>::new())
-    );
-    assert!(text.contains(now), "{text}");
-    assert!(
-        !text.contains("Elle ne pourra plus") && !text.contains("en plus de"),
-        "{text}"
+        (&seen.added, &seen.dropped),
+        (&Vec::<String>::new(), &Vec::<String>::new())
     );
 
     // Renamed with another instruction: the same words are neither won nor lost, the clock still
@@ -1105,18 +1094,16 @@ async fn the_card_and_telegram_say_a_changed_program_and_a_renamed_rendez_vous()
         toml.replace("Pick the lines", "Send the lines"),
     );
     let card = rdv.home.propose(Some(renamed), &[APPROVE]).await;
-    let (seen, text) = read(&card);
+    let seen = &card.app;
     let does = "changer ce que fait le rendez-vous « Veille du matin »";
     assert!(seen.abilities.iter().any(|a| a.text == now && a.warn));
     assert_eq!(seen.added, [does]);
     assert_eq!(seen.dropped, Vec::<String>::new());
-    assert!(text.contains(now) && text.contains(does), "{text}");
-    assert!(!text.contains("Elle ne pourra plus"), "{text}");
 }
 
 // Given a digest and the model its persona has today
-// When its card, its Telegram text and its page are read, then the persona's model changes
-// Then each names the model and its provider, and the page the new one without any card
+// When its proposal and its page are read, then the persona's model changes
+// Then each names the model and its provider, and the page the new one without any proposal
 #[tokio::test]
 async fn the_model_that_reads_is_named_as_configured_now() {
     let rdv = Rdv::new(true).await;
@@ -1125,14 +1112,12 @@ async fn the_model_that_reads_is_named_as_configured_now() {
         .propose(Some(veille(&rdv.feed.origin, "v2", true)), &[APPROVE])
         .await;
     let said = "Le modèle du Coordinateur, aujourd’hui claude-4 (chez maison), lit alors ce qu’elle a collecté";
-    let seen = rdv.home.extensions.card(&card.id).unwrap().unwrap();
+    let seen = rdv.home.card(&card.id).await.app;
     assert!(
         seen.abilities.iter().any(|a| a.text.starts_with(said)),
         "{:?}",
         seen.abilities
     );
-    let text = crate::telegram::extension_text(&rdv.home.engine, &card);
-    assert!(text.contains(said), "{text}");
     let now = "Lu par le modèle du Coordinateur, aujourd’hui claude-4 (chez maison).";
     assert_eq!(rdv.item().model.as_deref(), Some(now));
     *rdv.model.now.lock().unwrap() = Some("claude-5");

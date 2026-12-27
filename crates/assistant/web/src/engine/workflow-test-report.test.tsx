@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { getCard } from "./api"
+import { getProposal } from "./api"
 import { ProposedDefinition } from "./cards"
 
 const definition = {
@@ -10,12 +10,10 @@ const definition = {
   outputs: { saved: { type: "string" } }, steps: [{ id: "out", output: { saved: "'v1'" } }],
 }
 
-/** A workflow creation card as the server sends it, with the last test-case report when given. */
+/** A workflow creation proposal as the server sends it, with the last test-case report when given. */
 const wireCard = (testReport?: unknown) => ({
-  id: "card-notes", state: "pending", subject: { kind: "change", change_id: "change-notes" },
-  request: { target: { kind: "workflow", id: "notes" }, base_hash: null, proposed_hash: "b".repeat(64), rights_delta: { added: [], removed: [] } },
-  options: ["approve"], binding: "c".repeat(64), created_at: "2026-12-12T19:00:00Z", expires_at: "2099-12-12T20:00:00Z",
-  change: {
+  id: "card-notes",
+  definition: {
     target_kind: "workflow", target_id: "notes", version: 1, proposed_hash: "b".repeat(64),
     rights_delta: { added: [], removed: [] }, affected_readers: [], sentence: "Quand une note arrive : écrit saved.",
     definition: JSON.stringify(definition, null, 2), test_report: testReport,
@@ -36,10 +34,15 @@ const report = {
   ],
 }
 
+async function offered() {
+  const read = (await getProposal("card-notes"))!
+  return { id: read.id, change: read.definition }
+}
+
 async function shown(card: unknown) {
   vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(card), { status: 200, headers: { "content-type": "application/json" } })))
-  const read = await getCard("card-notes")
-  render(<ProposedDefinition offered={read!} answer={async () => {}} />)
+  const read = await offered()
+  render(<ProposedDefinition offered={read} answer={async () => {}} />)
 }
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
@@ -70,8 +73,8 @@ describe("rapport des cas de test d’une proposition de workflow", () => {
       JSON.stringify(init?.method === "POST" ? fresh : wireCard(report)), { status: 200, headers: { "content-type": "application/json" } },
     ))
     vi.stubGlobal("fetch", fetchMock)
-    const read = await getCard("card-notes")
-    render(<ProposedDefinition offered={read!} answer={async () => {}} />)
+    const read = await offered()
+    render(<ProposedDefinition offered={read} answer={async () => {}} />)
     expect(document.body.textContent).toContain("1 réussi, 2 en échec, 1 partiel")
     fireEvent.click(screen.getByRole("button", { name: "Relancer les cas" }))
     await waitFor(() => expect(document.body.textContent).toContain("4 réussis, 0 en échec, 0 partiel"))
@@ -86,8 +89,8 @@ describe("rapport des cas de test d’une proposition de workflow", () => {
     vi.stubGlobal("fetch", vi.fn(async (_path: string, init?: RequestInit) => init?.method === "POST"
       ? new Response(JSON.stringify(problem), { status: 409, headers: { "content-type": "application/problem+json" } })
       : new Response(JSON.stringify(wireCard(report)), { status: 200, headers: { "content-type": "application/json" } })))
-    const read = await getCard("card-notes")
-    render(<ProposedDefinition offered={read!} answer={async () => {}} />)
+    const read = await offered()
+    render(<ProposedDefinition offered={read} answer={async () => {}} />)
     fireEvent.click(screen.getByRole("button", { name: "Relancer les cas" }))
     await waitFor(() => expect(document.querySelector("[data-test-rerun-error]")?.textContent).toContain("redémarré"))
   })

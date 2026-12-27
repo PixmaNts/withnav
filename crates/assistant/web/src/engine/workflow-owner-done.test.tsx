@@ -6,6 +6,7 @@ import { readDefinitions, parseDefinition } from "./definition"
 import { acceptedDefinition, ProposedDefinition } from "./cards"
 import { nodeDescription, nodeRunStatus } from "./workflow-canvas"
 import { EngineWorkflows, OwnerDoneStatus } from "./workflows"
+import type { Offered } from "./definition"
 
 // A workflow started once when the owner finishes one ordinary task to do, at the revision it had
 // before (kanban.owner_done@1 in the workflow-tasks skill).
@@ -17,8 +18,8 @@ const definition = {
 }
 const lookup = { id: "lookup", tool: { server: "fixture", name: "lookup", arguments: { value: "'N0'" }, result: { matched: { type: "boolean" } } } }
 const ask = { id: "sum", agent: { goal: "Say done.", arguments: {}, tools: [], max_turns: 1, max_output_tokens: 32, timeout_s: 10 } }
-const cardOf = (body: object, added: string[] = [], state = "pending"): EngineCard => ({
-  id: "card-done", state, subject: { kind: "change", change_id: "change-done" },
+const cardOf = (body: object, added: string[] = [], state = "pending"): EngineCard & Offered => ({
+  id: "card-done", state, subject: { kind: "change" },
   request: { target: { kind: "workflow", id: "after-task" }, base_hash: null, proposed_hash: "a".repeat(64), rights_delta: { added, removed: [] } },
   options: ["approve"], binding: "b".repeat(64), created_at: "2026-12-12T22:00:00Z", expires_at: "2099-12-12T22:00:00Z",
   change: { target_kind: "workflow", target_id: "after-task", version: 1, proposed_hash: "a".repeat(64), rights_delta: { added, removed: [] },

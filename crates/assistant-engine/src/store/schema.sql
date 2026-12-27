@@ -4,30 +4,16 @@
 
 -- Definitions and rights
 
--- Every definition, numbered and immutable; a change points at the version it proposes.
+-- Every definition, numbered and immutable; a proposal points at the version it proposes.
 CREATE TABLE definition_version (
     target_kind TEXT NOT NULL CHECK (target_kind IN ('workflow', 'persona', 'input', 'event_kind', 'source', 'extension')),
     target_id TEXT NOT NULL,
     version INTEGER NOT NULL CHECK (version > 0),
     content_hash TEXT NOT NULL CHECK (length(content_hash) > 0),
     definition TEXT NOT NULL,
-    -- When the owner accepted this version of a workflow or a source: its schedule starts there.
+    -- When the owner accepted this version of a workflow, a source or an app.
     approved_at INTEGER,
     PRIMARY KEY (target_kind, target_id, version)
-) STRICT;
-
-CREATE TABLE definition_change (
-    id TEXT PRIMARY KEY NOT NULL,
-    target_kind TEXT NOT NULL CHECK (target_kind IN ('workflow', 'persona', 'input', 'event_kind', 'source', 'extension')),
-    target_id TEXT NOT NULL,
-    base_version INTEGER,
-    proposed_version INTEGER NOT NULL CHECK (proposed_version > 0),
-    proposed_hash TEXT NOT NULL CHECK (length(proposed_hash) = 64 AND proposed_hash NOT GLOB '*[^0-9a-f]*'),
-    FOREIGN KEY (target_kind, target_id, base_version)
-        REFERENCES definition_version(target_kind, target_id, version),
-    FOREIGN KEY (target_kind, target_id, proposed_version)
-        REFERENCES definition_version(target_kind, target_id, version),
-    UNIQUE (target_kind, target_id, proposed_version)
 ) STRICT;
 
 CREATE TABLE persona (
@@ -326,14 +312,13 @@ CREATE UNIQUE INDEX proposal_open ON proposal(kind, target) WHERE state='open';
 
 -- Cards: authorization requests
 
--- About a structural change or one step iteration; answered once, applied once.
+-- About one step iteration of a run; answered once.
 CREATE TABLE card (
     id TEXT PRIMARY KEY NOT NULL,
     request_id TEXT NOT NULL UNIQUE,
-    change_id TEXT REFERENCES definition_change(id),
-    run_id TEXT REFERENCES run(id),
-    node_id TEXT,
-    iteration INTEGER CHECK (iteration >= 0),
+    run_id TEXT NOT NULL REFERENCES run(id),
+    node_id TEXT NOT NULL,
+    iteration INTEGER NOT NULL CHECK (iteration >= 0),
     binding TEXT NOT NULL CHECK (length(binding) = 64 AND binding NOT GLOB '*[^0-9a-f]*'),
     request TEXT NOT NULL,
     options TEXT NOT NULL,
@@ -343,26 +328,20 @@ CREATE TABLE card (
     answered_at INTEGER,
     answer TEXT,
     surface TEXT CHECK (surface IN ('telegram', 'web')),
-    applied_at INTEGER,
-    replaced_by TEXT REFERENCES card(id),
-    CHECK ((change_id IS NULL) <> (run_id IS NULL)),
-    CHECK ((run_id IS NULL) = (node_id IS NULL) AND (run_id IS NULL) = (iteration IS NULL)),
     CHECK ((state IN ('approved', 'refused', 'ignored')) = (answered_at IS NOT NULL)),
     CHECK ((answered_at IS NULL) = (surface IS NULL)),
     CHECK ((state = 'approved') = (answer IS NOT NULL)),
-    CHECK (applied_at IS NULL OR state = 'approved'),
-    CHECK (answered_at IS NULL OR answered_at < expires_at),
-    CHECK (replaced_by IS NULL OR state = 'withdrawn')
+    CHECK (answered_at IS NULL OR answered_at < expires_at)
 ) STRICT;
 
 CREATE INDEX card_pending_by_expiry ON card(expires_at) WHERE state = 'pending';
 
 CREATE UNIQUE INDEX card_pending_step ON card(run_id, node_id, iteration)
-    WHERE state = 'pending' AND run_id IS NOT NULL;
+    WHERE state = 'pending';
 
 CREATE TABLE card_withdrawal (
     card_id TEXT PRIMARY KEY NOT NULL REFERENCES card(id),
-    reason TEXT NOT NULL CHECK (reason IN ('replaced', 'stale_base', 'invalidated', 'run_cancelled'))
+    reason TEXT NOT NULL CHECK (reason = 'run_cancelled')
 ) STRICT;
 
 CREATE TRIGGER card_withdrawal_of_withdrawn BEFORE INSERT ON card_withdrawal
@@ -577,6 +556,8 @@ CREATE TABLE extension (
     active_version INTEGER NOT NULL,
     reason TEXT,
     checked_with TEXT,
+    -- A removal the owner accepted with its data erased: the host may still have to erase it.
+    erase INTEGER NOT NULL DEFAULT 0 CHECK (erase IN (0, 1)),
     CHECK ((state = 'suspended') = (reason IS NOT NULL)),
     FOREIGN KEY (definition_kind, id, active_version)
         REFERENCES definition_version(target_kind, target_id, version)
@@ -585,18 +566,6 @@ CREATE TABLE extension (
 CREATE TABLE extension_file (
     sha256 TEXT PRIMARY KEY NOT NULL CHECK (length(sha256) = 64),
     text TEXT NOT NULL
-) STRICT;
-
-CREATE TABLE extension_proposal (
-    id TEXT NOT NULL,
-    version INTEGER NOT NULL,
-    definition_kind TEXT NOT NULL DEFAULT 'extension' CHECK (definition_kind = 'extension'),
-    sentence TEXT NOT NULL,
-    evidence TEXT NOT NULL,
-    conversation TEXT,
-    PRIMARY KEY (id, version),
-    FOREIGN KEY (definition_kind, id, version)
-        REFERENCES definition_version(target_kind, target_id, version)
 ) STRICT;
 
 -- What a button sends outside, written before it leaves so the same press never acts twice.

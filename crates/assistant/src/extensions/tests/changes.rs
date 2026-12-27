@@ -24,7 +24,7 @@ fn bare(step: &str) -> Files {
     files
 }
 
-async fn proposed(home: &Home, files: &Files) -> (ExtensionCard, CardItem) {
+async fn proposed(home: &Home, files: &Files) -> (ExtensionCard, Card) {
     home.draft(files);
     let card = home
         .extensions
@@ -37,8 +37,8 @@ async fn proposed(home: &Home, files: &Files) -> (ExtensionCard, CardItem) {
         .await
         .unwrap();
     (
-        home.extensions.card(&card.card_id).unwrap().unwrap(),
-        home.engine.card(&card.card_id).unwrap().unwrap(),
+        home.card(&card.proposal).await.app,
+        home.card(&card.proposal).await,
     )
 }
 
@@ -47,14 +47,6 @@ fn texts(data: &DataEffect) -> Vec<&str> {
         .iter()
         .map(|change| change.text.as_str())
         .collect()
-}
-
-/// Why an approval was refused.
-fn refused(answered: CardAnswered) -> String {
-    match answered {
-        CardAnswered::Rejected(why) => why[0].message.clone(),
-        other => panic!("{other:?}"),
-    }
 }
 
 const NOTHING: &str = "L’installation ne retire ni ne modifie aucune ligne.";
@@ -105,7 +97,7 @@ async fn the_rows_a_program_brings_are_allowed_and_said() {
     assert!(shown.evidence.tried);
     assert_eq!(texts(&shown.evidence.data.unwrap()), said);
     assert_eq!(card.options, [APPROVE_TRIED, APPROVE]);
-    home.answer(&card, APPROVE).await;
+    home.answer(&card, APPROVE).await.unwrap();
     assert_eq!(home.rows(), 1);
     // They are his from then on: a later version does not bring them again, nor say so.
     let (shown, _) = proposed(&home, &seeded).await;
@@ -256,10 +248,9 @@ async fn an_approval_does_only_what_its_card_said() {
     let files = stepped("DELETE FROM plant WHERE every = 9;");
     let (_, card) = proposed(&home, &files).await;
     add("Sauge", 9).await;
-    let why = refused(home.answer(&card, APPROVE).await);
+    let why = home.answer(&card, APPROVE).await.unwrap_err();
     assert!(
-        why.contains("Vos données ont changé depuis cette carte")
-            && why.contains("Rien n’a été fait"),
+        why.contains("Vos données viennent de changer") && why.contains("Rien n’a été fait"),
         "{why}"
     );
     let active = home.engine.active_extension("garden").unwrap().unwrap();
@@ -273,24 +264,7 @@ async fn an_approval_does_only_what_its_card_said() {
     );
     add("Thym", 3).await;
     let answered = home.answer(&card, APPROVE).await;
-    assert!(
-        matches!(answered, CardAnswered::Answered(_)),
-        "{answered:?}"
-    );
-    assert_eq!(home.rows(), 1);
-}
-
-// Given a card that never said that a row goes
-// When the owner approves it
-// Then it is refused: a silent card removes nothing
-#[tokio::test]
-async fn a_card_that_says_nothing_removes_nothing() {
-    let home = Home::new();
-    home.approve(garden()).await;
-    home.add("Basilic").await;
-    let files = stepped("DELETE FROM plant;");
-    let card = home.propose(Some(files), &[APPROVE]).await;
-    refused(home.answer(&card, APPROVE).await);
+    assert!(answered == Ok(()), "{answered:?}");
     assert_eq!(home.rows(), 1);
 }
 
@@ -304,9 +278,9 @@ async fn a_way_back_does_only_what_its_card_said() {
     home.add("Basilic").await;
     home.approve(second()).await;
     let back = home.extensions.propose_back("garden", 1).await.unwrap();
-    let card = home.engine.card(&back).unwrap().unwrap();
+    let card = home.card(&back).await;
     home.add("Menthe").await;
-    refused(home.answer(&card, APPROVE).await);
+    home.answer(&card, APPROVE).await.unwrap_err();
     assert_eq!(home.rows(), 2);
 }
 
@@ -324,8 +298,8 @@ async fn a_count_the_card_shows_is_compared_again() {
     let said = texts(&shown.evidence.data.unwrap()).join(" ");
     assert!(said.contains("« archive », avec 1 ligne"), "{said}");
     home.add("Menthe").await;
-    let why = refused(home.answer(&card, APPROVE).await);
-    assert!(why.contains("Vos données ont changé"), "{why}");
+    let why = home.answer(&card, APPROVE).await.unwrap_err();
+    assert!(why.contains("Vos données viennent de changer"), "{why}");
     assert_eq!(home.rows(), 2);
 }
 

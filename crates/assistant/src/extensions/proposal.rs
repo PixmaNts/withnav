@@ -1,14 +1,13 @@
-//! From a draft to its card: what the card shows of it, and the drafts the owner writes in his own
-//! editor. One thing at a time is done on a draft: what a card shows is what was checked, and the
-//! data it offers is the data it showed.
+//! From a draft to its proposal: what it shows of it, and the drafts the owner writes in his own
+//! editor. One thing at a time is done on a draft: what a proposal shows is what was checked, and
+//! the data it offers is the data it showed.
 
 use std::path::Path;
 use std::sync::Arc;
 
 use assistant_api::extension::{Evidence, Shown};
 use assistant_core::extension::{self as rules, ToolPin, Tools as Pins};
-use assistant_engine::cards::APPROVE;
-use assistant_engine::extensions::{APPROVE_KEPT, APPROVE_TRIED, NewExtension};
+use assistant_engine::extensions::{APPROVE, APPROVE_KEPT, APPROVE_TRIED, NewExtension};
 use serde::{Deserialize, Serialize};
 
 use super::call::Call;
@@ -20,14 +19,14 @@ use super::{Draft, Extensions, Running, blocking, changes, drafts};
 /// A draft put before the owner.
 #[derive(Debug)]
 pub(super) struct Proposed {
-    pub card_id: String,
+    pub proposal: String,
     pub version: i64,
-    /// What the card offers him, for whoever proposed it.
+    /// What the proposal offers him, for whoever proposed it.
     pub note: String,
 }
 
 impl Extensions {
-    /// The MCP tools of the draft as they are now, which the card binds: each must answer, and one
+    /// The MCP tools of the draft as they are now, which the proposal binds: each must answer, and one
     /// that may act must be one the owner allowed by name.
     async fn pins(&self, draft: &Running, state: &trial::Record) -> Result<Pins, String> {
         let mut out = Pins::new();
@@ -100,7 +99,7 @@ impl Extensions {
         out
     }
 
-    /// What the card shows of the draft: its views on the real sources and the trials' data, then
+    /// What the proposal shows of the draft: its views on the real sources and the trials' data, then
     /// the tests. And whether the trials left data.
     async fn evidence(
         self: &Arc<Self>,
@@ -115,7 +114,7 @@ impl Extensions {
             ));
         }
         if checked.passed.is_empty() {
-            return Err("write at least one test in tests/ first: its result is what the owner sees on the card".to_owned());
+            return Err("write at least one test in tests/ first: its result is what the owner sees of the proposal".to_owned());
         }
         let path = self.trial_data(draft, false).await?;
         let tried = self.left_something(draft, &path)?;
@@ -185,7 +184,7 @@ impl Extensions {
         Ok(!changes::compare(&own, path, zone)?.nothing())
     }
 
-    /// Puts the draft of `id` on a card, asked in `conversation` or from the owner's editor. The
+    /// Proposes the draft of `id`, asked in `conversation` or from the owner's editor. The
     /// caller holds the draft.
     pub(super) async fn propose_draft(
         self: &Arc<Self>,
@@ -216,7 +215,7 @@ impl Extensions {
                 evidence.data = Some(effect);
             }
         }
-        // Frozen before the card is there: he approves the data it was made of, by its digest.
+        // Frozen before the proposal is there: he approves the data it was made of, by its digest.
         let trial = (first && tried)
             .then(|| drafts::freeze(&self.dirs, id))
             .transpose()?;
@@ -224,13 +223,13 @@ impl Extensions {
         let options = install_options(aside.is_some(), tried_data);
         let mut note = String::new();
         if aside.is_some() {
-            note.push_str(" Data set aside when this app was removed exists: the card offers him to take it back or to start from zero.");
+            note.push_str(" Data set aside when this app was removed exists: the proposal offers him to take it back or to start from zero.");
         }
         if first && tried {
             note.push_str(if evidence.made_up && evidence.data.is_some() {
-                " The trial data holds things you typed, so the card advises him to start without the trial data, with only the rows the program brings: if they are his, say so."
+                " The trial data holds things you typed, so the proposal advises him to start without the trial data, with only the rows the program brings: if they are his, say so."
             } else if evidence.made_up {
-                " The trial data holds things you typed, so the card advises him to start empty: if they are his, say so."
+                " The trial data holds things you typed, so the proposal advises him to start empty: if they are his, say so."
             } else {
                 " He may start with what your trials read: he need not give his files again."
             });
@@ -242,7 +241,7 @@ impl Extensions {
             .collect();
         if !goes.is_empty() {
             note.push_str(&format!(
-                " The card tells him what this does to the data he has: {} If you did not mean it, correct the step and propose again.",
+                " The proposal tells him what this does to the data he has: {} If you did not mean it, correct the step and propose again.",
                 goes.join(" ")
             ));
         }
@@ -264,10 +263,10 @@ impl Extensions {
             aside,
             conversation: conversation.map(str::to_owned),
         };
-        let (card_id, version) = self.send(new).await?;
+        let (proposal, version) = self.send(new).await?;
         drafts::thaw(&self.dirs, id, trial.as_deref());
         Ok(Proposed {
-            card_id,
+            proposal,
             version,
             note,
         })
@@ -275,14 +274,7 @@ impl Extensions {
 
     pub(super) async fn send(&self, new: NewExtension) -> Result<(String, i64), String> {
         let proposed = self.engine.propose_extension(new).await;
-        match proposed.map_err(|error| error.to_string())? {
-            Ok((card, version)) => Ok((card.id, version)),
-            Err(why) => Err(why
-                .into_iter()
-                .map(|problem| problem.message)
-                .collect::<Vec<_>>()
-                .join("; ")),
-        }
+        proposed.map_err(|error| error.to_string())
     }
 
     /// Proposes what the owner left in the inbox (`bosco ext propose`), and writes beside each what
@@ -291,12 +283,12 @@ impl Extensions {
         loop {
             for folder in drafts::inbox(&self.dirs) {
                 let answer = match self.from_owner(&folder).await {
-                    Ok(card_id) => InboxAnswer {
-                        card_id: Some(card_id),
+                    Ok(proposal) => InboxAnswer {
+                        proposal: Some(proposal),
                         error: None,
                     },
                     Err(why) => InboxAnswer {
-                        card_id: None,
+                        proposal: None,
                         error: Some(why),
                     },
                 };
@@ -320,11 +312,11 @@ impl Extensions {
         crate::dirs::create_private(&dir).map_err(|error| error.to_string())?;
         drafts::write(&dir.join("files"), &files)?;
         let proposed = self.propose_draft(&request.id, &request.sentence, None, &held);
-        Ok(proposed.await?.card_id)
+        Ok(proposed.await?.proposal)
     }
 }
 
-/// The approvals a card that installs a version offers, the one Bosco advises first. `kept`:
+/// The answers a proposal that installs a version offers, the one Bosco advises first. `kept`:
 /// set-aside data may be taken back. `tried`: the trials' data may start it, and whether part of
 /// it was typed by the model.
 pub(super) fn install_options(kept: bool, tried: Option<bool>) -> Vec<String> {
@@ -348,14 +340,14 @@ pub(super) struct InboxRequest {
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct InboxAnswer {
-    pub card_id: Option<String>,
+    pub proposal: Option<String>,
     pub error: Option<String>,
 }
 
-/// What the card says of the trials of one rendez-vous.
+/// What the proposal says of the trials of one rendez-vous.
 fn rehearsed(title: &str, had: Option<&trial::Rehearsed>, files: &str) -> String {
     let Some(had) = had else {
-        return format!("« {title} » n’a pas été essayé avant cette carte.");
+        return format!("« {title} » n’a pas été essayé avant cette proposition.");
     };
     let many = |n: u32| if n > 1 { "s" } else { "" };
     let counts = format!(
@@ -368,7 +360,7 @@ fn rehearsed(title: &str, had: Option<&trial::Rehearsed>, files: &str) -> String
     if had.of == files {
         format!("« {title} » : {counts}. {}", had.came)
     } else {
-        format!("« {title} » : {counts}, aucun sur la version de cette carte.")
+        format!("« {title} » : {counts}, aucun sur la version proposée.")
     }
 }
 

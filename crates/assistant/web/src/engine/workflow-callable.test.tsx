@@ -5,6 +5,7 @@ import { activatable, callableContract, type EngineCard } from "./api"
 import { readDefinitions, parseDefinition } from "./definition"
 import { ProposedDefinition } from "./cards"
 import { CALLABLE_LIMITS } from "./workflow-callable"
+import type { Offered } from "./definition"
 
 const callable = {
   description: "Classe un document et renvoie sa décision.",
@@ -42,8 +43,8 @@ const card = (
   proposed: unknown,
   base: unknown | undefined,
   delta: { added: string[]; removed: string[] },
-): EngineCard => ({
-  id: "card-callable", state: "pending", subject: { kind: "change", change_id: "change-callable" },
+): EngineCard & Offered => ({
+  id: "card-callable", state: "pending", subject: { kind: "change" },
   request: { target: { kind: "workflow", id: "classeur" }, base_hash: base ? "a".repeat(64) : null, proposed_hash: "b".repeat(64), rights_delta: delta },
   options: ["approve"], binding: "e".repeat(64), created_at: "2026-12-20T19:00:00Z", expires_at: "2099-12-20T20:00:00Z",
   change: {

@@ -182,7 +182,7 @@ describe("an agent's question on the task page", () => {
 describe("a waiting question elsewhere", () => {
   it("sends him to the conversation that asks, from Aujourd’hui", async () => {
     const asked = { id: "conversation:budget:s1", from: "budget", text: "Quelle lampe ?", href: "#conversation/budget/s1", kind: "conversation" as const }
-    render(<EngineToday data={{ tasks: [], cards: [], questions: [asked], at: new Date() }} reread={() => {}} onSignedOut={() => {}} />); await settle()
+    render(<EngineToday data={{ tasks: [], questions: [asked], at: new Date() }} reread={() => {}} onSignedOut={() => {}} />); await settle()
     const row = document.querySelector('[data-section="today-question"]')!
     expect(row.textContent).toContain("Budget attend votre réponse")
     expect(row.textContent).toContain("Quelle lampe ?")
@@ -197,7 +197,7 @@ describe("a waiting question elsewhere", () => {
   })
 
   it("is counted and listed in Aujourd’hui", async () => {
-    render(<EngineToday data={{ tasks: [task], cards: [], questions: [waiting(ask)], at: new Date() }} reread={() => {}} onSignedOut={() => {}} />); await settle()
+    render(<EngineToday data={{ tasks: [task], questions: [waiting(ask)], at: new Date() }} reread={() => {}} onSignedOut={() => {}} />); await settle()
     expect(document.querySelector("h1")!.textContent).toBe("1 chose vous attend.")
     await act(async () => { fireEvent.click(button("Voir la demande")!) })
     expect(document.querySelector('[data-section="question-box"] a')!.getAttribute("href")).toBe("#taches/t1")

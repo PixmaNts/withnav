@@ -8,6 +8,7 @@ import { noteRefusal } from "./origin-refused-store"
 // the page never holds a bearer token. Every value is untrusted and rendered as text.
 
 import { allSteps, type Reading, type Definition } from "./definition"
+import { appOf, type ExtensionCard } from "../extensions/client"
 import { armsOf } from "./workflow-graph"
 import { textCall, type TextCall } from "./workflow-tool-text"
 
@@ -146,15 +147,13 @@ export type EngineCard = {
   state: string
   answer?: string
   surface?: string
-  replaced_by?: string
   withdrawal?: string
-  subject: { kind: string; change_id?: string; run_id?: string; node_id?: string; iteration?: number }
+  subject: { kind: string; run_id?: string; node_id?: string; iteration?: number }
   request: unknown
   options: string[]
   binding: string
   created_at: string
   expires_at: string
-  change?: ProposedChange
   /** For an `ask` step, its context laid out by the engine: data of the run, never words of Bosco. */
   display?: DisplayData
 }
@@ -347,14 +346,12 @@ export type Backend =
 
 /** A refusal with the problem's stable code, or a request that got no usable answer. */
 export class EngineError extends Error {
-  /** For a refused card answer, the card as the server says it is now. */
-  card?: EngineCard
   /**
    * The request may or may not have taken effect: no response, an unreadable success, or a gateway error (502, 503,
    * 504) without the host's problem body. The caller reads the record again; it never sends the request again.
    */
   unknown = false
-  /** Why an approval changed nothing, in the words the server wrote for the owner. */
+  /** Why an answer changed nothing, in the words the server wrote for the owner. */
   told?: string
   /** For a try refused for now, the seconds the server asks to wait. */
   retryAfter?: number
@@ -610,16 +607,12 @@ export function cardOf(v: unknown): EngineCard | null {
   const subject = isObject(v.subject) && typeof v.subject.kind === "string" ? (v.subject as EngineCard["subject"]) : { kind: "inconnu" }
   return {
     id: v.id, state: v.state, subject, request: v.request, options: strings(v.options),
-    binding: str(v.binding) ?? "", created_at: str(v.created_at) ?? "", expires_at: v.expires_at, change: proposedChange(v.change), display: displayOf(v.display),
-    answer: str(v.answer), surface: str(v.surface), replaced_by: str(v.replaced_by), withdrawal: str(v.withdrawal),
+    binding: str(v.binding) ?? "", created_at: str(v.created_at) ?? "", expires_at: v.expires_at, display: displayOf(v.display),
+    answer: str(v.answer), surface: str(v.surface), withdrawal: str(v.withdrawal),
   }
 }
 
 export const listTasks = async () => (await all("/api/v1/tasks")).map(task).filter((t): t is EngineTask => t !== null)
-/** The cards waiting on the owner; answered and expired ones are history Today does not show. */
-export const listPendingCards = async () => (await all("/api/v1/cards?state=pending"))
-  .map(cardOf).filter((c): c is EngineCard => c !== null)
-
 /**
  * The owner marks `task` done at the revision the page shows (If-Match), with the CSRF header; the browser adds the
  * Origin. A task that moved since is refused with 412 task_changed and left as it was.
@@ -636,44 +629,12 @@ export async function finishTask(task: EngineTask): Promise<void> {
   if (!response.ok) throw new EngineError(response.status, await problemCode(response))
 }
 
-/** The owner's answers to a card on the wire: a change card's `approve`, the reserved `refuse`, or
- * for a step card one of its options (an arbitrary string the card offers). */
+/** One of the options a question's card offers, or `refuse`. */
 export type CardChoice = string
-
-/**
- * The owner answers `card` with `choice`, naming the binding the page shows, with the CSRF header; the browser adds the
- * Origin. Refused with the problem's code (card_changed, card_withdrawn, card_not_pending, stale_base, change_invalid).
- */
-export async function answerCard(card: EngineCard, choice: CardChoice): Promise<EngineCard> {
-  let response: Response
-  try {
-    response = await fetch(`/api/v1/cards/${encodeURIComponent(card.id)}/answer`, {
-      method: "POST",
-      credentials: "same-origin",
-      headers: { "content-type": "application/json", "x-assistant-request": "1" },
-      body: JSON.stringify({ option: choice, binding: card.binding }),
-    })
-  } catch {
-    const lost = new EngineError(null, null)
-    lost.unknown = true
-    throw lost
-  }
-  const body: unknown = await response.json().catch(() => null)
-  const problem = !response.ok && (response.headers.get("content-type") ?? "").startsWith("application/problem+json") && isObject(body) ? body : null
-  const answered = response.ok ? cardOf(body) : null
-  if (answered) return answered
-  const error = new EngineError(response.status, problem && typeof problem.code === "string" ? problem.code : response.ok ? "réponse illisible" : null)
-  error.card = (problem && cardOf(problem.card)) ?? undefined
-  const first: unknown = problem?.code === "change_rejected" && Array.isArray(problem.errors) ? problem.errors[0] : undefined
-  if (isObject(first) && first.code === "extension_data") error.told = str(first.message)
-  // A success the page cannot read, or a gateway's own error page, says nothing of whether the answer was recorded.
-  error.unknown = response.ok || (problem === null && [502, 503, 504].includes(response.status))
-  throw error
-}
 
 /** What Bosco prepared and the owner settles. */
 export type ProposalItem = {
-  id: string; kind: "persona" | "scheduled_task" | "setting" | "outside_agent" | "mcp_server" | "workflow" | "source"; target: string | null; state: "open" | "accepted" | "refused" | "replaced" | "withdrawn"
+  id: string; kind: "persona" | "scheduled_task" | "setting" | "outside_agent" | "mcp_server" | "workflow" | "source" | "app"; target: string | null; state: "open" | "accepted" | "refused" | "replaced" | "withdrawn"
   summary: string; persona: string | null; conversation: string | null
 }
 /** One as it is now. `shown` names this version: an answer is given on it. */
@@ -682,6 +643,8 @@ export type ProposalView = ProposalItem & {
   choices: { id: string; label: string }[]; link: string | null; edit: unknown; blocked: string | null; shown: string
   /** For a workflow or a source, what accepting would activate. */
   definition?: ProposedChange
+  /** For an app, what accepting would put in service or take away. */
+  app?: ExtensionCard
 }
 
 /** The proposals waiting for the owner, oldest first. */
@@ -693,7 +656,7 @@ export async function listProposals(): Promise<ProposalItem[]> {
 
 export async function getProposal(id: string): Promise<ProposalView | null> {
   const view = (await getOne(`/api/v1/proposals/${encodeURIComponent(id)}`)) as ProposalView | null
-  return view && { ...view, definition: proposedChange(view.definition) }
+  return view && { ...view, definition: proposedChange(view.definition), app: appOf(view.app) }
 }
 
 /** Answers the version `shown`: a choice of the proposal or `refuse`, with what was corrected. */
@@ -757,12 +720,6 @@ export function ownerDoneBinding(definition: Definition | null): { task_id: stri
   const one = found[0]
   return found.length === 1 && isObject(one) && typeof one.task_id === "string" && one.task_id.trim() && Number.isSafeInteger(one.revision) && (one.revision as number) >= 0
     ? { task_id: one.task_id, revision: one.revision as number } : null
-}
-
-/** Card `id` read again, or null for 404. */
-export async function getCard(id: string): Promise<EngineCard | null> {
-  const body = await getOne(`/api/v1/cards/${encodeURIComponent(id)}`)
-  return body && cardOf(body)
 }
 
 /** One MCP call a workflow's `tool` step makes: the exact server and tool, what it sends, the fields it keeps. */

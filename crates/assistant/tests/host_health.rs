@@ -48,8 +48,8 @@ fn home_with_health_conditions(home: &Path) -> Engine {
     let binding = "a".repeat(64);
     let old_claim = now_ms() - 10 * 60 * 1000;
     db.execute_batch(&format!(
-        "INSERT INTO card(id,request_id,change_id,binding,request,options,state,created_at,expires_at)
-           VALUES ('secret-card-id','secret-request-id','secret-change-id','{binding}','{{}}','[\"approve\"]','pending',1,2);
+        "INSERT INTO card(id,request_id,run_id,node_id,iteration,binding,request,options,state,created_at,expires_at)
+           VALUES ('secret-card-id','secret-request-id','secret-run-id','secret-step',0,'{binding}','{{}}','[\"approve\"]','pending',1,2);
          INSERT INTO workflow(id,mode,state) VALUES ('secret-workflow-id','parallel','invalid');
          INSERT INTO workflow(id,mode,state) VALUES ('secret-retired-id','parallel','disabled');
          INSERT INTO run(id,workflow_id,definition_version,state,admission_sequence,claim_owner,claim_generation,claim_expiry,remaining_allowance_ms)

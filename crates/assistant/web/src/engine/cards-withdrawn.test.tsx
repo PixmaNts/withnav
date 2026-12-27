@@ -3,14 +3,15 @@ import { cleanup, render, screen } from "@testing-library/react"
 import { afterEach, describe, expect, it } from "vitest"
 import type { EngineCard } from "./api"
 import { ProposedDefinition } from "./cards"
+import type { Offered } from "./definition"
 
 const WITHDRAWN = [
   { kind: "tool" as const, target: "searxng/search", withdrawn_at: 1_796_806_800_000 },
   { kind: "execute" as const, target: "budget", withdrawn_at: 1_796_806_800_000 },
 ]
 
-const card = (withdrawn?: typeof WITHDRAWN): EngineCard => ({
-  id: "c1", state: "pending", subject: { kind: "change", change_id: "x" }, request: {}, options: ["approve"],
+const card = (withdrawn?: typeof WITHDRAWN): EngineCard & Offered => ({
+  id: "c1", state: "pending", subject: { kind: "change" }, request: {}, options: ["approve"],
   binding: "a".repeat(64), created_at: "2026-12-20T10:00:00Z", expires_at: "2099-01-01T00:00:00Z",
   change: {
     target_kind: "workflow", target_id: "recherche", version: 2, proposed_hash: "b".repeat(64),

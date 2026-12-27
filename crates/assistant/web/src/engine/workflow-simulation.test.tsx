@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import type { Offered } from "./definition"
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import type { EngineCard } from "./api"
@@ -21,9 +22,9 @@ function modificationCard(
   definition: object = candidate,
   base: object = baseDefinition,
   id = "card-notes",
-): EngineCard {
+): EngineCard & Offered {
   return {
-    id, state: "pending", subject: { kind: "change", change_id: "change-notes" },
+    id, state: "pending", subject: { kind: "change" },
     request: { target: { kind: "workflow", id: "notes" }, base_hash: "a".repeat(64), proposed_hash: "b".repeat(64), rights_delta: { added: [], removed: [] } },
     options: ["approve"], binding: "c".repeat(64), created_at: "2026-12-12T19:00:00Z", expires_at: "2099-12-12T20:00:00Z",
     change: {

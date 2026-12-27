@@ -4,8 +4,8 @@
 
 use crate::ids::fresh_id;
 use assistant_api::web::{
-    CallableWorkflowItem, CardItem, CardQuery, CardSubject, DefinitionChange, Diagnostic, KindRef,
-    Page, SourceItem, WithdrawnRight, WorkflowVersionItem,
+    CallableWorkflowItem, CardItem, CardQuery, DefinitionChange, Diagnostic, KindRef, Page,
+    SourceItem, WithdrawnRight, WorkflowVersionItem,
 };
 use assistant_core::{definitions, display};
 use serde_json::Value;
@@ -13,9 +13,9 @@ use serde_json::Value;
 use super::query::{cursor, diagnostic, limit};
 use super::{Engine, EngineError, workflows};
 use crate::cards::{Answer, AnswerOutcome, Answering, REFUSE, Surface};
-use crate::store::cards::{AnswerResult, Answered};
+use crate::store::cards::AnswerResult;
 use crate::store::definitions::{Author, OfferedDefinition, Proposed, RolledBack, callable};
-use crate::store::views::{CardFilter, CardRecord, StoredChange};
+use crate::store::views::CardFilter;
 
 /// The most bytes a proposed definition may take. The supported subset fits in a few kilobytes;
 /// the bound keeps a runaway model output out of the writer.
@@ -57,7 +57,7 @@ pub struct Offered {
 /// [`CardAnswered::UnknownOption`] carries the card as it is after the answer was processed.
 #[derive(Clone, Debug, PartialEq)]
 pub enum CardAnswered {
-    /// This answer is the card's answer; an approval of a change card activated its version.
+    /// This answer is the card's answer.
     Answered(Box<CardItem>),
     /// The binding is not the card's: the owner saw another version. Nothing recorded.
     Changed(Box<CardItem>),
@@ -65,12 +65,6 @@ pub enum CardAnswered {
     Withdrawn(Box<CardItem>),
     /// Already answered (the card says by whom and how), or expired, now included.
     NotPending(Box<CardItem>),
-    /// The extension gained an active version since the proposal: the card is withdrawn.
-    StaleBase(Box<CardItem>),
-    /// The stored version no longer matches the card: withdrawn.
-    Invalidated(Box<CardItem>),
-    /// The extension's data could not be prepared: nothing changed and the card is still pending.
-    Rejected(Vec<Diagnostic>),
     UnknownOption,
     Missing,
 }
@@ -448,73 +442,31 @@ impl Engine {
 
     /// [`Engine::answer_card`] for an answer already read, « Ignorer » included.
     pub async fn record_answer(&self, answering: Answering) -> Result<CardAnswered, EngineError> {
-        // An extension's data is tried first, and held until the answer is recorded.
-        let prepared = match &answering.answer {
-            Answer::Option(option) => {
-                let (card, binding) = (&answering.card_id, &answering.binding);
-                self.prepare_extension(card, binding, option).await?
-            }
-            Answer::Refuse | Answer::Ignore => Ok(None),
-        };
-        let prepared = match prepared {
-            Ok(prepared) => prepared,
-            Err(message) => {
-                return Ok(CardAnswered::Rejected(vec![Diagnostic {
-                    code: "extension_data".into(),
-                    path: String::new(),
-                    step_id: None,
-                    message,
-                }]));
-            }
-        };
         let (store, clock) = (self.store.clone(), self.clock.clone());
-        let recorded = async move {
-            let result = store.answer_card(answering, clock).await?;
-            if let (Some(prepared), Answered::Card(AnswerOutcome::Accepted(_))) =
-                (prepared, &result.answered)
-            {
-                prepared.commit();
-            }
-            Ok::<_, EngineError>(result)
-        };
-        // On its own: the page that asked may go away at any moment, and an extension's data must
-        // then still follow the answer that was recorded.
-        let AnswerResult { answered, card } = tokio::spawn(recorded)
-            .await
-            .map_err(|_| EngineError::Store("the answer stopped before its end".into()))??;
-        // Committed: an extension's rendez-vous may be due before the worker expects it.
-        self.clocks.notify_one();
-        self.crons.notify_one();
+        let AnswerResult { answered, card } = store.answer_card(answering, clock).await?;
         // An answered step card resumes its run (the store moved it to `queued`): the event-run
         // worker drives it, never here, so the owner's answer is not held up by the run.
-        let step_card = card
-            .as_ref()
-            .is_some_and(|record| matches!(record.item.subject, CardSubject::Step { .. }));
-        if step_card {
+        if card.is_some() {
             self.answers.notify_one();
         }
         // The card as the answer's own transaction left it: no later read on this thread.
         let card = || {
             card.clone()
-                .map(|record| Box::new(render(record)))
+                .map(|item| Box::new(render(item)))
                 .ok_or_else(|| EngineError::Store("an answered card could not be read back".into()))
         };
         Ok(match answered {
-            Answered::Card(outcome) => match outcome {
-                AnswerOutcome::Accepted(_) => CardAnswered::Answered(card()?),
-                AnswerOutcome::AlreadyAnswered { .. } | AnswerOutcome::Expired => {
-                    CardAnswered::NotPending(card()?)
-                }
-                AnswerOutcome::Changed => CardAnswered::Changed(card()?),
-                AnswerOutcome::Withdrawn { .. } => CardAnswered::Withdrawn(card()?),
-                AnswerOutcome::UnknownOption => CardAnswered::UnknownOption,
-                AnswerOutcome::Missing => CardAnswered::Missing,
-                AnswerOutcome::InvalidClock => {
-                    return Err(EngineError::Store("the clock is out of range".into()));
-                }
-            },
-            Answered::StaleBase => CardAnswered::StaleBase(card()?),
-            Answered::Invalidated => CardAnswered::Invalidated(card()?),
+            AnswerOutcome::Accepted(_) => CardAnswered::Answered(card()?),
+            AnswerOutcome::AlreadyAnswered { .. } | AnswerOutcome::Expired => {
+                CardAnswered::NotPending(card()?)
+            }
+            AnswerOutcome::Changed => CardAnswered::Changed(card()?),
+            AnswerOutcome::Withdrawn => CardAnswered::Withdrawn(card()?),
+            AnswerOutcome::UnknownOption => CardAnswered::UnknownOption,
+            AnswerOutcome::Missing => CardAnswered::Missing,
+            AnswerOutcome::InvalidClock => {
+                return Err(EngineError::Store("the clock is out of range".into()));
+            }
         })
     }
 }
@@ -551,16 +503,11 @@ fn subscriptions(value: &Value) -> Vec<KindRef> {
         .collect()
 }
 
-/// A stored card as the API shows it: a change card carries its extension's change, rendered
-/// from the stored version only when those bytes still hash to the digest the card is bound to.
-pub(super) fn render(record: CardRecord) -> CardItem {
-    let CardRecord { mut item, change } = record;
-    item.change = change.and_then(|change| extension_view(&item, change));
-    if matches!(item.subject, CardSubject::Step { .. }) {
-        item.display = item.request.get("context").map(display::of_data);
-        if let Some(list) = chosen_from(&item.request) {
-            item.display.get_or_insert_default().blocks.push(list);
-        }
+/// A stored card as the API shows it, with what its question asks drawn.
+pub(super) fn render(mut item: CardItem) -> CardItem {
+    item.display = item.request.get("context").map(display::of_data);
+    if let Some(list) = chosen_from(&item.request) {
+        item.display.get_or_insert_default().blocks.push(list);
     }
     item
 }
@@ -572,49 +519,6 @@ fn chosen_from(request: &Value) -> Option<assistant_api::display::Block> {
         serde_json::json!({"type": "list", "numbered": true, "exact": true, "items": shown}),
     )
     .ok()
-}
-
-/// An extension's change in a list of cards: its sentence. Its files, its rights and its displays
-/// are read apart ([`Engine::proposed_extension`]): they weigh up to a quarter of a megabyte.
-fn extension_view(item: &CardItem, change: StoredChange) -> Option<DefinitionChange> {
-    let value = crate::store::definitions::intact(&change.definition, &change.stored_hash)?;
-    if change.proposed_hash != change.stored_hash
-        || item.request["proposed_hash"] != change.stored_hash.as_str()
-    {
-        return None;
-    }
-    let title = value["title"].as_str().unwrap_or_default();
-    let does = display::visible(item.request["sentence"].as_str().unwrap_or_default());
-    let removed = value["removed"] == true;
-    let starts = match (removed, change.base_version) {
-        (true, _) => format!("Retire l’extension « {} ».", display::visible(title)),
-        (_, None) => format!("Nouvelle extension « {} ».", display::visible(title)),
-        (_, Some(base)) => format!(
-            "Extension « {} », version {} à la place de la {base}.",
-            display::visible(title),
-            change.version
-        ),
-    };
-    Some(DefinitionChange {
-        target_kind: change.target_kind,
-        target_id: change.target_id,
-        version: u64::try_from(change.version).ok()?,
-        base_version: change.base_version.and_then(|v| u64::try_from(v).ok()),
-        proposed_hash: change.proposed_hash,
-        rights_delta: Value::Null,
-        affected_readers: None,
-        sentence: format!("{starts} {does}"),
-        does,
-        starts,
-        base_sentence: None,
-        retired: false,
-        schedule: None,
-        definition: serde_json::to_string_pretty(&value).ok()?,
-        withdrawn_rights: Vec::new(),
-        reading_tools: Vec::new(),
-        base_definition: None,
-        test_report: None,
-    })
 }
 
 #[cfg(test)]

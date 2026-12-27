@@ -4,10 +4,8 @@ use assistant_api::extension::Evidence;
 use assistant_core::extension::{Files, ToolPin, Tools};
 
 use super::*;
-use crate::CardAnswered;
-use crate::cards::{APPROVE, REFUSE, Surface};
-use crate::extensions::{APPROVE_ERASE, APPROVE_TRIED};
-use crate::ports::extensions::{Approval, PreparedFuture};
+use crate::extensions::{APPROVE, APPROVE_ERASE, APPROVE_TRIED};
+use crate::ports::extensions::{Approval, Prepared, PreparedFuture};
 use crate::test_support::clock::ControlledClock;
 
 /// A host whose data is a list of what was done to it.
@@ -81,61 +79,46 @@ fn version(program: &str) -> NewExtension {
     }
 }
 
-async fn propose(engine: &Engine, new: NewExtension) -> assistant_api::web::CardItem {
-    *engine.propose_extension(new).await.unwrap().unwrap().0
+async fn propose(engine: &Engine, new: NewExtension) -> String {
+    engine.propose_extension(new).await.unwrap().0
 }
 
-async fn answer(
-    engine: &Engine,
-    card: &assistant_api::web::CardItem,
-    option: &str,
-) -> CardAnswered {
-    engine
-        .answer_card(&card.id, &card.binding, option, Surface::Telegram)
-        .await
-        .unwrap()
+async fn accept(engine: &Engine, proposal: &str, choice: &str) -> Result<(), String> {
+    let accepted = engine.accept_extension(proposal, choice, None);
+    accepted.await.unwrap()
 }
 
 // Given a proposed extension
-// When its card is read, then approved with one of its options from Telegram
-// Then nothing was in service before, the card says what it does in one sentence and carries no
-//   file, the exact files shown are then in service, and the host's data followed that choice
+// When it is read, then accepted with one of its choices
+// Then nothing was in service before, the proposal names it, the exact files shown are then in
+//   service, and the host's data followed that choice
 #[tokio::test]
 async fn an_approval_puts_exactly_the_shown_version_in_service() {
     let (_dir, engine, data) = open();
-    let card = propose(&engine, version("un")).await;
-    let change = card.change.as_ref().expect("a change is shown");
+    let id = propose(&engine, version("un")).await;
+    let kept = engine.proposal(&id).unwrap().unwrap();
     assert_eq!(
         (
-            change.target_kind.as_str(),
-            change.target_id.as_str(),
-            change.version
+            kept.kind.as_str(),
+            kept.target.as_deref(),
+            kept.summary.as_str()
         ),
-        ("extension", "budget", 1)
+        ("app", Some("budget"), "Nouvelle extension « Budget »")
     );
-    assert!(
-        change.sentence.contains("Suit vos dépenses."),
-        "{}",
-        change.sentence
-    );
-    assert!(!change.definition.contains("un\""), "{}", change.definition);
-    assert_eq!(card.options, [APPROVE_TRIED, APPROVE]);
+    assert!(!kept.content.contains("\"un\""), "{}", kept.content);
     assert_eq!(engine.active_extension("budget").unwrap(), None);
     let known = engine.known_extensions().unwrap();
     assert_eq!(
-        (known[0].version, known[0].card_id.as_deref()),
-        (None, Some(card.id.as_str()))
+        (known[0].version, known[0].proposal.as_deref()),
+        (None, Some(id.as_str()))
     );
 
-    let shown = engine.proposed_extension(&card.id).unwrap().unwrap();
+    let shown = engine.proposed_extension(&id).unwrap().unwrap();
+    assert_eq!(shown.options, [APPROVE_TRIED, APPROVE]);
     assert_eq!(shown.evidence.tests, ["Deux relevés"]);
     assert_eq!(shown.files.unwrap()["main.py"], "un");
 
-    let answered = answer(&engine, &card, APPROVE_TRIED).await;
-    assert!(
-        matches!(answered, CardAnswered::Answered(_)),
-        "{answered:?}"
-    );
+    assert_eq!(accept(&engine, &id, APPROVE_TRIED).await, Ok(()));
     let active = engine.active_extension("budget").unwrap().unwrap();
     assert_eq!(
         (active.version, active.files["main.py"].as_str()),
@@ -143,43 +126,37 @@ async fn an_approval_puts_exactly_the_shown_version_in_service() {
     );
     // What was approved of its tools comes back with it, and under the same hash.
     assert_eq!(active.tools["banque__soldes"].declaration, "d1");
+    assert_eq!(engine.proposal(&id).unwrap().unwrap().state, "accepted");
     let mut other = version("un");
     other.tools.get_mut("banque__soldes").unwrap().declaration = "d2".into();
     let again = propose(&engine, other).await;
-    assert_ne!(again.change.unwrap().proposed_hash, active.hash);
+    let again = engine.proposed_extension(&again).unwrap().unwrap();
+    assert_ne!(again.hash, active.hash);
     assert_eq!(
         engine.active_extension("budget").unwrap().unwrap().version,
         1
     );
     assert_eq!(*data.done.lock().unwrap(), ["budget@1 approve_tried 2 t1"]);
-    let again = answer(&engine, &card, APPROVE).await;
-    assert!(matches!(again, CardAnswered::NotPending(_)), "{again:?}");
+    assert!(accept(&engine, &id, APPROVE).await.is_err());
     assert_eq!(data.done.lock().unwrap().len(), 1);
 }
 
 // Given an extension in service and a second version proposed, then a third
-// When the owner answers the replaced card, then refuses the newest
+// When the owner answers the replaced proposal, then refuses the newest
 // Then the version in service never changed and the history says what became of each
 #[tokio::test]
-async fn a_refused_or_replaced_card_changes_nothing() {
+async fn a_refused_or_replaced_proposal_changes_nothing() {
     let (_dir, engine, data) = open();
-    let card = propose(&engine, version("un")).await;
-    answer(&engine, &card, APPROVE).await;
+    let id = propose(&engine, version("un")).await;
+    accept(&engine, &id, APPROVE).await.unwrap();
     let second = propose(&engine, version("deux")).await;
     let third = propose(&engine, version("trois")).await;
-    let answered = answer(&engine, &second, APPROVE).await;
-    assert!(
-        matches!(answered, CardAnswered::Withdrawn(_)),
-        "{answered:?}"
-    );
-    let shown = engine.proposed_extension(&third.id).unwrap().unwrap();
+    assert!(accept(&engine, &second, APPROVE).await.is_err());
+    let shown = engine.proposed_extension(&third).unwrap().unwrap();
     assert_eq!(shown.old.unwrap()["main.py"], "un");
     assert_eq!(shown.base, Some(1));
-    let answered = answer(&engine, &third, REFUSE).await;
-    assert!(
-        matches!(answered, CardAnswered::Answered(_)),
-        "{answered:?}"
-    );
+    engine.settle_proposal(&third, "refused").await.unwrap();
+    assert!(accept(&engine, &third, APPROVE).await.is_err());
     assert_eq!(
         engine.active_extension("budget").unwrap().unwrap().version,
         1
@@ -195,42 +172,43 @@ async fn a_refused_or_replaced_card_changes_nothing() {
         states,
         [
             (3, "refused".to_owned(), false),
-            (2, "withdrawn".to_owned(), false),
-            (1, "approved".to_owned(), true)
+            (2, "replaced".to_owned(), false),
+            (1, "accepted".to_owned(), true)
         ]
     );
 }
 
 // Given data that cannot take the new version
-// When the owner approves it
-// Then he is told why, nothing is in service and the card still waits for him
+// When the owner accepts it
+// Then he is told why, nothing is in service and the proposal still waits for him, however long
 #[tokio::test]
 async fn data_that_cannot_follow_stops_the_approval() {
-    let (_dir, engine, data) = open();
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(ControlledClock::new(
+        std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_796_806_800),
+    ));
+    let engine = Engine::open_with_clock(dir.path().join("e.db"), Arc::clone(&clock) as _).unwrap();
+    let data = Arc::new(Data::default());
+    engine.set_extensions(Arc::clone(&data) as Arc<dyn ExtensionHost>);
     *data.refuses.lock().unwrap() = Some("L’étape 2 échoue sur vos données.".into());
-    let card = propose(&engine, version("un")).await;
-    match answer(&engine, &card, APPROVE).await {
-        CardAnswered::Rejected(why) => assert!(why[0].message.contains("étape 2"), "{why:?}"),
-        other => panic!("{other:?}"),
-    }
+    let id = propose(&engine, version("un")).await;
+    let why = accept(&engine, &id, APPROVE).await.unwrap_err();
+    assert!(why.contains("étape 2"), "{why}");
     assert_eq!(engine.active_extension("budget").unwrap(), None);
     *data.refuses.lock().unwrap() = None;
-    let answered = answer(&engine, &card, APPROVE).await;
-    assert!(
-        matches!(answered, CardAnswered::Answered(_)),
-        "{answered:?}"
-    );
+    clock.advance(std::time::Duration::from_secs(8 * 24 * 60 * 60));
+    assert_eq!(accept(&engine, &id, APPROVE).await, Ok(()));
 }
 
 // Given an extension in service, suspended with a reason
 // When it is trusted again, then its removal is proposed and approved
-// Then the reason is read while it lasts, the removal goes through the same card, nothing of it is
-//   in service after, and a new proposal of the same name starts from nothing
+// Then the reason is read while it lasts, the removal goes through a proposal too, nothing of it
+//   is in service after, and a new proposal of the same name starts from nothing
 #[tokio::test]
 async fn an_extension_is_suspended_restored_and_removed() {
     let (_dir, engine, data) = open();
-    let card = propose(&engine, version("un")).await;
-    answer(&engine, &card, APPROVE).await;
+    let id = propose(&engine, version("un")).await;
+    accept(&engine, &id, APPROVE).await.unwrap();
     assert!(
         !engine
             .suspend_extension("budget", 7, "autre")
@@ -264,13 +242,15 @@ async fn an_extension_is_suspended_restored_and_removed() {
         options: vec![APPROVE.into(), APPROVE_ERASE.into()],
         ..version("")
     };
-    let card = propose(&engine, gone).await;
-    answer(&engine, &card, APPROVE_ERASE).await;
+    let id = propose(&engine, gone).await;
+    accept(&engine, &id, APPROVE_ERASE).await.unwrap();
     assert_eq!(data.done.lock().unwrap()[1], "budget@2 approve_erase 0 ");
     assert_eq!(engine.active_extension("budget").unwrap(), None);
     assert!(engine.known_extensions().unwrap().is_empty());
-    let card = propose(&engine, version("un")).await;
-    assert_eq!(card.change.unwrap().base_version, None);
+    let removed = engine.removed_extensions().unwrap();
+    assert_eq!(removed, [("budget".to_owned(), true)]);
+    let id = propose(&engine, version("un")).await;
+    assert_eq!(engine.proposed_extension(&id).unwrap().unwrap().base, None);
 }
 
 // Given a question about a send
@@ -308,9 +288,9 @@ async fn a_question_waits_a_day_for_one_answer() {
     assert!(open().is_empty());
 
     ask("q3", "b").await;
-    let card = propose(&engine, version("un")).await;
+    let id = propose(&engine, version("un")).await;
     assert_eq!(open(), ["q3"], "a proposal ends nothing");
-    answer(&engine, &card, APPROVE).await;
+    accept(&engine, &id, APPROVE).await.unwrap();
     assert!(open().is_empty());
 
     ask("q4", "c").await;

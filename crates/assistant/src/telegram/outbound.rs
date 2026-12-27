@@ -1,17 +1,18 @@
 //! What Bosco sends the owner on its own: the result of a task whose creation asked for it, a
-//! question that waits for him (a workflow's, an app's, an outside agent's) and what an app he
-//! let write to him says. Each leaves as soon as it is due and at most once:
+//! question that waits for him (a workflow's, an outside agent's), an app he is proposed and what
+//! an app he let write to him says. Each leaves as soon as it is due and at most once:
 //! [`Inner::send_once`] is the only way out.
 
 use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
+use assistant_api::web::ProposalItem;
 use assistant_core::time::instant;
 use assistant_engine::{Engine, EngineError, Sending};
-use serde_json::Value;
+use serde_json::{Value, json};
 
-use super::engine_cards::{ask_body, format_ask, format_extension, of_extension, pending_asks};
+use super::engine_cards::{ask_body, format_ask, pending_asks};
 use super::place::Target;
 use super::{ChannelError, Inner, messages, result_message, task_end_line};
 use crate::agent_asks::Untold;
@@ -31,8 +32,8 @@ enum Outbound {
         target: Target,
         text: String,
     },
-    /// The question of a pending card of a workflow or an app.
-    Question { card: String, body: Value },
+    /// The question of a workflow's pending card, or an app's open proposal, under its id.
+    Question { id: String, body: Value },
     /// A call an outside agent asks to make, answered by buttons while its work waits.
     AgentQuestion(Untold),
     /// What an app says to him.
@@ -98,8 +99,8 @@ impl Inner {
                 }
                 new
             }),
-            Outbound::Question { card, .. } => {
-                self.update_state(|state| state.asks_sent.insert(card.clone()))
+            Outbound::Question { id, .. } => {
+                self.update_state(|state| state.asks_sent.insert(id.clone()))
             }
             // Marked when taken from those not told yet: a question lives as long as this host.
             Outbound::AgentQuestion(_) => Ok(true),
@@ -137,8 +138,8 @@ impl Inner {
                     sent.retain(|kept| kept != key);
                 }
             }),
-            Outbound::Question { card, .. } if nothing_left => self.update_state(|state| {
-                state.asks_sent.remove(card);
+            Outbound::Question { id, .. } if nothing_left => self.update_state(|state| {
+                state.asks_sent.remove(id);
             }),
             Outbound::AgentQuestion(untold) if nothing_left => {
                 let pause = match sent {
@@ -210,40 +211,41 @@ impl Inner {
         })
     }
 
-    /// The pending questions not sent yet; the sent ones no longer pending are forgotten.
+    /// The pending questions and app proposals not sent yet; the sent ones no longer pending are
+    /// forgotten.
     async fn questions_due(&self) -> Result<Vec<Outbound>, ChannelError> {
         let (Some(target), Some(engine)) = (self.ask_target(), self.engine.get().cloned()) else {
             return Ok(Vec::new());
         };
-        let reader = engine.clone();
-        let cards = tokio::task::spawn_blocking(move || pending_asks(&reader))
-            .await
-            .map_err(|_| ChannelError::Stopped)??;
-        let pending: BTreeSet<&str> = cards.iter().map(|card| card.id.as_str()).collect();
+        let (cards, proposals) = tokio::task::spawn_blocking(move || {
+            let mut proposals = engine.open_proposals().map_err(unread)?;
+            proposals.retain(|proposal| proposal.kind == assistant_engine::extensions::PROPOSAL);
+            Ok::<_, ChannelError>((pending_asks(&engine)?, proposals))
+        })
+        .await
+        .map_err(|_| ChannelError::Stopped)??;
+        let pending: BTreeSet<&str> = cards
+            .iter()
+            .map(|card| card.id.as_str())
+            .chain(proposals.iter().map(|proposal| proposal.id.as_str()))
+            .collect();
         let sent = self.update_state(|state| {
             state.asks_sent.retain(|id| pending.contains(id.as_str()));
             state.asks_sent.clone()
         })?;
         let fresh = cards.iter().filter(|card| !sent.contains(&card.id));
-        let due = fresh.filter_map(|card| {
-            let message = if of_extension(card) {
-                format_extension(&engine, card, self.zone())
-            } else {
-                Ok(format_ask(card, self.zone()))
-            };
-            match message {
-                Ok(message) => Some(Outbound::Question {
-                    card: card.id.clone(),
-                    body: ask_body(card, &message, &target),
-                }),
-                // Not marked: the next turn reads it again.
-                Err(error) => {
-                    tracing::warn!(%error, "a question was not read");
-                    None
-                }
-            }
+        let questions = fresh.map(|card| Outbound::Question {
+            id: card.id.clone(),
+            body: ask_body(card, &format_ask(card, self.zone()), &target),
         });
-        Ok(due.collect())
+        let fresh = proposals
+            .iter()
+            .filter(|proposal| !sent.contains(&proposal.id));
+        let told = fresh.map(|proposal| Outbound::Question {
+            id: proposal.id.clone(),
+            body: proposed_body(proposal, self.config.web_url.as_deref(), &target),
+        });
+        Ok(questions.chain(told).collect())
     }
 
     /// The messages of apps that wait; one too old is dropped.
@@ -267,6 +269,23 @@ impl Inner {
         }
         Ok(due)
     }
+}
+
+/// The announcement of an app's proposal: it is read and answered on the web page alone.
+fn proposed_body(proposal: &ProposalItem, web_url: Option<&str>, target: &Target) -> Value {
+    let page = match web_url {
+        Some(base) => format!("{base}/#aujourdhui"),
+        None => "sur la page web de Bosco, vue Aujourd’hui.".to_owned(),
+    };
+    let mut body = json!({
+        "chat_id": target.chat_id,
+        "text": format!("{}\n\nÀ lire, puis à accepter ou refuser : {page}", proposal.summary),
+        "link_preview_options": {"is_disabled": true},
+    });
+    if let Some(topic) = target.topic {
+        body["message_thread_id"] = json!(topic);
+    }
+    body
 }
 
 fn unread(error: EngineError) -> ChannelError {

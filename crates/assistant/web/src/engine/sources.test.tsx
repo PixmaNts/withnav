@@ -5,6 +5,7 @@ import { activatable, sourceCard, type EngineCard, type EngineSource } from "./a
 import { readDefinitions } from "./definition"
 import { ProposedDefinition } from "./cards"
 import { EngineWorkflows } from "./workflows"
+import type { Offered } from "./definition"
 
 const definition = {
   lang: 1, kind: "source", id: "prices", description: "Lit le flux des prix",
@@ -21,8 +22,8 @@ const definition = {
   },
 }
 
-const sourceCardOf = (body: object = definition, added = ["net:https://example.org"]): EngineCard => ({
-  id: "card-source", state: "pending", subject: { kind: "change", change_id: "change-source" },
+const sourceCardOf = (body: object = definition, added = ["net:https://example.org"]): EngineCard & Offered => ({
+  id: "card-source", state: "pending", subject: { kind: "change" },
   request: { target: { kind: "source", id: "source.prices" }, base_hash: null, proposed_hash: "a".repeat(64), rights_delta: { added, removed: [] } },
   options: ["approve"], binding: "b".repeat(64), created_at: "2026-12-15T10:00:00Z", expires_at: "2099-12-15T11:00:00Z",
   change: {

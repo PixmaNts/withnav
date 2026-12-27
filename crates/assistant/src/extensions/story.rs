@@ -1,4 +1,4 @@
-//! What a test may say. The owner reads « essais réussis » on the card: one that asserts nothing,
+//! What a test may say. The owner reads « essais réussis » on the proposal: one that asserts nothing,
 //! or that finds « 42 » in « -42 € », would lie to him (review of 2026-12-23).
 
 use serde_json::{Map, Value};

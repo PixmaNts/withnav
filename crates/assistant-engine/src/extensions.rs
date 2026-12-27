@@ -3,15 +3,19 @@
 use assistant_api::extension::Evidence;
 use assistant_core::extension::{Files, Tools};
 
-/// The kind extensions are stored under, and the `target_kind` of their cards.
+/// The kind extension versions are stored under.
 pub const KIND: &str = "extension";
+/// The kind of their proposals.
+pub const PROPOSAL: &str = "app";
 
-/// The card's other approvals, beside [`crate::cards::APPROVE`]. Approving a first version starts
-/// it empty; with this, it starts with what the trials collected.
+/// What the owner may answer an app's proposal with, beside [`crate::cards::REFUSE`]: put the
+/// version shown in service, or take the app away with its data set aside.
+pub const APPROVE: &str = "approve";
+/// A first version starts empty; with this, it starts with what the trials collected.
 pub const APPROVE_TRIED: &str = "approve_tried";
-/// Approving a removed app again takes its set-aside data back.
+/// A removed app installed again takes its set-aside data back.
 pub const APPROVE_KEPT: &str = "approve_kept";
-/// Approving a removal sets the data aside; with this, it is erased.
+/// A removal whose data is erased.
 pub const APPROVE_ERASE: &str = "approve_erase";
 
 /// A version to propose. `files` is `None` to propose that the extension be taken away.
@@ -22,12 +26,12 @@ pub struct NewExtension {
     pub files: Option<Files>,
     /// The tools of MCP servers it may call, as they are now: another declaration is not approved.
     pub tools: Tools,
-    /// The digest of the trials' data the owner may start with, frozen before the card.
+    /// The digest of the trials' data the owner may start with, frozen before the proposal.
     pub trial: Option<String>,
     /// What it does, or what this version changes, in one sentence for the owner.
     pub sentence: String,
     pub evidence: Evidence,
-    /// The approvals the card offers, the one Bosco advises first.
+    /// The answers it offers, the one Bosco advises first.
     pub options: Vec<String>,
     /// The conversation it was proposed in.
     pub conversation: Option<String>,
@@ -35,14 +39,16 @@ pub struct NewExtension {
     pub aside: Option<String>,
 }
 
-/// What an extension's card holds, checked against its digests.
+/// What an app's proposal holds.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProposedExtension {
-    pub card_id: String,
     pub id: String,
     pub title: String,
     pub version: i64,
     pub base: Option<i64>,
+    /// The digest of the version's definition.
+    pub hash: String,
+    pub options: Vec<String>,
     pub sentence: String,
     pub evidence: Evidence,
     /// `None` for a removal.
@@ -74,8 +80,8 @@ pub struct KnownExtension {
     pub version: Option<i64>,
     pub suspended: bool,
     pub reason: Option<String>,
-    /// Its pending card.
-    pub card_id: Option<String>,
+    /// Its open proposal.
+    pub proposal: Option<String>,
     /// The build of Bosco its tests last passed with.
     pub checked_with: Option<String>,
 }

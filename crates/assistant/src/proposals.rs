@@ -2,6 +2,7 @@
 //! he reads is fixed when it is prepared, his answer names the version he was shown, and the thing
 //! exists only once he accepts.
 
+pub(crate) mod app;
 pub(crate) mod definition;
 pub(crate) mod mcp_server;
 pub(crate) mod outside_agent;
@@ -11,6 +12,7 @@ pub(crate) mod setting;
 
 use std::sync::Arc;
 
+use assistant_api::extension::ExtensionCard;
 use assistant_api::web::{DefinitionChange, ProposalItem};
 use assistant_engine::EngineError;
 use serde::{Deserialize, Serialize};
@@ -74,6 +76,9 @@ pub(crate) struct Sheet {
     /// The workflow or source version accepting activates.
     #[serde(skip_serializing_if = "Option::is_none")]
     definition: Option<DefinitionChange>,
+    /// The app version accepting puts in service, or the app it takes away.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    app: Option<Box<ExtensionCard>>,
 }
 
 impl Sheet {
@@ -97,6 +102,9 @@ pub(crate) enum Change {
     /// The id of the engine's own proposal of a workflow or a source.
     #[serde(skip)]
     Definition(String),
+    /// The id of the engine's own proposal of an app.
+    #[serde(skip)]
+    App(String),
 }
 
 impl Change {
@@ -114,6 +122,7 @@ impl Change {
                 None
             }
             Self::Definition(id) => definition::show(host, id, sheet),
+            Self::App(id) => app::show(host, id, sheet).await,
         }
     }
 
@@ -125,7 +134,8 @@ impl Change {
             | Self::ScheduledTask(_)
             | Self::Setting(_)
             | Self::OutsideAgent(_)
-            | Self::Definition(_) => {}
+            | Self::Definition(_)
+            | Self::App(_) => {}
         }
     }
 
@@ -157,6 +167,7 @@ impl Change {
             Self::OutsideAgent(change) => change.apply(admin, choice == "replace", edited).await,
             Self::McpServer(change) => change.apply(host, admin, edited).await,
             Self::Definition(id) => definition::apply(host, &id, sheet).await,
+            Self::App(id) => app::apply(host, &id, sheet, choice).await,
         }
     }
 }
@@ -260,6 +271,7 @@ pub(crate) async fn read(
     };
     let Content { mut sheet, change } = match item.kind.as_str() {
         "workflow" | "source" => definition::content(&item),
+        app::KIND => app::content(host, &item),
         _ => serde_json::from_str(&item.content).map_err(unreadable)?,
     };
     let blocked = if item.state == "open" {

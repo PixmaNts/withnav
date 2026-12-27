@@ -1,5 +1,5 @@
-//! The owner's extensions: what is in service, what a card shows, a view, a button, a file he
-//! drops and the data he takes away. His answer to a card goes through the engine's own route.
+//! The owner's extensions: what is in service, a view, a button, a file he drops and the data he
+//! takes away. What changes an app is a proposal, answered with the others.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -109,11 +109,6 @@ pub(super) async fn page(
         (header::X_DNS_PREFETCH_CONTROL, "off"),
     ];
     Ok((headers, document).into_response())
-}
-
-/// `GET /api/v1/cards/{id}/extension`: what the card of an extension shows beyond its sentence.
-pub(super) async fn card(State(state): State<HostState>, Path(id): Path<String>) -> Response {
-    found(blocking(&state, move |extensions| extensions.card(&id)).await)
 }
 
 #[derive(Deserialize)]
@@ -272,14 +267,14 @@ struct Back {
     version: i64,
 }
 
-fn proposed(card: Result<String, String>) -> Response {
-    match card {
-        Ok(card_id) => (StatusCode::CREATED, Json(json!({"card_id": card_id}))).into_response(),
+fn proposed(proposal: Result<String, String>) -> Response {
+    match proposal {
+        Ok(id) => (StatusCode::CREATED, Json(json!({"proposal": id}))).into_response(),
         Err(why) => refused(why),
     }
 }
 
-/// `POST /api/v1/extensions/{id}/back`: a card that brings an earlier version back.
+/// `POST /api/v1/extensions/{id}/back`: proposes to bring an earlier version back.
 pub(super) async fn back(
     State(state): State<HostState>,
     Path(id): Path<String>,
@@ -290,7 +285,7 @@ pub(super) async fn back(
     Ok(proposed(extensions.propose_back(&id, back.version).await))
 }
 
-/// `POST /api/v1/extensions/{id}/removal`: a card that takes the extension away.
+/// `POST /api/v1/extensions/{id}/removal`: proposes to take the extension away.
 pub(super) async fn removal(
     State(state): State<HostState>,
     Path(id): Path<String>,
@@ -392,7 +387,7 @@ pub(super) async fn aside_erase(
     })
 }
 
-/// `POST /api/v1/extensions-aside/{folder}/restore`: a card that brings the data back.
+/// `POST /api/v1/extensions-aside/{folder}/restore`: proposes to install the app again with this data.
 pub(super) async fn aside_restore(
     State(state): State<HostState>,
     Path(folder): Path<String>,

@@ -46,9 +46,9 @@ pub(super) async fn pending_card(engine: &Engine, run_id: &str) -> assistant_api
     let mut matching: Vec<_> = cards
         .items
         .into_iter()
-        .filter(|c| match &c.subject {
-            assistant_api::web::CardSubject::Step { run_id: r, .. } => r == run_id,
-            _ => false,
+        .filter(|c| {
+            let assistant_api::web::CardSubject::Step { run_id: r, .. } = &c.subject;
+            r == run_id
         })
         .collect();
     assert_eq!(matching.len(), 1, "one pending ask card for the run");

@@ -756,15 +756,12 @@ pub(super) async fn card(
 const MAX_ANSWER_BYTES: usize = 1024;
 
 /// `POST /api/v1/cards/{id}/answer`, Owner class: the owner answers a card from the web. The
-/// body is exactly `{"option", "binding"}`: the option chosen (`approve`) or `refuse`, and the
+/// body is exactly `{"option", "binding"}`: the option chosen or `refuse`, and the
 /// 64 hex digits of the binding the owner was shown. The surface is always the web, set here.
 ///
-/// `200` with the card as answered (an approved change card has put its extension's version in
-/// service; a step card's answer resumes its run);
-/// `409` with the card as it is now: `card_changed` (another binding), `card_withdrawn` (with
-/// `replaced_by`), `card_not_pending` (already answered, or expired at processing),
-/// `stale_base` (the extension moved since the proposal; the card is withdrawn) or
-/// `change_invalid` (the stored version no longer matches; withdrawn). `422 invalid` for an
+/// `200` with the card as answered, its run resumed;
+/// `409` with the card as it is now: `card_changed` (another binding), `card_withdrawn` or
+/// `card_not_pending` (already answered, or expired at processing). `422 invalid` for an
 /// option the card does not offer, `404` for no card, `400 malformed` for any other body.
 pub(super) async fn answer_card(
     State(state): State<HostState>,
@@ -791,13 +788,6 @@ pub(super) async fn answer_card(
         Ok(CardAnswered::Withdrawn(card)) => problem::card_conflict("card_withdrawn", Some(*card)),
         Ok(CardAnswered::NotPending(card)) => {
             problem::card_conflict("card_not_pending", Some(*card))
-        }
-        Ok(CardAnswered::StaleBase(card)) => problem::card_conflict("stale_base", Some(*card)),
-        Ok(CardAnswered::Invalidated(card)) => {
-            problem::card_conflict("change_invalid", Some(*card))
-        }
-        Ok(CardAnswered::Rejected(errors)) => {
-            problem::problem(StatusCode::CONFLICT, "change_rejected", errors)
         }
         Ok(CardAnswered::UnknownOption) => problem::problem(
             StatusCode::UNPROCESSABLE_ENTITY,

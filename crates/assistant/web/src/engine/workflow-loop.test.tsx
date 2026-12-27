@@ -9,6 +9,7 @@ import { LOOP_LIMITS, loopLimits } from "./loop-words"
 import { WorkflowCanvas } from "./workflow-canvas"
 import { definitionPlaces, definitionSteps, layoutGraph, type WorkflowGraph } from "./workflow-graph"
 import { EngineWorkflows } from "./workflows"
+import type { Offered } from "./definition"
 
 const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } })
 const settle = () => act(async () => { for (let i = 0; i < 8; i++) await new Promise((r) => setTimeout(r, 0)) })
@@ -19,8 +20,8 @@ const pick = { id: "pick", model: "provider/model", decide: { question: "Garder 
 const question = { id: "question", ask: { context: "item", options: ["garder", "ignorer"], on_answer: { garder: [], ignorer: [] }, on_refused: [] } }
 const task = { id: "made", task: { create: { assignee: "owner", title: "item", category: "notes", data: {} } } }
 
-const cardWith = (definition: object, added: string[] = []): EngineCard => ({
-  id: "card-loop", state: "pending", subject: { kind: "change", change_id: "change-loop" },
+const cardWith = (definition: object, added: string[] = []): EngineCard & Offered => ({
+  id: "card-loop", state: "pending", subject: { kind: "change" },
   request: { target: { kind: "workflow", id: "loop-flow" }, base_hash: null, proposed_hash: "a".repeat(64), rights_delta: { added, removed: [] } },
   options: ["approve"], binding: "b".repeat(64), created_at: "2026-12-12T19:00:00Z", expires_at: "2099-12-12T20:00:00Z",
   change: { target_kind: "workflow", target_id: "loop-flow", version: 1, proposed_hash: "a".repeat(64), rights_delta: { added, removed: [] },

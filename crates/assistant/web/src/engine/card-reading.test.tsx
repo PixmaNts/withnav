@@ -2,14 +2,15 @@
 import { cleanup, render, screen, within } from "@testing-library/react"
 import { afterEach, describe, expect, it } from "vitest"
 import type { ProposedChange, EngineCard } from "./api"
-import { CardView, ProposedDefinition } from "./cards"
+import { ProposedDefinition } from "./cards"
+import type { Offered } from "./definition"
 
 /** A pending proposal as the engine sends it, for a workflow with these steps. */
-function proposal(steps: unknown[], change: Partial<ProposedChange> = {}, more: object = {}): EngineCard {
+function proposal(steps: unknown[], change: Partial<ProposedChange> = {}, more: object = {}): EngineCard & Offered {
   const definition = JSON.stringify({ lang: 1, kind: "workflow", id: "jardin", persona: "shopper", mode: "parallel", sensitivity: "private",
     subscribe: [{ event: "clock.cron@1", expression: "0 7 * * *", timezone: "Europe/Paris", catch_up: "once" }], limits: { allowance_s: 60, runs_per_day: 2 }, steps, outputs: {}, ...more }, null, 2)
   return {
-    id: "card-1", state: "pending", subject: { kind: "change", change_id: "c" }, request: {}, options: ["approve"],
+    id: "card-1", state: "pending", subject: { kind: "change" }, request: {}, options: ["approve"],
     binding: "7c1e90ab".padEnd(64, "0"), created_at: "2026-12-23T07:00:00Z", expires_at: "2099-12-30T07:20:00Z",
     change: { target_kind: "workflow", target_id: "jardin", version: 1, proposed_hash: "7c1e90ab".padEnd(64, "0"), rights_delta: { added: [], removed: [] }, withdrawn_rights: [], affected_readers: [],
       sentence: "Chaque jour à 07:00 (Europe/Paris) : vous crée la tâche « Arroser les plantes ».",
@@ -18,7 +19,7 @@ function proposal(steps: unknown[], change: Partial<ProposedChange> = {}, more: 
 }
 const water = { id: "eau", task: { create: { assignee: "owner", title: "'Arroser les plantes'", category: "maison", data: {} } } }
 const lookup = { id: "read", tool: { server: "banque", name: "transactions", arguments: { months: "6" }, result: { rows: { type: "integer" } } } }
-const show = (card: EngineCard) => render(<ProposedDefinition offered={card} answer={async () => {}} />)
+const show = (card: EngineCard & Offered) => render(<ProposedDefinition offered={card} answer={async () => {}} />)
 const article = () => document.body
 /** What is read without opening anything, one string per line of the card. */
 function open(): string {
@@ -197,13 +198,5 @@ describe("an approval card", () => {
     show(proposal(steps))
     expect(open()).toContain(words)
     expect(screen.queryByRole("button", { name: /^Activer/ })).toBeNull()
-  })
-
-  it("never opens with raw data, even for a card it cannot read", () => {
-    const { change: _, ...bare } = proposal([water])
-    render(<CardView card={{ ...bare, request: { target: { kind: "workflow", id: "jardin" } } }} onAnswer={async () => {}} />)
-    expect(open()).toContain("Cette page ne sait pas lire cette carte")
-    expect(open()).not.toContain("{")
-    expect(article().textContent).toContain('"jardin"')
   })
 })

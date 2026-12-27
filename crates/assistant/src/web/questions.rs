@@ -76,10 +76,7 @@ fn runs(engine: &Engine) -> Result<Vec<Question>, EngineError> {
     for card in pending.items {
         let CardSubject::Step {
             run_id, node_id, ..
-        } = &card.subject
-        else {
-            continue;
-        };
+        } = &card.subject;
         let Some(run) = engine.run(run_id)? else {
             continue;
         };

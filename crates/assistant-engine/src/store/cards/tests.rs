@@ -2,22 +2,19 @@ use super::WaitReason;
 use crate::cards::{
     self, Answer, AnswerOutcome, Answering, CardState, CreateOutcome, NewCard, Subject, Surface,
 };
-use crate::store::cards::Answered;
 use crate::store::{Store, open_writer};
 use crate::test_support::clock::ControlledClock;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-/// One run and one proposed change.
+/// One run.
 fn seed(writer: &rusqlite::Connection) {
     writer
         .execute_batch(
             "INSERT INTO definition_version(target_kind,target_id,version,content_hash,definition) VALUES ('workflow', 'wf', 1, 'fixture', '{}');
              INSERT INTO workflow (id, mode, state, active_version) VALUES ('wf', 'parallel', 'enabled', 1);
              INSERT INTO run (id, workflow_id, definition_version, state, admission_sequence, remaining_allowance_ms)
-             VALUES ('run', 'wf', 1, 'waiting', 1, 180000);
-             INSERT INTO definition_change (id, target_kind, target_id, base_version, proposed_version, proposed_hash)
-             VALUES ('change', 'workflow', 'wf', NULL, 1, '0000000000000000000000000000000000000000000000000000000000000000');",
+             VALUES ('run', 'wf', 1, 'waiting', 1, 180000);",
         )
         .unwrap();
 }
@@ -44,10 +41,7 @@ fn step_card(id: &str, request: &str) -> NewCard {
 /// The owner's answer as production records it.
 async fn answered(store: &Store, clock: &ControlledClock, answering: Answering) -> AnswerOutcome {
     let result = store.answer_card(answering, Arc::new(clock.clone()));
-    match result.await.unwrap().answered {
-        Answered::Card(outcome) => outcome,
-        _ => panic!("a step card's answer is its outcome"),
-    }
+    result.await.unwrap().answered
 }
 
 fn store() -> (tempfile::TempDir, Store) {
@@ -118,10 +112,6 @@ async fn card_answer_is_bound_timed_and_single() {
             surface: Some(Surface::Web)
         }
     );
-    // The approval is applied once.
-    assert!(store.claim_card_application("c1".into(), 1).await.unwrap());
-    assert!(!store.claim_card_application("c1".into(), 2).await.unwrap());
-
     // An answer processed at the deadline is too late, and the card is expired by it.
     let late = cards::create(&store, &clock, step_card("c4", "r4"))
         .await
@@ -149,7 +139,6 @@ async fn card_answer_is_bound_timed_and_single() {
         answered(&store, &clock, answering).await,
         AnswerOutcome::Expired
     );
-    assert!(!store.claim_card_application("c4".into(), 3).await.unwrap());
 }
 
 #[tokio::test]
@@ -157,15 +146,6 @@ async fn card_deadline_is_a_day_and_withdrawal_is_final() {
     let (_dir, store) = store();
     let night = morning() + Duration::from_secs(13 * 3600);
     let clock = ControlledClock::new(night);
-    let mut change = step_card("c1", "r1");
-    change.subject = Subject::Change {
-        change_id: "change".into(),
-    };
-    let created = cards::create(&store, &clock, change).await.unwrap();
-    assert!(
-        matches!(created, CreateOutcome::Created { expires_at_ms, .. }
-        if expires_at_ms == 1_796_940_000_000)
-    );
     let created = cards::create(&store, &clock, step_card("c2", "r2"))
         .await
         .unwrap();
@@ -178,15 +158,9 @@ async fn card_deadline_is_a_day_and_withdrawal_is_final() {
     };
     assert_eq!(expires_at_ms, 1_796_940_000_000);
 
-    // An edited request replaces the pending card in one transaction; the old one then refuses
-    // answers and names its replacement, and cannot be replaced twice.
-    let mut edited = step_card("c3", "r3");
-    edited.request = serde_json::json!({"shown": "Pay EDF 90.00 EUR?"});
-    let (created_ms, expires_ms) = cards::deadline_ms(night).unwrap();
-    let replaced = store
-        .create_card(edited.clone(), Some("c2".into()), created_ms, expires_ms)
-        .await;
-    assert!(matches!(replaced.unwrap(), CreateOutcome::Created { .. }));
+    // A cancelled run withdraws its card, which then takes no answer.
+    assert!(store.withdraw_card("c2".into()).await.unwrap());
+    assert!(!store.withdraw_card("c2".into()).await.unwrap());
     let answering = Answering {
         card_id: "c2".into(),
         binding,
@@ -195,19 +169,8 @@ async fn card_deadline_is_a_day_and_withdrawal_is_final() {
     };
     assert_eq!(
         answered(&store, &clock, answering).await,
-        AnswerOutcome::Withdrawn {
-            replaced_by: Some("c3".into())
-        }
+        AnswerOutcome::Withdrawn
     );
-    edited.request_id = "r4".into();
-    edited.id = "c4".into();
-    let twice = store
-        .create_card(edited, Some("c2".into()), created_ms, expires_ms)
-        .await;
-    assert_eq!(twice.unwrap(), CreateOutcome::NotReplaceable);
-    // A cancelled run withdraws its card, with no replacement.
-    assert!(store.withdraw_card("c3".into()).await.unwrap());
-    assert!(!store.withdraw_card("c3".into()).await.unwrap());
     // Integers beyond 2^53 cannot be bound exactly, so such a request is refused.
     let mut huge = step_card("c7", "r7");
     huge.request = serde_json::json!({"invoice": 9_007_199_254_740_993u64});

@@ -94,7 +94,7 @@ function Manage({ of, open }: { of: ExtensionItem; open: boolean }) {
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const read = useCallback(() => readDetail(of.id).then((d) => { setDetail(d); setError(null) }, (e) => setError(why(e))), [of.id])
-  useEffect(() => { if (shown) void read() }, [shown, read, of.version, of.state, of.card_id])
+  useEffect(() => { if (shown) void read() }, [shown, read, of.version, of.state, of.proposal])
   const ask = async (work: Promise<unknown>, then?: string) => {
     setBusy(true)
     try { await work; setError(null); await refreshExtensions(); if (then) location.hash = then } catch (e) { setError(why(e)) } finally { setBusy(false) }

@@ -1,4 +1,4 @@
-//! Trying a draft before its card: its files checked, the data it is tried on, one call or one
+//! Trying a draft before its proposal: its files checked, the data it is tried on, one call or one
 //! run there, and what the owner let the trials reach.
 //!
 //! A trial reaches what the version in service was approved for and what the owner accepted for the
@@ -314,8 +314,8 @@ impl Extensions {
         Ok(done)
     }
 
-    /// One run of a rendez-vous of the draft, noted for the card however it ends: how it ended, in
-    /// the words the card repeats, and what it saw.
+    /// One run of a rendez-vous of the draft, noted for the proposal however it ends: how it ended, in
+    /// the words the proposal repeats, and what it saw.
     pub(super) async fn rehearse(
         self: &Arc<Self>,
         draft: Running,

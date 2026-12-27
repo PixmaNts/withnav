@@ -62,7 +62,7 @@ impl World for Closed {
 
 impl Extensions {
     /// Which workflows in service use `manifest`'s data, and those whose step no longer fits it:
-    /// for its page, `manifest` being the version in service, and for a card, the one proposed
+    /// for its page, `manifest` being the version in service, and for a proposal, the one proposed
     /// (`None` for a removal).
     pub(super) fn used_by(
         &self,

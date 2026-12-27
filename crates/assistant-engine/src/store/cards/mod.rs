@@ -2,13 +2,14 @@
 //! its application are compare-and-swaps on committed state, across surfaces and restarts.
 #![allow(clippy::disallowed_macros)]
 
-use super::views::{CardRecord, card_record};
+use super::views::card_by_id;
 use super::{Store, StoreError, claim::map_store_error};
 use crate::cards::{
     self, Answer, AnswerOutcome, Answering, CardState, CreateOutcome, NewCard, Subject,
 };
 use crate::ports::clock::Clock;
 use crate::run::{ClaimToken, RunError, clock_ms};
+use assistant_api::web::CardItem;
 use rusqlite::{OptionalExtension, Transaction, params};
 use std::sync::Arc;
 
@@ -16,92 +17,40 @@ use std::sync::Arc;
 /// missing card).
 #[derive(Debug)]
 pub(crate) struct AnswerResult {
-    pub(crate) answered: Answered,
-    pub(crate) card: Option<CardRecord>,
+    pub(crate) answered: AnswerOutcome,
+    pub(crate) card: Option<CardItem>,
 }
 
-/// What answering a card did.
-#[derive(Debug, Eq, PartialEq)]
-pub(crate) enum Answered {
-    /// The card's own outcome. An accepted approval of a change card has activated its version.
-    Card(AnswerOutcome),
-    /// The extension gained an active version after the proposal: the card is now withdrawn and
-    /// nothing was applied.
-    StaleBase,
-    /// The stored version no longer matches the card: the card is now withdrawn and nothing was
-    /// applied.
-    Invalidated,
-}
-
-fn answer(tx: &Transaction<'_>, answering: &Answering, now_ms: i64) -> rusqlite::Result<Answered> {
-    // A step card holds the run of the `ask` step it came from: recording its answer, or finding
-    // it expired, resumes that run in the same transaction, so the run takes `on_answer` or
-    // `on_refused` on its next claim and never waits for a card nobody can answer.
-    let step: bool = tx
-        .query_row(
-            "SELECT run_id IS NOT NULL FROM card WHERE id=?1",
-            [&answering.card_id],
-            |row| row.get(0),
-        )
-        .optional()?
-        .unwrap_or(false);
+fn answer(
+    tx: &Transaction<'_>,
+    answering: &Answering,
+    now_ms: i64,
+) -> rusqlite::Result<AnswerOutcome> {
     let answered = match check(tx, answering, now_ms)? {
-        Some(outcome) => Answered::Card(outcome),
-        // `check` already refused an option that is not one of the card's. A change card is an
-        // extension's.
-        None if !step && matches!(answering.answer, Answer::Option(_)) => {
-            let approved =
-                super::extensions::approve(tx, answering, now_ms)?.unwrap_or(Answered::Invalidated);
-            let reason = match approved {
-                Answered::Card(_) => return Ok(approved),
-                Answered::StaleBase => "stale_base",
-                Answered::Invalidated => "invalidated",
-            };
-            tx.execute(
-                "UPDATE card SET state='withdrawn' WHERE id=?1 AND state='pending'",
-                [&answering.card_id],
-            )?;
-            record_withdrawal(tx, &answering.card_id, reason)?;
-            return Ok(approved);
-        }
-        None => Answered::Card(record(tx, answering, now_ms)?),
+        Some(outcome) => outcome,
+        None => record(tx, answering, now_ms)?,
     };
-    if step {
-        // Only a run still waiting moves: one already resumed or cancelled is left as it is.
-        tx.execute(
-            "UPDATE run SET state='queued', claim_owner=NULL, claim_expiry=NULL, wait_reason=NULL
-             WHERE id=(SELECT run_id FROM card WHERE id=?1) AND state='waiting'",
-            [&answering.card_id],
-        )?;
-    }
+    // Recording an answer, or finding the card expired, resumes the run of the `ask` step it came
+    // from in the same transaction, so it takes `on_answer` or `on_refused` on its next claim. Only
+    // a run still waiting moves: one already resumed or cancelled is left as it is.
+    tx.execute(
+        "UPDATE run SET state='queued', claim_owner=NULL, claim_expiry=NULL, wait_reason=NULL
+         WHERE id=(SELECT run_id FROM card WHERE id=?1 AND state<>'pending') AND state='waiting'",
+        [&answering.card_id],
+    )?;
     Ok(answered)
 }
 
 impl Store {
-    /// Record a card, bound to what it shows and expiring at `expires_ms`. With `replacing`, the
-    /// pending card it names is withdrawn and points to the new one in the same transaction.
+    /// Record a card, bound to what it shows and expiring at `expires_ms`.
     #[cfg(test)]
     pub(crate) async fn create_card(
         &self,
         card: NewCard,
-        replacing: Option<String>,
         created_ms: i64,
         expires_ms: i64,
     ) -> Result<CreateOutcome, StoreError> {
-        self.write(move |tx| create(tx, &card, replacing.as_deref(), created_ms, expires_ms))
-            .await
-    }
-
-    /// Claim an application alone, committed by itself. Only for tests and fixtures: production
-    /// code claims inside the transaction that applies the change or effect (see
-    /// `claim_application`), or a crash between the two would lose the approval.
-    #[cfg(test)]
-    pub(crate) async fn claim_card_application(
-        &self,
-        card_id: String,
-        now_ms: i64,
-    ) -> Result<bool, StoreError> {
-        self.write(move |tx| claim_application(tx, &card_id, now_ms))
+        self.write(move |tx| create(tx, &card, created_ms, expires_ms))
             .await
     }
 
@@ -118,8 +67,7 @@ impl Store {
         .await
     }
 
-    /// Answer a card at the clock's time when the writer processes it; an approval of an
-    /// extension's card puts its version in service in the same transaction.
+    /// Answer a card at the clock's time when the writer processes it.
     pub(crate) async fn answer_card(
         &self,
         answering: Answering,
@@ -128,23 +76,22 @@ impl Store {
         self.write(move |tx| {
             let answered = match cards::now_ms(clock.as_ref()) {
                 Some(now_ms) => answer(tx, &answering, now_ms)?,
-                None => Answered::Card(AnswerOutcome::InvalidClock),
+                None => AnswerOutcome::InvalidClock,
             };
-            let card = card_record(tx, &answering.card_id)?;
+            let card = card_by_id(tx, &answering.card_id)?;
             Ok(AnswerResult { answered, card })
         })
         .await
     }
 
     /// Expire every pending step card past its deadline, requeueing the run it waited for in the
-    /// same transaction; returns the expired card ids. A change card holds no run, so it is left to
-    /// the proposal path. The run resumes on its next claim and takes `on_refused`.
+    /// same transaction; returns the expired card ids. The run resumes on its next claim and takes `on_refused`.
     pub(crate) async fn expire_step_cards(&self, now_ms: i64) -> Result<Vec<String>, StoreError> {
         self.write(move |tx| {
             let pending: Vec<(String, String)> = tx
                 .prepare(
                     "SELECT id, run_id FROM card
-                     WHERE state='pending' AND expires_at<=?1 AND run_id IS NOT NULL",
+                     WHERE state='pending' AND expires_at<=?1",
                 )?
                 .query_map([now_ms], |row| Ok((row.get(0)?, row.get(1)?)))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -276,7 +223,7 @@ impl Store {
                 .optional()?;
             match existing {
                 None => {
-                    match create(tx, &card, None, created_ms, expires_ms)? {
+                    match create(tx, &card, created_ms, expires_ms)? {
                         CreateOutcome::Created { .. } | CreateOutcome::DuplicateRequest { .. } => {}
                         outcome => {
                             return Err(invalid(format!(
@@ -315,20 +262,6 @@ impl Store {
     }
 }
 
-/// Take the right to apply an approved card: true exactly once per card. Must run in the
-/// transaction that applies the change or effect, so the application and its record commit
-/// together.
-pub(in crate::store) fn claim_application(
-    tx: &Transaction<'_>,
-    card_id: &str,
-    now_ms: i64,
-) -> rusqlite::Result<bool> {
-    Ok(tx.execute(
-        "UPDATE card SET applied_at=?2 WHERE id=?1 AND state='approved' AND applied_at IS NULL",
-        params![card_id, now_ms],
-    )? == 1)
-}
-
 /// Say why `card_id`, withdrawn in this transaction, was withdrawn. Returns true.
 pub(in crate::store) fn record_withdrawal(
     tx: &Transaction<'_>,
@@ -345,7 +278,6 @@ pub(in crate::store) fn record_withdrawal(
 pub(in crate::store) fn create(
     tx: &Transaction<'_>,
     card: &NewCard,
-    replacing: Option<&str>,
     created_ms: i64,
     expires_ms: i64,
 ) -> rusqlite::Result<CreateOutcome> {
@@ -369,69 +301,34 @@ pub(in crate::store) fn create(
     if let Some(card_id) = existing {
         return Ok(CreateOutcome::DuplicateRequest { card_id });
     }
-    if let Some(old) = replacing {
-        let pending: Option<i64> = tx
-            .query_row(
-                "SELECT 1 FROM card WHERE id=?1 AND state='pending'",
-                [old],
-                |row| row.get(0),
-            )
-            .optional()?;
-        if pending.is_none() {
-            return Ok(CreateOutcome::NotReplaceable);
-        }
-    }
-    let (change, run, node, iteration) = match &card.subject {
-        Subject::Change { change_id } => (Some(change_id.as_str()), None, None, None),
-        Subject::Step {
-            run_id,
-            node_id,
-            iteration,
-        } => {
-            let Ok(iteration) = i64::try_from(*iteration) else {
-                return Ok(CreateOutcome::Invalid("iteration out of range"));
-            };
-            (
-                None,
-                Some(run_id.as_str()),
-                Some(node_id.as_str()),
-                Some(iteration),
-            )
-        }
+    let Subject::Step {
+        run_id,
+        node_id,
+        iteration,
+    } = &card.subject;
+    let Ok(iteration) = i64::try_from(*iteration) else {
+        return Ok(CreateOutcome::Invalid("iteration out of range"));
     };
-    if let (Some(run), Some(node), Some(iteration)) = (run, node, iteration) {
-        let pending: Option<String> = tx
-            .query_row(
-                "SELECT id FROM card WHERE run_id=?1 AND node_id=?2 AND iteration=?3
-                    AND state='pending' AND id IS NOT ?4",
-                params![run, node, iteration, replacing],
-                |row| row.get(0),
-            )
-            .optional()?;
-        if let Some(card_id) = pending {
-            return Ok(CreateOutcome::PendingExists { card_id });
-        }
-    }
-    // Every check passed; from here the transaction writes. Withdraw before inserting: a step
-    // iteration holds at most one pending card.
-    if let Some(old) = replacing {
-        tx.execute(
-            "UPDATE card SET state='withdrawn' WHERE id=?1 AND state='pending'",
-            [old],
-        )?;
-        record_withdrawal(tx, old, "replaced")?;
+    let pending: Option<String> = tx
+        .query_row(
+            "SELECT id FROM card WHERE run_id=?1 AND node_id=?2 AND iteration=?3 AND state='pending'",
+            params![run_id, node_id, iteration],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(card_id) = pending {
+        return Ok(CreateOutcome::PendingExists { card_id });
     }
     let options = serde_json::to_string(&card.options).expect("strings serialize");
     tx.execute(
-        "INSERT INTO card (id, request_id, change_id, run_id, node_id, iteration, binding, request,
+        "INSERT INTO card (id, request_id, run_id, node_id, iteration, binding, request,
             options, state, created_at, expires_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'pending', ?10, ?11)",
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 'pending', ?9, ?10)",
         params![
             card.id,
             card.request_id,
-            change,
-            run,
-            node,
+            run_id,
+            node_id,
             iteration,
             binding,
             card.request.to_string(),
@@ -440,28 +337,14 @@ pub(in crate::store) fn create(
             expires_ms
         ],
     )?;
-    if let Some(old) = replacing {
-        tx.execute(
-            "UPDATE card SET replaced_by=?2 WHERE id=?1",
-            params![old, card.id],
-        )?;
-    }
     Ok(CreateOutcome::Created {
         binding,
         expires_at_ms: expires_ms,
     })
 }
 
-/// state, binding, options, expires_at, answer, surface, replaced_by
-type CardRow = (
-    String,
-    String,
-    String,
-    i64,
-    Option<String>,
-    Option<String>,
-    Option<String>,
-);
+/// state, binding, options, expires_at, answer, surface
+type CardRow = (String, String, String, i64, Option<String>, Option<String>);
 
 /// Whether `answering` can be recorded at `now_ms`: `None` when it can, else the outcome to
 /// return. A pending card past its deadline is marked expired here, in the caller's transaction,
@@ -473,7 +356,7 @@ pub(in crate::store) fn check(
 ) -> rusqlite::Result<Option<AnswerOutcome>> {
     let row: Option<CardRow> = tx
         .query_row(
-            "SELECT state, binding, options, expires_at, answer, surface, replaced_by
+            "SELECT state, binding, options, expires_at, answer, surface
              FROM card WHERE id=?1",
             [&answering.card_id],
             |row| {
@@ -484,19 +367,18 @@ pub(in crate::store) fn check(
                     row.get(3)?,
                     row.get(4)?,
                     row.get(5)?,
-                    row.get(6)?,
                 ))
             },
         )
         .optional()?;
-    let Some((state, binding, options, expires_at, chosen, surface, replaced_by)) = row else {
+    let Some((state, binding, options, expires_at, chosen, surface)) = row else {
         return Ok(Some(AnswerOutcome::Missing));
     };
     let state = cards::parse_state(&state).ok_or(rusqlite::Error::InvalidQuery)?;
     let surface = surface.as_deref().and_then(cards::parse_surface);
     match state {
         CardState::Pending => {}
-        CardState::Withdrawn => return Ok(Some(AnswerOutcome::Withdrawn { replaced_by })),
+        CardState::Withdrawn => return Ok(Some(AnswerOutcome::Withdrawn)),
         CardState::Expired => return Ok(Some(AnswerOutcome::Expired)),
         state => {
             return Ok(Some(AnswerOutcome::AlreadyAnswered {

@@ -8,14 +8,15 @@ import { ProposedDefinition } from "./cards"
 import { kindOf, nodeDescription, nodeRunStatus } from "./workflow-canvas"
 import { runTrace, type WorkflowGraph } from "./workflow-graph"
 import { textCall } from "./workflow-tool-text"
+import type { Offered } from "./definition"
 
 const read = { id: "page", tool: { native: "read", arguments: { path: "'notes.md'" }, text: { max_bytes: 4000, too_long: "truncate" } } }
 const mcp = { id: "help", tool: { server: "docs", name: "get", arguments: {}, text: { max_bytes: 10, too_long: "refuse" } } }
-const cardOf = (added: string[]): EngineCard => {
+const cardOf = (added: string[]): EngineCard & Offered => {
   const delta = { added, removed: [] }
   const definition = { lang: 1, kind: "workflow", id: "lire", persona: "budget", steps: [{ id: "c", if: "True", then: [read], else: [mcp] }] }
   return {
-    id: "card", state: "pending", subject: { kind: "change", change_id: "c" }, request: { rights_delta: delta }, options: ["approve"],
+    id: "card", state: "pending", subject: { kind: "change" }, request: { rights_delta: delta }, options: ["approve"],
     binding: "d".repeat(64), created_at: "2026-12-22T09:00:00Z", expires_at: "2099-12-22T09:00:00Z",
     change: { target_kind: "workflow", target_id: "lire", version: 1, proposed_hash: "c".repeat(64), rights_delta: delta, affected_readers: [], sentence: "…", definition: JSON.stringify(definition) },
   }

@@ -1306,7 +1306,6 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         ("PUT", "/api/v1/apps", Class::Owner),
         ("GET", "/api/v1/apps/badges", Class::Owner),
         ("POST", "/api/v1/apps/seen", Class::Owner),
-        ("GET", "/api/v1/cards/{id}/extension", Class::Owner),
         ("GET", "/api/v1/extensions", Class::Owner),
         ("GET", "/api/v1/extensions/{id}", Class::Owner),
         ("POST", "/api/v1/extensions/{id}/view", Class::Owner),
@@ -3307,17 +3306,17 @@ async fn the_owner_creates_and_edits_a_task() {
     .await;
 }
 
-/// Card `id`'s state, answer, surface and whether it was applied, read with its own connection.
-fn card_row(host: &Host, id: &str) -> (String, Option<String>, Option<String>, bool) {
+/// Card `id`'s state, answer and surface, read with its own connection.
+fn card_row(host: &Host, id: &str) -> (String, Option<String>, Option<String>) {
     let db = rusqlite::Connection::open_with_flags(
         host.dir.path().join("engine.db"),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
     )
     .unwrap();
     db.query_row(
-        "SELECT state, answer, surface, applied_at IS NOT NULL FROM card WHERE id=?1",
+        "SELECT state, answer, surface FROM card WHERE id=?1",
         [id],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     )
     .unwrap()
 }
@@ -3336,8 +3335,8 @@ fn enabled_workflow(host: &Host, id: &str) -> Option<i64> {
     .ok()
 }
 
-fn pending() -> (String, Option<String>, Option<String>, bool) {
-    ("pending".into(), None, None, false)
+fn pending() -> (String, Option<String>, Option<String>) {
+    ("pending".into(), None, None)
 }
 
 // Given an open proposal and a paired browser
@@ -3568,12 +3567,7 @@ async fn a_step_card_answer_is_recorded_only() {
     assert_eq!(answered.status(), StatusCode::OK);
     assert_eq!(
         card_row(&host, "step"),
-        (
-            "approved".into(),
-            Some("pay".into()),
-            Some("web".into()),
-            false
-        )
+        ("approved".into(), Some("pay".into()), Some("web".into()))
     );
     assert_eq!(state(&db), before);
 }

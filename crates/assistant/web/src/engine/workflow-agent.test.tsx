@@ -7,6 +7,7 @@ import { readDefinitions, parseDefinition } from "./definition"
 import { AgentAskFacts, ProposedDefinition } from "./cards"
 import { nodeRunStatus, WorkflowCanvas } from "./workflow-canvas"
 import { definitionSteps, layoutGraph, runTrace, takenBranch, type WorkflowGraph } from "./workflow-graph"
+import type { Offered } from "./definition"
 
 // night-runs/persona-note.json, the definition the real-host run approves, plus a second persona
 // step nested in the condition's then branch.
@@ -26,8 +27,8 @@ const definition = {
   ],
 }
 const lookup = { id: "lookup", tool: { server: "fixture", name: "lookup", arguments: { value: "event.payload.reference" }, result: { matched: { type: "boolean" } } } }
-const cardOf = (body: object, added: string[] = []): EngineCard => ({
-  id: "card-agent", state: "pending", subject: { kind: "change", change_id: "change-agent" },
+const cardOf = (body: object, added: string[] = []): EngineCard & Offered => ({
+  id: "card-agent", state: "pending", subject: { kind: "change" },
   request: { target: { kind: "workflow", id: "persona-note" }, base_hash: null, proposed_hash: "e".repeat(64), rights_delta: { added, removed: [] } },
   options: ["approve"], binding: "f".repeat(64), created_at: "2026-12-12T20:30:00Z", expires_at: "2099-12-12T21:00:00Z",
   change: { target_kind: "workflow", target_id: "persona-note", version: 1, proposed_hash: "e".repeat(64), rights_delta: { added, removed: [] },

@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import type { Offered } from "./definition"
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import type { ProposedChange, EngineCard } from "./api"
@@ -56,10 +57,10 @@ function shown(): string[] {
 
 type Extra = { rights?: string[]; removed?: string[]; change?: Partial<ProposedChange>; card?: Partial<EngineCard> }
 
-function cardOf(definition: string, extra: Extra = {}): EngineCard {
+function cardOf(definition: string, extra: Extra = {}): EngineCard & Offered {
   const delta = { added: extra.rights ?? [], removed: extra.removed ?? [] }
   return {
-    id: "card-1", state: "pending", subject: { kind: "change", change_id: "c" }, request: { rights_delta: delta }, options: ["approve"],
+    id: "card-1", state: "pending", subject: { kind: "change" }, request: { rights_delta: delta }, options: ["approve"],
     binding: "7c1e90ab".padEnd(64, "0"), created_at: "2026-12-23T07:00:00Z", expires_at: "2099-12-30T07:20:00Z",
     change: { target_kind: "workflow", target_id: "jardin", version: 1, proposed_hash: "7c1e90ab".padEnd(64, "0"), rights_delta: delta, affected_readers: [], sentence: "Une phrase.", definition, ...extra.change },
     ...extra.card,

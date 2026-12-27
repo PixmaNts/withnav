@@ -21,10 +21,8 @@ import { ATTACHMENTS_FR, ImageDialog, useAttachmentNotice, useFolderQuestion, us
 import { ConversationSearch } from "./conversation-search"
 import { adoptDraft, composerDrafts, dropDraft, useDraftKey } from "./drafts"
 import { assistantSessionClient, getDefinition, listPersonas, personaTools, type DefinitionServer, type PersonaTools } from "./conversation-client"
-import type { EngineCard, EngineTask, ProposalItem } from "./api"
-import { createdIn, delegationsIn, linkedWork, type CardsById, type Delegation, type Linked } from "./linked-work"
-import { getCard, type CardChoice } from "./api"
-import { CardView, OutcomeLine, answerAndDescribe, type Outcome } from "./cards"
+import type { EngineTask, ProposalItem } from "./api"
+import { createdIn, delegationsIn, linkedWork, type Delegation, type Linked } from "./linked-work"
 import { DEFAULT_PERSONA, PersonaAvatar, colorOf, nameOf } from "./persona"
 import { setNames } from "./persona-names"
 import type { OwnerQuestion } from "../extensions/client"
@@ -39,7 +37,7 @@ import { toolsReports, withToolsChanged, type ToolsReport } from "./tools-change
 import { CHAT_WORDS_FR, permissionReasonFr } from "./chat-words"
 
 /** What the last engine read holds, to show the state of the work a conversation created. */
-export type EngineWork = { tasks: EngineTask[]; cards: EngineCard[]; proposals?: ProposalItem[]; questions?: OwnerQuestion[]; at?: Date } | null
+export type EngineWork = { tasks: EngineTask[]; proposals?: ProposalItem[]; questions?: OwnerQuestion[]; at?: Date } | null
 
 /**
  * `slot`: which of the page's two chats this is. `docked`: it is the one beside. `plain`: beside the Conversation
@@ -183,8 +181,6 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
   const [image, setImage] = useState<ShownImage | null>(null)
   const [deleting, setDeleting] = useState<SessionListEntry | null>(null)
   const [sheet, setSheet] = useState<SheetSide>(null)
-  // The proposal card opened from the context, read again by its id.
-  const [cardOpen, setCardOpen] = useState<string | null>(null)
   // A create answered after the owner picked another persona is stale: this chat is gone, and opening its
   // conversation would take the owner back to the persona they left.
   const current = useRef(true)
@@ -274,30 +270,15 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
   // The work this conversation created, as its own tool results name it; a new id the last engine read does not hold
   // yet asks for one more read, once.
   const created = useMemo(() => createdIn(chat.view), [chat.view])
-  // A proposal answered or expired leaves the pending list: it is read again by its id, once per engine read, so the
-  // context says what became of it instead of guessing.
-  const [byId, setById] = useState<{ work: EngineWork; cards: CardsById }>({ work: null, cards: {} })
-  const missingCards = useMemo(() => created.filter((c) => c.kind === "card" && !work?.cards.some((k) => k.id === c.id)).map((c) => c.id), [created, work])
-  useEffect(() => {
-    if (!work || missingCards.length === 0) return
-    let live = true
-    void Promise.all(missingCards.map((id) => getCard(id).then((card) => [id, card] as const, () => null))).then((read) => {
-      if (!live) return
-      const cards: CardsById = {}
-      for (const r of read) if (r) cards[r[0]] = r[1]
-      setById({ work, cards })
-    })
-    return () => { live = false }
-  }, [missingCards, work])
-  const linked = useMemo(() => linkedWork(created, work?.tasks ?? null, work?.cards ?? null, byId.cards), [created, work, byId])
+  const linked = useMemo(() => linkedWork(created, work?.tasks ?? null), [created, work])
   // The goals this conversation delegated, each from its own persona_delegate result.
   const delegations = useMemo(() => delegationsIn(chat.view), [chat.view])
   const asked = useRef(new Set<string>())
   useEffect(() => {
     if (!work) return
-    // A task missing from the board asks for one more read of it; a card is read by its id above.
+    // A task or a proposal missing from the last read asks for one more.
     const missing = [
-      ...linked.filter((l) => l.kind === "task" && !l.now).map((l) => `task:${l.id}`),
+      ...linked.filter((l) => !l.now).map((l) => `task:${l.id}`),
       ...delegations.filter((d) => !work.tasks.some((t) => t.id === d.taskId)).map((d) => `task:${d.taskId}`),
       ...proposedIn(chat.view).filter((p) => !work.proposals?.some((w) => w.id === p.id)).map((p) => `proposal:${p.id}`),
     ].filter((k) => !asked.current.has(k))
@@ -324,11 +305,11 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
     ...secretsIn(chat.view).filter((s) => s.state === "waiting").map((s) => ({ key: s.call, title: `Secret demandé : ${s.label}`, hint: "Saisissez-le dans la conversation." })),
     ...(question ? [{ key: "ask", title: question, hint: "Répondez dans la conversation." }] : []),
   ]
-  const waitingCount = waiting.length + asks.length + proposals.length + linked.filter((l) => l.kind === "card" && l.now?.state === "pending").length
+  const waitingCount = waiting.length + asks.length + proposals.length
     + fromHere(reminders.notices, persona, id).length
   useEffect(() => { onWaitingChange?.(waitingCount) }, [waitingCount, onWaitingChange])
   useEffect(() => () => onWaitingChange?.(0), [onWaitingChange])
-  const context = <Context delegations={delegations} tasks={work?.tasks ?? null} proposals={proposals} persona={persona} conversation={id} model={chat.selection.model ? modelLabel : null} waiting={waiting} asks={asks} linked={linked} tools={tools} onUnauthorized={onUnauthorized} onOpenCard={(card) => { setSheet(null); setCardOpen(card) }} />
+  const context = <Context delegations={delegations} tasks={work?.tasks ?? null} proposals={proposals} persona={persona} conversation={id} model={chat.selection.model ? modelLabel : null} waiting={waiting} asks={asks} linked={linked} tools={tools} onUnauthorized={onUnauthorized} />
   const about = useAbout()
   const mention = about && about.slot === slot && persona === DEFAULT_PERSONA && id === about.thread ? about : null
   // Gone to another conversation, the line is not kept for a later one.
@@ -442,7 +423,6 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
         </ShadowScope>
       </section>
       {!plain && <aside aria-label="Contexte de la conversation" className="hidden w-64 shrink-0 overflow-auto border-l bg-sidebar/60 @min-[55rem]:block">{context}</aside>}
-      {cardOpen && <CardSheet id={cardOpen} onClose={() => setCardOpen(null)} reread={reread} onSignedOut={onUnauthorized} />}
       <Sheet open={sheet !== null} onOpenChange={(open) => { if (!open) setSheet(null) }}>
         <SheetContent side={sheet === "threads" ? "left" : "right"} showCloseButton={false} className="w-[min(20rem,88vw)] gap-0 bg-sidebar p-0">
           <SheetHeader className="flex-row items-center justify-between border-b py-1 pr-1.5 pl-4">
@@ -580,14 +560,8 @@ function Threads({ asking, persona, personas, rows, selected, listFailed, onDele
 }
 
 const TASK_STATE_FR: Record<string, string> = { todo: "à faire", running: "en cours", waiting: "en attente", blocked: "bloquée", done: "terminée", failure: "échouée", cancelled: "annulée" }
-const CARD_STATE_FR: Record<string, string> = { pending: "à décider", approved: "approuvée", refused: "refusée", expired: "expirée", withdrawn: "retirée" }
-
-/** A linked item's state as the last engine read gives it; never guessed when that read does not hold it. */
-function linkedState(l: Linked) {
-  if (l.kind === "task") return l.now ? `Tâche · ${TASK_STATE_FR[l.now.state] ?? l.now.state}` : "Tâche · état à relire dans Travail"
-  if (l.now) return `Carte · ${CARD_STATE_FR[l.now.state] ?? l.now.state}`
-  return l.gone ? "Carte · introuvable dans le moteur" : "Carte · état pas encore lu"
-}
+/** A linked task's state as the last engine read gives it; never guessed when that read does not hold it. */
+const linkedState = (l: Linked) => (l.now ? `Tâche · ${TASK_STATE_FR[l.now.state] ?? l.now.state}` : "Tâche · état à relire dans Travail")
 
 /**
  * What waits on the owner in this conversation, the work it created, and its persona: read from the conversation's
@@ -598,14 +572,13 @@ function fromHere<T extends { created_by: { kind: string; id?: string }; convers
   return conversation ? items.filter((x) => x.created_by.kind === "persona" && x.created_by.id === persona && x.conversation === conversation) : []
 }
 
-function Context({ delegations, tasks, proposals, persona, conversation, model, waiting, asks, linked, tools, onUnauthorized, onOpenCard }: { delegations: Delegation[]; tasks: EngineTask[] | null; proposals: ProposalItem[]; persona: string; conversation: string | null; model: string | null; waiting: ReturnType<typeof pendingPermissions>; asks: { key: string; title: string; hint: string }[]; linked: Linked[]; tools: ToolsRead; onUnauthorized: () => void; onOpenCard: (id: string) => void }) {
+function Context({ delegations, tasks, proposals, persona, conversation, model, waiting, asks, linked, tools, onUnauthorized }: { delegations: Delegation[]; tasks: EngineTask[] | null; proposals: ProposalItem[]; persona: string; conversation: string | null; model: string | null; waiting: ReturnType<typeof pendingPermissions>; asks: { key: string; title: string; hint: string }[]; linked: Linked[]; tools: ToolsRead; onUnauthorized: () => void }) {
   // Two chats can each show their context: the headings' ids are this one's.
   const uid = useId()
-  const cards = linked.filter((l) => l.kind === "card" && l.now?.state === "pending")
   const reminders = useReminders()
   const notices = fromHere(reminders.notices, persona, conversation)
   const timers = fromHere(reminders.timers, persona, conversation).filter((t) => t.state === "active")
-  const count = waiting.length + asks.length + cards.length + notices.length + proposals.length
+  const count = waiting.length + asks.length + notices.length + proposals.length
   return (
     <div className="flex flex-col gap-5 p-3.5 text-meta">
       <section aria-labelledby={`${uid}ctx-wait`} className="flex flex-col gap-1.5">
@@ -634,13 +607,6 @@ function Context({ delegations, tasks, proposals, persona, conversation, model, 
           </div>
         ))}
         {notices.map((n) => <NoticeCard key={n.id} notice={n} compact showOrigin={false} />)}
-        {cards.map((l) => (
-          <button key={l.id} type="button" data-action="card-open" data-card-id={l.id} onClick={() => onOpenCard(l.id)}
-            className="flex w-full items-start gap-2 rounded-lg border bg-card p-2.5 text-left text-foreground hover:border-foreground/30">
-            <ShieldWarningIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-warn" />
-            <div className="min-w-0"><div className="font-medium [overflow-wrap:anywhere]">{l.title}</div><div className="text-muted-foreground">Proposition à décider : ouvrir la carte</div></div>
-          </button>
-        ))}
       </section>
       {delegations.length > 0 && (
         <section aria-labelledby={`${uid}ctx-delegated`} className="flex flex-col gap-1.5">
@@ -653,23 +619,14 @@ function Context({ delegations, tasks, proposals, persona, conversation, model, 
       )}
       <section aria-labelledby={`${uid}ctx-work`} className="flex flex-col gap-1.5">
         <h2 id={`${uid}ctx-work`} className="m-0 text-[11px] font-medium tracking-wider text-muted-foreground uppercase">Travail créé ici</h2>
-        {linked.length === 0 ? <p className="m-0 text-muted-foreground">Aucune tâche ni proposition créée dans cette conversation.</p> : (
+        {linked.length === 0 ? <p className="m-0 text-muted-foreground">Aucune tâche créée dans cette conversation.</p> : (
           <ul aria-label="Travail créé dans cette conversation" className="m-0 flex list-none flex-col gap-1.5 p-0">
             {linked.map((l) => (
-              <li key={`${l.kind}:${l.id}`}>
-                {l.kind === "task" ? (
-                  <a href={taskHref(l.id)} className="flex flex-col rounded-lg border bg-card p-2.5 text-foreground no-underline hover:border-foreground/30">
-                    <span className="font-medium [overflow-wrap:anywhere]">{l.title}</span>
-                    <span className="text-muted-foreground">{linkedState(l)}</span>
-                  </a>
-                ) : (
-                  // A proposal opens its real card, as the engine holds it now, to read and answer it here.
-                  <button type="button" data-action="card-open" data-card-id={l.id} onClick={() => onOpenCard(l.id)}
-                    className="flex w-full flex-col rounded-lg border bg-card p-2.5 text-left text-foreground hover:border-foreground/30">
-                    <span className="font-medium [overflow-wrap:anywhere]">{l.title}</span>
-                    <span className="text-muted-foreground">{linkedState(l)}</span>
-                  </button>
-                )}
+              <li key={l.id}>
+                <a href={taskHref(l.id)} className="flex flex-col rounded-lg border bg-card p-2.5 text-foreground no-underline hover:border-foreground/30">
+                  <span className="font-medium [overflow-wrap:anywhere]">{l.title}</span>
+                  <span className="text-muted-foreground">{linkedState(l)}</span>
+                </a>
               </li>
             ))}
           </ul>
@@ -806,56 +763,6 @@ function DeleteConversation({ row, root, untitled, onDelete, onClose }: { row: S
       <div>La conversation et ses événements sont supprimés ; une conversation en cours est d’abord arrêtée. Ses images le sont avec elle. C’est définitif.</div>
       <div>Les fichiers que vous y avez joints ne sont pas supprimés : ils restent dans {root ? <code>{root.replace(/\/$/, "")}/pieces-jointes/</code> : <>le dossier du persona, sous <code>pieces-jointes/</code></>}.</div>
     </ConfirmDialog>
-  )
-}
-
-type CardRead = { status: "loading" } | { status: "ready"; card: EngineCard } | { status: "missing" } | { status: "error"; error: string }
-
-/**
- * One proposal's card, opened from the conversation that made it: read by its id when it opens and again after an
- * answer, so it is always the engine's card as it is now. Answering it here is the same flow as in Aujourd'hui, which is
- * read again afterwards; nothing is answered on opening.
- */
-function CardSheet({ id, onClose, reread, onSignedOut }: { id: string; onClose: () => void; reread: () => void; onSignedOut: () => void }) {
-  const [read, setRead] = useState<CardRead>({ status: "loading" })
-  const [outcome, setOutcome] = useState<Outcome | null>(null)
-  const load = useCallback(async () => {
-    try {
-      const card = await getCard(id)
-      setRead(card ? { status: "ready", card } : { status: "missing" })
-    } catch (e) {
-      setRead({ status: "error", error: e instanceof Error ? e.message : String(e) })
-    }
-  }, [id])
-  useEffect(() => { void load() }, [load])
-  const answer = async (card: EngineCard, choice: CardChoice) => {
-    const done = await answerAndDescribe(card, choice, onSignedOut)
-    if (done) setOutcome(done)
-    reread()
-    await load()
-  }
-  return (
-    <Sheet open onOpenChange={(open) => { if (!open) onClose() }}>
-      <SheetContent side="right" showCloseButton={false} data-section="card-sheet" className="w-[min(32rem,100vw)] gap-0 overflow-auto bg-background p-0 sm:max-w-[32rem]">
-        <SheetHeader className="flex-row items-center justify-between border-b py-1 pr-1.5 pl-4">
-          <SheetTitle className="font-semibold">Proposition</SheetTitle>
-          <SheetClose render={<Button variant="ghost" size="icon" aria-label="Fermer" data-action="card-close" />}><XIcon aria-hidden /></SheetClose>
-        </SheetHeader>
-        <div className="flex flex-col gap-3 p-4">
-          {outcome && <OutcomeLine outcome={outcome} />}
-          {read.status === "loading" && <p className="m-0 text-muted-foreground">Lecture de la carte…</p>}
-          {read.status === "missing" && <p className="m-0 text-muted-foreground">Le moteur n’a plus cette carte : elle ne peut être ni lue ni réglée.</p>}
-          {read.status === "error" && (
-            <div role="alert" className="flex flex-col items-start gap-2 text-destructive">
-              <p className="m-0 [overflow-wrap:anywhere]">Carte illisible : {read.error}. Son état n’est pas connu.</p>
-              <Button size="sm" variant="outline" onClick={() => void load()}>Relire</Button>
-            </div>
-          )}
-          {read.status === "ready" && <CardView card={read.card} onAnswer={answer} />}
-          <p className="m-0 text-meta text-muted-foreground">La même carte est dans Aujourd’hui ; y répondre ici ou là revient au même, une seule fois.</p>
-        </div>
-      </SheetContent>
-    </Sheet>
   )
 }
 

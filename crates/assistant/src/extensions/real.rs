@@ -425,7 +425,7 @@ impl Real {
         self.withhold(self.veil.text(&what))
     }
 
-    /// Said on the page the card shows, so in the owner's words.
+    /// Said on the page the proposal shows, so in the owner's words.
     fn withhold(&mut self, what: String) -> Outside {
         let why = format!("{what} : pas encore approuvé, donc pas joint pendant un essai");
         if !self.withheld.contains(&what) {

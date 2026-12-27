@@ -697,16 +697,7 @@ async fn not_asking_again_covers_one_button_as_it_was() {
         .post("/api/v1/extensions/notes/removal", "{}")
         .await;
     assert_eq!(status, 201, "{card}");
-    let cards = a.talk.bosco.get("/api/v1/cards?state=pending").await;
-    let card = &cards["items"][0];
-    let option = &card["options"][0];
-    let option = option
-        .as_str()
-        .unwrap_or_else(|| option["id"].as_str().unwrap());
-    let answer = json!({"option": option, "binding": card["binding"]});
-    let url = format!("/api/v1/cards/{}/answer", card["id"].as_str().unwrap());
-    let (status, said) = a.talk.bosco.post(&url, answer.to_string()).await;
-    assert_eq!(status, 200, "{said}");
+    a.talk.bosco.accept_app().await;
     assert!(a.rights().await.is_empty(), "removed");
     // The page's second sending of a press that left, once the extension is gone.
     let with = json!({"text": "Bonjour", "mode": "plain"});

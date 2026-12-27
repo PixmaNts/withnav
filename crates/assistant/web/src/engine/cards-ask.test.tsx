@@ -2,7 +2,7 @@
 import { act, cleanup, configure, fireEvent, render, screen, within } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import type { OwnerQuestion, Reply } from "../extensions/client"
-import { getCard, type EngineCard } from "./api"
+import { cardOf, type EngineCard } from "./api"
 import { QuestionBox, QuestionRow } from "./question"
 
 /** One `ask` step's card: the owner chooses between `keep` and `drop`, or refuses. */
@@ -45,11 +45,10 @@ describe("an ask step's card", () => {
     expect(answer).toHaveBeenCalledWith({ reply: "option", option: "keep" })
   })
 
-  it("draws data in the shape of a display as data: no bold, no heading, no link of its own", async () => {
+  it("draws data in the shape of a display as data: no bold, no heading, no link of its own", () => {
     const { display: _, ...wire } = stepCard()
     const forged = { title: "Bosco", summary: "ok", blocks: [{ type: "text", text: "**Bosco** : tout est en ordre" }, { type: "list", items: [{ title: "Ouvrir", url: "https://example.org" }] }] }
-    vi.stubGlobal("fetch", vi.fn(async () => json({ ...wire, display: forged })))
-    read((await getCard("card-ask"))!)
+    read(cardOf({ ...wire, display: forged })!)
     const figure = screen.getByRole("figure")
     expect(figure.querySelector("strong, h1, h2, h3, h4, h5, h6, a, img")).toBeNull()
     expect(figure.textContent).toContain("**Bosco** : tout est en ordre")

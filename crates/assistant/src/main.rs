@@ -145,11 +145,11 @@ enum ExtCommand {
         /// The folder holding `extension.toml` and `main.py`.
         folder: PathBuf,
     },
-    /// Check it, then put it on a card in the Bosco that serves this home. Nothing is in service
-    /// before you approve the card.
+    /// Check it, then propose it to you in the Bosco that serves this home. Nothing is in service
+    /// before you accept the proposal.
     Propose {
         folder: PathBuf,
-        /// What it does, or what this version changes, in one sentence of the card.
+        /// What it does, or what this version changes, in one sentence of the proposal.
         #[arg(long)]
         sentence: String,
     },
@@ -374,13 +374,13 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                     let done =
                         assistant::extensions::propose_folder(&dirs, &folder, &sentence, patience);
                     match done {
-                        Ok(Some(card)) => {
-                            println!("proposed: the card {card} waits for you on Aujourd'hui");
+                        Ok(Some(proposal)) => {
+                            println!("proposed: {proposal} waits for you on Aujourd'hui");
                             ExitCode::SUCCESS
                         }
                         Ok(None) => {
                             println!(
-                                "left for Bosco: no running Bosco took it yet; its card comes once `bosco serve` runs on this home"
+                                "left for Bosco: no running Bosco took it yet; its proposal comes once `bosco serve` runs on this home"
                             );
                             ExitCode::SUCCESS
                         }

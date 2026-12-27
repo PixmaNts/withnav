@@ -82,28 +82,6 @@ impl Shelf {
         Self { home, talk }
     }
 
-    /// The pending card, once `tool` proposed something.
-    async fn card(&mut self) -> Value {
-        let cards = self.talk.bosco.get("/api/v1/cards?state=pending").await;
-        cards["items"][0].clone()
-    }
-
-    async fn answer(&mut self, card: &Value) {
-        let id = card["id"].as_str().unwrap_or_else(|| panic!("{card}"));
-        let option = if card.to_string().contains("\"approve\"") {
-            "approve"
-        } else {
-            "approve_tried"
-        };
-        let answer = json!({"option": option, "binding": card["binding"]});
-        let (status, said) = self
-            .talk
-            .bosco
-            .post(&format!("/api/v1/cards/{id}/answer"), answer.to_string())
-            .await;
-        assert_eq!(status, 200, "{said}");
-    }
-
     async fn propose(&mut self, definition: &str) -> String {
         self.talk
             .call("workflow_propose", json!({"definition": definition}))
@@ -184,16 +162,8 @@ impl Shelf {
         self.talk.write(toml, program, "page", json!({})).await;
         let args = json!({"id": "notes", "sentence": "Des notes."});
         self.talk.call("extension_propose", args).await;
-        let card = self.card().await;
-        let shown = self
-            .talk
-            .bosco
-            .get(&format!(
-                "/api/v1/cards/{}/extension",
-                card["id"].as_str().unwrap()
-            ))
-            .await;
-        self.answer(&card).await;
+        let shown = self.talk.bosco.proposed().await["app"].clone();
+        self.talk.bosco.accept_app().await;
         shown
     }
 }
@@ -354,29 +324,14 @@ async fn a_workflow_is_not_run_blindly_against_another_version() {
         .post("/api/v1/extensions/notes/removal", "{}")
         .await;
     assert_eq!(status, 201, "{said}");
-    let card = s.card().await;
-    let shown = s
-        .talk
-        .bosco
-        .get(&format!(
-            "/api/v1/cards/{}/extension",
-            card["id"].as_str().unwrap()
-        ))
-        .await;
+    let read = s.talk.bosco.proposed().await;
+    let shown = &read["app"];
     assert!(
-        abilities(&shown)[0].contains("« veille » ne fonctionnera plus"),
+        abilities(shown)[0].contains("« veille » ne fonctionnera plus"),
         "{shown}"
     );
-    let answer = json!({"option": card["options"][0], "binding": card["binding"]});
-    let (status, said) = s
-        .talk
-        .bosco
-        .post(
-            &format!("/api/v1/cards/{}/answer", card["id"].as_str().unwrap()),
-            answer.to_string(),
-        )
-        .await;
-    assert_eq!(status, 200, "{said}");
+    let (status, said) = s.talk.bosco.answer_app(&read, "approve").await;
+    assert_eq!(status, 204, "{said}");
     let run = s.run("veille", "removed").await;
     assert!(
         run["failure_cause"]
@@ -523,10 +478,8 @@ async fn the_example_of_the_guide_is_accepted() {
     let said = s.talk.call("extension_write", files).await;
     assert!(!said.contains("REFUSED"), "{said}");
     let args = json!({"id": "jardin", "sentence": "Le jardin."});
-    let said = s.talk.call("extension_propose", args).await;
-    let card = s.card().await;
-    assert!(card["id"].is_string(), "{said}");
-    s.answer(&card).await;
+    s.talk.call("extension_propose", args).await;
+    s.talk.bosco.accept_app().await;
 
     let start = SKILL.find("```json\n{\"lang\": 1").expect("the example") + 8;
     let example = &SKILL[start..start + SKILL[start..].find("```").unwrap()];

@@ -82,7 +82,7 @@ pub struct ExtensionItem {
     pub written: Option<u64>,
     /// The pending card that proposes, changes or removes it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub card_id: Option<String>,
+    pub proposal: Option<String>,
     /// Its views that have a place, in the order of the manifest.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub views: Vec<ViewItem>,
@@ -180,7 +180,7 @@ pub struct ExtensionVersion {
     pub version: u64,
     pub hash: String,
     pub sentence: String,
-    /// The state of its card.
+    /// The state of its proposal.
     pub state: String,
     pub at: String,
     pub active: bool,
@@ -302,17 +302,18 @@ pub struct FileChange {
     pub old: Option<String>,
 }
 
-/// The whole card of an extension: what an approval activates and what the owner needs to decide.
+/// What an app's proposal shows: what an approval activates and what the owner needs to decide.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct ExtensionCard {
-    pub card_id: String,
     pub id: String,
     pub title: String,
     pub version: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_version: Option<u64>,
     pub sentence: String,
-    /// The card takes the extension away.
+    /// The digest of the version's definition.
+    pub hash: String,
+    /// The proposal takes the extension away.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub removal: bool,
     pub abilities: Vec<Ability>,

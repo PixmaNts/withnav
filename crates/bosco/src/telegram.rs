@@ -1171,10 +1171,16 @@ fn task_end_line(
     id: &str,
     web_url: Option<&str>,
 ) -> String {
-    let head = format!("{persona} finished: {} ({state})", clip(title, 80));
+    let status = match state {
+        "done" => "terminée",
+        "blocked" => "bloquée",
+        "failure" => "échouée",
+        _ => "achevée",
+    };
+    let head = format!("{persona} — tâche {status} : {}", clip(title, 80));
     match web_url {
         Some(base) => format!("{head}; {}", task_link(base, id)),
-        None => format!("{head}; see the task in the web app."),
+        None => format!("{head} ; consultez la tâche dans l’interface web."),
     }
 }
 
@@ -1300,13 +1306,13 @@ pub(crate) mod tests {
             "{line}"
         );
         assert!(
-            line.starts_with("budget finished: Pay the invoice (done); "),
+            line.starts_with("budget — tâche terminée : Pay the invoice; "),
             "{line}"
         );
         let unchanged = task_end_line("budget", "Pay the invoice", "done", "task-1", None);
         assert_eq!(
             unchanged,
-            "budget finished: Pay the invoice (done); see the task in the web app."
+            "budget — tâche terminée : Pay the invoice ; consultez la tâche dans l’interface web."
         );
     }
 

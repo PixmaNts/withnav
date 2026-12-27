@@ -210,7 +210,7 @@ impl Apps {
 pub(super) fn given(name: &str, body: &[u8]) -> Result<Given, String> {
     if let Some(text) = text(body) {
         if body.len() > MAX_GIVEN {
-            return Err(format!("« {name} » dépasse 3 Mio."));
+            return Err(format!("« {name} » dépasse 3,145728 Mo."));
         }
         return Ok(Given {
             value: json!({"name": name, "text": text}),

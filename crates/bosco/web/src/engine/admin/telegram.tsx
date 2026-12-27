@@ -273,7 +273,7 @@ export function TelegramSetup({ settingsSaves, onSignedOut, onSaved, onDirty }: 
           <p className="m-0 text-muted-foreground">Il passe avant le coffre : un jeton saisi ici ne serait pas utilisé. Changez-le là où le service le reçoit, puis redémarrez Bosco.</p>
         )}
         {state.token.editable && locked && (
-          <p className="m-0 text-muted-foreground">Le coffre est verrouillé : le jeton ne peut être ni enregistré ni supprimé. Voyez Administration, écran Secrets.</p>
+          <p className="m-0 text-muted-foreground">Le coffre est verrouillé : le jeton ne peut être ni enregistré ni supprimé. Déverrouillez-le dans Administration › Secrets.</p>
         )}
         {state.token.editable && (
           <div className="flex flex-wrap items-end gap-2.5">

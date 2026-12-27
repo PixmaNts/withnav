@@ -87,11 +87,11 @@ async function mainScreens(page, errors) {
       await page.screenshot({ path: `${shots}/${hash}-${width}.png` })
       const title = await page.title()
       const alerts = await page.locator("main [role=alert]:visible").evaluateAll((nodes) => nodes
-        .filter((node) => !node.textContent.includes("agents.bosco.model"))
+        .filter((node) => !node.textContent.includes("La configuration globale impose ce modèle"))
         .map((node) => node.innerText))
       if (hash === "personas") {
         const notices = await page.locator("main [role=alert]:visible").allInnerTexts()
-        check(`Personas explains the configured model at ${width} px`, notices.some((text) => text.includes("agents.bosco.model") && text.includes("fake/chat")), notices.join(" | "))
+        check(`Personas explains the configured model at ${width} px`, notices.some((text) => text.includes("La configuration globale impose ce modèle") && text.includes("fake/chat")), notices.join(" | "))
       }
       const wide = await overflow(page)
       const problems = [

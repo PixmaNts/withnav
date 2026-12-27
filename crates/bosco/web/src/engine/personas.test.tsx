@@ -654,7 +654,7 @@ describe("Personas", () => {
     }) })
     await open("personas/shopper")
     expect(await screen.findByText(/Imposé par la configuration globale/)).toBeTruthy()
-    expect(screen.getByText("agents.shopper.model")).toBeTruthy()
+    expect(screen.getByText(/La configuration globale impose ce modèle/)).toBeTruthy()
     expect(screen.getByText(/Le fichier a été modifié hors de cette page/).parentElement!.textContent).toMatch(/dossier de travail/)
     expect(screen.getByText(/^En service :/).textContent).toBe("En service : /home/o/.bosco/shopper.")
     fireEvent.click(screen.getByRole("button", { name: "Revenir au défaut" }))

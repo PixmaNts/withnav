@@ -575,7 +575,8 @@ async fn a_text_file_behaves_as_before() {
         .await;
     assert_eq!(status, 422);
     assert!(
-        said.to_string().contains("« gros.csv » dépasse 3 Mio."),
+        said.to_string()
+            .contains("« gros.csv » dépasse 3,145728 Mo."),
         "{said}"
     );
 }

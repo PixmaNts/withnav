@@ -86,6 +86,8 @@ pub(super) struct Step<'a, 'd> {
     pub(super) reading: &'a Reading,
     pub(super) at: &'a RunPosition,
     pub(super) value: &'d Value,
+    /// The run's version may send its questions to Telegram.
+    pub(super) ask_on_telegram: bool,
     /// Where the run goes after the step when nothing sends it elsewhere.
     pub(super) then: Option<&'d str>,
     pub(super) started: Instant,

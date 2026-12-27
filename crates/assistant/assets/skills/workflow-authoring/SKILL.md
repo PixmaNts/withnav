@@ -53,6 +53,7 @@ A definition is one JSON object, language 1. « Une tâche pour chaque note que 
 - `id`: a new id for a new workflow. Reuse an existing workflow's id to propose a new version of it (see **Modify an existing workflow**).
 - `persona`: the persona the workflow acts for: `coordinator`, or another one this host serves (the owner may have added `budget`, `ops`, `shopper` or his own; a new installation has the Coordinator only). Its tasks are recorded as created by the workflow for that persona.
 - `mode`: `parallel` (the default) or `queued`. `sensitivity` is `private`.
+- `ask_on_telegram`: `true` also sends the questions of its `ask` steps to the owner's Telegram. Leave it out unless he asked for that: they then wait on Aujourd'hui alone.
 - `inputs` stays empty: a proposal that asks for inputs (rights) is refused.
 - `subscribe`: approved event kinds as `kind@version`, or none.
 - `outputs`: each name with a type, `boolean`, `integer`, `number` or `string`; `{}` when the workflow writes none.

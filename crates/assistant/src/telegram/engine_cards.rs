@@ -318,7 +318,8 @@ fn option_text(card: &CardItem, option: &str) -> String {
     .to_owned()
 }
 
-/// The pending cards of `ask` steps and of extensions, oldest deadline first.
+/// The pending cards of extensions, and of the `ask` steps whose workflow may write to him,
+/// oldest deadline first.
 pub(super) fn pending_asks(engine: &Engine) -> Result<Vec<CardItem>, ChannelError> {
     let page = engine
         .cards(&CardQuery {
@@ -329,7 +330,10 @@ pub(super) fn pending_asks(engine: &Engine) -> Result<Vec<CardItem>, ChannelErro
     let mut cards: Vec<CardItem> = page
         .items
         .into_iter()
-        .filter(|card| matches!(card.subject, CardSubject::Step { .. }) || of_extension(card))
+        .filter(|card| match card.subject {
+            CardSubject::Step { .. } => card.request["telegram"] == true,
+            CardSubject::Change { .. } => of_extension(card),
+        })
         .collect();
     cards.sort_by(|a, b| a.expires_at.cmp(&b.expires_at));
     Ok(cards)

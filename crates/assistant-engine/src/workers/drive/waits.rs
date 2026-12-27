@@ -2,21 +2,18 @@
 
 use super::super::choose;
 use super::super::failure::FailureCode;
-use super::reading::{Reading, evaluate, evaluate_value, value_to_json};
+use super::reading::{evaluate, evaluate_value, value_to_json};
 use super::step::{Step, StepEnd};
 use super::{Driven, run_error};
 use crate::cards::{NewCard, Subject};
 use crate::engine::EngineError;
-use crate::ports::clock::Clock;
 use crate::refusal::Refusal;
-use crate::run::{ClaimToken, RunError, RunPosition};
-use crate::store::Store;
+use crate::run::RunError;
 use crate::store::runs::FinishOutcome;
 use assistant_core::definitions::blocks;
 use assistant_core::n0::eval;
 use assistant_core::time::instant;
 use serde_json::{Value, json};
-use std::sync::Arc;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
@@ -108,17 +105,12 @@ fn prepare(ask: &Value, env: &eval::Env) -> Result<(Value, Option<choose::Listed
 /// Park a run at its `ask` step behind a card, or read the card that already answers it. The
 /// context is evaluated here: a value that does not evaluate, or whose JSON does not fit a card,
 /// fails the run without a card, exactly as an invalid expression would.
-async fn drive_ask(
-    store: &Store,
-    token: &ClaimToken,
-    at: &RunPosition,
-    ask: &Value,
-    reading: &Reading,
-    clock: Arc<dyn Clock>,
-) -> Result<AskStep, EngineError> {
-    let (context, listed) = match prepare(ask, &reading.env()) {
+async fn drive_ask(step: &Step<'_, '_>, ask: &Value) -> Result<AskStep, EngineError> {
+    let (token, at) = (step.token, step.at);
+    let clock = step.clock.clone();
+    let (context, listed) = match prepare(ask, &step.reading.env()) {
         Ok(prepared) => prepared,
-        Err(step) => return Ok(step),
+        Err(left) => return Ok(left),
     };
     let options: Vec<String> = match &listed {
         Some(listed) => (1..=listed.items.len()).map(|n| n.to_string()).collect(),
@@ -131,6 +123,9 @@ async fn drive_ask(
             .collect(),
     };
     let mut request = json!({"context": context, "options": options});
+    if step.ask_on_telegram {
+        request["telegram"] = json!(true);
+    }
     if let Some(listed) = listed {
         request["choose"] = json!({
             "items": listed.items, "shown": listed.shown, "unshown": listed.unshown
@@ -148,7 +143,7 @@ async fn drive_ask(
         request,
         options,
     };
-    match store.run_ask(clock, token, card).await {
+    match step.store.run_ask(clock, token, card).await {
         Ok(crate::store::cards::AskResolved::Wait) => Ok(AskStep::Waited),
         Ok(crate::store::cards::AskResolved::Answered(option, request)) => {
             // The item is read from the card, never from the list as computed now.
@@ -182,10 +177,7 @@ pub(super) async fn ask_step<'d>(
     }
     let asked = match canned.and_then(|c| c.asks.get(&step.at.next_node)) {
         Some(choice) => canned_ask(ask, choice.as_deref(), &step.reading.env()),
-        None => {
-            let clock = step.clock.clone();
-            drive_ask(step.store, step.token, step.at, ask, step.reading, clock).await?
-        }
+        None => drive_ask(step, ask).await?,
     };
     let refused = || {
         ask.pointer("/on_refused")

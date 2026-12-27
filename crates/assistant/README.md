@@ -1386,8 +1386,10 @@ user, in the private chat or in the forum, written by a person (not a bot, not f
 through a bot). Anything else (another user, another chat, a topic the file does not declare) is
 ignored without an answer. Text only.
 
-A question of a workflow (an `ask` step) is sent to the private chat, or to General without one, with one
-button per option and « Refuser ». It is answered once, on Telegram or on the page, and only the owner's
+A question of a workflow (an `ask` step) is sent to Telegram only when its definition says
+`"ask_on_telegram": true`, which the approval card shows; without it the question waits on
+Aujourd'hui. It goes to the private chat, or to General without one, with one button per option and
+« Refuser ». It is answered once, on Telegram or on the page, and only the owner's
 press counts. What the step asks about is drawn as a quotation, as text, named facts or a table, never as
 Bosco's own words. A workflow or source proposal is answered on the page only.
 

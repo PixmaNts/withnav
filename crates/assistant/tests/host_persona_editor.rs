@@ -5098,6 +5098,7 @@ fn ask_workflow(id: &str) -> Value {
     json!({
         "lang": 1, "kind": "workflow", "id": id, "persona": "budget", "mode": "parallel",
         "sensitivity": "private", "inputs": [], "subscribe": [{"event": "owner.note@1"}],
+        "ask_on_telegram": true,
         "limits": {"allowance_s": 60}, "outputs": {"chosen": {"type": "boolean"}},
         "steps": [{"id": "which", "ask": ask}]
     })
@@ -5172,6 +5173,26 @@ async fn a_workflows_question_is_listed_and_answered_once() {
     assert_eq!(refused["code"], "question_gone", "{refused}");
     let list = json_body(host.read("/api/v1/questions").await).await;
     assert_eq!(list["items"], json!([]));
+    host.personas.close().await;
+}
+
+// Given a workflow whose definition gives no right to write to him on Telegram
+// When its run asks its question
+// Then nothing leaves for Telegram and the question waits on Aujourd'hui
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_question_stays_on_the_page_without_the_right_to_telegram() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID}));
+    let mut quiet = ask_workflow("choix");
+    quiet.as_object_mut().unwrap().remove("ask_on_telegram");
+    host.activate(&quiet).await;
+    let (run, state) = host.note_state("choix", "n-1", "Garder ?").await;
+    assert_eq!(state, "waiting", "{run}");
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    assert_eq!(bot.send_bodies().await, Vec::<Value>::new());
+    let list = json_body(host.read("/api/v1/questions").await).await;
+    assert_eq!(list["items"][0]["kind"], "run", "{list}");
     host.personas.close().await;
 }
 

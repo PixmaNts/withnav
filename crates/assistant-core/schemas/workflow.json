@@ -12,6 +12,10 @@
     "persona": { "type": "string", "minLength": 1 },
     "mode": { "enum": ["parallel", "queued"] },
     "sensitivity": { "const": "private" },
+    "ask_on_telegram": {
+      "$comment": "The right to send this workflow's questions to the owner's Telegram. Absent or false, they wait on Aujourd'hui alone.",
+      "type": "boolean"
+    },
     "inputs": { "type": "array", "items": { "type": "string", "minLength": 1 } },
     "callable": {
       "$comment": "Optional callable tool contract: what a persona sees when searching for this workflow, its typed arguments (one closed object result schema), the personas allowed to execute it, and the separate subset pinned into their context. Pinning is a context choice and never a right; every pinned persona must also be allowed. Absent for event-only workflows, whose canonical bytes and hash stay unchanged.",

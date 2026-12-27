@@ -134,6 +134,20 @@ describe("the approval card loop section", () => {
     expect(ask!.textContent).toContain("item")
     expect(screen.getByRole("button", { name: "Activer loop-flow version 1" })).toBeTruthy()
   })
+
+  it("says before he activates that the workflow may send its questions to Telegram", () => {
+    const definition = {
+      lang: 1, kind: "workflow", id: "loop-flow", persona: "budget", mode: "parallel", sensitivity: "private", inputs: [],
+      subscribe: [{ event: "owner.note@1" }], limits: { allowance_s: 600 }, outputs: {}, steps: [question],
+    }
+    render(<CardView card={cardWith(definition)} onAnswer={async () => {}} />)
+    expect(document.querySelector("[data-ask-telegram]")).toBeNull()
+    cleanup()
+    render(<CardView card={cardWith({ ...definition, ask_on_telegram: true })} onAnswer={async () => {}} />)
+    const said = document.querySelector("[data-ask-telegram]")!
+    expect(said.textContent).toBe("Ses questions vous sont aussi envoyées sur Telegram.")
+    expect(said.closest("details")).toBeNull()
+  })
 })
 
 const mixedLoopDefinition = {

@@ -380,6 +380,7 @@ impl Course<'_> {
             reading: &self.reading,
             at: &at,
             value: located.step,
+            ask_on_telegram: self.definition["ask_on_telegram"] == true,
             then: located.then,
             started,
         };

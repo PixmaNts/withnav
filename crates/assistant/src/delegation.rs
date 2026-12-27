@@ -6,12 +6,13 @@
 //! skills and working folder, exactly as a conversation the owner starts with it. Only three
 //! things differ, all of them restrictions. The goal reaches it as the Coordinator's message,
 //! never as the owner's (`delegation:coordinator`). Its
-//! session is marked unattended in its persona's [`crate::grants::Confinement`] before the
-//! first turn, so the gate treats it as a service nobody attends: file tools inside its root
-//! only, a granted shell or fetch judged with nobody to ask, no engine write, no question to the
-//! owner, no further delegation.
-//! And a turn that stops on a permission card is not left waiting: the conversation is stopped
-//! and the delegation reported blocked, with the tool it needed. Nothing here answers a card.
+//! session is a task turn of its persona's [`crate::grants::Confinement`] from before the
+//! first prompt: file tools inside its root only, a granted shell or fetch judged with nobody to
+//! ask, no engine write, no question to the owner, no further delegation. A call that would be a
+//! question is refused to the model, which goes on.
+//! A turn that stops on a permission card all the same is not left waiting: the conversation is
+//! stopped and the delegation reported blocked, with the tool it needed. Nothing here answers a
+//! card.
 //!
 //! The job is a real task of the engine's board, created by the Coordinator and assigned to
 //! the target ([`assistant_engine::Engine::start_delegated_task`]): running under the target
@@ -39,6 +40,7 @@ use withnav_harness::provider::openai::{ChatMessage, UserProvenance};
 use withnav_harness::session::{SessionId, StartedSession};
 use withnav_harness::tools::{Tool, ToolContext, ToolResult};
 
+use crate::grants::Opening;
 use crate::host::HostError;
 use crate::introspection::HostCell;
 use crate::persona_host::HostCore;
@@ -199,7 +201,19 @@ async fn delegate(
     if let Some(refusal) = engine.refused_handover(Persona::Coordinator.id(), target.id()) {
         return refused("other_model", refusal);
     }
-    let turn = match open_turn(host, &target).await {
+    // The goal is the Coordinator's wording: only the owner's own words of this turn make a
+    // request of it.
+    let request = owner_words(host, caller)
+        .await
+        .map(|captain| SuppliedRequest {
+            captain,
+            wording: Some(goal.to_owned()),
+        });
+    let opening = Opening {
+        request,
+        scheduled: false,
+    };
+    let turn = match open_turn(host, &target, opening).await {
         Ok(turn) => turn,
         Err((code, message)) => return refused(code, message),
     };
@@ -250,17 +264,6 @@ async fn delegate(
         }
     };
     let task_id = started.task.item.id.clone();
-    // The goal is the Coordinator's wording: only the owner's own words of this turn make a
-    // request of it.
-    let request = owner_words(host, caller)
-        .await
-        .map(|captain| SuppliedRequest {
-            captain,
-            wording: Some(goal.to_owned()),
-        });
-    host.files(&turn.target)
-        .expect("a served persona")
-        .mark_working(&conversation, request);
     let prompt = format!("{BRIEF}{goal}");
     let (end, tools) = match track_attempt(
         host,
@@ -387,12 +390,12 @@ pub(crate) struct Turn {
 }
 
 /// Opens a new conversation of `target` in its own service, as a conversation the owner starts
-/// (its root, model, definition), and marks it unattended before its first turn: from its first
-/// call on, the gate checks it as a service nobody attends. The error is a stable code and the
-/// reason.
+/// (its root, model, definition), and registers it as a task turn before its first prompt, with
+/// what it is opened with. The error is a stable code and the reason.
 pub(crate) async fn open_turn(
     host: &HostCore,
     target: &Persona,
+    opening: Opening,
 ) -> Result<Turn, (&'static str, String)> {
     let (Some(service), Some(root), Some(files)) =
         (host.service(target), host.root(target), host.files(target))
@@ -406,7 +409,7 @@ pub(crate) async fn open_turn(
         .create_session_as(&root, host.model.as_deref(), false, Some(target.id()))
         .await
         .map_err(|error| ("unavailable", format!("{}: {error}", target.id())))?;
-    files.mark_unattended(&id.to_string());
+    files.open_task(&id.to_string(), opening);
     Ok(Turn {
         service,
         id,
@@ -433,6 +436,7 @@ pub(crate) enum OpenTaskError {
 pub(crate) async fn open_task_turn(
     host: &Arc<HostCore>,
     target: &Persona,
+    opening: Opening,
     cancel: &CancellationToken,
 ) -> Result<Turn, OpenTaskError> {
     if cancel.is_cancelled() {
@@ -440,12 +444,12 @@ pub(crate) async fn open_task_turn(
     }
     let opening_host = host.clone();
     let opening_target = target.clone();
-    let mut opening = tokio::spawn(async move {
-        open_turn(&opening_host, &opening_target)
+    let mut pending = tokio::spawn(async move {
+        open_turn(&opening_host, &opening_target, opening)
             .await
             .map(|turn| (turn.service.clone(), turn.id))
     });
-    match tokio::time::timeout(LEASE_MARGIN, &mut opening).await {
+    match tokio::time::timeout(LEASE_MARGIN, &mut pending).await {
         Ok(Ok(Ok((service, id)))) => Ok(Turn {
             service,
             id,
@@ -458,7 +462,7 @@ pub(crate) async fn open_task_turn(
         )),
         Err(_) => {
             tokio::spawn(async move {
-                if let Ok(Ok((service, id))) = opening.await
+                if let Ok(Ok((service, id))) = pending.await
                     && let Err(error) = service.close_session(id).await
                 {
                     tracing::warn!(%error, conversation = %id, "closing a late task conversation");
@@ -540,12 +544,13 @@ pub(crate) async fn run_owner_task(
                 wording: None,
             }
         });
-    let end = match open_task_turn(&host, &target, cancel).await {
+    let opening = Opening {
+        request,
+        scheduled: false,
+    };
+    let end = match open_task_turn(&host, &target, opening, cancel).await {
         Ok(turn) => {
             if track_attempt(&host, &engine, &turn, &task.id, &lock, started.generation).await {
-                host.files(&turn.target)
-                    .expect("a served persona")
-                    .mark_working(&turn.id.to_string(), request);
                 let prompt = task_instruction(&started.task, start);
                 let end = run_turn_inner(&turn, source, &prompt, cancel, vec![], true)
                     .await

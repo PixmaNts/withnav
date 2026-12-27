@@ -7,7 +7,6 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use assistant::AssistantDirs;
-use assistant::grants::Presence;
 use assistant::pairing::PairingStore;
 use assistant::persona_host::PersonaHost;
 use assistant::personas::{BUILTIN, Persona};
@@ -116,7 +115,7 @@ impl Host {
         }
         let engine = engine.unwrap();
         let report = assistant::persona_lifecycle::finish_deletions(&dirs, &engine).await;
-        let personas = PersonaHost::start(&dirs, None, &engine, Presence::Owner).unwrap();
+        let personas = PersonaHost::start(&dirs, None, &engine).unwrap();
         let config = HostConfig {
             listen: "127.0.0.1:8711".parse().unwrap(),
             public_origin: None,

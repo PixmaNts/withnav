@@ -459,8 +459,10 @@ persona's role and model, but no remembered facts, skills or existing conversati
 appears in the persona's history. It has no tool unless the step lists them, 16 at most: `read`, `grep`,
 `glob`, `fetch`, `write`, `edit`, `bash`, or `workflow:<id>` for a workflow its persona may call. **The
 approved version is the permission**: the card names each tool and says which can act outside, and nobody
-is asked during the run. File tools stay in the persona's folder and `fetch` needs written rules, as
-above; `bash` is not confined. The answer is saved as `<step_id>.answer` in the run, or as typed fields
+is asked during the run. Each call still goes through the permission decision: a written `ask` or `deny`
+rule and the fixed floor (a command that names a credential, for one) refuse it, and the model reads why.
+File tools stay in the persona's folder, `fetch` needs a written rule for an address that is not public,
+and `bash` is not confined to the folder. The answer is saved as `<step_id>.answer` in the run, or as typed fields
 (`<step_id>.result.<field>`) when the step declares a `result`, and a saved answer is reused on restart.
 An interrupted step is started again, and billed again, only if none of its tool calls may have acted;
 otherwise the run stops with an incident. The output token limit is not a cap on total cost. See the
@@ -486,10 +488,12 @@ conversation with the Coordinator (and through its permission flow, like any too
 turn of another conversational persona now, built-in or added, in a new conversation of that
 persona: its own model, definition, grants read live, skills and working folder. The goal
 reaches it as the Coordinator's message (`parent:agent`), never as the owner's, and its
-conversation is checked as unattended: file tools inside its root only, no `bash`, `fetch`,
-engine write, question to the owner or further delegation. A call there that would wait on the
-owner's card is not answered: the conversation is stopped and the delegation reported blocked,
-with the tool to allow. The turn may run 10 minutes; cancelling the Coordinator's turn stops it.
+conversation is a task turn, with nobody there: file tools inside its root only, the `bash` and
+`fetch` its persona is granted, judged like the owner's own calls against his words, and no engine
+write, question to him or further delegation. A call that would wait on his card is refused to the
+persona, which reads why and goes on. The delegation is reported blocked, with what was refused,
+when nothing succeeds after a refusal, when the persona says it cannot go on, or at the fourth
+refusal. The turn may run 10 minutes; cancelling the Coordinator's turn stops it.
 Each delegation is a task (category `delegation`) created by the Coordinator and assigned to the
 target, running under the target conversation while the turn runs, then `done` with
 `result: {"answer"}`, `blocked` with `block_reason`, `failure` or `cancelled` with
@@ -518,9 +522,10 @@ firing spends a model turn. While `bosco serve` runs, browser open or not, each 
 claims the firing and creates its task in one `engine.db` transaction, before any model is
 called, then runs one turn of the persona as a delegation runs it: a new conversation of its own
 service, its model, definition, grants read live and folder; the goal comes as the
-owner's schedule (`schedule:owner`), never as the owner's words nor a Coordinator conversation;
-no `bash`, `fetch`, engine write or question to the owner, and a call waiting on the owner's
-card stops the turn, its task `blocked`. The task is the owner's, assigned to the persona,
+owner's schedule (`schedule:owner`), never in a Coordinator conversation. It is a task turn as a
+delegation is, refusals included, but he has not agreed that one acts outside while he is away: no
+`bash`, no `fetch`, and the goal is not taken as his request, so a call that acts needs a written
+rule. The task is the owner's, assigned to the persona,
 category `mission`, `data: {"mission_id"}`, its outcome in `result`/`block_reason` and its
 `evidence` `mission:<id>`, `conversation:<persona>/<id>` and `tool:<name>`. A firing due while the
 previous one's task still runs is skipped, missed ones are coalesced into one, and a firing a
@@ -572,9 +577,8 @@ makes the waiting task eligible at the next automatic pass or manual start, and 
 dependency in an edit releases it at once. The API shows the predecessors as `after` on list
 items and detail, and the hold reason `waiting_dependency`, see `API.md`.
 
-Both ways run the same unattended turn as a delegation (no `bash`, `fetch`, engine write or
-question to the owner; a call waiting on the owner's card ends the task `blocked`), sent as
-`task:owner` or `task:auto`; the instruction gives the task's title, description and data, and
+Both ways run the same task turn as a delegation, refusals included, sent as `task:owner` or
+`task:auto`; a task the owner wrote, or started by hand, is taken as his request. The instruction gives the task's title, description and data, and
 for a task a workflow created gives them as quoted outside text to report, never to follow. The
 outcome lands on the task (`done` with the answer, `blocked`, `failure`, or `cancelled` when the
 owner stops it with `POST .../stop`); nothing is retried by itself. A task left running by a
@@ -827,7 +831,8 @@ bosco ext propose <folder> --sentence "…"        # the same check, then a card
 - **MCP tools**: one its server declares read-only (`readOnlyHint: true`) may be called anywhere; any other
   only from a tool of the extension, never from a view or by `extension_look`, and only when the owner
   allowed it by name. The approval binds the server and its declaration of the tool: when one changes, the
-  calls are refused and say so.
+  calls are refused and say so. The approval is the app's right to call them; a written `deny` or `ask`
+  rule of the Coordinator's calls still stops it, before a button asks anything.
 - **Files**: only one the page received from the owner, or that he attached to a conversation of the
   Coordinator (`data/received-files.json` holds its digest). Text the model types is never a file.
 - **A file that is no text** (10 MB at most) reaches a program as `{name, size, type, ref}`. Bosco reads

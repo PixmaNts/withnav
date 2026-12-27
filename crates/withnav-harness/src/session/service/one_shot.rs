@@ -13,6 +13,8 @@
 //! The request is the composition's contract, the agent's prompt with the host's `goal`, and
 //! one message carrying `data` as text that is not the Captain's. One model step, never
 //! continued nor retried, admitted like any work of the service (a closing service refuses it).
+//! A bounded turn holds the tools its host lists, and each call goes through the permission
+//! decision with that list as consent: a written rule or the floor still refuses it.
 //! A request over the model's input budget is refused before it is sent. Only a finished
 //! answer is returned: within the deadline (preparation included), not truncated, not blank,
 //! within the byte ceiling and, when the provider reports it, within the output ceiling: the
@@ -136,45 +138,6 @@ impl Service {
         Some(self.mcp.admitted_by_name(server, tool)?.schema())
     }
 
-    /// Calls the MCP tool `call` names once for a step of a host that has itself decided, by
-    /// the permission rules and what its user approved, that it may run: here the tool must be
-    /// admitted, inside the tool ceiling and let through by the host's gate. `Err` means nothing
-    /// was sent.
-    pub async fn call_mcp_consented(
-        &self,
-        call: crate::session::UnattendedCall<'_>,
-        cancel: &CancellationToken,
-    ) -> Result<crate::mcp::DirectOutcome, crate::session::UnattendedRefusal> {
-        use crate::agent::host::{GatePoint, GateQuery};
-        use crate::session::UnattendedRefusal as Refused;
-        let tool = self
-            .mcp
-            .admitted_call(call.server, call.tool, call.wire)
-            .ok_or(Refused::NotAdmitted)?;
-        let host = self.host();
-        if !host.permits(call.wire) {
-            return Err(Refused::OutsideCeiling);
-        }
-        let args = serde_json::Value::Object(call.arguments.clone());
-        crate::mcp::check_arguments(&call.arguments).map_err(Refused::InvalidArguments)?;
-        let refusal = host.refusal(&GateQuery {
-            session: call.requester,
-            agent: Some(call.agent),
-            point: GatePoint::Dispatch,
-            call_id: None,
-            tool: call.wire,
-            args: &args,
-            target: None,
-        });
-        if let Some(reason) = refusal {
-            return Err(Refused::Gated(reason));
-        }
-        match tool.call_direct(call.arguments, cancel).await {
-            crate::mcp::DirectOutcome::NotSent => Err(Refused::Unavailable),
-            outcome => Ok(outcome),
-        }
-    }
-
     pub async fn bounded_turn(
         &self,
         mut bounded: BoundedTurn<'_>,
@@ -242,7 +205,6 @@ impl Service {
         actor.scratch_roots.clear();
         actor.tool_flows = None;
         actor.safe_boundary = None;
-        actor.permission_store = None;
         actor.compaction = None;
         actor.compaction_writer = None;
         actor.compaction_decision = None;
@@ -292,6 +254,7 @@ impl Service {
             }
             Arc::make_mut(&mut actor.host).tools = ToolCeiling::only(actor.registry.names());
             actor.yolo = false;
+            actor.listed = true;
             actor.tool_context.writable_roots = vec![turn.workspace.to_path_buf()];
             let outcome = crate::agent::run_loop::run_bounded(
                 &mut actor,

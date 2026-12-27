@@ -16,8 +16,8 @@
 //! A native tool is one of the closed list a workflow step may name, all of which only read. It is
 //! called without a session: the persona's definition and grants must hold it now, its host gate
 //! judges the call, a file outside the persona's folder is refused since the owner is not there to
-//! allow it, and the permission rules decide as they do in a session, except that whatever would
-//! ask the owner is refused. Its answer is always text.
+//! allow it, and the harness decides it as it does every call made outside a conversation
+//! ([`withnav_harness::session::Service::may_call_alone`]). Its answer is always text.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -37,20 +37,14 @@ use tokio_util::sync::CancellationToken;
 use withnav_harness::agent::host::{GatePoint, GateQuery, GateVerdict, ToolGate};
 use withnav_harness::error::ToolError;
 use withnav_harness::mcp::{DirectOutcome, DirectText};
-use withnav_harness::permission::decide::{
-    self, ApprovedBy, Control, FlowAnswer, FlowQuery, Input, PermissionFlows, ProtectedCheck,
-    Verdict,
-};
 use withnav_harness::permission::floor::{self, FloorContext};
 use withnav_harness::permission::rules::{Rule, names_host};
-use withnav_harness::permission::store::PermissionStore;
-use withnav_harness::provider::ToolCall;
-use withnav_harness::session::{AdmittedMcpTool, UnattendedRefusal};
+use withnav_harness::session::{AdmittedMcpTool, AloneCall, Consent, UnattendedRefusal, Withheld};
 use withnav_harness::tools::fetch::{FetchGuard, FetchTool, FetchVerdict, UNAVAILABLE};
 use withnav_harness::tools::{Tool, ToolContext, ToolResult, ToolStatus};
 
 use crate::grants::{Confinement, WorkflowGate};
-use crate::persona_host::{GrantedMcpTool, HostCore, PersonaHost, service_composition};
+use crate::persona_host::{GrantedMcpTool, HostCore, PersonaHost};
 use crate::personas::{FILE_TOOLS, Persona};
 
 /// The port the host gives the engine ([`assistant_engine::Engine::set_tools`]).
@@ -115,9 +109,9 @@ fn lookup(core: &HostCore, id: &str, server: &str, name: &str) -> Lookup {
 pub(crate) fn failure(refusal: &UnattendedRefusal) -> ToolFailure {
     let reason = reason(refusal);
     match refusal {
-        UnattendedRefusal::NotAdmitted
-        | UnattendedRefusal::Unavailable
-        | UnattendedRefusal::RulesUnavailable => ToolFailure::Unavailable(reason),
+        UnattendedRefusal::NotAdmitted | UnattendedRefusal::RulesUnavailable => {
+            ToolFailure::Unavailable(reason)
+        }
         UnattendedRefusal::InvalidArguments(_) => ToolFailure::Invalid(reason),
         UnattendedRefusal::OutsideCeiling
         | UnattendedRefusal::Gated(_)
@@ -138,7 +132,6 @@ fn reason(refusal: &UnattendedRefusal) -> String {
         UnattendedRefusal::NotAllowed(reason) => {
             format!("no written allow rule covers this call: {reason}")
         }
-        UnattendedRefusal::Unavailable => "the MCP server is not connected".into(),
     }
 }
 
@@ -155,26 +148,6 @@ fn native_tool(name: &str) -> Option<Box<dyn Tool>> {
         "glob" => Some(Box::new(glob::GlobTool)),
         "fetch" => Some(Box::new(FetchTool::new())),
         _ => None,
-    }
-}
-
-/// Nobody answers for the owner: what the written rules do not settle would be asked, and is
-/// refused by the caller.
-struct NoFlows;
-
-impl PermissionFlows for NoFlows {
-    fn flow<'a>(
-        &'a self,
-        _: &'a FlowQuery<'a>,
-    ) -> std::pin::Pin<Box<dyn Future<Output = FlowAnswer> + Send + 'a>> {
-        Box::pin(std::future::ready(FlowAnswer::ApplyRule))
-    }
-
-    fn protected_check<'a>(
-        &'a self,
-        _: &'a FlowQuery<'a>,
-    ) -> std::pin::Pin<Box<dyn Future<Output = ProtectedCheck> + Send + 'a>> {
-        Box::pin(std::future::ready(ProtectedCheck::Unavailable))
     }
 }
 
@@ -203,35 +176,23 @@ struct NativeCall<'a> {
 }
 
 impl NativeCall<'_> {
-    /// The persona's tool ceiling and gate as they are now, then the rule that nobody is there to
-    /// allow a file outside its folder.
-    fn gate(&self, point: GatePoint) -> Result<Persona, ToolFailure> {
+    /// The persona must hold the tool now, then the rule that nobody is there to allow a file
+    /// outside its folder.
+    fn gate(&self) -> Result<Persona, ToolFailure> {
         let refused = |reason: String| Err(ToolFailure::Refused(reason));
         let name = &self.request.name;
         let Some(persona) = native_holder(self.core, &self.request.persona, name) else {
             return refused("the persona does not hold this native tool now".into());
         };
-        let host = service_composition(
-            &self.core.live.current(),
-            &persona,
-            Arc::clone(&self.core.grants),
-            Some(Arc::clone(&self.files)),
-        );
-        if !host.permits(name) {
-            return refused("the persona's tool ceiling does not hold it".into());
-        }
         let query = GateQuery {
             session: &self.request.requester,
             agent: Some(persona.id()),
-            point,
+            point: GatePoint::Dispatch,
             call_id: None,
             tool: name,
             args: &self.args,
             target: self.target.as_deref(),
         };
-        if let Some(reason) = host.refusal(&query) {
-            return refused(reason);
-        }
         match WorkflowGate(Arc::clone(&self.files)).check(&query) {
             GateVerdict::Run => Ok(persona),
             GateVerdict::Refuse(reason) => refused(reason),
@@ -239,125 +200,73 @@ impl NativeCall<'_> {
     }
 }
 
-/// Why the written rules do not let a call run with nobody to ask.
-enum Withheld {
-    Unreadable,
-    /// A rule refuses it, or something no rule can allow.
-    Refused(String),
-    /// Only a question nobody can answer is left: no written rule covers it.
-    NoRule(String),
-}
-
-/// The permission rules' own decision on one native call, as a session of the persona would get
-/// it: the written rule that allows it, or none for a read inside the folder, which needs none.
-async fn decide_unattended(
+/// The decision on one call of `persona` outside any conversation, in its folder.
+async fn ruled(
     core: &HostCore,
     persona: &Persona,
     requester: &str,
-    (name, args, target): (&str, &Value, Option<&Path>),
+    (tool, args, target): (&str, &Value, Option<&Path>),
+    consent: Consent,
 ) -> Result<Option<Rule>, Withheld> {
-    let root = core.root(persona).ok_or(Withheld::Unreadable)?;
-    let call = ToolCall {
-        id: format!("unattended:{requester}"),
-        name: name.to_owned(),
-        args: args.clone(),
-        args_valid: true,
+    let (Some(service), Some(root)) = (core.service(persona), core.root(persona)) else {
+        return Err(Withheld {
+            refusal: UnattendedRefusal::RulesUnavailable,
+            unruled: false,
+        });
     };
-    let cx = FloorContext {
-        workspace: root.clone(),
-        config_dir: Some(core.dirs.config_dir.clone()),
-        data_dir: Some(core.dirs.data_dir.clone()),
-        home: std::env::var_os("HOME").map(PathBuf::from),
-        ..FloorContext::default()
-    };
-    let (agent, bound) = (persona.id().to_owned(), target.map(Path::to_path_buf));
-    let data_dir = core.dirs.data_dir.clone();
-    // Another connection's write can hold the rule table: read it off the async threads.
-    let (store, lookup, call, cx) = tokio::task::spawn_blocking(move || {
-        let store = PermissionStore::open(&data_dir).ok()?;
-        let lookup = decide::lookup(&Input {
-            control: Control::Normal,
-            call: &call,
-            commands: &[],
-            cx: &cx,
-            store: Some(&store),
-            agent: &agent,
-            repeats: 1,
-            validated: false,
-            bound: bound.as_deref(),
-        })
-        .ok()?;
-        Some((store, lookup, call, cx))
-    })
-    .await
-    .ok()
-    .flatten()
-    .ok_or(Withheld::Unreadable)?;
-    let rule = lookup.rule().cloned();
-    let input = Input {
-        control: Control::Normal,
-        call: &call,
-        commands: &[],
-        cx: &cx,
-        store: Some(&store),
+    let call = AloneCall {
+        workspace: &root,
         agent: persona.id(),
-        repeats: 1,
-        validated: false,
-        bound: target,
+        requester,
+        tool,
+        args,
+        target,
     };
-    let decision = decide::decide_with(&input, Ok(lookup), &NoFlows).await;
-    let protected = decision.trace.floor.is_some();
-    match decision.verdict {
-        Verdict::Run {
-            approved_by: ApprovedBy::Rule,
-        } => Ok(rule),
-        Verdict::Run { .. } => Err(Withheld::NoRule("no written rule allows it".into())),
-        Verdict::Deny { message, .. } => Err(Withheld::Refused(message)),
-        Verdict::AskCaptain { reason, .. } => {
-            let reason = format!("it would ask the owner, who is not there: {reason}");
-            Err(if rule.is_some() || protected {
-                Withheld::Refused(reason)
-            } else {
-                Withheld::NoRule(reason)
-            })
-        }
-    }
+    service.may_call_alone(call, consent).await
 }
 
-/// The written rules of `persona`, asked about each request of a `fetch` nobody attends.
-struct WrittenRules {
+/// The rules of `persona`, asked about each request of a `fetch` nobody attends.
+struct FetchRules {
     core: Arc<HostCore>,
     persona: Persona,
     requester: String,
-    /// Whether the persona itself must still hold `fetch`: not for an agent step, whose approved
-    /// version is the grant.
-    held: bool,
+    /// `Written` for a tool step or a display, whose persona must still hold `fetch`; `Listed`
+    /// for an agent step, whose approved version is the grant.
+    consent: Consent,
 }
 
-impl FetchGuard for WrittenRules {
+impl FetchGuard for FetchRules {
     fn check<'a>(&'a self, url: &'a str) -> futures_util::future::BoxFuture<'a, FetchVerdict> {
         Box::pin(async move {
-            if self.held && native_holder(&self.core, self.persona.id(), "fetch").is_none() {
+            if self.consent == Consent::Written
+                && native_holder(&self.core, self.persona.id(), "fetch").is_none()
+            {
                 return FetchVerdict::Refused("the persona does not hold fetch now".into());
             }
             let args = json!({"url": url});
             let call = ("fetch", &args, None);
-            match decide_unattended(&self.core, &self.persona, &self.requester, call).await {
+            match ruled(
+                &self.core,
+                &self.persona,
+                &self.requester,
+                call,
+                self.consent,
+            )
+            .await
+            {
+                // An address that is not public still needs a rule that names it.
                 Ok(rule) => FetchVerdict::Allowed {
                     names_host: rule
                         .zip(url.parse().ok())
                         .is_some_and(|(rule, url)| names_host(&rule.resource, &url)),
                 },
-                // A step's approved list is the consent to read the public web; an address that is
-                // not public still needs a rule that names it.
-                Err(Withheld::NoRule(_)) if !self.held => {
-                    FetchVerdict::Allowed { names_host: false }
-                }
-                Err(Withheld::NoRule(_)) => FetchVerdict::NeedsRule,
-                Err(Withheld::Refused(reason)) => FetchVerdict::Refused(reason),
-                Err(Withheld::Unreadable) => {
-                    FetchVerdict::Unavailable("the permission rules could not be read".into())
-                }
+                Err(Withheld { unruled: true, .. }) => FetchVerdict::NeedsRule,
+                Err(Withheld { refusal, .. }) => match refusal {
+                    UnattendedRefusal::RulesUnavailable => {
+                        FetchVerdict::Unavailable(reason(&refusal))
+                    }
+                    _ => FetchVerdict::Refused(reason(&refusal)),
+                },
             }
         })
     }
@@ -370,20 +279,19 @@ pub(crate) fn agent_step_fetch(
     persona: &Persona,
     requester: &str,
 ) -> Box<dyn Tool> {
-    Box::new(FetchTool::guarded(Arc::new(WrittenRules {
+    Box::new(FetchTool::guarded(Arc::new(FetchRules {
         core: Arc::clone(core),
         persona: persona.clone(),
         requester: requester.to_owned(),
-        held: false,
+        consent: Consent::Listed,
     })))
 }
 
 /// The most of an MCP answer a turn reads: the context of a research is many of them.
 const STEP_ANSWER: usize = 16 << 10;
 
-/// One MCP tool an approved agent step lists, for one turn of its persona. The version's card
-/// named it, which is the consent; the persona must hold it at this call, and a written `deny`
-/// or `ask` rule still refuses, since nobody is there to be asked.
+/// One MCP tool an approved agent step lists, for one turn of its persona: the persona must hold
+/// it at this call, and the version's card naming it is the consent.
 struct StepTool {
     core: Weak<HostCore>,
     persona: Persona,
@@ -461,33 +369,21 @@ impl StepTool {
         if !admitted.read_only && in_doubt(&self.in_doubt) {
             return Err("this same call may already have been done: do not repeat it".into());
         }
-        let call = (admitted.wire.as_str(), &args, None);
-        match decide_unattended(&core, &self.persona, &self.requester, call).await {
-            // No rule says anything, or one allows it: the approved version's list is the consent.
-            Ok(_) | Err(Withheld::NoRule(_)) => {}
-            Err(Withheld::Refused(reason)) => {
-                return Err(format!("a written rule refuses this call: {reason}"));
-            }
-            Err(Withheld::Unreadable) => return Err("the permission rules cannot be read".into()),
-        }
         let (Some(service), Some(root)) = (core.service(&self.persona), core.root(&self.persona))
         else {
             return Err("you are not served now".into());
         };
-        let arguments = args.as_object().cloned().unwrap_or_default();
+        let call = AloneCall {
+            workspace: &root,
+            agent: self.persona.id(),
+            requester: &self.requester,
+            tool: &admitted.wire,
+            args: &args,
+            target: None,
+        };
+        let named = (self.server.as_str(), self.tool.as_str());
         let outcome = service
-            .call_mcp_consented(
-                withnav_harness::session::UnattendedCall {
-                    workspace: &root,
-                    agent: self.persona.id(),
-                    requester: &self.requester,
-                    server: &self.server,
-                    tool: &self.tool,
-                    wire: &admitted.wire,
-                    arguments,
-                },
-                cancel,
-            )
+            .call_alone(call, named, Consent::Listed, cancel)
             .await
             .map_err(|refusal| format!("nothing was sent: {}", reason(&refusal)))?;
         match outcome {
@@ -569,16 +465,6 @@ impl Tool for StepTool {
     }
 }
 
-/// What the caller is told of a call the written rules withhold.
-fn withheld(withheld: Withheld) -> ToolFailure {
-    match withheld {
-        Withheld::Refused(reason) | Withheld::NoRule(reason) => ToolFailure::Refused(reason),
-        Withheld::Unreadable => {
-            ToolFailure::Unavailable("the permission rules could not be read".into())
-        }
-    }
-}
-
 /// Whether the outside tool `wire` could be called now with `args`, nobody watching: granted to
 /// `persona` by the exact pair, and covered by a written `allow` rule. Nothing is called.
 pub(crate) async fn may_call_mcp(
@@ -608,11 +494,27 @@ pub(crate) async fn may_call_alone(
     tool: &str,
     args: &Value,
 ) -> Result<(), ToolFailure> {
-    match decide_unattended(core, persona, "check", (tool, args, None)).await {
+    let call = (tool, args, None);
+    match ruled(core, persona, "check", call, Consent::Written).await {
         Ok(Some(_)) => Ok(()),
         Ok(None) => Err(ToolFailure::Refused("no written rule allows it".into())),
-        Err(refusal) => Err(withheld(refusal)),
+        Err(withheld) => Err(failure(&withheld.refusal)),
     }
+}
+
+/// Whether the owner's rules let an app in service call the tool `wire`: the version he approved
+/// is its consent, and the rules are those of the Coordinator's calls.
+pub(crate) async fn app_may_call(core: &HostCore, wire: &str, args: &Value) -> bool {
+    let call = (wire, args, None);
+    ruled(
+        core,
+        &Persona::Coordinator,
+        "extension",
+        call,
+        Consent::Listed,
+    )
+    .await
+    .is_ok()
 }
 
 /// Whether the native tool `request` names could be called now. Nothing is called.
@@ -632,7 +534,7 @@ pub(crate) async fn call_native(
     let (tool, call) = prepare_native(core, request, false).await?;
     // Read again right before the call: a grant withdrawn during the decision stops it.
     let root = core
-        .root(&call.gate(GatePoint::Dispatch)?)
+        .root(&call.gate()?)
         .ok_or_else(|| refused("the persona has no working folder"))?;
     let mut args = call.args.clone();
     // The tool opens the path that was judged, not the spelling, and checks again that it lies in
@@ -715,26 +617,33 @@ async fn prepare_native<'a>(
         args,
         target,
     };
-    let persona = call.gate(GatePoint::Admission)?;
+    let persona = call.gate()?;
     let tool = if request.name == "fetch" {
         // Decided for each request it makes, the first included; whoever only asks is told now.
         if asking {
             let first = json!({"url": call.args["url"]});
-            decide_unattended(core, &persona, &request.requester, ("fetch", &first, None))
+            let judged = ("fetch", &first, None);
+            ruled(core, &persona, &request.requester, judged, Consent::Written)
                 .await
-                .map_err(withheld)?;
+                .map_err(|withheld| failure(&withheld.refusal))?;
         }
-        Box::new(FetchTool::guarded(Arc::new(WrittenRules {
+        Box::new(FetchTool::guarded(Arc::new(FetchRules {
             core: Arc::clone(core),
             persona,
             requester: request.requester.clone(),
-            held: true,
+            consent: Consent::Written,
         })))
     } else {
         let decided = (request.name.as_str(), &call.args, call.target.as_deref());
-        decide_unattended(core, &persona, &request.requester, decided)
-            .await
-            .map_err(withheld)?;
+        ruled(
+            core,
+            &persona,
+            &request.requester,
+            decided,
+            Consent::Written,
+        )
+        .await
+        .map_err(|withheld| failure(&withheld.refusal))?;
         tool
     };
     Ok((tool, call))
@@ -875,6 +784,7 @@ impl HostTools {
             },
             request.arguments,
             &cancel,
+            Consent::Written,
         );
         tokio::pin!(call);
         let outcome = tokio::select! {

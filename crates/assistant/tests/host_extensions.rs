@@ -854,6 +854,80 @@ async fn a_tool_that_acts_runs_only_on_the_owners_press() {
     assert_eq!(calls().await, 1);
 }
 
+const BOTH: &str = r#"
+def page():
+    try:
+        tool("searxng__mine", text="lamp")
+        said = "lu"
+    except (OSError, PermissionError) as e:
+        said = str(e)
+    return {"title": "Notes", "summary": said, "blocks": [], "do": [{"tool": "ring"}]}
+
+def ring():
+    tool("searxng__searxng_web_search", text="lamp")
+    return "Envoyé"
+"#;
+
+// Given an extension in service whose page reads a tool and whose button acts with another
+// When the page is opened and the button pressed, then agreed to, with no rule, under an `ask`
+//   rule and under a `deny` rule of the tool used
+// Then this is what reaches the server: the table of what the gate lets an app in service do
+#[tokio::test(flavor = "multi_thread")]
+async fn an_app_in_service_obeys_the_written_rules() {
+    use withnav_harness::permission::rules::Effect;
+    let acting = support::SEARCH;
+    let mcp = support::mcp_server_changing(&[acting, "mine|a"], None).await;
+    let (home, mut talk) = talking(&mcp, &[acting, "mine"]).await;
+    let toml = manifest(&[acting, "mine"], &[], RING);
+    let mocked = json!({"searxng__mine": "ok"});
+    talk.write(&toml, BOTH, "page", mocked).await;
+    let question = format!(
+        "L’outil « {acting} » du serveur searxng peut agir ou modifier à l’extérieur. Si vous approuvez l’extension « notes », elle ne pourra s’en servir que lorsque vous presserez un de ses boutons."
+    );
+    let tool = format!("searxng__{acting}");
+    talk.allow(json!({"id": "notes", "tool": tool, "question": question}))
+        .await;
+    talk.approve().await;
+    let calls = async || support::calls(&mcp).await.len();
+
+    let mut seen = Vec::new();
+    for (at, effect) in [None, Some(Effect::Ask), Some(Effect::Deny)]
+        .into_iter()
+        .enumerate()
+    {
+        let rules: Vec<i64> = effect
+            .into_iter()
+            .flat_map(|effect| ["mine", acting].map(|tool| rule(&home, tool, effect)))
+            .collect();
+        let before = calls().await;
+        talk.bosco
+            .post(
+                "/api/v1/extensions/notes/view",
+                json!({"view": "page"}).to_string(),
+            )
+            .await;
+        let read = calls().await - before;
+        let call = format!("press-000{at}");
+        let (_, said) = talk.bosco.press("ring", json!({}), &call).await;
+        if let Some(id) = said["ask"]["id"].as_str() {
+            let question = format!("/api/v1/extension-questions/{id}");
+            let answer = json!({"send": true}).to_string();
+            talk.bosco.post(&question, answer).await;
+        }
+        seen.push((read, calls().await - before - read, said["ask"].is_object()));
+        for id in rules {
+            assert!(
+                PermissionStore::open(home.data())
+                    .unwrap()
+                    .revoke(id)
+                    .unwrap()
+            );
+        }
+    }
+    // With no rule, `ask`, `deny`: reads by the page, sends by the press, whether he was asked.
+    assert_eq!(seen, [(1, 1, true), (0, 0, false), (0, 0, false)]);
+}
+
 const READERS: &str = r#"
 def one(name):
     try:
@@ -872,7 +946,7 @@ fn refusal(name: &str) -> String {
     )
 }
 
-fn rule(home: &Home, tool: &str, effect: withnav_harness::permission::rules::Effect) {
+fn rule(home: &Home, tool: &str, effect: withnav_harness::permission::rules::Effect) -> i64 {
     use withnav_harness::permission::rules::{RuleOrigin, RuleScope};
     PermissionStore::open(home.data())
         .unwrap()
@@ -883,7 +957,8 @@ fn rule(home: &Home, tool: &str, effect: withnav_harness::permission::rules::Eff
             RuleScope::Global,
             RuleOrigin::Manual,
         )
-        .unwrap();
+        .unwrap()
+        .id
 }
 
 // Given four read-only tools: one granted to the Coordinator, one only to another persona, one

@@ -9,6 +9,9 @@
 //! folder or a credential, inside the persona's root, or outside it only in the owner's own
 //! conversation, where the harness's decision (a rule, the permission flow, the owner's card)
 //! still applies.
+//!
+//! A task turn (a delegation, a task of the board, a scheduled one) is a conversation with nobody
+//! there, whoever started it: it is registered when opened ([`Confinement::open_task`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -42,22 +45,10 @@ pub trait PersonaGrants: Send + Sync + std::fmt::Debug {
     }
 }
 
-/// Whether the owner takes part in a persona service's sessions. Bound when the host composes
-/// the service, never read from a session or a model's arguments; a child session shares its
-/// root's composition, so it inherits the root's presence.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Presence {
-    /// The owner's own conversation: a file call outside the persona's root goes on to the
-    /// harness's decision, which may raise the owner's card.
-    Owner,
-    /// No owner takes part (a task or a scheduled run): file tools act inside the root only.
-    Unattended,
-}
-
-/// Where one persona's file tools may act: its root, the folders no file tool may touch (the
+/// Where one persona's file tools may act: its root and the folders no file tool may touch (the
 /// assistant's configuration, definitions and data, WithNav's, earlier assistant folders), and
-/// whether the owner is there to be asked about anything else. Paths are resolved once, when
-/// the service is composed.
+/// which of its conversations are task turns. Paths are resolved once, when the service is
+/// composed.
 #[derive(Debug)]
 pub struct Confinement {
     /// The root as the persona's sessions are given it: relative paths are anchored there.
@@ -68,15 +59,12 @@ pub struct Confinement {
     root_key: PathBuf,
     /// Every protected folder as written and as resolved, as comparison keys.
     protected: Vec<PathBuf>,
-    presence: Presence,
-    /// The sessions of an owner's service that run unattended all the same: a turn another
-    /// persona delegated ([`crate::delegation`]). Kept for the process's life, so a delegated
-    /// conversation never gains the owner's presence later.
-    unattended: Arc<std::sync::RwLock<BTreeSet<String>>>,
+    /// The task turns, by session. While one runs, it holds the shell and `fetch` its persona is
+    /// granted, and what was refused to it or ran on its own is kept for its task. `None` once it
+    /// is over: the conversation stays one nobody attends, with no shell. Kept for the process's
+    /// life, so it never gains the owner's presence later.
+    tasks: Arc<std::sync::Mutex<BTreeMap<String, Option<Work>>>>,
     attempts: Arc<std::sync::RwLock<BTreeMap<String, Attempt>>>,
-    /// The delegated and task turns: they hold the shell and `fetch` their persona is granted,
-    /// and what was refused to them or ran on its own is kept for their task.
-    work: Arc<std::sync::Mutex<BTreeMap<String, Work>>>,
 }
 
 #[derive(Clone)]
@@ -97,7 +85,7 @@ impl std::fmt::Debug for Attempt {
     }
 }
 
-/// The calls refused to one delegated or task turn before the next one ends it.
+/// The calls refused to one task turn before the next one ends it.
 const MAX_REFUSALS: usize = 3;
 /// What a persona starts its answer with when the refusals leave it no way to do the job.
 const CANNOT_GO_ON: &str = "BLOQUÉ";
@@ -107,7 +95,7 @@ const MAX_COMMAND: usize = 200;
 /// The most characters of one command in a blocked task's reason.
 const MAX_SHOWN: usize = 80;
 
-/// One call a delegated or task turn was refused: the command or address when it has one, and
+/// One call a task turn was refused: the command or address when it has one, and
 /// why, in the owner's words.
 #[derive(Debug)]
 struct Refused {
@@ -116,11 +104,23 @@ struct Refused {
     why: String,
 }
 
-/// What one delegated or task turn was refused and did on its own.
+/// What a task turn is opened with.
+#[derive(Debug, Default)]
+pub(crate) struct Opening {
+    /// What the permission flow judges the turn's calls against, if it has one.
+    pub request: Option<SuppliedRequest>,
+    /// Started by the schedule, not by an act of someone now.
+    pub scheduled: bool,
+}
+
+/// What one task turn was refused and did on its own.
 #[derive(Debug, Default)]
 struct Work {
-    /// The request the permission flow judges this turn's calls against, if it has one.
-    request: Option<SuppliedRequest>,
+    opening: Opening,
+    /// The MCP calls on their way, by call id: the tool and its arguments.
+    sent: BTreeMap<String, (String, serde_json::Value)>,
+    /// Those that may have acted and got no answer: never sent again in this turn.
+    unanswered: Vec<(String, serde_json::Value)>,
     refused: Vec<Refused>,
     /// A call was refused and nothing has succeeded since.
     stuck: bool,
@@ -128,6 +128,25 @@ struct Work {
     running: BTreeMap<String, String>,
     /// Those that ran: the call, its outcome, what let it run.
     ran: Vec<(String, String, String)>,
+}
+
+impl Work {
+    /// Whether the turn may act outside with nobody there: it holds the shell and `fetch` its
+    /// persona is granted, and its request lets a call that acts leave without a rule. The owner
+    /// has not agreed to it for a scheduled task (2026-12-27): `true` here once he has.
+    fn acts_outside(&self) -> bool {
+        !self.opening.scheduled
+    }
+}
+
+/// What a task conversation is now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Task {
+    /// Its turn runs with what its persona is granted, the shell and `fetch` included.
+    Running,
+    /// Its turn runs and may not act outside ([`Work::acts_outside`]).
+    Homebound,
+    Over,
 }
 
 /// What the decision would really accept after `by`. Nothing here may promise a way the judge
@@ -276,7 +295,7 @@ impl Confinement {
     /// `root` must exist; `protected` are the folders no file tool may touch, as configured.
     /// Paths are resolved and compared the way the harness resolves and compares its targets
     /// (on Windows: verbatim prefix dropped, case folded).
-    pub fn new(root: &Path, protected: &[PathBuf], presence: Presence) -> std::io::Result<Self> {
+    pub fn new(root: &Path, protected: &[PathBuf]) -> std::io::Result<Self> {
         let cx = FloorContext::default();
         let canonical_root = floor::resolve_path(&root.to_string_lossy(), &cx)
             .filter(|resolved| resolved.is_dir())
@@ -300,62 +319,40 @@ impl Confinement {
             root_key: path_key(&canonical_root),
             canonical_root,
             protected: spellings,
-            presence,
-            unattended: Default::default(),
+            tasks: Default::default(),
             attempts: Default::default(),
-            work: Default::default(),
         })
     }
 
-    /// Whether the owner takes part in the sessions this confinement is for.
-    pub fn presence(&self) -> Presence {
-        self.presence
+    /// Registers `session` as a task turn before its first prompt: nobody answers it.
+    pub(crate) fn open_task(&self, session: &str, opening: Opening) {
+        let work = Work {
+            opening,
+            ..Work::default()
+        };
+        self.tasks().insert(session.to_owned(), Some(work));
     }
 
-    /// Whether the owner takes part in session `session`: never in one marked unattended.
-    pub fn presence_in(&self, session: &str) -> Presence {
-        let marked = self
-            .unattended
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .contains(session);
-        if marked {
-            Presence::Unattended
-        } else {
-            self.presence
-        }
+    /// What `session` is as a task conversation; `None` when it is none.
+    fn task(&self, session: &str) -> Option<Task> {
+        self.tasks().get(session).map(|turn| match turn {
+            None => Task::Over,
+            Some(work) if work.acts_outside() => Task::Running,
+            Some(_) => Task::Homebound,
+        })
     }
 
-    /// Marks `session` unattended before its first turn: its calls are then checked as in a
-    /// service nobody attends.
-    pub(crate) fn mark_unattended(&self, session: &str) {
-        self.unattended
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(session.to_owned());
-    }
-
-    /// Shares what `former` knows of its sessions: the persona's folder moved, and a delegated
-    /// conversation stays unattended, a task turn bound to its lock.
+    /// Shares what `former` knows of its sessions: the persona's folder moved, and a task
+    /// conversation stays one, bound to its lock.
     pub(crate) fn keep_sessions_of(&mut self, former: &Confinement) {
-        self.unattended = Arc::clone(&former.unattended);
+        self.tasks = Arc::clone(&former.tasks);
         self.attempts = Arc::clone(&former.attempts);
-        self.work = Arc::clone(&former.work);
     }
 
-    fn work(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Work>> {
-        self.work
+    fn tasks(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Option<Work>>> {
+        self.tasks
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    /// Marks `session` as a delegated or task turn, before it starts.
-    pub(crate) fn mark_working(&self, session: &str, request: Option<SuppliedRequest>) {
-        self.work().entry(session.to_owned()).or_default().request = request;
-    }
-
-    fn working(&self, session: &str) -> bool {
-        self.work().contains_key(session)
     }
 
     /// How the task of `session`'s turn ends, given how the turn did. What ran on its own and
@@ -370,8 +367,8 @@ impl Confinement {
         end: DelegationEnd,
         hide: &dyn Fn(&str) -> String,
     ) -> DelegationEnd {
-        // The turn is over: the conversation is again one with no shell and ordinary cards.
-        let Some(mut work) = self.work().remove(session) else {
+        // The turn is over: the conversation holds no shell any more.
+        let Some(mut work) = self.tasks().get_mut(session).and_then(Option::take) else {
             return end;
         };
         // A call still running when the turn ended may or may not have acted.
@@ -497,10 +494,11 @@ impl Confinement {
 
     /// Why the file call in `query` may not go on, if it may not.
     fn refusal(&self, query: &GateQuery<'_>) -> Option<String> {
-        self.file_refusal(query, self.presence_in(query.session))
+        self.file_refusal(query, self.task(query.session).is_none())
     }
 
-    fn file_refusal(&self, query: &GateQuery<'_>, presence: Presence) -> Option<String> {
+    /// `attended` says whether the owner is there to be asked about a file outside the root.
+    fn file_refusal(&self, query: &GateQuery<'_>, attended: bool) -> Option<String> {
         let writes = matches!(query.tool, "write" | "edit");
         let search = matches!(query.tool, "grep" | "glob");
         let home = std::env::var_os("HOME").map(PathBuf::from);
@@ -598,16 +596,13 @@ impl Confinement {
                     .into(),
             );
         }
-        if confined {
+        if confined || attended {
             return None;
         }
-        match presence {
-            Presence::Owner => None,
-            Presence::Unattended => Some(format!(
-                "{} is outside the persona's working folder and the owner is not here to allow it",
-                target.display()
-            )),
-        }
+        Some(format!(
+            "{} is outside the persona's working folder and the owner is not here to allow it",
+            target.display()
+        ))
     }
 }
 
@@ -619,11 +614,22 @@ impl ToolGate for WorkflowGate {
     fn check(&self, query: &GateQuery<'_>) -> GateVerdict {
         if query.point != GatePoint::Offer
             && FILE_TOOLS.contains(&query.tool)
-            && let Some(reason) = self.0.file_refusal(query, Presence::Unattended)
+            && let Some(reason) = self.0.file_refusal(query, false)
         {
             return GateVerdict::Refuse(reason);
         }
         GateVerdict::Run
+    }
+
+    // Nobody is there to be asked: what would be a question is a refusal that says why.
+    fn refused(
+        &self,
+        _session: &str,
+        _tool: &str,
+        _args: &serde_json::Value,
+        refusal: &Refusal,
+    ) -> Option<String> {
+        Some(words(&refusal.by).0)
     }
 }
 
@@ -669,51 +675,26 @@ impl ToolGate for GrantGate {
         if query.point != GatePoint::Offer && self.closed(query.session) {
             return GateVerdict::Refuse("the turn has ended".into());
         }
-        let verdict = self.policy(query);
-        if verdict != GateVerdict::Run || query.point != GatePoint::Dispatch {
-            return verdict;
+        if self.unanswered(query) {
+            return GateVerdict::Refuse(
+                "this same call may already have been done and no answer came: do not repeat it; \
+                 say that it must be checked"
+                    .into(),
+            );
         }
-        if self.attempt(query.session).is_none_or(|attempt| {
-            query.call_id.is_some_and(|id| {
-                let mut pending = attempt.pending.lock().unwrap_or_else(|e| e.into_inner());
-                if attempt
-                    .journal_failed
-                    .load(std::sync::atomic::Ordering::Relaxed)
-                {
-                    return false;
-                }
-                let (call, tool) = (id.to_owned(), query.tool.to_owned());
-                let read_only = READ_ONLY.contains(&query.tool);
-                let engine = attempt.engine.clone();
-                let task = attempt.task.clone();
-                let generation = attempt.generation;
-                let recorded = journal(async move {
-                    engine
-                        .record_attempt_call_dispatched(&task, generation, &call, &tool, read_only)
-                        .await
-                });
-                if recorded.is_none() {
-                    // The writer may still commit after the timeout; never reuse an ambiguous slot.
-                    attempt
-                        .journal_failed
-                        .store(true, std::sync::atomic::Ordering::Relaxed);
-                }
-                if matches!(recorded, Some(Ok(true))) {
-                    pending.insert(id.into(), query.tool == "task");
-                    true
-                } else {
-                    false
-                }
-            })
-        }) {
-            if crate::workflow_tools::is_workflow_tool(query.tool) {
-                crate::workflow_tools::note_dispatch(query.session, query.tool, query.call_id);
-            }
-            self.note_command(query);
-            GateVerdict::Run
-        } else {
-            GateVerdict::Refuse("the delegated tool call could not be recorded".into())
+        let mut verdict = self.policy(query);
+        if verdict == GateVerdict::Run && query.point == GatePoint::Dispatch {
+            verdict = self.note_dispatch(query);
         }
+        // A call refused to a task turn is part of how its task ends. A rule being saved is no
+        // call, nor is a skill the owner picks, which has no call id.
+        if matches!(verdict, GateVerdict::Refuse(_))
+            && query.point != GatePoint::SaveRule
+            && query.call_id.is_some()
+        {
+            self.note_refusal(query);
+        }
+        verdict
     }
 
     fn refused(
@@ -725,8 +706,8 @@ impl ToolGate for GrantGate {
     ) -> Option<String> {
         let files = self.persona.as_ref()?.files.as_ref()?;
         let (said, owner) = words(&refusal.by);
-        let mut work = files.work();
-        let Some(work) = work.get_mut(session) else {
+        let mut tasks = files.tasks();
+        let Some(Some(work)) = tasks.get_mut(session) else {
             // The owner's conversation: his card for a question, the reason for a denial.
             return (!refusal.asks)
                 .then(|| format!("{said} Accepted instead: {}.", accepted(&refusal.by)));
@@ -755,16 +736,19 @@ impl ToolGate for GrantGate {
             .as_ref()
             .and_then(|p| p.files.as_ref())
             .is_some_and(|files| {
-                files
-                    .work()
-                    .get(session)
-                    .is_some_and(|work| work.refused.len() > MAX_REFUSALS)
+                let tasks = files.tasks();
+                let work = tasks.get(session).and_then(Option::as_ref);
+                work.is_some_and(|work| work.refused.len() > MAX_REFUSALS)
             })
     }
 
     fn request(&self, session: &str) -> Option<SuppliedRequest> {
         let files = self.persona.as_ref()?.files.as_ref()?;
-        files.work().get(session)?.request.clone()
+        let tasks = files.tasks();
+        let work = tasks.get(session)?.as_ref()?;
+        work.acts_outside()
+            .then(|| work.opening.request.clone())
+            .flatten()
     }
 
     fn tool_finished(&self, session: &str, call_id: &str, result: &ToolResult) {
@@ -781,6 +765,7 @@ impl ToolGate for GrantGate {
             // TaskTool returns a running child ID, not the result of its outside work.
             ToolStatus::Ok if background => AttemptCallOutcome::Interrupted,
             ToolStatus::Ok => AttemptCallOutcome::Ok,
+            ToolStatus::Error if result.may_have_acted => AttemptCallOutcome::Interrupted,
             ToolStatus::Error
                 if result.error.as_ref().is_some_and(|error| {
                     error.code == "tool_error" && error.message == ToolError::Canceled.to_string()
@@ -841,17 +826,98 @@ impl ToolGate for GrantGate {
 }
 
 impl GrantGate {
+    /// Writes down a call about to leave: in the journal of a task's attempt, and as a command
+    /// of its turn.
+    fn note_dispatch(&self, query: &GateQuery<'_>) -> GateVerdict {
+        if self.attempt(query.session).is_none_or(|attempt| {
+            query.call_id.is_some_and(|id| {
+                let mut pending = attempt.pending.lock().unwrap_or_else(|e| e.into_inner());
+                if attempt
+                    .journal_failed
+                    .load(std::sync::atomic::Ordering::Relaxed)
+                {
+                    return false;
+                }
+                let (call, tool) = (id.to_owned(), query.tool.to_owned());
+                let read_only = READ_ONLY.contains(&query.tool);
+                let engine = attempt.engine.clone();
+                let task = attempt.task.clone();
+                let generation = attempt.generation;
+                let recorded = journal(async move {
+                    engine
+                        .record_attempt_call_dispatched(&task, generation, &call, &tool, read_only)
+                        .await
+                });
+                if recorded.is_none() {
+                    // The writer may still commit after the timeout; never reuse an ambiguous slot.
+                    attempt
+                        .journal_failed
+                        .store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                if matches!(recorded, Some(Ok(true))) {
+                    pending.insert(id.into(), query.tool == "task");
+                    true
+                } else {
+                    false
+                }
+            })
+        }) {
+            if crate::workflow_tools::is_workflow_tool(query.tool) {
+                crate::workflow_tools::note_dispatch(query.session, query.tool, query.call_id);
+            }
+            self.note_command(query);
+            GateVerdict::Run
+        } else {
+            GateVerdict::Refuse("the delegated tool call could not be recorded".into())
+        }
+    }
+
+    /// Whether this very call left once in this turn and nothing says what came of it.
+    fn unanswered(&self, query: &GateQuery<'_>) -> bool {
+        let Some(files) = self.persona.as_ref().and_then(|p| p.files.as_ref()) else {
+            return false;
+        };
+        let tasks = files.tasks();
+        let work = tasks.get(query.session).and_then(Option::as_ref);
+        query.call_id.is_some()
+            && work.is_some_and(|work| {
+                work.unanswered
+                    .iter()
+                    .any(|(tool, args)| tool == query.tool && args == query.args)
+            })
+    }
+
+    fn note_refusal(&self, query: &GateQuery<'_>) {
+        let Some(files) = self.persona.as_ref().and_then(|p| p.files.as_ref()) else {
+            return;
+        };
+        if let Some(Some(work)) = files.tasks().get_mut(query.session) {
+            work.refused.push(Refused {
+                tool: query.tool.to_owned(),
+                what: None,
+                why: "les droits ou le dossier du persona l'interdisent".to_owned(),
+            });
+            work.stuck = true;
+        }
+    }
+
     fn note_command(&self, query: &GateQuery<'_>) {
         let Some(files) = self.persona.as_ref().and_then(|p| p.files.as_ref()) else {
             return;
         };
-        let (Some(id), true) = (query.call_id, OUTSIDE_TOOLS.contains(&query.tool)) else {
+        let Some(id) = query.call_id.map(str::to_owned) else {
             return;
         };
-        let what = command_of(query.args).unwrap_or_default();
-        if let Some(work) = files.work().get_mut(query.session) {
-            work.running
-                .insert(id.to_owned(), format!("{} : {what}", query.tool));
+        let mut tasks = files.tasks();
+        let Some(Some(work)) = tasks.get_mut(query.session) else {
+            return;
+        };
+        if OUTSIDE_TOOLS.contains(&query.tool) {
+            let what = command_of(query.args).unwrap_or_default();
+            work.running.insert(id, format!("{} : {what}", query.tool));
+        } else if query.tool.starts_with("mcp__") {
+            let call = (query.tool.to_owned(), query.args.clone());
+            work.sent.insert(id, call);
         }
     }
 
@@ -859,31 +925,30 @@ impl GrantGate {
         let Some(files) = self.persona.as_ref().and_then(|p| p.files.as_ref()) else {
             return;
         };
-        let mut work = files.work();
-        let Some(work) = work.get_mut(session) else {
+        let mut tasks = files.tasks();
+        let Some(Some(work)) = tasks.get_mut(session) else {
             return;
         };
         let ok = result.status == ToolStatus::Ok;
         work.stuck &= !ok;
+        if let Some(call) = work.sent.remove(call_id)
+            && result.may_have_acted
+        {
+            let unknown = (call.0.clone(), "résultat inconnu".to_owned(), String::new());
+            work.ran.push(unknown);
+            work.unanswered.push(call);
+        }
         let message = result.error.as_ref().map_or("", |e| e.message.as_str());
         if work.refused.len() > MAX_REFUSALS {
             work.running.remove(call_id);
             return;
         }
-        // Refusals made past the decision: by this gate, or by a shell that cannot be used.
-        let refused = if message.contains("bash tool unavailable") {
-            Some(("bash", "le shell n'est pas utilisable sur cette machine"))
-        } else {
-            message
-                .strip_prefix("tool '")
-                .and_then(|rest| rest.split_once("' is refused by this session's host policy"))
-                .map(|(tool, _)| (tool, "les droits ou le dossier du persona l'interdisent"))
-        };
-        if let Some((tool, why)) = refused {
+        // Past every check: this machine has no shell to run it with.
+        if message.contains("bash tool unavailable") {
             work.refused.push(Refused {
-                tool: tool.to_owned(),
+                tool: "bash".to_owned(),
                 what: None,
-                why: why.to_owned(),
+                why: "le shell n'est pas utilisable sur cette machine".to_owned(),
             });
             work.stuck = true;
         }
@@ -1002,11 +1067,9 @@ fn once_only(tool: &str) -> bool {
 /// The refusal of `query` that follows from where the conversation runs and what the tool
 /// reaches, before any argument: the one rule for the offer and the call-time gate alike.
 fn session_refusal(files: Option<&Confinement>, query: &GateQuery<'_>) -> Option<String> {
-    let presence = files.map_or(Presence::Unattended, |f| f.presence_in(query.session));
-    let delegated = files.is_some_and(|f| presence != f.presence());
-    if delegated {
-        // A turn delegated in the owner's service: nobody is there to answer a question, and
-        // no engine write is made for the owner.
+    let task = files.and_then(|f| f.task(query.session));
+    if task.is_some() {
+        // Nobody is there to answer a question, and no engine write is made for the owner.
         if query.point == GatePoint::Yield {
             return Some(
                 "the owner is not in this conversation and cannot answer; say what you need \
@@ -1021,10 +1084,20 @@ fn session_refusal(files: Option<&Confinement>, query: &GateQuery<'_>) -> Option
             ));
         }
     }
-    // A delegated or task turn holds what its persona was granted: the harness's decision
+    // A running task turn holds what its persona was granted: the harness's decision
     // judges each call, and `refused` answers for the absent owner.
-    if OUTSIDE_TOOLS.contains(&query.tool) && files.is_some_and(|f| f.working(query.session)) {
-        return None;
+    if OUTSIDE_TOOLS.contains(&query.tool) {
+        match task {
+            Some(Task::Running) => return None,
+            Some(Task::Homebound) => {
+                return Some(format!(
+                    "{} is not used in a scheduled task: the owner has not agreed that one acts \
+                     outside while he is away; do the job without it, or say what he must do",
+                    query.tool
+                ));
+            }
+            Some(Task::Over) | None => {}
+        }
     }
     if OUTSIDE_TOOLS.contains(&query.tool)
         || crate::delegation::TOOLS.contains(&query.tool)
@@ -1037,7 +1110,7 @@ fn session_refusal(files: Option<&Confinement>, query: &GateQuery<'_>) -> Option
         // A shell or a fetch reaches past the persona's files, a delegation starts another
         // persona's turn, a drawing is for his eyes: only in the owner's own conversation. There the harness's permission
         // flow decides as it does in nav.
-        if presence != Presence::Owner {
+        if files.is_none() || task.is_some() {
             return Some(format!(
                 "{} runs only in the owner's own conversations",
                 query.tool
@@ -1101,7 +1174,7 @@ mod tests {
     #[test]
     fn a_refusal_says_why_in_the_owners_conversation_too() {
         let dir = tempfile::tempdir().unwrap();
-        let files = Arc::new(Confinement::new(dir.path(), &[], Presence::Owner).unwrap());
+        let files = Arc::new(Confinement::new(dir.path(), &[]).unwrap());
         let gate = GrantGate::persona(
             Persona::Coordinator,
             Arc::new(Files),
@@ -1118,7 +1191,7 @@ mod tests {
         let said = gate.refused("chat", "bash", &json!({}), &denied).unwrap();
         assert!(said.contains("written rule") && said.contains("bash rm *"));
         assert_eq!(gate.refused("chat", "bash", &json!({}), &asked), None);
-        files.mark_working("task", None);
+        files.open_task("task", Opening::default());
         let said = gate.refused("task", "bash", &json!({}), &asked).unwrap();
         assert!(said.contains("beyond what the goal asks"), "{said}");
     }
@@ -1130,13 +1203,13 @@ mod tests {
         answer: &str,
     ) -> (Arc<Confinement>, DelegationEnd) {
         let dir = tempfile::tempdir().unwrap();
-        let files = Arc::new(Confinement::new(dir.path(), &[], Presence::Owner).unwrap());
+        let files = Arc::new(Confinement::new(dir.path(), &[]).unwrap());
         let gate = GrantGate::persona(
             Persona::Coordinator,
             Arc::new(Files),
             Some(Arc::clone(&files)),
         );
-        files.mark_working("task", None);
+        files.open_task("task", Opening::default());
         gate.note_command(&GateQuery {
             session: "task",
             agent: None,
@@ -1285,10 +1358,13 @@ mod tests {
         }
     }
 
-    fn gate(place: &Place, presence: Presence) -> Arc<GrantGate> {
-        let files =
-            Confinement::new(&place.root, std::slice::from_ref(&place.config), presence).unwrap();
-        GrantGate::persona(Persona::Budget, Arc::new(Files), Some(Arc::new(files)))
+    fn confinement(place: &Place) -> Arc<Confinement> {
+        let protected = std::slice::from_ref(&place.config);
+        Arc::new(Confinement::new(&place.root, protected).unwrap())
+    }
+
+    fn gate(place: &Place) -> Arc<GrantGate> {
+        GrantGate::persona(Persona::Budget, Arc::new(Files), Some(confinement(place)))
     }
 
     #[tokio::test]
@@ -1336,7 +1412,7 @@ mod tests {
                 .await
                 .unwrap()
         );
-        let files = Arc::new(Confinement::new(&place.root, &[], Presence::Owner).unwrap());
+        let files = Arc::new(Confinement::new(&place.root, &[]).unwrap());
         let gate = GrantGate::persona(Persona::Budget, Arc::new(Reads), Some(files.clone()));
         files.track_attempt("delegated".into(), engine.clone(), task.clone(), generation);
         let sample = place.root.join("sample.txt");
@@ -1468,7 +1544,7 @@ mod tests {
     #[test]
     fn the_floor_is_refused_and_the_root_runs() {
         let p = place();
-        let gate = gate(&p, Presence::Owner);
+        let gate = gate(&p);
         std::os::unix::fs::symlink(&p.config, p.root.join("cfg")).unwrap();
         std::os::unix::fs::symlink(p.base.join("out/new.txt"), p.root.join("dangling")).unwrap();
         let note = p.root.join("note.md");
@@ -1523,14 +1599,18 @@ mod tests {
     }
 
     // Given a target outside the root and outside every protected folder
-    // When the owner's conversation and an unattended session call file tools on it
-    // Then the owner's goes on to the harness's decision and the unattended one is refused
+    // When the owner's conversation and a task turn call file tools on it
+    // Then the owner's goes on to the harness's decision and the task's is refused
     #[test]
     fn outside_the_root_needs_the_owner() {
         let p = place();
         let outside = p.base.join("out/x.txt");
-        for (presence, runs) in [(Presence::Owner, true), (Presence::Unattended, false)] {
-            let gate = gate(&p, presence);
+        for (task, runs) in [(false, true), (true, false)] {
+            let files = confinement(&p);
+            if task {
+                files.open_task("s", Opening::default());
+            }
+            let gate = GrantGate::persona(Persona::Budget, Arc::new(Files), Some(files));
             for tool in ["write", "read"] {
                 let verdict = file_check(
                     &gate,
@@ -1540,7 +1620,7 @@ mod tests {
                     json!({"path": outside}),
                     None,
                 );
-                assert_eq!(verdict == GateVerdict::Run, runs, "{presence:?} {tool}");
+                assert_eq!(verdict == GateVerdict::Run, runs, "{task} {tool}");
             }
             let inside = file_check(
                 &gate,
@@ -1550,7 +1630,7 @@ mod tests {
                 json!({"path": "a.txt"}),
                 None,
             );
-            assert_eq!(inside, GateVerdict::Run, "{presence:?}");
+            assert_eq!(inside, GateVerdict::Run, "{task}");
         }
     }
 
@@ -1561,7 +1641,7 @@ mod tests {
     #[test]
     fn a_write_outside_the_root_is_never_allowed_as_a_rule() {
         let p = place();
-        let gate = gate(&p, Presence::Owner);
+        let gate = gate(&p);
         let outside = json!({"path": p.base.join("out/x.txt")});
         let inside = json!({"path": p.root.join("x.txt")});
         let save = |tool, args: &serde_json::Value| {
@@ -1585,22 +1665,31 @@ mod tests {
         }
     }
 
-    // Given a persona granted bash and fetch, in an owner host and in an unattended one
-    // When each tool is checked at dispatch and when a rule would be saved
-    // Then the gate lets them through only in the owner's conversations, where nav's flow then
-    //   decides; it adds nothing of its own there
+    // Given a persona granted bash and fetch
+    // When each tool is checked at dispatch and when a rule would be saved, in the owner's
+    //   conversation, in a running task turn and in that conversation once the turn is over
+    // Then the gate lets them through in the first two, where nav's flow then decides, and never
+    //   as a rule
     #[test]
-    fn the_shell_and_fetch_run_in_the_owners_conversations_only() {
+    fn the_shell_and_fetch_run_with_the_owner_or_in_a_running_task_turn() {
         let p = place();
-        for (presence, runs) in [(Presence::Owner, true), (Presence::Unattended, false)] {
-            let files =
-                Confinement::new(&p.root, std::slice::from_ref(&p.config), presence).unwrap();
-            let gate =
-                GrantGate::persona(Persona::Budget, Arc::new(Outside), Some(Arc::new(files)));
+        for (session, runs) in [("owner", true), ("task", true), ("over", false)] {
+            let files = confinement(&p);
+            if session != "owner" {
+                files.open_task(session, Opening::default());
+            }
+            if session == "over" {
+                let end = DelegationEnd::Done {
+                    answer: "fait".into(),
+                    evidence: vec![],
+                };
+                files.settle(session, "budget", end, &str::to_owned);
+            }
+            let gate = GrantGate::persona(Persona::Budget, Arc::new(Outside), Some(files));
             for tool in OUTSIDE_TOOLS {
                 let check = |point| {
                     gate.check(&GateQuery {
-                        session: "s",
+                        session,
                         agent: Some("budget"),
                         point,
                         call_id: None,
@@ -1612,10 +1701,10 @@ mod tests {
                 assert_eq!(
                     check(GatePoint::Dispatch) == GateVerdict::Run,
                     runs,
-                    "{tool}"
+                    "{session} {tool}"
                 );
                 // Allowed once only, wherever it runs: no card of it saves a rule.
-                assert!(refused(&check(GatePoint::SaveRule)), "{tool}");
+                assert!(refused(&check(GatePoint::SaveRule)), "{session} {tool}");
             }
         }
         let none = GrantGate::persona(Persona::Budget, Arc::new(Outside), None);
@@ -1657,7 +1746,7 @@ mod tests {
     #[test]
     fn the_requested_entry_behind_an_aliased_folder_is_checked() {
         let p = place();
-        let gate = gate(&p, Presence::Owner);
+        let gate = gate(&p);
         let harmless = p.base.join("out/plain.txt");
         std::fs::write(&harmless, "x").unwrap();
         let keys = p.base.join(".ssh");
@@ -1688,7 +1777,7 @@ mod tests {
     #[test]
     fn reading_a_folder_points_to_glob() {
         let p = place();
-        let gate = gate(&p, Presence::Owner);
+        let gate = gate(&p);
         std::fs::create_dir_all(p.root.join("notes")).unwrap();
         let verdict = file_check(
             &gate,
@@ -1704,16 +1793,14 @@ mod tests {
         assert!(reason.contains("glob"), "{reason}");
     }
 
-    // Given an owner's host where a session is marked unattended, as a delegated or automatic
-    //   task turn does before its first call
+    // Given an owner's host where a session is a task turn, as a delegated or automatic one is
+    //   from before its first prompt
     // When the Coordinator's grant check is asked about the engine's writes and a read
     // Then the writes are refused before dispatch and the read runs
     #[test]
     fn an_unattended_session_in_the_owners_host_is_refused_the_engine_writes() {
         let p = place();
-        let files = Arc::new(
-            Confinement::new(&p.root, std::slice::from_ref(&p.config), Presence::Owner).unwrap(),
-        );
+        let files = Arc::new(Confinement::new(&p.root, std::slice::from_ref(&p.config)).unwrap());
         let gate = GrantGate::persona(
             Persona::Coordinator,
             Arc::new(crate::personas::Roster::builtin()),
@@ -1731,7 +1818,9 @@ mod tests {
             })
         };
         assert_eq!(check("owner", "task_create"), GateVerdict::Run);
-        files.mark_unattended("s");
+        files.open_task("s", Opening::default());
+        // Before the writes: four refusals close a task turn.
+        assert_eq!(check("s", "tasks_read"), GateVerdict::Run);
         for tool in [
             "task_create",
             "workflow_propose",
@@ -1746,25 +1835,22 @@ mod tests {
                 verdict => panic!("{tool} was not refused: {verdict:?}"),
             }
         }
-        assert_eq!(check("s", "tasks_read"), GateVerdict::Run);
     }
 
-    // Given an owner's host where a session is marked unattended (a delegated turn)
+    // Given an owner's host where a session is a task turn (a delegated one)
     // When the gate is asked about the workflow tools at a dispatch and at a yield to the owner
     // Then the calls run, since the engine's execute grant is their authorization, and the yield
     //   is refused as for every other tool, and a dispatch leaves the call's id for its tool
     #[test]
     fn an_unattended_session_may_call_workflows_but_not_yield_to_the_owner() {
         let p = place();
-        let files = Arc::new(
-            Confinement::new(&p.root, std::slice::from_ref(&p.config), Presence::Owner).unwrap(),
-        );
+        let files = Arc::new(Confinement::new(&p.root, std::slice::from_ref(&p.config)).unwrap());
         let gate = GrantGate::persona(
             Persona::Budget,
             Arc::new(crate::personas::Roster::builtin()),
             Some(Arc::clone(&files)),
         );
-        files.mark_unattended("delegated");
+        files.open_task("delegated", Opening::default());
         let check = |point: GatePoint, tool: &str| {
             gate.check(&GateQuery {
                 session: "delegated",
@@ -1789,22 +1875,20 @@ mod tests {
         }
     }
 
-    // Given an owner's host where a session is marked unattended (a delegated, task or
-    //   mission turn)
+    // Given an owner's host where a session is a task turn (delegated, of the board or
+    //   scheduled)
     // When the gate is asked about the settings tools there, then in his own conversation
     // Then a Coordinator holding them is refused unattended and allowed with him
     #[test]
     fn the_settings_tools_run_only_in_the_owners_own_conversation() {
         let p = place();
-        let files = Arc::new(
-            Confinement::new(&p.root, std::slice::from_ref(&p.config), Presence::Owner).unwrap(),
-        );
+        let files = Arc::new(Confinement::new(&p.root, std::slice::from_ref(&p.config)).unwrap());
         let gate = GrantGate::persona(
             Persona::Coordinator,
             Arc::new(crate::personas::Roster::builtin()),
             Some(Arc::clone(&files)),
         );
-        files.mark_unattended("delegated");
+        files.open_task("delegated", Opening::default());
         for tool in crate::settings_tools::TOOLS
             .into_iter()
             .chain(crate::connections::TOOLS)
@@ -1833,21 +1917,21 @@ mod tests {
 mod moved_tests {
     use super::*;
 
-    // Given a delegated conversation of a persona
+    // Given a task conversation of a persona
     // When its folder moves
-    // Then the conversation is still unattended under the new folder, marks made later included
+    // Then it is still one under the new folder, those opened later included
     #[test]
     fn a_moved_folder_keeps_which_conversations_nobody_attends() {
         let dir = tempfile::tempdir().unwrap();
-        let former = Confinement::new(dir.path(), &[], Presence::Owner).unwrap();
-        former.mark_unattended("delegated");
+        let former = Confinement::new(dir.path(), &[]).unwrap();
+        former.open_task("delegated", Opening::default());
         let other = tempfile::tempdir().unwrap();
-        let mut moved = Confinement::new(other.path(), &[], Presence::Owner).unwrap();
+        let mut moved = Confinement::new(other.path(), &[]).unwrap();
         moved.keep_sessions_of(&former);
-        former.mark_unattended("later");
+        former.open_task("later", Opening::default());
         for session in ["delegated", "later"] {
-            assert_eq!(moved.presence_in(session), Presence::Unattended);
+            assert_eq!(moved.task(session), Some(Task::Running));
         }
-        assert_eq!(moved.presence_in("the owner's"), Presence::Owner);
+        assert_eq!(moved.task("the owner's"), None);
     }
 }

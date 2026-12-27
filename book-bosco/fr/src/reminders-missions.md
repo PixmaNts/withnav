@@ -24,7 +24,7 @@ Les deux sont en bas de « Travail », sous « Rappels et missions ».
 4. Dans « Quand », choisissez une fois ou à intervalle régulier.
 5. Cliquez sur « Programmer la mission ».
 
-À chaque passage, une tâche garde la réponse. « voir la tâche » l’ouvre. Pendant une mission, le persona ne peut ni vous poser de question, ni lire le web, ni exécuter de commande.
+À chaque passage, une tâche garde la réponse. « voir la tâche » l’ouvre. Pendant une mission, le persona ne peut ni vous poser de question, ni exécuter de commande, ni ouvrir une page avec `fetch`. Ce qui demanderait votre accord lui est refusé ; il essaie autrement, et la tâche devient « Bloquée » s’il ne peut pas finir.
 
 « Arrêter les prochains » met fin à une mission répétée. « Annuler » retire une mission unique.
 

@@ -637,7 +637,7 @@ function Context({ delegations, tasks, proposals, persona, conversation, model, 
           <ul aria-label="Délégué depuis ce fil" className="m-0 flex list-none flex-col gap-1.5 p-0">
             {delegations.map((d) => <li key={d.call}><DelegationItem delegation={d} persona={persona} task={tasks?.find((t) => t.id === d.taskId) ?? null} /></li>)}
           </ul>
-          <p className="m-0 text-muted-foreground">Une délégation lance un tour du persona dans sa propre conversation, sans vous ; ce qui demande votre accord la bloque.</p>
+          <p className="m-0 text-muted-foreground">Une délégation lance un tour du persona dans sa propre conversation, sans vous ; ce qui demanderait votre accord lui est refusé, et elle est bloquée s’il ne peut pas finir.</p>
         </section>
       )}
       <section aria-labelledby={`${uid}ctx-work`} className="flex flex-col gap-1.5">

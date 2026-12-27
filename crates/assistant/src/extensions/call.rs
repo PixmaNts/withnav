@@ -69,6 +69,8 @@ pub(super) trait World {
     fn halted(&self) -> bool {
         false
     }
+    /// What the call wrote is kept, `value` being what it returned.
+    fn kept(&mut self, _value: &Value) {}
     /// The program ran to its end without sending what the owner agreed to: nothing is kept.
     fn missed(&self) -> bool {
         false
@@ -587,7 +589,10 @@ pub(super) fn run(call: &Call, path: &Path, world: &mut dyn World) -> Done {
         result => result,
     };
     let result = match (result, writes.as_ref()) {
-        (Ok(value), Some(writes)) => data.commit(writes, &value, call.now).map(|()| value),
+        (Ok(value), Some(writes)) => data.commit(writes, &value, call.now).map(|()| {
+            world.kept(&value);
+            value
+        }),
         (result, _) => result,
     };
     // After a commit there is nothing left to undo.

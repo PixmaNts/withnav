@@ -85,149 +85,143 @@ impl Extensions {
         let write = locks.write.lock_owned().await;
         let file = locks.file.read_owned().await;
         let held = Arc::new((write, file));
-        async {
-            let version = match self.serving(id) {
-                Ok(version) => version,
-                // Removed or suspended since: what this press sent is still said.
-                Err(why) => {
-                    let made = self.made(id, &format!("press:{call}"))?.ok_or(why)?;
-                    return Ok(Pressed::Warned(match made.state {
-                        ActionState::Done => acting::received(&made),
-                        _ => acting::warning(&made, Some(true)),
-                    }));
-                }
-            };
-            // What was asked, as it was sent: a file by its reference, which serves once.
-            let asked = json!([shown, with]);
-            let writes = Writes::new(format!("press:{call}"), name, &asked);
-            // What already left is looked at first: whatever changed since, it is not sent again.
-            let made = self.made(id, &writes.id)?;
-            if made.as_ref().is_some_and(|made| made.what != writes.what) {
-                return Err(format!(
-                    "the call {} was already made with something else",
-                    writes.id
-                ));
-            }
-            if let Some(made) = &made
-                && !was_answered(made.state)
-            {
-                let kept = Data::existing(&self.data(id))?
-                    .earlier(&writes)?
-                    .map(|_| true);
-                return Ok(Pressed::Warned(acting::warning(made, kept)));
-            }
-            if let Some(value) = Data::existing(&self.data(id))?.earlier(&writes)? {
-                return told(self, value, &version.manifest, made.as_ref());
-            }
-            if let Some(made) = made {
+        let version = match self.serving(id) {
+            Ok(version) => version,
+            // Removed or suspended since: what this press sent is still said.
+            Err(why) => {
+                let made = self.made(id, &format!("press:{call}"))?.ok_or(why)?;
                 return Ok(Pressed::Warned(match made.state {
-                    ActionState::Done => acting::unkept(&made),
-                    _ => acting::warning(&made, None),
+                    ActionState::Done => acting::received(&made),
+                    _ => acting::warning(&made, Some(true)),
                 }));
             }
-            let at = std::time::Instant::now();
-            let waiting = self
-                .questions
-                .of(id, &writes.id, at)
-                .filter(|q| q.what == writes.what && q.version == version.version);
-            if agree.as_ref().is_some_and(|agree| !agree.send) {
-                self.questions.take(id, &writes.id, at);
-                return Ok(Pressed::Said(String::new()));
-            }
-            if shown != version.version {
-                return Err(
-                    "La page a changé : regardez-la de nouveau, puis recommencez.".to_owned(),
-                );
-            }
-            // The page sent its press twice: the same question, not another run.
-            if agree.is_none()
-                && let Some(question) = &waiting
-            {
-                return Ok(Pressed::Ask(Box::new(question.ask.clone())));
-            }
-            let tool = version
-                .manifest
-                .tool(name)
-                .ok_or_else(|| format!("elle n’a pas d’action « {name} »"))?;
-            let waiting = waiting.and_then(|_| self.questions.take(id, &writes.id, at));
-            let answered = waiting
-                .as_ref()
-                .zip(agree.as_ref())
-                .filter(|(question, agree)| question.id == agree.question);
-            let agreed = answered.map(|(question, _)| question.record.clone());
-            let never = answered.is_some_and(|(_, agree)| agree.never);
-            // The second run has what the first had: its files, which serve once, and its time.
-            let (args, files, now) = match waiting {
-                Some(question) => (question.args, question.files, question.now),
-                None => {
-                    let takes = !version.manifest.reach.files.is_empty();
-                    let (with, files, tokens) = self.given_files(&tool.input, with, from, takes)?;
-                    let args =
-                        arguments(&tool.input, &with).map_err(|faults| faults.join(" ; "))?;
-                    self.take_given(&tokens)?;
-                    (args, files, self.now())
-                }
-            };
-            let act = (from == From::Page).then(|| Act {
-                engine: self.engine.clone(),
-                extension: id.to_owned(),
-                version: version.version,
-                button: name.to_owned(),
-                named: (version.manifest.title.clone(), tool.label.clone()),
-                call: writes.id.clone(),
-                what: writes.what.clone(),
-                answering: agree.is_some(),
-                agreed,
-                never,
-                asked: None,
-                sent: None,
-            });
-            let done = self
-                .run_real(
-                    &version,
-                    name,
-                    args.clone(),
-                    (Some(writes.clone()), Some(from), files.clone()),
-                    self.data(id),
-                    None,
-                    act.map(|act| (act, now.clone())),
-                    Arc::clone(&held),
-                )
-                .await;
-            if let Some(record) = done.asked {
-                let ask = record.ask(
-                    token(),
-                    &version.manifest.title,
-                    &tool.label,
-                    agree.is_some(),
-                );
-                let question = Question {
-                    id: ask.id.clone(),
-                    extension: id.to_owned(),
-                    call: writes.id,
-                    what: writes.what,
-                    version: version.version,
-                    now,
-                    args,
-                    files,
-                    record,
-                    ask: ask.clone(),
-                    until: at,
-                };
-                self.questions.put(question, std::time::Instant::now());
-                return Ok(Pressed::Ask(Box::new(ask)));
-            }
-            // The record says what left, whatever the program or its process made of it.
-            let made = self.made(id, &writes.id)?;
-            if let Some(made) = &made
-                && (!was_answered(made.state) || done.result.is_err())
-            {
-                let kept = Some(done.result.is_ok());
-                return Ok(Pressed::Warned(acting::warning(made, kept)));
-            }
-            told(self, done.result?, &version.manifest, made.as_ref())
+        };
+        // What was asked, as it was sent: a file by its reference, which serves once.
+        let asked = json!([shown, with]);
+        let writes = Writes::new(format!("press:{call}"), name, &asked);
+        // What already left is looked at first: whatever changed since, it is not sent again.
+        let made = self.made(id, &writes.id)?;
+        if made.as_ref().is_some_and(|made| made.what != writes.what) {
+            return Err(format!(
+                "the call {} was already made with something else",
+                writes.id
+            ));
         }
-        .await
+        if let Some(made) = &made
+            && !was_answered(made.state)
+        {
+            let kept = Data::existing(&self.data(id))?
+                .earlier(&writes)?
+                .map(|_| true);
+            return Ok(Pressed::Warned(acting::warning(made, kept)));
+        }
+        if let Some(value) = Data::existing(&self.data(id))?.earlier(&writes)? {
+            return told(self, value, &version.manifest, made.as_ref());
+        }
+        if let Some(made) = made {
+            return Ok(Pressed::Warned(match made.state {
+                ActionState::Done => acting::unkept(&made),
+                _ => acting::warning(&made, None),
+            }));
+        }
+        let at = std::time::Instant::now();
+        let waiting = self
+            .questions
+            .of(id, &writes.id, at)
+            .filter(|q| q.what == writes.what && q.version == version.version);
+        if agree.as_ref().is_some_and(|agree| !agree.send) {
+            self.questions.take(id, &writes.id, at);
+            return Ok(Pressed::Said(String::new()));
+        }
+        if shown != version.version {
+            return Err("La page a changé : regardez-la de nouveau, puis recommencez.".to_owned());
+        }
+        // The page sent its press twice: the same question, not another run.
+        if agree.is_none()
+            && let Some(question) = &waiting
+        {
+            return Ok(Pressed::Ask(Box::new(question.ask.clone())));
+        }
+        let tool = version
+            .manifest
+            .tool(name)
+            .ok_or_else(|| format!("elle n’a pas d’action « {name} »"))?;
+        let waiting = waiting.and_then(|_| self.questions.take(id, &writes.id, at));
+        let answered = waiting
+            .as_ref()
+            .zip(agree.as_ref())
+            .filter(|(question, agree)| question.id == agree.question);
+        let agreed = answered.map(|(question, _)| question.record.clone());
+        let never = answered.is_some_and(|(_, agree)| agree.never);
+        // The second run has what the first had: its files, which serve once, and its time.
+        let (args, files, now) = match waiting {
+            Some(question) => (question.args, question.files, question.now),
+            None => {
+                let takes = !version.manifest.reach.files.is_empty();
+                let (with, files, tokens) = self.given_files(&tool.input, with, from, takes)?;
+                let args = arguments(&tool.input, &with).map_err(|faults| faults.join(" ; "))?;
+                self.take_given(&tokens)?;
+                (args, files, self.now())
+            }
+        };
+        let act = (from == From::Page).then(|| Act {
+            engine: self.engine.clone(),
+            extension: id.to_owned(),
+            version: version.version,
+            button: name.to_owned(),
+            named: (version.manifest.title.clone(), tool.label.clone()),
+            call: writes.id.clone(),
+            what: writes.what.clone(),
+            answering: agree.is_some(),
+            agreed,
+            never,
+            asked: None,
+            sent: None,
+        });
+        let done = self
+            .run_real(
+                &version,
+                name,
+                args.clone(),
+                (Some(writes.clone()), Some(from), files.clone(), None),
+                self.data(id),
+                None,
+                act.map(|act| (act, now.clone())),
+                Arc::clone(&held),
+            )
+            .await;
+        if let Some(record) = done.asked {
+            let ask = record.ask(
+                token(),
+                &version.manifest.title,
+                &tool.label,
+                agree.is_some(),
+            );
+            let question = Question {
+                id: ask.id.clone(),
+                extension: id.to_owned(),
+                call: writes.id,
+                what: writes.what,
+                version: version.version,
+                now,
+                args,
+                files,
+                record,
+                ask: ask.clone(),
+                until: at,
+            };
+            self.questions.put(question, std::time::Instant::now());
+            return Ok(Pressed::Ask(Box::new(ask)));
+        }
+        // The record says what left, whatever the program or its process made of it.
+        let made = self.made(id, &writes.id)?;
+        if let Some(made) = &made
+            && (!was_answered(made.state) || done.result.is_err())
+        {
+            let kept = Some(done.result.is_ok());
+            return Ok(Pressed::Warned(acting::warning(made, kept)));
+        }
+        told(self, done.result?, &version.manifest, made.as_ref())
     }
 
     fn made(&self, id: &str, call: &str) -> Result<Option<ActionMade>, String> {

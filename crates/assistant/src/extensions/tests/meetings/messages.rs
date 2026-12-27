@@ -164,6 +164,34 @@ async fn only_a_run_in_service_writes_and_nothing_new_writes_nothing() {
     assert_eq!(rdv.messages(), [first]);
 }
 
+// Given a rendez-vous that writes, whose `after` waits for its data
+// When Bosco stops meanwhile, and nobody awaits the run any more
+// Then the publication is kept and he has its message
+#[tokio::test]
+async fn a_stop_while_publishing_keeps_the_message() {
+    let rdv = Rdv::new(true).await;
+    let mut files = writes(&rdv.feed.origin, "v2", "Humeur");
+    let toml = files.get_mut("extension.toml").unwrap();
+    toml.push_str(
+        "[meetings.digest.model]\ninstruction = \"Pick.\"\nanswer = { picked = [\"string\"] }\n",
+    );
+    rdv.home.approve(files).await;
+    let go = Arc::new(tokio::sync::Notify::new());
+    rdv.model.then(Reply::Waits(Arc::clone(&go), GOOD));
+    let extensions = Arc::clone(&rdv.home.extensions);
+    let running = tokio::spawn(async move { extensions.meet("garden", "digest").await });
+    until(|| rdv.model.calls() == 1).await;
+    let held = rusqlite::Connection::open(rdv.home.extensions.data("garden")).unwrap();
+    held.execute_batch("BEGIN IMMEDIATE").unwrap();
+    go.notify_one();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    running.abort();
+    assert!(running.await.unwrap_err().is_cancelled());
+    drop(held);
+    until(|| !rdv.messages().is_empty()).await;
+    assert_eq!(rdv.editions().await.len(), 1);
+}
+
 // Given a title over 80 characters
 // When the rendez-vous publishes
 // Then nothing is kept and the run says which bound

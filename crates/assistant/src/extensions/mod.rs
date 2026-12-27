@@ -73,6 +73,7 @@ pub(crate) use given::received;
 pub(crate) use handover::COPIES as HANDOVER;
 use handover::Held;
 pub use meetings::Outcome;
+use meetings::Tell;
 pub(crate) use page::POLICY as PAGE_POLICY;
 pub use press::{Agree, Pressed};
 use real::{Grants, Real, Tools};
@@ -401,6 +402,7 @@ impl Extensions {
 
     /// One function on the real outside, off the runtime. `trial` is what Bosco knows of a draft's
     /// trials; without it the version is one he approved.
+    #[expect(clippy::too_many_arguments, reason = "one call and what surrounds it")]
     async fn real(
         self: &Arc<Self>,
         version: &Running,
@@ -411,7 +413,7 @@ impl Extensions {
         trial: Option<&drafts::Trial>,
         held: impl Send + 'static,
     ) -> Done {
-        let none = (writes, None, Vec::new());
+        let none = (writes, None, Vec::new(), None);
         self.run_real(version, function, args, none, path, trial, None, held)
             .await
     }
@@ -422,7 +424,7 @@ impl Extensions {
         version: &Running,
         function: &str,
         args: Value,
-        (writes, from, files): (Option<Writes>, Option<From>, Vec<Held>),
+        (writes, from, files, tell): (Option<Writes>, Option<From>, Vec<Held>, Option<Tell>),
         path: PathBuf,
         trial: Option<&drafts::Trial>,
         press: Option<(Act, String)>,
@@ -531,6 +533,7 @@ impl Extensions {
             data: self.dirs.data_dir.clone(),
             refused_file: None,
             host: self.core().ok().map(PersonaHost::from_core),
+            tell,
         };
         let (version, function) = (version.clone(), function.to_owned());
         let done = blocking(held, move || {

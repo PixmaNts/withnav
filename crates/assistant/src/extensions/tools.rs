@@ -775,7 +775,7 @@ impl ExtensionTool {
         }
         let started = std::time::Instant::now();
         let call = tool.then(|| Writes::new(format!("try:{}", super::token()), name, &with));
-        let how = (call, None, held);
+        let how = (call, None, held, None);
         let done = extensions
             .run_real(&draft, name, with, how, path, Some(&state), None, lock)
             .await;

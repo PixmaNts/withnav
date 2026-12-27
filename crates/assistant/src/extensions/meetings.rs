@@ -12,12 +12,13 @@ use std::time::{Duration, Instant};
 
 use assistant_api::extension::MeetingItem;
 use assistant_core::extension::{Meeting, ModelStep, reader};
-use assistant_engine::Posted;
 use assistant_engine::ports::agents::{AgentFailure, AgentRequest, PersonaAgents};
+use assistant_engine::{Engine, Posted};
 use serde_json::{Value, json};
 use sha2::Digest;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
+use tokio::runtime::Handle;
 
 use super::call::{Done, PATIENCE, Then, Writes, silence};
 use super::data::{Collected, Data};
@@ -54,6 +55,45 @@ impl Drop for Busy {
     fn drop(&mut self) {
         let mut running = self.extensions.busy();
         running.remove(&self.key);
+    }
+}
+
+/// The message of a publication. The blocking work that keeps the publication posts it: a stop of
+/// Bosco waits for that work, not for whoever awaits it.
+pub(super) struct Tell {
+    engine: Engine,
+    extension: String,
+    title: String,
+    meeting: String,
+    version: i64,
+    /// The collections it is said of.
+    facts: Vec<Value>,
+    send: bool,
+}
+
+impl Tell {
+    /// Its key is what it says and the collections it says it of: a model that stays out of reach
+    /// has the same ones published again and he is told once, while the same words another day
+    /// come from another collection.
+    pub(super) fn post(self, runtime: &Handle, result: &Value) {
+        let Ok(Some((title, text))) = assistant_core::extension::message(result) else {
+            return;
+        };
+        let said = json!([self.extension, self.meeting, self.facts, title, text]).to_string();
+        let posted = Posted {
+            key: hex::encode(sha2::Sha256::digest(said.as_bytes())),
+            extension: self.extension,
+            extension_title: self.title,
+            meeting: self.meeting,
+            title,
+            text,
+            published: self.engine.current_time_ms(),
+            version: self.version,
+            send: self.send,
+        };
+        if let Err(why) = runtime.block_on(self.engine.post_message(posted)) {
+            tracing::warn!(%why, "a message of an extension was not kept");
+        }
     }
 }
 
@@ -339,7 +379,7 @@ impl Extensions {
         run: &Run,
         function: &str,
         args: Value,
-        then: Then,
+        (then, tell): (Then, Option<Tell>),
         number: i64,
         seen: &mut Seen,
     ) -> Result<Option<Done>, String> {
@@ -367,35 +407,30 @@ impl Extensions {
         });
         let held = held.await?;
         let held = Arc::new((held, run.draft.clone()));
-        let done = async {
-            if !self.in_service(run) {
-                return Ok::<_, String>(None);
-            }
-            if !run.trial {
-                // Suspended while the model was answering: nothing more runs.
-                self.serving(id)?;
-            }
-            let trial = self.trial_now(run);
-            Ok(Some(
-                self.run_real(
-                    &run.version,
-                    function,
-                    args,
-                    (Some(writes), None::<From>, Vec::new()),
-                    run.path.clone(),
-                    trial.as_ref(),
-                    None,
-                    Arc::clone(&held),
-                )
-                .await,
-            ))
+        if !self.in_service(run) {
+            return Ok(None);
         }
-        .await?;
-        Ok(done.map(|mut done| {
-            seen.trace.append(&mut done.trace);
-            seen.withheld.append(&mut done.withheld);
-            done
-        }))
+        if !run.trial {
+            // Suspended while the model was answering: nothing more runs.
+            self.serving(id)?;
+        }
+        let trial = self.trial_now(run);
+        let how = (Some(writes), None::<From>, Vec::new(), tell);
+        let mut done = self
+            .run_real(
+                &run.version,
+                function,
+                args,
+                how,
+                run.path.clone(),
+                trial.as_ref(),
+                None,
+                Arc::clone(&held),
+            )
+            .await;
+        seen.trace.append(&mut done.trace);
+        seen.withheld.append(&mut done.withheld);
+        Ok(Some(done))
     }
 
     /// The run itself.
@@ -415,7 +450,14 @@ impl Extensions {
             run: number,
             trouble: None,
         };
-        let before = self.step(run, &run.meeting.before, json!({}), then, number, seen);
+        let before = self.step(
+            run,
+            &run.meeting.before,
+            json!({}),
+            (then, None),
+            number,
+            seen,
+        );
         let Some(before) = before.await? else {
             return self.halted(run);
         };
@@ -462,17 +504,14 @@ impl Extensions {
             consume,
             message: run.meeting.writes,
         };
-        let published = self.step(run, &run.meeting.after, args, then, number, seen);
+        // A paused one « Lancer maintenant » runs publishes and writes nothing to him.
+        let tell = (run.meeting.writes && !run.trial && !self.paused(&run.version.id, &name))
+            .then(|| self.tell(run, batch));
+        let published = self.step(run, &run.meeting.after, args, (then, tell), number, seen);
         let Some(published) = published.await? else {
             return self.halted(run);
         };
         seen.published = published.result.as_ref().ok().cloned();
-        if let Some(result) = &seen.published
-            && run.meeting.writes
-            && !run.trial
-        {
-            self.tell(run, batch, result).await;
-        }
         let late = match published.result {
             Ok(_) => silence(&published.silent),
             Err(why) => Some(format!("La publication a échoué : {}", told(&why))),
@@ -608,36 +647,19 @@ impl Extensions {
         failed("Le modèle a répondu deux fois hors du format demandé.")
     }
 
-    /// Gives Bosco the message `after` returned, unless he paused the rendez-vous. Its key is
-    /// what it says and the collections it says it of: a model that stays out of reach has the same
-    /// ones published again and he is told once, while the same words another day come from another
-    /// collection.
-    async fn tell(&self, run: &Run, batch: &[Collected], result: &Value) {
-        let Ok(Some((title, text))) = assistant_core::extension::message(result) else {
-            return;
-        };
-        let (id, name) = (run.version.id.clone(), run.meeting.name.clone());
-        if self.paused(&id, &name) {
-            return;
-        }
-        let facts: Vec<Value> = batch
-            .iter()
-            .map(|one| json!([one.n, one.at, one.seen]))
-            .collect();
-        let said = json!([id, name, facts, title, text]).to_string();
-        let posted = Posted {
-            key: hex::encode(sha2::Sha256::digest(said.as_bytes())),
-            extension: id.clone(),
-            extension_title: run.version.manifest.title.clone(),
-            meeting: name,
-            title,
-            text,
-            published: self.engine.current_time_ms(),
+    /// What the message of a publication of `batch` is told with.
+    fn tell(&self, run: &Run, batch: &[Collected]) -> Tell {
+        Tell {
+            engine: self.engine.clone(),
+            extension: run.version.id.clone(),
+            title: run.version.manifest.title.clone(),
+            meeting: run.meeting.name.clone(),
             version: run.version.version,
+            facts: batch
+                .iter()
+                .map(|one| json!([one.n, one.at, one.seen]))
+                .collect(),
             send: crate::telegram::reaches_him(&self.dirs.config_dir),
-        };
-        if let Err(why) = self.engine.post_message(posted).await {
-            tracing::warn!(id, %why, "a message of an extension was not kept");
         }
     }
 

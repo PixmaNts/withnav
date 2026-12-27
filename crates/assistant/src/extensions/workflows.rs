@@ -144,57 +144,54 @@ impl Extensions {
         let write = locks.write.lock_owned().await;
         let file = locks.file.read_owned().await;
         let held = (write, file);
-        async {
-            let version = self.serving(id).map_err(Refused::Unfit)?;
-            // Looked at again under the locks: another version may have taken over since.
-            let step = request.step.clone().unwrap_or_default();
-            fit(Some(&version.manifest), id, &step).map_err(Refused::Unfit)?;
-            let found = version.manifest.tool(name);
-            let Some((tool, access)) = found.and_then(|t| Some((t, t.workflow?))) else {
-                return Err(Refused::Unfit(format!(
-                    "L’action « {name} » n’est plus là."
-                )));
-            };
-            // A type that changed under a name that stayed: the step cannot tell until it gives.
-            let args = arguments(&tool.input, given).map_err(|faults| {
+        let version = self.serving(id).map_err(Refused::Unfit)?;
+        // Looked at again under the locks: another version may have taken over since.
+        let step = request.step.clone().unwrap_or_default();
+        fit(Some(&version.manifest), id, &step).map_err(Refused::Unfit)?;
+        let found = version.manifest.tool(name);
+        let Some((tool, access)) = found.and_then(|t| Some((t, t.workflow?))) else {
+            return Err(Refused::Unfit(format!(
+                "L’action « {name} » n’est plus là."
+            )));
+        };
+        // A type that changed under a name that stayed: the step cannot tell until it gives.
+        let args = arguments(&tool.input, given).map_err(|faults| {
                 tracing::warn!(extension = id, faults = faults.join(" ; "), "a step's arguments");
                 Refused::Unfit(format!(
                     "L’action « {name} » de l’extension « {} » n’accepte pas ce que le workflow lui donne.",
                     version.manifest.title
                 ))
             })?;
-            let unsettled = self
-                .engine
-                .unsettled_tool_calls()
-                .map_err(|error| Refused::Failed(error.to_string()))?;
-            let worker = self.worker().map_err(Refused::Failed)?.to_owned();
-            // Under the step's own name, whatever its arguments: once per step and iteration.
-            let writes = (access == Access::Write).then(|| Writes {
-                then: Some(Then::Step {
-                    declared: step["result"].clone(),
-                    unsettled: unsettled.clone(),
-                }),
-                ..Writes::new(format!("workflow:{effect}"), name, &Value::Null)
-            });
-            let (function, now, path) = (name.to_owned(), self.now(), self.data(id));
-            let done = blocking(held, move || {
-                let call = Call {
-                    worker: &worker,
-                    manifest: &version.manifest,
-                    source: version.files.get(PROGRAM).map_or("", String::as_str),
-                    function: &function,
-                    args,
-                    now: &now,
-                    writes: writes.as_ref(),
-                    until,
-                };
-                let mut world = Closed::default();
-                run(&call, &path, &mut world)
-            })
-            .await
-            .map_err(|_| Refused::Failed("the call stopped".to_owned()))?;
-            done.result.map_err(Refused::Failed)
-        }
+        let unsettled = self
+            .engine
+            .unsettled_tool_calls()
+            .map_err(|error| Refused::Failed(error.to_string()))?;
+        let worker = self.worker().map_err(Refused::Failed)?.to_owned();
+        // Under the step's own name, whatever its arguments: once per step and iteration.
+        let writes = (access == Access::Write).then(|| Writes {
+            then: Some(Then::Step {
+                declared: step["result"].clone(),
+                unsettled: unsettled.clone(),
+            }),
+            ..Writes::new(format!("workflow:{effect}"), name, &Value::Null)
+        });
+        let (function, now, path) = (name.to_owned(), self.now(), self.data(id));
+        let done = blocking(held, move || {
+            let call = Call {
+                worker: &worker,
+                manifest: &version.manifest,
+                source: version.files.get(PROGRAM).map_or("", String::as_str),
+                function: &function,
+                args,
+                now: &now,
+                writes: writes.as_ref(),
+                until,
+            };
+            let mut world = Closed::default();
+            run(&call, &path, &mut world)
+        })
         .await
+        .map_err(|_| Refused::Failed("the call stopped".to_owned()))?;
+        done.result.map_err(Refused::Failed)
     }
 }

@@ -7,9 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use assistant::AssistantDirs;
-use assistant::grants::Presence;
 use assistant::pairing::PairingStore;
-use assistant::persona_host::PersonaHost;
 use assistant::web::{HostConfig, HostState, router};
 use assistant_engine::Engine;
 use axum::body::Body;
@@ -18,8 +16,6 @@ use axum::response::Response;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use tower::ServiceExt;
-use wiremock::matchers::method;
-use wiremock::{Mock, MockServer, ResponseTemplate};
 
 #[path = "support/clock.rs"]
 mod clock;
@@ -28,8 +24,6 @@ use clock::HandClock;
 const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 const ORIGIN: &str = "http://127.0.0.1:8711";
 const PATH: &str = "/api/v1/admin/backups";
-const HOUR: Duration = Duration::from_secs(3600);
-const DAY: Duration = Duration::from_secs(24 * 3600);
 
 fn at(utc: &str) -> SystemTime {
     time::OffsetDateTime::parse(utc, &time::format_description::well_known::Rfc3339)
@@ -748,146 +742,4 @@ async fn health_carries_the_last_success() {
         .unwrap();
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["last_automatic_backup"], "2026-12-01T02:00:00Z");
-}
-
-/// A fake Bot API and the channel polling it over `home`.
-struct Phone {
-    server: MockServer,
-    personas: PersonaHost,
-    channel: assistant::telegram::TelegramChannel,
-}
-
-impl Phone {
-    async fn new(home: &Home) -> Self {
-        let dirs = AssistantDirs::under(home.root.path()).unwrap();
-        std::fs::write(
-            dirs.config_dir.join("telegram.json"),
-            json!({"owner_user_id": 7, "chat_id": 7, "notify": {"enabled": true},
-                "digest_at": null})
-            .to_string(),
-        )
-        .unwrap();
-        std::fs::write(
-            dirs.models_path(),
-            json!({
-                "providers": {"mock": {"base_url": "http://127.0.0.1:9/v1",
-                    "api_key_env": "BOSCO_TEST_KEY_NEVER_SET", "headers": {},
-                    "connect_timeout_ms": 2000, "request_timeout_ms": 20000}},
-                "models": {"mock/mock-model": {"provider": "mock", "model": "mock-model",
-                    "reasoning_history": "preserve", "context_window": 128000,
-                    "supports_tools": true}}
-            })
-            .to_string(),
-        )
-        .unwrap();
-        let server = MockServer::start().await;
-        Mock::given(method("POST"))
-            .respond_with(|request: &wiremock::Request| {
-                let list = request.url.path().ends_with("/getUpdates");
-                let result = if list { json!([]) } else { json!({}) };
-                ResponseTemplate::new(200).set_body_json(json!({"ok": true, "result": result}))
-            })
-            .mount(&server)
-            .await;
-        let personas = PersonaHost::start(&dirs, None, &home.engine, Presence::Owner).unwrap();
-        let channel = personas
-            .telegram_at(Some("1:fake".into()), &server.uri(), Duration::ZERO)
-            .unwrap()
-            .unwrap()
-            .with_engine(home.engine.clone())
-            .with_backups(home.state.automatic_backups());
-        Self {
-            server,
-            personas,
-            channel,
-        }
-    }
-
-    /// Polls once; every line sent so far about backups.
-    async fn told(&self) -> Vec<String> {
-        self.channel.poll_once().await.unwrap();
-        self.server
-            .received_requests()
-            .await
-            .unwrap()
-            .iter()
-            .filter(|request| request.url.path().ends_with("/sendMessage"))
-            .map(|request| {
-                let body: Value = serde_json::from_slice(&request.body).unwrap();
-                body["text"].as_str().unwrap().to_owned()
-            })
-            .filter(|text| text.contains("auvegarde"))
-            .collect()
-    }
-}
-
-// Given notifications on and a cause that makes every attempt fail
-// When one attempt fails, then a second, then many more; then one succeeds and two fail again
-// Then the owner is told at the second failure, once, with the reason and no path; and once
-//   again for the new series
-#[cfg(unix)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn two_failures_in_a_row_are_told_once() {
-    let home = Home::new("2026-12-01T02:00:00Z").await;
-    let phone = Phone::new(&home).await;
-    home.look("2026-12-01T02:00:00Z").await;
-    assert!(phone.told().await.is_empty());
-    let broken = home.break_copy();
-    home.look("2026-12-02T02:00:00Z").await;
-    assert!(phone.told().await.is_empty(), "one failure is not told");
-    for hour in 3..9 {
-        home.look(&format!("2026-12-02T0{hour}:00:00Z")).await;
-        assert_eq!(phone.told().await.len(), 1, "{hour}");
-    }
-    let line = phone.told().await.remove(0);
-    assert!(line.contains("2 échecs de suite"), "{line}");
-    assert!(line.contains("01/12/2026 à 03:00"), "{line}");
-    assert!(!line.contains(home.root.path().to_str().unwrap()), "{line}");
-    std::fs::remove_file(&broken).unwrap();
-    home.look("2026-12-02T10:00:00Z").await;
-    assert_eq!(phone.told().await.len(), 1);
-    home.break_copy();
-    home.look("2026-12-03T02:00:00Z").await;
-    home.look("2026-12-03T03:00:00Z").await;
-    assert_eq!(phone.told().await.len(), 2);
-    phone.personas.close().await;
-}
-
-// Given a backup made, then no look at all for three days (a loop that stopped, a copy that
-//   never ends), or a machine that was off for a week, or backups turned off
-// When the owner's channel polls
-// Then the silence is told once, an hour after it reached three days; a host just started and
-//   backups turned off are not a silence
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn three_days_without_a_success_are_told_once() {
-    let home = Home::new("2026-12-01T02:00:00Z").await;
-    let phone = Phone::new(&home).await;
-    home.look("2026-12-01T02:00:00Z").await;
-    phone.told().await;
-    home.clock.advance(3 * DAY - HOUR);
-    assert!(phone.told().await.is_empty());
-    home.clock.advance(HOUR);
-    assert!(phone.told().await.is_empty(), "the host may be catching up");
-    home.clock.advance(HOUR);
-    let told = phone.told().await;
-    assert_eq!(told.len(), 1);
-    assert!(told[0].contains("3 jours"), "{told:?}");
-    home.clock.advance(DAY);
-    assert_eq!(phone.told().await.len(), 1);
-    phone.personas.close().await;
-    drop(phone);
-
-    let home = home.restart("2026-12-20T09:00:00Z").await;
-    let phone = Phone::new(&home).await;
-    assert!(phone.told().await.is_empty(), "off for two weeks");
-    home.look("2026-12-20T09:01:00Z").await;
-    home.clock.advance(2 * HOUR);
-    assert!(phone.told().await.is_empty());
-    home.save(false, "03:00", 7).await;
-    home.look("2026-12-20T12:00:00Z").await;
-    home.clock.advance(5 * DAY);
-    phone.told().await;
-    home.clock.advance(2 * HOUR);
-    assert!(phone.told().await.is_empty());
-    phone.personas.close().await;
 }

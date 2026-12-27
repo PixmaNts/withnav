@@ -1,5 +1,5 @@
 //! Time zones: the offset from UTC in force at an instant, and conversions between instants and
-//! local wall time. Shared by N0's `dates` functions, quiet hours, card deadlines and schedules,
+//! local wall time. Shared by N0's `dates` functions and schedules,
 //! so "local time" means the same thing everywhere.
 //!
 //! Named zones use the database bundled in the binary, independent of the host's zoneinfo.
@@ -71,7 +71,7 @@ pub fn names() -> impl Iterator<Item = &'static str> {
 pub const DEFAULT_ZONE: &str = "Europe/Paris";
 
 /// The owner's zone: one value every clone reads, so a change applies without a restart. It
-/// governs what the host computes for the owner (quiet hours, "today", the dates it writes);
+/// governs what the host computes for the owner ("today", the dates it writes);
 /// an approved schedule keeps the zone written in it.
 #[derive(Clone, Debug)]
 pub struct OwnerZone(Arc<RwLock<(&'static str, &'static dyn Zone)>>);

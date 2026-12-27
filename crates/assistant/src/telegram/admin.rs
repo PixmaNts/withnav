@@ -176,16 +176,11 @@ impl TelegramRuntime {
         self: Arc<Self>,
         host: &PersonaHost,
         engine: Engine,
-        backups: Option<Arc<crate::auto_backup::AutoBackups>>,
     ) -> impl Future<Output = ()> + Send + 'static + use<> {
         let core = Arc::downgrade(host.core());
         let (ask, mut asked) = mpsc::unbounded_channel::<oneshot::Sender<()>>();
         *self.applied.lock().unwrap_or_else(|e| e.into_inner()) = Some(ask);
-        let dress = move |channel: TelegramChannel| {
-            channel
-                .with_engine(engine.clone())
-                .with_backups(backups.clone())
-        };
+        let dress = move |channel: TelegramChannel| channel.with_engine(engine.clone());
         let mut served = Served::default();
         let config_dir = host.core().dirs.config_dir.clone();
         let data_dir = host.core().dirs.data_dir.clone();

@@ -152,12 +152,7 @@ export type AdminSecretItem = { name: string; set_at: string }
 export type AdminSecrets = { items: AdminSecretItem[]; state: string }
 
 export type AdminTelegramSettings = {
-  quiet_start: string
-  quiet_end: string
-  notify_enabled: boolean
-  max_per_hour: number
   web_url: string | null
-  digest_at: string | null
 }
 
 export type AdminAutoTaskSettings = { per_persona: number; total: number; per_hour: number }
@@ -379,18 +374,8 @@ export function adminSecrets(v: unknown): AdminSecrets | null {
 function telegramSettings(v: unknown): AdminTelegramSettings | null | undefined {
   if (v === null) return null
   const o = objectValue(v)
-  if (!o || typeof o.quiet_start !== "string" || typeof o.quiet_end !== "string"
-    || typeof o.notify_enabled !== "boolean" || typeof o.max_per_hour !== "number"
-    || (o.web_url !== null && typeof o.web_url !== "string")
-    || (o.digest_at !== null && typeof o.digest_at !== "string")) return undefined
-  return {
-    quiet_start: o.quiet_start,
-    quiet_end: o.quiet_end,
-    notify_enabled: o.notify_enabled,
-    max_per_hour: o.max_per_hour,
-    web_url: o.web_url as string | null,
-    digest_at: o.digest_at as string | null,
-  }
+  if (!o || (o.web_url !== null && typeof o.web_url !== "string")) return undefined
+  return { web_url: o.web_url as string | null }
 }
 
 function autoTaskSettings(v: unknown): AdminAutoTaskSettings | null {

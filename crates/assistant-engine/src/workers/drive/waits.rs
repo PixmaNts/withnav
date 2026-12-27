@@ -5,7 +5,7 @@ use super::super::failure::FailureCode;
 use super::reading::{Reading, evaluate, evaluate_value, value_to_json};
 use super::step::{Step, StepEnd};
 use super::{Driven, run_error};
-use crate::cards::{CardRules, NewCard, Subject};
+use crate::cards::{NewCard, Subject};
 use crate::engine::EngineError;
 use crate::ports::clock::Clock;
 use crate::refusal::Refusal;
@@ -113,7 +113,6 @@ async fn drive_ask(
     ask: &Value,
     reading: &Reading,
     clock: Arc<dyn Clock>,
-    rules: &CardRules,
 ) -> Result<AskStep, EngineError> {
     let (context, listed) = match prepare(ask, &reading.env()) {
         Ok(prepared) => prepared,
@@ -129,11 +128,7 @@ async fn drive_ask(
             .map(str::to_owned)
             .collect(),
     };
-    let urgent = ask.get("urgent").and_then(Value::as_bool).unwrap_or(false);
     let mut request = json!({"context": context, "options": options});
-    if urgent {
-        request["urgent"] = json!(true);
-    }
     if let Some(listed) = listed {
         request["choose"] = json!({
             "items": listed.items, "shown": listed.shown, "unshown": listed.unshown
@@ -150,9 +145,8 @@ async fn drive_ask(
         },
         request,
         options,
-        urgent,
     };
-    match store.run_ask(clock, rules, token, card).await {
+    match store.run_ask(clock, token, card).await {
         Ok(crate::store::cards::AskResolved::Wait) => Ok(AskStep::Waited),
         Ok(crate::store::cards::AskResolved::Answered(option, request)) => {
             // The item is read from the card, never from the list as computed now.
@@ -175,7 +169,6 @@ async fn drive_ask(
 pub(super) async fn ask_step<'d>(
     step: &Step<'_, 'd>,
     ask: &'d Value,
-    rules: &CardRules,
 ) -> Result<StepEnd<'d>, EngineError> {
     let canned = step.ports.canned.as_deref();
     if ask.get("choose").is_some()
@@ -188,16 +181,7 @@ pub(super) async fn ask_step<'d>(
         Some(choice) => canned_ask(ask, choice.as_deref(), &step.reading.env()),
         None => {
             let clock = step.clock.clone();
-            drive_ask(
-                step.store,
-                step.token,
-                step.at,
-                ask,
-                step.reading,
-                clock,
-                rules,
-            )
-            .await?
+            drive_ask(step.store, step.token, step.at, ask, step.reading, clock).await?
         }
     };
     let refused = || {

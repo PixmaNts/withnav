@@ -17,7 +17,7 @@ const definition = (steps: unknown[], id = "veille") => ({
 const card = (body: object): EngineCard => ({
   id: "card-seen", state: "pending", subject: { kind: "change", change_id: "change-seen" },
   request: { target: { kind: "workflow", id: "veille" }, base_hash: null, proposed_hash: "a".repeat(64), rights_delta: { added: [], removed: [] } },
-  options: ["approve"], urgent: false, binding: "b".repeat(64), created_at: "2026-12-12T19:00:00Z", expires_at: "2099-12-12T20:00:00Z",
+  options: ["approve"], binding: "b".repeat(64), created_at: "2026-12-12T19:00:00Z", expires_at: "2099-12-12T20:00:00Z",
   change: { target_kind: "workflow", target_id: "veille", version: 1, proposed_hash: "a".repeat(64), rights_delta: { added: [], removed: [] },
     affected_readers: [], sentence: "Retient les offres déjà vues.", definition: JSON.stringify(body) },
 })

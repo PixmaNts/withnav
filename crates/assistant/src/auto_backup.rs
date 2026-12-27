@@ -40,13 +40,6 @@ const HOUR_MS: i64 = 60 * 60 * 1000;
 const RETRY_MS: i64 = HOUR_MS;
 /// How long after the following ones: a full copy that keeps failing is not worth one an hour.
 const LATER_RETRY_MS: i64 = 6 * HOUR_MS;
-/// How many failures in a row are told to the owner.
-const TOLD_FAILURES: u32 = 2;
-/// How long without a success is told to the owner.
-const SILENCE_MS: i64 = 3 * 24 * HOUR_MS;
-/// How long the silence must have been seen before it is told: a host that was off for a week,
-/// or whose clock jumped ahead, is about to make the backup it misses.
-const SILENCE_SEEN_MS: i64 = HOUR_MS;
 /// The dates remembered as served: far more than a wrong clock and zone changes bring back.
 const DAYS_KEPT: usize = 64;
 
@@ -254,8 +247,6 @@ pub struct AutoBackups {
     busy: Arc<Semaphore>,
     /// Read from the file at first use, then the authority: a full disk may refuse the file.
     stored: Mutex<Option<Stored>>,
-    /// Since when a silence long enough to be told has been seen.
-    silent_since: Mutex<Option<i64>>,
 }
 
 impl AutoBackups {
@@ -265,7 +256,6 @@ impl AutoBackups {
             engine,
             busy,
             stored: Mutex::new(None),
-            silent_since: Mutex::new(None),
         }
     }
 
@@ -433,68 +423,6 @@ impl AutoBackups {
                 })
             }),
         })
-    }
-
-    /// The problem to tell the owner now, with the key that makes it told once until the next
-    /// success. The line names no path.
-    pub(crate) fn problem(&self) -> Option<(String, String)> {
-        let stored = self.stored();
-        let since = stored.enabled_since?;
-        let now = self.engine.current_time_ms();
-        let last = stored.last_success.map_or(since, |at| at.max(since));
-        let silent = now.saturating_sub(last) >= SILENCE_MS;
-        let silence_told = {
-            let mut seen = self
-                .silent_since
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            *seen = silent.then(|| seen.unwrap_or(now));
-            seen.is_some_and(|at| now.saturating_sub(at) >= SILENCE_SEEN_MS)
-        };
-        let what = if stored.failures >= TOLD_FAILURES {
-            let reason = stored.last_failure.as_ref().map(|failure| &*failure.reason);
-            format!(
-                "{} échecs de suite ({})",
-                stored.failures,
-                reason_french(reason.unwrap_or_default())
-            )
-        } else if silence_told {
-            "aucune réussie depuis 3 jours".to_owned()
-        } else {
-            return None;
-        };
-        let last = stored
-            .last_success
-            .and_then(instant::from_ms)
-            .and_then(|at| to_local(at, self.engine.owner_zone().1).ok())
-            .map_or_else(
-                || "aucune n’a encore réussi".to_owned(),
-                |at| {
-                    format!(
-                        "dernière réussie le {:02}/{:02}/{} à {:02}:{:02}",
-                        at.day(),
-                        u8::from(at.month()),
-                        at.year(),
-                        at.hour(),
-                        at.minute()
-                    )
-                },
-            );
-        Some((
-            format!("backup:{since}:{}", stored.last_success.unwrap_or(0)),
-            format!(
-                "Sauvegardes automatiques : {what} ; {last}. Voir Administration › Réglages › Sauvegardes."
-            ),
-        ))
-    }
-}
-
-fn reason_french(reason: &str) -> &'static str {
-    match reason {
-        "insufficient_space" => "espace disque insuffisant",
-        "backup_location" => "dossier des sauvegardes inutilisable",
-        "interrupted" => "Bosco s’est arrêté pendant l’écriture",
-        _ => "erreur pendant la copie",
     }
 }
 

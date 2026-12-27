@@ -45,8 +45,6 @@ pub struct Seed {
     pub total_sessions: u64,
     pub run_allowance_seconds: u64,
     pub timezone: String,
-    pub quiet_start: String,
-    pub quiet_end: String,
     pub retention_days: u64,
     pub backup_nights: u64,
     pub listen_address: String,
@@ -73,8 +71,6 @@ impl Default for Seed {
             total_sessions: 4,
             run_allowance_seconds: 180,
             timezone: "Europe/Paris".into(),
-            quiet_start: "22:00".into(),
-            quiet_end: "08:00".into(),
             retention_days: Retention::default().days,
             backup_nights: 7,
             listen_address: "127.0.0.1".into(),
@@ -157,14 +153,7 @@ mod tests {
             ),
             (4, 2, 4, 180)
         );
-        assert_eq!(
-            (
-                seed.timezone.as_str(),
-                seed.quiet_start.as_str(),
-                seed.quiet_end.as_str()
-            ),
-            ("Europe/Paris", "22:00", "08:00")
-        );
+        assert_eq!(seed.timezone, "Europe/Paris");
         assert!(valid_vault_reference("vault:provider_1"));
         assert!(!valid_vault_reference("password:plaintext"));
         assert!(!valid_vault_reference("vault:bad secret"));

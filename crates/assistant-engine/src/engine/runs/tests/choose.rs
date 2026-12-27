@@ -148,7 +148,7 @@ async fn none_and_an_expiry_take_the_none_arm() {
         let run = run_found(&engine, &transforms, cars(2)).await;
         let card = pending_card(&engine, &run).await;
         if expire {
-            clock.advance(Duration::from_secs(3601));
+            clock.advance(crate::cards::CARD_LIFETIME + Duration::from_secs(1));
         } else {
             engine
                 .answer_card(&card.id, &card.binding, "refuse", Surface::Web)

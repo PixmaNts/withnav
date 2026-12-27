@@ -35,7 +35,7 @@ use super::source::schema_conflict;
 use super::views::{CardRecord, card_record};
 use super::{Store, StoreError};
 use crate::cards::{
-    self, APPROVE, Answer, AnswerOutcome, Answering, CardRules, CreateOutcome, NewCard, Subject,
+    self, APPROVE, Answer, AnswerOutcome, Answering, CreateOutcome, NewCard, Subject,
 };
 use crate::ports::agents::PersonaAgents;
 use crate::ports::clock::Clock;
@@ -948,7 +948,6 @@ impl Store {
         bytes: Vec<u8>,
         ids: ProposalIds,
         clock: Arc<dyn Clock>,
-        rules: CardRules,
         host: Host,
         base: Option<(String, u64)>,
     ) -> Result<Proposed, StoreError> {
@@ -970,7 +969,7 @@ impl Store {
                     }]));
                 }
             }
-            propose(tx, &bytes, &ids, clock.as_ref(), &rules, &host, TARGET)
+            propose(tx, &bytes, &ids, clock.as_ref(), &host, TARGET)
         })
         .await
     }
@@ -982,21 +981,10 @@ impl Store {
         bytes: Vec<u8>,
         ids: ProposalIds,
         clock: Arc<dyn Clock>,
-        rules: CardRules,
         host: Host,
     ) -> Result<Proposed, StoreError> {
-        self.write(move |tx| {
-            propose(
-                tx,
-                &bytes,
-                &ids,
-                clock.as_ref(),
-                &rules,
-                &host,
-                source::KIND,
-            )
-        })
-        .await
+        self.write(move |tx| propose(tx, &bytes, &ids, clock.as_ref(), &host, source::KIND))
+            .await
     }
 
     /// Propose version `version` of workflow `id` again, as the next version based on the active
@@ -1009,13 +997,10 @@ impl Store {
         version: i64,
         ids: ProposalIds,
         clock: Arc<dyn Clock>,
-        rules: CardRules,
         host: Host,
     ) -> Result<RolledBack, StoreError> {
-        self.write(move |tx| {
-            propose_rollback(tx, &id, version, &ids, clock.as_ref(), &rules, &host)
-        })
-        .await
+        self.write(move |tx| propose_rollback(tx, &id, version, &ids, clock.as_ref(), &host))
+            .await
     }
 
     /// Answer a card at the clock's time when the writer processes it; an accepted approval of a
@@ -1057,12 +1042,10 @@ fn propose(
     bytes: &[u8],
     ids: &ProposalIds,
     clock: &dyn Clock,
-    rules: &CardRules,
     host: &Host,
     expected_kind: &'static str,
 ) -> rusqlite::Result<Proposed> {
-    let (created_ms, expires_ms) =
-        cards::deadline_ms(clock.now(), false, &rules.quiet, rules.zone.as_ref()).map_err(abort)?;
+    let (created_ms, expires_ms) = cards::deadline_ms(clock.now()).map_err(abort)?;
     let (value, canonical, base, target_kind, target_id) =
         match checked(tx, bytes, host, created_ms, expected_kind)? {
             Ok(checked) => (
@@ -1135,7 +1118,6 @@ fn propose(
         },
         request: change_request(target_kind, id, base.as_ref(), &hash, &value),
         options: vec![APPROVE.into()],
-        urgent: false,
     };
     let replacing = pending.map(|(card_id, ..)| card_id);
     match create(tx, &card, replacing.as_deref(), created_ms, expires_ms)? {
@@ -1158,7 +1140,6 @@ fn propose_rollback(
     version: i64,
     ids: &ProposalIds,
     clock: &dyn Clock,
-    rules: &CardRules,
     host: &Host,
 ) -> rusqlite::Result<RolledBack> {
     let base = match workflow_base(tx, id)? {
@@ -1192,7 +1173,7 @@ fn propose_rollback(
     if version == base.version || hash == base.hash {
         return Ok(RolledBack::AlreadyActive);
     }
-    propose(tx, text.as_bytes(), ids, clock, rules, host, TARGET).map(RolledBack::Proposed)
+    propose(tx, text.as_bytes(), ids, clock, host, TARGET).map(RolledBack::Proposed)
 }
 
 /// The change a card asks about, with the version it proposes.

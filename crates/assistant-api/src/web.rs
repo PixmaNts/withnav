@@ -499,7 +499,6 @@ pub struct CardItem {
     /// Exactly what the card shows and asks to approve.
     pub request: Value,
     pub options: Vec<String>,
-    pub urgent: bool,
     /// The digest an answer must name, so an answer to another version is refused.
     pub binding: String,
     pub created_at: String,
@@ -1671,44 +1670,6 @@ pub struct RunCancelled {
     pub state: String,
     /// The run ends at its next step boundary.
     pub cancel_requested: bool,
-}
-
-/// One workflow whose daily run cap stopped something on one of the owner's days, as the
-/// notification loop
-/// reports it.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct CapHit {
-    pub workflow_id: String,
-    /// The day in the owner's zone, `YYYY-MM-DD`.
-    pub day: String,
-    pub runs_per_day: i64,
-}
-
-/// One running run with no worker left advancing it, as the notification loop reports it.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct StalledRun {
-    pub id: String,
-    pub workflow_id: String,
-    /// The claim expiry in Unix milliseconds; absent when a running row has no claim.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub claim_expiry: Option<i64>,
-}
-
-/// One terminal run in the order it finished, as the notification loop consumes it.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct FinishedRun {
-    pub id: String,
-    pub workflow_id: String,
-    /// `succeeded`, `failed`, `timed_out`, `stopped` or `cancelled`.
-    pub state: String,
-    /// The stable failure cause recorded when the run failed or timed out; absent otherwise.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub failure_cause: Option<String>,
-    /// When the run finished, as RFC 3339 in UTC.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub finished_at: Option<String>,
-    /// Position in finish order: strictly increasing across finished runs.
-    pub finished_sequence: i64,
 }
 
 /// Token counts reported for a model call; missing counts remain unknown.

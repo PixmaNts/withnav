@@ -38,7 +38,6 @@ async fn drain(engine: &Engine, clock: &ControlledClock) -> u64 {
         Arc::new(clock.clone()),
         engine.ports(),
         &WEBHOOK_SOURCES,
-        &engine.rules(),
         None,
         None,
     )

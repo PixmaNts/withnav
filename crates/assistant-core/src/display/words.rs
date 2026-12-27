@@ -263,7 +263,6 @@ pub(super) fn field_name(field: &str) -> Option<&'static str> {
         "truncated" => "coupé",
         "uncertain_calls" => "appels incertains",
         "unread_notices" => "avis non lus",
-        "urgent" => "urgent",
         "value" => "valeur",
         "usage" => "consommation",
         "verdict" => "verdict",

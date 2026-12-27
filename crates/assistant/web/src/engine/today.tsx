@@ -69,7 +69,7 @@ function useOutages(at: Date, onSignedOut: () => void) {
  * screen. Read from the engine only.
  */
 export function EngineToday({ data, reread, onSignedOut }: { data: Data; reread: () => void; onSignedOut: () => void }) {
-  const cards = data.cards.filter((c) => c.state === "pending").sort((a, b) => Number(b.urgent) - Number(a.urgent) || a.expires_at.localeCompare(b.expires_at))
+  const cards = data.cards.filter((c) => c.state === "pending").sort((a, b) => a.expires_at.localeCompare(b.expires_at))
   const mine = data.tasks.filter(ownerTodo).sort((a, b) => (a.due_at ?? "\uffff").localeCompare(b.due_at ?? "\uffff"))
   const stuck = data.tasks.filter((t) => t.state === "blocked" || t.state === "failure" || (t.kind === "incident" && t.state !== "done" && t.state !== "cancelled"))
   const suggestions = data.tasks.filter((t) => t.kind === "suggestion" && t.state === "todo")

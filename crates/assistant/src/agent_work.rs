@@ -393,11 +393,10 @@ struct Claim {
 /// deadline or its withdrawal.
 async fn answer_permission(
     asks: Arc<Asks>,
-    engine: Engine,
     task: String,
     request: PermissionRequest,
 ) -> Option<String> {
-    let expires = asks.deadline(&engine.quiet_hours(), engine.owner_zone().1);
+    let expires = asks.deadline();
     asks.ask(&task, request, expires)?.answered().await
 }
 
@@ -412,14 +411,9 @@ async fn run(
 ) {
     let cancel = work.cancel.clone();
     let outcome = {
-        let (asked, engine_of_asks, task) = (Arc::clone(&asks), engine.clone(), claim.task.clone());
+        let (asked, task) = (Arc::clone(&asks), claim.task.clone());
         let run = acp::run(&agent, work, move |request| {
-            answer_permission(
-                Arc::clone(&asked),
-                engine_of_asks.clone(),
-                task.clone(),
-                request,
-            )
+            answer_permission(Arc::clone(&asked), task.clone(), request)
         });
         tokio::pin!(run);
         let mut beat = tokio::time::interval(claim.lease / RENEWALS_PER_LEASE);

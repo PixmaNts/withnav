@@ -18,7 +18,7 @@ use super::cards::{claim_application, create, record};
 use super::definitions::{Answered, ProposalIds, Proposed, intact};
 use super::views::card_record;
 use super::{Store, StoreError};
-use crate::cards::{Answering, CardRules, CreateOutcome, NewCard, Subject, deadline_ms};
+use crate::cards::{Answering, CreateOutcome, NewCard, Subject, deadline_ms};
 use crate::extensions::{ActiveExtension, KIND, KnownExtension, NewExtension, ProposedExtension};
 use crate::ports::clock::Clock;
 use crate::ports::extensions::Approval;
@@ -121,10 +121,8 @@ fn propose(
     proposed: &NewExtension,
     ids: &ProposalIds,
     clock: &dyn Clock,
-    rules: &CardRules,
 ) -> rusqlite::Result<Proposed> {
-    let (created_ms, _) =
-        deadline_ms(clock.now(), false, &rules.quiet, rules.zone.as_ref()).map_err(abort)?;
+    let (created_ms, _) = deadline_ms(clock.now()).map_err(abort)?;
     let id = proposed.id.as_str();
     let base = active_version(tx, id)?;
     if proposed
@@ -201,7 +199,6 @@ fn propose(
             "evidence": sha256(&evidence),
         }),
         options: proposed.options.clone(),
-        urgent: false,
     };
     match create(
         tx,
@@ -354,9 +351,8 @@ impl Store {
         proposed: NewExtension,
         ids: ProposalIds,
         clock: Arc<dyn Clock>,
-        rules: CardRules,
     ) -> Result<Proposed, StoreError> {
-        self.write(move |tx| propose(tx, &proposed, &ids, clock.as_ref(), &rules))
+        self.write(move |tx| propose(tx, &proposed, &ids, clock.as_ref()))
             .await
     }
 

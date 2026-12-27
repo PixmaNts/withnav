@@ -415,7 +415,7 @@ workflow whose goal is "summarize the week's watch history" is inconsistent: car
 
 **Escalation.**
 
-- The broker sends a card (owner only, one hour, like the card of an `ask` step) showing the operation description, its digest, the reviewer's answers and the goal.
+- The broker sends a card (owner only, 24 hours, like the card of an `ask` step) showing the operation description, its digest, the reviewer's answers and the goal.
   Options: approve once, refuse.
 - While the card is pending, the invocation's cgroup is **frozen** (it uses no CPU and its deadline
   does not run), the run waits without holding a worker and without consuming its allowance

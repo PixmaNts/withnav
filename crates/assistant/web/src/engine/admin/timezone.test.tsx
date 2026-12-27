@@ -65,7 +65,6 @@ describe("the owner's time zone", () => {
     expect(onDirty).toHaveBeenLastCalledWith(false)
     const text = document.body.textContent!
     expect(text).toContain("gardent le fuseau écrit dans leur planification")
-    expect(text).toContain("au plus une fois par date")
     expect(document.querySelector("[data-zone-differing]")!.textContent).toContain("matin : Europe/Paris")
   })
 

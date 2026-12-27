@@ -305,11 +305,7 @@ fn serve_reads_the_telegram_bot_token_from_the_secret_store() {
         config.join("telegram.json"),
         json!({
             "owner_user_id": 7,
-            "chat_id": 7,
-            "notify": {"enabled": true, "max_per_hour": 4},
-            "quiet_start": "21:30",
-            "quiet_end": "07:15",
-            "digest_at": null
+            "chat_id": 7
         })
         .to_string(),
     )

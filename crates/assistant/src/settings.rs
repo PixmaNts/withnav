@@ -419,12 +419,7 @@ pub fn read(config_dir: &Path) -> Result<AdminSettingsState, String> {
     };
     let telegram = if telegram_text.is_some() {
         telegram::config(config_dir)?.map(|config| AdminTelegramSettings {
-            quiet_start: config.quiet_start,
-            quiet_end: config.quiet_end,
-            notify_enabled: config.notify.enabled,
-            max_per_hour: config.notify.max_per_hour,
             web_url: config.web_url,
-            digest_at: config.digest_at,
         })
     } else {
         None
@@ -676,30 +671,6 @@ pub(crate) fn validate_telegram(
     errors: &mut Vec<Diagnostic>,
 ) -> Option<AdminTelegramSettings> {
     let before = errors.len();
-    if let Err(message) = telegram::check_hh_mm("quiet_start", &settings.quiet_start) {
-        errors.push(diagnostic("/telegram/quiet_start", message));
-    }
-    if let Err(message) = telegram::check_hh_mm("quiet_end", &settings.quiet_end) {
-        errors.push(diagnostic("/telegram/quiet_end", message));
-    }
-    if errors.len() == before && settings.quiet_start == settings.quiet_end {
-        errors.push(diagnostic(
-            "/telegram/quiet_end",
-            "quiet_end must differ from quiet_start",
-        ));
-    }
-    if let Some(digest) = settings.digest_at.as_deref()
-        && let Err(message) = telegram::check_hh_mm("digest_at", digest)
-    {
-        errors.push(diagnostic("/telegram/digest_at", message));
-    }
-    let limit = telegram::max_per_hour_limit();
-    if !(1..=limit).contains(&settings.max_per_hour) {
-        errors.push(diagnostic(
-            "/telegram/max_per_hour",
-            format!("notify.max_per_hour is between 1 and {limit}"),
-        ));
-    }
     let web_url = match settings.web_url.as_deref() {
         Some(url) => match telegram::web_app_url(url) {
             Ok(normalized) => Some(normalized),
@@ -713,14 +684,7 @@ pub(crate) fn validate_telegram(
     if errors.len() != before {
         return None;
     }
-    Some(AdminTelegramSettings {
-        quiet_start: settings.quiet_start.clone(),
-        quiet_end: settings.quiet_end.clone(),
-        notify_enabled: settings.notify_enabled,
-        max_per_hour: settings.max_per_hour,
-        web_url,
-        digest_at: settings.digest_at.clone(),
-    })
+    Some(AdminTelegramSettings { web_url })
 }
 
 pub(crate) fn validate_auto_tasks(
@@ -778,38 +742,6 @@ fn telegram_bytes(existing: &str, settings: &AdminTelegramSettings) -> Result<Ve
     let Some(object) = document.as_object_mut() else {
         return Err(format!("{CONFIG_FILE} is not a JSON object"));
     };
-    {
-        let notify = object
-            .entry("notify".to_owned())
-            .or_insert_with(|| serde_json::json!({}));
-        let Some(notify) = notify.as_object_mut() else {
-            return Err(format!("{CONFIG_FILE}: notify is not an object"));
-        };
-        notify.insert(
-            "enabled".to_owned(),
-            serde_json::json!(settings.notify_enabled),
-        );
-        notify.insert(
-            "max_per_hour".to_owned(),
-            serde_json::json!(settings.max_per_hour),
-        );
-    }
-    object.insert(
-        "quiet_start".to_owned(),
-        serde_json::json!(settings.quiet_start),
-    );
-    object.insert(
-        "quiet_end".to_owned(),
-        serde_json::json!(settings.quiet_end),
-    );
-    match &settings.digest_at {
-        Some(at) => {
-            object.insert("digest_at".to_owned(), serde_json::json!(at));
-        }
-        None => {
-            object.insert("digest_at".to_owned(), serde_json::Value::Null);
-        }
-    }
     match &settings.web_url {
         Some(url) => {
             object.insert("web_url".to_owned(), serde_json::json!(url));

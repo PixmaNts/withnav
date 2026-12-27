@@ -135,8 +135,6 @@ def run(report, world):
         ["stopped"],
     )
     report.equal("no question is left pending", copy.items("cards?state=pending"), [])
-    report.wait("the owner is told of the restore on Telegram", lambda: bot.messages[messages:])
-
     # The old button, tapped again, then new work: were a message to go twice, it would go first.
     tap = bot.tap(question, "envoyer")
     report.wait("the old question's button is told off", lambda: bot.answered(tap))
@@ -155,10 +153,6 @@ def run(report, world):
     )
     report.equal("nothing was sent again", sent(), sorted([*once, "nouveau", "plus tard"]))
     told = bot.messages[messages:]
-    report.check(
-        "Telegram got the restore notice alone, once",
-        len(told) == 1 and "restauré" in told[0]["text"] and not told[0].get("reply_markup"),
-        told,
-    )
+    report.equal("Telegram got nothing from the restored home", told, [])
     report.equal("the schedule that passed did not run", copy.items("runs?workflow=once"), [])
     report.equal("the fakes got only expected requests", world.unexpected(), [])

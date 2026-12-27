@@ -4,7 +4,7 @@ Ce qui peut surprendre dans la version 0.16.0, et quoi faire à la place.
 
 ## Workflows
 
-**Une carte expire au bout d’une heure.** Sans réponse, elle compte comme un refus. Pour une carte créée pendant les heures calmes, l’heure se compte à partir de leur fin, sauf si le workflow a marqué sa question comme urgente. Un workflow prévu à une date précise doit être approuvé avant cette date.\
+**Une carte expire au bout de vingt-quatre heures.** Sans réponse, elle compte comme un refus. Un workflow prévu à une date précise doit être approuvé avant cette date.\
 → Demandez un workflow quand vous êtes disponible pour l’approuver. Pour une question posée par un workflow, faites prévoir une suite sans danger en cas de refus.
 
 **Un service injoignable arrête l’exécution.** Un workflow ne sait pas continuer après l’échec d’une étape. [Une panne](control-workflows.md#quand-un-service-extérieur-est-en-panne) ne le met pas hors service : il réessaie à son prochain départ.\
@@ -53,7 +53,7 @@ Ce qui peut surprendre dans la version 0.16.0, et quoi faire à la place.
 ## Rappels et Telegram
 
 **Un rappel ne s’affiche que dans la page.**\
-→ Pour être prévenu sur votre téléphone, demandez au Coordinateur un workflow à la même heure. Il confie une tâche automatique à un persona, qui vous envoie son résultat sur Telegram. Les alertes Telegram et les [tâches automatiques](tasks.md#laisser-un-persona-prendre-ses-tâches) de ce persona doivent être activées.
+→ Pour être prévenu sur votre téléphone, demandez au Coordinateur un workflow à la même heure. Il confie une tâche automatique à un persona, avec son résultat envoyé sur Telegram. Les [tâches automatiques](tasks.md#laisser-un-persona-prendre-ses-tâches) de ce persona doivent être activées.
 
 **Sur Telegram, le bot ne lit que le texte et les images : ni voix, ni vidéo, ni autre fichier.**\
 → Passez par la page.

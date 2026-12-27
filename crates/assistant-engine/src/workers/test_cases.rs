@@ -18,7 +18,6 @@ use assistant_core::n0::{schema, value};
 use serde_json::{Value, json};
 
 use crate::Permit;
-use crate::cards::CardRules;
 use crate::engine::EngineError;
 use crate::ports::actuator::{ActuatorFuture, EffectOutcome};
 use crate::ports::agents::{
@@ -560,7 +559,6 @@ pub(crate) async fn run_cases(
     snapshot: &ProposalSnapshot,
     cases: &[TestCase],
     now_ms: i64,
-    rules: &CardRules,
 ) -> Result<Vec<TestCaseReport>, EngineError> {
     let candidate = &snapshot.candidate;
     let definition = &candidate.definition;
@@ -706,7 +704,7 @@ pub(crate) async fn run_cases(
                 stops_at_lists: false,
             })),
         };
-        let driven = drive::simulated_drive(&store, claimed, clock, ports, rules, &hook).await?;
+        let driven = drive::simulated_drive(&store, claimed, clock, ports, &hook).await?;
         drop(hook);
         let trace = std::mem::take(&mut *canned.trace.lock().unwrap_or_else(|e| e.into_inner()));
         let run = store

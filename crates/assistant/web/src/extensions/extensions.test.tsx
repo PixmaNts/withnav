@@ -285,7 +285,7 @@ describe("Aujourd’hui", () => {
 })
 
 const card = (more: object = {}): EngineCard => ({
-  id: "card-1", state: "pending", subject: { kind: "change", change_id: "c" }, request: {}, options: ["approve_tried", "approve"], urgent: false, binding: "b".repeat(64),
+  id: "card-1", state: "pending", subject: { kind: "change", change_id: "c" }, request: {}, options: ["approve_tried", "approve"], binding: "b".repeat(64),
   created_at: "2026-12-23T06:00:00Z", expires_at: "2099-12-30T06:00:00Z",
   change: { target_kind: "extension", target_id: "budget", version: 2, base_version: 1, proposed_hash: "a".repeat(64), sentence: "", does: "Range les restaurants à part.", starts: "", definition: "{}", affected_readers: null },
   ...more,

@@ -8,7 +8,7 @@ import { CardView } from "./cards"
 const stepCard = (state = "pending"): EngineCard => ({
   id: "card-ask", state, subject: { kind: "step", run_id: "run-1", node_id: "which", iteration: 0 },
   request: { context: { fournisseur: "EDF", montant: 8200 }, options: ["keep", "drop"] },
-  options: ["keep", "drop"], urgent: false, binding: "c".repeat(64),
+  options: ["keep", "drop"], binding: "c".repeat(64),
   created_at: "2026-12-12T22:00:00Z", expires_at: "2099-12-12T22:00:00Z",
   // What the engine lays out of the context (`display::of_data`).
   display: { title: "", summary: "", blocks: [{ type: "list", numbered: false, items: [{ title: "Fournisseur", value: "EDF" }, { title: "Montant", value: 8200 }] }] },

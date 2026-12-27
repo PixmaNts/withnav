@@ -334,10 +334,7 @@ async fn the_channel_is_created_from_the_page_as_a_private_file() {
 async fn saving_the_channel_keeps_the_other_fields_of_the_file() {
     let host = Host::new(Start {
         file: Some(
-            json!({"owner_user_id": 1, "chat_id": 1, "quiet_start": "23:00",
-                   "web_url": "https://a.example", "digest_at": null,
-                   "notify": {"enabled": true, "max_per_hour": 3}})
-            .to_string(),
+            json!({"owner_user_id": 1, "chat_id": 1, "web_url": "https://a.example"}).to_string(),
         ),
         ..Start::default()
     })
@@ -346,10 +343,7 @@ async fn saving_the_channel_keeps_the_other_fields_of_the_file() {
     assert_eq!(status, StatusCode::OK, "{body}");
     let file = host.file().unwrap();
     assert_eq!(file["owner_user_id"], 4242);
-    assert_eq!(file["quiet_start"], "23:00");
     assert_eq!(file["web_url"], "https://a.example");
-    assert_eq!(file["digest_at"], Value::Null);
-    assert_eq!(file["notify"], json!({"enabled": true, "max_per_hour": 3}));
     assert!(file.get("enabled").is_none(), "{file}");
 }
 
@@ -799,11 +793,11 @@ async fn the_channel_follows_what_the_owner_saves() {
         ..Start::default()
     })
     .await;
-    let supervisor = tokio::spawn(host.runtime.clone().supervise(
-        &host._personas,
-        host.engine.clone(),
-        None,
-    ));
+    let supervisor = tokio::spawn(
+        host.runtime
+            .clone()
+            .supervise(&host._personas, host.engine.clone()),
+    );
     let token = |value: &str| Some(json!({ "token": value }));
     let (status, body) = host
         .send("PUT", TOKEN_PATH, token("111:first-never-shown"))
@@ -862,32 +856,6 @@ async fn the_channel_follows_what_the_owner_saves() {
     supervisor.abort();
 }
 
-// Given a running host
-// When the owner saves other quiet hours in Réglages
-// Then new cards follow them at once
-#[tokio::test]
-async fn the_quiet_hours_saved_in_settings_are_in_effect_at_once() {
-    let host = Host::new(Start::default()).await;
-    host.save(channel()).await;
-    let (status, read) = host.send("GET", "/api/v1/admin/settings", None).await;
-    assert_eq!(status, StatusCode::OK, "{read}");
-    let mut telegram = read["telegram"].clone();
-    telegram["quiet_start"] = json!("13:00");
-    telegram["quiet_end"] = json!("14:00");
-    let (status, saved) = host
-        .send(
-            "PUT",
-            "/api/v1/admin/settings",
-            Some(json!({"revision": read["revision"], "telegram": telegram,
-                        "auto_tasks": read["auto_tasks"]})),
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK, "{saved}");
-    assert_eq!(saved["applies"], "now");
-    let wanted = assistant_core::time::quiet::QuietHours::parse("13:00", "14:00").unwrap();
-    assert_eq!(host.engine.quiet_hours(), wanted);
-}
-
 // Given a channel that answered a message
 // When it is replaced, then another message arrives
 // Then the first is not answered again and the second is answered once
@@ -923,11 +891,11 @@ async fn a_replaced_channel_neither_repeats_nor_loses_a_message() {
         ..Start::default()
     })
     .await;
-    let supervisor = tokio::spawn(host.runtime.clone().supervise(
-        &host._personas,
-        host.engine.clone(),
-        None,
-    ));
+    let supervisor = tokio::spawn(
+        host.runtime
+            .clone()
+            .supervise(&host._personas, host.engine.clone()),
+    );
     let token = |value: &str| Some(json!({ "token": value }));
     host.send("PUT", TOKEN_PATH, token("111:a-never-shown"))
         .await;

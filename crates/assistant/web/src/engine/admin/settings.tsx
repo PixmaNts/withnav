@@ -18,13 +18,7 @@ import { WebhookSetup } from "./webhook"
 import { Part, PartNav, partHref } from "./settings-parts"
 
 type LimitsDraft = {
-  quiet_start: string
-  quiet_end: string
-  notify_enabled: boolean
-  max_per_hour: string
   web_url: string
-  digest_at: string
-  digest_off: boolean
   auto_per_persona: string
   auto_total: string
   auto_per_hour: string
@@ -33,13 +27,7 @@ type LimitsDraft = {
 function draftFromSettings(settings: AdminSettingsState): LimitsDraft {
   const telegram = settings.telegram
   return {
-    quiet_start: telegram?.quiet_start ?? "22:00",
-    quiet_end: telegram?.quiet_end ?? "08:00",
-    notify_enabled: telegram?.notify_enabled ?? false,
-    max_per_hour: String(telegram?.max_per_hour ?? 6),
     web_url: telegram?.web_url ?? "",
-    digest_at: telegram?.digest_at ?? "08:00",
-    digest_off: telegram !== null && telegram.digest_at === null,
     auto_per_persona: String(settings.auto_tasks.per_persona),
     auto_total: String(settings.auto_tasks.total),
     auto_per_hour: String(settings.auto_tasks.per_hour),
@@ -48,12 +36,12 @@ function draftFromSettings(settings: AdminSettingsState): LimitsDraft {
 
 /** The input each field problem of the settings document belongs to, by the last segment of the engine's path. */
 const FIELD_OF: Record<string, string> = {
-  quiet_start: "quiet_start", quiet_end: "quiet_end", max_per_hour: "max_per_hour", web_url: "web_url", digest_at: "digest_at",
+  web_url: "web_url",
   per_persona: "auto_per_persona", total: "auto_total", per_hour: "auto_per_hour",
 }
 
 /**
- * Réglages: quiet hours, notifications, web link and morning digest, beside the automatic-task bounds. A save
+ * Réglages: the web link of Telegram messages, beside the automatic-task bounds. A save
  * names the revision read and replaces both files; the answer says when it applies, and the screen tells the owner
  * it is in effect at once. Edits wait in a bar until saved or given up; a revision that moved under the page
  * refuses every save until the owner reloads, so nothing newer is overwritten.
@@ -135,12 +123,7 @@ export function SettingsScreen({ onSignedOut, notify, onDirty }: { onSignedOut: 
       return
     }
     const telegram: AdminTelegramSettings | null = settings.telegram === null ? null : {
-      quiet_start: draft.quiet_start,
-      quiet_end: draft.quiet_end,
-      notify_enabled: draft.notify_enabled,
-      max_per_hour: Number(draft.max_per_hour) || 0,
       web_url: draft.web_url.trim() ? draft.web_url.trim() : null,
-      digest_at: draft.digest_off ? null : draft.digest_at,
     }
     const auto_tasks: AdminAutoTaskSettings = {
       per_persona: Number(draft.auto_per_persona) || 0,
@@ -186,11 +169,11 @@ export function SettingsScreen({ onSignedOut, notify, onDirty }: { onSignedOut: 
     }
   }
 
-  if (status === "loading") return <div className="flex flex-col gap-4" data-screen-panel="settings"><PageHead title="Réglages" sub="Combien Bosco vous écrit, et combien il travaille seul." /><Loading rows={3} label="Réglages" /></div>
+  if (status === "loading") return <div className="flex flex-col gap-4" data-screen-panel="settings"><PageHead title="Réglages" sub="Combien Bosco travaille seul, et ce qu’il garde." /><Loading rows={3} label="Réglages" /></div>
   if (status === "error" || !settings || !draft) {
     return (
       <div className="flex flex-col gap-4" data-screen-panel="settings" data-section="admin-limits">
-        <PageHead title="Réglages" sub="Combien Bosco vous écrit, et combien il travaille seul." />
+        <PageHead title="Réglages" sub="Combien Bosco travaille seul, et ce qu’il garde." />
         <ReadError title="Impossible de lire les réglages" detail={loadError ?? "Les réglages n’ont pas pu être lus."} onRetry={() => void read()} />
         {channel}
       </div>
@@ -215,7 +198,7 @@ export function SettingsScreen({ onSignedOut, notify, onDirty }: { onSignedOut: 
 
   return (
     <div ref={parts} className="flex flex-col gap-4" data-screen-panel="settings" data-section="admin-limits">
-      <PageHead title="Réglages" sub="Combien Bosco vous écrit, et combien il travaille seul." />
+      <PageHead title="Réglages" sub="Combien Bosco travaille seul, et ce qu’il garde." />
       <PartNav root={parts} ready />
       {conflict && (
         <Banner tone="warn" title="Les réglages ont changé, recharger." data-section="settings-conflict"
@@ -226,48 +209,19 @@ export function SettingsScreen({ onSignedOut, notify, onDirty }: { onSignedOut: 
       <Part id="fuseau">
         <TimeZoneSection onSignedOut={onSignedOut} notify={notify} onDirty={setZoneDirty} onSaved={() => void channelSaved()} />
       </Part>
-      <Part id="notifications">
-      {settings.telegram === null && (
-        <Group title="Notifications Telegram">
-          <div className="px-4 py-3">
+      <Part id="lien">
+      <Group title="Lien dans Telegram" help="L’adresse de cette application, mise dans les messages Telegram.">
+        <div className="flex flex-col gap-3 px-4 py-3">
+          {settings.telegram === null ? (
             <Callout tone="muted" title="Telegram n’est pas configuré">
               <p className="m-0">
-                Les heures calmes, notifications, lien et résumé du matin se règlent une fois le canal enregistré dans{" "}
-                <a className="text-info underline" href={partHref("telegram")}>Configurer Telegram</a>. Les limites des tâches automatiques restent réglables.
+                Ce lien se règle une fois le canal enregistré dans{" "}
+                <a className="text-info underline" href={partHref("telegram")}>Configurer Telegram</a>.
               </p>
             </Callout>
-          </div>
-        </Group>
-      )}
-      {settings.telegram !== null && (
-        <Group title="Notifications Telegram" help="Heures calmes, lien et résumé du matin.">
-          <div className="flex flex-col gap-3 px-4 py-3">
-            <div className="flex flex-wrap items-end gap-2.5">
-              {field("quiet_start", "Début des heures calmes (HH:MM, votre fuseau)", text("quiet_start", "22:00"))}
-              {field("quiet_end", "Fin des heures calmes (HH:MM, votre fuseau)", text("quiet_end", "08:00"))}
-              <label className="flex items-center gap-2 self-end pb-2 text-sm pointer-coarse:min-h-11">
-                <input type="checkbox" data-setting="notify_enabled" checked={draft.notify_enabled}
-                  onChange={(event) => update({ notify_enabled: event.target.checked })} />
-                Notifications activées
-              </label>
-              {field("max_per_hour", "Notifications par heure (1 à 60)", number("max_per_hour"), "min-w-32")}
-            </div>
-            <div className="flex flex-wrap items-end gap-2.5">
-              {field("web_url", "URL de l’application web (facultative)", text("web_url", "https://bosco.example", { className: "font-mono" }), "min-w-64 flex-[2_1_20rem]")}
-              {field("digest_at", "Heure du résumé du matin (HH:MM)", text("digest_at", "08:00", { disabled: draft.digest_off }))}
-              <label className="flex items-center gap-2 self-end pb-2 text-sm pointer-coarse:min-h-11">
-                <input type="checkbox" data-setting="digest_off" checked={draft.digest_off}
-                  onChange={(event) => update({ digest_off: event.target.checked })} />
-                Pas de résumé du matin
-              </label>
-            </div>
-            <p className="m-0 text-meta text-muted-foreground">
-              Pendant les heures calmes, un message automatique part tout de suite sans son ; un message du propriétaire n’est jamais
-              retardé.
-            </p>
-          </div>
-        </Group>
-      )}
+          ) : field("web_url", "URL de l’application web (facultative)", text("web_url", "https://bosco.example", { className: "font-mono" }))}
+        </div>
+      </Group>
       </Part>
       <Part id="taches">
       <Group title="Tâches automatiques" help="Ce que les personas lancent sans vous. Au-delà, les tâches restent à faire et partent dès qu’une place se libère.">

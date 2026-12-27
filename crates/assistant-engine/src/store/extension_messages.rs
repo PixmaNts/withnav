@@ -190,18 +190,6 @@ impl Store {
         })
     }
 
-    /// The messages of `extension` that left, or may have, since `since`.
-    pub(crate) fn messages_sent(&self, extension: &str, since: i64) -> Result<usize, StoreError> {
-        self.read(|tx| {
-            tx.query_row(
-                "SELECT count(*) FROM extension_message WHERE extension_id=?1 AND sent_at > ?2",
-                params![extension, since],
-                |row| row.get::<_, i64>(0),
-            )
-        })
-        .map(|count| usize::try_from(count).unwrap_or(usize::MAX))
-    }
-
     /// Whether the message `id`, claimed already, may still leave: asked again before a retry.
     pub(crate) fn may_still_leave(&self, id: i64) -> Result<bool, StoreError> {
         self.read(|tx| {
@@ -218,16 +206,15 @@ impl Store {
 
     /// Writes that message `id` is about to leave, if [`MAY_LEAVE`] holds; `false` otherwise, and
     /// it waits no longer.
-    pub(crate) async fn claim_message(&self, id: i64, now: i64) -> Result<bool, StoreError> {
+    pub(crate) async fn claim_message(&self, id: i64) -> Result<bool, StoreError> {
         self.write(move |tx| {
             let claimed = tx.execute(
                 &format!(
-                    "UPDATE extension_message AS m SET telegram='sending', sent_at=?2,
-                   attempts=attempts+1
+                    "UPDATE extension_message AS m SET telegram='sending', attempts=attempts+1
                  WHERE id=?1 AND telegram='waiting' AND acknowledged_at IS NULL
                    AND {MAY_LEAVE}"
                 ),
-                params![id, now],
+                [id],
             )? == 1;
             if !claimed {
                 tx.execute(
@@ -253,11 +240,11 @@ impl Store {
                     [id],
                 )?,
                 Sending::Dropped => tx.execute(
-                    "UPDATE extension_message SET telegram='dropped', sent_at=NULL WHERE id=?1",
+                    "UPDATE extension_message SET telegram='dropped' WHERE id=?1",
                     [id],
                 )?,
                 Sending::Again => tx.execute(
-                    "UPDATE extension_message AS m SET sent_at=NULL, telegram=CASE
+                    "UPDATE extension_message AS m SET telegram=CASE
                        WHEN EXISTS(SELECT 1 FROM extension_silenced s
                          WHERE s.extension_id=m.extension_id) THEN 'dropped'
                        WHEN attempts < ?2 THEN 'waiting' ELSE 'failed' END

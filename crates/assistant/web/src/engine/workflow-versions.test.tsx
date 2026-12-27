@@ -17,7 +17,7 @@ const VERSIONS = {
   ],
 }
 const CARD = {
-  id: "card-5", state: "pending", subject: { kind: "change", change_id: "change-5" }, request: {}, options: ["approve"], urgent: false,
+  id: "card-5", state: "pending", subject: { kind: "change", change_id: "change-5" }, request: {}, options: ["approve"],
   binding: HASH("e"), created_at: "2026-12-16T09:00:00Z", expires_at: "2026-12-16T10:00:00Z",
   change: { target_kind: "workflow", target_id: "matin", version: 5, base_version: 3, proposed_hash: HASH("a"), affected_readers: [], sentence: "s", definition: "{}" },
 }

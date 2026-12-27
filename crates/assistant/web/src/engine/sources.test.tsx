@@ -24,7 +24,7 @@ const definition = {
 const sourceCardOf = (body: object = definition, added = ["net:https://example.org"]): EngineCard => ({
   id: "card-source", state: "pending", subject: { kind: "change", change_id: "change-source" },
   request: { target: { kind: "source", id: "source.prices" }, base_hash: null, proposed_hash: "a".repeat(64), rights_delta: { added, removed: [] } },
-  options: ["approve"], urgent: false, binding: "b".repeat(64), created_at: "2026-12-15T10:00:00Z", expires_at: "2099-12-15T11:00:00Z",
+  options: ["approve"], binding: "b".repeat(64), created_at: "2026-12-15T10:00:00Z", expires_at: "2099-12-15T11:00:00Z",
   change: {
     target_kind: "source", target_id: "source.prices", version: 1, proposed_hash: "a".repeat(64),
     rights_delta: { added, removed: [] }, affected_readers: [],

@@ -1,6 +1,6 @@
 # Use Telegram
 
-With a Telegram bot of your own, you talk to the Coordinator from your phone and receive alerts.
+With a Telegram bot of your own, you talk to the Coordinator from your phone and receive what you asked for.
 
 ## Set it up
 
@@ -16,16 +16,17 @@ The secrets vault must exist: it is [step 6 of the installation](install.md#6-cr
 
 Write to your bot: the Coordinator answers. What you sent it before this first start is ignored.
 
-## Receive alerts
+## What Bosco sends you
 
-1. In **« Réglages »**, open **« Notifications Telegram »** (Telegram notifications).
-2. Tick **« Notifications activées »** (notifications enabled).
-3. Click **« Enregistrer les réglages »** (save the settings). The setting applies at once.
+Bosco writes to you in the private chat, at once, one message at a time:
 
-You are warned when a workflow fails or stops, when an automatic task finishes, or when backups fail. An [HTTP source](triggers.md#a-public-feed) that fails three checks in a row is told once; its return is not announced. At most six alerts leave per hour; **« Notifications par heure (1 à 60) »** (notifications per hour) changes that number. Beyond it, alerts wait for the next message, except that of a source that works again meanwhile. A message lists ten alerts at most; one more line then says how many are missing (`and 3 more: see the web app.`). **« En panne »** (down), in **« Aujourd’hui »** (today), shows every current outage.
+- the question of a workflow or a persona that waits for your answer;
+- the result of a task, if you asked for it when it was created;
+- the message of an extension you allowed to write to you.
 
-- **Quiet hours**: from 22:00 to 8:00, automatic messages arrive without sound.
-- **Morning summary**: at 8:00, a message lists what is done, blocked or to decide. The very first one only serves as a starting point. **« Pas de résumé du matin »** (no morning summary) turns it off.
+Everything else is read in the page: failures, outages and missed backups are in **« Aujourd’hui »** (today).
+
+To end these messages with a link to the page, give its address in **« Réglages »**, **« Lien dans Telegram »** (link in Telegram).
 
 ## What you can do
 
@@ -67,21 +68,10 @@ Bosco does not read voice messages, videos, other files, stickers, locations or 
 
 ## Messages in French
 
-The bot’s replies about what you send are in French (images, files) or in English (`Not delivered: …`) and say why. Its summaries and alerts are in French.
+The bot’s replies about what you send are in French (images, files) or in English (`Not delivered: …`) and say why.
 
 | Message contains | Meaning |
 |---|---|
-| `Résumé du …` | The morning summary of that day. |
-| `Terminé`, `Bloqué` | Tasks finished, tasks blocked. |
-| `En attente de votre décision` | Cards waiting for your decision. |
-| `Problèmes` | Problems. |
-| `Tâches automatiques lancées` | Number of automatic tasks started. |
-| `Rien à signaler depuis hier.` | Nothing to report since yesterday. |
-| `désactivé après trois échecs` | A workflow was stopped after three failures. |
-| `exécution(s) en échec depuis` | Some runs have been failing since that time. |
-| `lecture impossible depuis` | An HTTP source has failed three checks or more in a row, for the reason given. |
-| `une exécution n'avance plus depuis` | A run has been stuck since that time. |
-| `plafond de … exécutions par jour atteint` | The daily run limit is reached. Later starts are ignored until midnight. |
 | `Une exécution attend votre choix` | A workflow asks a question. Answer with a button before the time given. |
 | `Cette question a déjà reçu une réponse.` | This question was already answered. |
 | `(suite dans l'application)` | The rest of the text is in the page. |
@@ -90,5 +80,8 @@ The bot’s replies about what you send are in French (images, files) or in Engl
 | `Pas reçu : …` | Your image was not taken: a turn is under way, a card waits, or the persona is paused. |
 | `limite de 64 images` | The conversation is full of images: send `/new`. |
 | `a redémarré pendant qu’il recevait` | What you sent is lost: send it again. |
+| `Not delivered: …` | Your message was not handled. What follows says why. |
+| `Conversation closed.` | Your next message opens a new conversation. |
+| `… finished: … (…)` | The task whose result you asked for ended with no answer to show. |
 
 Next: [set up personas and their permissions](personas.md).

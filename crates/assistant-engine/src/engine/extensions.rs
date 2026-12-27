@@ -27,7 +27,7 @@ impl Engine {
         };
         let done = self
             .store
-            .propose_extension(proposed, ids, self.clock.clone(), self.rules())
+            .propose_extension(proposed, ids, self.clock.clone())
             .await?;
         proposal(done)
     }

@@ -1,6 +1,6 @@
 # Utiliser Telegram
 
-Avec un bot Telegram à vous, vous parlez au Coordinateur depuis votre téléphone et recevez les alertes.
+Avec un bot Telegram à vous, vous parlez au Coordinateur depuis votre téléphone et recevez ce que vous avez demandé.
 
 ## Configurer
 
@@ -16,16 +16,17 @@ Le coffre des secrets doit exister : c’est l’[étape 6 de l’installation]
 
 Écrivez à votre bot : le Coordinateur répond. Ce que vous lui aviez envoyé avant ce premier démarrage est ignoré.
 
-## Recevoir les alertes
+## Ce que Bosco vous envoie
 
-1. Dans « Réglages », ouvrez « Notifications Telegram ».
-2. Cochez « Notifications activées ».
-3. Cliquez sur « Enregistrer les réglages ». Le réglage vaut aussitôt.
+Bosco vous écrit dans la conversation privée, tout de suite, un message à la fois :
 
-Vous serez prévenu quand un workflow échoue ou s’arrête, quand une tâche automatique finit, ou quand les sauvegardes ratent. Une [source HTTP](triggers.md#un-flux-public) qui échoue à trois vérifications de suite est dite une fois ; son retour n’est pas annoncé. Six alertes au plus partent par heure ; « Notifications par heure (1 à 60) » change ce nombre. Au-delà, les alertes attendent le message suivant, sauf celle d’une source qui remarche entre-temps. Un message liste dix alertes au plus ; une dernière ligne dit alors combien il en manque (`and 3 more: see the web app.`). « En panne », dans « Aujourd’hui », montre toutes les pannes en cours.
+- la question d’un workflow ou d’un persona qui attend votre réponse ;
+- le résultat d’une tâche, si vous l’avez demandé à sa création ;
+- le message d’une extension à qui vous avez permis de vous écrire.
 
-- **Heures calmes** : de 22 h à 8 h, les messages automatiques arrivent sans son.
-- **Résumé du matin** : à 8 h, un message liste ce qui est fait, bloqué ou à décider. Le tout premier ne sert que de point de départ. « Pas de résumé du matin » le supprime.
+Le reste se lit dans la page : les échecs, les pannes et les sauvegardes ratées sont dans « Aujourd’hui ».
+
+Pour que vos messages finissent par un lien vers la page, donnez son adresse dans « Réglages », « Lien dans Telegram ».
 
 ## Ce que vous pouvez faire
 
@@ -75,6 +76,6 @@ Une partie des réponses du bot n’est pas traduite.
 | `Not delivered: the previous message … is still being worked on` | La réponse précédente n’est pas finie. Attendez-la, puis réécrivez. |
 | `Not delivered: this persona is paused` | Reprenez-le dans « Personas ». |
 | `Conversation closed.` | Votre prochain message ouvre une nouvelle conversation. |
-| `… finished: … (done)` | Une tâche automatique est finie. |
+| `… finished: … (…)` | La tâche dont vous vouliez le résultat a fini sans réponse à montrer. |
 
 Suite : [régler les personas et leurs droits](personas.md).

@@ -507,7 +507,6 @@ function AskStepsRequest({ reading: { card, proposed }, part }: RequestProps) {
             {ask.from
               ? <><dt className="text-muted-foreground">Choix</dt><dd className="m-0">un élément de <code className="font-mono [overflow-wrap:anywhere]">{ask.from}</code> (20 au plus), ou aucun</dd></>
               : <><dt className="text-muted-foreground">Options</dt><dd className="m-0">{ask.options.join(" · ")}</dd></>}
-            <dt className="text-muted-foreground">Carte</dt><dd className="m-0">{ask.urgent ? "urgente pendant les heures calmes" : "ordinaire"}</dd>
           </dl>
         </li>)}
       </ul>
@@ -676,7 +675,6 @@ export function CardView({ card, onAnswer }: { card: EngineCard; onAnswer: (card
           : (change.base_version !== undefined
             ? <Pill className={WRAP}>modification de {change.target_id} · version {change.version} (remplace la version {change.base_version})</Pill>
             : <Pill className={WRAP}>nouveau workflow {change.target_id} · version {change.version}</Pill>))}
-        {card.urgent && <Pill tone="bad">Urgent</Pill>}
       </div>
       {change?.target_kind === "extension" ? (
         <ExtensionRequest key={card.id} card={card} sending={sending} onAnswer={(choice) => void answer(choice)} />

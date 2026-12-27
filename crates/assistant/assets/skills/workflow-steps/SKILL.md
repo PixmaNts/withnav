@@ -72,14 +72,13 @@ Use `ask` when the run must pause for the owner to choose, such as whether to ke
   "on_answer":{
     "keep":[{"id":"kept","output":{"chosen":"True"}}],
     "drop":[{"id":"dropped","output":{"chosen":"False"}}]},
-  "on_refused":[{"id":"refused","output":{"chosen":"False"}}],
-  "urgent":false
+  "on_refused":[{"id":"refused","output":{"chosen":"False"}}]
 }}
 ```
 
 - `context` is one N0 value expression (scalar, list, object or date), evaluated against what the step sees and shown to the owner as untrusted data from the run; keep it to the one fact needed, and never read `event` without an approved payload schema. A text reads as it is, an object as facts named by its keys (`montant_ttc` reads « Montant ttc »), a list of objects as a table: choose keys the owner understands.
 - `options` are 1 to 4 short strings (1 to 120 characters, non-blank, unique), each a key of `on_answer`; `refuse` is reserved, and `on_refused` runs on refusal **and** expiry.
-- `urgent` (default false) only raises the card during quiet hours; a non-urgent card created then expires one hour after they end.
+- The card waits 24 hours.
 - The run waits without holding a worker or consuming allowance; the card is bound to run, step and iteration (at most one answer applies), and the run resumes on its own without a second card.
 - With Telegram configured the card is also sent to the owner's private chat (or forum General topic) with one button per option plus « Refuser »; a click answers the same card once across web and Telegram. A Telegram message never answers a card, and a click on an answered or expired card changes nothing. The message shows the context as untrusted data: no secrets in it.
 

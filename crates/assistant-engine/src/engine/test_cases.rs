@@ -113,8 +113,7 @@ impl Engine {
                 }
             }
         };
-        let reports =
-            crate::workers::test_cases::run_cases(&snapshot, &cases, now_ms, &self.rules()).await?;
+        let reports = crate::workers::test_cases::run_cases(&snapshot, &cases, now_ms).await?;
         let count = |verdict| {
             u32::try_from(
                 reports

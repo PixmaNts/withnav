@@ -343,7 +343,6 @@
                 "url": { "type": "string", "minLength": 1 }
               }
             },
-            "urgent": { "type": "boolean" },
             "on_answer": { "type": "object", "additionalProperties": { "$ref": "#/$defs/block" } },
             "on_refused": { "$ref": "#/$defs/block" }
           }

@@ -4,7 +4,7 @@
 
 use super::{Store, StoreError, claim::map_store_error};
 use crate::cards::{
-    self, Answer, AnswerOutcome, Answering, CardRules, CardState, CreateOutcome, NewCard, Subject,
+    self, Answer, AnswerOutcome, Answering, CardState, CreateOutcome, NewCard, Subject,
 };
 use crate::run::{ClaimToken, RunError, clock_ms};
 use rusqlite::{OptionalExtension, Transaction, params};
@@ -193,14 +193,12 @@ impl Store {
     pub(crate) async fn run_ask(
         &self,
         clock: Arc<dyn crate::ports::clock::Clock>,
-        rules: &CardRules,
         token: &ClaimToken,
         card: NewCard,
     ) -> Result<AskResolved, RunError> {
         let generation = token.stored_generation()?;
         let run_id = token.run_id().to_owned();
         let owner = token.owner().to_owned();
-        let rules = rules.clone();
         self.write(move |tx| {
             let now = match clock_ms(clock.as_ref()) {
                 Ok(now) => now,
@@ -221,12 +219,7 @@ impl Store {
                 Some(true) => return Ok(Ok(AskResolved::Withdrawn)),
                 Some(false) => {}
             }
-            let (created_ms, expires_ms) = match cards::deadline_ms(
-                clock.as_ref().now(),
-                card.urgent,
-                &rules.quiet,
-                rules.zone.as_ref(),
-            ) {
+            let (created_ms, expires_ms) = match cards::deadline_ms(clock.as_ref().now()) {
                 Ok(deadline) => deadline,
                 Err(_) => return Ok(Err(RunError::InvalidClock)),
             };
@@ -387,7 +380,7 @@ pub(in crate::store) fn create(
     tx.execute(
         "INSERT INTO card (id, request_id, change_id, run_id, node_id, iteration, binding, request,
             options, urgent, state, created_at, expires_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 'pending', ?11, ?12)",
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 0, 'pending', ?10, ?11)",
         params![
             card.id,
             card.request_id,
@@ -398,7 +391,6 @@ pub(in crate::store) fn create(
             binding,
             card.request.to_string(),
             options,
-            card.urgent,
             created_ms,
             expires_ms
         ],

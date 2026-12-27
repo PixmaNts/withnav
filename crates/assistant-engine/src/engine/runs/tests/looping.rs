@@ -1322,7 +1322,7 @@ async fn an_expired_loop_iterations_card_takes_on_refused_and_continues_the_loop
         .unwrap();
     assert_eq!(engine.drain_runs().await.unwrap(), 0);
     let card1 = super::ask::pending_card(&engine, &run.run_id).await;
-    clock.advance(Duration::from_secs(3601));
+    clock.advance(crate::cards::CARD_LIFETIME + Duration::from_secs(1));
     assert_eq!(engine.drain_runs().await.unwrap(), 0);
     assert_eq!(engine.card(&card1.id).unwrap().unwrap().state, "expired");
     let card2 = super::ask::pending_card(&engine, &run.run_id).await;

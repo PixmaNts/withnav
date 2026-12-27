@@ -29,7 +29,7 @@ const lookup = { id: "lookup", tool: { server: "fixture", name: "lookup", argume
 const cardOf = (body: object, added: string[] = []): EngineCard => ({
   id: "card-agent", state: "pending", subject: { kind: "change", change_id: "change-agent" },
   request: { target: { kind: "workflow", id: "persona-note" }, base_hash: null, proposed_hash: "e".repeat(64), rights_delta: { added, removed: [] } },
-  options: ["approve"], urgent: false, binding: "f".repeat(64), created_at: "2026-12-12T20:30:00Z", expires_at: "2099-12-12T21:00:00Z",
+  options: ["approve"], binding: "f".repeat(64), created_at: "2026-12-12T20:30:00Z", expires_at: "2099-12-12T21:00:00Z",
   change: { target_kind: "workflow", target_id: "persona-note", version: 1, proposed_hash: "e".repeat(64), rights_delta: { added, removed: [] },
     affected_readers: [], sentence: "Quand une note arrive : demande au persona shopper…", definition: JSON.stringify(body, null, 2) },
 })

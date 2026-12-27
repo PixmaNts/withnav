@@ -132,9 +132,9 @@ bosco --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
   - The tasks to do of a persona whose « Tâches automatiques » are on are blocked: put back to do
     those you still want, and the persona takes them. A task a persona was working on is failed, as
     after any stop, and not run again. Every other task is untouched.
-  - The Telegram channel skips the messages waiting for it, as at a first start, and the morning
-    summary of the day if its hour has passed. Reminders do fire: they only leave a notice.
-  - One incident for you, in Travail and once on Telegram when `notify` is on, gives the counts and
+  - The Telegram channel skips the messages waiting for it, as at a first start. Reminders do fire:
+    they only leave a notice.
+  - One incident for you, in Travail, gives the counts and
     the first names of each kind, and how to run again what still matters. A run is not resumed:
     its workflow runs at its next event or occurrence, and what is urgent has to be done by hand.
   - What arrived after the backup is unknown to the copy: a workflow or an HTTP source that reads a
@@ -730,8 +730,7 @@ counted by when their event was received. Once the cap is reached, until midnigh
 one-off instant is skipped (not run later), a note or a call is refused (`runs_per_day_reached`), a task
 closure is missed by that workflow, an HTTP source's event is missed by that workflow alone (the source's
 other workflows run, and it is not replayed), a webhook is refused as when the workflow cannot take it (a
-duplicate is still acknowledged). The approval card states the cap, and Telegram (with `notify` on) says once
-per day that it was reached.
+duplicate is still acknowledged). The approval card states the cap.
 
 ## Pausing a workflow
 
@@ -1201,8 +1200,7 @@ Administration › Réglages also holds:
     failing, and at the next chosen hour in any case. One cut off by a stop counts as
     a failure, and its remains go at the next attempt.
   - The page gives the last success, the next one, the last failure with its reason and the space
-    used. Two failures in a row, or three days without a success, are told once on Telegram
-    (`notify` on), until the next success. `health/detail` and `bosco health` give
+    used. `health/detail` and `bosco health` give
     `last_automatic_backup`.
   - **They are on the same disk as the home and do not survive it**: copy the folder elsewhere by
     your own means, and the vault key apart from it.
@@ -1218,17 +1216,10 @@ Administration › Réglages also holds:
   file tool may touch that folder. A copy on the same disk does not survive the disk.
 - **Fuseau horaire**: the owner's zone, `Europe/Paris` until one is chosen, stored as `timezone`
   in `config/bosco.json` and applied at once from the page (a hand edit applies at the next
-  start). It governs quiet hours, the morning summary, "today" and due dates of tasks, the daily
+  start). It governs "today" and due dates of tasks, the daily
   run cap, the times written on Telegram, and the zone the Coordinator proposes new schedules in.
   An approved schedule keeps the zone written in it; the page lists the enabled workflows whose
-  zone differs. The `dates` functions of workflow expressions still read Europe/Paris. The morning
-  summary goes at most once per local date: after a move west, a date already served is not served
-  again; after a move east, a date already past the hour is served at once.
-
-The screen **Administration** (web app, owner only) configures Bosco without editing a file
-or restarting the service: provider connections, their keys, the models they serve, and which model
-each role runs on.
-
+  zone differs. The `dates` functions of workflow expressions still read Europe/Paris.
 - **One document, two files.** What the screen writes is stored in `engine.db`, under the settings
   revision, and materialised into `config/models.json` and `config/config.json` — the files the
   sessions already read. The database is the source of truth: an edit made by hand to one of those
@@ -1304,8 +1295,8 @@ bosco serve                 # adopts the files on the first start, then serves t
   same name. The Coordinator never asks for a secret in the conversation; it points to this
   screen. Provider keys stored in `config/auth.json` and launcher files are not in the vault
   yet; the plaintext `vault.key` stays until its owner seals it and deletes it.
-- **Telegram and limits.** The same screen edits `config/telegram.json`'s quiet hours, notifications
-  (on/off and per hour), `web_url` and digest time, and `config/bosco.json`'s automatic-task
+- **Telegram and limits.** The same screen edits `config/telegram.json`'s `web_url` and
+  `config/bosco.json`'s automatic-task
   bounds (`GET`/`PUT /api/v1/admin/settings`, with a revision). Both files stay hand-editable; a
   change applies at the next start, and the screen says so. Without `telegram.json` these fields
   wait for the channel to be set up, on the same screen.
@@ -1346,8 +1337,7 @@ screen itself never adds or widens a right; deny and ask rules are therefore not
 ## Telegram
 
 Off by default: without `config/telegram.json`, `bosco serve` never contacts Telegram, and with
-`"enabled": false` in it neither does `serve` (the other settings, quiet hours included, still
-apply). The file can be set up from Administration (Réglages, « Configurer Telegram ») or by hand;
+`"enabled": false` in it neither does `serve`. The file can be set up from Administration (Réglages, « Configurer Telegram ») or by hand;
 only the connection test and detection of that screen call Telegram without the channel. It
 names the owner and where they write: their private chat with the bot, a forum supergroup, or both.
 Every field but `owner_user_id` is optional, though one of `chat_id` and `forum` is required:
@@ -1360,9 +1350,7 @@ Every field but `owner_user_id` is optional, though one of `chat_id` and `forum`
     "chat_id": -1001234567890,
     "topics": {"3": "budget", "5": "ops", "7": "shopper"}
   },
-  "notify": {"enabled": true, "max_per_hour": 6},
   "web_url": "https://bosco.example",
-  "quiet_start": "22:00", "quiet_end": "08:00", "digest_at": "08:00",
   "enabled": true
 }
 ```
@@ -1381,30 +1369,9 @@ Every field but `owner_user_id` is optional, though one of `chat_id` and `forum`
   talks to: a built-in one or one the owner added. A persona this host does not run (or mail
   extraction) is refused at start, naming the topic and the personas that run. The General topic
   has no id of its own and is always the Coordinator's; it need not be listed.
-- `notify`: notifications to the owner's private chat, off unless `"enabled": true`.
-  `max_per_hour` (1 to 60, default 6) bounds the messages per hour. (A task's answer is sent only
-  for a task that asked for it, see below; the former `results` switch is refused.)
 - `web_url`: the web app's address (`http` or `https`, no query or fragment, at most 200
-  characters), optional; when set,
-  a task's notification ends with a link to its page (`<web_url>/#taches/<task id>`).
-- `quiet_start`, `quiet_end` (`HH:MM` in the owner's time zone, default 22:00 and 08:00, start included, end
-  excluded): during quiet hours automatic messages (notifications, results, the digest) and
-  non-urgent questions are sent at once but **silently** (Telegram's `disable_notification`); urgent
-  questions still notify; replies to the owner's own messages are unchanged; nothing is held. The
-  engine's question deadline uses the same hours (a non-urgent question asked during quiet hours
-  expires one hour after they end).
-- `digest_at` (`HH:MM`, default 08:00, or `null` for none): once per local date, in the owner's time zone, at that time the
-  private chat gets a digest built from Bosco's data, without a model: tasks done and
-  blocked since the previous digest (up to five titles each), decisions awaiting the owner, open
-  problems (failure episodes, unknown-outcome groups, runs that do not move, workflows disabled),
-  automatic tasks started, or « Rien à signaler depuis hier. ». The first digest after notifications
-  or the digest are switched on only records where things stand (tasks keep no end time, so it
-  cannot tell what ended since yesterday); the next ones report the differences. Each list holds
-  at most five lines (« … et <n> autres »), and the whole digest fits one message. Automatic
-  private messages (notifications, results, the digest) need `chat_id`; a forum-only file sends
-  none. Titles only, never results or data;
-  a time missed while the host was down is caught up the same day, a whole missed day is not sent
-  late. It does not count against `max_per_hour`.
+  characters), optional; when set, a task's result ends with a link to its page
+  (`<web_url>/#taches/<task id>`).
 
 Nothing else may be in the file. With the file and no token `serve` starts without the channel and
 says so, and the bot
@@ -1445,52 +1412,18 @@ sent again after the wait the API names, and when no connection can be made, aft
 attempts at most. A wait over 30 seconds, the third failure, or a connection cut once the request
 left drops the answer (logged, without its text) and never runs the turn again.
 
-With `notify` on, the owner's private chat is told about problems, one line per problem rather
-than per run. Failed and timed-out runs are grouped per workflow and cause into episodes, read in
-the order runs finished (a cursor kept in `data/telegram-state.json`): the first failure opens the
-episode (`<workflow> : <n> exécution(s) en échec depuis <HH:MM> (<cause>)`, causes « service
-extérieur indisponible », « délai dépassé », « échec »), a reminder with the new count comes at
-most every 6 hours while it lasts, and the workflow's next success closes it with `<workflow>
-fonctionne de nouveau`; a line the hourly budget holds back is sent later with the current count.
-An HTTP source that is on and fails three checks in a row is told once
-(`<source> : lecture impossible depuis le <JJ/MM> à <HH:MM> (<reason in words>)`), again only after
-a check that succeeded or a new approved version; its return is not announced. Aujourd'hui shows it
-as long as it lasts, with the workflows whose last run met an outside service that did not answer
-(`GET /api/v1/outages`).
-It is also told when a workflow is disabled after three failures (`<workflow> désactivé après
-trois échecs`, with the incident's link when `web_url` is set), when the webhook source is stopped
-(once per stop), when two nightly backups fail in a row or none succeeds for three days (one line,
-`Sauvegardes automatiques : …`, with the reason, until the next success; the silence is told once it
-was seen for an hour, so a host just started says nothing), when a run stays `running` with its claim expired for more than 5 minutes
-(`<workflow> : une exécution n'avance plus depuis <HH:MM>`, also marked « n'avance plus » in the
-runs list), when tool calls of a workflow end with an unknown outcome (one line per workflow, `<workflow> :
-<n> appel(s) d'outil à l'issue inconnue depuis <HH:MM>`, a reminder after 6 hours while unresolved;
-an MCP server that refuses the connection counts instead as unavailable, so the run fails and joins
-the failure episode), and when
-a task the board started ends
-(`<persona> finished: <title> (<state>); see the task in the web app.`, its title clipped to 80
-characters, never its result or data; with `web_url`, the line ends with the task's link instead).
-A task whose result the owner asked for (the Coordinator's `task_create` with `send_result`,
-set only on the owner's own words, or a workflow's `task.create` with `"send_result":
-"telegram"`, shown on the approval card) that ended `done` with a text answer sends, whoever
-started it, a message of its own instead of the line: `<persona> — <title>`, the answer (control characters removed except line
-breaks, clipped to 1 500 characters, then « … (suite dans l'application) »), and the task's link
-or « voir la fiche dans l'application (<task id>) »; each such message counts against
-`max_per_hour`, and results wait their turn when the hour's budget is spent. An attempt started by the board is recorded in the task's
-evidence as `start:board:<lock generation>`, so a later manual start of the same task is never
-announced; these lines are found among the last 50 ended board-started tasks, by creation. A
-problem or incident line holds ids, causes, counts and times, never message text, note text or
-any data; a
-task line holds the task's title, which a workflow may have built from an event (a note's text),
-and nothing else from the task. The events found at a poll go in one message of at most 10 alerts
-(more are counted in one more line, `and <n> more: see the web app.`, and not sent again: Aujourd'hui
-lists every workflow and source that is down now); once `max_per_hour` messages went out within the hour, new
-events wait and go together in the next one allowed, but for a source that works again meanwhile. Delivery is best effort and at most once: an
-event is marked announced before the message is sent, and unmarked only when the message never
-left (no connection, or a 429), so that a send cut midway or refused loses it; while Telegram
-cannot be reached nothing is announced; what had already
-failed or ended when notifications were first switched on is never announced; an ended task
-beyond its scan window (the last 50 board-started tasks) may be missed.
+Besides its answers, Bosco writes to the private chat only what the owner asked for, each message
+alone and at once: a question waiting for him, the message of an extension he allowed to write,
+and the result of a task whose creation asked for it (the Coordinator's `task_create` with
+`send_result`, set only on the owner's own words, or a workflow's `task.create` with
+`"send_result": "telegram"`, shown on the approval card). A result is `<persona> — <title>`, the
+answer (control characters removed except line breaks, clipped to 1 500 characters, then « …
+(suite dans l'application) »), and the task's link or « voir la fiche dans l'application (<task
+id>) »; a task that ends without an answer sends `<persona> finished: <title> (<state>)` with the
+same link. Failures, outages and backups that fail are read on the page. Delivery is best effort
+and at most once: a result is marked sent before it leaves, and unmarked only when it never left
+(no connection, or a 429). What had ended before the channel first looked is not sent. These
+messages need `chat_id`; a forum-only file sends none.
 
 Each update is marked read in `data/telegram-state.json` before it is handled, so none is
 handled twice, a restart included; a message older than 10 minutes when read is not answered (and

@@ -108,7 +108,6 @@ impl Engine {
             self.clock.clone(),
             self.ports(),
             source_id.to_owned(),
-            &self.rules(),
             None,
             None,
         )

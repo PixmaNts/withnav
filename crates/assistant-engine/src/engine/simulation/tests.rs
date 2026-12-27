@@ -22,7 +22,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-/// 2026-12-09 10:00 in Paris (UTC+1), outside quiet hours: a card expires one hour later.
+/// 2026-12-09 10:00 in Paris (UTC+1), a card expires a day later.
 fn morning() -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(1_796_806_800)
 }
@@ -668,7 +668,8 @@ fn simulation_snapshot_refuses_an_expired_pending_card_without_expiring_it() {
     let home = home();
     home.activate(&definition("matin", "dates.hour(now) < 12"));
     let card = home.proposed(&definition("matin", "dates.hour(now) < 11"));
-    home.clock.advance(HOUR + Duration::from_secs(1));
+    home.clock
+        .advance(crate::cards::CARD_LIFETIME + Duration::from_secs(1));
     let card_before = home.engine.card(&card.id).unwrap().unwrap();
     let counts_before = [
         home.count("SELECT CAST(COUNT(*) AS TEXT) FROM card WHERE state='pending'"),

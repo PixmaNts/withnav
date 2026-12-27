@@ -9,7 +9,7 @@ function proposal(steps: unknown[], change: Partial<CardChange> = {}, more: obje
   const definition = JSON.stringify({ lang: 1, kind: "workflow", id: "jardin", persona: "shopper", mode: "parallel", sensitivity: "private",
     subscribe: [{ event: "clock.cron@1", expression: "0 7 * * *", timezone: "Europe/Paris", catch_up: "once" }], limits: { allowance_s: 60, runs_per_day: 2 }, steps, outputs: {}, ...more }, null, 2)
   return {
-    id: "card-1", state: "pending", subject: { kind: "change", change_id: "c" }, request: {}, options: ["approve"], urgent: false,
+    id: "card-1", state: "pending", subject: { kind: "change", change_id: "c" }, request: {}, options: ["approve"],
     binding: "7c1e90ab".padEnd(64, "0"), created_at: "2026-12-23T07:00:00Z", expires_at: "2099-12-30T07:20:00Z",
     change: { target_kind: "workflow", target_id: "jardin", version: 1, proposed_hash: "", rights_delta: { added: [], removed: [] }, withdrawn_rights: [], affected_readers: [],
       sentence: "Chaque jour à 07:00 (Europe/Paris) : vous crée la tâche « Arroser les plantes ».",
@@ -172,9 +172,9 @@ describe("an approval card", () => {
       base_sentence: "Chaque lundi à 07:00 (Europe/Paris) : appelle l’outil transactions de banque.",
       rights_delta: { added: [], removed: ["mcp:banque/transactions"] },
       withdrawn_rights: [{ kind: "tool", target: "mcp:searxng/search", withdrawn_at: 1_766_000_000_000 }] })
-    show({ ...card, urgent: true })
+    show(card)
     const text = open()
-    for (const words of ["Urgent", "Ce workflow est retiré : approuver cette version ne le remet pas en service.", "Retire : banque/transactions",
+    for (const words of ["Ce workflow est retiré : approuver cette version ne le remet pas en service.", "Retire : banque/transactions",
       "Vous aviez retiré ce droit", "Autres workflows affectés : appelant", "Réponse attendue avant",
       "Avant : Chaque lundi à 07:00 (Europe/Paris) : appelle l’outil transactions de banque."]) expect(text, words).toContain(words)
     expect(document.querySelector("[data-card-detail] > summary")!.textContent).toMatch(/^Le détail exact \(\d+ lignes ajoutées, \d+ retirées?\)$/)

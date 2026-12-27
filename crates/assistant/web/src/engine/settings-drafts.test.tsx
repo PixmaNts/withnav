@@ -20,7 +20,7 @@ const draft = (document: string, title: string, changes: Record<string, unknown>
 })
 const WARNING = "Le détail de 4 exécutions terminées sera effacé définitivement dès l’enregistrement."
 const DRAFTS: Record<string, unknown> = {
-  settings: draft("settings", "Réglages", { quiet_end: "07:00", total: 2 }, [line("Heures calmes", "22:00 à 08:00", "22:00 à 07:00"), line("Tâches automatiques : Au total à la fois", "4", "2")], { applies: "tout de suite" }),
+  settings: draft("settings", "Réglages", { per_persona: 3, total: 2 }, [line("Tâches automatiques : Par persona à la fois", "2", "3"), line("Tâches automatiques : Au total à la fois", "4", "2")], { applies: "tout de suite" }),
   timezone: draft("timezone", "Fuseau horaire", { timezone: "Asia/Tokyo" }, [line("Fuseau horaire", "Europe/Paris", "Asia/Tokyo")]),
   conversations: draft("conversations", "Conversations", { chunk_tokens: 30000 }, [line("Taille des morceaux à résumer (tokens)", "Par défaut (24000)", "30000")]),
   retention: draft("retention", "Conservation des exécutions", { days: 7 }, [line("Après combien de jours", "90", "7")], { warnings: [WARNING], runs: 4 }),
@@ -42,7 +42,7 @@ function events() {
 }
 
 const documents = () => ({
-  "/api/v1/admin/settings": { revision: revision.settings, applies: "now", telegram: { quiet_start: "22:00", quiet_end: "08:00", notify_enabled: true, max_per_hour: 6, web_url: "https://bosco.example", digest_at: "08:00" }, auto_tasks: { per_persona: 2, total: 4, per_hour: 6 } },
+  "/api/v1/admin/settings": { revision: revision.settings, applies: "now", telegram: { web_url: "https://bosco.example" }, auto_tasks: { per_persona: 2, total: 4, per_hour: 6 } },
   "/api/v1/admin/timezone": { revision: revision.timezone, timezone: "Europe/Paris", zones: [], differing: [] },
   "/api/v1/admin/conversations": { revision: revision.conversations, review: "off", compaction_writer: "metacognition", chunk_tokens: 24000, chunk_tokens_min: 20000, defaults: {}, set: ["review"], problems: [] },
   "/api/v1/admin/retention": { revision: revision.retention, enabled: true, days: 90, erased_runs: 0, last_purge: null, suspended: null },
@@ -118,18 +118,18 @@ describe("settings drafts in the Coordinator's conversation", () => {
     expect(said(await item("settings"))).toBe("Réglages proposés : RéglagesÀ vérifier")
     const sheet = await sheetOf("settings")
     expect([...sheet.querySelectorAll("dl > div")].map(said)).toEqual([
-      "Heures calmesAvant : 22:00 à 08:00Après : 22:00 à 07:00",
+      "Tâches automatiques : Par persona à la foisAvant : 2Après : 3",
       "Tâches automatiques : Au total à la foisAvant : 4Après : 2",
     ])
     expect(said(sheet)).toContain("S’applique : tout de suite")
-    expect(sheet.textContent).not.toMatch(/quiet_|\{/)
+    expect(sheet.textContent).not.toMatch(/per_persona|\{/)
     fireEvent.click(document.querySelector('[data-action="settings-draft-close"]')!)
     expect(said(await sheetOf("retention"))).toContain(WARNING)
     expect(writes()).toEqual([])
   })
 
   it.each([
-    ["settings", "/api/v1/admin/settings", { revision: "r1", telegram: { quiet_start: "22:00", quiet_end: "07:00", notify_enabled: true, max_per_hour: 6, web_url: "https://bosco.example", digest_at: "08:00" }, auto_tasks: { per_persona: 2, total: 2, per_hour: 6 } }],
+    ["settings", "/api/v1/admin/settings", { revision: "r1", telegram: { web_url: "https://bosco.example" }, auto_tasks: { per_persona: 3, total: 2, per_hour: 6 } }],
     ["timezone", "/api/v1/admin/timezone", { revision: "r1", timezone: "Asia/Tokyo" }],
     ["conversations", "/api/v1/admin/conversations", { revision: "r1", review: "off", compaction_writer: null, chunk_tokens: 30000, confirm_review: false }],
     ["retention", "/api/v1/admin/retention", { revision: 3, enabled: true, days: 7, confirmed_runs: 4 }],

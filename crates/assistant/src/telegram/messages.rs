@@ -1,6 +1,5 @@
 //! What rendez-vous of extensions tell the owner, sent to his private chat: by the channel's own
-//! loop once Bosco has said what it had to, within its hourly budget, outside the quiet hours, and
-//! at most once.
+//! loop, as soon as they wait, and at most once.
 
 use assistant_core::time::instant;
 use std::path::Path;
@@ -9,13 +8,10 @@ use std::time::Duration;
 use std::time::SystemTime;
 
 use assistant_core::display;
-use assistant_core::extension::MESSAGES_AN_HOUR;
 use assistant_engine::{Outgoing, Sending};
 use serde_json::{Value, json};
 
-use super::{
-    ChannelError, Inner, MAX_RETRY_WAIT, NOTIFY_WINDOW, SEND_ATTEMPTS, TOKEN_SECRET, unix_now,
-};
+use super::{ChannelError, Inner, MAX_RETRY_WAIT, SEND_ATTEMPTS, TOKEN_SECRET};
 
 /// The start of the `callback_data` of « Ne plus recevoir ».
 pub(super) const SILENCE: &str = "mute:";
@@ -28,9 +24,7 @@ pub(crate) fn reaches_him(config_dir: &Path) -> bool {
     let set = super::config(config_dir)
         .ok()
         .flatten()
-        .is_some_and(|config| {
-            config.enabled && config.private_chat.is_some() && config.notify.enabled
-        });
+        .is_some_and(|config| config.enabled && config.private_chat.is_some());
     let token = || {
         matches!(super::outer_token(), Ok(Some(_)))
             || matches!(crate::secrets::get(config_dir, TOKEN_SECRET), Ok(Some(_)))
@@ -83,14 +77,13 @@ fn body(message: &Outgoing, chat_id: i64) -> Value {
     })
 }
 
-/// A channel on `engine` and the fake Bot API at `api`, with notifications on.
+/// A channel on `engine` and the fake Bot API at `api`.
 #[cfg(test)]
 pub(crate) async fn test_channel(
     engine: assistant_engine::Engine,
     api: &str,
     state: std::path::PathBuf,
     now: std::sync::Arc<dyn Fn() -> SystemTime + Send + Sync>,
-    max_per_hour: u32,
 ) -> Box<dyn Fn() -> std::pin::Pin<Box<dyn Future<Output = ()>>>> {
     let inner = std::sync::Arc::new(Inner {
         config: super::TelegramConfig {
@@ -98,14 +91,7 @@ pub(crate) async fn test_channel(
             owner_user_id: 7,
             private_chat: Some(7),
             forum: None,
-            notify: super::NotifyConfig {
-                enabled: true,
-                max_per_hour,
-            },
             web_url: None,
-            quiet_start: "22:00".into(),
-            quiet_end: "08:00".into(),
-            digest_at: None,
         },
         topics: Default::default(),
         token: "t".into(),
@@ -115,7 +101,6 @@ pub(crate) async fn test_channel(
         state,
         host: std::sync::Weak::new(),
         engine: std::sync::OnceLock::from(engine),
-        backups: Default::default(),
         io: Default::default(),
         busy: Default::default(),
         now,
@@ -145,11 +130,7 @@ pub(crate) async fn test_press_silence(engine: &assistant_engine::Engine, extens
             owner_user_id: 7,
             private_chat: Some(7),
             forum: None,
-            notify: Default::default(),
             web_url: None,
-            quiet_start: "22:00".into(),
-            quiet_end: "08:00".into(),
-            digest_at: None,
         },
         topics: Default::default(),
         token: "t".into(),
@@ -159,7 +140,6 @@ pub(crate) async fn test_press_silence(engine: &assistant_engine::Engine, extens
         state: dir.path().join("state.json"),
         host: std::sync::Weak::new(),
         engine: std::sync::OnceLock::from(engine),
-        backups: Default::default(),
         io: Default::default(),
         busy: Default::default(),
         now: std::sync::Arc::new(SystemTime::now),
@@ -187,65 +167,20 @@ impl Inner {
         let Some(chat_id) = self.config.private_chat else {
             return Ok(());
         };
-        let notify = self.config.notify;
-        if !notify.enabled || self.quiet_now() {
-            return Ok(());
-        }
         let Some(engine) = self.engine.get().cloned() else {
             return Ok(());
         };
-        let failed = |error: assistant_engine::EngineError| ChannelError::Alerts(error.to_string());
-        // Never the last place of the hour, which stays for what Bosco itself has to say; with a
-        // limit of one, only an hour nothing has left in.
-        let max = usize::try_from(notify.max_per_hour).unwrap_or(usize::MAX);
-        let max = max.saturating_sub(1).max(1);
+        let failed = |error: assistant_engine::EngineError| ChannelError::Engine(error.to_string());
         let ms = |at: Duration| i64::try_from(at.as_millis()).unwrap_or(i64::MAX);
         for message in engine.waiting_messages().map_err(failed)? {
-            // Read before each: the quiet hours may begin while a batch leaves.
-            if self.quiet_now() {
-                break;
-            }
             let clock = instant::since_epoch_ms((self.now)()).unwrap_or(0);
             if clock.saturating_sub(message.created_ms) > ms(STALE) {
                 let dropped = engine.message_came_to(message.id, Sending::Dropped);
                 dropped.await.map_err(failed)?;
                 continue;
             }
-            let hour = clock.saturating_sub(ms(Duration::from_secs(NOTIFY_WINDOW)));
-            if engine
-                .messages_sent(&message.extension, hour)
-                .map_err(failed)?
-                >= MESSAGES_AN_HOUR
-            {
-                continue;
-            }
-            // The hour's budget of all the automatic messages.
-            let now = unix_now();
-            let room = self.update_state(|state| {
-                state
-                    .notices
-                    .retain(|at| now.saturating_sub(*at) < NOTIFY_WINDOW);
-                let room = state.notices.len() < max;
-                if room {
-                    state.notices.push(now);
-                }
-                room
-            })?;
-            if !room {
-                break;
-            }
-            let give_back = || {
-                self.update_state(|state| {
-                    state.notices.pop();
-                })
-            };
             // Written down before it leaves: a stop in between never sends it twice.
-            if !engine
-                .claim_message(message.id, clock)
-                .await
-                .map_err(failed)?
-            {
-                give_back()?;
+            if !engine.claim_message(message.id).await.map_err(failed)? {
                 continue;
             }
             let still = || engine.may_still_leave(message.id).map_err(failed);
@@ -266,8 +201,6 @@ impl Inner {
                 .await
                 .map_err(failed)?;
             if refused {
-                // Nothing reached him: the hour's budget is given back.
-                give_back()?;
                 tracing::warn!("a message of an extension did not leave");
                 continue;
             }
@@ -276,8 +209,8 @@ impl Inner {
         Ok(())
     }
 
-    /// One `sendMessage`, tried again after the wait Telegram names, but never into the quiet
-    /// hours; `false` when after that wait the message may no longer leave.
+    /// One `sendMessage`, tried again after the wait Telegram names; `false` when after that wait
+    /// the message may no longer leave.
     async fn send_message(
         &self,
         body: &Value,
@@ -291,9 +224,6 @@ impl Inner {
                 {
                     attempt += 1;
                     tokio::time::sleep(wait).await;
-                    if self.quiet_now() {
-                        return Err(ChannelError::RateLimited(wait));
-                    }
                     if !still()? {
                         return Ok(false);
                     }
@@ -316,7 +246,7 @@ impl Inner {
         engine
             .silence_extension(extension, true)
             .await
-            .map_err(|error| ChannelError::Alerts(error.to_string()))?;
+            .map_err(|error| ChannelError::Engine(error.to_string()))?;
         let said = "C’est noté. Sa page permet de les recevoir de nouveau.";
         self.answer_callback(query_id, Some(said)).await;
         self.clear_keyboard(message).await;

@@ -2,9 +2,8 @@
 //! shared crash driver kills at a commit boundary.
 
 use super::{Store, open_writer};
-use crate::cards::{self, Answer, Answering, CardRules, NewCard, Subject, Surface};
+use crate::cards::{self, Answer, Answering, NewCard, Subject, Surface};
 use crate::test_support::{clock::ControlledClock, crash_points::park};
-use assistant_core::time::{quiet::DEFAULT, zone::PARIS};
 use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -32,7 +31,7 @@ pub(crate) fn seed(writer: &rusqlite::Connection) {
         .unwrap();
 }
 
-/// 2026-12-09 10:00 in Paris (UTC+1), outside quiet hours.
+/// 2026-12-09 10:00 in Paris (UTC+1).
 pub(crate) fn morning() -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(1_796_806_800)
 }
@@ -48,7 +47,6 @@ pub(crate) fn step_card(id: &str, request: &str) -> NewCard {
         },
         request: serde_json::json!({"shown": "Pay EDF 82.00 EUR?"}),
         options: vec!["pay".into(), "later".into()],
-        urgent: false,
     }
 }
 
@@ -59,13 +57,6 @@ fn runtime() -> tokio::runtime::Runtime {
         .unwrap()
 }
 
-fn rules() -> CardRules {
-    CardRules {
-        quiet: DEFAULT,
-        zone: Arc::new(PARIS),
-    }
-}
-
 /// Create the schema and one pending card, `card`, at 10:00 Paris time.
 pub(crate) fn seed_card(path: &Path) {
     let writer = open_writer(path).unwrap();
@@ -73,7 +64,7 @@ pub(crate) fn seed_card(path: &Path) {
     let store = Store::start_writer(path.to_owned(), writer, 4).unwrap();
     let clock = ControlledClock::new(morning());
     runtime().block_on(async {
-        let created = cards::create(&store, &clock, &rules(), step_card("card", "request")).await;
+        let created = cards::create(&store, &clock, step_card("card", "request")).await;
         assert!(matches!(created, Ok(cards::CreateOutcome::Created { .. })));
     });
     // The next stage opens the database in a child process: without closing, the writer thread
@@ -102,8 +93,12 @@ pub(crate) fn child(path: &Path, stage: &str) {
             .unwrap();
     }
     let store = Store::start_writer(path.to_owned(), writer, 4).unwrap();
-    // `*-late` answers two hours after creation, past the one-hour deadline.
-    let elapsed = if stage.contains("-late") { 7200 } else { 60 };
+    // `*-late` answers two days after creation, past the deadline.
+    let elapsed = if stage.contains("-late") {
+        48 * 3600
+    } else {
+        60
+    };
     let clock = ControlledClock::new(morning() + Duration::from_secs(elapsed));
     let binding = cards::binding(&step_card("card", "request")).unwrap();
     runtime().block_on(async {
@@ -183,7 +178,6 @@ pub(crate) fn seed_proposal(path: &Path) {
                     card_id: "card".into(),
                 },
                 clock,
-                rules(),
                 super::definitions::Host {
                     personas: vec!["budget".into()],
                     tools: None,

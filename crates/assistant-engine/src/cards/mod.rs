@@ -5,16 +5,13 @@
 //! the change itself ([`change_request`]: target, base and proposed digests, rights delta), and
 //! its binding is the SHA-256 of that object alone, so the binding names the exact version an
 //! approval activates. An answer names the binding it saw, so an answer to a version the owner
-//! did not see is refused. The deadline is fixed at creation by
-//! the time rules (one hour, or one hour after quiet hours end for a non-urgent card created
-//! during them); no answer by then counts as a refusal. Answering is one compare-and-swap from
+//! did not see is refused. The deadline is fixed at creation,
+//! a day later; no answer by then counts as a refusal. Answering is one compare-and-swap from
 //! `pending`, so of two answers, from Telegram and the web or before and after a restart, exactly
 //! one is recorded; applying an approval is a second compare-and-swap, so it happens once.
 
 use assistant_core::canonical;
 use assistant_core::time::instant;
-use assistant_core::time::quiet::{QuietHours, card_deadline};
-use assistant_core::time::zone::Zone;
 use serde_json::{Value, json};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -49,7 +46,6 @@ pub struct NewCard {
     pub subject: Subject,
     pub request: Value,
     pub options: Vec<String>,
-    pub urgent: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -200,25 +196,22 @@ pub(crate) fn digest(bound: &Value) -> Result<String, &'static str> {
     Ok(hex::encode(canonical.sha256))
 }
 
-/// The card's absolute deadline in Unix milliseconds, from the time rules.
-pub(crate) fn deadline_ms(
-    created: SystemTime,
-    urgent: bool,
-    quiet: &QuietHours,
-    zone: &dyn Zone,
-) -> Result<(i64, i64), &'static str> {
-    let millis = |t: SystemTime| -> Result<i64, &'static str> {
-        if t < UNIX_EPOCH {
-            return Err("clock before 1970");
-        }
-        instant::since_epoch_ms(t).ok_or("clock out of range")
-    };
-    let created_ms = millis(created)?;
-    // `OffsetDateTime::from(SystemTime)` panics past year 9999; this conversion reports it.
-    let created = instant::from_ms(created_ms).ok_or("clock out of range")?;
-    let deadline = card_deadline(created, urgent, quiet, zone)
-        .map_err(|_| "the configured time zone gives no deadline for this instant")?;
-    Ok((created_ms, millis(SystemTime::from(deadline))?))
+/// How long a card waits for its answer: a day, so that one asked in the night is still there in
+/// the morning.
+pub const CARD_LIFETIME: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
+/// The card's creation and deadline in Unix milliseconds.
+pub(crate) fn deadline_ms(created: SystemTime) -> Result<(i64, i64), &'static str> {
+    if created < UNIX_EPOCH {
+        return Err("clock before 1970");
+    }
+    let created = instant::since_epoch_ms(created).ok_or("clock out of range")?;
+    let expires = i64::try_from(CARD_LIFETIME.as_millis())
+        .ok()
+        .and_then(|lifetime| created.checked_add(lifetime))
+        .filter(|ms| instant::from_ms(*ms).is_some())
+        .ok_or("clock out of range")?;
+    Ok((created, expires))
 }
 
 pub(crate) fn state_name(state: &CardState) -> &'static str {
@@ -257,23 +250,15 @@ pub(crate) fn parse_surface(text: &str) -> Option<Surface> {
     }
 }
 
-/// The settings card deadlines depend on.
-#[derive(Clone, Debug)]
-pub struct CardRules {
-    pub quiet: QuietHours,
-    pub zone: std::sync::Arc<dyn Zone>,
-}
-
 /// Time a new card from the clock and record it; the store validates and binds it. Tests and
 /// fixtures only: production cards are created inside the transaction that records what they ask.
 #[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
 pub(crate) async fn create(
     store: &crate::store::Store,
     clock: &dyn crate::ports::clock::Clock,
-    rules: &CardRules,
     card: NewCard,
 ) -> Result<CreateOutcome, crate::store::StoreError> {
-    match deadline_ms(clock.now(), card.urgent, &rules.quiet, rules.zone.as_ref()) {
+    match deadline_ms(clock.now()) {
         Ok((created, expires)) => store.create_card(card, None, created, expires).await,
         Err(reason) => Ok(CreateOutcome::Invalid(reason)),
     }
@@ -311,7 +296,6 @@ mod tests {
             },
             request: json!({"shown": "Pay EDF 82.00 EUR?"}),
             options: vec!["pay".into(), "later".into()],
-            urgent: false,
         }
     }
 
@@ -339,7 +323,6 @@ mod tests {
             },
             request: request.clone(),
             options: vec![APPROVE.into()],
-            urgent: false,
         };
         // The change object alone is hashed, not wrapped with the subject and options.
         assert_eq!(binding(&card).unwrap(), digest(&request).unwrap());

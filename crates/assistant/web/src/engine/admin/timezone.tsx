@@ -94,7 +94,7 @@ export function TimeZoneSection({ onSignedOut, notify, onDirty, onSaved }: {
   const suggested = browser !== draft && state.zones.some((zone) => zone.name === browser) ? browser : null
 
   return (
-    <Group title="Fuseau horaire" help="Heures calmes, résumé du matin, « aujourd’hui » et nouvelles planifications." data-section="admin-time-zone">
+    <Group title="Fuseau horaire" help="Heures affichées, « aujourd’hui » et nouvelles planifications." data-section="admin-time-zone">
       <div className="flex min-w-0 flex-col gap-3 px-4 py-3">
         {conflict && (
           <Banner tone="warn" title="Les réglages ont changé ailleurs."
@@ -129,9 +129,7 @@ export function TimeZoneSection({ onSignedOut, notify, onDirty, onSaved }: {
           </div>
         )}
         <p className="m-0 text-meta text-muted-foreground">
-          Les workflows déjà approuvés gardent le fuseau écrit dans leur planification. Le résumé du matin part au plus une
-          fois par date : après un changement vers l’ouest, une date déjà servie ne l’est pas de nouveau ; vers l’est, une
-          date dont l’heure est passée est servie aussitôt.
+          Les workflows déjà approuvés gardent le fuseau écrit dans leur planification.
         </p>
         {state.differing.length > 0 && (
           <div className="text-sm" data-zone-differing>

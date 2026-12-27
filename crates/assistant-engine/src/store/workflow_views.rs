@@ -11,8 +11,7 @@ use super::{Store, StoreError};
 use crate::history::projection::NodeHistory;
 use crate::ids::{sql_cron_occurrence, sql_hand_marker, sql_once_event, sql_owner_done_event};
 use assistant_api::web::{
-    FinishedRun, ModelUsage, Page, Provenance, RunEffect, RunItem, RunOutput, StalledRun,
-    WorkflowOutage,
+    ModelUsage, Page, Provenance, RunEffect, RunItem, RunOutput, WorkflowOutage,
 };
 use rusqlite::{OptionalExtension, Row, params, types::Type};
 use std::collections::{BTreeMap, HashSet};
@@ -369,26 +368,6 @@ impl Store {
         })
     }
 
-    /// Running runs whose claim expired before `stalled_before`, or that carry no claim, oldest
-    /// expiry first then id. Waiting runs are excluded.
-    pub(crate) fn stalled_runs(&self, stalled_before: i64) -> Result<Vec<StalledRun>, StoreError> {
-        self.read(move |tx| {
-            tx.prepare(
-                "SELECT id,workflow_id,claim_expiry FROM run
-                 WHERE state='running' AND (claim_expiry IS NULL OR claim_expiry<?1)
-                 ORDER BY claim_expiry IS NULL, claim_expiry, id",
-            )?
-            .query_map([stalled_before], |row| {
-                Ok(StalledRun {
-                    id: row.get(0)?,
-                    workflow_id: row.get(1)?,
-                    claim_expiry: row.get(2)?,
-                })
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()
-        })
-    }
-
     /// The enabled workflows whose last finished run ended because an outside service did not
     /// answer, ordered by id, each since the first run of that series. The runs are walked back
     /// from the last finished, along the index of their finish order, until each workflow has a
@@ -435,49 +414,6 @@ impl Store {
                 }
             }
             Ok(down.into_values().collect())
-        })
-    }
-
-    /// Terminal runs with a finished sequence past `sequence`, oldest finish first, at most
-    /// `limit`. A run that has not finished carries no sequence and is absent.
-    pub(crate) fn finished_runs_after(
-        &self,
-        sequence: Option<i64>,
-        limit: u32,
-    ) -> Result<Vec<FinishedRun>, StoreError> {
-        self.read(move |tx| {
-            tx.prepare(
-                "SELECT r.id,r.workflow_id,r.state,r.failure_cause,r.finished_at,r.finished_sequence
-                 FROM run r
-                 WHERE r.finished_sequence IS NOT NULL
-                   AND (?1 IS NULL OR r.finished_sequence>?1)
-                 ORDER BY r.finished_sequence ASC LIMIT ?2",
-            )?
-            .query_map(
-                params![sequence, i64::from(limit)],
-                |row| {
-                    Ok(FinishedRun {
-                        id: row.get(0)?,
-                        workflow_id: row.get(1)?,
-                        state: row.get(2)?,
-                        failure_cause: row.get(3)?,
-                        finished_at: instant(row, 4)?,
-                        finished_sequence: row.get(5)?,
-                    })
-                },
-            )?
-            .collect::<rusqlite::Result<Vec<_>>>()
-        })
-    }
-
-    /// The highest finished sequence in the store, or `None` when no run has finished.
-    pub(crate) fn latest_finished_sequence(&self) -> Result<Option<i64>, StoreError> {
-        self.read(|tx| {
-            tx.query_row(
-                "SELECT MAX(finished_sequence) FROM run WHERE finished_sequence IS NOT NULL",
-                [],
-                |row| row.get(0),
-            )
         })
     }
 

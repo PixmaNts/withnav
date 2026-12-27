@@ -152,7 +152,6 @@ export type EngineCard = {
   subject: { kind: string; change_id?: string; run_id?: string; node_id?: string; iteration?: number }
   request: unknown
   options: string[]
-  urgent: boolean
   binding: string
   created_at: string
   expires_at: string
@@ -597,7 +596,7 @@ function cardOf(v: unknown): EngineCard | null {
   const subject = isObject(v.subject) && typeof v.subject.kind === "string" ? (v.subject as EngineCard["subject"]) : { kind: "inconnu" }
   return {
     id: v.id, state: v.state, subject, request: v.request, options: strings(v.options),
-    urgent: v.urgent === true, binding: str(v.binding) ?? "", created_at: str(v.created_at) ?? "", expires_at: v.expires_at, change: change(v.change), display: displayOf(v.display),
+    binding: str(v.binding) ?? "", created_at: str(v.created_at) ?? "", expires_at: v.expires_at, change: change(v.change), display: displayOf(v.display),
     answer: str(v.answer), surface: str(v.surface), replaced_by: str(v.replaced_by), withdrawal: str(v.withdrawal),
   }
 }
@@ -1020,7 +1019,7 @@ export function seenSteps(definition: Definition | null): { steps: SeenStepSpec[
   return { steps }
 }
 
-export type AskStepSpec = { step: string; context: string; options: string[]; /** The list he picks one item of, in place of options. */ from?: string; urgent: boolean }
+export type AskStepSpec = { step: string; context: string; options: string[]; /** The list he picks one item of, in place of options. */ from?: string }
 
 /**
  * The workflow's `ask` steps at any depth; null when the definition is unreadable, has no steps list or an ask step
@@ -1037,7 +1036,7 @@ export function askSteps(definition: Definition | null): { asks: AskStepSpec[] }
       if (typeof step.id !== "string" || !step.id || typeof ask.context !== "string" || "options" in ask
         || !isObject(choose) || typeof choose.from !== "string" || typeof choose.title !== "string"
         || !isObject(ask.on_answer) || !Array.isArray(ask.on_answer.chosen) || !Array.isArray(ask.on_refused)) return null
-      asks.push({ step: step.id, context: ask.context, options: [], from: choose.from, urgent: ask.urgent === true })
+      asks.push({ step: step.id, context: ask.context, options: [], from: choose.from })
       continue
     }
     if (!isObject(ask) || typeof step.id !== "string" || !step.id || typeof ask.context !== "string"
@@ -1047,7 +1046,7 @@ export function askSteps(definition: Definition | null): { asks: AskStepSpec[] }
       || !isObject(ask.on_answer) || !Array.isArray(ask.on_refused)) return null
     const options = ask.options as string[]
     if (options.some((option) => !(option in (ask.on_answer as Record<string, unknown>)))) return null
-    asks.push({ step: step.id, context: ask.context, options, urgent: ask.urgent === true })
+    asks.push({ step: step.id, context: ask.context, options })
   }
   return { asks }
 }

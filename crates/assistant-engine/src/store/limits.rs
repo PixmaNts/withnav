@@ -2,7 +2,6 @@
 //! here, inside its own transaction.
 #![allow(clippy::disallowed_macros)]
 
-use assistant_api::web::CapHit;
 use assistant_core::time::instant;
 use assistant_core::time::zone::{self, DEFAULT_ZONE, Resolved, Zone};
 use rusqlite::{OptionalExtension, Transaction, params};
@@ -73,26 +72,6 @@ impl Store {
     }
 }
 
-impl Store {
-    /// The workflows whose daily cap stopped something, by workflow then day.
-    pub(crate) fn cap_hits(&self) -> Result<Vec<CapHit>, StoreError> {
-        self.read(|tx| {
-            tx.prepare(
-                "SELECT owner_id,key,CAST(value AS INTEGER) FROM kv_entry
-                 WHERE owner_kind='cap.hit' ORDER BY owner_id,key",
-            )?
-            .query_map([], |r| {
-                Ok(CapHit {
-                    workflow_id: r.get(0)?,
-                    day: r.get(1)?,
-                    runs_per_day: r.get(2)?,
-                })
-            })?
-            .collect()
-        })
-    }
-}
-
 /// The bounds of the owner's local day holding `now_ms`, and its date.
 fn day_bounds(tx: &Transaction<'_>, now_ms: i64) -> rusqlite::Result<(i64, i64, String)> {
     let invalid = || rusqlite::Error::InvalidQuery;
@@ -139,23 +118,13 @@ fn cap_count(
     Ok(Some((cap, runs)))
 }
 
-/// Whether `workflow`'s daily cap stops one more run now. When it does, the hit is recorded, so
-/// a trigger cannot refuse for this reason without the owner being told.
+/// Whether `workflow` has reached `limits.runs_per_day` of its active version for the current
+/// day of the owner, counting runs whose event was received between its midnights.
 pub(crate) fn stopped_by_cap(
     tx: &Transaction<'_>,
     workflow: &str,
     now_ms: i64,
 ) -> rusqlite::Result<bool> {
-    let reached = cap_reached(tx, workflow, now_ms)?;
-    if reached {
-        record_cap_hit(tx, workflow, now_ms)?;
-    }
-    Ok(reached)
-}
-
-/// Whether `workflow` has reached `limits.runs_per_day` of its active version for the current
-/// day of the owner, counting runs whose event was received between its midnights.
-fn cap_reached(tx: &Transaction<'_>, workflow: &str, now_ms: i64) -> rusqlite::Result<bool> {
     Ok(matches!(
         cap_count(tx, workflow, now_ms)?,
         Some((cap, runs)) if runs >= cap
@@ -169,21 +138,4 @@ pub(in crate::store) fn cap_remaining(
     now_ms: i64,
 ) -> rusqlite::Result<Option<i64>> {
     Ok(cap_count(tx, workflow, now_ms)?.map(|(cap, runs)| (cap - runs).max(0)))
-}
-
-/// Records that `workflow`'s cap stopped something on the owner's day of `now_ms`, once per day,
-/// for the alert line and its key.
-fn record_cap_hit(tx: &Transaction<'_>, workflow: &str, now_ms: i64) -> rusqlite::Result<()> {
-    let Some(cap) = cap_of(tx, workflow)? else {
-        return Ok(());
-    };
-    let (_, _, day) = day_bounds(tx, now_ms)?;
-    let value = cap.to_string();
-    tx.execute(
-        "INSERT INTO kv_entry(owner_kind,owner_id,key,size,value)
-         VALUES ('cap.hit',?1,?2,length(?3),?3)
-         ON CONFLICT(owner_kind,owner_id,key) DO NOTHING",
-        params![workflow, day, value],
-    )?;
-    Ok(())
 }

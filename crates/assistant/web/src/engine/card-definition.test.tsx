@@ -59,7 +59,7 @@ type Extra = { rights?: string[]; removed?: string[]; change?: Partial<CardChang
 function cardOf(definition: string, extra: Extra = {}): EngineCard {
   const delta = { added: extra.rights ?? [], removed: extra.removed ?? [] }
   return {
-    id: "card-1", state: "pending", subject: { kind: "change", change_id: "c" }, request: { rights_delta: delta }, options: ["approve"], urgent: false,
+    id: "card-1", state: "pending", subject: { kind: "change", change_id: "c" }, request: { rights_delta: delta }, options: ["approve"],
     binding: "7c1e90ab".padEnd(64, "0"), created_at: "2026-12-23T07:00:00Z", expires_at: "2099-12-30T07:20:00Z",
     change: { target_kind: "workflow", target_id: "jardin", version: 1, proposed_hash: "", rights_delta: delta, affected_readers: [], sentence: "Une phrase.", definition, ...extra.change },
     ...extra.card,

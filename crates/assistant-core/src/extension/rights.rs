@@ -6,7 +6,7 @@ use assistant_api::extension::Ability;
 use super::act::Sends;
 use super::input::Kind;
 use super::manifest::{Header, Manifest, Place, origin};
-use super::meeting::{self, Meeting};
+use super::meeting::Meeting;
 use super::workflow::Access;
 use super::{Files, ModelNow, PROGRAM, Tools};
 use crate::display::exact;
@@ -382,10 +382,9 @@ pub fn abilities(
             say(
                 "message",
                 format!(
-                    "Peut vous écrire quand « {} » passe ({}), un message par passage au plus, sur Aujourd’hui. Si Telegram est configuré et ses notifications activées, le texte part aussi vers ses serveurs : {} par heure au plus, hors des heures calmes.",
+                    "Peut vous écrire quand « {} » passe ({}), un message par passage au plus, sur Aujourd’hui. Si Telegram est configuré, le texte part aussi vers ses serveurs.",
                     meeting.title,
-                    meeting.when.words(),
-                    meeting::MESSAGES_AN_HOUR
+                    meeting.when.words()
                 ),
                 false,
             );

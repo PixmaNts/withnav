@@ -15,17 +15,13 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, SystemTime};
 
 use assistant_api::web::{
-    CapHit, CardItem, CardQuery, ClockWake, CronWake, DEFAULT_LIMIT, Diagnostic, FinishedRun,
-    KindRef, MAX_LIMIT, Outages, OwnerDoneWake, Page, PathStep, RunDetail, RunItem, RunQuery,
-    SeenSet, SourceOutage, StalledRun, TaskDetail, TaskItem, TaskQuery, WorkflowDefinition,
-    WorkflowDetail, WorkflowItem, WorkflowQuery,
+    CardItem, CardQuery, ClockWake, CronWake, DEFAULT_LIMIT, Diagnostic, KindRef, MAX_LIMIT,
+    Outages, OwnerDoneWake, Page, PathStep, RunDetail, RunItem, RunQuery, SeenSet, SourceOutage,
+    TaskDetail, TaskItem, TaskQuery, WorkflowDefinition, WorkflowDetail, WorkflowItem,
+    WorkflowQuery,
 };
-use assistant_core::time::{
-    quiet::{DEFAULT, QuietHours},
-    zone::{OwnerZone, Zone},
-};
+use assistant_core::time::zone::{OwnerZone, Zone};
 
-use crate::cards::CardRules;
 use crate::history::projection;
 use crate::ports::clock::{Clock, SystemClock};
 use crate::store::{
@@ -146,10 +142,7 @@ pub struct Engine {
     store: Store,
     /// Read inside the writer transaction that needs the time, never before queueing.
     clock: Arc<dyn Clock>,
-    /// Card deadlines: one hour, later when created in quiet hours on the owner's clock.
-    /// Read through [`Engine::rules`]; the quiet hours change with the owner's settings.
-    rules: Arc<std::sync::RwLock<CardRules>>,
-    /// The owner's zone, shared with `rules` and every clone ([`Engine::set_owner_zone`]).
+    /// The owner's zone, shared with every clone ([`Engine::set_owner_zone`]).
     owner_zone: OwnerZone,
     /// The personas the host runs, which a workflow may link to ([`Engine::set_personas`]).
     personas: Arc<RwLock<Vec<String>>>,
@@ -222,15 +215,7 @@ impl Engine {
     /// Open `path`, creating it or upgrading it to the latest schema first (with a backup of the
     /// previous version). A database from a newer engine is refused.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, EngineError> {
-        Self::open_with_quiet_hours(path, DEFAULT)
-    }
-
-    /// [`Engine::open`] with the configured quiet hours card deadlines follow.
-    pub fn open_with_quiet_hours(
-        path: impl AsRef<Path>,
-        quiet: QuietHours,
-    ) -> Result<Self, EngineError> {
-        Self::open_with_clock_and_quiet(path, Arc::new(SystemClock), quiet)
+        Self::open_with_clock(path, Arc::new(SystemClock))
     }
 
     /// [`Engine::open`] with the clock card deadlines and answers are timed by (tests).
@@ -241,29 +226,10 @@ impl Engine {
         Self::open_with_random(path, clock, getrandom::getrandom)
     }
 
-    /// [`Engine::open`] with the clock and the quiet hours card deadlines follow (tests).
-    pub fn open_with_clock_and_quiet(
-        path: impl AsRef<Path>,
-        clock: Arc<dyn Clock>,
-        quiet: QuietHours,
-    ) -> Result<Self, EngineError> {
-        Self::open_with_quiet_random(path, clock, quiet, getrandom::getrandom)
-    }
-
     /// [`Engine::open_with_clock`] drawing the pause key from `random`, a failing source in tests.
     fn open_with_random(
         path: impl AsRef<Path>,
         clock: Arc<dyn Clock>,
-        random: crate::store::webhook::pause::Random,
-    ) -> Result<Self, EngineError> {
-        Self::open_with_quiet_random(path, clock, DEFAULT, random)
-    }
-
-    /// Opens with the rules and draws the pause key from `random`.
-    fn open_with_quiet_random(
-        path: impl AsRef<Path>,
-        clock: Arc<dyn Clock>,
-        quiet: QuietHours,
         random: crate::store::webhook::pause::Random,
     ) -> Result<Self, EngineError> {
         let pause_key = crate::store::webhook::pause::PauseKey::generate(random).map(Arc::new);
@@ -280,10 +246,6 @@ impl Engine {
             store,
             clock_watch: Arc::new(crate::store::retention::ClockWatch::new(clock.clone())),
             clock,
-            rules: Arc::new(std::sync::RwLock::new(CardRules {
-                quiet,
-                zone: Arc::new(owner_zone.clone()),
-            })),
             owner_zone,
             personas: Arc::new(RwLock::new(Vec::new())),
             timers: Arc::new(tokio::sync::Notify::new()),
@@ -347,21 +309,6 @@ impl Engine {
         self.owner_zone.set(name);
         self.missions.notify_one();
         Ok(())
-    }
-
-    /// The rules new cards are timed by now.
-    pub(crate) fn rules(&self) -> CardRules {
-        self.rules.read().unwrap_or_else(|e| e.into_inner()).clone()
-    }
-
-    /// The quiet hours in effect.
-    pub fn quiet_hours(&self) -> QuietHours {
-        self.rules().quiet
-    }
-
-    /// Times the cards created from now on by `quiet`: the owner saved other hours.
-    pub fn set_quiet_hours(&self, quiet: QuietHours) {
-        self.rules.write().unwrap_or_else(|e| e.into_inner()).quiet = quiet;
     }
 
     /// Name the personas the host runs: a proposed workflow must link to one of them, checked
@@ -776,13 +723,6 @@ impl Engine {
         })?)
     }
 
-    /// Running runs whose claim expired more than five minutes ago, or that have no claim at
-    /// all (the run table allows a running row with both claim columns NULL), ordered by claim
-    /// expiry then id. A waiting run is never returned.
-    pub fn stalled_runs(&self) -> Result<Vec<StalledRun>, EngineError> {
-        Ok(self.store.stalled_runs(self.now_ms() - STALLED_CLAIM_MS)?)
-    }
-
     /// What does not answer now: the enabled workflows whose last finished run met an outside
     /// service that did not answer, and [`Engine::source_outages`].
     pub fn outages(&self) -> Result<Outages, EngineError> {
@@ -795,33 +735,6 @@ impl Engine {
     /// The HTTP input sources in service that failed their last three checks or more, by id.
     pub fn source_outages(&self) -> Result<Vec<SourceOutage>, EngineError> {
         Ok(self.store.source_outages()?)
-    }
-
-    /// Workflows whose daily cap stopped something, by workflow then day.
-    pub fn cap_hits(&self) -> Result<Vec<CapHit>, EngineError> {
-        Ok(self.store.cap_hits()?)
-    }
-
-    /// Terminal runs (`succeeded`, `failed`, `timed_out`, `stopped` or `cancelled`) whose
-    /// finished sequence is past `sequence`, oldest finish first, at most `limit` (1 to 500);
-    /// `None` reads from the oldest. A run that has not finished has no sequence and is absent.
-    pub fn finished_runs_after(
-        &self,
-        sequence: Option<i64>,
-        limit: u32,
-    ) -> Result<Vec<FinishedRun>, EngineError> {
-        if !(1..=500).contains(&limit) {
-            return Err(EngineError::Invalid(vec![diagnostic(
-                "limit",
-                "between 1 and 500",
-            )]));
-        }
-        Ok(self.store.finished_runs_after(sequence, limit)?)
-    }
-
-    /// The highest finished sequence in the store, or `None` when no run has finished.
-    pub fn latest_finished_sequence(&self) -> Result<Option<i64>, EngineError> {
-        Ok(self.store.latest_finished_sequence()?)
     }
 
     /// One run: its path and numeric usage in commit order, its outputs and its effects.

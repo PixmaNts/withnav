@@ -7,8 +7,6 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use assistant_api::web::{AgentAsk, AgentAskPart, AgentAsks, AgentDecision};
-use assistant_core::time::quiet::{QuietHours, card_deadline};
-use assistant_core::time::zone::Zone;
 use serde_json::Value;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
@@ -237,15 +235,10 @@ impl Asks {
         *self.limit.lock().unwrap_or_else(PoisonError::into_inner) = Some(limit);
     }
 
-    /// When a question asked now is refused for lack of an answer: a card's deadline, quiet
-    /// hours included.
-    pub(crate) fn deadline(&self, quiet: &QuietHours, zone: &dyn Zone) -> SystemTime {
-        let now = SystemTime::now();
-        if let Some(limit) = *self.limit.lock().unwrap_or_else(PoisonError::into_inner) {
-            return now + limit;
-        }
-        card_deadline(now.into(), false, quiet, zone)
-            .map_or_else(|_| now + Duration::from_secs(3600), SystemTime::from)
+    /// When a question asked now is refused for lack of an answer: as a card's.
+    pub(crate) fn deadline(&self) -> SystemTime {
+        let limit = *self.limit.lock().unwrap_or_else(PoisonError::into_inner);
+        SystemTime::now() + limit.unwrap_or(assistant_engine::CARD_LIFETIME)
     }
 
     /// Opens the questions of the run of `task`.
@@ -478,35 +471,5 @@ pub(crate) fn part(label: &str, text: String) -> AgentAskPart {
     AgentAskPart {
         label: label.into(),
         text,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use assistant_core::time::zone::PARIS;
-
-    // Given quiet hours, those of the moment or not
-    // When a question is asked
-    // Then it waits as long as a card asked at the same moment would
-    #[test]
-    fn a_question_waits_as_long_as_a_card() {
-        let now = OffsetDateTime::now_utc().time().hour();
-        let hours = |from: u8, to: u8| {
-            QuietHours::parse(
-                &format!("{:02}:00", from % 24),
-                &format!("{:02}:00", to % 24),
-            )
-            .unwrap()
-        };
-        // One window holds the present moment in Paris (UTC+1 or +2), one does not.
-        for quiet in [hours(now, now + 5), hours(now + 8, now + 10)] {
-            let card = card_deadline(OffsetDateTime::now_utc(), false, &quiet, &PARIS).unwrap();
-            let asked = OffsetDateTime::from(Asks::default().deadline(&quiet, &PARIS));
-            assert!(
-                (asked - card).abs() < time::Duration::seconds(5),
-                "{asked} {card}"
-            );
-        }
     }
 }

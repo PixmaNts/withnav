@@ -7,7 +7,7 @@ A workflow can stop to ask you for a choice. The **« Étape à confirmer »** (
 1. Read the data shown, under **« Données de l’exécution »** (data from the run). It comes from the workflow, sometimes from a message you received: it is not Bosco speaking. **« Les données exactes »** (the exact data) shows it as it is.
 2. Click the answer you want, or **« Refuser »** (refuse).
 
-The run resumes at once. Without an answer within the hour, the question counts as refused and the workflow follows the path planned for a refusal. At night, the hour is counted from the end of quiet hours, except for a question the workflow marked as urgent.
+The run resumes at once. Without an answer within twenty-four hours, the question counts as refused and the workflow follows the path planned for a refusal.
 
 Sometimes the workflow found several things (five cars, say) and has you take one. The card shows the list, with a « Choisir » button per item and « Aucun » apart; on Telegram the list is numbered and each number has its button. The rest of the workflow uses the item as you saw it. When nothing was found, you are not asked and the run says so. When the list does not fit in one Telegram message, choose in Bosco. In Bosco, an item’s link opens its page; on Telegram the address is written out. The list has no pictures yet.
 
@@ -41,7 +41,7 @@ A step that fails stops the run. There is no automatic retry: the workflow start
 
 A service that does not answer stops the run, but the workflow is not at fault: it does not count towards the three failures, and the workflow tries again at its next start. This covers an address that is not found, a connection refused or cut, an answer that is too slow, the HTTP answers 429, 502, 503 and 504, and an MCP server that is not connected.
 
-As long as the last run of a workflow stopped this way, **« En panne »** (down) shows it in **« Aujourd’hui »** (today), with the step and since when. [Telegram](telegram.md#receive-alerts) warns you at the first run, then when the workflow works again.
+As long as the last run of a workflow stopped this way, **« En panne »** (down) shows it in **« Aujourd’hui »** (today), with the step and since when.
 
 Any other answer, such as a page not found (404) or a refused access (401), is a failure.
 

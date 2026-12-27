@@ -23,7 +23,7 @@ A workflow is a series of steps that starts on its own. You describe it in your 
 
 The page confirms that the workflow is activated. Click **« Ouvrir le workflow »** (open the workflow).
 
-**Answer within the hour.** The card shows its deadline. After that, it counts as a refusal and you must ask again. For a card created during quiet hours, from 22:00 to 8:00 by default, the hour is counted from their end.
+**Answer within the day.** The card shows its deadline, twenty-four hours later. After that, it counts as a refusal and you must ask again.
 
 Answering yes in the conversation activates nothing either: only the button on the card counts.
 

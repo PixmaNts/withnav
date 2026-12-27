@@ -20,7 +20,7 @@ const ask = { id: "sum", agent: { goal: "Say done.", arguments: {}, tools: [], m
 const cardOf = (body: object, added: string[] = [], state = "pending"): EngineCard => ({
   id: "card-done", state, subject: { kind: "change", change_id: "change-done" },
   request: { target: { kind: "workflow", id: "after-task" }, base_hash: null, proposed_hash: "a".repeat(64), rights_delta: { added, removed: [] } },
-  options: ["approve"], urgent: false, binding: "b".repeat(64), created_at: "2026-12-12T22:00:00Z", expires_at: "2099-12-12T22:00:00Z",
+  options: ["approve"], binding: "b".repeat(64), created_at: "2026-12-12T22:00:00Z", expires_at: "2099-12-12T22:00:00Z",
   change: { target_kind: "workflow", target_id: "after-task", version: 1, proposed_hash: "a".repeat(64), rights_delta: { added, removed: [] },
     affected_readers: [], sentence: `Une fois, quand vous terminez la tâche ${TASK} (révision 2) : écrit hour = dates.hour(now).`, definition: JSON.stringify(body, null, 2) },
 })

@@ -58,7 +58,7 @@ describe("Aujourd’hui, services that do not answer", () => {
 describe("a change card's other workflows", () => {
   const read = async (affected: object) => {
     vi.stubGlobal("fetch", vi.fn(async () => json({ watermark: 0, items: [{
-      id: "card", state: "pending", subject: { kind: "change", change_id: "c" }, request: {}, options: ["approve"], urgent: false,
+      id: "card", state: "pending", subject: { kind: "change", change_id: "c" }, request: {}, options: ["approve"],
       binding: "a".repeat(64), created_at: "2026-12-23T08:00:00Z", expires_at: "2099-12-23T09:00:00Z",
       change: { target_kind: "workflow", target_id: "total", version: 2, proposed_hash: "b".repeat(64),
         rights_delta: { added: [], removed: [] }, sentence: "Un total.", definition: "{}", ...affected },

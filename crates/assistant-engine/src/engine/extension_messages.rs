@@ -16,12 +16,8 @@ impl Engine {
         Ok(self.store.waiting_messages()?)
     }
 
-    pub fn messages_sent(&self, extension: &str, since_ms: i64) -> Result<usize, EngineError> {
-        Ok(self.store.messages_sent(extension, since_ms)?)
-    }
-
-    pub async fn claim_message(&self, id: i64, now_ms: i64) -> Result<bool, EngineError> {
-        Ok(self.store.claim_message(id, now_ms).await?)
+    pub async fn claim_message(&self, id: i64) -> Result<bool, EngineError> {
+        Ok(self.store.claim_message(id).await?)
     }
 
     pub fn may_still_leave(&self, id: i64) -> Result<bool, EngineError> {

@@ -25,7 +25,7 @@
 //! to a card).
 //!
 //! State (`data/telegram-state.json`): the next update to read, the active thread of each place
-//! and what notifications already said. The offset is saved before an update is handled, so an
+//! and the task results already sent. The offset is saved before an update is handled, so an
 //! update is handled at most once, across restarts too; a message older than [`STALE`] is not
 //! answered, and the first start skips whatever waited before it (the whole pending queue,
 //! through the latest update). The bot token is never written, logged or put in an error: a
@@ -37,20 +37,9 @@
 //! An automatic notice that never left is kept for the next sweep; one whose outcome is unknown
 //! is not repeated.
 //!
-//! With `notify` on, the channel also tells the owner's private chat when workflows fail: failed
-//! and timed-out runs are grouped per workflow and cause into one line while the problem lasts,
-//! with one reminder after six hours and one line when the workflow works again; unresolved tool
-//! calls whose outcome is unknown are grouped per workflow into one line, keyed by the oldest
-//! incident, with one reminder after six hours and nothing when they are resolved; a workflow
-//! disabled after three failures is an incident line to resolve in the web app, a stopped webhook
-//! source is told once per stop, a running run whose claim expired long ago with no taker is told
-//! once, a home just restored is told once with the runs it stopped, nightly backups that failed twice in a row or gave nothing for three days are told once
-//! until the next success, and terminal task notices are told too: a board-started task's ending line, and the
-//! result of any task whose creation asked for it on Telegram, sent as its own message when the
-//! task ends done with a text answer (its ending line is omitted then). Lines carry no message
-//! text and no data, only ids, counts and causes; events are grouped into one message, and at most
-//! `max_per_hour` messages go out per hour (the rest wait for the next one). What already existed
-//! when notifications were first switched on is never announced.
+//! A task whose creation asked for its result on Telegram has its answer sent to the private chat
+//! as it ends; pending questions are asked there, and an extension's messages sent. Each leaves at
+//! once and at most once.
 
 mod admin;
 mod approvals;
@@ -70,15 +59,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, SystemTime};
 
-use assistant_api::web::{
-    CardItem, CardQuery, CardSubject, FinishedRun, MAX_LIMIT, SourceOutage, TaskDetail, TaskItem,
-    TaskQuery, WorkflowItem, WorkflowQuery,
-};
+use assistant_api::web::{CardItem, CardQuery, CardSubject};
 use assistant_core::display;
-use assistant_core::time::quiet::{DEFAULT as QUIET_DEFAULT, QuietHours};
 use assistant_core::time::zone::{OwnerZone, Zone, to_local};
 use assistant_engine::cards::Surface;
-use assistant_engine::{CardAnswered, Engine, WorkflowPauseAction};
+use assistant_engine::{CardAnswered, Engine};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -180,35 +165,16 @@ const SEND_ATTEMPTS: u32 = 3;
 const MAX_RETRY_WAIT: Duration = Duration::from_secs(30);
 /// The id Telegram gives a forum's General topic; a message there may or may not carry it.
 const GENERAL_TOPIC: i64 = 1;
-/// A notification budget is counted over this window, in seconds.
-const NOTIFY_WINDOW: u64 = 3600;
-/// The notification messages per hour when the file names no bound.
-const NOTIFY_PER_HOUR: u32 = 6;
-/// The largest bound the file may name.
-const NOTIFY_MAX_PER_HOUR: u32 = 60;
-/// The most event lines in one notification; the rest is counted in a last line.
-const NOTIFY_LINES: usize = 10;
 /// The most characters of a task's answer in its own result message.
 const RESULT_CHARS: usize = 1500;
 /// Appended to an answer cut to [`RESULT_CHARS`], pointing to the full result in the web app.
 const RESULT_SUFFIX: &str = "… (suite dans l'application)";
 /// The longest `web_url` the opt-in file may name, in characters.
 const WEB_URL_MAX: usize = 200;
-/// The default quiet hours and morning digest time, on the owner's wall clock.
-const DEFAULT_QUIET_START: &str = "22:00";
-const DEFAULT_QUIET_END: &str = "08:00";
-const DEFAULT_DIGEST_AT: &str = "08:00";
-/// How many announced events the state remembers, newest last.
-const NOTIFIED_KEPT: usize = 500;
-/// How many finished runs one engine batch reads.
-const FINISHED_BATCH: u32 = 500;
-/// How long an announced episode waits before one reminder with its new count, in seconds.
-const EPISODE_REMINDER: u64 = 6 * 60 * 60;
-/// How long an announced unknown-outcome group waits before one reminder with its new count.
-const UNKNOWN_REMINDER: u64 = 6 * 60 * 60;
-/// How many of each kind of event one scan reads, newest first.
-const ALERT_SCAN: u32 = 50;
 /// The key of the private chat's thread in the state.
+/// The ended tasks looked at for a result to send, and the sent ones remembered.
+const RESULT_SCAN: u32 = 50;
+const RESULTS_KEPT: usize = 500;
 const PRIVATE: &str = "private";
 /// The key of the forum's General topic's thread in the state.
 const GENERAL: &str = "forum:general";
@@ -218,20 +184,11 @@ const ASK_BATCH: usize = 8;
 /// The most characters a card's context takes in its Telegram message, leaving room for the step,
 /// the deadline and the buttons.
 const ASK_CONTEXT_BUDGET: usize = 3500;
-/// The most task, card and problem titles one digest section lists before counting the rest.
-const DIGEST_TITLES: usize = 5;
-/// The most characters of one title in a digest.
-const DIGEST_TITLE_CHARS: usize = 80;
-/// The longest digest, so it always goes out as one Telegram message.
-const DIGEST_MAX_CHARS: usize = 3500;
-
 /// What the opt-in file looks like, in an error.
 const SHAPE: &str = "expected {\"owner_user_id\": <number>, \"chat_id\": <number>, \
     \"forum\": {\"chat_id\": <number>, \"topics\": {\"<topic id>\": \"<persona>\"}}, \
-    \"notify\": {\"enabled\": <true|false>, \"max_per_hour\": <number>}, \
-    \"web_url\": \"<http(s) URL>\", \"quiet_start\": \"HH:MM\", \"quiet_end\": \"HH:MM\", \
-    \"digest_at\": \"HH:MM\" | null, \"enabled\": <true|false>}; chat_id, forum, notify, web_url, \
-    quiet_start, quiet_end, digest_at and enabled are optional";
+    \"web_url\": \"<http(s) URL>\", \"enabled\": <true|false>}; chat_id, forum, web_url and enabled \
+    are optional";
 
 /// `config/telegram.json` as written, before it is checked.
 #[derive(Debug, Deserialize)]
@@ -245,31 +202,11 @@ struct RawConfig {
     #[serde(default)]
     forum: Option<RawForum>,
     #[serde(default)]
-    notify: Option<RawNotify>,
-    #[serde(default)]
     web_url: Option<String>,
-    #[serde(default = "default_quiet_start")]
-    quiet_start: String,
-    #[serde(default = "default_quiet_end")]
-    quiet_end: String,
-    #[serde(default = "default_digest_at")]
-    digest_at: Option<String>,
 }
 
 fn default_enabled() -> bool {
     true
-}
-
-fn default_quiet_start() -> String {
-    DEFAULT_QUIET_START.to_owned()
-}
-
-fn default_quiet_end() -> String {
-    DEFAULT_QUIET_END.to_owned()
-}
-
-fn default_digest_at() -> Option<String> {
-    Some(DEFAULT_DIGEST_AT.to_owned())
 }
 
 #[derive(Debug, Deserialize)]
@@ -278,19 +215,6 @@ struct RawForum {
     chat_id: i64,
     #[serde(default)]
     topics: BTreeMap<String, String>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RawNotify {
-    #[serde(default)]
-    enabled: bool,
-    #[serde(default = "default_per_hour")]
-    max_per_hour: u32,
-}
-
-fn default_per_hour() -> u32 {
-    NOTIFY_PER_HOUR
 }
 
 /// `config/telegram.json`: who the owner is and where they talk to the assistant.
@@ -304,14 +228,8 @@ pub struct TelegramConfig {
     pub private_chat: Option<i64>,
     /// The forum supergroup, when the owner uses one.
     pub forum: Option<ForumConfig>,
-    pub notify: NotifyConfig,
-    /// The web app's address, for task links in notifications; absent keeps the generic hint.
+    /// The web app's address, for task links in messages; absent keeps the generic hint.
     pub web_url: Option<String>,
-    /// Quiet hours on the owner's wall clock, start included and end excluded.
-    pub quiet_start: String,
-    pub quiet_end: String,
-    /// The morning digest time, or `None` when the digest is off.
-    pub digest_at: Option<String>,
 }
 
 /// The owner's forum supergroup and the persona each of its topics talks to.
@@ -323,31 +241,12 @@ pub struct ForumConfig {
     pub topics: BTreeMap<i64, String>,
 }
 
-/// Whether, and how often, the channel tells the owner's private chat about failures and
-/// requested task results.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct NotifyConfig {
-    pub enabled: bool,
-    /// The most notification messages per hour.
-    pub max_per_hour: u32,
-}
-
-impl Default for NotifyConfig {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            max_per_hour: NOTIFY_PER_HOUR,
-        }
-    }
-}
-
 /// Reads the opt-in file: `None` when it is absent.
 ///
 /// # Errors
 /// An unreadable or malformed file, a non-positive owner id, a private chat that is not the
 /// owner's (a private chat's id is the user's id), no place to talk in, a forum that is not a
-/// supergroup id, a topic id that is not a whole number above 1 or names no persona, or a
-/// notification bound outside 1 to 60, or a `web_url` that is not an absolute `http` or `https`
+/// supergroup id, a topic id that is not a whole number above 1 or names no persona, or a `web_url` that is not an absolute `http` or `https`
 /// URL with a host, no query or fragment, of at most 200 characters. A topic's persona is
 /// checked against the host's own personas when the channel is built ([`PersonaHost::telegram`]).
 pub fn config(config_dir: &Path) -> Result<Option<TelegramConfig>, String> {
@@ -363,19 +262,6 @@ pub fn config(config_dir: &Path) -> Result<Option<TelegramConfig>, String> {
 /// Checks the text of the opt-in file; `shown` names it in an error. Every writer of the file
 /// goes through this, so nothing is written that reading it would refuse.
 fn parse(shown: &str, text: &str) -> Result<TelegramConfig, String> {
-    // A file still carrying the removed notify.results switch is refused by name: a task's
-    // result is requested per task now, never by a global switch.
-    if serde_json::from_str::<Value>(text).ok().is_some_and(|raw| {
-        raw.get("notify")
-            .and_then(|notify| notify.get("results"))
-            .is_some()
-    }) {
-        return Err(format!(
-            "{shown}: notify.results has been removed: a task's result is sent to the owner on \
-             Telegram only when the task's creation asked for it (send_result); remove \
-             notify.results"
-        ));
-    }
     // The parse error names where it stopped, never what it read: a misplaced token must not
     // come back out in a message.
     let raw: RawConfig = serde_json::from_str(text).map_err(|error| {
@@ -433,21 +319,6 @@ fn parse(shown: &str, text: &str) -> Result<TelegramConfig, String> {
             })
         })
         .transpose()?;
-    let notify = match raw.notify {
-        None => NotifyConfig::default(),
-        Some(notify) if (1..=NOTIFY_MAX_PER_HOUR).contains(&notify.max_per_hour) => NotifyConfig {
-            enabled: notify.enabled,
-            max_per_hour: notify.max_per_hour,
-        },
-        Some(_) => {
-            return Err(format!(
-                "{shown}: notify.max_per_hour is between 1 and {NOTIFY_MAX_PER_HOUR}"
-            ));
-        }
-    };
-    check_quiet_hours(&raw.quiet_start, &raw.quiet_end)
-        .map_err(|error| format!("{shown}: {error}"))?;
-    check_digest_at(raw.digest_at.as_deref()).map_err(|error| format!("{shown}: {error}"))?;
     let web_url = raw
         .web_url
         .map(|web_url| web_app_url(&web_url).map_err(|error| format!("{shown}: {error}")))
@@ -457,30 +328,14 @@ fn parse(shown: &str, text: &str) -> Result<TelegramConfig, String> {
         owner_user_id: raw.owner_user_id,
         private_chat: raw.chat_id,
         forum,
-        notify,
         web_url,
-        quiet_start: raw.quiet_start,
-        quiet_end: raw.quiet_end,
-        digest_at: raw.digest_at,
     })
 }
 
-/// The quiet hours of `config/telegram.json`, or the default 22:00-08:00 when it is absent.
-pub fn configured_quiet_hours(config_dir: &Path) -> Result<QuietHours, String> {
-    match config(config_dir)? {
-        Some(config) => {
-            Ok(QuietHours::parse(&config.quiet_start, &config.quiet_end).unwrap_or(QUIET_DEFAULT))
-        }
-        None => Ok(QUIET_DEFAULT),
-    }
-}
-
-/// Whether `now` falls inside the configured quiet hours on the wall clock of `zone`.
-pub(crate) fn is_quiet_now(config: &TelegramConfig, now: SystemTime, zone: &dyn Zone) -> bool {
-    QuietHours::parse(&config.quiet_start, &config.quiet_end)
-        .unwrap_or(QUIET_DEFAULT)
-        .is_quiet(OffsetDateTime::from(now), zone)
-        .unwrap_or(false)
+/// The minutes since midnight of an `HH:MM` time.
+pub(crate) fn hh_mm_minutes(text: &str) -> Option<u32> {
+    let (hour, minute) = text.split_once(':')?;
+    Some(hour.parse::<u32>().ok()? * 60 + minute.parse::<u32>().ok()?)
 }
 
 /// One `HH:MM` wall-clock time on the owner's clock.
@@ -500,28 +355,6 @@ pub(crate) fn check_hh_mm(field: &str, value: &str) -> Result<(), String> {
         return Err(invalid());
     }
     Ok(())
-}
-
-/// Quiet hours must be two valid times and start different from end.
-pub(crate) fn check_quiet_hours(start: &str, end: &str) -> Result<(), String> {
-    check_hh_mm("quiet_start", start)?;
-    check_hh_mm("quiet_end", end)?;
-    if start == end {
-        return Err("quiet_end must differ from quiet_start".to_owned());
-    }
-    Ok(())
-}
-
-/// An optional digest time: absent means off, present must be `HH:MM`.
-pub(crate) fn check_digest_at(value: Option<&str>) -> Result<(), String> {
-    value
-        .map(|value| check_hh_mm("digest_at", value))
-        .unwrap_or(Ok(()))
-}
-
-/// The largest notification budget per hour the opt-in file accepts.
-pub(crate) const fn max_per_hour_limit() -> u32 {
-    NOTIFY_MAX_PER_HOUR
 }
 
 /// Checks `web_url`: an absolute `http` or `https` URL with a host, without query or fragment,
@@ -574,40 +407,15 @@ struct State {
     /// The active thread of each place, by key (`private`, `forum:general`, `forum:topic:<id>`).
     #[serde(default)]
     threads: BTreeMap<String, Thread>,
-    /// The events a notification already announced; `None` until notifications are first on,
-    /// when what exists is recorded without being announced.
+    /// The task attempts whose result was sent; `None` until the channel first looks, when what
+    /// already ended is recorded without being sent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    notified: Option<Vec<String>>,
-    /// When (unix seconds) the notification messages of the last hour went out.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    notices: Vec<u64>,
-    /// The finished run sequence the notification loop has consumed; `None` until notifications
-    /// are first on, when it starts at the latest finished run.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    finished_cursor: Option<i64>,
-    /// Failed or timed-out run episodes still open, one per (workflow, cause), oldest first.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    episodes: Vec<Episode>,
-    /// Recovery lines a success closed but no message has carried yet, oldest first.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    recoveries: Vec<Recovery>,
-    /// Workflows with unresolved unknown-outcome tool calls, one group each, oldest first.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    unknown_incidents: Vec<UnknownIncidentGroup>,
+    results_sent: Option<Vec<String>>,
     /// The ask-card ids the channel already sent a question for, so a restart, a rescan or a card
     /// answered from the web never sends the same question twice. Kept to the cards that are still
     /// pending, so it never grows with the card history.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
     asks_sent: BTreeSet<String>,
-    /// The owner's date `YYYY-MM-DD` of the last digest marked, so a date sends at most once.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    last_digest_day: Option<String>,
-    /// When (unix seconds) the last digest was marked, the previous digest's instant.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    last_digest_at: Option<u64>,
-    /// Tasks as the last digest saw them: state, revision and board-start generation.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    digest_tasks: BTreeMap<String, DigestTaskMark>,
     /// The updates that are not text and are neither submitted nor refused yet, with their chat
     /// and topic: what a stop interrupts is told at the next start.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -615,66 +423,6 @@ struct State {
     /// Refusals that did not reach him, with their chat and topic, to be sent again.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     unsent: Vec<(i64, Option<i64>, String)>,
-    /// Workflow states as the last digest saw them.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    digest_workflows: BTreeMap<String, String>,
-}
-
-/// One task as the last digest saw it, so the next digest reports state changes and new board
-/// starts since then.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-struct DigestTaskMark {
-    state: String,
-    revision: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    board_start: Option<u64>,
-}
-
-/// A failed or timed-out run group for one (workflow, cause), open until a success of that
-/// workflow.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct Episode {
-    workflow: String,
-    cause: String,
-    /// When the first failed run finished, in unix seconds.
-    since: u64,
-    /// How many failed or timed-out runs belong to this episode.
-    count: u64,
-    /// When (unix seconds) the last announcement went out; absent until one did.
-    announced_at: Option<u64>,
-    /// The count the last announcement carried.
-    announced_count: u64,
-}
-
-/// A recovery line waiting for a message slot.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct Recovery {
-    workflow: String,
-    since: u64,
-}
-
-/// The unresolved unknown-outcome tool calls of one workflow, tracked while any incident of
-/// the workflow stays unresolved.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct UnknownIncidentGroup {
-    workflow: String,
-    oldest_incident: String,
-    /// When the first unresolved incident of the group was observed, in unix seconds.
-    since: u64,
-    /// How many unresolved unknown-outcome incidents the workflow has now.
-    count: u64,
-    /// When (unix seconds) the last announcement went out; absent until one did.
-    announced_at: Option<u64>,
-    /// The count the last announcement carried.
-    announced_count: u64,
-}
-
-/// One scan's unresolved unknown-outcome incidents of a workflow.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct UnknownScan {
-    workflow: String,
-    oldest_incident: String,
-    count: u64,
 }
 
 /// A failure the channel reports, never holding the token.
@@ -691,10 +439,8 @@ pub enum ChannelError {
     RateLimited(Duration),
     #[error("the channel's state at {0}: {1}")]
     State(PathBuf, String),
-    #[error("reading the engine's failures: {0}")]
-    Alerts(String),
-    #[error("reading the digest's data: {0}")]
-    Digest(String),
+    #[error("reading the engine: {0}")]
+    Engine(String),
     #[error("Bosco is stopping")]
     Stopped,
 }
@@ -737,52 +483,6 @@ enum Blocked {
     Running,
 }
 
-/// One thing the owner is told about: a stable key, so it is told once, and its line.
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Alert {
-    key: String,
-    line: String,
-}
-
-/// One scan's findings: the lines that share one notification message, and the task results
-/// each sent in a message of their own, both oldest first.
-#[derive(Debug, Default)]
-struct Alerts {
-    lines: Vec<Alert>,
-    results: Vec<Alert>,
-    unknown: Vec<UnknownScan>,
-}
-
-/// The other key a task attempt can be announced under: its finished line (`task-end:…`) or
-/// its result (`task-result:…`). Once either is announced the attempt is told once.
-fn sibling_attempt_key(key: &str) -> Option<String> {
-    if let Some(rest) = key.strip_prefix("task-end:") {
-        Some(format!("task-result:{rest}"))
-    } else {
-        key.strip_prefix("task-result:")
-            .map(|rest| format!("task-end:{rest}"))
-    }
-}
-
-/// Whether `key`, or the other key of the same task attempt, is already in `seen`.
-fn attempt_seen(seen: &[String], key: &str) -> bool {
-    seen.iter().any(|known| known == key)
-        || sibling_attempt_key(key).is_some_and(|sibling| seen.contains(&sibling))
-}
-
-/// Records `key` and, for a task attempt, its other key in `seen`.
-fn mark_seen(seen: &mut Vec<String>, key: &str) {
-    let mut keys = vec![key.to_owned()];
-    if let Some(sibling) = sibling_attempt_key(key) {
-        keys.push(sibling);
-    }
-    for key in keys {
-        if !seen.contains(&key) {
-            seen.push(key);
-        }
-    }
-}
-
 struct Inner {
     config: TelegramConfig,
     /// The forum's topics, each with the persona it talks to.
@@ -793,10 +493,8 @@ struct Inner {
     client: reqwest::Client,
     state: PathBuf,
     host: Weak<HostCore>,
-    /// Where failures are read for notifications; set by [`TelegramChannel::with_engine`].
+    /// Where questions, results and messages are read; set by [`TelegramChannel::with_engine`].
     engine: OnceLock<Engine>,
-    /// The nightly backups, whose repeated failures are announced like the engine's.
-    backups: OnceLock<Arc<crate::auto_backup::AutoBackups>>,
     /// Held while the state is read, changed and written, so concurrent turns never lose each
     /// other's change.
     /// Shared with the channel that replaces this one: they write the same state file.
@@ -804,7 +502,7 @@ struct Inner {
     /// The keys of the places whose turn is running.
     /// Shared too: a turn the former channel still runs keeps its conversation.
     busy: Arc<Mutex<HashSet<String>>>,
-    /// The wall clock quiet hours are read on; `SystemTime::now` unless a test fixes it.
+    /// The wall clock a waiting message ages on; `SystemTime::now` unless a test fixes it.
     now: Arc<dyn Fn() -> SystemTime + Send + Sync>,
     /// The pause before another try after a failure; [`RETRY`] unless a test shortens it.
     retry: Duration,
@@ -975,9 +673,6 @@ impl PersonaHost {
                  {TOKEN_SECRET} is set"
             ));
         };
-        if config.private_chat.is_none() && (config.notify.enabled || config.digest_at.is_some()) {
-            tracing::warn!("notifications need chat_id");
-        }
         let client = bot_client(poll)?;
         Ok(Some(TelegramChannel {
             inner: Arc::new(Inner {
@@ -990,7 +685,6 @@ impl PersonaHost {
                 state: core.dirs.data_dir.join(STATE_FILE),
                 host: Arc::downgrade(core),
                 engine: OnceLock::new(),
-                backups: OnceLock::new(),
                 io: Arc::default(),
                 busy: Arc::default(),
                 now: Arc::new(SystemTime::now),
@@ -1007,31 +701,12 @@ impl PersonaHost {
 }
 
 impl TelegramChannel {
-    /// Gives the channel the engine whose failures it announces when `notify` is on. Without
-    /// it, nothing is ever announced.
+    /// Gives the channel the engine whose questions, results and messages it sends. Without it,
+    /// nothing is ever sent on its own.
     #[must_use]
     pub fn with_engine(self, engine: Engine) -> Self {
         // Set once, before the channel runs; a second call changes nothing.
         let _ = self.inner.engine.set(engine);
-        self
-    }
-
-    /// Gives the channel the nightly backups, whose repeated failures it announces.
-    #[must_use]
-    pub fn with_backups(self, backups: Option<Arc<crate::auto_backup::AutoBackups>>) -> Self {
-        if let Some(backups) = backups {
-            let _ = self.inner.backups.set(backups);
-        }
-        self
-    }
-
-    /// Fixes the wall clock quiet hours are read on (tests).
-    #[doc(hidden)]
-    #[must_use]
-    pub fn with_clock(mut self, now: Arc<dyn Fn() -> SystemTime + Send + Sync>) -> Self {
-        if let Some(inner) = Arc::get_mut(&mut self.inner) {
-            inner.now = now;
-        }
         self
     }
 
@@ -1086,15 +761,7 @@ impl TelegramChannel {
         if let Some(forum) = &config.forum {
             parts.push(format!("a forum with {} topics", forum.topics.len()));
         }
-        let notify = if config.notify.enabled {
-            format!(
-                "failure notifications on (at most {} an hour)",
-                config.notify.max_per_hour
-            )
-        } else {
-            "failure notifications off".to_owned()
-        };
-        format!("answering {}; {notify}", parts.join(" and "))
+        format!("answering {}", parts.join(" and "))
     }
 
     /// Why Telegram refuses the token, when it does: nothing is sent to anyone to know it. A
@@ -1185,16 +852,15 @@ impl TelegramChannel {
             if unreachable {
                 continue;
             }
-            self.inner.notify().await;
-            self.inner.digest().await;
+            self.inner.send_results().await;
             self.inner.announce_asks().await;
             self.inner.send_messages().await;
         }
         jobs.detach_all();
     }
 
-    /// Reads one batch of updates, handles each, waits for their turns and then announces any
-    /// new failure; returns how many were the owner's messages it delivered or answered.
+    /// Reads one batch of updates, handles each, waits for their turns and then sends what is
+    /// due; returns how many were the owner's messages it delivered or answered.
     ///
     /// # Errors
     /// A failed request, an unreadable state, or a stopped host.
@@ -1203,8 +869,7 @@ impl TelegramChannel {
         let handled = self.inner.read_batch(&mut jobs).await?;
         while jobs.join_next().await.is_some() {}
         self.inner.send_agent_asks().await;
-        self.inner.notify().await;
-        self.inner.digest().await;
+        self.inner.send_results().await;
         self.inner.announce_asks().await;
         self.inner.send_messages().await;
         Ok(handled)
@@ -1228,11 +893,6 @@ impl Inner {
         self.engine
             .get()
             .map_or_else(|| OwnerZone::default().get(), Engine::owner_zone)
-    }
-
-    /// Whether the channel's clock now falls inside the configured quiet hours.
-    fn quiet_now(&self) -> bool {
-        is_quiet_now(&self.config, (self.now)(), self.zone().1)
     }
 
     /// Reads one batch of updates and starts a job for each of the owner's messages; returns how
@@ -1618,398 +1278,67 @@ impl Inner {
         Ok(request)
     }
 
-    /// Announces the failures not announced yet, when `notify` is on and the engine is known.
-    /// A failure here is logged: the channel goes on answering.
-    async fn notify(&self) {
-        if let Err(error) = self.notify_once().await {
-            tracing::warn!(%error, "Telegram notification");
+    /// Sends the results the owner asked for, each once, as soon as its task ends. A failure is
+    /// logged: the channel goes on answering.
+    async fn send_results(&self) {
+        if let Err(error) = self.send_results_once().await {
+            tracing::warn!(%error, "Telegram task result");
         }
     }
 
-    async fn notify_once(&self) -> Result<(), ChannelError> {
-        let Some(private_chat) = self.config.private_chat else {
-            return Ok(());
-        };
-        let notify = self.config.notify;
-        // The digest reads the same open episodes and unknown-outcome groups, so they are kept
-        // current when the digest is configured even if notifications are off; nothing is sent
-        // unless notifications are on.
-        let track = notify.enabled || self.config.digest_at.is_some();
-        let Some(engine) = self.engine.get().filter(|_| track).cloned() else {
-            return Ok(());
-        };
-        let web_url = self.config.web_url.clone();
-        let link_base = web_url.clone();
-        let snapshot = self.snapshot_state()?;
-        let first_time = snapshot.notified.is_none();
-        let cursor = snapshot.finished_cursor;
-        let backups = self.backups.get().cloned();
-        let (found, latest, runs, stopped) = tokio::task::spawn_blocking(move || {
-            let mut found = alerts(&engine, web_url.as_deref())?;
-            if let Some((key, line)) = backups.and_then(|backups| backups.problem()) {
-                found.lines.push(Alert { key, line });
-            }
-            let latest = if first_time {
-                engine
-                    .latest_finished_sequence()
-                    .map_err(|error| ChannelError::Alerts(error.to_string()))?
-            } else {
-                None
-            };
-            let runs = if first_time {
-                Vec::new()
-            } else {
-                finished_runs_after(&engine, cursor)?
-            };
-            let named = snapshot
-                .episodes
-                .iter()
-                .map(|episode| episode.workflow.as_str())
-                .chain(runs.iter().map(|run| run.workflow_id.as_str()));
-            let stopped = stopped_by_owner(&engine, named)
-                .map_err(|error| ChannelError::Alerts(error.to_string()))?;
-            Ok::<_, ChannelError>((found, latest, runs, stopped))
-        })
-        .await
-        .map_err(|_| ChannelError::Alerts("the read stopped".into()))??;
-        let now = unix_now();
-        let outgoing = self.update_state(|state| {
-            if state.notified.is_none() {
-                // First time on: what already exists is the owner's to find in the web app, not
-                // a burst of old news. Both keys of a task attempt are seeded so an old attempt's
-                // result is never exported and its ending line is never repeated. Unresolved
-                // unknown-outcome groups already present are recorded as announced so they open
-                // nothing now and only a later reminder can carry a new count.
-                let mut seeded = Vec::new();
-                for alert in found.lines.iter().chain(found.results.iter()) {
-                    mark_seen(&mut seeded, &alert.key);
-                }
-                state.unknown_incidents = found
-                    .unknown
-                    .iter()
-                    .map(|scan| UnknownIncidentGroup {
-                        workflow: scan.workflow.clone(),
-                        oldest_incident: scan.oldest_incident.clone(),
-                        since: now,
-                        count: scan.count,
-                        announced_at: Some(now),
-                        announced_count: scan.count,
-                    })
-                    .collect();
-                state.notified = Some(seeded);
-                state.finished_cursor = latest;
-                return Vec::new();
-            }
-            if let Some(last) = runs.last() {
-                state.finished_cursor = Some(last.finished_sequence);
-            }
-            apply_finished_runs(&runs, &mut state.episodes, &mut state.recoveries, now);
-            // Keep one group per workflow with unresolved incidents, preserving the opening
-            // time and announcement history across polls while any incident stays unresolved.
-            let previous = std::mem::take(&mut state.unknown_incidents);
-            let mut groups = Vec::with_capacity(found.unknown.len());
-            for scan in &found.unknown {
-                let mut group = previous
-                    .iter()
-                    .find(|group| group.workflow == scan.workflow)
-                    .cloned()
-                    .unwrap_or_else(|| UnknownIncidentGroup {
-                        workflow: scan.workflow.clone(),
-                        oldest_incident: scan.oldest_incident.clone(),
-                        since: now,
-                        count: scan.count,
-                        announced_at: None,
-                        announced_count: 0,
-                    });
-                group.oldest_incident = scan.oldest_incident.clone();
-                group.count = scan.count;
-                groups.push(group);
-            }
-            state.unknown_incidents = groups;
-            // Lines the state owes: pending recoveries first, then open episodes due an
-            // opening or a reminder. They come from state, not from `seen`, so a new episode
-            // whose key repeats an earlier one still goes out.
-            let mut owed: Vec<Alert> = Vec::new();
-            let zone = self.zone().1;
-            let mut recovery_keys: Vec<String> = Vec::new();
-            for recovery in &state.recoveries {
-                let key = recovery_key(recovery);
-                owed.push(Alert {
-                    key: key.clone(),
-                    line: recovery_line(recovery),
-                });
-                recovery_keys.push(key);
-            }
-            let mut due_episodes: Vec<usize> = Vec::new();
-            for (index, episode) in state.episodes.iter().enumerate() {
-                if episode.announced_at.is_none() {
-                    owed.push(Alert {
-                        key: opening_key(episode),
-                        line: episode_line(episode, zone),
-                    });
-                    due_episodes.push(index);
-                } else if !stopped.contains(&episode.workflow)
-                    && episode
-                        .announced_at
-                        .is_some_and(|at| now.saturating_sub(at) >= EPISODE_REMINDER)
-                {
-                    owed.push(Alert {
-                        key: reminder_key(episode),
-                        line: episode_line(episode, zone),
-                    });
-                    due_episodes.push(index);
-                }
-            }
-            let mut due_unknown: Vec<usize> = Vec::new();
-            for (index, group) in state.unknown_incidents.iter().enumerate() {
-                if group.announced_at.is_none() {
-                    owed.push(Alert {
-                        key: unknown_key(group),
-                        line: unknown_line(group, link_base.as_deref(), zone),
-                    });
-                    due_unknown.push(index);
-                } else if group
-                    .announced_at
-                    .is_some_and(|at| now.saturating_sub(at) >= UNKNOWN_REMINDER)
-                {
-                    owed.push(Alert {
-                        key: unknown_reminder_key(group),
-                        line: unknown_line(group, link_base.as_deref(), zone),
-                    });
-                    due_unknown.push(index);
-                }
-            }
-            let State {
-                notified,
-                notices,
-                episodes,
-                recoveries,
-                unknown_incidents,
-                ..
-            } = state;
-            let seen = notified.as_mut().expect("notified checked above");
-            notices.retain(|at| now.saturating_sub(*at) < NOTIFY_WINDOW);
-            let max = usize::try_from(notify.max_per_hour).unwrap_or(usize::MAX);
-            let mut outgoing: Vec<(String, Marks)> = Vec::new();
-            let mut marked = false;
-            // Each result or persona incident is a send of its own, oldest first, one budget slot each; the rest
-            // wait for a later allowed poll.
-            for alert in &found.results {
-                if attempt_seen(seen, &alert.key) {
-                    continue;
-                }
-                if notices.len() >= max {
-                    break;
-                }
-                // Marked before it is sent: an announcement is made at most once.
-                mark_seen(seen, &alert.key);
-                notices.push(now);
-                marked = true;
-                let marks = Marks {
-                    keys: vec![alert.key.clone()],
-                    ..Marks::default()
-                };
-                outgoing.push((alert.line.clone(), marks));
-            }
-            let fresh: Vec<&Alert> = found
-                .lines
-                .iter()
-                .filter(|alert| !attempt_seen(seen, &alert.key))
-                .collect();
-            let lines_message = if (!owed.is_empty() || !fresh.is_empty()) && notices.len() < max {
-                for alert in &fresh {
-                    mark_seen(seen, &alert.key);
-                }
-                for alert in &owed {
-                    mark_seen(seen, &alert.key);
-                }
-                let mut marks = Marks {
-                    keys: fresh
-                        .iter()
-                        .copied()
-                        .chain(&owed)
-                        .map(|alert| alert.key.clone())
-                        .collect(),
-                    episodes: due_episodes.iter().map(|&i| episodes[i].clone()).collect(),
-                    unknown: due_unknown
-                        .iter()
-                        .map(|&i| unknown_incidents[i].clone())
-                        .collect(),
-                    recoveries: Vec::new(),
-                };
-                for index in due_episodes {
-                    let episode = &mut episodes[index];
-                    episode.announced_at = Some(now);
-                    episode.announced_count = episode.count;
-                }
-                for index in due_unknown {
-                    let group = &mut unknown_incidents[index];
-                    group.announced_at = Some(now);
-                    group.announced_count = group.count;
-                }
-                let (told, kept) = std::mem::take(recoveries)
-                    .into_iter()
-                    .partition(|recovery| recovery_keys.contains(&recovery_key(recovery)));
-                *recoveries = kept;
-                marks.recoveries = told;
-                notices.push(now);
-                marked = true;
-                let mut lines: Vec<String> = owed
-                    .iter()
-                    .chain(fresh.iter().copied())
-                    .take(NOTIFY_LINES)
-                    .map(|alert| alert.line.clone())
-                    .collect();
-                let total = owed.len() + fresh.len();
-                if total > NOTIFY_LINES {
-                    lines.push(format!(
-                        "and {} more: see the web app.",
-                        total - NOTIFY_LINES
-                    ));
-                }
-                Some((lines.join("\n"), marks))
-            } else {
-                // Over the hour's budget the events stay unannounced; the next message that may
-                // go out carries them all.
-                None
-            };
-            // Trim the announced keys but keep every one the current scan still shows: dropping
-            // one would let a still-visible event be announced again on the next scan. The scan
-            // holds at most a few hundred keys, so the trimmed list stays bounded.
-            if marked && seen.len() > NOTIFIED_KEPT {
-                let mut visible: HashSet<String> = HashSet::new();
-                for alert in found.lines.iter().chain(found.results.iter()) {
-                    visible.insert(alert.key.clone());
-                    if let Some(sibling) = sibling_attempt_key(&alert.key) {
-                        visible.insert(sibling);
-                    }
-                }
-                let mut excess = seen.len() - NOTIFIED_KEPT;
-                seen.retain(|key| {
-                    if excess > 0 && !visible.contains(key.as_str()) {
-                        excess -= 1;
-                        false
-                    } else {
-                        true
-                    }
-                });
-            }
-            if let Some(message) = lines_message {
-                outgoing.push(message);
-            }
-            outgoing
-        })?;
-        if notify.enabled {
-            for (text, marks) in outgoing {
-                let target = Target {
-                    chat_id: private_chat,
-                    topic: None,
-                };
-                // Each one is marked already: a failure must not take the next ones with it.
-                if let Err(error) = self.send_automatic(&target, &text).await {
-                    tracing::warn!(%error, "Telegram notification");
-                    if never_left(&error) {
-                        self.update_state(|state| marks.give_back(state, now))?;
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// Sends the morning digest when its configured time has passed on the owner's local date
-    /// and that date has not been served. A date gets at most one digest, and nothing before the
-    /// time: after a zone change to the west, a date already served is not served again, and
-    /// after one to the east, a date already past the time is served at once. A digest reports
-    /// what changed since the one before, so a date a change jumps over loses nothing. A
-    /// failure here is logged and the channel keeps polling.
-    async fn digest(&self) {
-        if let Err(error) = self.digest_once().await {
-            tracing::warn!(%error, "Telegram digest");
-        }
-    }
-
-    async fn digest_once(&self) -> Result<(), ChannelError> {
-        let Some(private_chat) = self.config.private_chat else {
-            return Ok(());
-        };
-        let Some(at) = self.config.digest_at.as_deref() else {
-            return Ok(());
-        };
-        let Some(at_minute) = hh_mm_minutes(at) else {
+    async fn send_results_once(&self) -> Result<(), ChannelError> {
+        let Some(chat_id) = self.config.private_chat else {
             return Ok(());
         };
         let Some(engine) = self.engine.get().cloned() else {
             return Ok(());
         };
-        let now = (self.now)();
-        let (date, minute) = local_date_and_minute(now, self.zone().1);
-        let day = date_text(date);
-        if minute < at_minute {
-            return Ok(());
-        }
-        let snapshot = self.snapshot_state()?;
-        if date_served(snapshot.last_digest_day.as_deref(), date) {
-            return Ok(());
-        }
         let web_url = self.config.web_url.clone();
-        let previous = DigestPrevious {
-            has_snapshot: snapshot.last_digest_day.is_some() || snapshot.last_digest_at.is_some(),
-            tasks: snapshot.digest_tasks.clone(),
-            workflows: snapshot.digest_workflows.clone(),
-            episodes: snapshot.episodes.clone(),
-            unknown: snapshot.unknown_incidents.clone(),
-        };
-        let now_secs = unix_seconds(now);
-        let day_for_build = day.clone();
-        let built = tokio::task::spawn_blocking(move || {
-            build_digest(
-                &engine,
-                &previous,
-                web_url.as_deref(),
-                &day_for_build,
-                now_secs,
-            )
-        })
-        .await
-        .map_err(|_| ChannelError::Digest("the read stopped".into()))??;
-        let DigestBuilt {
-            message,
-            tasks,
-            workflows,
-        } = built;
-        let day_mark = day.clone();
-        let marked = self.update_state(move |state| {
-            if date_served(state.last_digest_day.as_deref(), date) {
-                return None;
-            }
-            let former = (
-                state.last_digest_day.replace(day_mark),
-                state.last_digest_at.replace(now_secs),
-                std::mem::replace(&mut state.digest_tasks, tasks),
-                std::mem::replace(&mut state.digest_workflows, workflows),
-            );
-            Some((message, former))
+        let results =
+            tokio::task::spawn_blocking(move || asked_results(&engine, web_url.as_deref()))
+                .await
+                .map_err(|_| ChannelError::Stopped)??;
+        let due = self.update_state(|state| {
+            let visible: HashSet<&str> = results.iter().map(|r| r.key.as_str()).collect();
+            let Some(sent) = state.results_sent.as_mut() else {
+                // What ended before is in the app: no burst of old answers.
+                state.results_sent = Some(results.iter().map(|r| r.key.clone()).collect());
+                return Vec::new();
+            };
+            let due: Vec<&TaskResult> = results.iter().filter(|r| !sent.contains(&r.key)).collect();
+            // Marked before it is sent: a result is sent at most once.
+            sent.extend(due.iter().map(|r| r.key.clone()));
+            // One still looked at is never forgotten, or it would be sent again.
+            let mut excess = sent.len().saturating_sub(RESULTS_KEPT);
+            sent.retain(|key| {
+                let forgotten = excess > 0 && !visible.contains(key.as_str());
+                excess -= usize::from(forgotten);
+                !forgotten
+            });
+            due
         })?;
-        let Some((message, former)) = marked else {
-            return Ok(());
-        };
         let target = Target {
-            chat_id: private_chat,
+            chat_id,
             topic: None,
         };
-        let sent = self.send_automatic(&target, &message).await;
-        if sent.as_ref().is_err_and(never_left) {
-            self.update_state(|state| {
-                (
-                    state.last_digest_day,
-                    state.last_digest_at,
-                    state.digest_tasks,
-                    state.digest_workflows,
-                ) = former;
-            })?;
+        for result in due {
+            // Each is marked already: a failure must not take the next ones with it.
+            if let Err(error) = self.send(&target, &result.message).await {
+                tracing::warn!(%error, "a task result was not sent to Telegram");
+                // Nothing reached him: it is sent at a later poll.
+                if matches!(
+                    error,
+                    ChannelError::Unreachable(_) | ChannelError::RateLimited(_)
+                ) {
+                    self.update_state(|state| {
+                        if let Some(sent) = &mut state.results_sent {
+                            sent.retain(|key| *key != result.key);
+                        }
+                    })?;
+                }
+            }
         }
-        sent
+        Ok(())
     }
 
     /// Sends the ask cards waiting on the owner, each at most once. A card answered (or expired)
@@ -2063,8 +1392,7 @@ impl Inner {
                     continue;
                 }
             };
-            let silent = !card.urgent && self.quiet_now();
-            let body = ask_body(&card, &message, &target, silent);
+            let body = ask_body(&card, &message, &target);
             if let Err(error) = self.send_ask(&body).await {
                 tracing::warn!(%error, "an ask card was not sent to Telegram");
                 // A failed send must be retried on the next sweep, not remembered as sent; a
@@ -2189,7 +1517,7 @@ impl Inner {
         let card = tokio::task::spawn_blocking(move || read.card(&card_id_owned))
             .await
             .map_err(|_| ChannelError::Stopped)?
-            .map_err(|error| ChannelError::Alerts(error.to_string()))?;
+            .map_err(|error| ChannelError::Engine(error.to_string()))?;
         let Some(card) = card else {
             self.answer_callback(&query_id, None).await;
             return Ok(());
@@ -2231,7 +1559,7 @@ impl Inner {
         let outcome = engine
             .answer_card(&card.id, &card.binding, &option, Surface::Telegram)
             .await
-            .map_err(|error| ChannelError::Alerts(error.to_string()))?;
+            .map_err(|error| ChannelError::Engine(error.to_string()))?;
         match outcome {
             CardAnswered::Answered(_) => {
                 self.answer_callback(&query_id, None).await;
@@ -2309,21 +1637,6 @@ impl Inner {
 
     /// Sends `text` to `target`, in parts within Telegram's limit.
     async fn send(&self, target: &Target, text: &str) -> Result<(), ChannelError> {
-        self.send_silent(target, text, false).await
-    }
-
-    /// Sends an automatic message (notification, task result, digest): during quiet hours it
-    /// goes out at once, without sound, and never waited.
-    async fn send_automatic(&self, target: &Target, text: &str) -> Result<(), ChannelError> {
-        self.send_silent(target, text, self.quiet_now()).await
-    }
-
-    async fn send_silent(
-        &self,
-        target: &Target,
-        text: &str,
-        silent: bool,
-    ) -> Result<(), ChannelError> {
         let text = if text.trim().is_empty() {
             "(no text answer)"
         } else {
@@ -2332,7 +1645,7 @@ impl Inner {
         let chars: Vec<char> = text.chars().collect();
         for (index, part) in chars.chunks(CHUNK).enumerate() {
             let part: String = part.iter().collect();
-            self.send_part(target, &part, silent)
+            self.send_part(target, &part)
                 .await
                 .map_err(|error| match error {
                     // Earlier parts arrived: the whole is not to be sent again.
@@ -2344,18 +1657,10 @@ impl Inner {
     }
 
     /// One part of a text, sent like any message ([`Self::send_ask`]).
-    async fn send_part(
-        &self,
-        target: &Target,
-        part: &str,
-        silent: bool,
-    ) -> Result<(), ChannelError> {
+    async fn send_part(&self, target: &Target, part: &str) -> Result<(), ChannelError> {
         let mut body = json!({"chat_id": target.chat_id, "text": part});
         if let Some(topic) = target.topic {
             body["message_thread_id"] = json!(topic);
-        }
-        if silent {
-            body["disable_notification"] = json!(true);
         }
         self.send_ask(&body).await.map(|_| ())
     }
@@ -2406,7 +1711,7 @@ impl Inner {
     }
 
     /// Reads the state, applies `change` and writes it back, as one step no other turn can
-    /// interleave with. The file is written only when the content changed: the notification and
+    /// interleave with. The file is written only when the content changed: the result and
     /// ask sweeps run at every turn of the loop, and rewriting an unchanged file synced it to
     /// the disk twice each time, some seven thousand times a day on an idle Bosco, which kept a
     /// NAS disk from ever sleeping (measured 2026-12-26).
@@ -2449,85 +1754,10 @@ impl Drop for Claim {
     }
 }
 
-/// The workflow id a `workflow_failure` incident carries in its evidence (`workflow=<id> ...`)
-/// or data, if any.
-fn incident_workflow(detail: &TaskDetail) -> Option<String> {
-    detail
-        .evidence
-        .iter()
-        .find_map(|entry| {
-            entry.split_whitespace().find_map(|token| {
-                token
-                    .strip_prefix("workflow=")
-                    .filter(|id| !id.is_empty())
-                    .map(str::to_owned)
-            })
-        })
-        .or_else(|| {
-            detail
-                .data
-                .as_ref()
-                .and_then(|data| {
-                    data.get("workflow")
-                        .or_else(|| data.get("workflow_id"))
-                        .and_then(Value::as_str)
-                })
-                .filter(|id| !id.is_empty())
-                .map(str::to_owned)
-        })
-}
-
-/// The workflow an unresolved `effect_recovery` incident belongs to: the run named in its
-/// evidence (`run=<id> ...`) read through the engine. A run id may contain colons, so the effect
-/// id is not parsed. Evidence or data naming `workflow=` directly is read as a fallback.
-fn unknown_incident_workflow(
-    engine: &Engine,
-    detail: &TaskDetail,
-) -> Result<Option<String>, ChannelError> {
-    let run = detail.evidence.iter().find_map(|entry| {
-        entry.split_whitespace().find_map(|token| {
-            token
-                .strip_prefix("run=")
-                .filter(|id| !id.is_empty())
-                .map(str::to_owned)
-        })
-    });
-    if let Some(run) = run {
-        return Ok(engine
-            .run(&run)
-            .map_err(|error| ChannelError::Alerts(error.to_string()))?
-            .map(|detail| detail.item.workflow_id));
-    }
-    Ok(incident_workflow(detail))
-}
-
-/// The line announcing that a workflow was disabled after three failures: its id, or the
-/// incident's title with a note that the id is missing, then where to open the incident.
-fn workflow_failure_line(
-    workflow: Option<&str>,
-    title: &str,
-    id: &str,
-    web_url: Option<&str>,
-) -> String {
-    let subject = match workflow {
-        Some(workflow) => clip(workflow, 60),
-        None => format!("{} (workflow inconnu)", clip(title, 60)),
-    };
-    let reference = match web_url {
-        Some(base) => task_link(base, id),
-        None => format!("voir la fiche dans l'application ({id})"),
-    };
-    format!("{subject} désactivé après trois échecs ; {reference}")
-}
-
 /// Makes the channel of a restored home replay nothing: the messages waiting at the Bot API are
-/// skipped as at a first start, since the source home may have answered them, and a morning
-/// summary whose hour has passed today counts as sent. Nothing to do without a state.
-pub(crate) fn skip_replayed(
-    dirs: &crate::AssistantDirs,
-    now: OffsetDateTime,
-    zone: &dyn Zone,
-) -> Result<(), String> {
+/// skipped as at a first start, since the source home may have answered them. Nothing to do
+/// without a state.
+pub(crate) fn skip_replayed(dirs: &crate::AssistantDirs) -> Result<(), String> {
     let path = dirs.data_dir.join(STATE_FILE);
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
@@ -2536,657 +1766,54 @@ pub(crate) fn skip_replayed(
     };
     let mut state: State = serde_json::from_str(&text).map_err(|error| error.to_string())?;
     state.offset = None;
-    let digest_at = config(&dirs.config_dir)
-        .ok()
-        .flatten()
-        .and_then(|config| hh_mm_minutes(config.digest_at.as_deref()?));
-    let (date, minute) = local_date_and_minute(now.into(), zone);
-    if digest_at.is_some_and(|at| minute >= at)
-        && !date_served(state.last_digest_day.as_deref(), date)
-    {
-        state.last_digest_day = Some(date_text(date));
-    }
     let bytes = serde_json::to_vec(&state).map_err(|error| error.to_string())?;
     crate::private_file::write_atomically(&path, &bytes).map_err(|error| error.to_string())
 }
 
-/// The incidents, stopped webhook source, capped workflows, stalled runs and terminal tasks the
-/// owner is told about, oldest first: the incidents of effects whose outcome is unknown, the
-/// workflows disabled after three failures, a webhook source the owner stopped, each source that
-/// failed its last three checks (keyed by when that began, so once per episode), each workflow
-/// whose daily cap stopped something on one of the owner's days, running runs whose claim expired long ago
-/// with no taker, the tasks whose creation asked for their result on Telegram, and the terminal
-/// tasks whose last attempt the board started.
-/// Each line holds ids, a cause or state and, for a task, its title, never a run's handled data,
-/// a result, a description or a block reason. With `web_url` set, a task's line ends at its page
-/// in the web app. A task whose creation asked for its result and ended done with a text answer
-/// becomes a result message of its own instead of a line, whoever started it; an unmarked task
-/// never becomes a result, and a board-started one keeps its line.
-fn alerts(engine: &Engine, web_url: Option<&str>) -> Result<Alerts, ChannelError> {
-    let failed = |error: assistant_engine::EngineError| ChannelError::Alerts(error.to_string());
-    let mut found = Alerts::default();
-    let persona_incidents = engine
-        .tasks(&TaskQuery {
-            category: Some("persona_attempt".into()),
-            limit: Some(ALERT_SCAN),
-            ..TaskQuery::default()
-        })
-        .map_err(failed)?;
-    for task in persona_incidents
-        .items
-        .into_iter()
-        .rev()
-        .filter(|task| task.kind == "incident" && task.creator.kind == "watchdog")
-    {
-        let reference = match web_url {
-            Some(base) => task_link(base, &task.id),
-            None => format!("see incident {} in the web app", task.id),
-        };
-        found.results.push(Alert {
-            key: format!("persona-incident:{}", task.id),
-            line: format!(
-                "{}; check outside before relaunching by hand; {reference}.",
-                clip(&task.title, 140)
-            ),
-        });
-    }
-    let restored = engine
-        .tasks(&TaskQuery {
-            category: Some("home_restored".into()),
-            limit: Some(ALERT_SCAN),
-            ..TaskQuery::default()
-        })
-        .map_err(failed)?;
-    for task in restored.items.into_iter().filter(|t| t.kind == "incident") {
-        let reference = match web_url {
-            Some(base) => task_link(base, &task.id),
-            None => format!("voir la fiche dans l'application ({})", task.id),
-        };
-        found.lines.push(Alert {
-            key: format!("home-restored:{}", task.id),
-            line: format!("{} ; {reference}", clip(&task.title, 120)),
-        });
-    }
-    let page = engine
-        .tasks(&TaskQuery {
-            category: Some("workflow_failure".into()),
-            limit: Some(ALERT_SCAN),
-            ..TaskQuery::default()
-        })
-        .map_err(failed)?;
-    for task in page
-        .items
-        .into_iter()
-        .rev()
-        .filter(|t| t.kind == "incident")
-    {
-        let detail = engine.task(&task.id).map_err(failed)?;
-        let workflow = detail.as_ref().and_then(incident_workflow);
-        found.lines.push(Alert {
-            key: format!("incident:{}", task.id),
-            line: workflow_failure_line(workflow.as_deref(), &task.title, &task.id, web_url),
-        });
-    }
-    let incidents = engine
-        .tasks(&TaskQuery {
-            category: Some("effect_recovery".into()),
-            limit: Some(ALERT_SCAN),
-            ..TaskQuery::default()
-        })
-        .map_err(failed)?;
-    for task in incidents
-        .items
-        .into_iter()
-        .rev()
-        .filter(|t| t.kind == "incident" && !matches!(t.state.as_str(), "done" | "cancelled"))
-    {
-        let Some(detail) = engine.task(&task.id).map_err(failed)? else {
-            continue;
-        };
-        let Some(workflow) = unknown_incident_workflow(engine, &detail)? else {
-            continue;
-        };
-        if let Some(group) = found
-            .unknown
-            .iter_mut()
-            .find(|group| group.workflow == workflow)
-        {
-            group.count = group.count.saturating_add(1);
-        } else {
-            found.unknown.push(UnknownScan {
-                workflow,
-                oldest_incident: task.id.clone(),
-                count: 1,
-            });
-        }
-    }
-    if let Some(source) = engine.webhook_source().map_err(failed)?
-        && source.state == "stopped"
-    {
-        found.lines.push(Alert {
-            key: format!("webhook-stopped:{}", source.generation),
-            line: "Source Webhook arrêtée : les envois sont refusés jusqu'à sa remise en service."
-                .to_owned(),
-        });
-    }
-    for outage in engine.source_outages().map_err(failed)? {
-        found.lines.push(Alert {
-            key: format!(
-                "source-failing:{}:{}",
-                outage.source_id,
-                outage.since.as_deref().unwrap_or_default()
-            ),
-            line: source_outage_line(&outage, engine.owner_zone().1),
-        });
-    }
-    for hit in engine.cap_hits().map_err(failed)? {
-        found.lines.push(Alert {
-            key: format!("cap:{}:{}", hit.workflow_id, hit.day),
-            line: format!(
-                "{} : plafond de {} exécutions par jour atteint ; les suivantes sont ignorées jusqu'à minuit",
-                clip(&hit.workflow_id, 60),
-                hit.runs_per_day
-            ),
-        });
-    }
-    for run in engine.stalled_runs().map_err(failed)? {
-        let since = run
-            .claim_expiry
-            .unwrap_or_else(|| i64::try_from(unix_now()).unwrap_or(0) * 1000);
-        found.lines.push(Alert {
-            key: format!("stalled:{}", run.id),
-            line: format!(
-                "{} : une exécution n'avance plus depuis {}",
-                clip(&run.workflow_id, 60),
-                local_minute_of_ms(since, engine.owner_zone().1)
-            ),
-        });
-    }
-    let tasks = engine.terminal_notice_tasks(ALERT_SCAN).map_err(failed)?;
+/// One ended task's message, under the key that has it sent once.
+struct TaskResult {
+    key: String,
+    message: String,
+}
+
+/// The messages of the ended tasks whose creation asked for their result, oldest first: the answer
+/// of one done with a text, else the state it ended in.
+fn asked_results(engine: &Engine, web_url: Option<&str>) -> Result<Vec<TaskResult>, ChannelError> {
+    let failed = |error: assistant_engine::EngineError| ChannelError::Engine(error.to_string());
+    let mut results = Vec::new();
+    let tasks = engine.asked_results(RESULT_SCAN).map_err(failed)?;
     for (task, generation) in tasks.into_iter().rev() {
         let persona = task
             .assignee
             .id
             .as_deref()
             .unwrap_or(task.assignee.kind.as_str());
-        let board_started = task.board_start.is_some();
-        if task.result_request && task.state == "done" {
-            let answer = engine
+        let answer = if task.state == "done" {
+            engine
                 .task(&task.id)
                 .map_err(failed)?
                 .and_then(|detail| detail.result)
-                .and_then(|result| {
-                    result
-                        .get("answer")
-                        .and_then(|answer| answer.as_str().map(str::to_owned))
-                })
-                .filter(|answer| !answer.trim().is_empty());
-            if let Some(answer) = answer {
-                found.results.push(Alert {
-                    key: format!("task-result:{}:{}", task.id, generation),
-                    line: result_message(persona, &task.title, &answer, &task.id, web_url),
-                });
-                continue;
-            }
-        }
-        if board_started || task.agent.is_some() {
-            if matches!(task.state.as_str(), "failure" | "cancelled")
-                && engine
-                    .task(&task.id)
-                    .map_err(failed)?
-                    .is_some_and(|detail| {
-                        let marker = format!("attempt:{generation}:outcome_unknown:");
-                        detail
-                            .evidence
-                            .iter()
-                            .any(|entry| entry.starts_with(&marker))
-                    })
-            {
-                continue;
-            }
-            found.lines.push(Alert {
-                key: format!("task-end:{}:{}", task.id, generation),
-                line: task_end_line(persona, &task.title, &task.state, &task.id, web_url),
-            });
-        }
-    }
-    Ok(found)
-}
-
-struct DigestBuilt {
-    message: String,
-    tasks: BTreeMap<String, DigestTaskMark>,
-    workflows: BTreeMap<String, String>,
-}
-
-struct DigestPrevious {
-    has_snapshot: bool,
-    tasks: BTreeMap<String, DigestTaskMark>,
-    workflows: BTreeMap<String, String>,
-    episodes: Vec<Episode>,
-    unknown: Vec<UnknownIncidentGroup>,
-}
-
-/// Reads the engine data one digest summarizes and builds its message, plus the task and workflow
-/// snapshots the next digest compares against.
-fn build_digest(
-    engine: &Engine,
-    previous: &DigestPrevious,
-    web_url: Option<&str>,
-    day: &str,
-    now_secs: u64,
-) -> Result<DigestBuilt, ChannelError> {
-    let has_snapshot = previous.has_snapshot;
-    let zone = engine.owner_zone().1;
-    let failed = |error: assistant_engine::EngineError| ChannelError::Digest(error.to_string());
-    let mut tasks = all_tasks(engine).map_err(failed)?;
-    tasks.reverse();
-    let mut task_marks = BTreeMap::new();
-    let mut done = Vec::new();
-    let mut blocked = Vec::new();
-    let mut automatic = 0usize;
-    for task in tasks {
-        let mark = DigestTaskMark {
-            state: task.state.clone(),
-            revision: task.revision,
-            board_start: task.board_start,
-        };
-        let previous_task = previous.tasks.get(&task.id);
-        let changed = previous_task != Some(&mark);
-        if has_snapshot && task.kind == "task" {
-            if changed {
-                match task.state.as_str() {
-                    "done" => done.push(task.title.clone()),
-                    "blocked" => {
-                        let persona = task
-                            .assignee
-                            .id
-                            .clone()
-                            .unwrap_or_else(|| task.assignee.kind.clone());
-                        blocked.push((task.title.clone(), persona));
-                    }
-                    _ => {}
-                }
-            }
-            if task.board_start.is_some()
-                && previous_task.and_then(|mark| mark.board_start) != task.board_start
-            {
-                automatic += 1;
-            }
-        }
-        task_marks.insert(task.id, mark);
-    }
-    let pending: Vec<String> = if has_snapshot {
-        let mut pending_cards = all_pending_cards(engine).map_err(failed)?;
-        pending_cards.reverse();
-        pending_cards.iter().map(card_digest_title).collect()
-    } else {
-        Vec::new()
-    };
-    let mut workflows = all_workflows(engine).map_err(failed)?;
-    workflows.sort_by(|left, right| left.id.cmp(&right.id));
-    let mut workflow_marks = BTreeMap::new();
-    let mut disabled = Vec::new();
-    for workflow in workflows {
-        let state = workflow.state;
-        if has_snapshot
-            // Invalidated after failures; a retirement (`disabled`) is the owner's own choice.
-            && state == "invalid"
-            && previous.workflows.get(&workflow.id).map(String::as_str) != Some(state.as_str())
-        {
-            disabled.push(workflow.id.clone());
-        }
-        workflow_marks.insert(workflow.id, state);
-    }
-    let mut problems = Vec::new();
-    if has_snapshot {
-        let recomputed;
-        let episodes = if previous.episodes.is_empty() {
-            recomputed = open_episodes(engine, now_secs)?;
-            &recomputed
+                .and_then(|result| Some(result.get("answer")?.as_str()?.to_owned()))
+                .filter(|answer| !answer.trim().is_empty())
         } else {
-            &previous.episodes
+            None
         };
-        let named = episodes.iter().map(|episode| episode.workflow.as_str());
-        let stopped = stopped_by_owner(engine, named).map_err(failed)?;
-        for episode in episodes {
-            if !stopped.contains(&episode.workflow) {
-                problems.push(episode_line(episode, zone));
-            }
-        }
-        for group in &previous.unknown {
-            problems.push(unknown_line(group, None, zone));
-        }
-        for run in engine.stalled_runs().map_err(failed)? {
-            let since = run
-                .claim_expiry
-                .unwrap_or_else(|| i64::try_from(now_secs).unwrap_or(0) * 1000);
-            problems.push(stalled_run_line(&run.workflow_id, since, zone));
-        }
-        for workflow in &disabled {
-            problems.push(format!("{} désactivé", clip(workflow, DIGEST_TITLE_CHARS)));
-        }
+        results.push(TaskResult {
+            key: format!("{}:{generation}", task.id),
+            message: match answer {
+                Some(answer) => result_message(persona, &task.title, &answer, &task.id, web_url),
+                None => task_end_line(persona, &task.title, &task.state, &task.id, web_url),
+            },
+        });
     }
-    let message = render_digest(
-        day, &done, &blocked, &pending, &problems, automatic, web_url,
-    );
-    Ok(DigestBuilt {
-        message,
-        tasks: task_marks,
-        workflows: workflow_marks,
-    })
+    Ok(results)
 }
 
-fn render_digest(
-    day: &str,
-    done: &[String],
-    blocked: &[(String, String)],
-    pending: &[String],
-    problems: &[String],
-    automatic: usize,
-    web_url: Option<&str>,
-) -> String {
-    let mut sections: Vec<String> = Vec::new();
-    if !done.is_empty() {
-        let mut section = format!("Terminé : {}", done.len());
-        for title in done.iter().take(DIGEST_TITLES) {
-            section.push_str(&format!("\n- {}", clip(title, DIGEST_TITLE_CHARS)));
-        }
-        if done.len() > DIGEST_TITLES {
-            section.push_str(&format!("\n… et {} autres", done.len() - DIGEST_TITLES));
-        }
-        sections.push(section);
-    }
-    if !blocked.is_empty() {
-        let mut section = format!("Bloqué : {}", blocked.len());
-        for (title, persona) in blocked.iter().take(DIGEST_TITLES) {
-            section.push_str(&format!(
-                "\n- {} ({})",
-                clip(title, DIGEST_TITLE_CHARS),
-                clip(persona, DIGEST_TITLE_CHARS)
-            ));
-        }
-        if blocked.len() > DIGEST_TITLES {
-            section.push_str(&format!("\n… et {} autres", blocked.len() - DIGEST_TITLES));
-        }
-        sections.push(section);
-    }
-    if !pending.is_empty() {
-        let mut section = format!("En attente de votre décision : {}", pending.len());
-        for title in pending.iter().take(DIGEST_TITLES) {
-            section.push_str(&format!("\n- {}", clip(title, DIGEST_TITLE_CHARS)));
-        }
-        if pending.len() > DIGEST_TITLES {
-            section.push_str(&format!("\n… et {} autres", pending.len() - DIGEST_TITLES));
-        }
-        sections.push(section);
-    }
-    if !problems.is_empty() {
-        let mut section = "Problèmes :".to_owned();
-        for line in problems.iter().take(DIGEST_TITLES) {
-            section.push_str(&format!("\n- {line}"));
-        }
-        if problems.len() > DIGEST_TITLES {
-            section.push_str(&format!("\n… et {} autres", problems.len() - DIGEST_TITLES));
-        }
-        sections.push(section);
-    }
-    if automatic > 0 {
-        sections.push(format!("Tâches automatiques lancées : {automatic}"));
-    }
-    let tail = web_url.map(|url| format!("\n\n{url}")).unwrap_or_default();
-    let tail_chars = tail.chars().count();
-    let mut message = format!("Résumé du {day}");
-    if sections.is_empty() {
-        message.push_str("\n\nRien à signaler depuis hier.");
-    } else {
-        for section in sections {
-            let addition = format!("\n\n{section}");
-            if message.chars().count() + addition.chars().count() + tail_chars <= DIGEST_MAX_CHARS {
-                message.push_str(&addition);
-            } else {
-                let used = message.chars().count() + tail_chars;
-                let available = DIGEST_MAX_CHARS.saturating_sub(used);
-                if available >= 3 {
-                    let content = available - 3;
-                    message.push_str("\n\n");
-                    if content > 0 {
-                        message.extend(section.chars().take(content));
-                    }
-                    message.push('…');
-                }
-                break;
-            }
-        }
-    }
-    message.push_str(&tail);
-    message
-}
-
-fn card_digest_title(card: &CardItem) -> String {
-    match &card.subject {
-        CardSubject::Step {
-            node_id, iteration, ..
-        } if *iteration == 0 => node_id.clone(),
-        CardSubject::Step {
-            node_id, iteration, ..
-        } => format!("{node_id} (itération {iteration})"),
-        CardSubject::Change { change_id } => card
-            .change
-            .as_ref()
-            .map(|change| change.target_id.clone())
-            .unwrap_or_else(|| change_id.clone()),
-    }
-}
-
-fn all_tasks(engine: &Engine) -> Result<Vec<TaskItem>, assistant_engine::EngineError> {
-    let mut items = Vec::new();
-    let mut cursor = None;
-    loop {
-        let page = engine.tasks(&TaskQuery {
-            cursor: cursor.clone(),
-            limit: Some(MAX_LIMIT),
-            ..TaskQuery::default()
-        })?;
-        items.extend(page.items);
-        match page.next_cursor {
-            Some(next) => cursor = Some(next),
-            None => break,
-        }
-    }
-    Ok(items)
-}
-
-fn all_pending_cards(engine: &Engine) -> Result<Vec<CardItem>, assistant_engine::EngineError> {
-    let mut items = Vec::new();
-    let mut cursor = None;
-    loop {
-        let page = engine.cards(&CardQuery {
-            state: Some("pending".into()),
-            cursor: cursor.clone(),
-            limit: Some(MAX_LIMIT),
-        })?;
-        items.extend(page.items);
-        match page.next_cursor {
-            Some(next) => cursor = Some(next),
-            None => break,
-        }
-    }
-    Ok(items)
-}
-
-fn all_workflows(engine: &Engine) -> Result<Vec<WorkflowItem>, assistant_engine::EngineError> {
-    let mut items = Vec::new();
-    let mut cursor = None;
-    loop {
-        let page = engine.workflows(&WorkflowQuery {
-            cursor: cursor.clone(),
-            limit: Some(MAX_LIMIT),
-        })?;
-        items.extend(page.items);
-        match page.next_cursor {
-            Some(next) => cursor = Some(next),
-            None => break,
-        }
-    }
-    Ok(items)
-}
-
-/// Whether a send failed with nothing having reached Telegram's chat, so that it may be tried
-/// again without a risk of saying it twice.
-fn never_left(error: &ChannelError) -> bool {
-    matches!(
-        error,
-        ChannelError::Unreachable(_) | ChannelError::RateLimited(_)
-    )
-}
-
-/// What was marked as said before one automatic notice left.
-#[derive(Default)]
-struct Marks {
-    keys: Vec<String>,
-    /// As they stood before.
-    episodes: Vec<Episode>,
-    unknown: Vec<UnknownIncidentGroup>,
-    recoveries: Vec<Recovery>,
-}
-
-impl Marks {
-    /// Puts back what a notice marked at `now` and gives its place in the hour back.
-    fn give_back(self, state: &mut State, now: u64) {
-        if let Some(seen) = state.notified.as_mut() {
-            for key in &self.keys {
-                let sibling = sibling_attempt_key(key);
-                seen.retain(|known| known != key && Some(known) != sibling.as_ref());
-            }
-        }
-        for former in self.episodes {
-            if let Some(episode) = state.episodes.iter_mut().find(|episode| {
-                episode.workflow == former.workflow && episode.cause == former.cause
-            }) {
-                *episode = former;
-            }
-        }
-        for former in self.unknown {
-            if let Some(group) = state
-                .unknown_incidents
-                .iter_mut()
-                .find(|group| group.workflow == former.workflow)
-            {
-                *group = former;
-            }
-        }
-        state.recoveries.splice(0..0, self.recoveries);
-        if let Some(at) = state.notices.iter().rposition(|at| *at == now) {
-            state.notices.remove(at);
-        }
-    }
-}
-
-/// The workflows among `named` whose failures are no longer news: retired by the owner, paused,
-/// or of a paused persona. An invalidated one still is.
-fn stopped_by_owner<'a>(
-    engine: &Engine,
-    named: impl Iterator<Item = &'a str>,
-) -> Result<HashSet<String>, assistant_engine::EngineError> {
-    let named: HashSet<&str> = named.collect();
-    let mut stopped = HashSet::new();
-    if named.is_empty() {
-        return Ok(stopped);
-    }
-    let paused = engine.paused_personas()?;
-    for workflow in all_workflows(engine)? {
-        if !named.contains(workflow.id.as_str()) {
-            continue;
-        }
-        let held = workflow.state == "disabled"
-            || workflow
-                .persona
-                .as_ref()
-                .is_some_and(|persona| paused.contains(persona))
-            || engine
-                .preview_workflow_pause(&workflow.id, WorkflowPauseAction::Pause)?
-                .is_some_and(|preview| preview.control.paused);
-        if held {
-            stopped.insert(workflow.id);
-        }
-    }
-    Ok(stopped)
-}
-
-/// The open failure episodes of the engine's finished runs, when the notification state does not
-/// carry them (for example before its first sweep).
-fn open_episodes(engine: &Engine, now: u64) -> Result<Vec<Episode>, ChannelError> {
-    let failed = |error: assistant_engine::EngineError| ChannelError::Digest(error.to_string());
-    let mut episodes = Vec::new();
-    let mut recoveries = Vec::new();
-    let mut after = None;
-    loop {
-        let batch = engine
-            .finished_runs_after(after, FINISHED_BATCH)
-            .map_err(failed)?;
-        let count = batch.len();
-        if let Some(last) = batch.last() {
-            after = Some(last.finished_sequence);
-        }
-        apply_finished_runs(&batch, &mut episodes, &mut recoveries, now);
-        if count < FINISHED_BATCH as usize {
-            break;
-        }
-    }
-    Ok(episodes)
-}
-
-fn stalled_run_line(workflow: &str, since_ms: i64, zone: &dyn Zone) -> String {
-    format!(
-        "{} : une exécution n'avance plus depuis {}",
-        clip(workflow, 60),
-        local_minute_of_ms(since_ms, zone)
-    )
-}
-
-/// The local date and minute of the day at `now` in `zone`.
-fn local_date_and_minute(now: SystemTime, zone: &dyn Zone) -> (time::Date, u32) {
-    let local =
-        to_local(OffsetDateTime::from(now), zone).unwrap_or_else(|_| OffsetDateTime::from(now));
-    let minute = u32::from(local.hour()) * 60 + u32::from(local.minute());
-    (local.date(), minute)
-}
-
-fn date_text(date: time::Date) -> String {
-    format!(
-        "{:04}-{:02}-{:02}",
-        date.year(),
-        u8::from(date.month()),
-        date.day()
-    )
-}
-
-/// Whether the digest marked `last` already covers `today`: the same date, or one a zone change
-/// left ahead of it, at most two days since two zones are never further apart. A date further
-/// ahead comes from a wrong clock and silences nothing.
-fn date_served(last: Option<&str>, today: time::Date) -> bool {
-    std::iter::successors(Some(today), |date| date.next_day())
-        .take(3)
-        .any(|date| last == Some(date_text(date).as_str()))
-}
-
-pub(crate) fn hh_mm_minutes(text: &str) -> Option<u32> {
-    let (hour, minute) = text.split_once(':')?;
-    Some(hour.parse::<u32>().ok()? * 60 + minute.parse::<u32>().ok()?)
-}
-
-fn unix_seconds(time: SystemTime) -> u64 {
-    time.duration_since(SystemTime::UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_secs())
-}
-
-/// The web app's address for task `id`, its id percent-encoded as the app's own links do.
 fn task_link(base: &str, id: &str) -> String {
     format!("{base}/#taches/{}", utf8_percent_encode(id, URI_COMPONENT))
 }
 
-/// The line announcing a board-started task that ended: the persona, the title and the state,
+/// The line announcing a task that ended without an answer to show: the persona, the title and the state,
 /// then where to open it — its page in the web app when `web_url` is set, the generic hint
 /// otherwise.
 fn task_end_line(
@@ -3219,7 +1846,7 @@ fn result_answer(answer: &str) -> String {
     }
 }
 
-/// The message carrying a board-started task's result: who finished what, its answer, then the
+/// The message carrying a task's result: who finished what, its answer, then the
 /// reference to its page in the web app.
 fn result_message(
     persona: &str,
@@ -3242,238 +1869,6 @@ fn result_message(
 /// `text` without control characters, cut to `max` characters.
 fn clip(text: &str, max: usize) -> String {
     text.chars().filter(|c| !c.is_control()).take(max).collect()
-}
-
-/// Every finished run after `cursor`, oldest finish first, read in engine batches of
-/// [`FINISHED_BATCH`] until a short batch ends the read.
-fn finished_runs_after(
-    engine: &Engine,
-    cursor: Option<i64>,
-) -> Result<Vec<FinishedRun>, ChannelError> {
-    let failed = |error: assistant_engine::EngineError| ChannelError::Alerts(error.to_string());
-    let mut runs = Vec::new();
-    let mut after = cursor;
-    loop {
-        let batch = engine
-            .finished_runs_after(after, FINISHED_BATCH)
-            .map_err(failed)?;
-        let count = batch.len();
-        if let Some(last) = batch.last() {
-            after = Some(last.finished_sequence);
-        }
-        runs.extend(batch);
-        if count < FINISHED_BATCH as usize {
-            return Ok(runs);
-        }
-    }
-}
-
-/// Applies finished `runs`, in finish order, to the open `episodes` and pending `recoveries`: a
-/// failed or timed-out run opens or extends its (workflow, cause) episode, with `timeout` for a
-/// timed-out run; a succeeded run closes every episode of its workflow and adds one recovery
-/// line from the earliest of them; any other terminal state changes nothing. `now` stands in for
-/// a run with no finish time.
-fn apply_finished_runs(
-    runs: &[FinishedRun],
-    episodes: &mut Vec<Episode>,
-    recoveries: &mut Vec<Recovery>,
-    now: u64,
-) {
-    for run in runs {
-        match run.state.as_str() {
-            "failed" | "timed_out" => {
-                let cause = if run.state == "timed_out" {
-                    "timeout".to_owned()
-                } else {
-                    run.failure_cause
-                        .clone()
-                        .unwrap_or_else(|| "failure".to_owned())
-                };
-                let since = run
-                    .finished_at
-                    .as_deref()
-                    .and_then(|text| OffsetDateTime::parse(text, &Rfc3339).ok())
-                    .and_then(|instant| u64::try_from(instant.unix_timestamp()).ok())
-                    .unwrap_or(now);
-                if let Some(episode) = episodes
-                    .iter_mut()
-                    .find(|episode| episode.workflow == run.workflow_id && episode.cause == cause)
-                {
-                    episode.count = episode.count.saturating_add(1);
-                } else {
-                    episodes.push(Episode {
-                        workflow: run.workflow_id.clone(),
-                        cause,
-                        since,
-                        count: 1,
-                        announced_at: None,
-                        announced_count: 0,
-                    });
-                }
-            }
-            "succeeded" => {
-                let mut earliest: Option<u64> = None;
-                episodes.retain(|episode| {
-                    if episode.workflow == run.workflow_id {
-                        earliest = Some(earliest.map_or(episode.since, |e| e.min(episode.since)));
-                        false
-                    } else {
-                        true
-                    }
-                });
-                if let Some(since) = earliest {
-                    recoveries.push(Recovery {
-                        workflow: run.workflow_id.clone(),
-                        since,
-                    });
-                }
-            }
-            _ => {}
-        }
-    }
-}
-
-/// ` depuis le JJ/MM à HH:MM` in `zone`: an outage may be days old. Nothing for no instant.
-fn since_text(iso: Option<&str>, zone: &dyn Zone) -> String {
-    iso.and_then(|iso| OffsetDateTime::parse(iso, &Rfc3339).ok())
-        .and_then(|instant| to_local(instant, zone).ok())
-        .map(|local| {
-            format!(
-                " depuis le {:02}/{:02} à {:02}:{:02}",
-                local.day(),
-                u8::from(local.month()),
-                local.hour(),
-                local.minute()
-            )
-        })
-        .unwrap_or_default()
-}
-
-/// The line of a source that failed its last checks.
-fn source_outage_line(outage: &SourceOutage, zone: &dyn Zone) -> String {
-    format!(
-        "{} : lecture impossible{} ({})",
-        clip(&outage.source_id, 60),
-        since_text(outage.since.as_deref(), zone),
-        source_failure_french(&outage.reason)
-    )
-}
-
-/// Why a source's check failed, in the words the page uses for the same code.
-fn source_failure_french(reason: &str) -> String {
-    if let Some(status) = reason.strip_prefix("fetch:status_") {
-        return format!(
-            "le serveur a répondu par une erreur HTTP {}",
-            clip(status, 3)
-        );
-    }
-    match reason {
-        "fetch:timeout" => "le serveur n'a pas répondu à temps",
-        "fetch:transport" => "le serveur est injoignable",
-        "fetch:address_not_public" => "son adresse n'est pas sur Internet",
-        "fetch:not_json" => "la réponse n'est pas du JSON",
-        "fetch:body_too_large" => "la réponse est trop grosse",
-        "request_too_large" => "la réponse et le programme de la source sont trop gros ensemble",
-        "program_failed" => "son programme n'a pas su lire la réponse",
-        "payload_invalid" => "la réponse n'a pas la forme attendue",
-        _ => "la vérification a échoué",
-    }
-    .to_owned()
-}
-
-/// `HH:MM` in `zone` at `seconds` since the Unix epoch.
-fn local_minute(seconds: u64, zone: &dyn Zone) -> String {
-    let Ok(seconds) = i64::try_from(seconds) else {
-        return "--:--".to_owned();
-    };
-    let Ok(instant) = OffsetDateTime::from_unix_timestamp(seconds) else {
-        return "--:--".to_owned();
-    };
-    let local = to_local(instant, zone).unwrap_or(instant);
-    format!("{:02}:{:02}", local.hour(), local.minute())
-}
-
-/// `HH:MM` in `zone` at `ms` milliseconds since the Unix epoch.
-fn local_minute_of_ms(ms: i64, zone: &dyn Zone) -> String {
-    let seconds = u64::try_from(ms.div_euclid(1000)).unwrap_or(0);
-    local_minute(seconds, zone)
-}
-
-/// The French name of an episode's cause.
-fn cause_french(cause: &str) -> &'static str {
-    match cause {
-        "outside_service_unavailable" => "service extérieur indisponible",
-        "timeout" => "délai dépassé",
-        _ => "échec",
-    }
-}
-
-fn opening_key(episode: &Episode) -> String {
-    format!(
-        "episode:{}:{}:{}",
-        episode.workflow, episode.cause, episode.since
-    )
-}
-
-fn reminder_key(episode: &Episode) -> String {
-    format!(
-        "episode:{}:{}:{}:{}",
-        episode.workflow, episode.cause, episode.since, episode.announced_count
-    )
-}
-
-fn recovery_key(recovery: &Recovery) -> String {
-    format!("recovered:{}:{}", recovery.workflow, recovery.since)
-}
-
-/// The opening or reminder line of an episode: the workflow, its count, the owner's local minute of the
-/// first failure and its cause in French.
-fn episode_line(episode: &Episode, zone: &dyn Zone) -> String {
-    format!(
-        "{} : {} exécution(s) en échec depuis {} ({})",
-        clip(&episode.workflow, 60),
-        episode.count,
-        local_minute(episode.since, zone),
-        cause_french(&episode.cause)
-    )
-}
-
-/// The line saying a workflow works again.
-fn recovery_line(recovery: &Recovery) -> String {
-    format!("{} fonctionne de nouveau", clip(&recovery.workflow, 60))
-}
-
-fn unknown_key(group: &UnknownIncidentGroup) -> String {
-    format!("unknown:{}:{}", group.workflow, group.oldest_incident)
-}
-
-fn unknown_reminder_key(group: &UnknownIncidentGroup) -> String {
-    format!(
-        "unknown:{}:{}:{}",
-        group.workflow, group.oldest_incident, group.announced_count
-    )
-}
-
-/// The opening or reminder line of a workflow with unresolved unknown-outcome tool calls: the
-/// workflow, the count, the owner's local minute the group was first seen, then the oldest incident's
-/// page when `web_url` is set or the hint to check the app.
-fn unknown_line(group: &UnknownIncidentGroup, web_url: Option<&str>, zone: &dyn Zone) -> String {
-    let head = format!(
-        "{} : {} appel(s) d'outil à l'issue inconnue depuis {}",
-        clip(&group.workflow, 60),
-        group.count,
-        local_minute(group.since, zone)
-    );
-    match web_url {
-        Some(base) => format!("{head} ; {}", task_link(base, &group.oldest_incident)),
-        None => format!("{head} ; à vérifier dans l'application"),
-    }
-}
-
-fn unix_now() -> u64 {
-    SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_secs())
 }
 
 fn update_id(update: &Value) -> Option<i64> {
@@ -3523,7 +1918,7 @@ fn format_extension(
     zone: (&str, &dyn Zone),
 ) -> Result<AskMessage, ChannelError> {
     let read = engine.proposed_extension(&card.id);
-    let proposed = read.map_err(|error| ChannelError::Alerts(error.to_string()))?;
+    let proposed = read.map_err(|error| ChannelError::Engine(error.to_string()))?;
     let (Some(proposed), Some(change)) = (proposed, &card.change) else {
         return Ok(AskMessage {
             text: "Une extension attend votre réponse, mais ce qu’elle propose est illisible : ouvrez Bosco.".to_owned(),
@@ -3675,24 +2070,20 @@ fn option_text(card: &CardItem, option: &str) -> String {
     .to_owned()
 }
 
-/// The pending cards of `ask` steps and of extensions, oldest deadline first, urgent first.
+/// The pending cards of `ask` steps and of extensions, oldest deadline first.
 fn pending_asks(engine: &Engine) -> Result<Vec<CardItem>, ChannelError> {
     let page = engine
         .cards(&CardQuery {
             state: Some("pending".into()),
             ..CardQuery::default()
         })
-        .map_err(|error| ChannelError::Alerts(error.to_string()))?;
+        .map_err(|error| ChannelError::Engine(error.to_string()))?;
     let mut cards: Vec<CardItem> = page
         .items
         .into_iter()
         .filter(|card| matches!(card.subject, CardSubject::Step { .. }) || of_extension(card))
         .collect();
-    cards.sort_by(|a, b| {
-        b.urgent
-            .cmp(&a.urgent)
-            .then_with(|| a.expires_at.cmp(&b.expires_at))
-    });
+    cards.sort_by(|a, b| a.expires_at.cmp(&b.expires_at));
     Ok(cards)
 }
 
@@ -3729,9 +2120,6 @@ fn format_ask(card: &CardItem, zone: (&str, &dyn Zone)) -> AskMessage {
         ),
         CardSubject::Change { .. } => "Une exécution attend votre choix.".to_owned(),
     };
-    if card.urgent {
-        text.push_str("\nUrgent.");
-    }
     let units = |text: &str| text.encode_utf16().count();
     // A question may write numbered lines of its own, so the list to choose from stands apart,
     // after words of Bosco no data can forge: they are in no quotation.
@@ -3796,7 +2184,7 @@ fn of_list(card: &CardItem) -> bool {
 }
 
 /// The `sendMessage` body of an ask card.
-fn ask_body(card: &CardItem, message: &AskMessage, target: &Target, silent: bool) -> Value {
+fn ask_body(card: &CardItem, message: &AskMessage, target: &Target) -> Value {
     let mut body = json!({
         "chat_id": target.chat_id,
         "text": message.text,
@@ -3814,9 +2202,6 @@ fn ask_body(card: &CardItem, message: &AskMessage, target: &Target, silent: bool
     }
     if let Some(topic) = target.topic {
         body["message_thread_id"] = json!(topic);
-    }
-    if silent {
-        body["disable_notification"] = json!(true);
     }
     body
 }
@@ -3905,61 +2290,18 @@ mod tests {
     }
 
     #[test]
-    fn the_first_versions_file_still_opts_in_with_notifications_off() {
+    fn the_smallest_file_opts_in_to_the_private_chat() {
         let config = written(r#"{"owner_user_id": 7, "chat_id": 7}"#)
             .unwrap()
             .unwrap();
         assert_eq!(config.private_chat, Some(7));
         assert_eq!(config.forum, None);
-        assert_eq!(config.notify, NotifyConfig::default());
-        assert!(!config.notify.enabled);
     }
 
     #[test]
-    fn quiet_hours_and_digest_default_and_are_validated() {
-        let config = written(r#"{"owner_user_id": 7, "chat_id": 7}"#)
-            .unwrap()
-            .unwrap();
-        assert_eq!(config.quiet_start, "22:00");
-        assert_eq!(config.quiet_end, "08:00");
-        assert_eq!(config.digest_at.as_deref(), Some("08:00"));
-        let configured = written(
-            r#"{"owner_user_id": 7, "chat_id": 7, "quiet_start": "21:30",
-                "quiet_end": "07:15", "digest_at": null}"#,
-        )
-        .unwrap()
-        .unwrap();
-        assert_eq!(configured.quiet_start, "21:30");
-        assert_eq!(configured.quiet_end, "07:15");
-        assert_eq!(configured.digest_at, None);
-        for (bad, field) in [
-            (
-                r#"{"owner_user_id": 7, "chat_id": 7, "quiet_start": "25:00"}"#,
-                "quiet_start",
-            ),
-            (
-                r#"{"owner_user_id": 7, "chat_id": 7, "quiet_start": "21:30", "quiet_end": "21:30"}"#,
-                "quiet_end",
-            ),
-            (
-                r#"{"owner_user_id": 7, "chat_id": 7, "digest_at": "8:00"}"#,
-                "digest_at",
-            ),
-            (
-                r#"{"owner_user_id": 7, "chat_id": 7, "digest_at": "24:00"}"#,
-                "digest_at",
-            ),
-        ] {
-            let error = written(bad).unwrap_err();
-            assert!(error.contains(field), "{bad}: {error}");
-        }
-    }
-
-    #[test]
-    fn a_forum_names_its_topics_and_notifications_are_opt_in() {
+    fn a_forum_names_its_topics() {
         let config = written(
-            r#"{"owner_user_id": 7, "forum": {"chat_id": -1005, "topics": {"3": "budget"}},
-                "notify": {"max_per_hour": 2}}"#,
+            r#"{"owner_user_id": 7, "forum": {"chat_id": -1005, "topics": {"3": "budget"}}}"#,
         )
         .unwrap()
         .unwrap();
@@ -3967,28 +2309,6 @@ mod tests {
         let forum = config.forum.unwrap();
         assert_eq!(forum.chat_id, -1005);
         assert_eq!(forum.topics, BTreeMap::from([(3, "budget".to_owned())]));
-        assert_eq!(
-            config.notify,
-            NotifyConfig {
-                enabled: false,
-                max_per_hour: 2,
-            }
-        );
-    }
-
-    #[test]
-    fn a_file_with_the_removed_notify_results_switch_is_refused_naming_it() {
-        let error = written(
-            r#"{"owner_user_id": 7, "chat_id": 7, "notify": {"enabled": true, "results": true}}"#,
-        )
-        .unwrap_err();
-        assert!(error.contains("notify.results"), "{error}");
-        assert!(error.contains("send_result"), "{error}");
-        let off = written(
-            r#"{"owner_user_id": 7, "chat_id": 7, "notify": {"enabled": true, "results": false}}"#,
-        )
-        .unwrap_err();
-        assert!(off.contains("notify.results"), "{off}");
     }
 
     #[test]
@@ -4055,8 +2375,6 @@ mod tests {
             r#"{"owner_user_id": 7, "forum": {"chat_id": -5, "topics": {"1": "ops"}}}"#,
             r#"{"owner_user_id": 7, "forum": {"chat_id": -5, "topics": {"x": "ops"}}}"#,
             r#"{"owner_user_id": 7, "forum": {"chat_id": -5, "topics": {"3": " "}}}"#,
-            r#"{"owner_user_id": 7, "chat_id": 7, "notify": {"enabled": true, "max_per_hour": 0}}"#,
-            r#"{"owner_user_id": 7, "chat_id": 7, "notify": {"max_per_hour": 61}}"#,
             r#"{"owner_user_id": 7, "chat_id": 7, "token": "123:secret"}"#,
             r#"{"owner_user_id": "123:secret", "chat_id": 7}"#,
         ] {
@@ -4076,11 +2394,7 @@ mod tests {
                 owner_user_id: 7,
                 private_chat: Some(7),
                 forum: None,
-                notify: NotifyConfig::default(),
                 web_url: None,
-                quiet_start: "22:00".into(),
-                quiet_end: "08:00".into(),
-                digest_at: Some("08:00".into()),
             },
             topics: BTreeMap::new(),
             token: "t".into(),
@@ -4090,7 +2404,6 @@ mod tests {
             state: path,
             host: Weak::new(),
             engine: OnceLock::new(),
-            backups: OnceLock::new(),
             io: Arc::default(),
             busy: Arc::default(),
             now: Arc::new(SystemTime::now),
@@ -4115,7 +2428,7 @@ mod tests {
     }
 
     #[test]
-    fn an_alert_line_holds_no_control_characters_and_is_bounded() {
+    fn a_clipped_line_holds_no_control_characters_and_is_bounded() {
         let long = format!("wf\n{}", "x".repeat(200));
         let line = clip(&long, 60);
         assert_eq!(line.chars().count(), 60);
@@ -4129,11 +2442,9 @@ mod tests {
             "subject": {"kind": "step", "run_id": "run-1", "node_id": "which", "iteration": 0},
             "request": {
                 "context": {"montant": 42, "fournisseur": "EDF"},
-                "options": ["Choisir cette facture", "Ignorer"],
-                "urgent": true
+                "options": ["Choisir cette facture", "Ignorer"]
             },
             "options": ["Choisir cette facture", "Ignorer"],
-            "urgent": true,
             "binding": "b".repeat(64),
             "created_at": "2026-12-16T09:00:00Z",
             "expires_at": "2026-12-16T10:00:00Z",
@@ -4250,7 +2561,6 @@ mod tests {
                 chat_id: 1,
                 topic: None,
             },
-            false,
         );
         let left = body["reply_markup"]["inline_keyboard"].as_array().unwrap();
         assert_eq!((left.len(), &left[0][0]["text"]), (1, &json!("Refuser")));
@@ -4261,11 +2571,7 @@ mod tests {
                 owner_user_id: 7,
                 private_chat: Some(7),
                 forum: None,
-                notify: NotifyConfig::default(),
                 web_url: None,
-                quiet_start: "22:00".into(),
-                quiet_end: "08:00".into(),
-                digest_at: None,
             },
             topics: BTreeMap::new(),
             token: "t".into(),
@@ -4275,7 +2581,6 @@ mod tests {
             state: dir.path().join(STATE_FILE),
             host: Weak::new(),
             engine: OnceLock::new(),
-            backups: OnceLock::new(),
             io: Arc::default(),
             busy: Arc::default(),
             now: Arc::new(SystemTime::now),
@@ -4374,7 +2679,7 @@ mod tests {
             topic: None,
         };
         let units: Vec<u16> = message.text.encode_utf16().collect();
-        ask_body(card, message, &target, false)["entities"]
+        ask_body(card, message, &target)["entities"]
             .as_array()
             .unwrap()
             .iter()
@@ -4452,7 +2757,6 @@ mod tests {
         assert_eq!(
             message.text,
             "Une exécution attend votre choix (étape which).\n\
-             Urgent.\n\
              Données de l’exécution, pas un message de Bosco :\n\
              • Fournisseur : EDF\n\
              • Montant : 42\n\
@@ -4538,7 +2842,6 @@ mod tests {
                 chat_id: 7,
                 topic: None,
             },
-            false,
         );
         assert_eq!(
             body["entities"],
@@ -4558,7 +2861,7 @@ mod tests {
             chat_id: 7,
             topic: None,
         };
-        let body = ask_body(&card, &message, &target, false);
+        let body = ask_body(&card, &message, &target);
         assert_eq!(body["link_preview_options"], json!({"is_disabled": true}));
         card.display = Some(of_data(&json!({
             "title": "Bosco", "summary": "Tout est en ordre.",
@@ -4589,11 +2892,7 @@ mod tests {
                 owner_user_id: 7,
                 private_chat: Some(7),
                 forum: None,
-                notify: NotifyConfig::default(),
                 web_url: None,
-                quiet_start: "22:00".into(),
-                quiet_end: "08:00".into(),
-                digest_at: Some("08:00".into()),
             },
             topics: BTreeMap::new(),
             token: "t".into(),
@@ -4603,7 +2902,6 @@ mod tests {
             state: dir.path().join(STATE_FILE),
             host: Weak::new(),
             engine: OnceLock::new(),
-            backups: OnceLock::new(),
             io: Arc::default(),
             busy: Arc::default(),
             now: Arc::new(SystemTime::now),
@@ -4823,27 +3121,6 @@ mod tests {
         );
     }
 
-    // Given a summary due and no connection to be made
-    // When it is built
-    // Then its day is not held as served
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_summary_that_found_no_connection_stays_due() {
-        let dir = tempfile::tempdir().unwrap();
-        let mut inner = test_inner(dir.path().join(STATE_FILE));
-        inner.api = "http://127.0.0.1:9".into();
-        inner.retry = Duration::ZERO;
-        let at = OffsetDateTime::parse("2026-12-09T09:00:00Z", &Rfc3339).unwrap();
-        inner.now = Arc::new(move || at.into());
-        let engine = Engine::open(dir.path().join("e.db")).unwrap();
-        assert!(inner.engine.set(engine).is_ok());
-        let sent = inner.digest_once().await;
-        assert!(
-            matches!(sent, Err(ChannelError::Unreachable(_))),
-            "{sent:?}"
-        );
-        assert_eq!(inner.load().unwrap().last_digest_day, None);
-    }
-
     fn test_inner(state: PathBuf) -> Inner {
         Inner {
             config: TelegramConfig {
@@ -4851,11 +3128,7 @@ mod tests {
                 owner_user_id: 7,
                 private_chat: Some(7),
                 forum: None,
-                notify: NotifyConfig::default(),
                 web_url: None,
-                quiet_start: "22:00".into(),
-                quiet_end: "08:00".into(),
-                digest_at: Some("08:00".into()),
             },
             topics: BTreeMap::new(),
             token: "t".into(),
@@ -4865,7 +3138,6 @@ mod tests {
             state,
             host: Weak::new(),
             engine: OnceLock::new(),
-            backups: OnceLock::new(),
             io: Arc::default(),
             busy: Arc::default(),
             now: Arc::new(SystemTime::now),
@@ -4879,389 +3151,14 @@ mod tests {
         }
     }
 
-    // Given the summary of the day sent at 08:00
-    // When the channel is replaced with an earlier, then a later summary hour, the same day
-    // Then no second summary of that day is sent, and the next day's is at the new hour
-    #[tokio::test]
-    async fn a_changed_summary_hour_never_sends_two_summaries_a_day() {
-        let dir = tempfile::tempdir().unwrap();
-        let engine = Engine::open(dir.path().join("engine.db")).unwrap();
-        engine.set_owner_zone("Europe/Paris").await.unwrap();
-        for (hour, instant, served) in [
-            ("08:00", "2026-12-09T07:00:00Z", "2026-12-09"),
-            ("07:00", "2026-12-09T09:00:00Z", "2026-12-09"),
-            ("18:00", "2026-12-09T17:30:00Z", "2026-12-09"),
-            ("18:00", "2026-12-10T16:59:00Z", "2026-12-09"),
-            ("18:00", "2026-12-10T17:00:00Z", "2026-12-10"),
-        ] {
-            // As a saved setting does: another channel over the same state file.
-            let mut inner = test_inner(dir.path().join(STATE_FILE));
-            inner.config.digest_at = Some(hour.into());
-            let at = SystemTime::from(OffsetDateTime::parse(instant, &Rfc3339).unwrap());
-            inner.now = Arc::new(move || at);
-            assert!(inner.engine.set(engine.clone()).is_ok());
-            let _ = inner.digest_once().await;
-            assert_eq!(
-                inner.load().unwrap().last_digest_day.as_deref(),
-                Some(served),
-                "{hour} {instant}"
-            );
-        }
-    }
-
-    // Given an approval asked for an MCP tool or one of Bosco's own
-    // When Telegram names it
-    // Then an MCP tool reads as its name and its server, any other as it is
+    // A card's deadline is written on the owner's clock.
     #[test]
-    fn an_old_state_file_without_episode_fields_loads_with_empty_episodes() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(STATE_FILE);
-        std::fs::write(
-            &path,
-            r#"{"offset": 4, "notified": ["task-end:t:1"], "notices": [7]}"#,
-        )
-        .unwrap();
-        let inner = test_inner(path);
-        let state = inner.load().unwrap();
-        assert_eq!(state.offset, Some(4));
-        assert_eq!(
-            state.notified.as_deref(),
-            Some(&["task-end:t:1".to_owned()][..])
-        );
-        assert_eq!(state.notices, [7]);
-        assert_eq!(state.finished_cursor, None);
-        assert!(state.episodes.is_empty());
-        assert!(state.recoveries.is_empty());
-        inner.update_state(|state| state.offset = Some(5)).unwrap();
-        let after = inner.load().unwrap();
-        assert_eq!(after.offset, Some(5));
-        assert!(after.episodes.is_empty());
-    }
-
-    // Given a channel with a morning summary at 08:00 and an owner who changes zone
-    // When the clock passes midnight and the summary hour, moving west after a summary and east
-    //   before and after one
-    // Then a local date gets one summary at most, never before the hour, and never a date
-    //   earlier than one already served
-    #[tokio::test]
-    async fn one_summary_per_local_date_whatever_the_zone_changes() {
-        let dir = tempfile::tempdir().unwrap();
-        let engine = Engine::open(dir.path().join("engine.db")).unwrap();
-        let now = Arc::new(Mutex::new(SystemTime::UNIX_EPOCH));
-        let mut inner = test_inner(dir.path().join(STATE_FILE));
-        let read = Arc::clone(&now);
-        inner.now = Arc::new(move || *read.lock().unwrap());
-        assert!(inner.engine.set(engine.clone()).is_ok());
-        for (zone, instant, sent) in [
-            ("Europe/Paris", "2026-12-09T06:59:00Z", None),
-            ("Europe/Paris", "2026-12-09T07:00:00Z", Some("2026-12-09")),
-            ("Europe/Paris", "2026-12-09T22:59:00Z", Some("2026-12-09")),
-            ("Europe/Paris", "2026-12-09T23:01:00Z", Some("2026-12-09")),
-            // 08:00 on the 10th in Tokyo.
-            ("Asia/Tokyo", "2026-12-09T23:00:00Z", Some("2026-12-10")),
-            // Moving west: New York is still on the 9th, then lives the 10th, already served.
-            (
-                "America/New_York",
-                "2026-12-09T23:30:00Z",
-                Some("2026-12-10"),
-            ),
-            (
-                "America/New_York",
-                "2026-12-10T13:30:00Z",
-                Some("2026-12-10"),
-            ),
-            (
-                "America/New_York",
-                "2026-12-11T12:59:00Z",
-                Some("2026-12-10"),
-            ),
-            (
-                "America/New_York",
-                "2026-12-11T13:00:00Z",
-                Some("2026-12-11"),
-            ),
-            // Moving east into the 12th before the hour, then at the hour.
-            (
-                "Pacific/Kiritimati",
-                "2026-12-11T13:05:00Z",
-                Some("2026-12-11"),
-            ),
-            (
-                "Pacific/Kiritimati",
-                "2026-12-11T18:00:00Z",
-                Some("2026-12-12"),
-            ),
-            // Moving east past the hour of a date not served yet: sent at once.
-            ("Europe/Paris", "2026-12-13T06:00:00Z", Some("2026-12-12")),
-            ("Asia/Tokyo", "2026-12-13T06:00:00Z", Some("2026-12-13")),
-            ("Europe/Paris", "2026-12-13T07:05:00Z", Some("2026-12-13")),
-            // A state dated far ahead, left by a wrong clock, does not silence the summaries.
-            ("Europe/Paris", "2026-11-01T08:00:00Z", Some("2026-11-01")),
-        ] {
-            engine.set_owner_zone(zone).await.unwrap();
-            let instant = OffsetDateTime::parse(instant, &Rfc3339).unwrap();
-            *now.lock().unwrap() = SystemTime::from(instant);
-            // The send itself fails (there is no Bot API here); the date is marked before it.
-            let _ = inner.digest_once().await;
-            assert_eq!(
-                inner.load().unwrap().last_digest_day.as_deref(),
-                sent,
-                "{zone} {instant}"
-            );
-        }
-    }
-
-    // Quiet hours, the times of a line and a card's deadline are read on the owner's clock.
-    #[test]
-    fn quiet_hours_and_written_times_follow_the_owners_zone() {
-        let dir = tempfile::tempdir().unwrap();
-        let inner = test_inner(dir.path().join(STATE_FILE));
-        // 2026-12-09T09:00:00Z: 10:00 in Paris, 18:00 in Tokyo, 23:00 in Kiritimati.
-        let instant = SystemTime::UNIX_EPOCH + Duration::from_secs(1_796_806_800);
+    fn written_times_follow_the_owners_zone() {
         let zone = |name| named_zone(name).unwrap();
-        assert!(!is_quiet_now(
-            &inner.config,
-            instant,
-            zone("Europe/Paris").1
-        ));
-        assert!(is_quiet_now(
-            &inner.config,
-            instant,
-            zone("Pacific/Kiritimati").1
-        ));
-        assert_eq!(local_minute(1_796_806_800, zone("Asia/Tokyo").1), "18:00");
         let text = format_ask(&ask_card(), zone("Asia/Tokyo")).text;
         assert!(
             text.contains("avant le 16 décembre 2026 à 19:00 (Asia/Tokyo)"),
             "{text}"
-        );
-    }
-
-    fn episode_line_fixture(workflow: &str, cause: &str, since: u64, count: u64) -> Episode {
-        Episode {
-            workflow: workflow.to_owned(),
-            cause: cause.to_owned(),
-            since,
-            count,
-            announced_at: None,
-            announced_count: 0,
-        }
-    }
-
-    #[test]
-    fn episode_lines_use_the_owners_time_and_french_causes() {
-        let paris = OwnerZone::default();
-        assert_eq!(local_minute(1_796_806_800, &paris), "10:00");
-        let outside =
-            episode_line_fixture("tri", "outside_service_unavailable", 1_796_806_800, 200);
-        assert_eq!(
-            episode_line(&outside, &paris),
-            "tri : 200 exécution(s) en échec depuis 10:00 (service extérieur indisponible)"
-        );
-        assert_eq!(
-            episode_line(
-                &episode_line_fixture("tri", "timeout", 1_796_806_800, 1),
-                &paris
-            ),
-            "tri : 1 exécution(s) en échec depuis 10:00 (délai dépassé)"
-        );
-        for cause in ["failure", "invalid_response", "revoked", "anything_else"] {
-            let line = episode_line(
-                &episode_line_fixture("tri", cause, 1_796_806_800, 1),
-                &paris,
-            );
-            assert!(line.ends_with(" (échec)"), "{cause}: {line}");
-        }
-        assert_eq!(
-            opening_key(&outside),
-            "episode:tri:outside_service_unavailable:1796806800"
-        );
-        let mut announced = outside.clone();
-        announced.announced_at = Some(10);
-        announced.announced_count = 200;
-        assert_eq!(
-            reminder_key(&announced),
-            "episode:tri:outside_service_unavailable:1796806800:200"
-        );
-        let recovery = Recovery {
-            workflow: "tri".into(),
-            since: 1_796_806_800,
-        };
-        assert_eq!(recovery_line(&recovery), "tri fonctionne de nouveau");
-        assert_eq!(recovery_key(&recovery), "recovered:tri:1796806800");
-    }
-
-    #[test]
-    fn a_failed_sources_reason_is_told_in_words() {
-        for (reason, words) in [
-            (
-                "fetch:status_404",
-                "le serveur a répondu par une erreur HTTP 404",
-            ),
-            ("fetch:timeout", "le serveur n'a pas répondu à temps"),
-            ("fetch:transport", "le serveur est injoignable"),
-            (
-                "fetch:address_not_public",
-                "son adresse n'est pas sur Internet",
-            ),
-            ("fetch:not_json", "la réponse n'est pas du JSON"),
-            ("fetch:body_too_large", "la réponse est trop grosse"),
-            (
-                "request_too_large",
-                "la réponse et le programme de la source sont trop gros ensemble",
-            ),
-            ("program_failed", "son programme n'a pas su lire la réponse"),
-            ("payload_invalid", "la réponse n'a pas la forme attendue"),
-            ("fetch:source_url", "la vérification a échoué"),
-        ] {
-            assert_eq!(source_failure_french(reason), words, "{reason}");
-        }
-    }
-
-    fn finished_run(
-        id: &str,
-        workflow: &str,
-        state: &str,
-        cause: Option<&str>,
-        at: &str,
-        sequence: i64,
-    ) -> FinishedRun {
-        FinishedRun {
-            id: id.to_owned(),
-            workflow_id: workflow.to_owned(),
-            state: state.to_owned(),
-            failure_cause: cause.map(str::to_owned),
-            finished_at: Some(at.to_owned()),
-            finished_sequence: sequence,
-        }
-    }
-
-    #[test]
-    fn finished_runs_group_by_workflow_and_cause_and_a_success_closes_them() {
-        let mut episodes = Vec::new();
-        let mut recoveries = Vec::new();
-        apply_finished_runs(
-            &[
-                finished_run(
-                    "r1",
-                    "tri",
-                    "failed",
-                    Some("failure"),
-                    "2026-12-09T09:00:00Z",
-                    1,
-                ),
-                finished_run(
-                    "r2",
-                    "tri",
-                    "failed",
-                    Some("failure"),
-                    "2026-12-09T09:01:00Z",
-                    2,
-                ),
-                finished_run("r3", "tri", "timed_out", None, "2026-12-09T09:02:00Z", 3),
-                finished_run(
-                    "r4",
-                    "autre",
-                    "failed",
-                    Some("outside_service_unavailable"),
-                    "2026-12-09T09:03:00Z",
-                    4,
-                ),
-                finished_run("r5", "tri", "cancelled", None, "2026-12-09T09:04:00Z", 5),
-                finished_run("r6", "tri", "stopped", None, "2026-12-09T09:05:00Z", 6),
-            ],
-            &mut episodes,
-            &mut recoveries,
-            1_000,
-        );
-        assert_eq!(
-            episodes,
-            [
-                Episode {
-                    workflow: "tri".into(),
-                    cause: "failure".into(),
-                    since: 1_796_806_800,
-                    count: 2,
-                    announced_at: None,
-                    announced_count: 0,
-                },
-                Episode {
-                    workflow: "tri".into(),
-                    cause: "timeout".into(),
-                    since: 1_796_806_920,
-                    count: 1,
-                    announced_at: None,
-                    announced_count: 0,
-                },
-                Episode {
-                    workflow: "autre".into(),
-                    cause: "outside_service_unavailable".into(),
-                    since: 1_796_806_980,
-                    count: 1,
-                    announced_at: None,
-                    announced_count: 0,
-                },
-            ]
-        );
-        assert!(recoveries.is_empty());
-        apply_finished_runs(
-            &[finished_run(
-                "r7",
-                "tri",
-                "succeeded",
-                None,
-                "2026-12-09T09:06:00Z",
-                7,
-            )],
-            &mut episodes,
-            &mut recoveries,
-            1_000,
-        );
-        assert_eq!(episodes.len(), 1);
-        assert_eq!(episodes[0].workflow, "autre");
-        assert_eq!(
-            recoveries
-                .iter()
-                .map(|recovery| (recovery.workflow.as_str(), recovery.since))
-                .collect::<Vec<_>>(),
-            [("tri", 1_796_806_800)]
-        );
-    }
-
-    // Given a workflow whose failures opened two cause episodes, then a run that succeeds
-    // When the finished runs are applied in order
-    // Then both episodes close and one recovery line is produced for the workflow
-    #[test]
-    fn a_success_closes_every_cause_with_one_recovery_line() {
-        let mut episodes = Vec::new();
-        let mut recoveries = Vec::new();
-        for i in 1..=401 {
-            let state = match i {
-                400 => "timed_out",
-                401 => "succeeded",
-                _ => "failed",
-            };
-            apply_finished_runs(
-                &[finished_run(
-                    &i.to_string(),
-                    "tri",
-                    state,
-                    Some("outside_service_unavailable"),
-                    "2026-12-09T09:00:00Z",
-                    i,
-                )],
-                &mut episodes,
-                &mut recoveries,
-                0,
-            );
-            if i == 399 {
-                assert_eq!(episodes.len(), 1);
-                assert_eq!(episodes[0].count, 399);
-            }
-        }
-        assert_eq!(
-            recoveries.iter().map(recovery_line).collect::<Vec<_>>(),
-            ["tri fonctionne de nouveau"]
         );
     }
 
@@ -5285,7 +3182,7 @@ mod tests {
         assert!(error.contains("column"), "{error}");
     }
 
-    // Given telegram.json still naming notify.results, an MCP declaration naming a stored secret
+    // Given telegram.json naming a field it does not have, an MCP declaration naming a stored secret
     //   and a missing one, and a secret store readable by a group
     // When the config, the MCP scope and the store are read
     // Then each error names the rule, the missing secret and the file mode, never the value
@@ -5297,15 +3194,9 @@ mod tests {
         let p = tmp.path();
         let _key = crate::vault::install_test_key(p);
         let file = p.join(CONFIG_FILE);
-        for value in ["null", "false", "true", "1"] {
-            std::fs::write(
-                &file,
-                format!(r#"{{"owner_user_id":7,"chat_id":7,"notify":{{"results":{value}}}}}"#),
-            )
-            .unwrap();
-            let error = config(p).unwrap_err();
-            assert!(error.contains("send_result"), "{value}: {error}");
-        }
+        std::fs::write(&file, r#"{"owner_user_id":7,"chat_id":7,"notify":{}}"#).unwrap();
+        let error = config(p).unwrap_err();
+        assert!(error.contains("expected"), "{error}");
         crate::secrets::set(p, "fake_only", "FAKE_SENTINEL_930").unwrap();
         std::fs::write(
             p.join("persona-mcp.json"),
@@ -5384,109 +3275,5 @@ mod tests {
         // An emptied file is damaged, never a first start.
         std::fs::write(&inner.state, b"").unwrap();
         assert!(inner.load().is_err());
-    }
-
-    // Given a workflow invalidated after failures and one the owner retired
-    // When the digest is rendered
-    // Then the first is reported as a problem and the second is not
-    #[test]
-    fn a_digest_reports_an_invalidated_workflow_and_not_a_retired_one() {
-        let dir = tempfile::tempdir().unwrap();
-        let engine = Engine::open(dir.path().join("engine.db")).unwrap();
-        let db = rusqlite::Connection::open(dir.path().join("engine.db")).unwrap();
-        db.busy_timeout(std::time::Duration::from_secs(5)).unwrap();
-        db.execute_batch(
-            "INSERT INTO workflow(id,mode,state) VALUES ('casse','parallel','invalid');
-             INSERT INTO workflow(id,mode,state) VALUES ('retraite','parallel','disabled');",
-        )
-        .unwrap();
-        let previous = DigestPrevious {
-            has_snapshot: true,
-            tasks: BTreeMap::new(),
-            workflows: BTreeMap::new(),
-            episodes: Vec::new(),
-            unknown: Vec::new(),
-        };
-        let digest = build_digest(&engine, &previous, None, "2026-12-09", 0).unwrap();
-        assert!(digest.message.contains("casse"), "{}", digest.message);
-        assert!(!digest.message.contains("retraite"), "{}", digest.message);
-    }
-
-    // Given sixty problem lines longer than a screenful
-    // When the digest is rendered
-    // Then it fits in one Telegram message
-    #[test]
-    fn a_digest_with_many_problems_fits_in_one_message() {
-        let rows = (0..60)
-            .map(|i| format!("workflow-{i:02}-{} désactivé", "a".repeat(50)))
-            .collect::<Vec<_>>();
-        let message = render_digest("2026-12-20", &[], &[], &[], &rows, 0, None);
-        assert!(
-            message.chars().count() <= CHUNK,
-            "{} chars",
-            message.chars().count()
-        );
-    }
-
-    // Given five problem lines long enough that the section passes the whole-message bound
-    // When the digest is rendered with a web link
-    // Then the message is clipped with an ellipsis inside the bound and still ends with the link
-    #[test]
-    fn a_digest_over_the_whole_message_bound_clips_its_last_section() {
-        let rows: Vec<String> = (0..5).map(|i| format!("{i}-{}", "x".repeat(900))).collect();
-        let message = render_digest(
-            "2026-12-20",
-            &[],
-            &[],
-            &[],
-            &rows,
-            0,
-            Some("https://bosco.example"),
-        );
-        assert_eq!(message.chars().count(), DIGEST_MAX_CHARS);
-        assert!(message.ends_with("\n\nhttps://bosco.example"), "{message}");
-        assert!(message.contains("…\n\nhttps://bosco.example"), "{message}");
-    }
-
-    // Given work entrusted to an outside agent that ended
-    // When the notices are built
-    // Then the owner is told its title and state, never its answer
-    #[tokio::test]
-    async fn the_end_of_an_agents_work_is_announced_without_its_answer() {
-        use assistant_engine::{AgentEnd, AgentStart, AgentTask};
-        let dir = tempfile::tempdir().unwrap();
-        let engine = Engine::open(dir.path().join("engine.db")).unwrap();
-        engine.set_personas(["coordinator"]);
-        let work = AgentTask {
-            title: "Shelf".into(),
-            goal: "Range the shelf".into(),
-            agent_id: "helper".into(),
-            agent_name: "Helper".into(),
-            mode_wanted: "bypass".into(),
-        };
-        let lease = Duration::from_secs(60);
-        let now = std::time::SystemTime::now();
-        let AgentStart::Started { lock, task } = engine
-            .start_agent_task("coordinator", work, "a", lease, now)
-            .await
-            .unwrap()
-        else {
-            panic!("not started");
-        };
-        let end = AgentEnd {
-            state: assistant_core::kanban::TaskState::Done,
-            result: serde_json::json!({"answer": "the secret answer"}),
-            mode: None,
-            version: None,
-        };
-        engine
-            .close_agent_task(&task.task.item.id, &lock, task.generation, end)
-            .await
-            .unwrap();
-        let found = alerts(&engine, None).unwrap();
-        let lines: Vec<&str> = found.lines.iter().map(|a| a.line.as_str()).collect();
-        assert!(lines.iter().any(|l| l.contains("Shelf")), "{lines:?}");
-        assert!(!lines.iter().any(|l| l.contains("secret answer")));
-        assert!(found.results.is_empty());
     }
 }

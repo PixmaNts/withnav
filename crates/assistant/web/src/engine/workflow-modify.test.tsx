@@ -19,7 +19,7 @@ const newDefinition = {
 const modificationCard = (definition: unknown = newDefinition, delta = { added: [], removed: ["mcp:fixture/lookup"] }): EngineCard => ({
   id: "card-mod", state: "pending", subject: { kind: "change", change_id: "change-mod" },
   request: { target: { kind: "workflow", id: "fixture-note" }, base_hash: "a".repeat(64), proposed_hash: "b".repeat(64), rights_delta: delta },
-  options: ["approve"], urgent: false, binding: "e".repeat(64), created_at: "2026-12-12T19:00:00Z", expires_at: "2099-12-12T20:00:00Z",
+  options: ["approve"], binding: "e".repeat(64), created_at: "2026-12-12T19:00:00Z", expires_at: "2099-12-12T20:00:00Z",
   change: {
     target_kind: "workflow", target_id: "fixture-note", version: 2, base_version: 1,
     proposed_hash: "b".repeat(64), rights_delta: delta, affected_readers: [],

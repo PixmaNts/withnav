@@ -22,9 +22,7 @@ async fn coordinator() -> (Host, String) {
     let host = Host::with_provider(support::scripted_model().await, None).await;
     std::fs::write(
         host.dirs.config_dir.join("telegram.json"),
-        json!({"owner_user_id": 7, "chat_id": 7, "web_url": "https://private.example",
-               "quiet_start": "22:00", "quiet_end": "08:00"})
-        .to_string(),
+        json!({"owner_user_id": 7, "chat_id": 7, "web_url": "https://private.example"}).to_string(),
     )
     .unwrap();
     let id = host.create("coordinator").await;
@@ -72,10 +70,10 @@ async fn the_coordinator_reads_the_six_settings_documents_and_nothing_else() {
             "backups"
         ]
     );
-    let start = setting(&read, "settings", "quiet_start");
-    assert_eq!(start["value"], "22:00");
-    assert_eq!(start["name"], "Début des heures calmes");
-    assert_eq!(start["bounds"], "HH:MM");
+    let total = setting(&read, "settings", "total");
+    assert_eq!(total["value"], 4);
+    assert_eq!(total["name"], "Au total à la fois");
+    assert_eq!(total["bounds"], "1 to 100");
     assert_eq!(setting(&read, "backups", "keep")["value"], 7);
     assert_eq!(read["documents"][0]["applies"], "tout de suite");
     assert!(read["documents"][0]["restart"].is_null());
@@ -110,13 +108,12 @@ async fn a_wrong_draft_names_every_problem_and_writes_nothing() {
         &id,
         "settings_draft",
         json!({"document": "settings", "changes": {
-            "quiet_start": "25:00", "max_per_hour": 900, "total": "many",
+            "per_persona": 900, "total": "many",
             "web_url": "https://elsewhere.example", "password": "x"}}),
     )
     .await;
     for told in [
-        "quiet_start",
-        "max_per_hour",
+        "per_persona",
         "total",
         "web_url",
         "Adresse publique",
@@ -144,7 +141,7 @@ async fn a_wrong_draft_names_every_problem_and_writes_nothing() {
 }
 
 // Given settings as they are
-// When the Coordinator drafts a change of the quiet hours
+// When the Coordinator drafts a change of the automatic tasks
 // Then the draft holds only what changes, before and after in words, on the revision read,
 //   says it waits for the next start, tells the model nothing is saved and where the owner
 //   presses, and writes nothing; after another save the revision it holds is refused
@@ -156,15 +153,15 @@ async fn a_draft_shows_before_and_after_and_saves_nothing() {
         &host,
         &id,
         "settings_draft",
-        json!({"document": "settings", "changes": {"quiet_end": "07:00", "max_per_hour": 6}}),
+        json!({"document": "settings", "changes": {"total": 8, "per_hour": 6}}),
     )
     .await;
     let out = tool_json(requests.last().unwrap());
     assert_eq!(out["saved"], false);
-    assert_eq!(out["draft"]["changes"], json!({"quiet_end": "07:00"}));
+    assert_eq!(out["draft"]["changes"], json!({"total": 8}));
     assert_eq!(
         out["draft"]["lines"],
-        json!([{"name": "Heures calmes", "before": "22:00 à 08:00", "after": "22:00 à 07:00"}])
+        json!([{"name": "Tâches automatiques : Au total à la fois", "before": "4", "after": "8"}])
     );
     assert_eq!(out["draft"]["applies"], "tout de suite");
     let next = out["next"].as_str().unwrap();
@@ -172,10 +169,7 @@ async fn a_draft_shows_before_and_after_and_saves_nothing() {
         next.contains("Nothing is changed") && next.contains("Telegram"),
         "{next}"
     );
-    assert_eq!(
-        out["draft"]["title"],
-        "Notifications et tâches automatiques"
-    );
+    assert_eq!(out["draft"]["title"], "Tâches automatiques");
     let (requests, _) = call(
         &host,
         &id,

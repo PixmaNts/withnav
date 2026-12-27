@@ -10,7 +10,7 @@ To tell him something, set `message = true` on the rendez-vous (the card then sa
 
 - Write only what is worth interrupting him: a reminder he asked for, something that changed and calls for him. A digest or a count belongs on the page. When nothing is new, send nothing. A daily reminder returns the same thing from `before` each time and is sent every day.
 - A message is the same one when its words and the collections it was published from are: a retry or a late model that publishes them again sends nothing. At most one per run; an unread one is replaced by the next. A paused rendez-vous, a trial, a view and a button send nothing. He can silence the extension.
-- On Telegram: at most 2 an hour for the extension, within his limit per hour and after what Bosco itself has to say, outside his quiet hours. One published while Telegram was not set up stays on Aujourd'hui.
+- On Telegram it leaves at once. One published while Telegram was not set up stays on Aujourd'hui.
 - It reaches him on Aujourd'hui, and on Telegram when `extension_sources` (`owner_reached_by`) or a trial says so: tell him which.
 
 - `before()` collects with `fetch`, `tool` and `sql`. Keep what it found in your tables and return what is new (at most 32 KiB), or `None`. With nothing new and nothing waiting, nothing else happens and no model is paid. A source Bosco saw fail is named on the page whatever `before` does with the error.

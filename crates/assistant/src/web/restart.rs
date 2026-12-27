@@ -40,7 +40,7 @@ fn next_start(state: &HostState) -> Result<(), String> {
     let (saved, _) = crate::settings::read_public_access(&dirs.config_dir)?;
     saved.with(&state.access.flags)?;
     crate::vault::status(&dirs.config_dir).map_err(|e| said(&e))?;
-    crate::telegram::configured_quiet_hours(&dirs.config_dir)?;
+    crate::telegram::config(&dirs.config_dir)?;
     crate::settings::read_conversations(&dirs.config_dir).map_err(|e| said(&e))?;
     let roster = crate::personas::Roster::load(&dirs.personas_dir).map_err(|e| said(&e))?;
     roster

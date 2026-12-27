@@ -133,14 +133,7 @@ impl Engine {
         };
         let proposed = self
             .store
-            .propose_workflow(
-                bytes,
-                ids,
-                self.clock.clone(),
-                self.rules(),
-                self.host(),
-                base,
-            )
+            .propose_workflow(bytes, ids, self.clock.clone(), self.host(), base)
             .await?;
         self.completed(proposal(proposed)?)
     }
@@ -165,7 +158,7 @@ impl Engine {
         };
         let proposed = self
             .store
-            .propose_source(bytes, ids, self.clock.clone(), self.rules(), self.host())
+            .propose_source(bytes, ids, self.clock.clone(), self.host())
             .await?;
         self.completed(proposal(proposed)?)
     }
@@ -226,7 +219,6 @@ impl Engine {
                 stored_version,
                 ids,
                 self.clock.clone(),
-                self.rules(),
                 self.host(),
             )
             .await?;

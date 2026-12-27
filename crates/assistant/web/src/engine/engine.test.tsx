@@ -55,7 +55,7 @@ const BINDING = "416ded6f" + "a".repeat(56)
 const CARDS = [{
   id: "card-1", state: "pending", subject: { kind: "change", change_id: "change-1" },
   request: { target: { kind: "workflow", id: "matin" }, base_hash: null, proposed_hash: "b".repeat(64), rights_delta: { added: [], removed: [] } },
-  options: ["approve"], urgent: false, binding: BINDING,
+  options: ["approve"], binding: BINDING,
   created_at: "2026-12-09T09:00:00Z", expires_at: "2099-12-09T10:00:00Z",
   change: {
     target_kind: "workflow", target_id: "matin", version: 2, proposed_hash: "b".repeat(64), rights_delta: { added: [], removed: [] },

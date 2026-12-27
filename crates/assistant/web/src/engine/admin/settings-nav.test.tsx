@@ -9,7 +9,7 @@ const STATE = {
   last_change: { revision: 7, at: "2026-12-16T09:00:00Z", actor: "owner" }, files_in_sync: true,
 }
 const SETTINGS = {
-  revision: "sha256:one", telegram: { quiet_start: "22:00", quiet_end: "08:00", notify_enabled: false, max_per_hour: 6, web_url: null, digest_at: "08:00" },
+  revision: "sha256:one", telegram: { web_url: null },
   auto_tasks: { per_persona: 1, total: 4, per_hour: 6 }, applies: "restart",
 }
 const ZONES = { revision: "sha256:one", timezone: "Europe/Paris", zones: [{ name: "Europe/Paris", offset_minutes: 60 }, { name: "Asia/Tokyo", offset_minutes: 540 }], differing: [] }
@@ -32,7 +32,7 @@ function serve(configured = true) {
   }))
 }
 
-const PARTS = [["fuseau", "Fuseau horaire"], ["notifications", "Notifications Telegram"], ["taches", "Tâches automatiques"], ["conversations", "Conversations"],
+const PARTS = [["fuseau", "Fuseau horaire"], ["lien", "Lien dans Telegram"], ["taches", "Tâches automatiques"], ["conversations", "Conversations"],
   ["conservation", "Conservation des exécutions"], ["sauvegardes", "Sauvegarde"], ["adresse", "Adresse publique et proxy"], ["telegram", "Configurer Telegram"], ["webhook", "Source webhook"]]
 const follow = async (hash: string) => act(async () => { location.hash = hash; window.dispatchEvent(new HashChangeEvent("hashchange")) })
 const focused = () => document.activeElement?.textContent ?? ""

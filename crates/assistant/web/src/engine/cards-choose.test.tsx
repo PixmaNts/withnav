@@ -12,7 +12,7 @@ const items = [1, 2].map((n) => ({ title: `Voiture ${n}`, value: n * 1000, url: 
 const listCard = (state = "pending", answer?: string): EngineCard => ({
   id: "card-list", state, answer, subject: { kind: "step", run_id: "run-1", node_id: "which", iteration: 0 },
   request: { context: "Laquelle ?", choose: { items, shown: items } },
-  options: ["1", "2"], urgent: false, binding: "c".repeat(64),
+  options: ["1", "2"], binding: "c".repeat(64),
   created_at: "2026-12-12T22:00:00Z", expires_at: "2099-12-12T22:00:00Z",
   display: { title: "", summary: "", blocks: [{ type: "text", text: "Laquelle ?" }, { type: "list", numbered: true, items }] },
 })
@@ -54,7 +54,7 @@ describe("a list to choose from", () => {
   })
 
   it("is read on the approval of its workflow, with both arms drawn", () => {
-    expect(askSteps(parseDefinition(definition))?.asks).toEqual([{ step: "which", context: "'?'", options: [], from: "tri.cars", urgent: false }])
+    expect(askSteps(parseDefinition(definition))?.asks).toEqual([{ step: "which", context: "'?'", options: [], from: "tri.cars" }])
     const step = definitionSteps(JSON.parse(definition)).get("which")!
     expect(portsOf({ id: "which", kind: "ask", label: "which" }, [], step).map((port) => port.label)).toEqual(["chosen", "on_refused"])
     expect([branchWords("ask", "chosen", step), branchWords("ask", "on_refused", step), branchWords("ask", "oui")]).toEqual(["un choisi", "aucun", "oui"])

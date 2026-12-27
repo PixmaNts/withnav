@@ -17,7 +17,7 @@ const definition = {
 const cardOf = (body: object, state = "pending"): EngineCard => ({
   id: "card-cron", state, subject: { kind: "change", change_id: "change-cron" },
   request: { target: { kind: "workflow", id: "daily" }, base_hash: null, proposed_hash: "a".repeat(64), rights_delta: { added: [], removed: [] } },
-  options: ["approve"], urgent: false, binding: "b".repeat(64), created_at: "2026-12-12T21:00:00Z", expires_at: "2099-12-12T21:00:00Z",
+  options: ["approve"], binding: "b".repeat(64), created_at: "2026-12-12T21:00:00Z", expires_at: "2099-12-12T21:00:00Z",
   change: { target_kind: "workflow", target_id: "daily", version: 1, proposed_hash: "a".repeat(64), rights_delta: { added: [], removed: [] },
     affected_readers: [], sentence: "Chaque jour à 14:00 (Europe/Paris) : écrit done = True.", definition: JSON.stringify(body, null, 2) },
 })

@@ -7,12 +7,10 @@ use serde_json::json;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-/// 2026-12-09 10:00 in Paris (UTC+1), outside quiet hours: a card expires one hour later.
+/// 2026-12-09 10:00 in Paris (UTC+1), a card expires a day later.
 fn morning() -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(1_796_806_800)
 }
-
-const HOUR: Duration = Duration::from_secs(3600);
 
 fn runtime() -> tokio::runtime::Runtime {
     tokio::runtime::Builder::new_current_thread()
@@ -568,7 +566,8 @@ fn an_answer_queued_before_the_deadline_and_processed_at_it_expires_the_card() {
         let hold = tokio::spawn(async move { store.hold_writer_for_test(started, gate).await });
         held.await.unwrap();
         // Submitted one second before the deadline; it waits behind the held job.
-        home.clock.advance(HOUR - Duration::from_secs(1));
+        home.clock
+            .advance(crate::cards::CARD_LIFETIME - Duration::from_secs(1));
         let engine = home.engine.clone();
         let (id, binding) = (card.id.clone(), card.binding.clone());
         let answer = tokio::spawn(async move {
@@ -613,7 +612,8 @@ fn an_expired_card_is_never_reused() {
     let home = home();
     let value = definition("matin", "dates.hour(now) < 12");
     let (card, ..) = home.proposed(bytes(&value));
-    home.clock.advance(HOUR + Duration::from_secs(1));
+    home.clock
+        .advance(crate::cards::CARD_LIFETIME + Duration::from_secs(1));
     let (again, version, reused) = home.proposed(bytes(&value));
     assert_eq!((version, reused), (2, false));
     assert_ne!(again.id, card.id);
@@ -837,7 +837,8 @@ fn versions_are_listed_newest_first_with_their_base_and_card_state() {
         "the active entry carries the hash the workflow detail shows"
     );
 
-    home.clock.advance(HOUR + Duration::from_secs(1));
+    home.clock
+        .advance(crate::cards::CARD_LIFETIME + Duration::from_secs(1));
     assert_eq!(listed(&home)[0].state.as_deref(), Some("expired"));
 
     assert!(home.engine.workflow_versions("nope").unwrap().is_none());

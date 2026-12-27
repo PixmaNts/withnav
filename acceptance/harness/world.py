@@ -322,10 +322,7 @@ def write_config(home, model, mcp=None, telegram=None, zone="Europe/Paris"):
         channel = {
             "owner_user_id": telegram.OWNER,
             "chat_id": telegram.OWNER,
-            "notify": {"enabled": True, "max_per_hour": 60},
             "web_url": "https://bosco.example",
-            # The morning summary would arrive or not depending on the time of the test.
-            "digest_at": None,
         }
         write_json(config / "telegram.json", channel)
         env["BOSCO_TELEGRAM_BOT_TOKEN"] = telegram.TOKEN

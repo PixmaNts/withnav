@@ -975,20 +975,3 @@ async fn the_daily_cap_follows_the_owners_day_and_the_zone_outlives_a_restart() 
     engine.close();
     assert_eq!(open(&path, &clock).owner_zone().0, "Asia/Tokyo");
 }
-
-// Given an owner who chose Asia/Tokyo
-// When a card that is not urgent is created at 00:00 Tokyo, 16:00 in Paris
-// Then its deadline is one hour after the quiet hours end at 08:00 Tokyo
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_card_deadline_follows_quiet_hours_on_the_owners_clock() {
-    let dir = tempfile::tempdir().unwrap();
-    let clock = ControlledClock::new(morning() + Duration::from_secs(5 * 3600));
-    let engine = open(&dir.path().join("engine.db"), &clock);
-    engine.set_owner_zone("Asia/Tokyo").await.unwrap();
-    propose(&engine, &note_workflow("notes"), false).await;
-    let cards = engine
-        .cards(&assistant_api::web::CardQuery::default())
-        .unwrap()
-        .items;
-    assert_eq!(cards[0].expires_at, "2026-12-10T00:00:00Z");
-}

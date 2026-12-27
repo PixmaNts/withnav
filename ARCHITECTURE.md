@@ -1045,8 +1045,7 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   extension's file (`_bosco_message`; `_bosco_said`, the identities: words and collections published) in
   the publication's transaction, both Bosco's records that data brought back does not roll back, then handed to
   `engine.db` (`extension_message`, migration 37) under its key, again after a stop. The page reads it with
-  the reminders' notices; `telegram/messages.rs` sends it, marked before it leaves, within the hourly budget
-  of the automatic messages (never its last place) and 2 per extension, outside the quiet hours; the claim
+  the reminders' notices; `telegram/messages.rs` sends it at once, marked before it leaves; the claim
   checks again that it is unread, not silenced, of the version in service and not paused. `extension_silenced` outlives versions.
 - A new home starts with the Coordinator: `persona_lifecycle::begin_new_home`, called by `serve`
   before the engine opens, sets the other built-ins apart with the marker a deletion leaves. A test

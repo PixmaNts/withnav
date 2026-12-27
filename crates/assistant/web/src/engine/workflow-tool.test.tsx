@@ -41,7 +41,7 @@ const cardWith = (added: string[], extra: { removed?: string[]; request?: string
   return {
     id: "card-mcp", state: "pending", subject: { kind: "change", change_id: "change-mcp" },
     request: { target: { kind: "workflow", id: "fixture-note" }, base_hash: null, proposed_hash: "c".repeat(64), rights_delta: { ...delta, added: extra.request ?? added } },
-    options: ["approve"], urgent: false, binding: "d".repeat(64), created_at: "2026-12-12T19:00:00Z", expires_at: "2099-12-12T20:00:00Z",
+    options: ["approve"], binding: "d".repeat(64), created_at: "2026-12-12T19:00:00Z", expires_at: "2099-12-12T20:00:00Z",
     change: { target_kind: "workflow", target_id: "fixture-note", version: 1, proposed_hash: "c".repeat(64), rights_delta: delta,
       affected_readers: [], sentence: "Quand une note arrive : appelle l’outil fixture/lookup…", definition: JSON.stringify(extra.definition ?? definition, null, 2) },
   }

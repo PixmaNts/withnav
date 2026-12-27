@@ -34,7 +34,7 @@ pub(crate) struct CardFilter {
 // runs a plain VACUUM (only incremental vacuum and VACUUM INTO a backup), the one operation that
 // may renumber row ids of a table keyed by text; a renumbering would reorder pages.
 const TASK_COLUMNS: &str = "rowid,id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,creator_id,parent_id,due_at,expires_at,source_label,revision,required_rights,evidence,data,result,waiting_for,block_reason,wake_reason,EXISTS(SELECT 1 FROM task_external_text x WHERE x.task_id=task.id),EXISTS(SELECT 1 FROM waiting_task_key WHERE task_id=task.id),lock_owner,EXISTS(SELECT 1 FROM task_auto_start a WHERE a.task_id=task.id),last_lock_generation,EXISTS(SELECT 1 FROM task_result_request r WHERE r.task_id=task.id)";
-const CARD_COLUMNS: &str = "card.rowid,card.id,card.state,card.change_id,card.run_id,card.node_id,card.iteration,card.request,card.options,card.urgent,card.binding,card.created_at,card.expires_at,card.answered_at,card.answer,card.surface,card.replaced_by,w.reason,d.target_kind,d.target_id,d.proposed_version,d.base_version,d.proposed_hash,v.content_hash,v.definition,bv.definition,EXISTS(SELECT 1 FROM workflow r WHERE d.target_kind='workflow' AND r.id=d.target_id AND r.state='disabled')";
+const CARD_COLUMNS: &str = "card.rowid,card.id,card.state,card.change_id,card.run_id,card.node_id,card.iteration,card.request,card.options,card.binding,card.created_at,card.expires_at,card.answered_at,card.answer,card.surface,card.replaced_by,w.reason,d.target_kind,d.target_id,d.proposed_version,d.base_version,d.proposed_hash,v.content_hash,v.definition,bv.definition,EXISTS(SELECT 1 FROM workflow r WHERE d.target_kind='workflow' AND r.id=d.target_id AND r.state='disabled')";
 /// A change card's change and the version it proposes, joined on that exact version; the base
 /// version's definition is joined for a modification's card.
 const CARD_FROM: &str = "card
@@ -68,36 +68,27 @@ pub(crate) struct CardRecord {
     pub(crate) change: Option<StoredChange>,
 }
 
-/// Terminal tasks a Telegram notification may tell the owner about: the board started the last
-/// attempt, the creation asked for the result on Telegram, or the task was entrusted to an
-/// outside agent.
-const NOTICEABLE: &str = "state IN ('done','blocked','failure','cancelled')
-    AND (EXISTS(SELECT 1 FROM json_each(task.evidence) entry
-                WHERE entry.value = 'start:board:' || task.last_lock_generation)
-         OR EXISTS(SELECT 1 FROM task_result_request r WHERE r.task_id=task.id)
-         OR EXISTS(SELECT 1 FROM task_agent g WHERE g.task_id=task.id))";
+/// Terminal tasks whose creation asked for their result on Telegram.
+const ASKED: &str = "state IN ('done','blocked','failure','cancelled')
+    AND EXISTS(SELECT 1 FROM task_result_request r WHERE r.task_id=task.id)";
 
 impl Store {
-    /// The [`NOTICEABLE`] tasks the channel looks at: the `limit` newest created and the `limit`
-    /// whose last attempt ended last, newest created first, each with the lock generation of that
-    /// attempt. Creation order alone missed a task that ends long after `limit` newer ones. The
-    /// work of an outside agent, and a start that failed before its conversation opened, date no
-    /// end: only their creation counts.
+    /// The [`ASKED`] tasks the channel looks at: the `limit` newest created and the `limit` whose
+    /// last attempt ended last, newest created first, each with the lock generation of that
+    /// attempt. Creation order alone missed a task that ends long after `limit` newer ones. A
+    /// start that failed before its conversation opened dates no end: only its creation counts.
     ///
-    /// The page does not depend on what was already announced. The channel forgets its oldest keys,
-    /// so a page that skipped the announced tasks would reach the forgotten ones and announce them
-    /// again, at every poll (seen past 250 ended tasks on 2026-12-26).
-    pub(crate) fn terminal_notice_tasks(
-        &self,
-        limit: u32,
-    ) -> Result<Vec<(TaskItem, u64)>, StoreError> {
+    /// The page does not depend on what was already sent. The channel forgets its oldest keys, so
+    /// a page that skipped the sent tasks would reach the forgotten ones and send them again, at
+    /// every poll (seen past 250 ended tasks on 2026-12-26).
+    pub(crate) fn asked_results(&self, limit: u32) -> Result<Vec<(TaskItem, u64)>, StoreError> {
         self.read(move |tx| {
             // The attempts are sorted before their tasks are read (`LIMIT -1` keeps SQLite from
             // merging the two), so the scan stops at the page instead of reading every task.
             let mut items = tx
                 .prepare(&format!(
                     "SELECT {TASK_COLUMNS} FROM task
-                     WHERE rowid IN (SELECT rowid FROM task WHERE {NOTICEABLE}
+                     WHERE rowid IN (SELECT rowid FROM task WHERE {ASKED}
                                      ORDER BY rowid DESC LIMIT ?1)
                         OR rowid IN (SELECT task.rowid
                                      FROM (SELECT rowid AS started,task_id,generation,ended_at
@@ -105,7 +96,7 @@ impl Store {
                                            ORDER BY ended_at DESC,rowid DESC LIMIT -1) attempt
                                      CROSS JOIN task ON task.id=attempt.task_id
                                        AND task.last_lock_generation=attempt.generation
-                                     WHERE {NOTICEABLE}
+                                     WHERE {ASKED}
                                      ORDER BY attempt.ended_at DESC,attempt.started DESC LIMIT ?1)
                      ORDER BY rowid DESC"
                 ))?
@@ -420,17 +411,17 @@ fn card_item(row: &Row<'_>) -> rusqlite::Result<CardRecord> {
             }
         }
     };
-    let change = match row.get::<_, Option<String>>(18)? {
+    let change = match row.get::<_, Option<String>>(17)? {
         Some(target_kind) => Some(StoredChange {
             target_kind,
-            target_id: row.get(19)?,
-            version: row.get(20)?,
-            base_version: row.get(21)?,
-            proposed_hash: row.get(22)?,
-            stored_hash: row.get(23)?,
-            definition: row.get(24)?,
-            base_definition: row.get(25)?,
-            target_retired: row.get(26)?,
+            target_id: row.get(18)?,
+            version: row.get(19)?,
+            base_version: row.get(20)?,
+            proposed_hash: row.get(21)?,
+            stored_hash: row.get(22)?,
+            definition: row.get(23)?,
+            base_definition: row.get(24)?,
+            target_retired: row.get(25)?,
         }),
         None => None,
     };
@@ -440,15 +431,14 @@ fn card_item(row: &Row<'_>) -> rusqlite::Result<CardRecord> {
         subject,
         request: json(row, 7)?,
         options: strings(row, 8)?,
-        urgent: row.get::<_, i64>(9)? != 0,
-        binding: row.get(10)?,
-        created_at: instant(row, 11)?.ok_or_else(|| invalid(11, "missing creation"))?,
-        expires_at: instant(row, 12)?.ok_or_else(|| invalid(12, "missing deadline"))?,
-        answered_at: instant(row, 13)?,
-        answer: row.get(14)?,
-        surface: row.get(15)?,
-        replaced_by: row.get(16)?,
-        withdrawal: row.get(17)?,
+        binding: row.get(9)?,
+        created_at: instant(row, 10)?.ok_or_else(|| invalid(10, "missing creation"))?,
+        expires_at: instant(row, 11)?.ok_or_else(|| invalid(11, "missing deadline"))?,
+        answered_at: instant(row, 12)?,
+        answer: row.get(13)?,
+        surface: row.get(14)?,
+        replaced_by: row.get(15)?,
+        withdrawal: row.get(16)?,
         change: None,
         display: None,
     };

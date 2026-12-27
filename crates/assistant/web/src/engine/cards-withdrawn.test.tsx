@@ -10,7 +10,7 @@ const WITHDRAWN = [
 ]
 
 const card = (withdrawn?: typeof WITHDRAWN): EngineCard => ({
-  id: "c1", state: "pending", subject: { kind: "change", change_id: "x" }, request: {}, options: ["approve"], urgent: false,
+  id: "c1", state: "pending", subject: { kind: "change", change_id: "x" }, request: {}, options: ["approve"],
   binding: "a".repeat(64), created_at: "2026-12-20T10:00:00Z", expires_at: "2099-01-01T00:00:00Z",
   change: {
     target_kind: "workflow", target_id: "recherche", version: 2, proposed_hash: "b".repeat(64),

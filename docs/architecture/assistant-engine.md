@@ -124,7 +124,7 @@ Status: **in service**.
 **A workflow is a tool call: it answers quickly.** Its definition sets its execution allowance
 (`limits.allowance_s`), a few minutes as a rule. Waiting does not count. A run may wait for:
 
-- a card, until its deadline, including overnight during quiet hours;
+- a card, until its deadline;
 - a workflow it called, 24 hours at most;
 - a date or a delay set by a `schedule` step, 30 days at most.
 
@@ -843,13 +843,11 @@ Status: **in service in part**. Planned: reminders, and the approval of workflow
 - **Conversations**: the private chat and General talk to the Coordinator, a topic to its persona. Text
   only. `/new` starts afresh.
 - **Questions** of `ask` steps, with one button per option.
-- **Notifications**, off by default: one line per problem, and the result of a task when the owner, or
-  the approved workflow, asked for it.
-- **Morning summary**, built from Bosco's data without a model.
-- **Quiet hours** (22:00–08:00 by default): non-urgent messages arrive without sound; urgent questions
-  notify. A card gets an absolute deadline at creation: one hour later, except a non-urgent card
-  created during quiet hours, which expires one hour after they end. Delivery and opening the card do
-  not move that deadline.
+- **What Bosco sends on its own**: a question waiting for the owner, the result of a task when he, or
+  the approved workflow, asked for it, and the message of an extension he allowed to write. Each
+  leaves alone and at once. Failures are read on the page.
+- **Deadline**: a card gets an absolute deadline at creation, 24 hours later. Delivery and opening the
+  card do not move it.
 
 ### 10.2 Web app
 
@@ -879,18 +877,16 @@ the interface grows without designing everything upfront.
 | 6 | get every new right, secret or extension as a card with the exact change | an injected instruction can never pass as my consent | in part: workflows and sources have a card; I grant the rest myself on the page |
 | 7 | give an API token through a one-time web page | no secret ever lands in a chat history | in part: a paired browser, no one-time link |
 | 9 | add a task for a persona and see the tasks personas assign to me, including those waiting for something | we share one to-do board | in service |
-| 10 | get a morning digest with what happened and the suggestions still open, and silence at night except for urgent questions | Bosco reduces my mental load | in part: no suggestions |
 | 11 | be told once, with context, when something is stuck or when a call may or may not have happened | nothing fails silently and nothing is sent twice | in service |
 | 12 | see that a source could not be checked | I never mistake a broken source for "nothing new" | in part: HTTP sources, on the page |
 | 13 | ask the Coordinator for a new tool that talks to an outside API, and activate it after reading its domains and test results | Bosco grows without me writing code | postponed (N2) |
 | 14 | see each run of a workflow (path, decisions, effects) | I can understand and fix what it did | in service |
-| 15 | have a settings page (models and providers per role, API keys, decision model, budgets, quiet hours, time zone, Telegram, data retention) | I run Bosco without editing files or restarting it by hand | in part: no budgets; Telegram, MCP servers and task limits apply at the next start |
+| 15 | have a settings page (models and providers per role, API keys, decision model, budgets, time zone, Telegram, data retention) | I run Bosco without editing files or restarting it by hand | in part: no budgets; Telegram, MCP servers and task limits apply at the next start |
 
 ## 12. Out of scope (for now)
 
 - Payments (special case, to design).
 - More than one owner.
 - Workflow-provided web UIs (after the first version).
-- A dedicated digest persona (possible later).
 - Graphical editing of a workflow's logic, cost budgets and Windows for Bosco (see
   [Owner decisions](#owner-decisions-since-the-first-version)).

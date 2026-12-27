@@ -22,7 +22,7 @@ const task = { id: "made", task: { create: { assignee: "owner", title: "item", c
 const cardWith = (definition: object, added: string[] = []): EngineCard => ({
   id: "card-loop", state: "pending", subject: { kind: "change", change_id: "change-loop" },
   request: { target: { kind: "workflow", id: "loop-flow" }, base_hash: null, proposed_hash: "a".repeat(64), rights_delta: { added, removed: [] } },
-  options: ["approve"], urgent: false, binding: "b".repeat(64), created_at: "2026-12-12T19:00:00Z", expires_at: "2099-12-12T20:00:00Z",
+  options: ["approve"], binding: "b".repeat(64), created_at: "2026-12-12T19:00:00Z", expires_at: "2099-12-12T20:00:00Z",
   change: { target_kind: "workflow", target_id: "loop-flow", version: 1, proposed_hash: "a".repeat(64), rights_delta: { added, removed: [] },
     affected_readers: [], sentence: "Pour chaque élément : appelle l’outil fixture/lookup.", definition: JSON.stringify(definition) },
 })

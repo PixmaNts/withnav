@@ -7,7 +7,7 @@ Un workflow peut s’arrêter pour vous demander un choix. La carte « Étape �
 1. Lisez les données affichées, sous « Données de l’exécution ». Elles viennent du workflow, parfois d’un message reçu : ce n’est pas Bosco qui parle. « Les données exactes » les montre telles quelles.
 2. Cliquez sur la réponse voulue, ou sur « Refuser ».
 
-L’exécution reprend aussitôt. Sans réponse dans l’heure, la question compte comme refusée et le workflow suit le chemin prévu pour un refus. La nuit, l’heure se compte à partir de la fin des heures calmes, sauf pour une question que le workflow a marquée comme urgente.
+L’exécution reprend aussitôt. Sans réponse dans les vingt-quatre heures, la question compte comme refusée et le workflow suit le chemin prévu pour un refus.
 
 Parfois, le workflow a trouvé plusieurs choses (cinq voitures, par exemple) et vous en fait choisir une. La carte montre la liste, avec un bouton « Choisir » par élément et « Aucun » à part ; sur Telegram, la liste est numérotée et chaque numéro a son bouton. La suite du workflow utilise l’élément tel que vous l’avez vu. Si rien n’a été trouvé, aucune question n’est posée et l’exécution le dit. Si la liste ne tient pas dans un message Telegram, choisissez dans Bosco. Dans Bosco, le lien d’un élément ouvre sa page ; sur Telegram, l’adresse est écrite en toutes lettres. La liste n’a pas encore d’images.
 
@@ -41,7 +41,7 @@ Une étape qui échoue arrête l’exécution. Il n’y a pas de nouvel essai au
 
 Un service qui ne répond pas arrête l’exécution, mais ce n’est pas la faute du workflow : cela ne compte pas dans les trois échecs, et il réessaie à son prochain départ. C’est le cas d’une adresse introuvable, d’une connexion refusée ou coupée, d’une réponse trop lente, des réponses HTTP 429, 502, 503 et 504, et d’un serveur MCP non connecté.
 
-Tant que la dernière exécution d’un workflow s’est arrêtée ainsi, « En panne » le montre dans « Aujourd’hui », avec l’étape et depuis quand. [Telegram](telegram.md#recevoir-les-alertes) vous prévient dès la première exécution, puis quand le workflow fonctionne de nouveau.
+Tant que la dernière exécution d’un workflow s’est arrêtée ainsi, « En panne » le montre dans « Aujourd’hui », avec l’étape et depuis quand.
 
 Toute autre réponse, comme une page introuvable (404) ou un accès refusé (401), est un échec.
 

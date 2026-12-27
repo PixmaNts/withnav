@@ -25,7 +25,7 @@ function modificationCard(
   return {
     id: "card-notes", state: "pending", subject: { kind: "change", change_id: "change-notes" },
     request: { target: { kind: "workflow", id: "notes" }, base_hash: "a".repeat(64), proposed_hash: "b".repeat(64), rights_delta: { added: [], removed: [] } },
-    options: ["approve"], urgent: false, binding, created_at: "2026-12-12T19:00:00Z", expires_at: "2099-12-12T20:00:00Z",
+    options: ["approve"], binding, created_at: "2026-12-12T19:00:00Z", expires_at: "2099-12-12T20:00:00Z",
     change: {
       target_kind: "workflow", target_id: "notes", version: 2, base_version: 1,
       proposed_hash: "b".repeat(64), rights_delta: { added: [], removed: [] }, affected_readers: [],

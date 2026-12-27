@@ -64,11 +64,7 @@ pub(super) async fn put(
     let _guard = state.settings_lock.lock().await;
     Ok(match crate::settings::write(config_dir, &request) {
         Ok(SettingsWriteOutcome::Applied(settings)) => {
-            // In effect at once: cards follow the new quiet hours, the channel is replaced.
-            match crate::telegram::configured_quiet_hours(config_dir) {
-                Ok(quiet) => state.engine.set_quiet_hours(quiet),
-                Err(error) => tracing::warn!(%error, "the quiet hours are not taken up"),
-            }
+            // In effect at once: the channel is replaced.
             if let Some(runtime) = &state.telegram {
                 runtime.apply().await;
             }

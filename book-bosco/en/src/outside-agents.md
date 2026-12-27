@@ -57,7 +57,7 @@ The Coordinator sees it in conversations opened afterwards, not in those already
 
 Ask in a conversation with the Coordinator. A card may ask for your agreement before the work starts, depending on your rules and the « Décision » model. The agent gets the goal written by the Coordinator and your words from that message, nothing else from Bosco.
 
-The work is a task in **« Travail »** (work) and runs in the background. The task then shows the agent’s answer, the tools it used, its mode and its version. That answer is text from outside: read it again before you rely on it. If [Telegram notifications](telegram.md#receive-alerts) are on, a message says the task is over.
+The work is a task in **« Travail »** (work) and runs in the background. The task then shows the agent’s answer, the tools it used, its mode and its version. That answer is text from outside: read it again before you rely on it.
 
 - One work at a time per agent. Meanwhile, another request is refused.
 - 30 minutes of work at most. Waiting for your agreement does not count.
@@ -71,7 +71,7 @@ When the agent asks for agreement, the task shows **« Attend votre accord »** 
 
 With [Telegram](telegram.md), the same request arrives in your private chat with the bot, with the same two buttons. One answer is enough, on either side. A call that is too long, or holds a hidden secret or misleading characters, can only be refused from Telegram: answer on the page.
 
-Without an answer after one hour (counted after quiet hours), it is a refusal. The deadline is written on the request. If the agent changes the call while you read it, that is a refusal too. The work goes on.
+Without an answer after twenty-four hours, it is a refusal. The deadline is written on the request. If the agent changes the call while you read it, that is a refusal too. The work goes on.
 
 ## Limits to know
 

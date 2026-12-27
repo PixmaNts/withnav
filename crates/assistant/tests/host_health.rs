@@ -38,7 +38,7 @@ fn home_with_health_conditions(home: &Path) -> Engine {
     .unwrap();
     std::fs::write(
         home.join("data/telegram-state.json"),
-        json!({"offset": 5, "last_digest_day": "2026-12-09"}).to_string(),
+        json!({"offset": 5}).to_string(),
     )
     .unwrap();
     let engine = Engine::open(home.join("data/engine.db")).unwrap();
@@ -146,8 +146,7 @@ async fn health_detail_reports_counts_and_never_leaks_titles_or_ids() {
     assert_eq!(body["last_cron_admission"], "2026-12-09T09:05:00Z");
     assert_eq!(
         body["telegram"],
-        json!({"configured": true, "chat_id_set": true, "enabled": true, "running": false,
-               "last_digest_day": "2026-12-09"})
+        json!({"configured": true, "chat_id_set": true, "enabled": true, "running": false})
     );
     assert_eq!(
         body["vault"],
@@ -219,7 +218,6 @@ fn assistant_health_reports_the_schema_and_counts_without_starting_personas() {
     assert_eq!(report["last_cron_admission"], "2026-12-09T09:05:00Z");
     assert_eq!(report["telegram"]["configured"], true);
     assert_eq!(report["telegram"]["chat_id_set"], true);
-    assert_eq!(report["telegram"]["last_digest_day"], "2026-12-09");
     assert_eq!(report["vault"]["state"], "locked:key_missing");
     assert!(!home.join("data/assistant.db").exists());
     assert!(!home.join("data/withnav.db").exists());

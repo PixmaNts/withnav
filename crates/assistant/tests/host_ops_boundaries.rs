@@ -208,11 +208,7 @@ fn health_is_read_only_on_a_stopped_wal_database_and_omits_unsafe_values() {
         r#"{"owner_user_id": 4242, "chat_id": 4242}"#,
     )
     .unwrap();
-    fs::write(
-        p("a/data/telegram-state.json"),
-        r#"{"offset": 5, "last_digest_day": "<b>not-a-day</b>"}"#,
-    )
-    .unwrap();
+    fs::write(p("a/data/telegram-state.json"), r#"{"offset": 5}"#).unwrap();
     let db = Connection::open(p("a/data/engine.db")).unwrap();
     db.busy_timeout(Duration::from_secs(5)).unwrap();
     db.execute_batch(
@@ -245,10 +241,6 @@ fn health_is_read_only_on_a_stopped_wal_database_and_omits_unsafe_values() {
     assert_eq!(report["engine_schema"], 1);
     assert_eq!(report["quick_check"], "ok");
     assert!(report.get("last_cron_admission").is_none(), "{report}");
-    assert!(
-        report["telegram"].get("last_digest_day").is_none(),
-        "{report}"
-    );
     let text = String::from_utf8_lossy(&output.stdout);
     assert!(
         !text.contains("not-a-day") && !text.contains("not-a-time"),

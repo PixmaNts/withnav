@@ -45,7 +45,7 @@ const card = (
 ): EngineCard => ({
   id: "card-callable", state: "pending", subject: { kind: "change", change_id: "change-callable" },
   request: { target: { kind: "workflow", id: "classeur" }, base_hash: base ? "a".repeat(64) : null, proposed_hash: "b".repeat(64), rights_delta: delta },
-  options: ["approve"], urgent: false, binding: "e".repeat(64), created_at: "2026-12-20T19:00:00Z", expires_at: "2099-12-20T20:00:00Z",
+  options: ["approve"], binding: "e".repeat(64), created_at: "2026-12-20T19:00:00Z", expires_at: "2099-12-20T20:00:00Z",
   change: {
     target_kind: "workflow", target_id: "classeur", version: base ? 2 : 1, base_version: base ? 1 : undefined,
     proposed_hash: "b".repeat(64), rights_delta: delta, affected_readers: [],

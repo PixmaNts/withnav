@@ -162,8 +162,7 @@ An `agent` step runs the workflow's own persona for a bounded job, never a full 
 queue, waiting for a card, a date or a child, and host downtime do not count. What remains is saved with
 each checkpoint. A run without any left ends `timed_out`.
 
-**Cards** expire one hour after creation, except non-urgent cards created during quiet hours, which expire
-one hour after quiet hours end. Expiry means refusal.
+**Cards** expire 24 hours after creation. Expiry means refusal.
 
 **A failed step ends the run.** Retries and a branch taken on failure are planned.
 

@@ -294,7 +294,7 @@ async fn nested_call_preserves_cap_diagnostics_without_admitting_a_second_child(
     propose(engine, &invoking("parent", "child"), true).await;
     let first = invoke(engine, "child", "first").await;
     assert_eq!(engine.drive_call_runs().await.unwrap(), 1);
-    // When the parent attempts another call, then only its own failure and the cap hit are stored.
+    // When the parent attempts another call, then only its own failure is stored.
     let parent = invoke(engine, "parent", "parent").await;
     assert_eq!(engine.drive_call_runs().await.unwrap(), 1);
     failed_step(engine, &parent, "runs_per_day_reached");
@@ -315,13 +315,6 @@ async fn nested_call_preserves_cap_diagnostics_without_admitting_a_second_child(
     assert_eq!(
         text(engine, "SELECT CAST(count(*) AS TEXT) FROM workflow_call"),
         "2"
-    );
-    assert_eq!(
-        text(
-            engine,
-            "SELECT value FROM kv_entry WHERE owner_kind='cap.hit' AND owner_id='child'"
-        ),
-        "1"
     );
 }
 

@@ -18,7 +18,7 @@ const lookup = { id: "lookup", tool: { server: "fixture", name: "lookup", argume
 const cardOf = (body: object, added: string[] = [], state = "pending"): EngineCard => ({
   id: "card-clock", state, subject: { kind: "change", change_id: "change-clock" },
   request: { target: { kind: "workflow", id: "clock-out" }, base_hash: null, proposed_hash: "a".repeat(64), rights_delta: { added, removed: [] } },
-  options: ["approve"], urgent: false, binding: "b".repeat(64), created_at: "2026-12-12T21:00:00Z", expires_at: "2099-12-12T21:00:00Z",
+  options: ["approve"], binding: "b".repeat(64), created_at: "2026-12-12T21:00:00Z", expires_at: "2099-12-12T21:00:00Z",
   change: { target_kind: "workflow", target_id: "clock-out", version: 1, proposed_hash: "a".repeat(64), rights_delta: { added, removed: [] },
     affected_readers: [], sentence: `Une fois, à ${AT} : écrit done = True.`, definition: JSON.stringify(body, null, 2) },
 })

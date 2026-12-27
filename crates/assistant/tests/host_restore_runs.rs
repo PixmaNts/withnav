@@ -739,12 +739,10 @@ async fn the_summary_is_bounded() {
     copy.close();
 }
 
-// Given a restored home whose Telegram channel knew a position, had asked a question and serves a
-//   morning summary at 08:00, and the owner's messages still waiting at the Bot API, one of them
-//   already answered by the source home
-// When it first starts at 10:00 in Paris and its channel polls
-// Then no waiting message is answered, no question is asked again, the day's summary is not sent
-//   again and the next day's is, and the restore is told once, in one line
+// Given a restored home whose Telegram channel knew a position and had asked a question, and the
+//   owner's messages still waiting at the Bot API, one of them already answered by the source home
+// When it first starts and its channel polls
+// Then no waiting message is answered and nothing is sent
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn the_telegram_channel_of_a_restored_home_replays_nothing() {
     let copy = Copy::new().await;
@@ -752,9 +750,7 @@ async fn the_telegram_channel_of_a_restored_home_replays_nothing() {
     dirs.create().unwrap();
     std::fs::write(
         dirs.config_dir.join("telegram.json"),
-        json!({"owner_user_id": 7, "chat_id": 7, "notify": {"enabled": true}, "digest_at": "08:00",
-            "quiet_start": "03:00", "quiet_end": "03:01"})
-        .to_string(),
+        json!({"owner_user_id": 7, "chat_id": 7}).to_string(),
     )
     .unwrap();
     std::fs::write(
@@ -770,12 +766,7 @@ async fn the_telegram_channel_of_a_restored_home_replays_nothing() {
     )
     .unwrap();
     let state = dirs.data_dir.join("telegram-state.json");
-    std::fs::write(
-        &state,
-        r#"{"offset": 50, "bot": "1", "notified": [], "last_digest_day": "2026-12-08", "last_digest_at": 1}"#,
-    )
-    .unwrap();
-    // 2026-12-09T09:00:00Z, 10:00 in Paris.
+    std::fs::write(&state, r#"{"offset": 50, "bot": "1"}"#).unwrap();
     copy.clock.set(at("2026-12-09T09:00:00Z"));
     let engine = copy.open();
     settle(&copy.home(), &engine).await;
@@ -804,44 +795,20 @@ async fn the_telegram_channel_of_a_restored_home_replays_nothing() {
         .mount(&server)
         .await;
     let personas = PersonaHost::start(&dirs, None, &engine, Presence::Owner).unwrap();
-    let channel = |now: &str| {
-        let now = at(now);
-        personas
-            .telegram_at(Some("1:fake".into()), &server.uri(), Duration::ZERO)
-            .unwrap()
-            .unwrap()
-            .with_engine(engine.clone())
-            .with_clock(Arc::new(move || now))
-    };
-    let today = channel("2026-12-09T09:00:00Z");
+    let channel = personas
+        .telegram_at(Some("1:fake".into()), &server.uri(), Duration::ZERO)
+        .unwrap()
+        .unwrap()
+        .with_engine(engine.clone());
     for _ in 0..3 {
-        assert_eq!(today.poll_once().await.unwrap(), 0, "no waiting message");
+        assert_eq!(channel.poll_once().await.unwrap(), 0, "no waiting message");
     }
-    let texts = async || -> Vec<String> {
-        server
-            .received_requests()
-            .await
-            .unwrap()
-            .iter()
-            .filter(|request| request.url.path().ends_with("/sendMessage"))
-            .map(|request| {
-                let body: Value = serde_json::from_slice(&request.body).unwrap();
-                body["text"].as_str().unwrap().to_owned()
-            })
-            .collect()
-    };
-    let told = texts().await;
-    let restored: Vec<_> = told
-        .iter()
-        .filter(|text| text.contains("restauré"))
-        .collect();
-    assert_eq!(restored.len(), 1, "{told:?}");
-    assert!(restored[0].contains("3 exécutions arrêtées"), "{told:?}");
-    assert_eq!(told.len(), 1, "no question, no summary: {told:?}");
-    let tomorrow = channel("2026-12-10T07:30:00Z");
-    tomorrow.poll_once().await.unwrap();
-    assert_eq!(texts().await.len(), 2, "the next summary goes");
-    drop((today, tomorrow));
+    let told = server.received_requests().await.unwrap();
+    assert!(
+        told.iter()
+            .all(|request| !request.url.path().ends_with("/sendMessage"))
+    );
+    drop(channel);
     personas.close().await;
     engine.close();
 }

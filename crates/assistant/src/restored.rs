@@ -137,10 +137,9 @@ async fn settle_marked(
         settled @ (RestoreSettled::Stopped(_) | RestoreSettled::Already) => {
             // After the commit, which alone tells that the home was not in use; a start cut off
             // in between comes back here, the mark being still there.
-            let now = at(engine.current_time_ms())?;
             crate::extensions::keep_messages_from_telegram(dirs)
                 .context("the messages that waited in the extensions cannot be held")?;
-            if let Err(error) = crate::telegram::skip_replayed(dirs, now, engine.owner_zone().1) {
+            if let Err(error) = crate::telegram::skip_replayed(dirs) {
                 // The channel refuses a state it cannot read or write, so it replays nothing.
                 tracing::warn!(%error, "the Telegram channel's state is left as restored");
             }

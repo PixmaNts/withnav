@@ -307,12 +307,7 @@ pub struct AdminSecretRequest {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AdminTelegramSettings {
-    pub quiet_start: String,
-    pub quiet_end: String,
-    pub notify_enabled: bool,
-    pub max_per_hour: u32,
     pub web_url: Option<String>,
-    pub digest_at: Option<String>,
 }
 
 /// Where the bot token the next start would use comes from.

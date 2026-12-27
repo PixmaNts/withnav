@@ -14,7 +14,6 @@ use std::time::{Instant, SystemTime};
 use assistant_core::definitions::blocks;
 use serde_json::Value;
 
-use crate::cards::CardRules;
 use crate::engine::EngineError;
 use crate::engine::simulation::{
     ReplayEventOutcome, ReplayEventReport, ReplayOutputEffect, ReplayPartialReason, ReplayReport,
@@ -157,10 +156,7 @@ fn is_deterministic(step: &Value) -> bool {
 }
 
 /// The private run's replay report and effects.
-pub(crate) async fn replay(
-    snapshot: ReplayInputSnapshot,
-    rules: &CardRules,
-) -> Result<ReplayReport, EngineError> {
+pub(crate) async fn replay(snapshot: ReplayInputSnapshot) -> Result<ReplayReport, EngineError> {
     let allowance_ms = allowance_ms(&snapshot.definition)?;
     let blocked = Arc::new(blocked_steps(&snapshot.definition));
     let history_truncated = snapshot.truncated;
@@ -193,8 +189,7 @@ pub(crate) async fn replay(
         let before_step = move |_run_id: &str, node_id: &str| {
             matches!(hook.get(node_id), None | Some(BlockedStep::Choose))
         };
-        let driven =
-            drive::replay_drive(&store, claimed, clock.clone(), rules, &before_step).await?;
+        let driven = drive::replay_drive(&store, claimed, clock.clone(), &before_step).await?;
         let run = store
             .replay_run_snapshot(run_id.clone())?
             .ok_or_else(|| EngineError::Store("a replay run could not be read back".into()))?;

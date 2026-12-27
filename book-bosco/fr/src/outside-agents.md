@@ -57,7 +57,7 @@ Le Coordinateur le voit dans les conversations ouvertes ensuite, pas dans celles
 
 Demandez-le dans une conversation avec le Coordinateur. Une carte peut vous demander votre accord avant que le travail parte, selon vos règles et le modèle « Décision ». L’agent reçoit le but écrit par le Coordinateur et vos mots de ce message, rien d’autre de Bosco.
 
-Le travail est une tâche dans « Travail » et continue en arrière-plan. La tâche montre ensuite la réponse de l’agent, les outils qu’il a utilisés, son mode et sa version. Cette réponse est un texte venu de l’extérieur : relisez avant de vous y fier. Si les [notifications Telegram](telegram.md#recevoir-les-alertes) sont activées, un message dit que la tâche est finie.
+Le travail est une tâche dans « Travail » et continue en arrière-plan. La tâche montre ensuite la réponse de l’agent, les outils qu’il a utilisés, son mode et sa version. Cette réponse est un texte venu de l’extérieur : relisez avant de vous y fier.
 
 - Un seul travail à la fois par agent. Pendant ce temps, une autre demande est refusée.
 - 30 minutes de travail au plus. L’attente de votre accord ne compte pas.
@@ -71,7 +71,7 @@ Quand l’agent demande un accord, la tâche affiche « Attend votre accord »
 
 Avec [Telegram](telegram.md), la même demande arrive dans votre conversation privée avec le bot, avec les deux mêmes boutons. Une seule réponse suffit, d’un côté ou de l’autre. Un appel trop long, qui contient un secret masqué ou des caractères trompeurs, ne peut qu’être refusé depuis Telegram : répondez sur la page.
 
-Sans réponse au bout d’une heure (comptée après les heures calmes), c’est un refus. La date limite est écrite sur la demande. Si l’agent change l’appel pendant que vous le lisez, c’est aussi un refus. Le travail, lui, continue.
+Sans réponse au bout de vingt-quatre heures, c’est un refus. La date limite est écrite sur la demande. Si l’agent change l’appel pendant que vous le lisez, c’est aussi un refus. Le travail, lui, continue.
 
 ## Ce qu’il faut savoir
 

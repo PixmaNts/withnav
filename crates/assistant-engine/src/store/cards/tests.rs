@@ -1,20 +1,12 @@
 use super::WaitReason;
 use crate::cards::{
-    self, Answer, AnswerOutcome, Answering, CardRules, CardState, CreateOutcome, Subject, Surface,
+    self, Answer, AnswerOutcome, Answering, CardState, CreateOutcome, Subject, Surface,
 };
 use crate::store::card_fixture::{morning, seed, step_card};
 use crate::store::{Store, open_writer};
 use crate::test_support::clock::ControlledClock;
-use assistant_core::time::{quiet::DEFAULT, zone::PARIS};
 use std::sync::Arc;
 use std::time::Duration;
-
-fn rules() -> CardRules {
-    CardRules {
-        quiet: DEFAULT,
-        zone: Arc::new(PARIS),
-    }
-}
 
 fn store() -> (tempfile::TempDir, Store) {
     let dir = tempfile::tempdir().unwrap();
@@ -29,7 +21,7 @@ fn store() -> (tempfile::TempDir, Store) {
 async fn card_answer_is_bound_timed_and_single() {
     let (_dir, store) = store();
     let clock = ControlledClock::new(morning());
-    let created = cards::create(&store, &clock, &rules(), step_card("c1", "r1"))
+    let created = cards::create(&store, &clock, step_card("c1", "r1"))
         .await
         .unwrap();
     let CreateOutcome::Created {
@@ -39,19 +31,16 @@ async fn card_answer_is_bound_timed_and_single() {
     else {
         panic!("{created:?}")
     };
-    assert_eq!(
-        expires_at_ms, 1_796_810_400_000,
-        "one hour after creation, outside quiet hours"
-    );
+    assert_eq!(expires_at_ms, 1_796_893_200_000, "a day after creation");
     // Creation is idempotent by request id; one pending card per step iteration.
-    let again = cards::create(&store, &clock, &rules(), step_card("c2", "r1")).await;
+    let again = cards::create(&store, &clock, step_card("c2", "r1")).await;
     assert_eq!(
         again.unwrap(),
         CreateOutcome::DuplicateRequest {
             card_id: "c1".into()
         }
     );
-    let other = cards::create(&store, &clock, &rules(), step_card("c3", "r3")).await;
+    let other = cards::create(&store, &clock, step_card("c3", "r3")).await;
     assert_eq!(
         other.unwrap(),
         CreateOutcome::PendingExists {
@@ -94,13 +83,13 @@ async fn card_answer_is_bound_timed_and_single() {
     assert!(!store.claim_card_application("c1".into(), 2).await.unwrap());
 
     // An answer processed at the deadline is too late, and the card is expired by it.
-    let late = cards::create(&store, &clock, &rules(), step_card("c4", "r4"))
+    let late = cards::create(&store, &clock, step_card("c4", "r4"))
         .await
         .unwrap();
     let CreateOutcome::Created { binding, .. } = late else {
         panic!()
     };
-    clock.advance(Duration::from_secs(3600));
+    clock.advance(Duration::from_secs(24 * 3600));
     let answering = Answering {
         card_id: "c4".into(),
         binding,
@@ -128,25 +117,20 @@ async fn card_answer_is_bound_timed_and_single() {
 }
 
 #[tokio::test]
-async fn card_deadline_follows_quiet_hours_and_withdrawal_is_final() {
+async fn card_deadline_is_a_day_and_withdrawal_is_final() {
     let (_dir, store) = store();
-    // 23:00 in Paris: a non-urgent card expires at 09:00, an urgent one at 00:00.
     let night = morning() + Duration::from_secs(13 * 3600);
     let clock = ControlledClock::new(night);
     let mut change = step_card("c1", "r1");
     change.subject = Subject::Change {
         change_id: "change".into(),
     };
-    let created = cards::create(&store, &clock, &rules(), change)
-        .await
-        .unwrap();
+    let created = cards::create(&store, &clock, change).await.unwrap();
     assert!(
         matches!(created, CreateOutcome::Created { expires_at_ms, .. }
-        if expires_at_ms == 1_796_889_600_000)
+        if expires_at_ms == 1_796_940_000_000)
     );
-    let mut urgent = step_card("c2", "r2");
-    urgent.urgent = true;
-    let created = cards::create(&store, &clock, &rules(), urgent)
+    let created = cards::create(&store, &clock, step_card("c2", "r2"))
         .await
         .unwrap();
     let CreateOutcome::Created {
@@ -156,13 +140,13 @@ async fn card_deadline_follows_quiet_hours_and_withdrawal_is_final() {
     else {
         panic!()
     };
-    assert_eq!(expires_at_ms, 1_796_857_200_000);
+    assert_eq!(expires_at_ms, 1_796_940_000_000);
 
     // An edited request replaces the pending card in one transaction; the old one then refuses
     // answers and names its replacement, and cannot be replaced twice.
     let mut edited = step_card("c3", "r3");
     edited.request = serde_json::json!({"shown": "Pay EDF 90.00 EUR?"});
-    let (created_ms, expires_ms) = cards::deadline_ms(night, false, &DEFAULT, &PARIS).unwrap();
+    let (created_ms, expires_ms) = cards::deadline_ms(night).unwrap();
     let replaced = store
         .create_card(edited.clone(), Some("c2".into()), created_ms, expires_ms)
         .await;
@@ -191,10 +175,10 @@ async fn card_deadline_follows_quiet_hours_and_withdrawal_is_final() {
     assert!(store.withdraw_card("c3".into()).await.unwrap());
     assert!(!store.withdraw_card("c3".into()).await.unwrap());
     // The sweep expires due pending cards only.
-    let at_nine = 1_796_889_600_000;
-    assert!(store.expire_cards(at_nine - 1).await.unwrap().is_empty());
+    let due = 1_796_940_000_000;
+    assert!(store.expire_cards(due - 1).await.unwrap().is_empty());
     assert_eq!(
-        store.expire_cards(at_nine).await.unwrap(),
+        store.expire_cards(due).await.unwrap(),
         vec!["c1".to_owned()]
     );
 
@@ -202,7 +186,7 @@ async fn card_deadline_follows_quiet_hours_and_withdrawal_is_final() {
     let mut huge = step_card("c7", "r7");
     huge.request = serde_json::json!({"invoice": 9_007_199_254_740_993u64});
     assert!(matches!(
-        cards::create(&store, &clock, &rules(), huge).await.unwrap(),
+        cards::create(&store, &clock, huge).await.unwrap(),
         CreateOutcome::Invalid(_)
     ));
 
@@ -210,13 +194,13 @@ async fn card_deadline_follows_quiet_hours_and_withdrawal_is_final() {
     let mut bad = step_card("c5", "r5");
     bad.options = vec!["a".into(), "a".into()];
     assert!(matches!(
-        cards::create(&store, &clock, &rules(), bad).await.unwrap(),
+        cards::create(&store, &clock, bad).await.unwrap(),
         CreateOutcome::Invalid(_)
     ));
     let mut bad = step_card("c6", "r6");
     bad.options = (0..5).map(|i| i.to_string()).collect();
     assert!(matches!(
-        cards::create(&store, &clock, &rules(), bad).await.unwrap(),
+        cards::create(&store, &clock, bad).await.unwrap(),
         CreateOutcome::Invalid(_)
     ));
 }

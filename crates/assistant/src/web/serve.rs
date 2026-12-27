@@ -58,13 +58,9 @@ pub async fn serve(
             eprintln!("secrets.json present; run bosco vault init");
         }
     }
-    // Card deadlines read the quiet hours of the owner's Telegram configuration (22:00-08:00
-    // without the file), parsed before the engine opens so every card it creates follows them.
-    let quiet =
-        crate::telegram::configured_quiet_hours(&dirs.config_dir).map_err(anyhow::Error::msg)?;
     // Before the engine opens: its file is what tells a used home from a new one.
     crate::persona_lifecycle::begin_new_home(&dirs).map_err(anyhow::Error::msg)?;
-    let engine = Engine::open_with_quiet_hours(dirs.engine_db(), quiet)?;
+    let engine = Engine::open(dirs.engine_db())?;
     // bosco.json is what the owner chose; engine.db follows it before anything reads a day.
     let (zone, _) =
         crate::settings::read_time_zone(&dirs.config_dir).map_err(anyhow::Error::msg)?;
@@ -258,11 +254,7 @@ pub async fn serve(
     // The owner's Telegram places, only when config/telegram.json opts in; the bot token is
     // never printed. Polled only once the listener is bound, so a host that fails to start never
     // reads or answers a Telegram message.
-    let telegram = tokio::spawn(telegram_runtime.supervise(
-        &personas,
-        engine.clone(),
-        automatic_backups.clone(),
-    ));
+    let telegram = tokio::spawn(telegram_runtime.supervise(&personas, engine.clone()));
     let shutdown_state = state.clone();
     let url = config
         .public_origin

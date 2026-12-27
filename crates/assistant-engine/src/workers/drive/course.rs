@@ -5,7 +5,6 @@ use super::super::failure::FailureCode;
 use super::ending::Stop;
 use super::reading::{Origin, Reading, reading};
 use super::{BeforeStep, Driven, HostPorts, LEASE_MS, LOOP_BODY_ESTIMATE_MS, run_error};
-use crate::cards::CardRules;
 use crate::engine::EngineError;
 use crate::ports::clock::Clock;
 use crate::run::{ClaimToken, END_NODE, Run, RunError, RunPosition};
@@ -103,7 +102,6 @@ pub(super) struct Course<'a> {
     pub(super) token: &'a ClaimToken,
     pub(super) clock: &'a Arc<dyn Clock>,
     pub(super) ports: &'a HostPorts,
-    pub(super) rules: &'a CardRules,
     pub(super) before_step: Option<&'a BeforeStep>,
     pub(super) origin: Origin<'a>,
     pub(super) definition: &'a Value,

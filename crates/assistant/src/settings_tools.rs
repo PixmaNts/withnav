@@ -10,7 +10,6 @@ use std::sync::Weak;
 
 use assistant_api::admin::{
     AdminAutoTaskSettings, AdminAutomaticBackupsWrite, AdminConversationWrite, AdminRetentionWrite,
-    AdminTelegramSettings,
 };
 use assistant_api::web::Diagnostic;
 use serde_json::{Map, Value, json};
@@ -44,7 +43,7 @@ enum Kind {
     Text,
     /// A number or `null`, which puts the setting back to its default.
     OptNumber,
-    /// A text or `null`: the default, or no morning digest.
+    /// A text or `null`, which puts the setting back to its default.
     OptText,
 }
 
@@ -78,35 +77,10 @@ const NOW: &str = "tout de suite";
 const DOCUMENTS: [Document; 5] = [
     Document {
         id: "settings",
-        title: "Notifications et tâches automatiques",
+        title: "Tâches automatiques",
         page: "Administration › Réglages",
         applies: NOW,
         fields: &[
-            field(
-                "quiet_start",
-                "Début des heures calmes",
-                Kind::Text,
-                "HH:MM",
-            ),
-            field("quiet_end", "Fin des heures calmes", Kind::Text, "HH:MM"),
-            field(
-                "notify_enabled",
-                "Notifications activées",
-                Kind::Flag,
-                "true or false",
-            ),
-            field(
-                "max_per_hour",
-                "Notifications par heure",
-                Kind::Number,
-                "1 to 60",
-            ),
-            field(
-                "digest_at",
-                "Heure du résumé du matin",
-                Kind::OptText,
-                "HH:MM, or null for no morning digest",
-            ),
             field(
                 "per_persona",
                 "Par persona à la fois",
@@ -215,12 +189,7 @@ fn current(host: &HostCore, document: &str) -> Result<Current, String> {
     let (revision, values) = match document {
         "settings" => {
             let state = crate::settings::read(config)?;
-            let mut values = object(json!(state.auto_tasks));
-            if let Some(telegram) = state.telegram {
-                values.extend(object(json!(telegram)));
-                values.remove("web_url");
-            }
-            (json!(state.revision), values)
+            (json!(state.revision), object(json!(state.auto_tasks)))
         }
         "timezone" => {
             let (zone, revision) = crate::settings::read_time_zone(config)?;
@@ -289,7 +258,6 @@ fn sound(host: &HostCore, document: &Document) -> Result<Current, String> {
 /// A value as the page says it.
 fn shown(key: &str, value: &Value, defaults: &Map<String, Value>) -> String {
     match value {
-        Value::Null if key == "digest_at" => "Désactivé".to_owned(),
         Value::Null => match defaults.get(key) {
             Some(default) => format!("Par défaut ({})", shown(key, default, &Map::new())),
             None => "Par défaut".to_owned(),
@@ -360,33 +328,8 @@ fn check(
     let read = |error: serde_json::Error| error.to_string();
     match document {
         "settings" => {
-            let pick = |keys: &[&str]| -> Value {
-                keys.iter()
-                    .filter_map(|key| Some(((*key).to_owned(), values.get(*key)?.clone())))
-                    .collect::<Map<_, _>>()
-                    .into()
-            };
-            let auto: AdminAutoTaskSettings =
-                serde_json::from_value(pick(&["per_persona", "total", "per_hour"]))
-                    .map_err(read)?;
+            let auto: AdminAutoTaskSettings = serde_json::from_value(all).map_err(read)?;
             crate::settings::validate_auto_tasks(&auto, &mut errors);
-            if values.contains_key("quiet_start") {
-                let mut telegram = pick(&[
-                    "quiet_start",
-                    "quiet_end",
-                    "notify_enabled",
-                    "max_per_hour",
-                    "digest_at",
-                ]);
-                telegram["web_url"] = Value::Null;
-                // A number too large for the save is one the save refuses.
-                if telegram["max_per_hour"].as_u64() > Some(u64::from(u32::MAX)) {
-                    telegram["max_per_hour"] = json!(u32::MAX);
-                }
-                let telegram: AdminTelegramSettings =
-                    serde_json::from_value(telegram).map_err(read)?;
-                crate::settings::validate_telegram(&telegram, &mut errors);
-            }
         }
         "timezone" => {
             if let Err(message) = crate::settings::time_zone_of(values.get("timezone")) {
@@ -525,23 +468,13 @@ fn read(host: &HostCore) -> Value {
     json!({"documents": documents})
 }
 
-/// The line of one change; the two quiet hours make one.
+/// The line of each change.
 fn lines(document: &Document, now: &Current, after: &Map<String, Value>) -> Vec<Value> {
     let line = |name: &str, before: String, after: String| json!({"name": name, "before": before, "after": after});
     let mut out = Vec::new();
     let changed = |key: &str| now.values.get(key) != after.get(key);
-    if document.id == "settings" && (changed("quiet_start") || changed("quiet_end")) {
-        let hours = |map: &Map<String, Value>| {
-            format!(
-                "{} à {}",
-                shown("", &map["quiet_start"], &now.defaults),
-                shown("", &map["quiet_end"], &now.defaults)
-            )
-        };
-        out.push(line("Heures calmes", hours(&now.values), hours(after)));
-    }
     for field in document.fields {
-        if field.key.starts_with("quiet_") || !changed(field.key) {
+        if !changed(field.key) {
             continue;
         }
         let name = match field.key {
@@ -592,10 +525,6 @@ fn draft(host: &HostCore, args: Value) -> Result<Value, Refused> {
             Some(_) if key == "review" => problems.push(format!(
                 "review decides what needs the owner's agreement: only he changes it, in {}",
                 document.page
-            )),
-            Some(_) if !now.values.contains_key(&key) => problems.push(format!(
-                "{key}: Telegram is not set up; the owner sets it up in {}",
-                left_out("telegram")
             )),
             Some(field) if !fits(field.kind, &value) => {
                 problems.push(format!("{key}: must be {}", field.bounds));

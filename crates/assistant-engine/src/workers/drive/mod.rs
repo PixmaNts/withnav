@@ -30,7 +30,6 @@ mod tests;
 mod tool;
 mod waits;
 
-use crate::cards::CardRules;
 use crate::engine::EngineError;
 use crate::ports::agents::PersonaAgents;
 use crate::ports::clock::Clock;
@@ -160,12 +159,11 @@ pub(crate) async fn drain(
     clock: Arc<dyn Clock>,
     ports: HostPorts,
     sources: &'static [&'static str],
-    rules: &CardRules,
     before_finish: Option<&BeforeFinish>,
     before_step: Option<&BeforeStep>,
 ) -> Result<u64, EngineError> {
     let ids: Vec<String> = sources.iter().map(|source| (*source).to_owned()).collect();
-    drain_ids(store, clock, ports, ids, rules, before_finish, before_step).await
+    drain_ids(store, clock, ports, ids, before_finish, before_step).await
 }
 
 /// Drive the queued runs of one installed source whose id is dynamic (an HTTP input source).
@@ -174,7 +172,6 @@ pub(crate) async fn drain_source(
     clock: Arc<dyn Clock>,
     ports: HostPorts,
     source_id: String,
-    rules: &CardRules,
     before_finish: Option<&BeforeFinish>,
     before_step: Option<&BeforeStep>,
 ) -> Result<u64, EngineError> {
@@ -183,7 +180,6 @@ pub(crate) async fn drain_source(
         clock,
         ports,
         vec![source_id],
-        rules,
         before_finish,
         before_step,
     )
@@ -195,7 +191,6 @@ async fn drain_ids(
     clock: Arc<dyn Clock>,
     ports: HostPorts,
     sources: Vec<String>,
-    rules: &CardRules,
     before_finish: Option<&BeforeFinish>,
     before_step: Option<&BeforeStep>,
 ) -> Result<u64, EngineError> {
@@ -264,7 +259,6 @@ async fn drain_ids(
                     claimed,
                     clock.clone(),
                     &ports,
-                    rules,
                     before_finish,
                     before_step,
                 )),
@@ -332,7 +326,6 @@ async fn drive(
     claimed: ClaimedRun,
     clock: Arc<dyn Clock>,
     ports: &HostPorts,
-    rules: &CardRules,
     before_finish: Option<&BeforeFinish>,
     before_step: Option<&BeforeStep>,
 ) -> Result<Driven, EngineError> {
@@ -357,7 +350,6 @@ async fn drive(
         token: &token,
         clock: &clock,
         ports,
-        rules,
         before_step,
         origin: origin_of(&token, &context, &definition),
         definition: &definition,
@@ -413,7 +405,7 @@ impl Course<'_> {
             started,
         };
         let expires_at = &mut self.expires_at;
-        match take_step(&step, self.rules, self.steps, self.loop_step, expires_at).await? {
+        match take_step(&step, self.steps, self.loop_step, expires_at).await? {
             StepEnd::Stop(stop) => Ok(Turn::Break((at, stop))),
             StepEnd::Recorded(result) => self.read_back(at, result).await,
             StepEnd::Done {
@@ -468,7 +460,6 @@ pub(crate) async fn replay_drive(
     store: &Store,
     claimed: ClaimedRun,
     clock: Arc<dyn Clock>,
-    rules: &CardRules,
     before_step: &BeforeStep,
 ) -> Result<ReplayDriven, EngineError> {
     simulated_drive(
@@ -482,7 +473,6 @@ pub(crate) async fn replay_drive(
             })),
             ..HostPorts::default()
         },
-        rules,
         before_step,
     )
     .await
@@ -495,20 +485,9 @@ pub(crate) async fn simulated_drive(
     claimed: ClaimedRun,
     clock: Arc<dyn Clock>,
     ports: HostPorts,
-    rules: &CardRules,
     before_step: &BeforeStep,
 ) -> Result<ReplayDriven, EngineError> {
-    match drive(
-        store,
-        claimed,
-        clock,
-        &ports,
-        rules,
-        None,
-        Some(before_step),
-    )
-    .await?
-    {
+    match drive(store, claimed, clock, &ports, None, Some(before_step)).await? {
         Driven::Finished => Ok(ReplayDriven::Finished),
         Driven::Stopped => Ok(ReplayDriven::Stopped),
         Driven::Lost => Ok(ReplayDriven::Lost),

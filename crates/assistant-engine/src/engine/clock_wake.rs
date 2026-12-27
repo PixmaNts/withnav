@@ -70,7 +70,6 @@ impl Engine {
             self.clock.clone(),
             self.ports(),
             &drive::CLOCK_SOURCES,
-            &self.rules(),
             None,
             None,
         )

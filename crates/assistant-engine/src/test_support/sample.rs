@@ -14,7 +14,6 @@ use rusqlite::{Transaction, params};
 use serde_json::{Value, json};
 
 use crate::admission::ParsedEvent;
-use crate::cards::CardRules;
 use crate::engine::EngineError;
 use crate::kanban::{CreateResult, CreateTask};
 use crate::notes::SOURCE;
@@ -152,16 +151,11 @@ async fn seed_store(
     if let assistant_api::input::Admission::Admitted { .. } = admitted {
         report.events_admitted = 1;
     }
-    let rules = CardRules {
-        quiet: assistant_core::time::quiet::DEFAULT,
-        zone: Arc::new(assistant_core::time::zone::PARIS),
-    };
     report.runs_finished = drive::drain(
         store,
         clock,
         Default::default(),
         &drive::EVENT_SOURCES,
-        &rules,
         before_finish,
         None,
     )

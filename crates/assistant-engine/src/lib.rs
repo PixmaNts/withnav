@@ -27,6 +27,7 @@ mod store;
 pub mod webhook;
 pub mod workers;
 
+pub use cards::CARD_LIFETIME;
 pub use engine::{
     ALREADY_ACTIVE, ASK_AGAIN, AdminKeyOutcome, AdminWrite, AgentEnd, AgentStart, AgentTask,
     AttemptCallOutcome, AutoTaskCounts, AutoTaskLimits, AutoTaskWaitReason, CancelTimer,

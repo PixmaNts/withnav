@@ -174,7 +174,6 @@ async fn die_at(engine: &Engine, step: &'static str) {
         engine.clock.clone(),
         engine.ports(),
         SOURCE.into(),
-        &engine.rules(),
         None,
         Some(&*stop),
     )
@@ -457,13 +456,6 @@ async fn a_daily_cap_holds_one_workflow_of_an_http_source_and_not_the_others() {
     assert_eq!(states(&engine, "capped"), ["succeeded"]);
     assert_eq!(states(&engine, "free").len(), 3);
     assert!(states(&engine, "retired").is_empty());
-    let hits: Vec<_> = engine
-        .cap_hits()
-        .unwrap()
-        .into_iter()
-        .map(|hit| (hit.workflow_id, hit.day, hit.runs_per_day))
-        .collect();
-    assert_eq!(hits, [("capped".into(), "2026-12-09".into(), 1)]);
     assert_eq!(engine.sources().unwrap()[0].health, "checked");
 
     clock.advance(Duration::from_secs(24 * 3600));
@@ -478,7 +470,6 @@ async fn a_daily_cap_holds_one_workflow_of_an_http_source_and_not_the_others() {
     engine.drive_source_runs(SOURCE).await.unwrap();
     assert_eq!(states(&engine, "capped"), ["succeeded", "succeeded"]);
     assert_eq!(states(&engine, "free").len(), 4);
-    assert_eq!(engine.cap_hits().unwrap().len(), 1);
 }
 
 // Given a capped workflow whose persona is paused
@@ -494,7 +485,6 @@ async fn a_daily_cap_counts_the_runs_a_paused_persona_holds() {
     admit(&engine, "a").await;
     admit(&engine, "b").await;
     assert_eq!(states(&engine, "capped"), ["held"]);
-    assert_eq!(engine.cap_hits().unwrap().len(), 1);
     engine.resume_persona("budget").await.unwrap();
     engine.drive_source_runs(SOURCE).await.unwrap();
     assert_eq!(states(&engine, "capped"), ["succeeded"]);

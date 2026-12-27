@@ -1073,7 +1073,7 @@ describe("Secrets", () => {
 describe("Réglages", () => {
   const SETTINGS = {
     revision: "sha256:settings-one",
-    telegram: { quiet_start: "22:00", quiet_end: "08:00", notify_enabled: false, max_per_hour: 6, web_url: null, digest_at: "08:00" },
+    telegram: { web_url: null },
     auto_tasks: { per_persona: 1, total: 4, per_hour: 6 },
     applies: "now",
   }
@@ -1084,7 +1084,7 @@ describe("Réglages", () => {
     render(<Admin onSignedOut={signedOut} />)
     await screen.findByText("OmniRoute du homelab")
     nav("Réglages")
-    await waitFor(() => expect(setting("quiet_start")).toBeTruthy())
+    await waitFor(() => expect(setting("web_url")).toBeTruthy())
   }
 
   it("saves the settings with their revision and says they apply at once", async () => {
@@ -1093,14 +1093,9 @@ describe("Réglages", () => {
       const body = call.body as { telegram: unknown; auto_tasks: unknown }
       return { status: 200, body: { ...SETTINGS, revision: "sha256:settings-two", telegram: body.telegram, auto_tasks: body.auto_tasks, applies: "now" } }
     })
-    expect(setting("quiet_start").value).toBe("22:00")
+    expect(setting("web_url").value).toBe("")
     expect(screen.queryByRole("button", { name: /Enregistrer les réglages/ })).toBeNull()
-    fireEvent.change(setting("quiet_start"), { target: { value: "21:30" } })
-    fireEvent.change(setting("quiet_end"), { target: { value: "07:15" } })
-    fireEvent.click(setting("notify_enabled"))
-    fireEvent.change(setting("max_per_hour"), { target: { value: "12" } })
     fireEvent.change(setting("web_url"), { target: { value: "https://bosco.example/" } })
-    fireEvent.click(setting("digest_off"))
     fireEvent.change(setting("auto_total"), { target: { value: "8" } })
     fireEvent.click(screen.getByRole("button", { name: /Enregistrer les réglages/ }))
     await waitFor(() => expect(settingsWrites()).toHaveLength(1))
@@ -1108,7 +1103,7 @@ describe("Réglages", () => {
     expect(write.headers["x-assistant-request"]).toBe("1")
     expect(write.body).toMatchObject({
       revision: "sha256:settings-one",
-      telegram: { quiet_start: "21:30", quiet_end: "07:15", notify_enabled: true, max_per_hour: 12, web_url: "https://bosco.example/", digest_at: null },
+      telegram: { web_url: "https://bosco.example/" },
       auto_tasks: { per_persona: 1, total: 8, per_hour: 6 },
     })
     await waitFor(() => expect(document.querySelector("[data-applies=now]")?.textContent).toBe("Appliqué immédiatement."))
@@ -1127,7 +1122,7 @@ describe("Réglages", () => {
     await screen.findByText("OmniRoute du homelab")
     nav("Réglages")
     expect(await screen.findByText(/Telegram n’est pas configuré/)).toBeTruthy()
-    expect(setting("quiet_start")).toBeNull()
+    expect(setting("web_url")).toBeNull()
     fireEvent.change(setting("auto_per_persona"), { target: { value: "3" } })
     fireEvent.click(screen.getByRole("button", { name: /Enregistrer les réglages/ }))
     await waitFor(() => expect(settingsWrites()).toHaveLength(1))
@@ -1136,13 +1131,13 @@ describe("Réglages", () => {
 
   it("writes a refused field beside its input and keeps the draft", async () => {
     await open((call) => (call.path === "/api/v1/admin/settings" && call.method === "PUT"
-      ? { status: 422, problem: true, body: { code: "invalid", errors: [{ code: "invalid_time", path: "/telegram/quiet_start", message: "expected HH:MM" }] } }
+      ? { status: 422, problem: true, body: { code: "invalid", errors: [{ code: "invalid_url", path: "/telegram/web_url", message: "expected an address" }] } }
       : undefined))
-    fireEvent.change(setting("quiet_start"), { target: { value: "25:99" } })
+    fireEvent.change(setting("web_url"), { target: { value: "ftp://elsewhere" } })
     fireEvent.click(screen.getByRole("button", { name: /Enregistrer les réglages/ }))
-    expect(await screen.findByText(/expected HH:MM/)).toBeTruthy()
-    expect(setting("quiet_start").getAttribute("aria-invalid")).toBe("true")
-    expect(setting("quiet_start").value).toBe("25:99")
+    expect(await screen.findByText(/expected an address/)).toBeTruthy()
+    expect(setting("web_url").getAttribute("aria-invalid")).toBe("true")
+    expect(setting("web_url").value).toBe("ftp://elsewhere")
   })
 
   it("says the settings changed, refuses to save until reloaded, and reloads on request", async () => {
@@ -1178,6 +1173,6 @@ describe("Réglages", () => {
     nav("Réglages")
     const failed = (await screen.findByText("Impossible de lire les réglages")).closest("[data-section=admin-read-error]") as HTMLElement
     fireEvent.click(within(failed).getByRole("button", { name: /Réessayer/ }))
-    await waitFor(() => expect(setting("quiet_start")).toBeTruthy())
+    await waitFor(() => expect(setting("web_url")).toBeTruthy())
   })
 })

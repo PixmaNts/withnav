@@ -81,8 +81,6 @@ pub struct TelegramHealth {
     pub enabled: bool,
     /// A host of this home runs the channel now.
     pub running: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub last_digest_day: Option<String>,
 }
 
 /// The file a host keeps locked while its Telegram channel runs. A lock ends with its process,
@@ -403,49 +401,16 @@ fn valid_instant(value: &str) -> Option<String> {
     parsed.to_offset(time::UtcOffset::UTC).format(&Rfc3339).ok()
 }
 
-fn valid_digest_day(value: &str) -> Option<String> {
-    if value.len() != 10 {
-        return None;
-    }
-    let bytes = value.as_bytes();
-    if bytes[4] != b'-' || bytes[7] != b'-' {
-        return None;
-    }
-    if bytes
-        .iter()
-        .enumerate()
-        .any(|(index, byte)| index != 4 && index != 7 && !byte.is_ascii_digit())
-    {
-        return None;
-    }
-    let year = value[0..4].parse::<i32>().ok()?;
-    let month = value[5..7].parse::<u8>().ok()?;
-    let day = value[8..10].parse::<u8>().ok()?;
-    let month = time::Month::try_from(month).ok()?;
-    time::Date::from_calendar_date(year, month, day).ok()?;
-    Some(value.to_owned())
-}
-
 fn telegram_health(config_dir: &Path, data_dir: &Path) -> TelegramHealth {
     let (configured, chat_id_set, enabled) = match telegram::config(config_dir) {
         Ok(Some(config)) => (true, config.private_chat.is_some(), config.enabled),
         _ => (false, false, false),
     };
-    let last_digest_day = fs::read(data_dir.join("telegram-state.json"))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-        .and_then(|state| {
-            state
-                .get("last_digest_day")
-                .and_then(Value::as_str)
-                .and_then(valid_digest_day)
-        });
     TelegramHealth {
         configured,
         chat_id_set,
         enabled,
         running: held(&data_dir.join(RUNNING_MARK)),
-        last_digest_day,
     }
 }
 

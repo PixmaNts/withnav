@@ -37,9 +37,6 @@ pub struct Meeting {
 /// The most characters of the title and of the text of a message for the owner.
 pub const MESSAGE_TITLE: usize = 80;
 pub const MESSAGE_TEXT: usize = 500;
-/// The messages one extension may send him in an hour, so that one cannot use up the hour of the
-/// others.
-pub const MESSAGES_AN_HOUR: usize = 2;
 
 /// The message of what `after` returned, `{"message": {"title": …, "text": …}}`: none when it
 /// says nothing, what is wrong with it otherwise.

@@ -22,7 +22,7 @@ const definition = {
     { id: "lookup", task: { find: { category: "'attentes'", waiting_for: { reference: "event.payload.reference" } } } },
   ],
 }
-const card = (body: object = definition): EngineCard => ({ id: "card", state: "pending", subject: { kind: "change" }, request: {}, options: ["approve"], urgent: false, binding: "a".repeat(64), created_at: "", expires_at: "2099-01-01T00:00:00Z", change: { target_kind: "workflow", target_id: "wait-routes", version: 1, proposed_hash: "b".repeat(64), rights_delta: { added: [], removed: [] }, affected_readers: [], sentence: "Ouvre une attente puis la retrouve", definition: JSON.stringify(body) } })
+const card = (body: object = definition): EngineCard => ({ id: "card", state: "pending", subject: { kind: "change" }, request: {}, options: ["approve"], binding: "a".repeat(64), created_at: "", expires_at: "2099-01-01T00:00:00Z", change: { target_kind: "workflow", target_id: "wait-routes", version: 1, proposed_hash: "b".repeat(64), rights_delta: { added: [], removed: [] }, affected_readers: [], sentence: "Ouvre une attente puis la retrouve", definition: JSON.stringify(body) } })
 
 afterEach(cleanup)
 

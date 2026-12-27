@@ -197,7 +197,6 @@ impl Engine {
             self.clock.clone(),
             self.ports(),
             &drive::WEBHOOK_SOURCES,
-            &self.rules(),
             None,
             None,
         )

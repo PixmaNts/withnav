@@ -4,7 +4,7 @@ import { useHashArg } from "../../app"
 /** The parts of Réglages, from what the owner changes most to what is set once. */
 export const PARTS = [
   { id: "fuseau", label: "Fuseau horaire" },
-  { id: "notifications", label: "Notifications Telegram" },
+  { id: "lien", label: "Lien dans Telegram" },
   { id: "taches", label: "Tâches automatiques" },
   { id: "conversations", label: "Conversations" },
   { id: "conservation", label: "Conservation" },

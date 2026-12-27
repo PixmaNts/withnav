@@ -24,7 +24,7 @@ In **« Droits (outils) »** (permissions, tools), a ticked box lets the persona
 | Prepare a persona for you | **« Introspection »** (introspection) | `persona_draft`, Coordinator only |
 | Give work to another persona | **« Délégation »** (delegation) | `persona_delegate`, Coordinator only |
 
-**Change settings by asking.** Write for example « ne me dérange plus après 22 h » (do not disturb me after 10 pm). The Coordinator prepares the change, and a sheet in the conversation shows each setting before and after. Nothing changes until you press **« Enregistrer »** (save). From Telegram, open this conversation on Bosco’s page to press. It cannot change the public address, Telegram, MCP servers, providers, models, the sign-in, secrets or permissions. In an installation made before version 0.14, give it this right first: in **« Personas »**, open **« Coordinator »**, unfold **« Droits (outils) »**, tick **« Réglages de Bosco »** and save.
+**Change settings by asking.** Write for example « garde une semaine de détail des exécutions » (keep one week of run detail). The Coordinator prepares the change, and a sheet in the conversation shows each setting before and after. Nothing changes until you press **« Enregistrer »** (save). From Telegram, open this conversation on Bosco’s page to press. It cannot change the public address, Telegram, MCP servers, providers, models, the sign-in, secrets or permissions. In an installation made before version 0.14, give it this right first: in **« Personas »**, open **« Coordinator »**, unfold **« Droits (outils) »**, tick **« Réglages de Bosco »** and save.
 
 **Be careful with `bash`.** It runs commands with your user account. The persona’s folder does not confine it.
 

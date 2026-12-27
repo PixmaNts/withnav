@@ -4,7 +4,7 @@ What may surprise you in version 0.16.0, and what to do instead.
 
 ## Workflows
 
-**A card expires after one hour.** Without an answer, it counts as a refusal. For a card created during quiet hours, the hour is counted from their end, unless the workflow marked its question as urgent. A workflow set for a precise date must be approved before that date.\
+**A card expires after twenty-four hours.** Without an answer, it counts as a refusal. A workflow set for a precise date must be approved before that date.\
 → Ask for a workflow when you are free to approve it. For a question asked by a workflow, have it plan a harmless next step in case of refusal.
 
 **An unreachable service stops the run.** A workflow cannot go on after a step fails. [An outage](control-workflows.md#when-an-outside-service-is-down) does not put it out of service: it tries again at its next start.\
@@ -53,7 +53,7 @@ What may surprise you in version 0.16.0, and what to do instead.
 ## Reminders and Telegram
 
 **A reminder only appears in the page.**\
-→ To be warned on your phone, ask the Coordinator for a workflow at the same time. It gives an automatic task to a persona, which sends you its result on Telegram. Telegram alerts and the [automatic tasks](tasks.md#let-a-persona-take-its-tasks) of this persona must be on.
+→ To be warned on your phone, ask the Coordinator for a workflow at the same time. It gives an automatic task to a persona, with its result sent on Telegram. The [automatic tasks](tasks.md#let-a-persona-take-its-tasks) of this persona must be on.
 
 **On Telegram, the bot reads text and images only: no voice, video or other file.**\
 → Go through the page.

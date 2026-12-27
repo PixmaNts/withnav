@@ -23,7 +23,7 @@ Un workflow est une suite d’étapes qui part toute seule. Vous le décrivez av
 
 La page confirme que le workflow est activé. Cliquez sur « Ouvrir le workflow ».
 
-**Répondez dans l’heure.** La carte affiche sa date limite. Passé ce délai, elle compte comme un refus et il faut refaire la demande. Pour une carte créée pendant les heures calmes, de 22 h à 8 h par défaut, l’heure se compte à partir de leur fin.
+**Répondez dans la journée.** La carte affiche sa date limite, vingt-quatre heures après. Passé ce délai, elle compte comme un refus et il faut refaire la demande.
 
 Répondre oui dans la conversation n’active rien non plus : seul le bouton de la carte compte.
 

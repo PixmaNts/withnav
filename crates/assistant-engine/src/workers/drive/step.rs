@@ -9,7 +9,6 @@ use super::reading::{Origin, Reading};
 use super::tool::tool_step;
 use super::waits::{ask_step, call_step, wait_until};
 use super::{Driven, HostPorts, run_error};
-use crate::cards::CardRules;
 use crate::engine::EngineError;
 use crate::kanban::TaskStepUpdate;
 use crate::ports::clock::Clock;
@@ -148,7 +147,6 @@ impl StepDone {
 /// Run the step the run is at and say what it came to.
 pub(super) async fn take_step<'d>(
     step: &Step<'_, 'd>,
-    rules: &CardRules,
     steps: &'d Value,
     loop_step: Option<&'d Value>,
     expires_at: &mut i64,
@@ -163,7 +161,7 @@ pub(super) async fn take_step<'d>(
     Ok(if let Some(agent) = value.get("agent") {
         agent_step(step, agent, expires_at).await?
     } else if let Some(ask) = value.get("ask") {
-        ask_step(step, ask, rules).await?
+        ask_step(step, ask).await?
     } else if let Some(schedule) = value.get("schedule") {
         wait_until(step, schedule).await?
     } else if let Some(call) = value.get("call") {

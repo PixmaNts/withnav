@@ -259,7 +259,7 @@ class Bosco:
             ready,
         )
 
-    def say(self, persona, text, decision="allow_once"):
+    def say(self, persona, text, decision="allow_once", before_answer=None):
         """Sends `text` in a new conversation, answers each permission question with `decision`, and
         returns `(the tools it was asked about, {tool: result})` once the turn ended."""
         route = f"personas/{persona}/conversations"
@@ -277,6 +277,8 @@ class Bosco:
                 payload = event.get("payload") or {}
                 if event["kind"] == "permission.requested":
                     asked.append(payload["tool"])
+                    if before_answer:
+                        before_answer(payload)
                     answer = {
                         "kind": "permission",
                         "decision": decision,

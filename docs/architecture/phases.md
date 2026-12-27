@@ -186,8 +186,8 @@ other call without a result, including one held for a permission, is settled as 
 never run. Clients resume the SSE stream with `Last-Event-ID`.
 
 **Bosco** (`store/claim/`, `store/kanban/delegation.rs`): a run whose claim expired is taken over.
-A read or idempotent call in flight is retried, a verifiable one is verified, any other becomes
-`unknown`, the run `stopped`, and an incident is opened. Running delegated tasks fail.
+A read or idempotent call in flight is retried, any other becomes `unknown`, the run `stopped`, and an
+incident is opened. Running delegated tasks fail.
 
 ## Backup and restore
 

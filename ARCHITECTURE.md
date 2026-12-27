@@ -936,6 +936,10 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   tool call has an unknown outcome) and `workers/failure.rs` names the ways a step fails. A new step executor is one function there, picked by `take_step` (`local_step` when it
   stays in the home), its static checks in `assistant-core`'s validator, and its admission in
   `store/definitions/`'s supported steps.
+  A run cut short is read in this order: `store/claim/` (a run is taken under a lease, and
+  `reclaim_expired` takes it back), `store/effects.rs` (a tool call noted before it leaves, settled
+  once, or of unknown outcome) and `store/checkpoint/` (a step's work and the next position, in one
+  write).
 
 - What the owner sends on Telegram that is not text is `telegram/media.rs`: images go to the
   conversation's attachment store with the page's limits, albums are gathered into one message, the

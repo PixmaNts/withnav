@@ -45,7 +45,7 @@ text, readable with `sqlite3`; the fields that are searched are columns.
 | Rights | `grant_right`, `persona` (enabled or paused only: a persona's definition is a file) |
 | Events | `source`, `event`, `event_conflict` |
 | Runs | `run`, `node_result`, `output`, `run_schedule`, `seen_key` |
-| Tool calls | `effect`, `effect_checkpoint`, `agent_call` |
+| Tool calls | `effect`, `agent_call` |
 | Calls of workflows | `workflow_call`, `workflow_call_output_contract`, `nested_call` |
 | Cards | `card`, `card_withdrawal` |
 | Kanban | `task`, `waiting_task_key`, `task_dependency`, `task_auto_start`, `task_result_request`, `task_external_text`, `delegation_attempt`, `delegation_attempt_call`, `dispatcher_usage` |
@@ -81,6 +81,5 @@ holds a run's content must be added there. A shorter duration for one workflow i
 
 ## 7. Disk space
 
-Events and calls of workflows are refused when the disk that holds the database is nearly full: below 500 MB
-free, or three times the size of the database if that is more. The engine must always be able to record what
-it does. A measure that fails counts as a full disk.
+A full disk surfaces as the SQLite error of the write that met it, and nothing is half written. The host
+names the disk in that case (`crates/assistant/src/disk.rs`).

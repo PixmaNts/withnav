@@ -15,8 +15,6 @@ pub enum Refusal {
     RunsPerDayReached,
     /// An identity of the call is blank, too long or holds a control character.
     InvalidRequest,
-    /// The engine admits nothing now: its database file or its disk fails the admission's checks.
-    Unavailable,
     /// The run calling no longer holds its claim.
     StaleParentClaim,
     WorkflowCallCycle,
@@ -63,7 +61,6 @@ impl Refusal {
             Self::WorkflowPaused => "workflow_paused",
             Self::RunsPerDayReached => RUNS_PER_DAY_REACHED,
             Self::InvalidRequest => "invalid_request",
-            Self::Unavailable => "unavailable",
             Self::StaleParentClaim => "stale_parent_claim",
             Self::WorkflowCallCycle => "workflow_call_cycle",
             Self::WorkflowCallDepthExceeded => "workflow_call_depth_exceeded",
@@ -125,7 +122,6 @@ mod tests {
             (Refusal::WorkflowPaused, "workflow_paused"),
             (Refusal::RunsPerDayReached, "runs_per_day_reached"),
             (Refusal::InvalidRequest, "invalid_request"),
-            (Refusal::Unavailable, "unavailable"),
             (Refusal::StaleParentClaim, "stale_parent_claim"),
             (Refusal::WorkflowCallCycle, "workflow_call_cycle"),
             (

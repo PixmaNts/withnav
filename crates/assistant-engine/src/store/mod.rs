@@ -64,7 +64,6 @@ pub(crate) mod claim;
 pub(crate) mod clock;
 pub(crate) mod cron;
 pub(crate) mod definitions;
-mod disk;
 pub(crate) mod displays;
 pub(crate) mod drive;
 pub(crate) mod effects;
@@ -130,24 +129,6 @@ pub(crate) enum StoreError {
     Lock(std::io::Error),
 }
 
-impl StoreError {
-    /// Whether the cause is a disk with no room left. `SQLITE_IOERR_SHMSIZE` is how SQLite says
-    /// it when the shared memory file beside the database cannot grow, which any first read or
-    /// write after a start needs (seen in a virtual machine, 2026-12-22).
-    pub(crate) fn disk_full(&self) -> bool {
-        match self {
-            Self::Sqlite(rusqlite::Error::SqliteFailure(failure, _)) => {
-                failure.code == rusqlite::ErrorCode::DiskFull
-                    || failure.extended_code == rusqlite::ffi::SQLITE_IOERR_SHMSIZE
-            }
-            Self::Lock(error) | Self::Thread(error) => {
-                error.kind() == std::io::ErrorKind::StorageFull
-            }
-            _ => false,
-        }
-    }
-}
-
 type Result<T> = std::result::Result<T, StoreError>;
 type Operation = Box<dyn FnOnce(&mut Connection) + Send>;
 
@@ -166,8 +147,6 @@ struct Metrics {
 pub(crate) struct Store {
     pub(crate) schedule_changed: Arc<tokio::sync::Notify>,
     path: Arc<PathBuf>,
-    #[cfg(unix)]
-    disk_identity: std::result::Result<disk::real::DatabaseIdentity, String>,
     sender: mpsc::Sender<Job>,
     /// Write jobs accepted into the writer's queue, so a test can wait until one is queued.
     #[cfg(test)]
@@ -198,8 +177,6 @@ impl Store {
         Ok(Self {
             schedule_changed: Arc::default(),
             path: Arc::new(PathBuf::from(":memory:")),
-            #[cfg(unix)]
-            disk_identity: Err("in-memory database has no file identity".into()),
             sender,
             #[cfg(test)]
             metrics: Arc::new(Metrics::default()),
@@ -241,9 +218,6 @@ impl Store {
             connection,
             _lock: lock,
         };
-        #[cfg(unix)]
-        let disk_identity = disk::real::DatabaseIdentity::capture(&held.connection, &path)
-            .map_err(|error| error.to_string());
         drop(open_reader(&path)?);
         let (sender, mut receiver) = mpsc::channel::<Job>(capacity);
         #[cfg(test)]
@@ -265,8 +239,6 @@ impl Store {
         Ok(Self {
             schedule_changed: Arc::default(),
             path: Arc::new(path),
-            #[cfg(unix)]
-            disk_identity,
             sender,
             #[cfg(test)]
             metrics,

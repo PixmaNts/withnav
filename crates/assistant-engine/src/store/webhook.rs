@@ -14,10 +14,7 @@ use assistant_core::definitions::validator;
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::Value;
 
-use super::admission::{
-    Boundary, Outcome as Identity, Policy, SourceProof, check_boundary, persist_new,
-    resolve_identity,
-};
+use super::admission::{Outcome as Identity, Policy, SourceProof, persist_new, resolve_identity};
 use super::definitions::StoredDefinition;
 use super::{Store, StoreError};
 use crate::admission::ParsedEvent;
@@ -71,7 +68,7 @@ pub(crate) enum Outcome {
     /// token, a stopped or replaced source and a target not approved yet.
     Unauthorized,
     Invalid(Vec<String>),
-    /// The admission boundary refused for now (disk floor, database identity, clock).
+    /// Refused for now (the daily cap, a full paused backlog, the clock).
     Unavailable,
 }
 
@@ -357,7 +354,6 @@ fn admit_paused(
 
 fn admit_webhook_within(
     tx: &Transaction<'_>,
-    boundary: &Boundary,
     verifier: String,
     event: ParsedEvent,
     clock: &dyn Clock,
@@ -379,10 +375,6 @@ fn admit_webhook_within(
         verifier,
         workflow: configuration.workflow,
     };
-    // The disk floor and database identity come first, before duplicates are resolved.
-    if check_boundary(tx, boundary).is_err() {
-        return Ok(Outcome::Unavailable);
-    }
     Ok(match resolve_identity(tx, &proof, &event, now, &policy)? {
         Identity::Unauthorized => Outcome::Unauthorized,
         Identity::InvalidNew(errors) => Outcome::Invalid(errors),
@@ -511,8 +503,7 @@ impl Store {
         event: ParsedEvent,
         clock: Arc<dyn Clock>,
     ) -> Result<Outcome, StoreError> {
-        let boundary = self.admission_boundary();
-        self.write(move |tx| admit_webhook_within(tx, &boundary, verifier, event, clock.as_ref()))
+        self.write(move |tx| admit_webhook_within(tx, verifier, event, clock.as_ref()))
             .await
     }
 }

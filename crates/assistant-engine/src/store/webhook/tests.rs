@@ -58,14 +58,12 @@ fn count(db: &Connection, table: &str) -> i64 {
 
 #[test]
 fn webhook_transaction_visibility_duplicate_and_conflict() {
-    let (_dir, store, mut writer, reader) = fixture();
-    let boundary = store.admission_boundary();
+    let (_dir, _store, mut writer, reader) = fixture();
     let tx = writer
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .unwrap();
     let result = admit_webhook_within(
         &tx,
-        &boundary,
         VERIFIER.into(),
         event("2026-12-09T09:00:00Z"),
         &SystemClock,
@@ -88,7 +86,6 @@ fn webhook_transaction_visibility_duplicate_and_conflict() {
     assert_eq!(
         admit_webhook_within(
             &tx,
-            &boundary,
             VERIFIER.into(),
             event("2026-12-09T09:00:00Z"),
             &SystemClock
@@ -99,7 +96,6 @@ fn webhook_transaction_visibility_duplicate_and_conflict() {
     assert_eq!(
         admit_webhook_within(
             &tx,
-            &boundary,
             VERIFIER.into(),
             event("2026-12-09T09:00:01Z"),
             &SystemClock
@@ -115,15 +111,13 @@ fn webhook_transaction_visibility_duplicate_and_conflict() {
 
 #[test]
 fn webhook_transaction_rolls_back_event_after_run_insert_failure() {
-    let (_dir, store, mut writer, reader) = fixture();
+    let (_dir, _store, mut writer, reader) = fixture();
     writer.execute_batch("CREATE TRIGGER fail_run BEFORE INSERT ON run BEGIN SELECT RAISE(ABORT, 'injected run failure'); END;").unwrap();
-    let boundary = store.admission_boundary();
     let tx = writer
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .unwrap();
     let error = admit_webhook_within(
         &tx,
-        &boundary,
         VERIFIER.into(),
         event("2026-12-09T09:00:00Z"),
         &SystemClock,
@@ -140,32 +134,18 @@ fn webhook_transaction_rolls_back_event_after_run_insert_failure() {
     assert_eq!(count(&reader, "run"), 0);
 }
 
-/// A filesystem below the admission floor.
-struct Full;
-
-impl crate::store::disk::DiskProbe for Full {
-    fn sample(&self, _: &std::path::Path) -> std::io::Result<crate::store::disk::DiskSample> {
-        Ok(crate::store::disk::DiskSample {
-            database_bytes: 1,
-            available_bytes: 0,
-        })
-    }
-}
-
 // Given a paused workflow whose backlog is full, with one event admitted before it filled
-// When that event is resent on a disk below the floor, then on a sufficient disk, then a new one
-// Then the floor answers first (unavailable, nothing written), the resend is then a duplicate,
-//   and the new event is refused for now: no event, no run and the watermark unchanged
+// When that event is resent, then a new one arrives
+// Then the resend is a duplicate and the new event is refused for now: no event, no run and the
+//   watermark unchanged
 #[test]
-fn a_full_paused_backlog_keeps_the_disk_floor_before_duplicates() {
-    let (_dir, store, mut writer, reader) = fixture();
-    let boundary = store.admission_boundary();
+fn a_full_paused_backlog_still_answers_a_resend() {
+    let (_dir, _store, mut writer, reader) = fixture();
     let tx = writer
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .unwrap();
     let Outcome::Admitted(id) = admit_webhook_within(
         &tx,
-        &boundary,
         VERIFIER.into(),
         event("2026-12-09T09:00:00Z"),
         &SystemClock,
@@ -180,25 +160,12 @@ fn a_full_paused_backlog_keeps_the_disk_floor_before_duplicates() {
     )
     .unwrap();
     tx.commit().unwrap();
-    let full = store.admission_boundary_with_probe(Arc::new(Full));
     let tx = writer
         .transaction_with_behavior(TransactionBehavior::Immediate)
         .unwrap();
     assert_eq!(
         admit_webhook_within(
             &tx,
-            &full,
-            VERIFIER.into(),
-            event("2026-12-09T09:00:00Z"),
-            &SystemClock
-        )
-        .unwrap(),
-        Outcome::Unavailable
-    );
-    assert_eq!(
-        admit_webhook_within(
-            &tx,
-            &boundary,
             VERIFIER.into(),
             event("2026-12-09T09:00:00Z"),
             &SystemClock
@@ -213,7 +180,7 @@ fn a_full_paused_backlog_keeps_the_disk_floor_before_duplicates() {
     )
     .unwrap();
     assert_eq!(
-        admit_webhook_within(&tx, &boundary, VERIFIER.into(), other, &SystemClock).unwrap(),
+        admit_webhook_within(&tx, VERIFIER.into(), other, &SystemClock).unwrap(),
         Outcome::Unavailable
     );
     tx.commit().unwrap();

@@ -143,7 +143,6 @@ async fn each_failure_code_writes_its_cause_record_and_streak() {
             "invalid_request",
             "invalid_request",
         ),
-        (Refusal::Unavailable, "unavailable", "unavailable"),
         (
             Refusal::WorkflowCallCycle,
             "workflow_call_cycle",

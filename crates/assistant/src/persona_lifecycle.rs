@@ -1072,10 +1072,7 @@ async fn forget_assignment(
             databases,
         )));
     }
-    let removed = match engine.import_admin_documents().await {
-        Ok(_) => engine.remove_agent_assignment(id).await,
-        Err(error) => Err(error),
-    };
+    let removed = engine.remove_agent_assignment(id).await;
     Ok(match removed {
         Ok(_) if !in_file() => None,
         Ok(_) => Some(Kept::new(

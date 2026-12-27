@@ -4355,7 +4355,7 @@ impl Host {
         let host = Self::new().await;
         host.engine
             .set_admin_environment(host.personas.admin_environment());
-        host.engine.import_admin_documents().await.unwrap();
+        documents::save_files(&host.engine, &host.dirs.config_dir).await;
         host
     }
 
@@ -9538,6 +9538,8 @@ async fn a_delegated_persona_turn_calls_its_authorized_workflow() {
 
 #[path = "support/clock.rs"]
 mod clock;
+#[path = "support/documents.rs"]
+mod documents;
 
 impl Host {
     /// The tool results the model was given in the last turn: the content of every `tool`

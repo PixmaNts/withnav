@@ -1,8 +1,7 @@
-//! The administration document against the real shapes this machine uses: a home whose `models.json`
-//! is a copy of a working catalogue (a proxy connection with slashed model ids, effort variants and a
-//! decision model) must import it, materialise it back, and keep every alias and every field the
-//! runtime reads. Nothing here touches the served home: the copy is made in a temporary directory,
-//! and the credential is a fixed fake that only the temporary `auth.json` holds.
+//! The administration document against the real shapes this machine uses: a catalogue with a proxy
+//! connection, slashed model ids, effort variants and a decision model must be saved, written out
+//! again, and keep every alias and every field the runtime reads. Nothing here touches the served
+//! home, and the credential is a fixed fake.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -10,8 +9,11 @@ use std::path::PathBuf;
 use assistant::AssistantDirs;
 use assistant::admin::HostAdmin;
 use assistant::personas::Roster;
-use assistant_engine::{AdminWrite, Engine, ImportOutcome};
+use assistant_engine::{AdminWrite, Engine};
 use serde_json::{Value, json};
+
+#[path = "support/documents.rs"]
+mod documents;
 
 /// A catalogue shaped like the one this machine runs on: one proxy connection, ids with slashes,
 /// declared effort variants, a SystemOne decision model and a model bounded in tokens.
@@ -83,17 +85,14 @@ fn written(path: PathBuf) -> Value {
     serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
 }
 
-// Given a home holding a working catalogue and a shared config.json
-// When its first import runs
+// Given a working catalogue and a shared config.json
+// When they are saved
 // Then every connection, every alias and every field the runtime reads is in the document, the
 //   decision model is typed as such, and the files the runtime parses read back the same
 #[tokio::test]
-async fn a_working_catalogue_is_imported_and_materialised_back_unchanged() {
+async fn a_working_catalogue_is_saved_and_written_back_unchanged() {
     let (_root, dirs, engine) = home();
-    assert_eq!(
-        engine.import_admin_documents().await.unwrap(),
-        ImportOutcome::Imported(1)
-    );
+    documents::save_files(&engine, &dirs.config_dir).await;
     let state = engine.admin_state().unwrap();
     assert_eq!(state.providers.len(), 1);
     assert_eq!(state.providers[0].id, "omniroute");
@@ -134,45 +133,31 @@ async fn a_working_catalogue_is_imported_and_materialised_back_unchanged() {
     );
     assert_eq!(state.agents[0].variant.as_deref(), Some("high"));
     assert_eq!(state.layers[0].role, "instinct");
-    assert!(
-        state.files_in_sync,
-        "the import leaves the files as they were"
-    );
+    assert!(state.files_in_sync);
 
-    // The runtime's own parser accepts what the import produced, and reading it back yields the
-    // same document: nothing the runtime read was lost, and no field changed meaning.
     let back = written(dirs.models_path());
-    let assistant_core::admin::Checked::Ok(reread) =
-        assistant_core::admin::Catalogue::from_runtime_file(back)
-    else {
-        panic!("the materialised catalogue is not readable");
-    };
-    let stored = assistant_core::admin::Catalogue::from_runtime_file(catalogue()).accepted();
-    assert_eq!(
-        serde_json::to_value(&reread).unwrap(),
-        serde_json::to_value(stored.unwrap()).unwrap(),
-        "nothing the runtime read was lost or reshaped"
-    );
-    assert_eq!(
-        written(dirs.models_path())["models"]["omniroute/combo/deepseek-v4-flash"]["variants"]["high"]
-            ["reasoning_effort"],
-        json!("high"),
-        "an effort variant survives the round trip"
-    );
+    for (alias, entry) in catalogue()["models"].as_object().unwrap() {
+        for (field, value) in entry.as_object().unwrap() {
+            // `chat` is the default, so the file leaves it out.
+            if field != "api" || value != "chat" {
+                assert_eq!(&back["models"][alias][field], value, "{alias} {field}");
+            }
+        }
+    }
     let settings = written(dirs.config_dir.join("config.json"));
     assert_eq!(settings["tui"]["theme"], json!("dark"));
     assert_eq!(settings["permissions"]["review"], json!("on"));
     assert_eq!(settings["agents"]["assistant"]["variant"], json!("high"));
 }
 
-// Given an imported home
+// Given a saved catalogue
 // When the owner adds a model and saves, then restarts the engine
 // Then the new alias is in the runtime's file, the old ones are untouched, and the document
-//   survives the restart without being imported again
+//   survives the restart
 #[tokio::test]
 async fn an_added_model_survives_a_restart() {
     let (root, dirs, engine) = home();
-    engine.import_admin_documents().await.unwrap();
+    documents::save_files(&engine, &dirs.config_dir).await;
     let state = engine.admin_state().unwrap();
     let mut document = catalogue_with_document(&engine);
     document["models"].as_array_mut().unwrap().push(json!({
@@ -202,7 +187,7 @@ async fn an_added_model_survives_a_restart() {
     );
     engine.close();
 
-    // A new process over the same home: the document is the source of truth, so no second import.
+    // A new process over the same home.
     let reopened = Engine::open(dirs.engine_db()).unwrap();
     reopened.set_admin_environment(std::sync::Arc::new(HostAdmin::new(
         dirs.config_dir.clone(),
@@ -211,10 +196,6 @@ async fn an_added_model_survives_a_restart() {
         Roster::load(&dirs.personas_dir).unwrap(),
         BTreeMap::new(),
     )));
-    assert_eq!(
-        reopened.import_admin_documents().await.unwrap(),
-        ImportOutcome::AlreadyHeld
-    );
     let state = reopened.admin_state().unwrap();
     assert_eq!(state.models.len(), 4);
     assert!(
@@ -268,13 +249,13 @@ fn catalogue_with_document(engine: &Engine) -> Value {
     json!({"version": 1, "providers": providers, "models": models})
 }
 
-// Given an imported home
+// Given a saved catalogue
 // When the owner edits the runtime's file by hand and the screen reads the state
 // Then the divergence is reported, and the next accepted write restores the document's bytes
 #[tokio::test]
 async fn a_hand_edit_is_reported_and_replaced_by_the_next_write() {
     let (_root, dirs, engine) = home();
-    engine.import_admin_documents().await.unwrap();
+    documents::save_files(&engine, &dirs.config_dir).await;
     let edited = json!({"providers": {}, "models": {}});
     std::fs::write(
         dirs.models_path(),
@@ -299,17 +280,8 @@ async fn a_hand_edit_is_reported_and_replaced_by_the_next_write() {
     else {
         panic!("refused");
     };
-    let assistant_core::admin::Checked::Ok(restored) =
-        assistant_core::admin::Catalogue::from_runtime_file(written(dirs.models_path()))
-    else {
-        panic!("the restored catalogue is not readable");
-    };
-    assert_eq!(restored.models.len(), 3);
-    assert!(
-        restored
-            .models
-            .iter()
-            .any(|model| model.alias() == "omniroute/combo/deepseek-v4-flash")
-    );
+    let restored = written(dirs.models_path());
+    assert_eq!(restored["models"].as_object().unwrap().len(), 3);
+    assert!(restored["models"]["omniroute/combo/deepseek-v4-flash"].is_object());
     assert!(engine.admin_state().unwrap().files_in_sync);
 }

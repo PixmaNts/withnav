@@ -22,15 +22,6 @@ pub type PersonaEdits = BTreeMap<String, (Vec<u8>, Vec<u8>)>;
 pub type PreparePersonaEdits<'a> =
     Pin<Box<dyn Future<Output = Result<Box<dyn PersonaEditBatch>, String>> + Send + 'a>>;
 
-/// What the runtime's own files currently hold, as they were read at start.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct StoredDocuments {
-    /// The bytes of `config/models.json`, when it exists.
-    pub catalogue: Option<Vec<u8>>,
-    /// The bytes of `config/config.json`, when it exists.
-    pub assignments: Option<Vec<u8>>,
-}
-
 /// One model a connection announces in its own catalogue.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AnnouncedModel {
@@ -62,33 +53,6 @@ pub trait AdminEnvironment: Send + Sync {
         Box::pin(async { Ok(Box::new(EmptyPersonaEdits) as Box<dyn PersonaEditBatch>) })
     }
 
-    /// Install runtime files and prepared persona files under the same journal.
-    fn install_replacement(
-        &self,
-        catalogue: &Value,
-        assignments: &Value,
-        revision: u64,
-        edits: &PersonaEdits,
-    ) -> Result<StoredDocuments, String> {
-        let _ = revision;
-        if !edits.is_empty() {
-            return Err("the host cannot save persona edits".into());
-        }
-        self.install_documents(catalogue, assignments)
-    }
-
-    /// A replacement journal's expected revision, if present.
-    fn replacement_journal_revision(&self) -> Result<Option<u64>, String> {
-        Ok(None)
-    }
-
-    /// Repair the persona portion of a replacement journal before the roster loads.
-    fn repair_persona_edits(&self, _committed: bool) -> Result<(), String> {
-        Ok(())
-    }
-    /// The files as they are now, or an error naming the path that could not be read.
-    fn read_documents(&self) -> Result<StoredDocuments, String>;
-
     /// Check the runtime's shapes (`catalogue` as `models.json` reads it, `assignments` as the
     /// assistant-owned keys of `config.json`) with the runtime's own rules, writing nothing: the
     /// provider crate's parser for the catalogue, and the session runtime's assignment resolver for
@@ -97,32 +61,13 @@ pub trait AdminEnvironment: Send + Sync {
     /// conversation; this is the check that prevents it.
     fn validate_documents(&self, catalogue: &Value, assignments: &Value) -> Result<(), String>;
 
-    /// Replace both files with the materialised documents and return what they held before.
-    ///
-    /// Both byte strings are prepared before either file is replaced, and a journal holding the
-    /// previous bytes is written first, so a save interrupted between the two replacements is
-    /// repaired at the next start ([`AdminEnvironment::interrupted_save`]). When the second
-    /// replacement fails the first is put back before the error returns. The assistant-owned keys
-    /// of `config.json` are replaced and every other key of that file is kept.
-    fn install_documents(
-        &self,
-        catalogue: &Value,
-        assignments: &Value,
-    ) -> Result<StoredDocuments, String>;
+    /// Replace both files with the materialised documents, each atomically. The assistant-owned
+    /// keys of `config.json` are replaced and every other key of that file is kept. A file that
+    /// already says the same is left untouched.
+    fn install_documents(&self, catalogue: &Value, assignments: &Value) -> Result<(), String>;
 
-    /// Put both files back to `previous` (a file that did not exist is removed again), after the
-    /// database refused the save the files were installed for.
-    fn restore_documents(&self, previous: &StoredDocuments) -> Result<(), String>;
-
-    /// The save the files were installed for is committed or rolled back: drop its journal.
-    fn settle_documents(&self);
-
-    /// The journal of a save interrupted between the file replacements and the database commit,
-    /// with the files as they were before it.
-    fn interrupted_save(&self) -> Option<StoredDocuments>;
-
-    /// Whether the files still hold those exact bytes: `false` means someone edited them by hand,
-    /// and the next accepted write overwrites that edit.
+    /// Whether the files still hold what these documents materialise to: `false` means someone
+    /// edited them by hand, and the next write replaces that edit.
     fn documents_match(&self, catalogue: &Value, assignments: &Value) -> bool;
 
     /// Where `provider`'s credential comes from, following the runtime's own precedence.
@@ -158,10 +103,11 @@ pub trait AdminEnvironment: Send + Sync {
     fn conversations_on(&self, alias: &str) -> u64;
 }
 
-/// A checked persona batch and its live publication step.
+/// A checked persona batch, holding the persona editor until it is dropped or published.
 pub trait PersonaEditBatch: Send {
     fn files(&self) -> &PersonaEdits;
-    fn publish(self: Box<Self>);
+    /// Write the persona files and serve them.
+    fn publish(self: Box<Self>) -> Result<(), String>;
 }
 
 struct EmptyPersonaEdits;
@@ -170,5 +116,7 @@ impl PersonaEditBatch for EmptyPersonaEdits {
         static EMPTY: PersonaEdits = BTreeMap::new();
         &EMPTY
     }
-    fn publish(self: Box<Self>) {}
+    fn publish(self: Box<Self>) -> Result<(), String> {
+        Ok(())
+    }
 }

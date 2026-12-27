@@ -138,10 +138,6 @@ pub struct AdminState {
     /// The built-in decision model used while `workflow_decision` is unset.
     #[serde(default)]
     pub workflow_decision_default: String,
-    /// Why the runtime files of a home that holds no document yet could not be imported. Those
-    /// files are left as they are, and a catalogue save replacing them needs `confirm_import`.
-    #[serde(default)]
-    pub import_problem: Option<String>,
 }
 
 /// A declared model missing from the last successful discovery, with its consumers.
@@ -259,11 +255,6 @@ pub struct AdminCatalogueRequest {
     /// it, such a change is refused: a stored secret is never redirected by an edit alone.
     #[serde(default)]
     pub confirm_redirect: bool,
-    /// Confirms that the runtime files a home could not import (`AdminState::import_problem`) may
-    /// be replaced by this document. Without it such a save is refused, so a configuration the
-    /// screen could not read is never overwritten by an edit made without seeing it.
-    #[serde(default)]
-    pub confirm_import: bool,
 }
 
 /// A write of the assignments document.

@@ -71,8 +71,6 @@ export type AdminState = {
   workflow_decision: string | null
   /** What the built-in default is, so the screen can name it next to the empty choice. */
   workflow_decision_default: string
-  /** Why the first import of existing files did not succeed, when it did not: a write that replaces them needs confirmation. */
-  import_problem: string | null
   last_change?: { revision: number; at: string; actor: string }
   files_in_sync: boolean
   gone_models: AdminGoneModel[]
@@ -302,7 +300,6 @@ export function adminState(v: unknown): AdminState | null {
     default_agent: str(o.default_agent) ?? "assistant",
     workflow_decision: str(o.workflow_decision) || null,
     workflow_decision_default: str(o.workflow_decision_default) ?? "",
-    import_problem: str(o.import_problem) || null,
     last_change: change && typeof change.revision === "number" ? { revision: change.revision, at: str(change.at) ?? "", actor: str(change.actor) ?? "" } : undefined,
     files_in_sync: o.files_in_sync !== false,
     gone_models: (Array.isArray(o.gone_models) ? o.gone_models : []).map(goneModel).filter((g): g is AdminGoneModel => g !== null),
@@ -483,13 +480,11 @@ export async function getAdmin(signal?: AbortSignal): Promise<AdminState> {
  * Replace the catalogue document at `revision`. `confirmRedirect` is the owner's explicit consent
  * when the write moves a connection whose key is stored to another base URL: without it the engine
  * refuses that edit, because a stored secret must never be redirected by an edit alone.
- * `confirmImport` is the owner's consent to replace existing `models.json`/`config.json` files that
- * the first import could not read: without it the engine refuses, so those files are never lost silently.
  */
 export async function writeCatalogue(
-  revision: number, catalogue: CatalogueDocument, confirmRedirect = false, confirmImport = false,
+  revision: number, catalogue: CatalogueDocument, confirmRedirect = false,
 ): Promise<AdminState> {
-  return writeAdmin("/api/v1/admin/catalogue", { revision, catalogue, confirm_redirect: confirmRedirect, confirm_import: confirmImport })
+  return writeAdmin("/api/v1/admin/catalogue", { revision, catalogue, confirm_redirect: confirmRedirect })
 }
 
 /** Replace the assignments document at `revision`. */

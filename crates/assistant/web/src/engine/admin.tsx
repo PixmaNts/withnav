@@ -98,8 +98,6 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
   // The owner's explicit consent to move a stored key to another address: shown by the card that
   // needs it, sent with the save, and cleared whenever the catalogue draft is read again.
   const [redirectConfirmed, setRedirectConfirmed] = useState(false)
-  // The same kind of consent to replace files the first import could not read.
-  const [importConfirmed, setImportConfirmed] = useState(false)
   // Row problems stay hidden until a save was refused, so a freshly added empty row is not shouted at.
   const [showProblems, setShowProblems] = useState(false)
   // The engine's own field problems of a refused catalogue, by document path, written beside their inputs.
@@ -129,7 +127,6 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
       setProviders(state.providers.map(draftOf))
       setModels(state.models.map(modelDraftOf))
       setRedirectConfirmed(false)
-      setImportConfirmed(false)
       setShowProblems(false)
       setFieldErrors({})
     }
@@ -316,7 +313,7 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
     setBusy(true)
     notify(null)
     try {
-      const next = await writeCatalogue(state.revision, catalogueOf(providers, models), redirectConfirmed, importConfirmed)
+      const next = await writeCatalogue(state.revision, catalogueOf(providers, models), redirectConfirmed)
       adopt(next, "catalogue")
       notify({ tone: "ok", text: "Enregistré : les images, le contexte et les limites d’un modèle valent dès votre prochain message, même dans une conversation ouverte ; le reste, à partir de la prochaine conversation et du prochain run." })
     } catch (error) {
@@ -355,7 +352,7 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
     setBusy(true)
     notify(null)
     try {
-      const next = await writeCatalogue(state.revision, catalogueOf(state.providers.map(draftOf), savedModels), false, importConfirmed)
+      const next = await writeCatalogue(state.revision, catalogueOf(state.providers.map(draftOf), savedModels))
       // A clean draft follows the file; a dirty one keeps its edits and only receives the accepted values.
       const pending = catalogueEdited.current
       adopt(next, pending ? "none" : "catalogue")
@@ -421,7 +418,7 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
       if (!declared) {
         const entry: ModelDraft = { ...(at >= 0 ? saved[at] : { provider, model }), api: "systemone", enabled: true }
         const models = at >= 0 ? saved.map((other, index) => (index === at ? entry : other)) : [...saved, entry]
-        current = await writeCatalogue(state.revision, catalogueOf(state.providers.map(draftOf), models), false, importConfirmed)
+        current = await writeCatalogue(state.revision, catalogueOf(state.providers.map(draftOf), models))
         written = true
         adopt(current, "catalogue")
       }
@@ -531,21 +528,6 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
               le prochain enregistrement remplace ce qui a été édité.
             </Banner>
           )}
-          {state.import_problem && (
-            <Callout tone="warn" title="Les fichiers existants du service n’ont pas pu être importés">
-              <p className="m-0 [overflow-wrap:anywhere]">{state.import_problem}</p>
-              <p className="m-0 mt-1">
-                Enregistrer le catalogue remplacerait <code className="font-mono">models.json</code> et <code className="font-mono">config.json</code> :
-                l’enregistrement est refusé tant que vous ne confirmez pas.
-              </p>
-              <label className="mt-2 flex items-center gap-2 text-sm pointer-coarse:min-h-11">
-                <input type="checkbox" data-confirm-import checked={importConfirmed}
-                  onChange={(event) => setImportConfirmed(event.target.checked)} />
-                Je confirme remplacer les fichiers existants par ce catalogue.
-              </label>
-            </Callout>
-          )}
-
           {receipt && (
             <ReceiptBanner receipt={receipt} busy={busy} onClose={() => setReceipt(null)}
               onUndo={() => { if (receipt.kind === "applied") void undoReplace(receipt.done.undo_token, receipt.from) }} />

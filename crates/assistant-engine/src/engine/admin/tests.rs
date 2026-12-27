@@ -1,4 +1,4 @@
-//! Administration: a document written, read back, refused, imported from files, and a key that is
+//! Administration: a document written, read back, refused, and a key that is
 //! never returned.
 //!
 //! Everything here runs against the real store and the real engine; only the host's file, key and
@@ -19,11 +19,6 @@ fn engine() -> (tempfile::TempDir, Engine, Arc<ScriptedAdmin>) {
     let admin = ScriptedAdmin::new();
     engine.set_admin_environment(admin.clone());
     (dir, engine, admin)
-}
-
-/// A second home, for a test whose first one is bound to the name `engine`.
-fn another_home() -> (tempfile::TempDir, Engine, Arc<ScriptedAdmin>) {
-    engine()
 }
 
 fn catalogue() -> serde_json::Value {
@@ -76,7 +71,6 @@ async fn a_catalogue_and_its_assignments_are_stored_read_back_and_materialised()
             files_in_sync: true,
             workflow_decision: None,
             workflow_decision_default: assistant_core::definitions::DEFAULT_DECISION_MODEL.into(),
-            import_problem: None,
         }
     );
 
@@ -249,235 +243,42 @@ async fn a_stale_revision_writes_nothing_and_returns_the_fresh_state() {
     assert_eq!(admin.writes().count, 1);
 }
 
-// Given files in the runtime's own shape, as a home configured by hand holds them
-// When the first import runs, twice
-// Then the first adopts them as the first revision and the second reports the document is held
+// Given a stored catalogue
+// When the runtime's own checks refuse a save
+// Then nothing is stored and no file is written
 #[tokio::test]
-async fn the_first_import_adopts_the_files_once() {
-    let (_dir, engine, admin) = engine();
-    let assistant_core::admin::Checked::Ok(catalogue_document) = Catalogue::check(catalogue())
-    else {
-        panic!("refused");
-    };
-    let assistant_core::admin::Checked::Ok(assignments_document) =
-        Assignments::check(assignments())
-    else {
-        panic!("refused");
-    };
-    admin.with_documents(
-        Some(serde_json::to_vec(&catalogue_document.materialised()).unwrap()),
-        Some(serde_json::to_vec(&assignments_document.materialised()).unwrap()),
-    );
-    assert_eq!(
-        engine.import_admin_documents().await.unwrap(),
-        ImportOutcome::Imported(1)
-    );
-    let state = engine.admin_state().unwrap();
-    assert_eq!(state.revision, 1);
-    assert_eq!(state.models.len(), 2);
-    assert_eq!(state.agents.len(), 1);
-    assert_eq!(
-        engine.import_admin_documents().await.unwrap(),
-        ImportOutcome::AlreadyHeld
-    );
-}
-
-// Given a home whose config.json holds roles in the shape the runtime writes (a layer as its alias,
-//   an agent as an object)
-// When the first import runs
-// Then every role is adopted, the layer keeps its place, and nothing is silently dropped
-#[tokio::test]
-async fn the_import_keeps_the_roles_a_hand_written_file_states() {
-    let (_dir, engine, admin) = engine();
-    let assistant_core::admin::Checked::Ok(catalogue_document) = Catalogue::check(catalogue())
-    else {
-        panic!("refused");
-    };
-    admin.with_documents(
-        Some(serde_json::to_vec(&catalogue_document.materialised()).unwrap()),
-        Some(
-            serde_json::to_vec(&json!({
-                "agents": {"assistant": {"model": "omniroute/combo/claude-opus-5-5", "variant": "high"}},
-                "layers": {"instinct": "omniroute/openrouter/typesafe/jev-1.14"},
-                "default_agent": "assistant",
-                "tui": {"theme": "dark"}
-            }))
-            .unwrap(),
-        ),
-    );
-    assert_eq!(
-        engine.import_admin_documents().await.unwrap(),
-        ImportOutcome::Imported(1)
-    );
-    let state = engine.admin_state().unwrap();
-    assert_eq!(
-        state.agents,
-        [assistant_api::admin::AdminAssignment {
-            role: "assistant".into(),
-            model: "omniroute/combo/claude-opus-5-5".into(),
-            variant: Some("high".into()),
-        }]
-    );
-    assert_eq!(
-        state.layers,
-        [assistant_api::admin::AdminAssignment {
-            role: "instinct".into(),
-            model: "omniroute/openrouter/typesafe/jev-1.14".into(),
-            variant: None,
-        }]
-    );
-}
-
-// Given a home whose config.json holds a role the catalogue cannot satisfy
-// When the first import runs
-// Then it adopts nothing rather than replacing those roles with an empty document, and says why
-#[tokio::test]
-async fn an_import_never_replaces_unreadable_roles_with_none() {
-    let (_dir, engine, admin) = engine();
-    let assistant_core::admin::Checked::Ok(catalogue_document) = Catalogue::check(catalogue())
-    else {
-        panic!("refused");
-    };
-    admin.with_documents(
-        Some(serde_json::to_vec(&catalogue_document.materialised()).unwrap()),
-        Some(
-            serde_json::to_vec(&json!({"agents": {"assistant": {"model": "elsewhere/absent"}}}))
-                .unwrap(),
-        ),
-    );
-    assert_eq!(
-        engine.import_admin_documents().await.unwrap(),
-        ImportOutcome::NotImportable(
-            "config.json: /agents/assistant/model no enabled model elsewhere/absent; declare it \
-             in the catalogue first"
-                .into()
-        )
-    );
-    assert_eq!(engine.admin_state().unwrap().revision, 0);
-    assert_eq!(admin.writes().count, 0);
-}
-
-// Given a home whose files hold something the runtime would refuse
-// When the first import runs
-// Then nothing is stored, the files are left exactly as they are, the screen shows why, and a
-//   catalogue save replaces them only with the owner's confirmation
-#[tokio::test]
-async fn an_unusable_file_is_not_imported() {
-    let (_dir, engine, admin) = engine();
-    let held = b"{\"providers\":{\"p\":{\"base_url\":\"ftp://x\"}}}".to_vec();
-    admin.with_documents(Some(held.clone()), None);
-    let ImportOutcome::NotImportable(problem) = engine.import_admin_documents().await.unwrap()
-    else {
-        panic!("imported an unusable file");
-    };
-    assert!(problem.starts_with("models.json: "), "{problem}");
-    let state = engine.admin_state().unwrap();
-    assert_eq!(state.revision, 0);
-    assert_eq!(state.import_problem.as_deref(), Some(problem.as_str()));
-    assert_eq!(admin.writes().count, 0);
-
-    let AdminWrite::Refused(errors) = engine
-        .write_catalogue(0, catalogue(), CatalogueConsent::default())
-        .await
-        .unwrap()
-    else {
-        panic!("replaced files it could not import without confirmation");
-    };
-    assert_eq!(errors[0].code, "import_unconfirmed");
-    assert_eq!(admin.documents().catalogue, Some(held));
-
-    let confirmed = CatalogueConsent {
-        replace_unimported: true,
-        ..CatalogueConsent::default()
-    };
-    let outcome = engine
-        .write_catalogue(0, catalogue(), confirmed)
-        .await
-        .unwrap();
-    assert!(matches!(outcome, AdminWrite::Applied(_)), "{outcome:?}");
-    assert_eq!(engine.admin_state().unwrap().import_problem, None);
-}
-
-// Given a save whose files were installed
-// When the runtime's own checks refuse it, or the database does not take it
-// Then nothing is stored and the files are back to their previous bytes, journal settled
-#[tokio::test]
-async fn a_save_the_database_does_not_take_puts_the_files_back() {
+async fn a_save_the_runtime_refuses_stores_nothing() {
     let (_dir, engine, admin) = engine();
     engine
         .write_catalogue(0, catalogue(), CatalogueConsent::default())
         .await
         .unwrap();
-    let before = admin.documents();
-
-    // Refused by the runtime's checks: nothing installed at all.
     admin.refusing_validation("the runtime would refuse this catalogue: bad");
     let AdminWrite::Refused(errors) = engine.write_assignments(1, assignments()).await.unwrap()
     else {
         panic!("stored what the runtime refuses");
     };
     assert_eq!(errors[0].code, "runtime_refused");
-    assert_eq!(admin.documents(), before);
+    assert_eq!(admin.writes().count, 1);
     assert_eq!(engine.admin_state().unwrap().revision, 1);
-
-    // Lost its revision to another writer between the files and the commit: put back.
-    let (scratch, racing, admin) = another_home();
-    racing
-        .write_catalogue(0, catalogue(), CatalogueConsent::default())
-        .await
-        .unwrap();
-    let before = admin.documents();
-    let database = scratch.path().join("engine.db");
-    admin.on_install(move || {
-        crate::store::execute_beside_for_test(
-            &database,
-            "UPDATE settings_revision SET revision=revision+1 WHERE singleton=1",
-        );
-    });
-    let outcome = racing.write_assignments(1, assignments()).await.unwrap();
-    assert!(matches!(outcome, AdminWrite::Stale(_)), "{outcome:?}");
-    assert_eq!(admin.documents(), before);
-    assert_eq!(admin.restores(), 1);
-    assert_eq!(admin.journal(), None);
 }
 
-// Given a save interrupted after installing its files
-// When the host starts again and the import runs
-// Then the files are rewritten from what the database holds and the journal is settled; a first
-//   import interrupted the same way puts the previous files back
+// Given a stored catalogue and a host whose files never received it
+// When the files are written at start
+// Then they hold what the database holds; a home that never saved writes nothing
 #[tokio::test]
-async fn an_interrupted_save_is_repaired_from_the_database_at_start() {
+async fn the_files_are_written_from_the_database_at_start() {
     let (_dir, engine, admin) = engine();
+    engine.write_admin_files(&*admin).unwrap();
+    assert_eq!(admin.writes().count, 0);
     engine
         .write_catalogue(0, catalogue(), CatalogueConsent::default())
         .await
         .unwrap();
-    let committed = admin.documents();
-    // The files now hold a save that never reached the database.
-    admin.with_documents(Some(b"{\"half\":true}".to_vec()), None);
-    admin.with_interrupted_save(committed.clone());
-    assert_eq!(
-        engine.import_admin_documents().await.unwrap(),
-        ImportOutcome::AlreadyHeld
-    );
-    let catalogue_now: serde_json::Value =
-        serde_json::from_slice(admin.documents().catalogue.as_deref().unwrap()).unwrap();
-    let catalogue_then: serde_json::Value =
-        serde_json::from_slice(committed.catalogue.as_deref().unwrap()).unwrap();
-    assert_eq!(catalogue_now, catalogue_then);
-    assert_eq!(admin.journal(), None);
-
-    let (_fresh_dir, fresh, admin) = another_home();
-    let previous = crate::ports::admin::StoredDocuments {
-        catalogue: Some(b"{\"previous\":true}".to_vec()),
-        assignments: None,
-    };
-    admin.with_documents(Some(b"{\"half\":true}".to_vec()), None);
-    admin.with_interrupted_save(previous.clone());
-    fresh.import_admin_documents().await.unwrap();
-    assert_eq!(admin.documents(), previous);
-    assert_eq!(admin.restores(), 1);
-    assert_eq!(admin.journal(), None);
+    let after_crash = ScriptedAdmin::new();
+    engine.write_admin_files(&*after_crash).unwrap();
+    assert_eq!(after_crash.writes().catalogue, admin.writes().catalogue);
+    assert_eq!(after_crash.writes().assignments, admin.writes().assignments);
 }
 
 // Given a stored catalogue with one connection
@@ -684,6 +485,7 @@ async fn capability_sources_round_trip_without_changing_runtime_files() {
         .write_catalogue(0, document.clone(), CatalogueConsent::default())
         .await
         .unwrap();
+    let written = admin.writes().catalogue;
     let legacy = engine.admin_state().unwrap();
     assert_eq!(
         legacy.models[0].capability_sources["supports_tools"],
@@ -699,7 +501,7 @@ async fn capability_sources_round_trip_without_changing_runtime_files() {
         engine.admin_state().unwrap().models[0].capability_sources["supports_tools"],
         "models_dev"
     );
-    assert_eq!(admin.writes().count, 1);
+    assert_eq!(admin.writes().catalogue, written);
 }
 
 #[tokio::test]
@@ -951,57 +753,6 @@ async fn the_usage_of_a_model_names_every_consumer() {
     assert!(usage.workflows.is_empty(), "{usage:?}");
 }
 
-// Given a stored catalogue that no longer checks
-// When either document is written
-// Then the write is refused with the stored document's own diagnostics: repairing the catalogue is
-//   an explicit act, and a write never guesses what a broken provider list held
-#[tokio::test]
-async fn a_broken_stored_catalogue_is_never_merged_into_a_write() {
-    let (_dir, engine, admin) = engine();
-    engine
-        .write_catalogue(0, catalogue(), CatalogueConsent::default())
-        .await
-        .unwrap();
-    engine
-        .store
-        .write_admin(
-            engine.admin_state().unwrap().revision,
-            BTreeMap::from([(
-                CATALOGUE_KEY,
-                json!({"version": 1, "providers": 7, "models": []}),
-            )]),
-            "owner".into(),
-            engine.now_ms(),
-            false,
-        )
-        .await
-        .unwrap();
-    let revision = engine.admin_state().unwrap().revision;
-    let AdminWrite::Refused(errors) = engine
-        .write_catalogue(revision, catalogue(), CatalogueConsent::default())
-        .await
-        .unwrap()
-    else {
-        panic!("a broken stored catalogue was overwritten without being read");
-    };
-    assert!(
-        errors.iter().any(|error| error.code == "admin_shape"),
-        "{errors:?}"
-    );
-    let AdminWrite::Refused(errors) = engine
-        .write_assignments(revision, assignments())
-        .await
-        .unwrap()
-    else {
-        panic!("a broken stored catalogue was accepted beside new assignments");
-    };
-    assert!(
-        errors.iter().any(|error| error.code == "admin_shape"),
-        "{errors:?}"
-    );
-    assert_eq!(admin.writes().count, 1, "a refused write touches no file");
-}
-
 // Given a persona that runs on its own model, and an enabled workflow whose decision model is one
 //   the catalogue declares
 // When a catalogue drops either of them
@@ -1131,42 +882,6 @@ async fn a_model_a_persona_or_a_workflow_runs_on_cannot_be_removed() {
             .models
             .iter()
             .any(|model| model.alias == "omniroute/combo/new-model")
-    );
-}
-
-// Given a stored document that no longer parses, and a write that loses its revision
-// When the engine would put the files back from the database
-// Then it leaves them as they are rather than replacing the owner's configuration with nothing
-#[tokio::test]
-async fn a_lost_revision_never_overwrites_the_files_with_an_unreadable_document() {
-    let (_dir, engine, admin) = engine();
-    engine
-        .write_catalogue(0, catalogue(), CatalogueConsent::default())
-        .await
-        .unwrap();
-    let writes_before = admin.writes().count;
-    engine
-        .store
-        .write_admin(
-            engine.admin_state().unwrap().revision,
-            BTreeMap::from([(CATALOGUE_KEY, json!("not a document"))]),
-            "owner".into(),
-            engine.now_ms(),
-            false,
-        )
-        .await
-        .unwrap();
-    // The revision check refuses this write before anything is materialised, and the repair path
-    // that follows must not write a stand-in either.
-    let revision = engine.admin_state().unwrap().revision;
-    let _ = engine
-        .write_catalogue(revision, catalogue(), CatalogueConsent::default())
-        .await
-        .unwrap();
-    assert_eq!(
-        admin.writes().count,
-        writes_before,
-        "no file was written from a document that does not parse"
     );
 }
 
@@ -1302,10 +1017,10 @@ async fn a_save_keeps_the_model_fields_the_screen_does_not_edit() {
 }
 
 // Given a home whose files cannot be written
-// When a catalogue is accepted by validation
-// Then nothing is stored: the revision stays where it was
+// When a catalogue is accepted
+// Then it is saved, the owner is told the files were not written, and they read as out of sync
 #[tokio::test]
-async fn a_failed_materialisation_stores_nothing() {
+async fn a_save_whose_files_cannot_be_written_is_kept_and_reported() {
     let (_dir, engine, admin) = engine();
     admin.refusing_writes("/nowhere/models.json cannot be written: permission denied");
     let AdminWrite::Refused(errors) = engine
@@ -1313,10 +1028,13 @@ async fn a_failed_materialisation_stores_nothing() {
         .await
         .unwrap()
     else {
-        panic!("stored a document whose files could not be written");
+        panic!("the failure was not reported");
     };
     assert_eq!(errors[0].code, "files");
-    assert_eq!(engine.admin_state().unwrap().revision, 0);
+    assert!(errors[0].message.contains("permission denied"));
+    let state = engine.admin_state().unwrap();
+    assert_eq!(state.revision, 1);
+    assert!(!state.files_in_sync);
 }
 
 // Given a home with no administration environment
@@ -1438,59 +1156,6 @@ async fn an_environment_credential_is_never_redirected_by_an_edit_alone() {
         .await
         .unwrap();
     assert!(matches!(outcome, AdminWrite::Applied(_)), "{outcome:?}");
-}
-
-// Given a save interrupted after its files, and a repair that cannot write the files
-// When the host starts, and the owner then saves again
-// Then the journal keeps the bytes from before the interrupted save, the import reports the
-//   failure, and a new save is refused instead of installing over files nobody repaired
-#[tokio::test]
-async fn a_repair_that_fails_keeps_the_journal_and_blocks_the_next_save() {
-    let (_dir, engine, admin) = engine();
-    engine
-        .write_catalogue(0, catalogue(), CatalogueConsent::default())
-        .await
-        .unwrap();
-    let original = admin.documents();
-    admin.with_documents(Some(b"{\"half\":true}".to_vec()), None);
-    admin.with_interrupted_save(original.clone());
-    admin.refusing_writes("disk full");
-
-    assert!(engine.import_admin_documents().await.is_err());
-    assert_eq!(admin.journal(), Some(original.clone()));
-
-    let AdminWrite::Refused(errors) = engine.write_assignments(1, assignments()).await.unwrap()
-    else {
-        panic!("saved over files an interrupted save left unrepaired");
-    };
-    assert_eq!(errors[0].code, "files");
-    assert_eq!(admin.journal(), Some(original));
-    assert_eq!(engine.admin_state().unwrap().revision, 1);
-}
-
-// Given a home whose files could not be imported, nothing stored yet
-// When the owner saves assignments only
-// Then it is refused: an assignments save would replace those files without the consent the
-//   catalogue save asks for
-#[tokio::test]
-async fn an_assignments_save_never_replaces_files_that_were_not_imported() {
-    let (_dir, engine, admin) = engine();
-    let held = b"{\"providers\":{\"p\":{\"base_url\":\"ftp://x\"}}}".to_vec();
-    admin.with_documents(Some(held.clone()), None);
-    engine.import_admin_documents().await.unwrap();
-    let AdminWrite::Refused(errors) = engine
-        .write_assignments(
-            0,
-            json!({"version": 1, "default_agent": "assistant", "agents": {}, "layers": {}}),
-        )
-        .await
-        .unwrap()
-    else {
-        panic!("replaced unimported files from the assignments");
-    };
-    assert_eq!(errors[0].code, "import_unconfirmed");
-    assert_eq!(admin.documents().catalogue, Some(held));
-    assert_eq!(admin.writes().count, 0);
 }
 
 /// Two decision models of one connection, the second the replacement.

@@ -1231,9 +1231,6 @@ each role runs on.
   silently kept. A model's images, context window and limits reach the conversations already open on it
   at their next turn. Bosco's keys in `config.json` are replaced; every other key of that shared
   file is written back untouched.
-- **First start adopts what exists.** A home configured by hand keeps every connection and every
-  alias: the first `serve` reads both files, converts them, and stores them as the first revision.
-  A file the runtime would refuse is not adopted, and is left exactly as it is.
 - **What the screen cannot show, a save does not erase.** A connection's extra headers are listed by
   name only, and the fields of a model the form does not edit (parallel tool calls, the provider's
   thinking flag, a message bound, the reasoning-history mode, the bodies of the effort variants) are
@@ -1258,16 +1255,10 @@ each role runs on.
   applies.
 - **Refusals are total, and the files follow the database.** A save sends the whole document with
   the revision it read. A moved revision is a conflict with nothing written, and a document the
-  runtime would refuse is refused with a diagnostic. Both files are prepared before either is
-  replaced, put back if the database does not take the save, and repaired from the database at the
-  next start if the host stopped in between. A model a persona's own definition or an approved
-  workflow's decision step runs on cannot be removed, disabled or switched to another API. Files a
-  home could not import are left as they are, the screen says why, and a save replacing them needs
-  the owner's confirmation.
-
-```
-bosco serve                 # adopts the files on the first start, then serves the screen
-```
+  runtime would refuse is refused with a diagnostic and nothing is stored. The database is written
+  first, then the two files, which are written again from it at each start. A model a persona's own
+  definition or an approved workflow's decision step runs on cannot be removed, disabled or
+  switched to another API.
 
 - **Secrets.** Administration › Secrets stores a named secret (`[a-z0-9_]`, 1 to 40 characters;
   a value up to 4 096 bytes) in the encrypted vault `config/secrets.vault` (mode 0600, written

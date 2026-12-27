@@ -33,6 +33,8 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 #[path = "support/clock.rs"]
 mod clock;
+#[path = "support/documents.rs"]
+mod documents;
 use clock::HandClock;
 
 #[path = "support/vault.rs"]
@@ -110,8 +112,7 @@ impl Home {
             Roster::load(&dirs.personas_dir).unwrap(),
             BTreeMap::new(),
         )));
-        let outcome = engine.import_admin_documents().await.unwrap();
-        eprintln!("import outcome: {outcome:?}");
+        documents::save_files(&engine, &dirs.config_dir).await;
         let config = HostConfig {
             listen: "127.0.0.1:8711".parse().unwrap(),
             public_origin: None,
@@ -2605,44 +2606,6 @@ fn the_administration_writes_config_json_under_the_settings_lock() {
         .recv_timeout(std::time::Duration::from_secs(10))
         .unwrap();
     thread.join().unwrap();
-}
-
-// Given an administration save followed by a conversation setting
-// When the save is rolled back
-// Then the assignments return and the later setting is kept
-#[test]
-fn rolling_back_a_save_keeps_a_setting_written_after_it() {
-    use assistant_engine::ports::admin::AdminEnvironment;
-    let root = tempfile::tempdir().unwrap();
-    let dirs = AssistantDirs::under(root.path()).unwrap();
-    dirs.create().unwrap();
-    let path = dirs.config_dir.join("config.json");
-    std::fs::write(&path, r#"{"default_agent":"assistant","tui":{}}"#).unwrap();
-    let admin = HostAdmin::new(
-        dirs.config_dir.clone(),
-        dirs.models_path(),
-        dirs.personas_dir.clone(),
-        Roster::builtin(),
-        BTreeMap::new(),
-    );
-    let previous = admin
-        .install_documents(
-            &json!({"providers": {}, "models": {}}),
-            &json!({"default_agent": "coordinator"}),
-        )
-        .unwrap();
-    withnav_harness::settings::update::<_, withnav_harness::settings::SettingsError>(
-        &dirs.config_dir,
-        |settings, _| {
-            settings.set_dotted("permissions.review", json!("shadow"));
-            Ok(())
-        },
-    )
-    .unwrap();
-    admin.restore_documents(&previous).unwrap();
-    let file: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    assert_eq!(file["default_agent"], "assistant");
-    assert_eq!(file["permissions"]["review"], "shadow");
 }
 
 // Given a home that never saved the retention setting, with one run finished 31 days ago and one

@@ -65,7 +65,6 @@ pub(super) async fn write_catalogue(
                 request.catalogue,
                 assistant_engine::CatalogueConsent {
                     redirect: request.confirm_redirect,
-                    replace_unimported: request.confirm_import,
                 },
             )
             .await,
@@ -665,10 +664,9 @@ fn applied(outcome: Result<AdminWrite, assistant_engine::EngineError>) -> Respon
         Ok(AdminWrite::Refused(errors)) => {
             // A redirection the caller did not confirm is a conflict with what is stored, not a
             // malformed document: the document is valid, the consent is missing.
-            for consent in ["redirect_unconfirmed", "import_unconfirmed"] {
-                if errors.iter().any(|error| error.code == consent) {
-                    return problem::problem(StatusCode::CONFLICT, consent, errors);
-                }
+            let consent = "redirect_unconfirmed";
+            if errors.iter().any(|error| error.code == consent) {
+                return problem::problem(StatusCode::CONFLICT, consent, errors);
             }
             problem::problem(StatusCode::UNPROCESSABLE_ENTITY, "invalid", errors)
         }

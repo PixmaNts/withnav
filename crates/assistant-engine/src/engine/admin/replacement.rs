@@ -15,13 +15,6 @@ pub(in crate::engine) struct ReplacementUndo {
     cards: Vec<String>,
 }
 
-fn checked<T>(value: Checked<T>) -> Result<T, EngineError> {
-    match value {
-        Checked::Ok(value) => Ok(value),
-        Checked::Invalid(errors) => Err(EngineError::Invalid(errors)),
-    }
-}
-
 pub(super) fn replaced(
     mut assignments: Assignments,
     from: &str,
@@ -165,12 +158,7 @@ impl Engine {
             return Ok(ReplacementWrite::Admin(AdminWrite::Unavailable));
         };
         let mut preview = self.preview_model_replacement(from, to, variant)?;
-        let catalogue = checked(Catalogue::check(stored.catalogue.unwrap_or(Value::Null)))?;
-        let before = stored
-            .assignments
-            .map(|doc| checked(Assignments::check(doc)))
-            .transpose()?
-            .unwrap_or_default();
+        let (catalogue, before) = stored.documents.unwrap_or_default();
         let after = replaced(before.clone(), from, to, variant);
         let mut proposals = Vec::new();
         for id in &preview.usage.workflows {
@@ -196,7 +184,6 @@ impl Engine {
                 catalogue,
                 after.clone(),
                 environment.as_ref(),
-                false,
                 Some(batch),
             )
             .await?;
@@ -263,10 +250,7 @@ impl Engine {
             return Ok(ReplacementWrite::Admin(AdminWrite::Unavailable));
         };
         let stored = self.store.read_admin()?;
-        let catalogue = checked(Catalogue::check(stored.catalogue.unwrap_or(Value::Null)))?;
-        let mut assignments = checked(Assignments::check(
-            stored.assignments.unwrap_or(Value::Null),
-        ))?;
+        let (catalogue, mut assignments) = stored.documents.unwrap_or_default();
         let moved = restore_assignments(&mut assignments, undo);
         if !moved.is_empty() {
             return Ok(ReplacementWrite::Moved(moved));
@@ -294,7 +278,6 @@ impl Engine {
                 catalogue,
                 assignments,
                 environment.as_ref(),
-                false,
                 Some(batch),
             )
             .await?;

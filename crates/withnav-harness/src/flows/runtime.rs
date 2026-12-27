@@ -683,7 +683,9 @@ mod tests {
         // The shipped flow is enabled: the compiled node answers.
         let call = permission_call(dir.path().into(), true);
         assert_eq!(
-            runtime.permission_protected_check(call, cancel()).await,
+            runtime
+                .permission_protected_check_with_effects(call, cancel(), runtime.effects())
+                .await,
             ProtectedCheck::Passed
         );
         assert_eq!(client.requests.load(Ordering::SeqCst), 1);
@@ -3509,10 +3511,6 @@ impl FlowRuntime {
         self.instinct = instinct;
         self
     }
-    /// Editor hosts can replace the no-op sink without replacing the workspace runtime.
-    pub fn set_effects(&self, effects: Arc<dyn FlowEffects>) {
-        *self.effects.write().unwrap_or_else(|e| e.into_inner()) = effects;
-    }
     pub fn effects(&self) -> Arc<dyn FlowEffects> {
         self.effects
             .read()
@@ -3542,19 +3540,6 @@ impl FlowRuntime {
         }
     }
 
-    /// Bind the hook to a session, not the instinct provider's identity.
-    pub fn tool_hook(
-        self: &Arc<Self>,
-        session_id: String,
-        selected: Arc<std::sync::Mutex<crate::session::service::SelectedModel>>,
-    ) -> Arc<dyn crate::agent::flow_hook::ToolCallFlows> {
-        let effects = self
-            .effects
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        self.tool_hook_with_effects(session_id, selected, effects)
-    }
     pub fn tool_hook_with_effects(
         self: &Arc<Self>,
         session_id: String,
@@ -4047,18 +4032,8 @@ impl FlowRuntime {
     /// Run only the compiled-in protected check, the one authority for a write
     /// to WithNav's own configuration or database. Flows on disk, their names
     /// and their summaries play no part. A disabled built-in flow is
-    /// `Unavailable` and no decision is requested.
-    pub async fn permission_protected_check(
-        &self,
-        ctx: PermissionCallContext,
-        cancel: CancellationToken,
-    ) -> ProtectedCheck {
-        self.protected_check_with(compiled_protected_check(), ctx, cancel)
-            .await
-    }
-
-    /// [`Self::permission_protected_check`] reporting through the caller's
-    /// effects sink: a session's outage notice belongs to the session, not to
+    /// `Unavailable` and no decision is requested. The caller's effects sink
+    /// reports it: a session's outage notice belongs to the session, not to
     /// the workspace runtime's sink.
     pub async fn permission_protected_check_with_effects(
         &self,
@@ -4071,18 +4046,8 @@ impl FlowRuntime {
             .0
     }
 
-    /// [`Self::permission_protected_check`] with the run that answered it.
-    pub async fn permission_protected_check_traced(
-        &self,
-        ctx: PermissionCallContext,
-        cancel: CancellationToken,
-    ) -> (ProtectedCheck, Option<RunScores>) {
-        self.protected_check_traced_with(compiled_protected_check(), ctx, cancel)
-            .await
-    }
-
-    /// [`Self::permission_protected_check_traced`] reporting through the
-    /// caller's effects sink.
+    /// [`Self::permission_protected_check_with_effects`] with the run that
+    /// answered it.
     pub async fn permission_protected_check_traced_with_effects(
         &self,
         ctx: PermissionCallContext,
@@ -4093,6 +4058,9 @@ impl FlowRuntime {
             .await
     }
 
+    /// The compiled node's answer through the workspace runtime's sink: a test convenience, since
+    /// every session reports through its own sink.
+    #[cfg(test)]
     async fn protected_check_with(
         &self,
         compiled: Option<CompiledDefinition>,
@@ -4104,6 +4072,8 @@ impl FlowRuntime {
             .0
     }
 
+    /// [`Self::protected_check_with`] with the run that answered it.
+    #[cfg(test)]
     async fn protected_check_traced_with(
         &self,
         compiled: Option<CompiledDefinition>,

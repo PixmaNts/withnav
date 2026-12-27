@@ -26,7 +26,7 @@ When the owner wants to connect a service, or a persona or extension lacks a too
 
 ## Drafting
 
-Call `persona_draft` with only what the owner asked to change. Everything else (memory, working folder, other grants, model) stays as it is.
+Call `persona_draft` with only what the owner asked to change. Everything else (working folder, other grants, model) stays as it is.
 
 - A change to an existing persona: `{"persona": "budget", "description": "...", "add_tools": ["tasks_read"]}`. For a small change to the role, use `role_replace` with one exact passage of the current role; give `role` only to rewrite it whole.
 - A new persona: `{"persona": "bibliothecaire", "create": true, "description": "...", "role": "...", "model": "...", "add_tools": ["read", "grep", "glob"], "mcp": [{"server": "searxng", "tools": ["searxng_web_search"]}]}`.

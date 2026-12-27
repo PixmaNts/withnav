@@ -425,7 +425,7 @@ fn plan(
         source: if is_call {
             crate::store::calls::SOURCE
         } else {
-            crate::store::demo::DEMO_SOURCE
+            crate::notes::SOURCE
         },
         kind: name.to_owned(),
         version,

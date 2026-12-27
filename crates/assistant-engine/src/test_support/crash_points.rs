@@ -131,7 +131,7 @@ pub fn card_snapshot(path: &Path) -> (String, Option<String>, Option<String>, bo
     crate::store::card_fixture::snapshot(path)
 }
 
-/// Create a migrated engine.db with one pending workflow proposal, card `card`.
+/// Create an engine.db with one pending workflow proposal, card `card`.
 pub fn proposal_seed(path: &Path) {
     crate::store::card_fixture::seed_proposal(path);
 }
@@ -146,16 +146,17 @@ pub fn proposal_snapshot(path: &Path) -> (String, bool, i64, i64) {
     crate::store::card_fixture::proposal_snapshot(path)
 }
 
-/// Seed a demo home in a separate process. `demo-park` and `demo-park-first` park just before
+/// Seed the sample in a separate process. `demo-park` and `demo-park-first` park just before
 /// the second or the first claimed demonstration run is finished; `demo-resume-early` seeds
 /// again 30 seconds later, while a parked run's one-minute claim still holds, and
 /// `demo-resume` two minutes later, after it expired.
 pub fn demo_child(path: &Path, stage: &str) {
+    use crate::test_support::sample;
     use std::time::{Duration, UNIX_EPOCH};
     let morning = UNIX_EPOCH + Duration::from_secs(1_796_806_800);
     let (now, park_on) = match stage {
-        "demo-park" => (morning, Some(crate::demo::workflows::WORKFLOWS[1])),
-        "demo-park-first" => (morning, Some(crate::demo::workflows::WORKFLOWS[0])),
+        "demo-park" => (morning, Some(sample::WORKFLOWS[1])),
+        "demo-park-first" => (morning, Some(sample::WORKFLOWS[0])),
         "demo-resume-early" => (morning + Duration::from_secs(30), None),
         "demo-resume" => (morning + Duration::from_secs(120), None),
         other => panic!("unknown demo stage {other}"),
@@ -170,14 +171,14 @@ pub fn demo_child(path: &Path, stage: &str) {
         .enable_all()
         .build()
         .unwrap()
-        .block_on(crate::demo::seed_with(path, now, Some(&hook)))
+        .block_on(sample::seed_with(
+            path,
+            now,
+            sample::workflows(),
+            Some(&hook),
+        ))
         .unwrap();
     println!("runs_finished={}", report.runs_finished);
 }
 
-pub use crate::store::demo::RunRow;
-
-/// The demonstration runs with their node results and outputs, after reopening the file.
-pub fn demo_runs(path: &Path) -> Vec<RunRow> {
-    crate::store::demo::runs(path)
-}
+pub use crate::test_support::sample::{RunRow, runs as demo_runs};

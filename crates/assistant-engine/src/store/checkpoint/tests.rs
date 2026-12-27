@@ -73,18 +73,6 @@ fn snapshot(conn: &Connection) -> (String, i64, i64, Vec<String>) {
 
 fn seeded_database(path: &std::path::Path) -> Connection {
     let writer = open_writer(path).unwrap();
-    writer
-        .execute_batch(include_str!("../migrations/event_workflow_run.sql"))
-        .unwrap();
-    writer
-        .execute_batch(include_str!("../migrations/workflow_pause_control.sql"))
-        .unwrap();
-    writer
-        .execute_batch(include_str!("../migrations/node_effect_output.sql"))
-        .unwrap();
-    writer
-        .execute_batch(include_str!("../migrations/definition_grant_settings.sql"))
-        .unwrap();
     writer.execute_batch(r#"
         INSERT INTO definition_version VALUES ('workflow', 'wf', 1, 'fixture', '{}');
         INSERT INTO workflow (id, mode, state, active_version) VALUES ('wf', 'parallel', 'enabled', 1);
@@ -649,9 +637,6 @@ async fn declared_outputs_commit_with_their_node_result_and_never_twice() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("engine.db");
     let writer = seeded_database(&path);
-    writer
-        .execute_batch(include_str!("../migrations/output_per_run.sql"))
-        .unwrap();
     let store = Store::start_writer(path.clone(), writer, 4).unwrap();
     let observer = open_reader(&path).unwrap();
     let clock = Arc::new(ControlledClock {
@@ -724,9 +709,6 @@ async fn a_checkpoint_outside_its_fence_writes_no_output() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("engine.db");
     let writer = seeded_database(&path);
-    writer
-        .execute_batch(include_str!("../migrations/output_per_run.sql"))
-        .unwrap();
     let store = Store::start_writer(path.clone(), writer, 4).unwrap();
     let observer = open_reader(&path).unwrap();
     let clock = Arc::new(ControlledClock {
@@ -810,7 +792,7 @@ fn node_task(id: &str, title: &str) -> NodeTask {
     }
 }
 
-/// A migrated store with one running run `run` of `wf`, claimed by `worker` at generation 1
+/// A store with one running run `run` of `wf`, claimed by `worker` at generation 1
 /// until 100, at node `first`.
 async fn claimed_store(path: &std::path::Path) -> Store {
     let store = Store::open(path).unwrap();

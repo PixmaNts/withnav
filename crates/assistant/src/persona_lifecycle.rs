@@ -7,7 +7,7 @@
 //! (`<personas_dir>/<id>.deleted`) is written, the persona leaves the definitions in effect, the
 //! engine gives its open tasks to the owner, revokes its rights and records the deletion, all in
 //! one transaction, and its definition is moved aside (`<id>.md.deleted`), where no release looks
-//! for one. Its service is then closed and its conversations, remembered facts, permission rules,
+//! for one. Its service is then closed and its conversations, permission rules,
 //! own folder, skills and model assignment are erased, its definition last. No start serves a
 //! persona that has a marker ([`crate::personas::Roster::load`]); a deletion cut short is
 //! finished by the next one ([`finish_deletions`]), before any persona is served.
@@ -209,8 +209,6 @@ pub(crate) struct DeletionView {
     /// A built-in persona can be brought back with its default definition.
     pub builtin: bool,
     pub conversations: u64,
-    /// Remembered facts, removed ones included: the register kept their text.
-    pub facts: u64,
     /// The folder that is erased, with whatever the persona adds to it until the next start;
     /// `null` when there is none, or it is kept.
     pub folder: Option<Folder>,
@@ -648,11 +646,6 @@ pub(crate) async fn view(
         blockers.extend(engine_blockers(&used));
         blockers.extend(telegram_blocker(&core.dirs.config_dir, id));
         let (_, conversations) = conversations(&history(&core.dirs, id)).map_err(failed)?;
-        let facts = match &core.memory {
-            Some(store) => crate::persona_memory::count_all(store, &persona)
-                .map_err(|e| failed(e.to_string()))?,
-            None => return Err(failed("the personas' memory cannot be read".into())),
-        };
         let own = core.dirs.persona_roots.join(id);
         let named = named_roots(&core, &persona);
         let mut kept: Vec<Kept> = Vec::new();
@@ -695,7 +688,6 @@ pub(crate) async fn view(
             persona: id.to_owned(),
             builtin: Persona::conversational(id).is_some(),
             conversations,
-            facts,
             folder,
             kept,
             open_tasks: used.open_tasks,
@@ -798,8 +790,6 @@ pub(crate) async fn request(
     }
     core.retire(persona).await;
     let mut state = "deleted";
-    // What is written of the owner is written under this lock, its erasing included.
-    let _writes = core.memory_writes.lock().await;
     if let Err(error) = finish(&core.dirs, &core.engine, persona, marker.clone(), true).await {
         tracing::warn!(persona = id, %error, "the deletion is not finished");
         state = "failed";
@@ -999,9 +989,6 @@ fn erase_data(
         }
     }
     drop(permissions);
-    crate::persona_memory::erase_all(&dirs.data_dir, persona).map_err(|e| e.to_string())?;
-    // What every persona reads stays, without the words of the conversations erased here.
-    crate::persona_memory::forget_sources(&dirs.data_dir, &sessions).map_err(|e| e.to_string())?;
     let mut kept = Vec::new();
     // The database first: a journal without its database is never read again, and is erased by the
     // next attempt if this one stops here.
@@ -1129,7 +1116,7 @@ async fn finish(
         kept.extend(erase_file(&definition)?);
     }
     let line = if kept.is_empty() {
-        format!("deleted {id}: its conversations, memory and files are erased")
+        format!("deleted {id}: its conversations and files are erased")
     } else {
         let left: Vec<String> = kept
             .iter()

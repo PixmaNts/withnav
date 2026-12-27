@@ -23,7 +23,7 @@ use serde::Deserialize;
 use super::problem::Refusal;
 use super::request::is_digest;
 use super::request::params;
-use super::request::{ROUTER_LIMIT, object_or_array};
+use super::request::{NO_OWN_LIMIT, object};
 use super::{HostState, problem};
 use crate::webhook::verifier;
 
@@ -185,29 +185,10 @@ fn status_of(
 }
 
 /// `GET /api/v1/outages`: the workflows whose last run met an outside service that did not
-/// answer, the sources that failed three checks in a row, and why finished conversations could
-/// not be read since `learning.since`, when they could not.
+/// answer and the sources that failed three checks in a row.
 pub(super) async fn outages(State(state): State<HostState>) -> Response {
-    #[derive(serde::Serialize)]
-    struct All {
-        #[serde(flatten)]
-        engine: assistant_api::web::Outages,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        learning: Option<crate::learning::LearningFault>,
-    }
-    let learning = match state.conversations.as_ref() {
-        Some(served) => crate::learning::fault(&served.host)
-            .await
-            .unwrap_or_else(|error| {
-                tracing::error!(%error, "the learning's fault is unreadable");
-                None
-            }),
-        None => None,
-    };
     super::handlers::json(
-        super::handlers::engine_read(state.engine, |engine| engine.outages())
-            .await
-            .map(|engine| All { engine, learning }),
+        super::handlers::engine_read(state.engine, |engine| engine.outages()).await,
     )
 }
 
@@ -259,7 +240,7 @@ pub(super) async fn stop_source(
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Response, Refusal> {
     let id = params(id)?;
-    let StopBody { generation } = object_or_array::<StopBody>(body, ROUTER_LIMIT)?;
+    let StopBody { generation } = object::<StopBody>(body, NO_OWN_LIMIT)?;
     Ok(match state.engine.stop_source(&id, generation).await {
         Ok(SourceStop::Stopped(source)) => Json(source).into_response(),
         Ok(SourceStop::GenerationChanged(_)) => {
@@ -288,7 +269,7 @@ pub(super) async fn stop(
     State(state): State<HostState>,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Response, Refusal> {
-    let StopBody { generation } = object_or_array::<StopBody>(body, ROUTER_LIMIT)?;
+    let StopBody { generation } = object::<StopBody>(body, NO_OWN_LIMIT)?;
     Ok(match state.engine.stop_webhook(generation).await {
         Ok(WebhookStop::Stopped(source)) => {
             Json(status_of(&state, Some(source), false)).into_response()

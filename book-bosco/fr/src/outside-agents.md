@@ -95,4 +95,4 @@ La fiche de l’agent montre le résultat du dernier essai, souvent suivi du mes
 | `has no usable model` (nav) | Réglez d’abord un modèle dans nav, sur la machine où il tourne. |
 | `Permission denied (publickey` (SSH) | La clé n’est pas acceptée, ou elle est tenue par un agent SSH : voyez la variable ci-dessus. |
 
-Suite : [ce que Bosco retient de vous](memory.md).
+Suite : [sauvegarder, restaurer, mettre à jour](backup-update.md).

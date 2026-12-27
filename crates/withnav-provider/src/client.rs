@@ -28,7 +28,6 @@ pub struct ModelClient {
     headers: Vec<(String, String)>,
     api_key: String,
     http: reqwest::Client,
-    stream_limit: Option<usize>,
     /// The host's gate, who this client is to it, and the client that follows no redirection.
     reads: Option<(crate::openai::Gate, crate::openai::Reader, reqwest::Client)>,
 }
@@ -67,7 +66,6 @@ impl ModelClient {
                 .collect(),
             api_key,
             http: cache.get(provider_name, provider)?,
-            stream_limit: cache.is_pinned().then_some(64 * 1024),
             reads,
         })
     }
@@ -274,7 +272,7 @@ impl ModelClient {
         )?;
         let response = cancellable(cancel, req.send()).await??;
         Self::not_followed(only, response.status())?;
-        crate::start_and_consume_turn_bounded(response, cancel, on_delta, self.stream_limit)
+        crate::start_and_consume_turn(response, cancel, on_delta)
             .await
             .map_err(|error| scrub_echoed_reasoning(error, &request))
     }

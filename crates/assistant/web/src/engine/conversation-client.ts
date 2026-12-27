@@ -33,8 +33,6 @@ const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typ
 /** The refusals the owner can put right, or must not take for a success, said as this page says things. */
 function ownWords(code: string | undefined, body: unknown): string | null {
   if (code === "disk_full") return `Rien n’a été enregistré : ${DISK_FULL_FR}.`
-  if (code === "memory_not_erased") return "rien n’a été effacé, réessayez"
-  if (code === "memory_text_remains") return "une partie du texte est peut-être encore sur le disque ; Bosco réessaie seul de l’effacer"
   const model = modelToSize(code, body)
   if (model === null) return null
   return code === "no_context_window"
@@ -234,7 +232,7 @@ export type DefinitionServer = { id: string; declared: boolean; state: string | 
 export type NotInService = { persona: string; server: string | null; why: string; kept_former: boolean }
 
 /** The fields a definition holds, as the server names them in `pending_restart` and `applied`. */
-export type DefinitionField = "description" | "role" | "model" | "access" | "tools" | "mcp" | "agents" | "root" | "memory" | "auto_tasks" | "auto_tasks_concurrent" | "auto_tasks_per_hour" | "only_model"
+export type DefinitionField = "description" | "role" | "model" | "access" | "tools" | "mcp" | "agents" | "root" | "auto_tasks" | "auto_tasks_concurrent" | "auto_tasks_per_hour" | "only_model"
 /** Who reads what a persona reads, computed by the host with today's settings. */
 export type Readers = { lines: { model: string; provider: string | null; jobs: string[] }[]; not_run: string[]; note: string; coordinator_note?: string | null }
 /**
@@ -253,8 +251,6 @@ export type DefinitionView = {
   root: { configured: string | null; default: string; running: string }
   tools: DefinitionGroup[]
   mcp: { servers: DefinitionServer[]; error?: string }
-  /** Whether the persona's new conversations read its remembered facts; absent from an older host. */
-  memory?: boolean
   /** Whether the persona runs the ordinary tasks assigned to it by itself; absent from an older host. */
   auto_tasks?: boolean
   /** The persona's own concurrent automatic-task limit; null inherits the global default. */
@@ -289,8 +285,6 @@ export type DefinitionEdit = {
   mcp: { server: string; whole: boolean; tools: string[] }[]
   /** The outside agents it may entrust work to; left out, they stay as they are. */
   agents?: string[]
-  /** Turns the memory on or off; left out, it stays as it is. */
-  memory?: boolean
   /** Turns automatic tasks on or off; left out, it stays as it is. */
   auto_tasks?: boolean
   /** Sets the concurrent automatic-task limit; null inherits the default, left out it stays. */
@@ -302,59 +296,6 @@ export type DefinitionEdit = {
 }
 
 /** One fact the owner asked a persona to remember. */
-/**
- * One remembered fact. `source` says who wrote it: `owner` (added in Personas), `learned` (understood by Bosco from a finished conversation) or `persona` (noted by the persona's
- * memory_remember when the owner asked in a conversation, in the persona's own wording); absent from older hosts.
- */
-export type MemoryFact = { id: string; text: string; created_at: string; source?: "owner" | "persona" | string }
-/** `GET .../memory`: the persona's active facts, newest first, and whether its new conversations read them. */
-export type PersonaMemory = { persona: string; enabled: boolean; facts: MemoryFact[] }
-
-/** `persona`'s active facts, those containing `q` when given; the paired owner only. */
-export const getMemory = (persona: string, onUnauthorized: () => void, q?: string) =>
-  request<PersonaMemory>(onUnauthorized, "GET", `${personaPath(persona)}/memory${q && q.trim() ? `?q=${encodeURIComponent(q.trim())}` : ""}`)
-    .then((b) => ({ persona: b.persona, enabled: b.enabled === true, facts: Array.isArray(b.facts) ? b.facts : [] }))
-/** Remembers one fact for `persona`; 201 with it. */
-export const addFact = (persona: string, text: string, onUnauthorized: () => void) =>
-  request<MemoryFact>(onUnauthorized, "POST", `${personaPath(persona)}/memory`, { text })
-/** Erases one of `persona`'s facts, every version of it. */
-export const removeFact = (persona: string, id: string, onUnauthorized: () => void) =>
-  request<MemoryFact & { removed: boolean }>(onUnauthorized, "DELETE", `${personaPath(persona)}/memory/${encodeURIComponent(id)}`)
-
-/**
- * One thing known of the owner (crates/assistant/src/persona_memory.rs). `source`: he wrote or corrected it (`owner`), a
- * persona noted it at his request (`persona`), or Bosco understood it from a finished conversation (`learned`), then with
- * his words (`quote`) and that conversation. `persona`: the one it is for; null for all.
- */
-export type KnownEntry = {
-  id: string; version: number; text: string; kind: "preference" | "fact" | string; source: "owner" | "persona" | "learned" | string
-  persona: string | null; quote: string | null; conversation: { persona: string; id: string; seq?: number } | null; created_at: string; updated_at: string
-}
-/** `GET /api/v1/memory`: all of it, the switches and their revision, who reads it, what fails and what it cost. */
-export type OwnerMemory = {
-  lessons: KnownEntry[]
-  personas: { id: string; name?: string; reads: boolean }[]
-  settings: { revision: string; learn: boolean; read: boolean; rest_minutes: number }
-  fault: { since: string; reason: string } | null
-  usage: { days: number; calls: number; input_tokens: number; output_tokens: number; last_model: string | null }
-}
-const KNOWN = "/api/v1/memory"
-const named = (memory: OwnerMemory): OwnerMemory => ({ ...memory, personas: memory.personas.map((p) => ({ ...p, name: p.name ?? undefined })) })
-export const getKnown = (onUnauthorized: () => void) => request<OwnerMemory>(onUnauthorized, "GET", KNOWN).then(named)
-export const addEntry = (text: string, persona: string | null, onUnauthorized: () => void) =>
-  request<KnownEntry>(onUnauthorized, "POST", KNOWN, { text, persona })
-/** The owner's wording of `entry` as he read it: refused when it changed since. */
-export const correctEntry = (entry: KnownEntry, text: string, persona: string | null, onUnauthorized: () => void) =>
-  request<KnownEntry>(onUnauthorized, "PUT", `${KNOWN}/${encodeURIComponent(entry.id)}`, { text, version: entry.version, persona })
-export const forgetEntry = (id: string, onUnauthorized: () => void) =>
-  request<KnownEntry>(onUnauthorized, "DELETE", `${KNOWN}/${encodeURIComponent(id)}`)
-export const saveMemorySwitches = (body: { revision: string; learn: boolean; read: boolean }, onUnauthorized: () => void) =>
-  request<OwnerMemory>(onUnauthorized, "PUT", "/api/v1/admin/memory", body).then(named)
-/** What one conversation taught and is still known. */
-export const conversationLessons = (persona: string, id: string, onUnauthorized: () => void) =>
-  request<{ lessons?: KnownEntry[] }>(onUnauthorized, "GET", `${personaPath(persona)}/conversations/${encodeURIComponent(id)}/lessons`)
-    .then((b) => (Array.isArray(b?.lessons) ? b.lessons : []))
-
 /** `persona`'s definition as its file holds it now; the paired owner only. */
 export const getDefinition = (persona: string, onUnauthorized: () => void) =>
   request<DefinitionView>(onUnauthorized, "GET", `${personaPath(persona)}/definition`)

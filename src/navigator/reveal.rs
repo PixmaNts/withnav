@@ -222,6 +222,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use super::*;
+    use crate::navigator::EditorId;
     use crate::navigator::lsp::protocol::RevealResult;
     use crate::tools::ToolStatus;
 
@@ -235,16 +236,20 @@ mod tests {
         }
     }
 
-    /// A feed whose editor records each request and answers with `answer`.
+    /// A feed whose sole editor records each request and answers with `answer`.
     fn editor(answer: RevealResult) -> (ConversationFeed, Arc<Mutex<Vec<RevealParams>>>) {
         let feed = ConversationFeed::new();
         let seen = Arc::new(Mutex::new(Vec::new()));
         let log = seen.clone();
-        feed.set_editor(Arc::new(move |params| {
-            log.lock().unwrap().push(params);
-            let answer = answer.clone();
-            Box::pin(async move { Ok(answer) })
-        }));
+        feed.register_editor(
+            EditorId::new(),
+            Arc::new(move |params| {
+                log.lock().unwrap().push(params);
+                let answer = answer.clone();
+                Box::pin(async move { Ok(answer) })
+            }),
+            CancellationToken::new(),
+        );
         (feed, seen)
     }
 
@@ -387,12 +392,7 @@ mod tests {
         let feed = ConversationFeed::with_workspace(tmp.path().to_path_buf());
         let session_id = Ulid::generate();
         let incarnation = Ulid::generate();
-        feed.register_session_incarnation(
-            session_id,
-            incarnation,
-            Arc::new(|_| Box::pin(async { Ok(()) })),
-            true,
-        );
+        feed.register_session_incarnation(session_id, incarnation, true);
 
         let seen_a = Arc::new(Mutex::new(Vec::new()));
         let seen_b = Arc::new(Mutex::new(Vec::new()));
@@ -507,12 +507,7 @@ mod tests {
         let (feed, _) = editor(RevealResult::default());
         let session_id = Ulid::generate();
         let incarnation = Ulid::generate();
-        feed.register_session_incarnation(
-            session_id,
-            incarnation,
-            Arc::new(|_| Box::pin(async { Ok(()) })),
-            true,
-        );
+        feed.register_session_incarnation(session_id, incarnation, true);
 
         let target = ConversationTarget {
             workspace: tmp.path().to_path_buf(),
@@ -537,17 +532,14 @@ mod tests {
         std::fs::write(tmp.path().join("file.rs"), "fn main() {}\n").unwrap();
         let cx = cx(tmp.path());
         let feed = ConversationFeed::with_workspace(tmp.path().to_path_buf());
-        feed.set_editor(Arc::new(|_| {
-            Box::pin(async { Ok(RevealResult::default()) })
-        }));
+        feed.register_editor(
+            EditorId::new(),
+            Arc::new(|_| Box::pin(async { Ok(RevealResult::default()) })),
+            CancellationToken::new(),
+        );
         let session_id = Ulid::generate();
         let incarnation = Ulid::generate();
-        feed.register_session_incarnation(
-            session_id,
-            incarnation,
-            Arc::new(|_| Box::pin(async { Ok(()) })),
-            true,
-        );
+        feed.register_session_incarnation(session_id, incarnation, true);
 
         // Target points to a different workspace
         let target = ConversationTarget {

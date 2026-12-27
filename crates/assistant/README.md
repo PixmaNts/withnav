@@ -20,7 +20,7 @@ copy the configuration whole, so the key is beside it and never in it.
 | Path | Holds |
 | --- | --- |
 | `config/models.json`, `config/config.json`, `config/auth.json` | The model catalogue, the role assignments, the provider keys. Written by the Administration screen (stored in `engine.db`) and read by every session; Bosco's own, never WithNav's. |
-| `config/bosco.json` | Optional, strict: `{"personas_dir": "<absolute>", "persona_roots": "<absolute>"}`, either field optional, moves the persona definitions and the folder holding the personas' roots. The page also writes `timezone`, `auto_tasks`, `backups`, `memory` and `public_access` there. `"authentication": "off-anyone-can-take-control"`, written by hand only, turns authentication off (see Turn authentication off). |
+| `config/bosco.json` | Optional, strict: `{"personas_dir": "<absolute>", "persona_roots": "<absolute>"}`, either field optional, moves the persona definitions and the folder holding the personas' roots. The page also writes `timezone`, `auto_tasks`, `backups` and `public_access` there. `"authentication": "off-anyone-can-take-control"`, written by hand only, turns authentication off (see Turn authentication off). |
 | `config/secrets.vault` | The encrypted vault of the owner's named secrets (mode 0600, written atomically); its key is delivered separately and never stored in the home. |
 | `config/personas/<persona>.md` | One definition per conversational persona (`coordinator`, `budget`, `ops`, `shopper`); see Personas. Written from the built-ins when absent, never overwritten. |
 | `config/personas/<persona>/.agents/skills/` | The persona's shipped skills (the Coordinator's five; `python` and `remote-machine` with `bash`), rewritten at each start. |
@@ -30,10 +30,9 @@ copy the configuration whole, so the key is beside it and never in it.
 | `config/acp-agents.json` | Optional: the outside ACP agents the owner declares (command, folder, variables by reference), written from Administration › Agents extérieurs. |
 | `config/acp-failed-tries.json` | The latest failed tries of those agents, redacted, for their cards. Only a record: it may be removed. |
 | `config/persona-mcp.json` | Optional, owner-managed connections to the MCP servers personas are granted: plain HTTP, or opted into WithNav's stdio and authenticated HTTP transports. |
-| `data/engine.db` | The engine: definitions, events, runs, tasks, cards. Upgraded in place with a `engine.db.pre-migration-<from>-to-<to>.db` backup. |
+| `data/engine.db` | The engine: definitions, events, runs, tasks, cards. One schema: a database written by another version is refused and left as it is. |
 | `data/engine.db.lock` | Held by the process that has `engine.db` open; a second one is refused. |
 | `data/browser.db` | Paired browser sessions and pending pairing codes, hashed; a short name, the last use of each browser and how it was opened; while the password is on, the owner's e-mail and the Argon2id hash of the password; while an identity provider is set, its address, the client identifier and the owner's `sub` there. |
-| `data/demo-home` | Present only in a home `seed-demo` made for demonstration data. |
 | `data/assistant.db` | Conversation history of `ask`. |
 | `data/personas/<persona>.db` | The persona's conversations. |
 
@@ -49,7 +48,6 @@ not a sandbox (a bind mount, a hard link or a symlink created after the check is
 bosco --home <dir> serve [--listen 127.0.0.1:8711] [--public-origin https://bosco.example]
       [--trusted-proxy <address or CIDR>]... [--dangerously-disable-authentication]
 bosco --home <dir> pair [--url http://127.0.0.1:8711] [--revoke-all]
-bosco --home <fresh-dir> seed-demo
 bosco --home <dir> health
 bosco --home <dir> backup <new-dir>
 bosco restore <backup-dir> --home <new-empty-home>
@@ -75,33 +73,20 @@ bosco --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
   Appareils does the same for the others. It needs a home `serve` already created. For ten minutes, a
   browser opened by this link may replace a forgotten password once without the current one;
   `--revoke-all` keeps the password and the linked identity.
-- `seed-demo` writes three demonstration tasks (labelled `démo`) into the
-  engine of an explicit `--home`, installs two demonstration workflows (`demo-releve-matin`,
-  `demo-releve-weekend`) subscribed to the `demo.reading@1` event kind, admits one demonstration
-  reading and runs it through both, each run to its declared output. It also installs the
-  synthetic `demo.invoice@1` kind: once the owner activates a workflow subscribed to it, each
-  sample invoice sent from the Workflows screen (`POST /api/v1/demo/invoices`) runs it, and a
-  `task` step gives one owner task per invoice. It prints what it added as
-  JSON (`tasks_created`, `workflows_created`, `events_admitted`,
-  `runs_finished`). An empty home becomes a demo home (`data/demo-home`); a home
-  holding anything else without that marker is refused, and the engine checks the marker again
-  before writing. Running it again adds nothing. It is refused while `serve` runs on that home:
-  the engine holds `data/engine.db.lock` for as long as it is open, so a second `serve` on the
-  same home is refused too.
+- The engine holds `data/engine.db.lock` for as long as it is open, so a second `serve` on the
+  same home is refused.
 - `health` prints, without starting the server or the personas (the engine database is opened
-  read-only, and immutable when the host is stopped, so it creates nothing), the version and data directories, the engine schema, a bounded `quick_check`, a
-  migration marker if one was left, and counts: pending decisions, unresolved unknown-outcome
+  read-only, and immutable when the host is stopped, so it creates nothing), the version and data directories, the engine schema, a bounded `quick_check`, and counts: pending decisions, unresolved unknown-outcome
   incidents, runs that do not move, disabled workflows, the last cron admission, the last automatic backup, Telegram's state,
   and the secrets vault's state (`unlocked`, `locked:key_missing` or `locked:key_wrong`; an invalid
   key configuration is reported with a message naming its path), never a secret value or key
   material. `authentication` is `off` when the file turns it off or a running host has it off; the
-  warning is then printed too, on stderr. It exits non-zero on a migration marker or a failed check. The same facts, counts
+  warning is then printed too, on stderr. It exits non-zero on a failed check. The same facts, counts
   only, are at `GET /api/v1/health/detail` (bearer or owner); `GET /api/v1/health` stays a bare
   liveness probe.
 - `vault init` creates a private 32-byte key file (`BOSCO_VAULT_KEY_FILE`, or the user's
   `~/.config/bosco/vault.key`; parent directory 0700, file 0600, never overwriting)
-  and an empty vault, or migrates `config/secrets.json` into it; it refuses a home that already
-  has a vault. `vault status` prints the vault state and where its key is looked for, never a
+  and an empty vault; it refuses a home that already has a vault. `vault status` prints the vault state and where its key is looked for, never a
   value.
 - `backup <new-dir>` writes a consistent copy of the home into a new directory (refused if it
   exists; every directory 0700 and every file 0600, or 0700 when its owner may run it): every SQLite
@@ -112,10 +97,10 @@ bosco --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
   while `serve` runs, but it is then not one snapshot of the whole home: each database is
   consistent on its own, copied one after the other, and a JSON state file (the Telegram offset, for
   example) may miss its last seconds. For one instant of the whole home, stop the host before
-  backing up. Locks, migration markers and pre-migration copies are left out. The
+  backing up. Locks are left out. The
   encrypted vault `config/secrets.vault` travels in the backup; the vault key file never does (a
   key file is skipped even if one was misplaced in the home). **A backup holds the provider keys in
-  clear** (`config/auth.json`), and a `secrets.json` not moved into the vault yet: it is as private
+  clear** (`config/auth.json`): it is as private
   as the home. Whoever reads a copy, on another disk or a remote storage, has those keys.
 - `restore <backup-dir> --home <new-empty-home>` checks every file against the manifest and the
   engine schema against this binary before writing anything, refuses a non-empty home and any
@@ -192,9 +177,8 @@ bosco --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
 ## Use it from a browser
 
 ```sh
-bosco --home ~/bosco-demo seed-demo            # optional: demonstration data
-BOSCO_TOKEN=<32+ visible characters> bosco --home ~/bosco-demo serve
-bosco --home ~/bosco-demo pair --url http://127.0.0.1:8711
+BOSCO_TOKEN=<32+ visible characters> bosco --home ~/bosco-try serve
+bosco --home ~/bosco-try pair --url http://127.0.0.1:8711
 ```
 
 Open the printed link within five minutes. It works once and signs the browser in without
@@ -316,7 +300,7 @@ only in the owner's conversations of a persona with full access. The other engin
 (`workflows_read`, `runs_read`, `cards_read`, `workflow_propose`, `workflow_test`, `source_propose`)
 reach only the Coordinator's sessions whatever another definition grants.
 
-Every home (demo or not) has the approved event kind `owner.note@1`, installed with the owner
+Every home has the approved event kind `owner.note@1`, installed with the owner
 source at the first proposal or note: a closed payload the server builds, `{"reference"` (1 to
 80 characters), `"text"` (one line, 1 to 200), optional `"items"` (0 to 20 strings, each 1 to 200 characters)`}`, its tasks labelled « note du propriétaire ». A
 workflow subscribed to it is proposed and activated like any other (`workflow_propose`, the
@@ -509,7 +493,7 @@ The `delegation` group holds `persona_delegate {persona, goal, title?}`, granted
 Coordinator alone and by name only; no built-in definition grants it. Called from the owner's
 conversation with the Coordinator (and through its permission flow, like any tool), it runs one
 turn of another conversational persona now, built-in or added, in a new conversation of that
-persona: its own model, definition, grants read live, memory, skills and working folder. The goal
+persona: its own model, definition, grants read live, skills and working folder. The goal
 reaches it as the Coordinator's message (`parent:agent`), never as the owner's, and its
 conversation is checked as unattended: file tools inside its root only, no `bash`, `fetch`,
 engine write, question to the owner or further delegation. A call there that would wait on the
@@ -542,7 +526,7 @@ a goal, and the timers' timing (`in_minutes` or `at`, then `every_minutes`). Unl
 firing spends a model turn. While `bosco serve` runs, browser open or not, each deadline
 claims the firing and creates its task in one `engine.db` transaction, before any model is
 called, then runs one turn of the persona as a delegation runs it: a new conversation of its own
-service, its model, definition, grants read live, memory and folder; the goal comes as the
+service, its model, definition, grants read live and folder; the goal comes as the
 owner's schedule (`schedule:owner`), never as the owner's words nor a Coordinator conversation;
 no `bash`, `fetch`, engine write or question to the owner, and a call waiting on the owner's
 card stops the turn, its task `blocked`. The task is the owner's, assigned to the persona,
@@ -621,7 +605,7 @@ Deleting a persona is refused while a turn or task of it runs, or while an appro
 active mission or a Telegram topic names it. Once the owner typed its id, it is gone at once and
 its open tasks become the owner's. Its data is erased at the next start, before any persona is
 served, because its conversation database stays open until the process ends: conversations,
-remembered facts (those removed before 0.13, which stayed, included), its « Toujours » rules, its model in the administration's
+its « Toujours » rules, its model in the administration's
 assignments, `<persona_roots>/<id>` with whatever was added to it since, the unmodified skills
 Bosco installed in `config/personas/<id>/`, and the definition last. A folder the owner chose
 is never erased: any other `root`, a `persona_roots` moved in `bosco.json`, a symbolic link, a
@@ -943,7 +927,7 @@ start. `<id>` is a WithNav agent id (lowercase letters, digits, `-` and `_`, at 
 not a built-in persona's, not `assistant`, `mail-extraction`, `build` or `plan`, and not a name
 nav reserves or maps to another agent (`explore`, `librarian`, `review`, `oracle`, `explorer`,
 `vigie`, `lux`, `mousse`); the file must be a regular file, not a link. At most 16 personas run.
-An added persona gets its own root, conversations, memory and task assignment
+An added persona gets its own root, conversations and task assignment
 (`persona:<id>`), and is edited like the others. It may hold any tool a non-Coordinator persona
 may hold: never the workflow tools nor the introspection group.
 
@@ -971,7 +955,7 @@ The body is the persona's contract, its sessions' first system message. `descrip
 `mode` (primary only) and `access` mean what they mean for a nav agent. `tools` grants the native
 tools set to `true`; `groups` grants every tool of a group (`files`, `agentic`, `displays`, `tasks`, `reminders`, and
 for the Coordinator alone `workflows` and `introspection`), including tools a later version adds to it, while the
-`tools` map never grows on its own; `web` (`fetch` alone), `shell` (`bash` alone), `memory`, `system`, and
+`tools` map never grows on its own; `web` (`fetch` alone), `shell` (`bash` alone), `system`, and
 the Coordinator's `delegation`, `missions` and `workflow_notes` are never granted whole, only by name;
 `mcp` the MCP tools as server and original tool name pairs; `root` is the
 folder its sessions work in, `<persona_roots>/<persona>` by default. The start is refused, naming
@@ -1033,58 +1017,6 @@ automatic-task switch, written `auto_tasks: true` in its file and off when absen
 once, without a restart (see the board's two ways of running a task above). The optional
 `auto_tasks_concurrent` and `auto_tasks_per_hour` fields override `per_persona` and `per_hour`.
 Omitting a field in a `PUT` keeps its value; sending `null` restores inheritance.
-
-The view's `memory` and a `PUT`'s optional `memory` (absent keeps it) are the persona's memory
-switch, `memory:` in its file; when absent it is on for the four built-in personas and off for one
-the owner added. On, the persona's new conversations (and resumed ones, and children) read its own
-facts and the shared ones at the end of their first system message, in an `<owner_memory>` block
-of at most 50 facts and 8000 characters, the owner's own entries first, then the latest; a
-conversation already running keeps what it started with. The block is marked as information, never
-a permission, and no permission decision reads it. Off, the facts stay and nothing reads them.
-Facts are kept in WithNav's memory register (`data/withnav.db`) under a scope of their audience
-(`assistant-persona:<id>`, or `assistant-shared` for every persona), never of a folder; no nav
-session reads them.
-
-Bosco also learns by itself. Every 30 seconds the host looks for a conversation whose last message
-is 2 minutes old and holds words of the owner it has not read. One call of a model (the `learning`
-layer's, else the persona's; no tool, at most 4000 tokens of answer) is given the owner's messages
-and the persona's answers shortened, never a tool's result, and answers whether he is done and up to
-three lessons, each quoting him. The host drops a lesson whose quote is in none of his messages
-(spaces apart), or that looks like a key, a password, a card or an account number (11 digits or more,
-or 8 beside « numéro de compte »); health, amounts and pasted texts rest on the model's instructions
-alone. It keeps the others at once when he is done, else once the conversation has rested for 20
-minutes, without another call, unless what is known changed since the call: the reading is then made
-again, once. A lesson replaces only one for the same audience, and never an entry the owner wrote; one
-that names an entry for another audience is refused whole, since it holds what that entry says.
-Anything said meanwhile drops the held lessons and is read with the rest. Messages whose
-lessons were kept are never read again (`learning_*` tables of `data/withnav.db`, copied by
-backups). A failed reading is tried again after 5 minutes, 30 minutes and 2 hours, then given up;
-`GET /api/v1/outages` lists it meanwhile. What was said before the first look, or while the learning
-is off, is never read: switching it off ends the reading under way and drops what waited, and
-switching it on notes the last event of each conversation, to read from there. The owner sees, corrects and forgets each lesson in the
-conversation and on « Ce que Bosco sait de vous » (`#memoire`). Forgetting erases it with its quote and
-its versions, so nothing of it is given to a model and, said again, it may be learned again; an older
-backup still holds it. It also drops every lesson that waits, and what a reading under way brings if
-its model was shown the entry: those conversations are read anew. Deleting a conversation keeps its
-lessons and erases its quotes, in every version, and its links; it is noted before the history goes,
-so a deletion cut short is finished at the next start, before any reading. The host says an erasing is
-done only once the database is written anew and its journal emptied; else it answers `503`, and tries
-again at each look.
-`config/bosco.json`'s `memory` key, `{"learn", "read", "rest_minutes"}` (true, true and 20), holds
-the two switches of that page, applied at once; `rest_minutes`, 1 to 1440, is set by hand and
-followed at the next look. A release older than this one refuses to start on that key, which is
-there only while a value differs from its default.
-
-A persona granted `memory_remember {text}` (the `memory` group, by name only; no persona holds it
-by default) writes one fact itself when the owner asks it to remember something in the owner's
-own conversation. The call is refused in a conversation the owner does not attend (a delegated
-turn, a scheduled mission) and, with `memory_off`, while the persona's memory switch is off at
-the moment of the call. The fact goes to the calling persona's own scope (never one the model
-names), with the register's provenance of an agent's draft nobody confirmed (`drafted_by` and
-`source_actor` agent, the conversation's id as its session, never shown). An active fact of that
-persona with exactly the same text is returned (`{"id", "text", "created": false, ...}`) instead
-of a second one; once the owner removes it, it can be remembered again. Its next conversations
-read it with the owner's facts.
 
 An MCP server is granted by name or whole. The view's `mcp.servers[]` holds `granted` (the exact
 names), `whole`, and `offered`: every tool the server offers now, granted or not, or `null` when
@@ -1148,7 +1080,7 @@ Aujourd'hui does (`POST /api/v1/cards/{id}/answer`). From then on its triggers s
 A pending workflow modification card also offers **Prévisualiser sur les derniers événements**
 (`POST /api/v1/cards/{id}/preview`). The proposed version is replayed offline over the most recent
 retained events that reached the workflow, in a private in-memory copy taken from one snapshot of
-current tasks and memory, so the panel « Simulé sur l'état du <date> » lists each event in order
+current tasks and seen keys, so the panel « Simulé sur l'état du <date> » lists each event in order
 with what it would write, create or check. Nothing is activated, stored or sent: a step that would
 call a tool, a model, a persona or a transform stops the preview before it (« non simulé »), an
 `ask` step says it would ask, and each event's own time is the replay clock. When the candidate
@@ -1163,7 +1095,7 @@ service; there is no per-session composition. A persona service starts only the 
 name (today the Shopper's `searxng`, offering only `searxng_web_search`), never
 `config.json`'s `mcp`. The rest is shared: `config.json` (model
 assignments, `default_agent`, which each roster names as an alias of the persona's own agent),
-`data/withnav.db` (permission rules, skill validations and remembered facts) and the secrets vault. A persona keeps
+`data/withnav.db` (permission rules and skill validations) and the secrets vault. A persona keeps
 any number of conversations, continued across restarts. It uses the model
 `config.json` assigns to its agent (`coordinator`, `budget`, `ops`, `shopper`), else the
 `assistant` agent's.
@@ -1219,7 +1151,8 @@ the restart. The helper writes each step to `data/update/status.json`, which the
 2. verifies the signature before extracting anything, and requires the signed trusted comment to
    name this version, this target and this archive;
 3. extracts only `bosco` and `bosco-n1-worker` into `<home>/bin/<version>/` (an existing
-   folder is never overwritten) and switches `bin/current` to it in one rename;
+   folder is never overwritten), asks the new binary which database schema it reads, and switches
+   `bin/current` to it in one rename;
 4. `systemctl --user restart bosco`, then waits up to 60 s for the health route to
    answer from the new binary (the unit's main process must run from that folder).
 
@@ -1227,17 +1160,13 @@ The helper's end is one line of its own journal (`journalctl --user -u bosco-upd
 versions: `update from 0.12.0 to 0.12.1 done`, or `… failed at <step>: <reason>` and what runs now.
 
 The helper installs only a stable release strictly newer than its own, and downloads over HTTPS
-only. If the restart fails or the new release never answers, the helper stops the unit, points
-`bin/current` back, and restores `engine.db` from the copy the engine took before migrating it, only
-when the new release did migrate and the unit is confirmed stopped. The copy is written beside the
-database first (`engine.db.restoring`, synced) and renamed over it, so there is an `engine.db` at
-every instant. The migrated database takes its write-ahead log in first, so it is whole until it is
-replaced; it is kept as `engine.db.failed-update-<version>-<time>`, and a failure leaves it in
-place. It then starts the previous release, renames the failed release folder
-to `bin/<version>.failed-<time>` (so the same version can be retried) and reports what it put back
-and where `bin/current` points. Previous release folders are kept; removing old ones is left to the
-owner. A host that starts while the status shows a step but no helper runs (a reboot, a killed
-helper) records the update as interrupted, and the screen offers the install again.
+only. A release that reads another database schema could not open the home: it is not installed,
+and the status says it needs a new data directory. If the restart fails or the new release never
+answers, the helper points `bin/current` back, restarts the previous release, renames the failed
+release folder to `bin/<version>.failed-<time>` (so the same version can be retried) and reports
+what it put back and where `bin/current` points. Previous release folders are kept; removing old
+ones is left to the owner. A host that starts while the status shows a step but no helper runs (a
+reboot, a killed helper) records the update as interrupted, and the screen offers the install again.
 
 ## Administration
 
@@ -1352,9 +1281,7 @@ bosco serve                 # adopts the files on the first start, then serves t
   (0400 or 0600; systemd delivers credentials 0400), owned by the service's user and outside
   Bosco home backups copy (any other permission, owner or an in-home path is refused, naming
   the path, never the bytes). `bosco vault init` creates
-  that key (never overwriting) and an empty vault, or migrates an earlier `config/secrets.json`:
-  each value is encrypted, the vault is written atomically, re-read and every value decrypted and
-  compared, and only then is `secrets.json` deleted (a failure keeps it and is reported).
+  that key (never overwriting) and an empty vault.
   `bosco vault status` prints the state and key path. While the vault is locked the host
   still starts, reads and writes of values refuse, names and set times stay listed, the screen
   shows « Coffre : déverrouillé » or « verrouillé : clé absente » / « clé incorrecte » and
@@ -1390,9 +1317,7 @@ bosco serve                 # adopts the files on the first start, then serves t
   (`GET`/`PUT /api/v1/admin/retention`), and asks first when a shorter one erases runs at once.
   A machine whose date jumps (a dead battery, no NTP yet) erases nothing: the purge is suspended
   until its date has stayed consistent for 24 hours of running, or the owner confirms it there.
-  An older release refuses a database this version upgraded (schema 32): going back means putting
-  back the `engine.db.pre-migration-31-to-32.db` copy made by the upgrade, and losing what
-  happened since. Backups, and the `engine.db.pre-migration-*.db` copies an upgrade leaves, keep what they held.
+  Backups keep what they held.
   See [ADR 0035](../../docs/adr/0035-run-retention.md).
 
 ### Droits: what was allowed, and taking it back

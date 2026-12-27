@@ -180,7 +180,7 @@ pub fn snapshot(skill: &Skill) -> Result<SkillSnapshot, String> {
         .filter(|p| p.as_str() != "SKILL.md")
         .cloned()
         .collect();
-    let output = ToolResult::ok(format!("<skill name=\"{}\" path=\"{}\" base_dir=\"{}\">\n{body}\n</skill>\n\nFiles in the skill directory:\n{}", skill.name, skill.path.display(), skill.base_dir.display(), resources.iter().map(|p| format!("- {p}")).collect::<Vec<_>>().join("\n"))).with_metadata(serde_json::json!({"name":skill.name,"path":skill.path,"base_dir":skill.base_dir,"resources":resources,"resources_omitted":0}));
+    let output = ToolResult::ok(format!("<skill name=\"{}\" path=\"{}\" base_dir=\"{}\">\n{body}\n</skill>\n\nFiles in the skill directory:\n{}", skill.name, skill.path.display(), skill.base_dir.display(), resources.iter().map(|p| format!("- {p}")).collect::<Vec<_>>().join("\n"))).with_metadata(serde_json::json!({"name":skill.name,"path":skill.path,"base_dir":skill.base_dir,"resources":resources}));
     Ok(SkillSnapshot {
         id: ulid::Ulid::generate().to_string(),
         name: skill.name.clone(),

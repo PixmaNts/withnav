@@ -76,12 +76,6 @@ impl AppState {
         }
     }
 
-    /// Sets a specific instance identifier on the state.
-    pub fn with_instance(mut self, instance: impl Into<String>) -> Self {
-        self.instance = Arc::new(instance.into());
-        self
-    }
-
     /// Returns the owner's random instance identifier.
     pub fn instance(&self) -> &str {
         &self.instance

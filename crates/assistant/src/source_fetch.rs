@@ -6,7 +6,6 @@
 //! URL's hostname for SNI and certificate checks, follows no redirect and no ambient proxy, caps
 //! the streamed body at one MiB and the whole exchange at twenty seconds, and refuses anything
 //! but a 2xx JSON response.
-#![allow(dead_code)] // The fetch entry point is used by the source schedule runner.
 
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};

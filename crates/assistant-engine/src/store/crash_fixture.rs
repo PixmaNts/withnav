@@ -1,4 +1,4 @@
-//! Test-only access to the actual checkpoint writer and isolated schema.
+//! Test-only access to the actual checkpoint writer.
 
 use super::{Store, open_writer};
 use crate::run::ClaimToken;
@@ -9,24 +9,6 @@ use std::time::{Duration, UNIX_EPOCH};
 
 pub(crate) fn seed(path: &Path) {
     let writer = open_writer(path).unwrap();
-    writer
-        .execute_batch(include_str!("migrations/event_workflow_run.sql"))
-        .unwrap();
-    writer
-        .execute_batch(include_str!("migrations/workflow_pause_control.sql"))
-        .unwrap();
-    writer
-        .execute_batch(include_str!("migrations/node_effect_output.sql"))
-        .unwrap();
-    writer
-        .execute_batch(include_str!("migrations/definition_grant_settings.sql"))
-        .unwrap();
-    writer
-        .execute_batch(include_str!("migrations/task.sql"))
-        .unwrap();
-    writer
-        .execute_batch(include_str!("migrations/effect_checkpoint.sql"))
-        .unwrap();
     writer.execute_batch("INSERT INTO definition_version VALUES ('workflow', 'wf', 1, 'fixture', '{}');
         INSERT INTO workflow (id, mode, state, active_version) VALUES ('wf', 'parallel', 'enabled', 1);
         INSERT INTO run (id, workflow_id, definition_version, state, admission_sequence, claim_owner, claim_generation, claim_expiry, next_node, iteration, remaining_allowance_ms)

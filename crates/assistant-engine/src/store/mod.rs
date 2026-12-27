@@ -1,13 +1,9 @@
 //! SQLite connection ownership for the engine. Domain operations will live here.
-#![allow(dead_code)] // The runtime and domain repositories are not wired yet.
 #![allow(clippy::disallowed_types)] // SQLite types stay inside the store module.
 
 use std::{
     path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
-    },
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -66,7 +62,7 @@ macro_rules! sql_repeatable_effect_classes {
     };
 }
 
-mod admission;
+pub(crate) mod admission;
 pub(crate) mod agent_calls;
 pub(crate) mod calls;
 pub(crate) mod cancel;
@@ -80,7 +76,6 @@ pub(crate) mod clock;
 pub(crate) mod crash_fixture;
 pub(crate) mod cron;
 pub(crate) mod definitions;
-pub(crate) mod demo;
 mod disk;
 pub(crate) mod displays;
 pub(crate) mod drive;
@@ -92,11 +87,9 @@ mod extensions;
 mod grants;
 mod hand_start;
 pub(crate) mod kanban;
+pub(crate) mod limits;
 #[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
 pub(crate) mod m1_fixture;
-mod migrations;
-pub use migrations::{migration_marker, pre_migration_copies};
-pub(crate) mod limits;
 pub(crate) mod missions;
 pub(crate) mod notes;
 pub(crate) mod owner_done;
@@ -115,10 +108,10 @@ pub(crate) mod webhook;
 pub(crate) mod workflow_models;
 pub(crate) mod workflow_views;
 
-/// The highest engine schema version this build can open or migrate to.
-pub fn latest_schema_version() -> i64 {
-    migrations::latest_version()
-}
+/// The number of `schema.sql`: change it with every change of that file. A database of another
+/// number is refused, never converted.
+pub const SCHEMA_VERSION: i64 = 40;
+const SCHEMA: &str = include_str!("schema.sql");
 
 const QUEUE_CAPACITY: usize = 64;
 const JOURNAL_SIZE_LIMIT: i64 = 64 * 1024 * 1024;
@@ -136,8 +129,12 @@ pub(crate) enum StoreError {
     Panicked,
     #[error("sqlite connection setting {0} does not match the required value")]
     Setting(&'static str),
-    #[error(transparent)]
-    Migration(#[from] migrations::MigrationError),
+    #[error(
+        "{} comes from another version of Bosco (schema {found}, this one reads {SCHEMA_VERSION}); \
+         it is left untouched: run that version again, or start Bosco on a new data directory",
+        path.display()
+    )]
+    Version { path: PathBuf, found: i64 },
     #[error("refused input: {0}")]
     Input(&'static str),
     /// Another `Store::open` (in this or another process) holds the database's writer lock.
@@ -152,19 +149,12 @@ impl StoreError {
     /// it when the shared memory file beside the database cannot grow, which any first read or
     /// write after a start needs (seen in a virtual machine, 2026-12-22).
     pub(crate) fn disk_full(&self) -> bool {
-        use migrations::MigrationError;
         match self {
-            Self::Sqlite(rusqlite::Error::SqliteFailure(failure, _))
-            | Self::Migration(MigrationError::Database(rusqlite::Error::SqliteFailure(
-                failure,
-                _,
-            ))) => {
+            Self::Sqlite(rusqlite::Error::SqliteFailure(failure, _)) => {
                 failure.code == rusqlite::ErrorCode::DiskFull
                     || failure.extended_code == rusqlite::ffi::SQLITE_IOERR_SHMSIZE
             }
-            Self::Lock(error)
-            | Self::Thread(error)
-            | Self::Migration(MigrationError::File { source: error, .. }) => {
+            Self::Lock(error) | Self::Thread(error) => {
                 error.kind() == std::io::ErrorKind::StorageFull
             }
             _ => false,
@@ -180,12 +170,9 @@ struct Job {
     operation: Operation,
 }
 
+#[cfg(test)]
 #[derive(Default)]
 struct Metrics {
-    transactions: AtomicU64,
-    queue_jobs: AtomicU64,
-    /// Write jobs accepted into the writer's queue, so a test can wait until a job is queued.
-    #[cfg(test)]
     enqueued: tokio::sync::watch::Sender<u64>,
 }
 
@@ -196,6 +183,8 @@ pub(crate) struct Store {
     #[cfg(unix)]
     disk_identity: std::result::Result<disk::real::DatabaseIdentity, String>,
     sender: mpsc::Sender<Job>,
+    /// Write jobs accepted into the writer's queue, so a test can wait until one is queued.
+    #[cfg(test)]
     metrics: Arc<Metrics>,
     /// The writer thread, joined by [`Store::close`] on the last handle.
     writer: Arc<std::sync::Mutex<Option<std::thread::JoinHandle<()>>>>,
@@ -215,7 +204,7 @@ impl Store {
     pub(crate) fn open_memory() -> Result<Self> {
         let mut connection = Connection::open_in_memory()?;
         configure_memory(&connection)?;
-        migrations::migrate_memory(&mut connection)?;
+        install_schema(&mut connection)?;
         // No writer thread reads this channel; the memory branch of `write` uses the
         // connection directly and never yields a job.
         let (sender, receiver) = mpsc::channel::<Job>(1);
@@ -226,6 +215,7 @@ impl Store {
             #[cfg(unix)]
             disk_identity: Err("in-memory database has no file identity".into()),
             sender,
+            #[cfg(test)]
             metrics: Arc::new(Metrics::default()),
             writer: Arc::new(std::sync::Mutex::new(None)),
             memory: Some(Arc::new(std::sync::Mutex::new(connection))),
@@ -244,11 +234,13 @@ impl Store {
         // writer's transactions (a seeding command beside a running server, two servers),
         // so every opener first takes an exclusive lock that lives as long as the writer.
         let lock = lock_writer(&path)?;
-        let mut connection = open_writer(&path)?;
-        migrations::migrate(&mut connection, &path)?;
+        let connection = open_writer(&path)?;
         Self::start_writer_holding(path, connection, capacity, Some(lock))
     }
 
+    /// The writer over a connection the caller already opened. Test-only: production goes
+    /// through [`Self::start_writer_holding`], which takes the cross-process lock first.
+    #[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
     fn start_writer(path: PathBuf, connection: Connection, capacity: usize) -> Result<Self> {
         Self::start_writer_holding(path, connection, capacity, None)
     }
@@ -268,14 +260,13 @@ impl Store {
             .map_err(|error| error.to_string());
         drop(open_reader(&path)?);
         let (sender, mut receiver) = mpsc::channel::<Job>(capacity);
+        #[cfg(test)]
         let metrics = Arc::new(Metrics::default());
-        let thread_metrics = Arc::clone(&metrics);
         let writer = std::thread::Builder::new()
             .name("bosco-sqlite-writer".into())
             .spawn(move || {
                 let mut held = held;
                 while let Some(job) = receiver.blocking_recv() {
-                    thread_metrics.queue_jobs.fetch_add(1, Ordering::Relaxed);
                     tracing::info!(
                         queue_delay_us = elapsed_us(job.queued_at),
                         "store writer job dequeued"
@@ -291,6 +282,7 @@ impl Store {
             #[cfg(unix)]
             disk_identity,
             sender,
+            #[cfg(test)]
             metrics,
             writer: Arc::new(std::sync::Mutex::new(Some(writer))),
             memory: None,
@@ -318,7 +310,7 @@ impl Store {
 
     /// Each accepted job is committed before its result is acknowledged. Dropping
     /// the caller after admission does not cancel an already enqueued write.
-    async fn write<T, F>(&self, operation: F) -> Result<T>
+    pub(crate) async fn write<T, F>(&self, operation: F) -> Result<T>
     where
         T: Send + 'static,
         F: FnOnce(&Transaction<'_>) -> rusqlite::Result<T> + Send + 'static,
@@ -339,7 +331,6 @@ impl Store {
                 tracing::error!("store writer job panicked");
                 Err(StoreError::Panicked)
             });
-            self.metrics.transactions.fetch_add(1, Ordering::Relaxed);
             tracing::info!(
                 duration_us = elapsed_us(started),
                 success = result.is_ok(),
@@ -348,7 +339,6 @@ impl Store {
             return result;
         }
         let (reply, response) = oneshot::channel();
-        let metrics = Arc::clone(&self.metrics);
         let job = Job {
             queued_at: Instant::now(),
             operation: Box::new(move |connection| {
@@ -366,7 +356,6 @@ impl Store {
                     tracing::error!("store writer job panicked");
                     Err(StoreError::Panicked)
                 });
-                metrics.transactions.fetch_add(1, Ordering::Relaxed);
                 tracing::info!(
                     duration_us = elapsed_us(started),
                     success = result.is_ok(),
@@ -434,7 +423,6 @@ impl Store {
                 Ok(value)
             }
         })();
-        self.metrics.transactions.fetch_add(1, Ordering::Relaxed);
         tracing::info!(
             duration_us = elapsed_us(started),
             success = result.is_ok(),
@@ -474,7 +462,8 @@ impl Drop for WriterLock {
 
 /// Takes the writer lock, refused at once while another holder lives.
 fn lock_writer(path: &Path) -> Result<WriterLock> {
-    let lock_path = migrations::sidecar(path, ".lock");
+    let mut lock_path = path.as_os_str().to_owned();
+    lock_path.push(".lock");
     let file = std::fs::OpenOptions::new()
         .create(true)
         .truncate(false)
@@ -488,9 +477,32 @@ fn lock_writer(path: &Path) -> Result<WriterLock> {
     }
 }
 
-fn open_writer(path: &Path) -> Result<Connection> {
-    let connection = Connection::open(path)?;
+fn schema_version(connection: &Connection) -> rusqlite::Result<i64> {
+    connection.pragma_query_value(None, "user_version", |row| row.get(0))
+}
+
+/// Creates the schema in an empty database; one that already has it is left as it is.
+fn install_schema(connection: &mut Connection) -> Result<()> {
+    if schema_version(connection)? == SCHEMA_VERSION {
+        return Ok(());
+    }
+    let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    tx.execute_batch(SCHEMA)?;
+    tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+    Ok(tx.commit()?)
+}
+
+pub(crate) fn open_writer(path: &Path) -> Result<Connection> {
+    let mut connection = Connection::open(path)?;
     connection.busy_timeout(Duration::ZERO)?;
+    // Refused before any setting below writes to the file.
+    let found = schema_version(&connection)?;
+    if found != 0 && found != SCHEMA_VERSION {
+        return Err(StoreError::Version {
+            path: path.to_owned(),
+            found,
+        });
+    }
     // This setting is effective before the first schema page is created.
     connection.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
     connection.pragma_update(None, "journal_mode", "WAL")?;
@@ -502,6 +514,7 @@ fn open_writer(path: &Path) -> Result<Connection> {
         return Err(StoreError::Setting("secure_delete"));
     }
     configure(&connection, false)?;
+    install_schema(&mut connection)?;
     Ok(connection)
 }
 
@@ -588,11 +601,13 @@ impl Store {
     }
 
     /// How many write jobs entered the writer's queue so far.
+    #[cfg(test)]
     pub(crate) fn enqueued_for_test(&self) -> u64 {
         *self.metrics.enqueued.borrow()
     }
 
     /// Wait until more than `seen` write jobs have entered the writer's queue.
+    #[cfg(test)]
     pub(crate) async fn wait_enqueued_for_test(&self, seen: u64) {
         let mut watch = self.metrics.enqueued.subscribe();
         watch.wait_for(|count| *count > seen).await.unwrap();

@@ -7,3 +7,4 @@ pub mod definition_loader;
 pub mod ports;
 #[cfg(all(test, unix))]
 mod receiver_transaction;
+pub mod sample;

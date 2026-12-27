@@ -12,7 +12,7 @@
 //! discovery is given), its conversation database `<data>/personas/<id>.db` and the MCP servers
 //! its grants name (`persona_mcp`, reached as `config/persona-mcp.json` declares them;
 //! `config.json`'s `mcp` is never started). Shared: `config.json`, the
-//! permission rules and skill validations of `data/withnav.db`, secrets and memory.
+//! permission rules and skill validations of `data/withnav.db` and secrets.
 //!
 //! A conversation is reached in its persona's root. A root moved from the page takes its
 //! conversations with it; one moved by hand (the definition's `root`, or `persona_roots` in
@@ -295,43 +295,11 @@ pub(crate) struct HostCore {
     wanted: std::sync::Mutex<std::collections::HashMap<Persona, u64>>,
     /// What the declared MCP servers offer, for the owner's editor; started at its first read.
     pub(crate) catalog: tokio::sync::Mutex<Option<crate::persona_editor::Catalog>>,
-    /// WithNav's memory register (`data/withnav.db`), where the owner's facts for each persona
-    /// are kept; `None` when it could not be opened.
-    pub(crate) memory: Option<Arc<withnav_harness::memory::MemoryStore>>,
-    /// What each persona's next sessions read when its memory is on, its own entries and the
-    /// shared ones. Refreshed by every change made through [`crate::persona_memory`].
-    pub(crate) facts: std::sync::RwLock<BTreeMap<Persona, Vec<String>>>,
     /// The extensions the Coordinator writes and the owner approves.
     pub(crate) extensions: Arc<crate::extensions::Extensions>,
-    /// Whether any persona's next sessions read them: the owner's switch for all, over each
-    /// persona's own.
-    pub(crate) memory_read: std::sync::atomic::AtomicBool,
-    /// The one lock over all that is written of the owner: an entry, its erasing, a lesson that waits
-    /// or is published, the switch of the learning, the note of a conversation's deletion and the
-    /// erasing of its words. What a writer checked under it still holds when it writes.
-    ///
-    /// Order: after [`Self::deletions`], and the last one taken, SQLite's own locks aside. Nothing is awaited under it that may
-    /// itself wait for it: neither a model, nor `Service::delete`, which stops a turn that may be
-    /// waiting here to remember something.
-    pub(crate) memory_writes: tokio::sync::Mutex<()>,
-    /// Where a test stops the owner's deletion once it failed, before its note is cleared: nothing
-    /// seen from outside happens there.
     /// Holds a replacement between reading who holds a server and writing it, for a test.
     #[cfg(test)]
     pub(crate) replacing: std::sync::OnceLock<Arc<tokio::sync::Barrier>>,
-    #[cfg(test)]
-    pub(crate) failed_deletion: std::sync::OnceLock<Arc<tokio::sync::Barrier>>,
-    /// Serializes the attempts to delete a conversation, all conversations together: the owner's,
-    /// from its note to its end, and a look's finishing of one still noted once it holds this. A
-    /// look that had listed the notes while an attempt was under way deleted the conversation after
-    /// that attempt failed and the owner was told it was still there (found by reading on
-    /// 2026-12-23).
-    ///
-    /// Order: before [`Self::memory_writes`], never under it. `Service::delete` is awaited under it,
-    /// and the turn it stops never takes it.
-    pub(crate) deletions: tokio::sync::Mutex<()>,
-    /// Counts the times the learning was switched off; a reading under way ends at the next.
-    pub(crate) learning_stops: tokio::sync::watch::Sender<u64>,
     /// The works entrusted to outside agents running here.
     pub(crate) agent_runs: crate::agent_work::AgentRuns,
     /// The kept displays being read again now.
@@ -440,30 +408,6 @@ impl PersonaHost {
         if let Err(error) = crate::displays::tool::allow(&dirs.data_dir) {
             tracing::warn!(%error, "drawing an answer will ask for permission");
         }
-        let memory = match withnav_harness::memory::MemoryStore::open(&dirs.data_dir) {
-            Ok(store) => Some(Arc::new(store)),
-            Err(error) => {
-                tracing::warn!(%error, "the personas' memory is unavailable");
-                None
-            }
-        };
-        let facts = roster
-            .personas()
-            .map(|persona| {
-                let facts = memory
-                    .as_deref()
-                    .map(|store| crate::persona_memory::active_facts(store, persona))
-                    .unwrap_or_default();
-                (persona.clone(), facts)
-            })
-            .collect();
-        let (memory_settings, _) =
-            crate::settings::read_memory(&dirs.config_dir).map_err(|reason| {
-                crate::dirs::DirsError::Settings {
-                    path: dirs.config_dir.join(crate::dirs::SETTINGS_FILE),
-                    reason,
-                }
-            })?;
         let core = Arc::new(HostCore {
             dirs: dirs.clone(),
             engine: engine.clone(),
@@ -479,21 +423,13 @@ impl PersonaHost {
             edits: Default::default(),
             wanted: Default::default(),
             catalog: tokio::sync::Mutex::new(None),
-            memory,
-            facts: std::sync::RwLock::new(facts),
             extensions: Arc::new(crate::extensions::Extensions::new(
                 dirs,
                 engine.clone(),
                 crate::n1::HostTransform::next_to_exe().worker(),
             )),
-            memory_read: memory_settings.read.into(),
-            memory_writes: Default::default(),
-            deletions: Default::default(),
             #[cfg(test)]
             replacing: Default::default(),
-            #[cfg(test)]
-            failed_deletion: Default::default(),
-            learning_stops: tokio::sync::watch::Sender::new(0),
             refreshing: Default::default(),
             agent_runs: Default::default(),
         });
@@ -526,7 +462,7 @@ impl PersonaHost {
         // The N1 worker sits next to the `bosco` executable; `available` refuses a transform
         // workflow until it is there. No in-process fallback is ever installed.
         engine.set_transform_runner(std::sync::Arc::new(crate::n1::HostTransform::next_to_exe()));
-        // No session runs yet: each service starts with its persona's remembered facts.
+        // Keeping to its own model needs the whole host to name it; no session runs yet.
         let live = core.live.current();
         for (persona, service) in core.services() {
             service.replace_composition(core.composition(&live, &persona));
@@ -575,11 +511,6 @@ impl PersonaHost {
         Arc::clone(&self.core.live)
     }
 
-    /// The owner's remembered facts of this host's personas.
-    pub fn memory(&self) -> crate::persona_memory::PersonaMemory {
-        crate::persona_memory::PersonaMemory::new(Arc::clone(&self.core))
-    }
-
     /// Fires the owner's scheduled missions as they come due on `engine`, until the host is
     /// dropped: the loop `bosco serve` runs ([`crate::missions`]).
     pub fn run_missions(
@@ -592,17 +523,6 @@ impl PersonaHost {
     /// Claims the missions due now on `engine` and starts their turns; returns the turns.
     pub async fn fire_due_missions(&self, engine: &Engine) -> Vec<tokio::task::JoinHandle<()>> {
         crate::missions::fire_due(&self.core, engine).await
-    }
-
-    /// Reads the owner's conversations that have come to rest, once.
-    pub async fn look_for_lessons(&self) {
-        crate::learning::look(&self.core).await;
-    }
-
-    /// Learns from the owner's conversations as they come to rest, until the host is dropped: the
-    /// loop `bosco serve` runs ([`crate::learning`]).
-    pub fn run_learning(&self) -> impl std::future::Future<Output = ()> + Send + 'static {
-        crate::learning::run(Arc::downgrade(&self.core))
     }
 
     /// The editor of this host's persona definitions.
@@ -807,7 +727,7 @@ impl PersonaHost {
 
     /// One turn of `persona` outside any conversation: its own service, agent, model and
     /// contract, the approved `goal`, and `data` (values the caller projected) sent as data,
-    /// not as the owner's words. The turn holds no tool, reads no remembered fact, history,
+    /// not as the owner's words. The turn holds no tool, reads no history,
     /// local instructions or skill, is never stored, and returns only a finished answer within
     /// `limits` ([`Service::one_shot_turn`]). A persona this host does not serve is
     /// [`OneShotError::Unprepared`].
@@ -822,7 +742,6 @@ impl PersonaHost {
         let (Some(service), Some(root)) = (self.service(persona), self.core.root(persona)) else {
             return Err(OneShotError::Unprepared);
         };
-        // The persona's own composition, without the remembered facts its conversations read.
         let host = service_composition(
             &self.core.live.current(),
             persona,
@@ -1075,7 +994,7 @@ impl HostCore {
             introspection: (persona.is_coordinator()).then(|| Arc::clone(&self.introspected)),
             delegation: persona.is_coordinator().then(|| self.engine.clone()),
             persona: persona.clone(),
-            memory: Arc::clone(&self.introspected),
+            host: Arc::clone(&self.introspected),
             workflows: self.engine.clone(),
         });
         let config = SessionConfig {
@@ -1147,15 +1066,6 @@ impl HostCore {
                 self.start_persona(&roster, persona, root)?;
             }
         }
-        let facts = self
-            .memory
-            .as_deref()
-            .map(|store| crate::persona_memory::active_facts(store, persona))
-            .unwrap_or_default();
-        self.facts
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(persona.clone(), facts);
         self.live.set(Arc::clone(&roster));
         self.engine.set_personas(roster.personas().map(Persona::id));
         if let Some(service) = self.service(persona) {
@@ -1175,10 +1085,6 @@ impl HostCore {
         if let Some(running) = running {
             running.service.close_all().await;
         }
-        self.facts
-            .write()
-            .unwrap_or_else(|e| e.into_inner())
-            .remove(persona);
     }
 
     /// Makes `persona` work in the folder `roster` gives it, when that moved: its
@@ -1398,7 +1304,6 @@ impl HostCore {
     }
 
     /// `persona`'s composition from `roster`, with the host's grants and file confinement.
-    /// With its memory on, the contract carries the persona's remembered facts after its role.
     /// The model clients of `persona`: while it keeps to its own model, nothing is sent to
     /// another, whoever builds the request.
     pub(crate) fn gated_cache(&self, persona: &Persona) -> Arc<ClientCache> {
@@ -1456,21 +1361,7 @@ impl HostCore {
             // With no model at all, the empty name resolves to none: nothing else reads.
             Arc::make_mut(&mut host).only_model = Some(own.unwrap_or_default());
         }
-        if !self.memory_read.load(std::sync::atomic::Ordering::Acquire)
-            || !roster.definition(persona).is_some_and(|d| d.memory)
-        {
-            return host;
-        }
-        let facts = self.facts.read().unwrap_or_else(|e| e.into_inner());
-        let Some(block) = facts
-            .get(persona)
-            .and_then(|facts| crate::persona_memory::block(persona, facts))
-        else {
-            return host;
-        };
-        let mut host = (*host).clone();
-        host.contract = Arc::from(format!("{}\n\n{block}", host.contract));
-        Arc::new(host)
+        host
     }
 }
 
@@ -1509,9 +1400,9 @@ struct PersonaHooks {
     introspection: Option<crate::introspection::HostCell>,
     /// The Coordinator's: the engine its delegations' tasks are kept in.
     delegation: Option<Engine>,
-    /// The persona and where its `memory_remember` and its displays find the host.
+    /// The persona and where its displays find the host.
     persona: Persona,
-    memory: crate::introspection::HostCell,
+    host: crate::introspection::HostCell,
     /// The engine whose callable workflows the persona's workflow tools read and call.
     workflows: Engine,
 }
@@ -1553,9 +1444,8 @@ impl SessionHooks for PersonaHooks {
         if let Some(engine) = &self.engine {
             engine.configure_session_actor(session, actor);
         }
-        crate::memory_tool::install(&self.memory, &self.persona, session, actor);
         crate::workflow_tools::install(&self.workflows, &self.persona, session, actor);
-        crate::displays::tool::install(&self.memory, &self.persona, session, actor);
+        crate::displays::tool::install(&self.host, &self.persona, session, actor);
         if let Some(host) = &self.introspection {
             crate::introspection::install(host, session, actor);
             crate::settings_tools::install(host, actor);

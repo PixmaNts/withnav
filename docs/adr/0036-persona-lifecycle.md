@@ -7,7 +7,7 @@ scope: "WithNav Assistant: pausing, naming and deleting personas"
 
 # A deleted persona disappears and is erased at once
 
-The owner decided that deleting a persona erases its conversations, memory and files after an
+The owner decided that deleting a persona erases its conversations and files after an
 explicit confirmation, and that nothing he changes waits for a restart (2026-12-24).
 
 ## Decision
@@ -40,8 +40,7 @@ explicit confirmation, and that nothing he changes waits for a restart (2026-12-
 
 ## Consequences
 
-Remembered facts are append-only in the register;
-the erasure lifts that guard for the persona's rows alone, in one transaction. A home moved to
+A home moved to
 another path before an unfinished deletion ends does not match its own record: the deletion must be confirmed
 again. A release older than this decision ignores the marker; the definition moved aside keeps it
 from serving a persona of the owner's, but it writes a built-in one again.

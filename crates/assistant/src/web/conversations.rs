@@ -35,7 +35,7 @@ use withnav_session_http::request::{
 };
 
 use super::conversation_attachments::image_problem;
-use super::request::{Params, ROUTER_LIMIT, empty_body, object_or_array, params};
+use super::request::{NO_OWN_LIMIT, Params, empty_body, object, params};
 use super::{
     Caller, HostState,
     problem::{self, Refusal},
@@ -43,7 +43,6 @@ use super::{
 use crate::engine_tools::WRITES;
 use crate::persona_editor::PersonaEditor;
 use crate::persona_host::{LiveRoster, OwnerText, PersonaHost};
-use crate::persona_memory::DeletionError;
 use crate::personas::Persona;
 
 /// The personas this host serves, each with its session service and the one workspace its
@@ -53,7 +52,6 @@ pub struct Conversations {
     pub(super) host: std::sync::Arc<crate::persona_host::HostCore>,
     live: std::sync::Arc<LiveRoster>,
     editor: PersonaEditor,
-    pub(super) memory: crate::persona_memory::PersonaMemory,
     /// The files each conversation stored since this host started, by their path: the only ones
     /// the page may remove. Held while one is removed and while a message that names one is
     /// accepted, so a file is never removed under a message.
@@ -118,7 +116,6 @@ impl Conversations {
             host: host.core().clone(),
             live: host.live_roster(),
             editor: host.editor(),
-            memory: host.memory(),
             attached: Default::default(),
             outside_confirmed: Default::default(),
             limits: ConversationLimits::default(),
@@ -317,15 +314,6 @@ pub(super) fn served(
 /// The editor of the host's persona definitions.
 pub(super) fn editor(state: &HostState) -> Result<PersonaEditor, Refusal> {
     Ok(conversations(state)?.editor.clone())
-}
-
-/// The persona the path names, among those served, and the handle on its remembered facts.
-pub(super) fn served_memory(
-    state: &HostState,
-    persona: &str,
-) -> Result<(Persona, crate::persona_memory::PersonaMemory), Refusal> {
-    let found = chat(state, persona)?;
-    Ok((found.persona.clone(), conversations(state)?.memory.clone()))
 }
 
 /// The Owner class never admits the bearer; kept here too, so the owner's words can only
@@ -572,7 +560,7 @@ pub(super) async fn create(
     owner(caller)?;
     let persona = params(persona)?;
     let chat = chat(&state, &persona)?;
-    let request: CreateConversation = object_or_array(raw, ROUTER_LIMIT)?;
+    let request: CreateConversation = object(raw, NO_OWN_LIMIT)?;
     let start = match request.resume {
         Some(resume) => {
             if request.model.is_some() || request.variant.is_some() {
@@ -645,8 +633,7 @@ pub(super) async fn get(
 }
 
 /// `DELETE /api/v1/personas/{persona}/conversations/{id}`: stops and deletes it with its
-/// children; `204`. What was learned in it stays known, without its words nor the link; `503
-/// memory_text_remains` when it is gone and they are not yet.
+/// children; `204`.
 pub(super) async fn delete(
     State(state): State<HostState>,
     Extension(caller): Extension<Caller>,
@@ -658,14 +645,11 @@ pub(super) async fn delete(
     let chat = chat(&state, &persona)?;
     empty_body(request)?;
     let id = chat.reachable(raw).await?;
-    let memory = conversations(&state)?.memory.clone();
     let chat = chat.clone();
     Ok(super::persona_lifecycle::to_the_end(async move {
-        let deleted = memory.delete_conversation(&chat.persona, &chat.service, id);
-        match deleted.await {
+        match chat.service.delete(id).await {
             Ok(()) => StatusCode::NO_CONTENT.into_response(),
-            Err(DeletionError::Conversation(error)) => session_problem(error),
-            Err(DeletionError::Memory(error)) => super::persona_memory::memory_problem(error),
+            Err(error) => session_problem(error),
         }
     })
     .await)
@@ -729,7 +713,7 @@ pub(super) async fn send(
     owner(caller)?;
     let (persona, raw_id) = params(raw_id)?;
     let chat = chat(&state, &persona)?;
-    let request: OwnerMessage = object_or_array(raw, ROUTER_LIMIT)?;
+    let request: OwnerMessage = object(raw, NO_OWN_LIMIT)?;
     let id = chat.reachable(raw_id).await?;
     chat.service.routable_handle(id).await?;
     // The answer to a question a running turn asked lets that turn go on: a pause cuts none.
@@ -911,7 +895,7 @@ pub(super) async fn select_model(
     owner(caller)?;
     let (persona, raw_id) = params(raw_id)?;
     let chat = chat(&state, &persona)?;
-    let choice: ModelChoice = object_or_array(raw, ROUTER_LIMIT)?;
+    let choice: ModelChoice = object(raw, NO_OWN_LIMIT)?;
     let (name, argument) = match (&choice.model, &choice.variant) {
         (Some(model), None) => ("model", model.as_str()),
         (None, Some(Some(variant))) => ("variant", variant.as_str()),
@@ -985,7 +969,7 @@ pub(super) async fn answer_permission(
     let Ok(request_id) = request_id.parse::<Ulid>() else {
         return Err(ServerError::PermissionStale.into());
     };
-    let request: AnswerPermissionRequest = object_or_array(raw, ROUTER_LIMIT)?;
+    let request: AnswerPermissionRequest = object(raw, NO_OWN_LIMIT)?;
     if lasting(request.decision) {
         let waiting = handle
             .status

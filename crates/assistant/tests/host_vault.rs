@@ -1,15 +1,15 @@
 //! The encrypted secrets vault: key delivery and refusal, authenticated encryption, the
-//! locked states, migration of the old plaintext store, the CLI, and the host starting locked.
+//! locked states, the CLI, and the host starting locked.
 
 use std::io::{BufRead, BufReader};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc;
 use std::time::Duration;
 
 use assistant::personas::McpGrant;
 use assistant::vault::{KeySource, VaultState};
-use assistant::{AssistantDirs, persona_mcp, secrets, vault};
+use assistant::{persona_mcp, secrets, vault};
 use serde_json::{Value, json};
 
 #[path = "support/vault.rs"]
@@ -29,32 +29,6 @@ fn contains(haystack: &[u8], needle: &[u8]) -> bool {
     haystack
         .windows(needle.len())
         .any(|window| window == needle)
-}
-
-fn legacy_store(config: &Path, entries: &[(&str, &str, &str)]) {
-    std::fs::create_dir_all(config).unwrap();
-    let mut map = serde_json::Map::new();
-    for (name, value, set_at) in entries {
-        map.insert(
-            (*name).to_owned(),
-            json!({"value": value, "set_at": set_at}),
-        );
-    }
-    let path = config.join("secrets.json");
-    std::fs::write(
-        &path,
-        json!({"version": 1, "secrets": Value::Object(map)}).to_string(),
-    )
-    .unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-    }
-}
-
-fn legacy_file(config: &Path) -> PathBuf {
-    config.join("secrets.json")
 }
 
 fn grant(server: &str, tool: &str) -> McpGrant {
@@ -289,7 +263,6 @@ fn vault_init_creates_a_private_key_and_vault_and_refuses_overwrite() {
     assert_eq!(created.status.state, VaultState::Unlocked);
     assert_eq!(created.key_path, key);
     assert_eq!(created.key_source, KeySource::File);
-    assert_eq!(created.migrated, 0);
     assert_eq!(std::fs::read(&key).unwrap().len(), 32);
     #[cfg(unix)]
     {
@@ -319,127 +292,6 @@ fn vault_init_creates_a_private_key_and_vault_and_refuses_overwrite() {
     assert!(
         !key.exists(),
         "a new key is never generated for an existing vault"
-    );
-}
-
-// Given a legacy plaintext store and a valid key
-// When the host starts
-// Then the values move into the vault, the plaintext copy is removed only after the encrypted
-//   write verified, and a fresh vault created by `vault init` also migrates it
-#[test]
-fn migration_encrypts_verifies_and_deletes_the_plaintext_store() {
-    let root = tempfile::tempdir().unwrap();
-    let config = root.path().join("home/config");
-    let key = root.path().join("keys/vault.key");
-    legacy_store(
-        &config,
-        &[
-            ("legacy_a", "legacy-value-a", "2026-12-19T10:00:00Z"),
-            ("legacy_b", "legacy-value-b", "2026-12-19T11:00:00Z"),
-        ],
-    );
-    vs::install_key(&config, &key, 0x61);
-    let started = vault::startup(&config).unwrap();
-    assert_eq!(started.migrated, 2);
-    assert_eq!(started.status.state, VaultState::Unlocked);
-    assert!(!started.status.legacy_present);
-    assert!(!legacy_file(&config).exists());
-    let bytes = std::fs::read(config.join(vault::FILE)).unwrap();
-    assert!(!contains(&bytes, b"legacy-value-a"));
-    assert!(!contains(&bytes, b"legacy-value-b"));
-    assert_eq!(
-        secrets::get(&config, "legacy_a").unwrap().as_deref(),
-        Some("legacy-value-a")
-    );
-    assert_eq!(
-        secrets::get(&config, "legacy_b").unwrap().as_deref(),
-        Some("legacy-value-b")
-    );
-    let listed = secrets::list(&config).unwrap();
-    assert_eq!(
-        listed
-            .iter()
-            .map(|item| (item.name.as_str(), item.set_at.as_str()))
-            .collect::<Vec<_>>(),
-        [
-            ("legacy_a", "2026-12-19T10:00:00Z"),
-            ("legacy_b", "2026-12-19T11:00:00Z")
-        ]
-    );
-
-    // `vault init` migrates too: a key path that does not exist yet is created privately.
-    let root = tempfile::tempdir().unwrap();
-    let config = root.path().join("home/config");
-    let key = root.path().join("keys/vault.key");
-    legacy_store(&config, &[("only", "only-value", "2026-12-19T12:00:00Z")]);
-    vault::set_key_file_for(&config, Some(&key));
-    let created = vault::init(&config).unwrap();
-    assert_eq!(created.migrated, 1);
-    assert_eq!(created.status.state, VaultState::Unlocked);
-    assert!(key.is_file());
-    assert!(!legacy_file(&config).exists());
-    assert_eq!(
-        secrets::get(&config, "only").unwrap().as_deref(),
-        Some("only-value")
-    );
-}
-
-// Given a legacy plaintext store and a key, but the configuration directory cannot be written
-// When the host starts
-// Then the migration reports the failure and the plaintext store stays as it was
-#[test]
-fn migration_keeps_the_plaintext_store_when_the_vault_write_fails() {
-    let root = tempfile::tempdir().unwrap();
-    let config = root.path().join("home/config");
-    let key = root.path().join("keys/vault.key");
-    legacy_store(
-        &config,
-        &[("legacy_a", "legacy-value-a", "2026-12-19T10:00:00Z")],
-    );
-    let before = std::fs::read(legacy_file(&config)).unwrap();
-    vs::install_key(&config, &key, 0x62);
-    #[cfg(unix)]
-    vs::set_mode(&config, 0o500);
-    let result = vault::startup(&config);
-    #[cfg(unix)]
-    vs::set_mode(&config, 0o700);
-    assert!(result.is_err());
-    assert_eq!(std::fs::read(legacy_file(&config)).unwrap(), before);
-    assert!(!config.join(vault::FILE).exists());
-}
-
-// Given a legacy plaintext store and no key
-// When the host starts
-// Then it starts locked, says the migration is pending, keeps the plaintext store and lists
-//   its names
-#[test]
-fn startup_without_a_key_starts_locked_and_keeps_the_legacy_store() {
-    let root = tempfile::tempdir().unwrap();
-    let config = root.path().join("home/config");
-    let key = root.path().join("keys/vault.key");
-    legacy_store(
-        &config,
-        &[("legacy_a", "legacy-value-a", "2026-12-19T10:00:00Z")],
-    );
-    vault::set_key_file_for(&config, Some(&key));
-    let started = vault::startup(&config).unwrap();
-    assert_eq!(started.status.state, VaultState::LockedKeyMissing);
-    assert!(started.status.legacy_present);
-    assert_eq!(started.migrated, 0);
-    assert!(legacy_file(&config).is_file());
-    assert_eq!(
-        secrets::list(&config)
-            .unwrap()
-            .iter()
-            .map(|item| item.name.as_str())
-            .collect::<Vec<_>>(),
-        ["legacy_a"]
-    );
-    assert!(
-        secrets::get(&config, "legacy_a")
-            .unwrap_err()
-            .to_string()
-            .contains("locked")
     );
 }
 
@@ -511,23 +363,18 @@ fn a_locked_vault_refuses_references_and_health_reports_the_state() {
     );
 }
 
-// Given a home with a legacy plaintext store and an explicit key file path
+// Given a home and an explicit key file path
 // When `bosco vault init` runs, then `vault status` before and after the key is removed,
 //   and a wrong key is written
-// Then init creates the private key and vault and migrates, refuses to overwrite, and status
+// Then init creates the private key and vault, refuses to overwrite, and status
 //   prints the state and key path; a group-readable key is refused
 #[test]
-fn vault_cli_initializes_status_and_migrates() {
+fn vault_cli_initializes_and_reports_status() {
     let root = tempfile::tempdir().unwrap();
     let home = root.path().join("home");
     let config = home.join("config");
     let key = root.path().join("keys/vault.key");
     let scratch = root.path().join("scratch");
-    legacy_store(
-        &config,
-        &[("telegram_bot_token", "token-value", "2026-12-19T10:00:00Z")],
-    );
-
     let init = cli(&home, &scratch)
         .arg("vault")
         .arg("init")
@@ -543,7 +390,6 @@ fn vault_cli_initializes_status_and_migrates() {
     assert!(stdout.contains("state: unlocked"), "{stdout}");
     assert!(stdout.contains(key.to_str().unwrap()), "{stdout}");
     assert!(key.is_file() && config.join(vault::FILE).is_file());
-    assert!(!legacy_file(&config).exists());
 
     let again = cli(&home, &scratch)
         .arg("vault")
@@ -572,7 +418,6 @@ fn vault_cli_initializes_status_and_migrates() {
     let stdout = String::from_utf8_lossy(&status.stdout);
     assert!(stdout.contains("state: unlocked"), "{stdout}");
     assert!(stdout.contains(key.to_str().unwrap()), "{stdout}");
-    assert!(!stdout.contains("token-value"), "{stdout}");
 
     std::fs::remove_file(&key).unwrap();
     let status = cli(&home, &scratch)
@@ -609,66 +454,6 @@ fn vault_cli_initializes_status_and_migrates() {
     }
 }
 
-// Given a home holding a legacy plaintext store and no key anywhere
-// When `bosco serve` starts on it
-// Then the host listens (it always starts), reports the locked vault and says how to migrate
-#[test]
-fn serve_starts_locked_with_the_migration_hint() {
-    let root = tempfile::tempdir().unwrap();
-    let home = root.path().join("home");
-    let config = home.join("config");
-    let scratch = root.path().join("scratch");
-    legacy_store(
-        &config,
-        &[("telegram_bot_token", "token-value", "2026-12-19T10:00:00Z")],
-    );
-    let config = AssistantDirs::under(&home).unwrap().config_dir;
-    assert!(config.join("secrets.json").is_file());
-
-    let mut child = cli(&home, &scratch)
-        .arg("serve")
-        .arg("--listen")
-        .arg("127.0.0.1:0")
-        .env("BOSCO_TOKEN", TOKEN)
-        .stderr(Stdio::piped())
-        .stdout(Stdio::null())
-        .spawn()
-        .unwrap();
-    let stderr = child.stderr.take().unwrap();
-    let (sender, received) = mpsc::channel();
-    std::thread::spawn(move || {
-        for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-            if sender.send(line).is_err() {
-                break;
-            }
-        }
-    });
-    let mut lines = Vec::new();
-    let mut listening = false;
-    while let Ok(line) = received.recv_timeout(Duration::from_secs(30)) {
-        if line.starts_with("Bosco listening on") {
-            listening = true;
-            break;
-        }
-        lines.push(line);
-    }
-    let alive = child.try_wait().unwrap().is_none();
-    let _ = child.kill();
-    let _ = child.wait();
-    assert!(alive && listening, "serve did not start; stderr: {lines:?}");
-    assert!(
-        lines
-            .iter()
-            .any(|line| line.contains("secrets.json present; run bosco vault init")),
-        "{lines:?}"
-    );
-    assert!(
-        lines.iter().all(|line| !line.contains("token-value")),
-        "{lines:?}"
-    );
-    assert!(config.join("secrets.json").is_file());
-    assert!(!config.join(vault::FILE).exists());
-}
 #[test]
 fn failed_init_can_be_retried_without_deleting_the_new_key_by_hand() {
     let root = tempfile::tempdir().unwrap();
@@ -676,11 +461,7 @@ fn failed_init_can_be_retried_without_deleting_the_new_key_by_hand() {
     let config = home.join("config");
     let key = root.path().join("keys/vault.key");
     let scratch = root.path().join("scratch");
-    legacy_store(
-        &config,
-        &[("retry_token", "retry-value", "2026-12-19T10:00:00Z")],
-    );
-    let before = std::fs::read(legacy_file(&config)).unwrap();
+    std::fs::create_dir_all(&config).unwrap();
 
     #[cfg(unix)]
     {
@@ -699,7 +480,6 @@ fn failed_init_can_be_retried_without_deleting_the_new_key_by_hand() {
         std::fs::set_permissions(&config, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
     assert!(!failed.status.success());
-    assert_eq!(std::fs::read(legacy_file(&config)).unwrap(), before);
     assert!(!config.join(vault::FILE).exists());
 
     let retried = cli(&home, &scratch)
@@ -713,23 +493,16 @@ fn failed_init_can_be_retried_without_deleting_the_new_key_by_hand() {
         "retry refused: {}",
         String::from_utf8_lossy(&retried.stderr)
     );
-    assert!(!legacy_file(&config).exists());
-    vault::set_key_file_for(&config, Some(&key));
-    assert_eq!(
-        secrets::get(&config, "retry_token").unwrap().as_deref(),
-        Some("retry-value")
-    );
+    assert!(config.join(vault::FILE).is_file());
 }
+
 #[test]
 fn serve_starts_locked_with_an_unreferenced_mcp_declaration() {
     let root = tempfile::tempdir().unwrap();
     let home = root.path().join("home");
     let config = home.join("config");
     let scratch = root.path().join("scratch");
-    legacy_store(
-        &config,
-        &[("named_token", "locked-value", "2026-12-19T10:00:00Z")],
-    );
+    std::fs::create_dir_all(&config).unwrap();
     // Initialize the ordinary persona files before adding the declaration.
     let mut initial = cli(&home, &scratch)
         .arg("serve")
@@ -813,5 +586,4 @@ fn serve_starts_locked_with_an_unreferenced_mcp_declaration() {
     let _ = child.wait();
     assert!(alive && listening, "serve did not start: {lines:?}");
     assert!(lines.iter().any(|line| line.contains("locked:key_missing")));
-    assert!(lines.iter().all(|line| !line.contains("locked-value")));
 }

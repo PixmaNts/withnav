@@ -11,14 +11,6 @@ async fn definite_retry_preserves_message_and_account_identity() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("identity.db");
     let writer = open_writer(&path).unwrap();
-    for sql in [
-        include_str!("../migrations/event_workflow_run.sql"),
-        include_str!("../migrations/node_effect_output.sql"),
-        include_str!("../migrations/definition_grant_settings.sql"),
-        include_str!("../migrations/effect_checkpoint.sql"),
-    ] {
-        writer.execute_batch(sql).unwrap();
-    }
     writer.execute_batch("INSERT INTO definition_version VALUES ('workflow','wf',1,'fixture','{}'); INSERT INTO workflow(id,mode,state,active_version) VALUES ('wf','parallel','enabled',1); INSERT INTO run(id,workflow_id,definition_version,state,admission_sequence,claim_owner,claim_generation,claim_expiry,next_node,iteration,remaining_allowance_ms) VALUES ('run','wf',1,'running',1,'worker',1,100,'first',0,50);").unwrap();
     let store = Store::start_writer(path.clone(), writer, 4).unwrap();
     let clock = Arc::new(ControlledClock::new(UNIX_EPOCH + Duration::from_millis(10)));
@@ -51,10 +43,10 @@ async fn definite_retry_preserves_message_and_account_identity() {
             .unwrap(),
     );
     store
-        .settle_failed(
+        .settle_tool(
             token.clone(),
             "effect".into(),
-            "failure".into(),
+            crate::store::effects::tool::ToolSettlement::Failed("failure".into()),
             clock.clone(),
         )
         .await

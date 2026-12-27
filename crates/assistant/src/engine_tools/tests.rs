@@ -877,8 +877,7 @@ async fn tasks_read_quotes_outside_text() {
 async fn runs_read_quotes_outputs_from_outside_events() {
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("engine.db");
-    std::fs::write(assistant_engine::demo::marker(&path), "demo\n").unwrap();
-    assistant_engine::demo::seed(&path, SystemTime::now())
+    assistant_engine::test_support::sample::seed(&path, SystemTime::now())
         .await
         .unwrap();
     let engine = Engine::open(&path).unwrap();

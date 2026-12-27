@@ -25,13 +25,16 @@ fn assistant(home: &Path) -> Command {
     command
 }
 
-fn seed_demo(home: &Path) {
-    let output = assistant(home).arg("seed-demo").output().unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+/// Fills a home with the sample tasks and workflows.
+fn seed(home: &Path) {
+    std::fs::create_dir_all(home.join("data")).unwrap();
+    tokio::runtime::Runtime::new()
+        .unwrap()
+        .block_on(assistant_engine::test_support::sample::seed(
+            &home.join("data/engine.db"),
+            std::time::SystemTime::now(),
+        ))
+        .unwrap();
 }
 
 fn backup(home: &Path, target: &Path) -> Output {
@@ -134,7 +137,7 @@ fn verify_manifest(
 fn backup_copies_databases_state_and_persona_roots_into_a_private_directory() {
     let root = tempfile::tempdir().unwrap();
     let home = root.path().join("home");
-    seed_demo(&home);
+    seed(&home);
 
     write_file(&home.join("config/auth.json"), b"{\"providers\":{}}", 0o600);
     write_file(
@@ -184,24 +187,9 @@ fn backup_copies_databases_state_and_persona_roots_into_a_private_directory() {
     );
     make_db(&home.join("data/extra.db"), "things", "extra-row", 0);
 
-    // Everything below is a lock, marker, backup copy, SQLite sidecar or socket and is
+    // Everything below is a lock, SQLite sidecar or socket and is
     // skipped rather than backed up.
     std::fs::write(home.join("data/engine.db.lock"), b"lock").unwrap();
-    std::fs::write(
-        home.join("data/engine.db.migration-in-progress"),
-        b"from=1\nto=2\n",
-    )
-    .unwrap();
-    std::fs::write(
-        home.join("data/engine.db.pre-migration-22-to-23.db"),
-        b"old",
-    )
-    .unwrap();
-    std::fs::write(
-        home.join("data/assistant.db.safety-before-upgrade.db"),
-        b"safety",
-    )
-    .unwrap();
     std::fs::write(home.join("data/ghost.db-wal"), b"wal").unwrap();
     std::fs::write(home.join("data/ghost.db-shm"), b"shm").unwrap();
     std::fs::write(home.join("data/ghost.db-journal"), b"journal").unwrap();
@@ -219,7 +207,7 @@ fn backup_copies_databases_state_and_persona_roots_into_a_private_directory() {
     assert!(stdout.contains(target.to_str().unwrap()), "{stdout}");
     assert!(stdout.contains("databases: 6"), "{stdout}");
 
-    let files = verify_manifest(&target, Some(assistant_engine::latest_schema_version()));
+    let files = verify_manifest(&target, Some(assistant_engine::SCHEMA_VERSION));
     let mut expected = vec![
         "config/auth.json",
         "config/secrets.vault",
@@ -227,7 +215,6 @@ fn backup_copies_databases_state_and_persona_roots_into_a_private_directory() {
         "data/assistant.db",
         "data/browser.db",
         "data/credentials/secrets.json",
-        "data/demo-home",
         "data/engine.db",
         "data/extra.db",
         "data/personas/coordinator.db",
@@ -273,7 +260,7 @@ fn backup_copies_databases_state_and_persona_roots_into_a_private_directory() {
     let version: i64 = engine
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, assistant_engine::latest_schema_version());
+    assert_eq!(version, assistant_engine::SCHEMA_VERSION);
     let demo_tasks: i64 = engine
         .query_row(
             "SELECT count(*) FROM task WHERE id = 'demo-task-edf'",
@@ -285,9 +272,6 @@ fn backup_copies_databases_state_and_persona_roots_into_a_private_directory() {
 
     for skipped in [
         "data/engine.db.lock",
-        "data/engine.db.migration-in-progress",
-        "data/engine.db.pre-migration-22-to-23.db",
-        "data/assistant.db.safety-before-upgrade.db",
         "data/ghost.db-wal",
         "data/ghost.db-shm",
         "data/ghost.db-journal",
@@ -368,7 +352,7 @@ fn backup_refuses_an_existing_target() {
 fn backup_reads_a_consistent_snapshot_while_another_connection_holds_a_write_transaction() {
     let root = tempfile::tempdir().unwrap();
     let home = root.path().join("home");
-    seed_demo(&home);
+    seed(&home);
     let source = home.join("data/engine.db");
     let writer = rusqlite::Connection::open(&source).unwrap();
     writer.busy_timeout(Duration::from_secs(5)).unwrap();
@@ -390,7 +374,7 @@ fn backup_reads_a_consistent_snapshot_while_another_connection_holds_a_write_tra
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{stderr}");
 
-    let files = verify_manifest(&target, Some(assistant_engine::latest_schema_version()));
+    let files = verify_manifest(&target, Some(assistant_engine::SCHEMA_VERSION));
     assert!(files.contains_key("data/engine.db"));
     let copy = target.join("data/engine.db");
     assert_eq!(read_rows(&copy, "held_items"), ["committed"]);

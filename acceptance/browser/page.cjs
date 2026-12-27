@@ -98,10 +98,7 @@ async function mainScreens(page, errors) {
   await page.goto(`${url}/#taches`)
   const task = page.locator("article[data-task-id]").first()
   await task.waitFor()
-  check("Travail shows the seeded tasks", (await page.locator("article[data-task-id]").count()) === 3)
-  await page.goto(`${url}/#workflows`)
-  await page.getByText("demo-releve-matin").first().waitFor()
-  check("Workflows shows a seeded workflow", true)
+  check("Travail shows the tasks", (await page.locator("article[data-task-id]").count()) === 3)
 }
 
 /**

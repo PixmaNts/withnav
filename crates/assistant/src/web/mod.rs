@@ -41,7 +41,6 @@ mod displays;
 mod events;
 mod extensions;
 mod handlers;
-mod known;
 mod limit;
 mod mcp;
 pub(crate) use mcp::changes_loading;
@@ -52,7 +51,6 @@ mod page;
 mod pause;
 mod persona_definition;
 mod persona_lifecycle;
-mod persona_memory;
 mod problem;
 mod request;
 mod restart;
@@ -140,12 +138,6 @@ const PERSONA_RESTORE: &str = "/api/v1/personas/{persona}/restore";
 const PERSONA_CHANGES: &str = "/api/v1/persona-changes";
 const PERSONA_UPDATES: &str = "/api/v1/persona-updates";
 const PERSONA_UPDATE: &str = "/api/v1/personas/{persona}/update";
-const MEMORY: &str = "/api/v1/personas/{persona}/memory";
-const FACT: &str = "/api/v1/personas/{persona}/memory/{id}";
-const KNOWN: &str = "/api/v1/memory";
-const KNOWN_ENTRY: &str = "/api/v1/memory/{id}";
-const LESSONS: &str = "/api/v1/personas/{persona}/conversations/{id}/lessons";
-const ADMIN_MEMORY: &str = "/api/v1/admin/memory";
 const WORKFLOW_PAUSE: &str = "/api/v1/workflows/{id}/pause";
 const WORKFLOW_RESUME: &str = "/api/v1/workflows/{id}/resume";
 const WORKFLOW_RETIREMENT: &str = "/api/v1/workflows/{id}/retirement";
@@ -277,7 +269,6 @@ pub const ROUTES: &[Route] = &[
     route("POST", "/api/v1/cards/{id}/answer", Class::Owner),
     route("POST", CARD_PREVIEW, Class::Owner),
     route("POST", CARD_TEST_CASES, Class::Owner),
-    route("POST", "/api/v1/demo/invoices", Class::Owner),
     route("GET", "/api/v1/timers", Class::Read),
     route("POST", "/api/v1/timers", Class::Owner),
     route("POST", "/api/v1/timers/{id}/cancel", Class::Owner),
@@ -428,15 +419,6 @@ pub const ROUTES: &[Route] = &[
     route("GET", PERSONA_CHANGES, Class::Owner),
     route("GET", PERSONA_UPDATES, Class::Owner),
     route("POST", PERSONA_UPDATE, Class::Owner),
-    route("GET", MEMORY, Class::Owner),
-    route("POST", MEMORY, Class::Owner),
-    route("DELETE", FACT, Class::Owner),
-    route("GET", KNOWN, Class::Owner),
-    route("POST", KNOWN, Class::Owner),
-    route("PUT", KNOWN_ENTRY, Class::Owner),
-    route("DELETE", KNOWN_ENTRY, Class::Owner),
-    route("GET", LESSONS, Class::Owner),
-    route("PUT", ADMIN_MEMORY, Class::Owner),
     route("GET", PERSONA_FILES, Class::Owner),
     route("GET", SEARCH, Class::Owner),
     route("GET", CONVERSATIONS, Class::Read),
@@ -780,7 +762,6 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("POST", "/api/v1/cards/{id}/answer") => post(handlers::answer_card),
         ("POST", CARD_PREVIEW) => post(simulation::preview),
         ("POST", CARD_TEST_CASES) => post(simulation::test_cases),
-        ("POST", "/api/v1/demo/invoices") => post(handlers::submit_demo_invoice),
         ("GET", "/api/v1/timers") => get(timers::list),
         ("POST", "/api/v1/timers") => post(timers::create),
         ("POST", "/api/v1/timers/{id}/cancel") => post(timers::cancel),
@@ -947,15 +928,6 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("GET", PERSONA_CHANGES) => get(persona_lifecycle::changes),
         ("GET", PERSONA_UPDATES) => get(persona_definition::updates),
         ("POST", PERSONA_UPDATE) => post(persona_definition::answer_update),
-        ("GET", MEMORY) => get(persona_memory::list),
-        ("POST", MEMORY) => post(persona_memory::add),
-        ("DELETE", FACT) => delete(persona_memory::remove),
-        ("GET", KNOWN) => get(known::list),
-        ("POST", KNOWN) => post(known::add),
-        ("PUT", KNOWN_ENTRY) => put(known::correct),
-        ("DELETE", KNOWN_ENTRY) => delete(known::forget),
-        ("GET", LESSONS) => get(known::learned),
-        ("PUT", ADMIN_MEMORY) => put(known::put_settings),
         ("GET", CONVERSATIONS) => get(conversations::list),
         ("POST", CONVERSATIONS) => post(conversations::create),
         ("GET", CONVERSATION) => get(conversations::get),
@@ -1136,13 +1108,13 @@ async fn source(State(state): State<HostState>, request: Request, next: Next) ->
 }
 
 /// Why a request carries no usable credential.
-enum Refusal {
+enum NoCredential {
     Unauthenticated,
     /// browser.db could not be read.
     Internal,
 }
 
-impl Refusal {
+impl NoCredential {
     fn response(self) -> Response {
         match self {
             Self::Unauthenticated => problem::unauthenticated(),
@@ -1158,19 +1130,19 @@ async fn authenticate(
     state: &HostState,
     headers: &HeaderMap,
     address: Option<IpAddr>,
-) -> Result<Caller, Refusal> {
+) -> Result<Caller, NoCredential> {
     if headers.contains_key(header::AUTHORIZATION) {
         return if auth::authorized(headers, &state.token) {
             Ok(Caller::Bearer)
         } else {
-            Err(Refusal::Unauthenticated)
+            Err(NoCredential::Unauthenticated)
         };
     }
     if state.open_as.is_some() {
         return Ok(Caller::Anyone);
     }
     let Some(secret) = auth::session_cookie(headers) else {
-        return Err(Refusal::Unauthenticated);
+        return Err(NoCredential::Unauthenticated);
     };
     let secret = secret.to_owned();
     match browser::browser_operation(state.browser_db.clone(), move |store| {
@@ -1185,8 +1157,8 @@ async fn authenticate(
     .await
     {
         Ok(Some(expires_at)) => Ok(Caller::Cookie { expires_at }),
-        Ok(None) => Err(Refusal::Unauthenticated),
-        Err(_) => Err(Refusal::Internal),
+        Ok(None) => Err(NoCredential::Unauthenticated),
+        Err(_) => Err(NoCredential::Internal),
     }
 }
 

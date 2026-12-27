@@ -8,7 +8,6 @@ mod admission;
 pub mod cards;
 pub mod clock;
 pub mod cron;
-pub mod demo;
 pub mod effects;
 mod engine;
 pub mod extensions;
@@ -33,24 +32,22 @@ pub use engine::{
     AttemptCallOutcome, AutoTaskCounts, AutoTaskLimits, AutoTaskWaitReason, CancelTimer,
     CardAnswered, CatalogueConsent, ChangeKept, CheckedMission, ClaimedMission, ClockConfirmed,
     DelegatedTask, DelegationEnd, Edit, Engine, EngineError, Finish, HandStart, ImportOutcome,
-    InvoiceSubmitted, KeepDisplay, MAX_ACTIVE_MISSIONS, MAX_ACTIVE_TIMERS, MAX_DEFINITION_BYTES,
-    MAX_KEPT, MAX_TIMER_MINUTES, NOT_FOUND, NamedUse, NewMission, NewTask, NewTimer, NoteRun,
-    NoteSubmitted, PersonaAutoTaskCounts, PersonaAutoTaskLimits, PersonaResumed, PersonaRetired,
-    PersonaUse, Proposal, ReplacementWrite, ReplayEventOutcome, ReplayEventReport,
-    ReplayInputUnavailable, ReplayOutcome, ReplayOutputEffect, ReplayPartialReason, ReplayReport,
-    ReplaySeenEffect, ReplayTaskEffect, ReplayTaskEffectKind, ResolvedAutoTaskLimits,
-    RestoreSettled, RestoredHome, RetentionSaved, Rhythm, RunCancelOutcome, StopMission, TaskEdit,
-    TestCasesOutcome, TimerCreator, UNKNOWN_VERSION, WebhookEvent, WebhookProvisioned, WebhookStop,
-    WorkflowCall, WorkflowCallState, WorkflowPauseAction, WorkflowPauseOutcome,
-    WorkflowRetirementAction, WorkflowRetirementOutcome, local_today, restored_position,
+    KeepDisplay, MAX_ACTIVE_MISSIONS, MAX_ACTIVE_TIMERS, MAX_DEFINITION_BYTES, MAX_KEPT,
+    MAX_TIMER_MINUTES, NOT_FOUND, NamedUse, NewMission, NewTask, NewTimer, NoteRun, NoteSubmitted,
+    PersonaAutoTaskCounts, PersonaAutoTaskLimits, PersonaResumed, PersonaRetired, PersonaUse,
+    Proposal, ReplacementWrite, ReplayEventOutcome, ReplayEventReport, ReplayInputUnavailable,
+    ReplayOutcome, ReplayOutputEffect, ReplayPartialReason, ReplayReport, ReplaySeenEffect,
+    ReplayTaskEffect, ReplayTaskEffectKind, ResolvedAutoTaskLimits, RestoreSettled, RestoredHome,
+    RetentionSaved, Rhythm, RunCancelOutcome, StopMission, TaskEdit, TestCasesOutcome,
+    TimerCreator, UNKNOWN_VERSION, WebhookEvent, WebhookProvisioned, WebhookStop, WorkflowCall,
+    WorkflowCallState, WorkflowPauseAction, WorkflowPauseOutcome, WorkflowRetirementAction,
+    WorkflowRetirementOutcome, local_today, restored_position,
 };
 pub use guard::Permit;
 pub use refusal::{NoteReason, Refusal};
 pub use source::{ActiveSource, SourceAdmission, SourceClaim, SourceStop};
 pub use store::{Outgoing, Posted, Sending};
-pub use store::{
-    latest_schema_version, migration_marker, pre_migration_copies, unfinished_run_states,
-};
+pub use store::{SCHEMA_VERSION, unfinished_run_states};
 
 // Cargo's dev-derived profiles are not necessarily tests or non-production.
 // Production builds must not enable test-support, regardless of profile.

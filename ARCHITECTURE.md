@@ -873,9 +873,8 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   `src/server/routes.rs`.
 
 - A route of Bosco's page reads its request with `crates/assistant/src/web/request.rs` (path,
-  `If-Match`, and a JSON body through `object` or `empty_body`; `object_or_array` is only for the
-  routes that already take an array), stops short of its work with `?` or `Err` (`Refusal`), and
-  takes the answers several routes share from `web/problem.rs`.
+  `If-Match`, and a JSON body through `object` or `empty_body`), stops short of its work with `?`
+  or `Err` (`Refusal`), and takes the answers several routes share from `web/problem.rs`.
 
 - Chat UI shared by nav web and Bosco's page goes in `webui/src`, exported from
   `webui/src/chat.ts`, and talks to the server only through the `SessionClient` it is given; a
@@ -931,8 +930,7 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   service's `EngineHooks` records that persona as the creator).
   A workflow is installed only by the owner's approval of its proposal card, which activates the
   exact numbered version the card binds in the transaction that records the answer.
-  Demo-home data, including the demonstration workflows and the event that runs them, is written
-  only by `assistant_engine::demo` (`seed-demo`); it is not the production install path. Runs are
+  Runs are
   executed by `workers/drive/`: `mod.rs` claims and holds the course of one run, `step.rs` picks
   the step's kind, `ending.rs` is where the driver ends a run (the store itself stops one whose
   tool call has an unknown outcome) and `workers/failure.rs` names the ways a step fails. A new step executor is one function there, picked by `take_step` (`local_step` when it
@@ -1023,14 +1021,14 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
 - A button that acts outside: `press.rs` is one press, `acting.rs` the gate every request that acts
   goes through (`Act::leave`: one per press, the owner's agreement to the exact content or his standing
   word, then a record in `engine.db` before it leaves; `Act::came` records what came of it). The record
-  and the standing words are the engine's (`store/extension_actions.rs`, migration 36), outside the
+  and the standing words are the engine's (`store/extension_actions.rs`), outside the
   extension's data, which is in one transaction during the call and can be brought back to an earlier
   day. Questions are held in memory. An approval of a version and a restored home forget the standing
   words. A new way of acting outside passes through `Act::leave`. A request of the extension’s own (`send`) is declared in `assistant-core` `extension/act.rs`, checked in `call.rs` and sent by `reach::send`, which follows no redirection and tries nothing again. What a server answers a request that carried a secret passes through `veil.rs` before a program sees it: a new way of reading with secrets passes through it too. The record of a press that left is never pruned; its content is.
 
 - Rendez-vous of an extension: `[meetings.<name>]` (`assistant-core::extension::meeting`: hour, the two
   functions, the model step and its closed form). The clock is the missions': the transaction that records
-  an approval writes one mission per rendez-vous (`mission_meeting`, migration 35), so claim, coalescing of
+  an approval writes one mission per rendez-vous (`mission_meeting`), so claim, coalescing of
   missed hours, pause and the task of each firing are not written twice. A run is
   `extensions/meetings.rs`: `before`, at most one model step through the engine's `PersonaAgents` port (the
   same tool-free turn as a workflow's `agent` step, asked once more when the answer is malformed),
@@ -1043,7 +1041,7 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   without writing more. It has one deadline from its start, within the firing's lease, and a change of the owner's zone moves the deadlines
   in the transaction that keeps it.
 - A message of a rendez-vous (`message = true`; `after` returns `{"message": {title, text}}`): given to
-  `engine.db` (`extension_message`, migration 37) once the publication is kept, under a key made of its
+  `engine.db` (`extension_message`) once the publication is kept, under a key made of its
   words and the collections it was published from, so the same ones are never said twice. The page reads it with
   the reminders' notices; `telegram/messages.rs` sends it, marked before it leaves, within the hourly budget
   of the automatic messages (never its last place) and 2 per extension, outside the quiet hours; the claim
@@ -1112,29 +1110,6 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   search across personas (`web/conversation_search.rs`) asks each service's own store
   (`session/store/search.rs`).
 
-- What Bosco knows of its owner: `crates/assistant/src/persona_memory.rs` over WithNav's
-  `memory::MemoryStore`, whoever wrote it (the owner, a persona's `memory_remember`, the learning).
-  Its `Audience` is the scope: every persona (`Session("assistant-shared")`), one
-  (`assistant-persona:<id>`), and a place for one mini-app (`assistant-app:<id>`) nothing uses yet.
-  Routes in `web/persona_memory.rs` (one persona) and `web/known.rs` (all of it, one conversation's
-  lessons, the switches). `HostCore::composition` appends the bounded `<owner_memory>` block to the
-  contract when the definition's `memory:` and the global switch (`settings::MemorySettings`) are on;
-  every change refreshes the services' compositions for their next sessions. It never enters a
-  permission decision.
-
-- What a finished conversation teaches: `learning.rs` (when one is read, held, kept, tried again),
-  `learning/reading.rs` (what the model is given and asked, what the host accepts),
-  `learning/model.rs` (the one call, on `layers.learning` or the persona's model) and
-  `learning/ledger.rs` (how far each conversation was read, what the calls cost, the current fault:
-  `learning_*` tables of `withnav.db`). Only the owner's typed messages teach; a new kind of event is
-  a source only if `reading::said` says so. It writes through `PersonaMemory::learn` alone. All that
-  is written of the owner is written under one lock, `HostCore::memory_writes`, which says what may be
-  awaited under it; a look takes it before each write and checks again there (`Look::hold`) the
-  settings, that the conversation exists and is not being deleted, and what the ledger holds. A
-  conversation is deleted by `PersonaMemory::delete_conversation` alone, which notes it first;
-  `finish_erasing` ends what a stop cut short, at the head of each look. Erasing ends with
-  `Ledger::wipe`.
-
 - A persona's `bash` and `fetch` (`personas::OUTSIDE_TOOLS`, groups `shell` and `web`, by name
   only) are the harness's own tools: `grants.rs` lets them through only with the owner present,
   where nav's permission flow decides unchanged; the owner's answer route accepts Allow once or
@@ -1163,22 +1138,21 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
 - `agent_delegate` (`crates/assistant/src/agent_work.rs`, ADR 0048) entrusts a work to a declared
   outside agent: no group grants it, the Coordinator's header `agents: [id]` does, read live
   (`persona_host::LiveRoster`). `Engine::start_agent_task` writes the task, its lock and its
-  `task_agent` row (migration 40) in one transaction, one running work per agent; the run renews
+  `task_agent` row in one transaction, one running work per agent; the run renews
   the lock while it lives (`renew_task_lock`) and ends with `close_agent_task`. The store never
   starts or reopens a task that has a `task_agent` row. An agent's permission questions live in
   memory with the run (`agent_asks.rs`) and take one answer, from `web/agent_asks.rs` or from the
   card of `telegram/approvals.rs`, both showing the call as `shown_call` writes it.
 
 - Passive timers live in `assistant-engine`: `store/timers.rs` (one transaction per creation,
-  cancellation, firing and acknowledgement; migration 14 `timer.sql`), `engine/timers.rs`
+  cancellation, firing and acknowledgement), `engine/timers.rs`
   (`Engine::create_timer`, `fire_due_timers`, and `run_timers`, the worker `web/serve.rs` spawns
   on the engine's clock). Owner routes are `crates/assistant/src/web/timers.rs`; the persona tools
   are engine tools (`timers_read`, `timer_create`, `timer_cancel`) whose creator and conversation
   come from the session's hook. A firing writes a notice only: no command, no model call, no event
   in a conversation.
 
-- Scheduled missions: `assistant-engine` stores them (migration 15 `mission.sql`,
-  `store/missions.rs`, `engine/missions.rs`; timing shared with timers through
+- Scheduled missions: `assistant-engine` stores them (`store/missions.rs`, `engine/missions.rs`; timing shared with timers through
   `engine::timers::schedule`). `Engine::claim_due_mission` advances a due mission and creates its
   task (the owner's, category `mission`) already running under a `mission:<task>` delegation
   lock, in one transaction; `crates/assistant/src/missions.rs` runs the turn with the delegation's
@@ -1190,7 +1164,7 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
 
 - Settings from a conversation: the Coordinator's `settings_read` and `settings_draft`
   (`crates/assistant/src/settings_tools.rs`, group `settings`, the owner's own conversations only)
-  read six documents (settings, time zone, conversations, retention, backups, memory), listing
+  read five documents (settings, time zone, conversations, retention, backups), listing
   every value that may leave, and check changes with the saves' own validation, writing nothing.
   The page's sheet (`web/src/engine/settings-drafts.tsx`) saves by the Administration routes at
   the revision the draft was made on.

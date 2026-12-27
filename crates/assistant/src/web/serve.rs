@@ -40,23 +40,10 @@ pub async fn serve(
     let (saved, _) =
         crate::settings::read_public_access(&dirs.config_dir).map_err(anyhow::Error::msg)?;
     let access = saved.with(&flags).map_err(anyhow::Error::msg)?;
-    // The encrypted secrets vault: validate the key configuration, migrate a legacy plaintext
-    // store when a key is available, and report a locked vault without stopping the host.
-    let vault_start = crate::vault::startup(&dirs.config_dir)?;
-    if vault_start.migrated > 0 {
-        eprintln!(
-            "secrets vault: migrated {} secret(s) from {}",
-            vault_start.migrated,
-            crate::vault::LEGACY_FILE
-        );
-    }
-    if vault_start.status.state.is_locked() {
-        eprintln!("secrets vault: {}", vault_start.status.state.as_str());
-        if vault_start.status.state == crate::vault::VaultState::LockedKeyMissing
-            && vault_start.status.legacy_present
-        {
-            eprintln!("secrets.json present; run bosco vault init");
-        }
+    // A vault whose key file is unfit stops the start; a locked one is only reported.
+    let vault = crate::vault::status(&dirs.config_dir)?;
+    if vault.state.is_locked() {
+        eprintln!("secrets vault: {}", vault.state.as_str());
     }
     // Card deadlines read the quiet hours of the owner's Telegram configuration (22:00-08:00
     // without the file), parsed before the engine opens so every card it creates follows them.
@@ -237,9 +224,6 @@ pub async fn serve(
         extensions.watch_inbox().await;
     });
     let missions = tokio::spawn(personas.run_missions(engine.clone()));
-    // What the owner's finished conversations teach about him; its own task, so a slow model
-    // delays nothing else.
-    let learning = tokio::spawn(personas.run_learning());
     // The automatic-task loop: starts the eligible tasks assigned to personas whose switch is on
     // under the host's bounds, after failing any task lock that expired past its margin.
     let auto_tasks = tokio::spawn(state.clone().run_auto_tasks());
@@ -257,7 +241,6 @@ pub async fn serve(
     let stop_webhook = webhook.abort_handle();
     let stop_events = events.abort_handle();
     let stop_auto_tasks = auto_tasks.abort_handle();
-    let stop_learning = learning.abort_handle();
     // The owner's Telegram places, only when config/telegram.json opts in; the bot token is
     // never printed. Polled only once the listener is bound, so a host that fails to start never
     // reads or answers a Telegram message.
@@ -298,7 +281,6 @@ pub async fn serve(
         stop_webhook.abort();
         stop_events.abort();
         stop_auto_tasks.abort();
-        stop_learning.abort();
         shutdown_state.stop_auto_tasks().await;
         personas.stop_agent_works().await;
         // An open event stream ends only with its session: closing them first lets the

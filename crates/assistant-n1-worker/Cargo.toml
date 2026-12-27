@@ -11,7 +11,6 @@ name = "bosco-n1-worker"
 path = "src/main.rs"
 
 [dependencies]
-assistant-api = { path = "../assistant-api" }
 # Monty 1.7.0 is the pinned N1 interpreter (see docs/adr/0021). It brings her own
 # copy of the Python standard library subset and no C dependency.
 monty = "1.7.0"

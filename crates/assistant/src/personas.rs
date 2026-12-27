@@ -220,7 +220,7 @@ pub struct ToolGroup {
 pub const OTHER_GROUP: &str = "system";
 
 /// The native tool groups, in the order the owner sees them.
-pub const TOOL_GROUPS: [ToolGroup; 17] = [
+pub const TOOL_GROUPS: [ToolGroup; 16] = [
     ToolGroup {
         id: "files",
         members: &FILE_TOOLS,
@@ -246,13 +246,6 @@ pub const TOOL_GROUPS: [ToolGroup; 17] = [
     ToolGroup {
         id: "shell",
         members: &["bash"],
-        whole: false,
-        coordinator_only: false,
-    },
-    // Facts the owner asks a persona to remember in conversation: granted by name only.
-    ToolGroup {
-        id: "memory",
-        members: &crate::memory_tool::TOOLS,
         whole: false,
         coordinator_only: false,
     },
@@ -397,7 +390,7 @@ pub fn refusal(persona: &Persona, name: &str) -> Option<String> {
         return (!persona.is_coordinator())
             .then(|| format!("{name} prepares connections, granted to the Coordinator only"));
     }
-    if crate::memory_tool::TOOLS.contains(&name) || crate::displays::tool::TOOLS.contains(&name) {
+    if crate::displays::tool::TOOLS.contains(&name) {
         return None;
     }
     if crate::note_runs::TOOLS.contains(&name) {
@@ -533,10 +526,6 @@ pub struct Definition {
     /// both.
     pub mcp_servers: Vec<String>,
     pub root: Option<PathBuf>,
-    /// Whether the persona's new sessions read the facts the owner asked it to remember
-    /// ([`crate::persona_memory`]) and what Bosco learned of him; as the header's `memory` says,
-    /// on without it for a built-in persona and off for one the owner added. Off keeps the facts.
-    pub memory: bool,
     /// Whether the persona runs the ordinary tasks assigned to it that the owner or the
     /// Coordinator created, and a workflow's task whose step asked for an automatic start, one
     /// unattended turn each; off unless the header says `auto_tasks: true`.
@@ -1042,12 +1031,6 @@ fn parse(persona: &Persona, file: &Path, text: &str) -> Result<Definition, Defin
     if let Some(why) = name.as_deref().and_then(invalid_name) {
         return Err(refused("name", why));
     }
-    let memory: bool = extra
-        .remove("memory")
-        .map(serde_json::from_value)
-        .transpose()
-        .map_err(|e| refused("memory", e.to_string()))?
-        .unwrap_or_else(|| memory_by_default(persona));
     let auto_tasks: bool = extra
         .remove("auto_tasks")
         .map(serde_json::from_value)
@@ -1101,7 +1084,7 @@ fn parse(persona: &Persona, file: &Path, text: &str) -> Result<Definition, Defin
         return Err(refused(
             key,
             "not a persona header field; the fields are name, description, model, mode, access, \
-             tools, groups, mcp, mcp_servers, agents, memory, auto_tasks, auto_tasks_concurrent, \
+             tools, groups, mcp, mcp_servers, agents, auto_tasks, auto_tasks_concurrent, \
              auto_tasks_per_hour, only_model and root"
                 .into(),
         ));
@@ -1211,18 +1194,11 @@ fn parse(persona: &Persona, file: &Path, text: &str) -> Result<Definition, Defin
         mcp_servers,
         agents,
         root,
-        memory,
         auto_tasks,
         auto_tasks_concurrent,
         auto_tasks_per_hour,
         only_model,
     })
-}
-
-/// Whether `persona` reads the owner's memory when its definition does not say: the built-in ones
-/// do, so that what Bosco learns is told at once in a home nobody configured.
-pub(crate) fn memory_by_default(persona: &Persona) -> bool {
-    Persona::conversational(persona.id()).is_some()
 }
 
 /// The optional positive automatic-task bound `key` in a persona header: absent or blank
@@ -1751,7 +1727,6 @@ mod tests {
                     .chain(crate::mission_tools::TOOLS)
                     .chain(crate::settings_tools::TOOLS)
                     .chain(crate::mcp_sheet::TOOLS)
-                    .chain(crate::memory_tool::TOOLS)
                     .chain(crate::displays::tool::TOOLS)
                     .chain(crate::note_runs::TOOLS)
                     .chain(crate::extensions::TOOLS)

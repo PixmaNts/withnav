@@ -40,19 +40,11 @@ When a version brings new permissions to a persona that comes with Bosco, **« A
 
 The role is never changed by itself. If yours is the former one, you can compare and take the new one. If you edited it, Bosco only says that a new version exists.
 
-## Make it remember information
-
-1. In **« Mémoire »** (memory), turn on **« Mémoire activée »** (memory enabled).
-2. Write a piece of information, for example `The canteen is debited on the 5th of the month.`
-3. Click **« Ajouter »** (add), then **« Enregistrer »**.
-
-This information is for this persona only. What Bosco learns from your conversations, and what you want to tell them all, is on [another page](memory.md). For a persona to note at once what you ask in a conversation, also tick `memory_remember` in its permissions.
-
 ## Create, pause, delete
 
 - **« Créer un persona »** (create a persona): you need at least an identifier and a role. It is available at once.
 - **« Mettre en pause »** (pause): the persona starts nothing more and refuses your messages.
-- **« Supprimer ce persona »** (delete this persona): erases its conversations, memory and folder for good. The page shows the list before you confirm. The Coordinator cannot be deleted.
+- **« Supprimer ce persona »** (delete this persona): erases its conversations and folder for good. The page shows the list before you confirm. The Coordinator cannot be deleted.
 
 ## Remove a permission you gave
 

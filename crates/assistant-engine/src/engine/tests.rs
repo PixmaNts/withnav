@@ -1,8 +1,8 @@
 use super::*;
-use crate::demo;
 use crate::run::ClaimToken;
 use crate::store::runs::FinishOutcome;
 use crate::test_support::clock::ControlledClock;
+use crate::test_support::sample;
 use assistant_api::web::{
     FinishedRun, Graph, GraphEdge, GraphNode, KindRef, OutputDeclaration, RunItem, RunOutput,
     RunQuery, WorkflowItem, WorkflowQuery,
@@ -22,12 +22,11 @@ fn runtime() -> tokio::runtime::Runtime {
         .unwrap()
 }
 
-/// A demo home seeded once, then opened for reading.
+/// A seeded home, then opened for reading.
 fn seeded() -> (tempfile::TempDir, Engine) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("engine.db");
-    std::fs::write(demo::marker(&path), "demo\n").unwrap();
-    let report = runtime().block_on(demo::seed(&path, morning())).unwrap();
+    let report = runtime().block_on(sample::seed(&path, morning())).unwrap();
     assert_eq!(report.tasks_created, 3);
     assert_eq!(
         (
@@ -38,13 +37,6 @@ fn seeded() -> (tempfile::TempDir, Engine) {
         (2, 1, 2)
     );
     (dir, Engine::open(&path).unwrap())
-}
-
-fn counts(engine: &Engine) -> (usize, usize) {
-    (
-        engine.tasks(&TaskQuery::default()).unwrap().items.len(),
-        engine.cards(&CardQuery::default()).unwrap().items.len(),
-    )
 }
 
 fn ids(page: &Page<TaskItem>) -> Vec<&str> {
@@ -72,13 +64,8 @@ fn a_fresh_engine_lists_nothing_at_watermark_zero() {
 }
 
 #[test]
-fn demo_seed_lists_its_tasks_newest_first_once_and_no_card() {
-    let (dir, engine) = seeded();
-    engine.close();
-    let path = dir.path().join("engine.db");
-    let again = runtime().block_on(demo::seed(&path, morning())).unwrap();
-    assert_eq!(again, demo::DemoReport::default());
-    let engine = Engine::open(&path).unwrap();
+fn tasks_are_listed_newest_first_and_no_card() {
+    let (_dir, engine) = seeded();
     let tasks = engine.tasks(&TaskQuery::default()).unwrap();
     assert_eq!(
         ids(&tasks),
@@ -87,7 +74,7 @@ fn demo_seed_lists_its_tasks_newest_first_once_and_no_card() {
     let edf = &tasks.items[2];
     assert_eq!(edf.state, "todo");
     assert_eq!(edf.revision, 0);
-    assert_eq!(edf.source_label.as_deref(), Some(demo::DEMO_LABEL));
+    assert_eq!(edf.source_label.as_deref(), Some(sample::TASK_LABEL));
     assert_eq!(edf.provenance, assistant_api::web::Provenance::Workflow);
     assert_eq!(edf.due_at.as_deref(), Some("2026-12-12T09:00:00Z"));
     assert_eq!(
@@ -101,7 +88,7 @@ fn demo_seed_lists_its_tasks_newest_first_once_and_no_card() {
             id: Some("shopper".into())
         }
     );
-    // A demo home holds no card: a card only comes from a proposal.
+    // A seeded home holds no card: a card only comes from a proposal.
     assert!(
         engine
             .cards(&CardQuery::default())
@@ -218,49 +205,19 @@ fn reopening_shows_the_same_ids_and_revisions() {
 }
 
 #[test]
-fn seeding_an_unmarked_engine_is_refused_before_anything_is_opened_or_written() {
+fn an_open_engine_holds_its_file_against_a_second_open() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("engine.db");
-    let refused = runtime().block_on(demo::seed(&path, morning()));
-    assert!(
-        matches!(refused, Err(EngineError::NotDemo(_))),
-        "{refused:?}"
-    );
-    assert!(!path.exists());
-    // An existing engine without the marker keeps exactly its rows.
-    Engine::open(&path).unwrap().close();
-    let refused = runtime().block_on(demo::seed(&path, morning()));
-    assert!(
-        matches!(refused, Err(EngineError::NotDemo(_))),
-        "{refused:?}"
-    );
     let engine = Engine::open(&path).unwrap();
-    assert_eq!(counts(&engine), (0, 0));
-}
-
-#[test]
-fn an_open_engine_holds_its_file_against_seeding_and_a_second_open() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("engine.db");
-    std::fs::write(demo::marker(&path), "demo\n").unwrap();
-    let engine = Engine::open(&path).unwrap();
-    let refused = runtime().block_on(demo::seed(&path, morning()));
-    assert!(matches!(refused, Err(EngineError::InUse(_))), "{refused:?}");
-    assert!(
-        refused
-            .unwrap_err()
-            .to_string()
-            .contains("stop `bosco serve`")
-    );
-    assert!(matches!(Engine::open(&path), Err(EngineError::InUse(_))));
-    assert_eq!(counts(&engine), (0, 0));
+    let refused = Engine::open(&path).err().unwrap();
+    assert!(matches!(refused, EngineError::InUse(_)), "{refused:?}");
+    assert!(refused.to_string().contains("stop `bosco serve`"));
     // A clone keeps the file held; closing the last handle releases it at once.
     let clone = engine.clone();
     engine.close();
     assert!(matches!(Engine::open(&path), Err(EngineError::InUse(_))));
     clone.close();
-    let report = runtime().block_on(demo::seed(&path, morning())).unwrap();
-    assert_eq!(report.tasks_created, 3);
+    Engine::open(&path).unwrap().close();
 }
 
 const MATIN: &str = "demo-releve-matin";
@@ -274,7 +231,7 @@ fn run_ids(page: &Page<RunItem>) -> Vec<&str> {
     page.items.iter().map(|r| r.id.as_str()).collect()
 }
 
-// Given the seeded demo workflows, then a legacy workflow whose stored definition is not the
+// Given the seeded workflows, then a legacy workflow whose stored definition is not the
 //   canonical JSON its hash names, and one without an active version
 // When the owner reads each one's stored definition
 // Then a seeded one is its stored JSON object, its persona and version 1; the unknown, the
@@ -287,7 +244,8 @@ fn a_workflow_definition_reads_back_as_stored_or_not_at_all() {
     assert_eq!(read.definition["id"], MATIN);
     assert_eq!(read.definition["steps"][0]["id"], "morning_check");
     let detail = engine.workflow(MATIN).unwrap().unwrap();
-    let canonical = crate::store::demo::StoredDefinition::of(MATIN, &read.definition).unwrap();
+    let canonical =
+        crate::store::definitions::StoredDefinition::of(MATIN, &read.definition).unwrap();
     assert_eq!(detail.definition_hash, Some(canonical.hash));
     assert!(engine.workflow_definition("absent").unwrap().is_none());
     runtime().block_on(

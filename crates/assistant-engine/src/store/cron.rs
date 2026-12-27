@@ -18,7 +18,7 @@ use serde_json::Value;
 use time::OffsetDateTime;
 
 use super::admission::{Policy, SourceProof};
-use super::demo::StoredDefinition;
+use super::definitions::StoredDefinition;
 use super::{Store, StoreError};
 use crate::admission::ParsedEvent;
 use crate::cron::{KIND, KIND_VERSION, SOURCE, event};

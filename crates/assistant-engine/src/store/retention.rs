@@ -465,11 +465,15 @@ impl Store {
     }
 }
 
-/// An engine.db of the last version without the purge, with one finished run per `(id, end)`.
+/// An engine.db whose date was last believed at `trusted_at`, with one finished run per
+/// `(id, end)`.
 #[cfg(test)]
-pub(crate) fn home_before_retention_for_test(path: &std::path::Path, runs: &[(&str, i64)]) {
-    let mut db = super::open_writer(path).unwrap();
-    super::migrations::migrate_to_for_test(&mut db, path, 31);
+pub(crate) fn home_with_ended_runs_for_test(
+    path: &std::path::Path,
+    trusted_at: i64,
+    runs: &[(&str, i64)],
+) {
+    let db = super::open_writer(path).unwrap();
     db.execute_batch("INSERT INTO workflow(id,mode,state) VALUES ('w','parallel','enabled');")
         .unwrap();
     for (sequence, (id, end)) in runs.iter().enumerate() {
@@ -480,6 +484,11 @@ pub(crate) fn home_before_retention_for_test(path: &std::path::Path, runs: &[(&s
         )
         .unwrap();
     }
+    db.execute(
+        "UPDATE retention_clock SET trusted_at=?1,trusted_sequence=?2",
+        params![trusted_at, runs.len() as i64],
+    )
+    .unwrap();
 }
 
 #[cfg(test)]

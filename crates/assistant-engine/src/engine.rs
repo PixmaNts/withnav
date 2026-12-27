@@ -81,7 +81,7 @@ pub use persona::{NamedUse, PersonaResumed, PersonaRetired, PersonaUse};
 pub use restored::{RestoreSettled, RestoredHome, restored_position};
 pub use retention::{ClockConfirmed, RetentionSaved};
 pub use retire::{WorkflowRetirementAction, WorkflowRetirementOutcome};
-pub use runs::{InvoiceSubmitted, NoteRun, NoteSubmitted};
+pub use runs::{NoteRun, NoteSubmitted};
 pub use simulation::{
     ReplayEventOutcome, ReplayEventReport, ReplayInputUnavailable, ReplayOutcome,
     ReplayOutputEffect, ReplayPartialReason, ReplayReport, ReplaySeenEffect, ReplayTaskEffect,
@@ -117,10 +117,7 @@ pub enum EngineError {
     /// Another process (a running `bosco serve`) holds this engine.db.
     #[error("{0} is in use by another process; stop `bosco serve` on this home first")]
     InUse(String),
-    /// Demonstration data goes only into a home marked as a demo home.
-    #[error("{0} is not a demo home: its demo marker is missing")]
-    NotDemo(String),
-    /// The database could not be opened, upgraded or read. The text names the cause, never data.
+    /// The database could not be opened or read. The text names the cause, never data.
     #[error("engine store: {0}")]
     Store(String),
     /// A query parameter is not acceptable; one diagnostic per parameter.
@@ -203,7 +200,7 @@ pub struct Engine {
     /// Woken after a webhook event is admitted, so the webhook worker drives its run.
     webhook: Arc<tokio::sync::Notify>,
     /// Woken after an ask step's card is answered, so the event-run worker resumes the run (a note
-    /// or demonstration run has no other periodic driver).
+    /// run has no other periodic driver).
     answers: Arc<tokio::sync::Notify>,
     /// Woken after a persona call is admitted, so the event-run worker drives its run at once.
     calls: Arc<tokio::sync::Notify>,
@@ -736,7 +733,7 @@ impl Engine {
         else {
             return Ok(None);
         };
-        let canonical = crate::store::demo::StoredDefinition::of(&row.id, &definition).ok();
+        let canonical = crate::store::definitions::StoredDefinition::of(&row.id, &definition).ok();
         if version == 0 || canonical.is_none_or(|stored| stored.hash != hash || stored.text != text)
         {
             return Ok(None);

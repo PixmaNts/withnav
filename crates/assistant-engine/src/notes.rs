@@ -10,7 +10,7 @@
 use assistant_api::web::Diagnostic;
 use serde_json::{Value, json};
 
-use crate::store::demo::StoredDefinition;
+use crate::store::definitions::StoredDefinition;
 
 /// The kind's name and version, as an approved workflow subscribes to it: `owner.note@1`.
 pub const KIND: &str = "owner.note";

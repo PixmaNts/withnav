@@ -11,9 +11,7 @@ use tokio_util::sync::CancellationToken;
 use ulid::Ulid;
 
 use crate::agent::actor::AgentActor;
-use crate::navigator::conversation::{
-    ConversationFeed, ConversationTarget, NAVIGATOR_ACTOR_ID, SessionPost, WorkspaceFeedRegistry,
-};
+use crate::navigator::conversation::{ConversationFeed, ConversationTarget, WorkspaceFeedRegistry};
 use crate::navigator::intent::IntentTool;
 use crate::navigator::reveal::RevealTool;
 use crate::provider::openai::ChatMessage;
@@ -72,23 +70,6 @@ impl NavigatorHooks {
             self.feed.clone()
         }
     }
-}
-
-/// The feed's wake poster: routes a navigator-sourced message through the
-/// session's own command path. A session already closing swallows the error
-/// (the wake has nowhere to land, not a fault worth logging).
-fn wake_poster(sender: SessionSender, cancel: CancellationToken) -> SessionPost {
-    Arc::new(move |text| {
-        let sender = sender.clone();
-        let cancel = cancel.clone();
-        Box::pin(async move {
-            match sender.send(text, NAVIGATOR_ACTOR_ID).await {
-                Ok(()) => Ok(()),
-                Err(_) if cancel.is_cancelled() => Ok(()),
-                Err(err) => Err(err.to_string()),
-            }
-        })
-    })
 }
 
 /// Feeds a session's events into the hub, until it is cancelled or its
@@ -203,12 +184,7 @@ impl SessionHooks for NavigatorHooks {
         };
         let id = info.id;
         let incarnation = info.incarnation;
-        feed.register_session_incarnation(
-            id,
-            incarnation,
-            wake_poster(sender.clone(), cancel.clone()),
-            false,
-        );
+        feed.register_session_incarnation(id, incarnation, false);
         feed.register_flow_poster_incarnation(
             id,
             incarnation,
@@ -393,18 +369,8 @@ mod tests {
         let old_inc = Ulid::generate();
         let new_inc = Ulid::generate();
 
-        feed.register_session_incarnation(
-            id,
-            old_inc,
-            Arc::new(|_| Box::pin(async { Ok(()) })),
-            true,
-        );
-        feed.register_session_incarnation(
-            id,
-            new_inc,
-            Arc::new(|_| Box::pin(async { Ok(()) })),
-            true,
-        );
+        feed.register_session_incarnation(id, old_inc, true);
+        feed.register_session_incarnation(id, new_inc, true);
 
         assert!(
             !feed.forget_session_incarnation(id, old_inc),
@@ -429,7 +395,7 @@ mod tests {
         let feed = ConversationFeed::new();
         let id = Ulid::generate();
         let inc = Ulid::generate();
-        feed.register_session_incarnation(id, inc, Arc::new(|_| Box::pin(async { Ok(()) })), false);
+        feed.register_session_incarnation(id, inc, false);
 
         // Case 1: Resync outcome invalidates immediately
         let sub_resync = Subscription {
@@ -441,12 +407,7 @@ mod tests {
 
         // Re-register a fresh incarnation
         let inc2 = Ulid::generate();
-        feed.register_session_incarnation(
-            id,
-            inc2,
-            Arc::new(|_| Box::pin(async { Ok(()) })),
-            false,
-        );
+        feed.register_session_incarnation(id, inc2, false);
 
         // Case 2: Live receiver closed with buffered events present
         let (tx, rx) = tokio::sync::mpsc::channel(2);
@@ -495,15 +456,19 @@ mod tests {
 
         // Feed constructed with empty workspace (standard NavigatorHooks::with_feed mode)
         let feed = ConversationFeed::new();
-        feed.set_editor(Arc::new(|_params| {
-            Box::pin(async move {
-                Ok(crate::navigator::lsp::protocol::RevealResult {
-                    group: Some(1),
-                    symbol_found: Some(true),
-                    error: None,
+        feed.register_editor(
+            crate::navigator::conversation::EditorId::new(),
+            Arc::new(|_params| {
+                Box::pin(async move {
+                    Ok(crate::navigator::lsp::protocol::RevealResult {
+                        group: Some(1),
+                        symbol_found: Some(true),
+                        error: None,
+                    })
                 })
-            })
-        }));
+            }),
+            CancellationToken::new(),
+        );
 
         let service = crate::session::Service::with_hooks(
             crate::session::SessionConfig {

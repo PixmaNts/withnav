@@ -154,7 +154,7 @@ export function DeleteSection({ persona, onDeleted, onUnauthorized }: { persona:
   return (
     <section aria-labelledby={id} data-section="persona-delete" className="flex flex-col gap-3 border-t py-5.5">
       {heading}
-      <p className="m-0 text-muted-foreground">Efface pour de bon ses conversations, sa mémoire et ses fichiers. La liste exacte s’affiche avant toute confirmation.</p>
+      <p className="m-0 text-muted-foreground">Efface pour de bon ses conversations et ses fichiers. La liste exacte s’affiche avant toute confirmation.</p>
       <details onToggle={(ev) => { if (ev.currentTarget.open && read.status === "closed") void load() }}>
         <FoldSummary>Voir ce qui serait effacé</FoldSummary>
         <div className="mt-3 flex flex-col gap-3">
@@ -190,7 +190,6 @@ function Deletion({ persona, view, typed, busy, onTyped, onReread, onRemove }: {
         <p className="m-0 font-medium">Effacé pour de bon</p>
         <ul className="m-0 mt-1 flex list-disc flex-col gap-1 pl-5">
           <li>{plural(view.conversations, "conversation")}</li>
-          <li>{view.facts > 1 ? `${view.facts} faits retenus` : `${view.facts} fait retenu`}, y compris ceux que vous aviez retirés avant la version 0.13, que Bosco gardait encore</li>
           <li className="[overflow-wrap:anywhere]">{view.folder
             ? <>son dossier <code className="font-mono text-meta">{view.folder.path}</code> : {plural(view.folder.files, "fichier")}, {sizeOf(view.folder.bytes)}{view.folder.links > 0 && ` ; ${plural(view.folder.links, "lien")}, sans toucher à ce ${view.folder.links > 1 ? "qu’ils désignent" : "qu’il désigne"}`}</>
             : "aucun dossier"}</li>

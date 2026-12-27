@@ -27,14 +27,14 @@ pub mod runtime;
 pub mod session_hooks;
 mod trigger;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 pub use config::NavigatorConfig;
 pub use conversation::{
     BindingError, ConversationEvent, ConversationFeed, ConversationTarget, DigestSnapshot,
     EditorId, EditorRegistration, EditorSelectionError, NAVIGATOR_ACTOR_ID, SelectedEditor,
-    SessionPost, WakeOutcome, WorkspaceFeedRegistry,
+    WorkspaceFeedRegistry,
 };
 pub use intent::{IntentRecord, read_intent};
 pub use log::new_ulid_string;
@@ -218,11 +218,4 @@ pub type FlowFactory = dyn Fn(Arc<dyn crate::flows::runtime::FlowEffects>) -> Ar
 /// (`~/.config/withnav/navigator/`), when it can be resolved.
 pub fn default_user_dir() -> Option<PathBuf> {
     crate::provider::auth::default_config_dir().map(|d| d.join("navigator"))
-}
-
-/// Resolves the models config path the same way the main binary does.
-pub fn resolve_models(explicit: Option<&Path>, workspace: &Path) -> Option<std::path::PathBuf> {
-    let config_dir =
-        crate::provider::auth::default_config_dir().unwrap_or_else(|| Path::new(".").to_path_buf());
-    crate::provider::config::resolve_models_path(explicit, workspace, &config_dir)
 }

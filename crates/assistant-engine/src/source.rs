@@ -12,7 +12,7 @@ use assistant_api::web::SourceItem;
 use assistant_core::time::cron::Schedule;
 use serde_json::{Value, json};
 
-use crate::store::demo::StoredDefinition;
+use crate::store::definitions::StoredDefinition;
 
 /// The kind of a source definition document, as `assistant-core` validates it.
 pub(crate) const KIND: &str = "source";

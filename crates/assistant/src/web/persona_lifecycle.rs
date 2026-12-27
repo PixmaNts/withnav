@@ -15,8 +15,8 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::conversations::{host, owner_only, served};
+use super::request::{NO_OWN_LIMIT, empty_body, object};
 use super::request::{Params, params};
-use super::request::{ROUTER_LIMIT, empty_body, object_or_array};
 use super::{
     Caller, HostState,
     problem::{self, Refusal},
@@ -192,7 +192,7 @@ pub(super) async fn delete(
     owner_only(caller)?;
     let (persona, _) = params(raw).and_then(|id| served(&state, &id))?;
     let core = host(&state)?;
-    let confirmation: Confirmation = object_or_array(body, ROUTER_LIMIT)?;
+    let confirmation: Confirmation = object(body, NO_OWN_LIMIT)?;
     Ok(to_the_end(async move {
         let folder = confirmation.folder.as_deref();
         match lifecycle::request(&core, &persona, &confirmation.confirm, folder).await {

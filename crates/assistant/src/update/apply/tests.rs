@@ -93,10 +93,8 @@ impl Home {
         std::os::unix::fs::symlink("0.1.0", bin_dir.join("current")).unwrap();
         let data = dir.path().join("data");
         fs::create_dir_all(&data).unwrap();
-        fs::write(data.join("engine.db"), "schema 31").unwrap();
         let layout = Layout {
             bin_dir,
-            engine_db: data.join("engine.db"),
             status_path: status::path(&data),
         };
         Self { _dir: dir, layout }
@@ -127,10 +125,8 @@ struct Fake {
     files: HashMap<String, Vec<u8>>,
     actions: Vec<String>,
     healthy_dirs: Vec<PathBuf>,
-    /// Run on `restart`: what the new release does to the home when it starts.
-    on_restart: Option<Box<dyn FnMut()>>,
-    /// The unit is still reported active after `stop`.
-    still_active: bool,
+    /// The database schema the new release reads, when not this one.
+    schema: Option<i64>,
     /// The lines of the journal.
     said: Vec<String>,
 }
@@ -149,21 +145,10 @@ impl Operations for Fake {
     }
     fn restart(&mut self) -> Result<(), String> {
         self.actions.push("restart".to_owned());
-        if let Some(hook) = self.on_restart.as_mut() {
-            hook();
-        }
         Ok(())
     }
-    fn stop(&mut self) -> Result<(), String> {
-        self.actions.push("stop".to_owned());
-        Ok(())
-    }
-    fn start(&mut self) -> Result<(), String> {
-        self.actions.push("start".to_owned());
-        Ok(())
-    }
-    fn inactive(&mut self) -> bool {
-        !self.still_active
+    fn schema_version(&mut self, _: &Path) -> Result<i64, String> {
+        Ok(self.schema.unwrap_or(SCHEMA_VERSION))
     }
     async fn healthy(&mut self, release_dir: &Path) -> bool {
         self.actions.push(format!(
@@ -243,10 +228,6 @@ async fn a_signed_release_is_installed_the_pointer_switched_and_the_service_rest
     assert!(
         home.layout.bin_dir.join("0.1.0/bosco").is_file(),
         "the previous release is kept"
-    );
-    assert_eq!(
-        fs::read_to_string(&home.layout.engine_db).unwrap(),
-        "schema 31"
     );
 }
 
@@ -379,7 +360,7 @@ async fn an_existing_release_folder_is_never_overwritten() {
 }
 
 #[tokio::test]
-async fn an_unhealthy_release_is_rolled_back_without_touching_an_unmigrated_database() {
+async fn an_unhealthy_release_is_rolled_back() {
     let home = Home::new();
     let key = signing_key();
     let bytes = archive("0.2.0");
@@ -401,18 +382,13 @@ async fn an_unhealthy_release_is_rolled_back_without_touching_an_unmigrated_data
         status.restored,
         Some(Restored {
             pointer: true,
-            database: false,
             previous_running: true
         })
     );
     assert_eq!(home.pointer(), Path::new("0.1.0"));
     assert_eq!(
-        fs::read_to_string(&home.layout.engine_db).unwrap(),
-        "schema 31"
-    );
-    assert_eq!(
         ops.actions[2..],
-        ["restart", "health 0.2.0", "stop", "start", "health 0.1.0"]
+        ["restart", "health 0.2.0", "restart", "health 0.1.0"]
     );
     assert!(
         !home.layout.bin_dir.join("0.2.0").exists(),
@@ -424,22 +400,12 @@ async fn an_unhealthy_release_is_rolled_back_without_touching_an_unmigrated_data
 }
 
 #[tokio::test]
-async fn an_unhealthy_release_that_migrated_gets_its_pre_migration_database_back() {
+async fn a_release_of_another_database_schema_is_not_switched_to() {
     let home = Home::new();
     let key = signing_key();
     let bytes = archive("0.2.0");
     let mut ops = fake(bytes.clone(), sign(&key, &bytes, &trusted("0.2.0", TARGET)));
-    let db = home.layout.engine_db.clone();
-    let backup = db.with_file_name("engine.db.pre-migration-31-to-32.db");
-    let older = db.with_file_name("engine.db.pre-migration-30-to-31.db");
-    fs::write(&older, "schema 30").unwrap();
-    let (hook_db, hook_backup) = (db.clone(), backup.clone());
-    ops.on_restart = Some(Box::new(move || {
-        // What the engine does when the new release opens an older schema.
-        fs::copy(&hook_db, &hook_backup).unwrap();
-        fs::write(&hook_db, "schema 32").unwrap();
-        fs::write(hook_db.with_file_name("engine.db-wal"), "wal 32").unwrap();
-    }));
+    ops.schema = Some(SCHEMA_VERSION + 1);
 
     let status = apply(
         &plan("0.2.0"),
@@ -450,41 +416,13 @@ async fn an_unhealthy_release_that_migrated_gets_its_pre_migration_database_back
     )
     .await;
 
-    assert_eq!(
-        status.restored,
-        Some(Restored {
-            pointer: true,
-            database: true,
-            previous_running: false
-        })
-    );
-    assert_eq!(fs::read_to_string(&db).unwrap(), "schema 31");
-    assert!(!db.with_file_name("engine.db-wal").exists());
-    assert!(
-        !backup.exists(),
-        "renamed so the next migration can take its own copy"
-    );
-    assert_eq!(
-        fs::read_to_string(db.with_file_name("engine.db.pre-migration-31-to-32.db.restored"))
-            .unwrap(),
-        "schema 31"
-    );
-    assert_eq!(
-        fs::read_to_string(&older).unwrap(),
-        "schema 30",
-        "an older copy is untouched"
-    );
-    let aside: Vec<String> = fs::read_dir(db.parent().unwrap())
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-        .filter(|name| name.contains(".failed-update-0.2.0-"))
-        .collect();
-    assert_eq!(
-        aside.len(),
-        2,
-        "the migrated database and its WAL are kept aside: {aside:?}"
-    );
+    assert_eq!(status.failed_step, Some(Step::Install));
+    let reason = status.reason.unwrap();
+    assert!(reason.contains("needs a new data directory"), "{reason}");
     assert_eq!(home.pointer(), Path::new("0.1.0"));
+    assert!(!ops.actions.iter().any(|action| action == "restart"));
+    assert!(!home.layout.bin_dir.join("0.2.0").exists());
+    assert_eq!(failed_dirs(&home).len(), 1);
 }
 
 #[tokio::test]
@@ -647,16 +585,6 @@ fn failed_dirs(home: &Home) -> Vec<String> {
         .collect()
 }
 
-/// A fake whose new release migrates engine.db (31 to 32) when it starts.
-fn migrating(ops: &mut Fake, home: &Home) {
-    let db = home.layout.engine_db.clone();
-    let backup = db.with_file_name("engine.db.pre-migration-31-to-32.db");
-    ops.on_restart = Some(Box::new(move || {
-        fs::copy(&db, &backup).unwrap();
-        fs::write(&db, "schema 32").unwrap();
-    }));
-}
-
 #[tokio::test]
 async fn a_release_not_newer_than_the_helper_itself_is_refused() {
     for (own, version) in [("0.2.0", "0.2.0"), ("0.3.0", "0.2.0"), ("dev", "0.2.0")] {
@@ -721,192 +649,6 @@ async fn a_rolled_back_release_can_be_installed_again() {
     assert_eq!(done.step, Step::Done, "{done:?}");
     assert_eq!(home.pointer(), Path::new("0.2.0"));
     assert_eq!(failed_dirs(&home).len(), 1);
-}
-
-#[tokio::test]
-async fn the_database_is_left_alone_while_the_unit_still_runs_after_stop() {
-    let home = Home::new();
-    let key = signing_key();
-    let bytes = archive("0.2.0");
-    let mut ops = fake(bytes.clone(), sign(&key, &bytes, &trusted("0.2.0", TARGET)));
-    migrating(&mut ops, &home);
-    ops.still_active = true;
-
-    let status = apply(
-        &plan("0.2.0"),
-        &home.layout,
-        &public_key(&key),
-        "0.1.0",
-        &mut ops,
-    )
-    .await;
-
-    assert_eq!(
-        status.restored.as_ref().map(|r| (r.pointer, r.database)),
-        Some((true, false))
-    );
-    assert_eq!(
-        fs::read_to_string(&home.layout.engine_db).unwrap(),
-        "schema 32"
-    );
-    assert!(
-        home.layout
-            .engine_db
-            .with_file_name("engine.db.pre-migration-31-to-32.db")
-            .is_file()
-    );
-}
-
-// Given a new release that migrated engine.db, whose shared memory cannot be moved aside once its
-//   write-ahead log is
-// When the update is rolled back
-// Then the home still has its engine.db, under that name alone and with its log: the service never
-//   starts on a new, empty one
-#[tokio::test]
-async fn a_failed_restore_leaves_the_migrated_database_with_its_log() {
-    let home = Home::new();
-    let key = signing_key();
-    let bytes = archive("0.2.0");
-    let mut ops = fake(bytes.clone(), sign(&key, &bytes, &trusted("0.2.0", TARGET)));
-    let db = home.layout.engine_db.clone();
-    ops.on_restart = Some(Box::new(move || {
-        fs::copy(
-            &db,
-            db.with_file_name("engine.db.pre-migration-31-to-32.db"),
-        )
-        .unwrap();
-        fs::write(&db, "schema 32").unwrap();
-        fs::write(db.with_file_name("engine.db-wal"), "wal").unwrap();
-        fs::write(db.with_file_name("engine.db-shm"), "shm").unwrap();
-        // Every name the shared memory could be moved to during this test is a folder.
-        let now = time::OffsetDateTime::now_utc().unix_timestamp();
-        for stamp in now..now + 60 {
-            let taken = format!("engine.db-shm.failed-update-0.2.0-{stamp}");
-            fs::create_dir(db.with_file_name(taken)).unwrap();
-        }
-    }));
-
-    let status = apply(
-        &plan("0.2.0"),
-        &home.layout,
-        &public_key(&key),
-        "0.1.0",
-        &mut ops,
-    )
-    .await;
-
-    assert_eq!(status.restored.as_ref().map(|r| r.database), Some(false));
-    let db = &home.layout.engine_db;
-    assert_eq!(fs::read_to_string(db).unwrap(), "schema 32");
-    let log = fs::read_to_string(db.with_file_name("engine.db-wal"));
-    assert_eq!(log.unwrap(), "wal");
-    let names = fs::read_dir(db.parent().unwrap())
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
-        .filter(|name| name.starts_with("engine.db.failed-update-"))
-        .count();
-    assert_eq!(names, 0, "the database in use has one name");
-}
-
-// Given a new release killed after it migrated engine.db, what it last wrote in the log alone
-// When the update is rolled back
-// Then the file set aside holds it without the log. That file is what engine.db was until the
-//   instant it was replaced: a cut before that never leaves a database short of its last writes
-#[tokio::test]
-async fn the_migrated_database_takes_its_log_in_before_anything_moves() {
-    let home = Home::new();
-    let key = signing_key();
-    let bytes = archive("0.2.0");
-    let mut ops = fake(bytes.clone(), sign(&key, &bytes, &trusted("0.2.0", TARGET)));
-    let db = home.layout.engine_db.clone();
-    ops.on_restart = Some(Box::new(move || {
-        let backup = db.with_file_name("engine.db.pre-migration-31-to-32.db");
-        fs::copy(&db, backup).unwrap();
-        // Copied while it is open: closing it would empty the log, which a killed process does not.
-        let folder = tempfile::tempdir().unwrap();
-        let live = folder.path().join("live.db");
-        let writer = rusqlite::Connection::open(&live).unwrap();
-        writer
-            .execute_batch(
-                "PRAGMA journal_mode=WAL; CREATE TABLE last(x); INSERT INTO last VALUES (1);",
-            )
-            .unwrap();
-        fs::copy(&live, &db).unwrap();
-        let log = folder.path().join("live.db-wal");
-        fs::copy(log, db.with_file_name("engine.db-wal")).unwrap();
-    }));
-
-    let status = apply(
-        &plan("0.2.0"),
-        &home.layout,
-        &public_key(&key),
-        "0.1.0",
-        &mut ops,
-    )
-    .await;
-
-    assert_eq!(status.restored.as_ref().map(|r| r.database), Some(true));
-    let aside = fs::read_dir(home.layout.engine_db.parent().unwrap())
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .find(|path| {
-            let name = path.file_name().unwrap().to_string_lossy();
-            name.starts_with("engine.db.failed-update-")
-        })
-        .unwrap();
-    let last: i64 = rusqlite::Connection::open(aside)
-        .unwrap()
-        .query_row("SELECT x FROM last", [], |row| row.get(0))
-        .unwrap();
-    assert_eq!(last, 1);
-}
-
-#[tokio::test]
-async fn a_failing_restore_copy_leaves_the_migrated_database_in_place() {
-    let home = Home::new();
-    let key = signing_key();
-    let bytes = archive("0.2.0");
-    let mut ops = fake(bytes.clone(), sign(&key, &bytes, &trusted("0.2.0", TARGET)));
-    let db = home.layout.engine_db.clone();
-    ops.on_restart = Some(Box::new(move || {
-        // A backup that cannot be copied: a folder where the file should be.
-        fs::create_dir(db.with_file_name("engine.db.pre-migration-31-to-32.db")).unwrap();
-        fs::write(&db, "schema 32").unwrap();
-    }));
-
-    let status = apply(
-        &plan("0.2.0"),
-        &home.layout,
-        &public_key(&key),
-        "0.1.0",
-        &mut ops,
-    )
-    .await;
-
-    assert_eq!(status.restored.as_ref().map(|r| r.database), Some(false));
-    assert_eq!(
-        fs::read_to_string(&home.layout.engine_db).unwrap(),
-        "schema 32"
-    );
-    assert!(
-        !home
-            .layout
-            .engine_db
-            .with_file_name("engine.db.restoring")
-            .exists()
-    );
-    let aside = fs::read_dir(home.layout.engine_db.parent().unwrap())
-        .unwrap()
-        .filter(|entry| {
-            entry
-                .as_ref()
-                .unwrap()
-                .file_name()
-                .to_string_lossy()
-                .contains(".failed-update-")
-        })
-        .count();
-    assert_eq!(aside, 0, "nothing moved aside when the copy failed");
 }
 
 #[test]

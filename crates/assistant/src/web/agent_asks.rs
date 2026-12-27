@@ -10,7 +10,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::problem::Refusal;
-use super::request::{ROUTER_LIMIT, object_or_array};
+use super::request::{NO_OWN_LIMIT, object};
 use super::{HostState, problem};
 use crate::agent_asks::NotAnswered;
 
@@ -35,7 +35,7 @@ pub(super) async fn answer(
     Path(id): Path<String>,
     body: Bytes,
 ) -> Result<Response, Refusal> {
-    let answer: AgentAskAnswer = object_or_array(Ok(body), ROUTER_LIMIT)?;
+    let answer: AgentAskAnswer = object(Ok(body), NO_OWN_LIMIT)?;
     let done = match state.conversations {
         Some(chats) => chats
             .host

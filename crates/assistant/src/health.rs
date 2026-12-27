@@ -6,7 +6,7 @@ use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use assistant_engine::latest_schema_version;
+use assistant_engine::SCHEMA_VERSION;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use rusqlite::{Connection, OpenFlags, params};
 use serde::Serialize;
@@ -38,7 +38,6 @@ pub struct HealthDetail {
     pub engine_schema: i64,
     pub latest_schema: i64,
     pub quick_check: String,
-    pub migration_marker: bool,
     pub pending_cards: u64,
     pub unresolved_incidents: u64,
     pub stalled_runs: u64,
@@ -144,10 +143,6 @@ fn held(mark: &Path) -> bool {
 
 /// The facts shown by `GET /api/v1/health/detail` and `bosco health`.
 pub fn detail(engine_db: &Path, config_dir: &Path, data_dir: &Path, now_ms: i64) -> HealthDetail {
-    let latest_schema = latest_schema_version();
-    let migration_marker = sidecar(engine_db, ".migration-in-progress")
-        .try_exists()
-        .unwrap_or(false);
     let telegram = telegram_health(config_dir, data_dir);
     let authentication = authentication(authentication_off(config_dir, data_dir));
     let last_automatic_backup = crate::auto_backup::last_success(data_dir);
@@ -214,9 +209,8 @@ pub fn detail(engine_db: &Path, config_dir: &Path, data_dir: &Path, now_ms: i64)
                 version: env!("CARGO_PKG_VERSION"),
                 release: crate::update::RELEASE,
                 engine_schema,
-                latest_schema,
+                latest_schema: SCHEMA_VERSION,
                 quick_check,
-                migration_marker,
                 pending_cards,
                 unresolved_incidents,
                 stalled_runs,
@@ -236,9 +230,8 @@ pub fn detail(engine_db: &Path, config_dir: &Path, data_dir: &Path, now_ms: i64)
             version: env!("CARGO_PKG_VERSION"),
             release: crate::update::RELEASE,
             engine_schema: 0,
-            latest_schema,
+            latest_schema: SCHEMA_VERSION,
             quick_check: safe_quick_check(error.to_string()),
-            migration_marker,
             pending_cards: 0,
             unresolved_incidents: 0,
             stalled_runs: 0,
@@ -271,7 +264,7 @@ fn vault_health(config_dir: &Path) -> VaultHealth {
 
 /// Whether the health facts are healthy enough for a zero exit.
 pub fn healthy(detail: &HealthDetail) -> bool {
-    !detail.migration_marker && matches!(detail.quick_check.as_str(), "ok" | "skipped")
+    matches!(detail.quick_check.as_str(), "ok" | "skipped")
 }
 
 /// The CLI report: today's version and directory lines plus the health facts.

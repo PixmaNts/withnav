@@ -7,7 +7,6 @@ use assistant_core::time::instant;
 
 use super::{Engine, EngineError};
 use crate::admission::ParsedEvent;
-use crate::demo::{self, invoices::DemoInvoice};
 use crate::refusal::Refusal;
 use crate::store::notes::NoteAdmission;
 use crate::workers::drive;
@@ -15,26 +14,6 @@ use std::time::Duration;
 
 /// The longest the event-run worker sleeps between two drives.
 pub(crate) const MAX_EVENT_SLEEP: Duration = Duration::from_secs(60);
-
-/// What submitting a sample invoice did.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum InvoiceSubmitted {
-    /// A new event: its admission id, and the runs the drain after it finished.
-    Admitted {
-        admission_id: i64,
-        runs_finished: u64,
-    },
-    /// The same invoice (same reference, same fields) was already admitted: no new event. Runs a
-    /// stopped process left queued are driven all the same.
-    Duplicate {
-        admission_id: i64,
-        runs_finished: u64,
-    },
-    /// The reference was already admitted with other fields: refused, recorded as a conflict.
-    Conflict,
-    /// This home is not a demo home: sample invoices are refused there.
-    NotDemo,
-}
 
 impl Engine {
     /// Requeue the expired claims of the runs the engine drives, then run every queued one to its
@@ -68,7 +47,7 @@ impl Engine {
 
     /// [`Engine::drain_runs`] after an admission: the event is stored whatever the drain does, so
     /// a drain error is logged and its runs stay queued for the next drain (0 finished).
-    /// Only the runs of notes and demonstration invoices: the clock's are its worker's.
+    /// Only the runs of notes: the clock's are its worker's.
     async fn drain_logged(&self) -> u64 {
         drive::drain(
             &self.store,
@@ -86,7 +65,7 @@ impl Engine {
         })
     }
 
-    /// Drives the runs of notes and demonstration events, those resumed by an answer or left
+    /// Drives the runs of notes, those resumed by an answer or left
     /// queued by a stopped process included; returns how many finished. Also expires overdue ask
     /// cards on the way, so a run that waited for an owner who never answered resumes on its own.
     pub async fn drive_event_runs(&self) -> Result<u64, EngineError> {
@@ -120,7 +99,7 @@ impl Engine {
         finished
     }
 
-    /// Drives the runs of notes, demonstration events and persona calls, and resumes those of
+    /// Drives the runs of notes and persona calls, and resumes those of
     /// every source (`resumable_sources`), for as long as the host serves: a run goes on as soon
     /// as its card is answered or the workflow it called ends, whatever started it, an overdue
     /// card expires on the same tick, and a call a persona just admitted runs at once.
@@ -146,7 +125,7 @@ impl Engine {
             let engine = self.clone();
             drives.spawn(async move {
                 engine.drive_event_runs().await.unwrap_or_else(|error| {
-                    tracing::error!(%error, "driving the runs of notes and demonstrations failed");
+                    tracing::error!(%error, "driving the runs of notes failed");
                     0
                 })
             });
@@ -240,39 +219,6 @@ impl Engine {
             Some(before_step),
         )
         .await
-    }
-
-    /// Admit `invoice` as a `demo.invoice@1` event from the demonstration source, then drain.
-    /// Refused ([`InvoiceSubmitted::NotDemo`]) unless this engine.db is in a demo home; a field
-    /// out of bounds is [`EngineError::Invalid`], with nothing written.
-    pub async fn submit_demo_invoice(
-        &self,
-        invoice: &DemoInvoice,
-    ) -> Result<InvoiceSubmitted, EngineError> {
-        if !demo::marker(self.store.path()).is_file() {
-            return Ok(InvoiceSubmitted::NotDemo);
-        }
-        let bytes = invoice.event().map_err(EngineError::Invalid)?;
-        let event = ParsedEvent::parse(&bytes)
-            .map_err(|_| EngineError::Store("a sample invoice did not parse".into()))?;
-        match self
-            .store
-            .admit_demo_event(event, self.clock.clone())
-            .await?
-        {
-            Admission::Admitted { admission_id } => Ok(InvoiceSubmitted::Admitted {
-                admission_id,
-                runs_finished: self.drain_logged().await,
-            }),
-            Admission::Duplicate { admission_id } => Ok(InvoiceSubmitted::Duplicate {
-                admission_id,
-                runs_finished: self.drain_logged().await,
-            }),
-            Admission::Conflict => Ok(InvoiceSubmitted::Conflict),
-            other => Err(EngineError::Store(format!(
-                "a sample invoice was not admitted: {other:?}"
-            ))),
-        }
     }
 }
 
@@ -396,3 +342,32 @@ impl Engine {
 
 #[cfg(test)]
 pub(crate) mod tests;
+
+#[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
+impl Engine {
+    /// Admits the sample invoice's event, then drains as after a note.
+    pub async fn submit_sample_invoice(
+        &self,
+        invoice: &crate::test_support::sample::SampleInvoice,
+    ) -> Result<crate::test_support::sample::Submitted, EngineError> {
+        use crate::test_support::sample::{self, Submitted};
+        let admitted = self
+            .store
+            .admit_sample(sample::parsed(&invoice.event())?, self.clock.clone())
+            .await?;
+        match admitted {
+            Admission::Admitted { admission_id } => Ok(Submitted::Admitted {
+                admission_id,
+                runs_finished: self.drain_logged().await,
+            }),
+            Admission::Duplicate { admission_id } => Ok(Submitted::Duplicate {
+                admission_id,
+                runs_finished: self.drain_logged().await,
+            }),
+            Admission::Conflict => Ok(Submitted::Conflict),
+            other => Err(EngineError::Store(format!(
+                "a sample invoice was not admitted: {other:?}"
+            ))),
+        }
+    }
+}

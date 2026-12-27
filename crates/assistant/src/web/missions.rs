@@ -13,7 +13,7 @@ use serde::Deserialize;
 use assistant_engine::{EngineError, NewMission, StopMission};
 
 use super::request::params;
-use super::request::{ROUTER_LIMIT, empty_body, object_or_array};
+use super::request::{NO_OWN_LIMIT, empty_body, object};
 use super::{
     HostState,
     problem::{self, Refusal},
@@ -72,7 +72,7 @@ pub(super) async fn create(
     State(state): State<HostState>,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Response, Refusal> {
-    let mission: OwnerMission = object_or_array(body, ROUTER_LIMIT)?;
+    let mission: OwnerMission = object(body, NO_OWN_LIMIT)?;
     let mission = NewMission {
         persona: mission.persona,
         title: mission.title,

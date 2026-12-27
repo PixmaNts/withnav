@@ -79,7 +79,7 @@ flowchart LR
   and they answer quickly, like a tool call.
 - **The kanban** is the shared task board between the owner and the personas. It holds everything
   that lasts (an invoice waiting for its receipt).
-- **Personas** are agents with a role, tools, skills, a folder and memory.
+- **Personas** are agents with a role, tools, skills and a folder.
 - **The guard** (core code) checks every tool call of a workflow or a persona.
 
 ## 2. Actions, code levels and duration
@@ -95,8 +95,8 @@ Status: **in service**, except the LLM call, which is planned.
 | Agent | the workflow's persona does one bounded job: a fixed goal, the tools listed in the step (16 at most), 1 to 20 turns, limits of time and output, and a typed result if one is declared | in service |
 | LLM call | a fixed prompt without a persona | planned; an `agent` step without tools and with one turn covers the need today |
 
-An `agent` step brings the persona's role and model. It has no conversation, no remembered facts and
-no skills: the definition fixes everything the owner approves.
+An `agent` step brings the persona's role and model. It has no conversation and no
+skills: the definition fixes everything the owner approves.
 
 ### 2.2 Code levels
 
@@ -468,14 +468,11 @@ are **not confined** to the persona's folder (7.4). Its environment:
 
 - a **private folder**, where its file tools work. Outside it, a file tool acts only in the owner's own
   conversation, with the owner's permission card or a rule the owner made; a write is allowed once per
-  card. A session the owner takes no part in (a task) never leaves the folder with those tools;
-- a **memory**, off by default: facts the owner writes on the page, or asks the persona to remember.
-  Another persona does not read them.
+  card. A session the owner takes no part in (a task) never leaves the folder with those tools.
 
 A persona works on a task, on a mission the owner scheduled, on a goal the Coordinator hands over, or
 in the owner's conversation. **Each task runs in its own session**: a persona waiting on a workflow is
-never muted. Coherence across sessions comes from its memory, not from one endless session. A persona
-never modifies a workflow.
+never muted. A persona never modifies a workflow.
 
 The owner creates, names, pauses and deletes personas from the page
 ([ADR 0036](../adr/0036-persona-lifecycle.md)).
@@ -572,7 +569,6 @@ flowchart LR
     disp -- "no" --> wait["Stays to do, with the reason;<br/>the owner may start it by hand"]
     ownerweb -- "Lancer" --> session
     owner(("Owner")) -- "message<br/>(direct, separate session)" --> chat["Persona conversation"]
-    session -. "shared memory" .- chat
 ```
 
 ### 6.3 Authorization requests ("cards")
@@ -826,7 +822,7 @@ What Bosco keeps, in one SQLite file (`engine.db`) unless said otherwise:
 | Keys already seen | per workflow |
 | Settings | model catalogue and assignments, retention |
 | In files | persona definitions and folders, the secrets vault, provider keys, Telegram and MCP configuration |
-| In other databases | conversations (one per persona), remembered facts and permission rules, paired browsers |
+| In other databases | conversations (one per persona), permission rules, paired browsers |
 
 **Retention** ([ADR 0035](../adr/0035-run-retention.md)): event contents and step results are erased 30
 days after the end of their run; the duration is a setting. What prevents a duplicate stays. A shorter
@@ -864,7 +860,7 @@ Status: **in service**. The six screens of release 0.11.0:
 3. **Workflows**: graph, steps, versions, run history, proposals and their tests, HTTP sources and
    their health.
 4. **Conversation**: with any persona.
-5. **Personas**: role, model, tools, folder, memory, automatic tasks.
+5. **Personas**: role, model, tools, folder, automatic tasks.
 6. **Administration**: models and providers, secrets, MCP servers, rights, devices, Telegram, webhook,
    backups, retention, time zone, updates.
 
@@ -878,7 +874,7 @@ the interface grows without designing everything upfront.
 | 1 | connect a new input (e.g. a mailbox) by asking the Coordinator | I never edit configuration files | in part: HTTP sources; MCP servers are added on the page |
 | 2 | describe a workflow in plain words and have the Coordinator turn it into a definition I can read | automations stay understandable | in service |
 | 3 | see what a new workflow would have done on my recent events before I activate it | I trust it before it acts | in part: test cases for a new workflow, past events for a change |
-| 4 | create a persona with its own topic, tools and memory | each domain has one voice | in service |
+| 4 | create a persona with its own topic and tools | each domain has one voice | in service |
 | 5 | have a persona see only the outputs of the workflows it runs, never my raw mails | a model cannot bypass the rules I set | in part: a persona granted a mail server reads mail |
 | 6 | get every new right, secret or extension as a card with the exact change | an injected instruction can never pass as my consent | in part: workflows and sources have a card; I grant the rest myself on the page |
 | 7 | give an API token through a one-time web page | no secret ever lands in a chat history | in part: a paired browser, no one-time link |

@@ -20,7 +20,7 @@ import { aboutNow, forgetConversation, goThread, setAbout, threadNow, useAbout, 
 import { ATTACHMENTS_FR, ImageDialog, useAttachmentNotice, useFolderQuestion, useReaderQuestion, usePreparedImages, useStoredFiles } from "./conversation-attachments"
 import { ConversationSearch } from "./conversation-search"
 import { adoptDraft, composerDrafts, dropDraft, useDraftKey } from "./drafts"
-import { assistantSessionClient, getDefinition, getMemory, listPersonas, personaTools, type DefinitionServer, type PersonaTools } from "./conversation-client"
+import { assistantSessionClient, getDefinition, listPersonas, personaTools, type DefinitionServer, type PersonaTools } from "./conversation-client"
 import type { EngineCard, EngineTask } from "./api"
 import { createdIn, delegationsIn, linkedWork, type CardsById, type Delegation, type Linked } from "./linked-work"
 import { getCard, type CardChoice } from "./api"
@@ -42,7 +42,6 @@ import { turnFailureFr } from "./turn-failure"
 import { unsentIn, withUnsentImages, type UnsentReport } from "./unsent-images"
 import { toolsReports, withToolsChanged, type ToolsReport } from "./tools-changed"
 import { CHAT_WORDS_FR, permissionReasonFr } from "./chat-words"
-import { LearnedLine, LearnedSheet, useLearned } from "./learned"
 
 /** What the last engine read holds, to show the state of the work a conversation created. */
 export type EngineWork = { tasks: EngineTask[]; cards: EngineCard[] } | null
@@ -321,7 +320,6 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
   const composerDisabled = chat.readOnly ? chat.summary?.resume_disabled_reason ?? "Cette conversation est en lecture seule." : undefined
   const waiting = pendingPermissions(chat.view)
 
-  const learned = useLearned(persona, id, work, onUnauthorized)
 
   const openFound = (thread: Thread) => goThread(thread, { docked })
   const threads = <Threads persona={persona} personas={personas} rows={rows} selected={id} listFailed={list.isError} onDelete={setDeleting} go={go} docked={docked}
@@ -427,7 +425,6 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
                 </ImageProvider>
               </PermissionHoldContext.Provider>
               </PermissionFocusContext.Provider>
-              <LearnedLine learned={learned} />
               <Composer
                 ref={composer}
                 agent={chat.agentId}
@@ -485,7 +482,6 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
       {openMissionDraft && id && (
         <MissionDraftSheet key={`${id}:${openMissionDraft.call}`} draft={openMissionDraft} conversation={id} personas={personas} onClose={() => setMissionDraftOpen(null)} onSignedOut={onUnauthorized} />
       )}
-      <LearnedSheet learned={learned} />
       {cardOpen && <CardSheet id={cardOpen} onClose={() => setCardOpen(null)} reread={reread} onSignedOut={onUnauthorized} />}
       <Sheet open={sheet !== null} onOpenChange={(open) => { if (!open) setSheet(null) }}>
         <SheetContent side={sheet === "threads" ? "left" : "right"} showCloseButton={false} className="w-[min(20rem,88vw)] gap-0 bg-sidebar p-0">
@@ -819,34 +815,8 @@ function useWholeServers(persona: string, body: PersonaTools | null, onUnauthori
 }
 
 /** The persona of the thread: model, folder and tools, read-only; nothing here grants or removes a tool. */
-/**
- * What the persona's memory holds, in a few words: on or off and how many facts, never their text. Read again when the
- * persona or the open conversation changes; an unreadable memory says so.
- */
-function useMemorySummary(persona: string, conversation: string | null, onUnauthorized: () => void): string | null {
-  const [summary, setSummary] = useState<string | null>(null)
-  useEffect(() => {
-    let live = true
-    setSummary(null)
-    getMemory(persona, onUnauthorized).then(
-      (m) => {
-        if (!live) return
-        const n = m.facts.length
-        const s = n > 1 ? "s" : ""
-        setSummary(m.enabled
-          ? n === 0 ? "activée, aucun fait propre" : `activée · ${n} fait${s}, lu${s} quand une conversation est construite (les 50 plus récents)`
-          : n === 0 ? "désactivée" : `désactivée · ${n} fait${s} gardé${s}, lu${s} par aucune conversation`)
-      },
-      (e) => { if (live) setSummary(e instanceof HttpError && e.reason === "memory_unavailable" ? "indisponible" : e instanceof HttpError && e.status === 403 ? null : "illisible") },
-    )
-    return () => { live = false }
-  }, [persona, conversation, onUnauthorized])
-  return summary
-}
-
 function PersonaSection({ persona, conversation, model, tools, onUnauthorized }: { persona: string; conversation: string | null; model: string | null; tools: ToolsRead; onUnauthorized: () => void }) {
   const { body, error } = tools
-  const memory = useMemorySummary(persona, conversation, onUnauthorized)
   const servers = useWholeServers(persona, body, onUnauthorized)
   const count = body && servers !== "reading" ? countTools(body, servers) : null
   return (
@@ -867,9 +837,7 @@ function PersonaSection({ persona, conversation, model, tools, onUnauthorized }:
           ) : error ? <span className="text-destructive">illisibles</span> : <span className="text-muted-foreground">…</span>}
         </dd>
         </div>
-        {memory && <><dt className="text-muted-foreground">Mémoire</dt><dd className="m-0" data-section="memory-summary">{memory}</dd></>}
       </dl>
-      {memory?.startsWith("activée ·") && <p className="m-0 text-muted-foreground">Cette conversation garde la mémoire qu’elle avait à sa construction.</p>}
       <a href={`#personas/${encodeURIComponent(persona)}`} className="inline-flex items-center gap-1 self-start text-info no-underline hover:underline">
         Modifier {nameOf(persona)} dans Personas<ArrowRightIcon aria-hidden className="size-3.5" />
       </a>
@@ -908,7 +876,6 @@ function DeleteConversation({ row, root, untitled, onDelete, onClose }: { row: S
   return (
     <ConfirmDialog title={`Supprimer « ${sessionTitle(row.title, untitled)} »`} icon={null} danger error={error} busy={busy} confirmLabel="Supprimer la conversation" onConfirm={() => void confirm()} onDismiss={onClose}>
       <div>La conversation et ses événements sont supprimés ; une conversation en cours est d’abord arrêtée. Ses images le sont avec elle. C’est définitif.</div>
-      <div>Ce que Bosco y a appris de vous reste dans sa mémoire, sans vos mots ni le lien vers cette conversation.</div>
       <div>Les fichiers que vous y avez joints ne sont pas supprimés : ils restent dans {root ? <code>{root.replace(/\/$/, "")}/pieces-jointes/</code> : <>le dossier du persona, sous <code>pieces-jointes/</code></>}.</div>
     </ConfirmDialog>
   )

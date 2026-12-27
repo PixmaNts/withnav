@@ -45,7 +45,6 @@ function answers(path: string): unknown {
   return ({
     "/api/v1/session": { via: "cookie" },
     "/api/v1/tasks": { items: [], watermark: 0 },
-    "/api/v1/cards": { items: [], watermark: 0 },
     "/api/v1/questions": { items: [] },
     "/api/v1/reminders": { reminders: [] },
     "/api/v1/reminder-firings": { notices: [] },

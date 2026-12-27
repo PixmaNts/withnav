@@ -12,7 +12,7 @@ let session: () => Response
 const routes: Options["other"] = (call) => {
   const p = call.path
   if (p === "/api/v1/session") return session()
-  if (p === "/api/v1/tasks" || p === "/api/v1/cards") return json(200, { items: [], watermark: 0 })
+  if (p === "/api/v1/tasks") return json(200, { items: [], watermark: 0 })
   if (p === "/api/v1/reminders") return json(200, { reminders: [] })
   if (p === "/api/v1/reminder-firings") return json(200, { notices: [] })
   if (p === "/api/v1/scheduled-tasks") return json(200, { scheduled_tasks: [] })

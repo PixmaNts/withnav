@@ -105,7 +105,7 @@ describe("the picker in the engine's page", () => {
       const p = new URL(String(input), "http://127.0.0.1:8711").pathname
       const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } })
       if (p === "/api/v1/session") return json({ via: "cookie" })
-      if (p === "/api/v1/tasks" || p === "/api/v1/cards") return json({ items: [], watermark: 0 })
+      if (p === "/api/v1/tasks") return json({ items: [], watermark: 0 })
       if (p === "/api/v1/reminders") return json({ reminders: [] })
       if (p === "/api/v1/reminder-firings") return json({ notices: [] })
       return new Response(JSON.stringify({ code: "not_found" }), { status: 404, headers: { "content-type": "application/problem+json" } })

@@ -43,7 +43,7 @@ function host(override?: (c: Call, l: ReturnType<typeof lists>) => Reply | undef
     if (o) return reply(o)
     const p = url.pathname
     if (p === "/api/v1/session") return reply({ status: 200, body: { via: "cookie", expires_at: "2027-01-08T09:00:00Z" } })
-    if (p === "/api/v1/tasks" || p === "/api/v1/cards") return reply({ status: 200, body: { items: [], watermark: 0 } })
+    if (p === "/api/v1/tasks") return reply({ status: 200, body: { items: [], watermark: 0 } })
     if (p === "/api/v1/reminders" && c.method === "GET") return reply({ status: 200, body: { reminders: l.reminders.filter((t) => t.state === "active") } })
     if (p === "/api/v1/reminder-firings") return reply({ status: 200, body: { firings: l.firings.filter((n) => !n.acknowledged_at) } })
     if (p === "/api/v1/reminders" && c.method === "POST") {

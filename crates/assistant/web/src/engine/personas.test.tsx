@@ -82,7 +82,7 @@ function host(opts: { override?: (c: Call) => Reply | undefined; view?: (persona
     const r = opts.override?.(c)
     if (r) return json(r.status, r.body)
     if (c.path === "/api/v1/session") return json(200, { via: "cookie", expires_at: "2027-01-08T09:00:00Z" })
-    if (c.path.startsWith("/api/v1/tasks?") || c.path.startsWith("/api/v1/cards?")) return json(200, { items: [], watermark: 0 })
+    if (c.path.startsWith("/api/v1/tasks?")) return json(200, { items: [], watermark: 0 })
     if (c.path === "/api/v1/personas") return json(200, { personas: [{ id: "coordinator" }, { id: "shopper" }] })
     if (c.path === "/api/v1/auto-tasks") {
       const shopper = (saved.shopper ?? viewOf("shopper", revs.shopper)) as { auto_tasks?: boolean; auto_tasks_concurrent?: number | null; auto_tasks_per_hour?: number | null }

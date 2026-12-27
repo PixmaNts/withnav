@@ -39,7 +39,6 @@ function host(opts: { post?: (path: string, body: string | null) => Reply } = {}
     if (c.method === "POST" && opts.post) { const r = opts.post(p, c.body); return typeof r === "function" ? r() : r }
     if (p === "/api/v1/session") return json(200, { via: "cookie" })
     if (p === "/api/v1/tasks") return json(200, { items: TASKS, watermark: 0 })
-    if (p === "/api/v1/cards") return json(200, { items: [], watermark: 0 })
     if (p === "/api/v1/reminders") return json(200, { reminders: [] })
     if (p === "/api/v1/reminder-firings") return json(200, { notices: [] })
     if (p === "/api/v1/scheduled-tasks") return json(200, { scheduled_tasks: SCHEDULED_TASKS })

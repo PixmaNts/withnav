@@ -245,6 +245,7 @@ async fn run_bash_in(
             text.push_str(&format!("[timed out after {seconds} s]"));
             let (output, truncated) = bound_output(&text, DEFAULT_MAX_OUTPUT_BYTES);
             let mut result = ToolResult {
+                may_have_acted: false,
                 status: ToolStatus::Error,
                 output,
                 truncated: None,
@@ -271,6 +272,7 @@ async fn run_bash_in(
         ToolStatus::Error
     };
     let mut result = ToolResult {
+        may_have_acted: false,
         status,
         output,
         truncated: None,

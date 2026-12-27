@@ -10,7 +10,7 @@ A workflow is a series of steps that starts on its own. You describe it in your 
    > Create a workflow. Every day at 8:00, create a task for me titled Water the plants, in the home category. If Bosco was stopped at that time, catch up only once.
 
 3. Answer its questions.
-4. If it asks for permission to propose or test the workflow, click **« Une fois »** (once). **This activates nothing.**
+4. If it asks for permission to test the workflow, click **« Une fois »** (once). **This activates nothing.**
 
 ## 2. Read the card and approve
 

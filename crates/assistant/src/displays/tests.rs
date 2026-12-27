@@ -198,20 +198,3 @@ fn a_rhythm_is_an_hour_of_his_day() {
         assert_eq!(refused, None);
     }
 }
-
-// Given the rule that lets a drawing run without a question
-// When the owner withdraws it and Bosco starts again
-// Then it stays withdrawn, and a start never writes it twice
-#[test]
-fn a_withdrawn_rule_is_not_given_back() {
-    use withnav_harness::permission::rules::RuleFilter;
-    let dir = tempfile::tempdir().unwrap();
-    let store = withnav_harness::permission::store::PermissionStore::open(dir.path()).unwrap();
-    let live = || store.list(&RuleFilter::default()).unwrap();
-    tool::allow(dir.path()).unwrap();
-    tool::allow(dir.path()).unwrap();
-    assert_eq!(live().len(), 1);
-    assert!(store.revoke(live()[0].id).unwrap());
-    tool::allow(dir.path()).unwrap();
-    assert!(live().is_empty());
-}

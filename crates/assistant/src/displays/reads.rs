@@ -1,7 +1,8 @@
 //! What an answer may give a display, and what can be read again without the owner. Both take the
 //! closed list of Bosco's own reads and the outside tools whose server declares them read-only;
 //! anything else may act: a workflow that would run again, a message that would leave twice. To be
-//! made again alone, a read also needs a written rule of the owner, as any call nobody attends.
+//! made again alone, an outside or file read also needs a written rule of the owner, as any call
+//! nobody attends.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -66,8 +67,8 @@ pub(crate) fn seals<'a>(
         .collect()
 }
 
-/// Whether the model may draw again without the owner: he may have withdrawn the tool, or its
-/// rule, since the answer.
+/// Whether the model may draw again without the owner: he may have withdrawn the tool, or
+/// forbidden it, since the answer.
 ///
 /// # Errors
 /// Why not, in words for him.
@@ -80,7 +81,7 @@ pub(crate) async fn may_draw(
     if !granted(core, persona, tool) {
         return Err("Ce persona n’a plus le droit de dessiner une réponse.".into());
     }
-    persona_tools::may_call_alone(core, persona, tool, layout)
+    persona_tools::may_read_own(core, persona, tool, layout)
         .await
         .map_err(|failure| match failure {
             ToolFailure::Refused(_) | ToolFailure::NeedsRule(_) => {
@@ -113,7 +114,7 @@ pub(crate) async fn again(
                 named(tool)
             ));
         }
-        return persona_tools::may_call_alone(core, persona, tool, &call.args)
+        return persona_tools::may_read_own(core, persona, tool, &call.args)
             .await
             .map_err(|failure| refused(tool, &failure));
     }

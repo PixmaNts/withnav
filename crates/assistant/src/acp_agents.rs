@@ -19,7 +19,7 @@ use tokio_util::sync::CancellationToken;
 use withnav_harness::error::ToolError;
 use withnav_harness::mcp::config::{base_env, is_secret_value};
 use withnav_harness::session::SessionId;
-use withnav_harness::tools::{Tool, ToolContext, ToolResult};
+use withnav_harness::tools::{Approval, Tool, ToolContext, ToolResult};
 
 use crate::acp::{Agent, STARTUP};
 use crate::connections::{looks_like_token, named_secret};
@@ -539,6 +539,10 @@ pub(crate) struct ProposeTool {
 }
 
 impl Tool for ProposeTool {
+    fn approval(&self) -> Approval {
+        Approval::Unasked
+    }
+
     fn name(&self) -> &str {
         PROPOSE_TOOL
     }

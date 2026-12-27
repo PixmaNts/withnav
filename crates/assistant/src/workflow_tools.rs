@@ -39,7 +39,7 @@ use withnav_harness::agent::actor::AgentActor;
 use withnav_harness::agent::host::ToolCeiling;
 use withnav_harness::error::ToolError;
 use withnav_harness::session::StartedSession;
-use withnav_harness::tools::{Tool, ToolContext, ToolResult};
+use withnav_harness::tools::{Approval, Tool, ToolContext, ToolResult};
 
 use crate::engine_tools::bounded;
 use crate::personas::Persona;
@@ -357,6 +357,13 @@ struct CallArgs {
 }
 
 impl Tool for WorkflowTool {
+    fn approval(&self) -> Approval {
+        match self.kind {
+            Kind::Search => Approval::Unasked,
+            Kind::Call | Kind::Pinned { .. } => Approval::Decided,
+        }
+    }
+
     fn name(&self) -> &str {
         &self.name
     }

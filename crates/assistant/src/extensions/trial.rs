@@ -164,6 +164,15 @@ fn reads_a_machine(manifest: &Manifest) -> bool {
     manifest.reach.machines().next().is_some()
 }
 
+pub(super) fn check_origin(origin: &str) -> Result<(), String> {
+    if rules::origin(origin) != Some(origin) || origin.contains('*') {
+        return Err(
+            "origin is written \"https://host\" or \"http://host:port\", without a path".to_owned(),
+        );
+    }
+    Ok(())
+}
+
 impl Extensions {
     pub(super) fn draft_files(&self, id: &str) -> Result<Files, String> {
         let at = drafts::standing(drafts::dir(&self.dirs, id).join("files"));
@@ -440,15 +449,14 @@ impl Extensions {
         Ok((came, seen))
     }
 
-    /// The owner answered `question` about the MCP tool `name`: the trials of `id` may use it, or,
-    /// when it only reads, hand it his files. Returns whether it only reads.
-    pub(super) async fn allow_tool(
+    /// Whether the tool `name` only reads and what its server declares of it, when `question`
+    /// is the one Bosco has the owner answer about it.
+    pub(super) async fn asked_tool(
         &self,
         id: &str,
         name: &str,
         question: Option<&str>,
-    ) -> Result<bool, String> {
-        let _draft = self.drafting(id).await;
+    ) -> Result<(bool, String), String> {
         let tools = self.tools().await;
         let tool = tools
             .get(name)
@@ -472,13 +480,26 @@ impl Extensions {
                 )
             });
         }
+        Ok((read_only, declaration.to_owned()))
+    }
+
+    /// The owner answered `question` about the MCP tool `name`: the trials of `id` may use it, or,
+    /// when it only reads, hand it his files. Returns whether it only reads.
+    pub(super) async fn allow_tool(
+        &self,
+        id: &str,
+        name: &str,
+        question: Option<&str>,
+    ) -> Result<bool, String> {
+        let _draft = self.drafting(id).await;
+        let (read_only, declaration) = self.asked_tool(id, name, question).await?;
         let mut record = record(&self.dirs, id);
         let agreed = if read_only {
             &mut record.files
         } else {
             &mut record.acts
         };
-        agreed.insert(name.to_owned(), declaration.to_owned());
+        agreed.insert(name.to_owned(), declaration);
         keep(&self.dirs, id, &record)?;
         Ok(read_only)
     }
@@ -490,12 +511,7 @@ impl Extensions {
         origin: &str,
         secret: Option<&str>,
     ) -> Result<(), String> {
-        if rules::origin(origin) != Some(origin) || origin.contains('*') {
-            return Err(
-                "origin is written \"https://host\" or \"http://host:port\", without a path"
-                    .to_owned(),
-            );
-        }
+        check_origin(origin)?;
         let _draft = self.drafting(id).await;
         let mut record = record(&self.dirs, id);
         let pair = (origin.to_owned(), secret.map(str::to_owned));

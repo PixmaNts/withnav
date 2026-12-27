@@ -1282,7 +1282,9 @@ mod tests {
             let expected: Vec<&str> = if persona.is_coordinator() {
                 [
                     "skill",
+                    "ask",
                     "request_secret",
+                    "scheduled_task_propose",
                     "tasks_read",
                     "workflows_read",
                     "runs_read",

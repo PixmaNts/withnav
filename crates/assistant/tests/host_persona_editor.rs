@@ -3918,10 +3918,10 @@ fn mission_tools(request: &Value) -> Vec<String> {
 }
 
 // Given the Coordinator as installed and a scripted model; no mission worker runs
-// When the owner grants it scheduled_task_propose alone, then missions_read too; asks for
+// When the owner leaves it scheduled_task_propose alone, then grants missions_read too; asks for
 //   scheduled tasks, right and wrong; Bosco restarts; he accepts one from two devices, corrects
 //   another before accepting it, and one whose instant passed
-// Then neither tool is offered before its own grant and Budget may hold neither; a wrong one is
+// Then missions_read is not offered before its own grant and Budget may hold neither; a wrong one is
 //   refused field by field; nothing is scheduled before his answer; each acceptance schedules one
 //   task, as he corrected it, and settles its proposal
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -3946,7 +3946,7 @@ async fn a_proposed_scheduled_task_is_scheduled_once_as_the_owner_accepts_it() {
     );
     let id = host.create("coordinator").await;
     let requests = host.turn_all("coordinator", &id, "Bonjour").await;
-    assert!(mission_tools(&requests[0]).is_empty());
+    assert_eq!(mission_tools(&requests[0]), ["scheduled_task_propose"]);
 
     let mut edit = edit_of(&host.definition_of("coordinator").await);
     set_group(&mut edit, "missions", false, &["scheduled_task_propose"]);
@@ -4966,13 +4966,13 @@ async fn the_owner_talks_to_the_coordinator_from_telegram() {
     let fresh = host.thread().unwrap();
     assert_ne!(fresh, thread);
 
-    bot.queue(vec![owners(215, "call tasks_read {}")]);
+    bot.queue(vec![owners(
+        215,
+        r#"call task_create {"title": "Payer EDF", "category": "factures"}"#,
+    )]);
     host.channel(&bot).poll_once().await.unwrap();
     let waiting = bot.sent().await.last().unwrap().clone();
-    assert!(
-        waiting.contains("demande à utiliser vos tâches"),
-        "{waiting}"
-    );
+    assert!(waiting.contains("demande à créer une tâche"), "{waiting}");
     bot.queue(vec![owners(216, "oui")]);
     host.channel(&bot).poll_once().await.unwrap();
     assert_eq!(bot.sent().await.last().unwrap(), "done");

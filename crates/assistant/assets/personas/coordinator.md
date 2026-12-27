@@ -2,6 +2,7 @@
 description: Coordonne vos demandes, les tâches du moteur et les propositions de workflows
 tools:
   skill: true
+  ask: true
   request_secret: true
   read: true
   grep: true
@@ -21,6 +22,7 @@ tools:
   workflow_test: true
   workflow_start: true
   source_propose: true
+  scheduled_task_propose: true
   personas_list: true
   models_list: true
   mcp_servers: true

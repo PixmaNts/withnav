@@ -48,7 +48,7 @@ Nothing in a drawn answer can be pressed. Only links to pages open.
 
 Bosco ticks the way that fits. When a way is closed, it says why:
 
-- A read asks for your agreement each time, even the read of your tasks. Give it the `Always` rule, and the way opens.
+- A read of a file, of the web or of an MCP server asks for your agreement each time. Give it the `Always` rule, and the way opens.
 - The tool comes from an MCP server that does not declare that it only reads. Bosco does not run it again without you: only **« Telle quelle »** is left.
 
 **« Relu à chaque fois »** (read again each time) shows what Bosco will do again for the way you chose. Dates written in a read stay the same.
@@ -57,13 +57,13 @@ Bosco ticks the way that fits. When a way is closed, it says why:
 
 ## Answer a permission request
 
-When a persona wants to use a tool, a box may ask for your agreement. Read what it wants to do, then choose:
+Bosco asks nothing for what stays with it: reading your tasks, workflows or its settings, showing an answer, asking you a question, preparing a proposal (which you then accept or discard). For what acts, creates work, reads elsewhere or sends, a box may ask for your agreement. Read what it wants to do, then choose:
 
 - **« Une fois »** (once): this call only.
 - **« Refuser »** (refuse): nothing happens. You can write why.
 - A button that starts with `Always`, when offered: Bosco saves a rule and will not ask again for this case. The text of the button says which case.
 
-Creating a task and proposing a workflow never offer this last button. To take back a rule, see [remove a permission](personas.md#remove-a-permission-you-gave).
+Creating a task never offers this last button. To take back a rule, see [remove a permission](personas.md#remove-a-permission-you-gave).
 
 > **Good to know.** Two optional settings can make Bosco decide in your place: a model of type **« Décision »** (decision), or a **« Réflexion d’arrière-plan »** (background thinking) model, in **« Administration »** (administration), **« Rôles »** (roles). Without them, you decide. With the second one, the box shows **« Me laisser décider »** (let me decide) so you can take over.
 

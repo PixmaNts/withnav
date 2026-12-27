@@ -413,7 +413,6 @@ fn board(said: &str, answered: usize) -> ResponseTemplate {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_recomputed_display_reads_again_without_a_model_nor_an_old_judgement() {
     let host = Host::new(board, true, None).await;
-    host.rule("tasks_read", Effect::Allow);
     host.task("Pain").await;
     let (id, calls) = host.says("mes tâches").await;
     let answer = drawn(&calls[1]);
@@ -512,26 +511,6 @@ async fn a_recomputed_display_reads_again_without_a_model_nor_an_old_judgement()
     }
 }
 
-// Given an answer drawn from a read of Bosco's own engine, allowed for that one call
-// When he wants to keep it
-// Then only a copy is offered, which says what to allow: nobody will be there to ask
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_read_of_the_engine_is_made_again_only_under_his_rule() {
-    let host = Host::new(board, true, None).await;
-    host.task("Pain").await;
-    let (id, calls) = host.says("mes tâches").await;
-    let offer = host.offer(&id, &calls[1]).await;
-    assert_eq!(offer["best"], "as_is", "{offer}");
-    for way in ["recomputed", "asked"] {
-        assert!(
-            offer[way]["why"]
-                .as_str()
-                .is_some_and(|why| why.contains("vos tâches") && why.contains("toujours")),
-            "{offer}"
-        );
-    }
-}
-
 // Given the same answer, asked again every hour
 // When the hour comes, then the model stops answering and the owner presses « Actualiser »
 // Then the whole answer is replaced, one task tells of it, and the failure leaves the last one
@@ -539,7 +518,6 @@ async fn a_read_of_the_engine_is_made_again_only_under_his_rule() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_question_is_asked_again_at_its_hour() {
     let host = Host::new(board, true, None).await;
-    host.rule("tasks_read", Effect::Allow);
     host.task("Pain").await;
     let (id, calls) = host.says("mes tâches").await;
     let kept = host.keep(&id, &calls[1], json!({"mode": "asked", "place": "page", "question": "mes tâches", "rhythm": {"every": "hour"}})).await;

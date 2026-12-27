@@ -10,7 +10,7 @@ Un workflow est une suite d’étapes qui part toute seule. Vous le décrivez av
    > Crée un workflow. Chaque jour à 8 h, crée une tâche pour moi intitulée Arroser les plantes, dans la catégorie maison. Si Bosco était arrêté à cette heure, rattrape une seule fois.
 
 3. Répondez à ses questions.
-4. S’il demande une autorisation pour proposer ou essayer le workflow, cliquez sur « Une fois ». **Cela n’active rien.**
+4. S’il demande une autorisation pour essayer le workflow, cliquez sur « Une fois ». **Cela n’active rien.**
 
 ## 2. Lire la carte et approuver
 

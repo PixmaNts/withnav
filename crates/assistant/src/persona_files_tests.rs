@@ -270,7 +270,7 @@ impl Home {
             .count()
     }
 
-    /// The rules an answer saved, excluding Bosco's defaults for extensions and drawings.
+    /// The rules an answer saved, excluding Bosco's defaults for extensions.
     fn rules(&self) -> usize {
         PermissionStore::open(&self.dirs.data_dir)
             .unwrap()
@@ -278,18 +278,6 @@ impl Home {
             .unwrap()
             .iter()
             .filter(|rule| !crate::extensions::TOOLS.contains(&rule.action.as_str()))
-            .filter(|rule| !crate::settings_tools::TOOLS.contains(&rule.action.as_str()))
-            .filter(|rule| !crate::connections::TOOLS.contains(&rule.action.as_str()))
-            .filter(|rule| rule.action != "display*")
-            .filter(|rule| {
-                ![
-                    "mcp_servers",
-                    "missions_read",
-                    "models_list",
-                    "personas_list",
-                ]
-                .contains(&rule.action.as_str())
-            })
             .count()
     }
 

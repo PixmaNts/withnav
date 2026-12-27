@@ -628,12 +628,11 @@ nothing is drawn. The drawing is the call's
 own result (`metadata.display`, with in `metadata.seals` the fingerprint of each MCP tool read), so
 the conversation holds it. `display_keep` prepares the box in
 which the owner keeps one; only `POST /api/v1/displays` keeps. Both run only in the owner's own
-conversations and without a question, by an allow rule (`display*`) written at the first start; one
-he withdraws in Administration stays withdrawn.
+conversations and without a question.
 
 A kept display is read again only through those same reads, each under the unattended decision of the
-permission rules, checked when the ways are offered and at every reading (`displays/reads.rs`): a
-written `allow` rule, also for the engine's. An MCP tool is not called again once the fingerprint of
+permission rules, checked when the ways are offered and at every reading (`displays/reads.rs`):
+Bosco's own reads need no rule, a file, `fetch` or MCP read needs a written `allow` rule. An MCP tool is not called again once the fingerprint of
 its server and declaration changed. Asking again also checks `display` itself before any call to the
 model. A recomputed display keeps no word of the model: its names are those of the data, and a unit
 of measure it keeps is marked as the model's. One asked again on a rhythm is a mission (`mission_display`): the same worker, one task per firing, put off
@@ -691,6 +690,12 @@ the owner's persona editor, which lists what every declared server offers (it st
 editor is first read, and no model is given its connection); a granted server the file does not
 declare is granted but unavailable. The file is read at startup; remove the entry or set
 `enabled` to `false` and restart to disable it. `config.json`'s `mcp` map is never started.
+
+**What is asked.** Reading what Bosco holds (tasks, workflows, runs, cards, reminders, scheduled
+tasks, settings, personas, models, servers, extensions), drawing, proposing, asking a question or a
+secret change nothing and send nothing out: no question and no decision model, unless a written rule
+asks or denies (`Tool::approval`). What acts, creates work, runs a program, reads outside or sends
+is decided as before. A call that could only fail is refused without asking (`Tool::refusal`).
 
 No resource, MCP App or prompt is opened by a connection. The harness still checks ordinary
 call permissions: in a conversation the owner answers a permission card, as in nav. Writing
@@ -843,8 +848,9 @@ bosco ext propose <folder> --sentence "…"        # the same check, then a card
   the owner allowed it with `extension_allow`, which covers the data the extension keeps too. A call hands
   over at most four files and 10 MB. The reference is good for one call, and the register keeps
   neither it nor the content.
-- **Rules**: at the first start Bosco writes an allow rule for the other extension tools, for the
-  Coordinator alone; Administration › Droits shows and withdraws them, and a withdrawn one stays so.
+- **Rules**: listing and reading extensions ask nothing. At the first start Bosco writes an allow
+  rule for `extension_look`, `extension_write`, `extension_try`, `extension_propose` and
+  `extension_use`, for the Coordinator alone; Administration › Droits shows and withdraws them, and a withdrawn one stays so.
 - **Faults**: at the start, and with the tests after an update of Bosco, each extension is looked at; a
   broken one is suspended with its reason and Bosco goes on.
 

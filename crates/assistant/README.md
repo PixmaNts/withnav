@@ -625,18 +625,13 @@ conversations. Start this release once after confirming, before going back, to h
 finished deletion of a built-in persona comes back there too, without its data.
 See `docs/adr/0036-persona-lifecycle.md`.
 
-The `missions` group (`mission_draft`, `missions_read`) is granted to the Coordinator alone, each
-tool by name; no built-in definition and no other group grants it. `mission_draft {persona,
-goal, title?, in_minutes?, at?, every_minutes?}` checks a mission exactly as the owner's save does
-(`Engine::check_mission`) and writes nothing: it returns `{"draft": {"kind": "mission", "status":
-"not_scheduled", "mission": <body>, "schedule": {"kind": "once"|"every", "every_minutes",
-"relative_to_save", "first_due_if_saved_now"}, "save": {"method": "POST", "path":
-"/api/v1/missions", "body": <body>}}, "saved": false, "note"}`, where `<body>` holds the checked
-persona, goal and title and the timing as asked (a delay counts from the owner's save). A refused
-draft is the error `invalid_mission` whose text is `{"saved": false, "errors": [Diagnostic]}`.
-Only the owner's `POST` of that body schedules the mission, which stays the owner's.
-`missions_read {state?: "active"|"all"}` returns `{"missions": [MissionItem]}`; neither tool stops
-or changes a mission.
+The `missions` group (`scheduled_task_propose`, `missions_read`) is granted to the Coordinator
+alone, each tool by name; no built-in definition and no other group grants it.
+`scheduled_task_propose {persona, goal, title?, in_minutes?, at?, every_minutes?, replaces?}` checks
+a scheduled task as the owner's own is (`Engine::check_mission`) and keeps it as a
+[proposal](#proposals): a delay counts from his acceptance, and he may correct it first. A refused one
+is the error `invalid_mission`, field by field. `missions_read {state?: "active"|"all"}` returns
+`{"missions": [MissionItem]}`; neither tool schedules, stops or changes one.
 
 The `displays` group (`display`, `display_keep`) may be granted to any persona; the Coordinator holds
 it by default. `display` draws an answer in the owner's conversation from the five blocks of
@@ -726,9 +721,10 @@ allowing the card asks again instead of writing over the change. Search terms ar
 What Bosco proposes is kept in `engine.db` and shown under the message that prepared it and in
 Aujourd'hui, until the owner accepts or refuses it: it survives a restart, and nothing exists before
 he accepts. `GET /api/v1/proposals` lists those waiting, `GET /api/v1/proposals/{id}` shows one as it
-is now (its lines, why it can no longer be accepted, and the version `shown`), and
-`POST /api/v1/proposals/{id}/answer` `{"shown", "accept"}` answers that version, once (`409
-proposal_changed` otherwise). Owner routes. A second proposal for the same thing, or one that names it (`replaces`), replaces the first.
+is now (its lines, the `choices` that accept it, what may be corrected (`edit`), why it can no longer
+be accepted as it is, and the version `shown`), and `POST /api/v1/proposals/{id}/answer`
+`{"shown", "choice", "edited"?}` answers that version with one of those choices or `refuse`, once
+(`409 proposal_changed` otherwise). Owner routes. A second proposal for the same thing, or one that names it (`replaces`), replaces the first.
 
 ## A daily cap
 

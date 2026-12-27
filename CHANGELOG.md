@@ -8,8 +8,9 @@ requests land in `develop`.
 
 ### After updating
 
-- Bosco: the tool `persona_draft` is now `persona_propose`. A persona definition you keep that
-  ticks the old name is refused: write the new one in its `tools`.
+- Bosco: the tools `persona_draft` and `mission_draft` are now `persona_propose` and
+  `scheduled_task_propose`. A persona definition you keep that ticks an old name is refused: write
+  the new one in its `tools`.
 - Bosco: this version no longer upgrades its data. A release whose database format differs is not
   installed by the update page and refuses the old data, which it leaves untouched: it needs a new
   data directory and a new configuration directory. `bosco vault init` no longer imports `config/secrets.json`.
@@ -24,9 +25,9 @@ requests land in `develop`.
 
 ### Changed
 
-- Bosco: a persona the Coordinator prepares is now a proposal, kept by Bosco. You accept or refuse
-  it under the message that prepared it or in Aujourd'hui, after a restart and from another device
-  too.
+- Bosco: a persona or a scheduled task the Coordinator prepares is now a proposal, kept by Bosco.
+  You accept, correct or refuse it under the message that prepared it or in Aujourd'hui, after a
+  restart and from another device too; it is applied once.
 
 ### Fixed
 

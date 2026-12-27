@@ -581,8 +581,15 @@ impl Host {
         json_body(response).await
     }
 
-    async fn answer(&self, id: &str, shown: &Value, accept: bool) -> Response {
-        let body = json!({"shown": shown, "accept": accept});
+    async fn answer(&self, id: &str, shown: &Value, choice: &str) -> Response {
+        let body = json!({"shown": shown, "choice": choice});
+        self.owner("POST", &format!("/api/v1/proposals/{id}/answer"), &body)
+            .await
+    }
+
+    /// Accepts proposal `id` as corrected.
+    async fn correct(&self, id: &str, shown: &Value, edited: &Value) -> Response {
+        let body = json!({"shown": shown, "choice": "accept", "edited": edited});
         self.owner("POST", &format!("/api/v1/proposals/{id}/answer"), &body)
             .await
     }
@@ -2449,7 +2456,7 @@ async fn the_coordinator_proposes_personas_and_only_the_owner_accepts_them() {
     assert_eq!(waiting[0]["conversation"], id.as_str());
     let new = host.proposal(&create).await;
     assert_eq!(
-        (new["state"].as_str(), new["accept"].as_str()),
+        (new["state"].as_str(), new["choices"][0]["label"].as_str()),
         (Some("open"), Some("Créer ce persona")),
         "{new}"
     );
@@ -2468,7 +2475,7 @@ async fn the_coordinator_proposes_personas_and_only_the_owner_accepts_them() {
         assert_eq!(line(&new, label), value, "{new}");
     }
     let edit = host.proposal(&change).await;
-    assert_eq!(edit["accept"], "Enregistrer");
+    assert_eq!(edit["choices"][0]["label"], "Enregistrer");
     assert_eq!(edit["text"], Value::Null);
     assert_eq!(line(&edit, "Outils retirés"), "write");
     assert_eq!(
@@ -2482,7 +2489,7 @@ async fn the_coordinator_proposes_personas_and_only_the_owner_accepts_them() {
         .send(
             "POST",
             &format!("/api/v1/proposals/{change}/answer"),
-            &json!({"shown": edit["shown"], "accept": true}).to_string(),
+            &json!({"shown": edit["shown"], "choice": "accept"}).to_string(),
             &[
                 ("authorization", &bearer),
                 ("x-assistant-request", "1"),
@@ -2491,12 +2498,12 @@ async fn the_coordinator_proposes_personas_and_only_the_owner_accepts_them() {
         )
         .await;
     assert_eq!(refused.status(), StatusCode::FORBIDDEN);
-    let other = host.answer(&change, &new["shown"], true).await;
+    let other = host.answer(&change, &new["shown"], "accept").await;
     assert_eq!(other.status(), StatusCode::CONFLICT);
     assert_eq!(json_body(other).await["code"], "proposal_changed");
     assert_eq!(std::fs::read(&budget_file).unwrap(), budget_bytes);
 
-    let accepted = host.answer(&change, &edit["shown"], true).await;
+    let accepted = host.answer(&change, &edit["shown"], "accept").await;
     assert_eq!(accepted.status(), StatusCode::NO_CONTENT);
     let text = std::fs::read_to_string(&budget_file).unwrap();
     assert!(
@@ -2506,7 +2513,7 @@ async fn the_coordinator_proposes_personas_and_only_the_owner_accepts_them() {
             && !text.contains("\"write\": true"),
         "{text}"
     );
-    let again = host.answer(&change, &edit["shown"], true).await;
+    let again = host.answer(&change, &edit["shown"], "accept").await;
     assert_eq!(again.status(), StatusCode::CONFLICT);
     let settled = host.proposal(&change).await;
     assert_eq!(
@@ -2516,8 +2523,8 @@ async fn the_coordinator_proposes_personas_and_only_the_owner_accepts_them() {
 
     // Two devices press at once: applied once.
     let (one, two) = tokio::join!(
-        host.answer(&create, &new["shown"], true),
-        host.answer(&create, &new["shown"], true)
+        host.answer(&create, &new["shown"], "accept"),
+        host.answer(&create, &new["shown"], "accept")
     );
     let mut statuses = [one.status(), two.status()];
     statuses.sort();
@@ -2560,7 +2567,7 @@ async fn a_correction_takes_the_place_of_the_proposal_it_corrects() {
     let shown = host.proposal(&second).await;
     assert_eq!(line(&shown, "Description"), "Keeps reading notes");
     assert_eq!(line(&shown, "Outils ajoutés"), "read");
-    let accepted = host.answer(&second, &shown["shown"], true).await;
+    let accepted = host.answer(&second, &shown["shown"], "accept").await;
     assert_eq!(accepted.status(), StatusCode::NO_CONTENT);
     assert!(host.dirs.personas_dir.join("biblio.md").is_file());
     assert!(!host.dirs.personas_dir.join("bibliothecaire.md").exists());
@@ -2598,17 +2605,17 @@ async fn a_proposal_is_replaced_outdated_or_refused_without_a_write() {
     host.save("budget", &elsewhere).await;
     let budget_file = definition_file(&host.dirs.personas_dir, Persona::Budget);
     let bytes = std::fs::read(&budget_file).unwrap();
-    let stale = host.answer(&second, &shown["shown"], true).await;
+    let stale = host.answer(&second, &shown["shown"], "accept").await;
     assert_eq!(json_body(stale).await["code"], "proposal_changed");
     let outdated = host.proposal(&second).await;
     assert!(
         outdated["blocked"].as_str().unwrap().contains("a changé"),
         "{outdated}"
     );
-    let refused = host.answer(&second, &outdated["shown"], true).await;
+    let refused = host.answer(&second, &outdated["shown"], "accept").await;
     assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(json_body(refused).await["code"], "proposal_invalid");
-    let dismissed = host.answer(&second, &outdated["shown"], false).await;
+    let dismissed = host.answer(&second, &outdated["shown"], "refuse").await;
     assert_eq!(dismissed.status(), StatusCode::NO_CONTENT);
     assert_eq!(host.proposal(&second).await["state"], "refused");
     assert!(host.proposals().await.is_empty());
@@ -2644,7 +2651,7 @@ async fn a_proposed_persona_keeps_an_explicit_model() {
     assert_eq!(line(&shown, "Modèle"), "mock/other-model", "{shown}");
     assert!(!host.dirs.personas_dir.join("bibliothecaire.md").exists());
     assert!(!host.dirs.persona_roots.join("bibliothecaire").exists());
-    let accepted = host.answer(&proposed, &shown["shown"], true).await;
+    let accepted = host.answer(&proposed, &shown["shown"], "accept").await;
     assert_eq!(accepted.status(), StatusCode::NO_CONTENT);
 
     let host = host.restart().await;
@@ -3746,21 +3753,19 @@ fn in_minutes(host: &Host, minutes: i64) -> String {
 fn mission_tools(request: &Value) -> Vec<String> {
     support::offered(request)
         .into_iter()
-        .filter(|t| t.starts_with("mission"))
+        .filter(|t| t.starts_with("mission") || t.starts_with("scheduled_task"))
         .collect()
 }
 
 // Given the Coordinator as installed and a scripted model; no mission worker runs
-// When the owner grants it mission_draft alone, then missions_read too; asks for drafts in 4
-//   hours, every 15 minutes, at an instant, and wrong ones; saves one draft's body as the owner;
-//   and lists the missions from the conversation
-// Then neither tool is offered before its own grant and Budget may hold neither; each draft is
-//   the exact owner's request, checked, with its first deadline if saved now, and says nothing
-//   is scheduled; a wrong one is refused field by field; until the owner's save no mission,
-//   task or Shopper conversation exists; the owner's save schedules exactly the draft, and
-//   missions_read lists it
+// When the owner grants it scheduled_task_propose alone, then missions_read too; asks for
+//   scheduled tasks, right and wrong; Bosco restarts; he accepts one from two devices, corrects
+//   another before accepting it, and one whose instant passed
+// Then neither tool is offered before its own grant and Budget may hold neither; a wrong one is
+//   refused field by field; nothing is scheduled before his answer; each acceptance schedules one
+//   task, as he corrected it, and settles its proposal
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_coordinator_drafts_a_mission_only_the_owner_saves() {
+async fn a_proposed_scheduled_task_is_scheduled_once_as_the_owner_accepts_it() {
     let model = support::scripted_model().await;
     let host = Host::with_provider(model, None).await;
     let budget = host.definition().await;
@@ -3784,75 +3789,24 @@ async fn the_coordinator_drafts_a_mission_only_the_owner_saves() {
     assert!(mission_tools(&requests[0]).is_empty());
 
     let mut edit = edit_of(&host.definition_of("coordinator").await);
-    set_group(&mut edit, "missions", false, &["mission_draft"]);
+    set_group(&mut edit, "missions", false, &["scheduled_task_propose"]);
     host.save("coordinator", &edit).await;
     let id = host.create("coordinator").await;
-    let draft = |args: Value| format!("call mission_draft {args}");
+    let call = |args: Value| format!("call scheduled_task_propose {args}");
     let goal = "Vérifie ma liste de courses";
     let requests = host
         .turn_all(
             "coordinator",
             &id,
-            &draft(json!({"persona": "shopper", "goal": goal, "in_minutes": 240})),
+            &call(json!({"persona": "shopper", "goal": goal, "in_minutes": 240})),
         )
         .await;
-    assert_eq!(mission_tools(&requests[0]), ["mission_draft"]);
+    assert_eq!(mission_tools(&requests[0]), ["scheduled_task_propose"]);
     assert!(!support::offered(&requests[0]).contains(&"persona_delegate".to_owned()));
-    let once = tool_json(requests.last().unwrap());
-    assert_eq!(once["saved"], false);
-    assert_eq!(once["draft"]["status"], "not_scheduled");
-    let body = json!({"persona": "shopper", "goal": goal, "title": goal, "in_minutes": 240});
-    assert_eq!(once["draft"]["mission"], body);
-    assert_eq!(
-        once["draft"]["save"],
-        json!({"method": "POST", "path": "/api/v1/missions", "body": body})
-    );
-    assert_eq!(
-        once["draft"]["schedule"],
-        json!({"kind": "once", "every_minutes": null, "relative_to_save": true,
-               "first_due_if_saved_now": in_minutes(&host, 240)})
-    );
-    assert!(
-        once["note"]
-            .as_str()
-            .unwrap()
-            .contains("Nothing is scheduled")
-    );
+    let once = tool_json(requests.last().unwrap())["proposal"].clone();
+    let once = once.as_str().unwrap();
 
-    let requests = host
-        .turn_all(
-            "coordinator",
-            &id,
-            &draft(
-                json!({"persona": "shopper", "goal": "Relève les prix", "title": "Prix",
-                          "every_minutes": 15}),
-            ),
-        )
-        .await;
-    let every = tool_json(requests.last().unwrap());
-    assert_eq!(
-        every["draft"]["mission"],
-        json!({"persona": "shopper", "goal": "Relève les prix", "title": "Prix", "every_minutes": 15})
-    );
-    assert_eq!(every["draft"]["schedule"]["kind"], "every");
-    assert_eq!(every["draft"]["schedule"]["every_minutes"], 15);
-    assert_eq!(
-        every["draft"]["schedule"]["first_due_if_saved_now"],
-        in_minutes(&host, 15)
-    );
     let at = in_minutes(&host, 120);
-    let requests = host
-        .turn_all(
-            "coordinator",
-            &id,
-            &draft(json!({"persona": "shopper", "goal": "Compare", "at": at})),
-        )
-        .await;
-    let absolute = tool_json(requests.last().unwrap());
-    assert_eq!(absolute["draft"]["mission"]["at"], at);
-    assert_eq!(absolute["draft"]["schedule"]["relative_to_save"], false);
-    assert_eq!(absolute["draft"]["schedule"]["first_due_if_saved_now"], at);
-
     for (args, path) in [
         (
             json!({"persona": "nobody", "goal": "x", "in_minutes": 5}),
@@ -3862,54 +3816,101 @@ async fn the_coordinator_drafts_a_mission_only_the_owner_saves() {
             json!({"persona": "shopper", "goal": "x", "in_minutes": 5, "at": at}),
             "at",
         ),
-        (
-            json!({"persona": "shopper", "goal": "x", "at": "2020-01-01T00:00:00Z"}),
-            "at",
-        ),
         (json!({"persona": "shopper", "goal": "x"}), "in_minutes"),
     ] {
-        let requests = host.turn_all("coordinator", &id, &draft(args)).await;
+        let requests = host.turn_all("coordinator", &id, &call(args)).await;
         let refused = tool_json(requests.last().unwrap());
         assert_eq!(refused["error"]["code"], "invalid_mission", "{refused}");
-        let output: Value = serde_json::from_str(refused["output"].as_str().unwrap()).unwrap();
-        assert_eq!(output["saved"], false);
-        assert_eq!(output["errors"][0]["path"], path, "{output}");
+        let output = refused["output"].as_str().unwrap();
+        assert!(output.starts_with(&format!("{path}: ")), "{output}");
     }
     let requests = host
         .turn_all(
             "coordinator",
             &id,
-            &draft(json!({"persona": "shopper", "goal": "x", "in_minutes": 5, "run": true})),
+            &call(json!({"persona": "shopper", "goal": "x", "in_minutes": 5, "run": true})),
         )
         .await;
     assert!(tool_result(requests.last().unwrap()).contains("invalid_arguments"));
 
-    assert!(
-        host.engine.missions(false).unwrap().is_empty(),
-        "a draft schedules nothing"
-    );
+    let every = json!({"persona": "shopper", "goal": "Relève les prix", "title": "Prix",
+                       "every_minutes": 15});
+    let every = host.propose(&id, &call(every)).await;
+    let hourly = json!({"persona": "shopper", "goal": "Relève les prix", "title": "Prix",
+                        "every_minutes": 60, "replaces": every});
+    let hourly = host.propose(&id, &call(hourly)).await;
+    assert_eq!(host.proposal(&every).await["state"], "replaced");
+    let dated = json!({"persona": "shopper", "goal": "Compare", "at": at});
+    let dated = host.propose(&id, &call(dated)).await;
+
+    assert!(host.engine.missions(false).unwrap().is_empty());
     assert_eq!(host.task_count().await, 0);
     assert_eq!(host.conversation_count("shopper").await, 0);
 
-    let (status, saved) = host.schedule(&once["draft"]["save"]["body"]).await;
-    assert_eq!(status, StatusCode::CREATED, "{saved}");
-    assert_eq!(
-        (
-            saved["persona"].as_str(),
-            saved["goal"].as_str(),
-            saved["title"].as_str()
-        ),
-        (Some("shopper"), Some(goal), Some(goal))
+    let host = host.restart().await;
+    assert_eq!(host.proposals().await.len(), 3);
+    let shown = host.proposal(once).await;
+    assert_eq!(line(&shown, "But"), goal);
+    assert_eq!(line(&shown, "Quand"), "Une fois, 4 h après votre accord");
+    let (one, two) = tokio::join!(
+        host.answer(once, &shown["shown"], "accept"),
+        host.answer(once, &shown["shown"], "accept")
     );
-    assert_eq!(saved["next_due_at"], in_minutes(&host, 240));
-    assert_eq!(host.task_count().await, 0);
+    let mut statuses = [one.status(), two.status()];
+    statuses.sort();
+    assert_eq!(statuses, [StatusCode::NO_CONTENT, StatusCode::CONFLICT]);
+    let missions = host.engine.missions(false).unwrap();
+    assert_eq!(missions.len(), 1, "{missions:?}");
+    assert_eq!(
+        (missions[0].goal.as_str(), missions[0].title.as_str()),
+        (goal, goal)
+    );
+    assert_eq!(
+        missions[0].next_due_at.as_deref(),
+        Some(in_minutes(&host, 240).as_str())
+    );
+    assert_eq!(host.proposal(once).await["state"], "accepted");
+
+    // He corrects before accepting: a wrong correction is refused and the proposal stays.
+    let shown = host.proposal(&hourly).await;
+    assert_eq!(
+        line(&shown, "Quand"),
+        "Toutes les heures, jusqu’à ce que vous l’arrêtiez ; premier tour 1 h après votre accord"
+    );
+    let mut edited = shown["edit"].clone();
+    edited["every_minutes"] = json!(0);
+    let refused = host.correct(&hourly, &shown["shown"], &edited).await;
+    assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    edited["every_minutes"] = json!(90);
+    let accepted = host.correct(&hourly, &shown["shown"], &edited).await;
+    assert_eq!(accepted.status(), StatusCode::NO_CONTENT);
+    let missions = host.engine.missions(false).unwrap();
+    assert_eq!(missions.len(), 2, "{missions:?}");
+    let prices = missions.iter().find(|m| m.title == "Prix").unwrap();
+    assert_eq!(prices.every_minutes, Some(90));
+
+    // Its instant passed: it can only be accepted corrected.
+    host.clock
+        .set(std::time::SystemTime::now() + Duration::from_secs(3 * 3600));
+    let shown = host.proposal(&dated).await;
+    assert!(
+        shown["blocked"].as_str().unwrap().starts_with("at: "),
+        "{shown}"
+    );
+    let refused = host.answer(&dated, &shown["shown"], "accept").await;
+    assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let mut edited = shown["edit"].clone();
+    edited["at"] = json!(in_minutes(&host, 60));
+    let accepted = host.correct(&dated, &shown["shown"], &edited).await;
+    assert_eq!(accepted.status(), StatusCode::NO_CONTENT);
+    assert!(host.proposals().await.is_empty());
 
     let mut edit = edit_of(&host.definition_of("coordinator").await);
     set_group(
         &mut edit,
         "missions",
         false,
-        &["mission_draft", "missions_read"],
+        &["scheduled_task_propose", "missions_read"],
     );
     host.save("coordinator", &edit).await;
     let id = host.create("coordinator").await;
@@ -3918,12 +3919,10 @@ async fn the_coordinator_drafts_a_mission_only_the_owner_saves() {
         .await;
     assert_eq!(
         mission_tools(&requests[0]),
-        ["mission_draft", "missions_read"]
+        ["missions_read", "scheduled_task_propose"]
     );
     let listed = tool_json(requests.last().unwrap());
-    assert_eq!(listed["missions"].as_array().unwrap().len(), 1, "{listed}");
-    assert_eq!(listed["missions"][0]["id"], saved["id"]);
-    assert_eq!(host.engine.missions(false).unwrap().len(), 1);
+    assert_eq!(listed["missions"].as_array().unwrap().len(), 3, "{listed}");
     host.personas.close().await;
 }
 

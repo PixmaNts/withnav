@@ -3,7 +3,9 @@ import { ArrowRightIcon, CheckIcon } from "@phosphor-icons/react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Markdown } from "../lib/markdown"
-import { EngineError, answerProposal, getProposal, reasonOf, type ProposalView } from "./api"
+import { EngineError, answerProposal, getProposal, reasonOf, type NewMission, type ProposalView } from "./api"
+import { MissionForm, refreshMissions } from "./missions"
+import { usePersonaIds } from "./persona-names"
 import type { Outcome } from "./cards"
 
 /** Tells an open Personas editor that a persona's file changed, so it reads it again unless the owner has a draft. */
@@ -18,7 +20,7 @@ const SETTLED_FR = {
 }
 
 /**
- * One proposal as Bosco has it now, to accept or refuse: under the call that prepared it and in Aujourd'hui.
+ * One proposal as Bosco has it now, to accept, correct or refuse: under the call that prepared it and in Aujourd'hui.
  * `away`: shown outside its conversation, which it then links. `pending`: the ids the page last read as waiting;
  * it is read again when they change, as one corrected or answered elsewhere must lose its buttons.
  */
@@ -27,6 +29,7 @@ export function Proposal({ id, away = false, pending, onAnswered }: { id: string
   const [unread, setUnread] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  const [correcting, setCorrecting] = useState(false)
   const read = useCallback(async () => {
     try {
       const next = await getProposal(id)
@@ -38,13 +41,14 @@ export function Proposal({ id, away = false, pending, onAnswered }: { id: string
   }, [id])
   useEffect(() => { void read() }, [read, pending])
   if (!view) return <p role="status" className="m-0 text-meta text-muted-foreground">{unread ?? "Lecture de la proposition…"}</p>
-  const answer = async (accept: boolean) => {
+  const answer = async (choice: string, edited?: unknown) => {
     setBusy(true)
     setNotice(null)
     try {
-      await answerProposal(view.id, view.shown, accept)
-      if (accept && view.kind === "persona") window.dispatchEvent(new CustomEvent(DEFINITION_SAVED, { detail: view.target }))
-      onAnswered?.({ text: `${view.summary} : ${accept ? "acceptée" : "écartée"}.`, bad: false })
+      await answerProposal(view.id, view.shown, choice, edited)
+      if (choice !== "refuse" && view.kind === "persona") window.dispatchEvent(new CustomEvent(DEFINITION_SAVED, { detail: view.target }))
+      if (view.kind === "scheduled_task") void refreshMissions()
+      onAnswered?.({ text: `${view.summary} : ${choice === "refuse" ? "écartée" : "acceptée"}.`, bad: false })
     } catch (e) {
       const why = e instanceof EngineError ? e : null
       setNotice(why?.code === "proposal_changed" ? "Elle a changé depuis son affichage : la voici telle qu’elle est."
@@ -70,15 +74,18 @@ export function Proposal({ id, away = false, pending, onAnswered }: { id: string
           <Markdown text={view.text.markdown} className="mt-2 rounded-md bg-muted/50 p-2.5 text-meta [&_p]:my-1 [&_ul]:list-disc [&_ul]:pl-5" />
         </details>
       )}
+      {view.warnings.map((w) => <p key={w} className="m-0 text-meta text-warn">{w}</p>)}
       {view.blocked && <p role="alert" className="m-0 text-meta text-warn">{view.blocked}</p>}
       {notice && <p role="status" className="m-0 text-meta text-destructive [overflow-wrap:anywhere]">{notice}</p>}
       {unread && <p role="status" className="m-0 text-meta text-destructive">{unread}</p>}
       {view.state === "open" ? (
         <>
           <p className="m-0 text-meta text-muted-foreground">Rien n’est enregistré tant que vous n’avez pas accepté ; un message dans la conversation ne vaut pas accord.</p>
+          {correcting && <Correction view={view} answer={(edited) => answer(view.choices[0].id, edited)} />}
           <div className="flex flex-wrap gap-2">
-            <Button data-action="proposal-accept" disabled={busy || !!view.blocked} onClick={() => void answer(true)}><CheckIcon aria-hidden />{view.accept}</Button>
-            <Button variant="outline" data-action="proposal-refuse" disabled={busy} onClick={() => void answer(false)}>Écarter</Button>
+            {!correcting && view.choices.map((c) => <Button key={c.id} data-action={`proposal-${c.id}`} disabled={busy || !!view.blocked} onClick={() => void answer(c.id)}><CheckIcon aria-hidden />{c.label}</Button>)}
+            {!!view.edit && <Button variant="outline" data-action="proposal-correct" aria-expanded={correcting} disabled={busy} onClick={() => setCorrecting(!correcting)}>{correcting ? "Ne pas corriger" : "Corriger"}</Button>}
+            <Button variant="outline" data-action="proposal-refuse" disabled={busy} onClick={() => void answer("refuse")}>Écarter</Button>
           </div>
         </>
       ) : <p role="status" className="m-0 text-muted-foreground">{SETTLED_FR[view.state]}</p>}
@@ -87,6 +94,16 @@ export function Proposal({ id, away = false, pending, onAnswered }: { id: string
         {away && view.persona && view.conversation && <ProposalLink href={`#conversation/${encodeURIComponent(view.persona)}/${encodeURIComponent(view.conversation)}`}>Sa conversation</ProposalLink>}
       </div>
     </article>
+  )
+}
+
+/** What its kind lets the owner correct, sent back with his acceptance. */
+function Correction({ view, answer }: { view: ProposalView; answer: (edited: unknown) => Promise<void> }) {
+  const personas = usePersonaIds(() => {})
+  return (
+    <div className="@container -mx-4 min-w-0">
+      <MissionForm personas={personas} initial={view.edit as NewMission} submitLabel={view.choices[0].label} send={answer} />
+    </div>
   )
 }
 

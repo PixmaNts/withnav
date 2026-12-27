@@ -1187,8 +1187,9 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   `open_turn`/`run_turn` and closes the task with `close_delegated_task`. Its loop
   (`PersonaHost::run_missions`) is spawned by `web/serve.rs` after the interrupted delegations are
   failed, waiting on the engine's clock (`Engine::wait_for_missions`). The Coordinator's
-  `mission_draft` and `missions_read` (`crates/assistant/src/mission_tools.rs`, group `missions`)
-  only call `Engine::check_mission` and `Engine::missions`: the owner's route alone creates one.
+  `scheduled_task_propose` and `missions_read` (`crates/assistant/src/mission_tools.rs`, group
+  `missions`) create none: the owner's route does, or his acceptance of a proposal
+  (`Engine::accept_mission`, which settles it in the same transaction).
 
 - Settings from a conversation: the Coordinator's `settings_read` and `settings_draft`
   (`crates/assistant/src/settings_tools.rs`, group `settings`, the owner's own conversations only)

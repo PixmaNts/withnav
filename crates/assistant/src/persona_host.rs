@@ -1456,7 +1456,7 @@ impl SessionHooks for PersonaHooks {
             if let Some(engine) = &self.delegation {
                 crate::delegation::install(host, engine, session, actor);
                 crate::agent_work::install(host, engine, session, actor);
-                crate::mission_tools::install(engine, actor);
+                crate::mission_tools::install(host, engine, session, actor);
                 crate::note_runs::install(engine, actor);
                 let owner = self.engine.as_ref().is_some_and(|hooks| {
                     hooks

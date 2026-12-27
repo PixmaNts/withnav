@@ -6,7 +6,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{Change as Accepted, Content, Line, Prepared, Sheet, Text};
+use super::{Change as Accepted, Content, Line, Prepared, Refused, Sheet, Text};
 use crate::persona_editor::{
     DefinitionEdit, EditError, NEW, PersonaEditor, ServerEdit, blank_edit,
 };
@@ -81,8 +81,6 @@ struct RoleReplace {
     new: String,
 }
 
-type Refused = (&'static str, String);
-
 /// The edit the owner would save for `args`, checked as the save checks it.
 pub(crate) async fn prepare(host: &Arc<HostCore>, args: Value) -> Result<Prepared, Refused> {
     let invalid = |message: String| ("invalid_arguments", message);
@@ -119,10 +117,7 @@ pub(crate) async fn prepare(host: &Arc<HostCore>, args: Value) -> Result<Prepare
     let create = existing.is_none();
     let mut lines = Vec::new();
     let mut line = |label: &str, value: String| {
-        lines.push(Line {
-            label: label.to_owned(),
-            value,
-        });
+        lines.push(Line::new(label, value));
     };
     let mut text = None;
     if let Some(description) = args.description {
@@ -248,15 +243,12 @@ pub(crate) async fn prepare(host: &Arc<HostCore>, args: Value) -> Result<Prepare
     if lines.is_empty() && !create {
         return Err(invalid("nothing to change: give at least one field".into()));
     }
-    lines.push(Line {
-        label: "S’applique".to_owned(),
-        value: if create {
-            "aussitôt"
-        } else {
-            "dès le prochain message, dans les conversations en cours aussi"
-        }
-        .to_owned(),
-    });
+    let applies = if create {
+        "aussitôt"
+    } else {
+        "dès le prochain message, dans les conversations en cours aussi"
+    };
+    lines.push(Line::new("S’applique", applies.to_owned()));
     editor.check(&id, &edit).await.map_err(|error| {
         let message = match error {
             EditError::Invalid { field, message } => format!("{field}: {message}"),
@@ -272,11 +264,10 @@ pub(crate) async fn prepare(host: &Arc<HostCore>, args: Value) -> Result<Prepare
     let sheet = Sheet {
         lines,
         text,
-        accept: accept.to_owned(),
         link: Some(format!("#personas/{id}")),
+        ..Sheet::accepted_by(accept)
     };
     Ok(Prepared {
-        kind: "persona",
         target: Some(id.clone()),
         summary,
         replaces: args.replaces,

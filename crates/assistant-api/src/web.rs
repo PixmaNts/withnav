@@ -1849,6 +1849,23 @@ pub struct PasswordSignIn {
     pub password: String,
 }
 
+/// A scheduled task as it is asked for: `persona`'s turn on `goal`, in `in_minutes` or `at` (an
+/// RFC 3339 instant), then every `every_minutes` when given (alone: first one interval from now).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NewMission {
+    pub persona: String,
+    pub goal: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_minutes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub every_minutes: Option<u64>,
+}
+
 /// What Bosco prepared and the owner settles.
 #[derive(Clone, Debug, Serialize)]
 pub struct ProposalItem {

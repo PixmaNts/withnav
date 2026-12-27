@@ -1,14 +1,17 @@
-//! What Bosco prepared for the owner: kept by the engine, shown and answered here. What he reads
-//! is fixed when it is prepared, his answer names the version he was shown, and the thing exists
-//! only once he accepts.
+//! What the Coordinator prepared for the owner: kept by the engine, shown and answered here. What
+//! he reads is fixed when it is prepared, his answer names the version he was shown, and the thing
+//! exists only once he accepts.
 
 pub(crate) mod persona;
+pub(crate) mod scheduled_task;
 
 use std::sync::Arc;
 
 use assistant_api::web::ProposalItem;
 use assistant_engine::EngineError;
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use withnav_harness::tools::ToolResult;
 
 use crate::persona_editor::digest;
 use crate::persona_host::HostCore;
@@ -20,6 +23,15 @@ pub(crate) struct Line {
     value: String,
 }
 
+impl Line {
+    fn new(label: &str, value: String) -> Self {
+        Self {
+            label: label.to_owned(),
+            value,
+        }
+    }
+}
+
 /// A long text, in markdown.
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Text {
@@ -27,15 +39,36 @@ pub(crate) struct Text {
     markdown: String,
 }
 
-/// What the owner reads of a proposal.
+/// An answer that accepts, and its button.
 #[derive(Serialize, Deserialize)]
+pub(crate) struct Choice {
+    id: String,
+    label: String,
+}
+
+/// What the owner reads of a proposal.
+#[derive(Default, Serialize, Deserialize)]
 pub(crate) struct Sheet {
     lines: Vec<Line>,
     text: Option<Text>,
-    /// What the accepting button says.
-    accept: String,
+    warnings: Vec<String>,
+    choices: Vec<Choice>,
     /// Where the thing is once accepted.
     link: Option<String>,
+    /// What he may correct before he accepts; his correction comes back with his answer.
+    edit: Option<Value>,
+}
+
+impl Sheet {
+    fn accepted_by(label: &str) -> Self {
+        Self {
+            choices: vec![Choice {
+                id: "accept".to_owned(),
+                label: label.to_owned(),
+            }],
+            ..Self::default()
+        }
+    }
 }
 
 /// What accepting a proposal of each kind does; never holds a secret.
@@ -43,63 +76,103 @@ pub(crate) struct Sheet {
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Change {
     Persona(persona::Change),
+    ScheduledTask(scheduled_task::Change),
 }
 
 impl Change {
-    /// Why it can no longer be accepted, as things are now.
-    async fn blocked(&self, host: &Arc<HostCore>) -> Option<String> {
+    fn kind(&self) -> &'static str {
         match self {
-            Self::Persona(change) => change.blocked(host).await,
+            Self::Persona(_) => "persona",
+            Self::ScheduledTask(_) => "scheduled_task",
         }
     }
 
-    async fn apply(self, host: &Arc<HostCore>) -> Result<(), String> {
+    /// Why it can no longer be accepted as it is, as things are now.
+    async fn blocked(&self, host: &Arc<HostCore>) -> Option<String> {
+        match self {
+            Self::Persona(change) => change.blocked(host).await,
+            Self::ScheduledTask(change) => change.blocked(host),
+        }
+    }
+
+    async fn apply(
+        self,
+        host: &Arc<HostCore>,
+        id: &str,
+        edited: Option<Value>,
+    ) -> Result<(), String> {
         match self {
             Self::Persona(change) => change.apply(host).await,
+            Self::ScheduledTask(change) => change.apply(host, id, edited).await,
         }
     }
 }
 
 #[derive(Serialize, Deserialize)]
-pub(crate) struct Content {
-    pub(crate) sheet: Sheet,
+struct Content {
+    sheet: Sheet,
     change: Change,
 }
 
 /// A proposal as its kind prepared it.
 pub(crate) struct Prepared {
-    kind: &'static str,
     /// What accepting creates or changes; none when each acceptance makes a new thing.
     target: Option<String>,
-    pub(crate) summary: String,
-    pub(crate) content: Content,
+    summary: String,
+    content: Content,
     /// The proposal this one corrects, whatever its target.
     replaces: Option<String>,
 }
+
+/// Why nothing was proposed: the tool error's code and message.
+pub(crate) type Refused = (&'static str, String);
 
 fn unreadable(error: serde_json::Error) -> EngineError {
     EngineError::Store(format!("proposal: {error}"))
 }
 
-/// Keeps what `persona` prepared in `conversation`, and returns its id.
-pub(crate) async fn put(
+async fn keep(
     host: &Arc<HostCore>,
-    persona: &Persona,
     conversation: String,
     prepared: Prepared,
 ) -> Result<String, EngineError> {
     let _one = host.proposals.lock().await;
     let proposal = ProposalItem {
         id: String::new(),
-        kind: prepared.kind.to_owned(),
+        kind: prepared.content.change.kind().to_owned(),
         target: prepared.target,
         state: "open".to_owned(),
         summary: prepared.summary,
-        persona: Some(persona.id().to_owned()),
+        persona: Some(Persona::Coordinator.id().to_owned()),
         conversation: Some(conversation),
         content: serde_json::to_string(&prepared.content).map_err(unreadable)?,
     };
     host.engine.propose(proposal, prepared.replaces).await
+}
+
+/// Keeps what the Coordinator prepared in `conversation` and tells its model that it waits.
+pub(crate) async fn propose(
+    host: &Arc<HostCore>,
+    conversation: String,
+    prepared: Result<Prepared, Refused>,
+) -> ToolResult {
+    let prepared = match prepared {
+        Ok(prepared) => prepared,
+        Err((code, message)) => return ToolResult::error(code, message),
+    };
+    let mut told = json!({
+        "summary": prepared.summary,
+        "proposed": prepared.content.sheet,
+        "saved": false,
+        "next": "Nothing is saved. The owner reads this proposal under this message or in Aujourd'hui on Bosco's page (from Telegram, he opens the page) and accepts it; until then nothing changes. Say it is prepared, never that it is done.",
+    });
+    match keep(host, conversation, prepared).await {
+        Ok(id) => {
+            told["proposal"] = json!(id);
+            ToolResult::ok(told.to_string()).with_metadata(json!({ "proposal": id }))
+        }
+        Err(error) => ToolResult::error("unavailable", error.to_string()),
+    }
 }
 
 /// A proposal as the owner sees it now.
@@ -109,7 +182,7 @@ pub(crate) struct View {
     item: ProposalItem,
     #[serde(flatten)]
     sheet: Sheet,
-    /// Why an open proposal can no longer be accepted.
+    /// Why an open proposal can no longer be accepted as it is.
     blocked: Option<String>,
     /// The digest of all of the above: the version an answer is given on.
     shown: String,
@@ -138,6 +211,16 @@ pub(crate) async fn read(
     Ok(Some((view, change)))
 }
 
+/// The owner's answer: the version he was shown, one of its choices or `refuse`, and what he
+/// corrected.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Reply {
+    shown: String,
+    choice: String,
+    edited: Option<Value>,
+}
+
 pub(crate) enum Answered {
     Done,
     Missing,
@@ -147,31 +230,32 @@ pub(crate) enum Answered {
     Invalid(String),
 }
 
-/// The owner's answer to the version `shown` of proposal `id`: accepted and applied once, or
-/// refused.
+/// Applies proposal `id` once, or refuses it, as `reply` says.
 pub(crate) async fn answer(
     host: &Arc<HostCore>,
     id: &str,
-    shown: &str,
-    accept: bool,
+    reply: Reply,
 ) -> Result<Answered, EngineError> {
     let _one = host.proposals.lock().await;
     let Some((view, change)) = read(host, id).await? else {
         return Ok(Answered::Missing);
     };
-    if view.item.state != "open" || view.shown != shown {
+    if view.item.state != "open" || view.shown != reply.shown {
         return Ok(Answered::Changed);
     }
-    let state = if accept {
-        if let Some(why) = view.blocked {
+    let state = if reply.choice == "refuse" {
+        "refused"
+    } else {
+        if !view.sheet.choices.iter().any(|c| c.id == reply.choice) {
+            return Ok(Answered::Invalid(format!("no choice {:?}", reply.choice)));
+        }
+        if let (Some(why), None) = (view.blocked, &reply.edited) {
             return Ok(Answered::Invalid(why));
         }
-        if let Err(why) = change.apply(host).await {
+        if let Err(why) = change.apply(host, id, reply.edited).await {
             return Ok(Answered::Invalid(why));
         }
         "accepted"
-    } else {
-        "refused"
     };
     host.engine.settle_proposal(id, state).await?;
     Ok(Answered::Done)

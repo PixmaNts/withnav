@@ -393,22 +393,22 @@ async fn only_this_model_keeps_the_work_here() {
     host.personas.close().await;
 }
 
-// Given the Coordinator drafting its own definition
+// Given the Coordinator proposing a change of its own definition
 // When it names a declared agent
-// Then the draft shows the right and nothing is saved
+// Then the proposal shows the right and nothing is saved
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_persona_draft_can_name_an_agent() {
+async fn a_persona_proposal_can_name_an_agent() {
     let args = json!({"persona": "coordinator", "agents": ["helper"]});
-    let (host, _folder) = agent_host_calling("bypass", vec![("c1", "persona_draft", args)]).await;
+    let (host, _folder) = agent_host_calling("bypass", vec![("c1", "persona_propose", args)]).await;
     assert_eq!(grant(&host, json!([])).await.status(), StatusCode::OK);
-    host.allow_tools(Persona::Coordinator, &["persona_draft"]);
+    host.allow_tools(Persona::Coordinator, &["persona_propose"]);
     let id = host.create_for("coordinator").await;
     let frames = host.turn("coordinator", &id, "Accorde-toi helper").await;
     let results = payloads(&frames, "tool.post_call");
-    let draft = text(results[0]);
+    let proposed = text(results[0]);
     assert!(
-        draft.contains("add_agents") && draft.contains("helper"),
-        "{draft}"
+        proposed.contains("Agents extérieurs ajoutés") && proposed.contains("helper"),
+        "{proposed}"
     );
     let view = json_body(host.read(DEFINITION).await).await;
     assert_eq!(view["agents"], json!([]), "{view}");
@@ -551,14 +551,14 @@ async fn the_sweep_leaves_a_live_run_whose_lock_expired() {
 }
 
 // Given the Coordinator granted `helper`
-// When it reads the personas and drafts another list of agents
-// Then it sees what it holds, and the draft names what is added and what is removed
+// When it reads the personas and proposes another list of agents
+// Then it sees what it holds, and the proposal names what is added and what is removed
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_draft_names_the_agents_it_removes() {
+async fn a_persona_proposal_names_the_agents_it_removes() {
     let args = json!({"persona": "coordinator", "agents": ["other"]});
     let calls = vec![
         ("c1", "personas_list", json!({})),
-        ("c2", "persona_draft", args),
+        ("c2", "persona_propose", args),
     ];
     let (host, folder) = agent_host_calling("bypass", calls).await;
     let agent =
@@ -568,7 +568,7 @@ async fn the_draft_names_the_agents_it_removes() {
         json!({"agents": [agent("helper"), agent("other")]}).to_string(),
     )
     .unwrap();
-    host.allow_tools(Persona::Coordinator, &["persona_draft"]);
+    host.allow_tools(Persona::Coordinator, &["persona_propose"]);
     let id = host.create_for("coordinator").await;
     let frames = host.turn("coordinator", &id, "Accorde-toi other").await;
     let results = payloads(&frames, "tool.post_call");
@@ -589,9 +589,14 @@ async fn the_draft_names_the_agents_it_removes() {
         json!(["helper"]),
         "{coordinator}"
     );
-    let changes = &of("c2")["draft"]["changes"];
-    assert_eq!(changes["add_agents"], json!(["other"]), "{changes}");
-    assert_eq!(changes["remove_agents"], json!(["helper"]), "{changes}");
+    let lines = &of("c2")["proposed"]["lines"];
+    for (label, value) in [
+        ("Agents extérieurs ajoutés", "other"),
+        ("Agents extérieurs retirés", "helper"),
+    ] {
+        let line = json!({"label": label, "value": value});
+        assert!(lines.as_array().unwrap().contains(&line), "{lines}");
+    }
     host.personas.close().await;
 }
 

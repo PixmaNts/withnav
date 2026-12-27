@@ -92,7 +92,7 @@ For example, to create a task only when the note text is exactly `urgent`, repla
 
 ## Give an `agent` step tools and turns
 
-An `agent` step may list `tools` (exact allowlist), run up to `max_turns` (1 to 40) and declare a `result`. Ask the owner for each tool; approving the version is the grant (a listed `fetch` reads any public web address with no rule), and the card marks `bash`, `write`, `edit`, `fetch`, workflow and MCP tools as able to act outside (an MCP tool its server declares read-only is not). An MCP tool or `fetch` needs no written rule: the card names it, and a written `deny` or `ask` still refuses it. A tool is a native name (`read`, `grep`, `glob`, `fetch`, `write`, `edit`, `bash`), `workflow:<id>` of a callable workflow that allows this workflow's persona, or `mcp:<server>/<tool>`: one MCP tool by its exact names, never a whole server. The persona must be granted it (`mcp_servers` lists the names; grant it with `persona_draft` and wait for him to save before proposing). Without `result`, later steps read `<id>.answer` (text); with `result` (a closed object schema, at most three nested containers), they read `<id>.result.<field>`, typed, and there is no `answer`.
+An `agent` step may list `tools` (exact allowlist), run up to `max_turns` (1 to 40) and declare a `result`. Ask the owner for each tool; approving the version is the grant (a listed `fetch` reads any public web address with no rule), and the card marks `bash`, `write`, `edit`, `fetch`, workflow and MCP tools as able to act outside (an MCP tool its server declares read-only is not). An MCP tool or `fetch` needs no written rule: the card names it, and a written `deny` or `ask` still refuses it. A tool is a native name (`read`, `grep`, `glob`, `fetch`, `write`, `edit`, `bash`), `workflow:<id>` of a callable workflow that allows this workflow's persona, or `mcp:<server>/<tool>`: one MCP tool by its exact names, never a whole server. The persona must be granted it (`mcp_servers` lists the names; grant it with `persona_propose` and wait for him to accept before proposing). Without `result`, later steps read `<id>.answer` (text); with `result` (a closed object schema, at most three nested containers), they read `<id>.result.<field>`, typed, and there is no `answer`.
 
 ```json
 {"id": "research", "agent": {
@@ -114,7 +114,7 @@ subscription); load `workflow-triggers` before writing a `clock.once@1`, `clock.
 
 When he wants something on a schedule that someone must think about (choose, compare, not repeat, put in context), do not propose fixed sources summarised: propose three things, in this order, each approved by him before the next.
 
-1. **A persona** for the judgement (`persona_draft`), with the tools it needs.
+1. **A persona** for the judgement (`persona_propose`), with the tools it needs.
 2. **An extension** to keep and show (skill `extension-authoring`): a table, a page by day, a `workflow = "read"` tool giving what was already told (and the sources being followed), a `workflow = "write"` tool keeping one item.
 3. **This workflow**, on `clock.cron@1`, as that persona.
 
@@ -144,10 +144,10 @@ Example, a weekly gardening page (extension `jardin`, persona `jardinier`): read
 
 - **No repeats**: the extension says what it told; the persona receives it. The extension also refuses a title it already holds.
 - **Sources that move**: the persona names what it read; the extension keeps the list and gives it back.
-- **Search and context**: list in `tools` the MCP tools the persona searches and remembers with (a web search, his memory). When the work needs his context (what concerns him, his projects, his tastes), the persona gets the memory tools you hold yourself and the step lists them (add them to `tools` above as `mcp:<server>/<tool>`; add none if you hold none): say so with the draft. It calls them as many times as `max_turns` allows; a fixed query before the step is not research. A tool that does not answer is told to it and the run goes on; after a call of a tool that may act gets no answer, the same call is refused for the rest of the step. With `fetch` listed it chooses and changes its own sources.
+- **Search and context**: list in `tools` the MCP tools the persona searches and remembers with (a web search, his memory). When the work needs his context (what concerns him, his projects, his tastes), the persona gets the memory tools you hold yourself and the step lists them (add them to `tools` above as `mcp:<server>/<tool>`; add none if you hold none): say so with the proposal. It calls them as many times as `max_turns` allows; a fixed query before the step is not research. A tool that does not answer is told to it and the run goes on; after a call of a tool that may act gets no answer, the same call is refused for the rest of the step. With `fetch` listed it chooses and changes its own sources.
 - **Room**: a research on a reasoning model takes minutes: `max_turns` 30, `max_output_tokens` 12000, `timeout_s` 900, not less. End the goal with « Answer only with the object."
 - **Try it now**: once approved he presses « Lancer maintenant » on its page, or you call `workflow_start`; never do its work yourself.
-- **Persona first**: when he asks that a persona takes care of it, prepare that persona with `persona_draft` before the workflow. Without that tool, tell him: Personas, Coordinateur, tick « Introspection », Enregistrer.
+- **Persona first**: when he asks that a persona takes care of it, propose that persona with `persona_propose` before the workflow. Without that tool, tell him: Personas, Coordinateur, tick « Introspection », Enregistrer.
 - **Nothing new**: an empty list keeps nothing and the run ends well.
 - **Limits**: up to 40 turns, 16384 output tokens and 1800 seconds; a reasoning model spends output tokens before it answers, so leave it room.
 

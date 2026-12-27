@@ -290,6 +290,8 @@ pub(crate) struct HostCore {
     pub(crate) boundary: Option<PathBuf>,
     /// Held across an edit's check, write and installation, so two edits never interleave.
     pub(crate) edits: Arc<tokio::sync::Mutex<()>>,
+    /// Held over a proposal being kept or answered, so that one is applied once.
+    pub(crate) proposals: tokio::sync::Mutex<()>,
     /// How many times each persona's tools were asked to change: a preparation another one has
     /// overtaken is given up.
     wanted: std::sync::Mutex<std::collections::HashMap<Persona, u64>>,
@@ -421,6 +423,7 @@ impl PersonaHost {
             withnav,
             boundary: boundary.map(std::path::Path::to_path_buf),
             edits: Default::default(),
+            proposals: Default::default(),
             wanted: Default::default(),
             catalog: tokio::sync::Mutex::new(None),
             extensions: Arc::new(crate::extensions::Extensions::new(

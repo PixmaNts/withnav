@@ -21,7 +21,7 @@ import { ATTACHMENTS_FR, ImageDialog, useAttachmentNotice, useFolderQuestion, us
 import { ConversationSearch } from "./conversation-search"
 import { adoptDraft, composerDrafts, dropDraft, useDraftKey } from "./drafts"
 import { assistantSessionClient, getDefinition, listPersonas, personaTools, type DefinitionServer, type PersonaTools } from "./conversation-client"
-import type { EngineCard, EngineTask } from "./api"
+import type { EngineCard, EngineTask, ProposalItem } from "./api"
 import { createdIn, delegationsIn, linkedWork, type CardsById, type Delegation, type Linked } from "./linked-work"
 import { getCard, type CardChoice } from "./api"
 import { CardView, OutcomeLine, answerAndDescribe, type Outcome } from "./cards"
@@ -29,13 +29,12 @@ import { MissionDraftItem, MissionDraftSheet, isOpenDraft, missionDraftsIn, miss
 import { AcpDraftItem, AcpDraftSheet, acpDraftsIn, type AcpDraft } from "./acp-drafts"
 import { McpDraftItem, McpDraftSheet, mcpDraftsIn, type McpDraft } from "./mcp-drafts"
 import { SettingsDraftItem, SettingsDraftSheet, settingsDraftsIn, type SettingsDraft } from "./settings-drafts"
-import { DraftItem, DraftSheet, draftsIn, type PersonaDraft } from "./persona-drafts"
 import { outcomeOf, useDraftOutcomes, type DraftOutcome } from "./proposed-drafts"
 import { DEFAULT_PERSONA, PersonaAvatar, colorOf, nameOf } from "./persona"
 import { setNames } from "./persona-names"
 import { modelHref } from "./admin/shared"
 import { taskHref } from "./task-words"
-import { Drawings, placed } from "./drawn"
+import { Drawings, placed, proposedIn } from "./drawn"
 import { useReminders } from "./reminders"
 import { NoticeCard, TimerLine } from "./reminder-views"
 import { turnFailureFr } from "./turn-failure"
@@ -44,7 +43,7 @@ import { toolsReports, withToolsChanged, type ToolsReport } from "./tools-change
 import { CHAT_WORDS_FR, permissionReasonFr } from "./chat-words"
 
 /** What the last engine read holds, to show the state of the work a conversation created. */
-export type EngineWork = { tasks: EngineTask[]; cards: EngineCard[] } | null
+export type EngineWork = { tasks: EngineTask[]; cards: EngineCard[]; proposals?: ProposalItem[] } | null
 
 /**
  * `slot`: which of the page's two chats this is. `docked`: it is the one beside. `plain`: beside the Conversation
@@ -190,8 +189,6 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
   const [sheet, setSheet] = useState<SheetSide>(null)
   // The proposal card opened from the context, read again by its id.
   const [cardOpen, setCardOpen] = useState<string | null>(null)
-  // The persona draft opened from the context, by the tool call that produced it.
-  const [draftOpen, setDraftOpen] = useState<string | null>(null)
   const [missionDraftOpen, setMissionDraftOpen] = useState<string | null>(null)
   // A create answered after the owner picked another persona is stale: this chat is gone, and opening its
   // conversation would take the owner back to the persona they left.
@@ -307,11 +304,12 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
     const missing = [
       ...linked.filter((l) => l.kind === "task" && !l.now).map((l) => `task:${l.id}`),
       ...delegations.filter((d) => !work.tasks.some((t) => t.id === d.taskId)).map((d) => `task:${d.taskId}`),
+      ...proposedIn(chat.view).filter((p) => !work.proposals?.some((w) => w.id === p.id)).map((p) => `proposal:${p.id}`),
     ].filter((k) => !asked.current.has(k))
     if (missing.length === 0) return
     for (const k of missing) asked.current.add(k)
     reread()
-  }, [linked, delegations, work, reread])
+  }, [linked, delegations, chat.view, work, reread])
 
   const offered = chat.variantsOf(chat.selection.model)
   const variantLabel = chat.selection.variant ?? (offered.length ? CHAT_WORDS_FR.picker.off : "")
@@ -324,10 +322,8 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
   const openFound = (thread: Thread) => goThread(thread, { docked })
   const threads = <Threads persona={persona} personas={personas} rows={rows} selected={id} listFailed={list.isError} onDelete={setDeleting} go={go} docked={docked}
     search={<ConversationSearch query={query} onQuery={onQuery} selected={id} onOpen={docked ? openFound : undefined} onUnauthorized={onUnauthorized} />} searching={query.trim() !== ""} />
-  // Persona drafts come only from this conversation's successful persona_draft results.
-  const drafts = useMemo(() => draftsIn(chat.view), [chat.view])
   const draftOutcomes = useDraftOutcomes()
-  const openDrafts = id ? drafts.filter((d) => !outcomeOf(draftOutcomes, id, d.call)) : []
+  const proposals = id ? (work?.proposals ?? []).filter((p) => p.conversation === id) : []
   // Settings drafts come only from this conversation's successful settings_draft results.
   const settingsDrafts = useMemo(() => (id ? settingsDraftsIn(chat.view) : []), [chat.view, id])
   const [settingsOpen, setSettingsOpen] = useState<string | null>(null)
@@ -349,11 +345,11 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
   const missionOutcome = (d: ChatMissionDraft) => (id ? missionOutcomeOf(missionOutcomes, id, d.call) : undefined)
   const openMissionDraft = missionDrafts.find((d): d is OfferedDraft => d.call === missionDraftOpen && !d.declined)
   const reminders = useReminders()
-  const waitingCount = waiting.length + openDrafts.length + settingsDrafts.filter((d) => !settingsOutcome(d)).length + mcpDrafts.filter((d) => !mcpOutcome(d)).length + acpDrafts.filter((d) => !acpOutcome(d)).length + missionDrafts.filter((d) => isOpenDraft(d, missionOutcome(d))).length + linked.filter((l) => l.kind === "card" && l.now?.state === "pending").length
+  const waitingCount = waiting.length + proposals.length + settingsDrafts.filter((d) => !settingsOutcome(d)).length + mcpDrafts.filter((d) => !mcpOutcome(d)).length + acpDrafts.filter((d) => !acpOutcome(d)).length + missionDrafts.filter((d) => isOpenDraft(d, missionOutcome(d))).length + linked.filter((l) => l.kind === "card" && l.now?.state === "pending").length
     + fromHere(reminders.notices, persona, id).length
   useEffect(() => { onWaitingChange?.(waitingCount) }, [waitingCount, onWaitingChange])
   useEffect(() => () => onWaitingChange?.(0), [onWaitingChange])
-  const context = <Context acpDrafts={acpDrafts} acpOutcome={acpOutcome} onOpenAcpDraft={(call) => { setSheet(null); setAcpOpen(call) }} mcpDrafts={mcpDrafts} mcpOutcome={mcpOutcome} onOpenMcpDraft={(call) => { setSheet(null); setMcpOpen(call) }} settingsDrafts={settingsDrafts} settingsOutcome={settingsOutcome} onOpenSettingsDraft={(call) => { setSheet(null); setSettingsOpen(call) }} missionDrafts={missionDrafts} missionOutcome={missionOutcome} onOpenMissionDraft={(call) => { setSheet(null); setMissionDraftOpen(call) }} delegations={delegations} tasks={work?.tasks ?? null} drafts={id ? drafts : []} draftOutcome={(d) => (id ? outcomeOf(draftOutcomes, id, d.call) : undefined)} onOpenDraft={(call) => { setSheet(null); setDraftOpen(call) }} persona={persona} conversation={id} model={chat.selection.model ? modelLabel : null} waiting={waiting} linked={linked} tools={tools} onUnauthorized={onUnauthorized} onOpenCard={(card) => { setSheet(null); setCardOpen(card) }} />
+  const context = <Context acpDrafts={acpDrafts} acpOutcome={acpOutcome} onOpenAcpDraft={(call) => { setSheet(null); setAcpOpen(call) }} mcpDrafts={mcpDrafts} mcpOutcome={mcpOutcome} onOpenMcpDraft={(call) => { setSheet(null); setMcpOpen(call) }} settingsDrafts={settingsDrafts} settingsOutcome={settingsOutcome} onOpenSettingsDraft={(call) => { setSheet(null); setSettingsOpen(call) }} missionDrafts={missionDrafts} missionOutcome={missionOutcome} onOpenMissionDraft={(call) => { setSheet(null); setMissionDraftOpen(call) }} delegations={delegations} tasks={work?.tasks ?? null} proposals={proposals} persona={persona} conversation={id} model={chat.selection.model ? modelLabel : null} waiting={waiting} linked={linked} tools={tools} onUnauthorized={onUnauthorized} onOpenCard={(card) => { setSheet(null); setCardOpen(card) }} />
   const about = useAbout()
   const mention = about && about.slot === slot && persona === DEFAULT_PERSONA && id === about.thread ? about : null
   // Gone to another conversation, the line is not kept for a later one.
@@ -467,9 +463,6 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
         </ShadowScope>
       </section>
       {!plain && <aside aria-label="Contexte de la conversation" className="hidden w-64 shrink-0 overflow-auto border-l bg-sidebar/60 @min-[55rem]:block">{context}</aside>}
-      {draftOpen && id && drafts.find((d) => d.call === draftOpen) && (
-        <DraftSheet draft={drafts.find((d) => d.call === draftOpen)!} conversation={id} onClose={() => setDraftOpen(null)} onUnauthorized={onUnauthorized} />
-      )}
       {openSettings && id && (
         <SettingsDraftSheet key={`${id}:${openSettings.call}`} draft={openSettings} conversation={id} onClose={() => setSettingsOpen(null)} onUnauthorized={onUnauthorized} />
       )}
@@ -638,15 +631,13 @@ function fromHere<T extends { created_by: { kind: string; id?: string }; convers
   return conversation ? items.filter((x) => x.created_by.kind === "persona" && x.created_by.id === persona && x.conversation === conversation) : []
 }
 
-function Context({ acpDrafts, acpOutcome, onOpenAcpDraft, mcpDrafts, mcpOutcome, onOpenMcpDraft, settingsDrafts, settingsOutcome, onOpenSettingsDraft, missionDrafts, missionOutcome, onOpenMissionDraft, delegations, tasks, drafts, draftOutcome, onOpenDraft, persona, conversation, model, waiting, linked, tools, onUnauthorized, onOpenCard }: { acpDrafts: AcpDraft[]; acpOutcome: (d: AcpDraft) => DraftOutcome | undefined; onOpenAcpDraft: (call: string) => void; mcpDrafts: McpDraft[]; mcpOutcome: (d: McpDraft) => DraftOutcome | undefined; onOpenMcpDraft: (call: string) => void; settingsDrafts: SettingsDraft[]; settingsOutcome: (d: SettingsDraft) => DraftOutcome | undefined; onOpenSettingsDraft: (call: string) => void; missionDrafts: ChatMissionDraft[]; missionOutcome: (d: ChatMissionDraft) => MissionDraftOutcome | undefined; onOpenMissionDraft: (call: string) => void; delegations: Delegation[]; tasks: EngineTask[] | null; drafts: PersonaDraft[]; draftOutcome: (d: PersonaDraft) => DraftOutcome | undefined; onOpenDraft: (call: string) => void; persona: string; conversation: string | null; model: string | null; waiting: ReturnType<typeof pendingPermissions>; linked: Linked[]; tools: ToolsRead; onUnauthorized: () => void; onOpenCard: (id: string) => void }) {
+function Context({ acpDrafts, acpOutcome, onOpenAcpDraft, mcpDrafts, mcpOutcome, onOpenMcpDraft, settingsDrafts, settingsOutcome, onOpenSettingsDraft, missionDrafts, missionOutcome, onOpenMissionDraft, delegations, tasks, proposals, persona, conversation, model, waiting, linked, tools, onUnauthorized, onOpenCard }: { acpDrafts: AcpDraft[]; acpOutcome: (d: AcpDraft) => DraftOutcome | undefined; onOpenAcpDraft: (call: string) => void; mcpDrafts: McpDraft[]; mcpOutcome: (d: McpDraft) => DraftOutcome | undefined; onOpenMcpDraft: (call: string) => void; settingsDrafts: SettingsDraft[]; settingsOutcome: (d: SettingsDraft) => DraftOutcome | undefined; onOpenSettingsDraft: (call: string) => void; missionDrafts: ChatMissionDraft[]; missionOutcome: (d: ChatMissionDraft) => MissionDraftOutcome | undefined; onOpenMissionDraft: (call: string) => void; delegations: Delegation[]; tasks: EngineTask[] | null; proposals: ProposalItem[]; persona: string; conversation: string | null; model: string | null; waiting: ReturnType<typeof pendingPermissions>; linked: Linked[]; tools: ToolsRead; onUnauthorized: () => void; onOpenCard: (id: string) => void }) {
   // Two chats can each show their context: the headings' ids are this one's.
   const uid = useId()
   const cards = linked.filter((l) => l.kind === "card" && l.now?.state === "pending")
   const reminders = useReminders()
   const notices = fromHere(reminders.notices, persona, conversation)
   const timers = fromHere(reminders.timers, persona, conversation).filter((t) => t.state === "active")
-  const openDrafts = drafts.filter((d) => !draftOutcome(d))
-  const doneDrafts = drafts.filter((d) => draftOutcome(d))
   const openMissions = missionDrafts.filter((d) => isOpenDraft(d, missionOutcome(d)))
   const doneMissions = missionDrafts.filter((d) => !isOpenDraft(d, missionOutcome(d)))
   const openSettings = settingsDrafts.filter((d) => !settingsOutcome(d))
@@ -655,7 +646,7 @@ function Context({ acpDrafts, acpOutcome, onOpenAcpDraft, mcpDrafts, mcpOutcome,
   const doneMcps = mcpDrafts.filter((d) => mcpOutcome(d))
   const openAcps = acpDrafts.filter((d) => !acpOutcome(d))
   const doneAcps = acpDrafts.filter((d) => acpOutcome(d))
-  const count = openAcps.length + openMcps.length + waiting.length + cards.length + notices.length + openDrafts.length + openSettings.length + openMissions.length
+  const count = openAcps.length + openMcps.length + waiting.length + cards.length + notices.length + proposals.length + openSettings.length + openMissions.length
   return (
     <div className="flex flex-col gap-5 p-3.5 text-meta">
       <section aria-labelledby={`${uid}ctx-wait`} className="flex flex-col gap-1.5">
@@ -670,7 +661,13 @@ function Context({ acpDrafts, acpOutcome, onOpenAcpDraft, mcpDrafts, mcpOutcome,
               <div className="text-muted-foreground [overflow-wrap:anywhere]">{p.reason ? permissionReasonFr(p.reason) : "Répondez dans la conversation."}</div></div>
           </div>
         ))}
-        {openDrafts.map((d) => <DraftItem key={d.call} draft={d} outcome={undefined} onOpen={() => onOpenDraft(d.call)} />)}
+        {proposals.map((p) => (
+          <div key={p.id} data-proposal-waiting={p.id} className="flex items-start gap-2 rounded-lg border bg-card p-2.5">
+            <ShieldWarningIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-warn" />
+            <div className="min-w-0"><div className="font-medium [overflow-wrap:anywhere]">{p.summary}</div>
+              <div className="text-muted-foreground">Proposition : répondez dans la conversation ou dans Aujourd’hui.</div></div>
+          </div>
+        ))}
         {openSettings.map((d) => <SettingsDraftItem key={d.call} draft={d} conversation={conversation!} outcome={undefined} onOpen={() => onOpenSettingsDraft(d.call)} />)}
         {openMcps.map((d) => <McpDraftItem key={d.call} draft={d} outcome={undefined} onOpen={() => onOpenMcpDraft(d.call)} />)}
         {openAcps.map((d) => <AcpDraftItem key={d.call} draft={d} outcome={undefined} onOpen={() => onOpenAcpDraft(d.call)} />)}
@@ -740,12 +737,6 @@ function Context({ acpDrafts, acpOutcome, onOpenAcpDraft, mcpDrafts, mcpOutcome,
         <section aria-labelledby={`${uid}ctx-acp-drafts`} className="flex flex-col gap-1.5">
           <h2 id={`${uid}ctx-acp-drafts`} className="m-0 text-[11px] font-medium tracking-wider text-muted-foreground uppercase">Agents extérieurs proposés traités</h2>
           {doneAcps.map((d) => <AcpDraftItem key={d.call} draft={d} outcome={acpOutcome(d)} onOpen={() => onOpenAcpDraft(d.call)} />)}
-        </section>
-      )}
-      {doneDrafts.length > 0 && (
-        <section aria-labelledby={`${uid}ctx-drafts`} className="flex flex-col gap-1.5">
-          <h2 id={`${uid}ctx-drafts`} className="m-0 text-[11px] font-medium tracking-wider text-muted-foreground uppercase">Brouillons de persona traités</h2>
-          {doneDrafts.map((d) => <DraftItem key={d.call} draft={d} outcome={draftOutcome(d)} onOpen={() => onOpenDraft(d.call)} />)}
         </section>
       )}
       {timers.length > 0 && (

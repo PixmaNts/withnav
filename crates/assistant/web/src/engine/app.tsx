@@ -9,7 +9,8 @@ import { getAdmin } from "./admin-api"
 import { FirstRun } from "./admin/first-run"
 import { UpdatePill, useUpdateOffer } from "./admin/updates"
 import { needsFirstRun } from "./admin/shared"
-import { EngineError, listAgentAsks, listPendingCards, listTasks, logout, reasonOf, type AgentQuestion, type EngineCard, type EngineTask } from "./api"
+import { EngineError, listAgentAsks, listPendingCards, listProposals, listTasks, logout, reasonOf, type AgentQuestion, type EngineCard, type EngineTask, type ProposalItem } from "./api"
+import { PROPOSAL_ANSWERED } from "./proposal"
 import { EngineToday, needsYou } from "./today"
 import { useReminders, useRemindersPolling } from "./reminders"
 import { refreshKeptList } from "./kept"
@@ -60,7 +61,7 @@ const SIDE_NAV_PX = 224
 const APPS_PX = 208
 const APPS_FOLDED_PX = 56
 
-export type Data = { tasks: EngineTask[]; cards: EngineCard[]; asks?: AgentQuestion[]; at: Date }
+export type Data = { tasks: EngineTask[]; cards: EngineCard[]; asks?: AgentQuestion[]; proposals?: ProposalItem[]; at: Date }
 type Load = { status: "loading" } | { status: "ready"; data: Data; error: string | null } | { status: "error"; error: string }
 
 const describe = (e: unknown) => reasonOf(e)
@@ -81,15 +82,20 @@ export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
     setBusy(true)
     void refreshKeptList()
     try {
-      // A failed read of the agents' questions keeps those read before, and says so: an empty list would
-      // say that nothing waits.
+      // A failed read of the agents' questions or of the proposals keeps those read before, and says so: an
+      // empty list would say that nothing waits.
       let unread: string | null = null
-      const [tasks, cards, asks] = await Promise.all([listTasks(), listPendingCards(), listAgentAsks().then((read) => read.asks, (e: unknown) => {
+      const kept = (what: string) => (e: unknown) => {
         if (e instanceof EngineError && e.status === 401) throw e
-        unread = `demandes des agents, ${describe(e)}`
+        unread = `${what}, ${describe(e)}`
         return null
-      })])
-      setLoad((l) => ({ status: "ready", data: { tasks, cards, asks: asks ?? (l.status === "ready" ? l.data.asks : []), at: new Date() }, error: unread }))
+      }
+      const [tasks, cards, asks, proposals] = await Promise.all([listTasks(), listPendingCards(),
+        listAgentAsks().then((read) => read.asks, kept("demandes des agents")), listProposals().catch(kept("propositions"))])
+      setLoad((l) => {
+        const before = l.status === "ready" ? l.data : null
+        return { status: "ready", data: { tasks, cards, asks: asks ?? before?.asks ?? [], proposals: proposals ?? before?.proposals ?? [], at: new Date() }, error: unread }
+      })
     } catch (e) {
       if (e instanceof EngineError && e.status === 401) { onSignedOut(); return }
       // Keep what was read before, and say the last read failed.
@@ -100,7 +106,9 @@ export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
   useEffect(() => {
     void refresh()
     const timer = setInterval(() => void refresh(), POLL_MS)
-    return () => clearInterval(timer)
+    const answered = () => void refresh()
+    window.addEventListener(PROPOSAL_ANSWERED, answered)
+    return () => { clearInterval(timer); window.removeEventListener(PROPOSAL_ANSWERED, answered) }
   }, [refresh, screen])
   // Whether this home can hold a first conversation: read once when the page opens. A home that cannot gets the first-run
   // flow instead of an empty Today or Conversation, and keeps it until the owner opens the Coordinator, even after the

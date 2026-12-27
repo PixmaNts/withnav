@@ -28,7 +28,7 @@ import { CREATE, CreatePersona } from "./persona-create"
 import { DeleteSection, PauseSection, PersonaChanges } from "./persona-lifecycle"
 import { OFFER_DECLINED, PersonaOffers, declinedElsewhere, forgetChosen, useChosenRights } from "./persona-offers"
 import { answerPersonaUpdate } from "./conversation-client"
-import { DEFINITION_SAVED } from "./persona-drafts"
+import { DEFINITION_SAVED } from "./proposal"
 import { WorkflowTools } from "./persona-workflow-tools"
 import {
   changed, draftOf, editOf, fieldsFr, groupState, limitError, readLimitInput, serverState, serverToolEnabled, serverTools, toggleGroup, toggleServer, toggleServerTool, toggleTool, wholeAllowed,
@@ -811,7 +811,7 @@ function GroupCard({ persona, group, value, invalid, onChange, readOnly, skill, 
       {group.id === "introspection" && (
         <p className="m-0 px-3 pb-2.5 text-meta text-muted-foreground">
           {total > 0
-            ? "N’enregistre rien : lit la description, l’accès, les droits en vigueur et le modèle de chaque persona, les modèles du catalogue, et pour chaque serveur MCP ce qui est accordé à côté de ce que le service peut vraiment appeler (un outil accordé peut être injoignable). Avec persona_draft, rédige un brouillon de création ou de modification de persona, que vous relisez dans sa conversation et que vous seul enregistrez. Ni chemin, ni adresse, ni autre conversation ; aucun outil MCP n’est appelé."
+            ? "N’enregistre rien : lit la description, l’accès, les droits en vigueur et le modèle de chaque persona, les modèles du catalogue, et pour chaque serveur MCP ce qui est accordé à côté de ce que le service peut vraiment appeler (un outil accordé peut être injoignable). Avec persona_propose, propose de créer ou de modifier un persona ; vous seul acceptez, dans sa conversation ou dans Aujourd’hui. Ni chemin, ni adresse, ni autre conversation ; aucun outil MCP n’est appelé."
             : "Réservé au Coordinateur : ces lectures de la configuration de Bosco ne s’accordent qu’à lui."}
         </p>
       )}

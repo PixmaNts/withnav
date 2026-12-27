@@ -66,6 +66,7 @@ pub(crate) mod persona_update;
 pub mod personas;
 pub(crate) mod private_file;
 pub mod profile;
+pub(crate) mod proposals;
 pub mod public_access;
 pub mod restart;
 pub mod restore;

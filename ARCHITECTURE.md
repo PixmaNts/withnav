@@ -1100,6 +1100,14 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   one component, `crates/assistant/web/src/display/display.tsx`, wherever it stands. A new field goes
   in all of them. `values.json` holds the figures and dates both sides must write alike. Data of a run is never read as a display: it stays inside the page's `Observed` mark, drawn with `literal`, and Telegram's quotation (`literal_text`).
 
+- Something Bosco prepares that does not exist until the owner accepts it is a proposal:
+  `assistant-engine` keeps it (`store/proposals.rs`, `engine/proposals.rs`: one open per kind and
+  target), `crates/assistant/src/proposals.rs` shows and answers it, on the version shown, and a
+  module of `proposals/` says for its kind what is shown, why it can no longer be accepted and how
+  it is applied (`persona.rs`). The routes are `web/proposals.rs`; the page draws every kind with
+  `web/src/engine/proposal.tsx`, under the call that prepared it (`metadata.proposal`) and in
+  Aujourd'hui.
+
 - A drawn answer: `crates/assistant/src/displays/tool.rs` holds the persona's two tools,
   `displays/mod.rs` reads a turn back from its conversation's events and says how it can be kept,
   `displays/reads.rs` is the one place that decides which answers may fill a figure and what may be

@@ -230,16 +230,18 @@ async fn the_guide_example_with_memory_is_drafted_as_written() {
     host.save("coordinator", &coordinator).await;
     let id = host.create("coordinator").await;
     let answer = tool_json(
-        host.turn_all("coordinator", &id, &format!("call persona_draft {example}"))
-            .await
-            .last()
-            .unwrap(),
+        host.turn_all(
+            "coordinator",
+            &id,
+            &format!("call persona_propose {example}"),
+        )
+        .await
+        .last()
+        .unwrap(),
     );
-    assert_eq!(
-        answer["draft"]["save"]["body"]["mcp"][0]["tools"],
-        json!(["memory_search"]),
-        "{answer}"
-    );
+    let lines = answer["proposed"]["lines"].as_array().unwrap();
+    let granted = json!({"label": "MCP memory", "value": "memory_search"});
+    assert!(lines.contains(&granted), "{answer}");
 }
 
 // Given today's role and a shipped tool taken away, in a home that never recorded it

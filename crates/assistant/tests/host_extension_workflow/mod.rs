@@ -418,7 +418,7 @@ async fn a_step_that_does_not_fit_is_refused_with_what_to_do() {
         ),
         (
             workflow("w", "'a'").replace("\"persona\":\"budget\"", "\"persona\":\"veilleur\""),
-            "persona_draft",
+            "persona_propose",
         ),
     ] {
         let said = s.propose(&definition).await;

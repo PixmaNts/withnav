@@ -91,6 +91,18 @@ stateDiagram-v2
 A card takes one answer, only with the `binding` the surface showed (`Changed` otherwise), from
 `telegram` or `web`. An approval is applied at most once.
 
+## Proposal — `store/proposals.rs`, `assistant/src/proposals.rs`
+
+```mermaid
+stateDiagram-v2
+    [*] --> open
+    open --> accepted : the owner accepts and it is applied
+    open --> refused : the owner refuses
+    open --> replaced : a newer proposal for the same thing
+```
+
+An answer names the version shown (`409 proposal_changed` otherwise), and is applied once.
+
 ## nav session and turn — `withnav-harness`
 
 A live session is `Active`, then `Stopping` while it is torn down (`session/service.rs`); new

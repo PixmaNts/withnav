@@ -4,7 +4,7 @@ import { ArrowRightIcon, CheckCircleIcon, CheckIcon } from "@phosphor-icons/reac
 import { cn } from "cn"
 import { Button } from "@/components/ui/button"
 import { H2, Observed, Pill, plural } from "../ui"
-import { EngineError, finishTask, finishable, listOutages, reasonOf, type AgentQuestion, type CardChoice, type EngineCard, type EngineOutages, type EngineTask } from "./api"
+import { EngineError, finishTask, finishable, listOutages, reasonOf, type AgentQuestion, type CardChoice, type EngineCard, type EngineOutages, type EngineTask, type ProposalItem } from "./api"
 import { CardView, OutcomeLine, answerAndDescribe, type Outcome } from "./cards"
 import type { Data } from "./app"
 import { KIND_FR, PartyMark, StateBadge, dateFr, dueSoon, nextMove, ownerTodo, partyFr, partyInline, taskHref } from "./task-words"
@@ -15,16 +15,17 @@ import { TodayViews } from "../extensions/view"
 import { useReminders } from "./reminders"
 import { KeptToday } from "./kept-views"
 import { PersonaOffers } from "./persona-offers"
+import { Proposal } from "./proposal"
 import { NoticeCard } from "./reminder-views"
 
 const describe = (e: unknown) => reasonOf(e)
 
 /**
- * What needs the owner: the cards and agents' questions waiting on an answer, and the owner's own ordinary tasks to do. The navigation's badge
+ * What needs the owner: the proposals, cards and agents' questions waiting on an answer, and the owner's own ordinary tasks to do. The navigation's badge
  * and Aujourd'hui's title count exactly these; blocked, failed, waiting and the team's work are shown apart.
  */
-export function needsYou(data: { tasks: EngineTask[]; cards: EngineCard[]; asks?: AgentQuestion[] }) {
-  return [...data.cards.filter((c) => c.state === "pending"), ...(data.asks ?? []), ...data.tasks.filter(ownerTodo)]
+export function needsYou(data: { tasks: EngineTask[]; cards: EngineCard[]; asks?: AgentQuestion[]; proposals?: ProposalItem[] }) {
+  return [...(data.proposals ?? []), ...data.cards.filter((c) => c.state === "pending"), ...(data.asks ?? []), ...data.tasks.filter(ownerTodo)]
 }
 
 type Notice = Outcome | null
@@ -79,7 +80,8 @@ export function EngineToday({ data, reread, onSignedOut }: { data: Data; reread:
   // Unread reminders are each one thing to read; timers still to come are not counted, they are listed in Travail.
   const { notices, error: remindersError } = useReminders()
   const asks = data.asks ?? []
-  const count = cards.length + asks.length + mine.length + notices.length
+  const proposals = data.proposals ?? []
+  const count = proposals.length + cards.length + asks.length + mine.length + notices.length
   // An extension's card may well ask for something: « Rien ne vous attend » stood above a list of cars to see (2026-12-23).
   const kept = (useExtensions() ?? []).some((e) => e.state === "suspended" || e.views.some((v) => v.place === "today"))
   const { outages, error: outagesError } = useOutages(data.at, onSignedOut)
@@ -127,6 +129,7 @@ export function EngineToday({ data, reread, onSignedOut }: { data: Data; reread:
         <section aria-labelledby="e-cards" className="contents">
           <h2 id="e-cards" className="sr-only">Pour vous</h2>
           {notices.map((n) => <Tile key={n.id}><NoticeCard notice={n} /></Tile>)}
+          {proposals.map((p) => <Tile key={p.id}><Proposal id={p.id} away onAnswered={setNotice} /></Tile>)}
           {cards.map((c) => <Tile key={c.id}><CardView card={c} onAnswer={answer} /></Tile>)}
           {asks.map((a) => <Tile key={a.id}><p data-section="today-ask" className="m-0 flex flex-col gap-1 rounded-xl border border-warn bg-card p-4 [overflow-wrap:anywhere]">
             <span className="font-medium">{a.agent} attend votre accord</span>

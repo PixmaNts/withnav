@@ -3,7 +3,7 @@ import { Button } from "@/components/ui/button"
 import { Callout } from "../ui"
 import { HttpError } from "@withnav/chat"
 import { answerPersonaUpdate, personaUpdates, type PersonaUpdate } from "./conversation-client"
-import { DEFINITION_SAVED } from "./persona-drafts"
+import { DEFINITION_SAVED } from "./proposal"
 import { nameOf } from "./persona-names"
 
 /**

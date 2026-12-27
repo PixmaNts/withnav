@@ -89,7 +89,7 @@ pub(crate) fn words(tool: &str) -> Option<&'static str> {
         "personas_list" => "voir vos personas",
         "models_list" => "voir les modèles disponibles",
         "mcp_servers" => "voir les serveurs MCP connectés",
-        "persona_draft" => "préparer un persona",
+        "persona_propose" => "proposer un persona",
         "extension_sources" => "voir ce qu’une extension peut lire",
         "extension_look" => "consulter une source avant de répondre",
         "extension_read" => "lire une extension",

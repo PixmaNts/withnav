@@ -681,6 +681,43 @@ export async function answerAgentAsk(ask: AgentQuestion, allow: boolean): Promis
   throw error
 }
 
+/** What Bosco prepared and the owner settles. */
+export type ProposalItem = {
+  id: string; kind: "persona"; target: string | null; state: "open" | "accepted" | "refused" | "replaced"
+  summary: string; persona: string | null; conversation: string | null
+}
+/** One as it is now. `shown` names this version: an answer is given on it. */
+export type ProposalView = ProposalItem & {
+  lines: { label: string; value: string }[]; text: { title: string; markdown: string } | null
+  accept: string; link: string; blocked: string | null; shown: string
+}
+
+/** The proposals waiting for the owner, oldest first. */
+export async function listProposals(): Promise<ProposalItem[]> {
+  const body = await getOne("/api/v1/proposals")
+  if (!body || !Array.isArray(body.proposals)) throw new EngineError(200, "réponse illisible")
+  return body.proposals as ProposalItem[]
+}
+
+export async function getProposal(id: string): Promise<ProposalView | null> {
+  return (await getOne(`/api/v1/proposals/${encodeURIComponent(id)}`)) as ProposalView | null
+}
+
+/** Accepts or refuses the version `shown`. A refused answer carries the server's reason in `told`. */
+export async function answerProposal(id: string, shown: string, accept: boolean): Promise<void> {
+  let response: Response
+  try {
+    response = await fetch(`/api/v1/proposals/${encodeURIComponent(id)}/answer`, { method: "POST", credentials: "same-origin",
+      headers: { "content-type": "application/json", "x-assistant-request": "1" }, body: JSON.stringify({ shown, accept }) })
+  } catch { throw new EngineError(null, null) }
+  if (response.ok) return
+  const body: unknown = await response.json().catch(() => null)
+  const first: unknown = isObject(body) && Array.isArray(body.errors) ? body.errors[0] : undefined
+  const error = new EngineError(response.status, isObject(body) && typeof body.code === "string" ? body.code : null)
+  if (isObject(first)) error.told = str(first.message)
+  throw error
+}
+
 /**
  * The clock instant of a definition subscribed to `clock.once@1`, as written: undefined when it has no such
  * subscription, null when it has one without a readable instant.

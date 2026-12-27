@@ -485,7 +485,7 @@ describe("Personas", () => {
     await open("personas/coordinator")
     const intro = await screen.findByRole("group", { name: "Introspection" })
     expect(within(intro).getByText("Lire qui peut faire quoi, avec quel modèle, et rédiger des brouillons de persona")).toBeTruthy()
-    expect(within(intro).getByText(/^N’enregistre rien : .*ce que le service peut vraiment appeler.*rédige un brouillon .*que vous seul enregistrez/)).toBeTruthy()
+    expect(within(intro).getByText(/^N’enregistre rien : .*ce que le service peut vraiment appeler.*propose de créer ou de modifier un persona .*vous seul acceptez/)).toBeTruthy()
     expect(within(intro).queryByText(/lecture seule/i)).toBeNull()
     fireEvent.click(box(intro, "models_list"))
     expect(within(intro).getByText("Sélection · 1 sur 3")).toBeTruthy()

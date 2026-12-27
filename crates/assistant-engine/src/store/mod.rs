@@ -79,6 +79,7 @@ pub(crate) mod missions;
 pub(crate) mod notes;
 pub(crate) mod owner_done;
 pub(crate) mod persona;
+pub(crate) mod proposals;
 pub(crate) mod restored;
 pub(crate) mod retention;
 pub(crate) mod retire;
@@ -95,7 +96,7 @@ pub(crate) mod workflow_views;
 
 /// The number of `schema.sql`: change it with every change of that file. A database of another
 /// number is refused, never converted.
-pub const SCHEMA_VERSION: i64 = 41;
+pub const SCHEMA_VERSION: i64 = 42;
 const SCHEMA: &str = include_str!("schema.sql");
 
 const QUEUE_CAPACITY: usize = 64;

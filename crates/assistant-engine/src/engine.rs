@@ -45,6 +45,7 @@ mod hand_start;
 mod missions;
 mod owner_done_wake;
 mod persona;
+mod proposals;
 pub(crate) mod reading;
 mod restored;
 mod retention;
@@ -59,6 +60,7 @@ mod timers;
 mod webhook;
 mod workflows;
 
+pub use crate::store::proposals::{NewProposal, StoredProposal};
 pub use admin::{AdminKeyOutcome, AdminWrite, CatalogueConsent, ReplacementWrite};
 pub use calls::{WorkflowCall, WorkflowCallState};
 pub use cancel::RunCancelOutcome;

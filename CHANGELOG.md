@@ -8,6 +8,9 @@ requests land in `develop`.
 
 ### After updating
 
+- Bosco: a workflow or a source to accept is a proposal, under the message that prepared it, in
+  Aujourd'hui and under the versions of a workflow. It does not expire: one that can no longer be
+  accepted says why. Those waiting as cards before the update are lost with the older data.
 - Bosco: the Coordinator is now shipped with `ask` and `scheduled_task_propose`. A definition you
   changed gets them when you accept what the update proposes in Personas.
 - Bosco: the tools `persona_draft`, `mission_draft`, `settings_draft`, `acp_agent_draft` and

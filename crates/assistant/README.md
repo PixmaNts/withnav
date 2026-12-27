@@ -283,7 +283,7 @@ Each persona's tools are granted by its definition (see Personas). The built-in 
 every one of them holds the file tools (`read`, `grep`, `glob`, `write`, `edit`). The Coordinator may
 also use `skill`, read the engine (`tasks_read`, `workflows_read`, `runs_read`, `cards_read`), create a
 task (`task_create`, recorded as created by the Coordinator), propose a new workflow or a new version of
-an existing one (`workflow_propose`, which only stores a version and a card the owner answers in
+an existing one (`workflow_propose`, which only stores a version and a proposal the owner answers in
 Aujourd'hui; `workflows_read {id}` includes the active `definition` to modify), test that proposal
 (`workflow_test`) and propose an HTTP source (`source_propose`), all four in the owner's conversations
 only, and write extensions there too (the eight `extension_*` tools, see Extensions); the Shopper may call `searxng_web_search` of the `searxng` MCP server, and no other tool of it;
@@ -298,7 +298,7 @@ Every home has the approved event kind `owner.note@1`, installed with the owner
 source at the first proposal or note: a closed payload the server builds, `{"reference"` (1 to
 80 characters), `"text"` (one line, 1 to 200), optional `"items"` (0 to 20 strings, each 1 to 200 characters)`}`, its tasks labelled « note du propriétaire ». A
 workflow subscribed to it is proposed and activated like any other (`workflow_propose`, the
-owner's approval of its card). It runs only when the Coordinator calls `workflow_run_note
+owner's acceptance of its proposal). It runs only when the Coordinator calls `workflow_run_note
 {workflow, reference, text, items?}` (the `workflow_notes` group, the Coordinator's alone, by name, none
 by default; only in the owner's own conversations, through the permission flow, a card for it
 allowing that one call): the note becomes one `owner.note@1` event with id
@@ -313,7 +313,7 @@ first time), the same reference with different text or items is `note_conflict`,
 note are outside text.
 
 For a single scheduled run, ask the Coordinator to propose a new workflow with a
-`clock.once@1` subscription. Check the time and UTC offset before activating the card.
+`clock.once@1` subscription. Check the time and UTC offset before accepting the proposal.
 The deadline must still be in the future at approval and at most 366 days away. There is no
 recurrence or separate schedule cancellation. If the service is down at that instant, it
 catches up once on return. A paused persona or disabled workflow postpones the start until
@@ -324,7 +324,7 @@ For a recurring run, the Coordinator proposes a `clock.cron@1` subscription:
 `expression` has five fields (minute, hour, day of month, month, day of week; `*`, lists, ranges
 and steps; a day of month and a day of week both restricted match either, as in cron). There is no seconds
 field: six fields, an out-of-range value, names or macros, or an expression that never occurs
-is refused with a diagnostic before any card, so no schedule is faster than one minute. `timezone` names a case-sensitive IANA zone from the bundled database, or `UTC`. The host's zoneinfo does not change schedule behavior.
+is refused with a diagnostic before any proposal, so no schedule is faster than one minute. `timezone` names a case-sensitive IANA zone from the bundled database, or `UTC`. The host's zoneinfo does not change schedule behavior.
 `catch_up` is `once` (default: one run for the latest occurrence missed while the service was
 down), `all` (every missed occurrence, at most 24) or `skip` (nothing missed runs). Past 24
 missed occurrences `all` runs once for the latest and the service logs a warning. An occurrence
@@ -361,7 +361,7 @@ A workflow may also carry an optional `callable` contract: `description`, a type
 serves that may execute it) and a separate `pin` subset of `allow`. Approval derives one
 `execute:<persona>` right per allowed persona into that version's grants; authorization lives in
 `grant_right`, the linked `persona` is never an execute right, and pinning neither grants nor
-revokes one. A callable workflow may have no subscription. The card shows the surface, allowed
+revokes one. A callable workflow may have no subscription. The proposal shows the surface, allowed
 and pinned personas and their changes against the active version, and
 `GET /api/v1/workflows/{id}/definition` returns the contract as stored. An owner revocation
 persists across later versions and rollbacks.
@@ -408,7 +408,7 @@ See the [task-step example](assets/skills/workflow-tasks/SKILL.md#close-the-task
 and the [wait example](assets/skills/workflow-tasks/SKILL.md#open-a-wait-in-one-run-close-it-in-another).
 
 An MCP `tool` step calls an exact server and tool through the workflow persona's running service,
-without a model turn. The activation card lists the requested calls. At execution, the workflow
+without a model turn. The proposal lists the requested calls. At execution, the workflow
 version must hold that right, the persona must still have the tool and a written permission rule
 must allow the call. A rule that asks for confirmation cannot authorize an unattended call.
 Only the declared fields of the structured response are kept and available to later steps: a
@@ -429,7 +429,7 @@ ask the owner is refused, so `fetch` needs a written allow rule for every addres
 redirects included. A server of your network or of this machine is reached only by a rule naming
 that exact host (`http://192.168.1.10:8123/*`): a broad rule never opens it, since the address may
 come from outside data. The run page gives the rule a refused address needs. The same holds for the `fetch`
-of an `agent` step. The card lists the exact tool
+of an `agent` step. The proposal lists the exact tool
 (`native:read`). The answer is kept as text of a declared size, a longer one being refused or cut as
 the definition says; an MCP tool's text can be kept the same way. `fetch` gives an HTML page as
 Markdown, or as plain text after a note when it cannot be converted. See the
@@ -458,7 +458,7 @@ step's argument expressions, and limits of turns (1 to 20), output tokens and ti
 persona's role and model, but no remembered facts, skills or existing conversation, and no new chat
 appears in the persona's history. It has no tool unless the step lists them, 16 at most: `read`, `grep`,
 `glob`, `fetch`, `write`, `edit`, `bash`, or `workflow:<id>` for a workflow its persona may call. **The
-approved version is the permission**: the card names each tool and says which can act outside, and nobody
+approved version is the permission**: the proposal names each tool and says which can act outside, and nobody
 is asked during the run. Each call still goes through the permission decision: a written `ask` or `deny`
 rule and the fixed floor (a command that names a credential, for one) refuse it, and the model reads why.
 File tools stay in the persona's folder, `fetch` needs a written rule for an address that is not public,
@@ -744,7 +744,7 @@ counted by when their event was received. Once the cap is reached, until midnigh
 one-off instant is skipped (not run later), a note or a call is refused (`runs_per_day_reached`), a task
 closure is missed by that workflow, an HTTP source's event is missed by that workflow alone (the source's
 other workflows run, and it is not replayed), a webhook is refused as when the workflow cannot take it (a
-duplicate is still acknowledged). The approval card states the cap.
+duplicate is still acknowledged). The proposal states the cap.
 
 ## Pausing a workflow
 
@@ -861,9 +861,9 @@ another persona that uses an extension, sending to an address (`act`), reading a
 ## Sources: a public feed read on a schedule
 
 A **source** is a built-in HTTP input with an owner-approved N1 data transform. The Coordinator
-proposes one with `source_propose` (owner conversation only); the owner approves it on a card that
+proposes one with `source_propose` (owner conversation only); the owner accepts a proposal that
 shows its exact network access (« Accès réseau : <URL> (lecture seule, GET) »), its schedule, its
-program in full and the event it emits; approval installs the event kind `source.<id>@1`, which
+program in full and the event it emits; accepting it installs the event kind `source.<id>@1`, which
 workflows subscribe to like any event. On each occurrence of its schedule (each occurrence once,
 missed ones collapsed into one), the host performs one `GET` of the approved `https` URL: the host
 is resolved once and only public addresses are used (loopback, private, link-local, CGNAT,
@@ -905,14 +905,14 @@ token. The target must be an id no workflow has yet: an existing workflow is nev
 could never be approved again. The command holds the engine's writer lock, so it is refused while
 `serve` holds the home.
 
-Nothing is admitted until the owner approves, by card, a new workflow whose only subscription
+Nothing is admitted until the owner accepts a new workflow whose only subscription
 names that source at that generation:
 
 ```json
 "subscribe": [{"event": "webhook.wake@1", "source": "webhook", "generation": 1}]
 ```
 
-The card says the workflow may start many times and that the signal carries no data. Each admitted
+The proposal says the workflow may start many times and that the signal carries no data. Each admitted
 event starts one run of it; the same event again is the same admission and starts nothing, and
 other content under an id already admitted is a conflict, recorded. The event holds an id, the time
 the sender says it happened and an empty payload, so a definition has no `event.payload`: a
@@ -1091,11 +1091,11 @@ that file, for that persona in that root only, and nothing wider): it offers no 
 server refuses Always (which would store a rule) as well as the folder and session-configuration
 answers (one approval in the harness, but named for a wider scope), so every later write the
 flow does not allow asks again.
-Allowing a workflow proposal never activates it: only the owner's Activer on its card in
-Aujourd'hui does (`POST /api/v1/cards/{id}/answer`). From then on its triggers start it.
+Allowing a workflow proposal never activates it: only the owner's Activer on its proposal in
+Aujourd'hui does (`POST /api/v1/proposals/{id}/answer`). From then on its triggers start it.
 
-A pending workflow modification card also offers **Prévisualiser sur les derniers événements**
-(`POST /api/v1/cards/{id}/preview`). The proposed version is replayed offline over the most recent
+A waiting modification of a workflow also offers **Prévisualiser sur les derniers événements**
+(`POST /api/v1/proposals/{id}/preview`). The proposed version is replayed offline over the most recent
 retained events that reached the workflow, in a private in-memory copy taken from one snapshot of
 current tasks and seen keys, so the panel « Simulé sur l'état du <date> » lists each event in order
 with what it would write, create or check. Nothing is activated, stored or sent: a step that would
@@ -1103,7 +1103,7 @@ call a tool, a model, a persona or a transform stops the preview before it (« n
 `ask` step says it would ask, and each event's own time is the replay clock. When the candidate
 starts on a clock or changes the trigger, the panel says it replays past events to test the
 actions, not the new schedule or trigger. Only one preview runs at a time on a host; the preview
-never replaces or blocks the card's approval. See [`API.md`](API.md) for the body and the refusal
+never replaces or blocks accepting the proposal. See [`API.md`](API.md) for the body and the refusal
 codes.
 
 What is per persona and what is not: the harness gives one service one composition (contract,
@@ -1320,9 +1320,9 @@ workflow. **Retirer** asks for a confirmation that says what will stop working, 
 next call, without a restart. A call already sent is not undone.
 
 A workflow's right withdrawn here comes back only by your own decision: when a new version or a
-rollback of that workflow needs it, its card names the right and the date you withdrew it, and
-approving the card gives it back to that version. Runs still pinned to an older version stay
-refused. A right withdrawn after you read a card makes that approval refused: read it again. The
+rollback of that workflow needs it, its proposal names the right and the date you withdrew it, and
+accepting it gives it back to that version. Runs still pinned to an older version stay
+refused. A right withdrawn after you read a proposal makes that acceptance refused: read it again. The
 screen itself never adds or widens a right; deny and ask rules are therefore not listed. A persona's own tools are edited on its page.
 
 ## Telegram
@@ -1380,7 +1380,7 @@ through a bot). Anything else (another user, another chat, a topic the file does
 ignored without an answer. Text only.
 
 A question of a workflow (an `ask` step) is sent to Telegram only when its definition says
-`"ask_on_telegram": true`, which the approval card shows; without it the question waits on
+`"ask_on_telegram": true`, which the proposal shows; without it the question waits on
 Aujourd'hui. It goes to the private chat, or to General without one, with one button per option and
 « Refuser ». It is answered once, on Telegram or on the page, and only the owner's
 press counts. What the step asks about is drawn as a quotation, as text, named facts or a table, never as
@@ -1424,7 +1424,7 @@ Besides its answers, Bosco writes to the private chat only what the owner asked 
 alone and at once: a question waiting for him, the message of an extension he allowed to write,
 and the result of a task whose creation asked for it (the Coordinator's `task_create` with
 `send_result`, set only on the owner's own words, or a workflow's `task.create` with
-`"send_result": "telegram"`, shown on the approval card). A result is `<persona> — <title>`, the
+`"send_result": "telegram"`, shown on the proposal). A result is `<persona> — <title>`, the
 answer (control characters removed except line breaks, clipped to 1 500 characters, then « …
 (suite dans l'application) »), and the task's link or « voir la fiche dans l'application (<task
 id>) »; a task that ends without an answer sends `<persona> finished: <title> (<state>)` with the

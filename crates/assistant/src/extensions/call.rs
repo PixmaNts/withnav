@@ -184,8 +184,7 @@ pub(super) struct Done {
     pub trace: Vec<String>,
     /// Requests refused for the reach, even those the program caught: the manifest is wrong.
     pub refused: Vec<String>,
-    /// The sites and tools a trial could not reach because it holds the owner's data and he has
-    /// not approved them yet.
+    /// What a trial could not reach before the owner gave his approval.
     pub withheld: Vec<String>,
     /// The sites and tools that did not answer, by name, even those the program caught.
     pub silent: Vec<String>,

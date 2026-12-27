@@ -487,7 +487,7 @@ fn restore_copies_the_home_with_private_modes_and_prints_the_next_steps() {
     let version: i64 = engine
         .pragma_query_value(None, "user_version", |row| row.get(0))
         .unwrap();
-    assert_eq!(version, 23);
+    assert_eq!(version, assistant_engine::SCHEMA_VERSION);
 
     #[cfg(unix)]
     {

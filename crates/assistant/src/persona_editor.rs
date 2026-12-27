@@ -65,8 +65,8 @@ turn, which may incur charges.";
 const WORKFLOW_NOTES_NOTE: &str = "workflow_run_note runs one approved, enabled workflow \
 subscribed to owner.note@1 on one note the owner asks the Coordinator to send it, in the owner's \
 conversations only; a question for it allows that one call. It never activates a workflow.";
-const MISSIONS_NOTE: &str = "scheduled_task_propose proposes a scheduled task (a persona, a \
-goal, once or repeated); it schedules nothing. missions_read lists those scheduled and their last \
+const SCHEDULED_TASKS_NOTE: &str = "scheduled_task_propose proposes a scheduled task (a persona, a \
+goal, once or repeated); it schedules nothing. scheduled_tasks_read lists those scheduled and their last \
 task. Only the owner's acceptance schedules one, and each firing then runs a model turn.";
 const DELEGATION_NOTE: &str = "persona_delegate hands one goal to another persona from the \
 owner's conversations with the Coordinator: that persona's turn runs now, as itself (its model, \
@@ -1423,7 +1423,7 @@ fn group_views(persona: &Persona, definition: &Definition) -> Vec<GroupView> {
                     "web" => Some(WEB_NOTE),
                     "shell" => Some(SHELL_NOTE),
                     "delegation" => Some(DELEGATION_NOTE),
-                    "missions" => Some(MISSIONS_NOTE),
+                    "scheduled_tasks" => Some(SCHEDULED_TASKS_NOTE),
                     "workflow_notes" => Some(WORKFLOW_NOTES_NOTE),
                     _ => None,
                 },

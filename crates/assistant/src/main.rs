@@ -444,7 +444,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             );
             println!(
                 "  this home holds {} unfinished workflow run(s): the first start stops them and \
-                 sends nothing again, skips the schedules and missions that came due since the \
+                 sends nothing again, skips the schedules and scheduled_tasks that came due since the \
                  backup, blocks the tasks a persona would start by itself, and lists all of it in \
                  one incident",
                 report.unfinished_runs

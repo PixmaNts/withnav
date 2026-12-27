@@ -1,5 +1,5 @@
 //! The displays the owner keeps from a conversation. The engine stores them, dates them and wakes
-//! the ones he wants asked again, through a mission of its own ([`super::missions`]); reading
+//! the ones he wants asked again, through a scheduled task of its own ([`super::scheduled tasks`]); reading
 //! again and asking the model are the host's.
 
 use crate::ids::fresh_id;
@@ -9,10 +9,10 @@ use assistant_core::time::instant;
 use serde_json::Value;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 
-use super::missions::{MAX_ACTIVE_MISSIONS, millis};
+use super::scheduled_tasks::{MAX_ACTIVE_SCHEDULED_TASKS, millis};
 use super::{Engine, EngineError};
 use crate::store::displays::{Full, NewKeptRow};
-use crate::store::missions::{DisplayClock, NewMissionRow, next_occurrence};
+use crate::store::scheduled_tasks::{DisplayClock, NewScheduledTaskRow, next_occurrence};
 
 /// The most displays kept at once.
 pub const MAX_KEPT: i64 = 60;
@@ -46,7 +46,7 @@ pub struct KeepDisplay {
     pub answer: Answer,
     pub recipe: Option<Value>,
     pub source: AnswerRef,
-    /// The question asked again; the mission's goal.
+    /// The question asked again; the scheduled task's goal.
     pub question: String,
     pub rhythm: Option<Rhythm>,
 }
@@ -104,7 +104,7 @@ impl Engine {
     ///
     /// # Errors
     /// [`EngineError::Invalid`] with one diagnostic per refused field, or when too many displays
-    /// or missions exist already; nothing written.
+    /// or scheduled tasks exist already; nothing written.
     pub async fn keep_display(&self, keep: KeepDisplay) -> Result<KeptDisplay, EngineError> {
         let now = millis(self.clock.now());
         let mut errors = Vec::new();
@@ -135,7 +135,7 @@ impl Engine {
                 ),
             ));
         }
-        let mission = match &keep.rhythm {
+        let scheduled_task = match &keep.rhythm {
             Some(_) if keep.mode != "asked" => {
                 errors.push(invalid("rhythm", "only a question asked again has one"));
                 None
@@ -148,8 +148,8 @@ impl Engine {
                 if clock.is_none() {
                     errors.push(invalid("rhythm", "no such hour or day"));
                 }
-                clock.map(|(first_due, cron, every)| NewMissionRow {
-                    id: fresh_id("mission", self.clock.now()),
+                clock.map(|(first_due, cron, every)| NewScheduledTaskRow {
+                    id: fresh_id("scheduled_task", self.clock.now()),
                     persona: keep.source.persona.clone(),
                     title: name.clone(),
                     goal: question,
@@ -181,18 +181,18 @@ impl Engine {
         };
         let kept = self
             .store
-            .keep_display(row, mission, MAX_KEPT, MAX_ACTIVE_MISSIONS)
+            .keep_display(row, scheduled_task, MAX_KEPT, MAX_ACTIVE_SCHEDULED_TASKS)
             .await?;
-        self.missions.notify_one();
+        self.scheduled_tasks.notify_one();
         kept.map_err(|full| {
             EngineError::Invalid(vec![match full {
                 Full::Displays => invalid(
                     "",
                     format!("{MAX_KEPT} displays are already kept: remove one first"),
                 ),
-                Full::Missions => invalid(
+                Full::ScheduledTasks => invalid(
                     "rhythm",
-                    format!("{MAX_ACTIVE_MISSIONS} missions are already active: stop one first"),
+                    format!("{MAX_ACTIVE_SCHEDULED_TASKS} scheduled_tasks are already active: stop one first"),
                 ),
             }])
         })
@@ -237,7 +237,7 @@ impl Engine {
     /// Removes a kept display and stops asking it again. The conversation keeps its answer.
     pub async fn remove_kept_display(&self, id: &str) -> Result<bool, EngineError> {
         let removed = self.store.remove_kept_display(id.to_owned()).await?;
-        self.missions.notify_one();
+        self.scheduled_tasks.notify_one();
         Ok(removed)
     }
 

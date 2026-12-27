@@ -88,7 +88,7 @@ pub const OWN_READS: [&str; 6] = [
     "runs_read",
     "questions_read",
     "reminders_read",
-    "missions_read",
+    "scheduled_tasks_read",
 ];
 
 /// The fields of those reads under which the names are no longer Bosco's: what a task, a step or
@@ -188,7 +188,7 @@ pub(super) fn field_name(field: &str) -> Option<&'static str> {
         "last_run_state" => "état de la dernière exécution",
         "last_task" => "dernière tâche",
         "mismatches" => "écarts",
-        "missions" => "missions",
+        "scheduled_tasks" => "scheduled_tasks",
         "mode" => "mode",
         "more" => "suite",
         "name" => "nom",
@@ -294,7 +294,7 @@ pub fn tool_name(tool: &str) -> String {
         "runs_read" => "les passages de vos workflows",
         "questions_read" => "vos questions et propositions",
         "reminders_read" => "vos rappels",
-        "missions_read" => "vos missions",
+        "scheduled_tasks_read" => "vos missions",
         "read" | "grep" | "glob" => "vos fichiers",
         "fetch" => "le web",
         _ => {

@@ -3,7 +3,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::*;
 use crate::test_support::clock::ControlledClock;
-use crate::{AutoTaskLimits, NewMission, NewTask, StopMission, TaskEdit};
+use crate::{AutoTaskLimits, NewScheduledTask, NewTask, StopScheduledTask, TaskEdit};
 
 const LEASE: Duration = Duration::from_secs(660);
 
@@ -41,13 +41,17 @@ async fn task(engine: &Engine, title: &str, assignee: &str) -> String {
         .id
 }
 
-fn mission(persona: &str, in_minutes: Option<u64>, every_minutes: Option<u64>) -> NewMission {
-    NewMission {
+fn scheduled_task(
+    persona: &str,
+    in_minutes: Option<u64>,
+    every_minutes: Option<u64>,
+) -> NewScheduledTask {
+    NewScheduledTask {
         persona: persona.into(),
-        goal: format!("Mission of {persona}"),
+        goal: format!("ScheduledTask of {persona}"),
         in_minutes,
         every_minutes,
-        ..NewMission::default()
+        ..NewScheduledTask::default()
     }
 }
 
@@ -180,35 +184,51 @@ async fn a_pause_does_not_cut_a_running_turn() {
     assert_eq!(closed.item.state, "done");
 }
 
-// Given a one-shot and a recurring mission due for a paused persona, and one due for another
+// Given a one-shot and a recurring scheduled task due for a paused persona, and one due for another
 // When the host claims what is due, days pass, and the persona is resumed
-// Then the other persona's mission alone fires meanwhile; nothing of the paused one is lost or
+// Then the other persona's scheduled task alone fires meanwhile; nothing of the paused one is lost or
 //   run late in a burst: the one-shot fires once after the resume, the recurring one at its next
 //   occurrence only
 #[tokio::test]
-async fn missions_of_a_paused_persona_wait() {
+async fn scheduled_tasks_of_a_paused_persona_wait() {
     let (_dir, engine, clock) = engine();
     let once = engine
-        .create_mission(mission("shopper", Some(10), None))
+        .create_scheduled_task(scheduled_task("shopper", Some(10), None))
         .await
         .unwrap();
     let every = engine
-        .create_mission(mission("shopper", None, Some(60)))
+        .create_scheduled_task(scheduled_task("shopper", None, Some(60)))
         .await
         .unwrap();
     let other = engine
-        .create_mission(mission("ops", Some(61), None))
+        .create_scheduled_task(scheduled_task("ops", Some(61), None))
         .await
         .unwrap();
     engine.pause_persona("shopper").await.unwrap();
     clock.advance(Duration::from_secs(62 * 60));
-    let fired = engine.claim_due_mission(LEASE).await.unwrap().unwrap();
-    assert_eq!(fired.mission.id, other.id);
-    assert!(engine.claim_due_mission(LEASE).await.unwrap().is_none());
+    let fired = engine
+        .claim_due_scheduled_task(LEASE)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(fired.scheduled_task.id, other.id);
+    assert!(
+        engine
+            .claim_due_scheduled_task(LEASE)
+            .await
+            .unwrap()
+            .is_none()
+    );
     clock.advance(Duration::from_secs(3 * 24 * 3600));
-    assert!(engine.claim_due_mission(LEASE).await.unwrap().is_none());
+    assert!(
+        engine
+            .claim_due_scheduled_task(LEASE)
+            .await
+            .unwrap()
+            .is_none()
+    );
     let states: Vec<String> = engine
-        .missions(true)
+        .scheduled_tasks(true)
         .unwrap()
         .into_iter()
         .map(|m| m.state)
@@ -216,13 +236,33 @@ async fn missions_of_a_paused_persona_wait() {
     assert_eq!(states, ["active", "active"], "both wait for the resume");
     engine.resume_persona("shopper").await.unwrap();
     clock.advance(Duration::from_secs(61));
-    let fired = engine.claim_due_mission(LEASE).await.unwrap().unwrap();
-    assert_eq!(fired.mission.id, once.id);
-    assert!(engine.claim_due_mission(LEASE).await.unwrap().is_none());
+    let fired = engine
+        .claim_due_scheduled_task(LEASE)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(fired.scheduled_task.id, once.id);
+    assert!(
+        engine
+            .claim_due_scheduled_task(LEASE)
+            .await
+            .unwrap()
+            .is_none()
+    );
     clock.advance(Duration::from_secs(60 * 60));
-    let fired = engine.claim_due_mission(LEASE).await.unwrap().unwrap();
-    assert_eq!(fired.mission.id, every.id);
-    assert!(engine.claim_due_mission(LEASE).await.unwrap().is_none());
+    let fired = engine
+        .claim_due_scheduled_task(LEASE)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(fired.scheduled_task.id, every.id);
+    assert!(
+        engine
+            .claim_due_scheduled_task(LEASE)
+            .await
+            .unwrap()
+            .is_none()
+    );
 }
 
 // Given a run held by an event received before the pause (its workflow was invalid then) and one
@@ -283,7 +323,7 @@ async fn a_resume_releases_only_the_runs_its_pause_held() {
 }
 
 // Given a persona with a running task, a linked workflow, a workflow assigning it tasks, a
-//   workflow it may only call, and an active mission
+//   workflow it may only call, and an active scheduled task
 // When it would be retired, then each cause is lifted in turn
 // Then every refusal names what is left and writes nothing; the callable right alone never blocks
 #[tokio::test]
@@ -320,7 +360,7 @@ async fn a_persona_in_use_is_not_retired() {
     )
     .await;
     let scheduled = engine
-        .create_mission(mission("shopper", Some(10), None))
+        .create_scheduled_task(scheduled_task("shopper", Some(10), None))
         .await
         .unwrap();
     let PersonaRetired::InUse(found) = engine.retire_persona("shopper", "first").await.unwrap()
@@ -332,7 +372,7 @@ async fn a_persona_in_use_is_not_retired() {
         (
             found.running_tasks,
             found.workflows,
-            found.missions,
+            found.scheduled_tasks,
             found.open_tasks
         ),
         (
@@ -368,8 +408,8 @@ async fn a_persona_in_use_is_not_retired() {
         .await
         .unwrap();
     assert!(matches!(
-        engine.stop_mission(&scheduled.id).await.unwrap(),
-        StopMission::Stopped(_)
+        engine.stop_scheduled_task(&scheduled.id).await.unwrap(),
+        StopScheduledTask::Stopped(_)
     ));
     assert!(matches!(
         engine.retire_persona("shopper", "first").await.unwrap(),

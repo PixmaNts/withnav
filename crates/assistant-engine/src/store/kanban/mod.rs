@@ -49,7 +49,7 @@ mod delegation;
 mod dependency;
 pub(crate) use delegation::{
     AGENT_LOCK, AgentRecord, AutoTaskBounds, AutoTaskClaim, DelegationClose, DelegationStart,
-    MISSION_LOCK, OWNER_TASK_LOCK, auto_task_usage_bucket, started_by,
+    OWNER_TASK_LOCK, SCHEDULED_TASK_LOCK, auto_task_usage_bucket, started_by,
 };
 pub(in crate::store) use delegation::{block_auto_tasks, start_locked, task_interruption};
 

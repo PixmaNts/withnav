@@ -204,7 +204,7 @@ describe("Mettre en pause", () => {
     host()
     await open("#personas/shopper")
     const section = screen.getByRole("region", { name: "Pause" })
-    expect(section.textContent).toMatch(/aucune tâche, mission ni étape de workflow ne démarre/)
+    expect(section.textContent).toMatch(/aucune tâche, scheduled_task ni étape de workflow ne démarre/)
     expect(section.textContent).toMatch(/réponse en cours va jusqu’au bout/)
     expect(section.textContent).toMatch(/vos nouveaux messages lui sont refusés/)
     expect(section.textContent).toMatch(/exécution de workflow déjà en file ou commencée attend.*continue à la reprise/)
@@ -259,7 +259,7 @@ describe("Supprimer un persona", () => {
   })
   it("names what prevents it and what to do first, with no field to confirm", async () => {
     host({ override: (c) => c.method === "GET" && /deletion$/.test(c.path) ? { status: 200, body: deletionOf("shopper", { folder: null, kept: [], blockers: [
-      { code: "workflow", message: "x", items: [{ id: "factures", title: "factures" }] }, { code: "mission", message: "x", items: [{ id: "m1", title: "Relire" }] },
+      { code: "workflow", message: "x", items: [{ id: "factures", title: "factures" }] }, { code: "scheduled_task", message: "x", items: [{ id: "m1", title: "Relire" }] },
       { code: "telegram_topic", message: "x", items: [{ id: "12", title: "topic 12" }] }, { code: "turn_running", message: "x", items: [] },
     ] }) } : undefined })
     await open("#personas/shopper")

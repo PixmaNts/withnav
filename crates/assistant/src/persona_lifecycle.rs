@@ -118,11 +118,11 @@ fn write_marker(dirs: &AssistantDirs, id: &str, marker: &Marker) -> Result<(), S
 /// Something to settle before the persona can be deleted.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub(crate) struct Blocker {
-    /// `turn_running`, `task_running`, `workflow`, `mission`, `telegram_topic` or
+    /// `turn_running`, `task_running`, `workflow`, `scheduled task`, `telegram_topic` or
     /// `telegram_unreadable`.
     pub code: &'static str,
     pub message: String,
-    /// The tasks, workflows, missions or topics concerned.
+    /// The tasks, workflows, scheduled tasks or topics concerned.
     pub items: Vec<Item>,
 }
 
@@ -240,9 +240,9 @@ fn engine_blockers(found: &PersonaUse) -> Vec<Blocker> {
             .collect(),
     );
     add(
-        "mission",
-        "a mission is scheduled for this persona: stop it first",
-        items(&found.missions),
+        "scheduled_task",
+        "a scheduled_task is scheduled for this persona: stop it first",
+        items(&found.scheduled_tasks),
     );
     blockers
 }
@@ -563,7 +563,7 @@ pub(crate) async fn delete(
         return Err(DeleteError::Changed);
     }
     let agreed = agreed.map_or_else(String::new, |path| path.to_string_lossy().into_owned());
-    // From here no route, task, mission, workflow or delegation finds the persona: what could
+    // From here no route, task, scheduled task, workflow or delegation finds the persona: what could
     // have started since the look above is looked for once more, then the engine lets go.
     let before = core.live.current();
     let mut roster = (*before).clone();

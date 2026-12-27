@@ -2,7 +2,7 @@
 //! the runs it started. [`Engine::run_workers`] starts it; it sleeps
 //! until the next instant waiting, a question is answered, or a minute has passed, so a changed
 //! wall clock is noticed. It drives only the clock's runs: an owner's note or a demonstration
-//! invoice is never run here, and the reminders and missions have workers of their own.
+//! invoice is never run here, and the reminders and scheduled tasks have workers of their own.
 //!
 //! An instant that passed while the host was off is admitted once when it comes back, with its
 //! own time: the event's id is the receipt, so a second worker, a second start or a second wake

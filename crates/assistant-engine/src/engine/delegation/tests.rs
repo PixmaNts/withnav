@@ -1881,9 +1881,9 @@ async fn the_sweep_fails_only_locks_expired_past_the_margin() {
 }
 
 // Given Shopper tasks, one started automatically, one manually, one left to do, and a
-//   Coordinator delegation, and a mission firing
+//   Coordinator delegation, and a scheduled task firing
 // When the tasks are read as details and as a list
-// Then started_by is board, owner, coordinator and mission while running, and absent for
+// Then started_by is board, owner, coordinator and scheduled task while running, and absent for
 //   the todo task and the closed automatic task
 #[tokio::test]
 async fn the_task_view_names_who_started_a_running_turn() {
@@ -1975,7 +1975,7 @@ async fn the_task_view_names_who_started_a_running_turn() {
         Some("coordinator")
     );
     engine
-        .create_mission(crate::NewMission {
+        .create_scheduled_task(crate::NewScheduledTask {
             persona: "shopper".into(),
             title: None,
             goal: "Check the board".into(),
@@ -1987,7 +1987,7 @@ async fn the_task_view_names_who_started_a_running_turn() {
         .unwrap();
     clock.advance(Duration::from_secs(61));
     let claimed = engine
-        .claim_due_mission(Duration::from_secs(60))
+        .claim_due_scheduled_task(Duration::from_secs(60))
         .await
         .unwrap()
         .unwrap();
@@ -1999,7 +1999,7 @@ async fn the_task_view_names_who_started_a_running_turn() {
             .item
             .started_by
             .as_deref(),
-        Some("mission")
+        Some("scheduled_task")
     );
 }
 

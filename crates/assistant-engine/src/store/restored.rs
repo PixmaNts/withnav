@@ -1,6 +1,6 @@
 //! What the first start of a restored home does before anything else runs: whatever the source
 //! home may have done after the backup is not done a second time. The unfinished runs end
-//! `stopped`, the schedules, missions and HTTP sources skip what came due meanwhile, the tasks an
+//! `stopped`, the schedules, scheduled tasks and HTTP sources skip what came due meanwhile, the tasks an
 //! automatic persona would start wait for the owner, and one incident tells him. All of it is one
 //! transaction: a start cut off has written nothing, and the incident, whose id comes from the
 //! restore, tells a second pass that the first one committed.
@@ -20,7 +20,7 @@ use crate::ports::clock::Clock;
 const CAUSE: &str = "home_restored";
 /// The category of the summary incident.
 const CATEGORY: &str = "home_restored";
-/// How many runs, schedules, missions or tasks the summary names before counting the rest.
+/// How many runs, schedules, scheduled tasks or tasks the summary names before counting the rest.
 const NAMED: usize = 10;
 const NAME_CHARS: usize = 120;
 const BLOCKED: &str = "Bosco a été restauré depuis une sauvegarde : ce persona a peut-être déjà fait cette tâche. Remettez-la à faire pour qu’il la prenne.";
@@ -107,24 +107,24 @@ fn skip_schedules(tx: &Transaction<'_>, now: i64) -> rusqlite::Result<Vec<String
     Ok(named)
 }
 
-/// Moves the recurring missions past `now` and stops the one-time ones already due; their titles.
-fn skip_missions(tx: &Transaction<'_>, now: i64) -> rusqlite::Result<Vec<String>> {
+/// Moves the recurring scheduled tasks past `now` and stops the one-time ones already due; their titles.
+fn skip_scheduled_tasks(tx: &Transaction<'_>, now: i64) -> rusqlite::Result<Vec<String>> {
     let titles = tx
         .prepare(
-            "SELECT title FROM mission WHERE state='active' AND next_due<=?1 ORDER BY next_due, id",
+            "SELECT title FROM scheduled_task WHERE state='active' AND next_due<=?1 ORDER BY next_due, id",
         )?
         .query_map([now], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
     tx.execute(
         &format!(
-            "UPDATE mission SET next_due={}
+            "UPDATE scheduled_task SET next_due={}
              WHERE state='active' AND next_due<=?1 AND interval_ms IS NOT NULL",
             super::persona::NEXT_DUE_AFTER
         ),
         [now],
     )?;
     tx.execute(
-        "UPDATE mission SET state='stopped', next_due=NULL WHERE state='active' AND next_due<=?1",
+        "UPDATE scheduled_task SET state='stopped', next_due=NULL WHERE state='active' AND next_due<=?1",
         [now],
     )?;
     Ok(titles)
@@ -186,7 +186,7 @@ impl Store {
             let runs = stop_runs(tx, coordinator, now)?;
             let schedules = skip_schedules(tx, now)?;
             let sources = super::source::skip_missed(tx, now)?;
-            let missions = skip_missions(tx, now)?;
+            let scheduled_tasks = skip_scheduled_tasks(tx, now)?;
             // The source home may have sent them since the backup.
             tx.execute(
                 "UPDATE extension_message SET telegram='restored' WHERE telegram='waiting'",
@@ -202,7 +202,7 @@ impl Store {
             paragraph(&mut text, "Exécutions arrêtées", &runs);
             paragraph(&mut text, "Workflows dont un horaire est passé sans être rattrapé", &schedules);
             paragraph(&mut text, "Sources HTTP dont un relevé est passé sans être rattrapé", &sources);
-            paragraph(&mut text, "Missions échues non lancées", &missions);
+            paragraph(&mut text, "ScheduledTasks échues non lancées", &scheduled_tasks);
             paragraph(&mut text, "Tâches automatiques bloquées en attendant votre accord", &tasks);
             if running > 0 {
                 text.push_str(&format!("\n\nTâches en cours d’un persona, mises en échec sans être reprises : {running}."));

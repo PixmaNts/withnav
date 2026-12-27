@@ -43,7 +43,6 @@ mod handlers;
 mod limit;
 mod mcp;
 pub(crate) use mcp::changes_loading;
-mod missions;
 pub mod no_authentication;
 mod page;
 mod pause;
@@ -58,6 +57,7 @@ mod restart;
 mod retire;
 mod rights;
 mod rollback;
+mod scheduled_tasks;
 mod serve;
 mod settings;
 mod sign_in;
@@ -270,9 +270,9 @@ pub const ROUTES: &[Route] = &[
     route("POST", "/api/v1/reminders/{id}/cancel", Class::Owner),
     route("GET", "/api/v1/reminder-firings", Class::Read),
     route("POST", "/api/v1/reminder-firings/{id}/ack", Class::Owner),
-    route("GET", "/api/v1/missions", Class::Read),
-    route("POST", "/api/v1/missions", Class::Owner),
-    route("POST", "/api/v1/missions/{id}/stop", Class::Owner),
+    route("GET", "/api/v1/scheduled-tasks", Class::Read),
+    route("POST", "/api/v1/scheduled-tasks", Class::Owner),
+    route("POST", "/api/v1/scheduled-tasks/{id}/stop", Class::Owner),
     route("GET", DISPLAYS, Class::Read),
     route("POST", DISPLAYS, Class::Owner),
     route("GET", DISPLAY_OFFER, Class::Owner),
@@ -763,9 +763,9 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("POST", "/api/v1/reminders/{id}/cancel") => post(reminders::cancel),
         ("GET", "/api/v1/reminder-firings") => get(reminders::firings),
         ("POST", "/api/v1/reminder-firings/{id}/ack") => post(reminders::acknowledge),
-        ("GET", "/api/v1/missions") => get(missions::list),
-        ("POST", "/api/v1/missions") => post(missions::create),
-        ("POST", "/api/v1/missions/{id}/stop") => post(missions::stop),
+        ("GET", "/api/v1/scheduled-tasks") => get(scheduled_tasks::list),
+        ("POST", "/api/v1/scheduled-tasks") => post(scheduled_tasks::create),
+        ("POST", "/api/v1/scheduled-tasks/{id}/stop") => post(scheduled_tasks::stop),
         ("GET", DISPLAYS) => get(displays::list),
         ("POST", DISPLAYS) => post(displays::create),
         ("GET", DISPLAY_OFFER) => get(displays::offered),

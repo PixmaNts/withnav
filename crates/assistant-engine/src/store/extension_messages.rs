@@ -53,7 +53,7 @@ const MAY_LEAVE: &str = "m.acknowledged_at IS NULL
     AND NOT EXISTS(SELECT 1 FROM extension_silenced s WHERE s.extension_id=m.extension_id)
     AND EXISTS(SELECT 1 FROM extension e WHERE e.id=m.extension_id AND e.state='enabled'
       AND e.active_version=m.version)
-    AND NOT EXISTS(SELECT 1 FROM mission_meeting mm WHERE mm.extension_id=m.extension_id
+    AND NOT EXISTS(SELECT 1 FROM app_trigger mm WHERE mm.extension_id=m.extension_id
       AND mm.name=m.meeting AND mm.paused=1)";
 
 fn firing(row: &Row<'_>) -> rusqlite::Result<ReminderFiring> {

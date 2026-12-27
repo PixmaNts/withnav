@@ -192,7 +192,7 @@ pub struct TaskItem {
     /// Provenance of `title` and `description`.
     pub provenance: Provenance,
     /// Who started the running turn, read from its live delegation lock: `board` for an
-    /// automatic start, `owner` for the owner's manual start, `mission` for a mission firing
+    /// automatic start, `owner` for the owner's manual start, `scheduled task` for a scheduled task firing
     /// and `coordinator` for a Coordinator delegation. Absent unless the task is running.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_by: Option<String>,
@@ -274,11 +274,11 @@ pub struct ReminderItem {
     pub created_at: String,
 }
 
-/// A mission the owner scheduled: at each deadline the host runs one turn of `persona` on
-/// `goal`, unattended, tracked by a task of category `mission` (the owner's, assigned to the
+/// A scheduled task the owner scheduled: at each deadline the host runs one turn of `persona` on
+/// `goal`, unattended, tracked by a task of category `scheduled task` (the owner's, assigned to the
 /// persona). Unlike a reminder, each firing spends a model turn.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MissionItem {
+pub struct ScheduledTaskItem {
     pub id: String,
     pub persona: String,
     pub title: String,
@@ -299,8 +299,8 @@ pub struct MissionItem {
     /// The task of its last firing; its outcome and evidence are the task's
     /// (`GET /api/v1/tasks/{id}`).
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub last_task: Option<MissionTask>,
-    /// The kept display this mission asks again; absent for a mission that runs a persona's turn.
+    pub last_task: Option<ScheduledTaskTask>,
+    /// The kept display this scheduled task asks again; absent for a scheduled task that runs a persona's turn.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub display_id: Option<String>,
 }
@@ -328,7 +328,7 @@ pub struct KeptDisplay {
     pub source: AnswerRef,
     /// What asks it again, when the owner chose a rhythm.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub mission: Option<MissionItem>,
+    pub scheduled_task: Option<ScheduledTaskItem>,
     /// Why the last refresh gave nothing newer; absent once one succeeds.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub failure: Option<RefreshFailure>,
@@ -427,9 +427,9 @@ pub struct RefreshFailure {
     pub reason: String,
 }
 
-/// The task of a mission's last firing, as the mission list shows it.
+/// The task of a scheduled task's last firing, as the scheduled task list shows it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MissionTask {
+pub struct ScheduledTaskTask {
     pub id: String,
     /// The task's state: `running`, `done`, `blocked`, `failure` or `cancelled`.
     pub state: String,
@@ -1697,7 +1697,7 @@ pub struct PasswordSignIn {
 /// RFC 3339 instant), then every `every_minutes` when given (alone: first one interval from now).
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct NewMission {
+pub struct NewScheduledTask {
     pub persona: String,
     pub goal: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]

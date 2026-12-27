@@ -1,4 +1,4 @@
-//! The state of a whole persona: its pause, the runs that pause held, the missions it puts off,
+//! The state of a whole persona: its pause, the runs that pause held, the scheduled tasks it puts off,
 //! and its retirement before its data is erased. Each write is one transaction, so a persona is
 //! never seen retired with a task or a right left behind.
 #![allow(clippy::disallowed_macros)]
@@ -12,7 +12,7 @@ use super::admission::pinned_allowance_ms;
 use super::{Store, StoreError};
 use crate::engine::{NamedUse, PersonaResumed, PersonaRetired, PersonaUse};
 
-/// A recurring mission's first occurrence after `?1`, those it missed skipped.
+/// A recurring scheduled task's first occurrence after `?1`, those it missed skipped.
 pub(super) const NEXT_DUE_AFTER: &str = "next_due+((?1-next_due)/interval_ms+1)*interval_ms";
 
 /// The `kv_entry` owner kind and key keeping when a pause began, in Unix milliseconds. Runs held
@@ -26,7 +26,7 @@ const SINCE: &str = "since";
 const DELETION: &str = "persona.deletion";
 const RECORD: &str = "record";
 
-/// How long a due one-shot mission of a paused persona is put off, again and again, until the
+/// How long a due one-shot scheduled task of a paused persona is put off, again and again, until the
 /// persona is resumed.
 const PUT_OFF_MS: i64 = 60_000;
 
@@ -91,9 +91,9 @@ fn persona_use(tx: &Transaction<'_>, id: &str) -> rusqlite::Result<PersonaUse> {
          AND assignee_id=?1 ORDER BY id",
         id,
     )?;
-    let missions = named(
+    let scheduled_tasks = named(
         tx,
-        "SELECT id,title FROM mission WHERE state='active' AND persona=?1 ORDER BY id",
+        "SELECT id,title FROM scheduled_task WHERE state='active' AND persona=?1 ORDER BY id",
         id,
     )?;
     let mut workflows = Vec::new();
@@ -128,7 +128,7 @@ fn persona_use(tx: &Transaction<'_>, id: &str) -> rusqlite::Result<PersonaUse> {
     Ok(PersonaUse {
         running_tasks,
         workflows,
-        missions,
+        scheduled_tasks,
         open_tasks: open_tasks.unsigned_abs(),
     })
 }
@@ -296,17 +296,20 @@ impl Store {
         .await
     }
 
-    /// Puts off the due missions of paused personas so a claim does not see them: a recurring
+    /// Puts off the due scheduled tasks of paused personas so a claim does not see them: a recurring
     /// one moves to its next occurrence after `now`, those it missed skipped; a one-shot, which
     /// has no other occurrence, is asked again shortly. Returns how many were put off.
-    pub(crate) async fn put_off_paused_missions(&self, now: i64) -> Result<usize, StoreError> {
+    pub(crate) async fn put_off_paused_scheduled_tasks(
+        &self,
+        now: i64,
+    ) -> Result<usize, StoreError> {
         let due = "state='active' AND next_due<=?1
-             AND EXISTS(SELECT 1 FROM persona p WHERE p.id=mission.persona AND p.state='paused')";
-        // Read first: the mission loop asks at each wake, and a write job for nothing would take
+             AND EXISTS(SELECT 1 FROM persona p WHERE p.id=scheduled_task.persona AND p.state='paused')";
+        // Read first: the scheduled task loop asks at each wake, and a write job for nothing would take
         // the writer's turn.
         let any: bool = self.read(move |tx| {
             tx.query_row(
-                &format!("SELECT EXISTS(SELECT 1 FROM mission WHERE {due})"),
+                &format!("SELECT EXISTS(SELECT 1 FROM scheduled_task WHERE {due})"),
                 [now],
                 |r| r.get(0),
             )
@@ -317,7 +320,7 @@ impl Store {
         self.write(move |tx| {
             tx.execute(
                 &format!(
-                    "UPDATE mission SET next_due=CASE WHEN interval_ms IS NULL THEN ?1+?2
+                    "UPDATE scheduled_task SET next_due=CASE WHEN interval_ms IS NULL THEN ?1+?2
                        ELSE {NEXT_DUE_AFTER} END
                      WHERE {due}"
                 ),

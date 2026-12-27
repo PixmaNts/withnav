@@ -288,7 +288,7 @@ fn accept(
         .files
         .as_ref()
         .and_then(|files| assistant_core::extension::read(&proposed.id, files).ok());
-    super::missions::follow_meetings(tx, &proposed.id, manifest.as_ref(), now_ms)?;
+    super::scheduled_tasks::follow_meetings(tx, &proposed.id, manifest.as_ref(), now_ms)?;
     // Another program, or none: what he let it send, or was asked, was said of the one before.
     super::extension_actions::forget_consents(tx, Some(&proposed.id))?;
     proposals::settle(tx, proposal, "accepted")?;

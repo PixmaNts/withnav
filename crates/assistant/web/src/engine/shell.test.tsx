@@ -34,7 +34,7 @@ function host() {
     if (p === "/api/v1/tasks" || p === "/api/v1/cards") return json(200, { items: [], watermark: 0 })
     if (p === "/api/v1/reminders") return json(200, { reminders: [] })
     if (p === "/api/v1/reminder-firings") return json(200, { notices: [] })
-    if (p === "/api/v1/missions") return json(200, { missions: [] })
+    if (p === "/api/v1/scheduled-tasks") return json(200, { scheduled_tasks: [] })
     if (p === "/api/v1/personas") return json(200, { personas: [{ id: "coordinator" }, { id: "budget" }] })
     const m = p.match(/^\/api\/v1\/personas\/([^/]+)\/(.*)$/)
     if (!m) return json(404, { code: "not_found" })

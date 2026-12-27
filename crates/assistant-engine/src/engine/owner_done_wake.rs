@@ -3,7 +3,7 @@
 //! or decides who is woken. [`Engine::run_workers`] starts it: it drives at start (runs left queued, or claimed by a stopped process once their lease
 //! expired), after each owner task write that commits, and at least once a minute, so a run
 //! whose claim expires is resumed. It drives only these runs, in its own task: a slow step never
-//! delays a task write, a reminder, a mission or another source's runs, and a task write never
+//! delays a task write, a reminder, a scheduled task or another source's runs, and a task write never
 //! waits on a remote call.
 
 use super::{Engine, EngineError};

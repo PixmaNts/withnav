@@ -2,7 +2,7 @@
 //! due, and a driver of its own runs what was admitted. [`Engine::run_workers`] starts the loop,
 //! which sleeps until the next occurrence of any schedule, a question is
 //! answered, or a minute has passed, so a changed wall clock is noticed. It drives only these
-//! runs: an owner's note, a one-shot instant, a reminder or a mission is never run here.
+//! runs: an owner's note, a one-shot instant, a reminder or a scheduled task is never run here.
 //!
 //! What a scan admits for one schedule is [`assistant_core::time::cron::Cron::due`]: the
 //! occurrences after the last one handled. That last one is the greatest of the version's

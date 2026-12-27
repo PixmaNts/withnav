@@ -180,7 +180,7 @@ export function toMinutes(amount: string, unit: Unit): number | null {
   return Number.isInteger(minutes) && minutes >= 1 && minutes <= MAX_MINUTES ? minutes : null
 }
 
-/** The timing for a form's values, or the French reason it cannot be sent; reminders and missions share it. */
+/** The timing for a form's values, or the French reason it cannot be sent; reminders and scheduled tasks share it. */
 export function timingOf(mode: Mode, amount: string, unit: Unit, at: string): Timing | string {
   if (mode === "at") {
     const when = new Date(at)

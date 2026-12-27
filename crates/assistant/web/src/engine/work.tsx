@@ -18,7 +18,7 @@ import { EngineError, canStopTask, createTask, editTask, editable, finishTask, f
 import { RemindersPanel } from "./reminder-views"
 import { AgentAsksPanel } from "./agent-asks"
 import { evidenceOf, isDelegated } from "./linked-work"
-import { MissionsPanel, missionIdOf, refreshMissions, useMissions } from "./missions"
+import { ScheduledTasksPanel, scheduledTaskIdOf, refreshScheduledTasks, useScheduledTasks } from "./scheduled-tasks"
 import { nameOf, usePersonaIds } from "./persona-names"
 import { TaskStartDialog, TaskTurnWatch } from "./task-start"
 import { TaskStopDialog } from "./task-stop"
@@ -108,9 +108,9 @@ function WorkList({ tasks, asks, at, reread, onSignedOut }: Props) {
           {viewButton("list", "Liste", <ListBulletsIcon aria-hidden className="size-4" />)}
         </div>
         <span className="ml-auto text-meta text-muted-foreground">Lu à <time dateTime={at.toISOString()}>{hourFr(at)}</time></span>
-        <button type="button" data-action="work-reminders" onClick={() => { const panels = document.getElementById("work-reminders-missions"); panels?.focus({ preventScroll: true }); panels?.scrollIntoView?.({ block: "start" }) }}
+        <button type="button" data-action="work-reminders" onClick={() => { const panels = document.getElementById("work-reminders-scheduled-tasks"); panels?.focus({ preventScroll: true }); panels?.scrollIntoView?.({ block: "start" }) }}
           className="ml-auto inline-flex min-h-8 items-center gap-1.5 rounded-md px-2 text-meta text-muted-foreground hover:bg-muted hover:text-foreground @max-[40rem]:min-h-10">
-          <AlarmIcon aria-hidden className="size-4" />Rappels et missions
+          <AlarmIcon aria-hidden className="size-4" />Rappels et scheduled_tasks
         </button>
       </div>
       {board ? <WorkBoard tasks={tasks} asks={asks} personas={personas} reread={reread} onSignedOut={onSignedOut} /> : <>
@@ -155,10 +155,10 @@ function WorkList({ tasks, asks, at, reread, onSignedOut }: Props) {
         </div>
       )}
       </>}
-      {/* Reminders and missions stay one jump away, under the work, beside each other when there is room. */}
-      <div id="work-reminders-missions" tabIndex={-1} className="grid items-start gap-4 rounded-xl @5xl:grid-cols-2">
+      {/* Reminders and scheduled_tasks stay one jump away, under the work, beside each other when there is room. */}
+      <div id="work-reminders-scheduled-tasks" tabIndex={-1} className="grid items-start gap-4 rounded-xl @5xl:grid-cols-2">
         <RemindersPanel onSignedOut={onSignedOut} />
-        <MissionsPanel personas={personas} onSignedOut={onSignedOut} />
+        <ScheduledTasksPanel personas={personas} onSignedOut={onSignedOut} />
       </div>
       <p className="m-0 text-meta text-muted-foreground">Les activités, comme une sauvegarde vérifiée ou un résumé envoyé, ne sont pas du travail : elles ne figurent pas ici.</p>
       <AddTask open={adding} personas={personas} categories={categories} tasks={tasks} onClose={() => setAdding(false)} reread={reread} onSignedOut={onSignedOut} />
@@ -528,12 +528,12 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
     && typeof (task.result as { error?: unknown }).error === "string" ? (task.result as { error: string }).error : null
   const cancellation = task.state === "cancelled" ? task.block_reason ?? failed : null
   const showRawResult = !task.agent && task.result !== undefined && answer === null && (failed === null || (cancellation !== null && cancellation !== failed))
-  const mission = task.category === "mission" && task.creator.kind === "owner" ? missionIdOf(task) : null
+  const scheduled_task = task.category === "scheduled_task" && task.creator.kind === "owner" ? scheduledTaskIdOf(task) : null
   const ranIn = task.evidence.map(evidenceOf).find((e) => e.kind === "conversation")
   // Each relaunch appends its own conversation: the interruption belongs to the latest one.
   const lastRan = task.evidence.map(evidenceOf).filter((e) => e.kind === "conversation").at(-1)
   const interruption = interruptionWords(task)
-  const following = task.state === "running" && ((personaTask(task) && !mission) || canStopTask(task) || currentStop !== null)
+  const following = task.state === "running" && ((personaTask(task) && !scheduled_task) || canStopTask(task) || currentStop !== null)
   const startedBy = startedByWords(task)
   const after = afterWords(task)
   const holdWords = autoHoldWords(task)
@@ -556,7 +556,7 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
           <StateBadge state={task.state} />
           {task.kind !== "task" && <Badge variant="outline">{KIND_FR[task.kind] ?? task.kind}</Badge>}
           {delegated && <Badge variant="outline" data-section="delegated-badge">Délégation</Badge>}
-          {mission && <Badge variant="outline" data-section="mission-badge">Mission programmée</Badge>}
+          {scheduled_task && <Badge variant="outline" data-section="scheduled-task-badge">ScheduledTask programmée</Badge>}
           {task.agent && <Badge variant="outline" data-section="agent-badge">Agent extérieur</Badge>}
         </div>
         <p className="m-0 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-meta text-muted-foreground">
@@ -593,10 +593,10 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
               <dt id="t-next" className="text-muted-foreground">Prochaine étape</dt><dd className="m-0 font-medium">{nextMove(task).who}</dd>
               <dt className="text-muted-foreground">État</dt><dd className="m-0">{held ? "Attente manuelle" : task.state === "waiting" ? "Attente automatique : un reçu, une date ou une réponse." : task.agent && task.state === "running" ? "Un agent extérieur y travaille." : STATE_HINT[task.state] ?? stateFr(task.state)}</dd>
               {delegated && <><dt className="text-muted-foreground">Délégation</dt><dd className="m-0" data-section="delegation-note">Le Coordinateur a confié ce but à {partyFr(task.assignee)}, dont un tour a tourné dans sa propre conversation, sans vous. Une tâche simplement attribuée, elle, ne démarre aucun travail.</dd></>}
-              {mission && (
-                <><dt className="text-muted-foreground">Mission</dt><dd className="m-0" data-section="mission-note">
+              {scheduled_task && (
+                <><dt className="text-muted-foreground">ScheduledTask</dt><dd className="m-0" data-section="scheduled-task-note">
                   Vous avez programmé cette mission : à son échéance, un tour de {partyFr(task.assignee)} a tourné en arrière-plan, dans sa propre conversation, sans vous.
-                  {ranIn?.kind === "conversation" && <>{" "}<a href={`#conversation/${encodeURIComponent(ranIn.persona)}/${encodeURIComponent(ranIn.conversation)}`} data-action="mission-conversation" className="text-info no-underline hover:underline">Ouvrir sa conversation</a></>}
+                  {ranIn?.kind === "conversation" && <>{" "}<a href={`#conversation/${encodeURIComponent(ranIn.persona)}/${encodeURIComponent(ranIn.conversation)}`} data-action="scheduled-task-conversation" className="text-info no-underline hover:underline">Ouvrir sa conversation</a></>}
                 </dd></>
               )}
                {task.block_reason && (task.state === "blocked" || task.state === "failure") && <><dt className="text-muted-foreground">{task.state === "failure" ? "Échouée parce que" : "Bloquée parce que"}</dt><dd data-section="task-block-reason" className="m-0 text-warn [overflow-wrap:anywhere]">{task.block_reason}</dd></>}
@@ -803,16 +803,16 @@ function EvidenceLine({ entry }: { entry: string }) {
   const e = evidenceOf(entry)
   if (e.kind === "conversation") return <a href={`#conversation/${encodeURIComponent(e.persona)}/${encodeURIComponent(e.conversation)}`} data-action="evidence-conversation" className="text-info no-underline hover:underline">Conversation de {nameOf(e.persona)}</a>
   if (e.kind === "tool") return <span>Outil utilisé : <code className="font-mono">{e.name}</code></span>
-  if (e.text.startsWith("mission:")) return <MissionEvidence id={e.text.slice("mission:".length)} />
+  if (e.text.startsWith("scheduled_task:")) return <ScheduledTaskEvidence id={e.text.slice("scheduled_task:".length)} />
   return <span className="font-mono">{e.text}</span>
 }
 
-/** The mission a task ran for, by its title when the list holds it, linking to Travail's missions. */
-function MissionEvidence({ id }: { id: string }) {
-  const { missions, at } = useMissions()
-  useEffect(() => { if (!at) void refreshMissions() }, [at])
-  const m = missions.find((x) => x.id === id)
-  return <a href="#taches" data-action="evidence-mission" data-mission-id={id} className="text-info no-underline hover:underline">Mission programmée{m ? ` : ${m.title}` : ""}</a>
+/** The scheduled task a task ran for, by its title when the list holds it, linking to Travail's scheduled tasks. */
+function ScheduledTaskEvidence({ id }: { id: string }) {
+  const { scheduled_tasks, at } = useScheduledTasks()
+  useEffect(() => { if (!at) void refreshScheduledTasks() }, [at])
+  const m = scheduled_tasks.find((x) => x.id === id)
+  return <a href="#taches" data-action="evidence-scheduled-task" data-scheduled-task-id={id} className="text-info no-underline hover:underline">ScheduledTask programmée{m ? ` : ${m.title}` : ""}</a>
 }
 
 const FIELD_FR: Record<string, string> = { title: "titre", category: "catégorie", description: "description", due_at: "échéance", assignee: "destinataire" }

@@ -81,7 +81,7 @@ impl Store {
         self.write(move |tx| {
             // The same zone, set again at each start, moves nothing.
             if owner_zone_name(tx)?.as_deref().unwrap_or(DEFAULT_ZONE) != name {
-                crate::store::missions::rezone_meetings(tx, name, now)?;
+                crate::store::scheduled_tasks::rezone_meetings(tx, name, now)?;
             }
             tx.execute(
                 "INSERT INTO kv_entry(owner_kind,owner_id,key,size,value)

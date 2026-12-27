@@ -65,7 +65,7 @@ fn invalid(path: &str, message: &str) -> Diagnostic {
     }
 }
 
-/// A clock reading in milliseconds, 0 before 1970: what reminders and missions compare.
+/// A clock reading in milliseconds, 0 before 1970: what reminders and scheduled tasks compare.
 pub(super) fn millis(at: SystemTime) -> i64 {
     instant::since_epoch_ms(at).unwrap_or(0)
 }
@@ -82,7 +82,7 @@ fn minutes(path: &str, value: u64, errors: &mut Vec<Diagnostic>) -> i64 {
 }
 
 /// When something set `in_minutes` from `now` or `at`, then every `every_minutes`, first
-/// comes due, and its interval in milliseconds: the timing rules reminders and scheduled missions
+/// comes due, and its interval in milliseconds: the timing rules reminders and scheduled scheduled tasks
 /// share. `every_minutes` alone first comes due one interval from now. A refused field adds its
 /// diagnostic to `errors`.
 pub(super) fn schedule(

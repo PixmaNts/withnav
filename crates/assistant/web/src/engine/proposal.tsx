@@ -6,9 +6,9 @@ import { typo } from "../display/values"
 import { Markdown } from "../lib/markdown"
 import type { AcpDeclared } from "./admin/acp-api"
 import { AgentForm, LIMITS, REASONS } from "./admin/acp-form"
-import { EngineError, answerProposal, getProposal, probe, reasonOf, type NewMission, type ProposalView } from "./api"
+import { EngineError, answerProposal, getProposal, probe, reasonOf, type NewScheduledTask, type ProposalView } from "./api"
 import { McpConnect, type McpPicked } from "./mcp-connect"
-import { MissionForm, refreshMissions } from "./missions"
+import { ScheduledTaskForm, refreshScheduledTasks } from "./scheduled-tasks"
 import { usePersonaIds } from "./persona-names"
 import { acceptedDefinition, ProposedDefinition, type Outcome } from "./proposed-definition"
 import { ProposedApp } from "../extensions/proposed"
@@ -60,7 +60,7 @@ export function Proposal({ id, away = false, pending, onAnswered }: { id: string
     try {
       await answerProposal(view.id, view.shown, choice, edited)
       if (choice !== "refuse" && view.kind === "persona") window.dispatchEvent(new CustomEvent(DEFINITION_SAVED, { detail: view.target }))
-      if (view.kind === "scheduled_task") void refreshMissions()
+      if (view.kind === "scheduled_task") void refreshScheduledTasks()
       if (view.kind === "app") void refreshExtensions()
       // The session names the owner's zone, which every time on the page is said in.
       if (view.target === "timezone") void probe()
@@ -131,7 +131,7 @@ function Correction({ view, answer }: { view: ProposalView; answer: (edited: unk
         <div className="px-4">
           <AgentForm initial={view.edit as AcpDeclared} label={view.summary} busy={false} onUnauthorized={() => {}} onSave={(agent) => void answer(agent)} />
         </div>
-      ) : <MissionForm personas={personas} initial={view.edit as NewMission} submitLabel={view.choices[0].label} send={answer} />}
+      ) : <ScheduledTaskForm personas={personas} initial={view.edit as NewScheduledTask} submitLabel={view.choices[0].label} send={answer} />}
     </div>
   )
 }

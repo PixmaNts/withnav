@@ -25,8 +25,8 @@ fn engine() -> (tempfile::TempDir, Engine, ControlledClock) {
     (dir, engine, clock)
 }
 
-fn mission(persona: &str, in_minutes: Option<u64>, every: Option<u64>) -> NewMission {
-    NewMission {
+fn scheduled_task(persona: &str, in_minutes: Option<u64>, every: Option<u64>) -> NewScheduledTask {
+    NewScheduledTask {
         persona: persona.into(),
         title: None,
         goal: "Check the shortlist".into(),
@@ -43,21 +43,21 @@ fn done() -> DelegationEnd {
     }
 }
 
-async fn claim(engine: &Engine) -> Option<ClaimedMission> {
-    engine.claim_due_mission(LEASE).await.unwrap()
+async fn claim(engine: &Engine) -> Option<ClaimedScheduledTask> {
+    engine.claim_due_scheduled_task(LEASE).await.unwrap()
 }
 
-// Given a one-shot mission for Shopper in 4 hours, and a passive reminder due at the same time
+// Given a one-shot scheduled task for Shopper in 4 hours, and a passive reminder due at the same time
 // When the clock reaches 1 minute before, then the deadline, and the host claims twice
 // Then nothing is claimed early; one claim creates the owner's task assigned to Shopper,
-//   running under the firing's lock, linked to the mission; the mission is done; the second
-//   claim finds nothing; closing the task shows its outcome in the mission; the reminder still
-//   fires as before, and the mission left no firing
+//   running under the firing's lock, linked to the scheduled task; the scheduled task is done; the second
+//   claim finds nothing; closing the task shows its outcome in the scheduled task; the reminder still
+//   fires as before, and the scheduled task left no firing
 #[tokio::test]
-async fn a_one_shot_mission_is_claimed_once() {
+async fn a_one_shot_scheduled_task_is_claimed_once() {
     let (_dir, engine, clock) = engine();
     let created = engine
-        .create_mission(mission("shopper", Some(240), None))
+        .create_scheduled_task(scheduled_task("shopper", Some(240), None))
         .await
         .unwrap();
     assert_eq!(
@@ -81,20 +81,20 @@ async fn a_one_shot_mission_is_claimed_once() {
     clock.advance(Duration::from_secs(60));
     let claimed = claim(&engine).await.unwrap();
     assert!(claim(&engine).await.is_none(), "a firing is claimed once");
-    assert_eq!(claimed.mission.state, "done");
-    assert_eq!(claimed.mission.next_due_at, None);
-    assert_eq!(claimed.lock, format!("mission:{}", claimed.task_id));
+    assert_eq!(claimed.scheduled_task.state, "done");
+    assert_eq!(claimed.scheduled_task.next_due_at, None);
+    assert_eq!(claimed.lock, format!("scheduled_task:{}", claimed.task_id));
     let task = engine.task(&claimed.task_id).unwrap().unwrap();
     assert_eq!(task.item.state, "running");
-    assert_eq!(task.item.category, "mission");
+    assert_eq!(task.item.category, "scheduled_task");
     assert_eq!(task.item.creator.kind, "owner");
     assert_eq!(task.item.assignee.id.as_deref(), Some("shopper"));
     assert_eq!(task.item.description, "Check the shortlist");
     assert_eq!(
         task.data,
-        Some(serde_json::json!({"mission_id": created.id}))
+        Some(serde_json::json!({"scheduled_task_id": created.id}))
     );
-    let last = claimed.mission.last_task.clone().unwrap();
+    let last = claimed.scheduled_task.last_task.clone().unwrap();
     assert_eq!(
         (last.id.as_str(), last.state.as_str()),
         (claimed.task_id.as_str(), "running")
@@ -106,7 +106,7 @@ async fn a_one_shot_mission_is_claimed_once() {
         .unwrap()
         .unwrap();
     assert_eq!(closed.item.state, "done");
-    let listed = engine.missions(false).unwrap();
+    let listed = engine.scheduled_tasks(false).unwrap();
     assert_eq!(listed[0].last_task.as_ref().unwrap().state, "done");
     assert!(listed[0].last_fired_at.is_some());
     assert!(engine.firings(true, None).unwrap().is_empty());
@@ -114,16 +114,16 @@ async fn a_one_shot_mission_is_claimed_once() {
     assert_eq!(engine.firings(true, None).unwrap().len(), 1);
 }
 
-// Given a mission for Ops every 15 minutes
+// Given a scheduled task for Ops every 15 minutes
 // When it fires at 15, then the clock jumps to 65 while that task still runs, the task ends,
 //   and the clock reaches 75
 // Then the firing due while the task runs is skipped and the missed ones coalesced: no second
 //   task until 75, and the next deadline is always after now
 #[tokio::test]
-async fn a_recurring_mission_never_overlaps_and_coalesces_missed_firings() {
+async fn a_recurring_scheduled_task_never_overlaps_and_coalesces_missed_firings() {
     let (_dir, engine, clock) = engine();
     let created = engine
-        .create_mission(mission("ops", None, Some(15)))
+        .create_scheduled_task(scheduled_task("ops", None, Some(15)))
         .await
         .unwrap();
     assert_eq!(created.every_minutes, Some(15));
@@ -134,7 +134,7 @@ async fn a_recurring_mission_never_overlaps_and_coalesces_missed_firings() {
         claim(&engine).await.is_none(),
         "no overlap with the running task"
     );
-    let listed = &engine.missions(true).unwrap()[0];
+    let listed = &engine.scheduled_tasks(true).unwrap()[0];
     assert_eq!(listed.last_task.as_ref().unwrap().id, first.task_id);
     let next = listed.next_due_at.clone().unwrap();
     engine
@@ -149,9 +149,9 @@ async fn a_recurring_mission_never_overlaps_and_coalesces_missed_firings() {
     clock.advance(Duration::from_secs(10 * 60));
     let second = claim(&engine).await.unwrap();
     assert_ne!(second.task_id, first.task_id);
-    assert_eq!(second.mission.state, "active");
+    assert_eq!(second.scheduled_task.state, "active");
     assert_eq!(
-        engine.missions(true).unwrap()[0]
+        engine.scheduled_tasks(true).unwrap()[0]
             .next_due_at
             .as_ref()
             .map(|n| n > &next),
@@ -160,25 +160,26 @@ async fn a_recurring_mission_never_overlaps_and_coalesces_missed_firings() {
     assert_eq!(engine.tasks(&Default::default()).unwrap().items.len(), 2);
 }
 
-// Given an active recurring mission whose firing is running, and another not yet due
+// Given an active recurring scheduled task whose firing is running, and another not yet due
 // When the owner stops both, stops one again, and stops an unknown id; then time passes
 // Then the stopped ones never fire again; the running task goes on; a second stop is refused
 #[tokio::test]
-async fn stopping_a_mission_ends_its_firings_not_its_running_task() {
+async fn stopping_a_scheduled_task_ends_its_firings_not_its_running_task() {
     let (_dir, engine, clock) = engine();
     let running = engine
-        .create_mission(mission("ops", None, Some(15)))
+        .create_scheduled_task(scheduled_task("ops", None, Some(15)))
         .await
         .unwrap();
     let later = engine
-        .create_mission(mission("shopper", Some(60), None))
+        .create_scheduled_task(scheduled_task("shopper", Some(60), None))
         .await
         .unwrap();
     clock.advance(Duration::from_secs(15 * 60));
     let claimed = claim(&engine).await.unwrap();
     for id in [&running.id, &later.id] {
-        let StopMission::Stopped(stopped) = engine.stop_mission(id).await.unwrap() else {
-            panic!("an active mission stops");
+        let StopScheduledTask::Stopped(stopped) = engine.stop_scheduled_task(id).await.unwrap()
+        else {
+            panic!("an active scheduled_task stops");
         };
         assert_eq!(
             (stopped.state.as_str(), stopped.next_due_at),
@@ -186,12 +187,15 @@ async fn stopping_a_mission_ends_its_firings_not_its_running_task() {
         );
     }
     assert!(matches!(
-        engine.stop_mission(&later.id).await.unwrap(),
-        StopMission::NotActive(_)
+        engine.stop_scheduled_task(&later.id).await.unwrap(),
+        StopScheduledTask::NotActive(_)
     ));
     assert_eq!(
-        engine.stop_mission("mission-nope").await.unwrap(),
-        StopMission::Missing
+        engine
+            .stop_scheduled_task("scheduled-task-nope")
+            .await
+            .unwrap(),
+        StopScheduledTask::Missing
     );
     clock.advance(Duration::from_secs(120 * 60));
     assert!(claim(&engine).await.is_none());
@@ -199,20 +203,20 @@ async fn stopping_a_mission_ends_its_firings_not_its_running_task() {
         engine.task(&claimed.task_id).unwrap().unwrap().item.state,
         "running"
     );
-    assert!(engine.missions(true).unwrap().is_empty());
+    assert!(engine.scheduled_tasks(true).unwrap().is_empty());
 }
 
-// Given a one-shot mission claimed, a task the owner had assigned to Shopper, and a host that
+// Given a one-shot scheduled task claimed, a task the owner had assigned to Shopper, and a host that
 //   stops before closing the claimed task
 // When the engine reopens and fails the delegations it interrupted, and the host claims again
-// Then the firing's task fails with the interruption, the mission never fires again, and the
+// Then the firing's task fails with the interruption, the scheduled task never fires again, and the
 //   owner's task is untouched
 #[tokio::test]
 async fn a_firing_interrupted_by_a_restart_is_failed_never_replayed() {
     let (dir, engine, clock) = engine();
     let path = dir.path().join("engine.db");
     engine
-        .create_mission(mission("shopper", Some(5), None))
+        .create_scheduled_task(scheduled_task("shopper", Some(5), None))
         .await
         .unwrap();
     let pending = engine
@@ -246,42 +250,43 @@ async fn a_firing_interrupted_by_a_restart_is_failed_never_replayed() {
     assert_eq!(failed.item.state, "failure");
     clock.advance(Duration::from_secs(60 * 60));
     assert!(claim(&engine).await.is_none());
-    let mission = &engine.missions(false).unwrap()[0];
-    assert_eq!(mission.state, "done");
-    assert_eq!(mission.last_task.as_ref().unwrap().state, "failure");
+    let scheduled_task = &engine.scheduled_tasks(false).unwrap()[0];
+    assert_eq!(scheduled_task.state, "done");
+    assert_eq!(scheduled_task.last_task.as_ref().unwrap().state, "failure");
     assert_eq!(engine.task(&pending.item.id).unwrap().unwrap(), pending);
 }
 
-// Given missions naming an unknown persona, an empty goal, a past instant, or no timing
+// Given scheduled tasks naming an unknown persona, an empty goal, a past instant, or no timing
 // When the owner schedules them
 // Then each is refused with its field and nothing is stored
 #[tokio::test]
-async fn a_mission_is_checked_before_it_is_stored() {
+async fn a_scheduled_task_is_checked_before_it_is_stored() {
     let (_dir, engine, _clock) = engine();
     let cases = [
-        (mission("nobody", Some(5), None), "persona"),
+        (scheduled_task("nobody", Some(5), None), "persona"),
         (
-            NewMission {
+            NewScheduledTask {
                 goal: "  ".into(),
-                ..mission("shopper", Some(5), None)
+                ..scheduled_task("shopper", Some(5), None)
             },
             "goal",
         ),
         (
-            NewMission {
+            NewScheduledTask {
                 at: Some("2020-01-01T00:00:00Z".into()),
-                ..mission("shopper", None, None)
+                ..scheduled_task("shopper", None, None)
             },
             "at",
         ),
-        (mission("shopper", None, None), "in_minutes"),
+        (scheduled_task("shopper", None, None), "in_minutes"),
     ];
-    for (mission, path) in cases {
-        let Err(EngineError::Invalid(errors)) = engine.create_mission(mission).await else {
+    for (scheduled_task, path) in cases {
+        let Err(EngineError::Invalid(errors)) = engine.create_scheduled_task(scheduled_task).await
+        else {
             panic!("refused");
         };
         assert_eq!(errors[0].path, path, "{errors:?}");
-        assert_eq!(errors[0].code, "invalid_mission");
+        assert_eq!(errors[0].code, "invalid_scheduled_task");
     }
-    assert!(engine.missions(false).unwrap().is_empty());
+    assert!(engine.scheduled_tasks(false).unwrap().is_empty());
 }

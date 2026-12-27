@@ -3,17 +3,17 @@
 //! host decides which ids exist ([`Engine::set_personas`]).
 //!
 //! A paused persona starts nothing new: no automatic or hand-started task, no delegation, no
-//! mission, no event, clock or call of a workflow linked to it, and a run already queued or
+//! scheduled task, no event, clock or call of a workflow linked to it, and a run already queued or
 //! going waits before its next step. A turn or a step already running is not cut. Work owed
 //! to it waits: tasks stay to do, events received meanwhile are held and released on resume,
-//! a one-shot mission is put off until the resume, a recurring one skips what it missed.
+//! a one-shot scheduled task is put off until the resume, a recurring one skips what it missed.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{Engine, EngineError};
 use crate::store::definitions::{hands, other_reader, other_reader_words};
 
-/// A task or mission that names a persona.
+/// A task or scheduled task that names a persona.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct NamedUse {
     pub id: String,
@@ -28,8 +28,8 @@ pub struct PersonaUse {
     /// Approved workflows run as the persona, or whose steps name it as a task's assignee. A
     /// retired one counts until its last admitted run has ended.
     pub workflows: Vec<String>,
-    /// Missions still scheduled for the persona.
-    pub missions: Vec<NamedUse>,
+    /// ScheduledTasks still scheduled for the persona.
+    pub scheduled_tasks: Vec<NamedUse>,
     /// Tasks not finished and not running, which go to the owner when the persona is retired.
     pub open_tasks: u64,
 }
@@ -37,7 +37,9 @@ pub struct PersonaUse {
 impl PersonaUse {
     /// Whether nothing prevents retiring the persona.
     pub fn is_free(&self) -> bool {
-        self.running_tasks.is_empty() && self.workflows.is_empty() && self.missions.is_empty()
+        self.running_tasks.is_empty()
+            && self.workflows.is_empty()
+            && self.scheduled_tasks.is_empty()
     }
 }
 
@@ -153,7 +155,7 @@ impl Engine {
         let resumed = self.store.resume_persona(id.into()).await?;
         // Every worker that left this persona's work waiting looks again.
         self.notify_board_changed();
-        self.missions.notify_one();
+        self.scheduled_tasks.notify_one();
         self.clocks.notify_one();
         self.crons.notify_one();
         self.cron_drive.notify_one();
@@ -174,7 +176,7 @@ impl Engine {
     }
 
     /// Takes `id` out of the engine before its data is erased, in one transaction: refused while
-    /// a task of it runs, an approved workflow or an active mission names it; otherwise its open
+    /// a task of it runs, an approved workflow or an active scheduled task names it; otherwise its open
     /// tasks become the owner's, its rights on workflows are revoked and it is paused, so nothing
     /// starts as it. `record`, the host's own words for this deletion, is kept in the same
     /// transaction ([`Engine::persona_deletions`]). Finished tasks, runs and attempts keep its id.

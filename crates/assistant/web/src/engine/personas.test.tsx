@@ -39,8 +39,8 @@ function viewOf(persona: string, rev: number, over: Record<string, unknown> = {}
       { id: "introspection", whole: false, whole_allowed: coordinator, tools: ["personas_list", "models_list", "mcp_servers"].map((n) => coordinator ? tool(n, false) : tool(n, false, false, `${n} reads the host, granted to the Coordinator only`)) },
       // Delegation: the Coordinator's alone, by name, granted to none by default.
       { id: "delegation", whole: false, whole_allowed: false, tools: [coordinator ? tool("persona_delegate", false) : tool("persona_delegate", false, false, "persona_delegate delegates to a persona, granted to the Coordinator only")] },
-      // Missions: the Coordinator's alone, each tool by name, none granted by default.
-      { id: "missions", whole: false, whole_allowed: false, tools: ["scheduled_task_propose", "missions_read"].map((n) => coordinator ? tool(n, false) : tool(n, false, false, `${n} prepares the owner's missions, granted to the Coordinator only`)) },
+      // ScheduledTasks: the Coordinator's alone, each tool by name, none granted by default.
+      { id: "scheduled_tasks", whole: false, whole_allowed: false, tools: ["scheduled_task_propose", "scheduled_tasks_read"].map((n) => coordinator ? tool(n, false) : tool(n, false, false, `${n} prepares the owner's scheduled tasks, granted to the Coordinator only`)) },
       { id: "workflows", whole: false, whole_allowed: coordinator, tools: coordinator ? [tool("workflows_read", true), tool("workflow_propose", false)] : [engineOnly("workflows_read")] },
       { id: "system", whole: false, whole_allowed: false, tools: [tool("todo", false), tool("request_secret", false, false, "request_secret is never granted to a persona")] },
     ],
@@ -345,7 +345,7 @@ describe("Personas", () => {
         { group: "reminders", whole: false, granted: [] },
         { group: "introspection", whole: false, granted: [] },
         { group: "delegation", whole: false, granted: [] },
-        { group: "missions", whole: false, granted: [] },
+        { group: "scheduled_tasks", whole: false, granted: [] },
         { group: "workflows", whole: false, granted: [] },
         { group: "system", whole: false, granted: [] },
       ],
@@ -571,25 +571,25 @@ describe("Personas", () => {
     expect(within(other).getAllByText(/délègue à un persona, réservé au Coordinateur/).length).toBeGreaterThan(0)
   })
 
-  it("grants the Coordinator scheduled_task_propose and missions_read one by one, never as a whole group, and keeps them from the others", async () => {
+  it("grants the Coordinator scheduled_task_propose and scheduled_tasks_read one by one, never as a whole group, and keeps them from the others", async () => {
     host()
     await open("personas/coordinator")
-    const missions = await screen.findByRole("group", { name: "Missions" })
-    expect(within(missions).getByText("Préparer vos missions programmées et les lire, sans rien programmer")).toBeTruthy()
-    expect(missions.querySelector('[data-section="missions-group-note"]')?.textContent).toMatch(/Chaque outil s’accorde à part\..*rien n’est programmé tant que vous n’avez pas accepté la proposition\..*sans pouvoir les arrêter ni les changer\./)
-    fireEvent.click(box(missions, "scheduled_task_propose"))
-    expect(within(missions).getByText("Par outil · 1 sur 2")).toBeTruthy()
+    const scheduled_tasks = await screen.findByRole("group", { name: "ScheduledTasks" })
+    expect(within(scheduled_tasks).getByText("Préparer vos missions programmées et les lire, sans rien programmer")).toBeTruthy()
+    expect(scheduled_tasks.querySelector('[data-section="scheduled-tasks-group-note"]')?.textContent).toMatch(/Chaque outil s’accorde à part\..*rien n’est programmé tant que vous n’avez pas accepté la proposition\..*sans pouvoir les arrêter ni les changer\./)
+    fireEvent.click(box(scheduled_tasks, "scheduled_task_propose"))
+    expect(within(scheduled_tasks).getByText("Par outil · 1 sur 2")).toBeTruthy()
     fireEvent.click(screen.getByRole("button", { name: "Enregistrer" }))
     await settle()
-    expect(lastEdit().tools.find((g: { group: string }) => g.group === "missions")).toEqual({ group: "missions", whole: false, granted: ["scheduled_task_propose"] })
-    fireEvent.click(box(missions, "missions_read"))
-    expect(within(missions).getByText("Par outil · 2 sur 2")).toBeTruthy()
+    expect(lastEdit().tools.find((g: { group: string }) => g.group === "scheduled_tasks")).toEqual({ group: "scheduled_tasks", whole: false, granted: ["scheduled_task_propose"] })
+    fireEvent.click(box(scheduled_tasks, "scheduled_tasks_read"))
+    expect(within(scheduled_tasks).getByText("Par outil · 2 sur 2")).toBeTruthy()
     fireEvent.click(screen.getByRole("button", { name: "Enregistrer" }))
     await settle()
-    expect(lastEdit().tools.find((g: { group: string }) => g.group === "missions")).toEqual({ group: "missions", whole: false, granted: ["scheduled_task_propose", "missions_read"] })
+    expect(lastEdit().tools.find((g: { group: string }) => g.group === "scheduled_tasks")).toEqual({ group: "scheduled_tasks", whole: false, granted: ["scheduled_task_propose", "scheduled_tasks_read"] })
     cleanup()
     await open("personas/shopper")
-    const other = await screen.findByRole("group", { name: "Missions" })
+    const other = await screen.findByRole("group", { name: "ScheduledTasks" })
     expect(within(other).getByText("Réservé au Coordinateur")).toBeTruthy()
     expect(within(other).getAllByText(/prépare vos missions, réservé au Coordinateur/).length).toBeGreaterThan(0)
   })

@@ -516,7 +516,7 @@ reads (`GET /api/v1/reminder-firings`) and the owner acknowledges. Nothing runs,
 model is called when a timer fires. A timer due while the host was off fires once when it starts
 again; a notice not yet read counts the further occurrences instead of adding new notices.
 
-Scheduled missions are the owner's alone (`POST /api/v1/missions`, no persona tool): a persona,
+Scheduled missions are the owner's alone (`POST /api/v1/scheduled-tasks`, no persona tool): a persona,
 a goal, and the timers' timing (`in_minutes` or `at`, then `every_minutes`). Unlike a timer, each
 firing spends a model turn. While `bosco serve` runs, browser open or not, each deadline
 claims the firing and creates its task in one `engine.db` transaction, before any model is
@@ -526,8 +526,8 @@ owner's schedule (`schedule:owner`), never in a Coordinator conversation. It is 
 delegation is, refusals included, but he has not agreed that one acts outside while he is away: no
 `bash`, no `fetch`, and the goal is not taken as his request, so a call that acts needs a written
 rule. The task is the owner's, assigned to the persona,
-category `mission`, `data: {"mission_id"}`, its outcome in `result`/`block_reason` and its
-`evidence` `mission:<id>`, `conversation:<persona>/<id>` and `tool:<name>`. A firing due while the
+category `scheduled_task`, `data: {"scheduled_task_id"}`, its outcome in `result`/`block_reason` and its
+`evidence` `scheduled_task:<id>`, `conversation:<persona>/<id>` and `tool:<name>`. A firing due while the
 previous one's task still runs is skipped, missed ones are coalesced into one, and a firing a
 stopped server left running is failed at the next start, never run again. Stopping a mission ends
 its future firings, not a task already running. Timers, notices and tasks already on the board
@@ -608,13 +608,13 @@ short is finished at the next start, before any persona is served. `config/perso
 keeps a deleted built-in persona from coming back until it is restored from the page. Earlier
 backups and technical logs keep what they hold. See `docs/adr/0036-persona-lifecycle.md`.
 
-The `missions` group (`scheduled_task_propose`, `missions_read`) is granted to the Coordinator
+The `scheduled_tasks` group (`scheduled_task_propose`, `scheduled_tasks_read`) is granted to the Coordinator
 alone, each tool by name; no built-in definition and no other group grants it.
 `scheduled_task_propose {persona, goal, title?, in_minutes?, at?, every_minutes?, replaces?}` checks
-a scheduled task as the owner's own is (`Engine::check_mission`) and keeps it as a
+a scheduled task as the owner's own is (`Engine::check_scheduled_task`) and keeps it as a
 [proposal](#proposals): a delay counts from his acceptance, and he may correct it first. A refused one
-is the error `invalid_mission`, field by field. `missions_read {state?: "active"|"all"}` returns
-`{"missions": [MissionItem]}`; neither tool schedules, stops or changes one.
+is the error `invalid_scheduled_task`, field by field. `scheduled_tasks_read {state?: "active"|"all"}` returns
+`{"scheduled_tasks": [ScheduledTaskItem]}`; neither tool schedules, stops or changes one.
 
 The `displays` group (`display`, `display_keep`) may be granted to any persona; the Coordinator holds
 it by default. `display` draws an answer in the owner's conversation from the five blocks of
@@ -635,7 +635,7 @@ permission rules, checked when the ways are offered and at every reading (`displ
 Bosco's own reads need no rule, a file, `fetch` or MCP read needs a written `allow` rule. An MCP tool is not called again once the fingerprint of
 its server and declaration changed. Asking again also checks `display` itself before any call to the
 model. A recomputed display keeps no word of the model: its names are those of the data, and a unit
-of measure it keeps is marked as the model's. One asked again on a rhythm is a mission (`mission_display`): the same worker, one task per firing, put off
+of measure it keeps is marked as the model's. One asked again on a rhythm is a mission (`scheduled_task_display`): the same worker, one task per firing, put off
 while its persona is paused and skipped after a restore. A refresh replaces the whole answer or
 leaves it, with its date and the reason. A row whose answer is damaged is listed as `unreadable`.
 
@@ -972,7 +972,7 @@ The body is the persona's contract, its sessions' first system message. `descrip
 tools set to `true`; `groups` grants every tool of a group (`files`, `agentic`, `displays`, `tasks`, `reminders`, and
 for the Coordinator alone `workflows` and `introspection`), including tools a later version adds to it, while the
 `tools` map never grows on its own; `web` (`fetch` alone), `shell` (`bash` alone), `system`, and
-the Coordinator's `delegation`, `missions` and `workflow_notes` are never granted whole, only by name;
+the Coordinator's `delegation`, `scheduled_tasks` and `workflow_notes` are never granted whole, only by name;
 `mcp` the MCP tools as server and original tool name pairs; `root` is the
 folder its sessions work in, `<persona_roots>/<persona>` by default. The start is refused, naming
 the file and the field, for an unknown header key, a malformed header, an empty body, a `.md` file

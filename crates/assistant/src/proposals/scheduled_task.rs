@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use assistant_api::web::NewMission;
+use assistant_api::web::NewScheduledTask;
 use assistant_core::display::words;
 use assistant_engine::EngineError;
 use serde::{Deserialize, Serialize};
@@ -13,7 +13,7 @@ use super::{Change as Accepted, Content, Line, Prepared, Refused, Sheet};
 use crate::persona_host::HostCore;
 
 #[derive(Serialize, Deserialize)]
-pub(crate) struct Change(NewMission);
+pub(crate) struct Change(NewScheduledTask);
 
 pub(crate) fn schema() -> Value {
     json!({
@@ -52,31 +52,34 @@ pub(crate) fn prepare(host: &Arc<HostCore>, mut args: Value) -> Result<Prepared,
         .as_object_mut()
         .and_then(|args| args.remove("replaces"))
         .and_then(|id| id.as_str().map(str::to_owned));
-    let mut mission: NewMission =
+    let mut scheduled_task: NewScheduledTask =
         serde_json::from_value(args).map_err(|e| ("invalid_arguments", e.to_string()))?;
-    let checked = host.engine.check_mission(&mission).map_err(|error| {
-        let code = match error {
-            EngineError::Invalid(_) => "invalid_mission",
-            _ => "unavailable",
-        };
-        (code, why(error))
-    })?;
-    mission.persona = checked.persona;
-    mission.goal = checked.goal;
-    mission.title = Some(checked.title.clone());
-    let name = host.live.current().shown_name(&mission.persona);
+    let checked = host
+        .engine
+        .check_scheduled_task(&scheduled_task)
+        .map_err(|error| {
+            let code = match error {
+                EngineError::Invalid(_) => "invalid_scheduled_task",
+                _ => "unavailable",
+            };
+            (code, why(error))
+        })?;
+    scheduled_task.persona = checked.persona;
+    scheduled_task.goal = checked.goal;
+    scheduled_task.title = Some(checked.title.clone());
+    let name = host.live.current().shown_name(&scheduled_task.persona);
     let sheet = Sheet {
         lines: vec![
             Line::new("Persona", name.clone()),
             Line::new("Titre", checked.title.clone()),
-            Line::new("But", mission.goal.clone()),
-            Line::new("Quand", when(&mission, host)),
+            Line::new("But", scheduled_task.goal.clone()),
+            Line::new("Quand", when(&scheduled_task, host)),
         ],
         warnings: vec![format!(
             "À chaque échéance, un vrai tour de {name} tourne en arrière-plan, avec ses droits sauf le shell et fetch : il peut consommer des jetons, et ce qui demanderait votre accord lui est refusé."
         )],
         link: Some("#taches".to_owned()),
-        edit: Some(json!(mission)),
+        edit: Some(json!(scheduled_task)),
         ..Sheet::accepted_by("Programmer")
     };
     Ok(Prepared {
@@ -86,19 +89,19 @@ pub(crate) fn prepare(host: &Arc<HostCore>, mut args: Value) -> Result<Prepared,
         replaces,
         content: Content {
             sheet,
-            change: Accepted::ScheduledTask(Change(mission)),
+            change: Accepted::ScheduledTask(Change(scheduled_task)),
         },
     })
 }
 
 /// When it runs, in words that stay true while the proposal waits.
-fn when(mission: &NewMission, host: &HostCore) -> String {
+fn when(scheduled_task: &NewScheduledTask, host: &HostCore) -> String {
     let after = |minutes| format!("{} après votre accord", duration(minutes));
-    let first = match (&mission.at, mission.in_minutes) {
+    let first = match (&scheduled_task.at, scheduled_task.in_minutes) {
         (Some(at), _) => Some(format!("le {}", words(at, host.engine.owner_zone().1))),
         (None, minutes) => minutes.map(after),
     };
-    match mission.every_minutes {
+    match scheduled_task.every_minutes {
         None => format!("Une fois, {}", first.unwrap_or_default()),
         Some(every) => {
             let period = match every {
@@ -125,7 +128,7 @@ fn duration(minutes: u64) -> String {
 
 impl Change {
     pub(super) fn blocked(&self, host: &HostCore) -> Option<String> {
-        host.engine.check_mission(&self.0).err().map(why)
+        host.engine.check_scheduled_task(&self.0).err().map(why)
     }
 
     pub(super) async fn apply(
@@ -134,11 +137,11 @@ impl Change {
         id: &str,
         edited: Option<Value>,
     ) -> Result<(), String> {
-        let mission = match edited {
+        let scheduled_task = match edited {
             Some(edited) => serde_json::from_value(edited).map_err(|e| e.to_string())?,
             None => self.0,
         };
-        let scheduled = host.engine.accept_mission(mission, id).await;
+        let scheduled = host.engine.accept_scheduled_task(scheduled_task, id).await;
         scheduled.map(drop).map_err(why)
     }
 }

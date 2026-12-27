@@ -268,11 +268,11 @@ pub const TOOL_GROUPS: [ToolGroup; 16] = [
         whole: false,
         coordinator_only: true,
     },
-    // Drafts of the owner's scheduled missions and their list; nothing schedules: granted by
+    // Drafts of the owner's scheduled scheduled tasks and their list; nothing schedules: granted by
     // name only.
     ToolGroup {
-        id: "missions",
-        members: &crate::mission_tools::TOOLS,
+        id: "scheduled_tasks",
+        members: &crate::scheduled_task_tools::TOOLS,
         whole: false,
         coordinator_only: true,
     },
@@ -371,9 +371,9 @@ pub fn refusal(persona: &Persona, name: &str) -> Option<String> {
         return (!persona.is_coordinator())
             .then(|| format!("{name} makes extensions, granted to the Coordinator only"));
     }
-    if crate::mission_tools::TOOLS.contains(&name) {
+    if crate::scheduled_task_tools::TOOLS.contains(&name) {
         return (!persona.is_coordinator()).then(|| {
-            format!("{name} prepares the owner's missions, granted to the Coordinator only")
+            format!("{name} prepares the owner's scheduled tasks, granted to the Coordinator only")
         });
     }
     if crate::delegation::TOOLS.contains(&name) {
@@ -1708,7 +1708,7 @@ mod tests {
                     .chain(crate::engine_tools::WRITES)
                     .chain(crate::introspection::TOOLS)
                     .chain(crate::delegation::TOOLS)
-                    .chain(crate::mission_tools::TOOLS)
+                    .chain(crate::scheduled_task_tools::TOOLS)
                     .chain(crate::settings_tools::TOOLS)
                     .chain(crate::connections::TOOLS)
                     .chain(crate::displays::tool::TOOLS)

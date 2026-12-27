@@ -1,5 +1,5 @@
 //! The displays the owner keeps: one row each, with what is shown and what makes a new one. The
-//! mission that asks one again is stored, and stopped, in the same transaction as its display.
+//! scheduled task that asks one again is stored, and stopped, in the same transaction as its display.
 #![allow(clippy::disallowed_macros)]
 
 use assistant_api::display::Answer;
@@ -7,7 +7,9 @@ use assistant_api::web::{AnswerRef, KeptDisplay, RefreshFailure};
 use rusqlite::{OptionalExtension, Row, Transaction, params};
 use serde_json::Value;
 
-use super::missions::{NewMissionRow, insert_mission, mission_of_display};
+use super::scheduled_tasks::{
+    NewScheduledTaskRow, insert_scheduled_task, scheduled_task_of_display,
+};
 use super::views::instant;
 use super::{Store, StoreError};
 
@@ -30,7 +32,7 @@ pub(crate) struct NewKeptRow {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Full {
     Displays,
-    Missions,
+    ScheduledTasks,
 }
 
 const COLUMNS: &str =
@@ -45,7 +47,7 @@ fn kept(tx: &Transaction<'_>, row: &Row<'_>) -> rusqlite::Result<KeptDisplay> {
     let failed: Option<i64> = row.get(10)?;
     let reason: Option<String> = row.get(11)?;
     Ok(KeptDisplay {
-        mission: mission_of_display(tx, &id)?,
+        scheduled_task: scheduled_task_of_display(tx, &id)?,
         id,
         name: row.get(1)?,
         place: row.get(2)?,
@@ -81,23 +83,23 @@ fn text(answer: &Answer) -> rusqlite::Result<String> {
 }
 
 impl Store {
-    /// Keeps `row`, with the mission that asks it again; nothing when either list is full.
+    /// Keeps `row`, with the scheduled task that asks it again; nothing when either list is full.
     pub(crate) async fn keep_display(
         &self,
         row: NewKeptRow,
-        mission: Option<NewMissionRow>,
+        scheduled_task: Option<NewScheduledTaskRow>,
         max_kept: i64,
-        max_missions: i64,
+        max_scheduled_tasks: i64,
     ) -> Result<Result<KeptDisplay, Full>, StoreError> {
         self.write(move |tx| {
             let count: i64 = tx.query_row("SELECT count(*) FROM kept_display", [], |r| r.get(0))?;
             if count >= max_kept {
                 return Ok(Err(Full::Displays));
             }
-            if let Some(mission) = &mission
-                && insert_mission(tx, mission, max_missions)?.is_none()
+            if let Some(scheduled_task) = &scheduled_task
+                && insert_scheduled_task(tx, scheduled_task, max_scheduled_tasks)?.is_none()
             {
-                return Ok(Err(Full::Missions));
+                return Ok(Err(Full::ScheduledTasks));
             }
             tx.execute(
                 "INSERT INTO kept_display(id,name,place,mode,answer,recipe,persona,conversation,
@@ -173,8 +175,8 @@ impl Store {
     pub(crate) async fn remove_kept_display(&self, id: String) -> Result<bool, StoreError> {
         self.write(move |tx| {
             tx.execute(
-                "UPDATE mission SET state='stopped', next_due=NULL 
-                 WHERE state='active' AND id IN (SELECT mission_id FROM mission_display WHERE display_id=?1)",
+                "UPDATE scheduled_task SET state='stopped', next_due=NULL 
+                 WHERE state='active' AND id IN (SELECT scheduled_task_id FROM scheduled_task_display WHERE display_id=?1)",
                 [&id],
             )?;
             Ok(tx.execute("DELETE FROM kept_display WHERE id=?1", [&id])? > 0)

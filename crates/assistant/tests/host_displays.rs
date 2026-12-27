@@ -521,17 +521,17 @@ async fn a_question_is_asked_again_at_its_hour() {
     host.task("Pain").await;
     let (id, calls) = host.says("mes tâches").await;
     let kept = host.keep(&id, &calls[1], json!({"mode": "asked", "place": "page", "question": "mes tâches", "rhythm": {"every": "hour"}})).await;
-    assert_eq!(kept["mission"]["state"], "active");
+    assert_eq!(kept["scheduled_task"]["state"], "active");
     host.task("Lait").await;
     assert!(
         host.personas
-            .fire_due_missions(&host.engine)
+            .fire_due_scheduled_tasks(&host.engine)
             .await
             .is_empty(),
         "not before its hour"
     );
     host.clock.advance(Duration::from_secs(3600));
-    for turn in host.personas.fire_due_missions(&host.engine).await {
+    for turn in host.personas.fire_due_scheduled_tasks(&host.engine).await {
         turn.await.unwrap();
     }
     let fresh = host.kept().await.remove(0);
@@ -543,7 +543,7 @@ async fn a_question_is_asked_again_at_its_hour() {
             .len(),
         2
     );
-    assert_eq!(fresh["mission"]["last_task"]["state"], "done");
+    assert_eq!(fresh["scheduled_task"]["last_task"]["state"], "done");
     // It was given his question and the readings, and nothing of what it said before.
     let asked = support::model_requests(&host.model)
         .await

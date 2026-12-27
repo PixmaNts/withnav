@@ -4,7 +4,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use super::*;
 use crate::ports::clock::Clock;
 use crate::test_support::clock::ControlledClock;
-use crate::{DelegationEnd, StopMission};
+use crate::{DelegationEnd, StopScheduledTask};
 use serde_json::json;
 
 const LEASE: Duration = Duration::from_secs(660);
@@ -65,7 +65,7 @@ async fn a_copy_is_kept_renamed_moved_and_removed() {
         ("Mes courses", "today", "as_is")
     );
     assert_eq!(
-        (copy.read_at.as_str(), &copy.mission, &copy.failure),
+        (copy.read_at.as_str(), &copy.scheduled_task, &copy.failure),
         ("2026-12-23T10:00:00Z", &None, &None)
     );
     clock.advance(Duration::from_secs(60));
@@ -164,7 +164,7 @@ async fn a_refused_display_writes_nothing() {
         ["question"]
     );
     assert!(engine.kept_displays().unwrap().is_empty());
-    assert!(engine.missions(false).unwrap().is_empty());
+    assert!(engine.scheduled_tasks(false).unwrap().is_empty());
 }
 
 // Given a question asked again every day at 07:30 in Paris, kept the week the clocks change
@@ -184,13 +184,16 @@ async fn a_question_asked_again_keeps_its_hour_when_the_clocks_change() {
         ))
         .await
         .unwrap();
-    let mission = kept.mission.unwrap();
+    let scheduled_task = kept.scheduled_task.unwrap();
     assert_eq!(
-        (mission.every_minutes, mission.next_due_at.as_deref()),
+        (
+            scheduled_task.every_minutes,
+            scheduled_task.next_due_at.as_deref()
+        ),
         (Some(1440), Some("2026-03-28T06:30:00Z"))
     );
     assert_eq!(
-        (mission.title.as_str(), mission.goal.as_str()),
+        (scheduled_task.title.as_str(), scheduled_task.goal.as_str()),
         ("Mes courses", "Montre mes courses")
     );
     for (now, next) in [
@@ -198,12 +201,16 @@ async fn a_question_asked_again_keeps_its_hour_when_the_clocks_change() {
         ("2026-03-29T05:30:00Z", "2026-03-30T05:30:00Z"),
     ] {
         clock.advance(at(now).duration_since(clock.now()).unwrap());
-        let claimed = engine.claim_due_mission(LEASE).await.unwrap().expect("due");
+        let claimed = engine
+            .claim_due_scheduled_task(LEASE)
+            .await
+            .unwrap()
+            .expect("due");
         assert_eq!(
-            claimed.mission.display_id.as_deref(),
+            claimed.scheduled_task.display_id.as_deref(),
             Some(kept.id.as_str())
         );
-        assert_eq!(claimed.mission.next_due_at.as_deref(), Some(next));
+        assert_eq!(claimed.scheduled_task.next_due_at.as_deref(), Some(next));
         let end = DelegationEnd::Done {
             answer: "ok".into(),
             evidence: vec![],
@@ -216,7 +223,13 @@ async fn a_question_asked_again_keeps_its_hour_when_the_clocks_change() {
     }
     assert!(engine.remove_kept_display(&kept.id).await.unwrap());
     clock.advance(Duration::from_secs(3 * 86400));
-    assert!(engine.claim_due_mission(LEASE).await.unwrap().is_none());
+    assert!(
+        engine
+            .claim_due_scheduled_task(LEASE)
+            .await
+            .unwrap()
+            .is_none()
+    );
 }
 
 // Given a display read again
@@ -266,11 +279,11 @@ async fn a_failed_refresh_never_touches_what_is_shown() {
     assert!(engine.kept_displays().unwrap().is_empty());
 }
 
-// Given a question asked again every week that the owner stops among his missions
+// Given a question asked again every week that the owner stops among his scheduled tasks
 // When he looks at the display
-// Then it stays, and its mission says it is stopped
+// Then it stays, and its scheduled task says it is stopped
 #[tokio::test]
-async fn stopping_its_mission_keeps_the_display() {
+async fn stopping_its_scheduled_task_keeps_the_display() {
     let (_dir, engine, _) = engine("2026-12-23T10:00:00Z");
     let kept = engine
         .keep_display(keep(
@@ -283,15 +296,21 @@ async fn stopping_its_mission_keeps_the_display() {
         ))
         .await
         .unwrap();
-    let mission = kept.mission.unwrap();
-    assert_eq!(mission.next_due_at.as_deref(), Some("2026-12-28T07:00:00Z"));
+    let scheduled_task = kept.scheduled_task.unwrap();
+    assert_eq!(
+        scheduled_task.next_due_at.as_deref(),
+        Some("2026-12-28T07:00:00Z")
+    );
     assert!(matches!(
-        engine.stop_mission(&mission.id).await.unwrap(),
-        StopMission::Stopped(_)
+        engine
+            .stop_scheduled_task(&scheduled_task.id)
+            .await
+            .unwrap(),
+        StopScheduledTask::Stopped(_)
     ));
     assert_eq!(
         engine.kept_displays().unwrap()[0]
-            .mission
+            .scheduled_task
             .as_ref()
             .unwrap()
             .state,

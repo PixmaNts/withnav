@@ -22,9 +22,9 @@ function stateFr(k: KeptDisplay): string {
   const read = `lue le ${words(k.read_at)}${later}`
   if (k.mode === "as_is") return `Copie ${read}`
   if (k.mode === "recomputed") return `Recalculée sans modèle, ${read}`
-  const next = k.mission?.state === "active" && k.mission.every_minutes
-    ? `${everyFr(k.mission.every_minutes)}, prochaine fois ${atFr(k.mission.next_due_at)}`
-    : k.mission ? "arrêtée dans vos missions" : "quand vous appuyez"
+  const next = k.scheduled_task?.state === "active" && k.scheduled_task.every_minutes
+    ? `${everyFr(k.scheduled_task.every_minutes)}, prochaine fois ${atFr(k.scheduled_task.next_due_at)}`
+    : k.scheduled_task ? "arrêtée dans vos missions" : "quand vous appuyez"
   return `L${read.slice(1)} · redemandée : ${next[0].toLowerCase()}${next.slice(1)}`
 }
 
@@ -72,7 +72,7 @@ function KeptAnswer({ kept, page }: { kept: KeptDisplay; page?: boolean }) {
         </form>
       ) : edit === "remove" ? (
         <div role="group" aria-label={`Retirer ${kept.name}`} className="flex flex-wrap items-center gap-2">
-          <span className="min-w-0 flex-[1_1_12rem]">{kept.mission?.state === "active" ? "Elle ne sera plus redemandée. " : ""}La conversation garde la réponse d’origine.</span>
+          <span className="min-w-0 flex-[1_1_12rem]">{kept.scheduled_task?.state === "active" ? "Elle ne sera plus redemandée. " : ""}La conversation garde la réponse d’origine.</span>
           <Button size="sm" variant="destructive" disabled={busy} data-action="kept-remove" onClick={() => void run("Pas retirée", () => removeKept(kept.id))}>Oui, retirer</Button>
           <Button size="sm" variant="ghost" onClick={() => setEdit(null)}>Non</Button>
         </div>

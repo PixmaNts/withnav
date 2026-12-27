@@ -22,7 +22,7 @@ use assistant_engine::ports::tools::{
 };
 use assistant_engine::run_questions::Client;
 use assistant_engine::{
-    Edit, Engine, NewMission, NewReminder, NewTask, NoteSubmitted, Permit, Proposal,
+    Edit, Engine, NewReminder, NewScheduledTask, NewTask, NoteSubmitted, Permit, Proposal,
     ReminderCreator, TaskEdit, WebhookEvent,
 };
 use serde_json::{Value, json};
@@ -556,12 +556,12 @@ async fn occurrences_missed_since_the_backup_are_skipped_and_the_next_ones_run()
     copy.close();
 }
 
-// Given a one-time mission and a recurring one, both due after the backup, and one due later
+// Given a one-time scheduled task and a recurring one, both due after the backup, and one due later
 // When the copy first starts past their time
 // Then none fires; the one-time one is stopped and named, the recurring one keeps its rhythm and
 //   the later one is untouched; a reminder due meanwhile still leaves its firing
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn missions_due_since_the_backup_do_not_fire_and_reminders_do() {
+async fn scheduled_tasks_due_since_the_backup_do_not_fire_and_reminders_do() {
     let (home, source) = Quiet::new();
     for (title, delay, every) in [
         ("Appeler", Some(60), None),
@@ -569,7 +569,7 @@ async fn missions_due_since_the_backup_do_not_fire_and_reminders_do() {
         ("Plus tard", Some(600), None),
     ] {
         source
-            .create_mission(NewMission {
+            .create_scheduled_task(NewScheduledTask {
                 persona: "budget".into(),
                 title: Some(title.into()),
                 goal: "Faire".into(),
@@ -591,11 +591,19 @@ async fn missions_due_since_the_backup_do_not_fire_and_reminders_do() {
         .unwrap();
     let copy = home.restored(source, "2026-12-09T12:30:00Z").await;
     let lease = Duration::from_secs(60);
-    assert!(copy.claim_due_mission(lease).await.unwrap().is_none());
+    assert!(
+        copy.claim_due_scheduled_task(lease)
+            .await
+            .unwrap()
+            .is_none()
+    );
     let state = |title: &str| {
-        let missions = copy.missions(false).unwrap();
-        let mission = missions.into_iter().find(|m| m.title == title).unwrap();
-        (mission.state, mission.next_due_at)
+        let scheduled_tasks = copy.scheduled_tasks(false).unwrap();
+        let scheduled_task = scheduled_tasks
+            .into_iter()
+            .find(|m| m.title == title)
+            .unwrap();
+        (scheduled_task.state, scheduled_task.next_due_at)
     };
     assert_eq!(state("Appeler"), ("stopped".into(), None));
     let next = |utc: &str| ("active".to_owned(), Some(utc.to_owned()));
@@ -609,8 +617,8 @@ async fn missions_due_since_the_backup_do_not_fire_and_reminders_do() {
     assert!(!text.contains("Plus tard"), "{text}");
     assert_eq!(copy.fire_due_reminders().await.unwrap(), 1);
     home.clock.set(at("2026-12-09T14:00:00Z"));
-    let claimed = copy.claim_due_mission(lease).await.unwrap().unwrap();
-    assert_eq!(claimed.mission.title, "Relever");
+    let claimed = copy.claim_due_scheduled_task(lease).await.unwrap().unwrap();
+    assert_eq!(claimed.scheduled_task.title, "Relever");
     copy.close();
 }
 

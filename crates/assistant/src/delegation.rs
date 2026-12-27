@@ -815,7 +815,7 @@ mod tests {
         let waiting = json!({"outcome": "yielded"});
         let first = said("user:http", "earlier");
         let his = said("user:cli", "tidy up");
-        let other = said("schedule:owner", "mission");
+        let other = said("schedule:owner", "scheduled_task");
         let words = |events: Vec<(&str, &Value)>| super::words_of_the_turn(events.into_iter());
         assert_eq!(
             words(vec![

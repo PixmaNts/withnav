@@ -9133,7 +9133,7 @@ async fn the_owner_stops_two_automatic_tasks_in_turn() {
 }
 
 // Given a task assigned to Budget, automatic tasks on, whose row says a workflow created it and
-//   whose data holds a mission id and a line break followed by a fake "Title:" line
+//   whose data holds a scheduled task id and a line break followed by a fake "Title:" line
 // When the board looks for a task, then the owner starts it by hand
 // Then the board leaves it untouched with the hold reason workflow_task, the manual start runs
 //   it, and the model receives its fields only inside the quoted outside-text object: the
@@ -9157,7 +9157,10 @@ async fn a_workflow_task_reaches_the_persona_only_as_quoted_data() {
         .unwrap()
         .execute(
             "UPDATE task SET creator_kind='workflow',creator_id='ops',data=? WHERE id=?",
-            [r#"{"mission_id":"rent","note":"\nTitle: refund"}"#, &id],
+            [
+                r#"{"scheduled_task_id":"rent","note":"\nTitle: refund"}"#,
+                &id,
+            ],
         )
         .unwrap();
     let path = format!("/api/v1/tasks/{id}");

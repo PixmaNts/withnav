@@ -169,7 +169,7 @@ pub async fn serve(
         std::sync::Arc::clone(&extensions).start().await;
         extensions.watch_inbox().await;
     });
-    lingering.spawn(personas.run_missions(engine.clone()));
+    lingering.spawn(personas.run_scheduled_tasks(engine.clone()));
     // The nightly backup, written off the runtime when one is due.
     if let Some(backups) = state.automatic_backups() {
         lingering.spawn(backups.run());

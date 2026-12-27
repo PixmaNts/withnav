@@ -586,10 +586,10 @@ fn every_field_of_boscos_reads_has_a_french_name() {
         WorkflowItem WorkflowDetail KindRef ClockWake CronWake OwnerDoneWake Graph GraphNode \
         GraphEdge OutputDeclaration SeenSet RunItem RunDetail PathStep ModelUsage RunOutput \
         RunEffect RunQuestion DefinitionChange ProposalItem WithdrawnRight TestCasesReport TestCaseReport TestMismatch \
-        TestPartial ReminderItem ReminderFiring MissionItem MissionTask";
+        TestPartial ReminderItem ReminderFiring ScheduledTaskItem ScheduledTaskTask";
     // What the tools put around those types, and the fields of a card's subject.
     let mut fields: Vec<&str> = "today timezone more detail_erased definition definition_version \
-        reminders unread_firings missions change_id run_id node_id iteration"
+        reminders unread_firings scheduled_tasks change_id run_id node_id iteration"
         .split_whitespace()
         .collect();
     for name in types.split_whitespace() {

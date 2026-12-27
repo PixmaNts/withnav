@@ -159,9 +159,10 @@ pub(crate) async fn read(
     let tool = call.tool.as_str();
     again(core, persona, call).await?;
     let failed = || format!("{} a répondu par une erreur.", named(tool));
-    let (output, structured) = if tool == crate::mission_tools::MISSIONS_READ {
+    let (output, structured) = if tool == crate::scheduled_task_tools::SCHEDULED_TASKS_READ {
         (
-            crate::mission_tools::read_again(&core.engine, call.args.clone()).ok_or_else(failed)?,
+            crate::scheduled_task_tools::read_again(&core.engine, call.args.clone())
+                .ok_or_else(failed)?,
             None,
         )
     } else if OWN.contains(&tool) {

@@ -477,7 +477,7 @@ CREATE TABLE dispatcher_usage (
     PRIMARY KEY(persona_id, bucket)
 ) STRICT;
 
--- Reminders and missions
+-- Reminders and scheduled tasks
 
 -- A passive reminder: it runs nothing and wakes no model.
 CREATE TABLE reminder (
@@ -509,7 +509,7 @@ CREATE TABLE reminder_firing (
 CREATE UNIQUE INDEX reminder_firing_unread ON reminder_firing(reminder_id) WHERE acknowledged_at IS NULL;
 
 -- A firing due while `last_task_id` still runs is skipped; missed ones make one.
-CREATE TABLE mission (
+CREATE TABLE scheduled_task (
     id TEXT PRIMARY KEY NOT NULL,
     persona TEXT NOT NULL,
     title TEXT NOT NULL,
@@ -524,21 +524,21 @@ CREATE TABLE mission (
     CHECK ((last_task_id IS NULL) = (last_fired_at IS NULL))
 ) STRICT;
 
-CREATE INDEX mission_due ON mission(next_due) WHERE state = 'active';
+CREATE INDEX scheduled_task_due ON scheduled_task(next_due) WHERE state = 'active';
 
 -- `cron` and `zone` keep the hour across clock changes. No foreign key: a removed display leaves
--- its stopped mission listed.
-CREATE TABLE mission_display (
-    mission_id TEXT PRIMARY KEY NOT NULL REFERENCES mission(id),
+-- its stopped scheduled task listed.
+CREATE TABLE scheduled_task_display (
+    scheduled_task_id TEXT PRIMARY KEY NOT NULL REFERENCES scheduled_task(id),
     display_id TEXT NOT NULL,
     cron TEXT NOT NULL,
     zone TEXT NOT NULL
 ) STRICT;
 
-CREATE INDEX mission_display_of ON mission_display(display_id);
+CREATE INDEX scheduled_task_display_of ON scheduled_task_display(display_id);
 
-CREATE TABLE mission_meeting (
-    mission_id TEXT PRIMARY KEY NOT NULL REFERENCES mission(id),
+CREATE TABLE app_trigger (
+    scheduled_task_id TEXT PRIMARY KEY NOT NULL REFERENCES scheduled_task(id),
     extension_id TEXT NOT NULL,
     name TEXT NOT NULL,
     cron TEXT NOT NULL,

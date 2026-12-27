@@ -261,18 +261,21 @@ impl PersonaHost {
         Arc::clone(&self.core.live)
     }
 
-    /// Fires the owner's scheduled missions as they come due on `engine`, until the host is
-    /// dropped: the loop `bosco serve` runs ([`crate::missions`]).
-    pub fn run_missions(
+    /// Fires the owner's scheduled scheduled tasks as they come due on `engine`, until the host is
+    /// dropped: the loop `bosco serve` runs ([`crate::scheduled tasks`]).
+    pub fn run_scheduled_tasks(
         &self,
         engine: Engine,
     ) -> impl std::future::Future<Output = ()> + Send + 'static {
-        crate::missions::run_missions(Arc::downgrade(&self.core), engine)
+        crate::scheduled_tasks::run_scheduled_tasks(Arc::downgrade(&self.core), engine)
     }
 
-    /// Claims the missions due now on `engine` and starts their turns; returns the turns.
-    pub async fn fire_due_missions(&self, engine: &Engine) -> Vec<tokio::task::JoinHandle<()>> {
-        crate::missions::fire_due(&self.core, engine).await
+    /// Claims the scheduled tasks due now on `engine` and starts their turns; returns the turns.
+    pub async fn fire_due_scheduled_tasks(
+        &self,
+        engine: &Engine,
+    ) -> Vec<tokio::task::JoinHandle<()>> {
+        crate::scheduled_tasks::fire_due(&self.core, engine).await
     }
 
     /// The editor of this host's persona definitions.

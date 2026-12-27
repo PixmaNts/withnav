@@ -25,7 +25,6 @@ mod extension_actions;
 mod extension_messages;
 mod extensions;
 mod hand_start;
-mod missions;
 mod owner_done_wake;
 mod pause;
 mod persona;
@@ -38,6 +37,7 @@ mod retention;
 mod retire;
 mod rights;
 mod runs;
+mod scheduled_tasks;
 mod serving;
 pub(crate) mod simulation;
 mod source;
@@ -47,7 +47,7 @@ mod webhook;
 mod workflows;
 
 pub use admin::{AdminKeyOutcome, AdminWrite, CatalogueConsent, ReplacementWrite};
-pub use assistant_api::web::NewMission;
+pub use assistant_api::web::NewScheduledTask;
 pub use calls::{WorkflowCall, WorkflowCallState};
 pub use cancel::RunCancelOutcome;
 pub use definitions::{
@@ -61,7 +61,6 @@ pub use delegation::{
 };
 pub use displays::{ChangeKept, KeepDisplay, MAX_KEPT, Rhythm};
 pub use hand_start::HandStart;
-pub use missions::{CheckedMission, ClaimedMission, MAX_ACTIVE_MISSIONS, StopMission};
 pub use persona::{NamedUse, PersonaResumed, PersonaRetired, PersonaUse};
 pub use reminders::{
     CancelReminder, MAX_ACTIVE as MAX_ACTIVE_REMINDERS, MAX_MINUTES as MAX_REMINDER_MINUTES,
@@ -71,6 +70,9 @@ pub use restored::{RestoreSettled, RestoredHome};
 pub use retention::RetentionSaved;
 pub use retire::{WorkflowRetirementAction, WorkflowRetirementOutcome};
 pub use runs::{NoteRun, NoteSubmitted};
+pub use scheduled_tasks::{
+    CheckedScheduledTask, ClaimedScheduledTask, MAX_ACTIVE_SCHEDULED_TASKS, StopScheduledTask,
+};
 pub use simulation::{ReplayInputUnavailable, ReplayOutcome};
 pub use tasks::{ASK_AGAIN, Edit, Finish, NewTask, TaskEdit, local_today};
 pub use test_cases::TestCasesOutcome;
@@ -120,9 +122,9 @@ pub struct Engine {
     personas: Arc<RwLock<Vec<String>>>,
     /// Woken when a reminder is created or cancelled, so the reminder worker waits for the right one.
     reminders: Arc<tokio::sync::Notify>,
-    /// Woken when a mission is created or stopped, so the host's mission worker waits for the
+    /// Woken when a scheduled task is created or stopped, so the host's scheduled task worker waits for the
     /// right one.
-    missions: Arc<tokio::sync::Notify>,
+    scheduled_tasks: Arc<tokio::sync::Notify>,
     /// The host's MCP tools ([`Engine::set_tools`]); none until the host gives them.
     tools: Arc<RwLock<Option<Arc<dyn crate::ports::tools::PersonaTools>>>>,
     /// The host's administration environment ([`Engine::set_admin_environment`]): the files to
@@ -202,7 +204,7 @@ impl Engine {
             owner_zone,
             personas: Arc::new(RwLock::new(Vec::new())),
             reminders: Arc::new(tokio::sync::Notify::new()),
-            missions: Arc::new(tokio::sync::Notify::new()),
+            scheduled_tasks: Arc::new(tokio::sync::Notify::new()),
             tools: Arc::new(RwLock::new(None)),
             agents: Arc::new(RwLock::new(None)),
             models: Arc::new(RwLock::new(None)),
@@ -246,10 +248,10 @@ impl Engine {
                 message: assistant_core::time::cron::CronError::Zone(name.to_owned()).to_string(),
             }]));
         };
-        let now = missions::millis(self.clock.now());
+        let now = scheduled_tasks::millis(self.clock.now());
         self.store.save_owner_zone(name, now).await?;
         self.owner_zone.set(name);
-        self.missions.notify_one();
+        self.scheduled_tasks.notify_one();
         Ok(())
     }
 

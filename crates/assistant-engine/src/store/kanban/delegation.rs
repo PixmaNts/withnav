@@ -27,8 +27,8 @@ pub(crate) const AUTO_TASK_LOCK: &str = "owner-task:auto:";
 /// needs another table to recognise one.
 pub(crate) const LOCK_PREFIX: &str = "delegation:";
 
-/// The lock prefix of a mission firing's task, before its task id, after [`LOCK_PREFIX`].
-pub(crate) const MISSION_LOCK: &str = "mission:";
+/// The lock prefix of a scheduled task firing's task, before its task id, after [`LOCK_PREFIX`].
+pub(crate) const SCHEDULED_TASK_LOCK: &str = "scheduled_task:";
 
 /// The lock of a task entrusted to an outside agent, after [`LOCK_PREFIX`].
 pub(crate) const AGENT_LOCK: &str = "agent:";
@@ -61,7 +61,7 @@ pub(crate) fn auto_task_usage_bucket(now_ms: i64) -> String {
 }
 
 /// Who started the running turn under `lock_owner`, read from the lock alone: `board` for an
-/// automatic start, `owner` for a manual one, `mission` for a mission firing, and `coordinator`
+/// automatic start, `owner` for a manual one, `scheduled task` for a scheduled task firing, and `coordinator`
 /// for the Coordinator's delegation, whose lock uses the conversation id after the prefix.
 pub(crate) fn started_by(lock_owner: &str) -> Option<&'static str> {
     let owner = lock_owner.strip_prefix(LOCK_PREFIX)?;
@@ -69,8 +69,8 @@ pub(crate) fn started_by(lock_owner: &str) -> Option<&'static str> {
         Some("board")
     } else if owner.starts_with(OWNER_TASK_LOCK) {
         Some("owner")
-    } else if owner.starts_with(MISSION_LOCK) {
-        Some("mission")
+    } else if owner.starts_with(SCHEDULED_TASK_LOCK) {
+        Some("scheduled_task")
     } else if owner.is_empty() {
         None
     } else {

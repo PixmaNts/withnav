@@ -33,7 +33,7 @@ function host() {
     if (p === "/api/v1/tasks" || p === "/api/v1/cards") return json(200, { items: [], watermark: 0 })
     if (p === "/api/v1/reminders") return json(200, { reminders: [] })
     if (p === "/api/v1/reminder-firings") return json(200, { notices: [] })
-    if (p === "/api/v1/missions") return json(200, { missions: [] })
+    if (p === "/api/v1/scheduled-tasks") return json(200, { scheduled_tasks: [] })
     if (p === "/api/v1/displays") return json(200, { displays: answers })
     if (p === "/api/v1/extensions") return json(200, { items: extensions })
     const shown = p.match(/^\/api\/v1\/extensions\/([^/]+)\/view$/)

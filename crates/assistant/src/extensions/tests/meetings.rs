@@ -271,10 +271,10 @@ impl Rdv {
         self.home.extensions = again;
     }
 
-    async fn claimed(&self) -> Option<assistant_engine::ClaimedMission> {
+    async fn claimed(&self) -> Option<assistant_engine::ClaimedScheduledTask> {
         self.home
             .engine
-            .claim_due_mission(Duration::from_secs(600))
+            .claim_due_scheduled_task(Duration::from_secs(600))
             .await
             .unwrap()
     }
@@ -525,10 +525,13 @@ async fn hours_missed_asleep_make_one_run() {
         rdv.item().next_at.as_deref(),
         Some("2026-03-06T07:30:00+01:00")
     );
-    assert!(rdv.home.engine.missions(false).unwrap().is_empty());
+    assert!(rdv.home.engine.scheduled_tasks(false).unwrap().is_empty());
     assert!(matches!(
-        rdv.home.engine.stop_mission(&claimed.mission.id).await,
-        Ok(assistant_engine::StopMission::NotActive(_))
+        rdv.home
+            .engine
+            .stop_scheduled_task(&claimed.scheduled_task.id)
+            .await,
+        Ok(assistant_engine::StopScheduledTask::NotActive(_))
     ));
 }
 

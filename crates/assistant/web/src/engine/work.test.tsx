@@ -676,11 +676,11 @@ describe("Workflow task waits", () => {
 })
 
 describe("Automatic task reporting", () => {
-  it("offers launch on a workflow-created todo task and a reopened mission task, never for required rights", async () => {
+  it("offers launch on a workflow-created todo task and a reopened scheduled_task task, never for required rights", async () => {
     const tasks = host()
     tasks.push(t("wf-start", { title: "Tâche de workflow", assignee: { kind: "persona", id: "budget" }, creator: { kind: "workflow", id: "budget" } }),
       t("detail-rights", { title: "Tâche avec droits", assignee: { kind: "persona", id: "budget" }, required_rights: ["send_mail"] }),
-      t("detail-mission", { title: "Tâche de mission", assignee: { kind: "persona", id: "budget" }, data: { mission_id: "m-1" } }))
+      t("detail-scheduled-task", { title: "Tâche de mission", assignee: { kind: "persona", id: "budget" }, data: { scheduled_task_id: "m-1" } }))
     await open("taches")
     expect(within(card("wf-start")).getByRole("button", { name: /^Lancer/ })).toBeTruthy()
     await go("taches/wf-start")
@@ -688,20 +688,20 @@ describe("Automatic task reporting", () => {
     await go("taches/detail-rights")
     expect(await screen.findByText("send_mail")).toBeTruthy()
     expect(screen.queryByRole("button", { name: "Lancer" })).toBeNull()
-    await go("taches/detail-mission")
+    await go("taches/detail-scheduled-task")
     expect(await screen.findByRole("heading", { level: 1, name: "Tâche de mission" })).toBeTruthy()
     expect(await screen.findByRole("button", { name: "Lancer" })).toBeTruthy()
   })
 
-  it("allows manual reruns and treats workflow mission_id as data", async () => {
+  it("allows manual reruns and treats workflow scheduled_task_id as data", async () => {
     const tasks = host()
     for (const kind of ["owner", "workflow"] as const) {
       tasks.push(t(`rerun-${kind}`, {
         title: `Rerun ${kind}`,
-        category: kind === "owner" ? "mission" : "test",
+        category: kind === "owner" ? "scheduled_task" : "test",
         creator: { kind, id: kind === "owner" ? null : "budget" },
         assignee: { kind: "persona", id: "budget" },
-        data: { mission_id: "rent" },
+        data: { scheduled_task_id: "rent" },
       }))
     }
     await open("taches")
@@ -714,7 +714,7 @@ describe("Automatic task reporting", () => {
   it.each([
     ["board", "Lancée automatiquement"],
     ["owner", "Lancée par vous"],
-    ["mission", "Lancée par une mission"],
+    ["scheduled_task", "Lancée par une mission"],
     ["coordinator", "Confiée par le Coordinateur"],
   ] as const)("says who started a running task (%s) on the board card and in its detail", async (startedBy, words) => {
     const tasks = host()

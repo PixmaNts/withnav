@@ -235,7 +235,7 @@ describe("a kept answer", () => {
   })
 
   it("keeps the last answer when a refresh fails, and says why", async () => {
-    const card = await show({ mode: "asked", failure: { at: "2026-12-24T08:00:00Z", reason: "Le modèle n’a pas répondu." }, mission: { id: "m", persona: "coordinator", goal: "q", state: "active", every_minutes: 1440, next_due_at: "2026-12-25T06:30:00Z", created_at: "" } })
+    const card = await show({ mode: "asked", failure: { at: "2026-12-24T08:00:00Z", reason: "Le modèle n’a pas répondu." }, scheduled_task: { id: "m", persona: "coordinator", goal: "q", state: "active", every_minutes: 1440, next_due_at: "2026-12-25T06:30:00Z", created_at: "" } })
     expect(read(within(card).getByRole("status"))).toContain("Le modèle n’a pas répondu.")
     expect(read(card)).toContain("412,30 €")
     expect(read(card)).toContain("redemandée : tous les jours")

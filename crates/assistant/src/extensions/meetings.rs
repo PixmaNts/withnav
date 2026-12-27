@@ -1,5 +1,5 @@
 //! A rendez-vous: `before` collects, at most one request to a model answers in a closed form, and
-//! `after` publishes. The engine's mission clock starts it; [`Run::scenario`] is what a run does.
+//! `after` publishes. The engine's scheduled task clock starts it; [`Run::scenario`] is what a run does.
 //!
 //! The collection and its raw titles stay in the app on failure. The owner can retry it;
 //! the clock collects fresh data instead. A run interrupted before an outcome keeps its collection.

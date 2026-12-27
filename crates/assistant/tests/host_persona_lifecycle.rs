@@ -726,7 +726,7 @@ async fn a_deleted_persona_leaves_nothing_but_its_history() {
     host.personas.close().await;
 }
 
-// Given the Coordinator, and personas each held by one thing: a turn, a mission, a Telegram
+// Given the Coordinator, and personas each held by one thing: a turn, a scheduled task, a Telegram
 //   topic, an unreadable Telegram file
 // When the owner would delete each
 // Then each is refused naming its cause, no marker is written and the persona is still served
@@ -759,14 +759,14 @@ async fn a_persona_in_use_is_not_deleted() {
     let id = host.converse("notes").await;
     host.say("notes", &id, "Bonjour").await;
     refused("notes", "turn_running").await;
-    let (status, mission) = host
+    let (status, scheduled_task) = host
         .post(
-            "/api/v1/missions",
+            "/api/v1/scheduled-tasks",
             json!({"persona": "ops", "goal": "Lire le rapport", "in_minutes": 60}),
         )
         .await;
-    assert_eq!(status, StatusCode::CREATED, "{mission}");
-    refused("ops", "mission").await;
+    assert_eq!(status, StatusCode::CREATED, "{scheduled_task}");
+    refused("ops", "scheduled_task").await;
     let telegram = host.dirs.config_dir.join("telegram.json");
     let topics =
         json!({"owner_user_id": 7, "forum": {"chat_id": -1001, "topics": {"12": "budget"}}});

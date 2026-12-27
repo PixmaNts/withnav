@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use assistant_api::display::Answer;
 use assistant_api::web::KeptDisplay;
-use assistant_engine::{ClaimedMission, DelegationEnd, EngineError};
+use assistant_engine::{ClaimedScheduledTask, DelegationEnd, EngineError};
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use withnav_harness::session::OneShotError;
@@ -225,11 +225,11 @@ fn failed(error: &OneShotError) -> &'static str {
 /// Runs the firing `claimed` of a display asked again, and closes its task with what came of it.
 pub(crate) async fn fire(
     core: &Arc<HostCore>,
-    claimed: &ClaimedMission,
+    claimed: &ClaimedScheduledTask,
     id: &str,
 ) -> DelegationEnd {
     let evidence = vec![
-        format!("mission:{}", claimed.mission.id),
+        format!("scheduled_task:{}", claimed.scheduled_task.id),
         format!("display:{id}"),
     ];
     let done = |answer: &str| DelegationEnd::Done {

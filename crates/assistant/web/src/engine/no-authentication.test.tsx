@@ -15,7 +15,7 @@ const routes: Options["other"] = (call) => {
   if (p === "/api/v1/tasks" || p === "/api/v1/cards") return json(200, { items: [], watermark: 0 })
   if (p === "/api/v1/reminders") return json(200, { reminders: [] })
   if (p === "/api/v1/reminder-firings") return json(200, { notices: [] })
-  if (p === "/api/v1/missions") return json(200, { missions: [] })
+  if (p === "/api/v1/scheduled-tasks") return json(200, { scheduled_tasks: [] })
   if (p === "/api/v1/personas") return json(200, { personas: [{ id: "coordinator" }] })
   if (p === "/api/v1/personas/coordinator/conversations") return json(200, { sessions: [] })
   if (p === "/api/v1/pair/exchange") return json(409, { code: "authentication_off" })

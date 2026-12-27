@@ -7,13 +7,8 @@
 //! delays a task write, a reminder, a mission or another source's runs, and a task write never
 //! waits on a remote call.
 
-use std::time::Duration;
-
 use super::{Engine, EngineError};
 use crate::workers::drive;
-
-/// The longest the worker sleeps between two drains.
-const MAX_SLEEP: Duration = Duration::from_secs(60);
 
 impl Engine {
     /// Installs the `kanban` source and the `kanban.owner_done@1` kind if absent.
@@ -45,11 +40,7 @@ impl Engine {
             if let Err(error) = self.drive_owner_done().await {
                 tracing::error!(%error, "driving the runs of owner completions failed");
             }
-            let wake = self.clock.now() + MAX_SLEEP;
-            tokio::select! {
-                () = self.clock.wait_until(wake) => {}
-                () = changed => {}
-            }
+            self.sleep_until_due(None, changed).await;
         }
     }
 }

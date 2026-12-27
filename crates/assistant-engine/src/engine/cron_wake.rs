@@ -14,7 +14,6 @@
 //! a second start or a second scan admits nothing twice.
 
 use assistant_core::time::instant;
-use std::time::Duration;
 
 use assistant_api::input::Admission;
 use assistant_core::time::cron::{occurrence_text, policy_name};
@@ -23,9 +22,6 @@ use assistant_core::time::schedule::CatchUp;
 use super::{Engine, EngineError};
 use crate::store::cron::PendingCron;
 use crate::workers::drive;
-
-/// The longest the worker sleeps between two readings of the schedules.
-const MAX_SLEEP: Duration = Duration::from_secs(60);
 
 /// Aborts the task it holds when dropped, so the driver ends with the worker that started it,
 /// however the worker ends (the host aborts it at shutdown).
@@ -238,23 +234,13 @@ impl Engine {
                     None
                 }
             };
-            let now = self.clock.now();
-            let next = match cutoff.map(|cutoff| self.next_cron(cutoff)) {
-                Some(Ok(ms)) => ms
-                    .and_then(instant::to_system_time)
-                    .unwrap_or(now + MAX_SLEEP),
-                None => now + MAX_SLEEP,
-                Some(Err(error)) => {
+            let next = cutoff.and_then(|cutoff| {
+                self.next_cron(cutoff).unwrap_or_else(|error| {
                     tracing::error!(%error, "reading the next recurring occurrence failed");
-                    now + MAX_SLEEP
-                }
-            };
-            let wake = next.min(now + MAX_SLEEP);
-            let changed = self.crons.notified();
-            tokio::select! {
-                () = self.clock.wait_until(wake) => {}
-                () = changed => {}
-            }
+                    None
+                })
+            });
+            self.sleep_until_due(next, self.crons.notified()).await;
         }
     }
 
@@ -265,11 +251,7 @@ impl Engine {
             if let Err(error) = self.drive_crons().await {
                 tracing::error!(%error, "driving the recurring clock's runs failed");
             }
-            let wake = self.clock.now() + MAX_SLEEP;
-            tokio::select! {
-                () = self.clock.wait_until(wake) => {}
-                () = admitted => {}
-            }
+            self.sleep_until_due(None, admitted).await;
         }
     }
 }

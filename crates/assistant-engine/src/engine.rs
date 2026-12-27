@@ -484,12 +484,24 @@ impl Engine {
         self.board_changed.notify_one();
     }
 
-    /// Waits until a board write may have made a task eligible or freed a bound, or 30 seconds
-    /// passed, whichever comes first, so a missed wake is still checked promptly.
+    /// Waits until a board write may have made a task eligible or freed a bound, or a minute
+    /// passed, whichever comes first.
     pub async fn wait_for_board_change(&self) {
-        const MAX_SLEEP: Duration = Duration::from_secs(30);
-        let changed = self.board_changed.notified();
-        let wake = self.clock.now() + MAX_SLEEP;
+        self.sleep_until_due(None, self.board_changed.notified())
+            .await;
+    }
+
+    /// The sleep of every worker loop: until `due` (Unix milliseconds) or `changed`, a minute at
+    /// most, so a changed wall clock and an expired claim are noticed.
+    pub(crate) async fn sleep_until_due(
+        &self,
+        due: Option<i64>,
+        changed: impl Future<Output = ()>,
+    ) {
+        let latest = self.clock.now() + Duration::from_secs(60);
+        let wake = due
+            .and_then(assistant_core::time::instant::to_system_time)
+            .map_or(latest, |due| due.min(latest));
         tokio::select! {
             () = self.clock.wait_until(wake) => {}
             () = changed => {}

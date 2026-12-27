@@ -4,8 +4,6 @@
 //! once their lease expired), after each admission that stores an event, and at least once a
 //! minute; never inside the request that admitted the event, and only these runs.
 
-use std::time::Duration;
-
 use assistant_api::web::WebhookSource;
 
 use super::{Engine, EngineError};
@@ -17,9 +15,6 @@ use crate::webhook::{
 use crate::workers::drive;
 
 pub(crate) mod pause;
-
-/// The longest the worker sleeps between two drains.
-const MAX_SLEEP: Duration = Duration::from_secs(60);
 
 /// What provisioning did.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -212,11 +207,7 @@ impl Engine {
             if let Err(error) = self.drive_webhook().await {
                 tracing::error!(%error, "driving the runs of webhook events failed");
             }
-            let wake = self.clock.now() + MAX_SLEEP;
-            tokio::select! {
-                () = self.clock.wait_until(wake) => {}
-                () = admitted => {}
-            }
+            self.sleep_until_due(None, admitted).await;
         }
     }
 }

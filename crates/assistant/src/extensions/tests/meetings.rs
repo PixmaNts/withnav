@@ -164,7 +164,7 @@ fn veille(origin: &str, mark: &str, model: bool) -> Files {
         (
             "main.py".to_owned(),
             format!(
-                "def gather():\n    new = []\n    for line in fetch(\"{origin}/news\").splitlines():\n        if sql(\"INSERT OR IGNORE INTO news VALUES(?)\", line):\n            new.append(line)\n    return new or None\n\ndef publish(seen, answer, trouble):\n    lines = [line for part in seen for line in part]\n    picked = answer[\"picked\"] if answer else []\n    sql(\"INSERT INTO edition(text) VALUES(?)\", \"{mark} seen=\" + \",\".join(lines) + \" picked=\" + \",\".join(picked) + \" trouble=\" + (\"yes\" if trouble else \"no\"))\n\ndef page():\n    rows = sql(\"SELECT text FROM edition ORDER BY id\")\n    return {{\"title\": \"Veille\", \"summary\": str(len(rows)), \"blocks\": [{{\"type\": \"list\", \"items\": [{{\"title\": r[\"text\"]}} for r in rows]}}]}}\n"
+                "def gather():\n    new = []\n    for line in fetch(\"{origin}/news\").splitlines():\n        if sql(\"INSERT OR IGNORE INTO news VALUES(?)\", line):\n            new.append(line)\n    return new or None\n\ndef publish(seen, answer, trouble):\n    lines = [line for part in seen for line in part]\n    picked = answer[\"picked\"] if answer else []\n    sql(\"INSERT INTO edition(text) VALUES(?)\", \"{mark} seen=\" + \",\".join(lines) + \" picked=\" + \",\".join(picked) + \" trouble=\" + (\"yes\" if trouble else \"no\"))\n\ndef page():\n    rows = sql(\"SELECT text FROM edition ORDER BY id\")\n    raw = sql(\"SELECT line FROM news ORDER BY line\")\n    return {{\"title\": \"Veille\", \"summary\": str(len(rows)), \"blocks\": [{{\"type\": \"list\", \"items\": [{{\"title\": r[\"text\"]}} for r in rows]}}, {{\"type\": \"list\", \"label\": \"Titres\", \"items\": [{{\"title\": r[\"line\"]}} for r in raw]}}]}}\n"
             ),
         ),
     ])
@@ -216,8 +216,7 @@ impl Rdv {
         self.home.extensions.meet("garden", "digest").await
     }
 
-    /// What the page lists: one line per publication.
-    async fn editions(&self) -> Vec<String> {
+    async fn page(&self) -> Display {
         let shown = self
             .home
             .extensions
@@ -225,14 +224,19 @@ impl Rdv {
             .await
             .unwrap();
         assert_eq!(shown.error, None);
-        let blocks = shown
-            .display
-            .map(|display| display.blocks)
-            .unwrap_or_default();
-        blocks
+        shown.display.unwrap()
+    }
+
+    /// What the page lists: one line per publication.
+    async fn editions(&self) -> Vec<String> {
+        self.page()
+            .await
+            .blocks
             .into_iter()
             .flat_map(|block| match block {
-                Block::List(list) => list.items.into_iter().map(|item| item.title).collect(),
+                Block::List(list) if list.label.as_deref() != Some("Titres") => {
+                    list.items.into_iter().map(|item| item.title).collect()
+                }
                 _ => Vec::new(),
             })
             .collect()
@@ -372,11 +376,10 @@ async fn a_slow_rendez_vous_does_not_fail_the_other_of_the_same_app() {
 }
 
 // Given a model that is out of reach at the first run
-// When the run ends, then one finds nothing new, then one a new line
-// Then the collection is published raw with the reason and done with: the next run asks nobody,
-//   and the third is given the new line only
+// When the owner retries it
+// Then the page shows raw titles and the failure until the same collection is published once.
 #[tokio::test]
-async fn a_failed_model_publishes_the_collection_as_it_is() {
+async fn the_owner_retries_a_failed_model_without_collecting_or_publishing_twice() {
     let rdv = Rdv::new(true).await;
     rdv.model.then(Reply::Fails);
     let outcome = rdv.run().await.unwrap();
@@ -384,29 +387,61 @@ async fn a_failed_model_publishes_the_collection_as_it_is() {
         matches!(&outcome, Outcome::Trouble(why) if why.contains("modèle")),
         "{outcome:?}"
     );
-    let raw = "v1 seen=alpha,beta picked= trouble=yes";
-    assert_eq!(rdv.editions().await, [raw]);
+    assert!(rdv.editions().await.is_empty());
+    let page = rdv.page().await;
+    assert!(
+        matches!(page.blocks.last(), Some(Block::List(list)) if list.items.iter().map(|i| i.title.as_str()).eq(["alpha", "beta"]))
+    );
     assert!(
         rdv.item()
             .trouble
             .unwrap()
             .contains("Le modèle n’a pas répondu")
     );
-    assert_eq!(rdv.run().await, Ok(Outcome::Nothing));
-    assert_eq!(rdv.model.calls(), 1);
-    rdv.feed.set(Some("gamma\n"));
-    assert_eq!(rdv.run().await, Ok(Outcome::Published));
-    assert_eq!(
-        rdv.editions().await,
-        [raw, "v1 seen=gamma picked=alpha trouble=no"]
+    let hits = rdv.feed.hits.load(Ordering::SeqCst);
+    let go = Arc::new(tokio::sync::Notify::new());
+    rdv.model.then(Reply::Waits(Arc::clone(&go), GOOD));
+    rdv.home.extensions.launch("garden", "digest").unwrap();
+    until(|| rdv.model.calls() == 2).await;
+    assert!(rdv.item().trouble.is_some());
+    assert_eq!(rdv.model.data(0), rdv.model.data(1));
+    assert_eq!(rdv.feed.hits.load(Ordering::SeqCst), hits);
+    go.notify_one();
+    until(|| !rdv.item().running).await;
+    assert_eq!(rdv.editions().await, [FIRST]);
+    assert_eq!(rdv.item().trouble, None);
+}
+
+#[tokio::test]
+async fn a_failed_publication_rolls_back_and_the_owner_can_retry_it() {
+    let rdv = Rdv::new(true).await;
+    let mut files = veille(&rdv.feed.origin, "v1", true);
+    let program = files[PROGRAM].replace(
+        "\ndef page():",
+        "\n    if not picked:\n        raise ValueError('publication échouée')\n\ndef page():",
     );
+    files.insert(PROGRAM.into(), program);
+    rdv.home.approve(files).await;
+    rdv.model.then(Reply::Says(r#"{"picked":[]}"#));
+
+    assert!(matches!(rdv.run().await, Ok(Outcome::Trouble(_))));
+    assert!(rdv.editions().await.is_empty());
+    assert!(rdv.item().trouble.unwrap().contains("publication échouée"));
+    let hits = rdv.feed.hits.load(Ordering::SeqCst);
+
+    rdv.home.extensions.launch("garden", "digest").unwrap();
+    until(|| !rdv.item().running).await;
+    assert_eq!(rdv.model.calls(), 2);
+    assert_eq!(rdv.model.data(0), rdv.model.data(1));
+    assert_eq!(rdv.feed.hits.load(Ordering::SeqCst), hits);
+    assert_eq!(rdv.editions().await, [FIRST]);
     assert_eq!(rdv.item().trouble, None);
 }
 
 // Given a model that answers out of the form once, then twice in a row
 // When each run is made
 // Then the first is asked again and published, the second gives up after two requests, says so and
-//   publishes what was collected as it is
+//   does not publish. The clock skips it and collects only fresh titles.
 #[tokio::test]
 async fn a_malformed_answer_is_asked_again_once() {
     let rdv = Rdv::new(true).await;
@@ -419,7 +454,17 @@ async fn a_malformed_answer_is_asked_again_once() {
     assert!(matches!(rdv.run().await, Ok(Outcome::Trouble(_))));
     assert_eq!(rdv.model.calls(), 4);
     assert!(rdv.item().trouble.unwrap().contains("hors du format"));
-    assert_eq!(rdv.editions().await[1], "v1 seen=gamma picked= trouble=yes");
+    assert_eq!(rdv.editions().await, [FIRST]);
+    assert_eq!(rdv.run().await, Ok(Outcome::Nothing));
+    assert_eq!(rdv.model.calls(), 4);
+    assert!(rdv.item().trouble.unwrap().contains("hors du format"));
+    rdv.feed.set(Some("gamma\ndelta\n"));
+    assert_eq!(rdv.run().await, Ok(Outcome::Published));
+    assert_eq!(
+        rdv.editions().await,
+        [FIRST, "v1 seen=delta picked=alpha trouble=no"]
+    );
+    assert_eq!(rdv.item().trouble, None);
 }
 
 // Given a feed that does not answer

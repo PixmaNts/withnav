@@ -1,9 +1,8 @@
 //! A rendez-vous: `before` collects, at most one request to a model answers in a closed form, and
 //! `after` publishes. The engine's mission clock starts it; [`Run::scenario`] is what a run does.
 //!
-//! A collection is kept in the extension's own file until `after` ran on it, so a stop in between
-//! loses nothing: the next run takes it along. A model that fails is not waited for: `after`
-//! publishes what was collected, with the reason.
+//! The collection and its raw titles stay in the app on failure. The owner can retry it;
+//! the clock collects fresh data instead. A run interrupted before an outcome keeps its collection.
 
 use std::path::PathBuf;
 use std::sync::{Arc, PoisonError};
@@ -173,31 +172,47 @@ impl Run {
     /// Collect, ask, publish, tell.
     async fn scenario(&self, seen: &mut Seen) -> Result<Outcome, Stop> {
         let name = &self.meeting.name;
-        // What `before` returns waits in the app's file.
-        let collect = Then::Collect { name: name.clone() };
-        let before = self
-            .step(&self.meeting.before, json!({}), collect, None, seen)
+        let of = name.clone();
+        let manual = !matches!(self.start, Start::Clock);
+        let retry = self
+            .kept(move |data| data.retry_collection(&of, manual))
             .await?;
-        let trouble = trouble_of("La collecte", &before);
+        let before = if retry {
+            None
+        } else {
+            let collect = Then::Collect { name: name.clone() };
+            Some(
+                self.step(&self.meeting.before, json!({}), collect, None, seen)
+                    .await?,
+            )
+        };
+        let trouble = before
+            .as_ref()
+            .and_then(|done| trouble_of("La collecte", done));
         let of = name.clone();
         seen.collected = self.kept(move |data| data.collected(&of)).await?;
         if seen.collected.is_empty() {
-            return self.end(Outcome::Nothing, trouble).await;
+            return self.end(Outcome::Nothing, trouble, false).await;
         }
-        let (answer, trouble) = match &self.meeting.model {
-            None => (None, trouble),
+        let answer = match &self.meeting.model {
+            None => None,
             Some(model) => {
                 let collected = std::mem::take(&mut seen.collected);
                 let answered = self.ask(model, &collected, seen).await;
                 seen.collected = collected;
                 match answered? {
-                    Ok(answer) => (Some(answer), trouble),
-                    Err(why) => (None, both(trouble, Some(why))),
+                    Ok(answer) => Some(answer),
+                    Err(why) => {
+                        return self
+                            .end(Outcome::Nothing, both(trouble, Some(why)), true)
+                            .await;
+                    }
                 }
             }
         };
         seen.answer.clone_from(&answer);
-        let args = json!({"seen": seen.collected, "answer": answer, "trouble": trouble});
+        let source = before.as_ref().and_then(|done| silence(&done.silent));
+        let args = json!({"seen": seen.collected, "answer": answer, "trouble": source});
         let publish = Then::Publish {
             name: name.clone(),
             message: self.meeting.writes,
@@ -211,21 +226,24 @@ impl Run {
             .await?;
         seen.published = after.result.as_ref().ok().cloned();
         let trouble = both(trouble, trouble_of("La publication", &after));
-        self.end(Outcome::Published, trouble).await
+        self.end(Outcome::Published, trouble, after.result.is_err())
+            .await
     }
 
-    /// Ends the run: what it collected is done with, even by an `after` that failed.
-    async fn end(&self, outcome: Outcome, trouble: Option<String>) -> Result<Outcome, Stop> {
-        let name = self.meeting.name.clone();
-        self.kept(move |data| data.forget_collected(&name)).await?;
-        self.ran(trouble.clone()).await?;
+    async fn end(
+        &self,
+        outcome: Outcome,
+        trouble: Option<String>,
+        retry: bool,
+    ) -> Result<Outcome, Stop> {
+        self.ran(trouble.clone(), retry).await?;
         Ok(trouble.map_or(outcome, Outcome::Trouble))
     }
 
     /// What the page reads of the last run.
-    async fn ran(&self, trouble: Option<String>) -> Result<(), Stop> {
+    async fn ran(&self, trouble: Option<String>, retry: bool) -> Result<(), Stop> {
         let (name, now) = (self.meeting.name.clone(), self.apps.now());
-        self.kept(move |data| data.ran(&name, &now, trouble.as_deref()))
+        self.kept(move |data| data.ran(&name, &now, trouble.as_deref(), retry))
             .await
     }
 
@@ -511,7 +529,7 @@ impl Extensions {
                     "a rendez-vous did not run"
                 );
                 // For the page, unless another version took service: it is told nothing.
-                let _ = run.ran(Some(why)).await;
+                let _ = run.ran(Some(why), false).await;
             }
         });
         Ok(())

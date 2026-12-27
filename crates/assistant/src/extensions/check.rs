@@ -280,8 +280,8 @@ impl Version<'_> {
         }
     }
 
-    /// A rendez-vous in a story: `before`, then `after` with the answer the step wrote for the
-    /// model, unless `before` returned nothing. `expect` is about what `after` returned.
+    /// A rendez-vous in a story: `before`, then `after` with the simulated answer, unless
+    /// the collection is empty or the step simulates a model failure.
     fn meeting_step(
         &self,
         meeting: &Meeting,
@@ -317,16 +317,21 @@ impl Version<'_> {
                         "this rendez-vous has no model step: no answer".to_owned()
                     ));
                 }
-                (Some(_), None) if step.get("trouble").is_none() => {
+                (Some(_), None) if step["trouble"].is_string() => None,
+                (Some(_), None) => {
                     return Err(one(
                         "write what the model says under \"answer\", or \"trouble\" for a model that fails".to_owned(),
                     ));
                 }
                 (_, None) => None,
             };
-            let trouble = step.get("trouble").cloned().unwrap_or(Value::Null);
-            let args = json!({"seen": [collected], "answer": answer, "trouble": trouble});
-            result = run(&meeting.after, args, "after");
+            if meeting.model.is_some() && answer.is_none() {
+                result.0 = Ok(Value::Null);
+            } else {
+                let trouble = step.get("trouble").cloned().unwrap_or(Value::Null);
+                let args = json!({"seen": [collected], "answer": answer, "trouble": trouble});
+                result = run(&meeting.after, args, "after");
+            }
         }
         let missing: Vec<String> = result.1.into_iter().chain(world.missing).collect();
         if !missing.is_empty() {
@@ -374,7 +379,7 @@ impl Version<'_> {
         }
         if step.get("answer").is_some() || step.get("trouble").is_some() {
             return Err(one(
-                "answer and trouble stand for the model: only a step that runs a rendez-vous has them".to_owned(),
+                "only a step that runs a rendez-vous takes answer and trouble".to_owned(),
             ));
         }
         let (inputs, tool) = match (manifest.view(name), manifest.tool(name)) {

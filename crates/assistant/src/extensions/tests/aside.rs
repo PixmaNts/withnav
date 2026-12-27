@@ -272,7 +272,9 @@ async fn nothing_of_the_past_waits_to_be_told() {
     let aside = remove(&home).await;
     home.approve(garden()).await;
     let mut present = Data::existing(&home.extensions.data("garden")).unwrap();
-    present.ran("morning", "2026-12-24T07:30:00", None).unwrap();
+    present
+        .ran("morning", "2026-12-24T07:30:00", None, false)
+        .unwrap();
     assert!(present.count_call("morning", "2026-12-24", 2).unwrap());
     drop(present);
     let card = restore_card(&home, &aside).await;

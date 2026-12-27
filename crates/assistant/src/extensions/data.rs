@@ -130,7 +130,8 @@ impl Data {
                    name TEXT NOT NULL, day TEXT NOT NULL, calls INTEGER NOT NULL,
                    PRIMARY KEY(name, day));
                  CREATE TABLE IF NOT EXISTS _bosco_collected(
-                   n INTEGER PRIMARY KEY, name TEXT NOT NULL, seen TEXT NOT NULL, at TEXT NOT NULL);",
+                   n INTEGER PRIMARY KEY, name TEXT NOT NULL, seen TEXT NOT NULL, at TEXT NOT NULL);
+                 CREATE TABLE IF NOT EXISTS _bosco_retry(name TEXT PRIMARY KEY);",
             )?;
             Ok(Self {
                 db,
@@ -405,8 +406,10 @@ impl Data {
             Then::Publish { name, message: _ } => {
                 self.db
                     .execute("DELETE FROM _bosco_collected WHERE name = ?1", [name])?;
+                self.db
+                    .execute("DELETE FROM _bosco_retry WHERE name = ?1", [name])?;
                 self.db.execute(
-                    "UPDATE _bosco_meeting SET published = ?2 WHERE name = ?1",
+                    "UPDATE _bosco_meeting SET published = ?2, trouble = NULL WHERE name = ?1",
                     (name, now),
                 )?;
             }
@@ -450,13 +453,31 @@ impl Data {
             .collect()
     }
 
-    pub(super) fn forget_collected(&mut self, name: &str) -> Result<(), String> {
+    /// A manual run retries a failed collection; the clock starts fresh. A stop marks no failure.
+    pub(super) fn retry_collection(&mut self, name: &str, manual: bool) -> Result<bool, String> {
         let words = |error: rusqlite::Error| format!("the rendez-vous cannot be kept: {error}");
         self.guarded(None).map_err(words)?;
-        self.db
-            .execute("DELETE FROM _bosco_collected WHERE name = ?1", [name])
-            .map(drop)
-            .map_err(words)
+        if manual {
+            return self
+                .db
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM _bosco_retry WHERE name = ?1)",
+                    [name],
+                    |row| row.get(0),
+                )
+                .map_err(words);
+        }
+        let tx = self.db.transaction().map_err(words)?;
+        let retry = tx
+            .execute("DELETE FROM _bosco_retry WHERE name = ?1", [name])
+            .map_err(words)?
+            != 0;
+        if retry {
+            tx.execute("DELETE FROM _bosco_collected WHERE name = ?1", [name])
+                .map_err(words)?;
+        }
+        tx.commit().map_err(words)?;
+        Ok(false)
     }
 
     /// Counts one request to a model before it leaves, on the day `day`; `false` once `most` were
@@ -480,17 +501,23 @@ impl Data {
         name: &str,
         now: &str,
         trouble: Option<&str>,
+        retry: bool,
     ) -> Result<(), String> {
         let words = |error: rusqlite::Error| format!("the rendez-vous cannot be kept: {error}");
         self.guarded(None).map_err(words)?;
-        self.db
-            .execute(
-                "INSERT INTO _bosco_meeting(name, last, trouble) VALUES (?1, ?2, ?3)
-                 ON CONFLICT(name) DO UPDATE SET last = excluded.last, trouble = excluded.trouble",
-                (name, now, trouble),
-            )
-            .map(|_| ())
-            .map_err(words)
+        let tx = self.db.transaction().map_err(words)?;
+        if retry {
+            tx.execute("INSERT OR IGNORE INTO _bosco_retry VALUES (?1)", [name])
+                .map_err(words)?;
+        }
+        tx.execute(
+            "INSERT INTO _bosco_meeting(name, last, trouble) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(name) DO UPDATE SET last = excluded.last,
+                   trouble = coalesce(excluded.trouble, trouble)",
+            (name, now, trouble),
+        )
+        .map_err(words)?;
+        tx.commit().map_err(words)
     }
 
     pub(super) fn rollback(&mut self) {
@@ -517,6 +544,7 @@ impl Data {
         }
         all.push_str(
             "DELETE FROM main._bosco_collected;
+             DELETE FROM main._bosco_retry;
              UPDATE main._bosco_meeting SET trouble = NULL;
              COMMIT;",
         );

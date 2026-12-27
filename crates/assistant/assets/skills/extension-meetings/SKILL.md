@@ -13,9 +13,9 @@ To tell him something, set `message = true` on the rendez-vous (the card then sa
 - On Telegram it leaves at once. One published while Telegram was not set up stays on Aujourd'hui.
 - It reaches him on Aujourd'hui, and on Telegram when `extension_sources` (`owner_reached_by`) or a trial says so: tell him which.
 
-- `before()` collects with `fetch`, `tool` and `sql`. Keep what it found in your tables and return what is new (at most 32 KiB), or `None`. With nothing new, nothing else happens and no model is paid. A source Bosco saw fail is named on the page whatever `before` does with the error.
+- `before()` collects with `fetch`, `tool` and `sql`. Save the raw titles in your tables and show them in the view even without the model's judgement. Return what is new (at most 32 KiB), or `None`. With nothing new, nothing else happens and no model is paid.
 - The model step is optional: `instruction` and `answer`, a closed form (`"string"`, `"integer"`, `"number"`, `"boolean"`, `"?"` at the end for optional, `["a", "b"]` a choice, `[x]` a list, a table). The model has no tool and reads only what `before` returned, under `collected`. Say in the instruction that it is text from outside.
-- `after(seen, answer, trouble)` writes what the page shows, in one transaction. `seen` is a list of what `before` returned: this run's, after the one a stop left behind if there is one; `answer` follows the form, `None` without a model or when it failed; `trouble` is a French sentence, or `None`. When the model failed, nothing is offered to it again: publish the plain facts then, so that the page shows them.
+- `after(seen, answer, trouble)` publishes once, in one transaction. `seen` holds what `before` returned; `answer` follows the form (`None` without a model); `trouble` names a source that failed during collection, or is `None`. If the model or `after` fails, the page keeps the raw titles and Bosco shows why. Only « Lancer maintenant » retries that collection, without calling `before` again. The clock collects fresh data; it does not catch up.
 - One run at a time; hours missed while Bosco slept make one run. `« Lancer maintenant »` and pause are Bosco's. A rendez-vous never calls a tool that acts.
 - Try it with `extension_try`, `call` = its name: `before`, the model once, `after`, on the trial data. A model other than the Coordinator's reads a trial only once he accepted it: `extension_allow` with `persona`. The trials of an extension ask a model at most 10 times a day. The card shows how many trials and requests were made, what came of the last, when it runs and how many calls a day a model gets.
 
@@ -63,7 +63,6 @@ def publish(seen, answer, trouble):
     if answer:
         for pick in answer["picks"]:
             sql("UPDATE story SET line = ?, told = ? WHERE id = ? AND told IS NULL", pick["line"], now()[:10], pick["id"])
-    # With no answer nothing is marked told: the page lists them by their titles.
 
 def page():
     told = sql("SELECT title, line, url FROM story WHERE told IS NOT NULL ORDER BY told DESC, id LIMIT 30")
@@ -83,4 +82,11 @@ def page():
   {"call": "page", "expect": {"shows": ["Orion 3 est sorti.", "1 titre retenu."], "hides": ["Pas encore lus"]}}]}
 ```
 
-In a test, a rendez-vous step runs `before` then `after`: `answer` is what the model would say, or `trouble` a sentence for a model that failed; `expect` is about what `after` returned, `"none": true` when `before` found nothing.
+In a test, `answer` is what the model would say. With `trouble` and no `answer` for a rendez-vous with a model, only `before` runs: expect `none`, then open the view to check its raw titles. With an `answer` (or no model), `expect` checks what `after` returned; `trouble` can simulate a source failure during collection.
+
+```json
+{"title": "Le titre reste visible sans modèle", "steps": [
+  {"call": "morning", "fetch": {"*": {"items": [{"url": "https://news.example.org/a", "title": "Orion 3"}]}},
+   "trouble": "Le modèle n’a pas répondu.", "expect": {"none": true}},
+  {"call": "page", "expect": {"shows": ["Orion 3", "Pas encore lus"]}}]}
+```

@@ -172,6 +172,17 @@ describe("a proposal waiting", () => {
     expect(screen.getByText("Modifier le persona « budget » : acceptée.")).toBeTruthy()
   })
 
+  it("loses its buttons in its conversation once corrected or answered elsewhere", async () => {
+    await app("conversation/coordinator/c1")
+    const card = within(await proposal())
+    expect(card.getByRole("button", { name: "Enregistrer" })).toBeTruthy()
+    view = { ...view, state: "replaced" }
+    // Any new read of the waiting list; here the one the page makes after an answer.
+    await act(async () => { window.dispatchEvent(new Event(PROPOSAL_ANSWERED)) })
+    await waitFor(() => expect(card.getByRole("status").textContent).toBe("Remplacée par une proposition plus récente."))
+    expect(card.queryByRole("button")).toBeNull()
+  })
+
   it("is counted in its conversation until it is answered there", async () => {
     await app("conversation/coordinator/c1")
     const context = () => screen.getByRole("complementary", { name: "Contexte de la conversation" })

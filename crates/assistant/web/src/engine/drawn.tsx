@@ -69,7 +69,7 @@ const slotOf = (call: string) => `drawn-${call}`
  * belongs to this page, so it stays outside, as a child of the host, and a slot put in the call's row shows it there
  * with this page's own styles.
  */
-export function Drawings({ view, host, persona, conversation }: { view: SessionView; host: RefObject<HTMLDivElement | null>; persona: string; conversation: string }) {
+export function Drawings({ view, host, persona, conversation, pending }: { view: SessionView; host: RefObject<HTMLDivElement | null>; persona: string; conversation: string; pending?: string }) {
   const drawn = drawnIn(view), prepared = preparedIn(view), proposed = proposedIn(view)
   const wanted = useRef(new Set<string>())
   wanted.current = new Set([...drawn, ...prepared, ...proposed].map((d) => d.call))
@@ -133,7 +133,7 @@ export function Drawings({ view, host, persona, conversation }: { view: SessionV
         )
       })}
       {proposed.map(({ call, id }) => (
-        <div key={call} slot={slotOf(call)} className="my-1 min-w-0 text-body text-foreground"><Proposal id={id} /></div>
+        <div key={call} slot={slotOf(call)} className="my-1 min-w-0 text-body text-foreground"><Proposal id={id} pending={pending} /></div>
       ))}
       {/* Not among the host's children, which show only where the thread has a slot for them. */}
       {keeping && createPortal(<KeepSheet key={`${conversation}:${keeping.call}`} source={{ persona, conversation, call: keeping.call }} wishes={keeping.wishes} onClose={() => setKeeping(null)} />, document.body)}

@@ -696,7 +696,7 @@ export type ProposalItem = {
 /** One as it is now. `shown` names this version: an answer is given on it. */
 export type ProposalView = ProposalItem & {
   lines: { label: string; value: string }[]; text: { title: string; markdown: string } | null
-  accept: string; link: string; blocked: string | null; shown: string
+  accept: string; link: string | null; blocked: string | null; shown: string
 }
 
 /** The proposals waiting for the owner, oldest first. */

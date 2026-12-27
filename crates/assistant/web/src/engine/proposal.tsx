@@ -8,7 +8,7 @@ import type { Outcome } from "./cards"
 
 /** Tells an open Personas editor that a persona's file changed, so it reads it again unless the owner has a draft. */
 export const DEFINITION_SAVED = "assistant:definition-saved"
-/** Sent once a proposal was answered, so every place on the page that shows one reads it again. */
+/** Sent once a proposal was answered, so the page reads its waiting list again. */
 export const PROPOSAL_ANSWERED = "assistant:proposal-answered"
 
 const SETTLED_FR = {
@@ -19,9 +19,10 @@ const SETTLED_FR = {
 
 /**
  * One proposal as Bosco has it now, to accept or refuse: under the call that prepared it and in Aujourd'hui.
- * `away`: shown outside its conversation, which it then links.
+ * `away`: shown outside its conversation, which it then links. `pending`: the ids the page last read as waiting;
+ * it is read again when they change, as one corrected or answered elsewhere must lose its buttons.
  */
-export function Proposal({ id, away = false, onAnswered }: { id: string; away?: boolean; onAnswered?: (outcome: Outcome) => void }) {
+export function Proposal({ id, away = false, pending, onAnswered }: { id: string; away?: boolean; pending?: string; onAnswered?: (outcome: Outcome) => void }) {
   const [view, setView] = useState<ProposalView | null>(null)
   const [unread, setUnread] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
@@ -35,12 +36,7 @@ export function Proposal({ id, away = false, onAnswered }: { id: string; away?: 
       setUnread(`Proposition illisible (${reasonOf(e)}) : son état n’est pas connu.`)
     }
   }, [id])
-  useEffect(() => {
-    void read()
-    const again = () => void read()
-    window.addEventListener(PROPOSAL_ANSWERED, again)
-    return () => window.removeEventListener(PROPOSAL_ANSWERED, again)
-  }, [read])
+  useEffect(() => { void read() }, [read, pending])
   if (!view) return <p role="status" className="m-0 text-meta text-muted-foreground">{unread ?? "Lecture de la proposition…"}</p>
   const answer = async (accept: boolean) => {
     setBusy(true)
@@ -54,7 +50,8 @@ export function Proposal({ id, away = false, onAnswered }: { id: string; away?: 
       setNotice(why?.code === "proposal_changed" ? "Elle a changé depuis son affichage : la voici telle qu’elle est."
         : why?.told ? `Refusé : ${why.told}` : `Réponse non confirmée (${reasonOf(e)}) : voici son état.`)
     }
-    // Every copy on the page reads again, this one included: what happened is what Bosco says.
+    // What happened is what Bosco says.
+    await read()
     window.dispatchEvent(new Event(PROPOSAL_ANSWERED))
     setBusy(false)
   }
@@ -86,7 +83,7 @@ export function Proposal({ id, away = false, onAnswered }: { id: string; away?: 
         </>
       ) : <p role="status" className="m-0 text-muted-foreground">{SETTLED_FR[view.state]}</p>}
       <div className="flex flex-wrap gap-x-3 gap-y-1 text-meta">
-        {view.state === "accepted" && <ProposalLink href={view.link}>Ouvrir</ProposalLink>}
+        {view.state === "accepted" && view.link && <ProposalLink href={view.link}>Ouvrir</ProposalLink>}
         {away && view.persona && view.conversation && <ProposalLink href={`#conversation/${encodeURIComponent(view.persona)}/${encodeURIComponent(view.conversation)}`}>Sa conversation</ProposalLink>}
       </div>
     </article>

@@ -402,7 +402,7 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
             <Button size="icon-sm" variant="ghost" aria-label="Retirer la mention de l’extension" className="pointer-coarse:size-11" onClick={() => setAbout(null)}><XIcon aria-hidden /></Button>
           </div>
         )}
-        <ShadowScope style={identity} host={host} outside={id && <Drawings view={chat.view} host={host} persona={persona} conversation={id} />}>
+        <ShadowScope style={identity} host={host} outside={id && <Drawings view={chat.view} host={host} persona={persona} conversation={id} pending={(work?.proposals ?? []).map((p) => p.id).join()} />}>
           <div className="wn-chat">
             {/* The page's own <main> holds this tab: one main landmark. */}
             <div className="main">

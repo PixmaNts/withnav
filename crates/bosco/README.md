@@ -8,6 +8,10 @@ with its own executable, `bosco`, configuration, data and session composition.
 the command line; scripts read with a bearer token. The proof-of-concept loop (daily mail digest,
 invoice workflow, `work.db`, its `/v1/` API and Telegram delivery) is gone: the engine replaces it.
 
+**How to use it** is in the user guide, [in French](../../book-bosco/fr/src/SUMMARY.md) and
+[in English](../../book-bosco/en/src/SUMMARY.md). This file is the reference: what is kept where,
+commands, configuration and behaviour.
+
 ## What it keeps where
 
 `--home <dir>` (or `BOSCO_HOME`) puts everything under one folder (`config/`, `data/`,
@@ -167,55 +171,33 @@ bosco --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
 - `ask` asks one question in a new session with the model `config.json` assigns to the
   `bosco` agent, or `--model`, and prints the answer.
 
-## Use it from a browser
+## Signing in
 
 ```sh
 BOSCO_TOKEN=<32+ visible characters> bosco --home ~/bosco-try serve
 bosco --home ~/bosco-try pair --url http://127.0.0.1:8711
 ```
 
-Open the printed link within five minutes. It works once and signs the browser in without
-giving it `BOSCO_TOKEN`; the page removes the code from the address bar. The page has six screens:
-Aujourd'hui, Travail, Workflows, Conversation, Personas and Administration. Travail says who created
-each task and can mark an open one done (Terminer). Workflows shows each workflow's sentence and graph
-from its active version, and opens its own run history (path, outputs, effects). The Conversation tab talks to one persona at a time, the
-Bosco by default: the persona picker beside New conversation switches to another
-persona's own list (list, new, resume, send, stream, model and skill choice, images and files; see `API.md`), and
-Tools shows what that persona is granted. Only a persona's own root conversations exist under
-it: another persona's, one in another workspace, and the child conversations of delegated
-tasks, answer `404` and are not listed. nav web shows children under their parent;
-Bosco hides them on purpose until it has a read-only view for them.
+The single-use link signs a browser in without giving it `BOSCO_TOKEN`; the page removes the code
+from the address bar. It gives full access to whoever opens it first.
 
-Administration › Appareils adds the next browsers without a terminal: « Ajouter un appareil » shows
-a link of the same kind once, with a QR code drawn in the page. The link gives full access to
-whoever opens it first. The screen lists the paired browsers (name, paired on, last use, expiry, the address each was opened from
-and the one last seen) and
-disconnects one, or all the others with every pending link; a disconnected browser is refused at its
-next request and its open conversation streams close. The link uses the address the page is open at,
-so it reaches a phone only if that address does.
+Two optional ways in are set in Administration › Connexion, both off by default, and the link keeps
+working with either:
 
-Administration › Connexion turns on an optional second way in, off by default: one e-mail and one
-password (12 characters at least). The link keeps working. Changing the password asks for the current
-one, except once in the ten minutes after a link of `bosco pair` opened the browser, disconnects the other browsers and
-cancels the pending links; turning it off erases it and disconnects nobody. Failed tries slow down the
-next ones of the same address, up to four seconds, and nothing locks the account. The password can be
-neither set nor used over plain HTTP, except at a loopback, private (RFC 1918, link-local, unique-local)
-or Tailscale (100.64.0.0/10) address: a domain name needs HTTPS. This is judged on the address the browser
-uses: opened directly at another address than the service's own, the page offers the link only. See
-[ADR 0042](../../docs/adr/0042-optional-password-login.md).
+- an e-mail and a password, refused over plain HTTP except at a loopback, private or Tailscale
+  address, judged on the address the browser uses
+  ([ADR 0042](../../docs/adr/0042-optional-password-login.md));
+- one identity at an OpenID Connect provider ([ADR 0045](../../docs/adr/0045-oidc-login.md)). The
+  callback is `<address>/api/v1/sign-in/oidc/callback`; the client secret is in the vault as
+  `oidc_client_secret`, and with the vault locked this way is closed and `health` says so
+  (`oidc_problem`). The provider uses HTTPS, except on the loopback, with a certificate the system
+  knows (or `SSL_CERT_FILE`).
 
-The same screen turns on a third way in, off by default too: an OpenID Connect provider such as Authelia.
-The owner registers the callback address the page shows (`<address>/api/v1/sign-in/oidc/callback`), saves
-the provider's address, the client identifier and its secret, then links one identity by signing in there
-once. Only that identity opens a session. The secret is in the vault as `oidc_client_secret`; with the
-vault locked, this way is closed and `health` says so (`oidc_problem`). The provider must use HTTPS, except
-on the loopback, with a certificate the system knows (or `SSL_CERT_FILE`). It is asked only when someone
-presses the button, so the link, the password and the start never wait for it. The guide has the Authelia client to copy. See
-[ADR 0045](../../docs/adr/0045-oidc-login.md).
+Only a persona's own root conversations are served under it: another persona's, one in another
+workspace, and the child conversations of delegated tasks answer `404` and are not listed.
 
-For a phone, bind `serve --listen <tailscale-ip>:8711` and run
-`bosco pair --url http://<tailscale-ip>:8711`. Do not expose the HTTP
-listener on an untrusted network or share its host name with untrusted apps.
+For a phone, bind `serve --listen <tailscale-ip>:8711` and pair with that address. Do not expose the
+HTTP listener on an untrusted network or share its host name with untrusted apps.
 
 ### Behind a proxy
 
@@ -311,12 +293,9 @@ first time), the same reference with different text or items is `note_conflict`,
 `GET /api/v1/runs/{run_id}`, its tasks `GET /api/v1/tasks/{id}`; a task's title and data from a
 note are outside text.
 
-For a single scheduled run, ask Bosco to propose a new workflow with a
-`clock.once@1` subscription. Check the time and UTC offset before accepting the proposal.
-The deadline must still be in the future at approval and at most 366 days away. There is no
-recurrence or separate schedule cancellation. If the service is down at that instant, it
-catches up once on return. A paused persona or disabled workflow postpones the start until
-the same approved version is eligible. No OS timer or owner message is needed.
+A single scheduled run is a `clock.once@1` subscription. Its instant must still be in the future at
+approval, at most 366 days away; if the service is down then, it runs once on return. A paused
+persona or disabled workflow postpones it until the same approved version is eligible.
 
 For a recurring run, Bosco proposes a `clock.cron@1` subscription:
 `{"event":"clock.cron@1","expression":"0 14 * * *","timezone":"Europe/Paris","catch_up":"once"}`.
@@ -342,18 +321,14 @@ The clock supplies no business data. `now` refers to the scheduled instant, not 
 catch-up. A step can fetch data through an approved MCP tool. See the
 [clock trigger](assets/skills/workflow-triggers/SKILL.md#schedule-one-run) for the format.
 
-To start a workflow when you finish a task, ask Bosco to bind it to that task's
-current revision. After approval, use **Terminer** or move the task from **À faire** to **Fait**.
-The task update and the queued run are saved together. The workflow runs in the background
-without receiving the task's contents. An intervening edit makes the trigger stale, and reopening
-the task does not rearm it. Unlike a clock start, a completion missed while the workflow is
-disabled or the persona paused is not replayed.
+A workflow bound to a task's revision starts when the owner finishes that task. The task update and
+the queued run are saved together, and the run receives none of the task's content. An intervening
+edit makes the trigger stale, reopening does not rearm it, and a completion missed while the
+workflow is disabled or the persona paused is not replayed.
 
-Bosco can propose a conditional workflow. For example, ask it to create an owner task
-only when the note text equals `urgent`, and record the result and reference for every note.
-The `if` expression runs without a model call. Only the selected branch runs, followed by any
-shared steps. If evaluation fails, the run stops at the condition. See the
-[authoring example](assets/skills/workflow-authoring/SKILL.md) for the definition.
+A condition (`if`) is evaluated without a model call; only the selected branch runs, then the shared
+steps, and a failed evaluation stops the run there. See the
+[authoring example](assets/skills/workflow-authoring/SKILL.md).
 
 A workflow may also carry an optional `callable` contract: `description`, a typed object `input`
 (the closed result schema subset used for tool and transform results), `allow` (personas the host
@@ -468,7 +443,7 @@ otherwise the run stops with an incident. The output token limit is not a cap on
 [persona step example](assets/skills/workflow-steps/SKILL.md#ask-the-workflows-persona-for-one-answer).
 
 The `introspection` group (`personas_list`, `models_list`, `mcp_servers`, `persona_propose`) may be
-granted to Bosco alone, and no built-in definition grants it. `persona_propose`, guided by
+granted to Bosco alone; its built-in definition grants it. `persona_propose`, guided by
 the shipped `persona-authoring` skill, proposes a new persona or a change to one: it applies only the
 changes asked (description, role or one passage of it, model, access, native tools, MCP grants)
 to the definition as it is, checks the result as the owner's save does, and keeps it as a
@@ -608,7 +583,8 @@ keeps a deleted built-in persona from coming back until it is restored from the 
 backups and technical logs keep what they hold. See `docs/adr/0036-persona-lifecycle.md`.
 
 The `scheduled_tasks` group (`scheduled_task_propose`, `scheduled_tasks_read`) is granted to Bosco
-alone, each tool by name; no built-in definition and no other group grants it.
+alone, each tool by name; Bosco's built-in definition grants `scheduled_task_propose`, and no
+group grants either whole.
 `scheduled_task_propose {persona, goal, title?, in_minutes?, at?, every_minutes?, replaces?}` checks
 a scheduled task as the owner's own is (`Engine::check_scheduled_task`) and keeps it as a
 [proposal](#proposals): a delay counts from his acceptance, and he may correct it first. A refused one
@@ -708,14 +684,11 @@ Stopping a conversation, or `/new` on Telegram, withdraws its question. Search t
 
 ## What waits for you
 
-Aujourd'hui lists every question, one row each: a workflow's `ask` step, a send an app asks about,
-a call of an outside agent, and a conversation that waits. The first three are read and answered in
-one box; a conversation's row opens the conversation, which answers it. You answer it, refuse it, or ignore it
-(« Ignorer »: not now, neither yes nor no); closing the box leaves it waiting. Each work keeps its
-own question and settles it: a workflow's ignored or expired question takes its `on_refused`
-branch, and its run says « sans réponse ». `GET /api/v1/questions` lists them and
-`POST /api/v1/questions/{id}` answers one with `{"reply": "option", "option"}`, `"allow"` (with
-`always` for an app's button), `"refuse"` or `"ignore"`.
+`GET /api/v1/questions` lists what waits (a workflow's `ask` step, a send an app asks about, a call
+of an outside agent, a conversation) and `POST /api/v1/questions/{id}` answers one of the first three
+with `{"reply": "option", "option"}`, `"allow"` (with `always` for an app's button), `"refuse"` or
+`"ignore"`. A conversation is answered in its conversation. A workflow's ignored or expired question
+takes its `on_refused` branch, and its run says « sans réponse ».
 
 ## Secrets a persona asks for
 
@@ -801,17 +774,17 @@ request (the `apps` tools and the `app-authoring` skill), or the owner does in h
 
 ```sh
 bosco app check <folder>                         # manifest, schema, views, tests; needs no running Bosco
-bosco app propose <folder> --sentence "…"        # the same check, then a question in Bosco service of this home
+bosco app propose <folder> --sentence "…"        # the same check, then a proposal in the Bosco of this home
 ```
 
 - **The folder**: `app.toml` (`id`, `title`, `api = 1`, `[reach]`, `[views.<name>]`,
   `[tools.<name>]`), `main.py`, `schema.sql` in numbered steps, `tests/*.json`; 256 KiB at most. The
   author's guide is `assets/skills/app-authoring/SKILL.md`; its example runs in Bosco's tests.
-- **Approval**: one version, one hash, one proposal, on the page or on Telegram. The proposal is bound to the
+- **Approval**: one version, one hash, one proposal, accepted on the web page only; Telegram
+  announces it with a link. The proposal is bound to the
   digest of the files, the sentence, what it shows, the MCP tools as their servers declare them that
-  day, with each server's configuration as written (address or command, environment and headers), and the trials' data he may start with. It waits for seven days. Nothing runs on the owner's
-  data before. On Telegram, a proposal whose rights and warnings do not fit one message has no approval
-  button.
+  day, with each server's configuration as written (address or command, environment and headers), and the trials' data he may start with. It does not expire. Nothing runs on the owner's
+  data before.
 - **A call** is a process of its own (`bosco-n1-worker call`): 2 s of computing, 256 MiB, no file, no
   socket. Where the kernel offers them, Landlock and seccomp hold it to that; otherwise the log says
   that the interpreter alone does. It asks Bosco for `sql`, `fetch`, `tool` and `now`; Bosco refuses
@@ -852,8 +825,7 @@ bosco app propose <folder> --sentence "…"        # the same check, then a ques
 - **Faults**: at the start, and with the tests after an update of Bosco, each app is looked at; a
   broken one is suspended with its reason and Bosco goes on.
 
-Not yet: sources it would watch and their events (`poll`), a workflow or
-another persona that uses an app, sending to an address (`act`), reading a PDF or any other format in Bosco itself (a file that is no text is handed to an MCP tool under `files` in `[reach]`), `persona.md` and
+Not yet: sources it would watch and their events (`poll`), another persona that uses an app, sending to an address (`act`), reading a PDF or any other format in Bosco itself (a file that is no text is handed to an MCP tool under `files` in `[reach]`), `persona.md` and
 `page.html`. The manifest refuses them in plain words.
 
 ## Sources: a public feed read on a schedule
@@ -1284,8 +1256,8 @@ Administration › Réglages also holds:
   `host-token`, `telegram-bot-token`, and one per provider `api_key_env`) must be regular files
   owned by the service's user in an owner-only mode (0400 or 0600); one trailing newline is
   trimmed and values are never logged. A credential wins over the environment variable of the
-  same name. Bosco never asks for a secret in the conversation; it points to this
-  screen. Provider keys stored in `config/auth.json` and launcher files are not in the vault
+  same name. Bosco never takes a secret from a message: it asks on a field (`request_secret`) or points to
+  this screen. Provider keys stored in `config/auth.json` and launcher files are not in the vault
   yet; the plaintext `vault.key` stays until its owner seals it and deletes it.
 - **Telegram and limits.** The same screen edits `config/telegram.json`'s `web_url` and
   `config/bosco.json`'s automatic-task
@@ -1296,9 +1268,8 @@ Administration › Réglages also holds:
   `config/telegram.json` (owner, private chat, forum topics and their personas), tests the token
   with `getMe` without sending anything, turns the channel off and on and removes the stored
   token. While the channel is stopped, « Détecter » lists who wrote to the bot so the owner can
-  pick himself, and marks the private chat that sent the code the page shows; names are whatever
-  their senders chose, and nobody is taken as owner without that choice and a save. The channel is started
-  by `serve` only, so every change here needs a restart, which the screen says.
+  pick himself, and marks the private chat that sent the code the page shows; names are whatever their senders chose, and nobody is taken as owner without that choice and a save. A saved
+  change takes effect at once, without a restart.
 - **Retention.** The detail of a run finished more than 30 days ago is erased for good, at start
   and once a day: event contents, step inputs and results, tool and model answers. Kept: the run's
   line (marked erased), its path, token counts and declared outputs, its questions, and what refuses a
@@ -1374,7 +1345,7 @@ anything else refuses to start. While `serve` runs, it
 long-polls the Bot API and answers only the owner: a message counts when it comes from that
 user, in the private chat or in the forum, written by a person (not a bot, not forwarded, not
 through a bot). Anything else (another user, another chat, a topic the file does not declare) is
-ignored without an answer. Text only.
+ignored without an answer.
 
 A question of a workflow (an `ask` step) is sent to Telegram only when its definition says
 `"ask_on_telegram": true`, which the proposal shows; without it the question waits on
@@ -1418,7 +1389,8 @@ seconds. An answer that never left is kept and tried again later; one whose conn
 the request left may have arrived and is not sent again. The turn is never run again.
 
 Besides its answers, Bosco writes to the private chat only what the owner asked for, each message
-alone and at once: a question waiting for him, the message of an app he allowed to write,
+alone and at once: a question waiting for him (a workflow's or an outside agent's), an app proposed to him,
+the message of an app he allowed to write,
 and the result of a task whose creation asked for it (Bosco's `task_create` with
 `send_result`, set only on the owner's own words, or a workflow's `task.create` with
 `"send_result": "telegram"`, shown on the proposal). A result is `<persona> — <title>`, the
@@ -1437,5 +1409,5 @@ Bosco: its first start (no state file yet) confirms the whole pending queue thro
 update (`getUpdates` with `offset: -1`) and answers none of it, so whatever was sent to the bot
 before is dropped, never replayed. The state records which bot its offset counts for (the number
 before `:` in the token): another bot's token starts the same way. The channel polls only once `serve`'s listener is bound. The
-token is never written, logged or put in an error message. No voice, photo or file yet: such a message is
-ignored.
+token is never written, logged or put in an error message. A photo, or an image sent as a file, reaches the persona (3.75 MB, 8 per message); voice, video
+and other files are not read yet, and the bot says so.

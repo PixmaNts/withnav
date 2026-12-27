@@ -853,7 +853,7 @@ bosco ext propose <folder> --sentence "…"        # the same check, then a card
 - **Faults**: at the start, and with the tests after an update of Bosco, each extension is looked at; a
   broken one is suspended with its reason and Bosco goes on.
 
-Not yet: anything at an hour (rendez-vous), sources it would watch and their events (`poll`), a workflow or
+Not yet: sources it would watch and their events (`poll`), a workflow or
 another persona that uses an extension, sending to an address (`act`), reading a PDF or any other format in Bosco itself (a file that is no text is handed to an MCP tool under `files` in `[reach]`), `persona.md` and
 `page.html`. The manifest refuses them in plain words.
 

@@ -243,7 +243,7 @@ async function ownPage(page, errors) {
     for (;;) {
       const questions = await (await fetch("/api/v1/cards?state=pending")).json()
       const question = questions.items.find((c) => c.change?.target_kind === "extension")
-      if (question) return fetch(`/api/v1/cards/${card.id}/answer`, { method: "POST", headers: { "content-type": "application/json", "x-assistant-request": "1" }, body: JSON.stringify({ option: "approve", binding: question.binding }) })
+      if (question) return fetch(`/api/v1/cards/${question.id}/answer`, { method: "POST", headers: { "content-type": "application/json", "x-assistant-request": "1" }, body: JSON.stringify({ option: "approve", binding: question.binding }) })
       await new Promise((done) => setTimeout(done, 200))
     }
   })

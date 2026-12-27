@@ -1,7 +1,6 @@
 //! What a conversation waits on: a text or a choice, a secret, or a permission for one held call.
 //! The actor keeps it ([`AgentActor::pending`]); here are its end without the call running, and
-//! how it is found again in the history of a restored conversation. Where questions are kept, a
-//! permission request is found again too, from what its `permission.requested` said.
+//! how a restored conversation finds it again in its history.
 
 use std::path::PathBuf;
 
@@ -66,8 +65,7 @@ impl Question {
     }
 }
 
-/// A held request, as a host that keeps questions writes it in its `permission.requested`; the
-/// history holds the calls.
+/// The `resume` of a `permission.requested`, where questions are kept.
 #[derive(Serialize, Deserialize)]
 pub(crate) struct KeptRequest {
     pub request: PermissionRequest,

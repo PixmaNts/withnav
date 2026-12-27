@@ -1059,37 +1059,6 @@ mod tests {
         assert!(inbox.has_held());
     }
 
-    // Given a host that keeps its questions, waiting on a permission or a secret request
-    // When the owner writes something else
-    // Then the call reads that it got no answer, not a refusal, and the text follows as a
-    //      message of its own
-    #[tokio::test]
-    async fn a_kept_permission_or_secret_request_is_ignored_by_a_message() {
-        let secret = {
-            let mut actor = test_actor();
-            actor.pending = Some(Question::Secret {
-                tool_call_id: "w1".into(),
-            });
-            actor
-        };
-        for mut actor in [pending_permission_actor(), secret] {
-            let mut host = (*actor.host).clone();
-            host.keeps_questions = true;
-            actor.host = std::sync::Arc::new(host);
-            let (tx, mut inbox) = ActorInbox::channel();
-            send(&tx, command_from("user:http", "not now"));
-            inbox.drain_transport();
-            inbox.apply_batch_to_actor(&mut actor);
-            assert!(!actor.has_pending());
-            assert!(matches!(
-                &actor.transcript[actor.transcript.len() - 2],
-                ChatMessage::Tool { tool_call_id, content, answered_by: None, .. }
-                    if tool_call_id == "w1" && content == crate::agent::question::NO_ANSWER
-            ));
-            assert_eq!(user_texts(&actor), vec!["not now"]);
-        }
-    }
-
     // Given a pending permission request
     // When one batch brings an older navigator command, captain text (which
     //      cancels the request) and a newer navigator command

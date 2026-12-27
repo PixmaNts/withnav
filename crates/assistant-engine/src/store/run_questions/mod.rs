@@ -249,14 +249,16 @@ impl Store {
                     "approved" => match answer {
                         Some(option) => match serde_json::from_str(&request) {
                             Ok(request) => Ok(Ok(AskResolved::Answered(option, request))),
-                            Err(_) => Err(invalid("an ask question's request is not JSON".into())),
+                            Err(_) => {
+                                Err(invalid("a step's question's request is not JSON".into()))
+                            }
                         },
                         None => Err(invalid("an approved ask question holds no answer".into())),
                     },
                     "refused" => Ok(Ok(AskResolved::Refused)),
                     "ignored" | "expired" => Ok(Ok(AskResolved::Unanswered)),
                     "withdrawn" => Ok(Ok(AskResolved::Withdrawn)),
-                    _ => Err(invalid("an ask question has an unknown state".into())),
+                    _ => Err(invalid("a step's question has an unknown state".into())),
                 },
             }
         })

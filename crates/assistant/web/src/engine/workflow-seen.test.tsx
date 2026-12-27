@@ -25,7 +25,7 @@ const proposal = (body: object): RunQuestion & Offered => ({
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); window.location.hash = "" })
 
-describe("mémoire entre exécutions sur la carte d’approbation", () => {
+describe("mémoire entre exécutions sur la proposition", () => {
   it("lit les étapes seen à toute profondeur et refuse les formes illisibles", () => {
     const nested = definition([{
       id: "each", loop: { over: "event.payload.items", max: 3, as: "item", do: [

@@ -999,7 +999,7 @@ impl Inner {
             "reply_markup": {"inline_keyboard": []},
         });
         if let Err(error) = self.call("editMessageReplyMarkup", &body).await {
-            tracing::warn!(%error, "an ask question's keyboard was not cleared");
+            tracing::warn!(%error, "a step's question's keyboard was not cleared");
         }
     }
 

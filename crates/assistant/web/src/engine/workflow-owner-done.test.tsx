@@ -50,7 +50,7 @@ describe("a workflow started when the owner finishes a task, before activation",
     const section = screen.getByRole("region", { name: "Départ quand vous terminez une tâche" })
     const link = section.querySelector<HTMLAnchorElement>("[data-owner-done-task]")!
     expect([link.textContent, link.getAttribute("href"), section.querySelector("[data-owner-done-revision]")!.textContent]).toEqual([TASK, `#taches/${TASK}`, "2"])
-    for (const words of ["Une seule exécution", "par le bouton Terminer ou en déplaçant sa carte", "Toute modification de la tâche avant cela rend la règle caduque",
+    for (const words of ["Une seule exécution", "par le bouton Terminer ou en la déplaçant sur le tableau", "Toute modification de la tâche avant cela rend la règle caduque",
       "la rouvrir ne la réarme pas", "l’occasion est perdue : elle n’est pas rattrapée", "pas de commande pour annuler", "ne donne aucun droit de la lire"]) {
       expect(section.textContent).toContain(words)
     }

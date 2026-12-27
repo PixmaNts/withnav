@@ -62,7 +62,7 @@ describe("an approval proposal", () => {
       "Fait travailler Shopper avec les outils bash, read : 3 tours au plus, 64 jetons de réponse, 15 s. Avec bash, il peut agir à l’extérieur.",
       "Pose une question à un modèle (vendor/m).",
       "Fait un calcul, sans fichier ni réseau.",
-      "S’arrête pour vous demander de choisir : garder ou jeter. Refuser ou laisser la carte expirer suit le chemin du refus, qui ne fait rien.",
+      "S’arrête pour vous demander de choisir : garder ou jeter. Refuser ou laisser la question expirer suit le chemin du refus, qui ne fait rien.",
       "Si l’issue d’un appel d’outil est inconnue, l’exécution s’arrête et l’appel n’est jamais renvoyé.",
       "Une étape de persona interrompue avant d’enregistrer sa réponse peut être refaite, et facturée de nouveau.",
       "Ses appels à un modèle peuvent être facturés.",
@@ -77,7 +77,7 @@ describe("an approval proposal", () => {
     ]))
     expect(mayDo().slice(0, 2)).toEqual([
       "Crée une tâche « En attente » pour vous, reconnue par ref : 42, de la part : event.payload.supplier. Elle attend qu’un workflow la retrouve, ou que vous la terminiez.",
-      "S’arrête pour vous demander de choisir : oui. Refuser ou laisser la carte expirer suit le chemin du refus.",
+      "S’arrête pour vous demander de choisir : oui. Refuser ou laisser la question expirer suit le chemin du refus.",
     ])
   })
 
@@ -137,7 +137,7 @@ describe("an approval proposal", () => {
     ["a native tool", { tool: { native: "read", arguments: { path: "'a'" }, text: { max_bytes: 9, too_long: "refuse" } } }, "Lit des fichiers du dossier de travail de Shopper."],
     ["a persona", { agent: { goal: "g", arguments: {}, tools: [], max_turns: 1, max_output_tokens: 64, timeout_s: 15 } }, "un seul tour, 64 jetons de réponse, 15 s"],
     ["a decision", { decide: { question: "q", arguments: {}, answers: { a: [], unsure: [] } } }, "Pose une question à un modèle"],
-    ["a question", { ask: { context: "1", options: ["a"], on_answer: { a: [] }, on_refused: [] } }, "laisser la carte expirer"],
+    ["a question", { ask: { context: "1", options: ["a"], on_answer: { a: [] }, on_refused: [] } }, "laisser la question expirer"],
     ["a calculation", { transform: { program: "1", arguments: {}, result: { n: { type: "integer" } } } }, "Fait un calcul"],
     ["a memory", { seen: { set: "vus", key: "'a'", mode: "check" } }, "Se souvient de ce qu’il a déjà vu (vus)."],
     ["a call", { call: { workflow: "tri", arguments: {} } }, "Lance le workflow tri."],

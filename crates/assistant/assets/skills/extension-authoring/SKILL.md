@@ -1,6 +1,6 @@
 ---
 name: extension-authoring
-description: Write or change an extension of Bosco for the owner - a page, a card on Aujourd'hui, a tool that reads his files, a list or figures kept over time, something that runs alone at an hour. Load it before extension_write.
+description: Write or change an extension of Bosco for the owner - a page, a widget on Aujourd'hui, a tool that reads his files, a list or figures kept over time, something that runs alone at an hour. Load it before extension_write.
 ---
 # Writing an extension for Bosco
 
@@ -11,8 +11,8 @@ An extension is a small program you write for one owner, who reads French. Bosco
 1. **Understand.** `extension_sources` says what exists here. Ask him only what changes the design and that you cannot find out: one question at a time, with your proposal in it. Choose the rest yourself and say so in a sentence at the end. If he already said enough, ask nothing.
 2. **Look.** `extension_look` on each real source and each file he gave before writing code for it: its real fields, its real sizes, its first and last lines. Never guess an address or a format. A source that refuses robots or answers nothing: say so, take another one.
 3. **Write** with `extension_write`: all the files in one call. It checks and runs the tests; correct with `edits`.
-4. **Try** with `extension_try`: each tool on his real files, then each page. Read it as he would: is the first sentence the answer? Is something missing, repeated, unreadable? If you typed a value in a tool, the proposal warns him: when it was made up, end with `reset: true` and one clean run on his files alone, for the card shows that data and he may start with it.
-   A trial reaches only what the version in service was approved for and what he accepted: ask him with `extension_allow` before trying a new address (`origin`, with `secret` if one is shown there), MCP tool (`tool`) or persona's model (`persona`), one question each. Call it once without `question` to get Bosco's sentence, then copy it. His yes covers that address or that tool as declared that day, with his data and, for a tool that takes files, his files. Without it, propose as it is: the card says what was not reached.
+4. **Try** with `extension_try`: each tool on his real files, then each page. Read it as he would: is the first sentence the answer? Is something missing, repeated, unreadable? If you typed a value in a tool, the proposal warns him: when it was made up, end with `reset: true` and one clean run on his files alone, for the proposal shows that data and he may start with it.
+   A trial reaches only what the version in service was approved for and what he accepted: ask him with `extension_allow` before trying a new address (`origin`, with `secret` if one is shown there), MCP tool (`tool`) or persona's model (`persona`), one question each. Call it once without `question` to get Bosco's sentence, then copy it. His yes covers that address or that tool as declared that day, with his data and, for a tool that takes files, his files. Without it, propose as it is: the proposal says what was not reached.
 5. **Propose** with `extension_propose`. Then tell him in a few lines, in his own manner (« tu » if he says « tu »), what you chose for him and what it cannot do. The proposal already shows the rest: no list of what it contains, no word on code, files or tests.
 
 To change one: `extension_read` first, then `edits`. Change only what he asked; the past stays as it is unless he says otherwise. If his sentence can be read in two ways (from when? the old ones too?), ask.
@@ -31,7 +31,7 @@ color = "green"
 fetch = ["https://api.open-meteo.com"]           # origins: no path, no final slash
 
 [views.page]                                     # calls page(plant=…)
-place = "bar"                                    # "bar": a page in the bar; "today": a card on Aujourd'hui
+place = "bar"                                    # "bar": a page in the bar; "today": a widget on Aujourd'hui
 input = { plant = "integer?" }                   # what a touch may choose; always optional for a view with a place
 
 [views.today]                                    # calls today()
@@ -95,7 +95,7 @@ def row(r):
 def today():
     rows = due(now()[:10])
     if not rows:
-        return None                              # a card with nothing to say disappears; a page never returns None
+        return None                              # a widget with nothing to say disappears; a page never returns None
     thirsty = "1 plante a soif." if len(rows) == 1 else f"{len(rows)} plantes ont soif."
     return {"title": "Arrosage", "summary": thirsty, "blocks": [{"type": "list", "items": [row(r) for r in rows]}]}
 
@@ -271,7 +271,7 @@ Nothing watches a source as it changes, no other persona uses an extension in co
 
 ## Tools a workflow may call
 
-`workflow = "read"` or `"write"` under a `[tools.name]` lets a step of a workflow he approves call it (skill `workflow-authoring`, « Something recurrent that needs judgement »): a persona thinks, the workflow runs it at an hour, you keep and show. Such a function, and every function it uses, only calls `sql` and `now`: one that could reach `fetch`, `tool` or `send` is refused. It takes no `file`, returns a dictionary (at most 64 KiB), and its inputs are one value each. Write it to be called again with the same item (`INSERT OR IGNORE` on what identifies it), to delete what is older than you keep, and give the page a view per day. Changing its inputs or removing it stops the workflows that use it until they are revised: the card names them.
+`workflow = "read"` or `"write"` under a `[tools.name]` lets a step of a workflow he approves call it (skill `workflow-authoring`, « Something recurrent that needs judgement »): a persona thinks, the workflow runs it at an hour, you keep and show. Such a function, and every function it uses, only calls `sql` and `now`: one that could reach `fetch`, `tool` or `send` is refused. It takes no `file`, returns a dictionary (at most 64 KiB), and its inputs are one value each. Write it to be called again with the same item (`INSERT OR IGNORE` on what identifies it), to delete what is older than you keep, and give the page a view per day. Changing its inputs or removing it stops the workflows that use it until they are revised: the proposal names them.
 
 ## What runs by itself: a rendez-vous
 

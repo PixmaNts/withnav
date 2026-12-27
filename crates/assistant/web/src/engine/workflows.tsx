@@ -481,7 +481,7 @@ function WorkflowStudio({ workflow: w, layoutKey, wide, onSignedOut, refresh, on
             </div> : null}
             {tab === "canvas" && layout?.nodes.length ? <>
               <Button size="sm" variant="outline" data-action="reset-positions" disabled={!positions.size} onClick={resetPositions}>Réinitialiser les positions</Button>
-              <p id="wf-move-help" className="sr-only">Faites glisser les cartes ou déplacez-les avec les flèches du clavier (Maj pour un petit pas). Cela ne change pas le workflow.</p>
+              <p id="wf-move-help" className="sr-only">Faites glisser les étapes ou déplacez-les avec les flèches du clavier (Maj pour un petit pas). Cela ne change pas le workflow.</p>
             </> : null}
           </div>
           <TabsContent value="canvas" className="wf-pane wf-canvas" data-view="canvas">

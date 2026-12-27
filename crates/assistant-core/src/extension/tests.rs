@@ -234,7 +234,7 @@ fn every_right_is_listed() {
         rights(&manifest, &tools),
         [
             "montrer la page « Jardin »",
-            "montrer la carte « Arrosage » sur Aujourd’hui",
+            "montrer le widget « Arrosage » sur Aujourd’hui",
             "lire api.example.org",
             "lire l’état de la machine nas",
             "agir avec l’outil « lampes » du serveur maison",

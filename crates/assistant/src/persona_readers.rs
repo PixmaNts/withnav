@@ -110,7 +110,7 @@ pub(crate) fn readers(core: &Arc<HostCore>, persona: &Persona, definition: &Defi
             );
             if reviews && meta.is_some() {
                 not_run.push(
-                    "La relecture d’une demande de permission : la carte attend votre seule \
+                    "La relecture d’une demande de permission : la demande attend votre seule \
                      réponse."
                         .to_owned(),
                 );

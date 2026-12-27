@@ -193,7 +193,7 @@ impl Kind {
                 })),
             ),
             Self::QuestionsRead => (
-                "Read what the owner has to decide: the engine's questions (a workflow's question, an extension's change), newest first, with the proposals still waiting, or one question or proposal with `id`. A proposal is `open`, `accepted`, `refused`, `replaced` or `withdrawn`; a workflow's or a source's gives its whole `definition`, and `problems` when it can no longer be accepted. To change one that waits, whichever conversation prepared it, start from that definition and propose it again under the same id. The owner answers on his page, not here.",
+                "Read what the owner has to decide: the workflows' questions, newest first, with the proposals still waiting, or one question or proposal with `id`. A proposal is `open`, `accepted`, `refused`, `replaced` or `withdrawn`; a workflow's or a source's gives its whole `definition`, and `problems` when it can no longer be accepted. To change one that waits, whichever conversation prepared it, start from that definition and propose it again under the same id. The owner answers on his page, not here.",
                 page(json!({
                     "state": {"type": "string", "enum": ["pending", "approved", "refused", "ignored", "expired", "withdrawn"]}
                 })),

@@ -278,7 +278,7 @@ export function WorkBoard({ tasks, asks, personas, reread, onSignedOut }: Props)
           )
         })}
       </div>
-      {tasks.length > 0 && <p className="m-0 text-meta text-muted-foreground"><span className="hidden [@media(pointer:fine)]:inline">Glissez une carte par sa poignée ou utilisez </span><span className="[@media(pointer:fine)]:hidden">Utilisez </span>« Déplacer… » pour changer son état.</p>}
+      {tasks.length > 0 && <p className="m-0 text-meta text-muted-foreground"><span className="hidden [@media(pointer:fine)]:inline">Glissez une tâche par sa poignée ou utilisez </span><span className="[@media(pointer:fine)]:hidden">Utilisez </span>« Déplacer… » pour changer son état.</p>}
       {wait && <TaskWaitDialog task={wait} onClose={(latest, stale) => {
         setWait(null)
         if (latest !== undefined) setSaved((s) => new Map(s).set(wait.id, latest))
@@ -389,7 +389,7 @@ function Card({ task, asking, busy, unavailable, needsRead, dragging, onDragStar
           {task.provenance === "external" && <><QuotesIcon aria-hidden className="mr-1 inline size-3.5 -translate-y-px text-muted-foreground" /><span className="sr-only">Titre lu dans une source externe : </span></>}
           {task.title}
         </a>
-        {canDrag && <span aria-hidden draggable data-action="board-drag" title="Glisser la carte" onDragStart={onDragStart} onDragEnd={onDragEnd}
+        {canDrag && <span aria-hidden draggable data-action="board-drag" title="Glisser la tâche" onDragStart={onDragStart} onDragEnd={onDragEnd}
           className="hidden size-6 shrink-0 cursor-grab place-items-center rounded border text-muted-foreground select-none hover:text-foreground active:cursor-grabbing [@media(pointer:fine)]:grid"><ArrowsLeftRightIcon className="size-3.5" /></span>}
       </div>
       {task.agent && <p data-section="task-agent-name" className="m-0 text-[11px] leading-snug text-muted-foreground [overflow-wrap:anywhere]">Confiée à l’agent {task.agent.name}</p>}

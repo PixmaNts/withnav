@@ -477,7 +477,7 @@ function Editor({ persona, atRights, paused, onPaused, onDeleted, onRenamed, onU
 
       <Section id="pz-h-rights" focusable title="Droits (outils)" invalid={invalid === "tools" || invalid === "access" || invalid === "mcp"}
         aside={<RightsCount view={view} draft={draft} />}>
-        <p className="m-0 text-meta text-muted-foreground">Une case cochée veut dire que <strong className="font-medium text-foreground">le persona peut utiliser l’outil</strong>. Un outil qui agit peut encore vous demander votre accord, par une carte dans la conversation. Les accords donnés avec « Toujours » se retirent dans <a className="text-info" href="#administration/droits">Administration › Droits</a>.</p>
+        <p className="m-0 text-meta text-muted-foreground">Une case cochée veut dire que <strong className="font-medium text-foreground">le persona peut utiliser l’outil</strong>. Un outil qui agit peut encore vous demander votre accord, par une question dans la conversation. Les accords donnés avec « Toujours » se retirent dans <a className="text-info" href="#administration/droits">Administration › Droits</a>.</p>
         <div className="flex flex-wrap gap-x-4.5 gap-y-2 text-meta text-muted-foreground">
           <span className="inline-flex items-center gap-1.5"><StatePill state="all" />comprend les outils ajoutés plus tard</span>
           <span className="inline-flex items-center gap-1.5"><StatePill state="some" />seulement les outils cochés</span>
@@ -815,7 +815,7 @@ function GroupCard({ persona, group, value, invalid, onChange, readOnly, skill, 
             : "Réservé au Coordinateur : ces lectures de la configuration de Bosco ne s’accordent qu’à lui."}
         </p>
       )}
-      {group.id === "reminders" && total > 0 && <p className="m-0 px-3 pb-2.5 text-meta text-muted-foreground">Un rappel posé par {nameOf(persona)} vous prévient dans Aujourd’hui et dans sa conversation ; il ne réveille pas {nameOf(persona)} et ne lance rien. Il ne pose ou n’arrête un rappel que dans vos conversations, avec l’accès Complet, et seulement les siens ; quand une carte vous le demande, elle ne propose jamais « Toujours ».</p>}
+      {group.id === "reminders" && total > 0 && <p className="m-0 px-3 pb-2.5 text-meta text-muted-foreground">Un rappel posé par {nameOf(persona)} vous prévient dans Aujourd’hui et dans sa conversation ; il ne réveille pas {nameOf(persona)} et ne lance rien. Il ne pose ou n’arrête un rappel que dans vos conversations, avec l’accès Complet, et seulement les siens ; quand une question vous le demande, elle ne propose jamais « Toujours ».</p>}
       {state === "some" && group.whole_allowed && <p className="m-0 px-3 pb-2.5 text-meta text-muted-foreground">Sélection : un outil ajouté plus tard à {name} ne sera pas accordé tant que vous ne le cochez pas. Cocher tous ses outils accorde le groupe entier.</p>}
       {value.whole && <p className="m-0 px-3 pb-2.5 text-meta text-muted-foreground">Groupe entier : un outil ajouté plus tard à {name} sera accordé aussi. Décocher un outil passe le groupe en sélection.</p>}
       {group.tools.some((t) => !t.available) && total > 0 && <p className="m-0 px-3 pb-2.5 text-meta text-muted-foreground">Les outils barrés ne s’accordent pas : {[...new Set(group.tools.filter((t) => !t.available).map((t) => reasonFr(t.reason)))].join(" ; ")}.</p>}
@@ -828,7 +828,7 @@ function GroupCard({ persona, group, value, invalid, onChange, readOnly, skill, 
  * persona by default, and run only in the owner's own conversations through WithNav's permission flow.
  */
 function OutsideNote({ kind, granted, readOnly, skill, judged }: { kind: "shell" | "web"; granted: boolean; readOnly: boolean; skill: boolean; judged: boolean }) {
-  const flow = "Dans vos conversations, par le circuit d’autorisation habituel de WithNav : l’appel peut passer, être refusé ou vous être demandé ; une carte ne propose alors que « Une fois » ou « Refuser », jamais « Toujours »."
+  const flow = "Dans vos conversations, par le circuit d’autorisation habituel de WithNav : l’appel peut passer, être refusé ou vous être demandé ; une question ne propose alors que « Une fois » ou « Refuser », jamais « Toujours »."
   const alone = "Il tourne aussi sans vous, dans les travaux confiés et les tâches : chaque appel est jugé par vos règles puis par le modèle « Décision » ; sans ce modèle, seules vos règles en laissent passer un."
   return (
     <div data-section={`${kind}-note`} className="flex flex-col gap-1 px-3 pb-2.5 text-meta text-muted-foreground">

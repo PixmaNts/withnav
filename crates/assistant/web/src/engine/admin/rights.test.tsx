@@ -129,7 +129,7 @@ describe("Droits", () => {
     show()
     await screen.findByText("/srv/budget/note.md")
     withdraw("rule-4")
-    expect(item("rule-4").textContent).toMatch(/vous demander une carte/)
+    expect(item("rule-4").textContent).toMatch(/vous poser la question/)
     expect(item("rule-4").textContent).toMatch(/recherche/)
     confirm()
     await waitFor(() => expect(calls.some((call) => call.method === "DELETE" && call.path === "/api/v1/admin/rights/rules/4")).toBe(true))

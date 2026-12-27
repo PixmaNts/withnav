@@ -10,7 +10,7 @@ import { describe } from "./shared"
 import { momentFr } from "../owner-zone"
 
 const ORIGIN: Record<string, string> = {
-  always: "par « Toujours » sur une carte",
+  always: "par « Toujours » à une question",
   manual: "ajoutée à la main (commande de permissions)",
   flow: "par un flux de décision",
 }
@@ -85,10 +85,10 @@ function ruleConsequence(rule: RuleGrant, rules: RuleGrant[]): ReactNode {
       )}
       <p className="m-0">
         Dès le prochain appel, {rule.action} « {rule.pattern} » ne sera plus autorisé d’office par cette règle : le contrôle des permissions le jugera
-        de nouveau et peut vous demander une carte.
+        de nouveau et peut vous poser la question.
       </p>
       {rule.affects.length > 0 && (
-        <p className="m-0">Une exécution sans vous ne peut pas répondre à une carte : {named(rule.affects)} peut échouer à l’étape qui utilise cet outil.</p>
+        <p className="m-0">Une exécution sans vous ne peut pas répondre à une question : {named(rule.affects)} peut échouer à l’étape qui utilise cet outil.</p>
       )}
       <p className="m-0">Un appel déjà lancé n’est pas annulé.</p>
     </>
@@ -180,7 +180,7 @@ export function RightsScreen({ onSignedOut, notify }: { onSignedOut: () => void;
 
   const rule = (item: RuleGrant) => (
     <Right key={ruleKey(item)} {...controls(ruleKey(item))} confirm={() => void run(() => withdrawRule(item.id),
-      "Règle retirée. Une autre règle peut encore autoriser l’appel ; sinon le contrôle des permissions le juge de nouveau et peut vous demander une carte.")}
+      "Règle retirée. Une autre règle peut encore autoriser l’appel ; sinon le contrôle des permissions le juge de nouveau et peut vous poser la question.")}
       label={`Retirer la règle ${item.action} ${item.pattern}`}
       title={<><code className="font-mono">{item.action}</code> : <code className="font-mono">{item.pattern}</code>{item.pattern === "*" && " (tous les usages)"}</>}
       facts={<>Portée : {ruleScope(item)}. Accordé le {momentFr(item.created_at)} {ORIGIN[item.origin] ?? item.origin}.{" "}

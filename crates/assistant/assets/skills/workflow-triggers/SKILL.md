@@ -78,7 +78,7 @@ check the actual run with `runs_read` before reporting success.
 When the owner wants a workflow to react to data from a web address with no MCP server for it,
 propose a **source** with `source_propose`: one HTTPS `GET` of one fixed URL on a schedule, a small
 N1 program (as in a `transform`) shaping the JSON answer into ONE event, and the event's declared
-fields. The owner approves it on a card that shows the exact URL as its network access; workflows
+fields. The owner approves it on a proposal that shows the exact URL as its network access; workflows
 then subscribe to `source.<id>@1` like any event. The host fetches the URL itself (no redirect, no
 proxy, public addresses only, 1 MiB, 20 s); the program never has network access. Each event needs
 a string `id_field` value: an id already seen is not admitted again. The owner can stop a source

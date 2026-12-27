@@ -58,7 +58,7 @@ describe("the loop limits sentence", () => {
     expect(decideAndAsk).toContain("1 décision par modèle (facturable)")
     expect(decideAndAsk).toContain("1 question pour vous")
     expect(decideAndAsk).toContain("attend votre réponse")
-    expect(decideAndAsk).toContain("une carte")
+    expect(decideAndAsk).toContain("une question")
     expect(decideAndAsk).toContain("dans l’ordre")
     expect(decideAndAsk).toContain("Au plus 5 éléments, donc au plus 5 décisions et 5 questions")
 

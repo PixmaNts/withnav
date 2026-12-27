@@ -195,7 +195,7 @@ async fn a_refused_or_dropped_ask_takes_its_branch() {
     }
 }
 
-/// Given an ask question past its deadline
+/// Given a step's question past its deadline
 /// When the engine drains
 /// Then the question expires and counts as a refusal: the run resumes into `on_refused` alone, with no
 ///   owner answering

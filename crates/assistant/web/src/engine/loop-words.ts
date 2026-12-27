@@ -15,8 +15,8 @@ const LOOP_KIND_TEXT: Record<LoopKind, { actions: [string, string]; totals: [str
   decide: { actions: ["1 décision par modèle (facturable)", "décisions par modèle (facturables)"], totals: ["1 décision", "décisions"] },
   ask: {
     actions: [
-      "1 question pour vous (le corps attend votre réponse : une carte par élément, dans l’ordre)",
-      "questions pour vous (le corps attend votre réponse sur une carte à chaque fois, dans l’ordre)",
+      "1 question pour vous (le corps attend votre réponse : une question par élément, dans l’ordre)",
+      "questions pour vous (le corps attend votre réponse à une question à chaque fois, dans l’ordre)",
     ],
     totals: ["1 question", "questions"],
   },

@@ -493,7 +493,7 @@ impl Faults {
             Some(Some("today")) => Some(Place::Today),
             Some(_) => {
                 self.say(format!(
-                    "{at}: place is \"bar\" (a page) or \"today\" (a question on Aujourd'hui)"
+                    "{at}: place is \"bar\" (a page) or \"today\" (a widget on Aujourd'hui)"
                 ));
                 None
             }

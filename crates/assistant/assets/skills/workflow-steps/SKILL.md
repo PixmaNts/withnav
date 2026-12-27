@@ -63,7 +63,7 @@ Approved versions keep their named model until a new version is proposed and app
 
 ## Ask the owner to decide
 
-Use `ask` when the run must pause for the owner to choose, such as whether to keep waiting when several tasks match (it cannot pick one of them). The run waits behind a card on the owner's Today and in the workflow's conversation; answering one of the options resumes it into that option's branch, `refuse` (or no answer before the deadline) resumes it into `on_refused`. For example:
+Use `ask` when the run must pause for the owner to choose, such as whether to keep waiting when several tasks match (it cannot pick one of them). The run waits behind a question on the owner's Today and in the workflow's conversation; answering one of the options resumes it into that option's branch, `refuse` (or no answer before the deadline) resumes it into `on_refused`. For example:
 
 ```json
 {"id":"which","ask":{
@@ -78,9 +78,9 @@ Use `ask` when the run must pause for the owner to choose, such as whether to ke
 
 - `context` is one N0 value expression (scalar, list, object or date), evaluated against what the step sees and shown to the owner as untrusted data from the run; keep it to the one fact needed, and never read `event` without an approved payload schema. A text reads as it is, an object as facts named by its keys (`montant_ttc` reads « Montant ttc »), a list of objects as a table: choose keys the owner understands.
 - `options` are 1 to 4 short strings (1 to 120 characters, non-blank, unique), each a key of `on_answer`; `refuse` is reserved, and `on_refused` runs on refusal **and** expiry.
-- The card waits 24 hours.
-- The run waits without holding a worker or consuming allowance; the card is bound to run, step and iteration (at most one answer applies), and the run resumes on its own without a second card.
-- With Telegram configured the card is also sent to the owner's private chat (or forum General topic) with one button per option plus « Refuser »; a click answers the same card once across web and Telegram. A Telegram message never answers a card, and a click on an answered or expired card changes nothing. The message shows the context as untrusted data: no secrets in it.
+- The question waits 24 hours.
+- The run waits without holding a worker or consuming allowance; the question is bound to run, step and iteration (at most one answer applies), and the run resumes on its own without a second question.
+- With Telegram configured the question is also sent to the owner's private chat (or forum General topic) with one button per option plus « Refuser »; a click answers the same question once across web and Telegram. A Telegram message never answers a question, and a click on an answered or expired question changes nothing. The message shows the context as untrusted data: no secrets in it.
 
 ## Let the owner pick one item of a list
 
@@ -95,8 +95,8 @@ Use `choose` in place of `options` when the run computed a list and the owner ta
 }}
 ```
 
-- `from` is one N0 list of objects; `title`, `text`, `value` and `url` name fields of an item (only `title` is required; all are text, `value` may be a number; `url` is a whole `http(s)` address, which he can open from the card). A list has no pictures yet: do not promise any. Other fields of an item are kept and readable, but only under « Les données exactes ».
-- `on_answer` has the one arm `chosen`; only there, `<step>.item.<field>` reads the chosen item as he was shown it. It stays outside data. `on_refused` is the « aucun » arm: none, no answer in time, or an empty list (no card then).
+- `from` is one N0 list of objects; `title`, `text`, `value` and `url` name fields of an item (only `title` is required; all are text, `value` may be a number; `url` is a whole `http(s)` address, which he can open from the question). A list has no pictures yet: do not promise any. Other fields of an item are kept and readable, but only under « Les données exactes ».
+- `on_answer` has the one arm `chosen`; only there, `<step>.item.<field>` reads the chosen item as he was shown it. It stays outside data. `on_refused` is the « aucun » arm: none, no answer in time, or an empty list (no question then).
 - More than 20 items, an item without a title, a list over 64 KiB or a field too long to show (title 200, text 600 characters) fails the run: cut or filter the list in a `transform` first.
 - A test case gives the number of the item (from 1) or `null`.
 
@@ -135,7 +135,7 @@ For example, **only if** server `catalog` offers `lookup` with this contract, on
 ```
 
 - Each argument is an N0 expression yielding a scalar. Declare at least one required field from the tool's structured response. Use `boolean`, `integer`, `number` or `string`, a list `{"type":"array","items":<field>}` or an object `{"type":"object","properties":{...},"required":[...]}` (at most 3 nested lists or objects; a property outside `required` reads as optional and must be guarded with `is_set`), and field names of up to 32 lowercase letters, digits or underscores, not starting with a digit. Only what you declare is kept: other properties of the reply are dropped at every depth, so declare only what later steps need. Use `query.matched` in a later condition. Text-only replies are not structured results: see **Keep a tool's answer as text**.
-- Keep `inputs` empty. Explain the exact calls and potential effects before proposing. The activation card lists each `mcp:server/tool` right, including tools in branches. Activation does not grant tools to a persona or create permission rules. Unattended calls also require the persona's current grant and a written allow rule. A permission question means refusal, not consent.
+- Keep `inputs` empty. Explain the exact calls and potential effects before proposing. The proposal lists each `mcp:server/tool` right, including tools in branches. Activation does not grant tools to a persona or create permission rules. Unattended calls also require the persona's current grant and a written allow rule. A permission question means refusal, not consent.
 - A refusal sends nothing. A missing or invalid result fails the step even if the server acted. If the outcome is unknown, check what happened with the owner before any new attempt. Never retry with another reference to get past a failure.
 
 ## Read or write in one of his extensions
@@ -145,7 +145,7 @@ For example, **only if** server `catalog` offers `lookup` with this contract, on
   "arguments":{},"result":{"told":{"type":"string"}}}}
 ```
 
-- Only a tool whose manifest says `workflow = "read"` or `"write"`, of an extension he approved; `access` repeats that word, and the card says it. `result` names fields of the dictionary the function returns (at most 64 KiB).
+- Only a tool whose manifest says `workflow = "read"` or `"write"`, of an extension he approved; `access` repeats that word, and the proposal says it. `result` names fields of the dictionary the function returns (at most 64 KiB).
 - Arguments are scalars: to keep a list, `loop` over it and call once per item.
 - `takes` gives each argument's type as the manifest writes it (`"string"`, `"date?"`, `["a","b"]`): the owner approves that meaning. A version of the extension that changes it stops the step; a new optional input does not.
 - No written rule and no grant to the persona: his approval of the workflow is the permission. Nothing leaves Bosco.
@@ -177,8 +177,8 @@ A `tool` step may name one read-only native tool instead of an MCP server: `read
 ```
 
 - Arguments: `read` takes `path` (optional `offset`, `limit`); `grep` takes `pattern` (optional `path`); `glob` takes `pattern` (optional `path`, `limit`); `fetch` takes `url` (optional `format`: `'markdown'`, `'text'` or `'html'`, and `timeout_secs`). `grep` and `glob` may end with a line saying that files were skipped; an HTML page arrives from `fetch` as Markdown, or as plain text after the line `[note: the page could not be converted safely; plain text shown]` when it is too large or malformed; `format` `'html'` gives its source, and a text or JSON address its content as it is.
-- The workflow's persona must hold the tool (`unavailable_tool` otherwise), at approval and at each run. The card lists `native:read` as a right of that version. Files stay inside the persona's working folder; credentials are never read. Nobody can answer a question during a run: whatever would ask is refused.
-- `fetch` listed in an `agent` step reads any public web address, redirects included, with no rule: the card says so and his approval is the consent; a written `deny` or `ask` that matches refuses. In a `tool` step, approving the version lets `fetch` read the public sites its `url` writes in plain, shown as rights (`net:https://example.org`): write the scheme and host as text and join data after the `/` (`'https://example.org/search?q=' + event.payload.text`). A `url` that is all data (`item.url`), or whose host is joined to data, is refused at run time unless its site is written elsewhere in the definition. Redirects are followed between those sites; `www.` and the move to https are the same site. A written `deny` or `ask` still refuses. An address of the owner's network or machine (private, local, metadata) is read only when a rule writes that exact host, without `*` in it: `http://192.168.1.10:8123/*` does, `http://*` does not. The run names the rule a refused address needs. You cannot write a rule and no screen of Bosco writes it: say so, and ask whether an internal address is really wanted when it comes from outside data.
+- The workflow's persona must hold the tool (`unavailable_tool` otherwise), at approval and at each run. The proposal lists `native:read` as a right of that version. Files stay inside the persona's working folder; credentials are never read. Nobody can answer a question during a run: whatever would ask is refused.
+- `fetch` listed in an `agent` step reads any public web address, redirects included, with no rule: the proposal says so and his approval is the consent; a written `deny` or `ask` that matches refuses. In a `tool` step, approving the version lets `fetch` read the public sites its `url` writes in plain, shown as rights (`net:https://example.org`): write the scheme and host as text and join data after the `/` (`'https://example.org/search?q=' + event.payload.text`). A `url` that is all data (`item.url`), or whose host is joined to data, is refused at run time unless its site is written elsewhere in the definition. Redirects are followed between those sites; `www.` and the move to https are the same site. A written `deny` or `ask` still refuses. An address of the owner's network or machine (private, local, metadata) is read only when a rule writes that exact host, without `*` in it: `http://192.168.1.10:8123/*` does, `http://*` does not. The run names the rule a refused address needs. You cannot write a rule and no screen of Bosco writes it: say so, and ask whether an internal address is really wanted when it comes from outside data.
 - A `tool` step's `fetch` whose service does not answer (not found, refused, cut, too slow, HTTP 429, 502, 503 or 504) ends the run without counting towards the three failures that stop a workflow, as an MCP server that is not connected does; any other error answer (401, 404, 500) counts. The run cannot go on after either: to tell the owner about a service that is down, rely on Bosco, whose Telegram alerts say it at the first run, and again when the workflow works.
 - `write`, `edit`, `bash` and any other tool are refused (`native_tool_not_read_only`). Never approximate them with another step.
 - A read interrupted by a crash is made again; an MCP call never is.
@@ -201,7 +201,7 @@ property. One loop per workflow.
   not readable after the loop, and `ask` exposes no result except the chosen item of `choose`, inside `chosen`.
 - Each step kind repeats its effect per element: `max` 20 with a `tool` and a `decide` means up
   to 20 calls to the tool and 20 billed decisions. Say so to the owner before proposing; the
-  approval card says it too. An `ask` waits for the owner on one card per element, in order.
+  proposal says it too. An `ask` waits for the owner on one question per element, in order.
 - A tool call in a body is one effect per element, under the same rights and rules as outside a
   loop. A call whose outcome is unknown is never sent again: the run stops there with an
   incident, and the remaining elements are not processed.

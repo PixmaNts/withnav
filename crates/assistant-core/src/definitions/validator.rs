@@ -1751,7 +1751,7 @@ fn tool_call(
             &ptr(path, "access"),
             Some(id),
             &format!(
-                "say \"access\": {:?}, what the extension's manifest says of this tool: the owner reads it on the question",
+                "say \"access\": {:?}, what the extension's manifest says of this tool: the owner reads it on the proposal",
                 opened.unwrap_or("read")
             ),
         )),
@@ -1804,7 +1804,7 @@ fn tool_call(
             "unavailable_tool",
             path,
             Some(id),
-            "no extension in service opens this tool to workflows: write `workflow = \"read\"` or `\"write\"` under it in extension.toml, propose the extension, wait for the owner to approve its question, then propose this workflow",
+            "no extension in service opens this tool to workflows: write `workflow = \"read\"` or `\"write\"` under it in extension.toml, propose the extension, wait for the owner to accept its proposal, then propose this workflow",
         ));
     } else if known.is_none() {
         errors.push(diag(

@@ -27,8 +27,8 @@ const proposal = (body: object = definition): RunQuestion & Offered => ({ id: "p
 
 afterEach(cleanup)
 
-describe("attentes et recherches de tâches sur la carte d’approbation", () => {
-  it("lit la tâche créée en attente et les recherches imbriquées, et rend la carte activable", () => {
+describe("attentes et recherches de tâches sur la proposition", () => {
+  it("lit la tâche créée en attente et les recherches imbriquées, et rend la proposition activable", () => {
     const read = taskWaits(parseDefinition(JSON.stringify(definition)))!
     expect(read.creations.map(({ step, creation }) => [step, creation.waiting_for])).toEqual([
       ["open", { reference: "event.payload.reference", supplier: "event.payload.supplier" }],

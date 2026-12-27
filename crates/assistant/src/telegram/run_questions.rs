@@ -18,7 +18,7 @@ use super::{ChannelError, Inner, clip};
 const ASK_CONTEXT_BUDGET: usize = 3500;
 
 impl Inner {
-    /// Where an ask question goes: the owner's private chat, or the forum's General topic when no
+    /// Where a step's question goes: the owner's private chat, or the forum's General topic when no
     /// private chat is configured.
     pub(super) fn ask_target(&self) -> Option<Target> {
         if let Some(chat) = self.config.private_chat {
@@ -138,7 +138,7 @@ pub(super) fn pending_asks(engine: &Engine) -> Result<Vec<RunQuestion>, ChannelE
     Ok(questions)
 }
 
-/// An ask question's message. `data` is the part that comes from the run, as the offset and length
+/// A step's question's message. `data` is the part that comes from the run, as the offset and length
 /// in UTF-16 units Telegram counts in: it is drawn as a quotation, so no line of it can pass for
 /// a sentence of Bosco.
 pub(super) struct AskMessage {
@@ -150,7 +150,7 @@ pub(super) struct AskMessage {
     approvable: bool,
 }
 
-/// The message of an ask question: the step, what the run asks about and the deadline, bounded to one
+/// The message of a step's question: the step, what the run asks about and the deadline, bounded to one
 /// Telegram message. The choices live in the buttons, never in the text.
 pub(super) fn format_ask(question: &RunQuestion, zone: (&str, &dyn Zone)) -> AskMessage {
     let RunQuestionSubject::Step {
@@ -227,7 +227,7 @@ fn of_list(question: &RunQuestion) -> bool {
     question.request.get("choose").is_some()
 }
 
-/// The `sendMessage` body of an ask question.
+/// The `sendMessage` body of a step's question.
 pub(super) fn ask_body(question: &RunQuestion, message: &AskMessage, target: &Target) -> Value {
     let mut body = json!({
         "chat_id": target.chat_id,

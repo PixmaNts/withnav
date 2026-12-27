@@ -216,7 +216,7 @@ pub fn rights(manifest: &Manifest, tools: &Tools) -> Vec<String> {
         match view.place {
             Some(Place::Bar) => out.push(format!("montrer la page « {title} »")),
             Some(Place::Today) => {
-                out.push(format!("montrer la carte « {title} » sur Aujourd’hui"));
+                out.push(format!("montrer le widget « {title} » sur Aujourd’hui"));
             }
             None => {}
         }
@@ -362,7 +362,7 @@ pub fn abilities(
             Some(Place::Bar) => say("page", format!("Ajoute la page « {title} »."), false),
             Some(Place::Today) => say(
                 "today",
-                format!("Ajoute la carte « {title} » sur Aujourd’hui."),
+                format!("Ajoute le widget « {title} » sur Aujourd’hui."),
                 false,
             ),
             None => {}

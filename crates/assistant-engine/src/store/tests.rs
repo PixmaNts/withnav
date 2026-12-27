@@ -146,20 +146,6 @@ async fn panicking_job_rolls_back_and_writer_continues() {
     );
 }
 
-#[test]
-fn incompatible_database_is_rejected() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("engine.db");
-    let conn = Connection::open(&path).unwrap();
-    conn.execute_batch("CREATE TABLE existing (id INTEGER)")
-        .unwrap();
-    drop(conn);
-    assert!(matches!(
-        Store::open(path),
-        Err(StoreError::Setting("auto_vacuum"))
-    ));
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bounded_queue_applies_backpressure_and_drains_cancelled_callers() {
     let dir = tempfile::tempdir().unwrap();

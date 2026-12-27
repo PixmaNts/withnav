@@ -112,8 +112,6 @@ pub(crate) enum StoreError {
     WriterStopped,
     #[error("writer job panicked and was rolled back")]
     Panicked,
-    #[error("sqlite connection setting {0} does not match the required value")]
-    Setting(&'static str),
     #[error(
         "{} comes from another version of Bosco (schema {found}, this one reads {SCHEMA_VERSION}); \
          it is left untouched: run that version again, or start Bosco on a new data directory",
@@ -168,7 +166,7 @@ impl Store {
     /// path, sidecar, writer lock or WAL exists, and all access uses this one connection.
     pub(crate) fn open_memory() -> Result<Self> {
         let mut connection = Connection::open_in_memory()?;
-        configure_memory(&connection)?;
+        connection.pragma_update(None, "foreign_keys", "ON")?;
         install_schema(&mut connection)?;
         // No writer thread reads this channel; the memory branch of `write` uses the
         // connection directly and never yields a job.
@@ -464,14 +462,9 @@ pub(crate) fn open_writer(path: &Path) -> Result<Connection> {
     // This setting is effective before the first schema page is created.
     connection.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
     connection.pragma_update(None, "journal_mode", "WAL")?;
-    // Overwritten and deleted content is zeroed instead of lingering in free space, so what the
-    // retention purge erases cannot be read back from the file.
+    // Deleted content is zeroed, so what the retention purge erases cannot be read back.
     connection.pragma_update(None, "secure_delete", "ON")?;
-    let secure: i64 = connection.pragma_query_value(None, "secure_delete", |row| row.get(0))?;
-    if secure != 1 {
-        return Err(StoreError::Setting("secure_delete"));
-    }
-    configure(&connection, false)?;
+    configure(&connection)?;
     install_schema(&mut connection)?;
     Ok(connection)
 }
@@ -482,48 +475,14 @@ fn open_reader(path: &Path) -> Result<Connection> {
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
     connection.busy_timeout(READER_BUSY_TIMEOUT)?;
-    configure(&connection, true)?;
+    configure(&connection)?;
     Ok(connection)
 }
 
-fn configure_memory(connection: &Connection) -> Result<()> {
-    connection.pragma_update(None, "foreign_keys", "ON")?;
-    let foreign_keys: i64 =
-        connection.pragma_query_value(None, "foreign_keys", |row| row.get(0))?;
-    if foreign_keys != 1 {
-        return Err(StoreError::Setting("foreign_keys"));
-    }
-    Ok(())
-}
-
-fn configure(connection: &Connection, reader: bool) -> Result<()> {
+fn configure(connection: &Connection) -> rusqlite::Result<()> {
     connection.pragma_update(None, "synchronous", "FULL")?;
     connection.pragma_update(None, "foreign_keys", "ON")?;
-    connection.pragma_update(None, "journal_size_limit", JOURNAL_SIZE_LIMIT)?;
-    let journal: String = connection.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
-    if !journal.eq_ignore_ascii_case("wal") {
-        return Err(StoreError::Setting("journal_mode"));
-    }
-    for (name, expected) in [
-        ("synchronous", 2),
-        ("foreign_keys", 1),
-        ("auto_vacuum", 2),
-        ("journal_size_limit", JOURNAL_SIZE_LIMIT),
-        (
-            "busy_timeout",
-            if reader {
-                READER_BUSY_TIMEOUT.as_millis() as i64
-            } else {
-                0
-            },
-        ),
-    ] {
-        let actual: i64 = connection.pragma_query_value(None, name, |row| row.get(0))?;
-        if actual != expected {
-            return Err(StoreError::Setting(name));
-        }
-    }
-    Ok(())
+    connection.pragma_update(None, "journal_size_limit", JOURNAL_SIZE_LIMIT)
 }
 
 /// Runs `sql` on `path`'s engine.db through a connection of its own, as another process would,

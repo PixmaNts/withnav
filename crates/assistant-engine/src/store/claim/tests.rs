@@ -352,72 +352,39 @@ async fn expired_claims_are_listed_by_source() {
     );
 }
 
-// Given a run whose workflow names a persona that does not exist, with an open pause control
-//   row, and a mail run and an eventless run of a workflow whose control row is paused
-// When runs are claimed, then each workflow's control row is removed
-// Then every queued run of a controlled workflow is kept back whatever started it: the first
-//   while its missing persona blocks like a paused one, the mail and eventless runs while their
-//   workflow is paused; without a row each run is claimed as it always was
+// Given an event run of a running workflow, and a mail run and an eventless run of a paused one
+// When runs are claimed, then the workflow is resumed
+// Then the pause holds every run of its workflow, whatever started it, and only its own
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_pause_barrier_holds_every_run_of_a_controlled_workflow() {
+async fn the_pause_barrier_holds_every_run_of_a_paused_workflow() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("engine.db");
     let db = open_writer(&path).unwrap();
-    // A dangling persona id cannot be written with foreign keys on; it stands for a row the
-    // engine did not write.
     db.execute_batch(r#"
-        PRAGMA foreign_keys=OFF;
-        INSERT INTO definition_version VALUES ('workflow','ghosted',1,'fixture','{}'),('workflow','free',1,'fixture','{}');
-        INSERT INTO workflow(id,persona_id,mode,state,active_version) VALUES ('ghosted','ghost','parallel','enabled',1);
-        PRAGMA foreign_keys=ON;
-        INSERT INTO workflow(id,mode,state,active_version) VALUES ('free','parallel','enabled',1);
+        INSERT INTO definition_version VALUES ('workflow','busy',1,'fixture','{}'),('workflow','free',1,'fixture','{}');
+        INSERT INTO workflow(id,mode,state,active_version) VALUES ('busy','parallel','enabled',1);
+        INSERT INTO workflow(id,mode,state,active_version,paused) VALUES ('free','parallel','enabled',1,1);
         INSERT INTO source(id,kind) VALUES ('webhook','webhook'),('mail','mail');
         INSERT INTO event(admission_id,source_id,event_id,kind,kind_version,trust,occurred,received,admission_sequence,content_hash)
           VALUES (1,'webhook','e1','k',1,'external','2026-12-01T00:00:00Z',1,1,'h'),(2,'mail','e2','k',1,'external','2026-12-01T00:00:00Z',1,2,'h');
         INSERT INTO run(id,event_admission_id,workflow_id,definition_version,state,admission_sequence,remaining_allowance_ms)
-          VALUES ('hook',1,'ghosted',1,'queued',1,100),('mail',2,'free',1,'queued',2,100),('bare',NULL,'free',1,'queued',3,100);
-        INSERT INTO workflow_pause_control(workflow_id,paused) VALUES ('ghosted',0),('free',1);
+          VALUES ('hook',1,'busy',1,'queued',1,100),('mail',2,'free',1,'queued',2,100),('bare',NULL,'free',1,'queued',3,100);
     "#).unwrap();
     let store = Store::start_writer(path, db, 8).unwrap();
     let clock = Arc::new(Time(AtomicI64::new(10)));
-    assert_eq!(
+    let claim = async || {
         store
             .claim_next("w".into(), 10, clock.clone(), Arc::new(Limit))
             .await
-            .unwrap(),
-        None
-    );
+            .unwrap()
+            .map(|run| run.token.run_id().to_owned())
+    };
+    assert_eq!(claim().await.as_deref(), Some("hook"));
+    assert_eq!(claim().await, None);
     store
-        .write(|tx| {
-            tx.execute(
-                "DELETE FROM workflow_pause_control WHERE workflow_id='ghosted'",
-                [],
-            )
-        })
+        .write(|tx| tx.execute("UPDATE workflow SET paused=0 WHERE id='free'", []))
         .await
         .unwrap();
-    let run = store
-        .claim_next("w".into(), 10, clock.clone(), Arc::new(Limit))
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(run.token.run_id(), "hook");
-    store
-        .write(|tx| {
-            tx.execute(
-                "DELETE FROM workflow_pause_control WHERE workflow_id='free'",
-                [],
-            )
-        })
-        .await
-        .unwrap();
-    let mut claimed = Vec::new();
-    while let Some(run) = store
-        .claim_next("w".into(), 10, clock.clone(), Arc::new(Limit))
-        .await
-        .unwrap()
-    {
-        claimed.push(run.token.run_id().to_owned());
-    }
-    assert_eq!(claimed, ["mail", "bare"]);
+    assert_eq!(claim().await.as_deref(), Some("mail"));
+    assert_eq!(claim().await.as_deref(), Some("bare"));
 }

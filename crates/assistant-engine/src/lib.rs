@@ -40,8 +40,8 @@ pub use engine::{
     ReplayTaskEffectKind, ResolvedAutoTaskLimits, RestoreSettled, RestoredHome, RetentionSaved,
     Rhythm, RunCancelOutcome, StopMission, TaskEdit, TestCasesOutcome, TimerCreator,
     UNKNOWN_VERSION, WebhookEvent, WebhookProvisioned, WebhookStop, WorkflowCall,
-    WorkflowCallState, WorkflowPauseAction, WorkflowPauseOutcome, WorkflowRetirementAction,
-    WorkflowRetirementOutcome, local_today, restored_position,
+    WorkflowCallState, WorkflowRetirementAction, WorkflowRetirementOutcome, local_today,
+    restored_position,
 };
 pub use guard::Permit;
 pub use refusal::{NoteReason, Refusal};

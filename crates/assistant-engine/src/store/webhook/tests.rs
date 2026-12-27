@@ -154,7 +154,7 @@ fn a_full_paused_backlog_still_answers_a_resend() {
         panic!("not admitted")
     };
     tx.execute_batch(
-        "INSERT INTO workflow_pause_control(workflow_id,paused) VALUES ('relance',1);
+        "UPDATE workflow SET paused=1 WHERE id='relance';
          WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<99)
          INSERT INTO run(id,workflow_id,state,admission_sequence) SELECT 'old-'||i,'relance','held',i FROM n;",
     )
@@ -186,14 +186,4 @@ fn a_full_paused_backlog_still_answers_a_resend() {
     tx.commit().unwrap();
     assert_eq!(count(&reader, "event"), 1);
     assert_eq!(count(&reader, "run"), 100);
-    assert_eq!(
-        reader
-            .query_row(
-                "SELECT admission_watermark FROM workflow_pause_control",
-                [],
-                |r| r.get::<_, i64>(0)
-            )
-            .unwrap(),
-        0
-    );
 }

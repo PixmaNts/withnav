@@ -456,7 +456,7 @@ async fn a_paused_workflow_misses_a_task_closure_and_never_replays_it() {
     for id in ["active", "paused"] {
         propose(&engine, &done_workflow(id, &task, 0), true).await;
     }
-    transition(&engine, "paused", PauseAction::Pause).await;
+    engine.pause_workflow("paused").await.unwrap();
     let Finish::Done(done) = finish(&engine, &task, 0).await else {
         panic!("the owner could not finish the task");
     };
@@ -467,28 +467,10 @@ async fn a_paused_workflow_misses_a_task_closure_and_never_replays_it() {
     assert_eq!(active.len(), 1);
     assert_eq!(active[0].1, "succeeded");
     assert!(runs_of(&engine, "paused").is_empty());
-    transition(&engine, "paused", PauseAction::Resume).await;
+    engine.resume_workflow("paused").await.unwrap();
     assert_eq!(engine.drive_owner_done().await.unwrap(), 0);
     assert!(runs_of(&engine, "paused").is_empty());
     assert_eq!(kanban_events(&engine), 1);
-}
-
-use crate::engine::webhook::pause::PauseConfirmed;
-use crate::store::webhook::pause::PauseAction;
-
-async fn transition(engine: &Engine, workflow: &str, action: PauseAction) {
-    let preview = engine.workflow_pause_preview(workflow, action).unwrap();
-    let token = preview
-        .token
-        .unwrap_or_else(|| panic!("refused: {:?}", preview.snapshot.blockers));
-    let confirmed = engine
-        .confirm_workflow_pause(workflow, action, &token)
-        .await
-        .unwrap();
-    assert!(
-        matches!(confirmed, PauseConfirmed::Applied { .. }),
-        "{confirmed:?}"
-    );
 }
 
 // Given a task with two approved workflows bound to it, and a store that refuses the second run

@@ -683,72 +683,18 @@ async fn a_capped_clock_instant_is_skipped_and_never_waits_for_tomorrow() {
 }
 
 // Given a clock-once workflow due at 11:00 Paris, paused after approval
-// When a resume preview is read before and after its instant passes, then confirmed with the old
-//   token, then the fresh token
-// Then the early preview names no overdue instant; passing it makes the old token stale with a
-//   fresh preview naming the instant as written; the fresh token resumes and the worker runs it
-//   once
+// When the owner reads its pause before and after its instant passes
+// Then only the second reading names the instant, as written, among what the resume catches up
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_resume_preview_shows_the_overdue_instant_and_stales_when_it_comes_due() {
+async fn a_paused_workflow_names_the_overdue_instant_once_it_has_passed() {
     let (_dir, clock, engine) = fresh();
     let at = paris(11, 0);
     approved(&engine, &clock_workflow("matin", &at)).await;
-    transition(&engine, "matin", PauseAction::Pause).await;
-    let early = engine
-        .workflow_pause_preview("matin", PauseAction::Resume)
-        .unwrap();
-    assert_eq!(early.snapshot.clock_once, None);
-    let early_token = token(&early);
+    let early = engine.pause_workflow("matin").await.unwrap().unwrap();
+    assert!(early.catch_up.is_empty(), "{early:?}");
     clock.advance(Duration::from_secs(2 * 3600));
-    let confirmed = engine
-        .confirm_workflow_pause("matin", PauseAction::Resume, &early_token)
-        .await
-        .unwrap();
-    let PauseConfirmed::Stale(fresh) = confirmed else {
-        panic!("not stale: {confirmed:?}")
-    };
-    assert_eq!(fresh.snapshot.clock_once.as_deref(), Some(at.as_str()));
-    assert_eq!(
-        text(
-            &engine,
-            "SELECT paused || ' ' || revision FROM workflow_pause_control"
-        ),
-        "1 1"
-    );
-    let fresh_token = token(&fresh);
-    assert!(matches!(
-        engine
-            .confirm_workflow_pause("matin", PauseAction::Resume, &fresh_token)
-            .await
-            .unwrap(),
-        PauseConfirmed::Applied { revision: 2 }
-    ));
-    assert_eq!(engine.wake_due_clocks().await.unwrap(), 1);
-    assert_eq!(runs_of(&engine, "matin").len(), 1);
-    assert_eq!(runs_of(&engine, "matin")[0].1, "succeeded");
-}
-
-use crate::engine::webhook::pause::PauseConfirmed;
-use crate::store::webhook::pause::PauseAction;
-
-async fn transition(engine: &Engine, workflow: &str, action: PauseAction) {
-    let preview = engine.workflow_pause_preview(workflow, action).unwrap();
-    let token = token(&preview);
-    let confirmed = engine
-        .confirm_workflow_pause(workflow, action, &token)
-        .await
-        .unwrap();
-    assert!(
-        matches!(confirmed, PauseConfirmed::Applied { .. }),
-        "{confirmed:?}"
-    );
-}
-
-fn token(preview: &crate::store::webhook::pause::PausePreview) -> String {
-    preview
-        .token
-        .clone()
-        .unwrap_or_else(|| panic!("refused: {:?}", preview.snapshot.blockers))
+    let late = engine.workflow_pause("matin").unwrap().unwrap();
+    assert_eq!(late.catch_up, [at]);
 }
 
 // Given a clock-once workflow due at 11:00 Paris, paused after approval
@@ -760,7 +706,7 @@ fn token(preview: &crate::store::webhook::pause::PausePreview) -> String {
 async fn a_paused_clock_keeps_its_instant_and_runs_it_once_after_resume() {
     let (_dir, clock, engine) = fresh();
     approved(&engine, &clock_workflow("matin", &paris(11, 0))).await;
-    transition(&engine, "matin", PauseAction::Pause).await;
+    engine.pause_workflow("matin").await.unwrap();
     clock.advance(Duration::from_secs(2 * 3600));
     assert_eq!(engine.wake_due_clocks().await.unwrap(), 0);
     assert!(runs_of(&engine, "matin").is_empty());
@@ -768,7 +714,7 @@ async fn a_paused_clock_keeps_its_instant_and_runs_it_once_after_resume() {
     clock.advance(Duration::from_secs(2 * 3600));
     assert_eq!(engine.wake_due_clocks().await.unwrap(), 0);
     assert!(runs_of(&engine, "matin").is_empty());
-    transition(&engine, "matin", PauseAction::Resume).await;
+    engine.resume_workflow("matin").await.unwrap();
     assert_eq!(engine.wake_due_clocks().await.unwrap(), 1);
     let runs = runs_of(&engine, "matin");
     assert_eq!(runs.len(), 1);

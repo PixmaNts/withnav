@@ -275,81 +275,31 @@ fn provision_refusal(
 /// never removed; only new admissions are refused.
 const PAUSED_BACKLOG_LIMIT: i64 = 100;
 
-/// The pause control of `workflow`: `None` without a row (the workflow's earlier behavior), else
-/// whether it is paused and its admission watermark.
-fn pause_control(tx: &Transaction<'_>, workflow: &str) -> rusqlite::Result<Option<(bool, i64)>> {
-    tx.query_row(
-        "SELECT paused, admission_watermark FROM workflow_pause_control WHERE workflow_id=?1",
-        [workflow],
-        |r| Ok((r.get::<_, i64>(0)? == 1, r.get(1)?)),
-    )
-    .optional()
-}
-
-/// Stores a new event of a paused workflow as one queued run pinned to its active version, its
-/// claim kept back by the pause, and advances the watermark that dates admissions made during
-/// the pause. Refused for now, with nothing written, when the backlog is full or the workflow
-/// cannot pin a run (not enabled, no active version): a paused workflow never gains a held run
-/// without a version. Any failure after a write is an error, so the caller's transaction rolls
-/// the event, its run and the watermark back together.
+/// Stores a new event of a paused workflow as a queued run pinned to its active version, even
+/// under a paused persona, which the claim also waits for. Refused for now, with nothing
+/// written, when the backlog is full or the workflow can pin no version.
 fn admit_paused(
     tx: &Transaction<'_>,
     proof: &SourceProof,
     event: &ParsedEvent,
     now: i64,
     policy: &WebhookPolicy,
-    watermark: i64,
 ) -> rusqlite::Result<Outcome> {
-    let backlog: i64 = tx.query_row(
+    let room: bool = tx.query_row(
         concat!(
-            "SELECT count(*) FROM run WHERE workflow_id=?1 AND state IN (",
+            "SELECT EXISTS(SELECT 1 FROM workflow WHERE id=?1 AND state='enabled'
+               AND active_version IS NOT NULL)
+             AND (SELECT count(*) FROM run WHERE workflow_id=?1 AND state IN (",
             sql_unfinished_run_states!(),
-            ")"
+            ")) < ?2"
         ),
-        [&policy.workflow],
+        params![policy.workflow, PAUSED_BACKLOG_LIMIT],
         |r| r.get(0),
     )?;
-    if backlog >= PAUSED_BACKLOG_LIMIT {
+    if !room {
         return Ok(Outcome::Unavailable);
     }
-    let active: Option<i64> = tx
-        .query_row(
-            "SELECT active_version FROM workflow WHERE id=?1 AND state='enabled'",
-            [&policy.workflow],
-            |r| r.get(0),
-        )
-        .optional()?
-        .flatten();
-    let Some(active) = active else {
-        return Ok(Outcome::Unavailable);
-    };
-    // Read before the insert so the stored run is checked against it: a run missing, silently
-    // dropped (a trigger's RAISE(IGNORE)) or stored with another allowance is an error, never an
-    // acknowledgement.
-    let allowance = policy.allowance_ms(tx, &policy.workflow)?;
-    let id = persist_new(tx, proof, event, now, policy, false)?;
-    let (runs, pinned): (i64, i64) = tx.query_row(
-        "SELECT count(*), count(*) FILTER (WHERE workflow_id=?2 AND state='queued'
-           AND definition_version=?3 AND claim_owner IS NULL AND remaining_allowance_ms=?4)
-         FROM run WHERE event_admission_id=?1",
-        params![id, policy.workflow, active, allowance],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )?;
-    if (runs, pinned) != (1, 1) {
-        return Err(rusqlite::Error::QueryReturnedNoRows);
-    }
-    let next = watermark
-        .checked_add(1)
-        .ok_or(rusqlite::Error::IntegralValueOutOfRange(0, watermark))?;
-    let changed = tx.execute(
-        "UPDATE workflow_pause_control SET admission_watermark=?1
-         WHERE workflow_id=?2 AND paused=1 AND admission_watermark=?3",
-        params![next, policy.workflow, watermark],
-    )?;
-    if changed != 1 {
-        return Err(rusqlite::Error::QueryReturnedNoRows);
-    }
-    Ok(Outcome::Admitted(id))
+    persist_new(tx, proof, event, now, policy, false).map(Outcome::Admitted)
 }
 
 fn admit_webhook_within(
@@ -393,13 +343,10 @@ fn admit_webhook_within(
             } else if super::limits::stopped_by_cap(tx, &policy.workflow, now)? {
                 Outcome::Unavailable
             } else {
-                match pause_control(tx, &policy.workflow)? {
-                    Some((true, watermark)) => {
-                        admit_paused(tx, &proof, &event, now, &policy, watermark)?
-                    }
-                    None | Some((false, _)) => {
-                        Outcome::Admitted(persist_new(tx, &proof, &event, now, &policy, true)?)
-                    }
+                if pause::paused(tx, &policy.workflow)? {
+                    admit_paused(tx, &proof, &event, now, &policy)?
+                } else {
+                    Outcome::Admitted(persist_new(tx, &proof, &event, now, &policy, true)?)
                 }
             }
         }

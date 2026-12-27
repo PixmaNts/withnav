@@ -17,7 +17,7 @@ use std::pin::Pin;
 use std::time::Duration;
 
 use bosco_api::admin::{AdminConnectionTest, CredentialState};
-use bosco_core::admin::{Assignments, CatalogFormat, Catalogue, Provider};
+use bosco_core::admin::{CatalogFormat, Provider};
 use bosco_engine::ports::admin::{AdminEnvironment, AnnouncedModel, PersonaModel};
 use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;
@@ -809,17 +809,6 @@ fn check_assignments(
             problems.join("; ")
         ))
     }
-}
-
-/// Whether the stored assignments name a model the catalogue no longer holds, for the screen to
-/// warn about before a removal.
-pub fn unassigned_models(assignments: &Assignments, catalogue: &Catalogue) -> Vec<String> {
-    let aliases = catalogue.enabled_aliases();
-    assignments
-        .used_aliases()
-        .into_iter()
-        .filter(|alias| !aliases.contains(alias))
-        .collect()
 }
 
 impl crate::persona_host::PersonaHost {

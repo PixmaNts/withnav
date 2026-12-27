@@ -445,7 +445,8 @@ fn write_backup(
         bytes: writer.bytes,
     };
     let manifest_text = serde_json::to_vec_pretty(&manifest)?;
-    write_private_file(&target.join(MANIFEST_FILE), &manifest_text)?;
+    crate::private_file::write_private(&target.join(MANIFEST_FILE), &manifest_text)
+        .map_err(anyhow::Error::msg)?;
     Ok(report)
 }
 
@@ -653,24 +654,6 @@ fn ensure_parent(path: &Path) -> anyhow::Result<()> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         create_private(parent)?;
     }
-    Ok(())
-}
-
-fn write_private_file(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
-    use std::io::Write;
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options
-        .open(path)
-        .with_context(|| format!("create {}", path.display()))?;
-    file.write_all(bytes)?;
-    file.sync_all()?;
-    set_file_mode(path, 0o600)?;
     Ok(())
 }
 

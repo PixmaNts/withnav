@@ -124,11 +124,21 @@ pub(super) fn tool_words(name: &str) -> String {
     format!("l’outil « {tool} » du serveur {server}")
 }
 
+/// `words` with its first « l’ » capitalised: the start of a sentence, where French wants « L’ ».
+pub(super) fn capitalise(words: &str) -> String {
+    words.replacen('l', "L", 1)
+}
+
+/// [`tool_words`] at the start of a sentence.
+pub(super) fn tool_words_starting(name: &str) -> String {
+    capitalise(&tool_words(name))
+}
+
 /// The question the owner answers before a version can be proposed with an acting tool.
 pub(super) fn question(id: &str, name: &str) -> String {
     format!(
         "{} peut agir ou modifier à l’extérieur. Si vous approuvez l’app « {id} », elle ne pourra s’en servir que lorsque vous presserez un de ses boutons.",
-        tool_words(name).replacen('l', "L", 1)
+        tool_words_starting(name)
     )
 }
 
@@ -174,7 +184,7 @@ impl Grants {
         if !read_only {
             return Err(format!(
                 "{} n’est pas déclaré en lecture seule : Bosco ne lui confie aucun fichier.",
-                words.replacen('l', "L", 1)
+                tool_words_starting(name)
             ));
         }
         let listed = self.files.iter().any(|file| file == name);

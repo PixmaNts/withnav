@@ -32,11 +32,7 @@ pub async fn serve(
         anyhow::anyhow!("the host-token credential or BOSCO_TOKEN must be set before serving")
     })?;
     crate::auth::validate_token(&token).map_err(anyhow::Error::msg)?;
-    dirs.check_apart_from_withnav()?;
     dirs.create()?;
-    // Again once the directories exist: creating them follows whatever the missing part of a
-    // path had become in between.
-    dirs.check_apart_from_withnav()?;
     let (saved, _) =
         crate::settings::read_public_access(&dirs.config_dir).map_err(anyhow::Error::msg)?;
     let access = saved.with(&flags).map_err(anyhow::Error::msg)?;

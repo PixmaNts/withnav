@@ -1,10 +1,8 @@
-//! Where Bosco keeps its configuration and its data, apart from WithNav's.
+//! Where Bosco keeps its configuration and its data.
 //!
 //! Every path the shared session service writes under (the conversation database, secrets,
 //! permission rules and validations, flow captures, logs) comes from [`BoscoDirs`], passed
-//! explicitly: nothing here reads or sets a process-wide variable, and a directory that overlaps
-//! WithNav's own configuration or data is refused, so the two products never share a database or
-//! a credential file.
+//! explicitly: nothing here reads or sets a process-wide variable.
 
 use std::path::{Path, PathBuf};
 
@@ -28,8 +26,6 @@ pub enum DirsError {
     NoHome,
     #[error("Bosco's directories must be absolute: {0}")]
     Relative(PathBuf),
-    #[error("{path} overlaps WithNav's own directory {withnav}; choose another --home")]
-    WithNavOverlap { path: PathBuf, withnav: PathBuf },
     #[error("{path} is ambiguous ({reason}); give a plain absolute path without '..'")]
     Ambiguous { path: PathBuf, reason: String },
     #[error("invalid {path}: {reason}")]
@@ -89,15 +85,7 @@ pub struct BoscoDirs {
 }
 
 /// Automatic task bounds read from the optional `auto_tasks` object of `bosco.json`,
-/// defaulting each key when absent; any other key or value refuses the start.
-fn auto_task_settings(
-    value: Option<serde_json::Value>,
-    invalid: &impl Fn(String) -> DirsError,
-) -> Result<AutoTaskSettings, DirsError> {
-    parse_auto_tasks(value).map_err(invalid)
-}
-
-/// [`auto_task_settings`] without the file's error type, for the settings route.
+/// defaulting each key when absent; any other key or value is refused.
 pub(crate) fn parse_auto_tasks(
     value: Option<serde_json::Value>,
 ) -> Result<AutoTaskSettings, String> {
@@ -225,7 +213,7 @@ impl BoscoDirs {
             return Err(invalid("the file must be a JSON object".to_owned()));
         }
         let settings: Settings = serde_json::from_str(&text).map_err(|e| invalid(e.to_string()))?;
-        self.auto_tasks = auto_task_settings(settings.auto_tasks, &invalid)?;
+        self.auto_tasks = parse_auto_tasks(settings.auto_tasks).map_err(invalid)?;
         // Checked here so a hand edit is refused at start; the server reads the value itself.
         crate::settings::time_zone_of(settings.timezone.as_ref()).map_err(invalid)?;
         crate::settings::backups_of(settings.backups.as_ref()).map_err(invalid)?;
@@ -277,65 +265,13 @@ impl BoscoDirs {
         Ok(self)
     }
 
-    /// Refuses a directory equal to, inside or containing one of `withnav`'s.
-    ///
-    /// The comparison is made on the paths as written and on their resolved form: the longest
-    /// existing ancestor is canonicalized (following every symlink in it) and the missing rest
-    /// appended. A path with a `..` component, or whose existing part cannot be resolved, is
-    /// refused rather than guessed at, since a symlinked ancestor followed by `..` can name a
-    /// directory a lexical comparison does not see. This keeps the two products' files apart
-    /// on an ordinary file system; it is not a sandbox: a bind mount, a hard link or a symlink
-    /// created after this check is not detected.
-    pub fn check_apart_from(&self, withnav: &[PathBuf]) -> Result<(), DirsError> {
-        let mut theirs = Vec::with_capacity(withnav.len() * 2);
-        for other in withnav {
-            theirs.push((other.clone(), other.clone()));
-            theirs.push((resolve(other)?, other.clone()));
-        }
-        for path in [
-            &self.config_dir,
-            &self.data_dir,
-            &self.workspace,
-            &self.personas_dir,
-            &self.persona_roots,
-        ] {
-            let resolved = resolve(path)?;
-            for ours in [path, &resolved] {
-                for (other, named) in &theirs {
-                    if ours.starts_with(other) || other.starts_with(ours) {
-                        return Err(DirsError::WithNavOverlap {
-                            path: path.clone(),
-                            withnav: named.clone(),
-                        });
-                    }
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// [`Self::check_apart_from`] WithNav's configured directories on this machine.
-    pub fn check_apart_from_withnav(&self) -> Result<(), DirsError> {
-        self.check_apart_from(&withnav_dirs())
-    }
-
     /// Why `root` cannot be a persona's working folder, if it cannot: it is equal to, inside or
     /// containing the configuration, data or definitions folder, one of `withnav`'s directories
     /// or one of `others` (the other personas' roots), or it lies, as written or resolved,
     /// under a folder holding a `.git` entry, where the harness's discovery would climb into
-    /// the checkout's own files. Compared as written and resolved, as
-    /// [`Self::check_apart_from`] does.
-    pub fn root_refusal(
-        &self,
-        root: &Path,
-        others: &[&Path],
-        withnav: &[PathBuf],
-    ) -> Result<Option<String>, DirsError> {
-        self.root_refusal_below(root, others, withnav, None)
-    }
-
-    /// [`Self::root_refusal`] looking for a `.git` entry only in folders inside `boundary`, when
-    /// given: a test's temporary folder may itself lie in a checkout it does not control.
+    /// the checkout's own files. Compared as written and resolved. A `.git` entry counts only in
+    /// folders inside `boundary`, when given: a test's temporary folder may itself lie in a
+    /// checkout it does not control.
     pub(crate) fn root_refusal_below(
         &self,
         root: &Path,
@@ -558,83 +494,14 @@ mod tests {
         (root, base, withnav)
     }
 
-    fn refused(home: &Path, withnav: &[PathBuf]) -> DirsError {
-        BoscoDirs::under(home)
-            .unwrap()
-            .check_apart_from(withnav)
-            .expect_err(&home.display().to_string())
-    }
-
-    // Given a symlink whose target is WithNav's data directory or one of its ancestors
-    // When Bosco's home goes through it
-    // Then the overlap is seen on the resolved path and refused
-    #[cfg(unix)]
+    // Given a plain home
+    // When it is created
+    // Then every directory made for it is private to the user
     #[test]
-    fn a_symlinked_ancestor_cannot_alias_withnavs_directories() {
-        let (_root, base, withnav) = fake_withnav();
-        std::os::unix::fs::symlink(base.join("home/.local/share"), base.join("share-link"))
-            .unwrap();
-        std::os::unix::fs::symlink(&withnav[1], base.join("withnav-link")).unwrap();
-        for home in [
-            base.join("share-link/withnav/bosco"),
-            base.join("withnav-link"),
-        ] {
-            assert!(
-                matches!(refused(&home, &withnav), DirsError::WithNavOverlap { .. }),
-                "{}",
-                home.display()
-            );
-        }
-        // An existing data folder that is itself a symlink into WithNav's data.
-        let home = base.join("bosco");
-        std::fs::create_dir_all(&home).unwrap();
-        std::os::unix::fs::symlink(&withnav[1], home.join("data")).unwrap();
-        assert!(matches!(
-            refused(&home, &withnav),
-            DirsError::WithNavOverlap { .. }
-        ));
-        // WithNav's own directory reached through a symlink: Bosco's real path is
-        // inside the symlink's target.
-        let real = base.join("real-config");
-        std::fs::create_dir_all(&real).unwrap();
-        std::os::unix::fs::symlink(&real, base.join("home/.config/withnav-alias")).unwrap();
-        let aliased = [base.join("home/.config/withnav-alias")];
-        assert!(matches!(
-            refused(&real.join("bosco"), &aliased),
-            DirsError::WithNavOverlap { .. }
-        ));
-    }
-
-    // Given a home written with '..'
-    // When it would reach WithNav's data, or even when it would not
-    // Then it is refused as ambiguous rather than compared lexically
-    #[test]
-    fn a_parent_traversal_is_refused() {
-        let (_root, base, withnav) = fake_withnav();
-        for home in [
-            base.join("home/elsewhere/../.local/share/withnav/bosco"),
-            base.join("home/.local/share/bosco/../withnav"),
-            base.join("apart/../also-apart"),
-        ] {
-            assert!(
-                matches!(refused(&home, &withnav), DirsError::Ambiguous { .. }),
-                "{}",
-                home.display()
-            );
-            assert!(!home.join("data").exists());
-        }
-    }
-
-    // Given a plain home apart from WithNav, existing or not
-    // When it is checked and created
-    // Then it is accepted and every directory made for it is private to the user
-    #[test]
-    fn a_plain_home_apart_is_accepted_and_private() {
-        let (_root, base, withnav) = fake_withnav();
+    fn a_plain_home_is_created_private() {
+        let (_root, base, _withnav) = fake_withnav();
         let dirs = BoscoDirs::under(&base.join("home/.local/share/bosco")).unwrap();
-        dirs.check_apart_from(&withnav).unwrap();
         dirs.create().unwrap();
-        dirs.check_apart_from(&withnav).unwrap();
         #[cfg(unix)]
         for path in [
             &dirs.config_dir,
@@ -710,35 +577,6 @@ mod tests {
         );
         assert!(config.rules_roots.home.is_none());
         assert!(BoscoDirs::under(Path::new("relative")).is_err());
-    }
-
-    #[test]
-    fn a_directory_overlapping_withnavs_is_refused() {
-        let root = std::env::temp_dir().join("overlap");
-        let withnav = [
-            root.join(".config/withnav"),
-            root.join(".local/share/withnav"),
-            root.join("shared/data/withnav"),
-        ];
-        // Inside WithNav's config, equal to its data's parent layout, and containing a WithNav
-        // directory in Bosco's own data folder.
-        for home in [
-            root.join(".config/withnav/bosco"),
-            root.join(".local/share/withnav"),
-            root.join("shared"),
-        ] {
-            let dirs = BoscoDirs::under(&home).unwrap();
-            assert!(
-                matches!(
-                    dirs.check_apart_from(&withnav),
-                    Err(DirsError::WithNavOverlap { .. })
-                ),
-                "{}",
-                home.display()
-            );
-        }
-        let apart = BoscoDirs::under(&root.join(".local/share/bosco")).unwrap();
-        apart.check_apart_from(&withnav).unwrap();
     }
 
     // Given a bosco.json moving the definitions and the working folders, one with an

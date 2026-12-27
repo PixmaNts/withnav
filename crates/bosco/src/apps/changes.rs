@@ -11,6 +11,7 @@ use bosco_core::time::zone::Zone;
 use rusqlite::types::Value as Cell;
 
 use super::data::{Data, Table};
+use super::shorter;
 
 /// The rows of a table shown under a sentence that counts them all.
 const SAMPLE: usize = 5;
@@ -71,13 +72,6 @@ fn shown(cell: &Cell, zone: &dyn Zone) -> String {
 fn one_line(text: &str, most: usize) -> String {
     let words: Vec<&str> = text.split_whitespace().collect();
     shorter(&words.join(" "), most)
-}
-
-fn shorter(text: &str, most: usize) -> String {
-    if text.chars().count() <= most {
-        return text.to_owned();
-    }
-    text.chars().take(most).chain(['…']).collect()
 }
 
 /// Two tables of one name, and how their columns meet.

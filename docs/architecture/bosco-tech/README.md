@@ -12,7 +12,6 @@ reasons for the choices are in the [ADRs](../../adr/).
 | [05-code-n0-n1.md](05-code-n0-n1.md) | What may an expression or a transform program do? | in service |
 | [06-rights-guard-secrets.md](06-rights-guard-secrets.md) | Who may do what, what is confined and what is not? | in service in part |
 | [07-inputs-and-apis.md](07-inputs-and-apis.md) | How should other programs send events, and the page follow changes? | mostly planned |
-| [08-n2-extensions.md](08-n2-extensions.md) | How will generated code reach outside services? | postponed |
 
 The kanban and its automatic tasks are in the [product specification](../bosco-engine.md#6-kanban-waking-and-incidents)
 and in [ADR 0028](../../adr/0028-waiting-tasks-across-runs.md) and

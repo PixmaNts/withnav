@@ -760,8 +760,7 @@ keys in the vault, rotation of the vault key, scope and expiry of a secret, a on
 ## 8. N2 extensions
 
 Status: **postponed** (owner, 2026-12-21). **None of this section is built.** It is the design to start
-from, detailed in [the N2 design](bosco-tech/08-n2-extensions.md). An HTTP source (3.7) and the MCP servers
-granted to personas cover part of the need today.
+from. An HTTP source (3.7) and the MCP servers granted to personas cover part of the need today.
 
 An extension is a manifest (declared inputs and tools, network domains, secret names, data schemas),
 code and tests on fake data, written against the WithNav extension API. The coordinator writes it

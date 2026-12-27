@@ -21,7 +21,7 @@ use super::call::{Call, Done, PATIENCE, Then, Writes};
 use super::data::{Collected, Data};
 use super::real::Real;
 use super::trial::{self, Tables};
-use super::{Draft, Extensions, Running, blocking};
+use super::{Draft, Extensions, Locked, Running, blocking};
 use crate::delegation::TURN_TIMEOUT;
 
 /// Bosco's own words before the author's: what follows the goal is what a program collected.
@@ -260,17 +260,31 @@ impl Run {
         self.draft().is_some() || now().is_ok_and(|now| now.version == self.app.version)
     }
 
+    /// The locks the run writes under, waited for until `by`: one writer of the owner's data at a
+    /// time, as a program keeps its transaction for as long as it waits outside. A trial already
+    /// holds its draft.
+    async fn held(&self, by: Instant) -> Result<Locked, Stop> {
+        let id = &self.app.id;
+        let held = within(by, async {
+            match self.draft() {
+                None => self.apps.writing(id).await,
+                Some(_) => self.apps.reading(id).await,
+            }
+        });
+        Ok(held.await?)
+    }
+
     /// Reads or writes what the app's file keeps of the rendez-vous.
     async fn kept<T: Send + 'static>(
         &self,
         work: impl FnOnce(&mut Data) -> Result<T, String> + Send + 'static,
     ) -> Result<T, Stop> {
-        let file = within(self.deadline, self.apps.reading(&self.app.id)).await?;
+        let held = self.held(self.deadline).await?;
         if !self.in_service() {
             return Err(Stop::Left);
         }
         let path = self.path.clone();
-        let done = blocking(file, move || work(&mut Data::existing(&path)?)).await;
+        let done = blocking(held, move || work(&mut Data::existing(&path)?)).await;
         Ok(done.map_err(|_| "le rendez-vous s’est arrêté".to_owned())??)
     }
 
@@ -287,15 +301,9 @@ impl Run {
         let call = format!("meeting:{}:{}", self.meeting.name, super::token());
         let mut writes = Writes::new(call, function, &args);
         writes.then = Some(then);
-        // Waited for no longer than leaves the program its time within the run's. A trial already
-        // holds its draft.
-        let held = within(self.deadline - self.program, async {
-            match self.draft() {
-                None => self.apps.writing(id).await,
-                Some(_) => self.apps.reading(id).await,
-            }
-        });
-        let held = (held.await?, self.draft().cloned());
+        // Waited for no longer than leaves the program its time within the run's.
+        let held = self.held(self.deadline - self.program).await?;
+        let held = (held, self.draft().cloned());
         if !self.in_service() {
             return Err(Stop::Left);
         }

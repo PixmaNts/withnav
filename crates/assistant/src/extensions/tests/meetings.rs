@@ -320,6 +320,49 @@ async fn a_run_without_a_model_step_publishes_what_it_collected() {
     assert_eq!(rdv.model.calls(), 0);
 }
 
+// Given two rendez-vous of one app at the same hour, one waiting on a site that is slow to answer
+// When the other asks its model again meanwhile
+// Then it waits its turn to write, longer than SQLite would have, and both end well
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_rendez_vous_does_not_fail_the_other_of_the_same_app() {
+    let rdv = Rdv::new(true).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let slow = format!("http://{}", listener.local_addr().unwrap());
+    let asked = Arc::new(AtomicUsize::new(0));
+    let hit = Arc::clone(&asked);
+    tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        hit.store(1, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_secs(7)).await;
+        let _ = stream
+            .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+            .await;
+    });
+    let origin = &rdv.feed.origin;
+    let mut files = veille(origin, "v2", true);
+    let toml = files["extension.toml"].replace(
+        &format!("fetch = [\"{origin}\"]"),
+        &format!("fetch = [\"{origin}\", \"{slow}\"]"),
+    );
+    let other = "[meetings.other]\ntitle = \"Autre\"\nat = \"07:30\"\nbefore = \"wait\"\nafter = \"publish\"\n";
+    files.insert("extension.toml".into(), toml + other);
+    let program = format!("{}\ndef wait():\n    fetch(\"{slow}/x\")\n", files[PROGRAM]);
+    files.insert(PROGRAM.into(), program);
+    rdv.home.approve(files).await;
+
+    let go = Arc::new(tokio::sync::Notify::new());
+    rdv.model.then(Reply::Waits(Arc::clone(&go), "no"));
+    let extensions = Arc::clone(&rdv.home.extensions);
+    let digest = tokio::spawn(async move { extensions.meet("garden", "digest").await });
+    until(|| rdv.model.calls() == 1).await;
+    let extensions = Arc::clone(&rdv.home.extensions);
+    let waiting = tokio::spawn(async move { extensions.meet("garden", "other").await });
+    until(|| asked.load(Ordering::SeqCst) == 1).await;
+    go.notify_one();
+    assert_eq!(digest.await.unwrap(), Ok(Outcome::Published));
+    assert_eq!(waiting.await.unwrap(), Ok(Outcome::Nothing));
+}
+
 // Given a model that is out of reach at the first run
 // When the run ends, and the next one collects a new line
 // Then the failure is published and said, what was collected waits, and the next run is given

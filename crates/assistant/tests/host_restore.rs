@@ -975,24 +975,23 @@ async fn a_restored_home_starts_without_doing_work_twice() {
     );
 
     // The ask card is still pending and answerable through the owner route.
-    let cards = get_json(&app, "/api/v1/cards?state=pending", &cookie).await;
+    let cards = get_json(&app, "/api/v1/questions", &cookie).await;
     let card = cards["items"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|card| card["id"] == ask_card_id.as_str())
+        .find(|card| card["id"] == format!("run:{ask_card_id}"))
         .expect("the ask card is still pending");
-    assert_eq!(card["binding"], json!(ask_binding));
-    assert_eq!(card["state"], "pending");
+    assert_eq!(card["detail"]["binding"], json!(ask_binding));
     let answered = owner_post(
         &app,
-        &format!("/api/v1/cards/{ask_card_id}/answer"),
+        &format!("/api/v1/questions/run:{ask_card_id}"),
         &cookie,
-        &json!({"option": "keep", "binding": ask_binding}),
+        &json!({"reply": "option", "option": "keep"}),
     )
     .await;
     assert_eq!(answered.status(), StatusCode::OK);
-    assert_eq!(json_body(answered).await["state"], "approved");
+    assert!(json_body(answered).await["said"].is_string());
     assert_eq!(engine.drain_runs().await.unwrap(), 1);
     let run = engine.run(&ask_note.run_id).unwrap().unwrap();
     assert_eq!(run.item.state, "succeeded");

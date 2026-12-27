@@ -32,8 +32,6 @@ impl Case {
     }
 }
 
-const HEX: &str = "0000000000000000000000000000000000000000000000000000000000000000";
-
 /// Routes that read a JSON body, each with its own limit when it has one.
 pub(super) fn object_only() -> Vec<Case> {
     let auto = json!({"per_persona": 1, "total": 2, "per_hour": 6});
@@ -236,11 +234,10 @@ pub(super) fn object_only() -> Vec<Case> {
         .within(64 * 1024),
         case(
             "POST",
-            "/api/v1/cards/x/answer",
-            json!({"option": "approve", "binding": HEX}),
-            json!(["approve", HEX]),
-        )
-        .within(1024),
+            "/api/v1/questions/run:x",
+            json!({"reply": "option", "option": "yes"}),
+            json!(["option", "yes"]),
+        ),
         case(
             "POST",
             "/api/v1/proposals/x/test-cases",
@@ -441,20 +438,14 @@ async fn a_revision_or_a_binding_of_another_form_is_refused_before_anything_is_l
             assert!(answer.is_bare_malformed(), "{path} {tag}: {}", answer.body);
         }
     }
-    let other = [
-        &HEX[1..],
-        &format!("{HEX}0"),
-        &HEX.replacen('0', "A", 1),
-        &HEX.replacen('0', "g", 1),
-    ]
-    .map(str::to_owned);
-    let path = "/api/v1/cards/x/answer";
-    let body = |binding: &str| format!(r#"{{"option":"approve","binding":"{binding}"}}"#);
-    for binding in &other {
-        let answer = reading.ask("POST", path, &body(binding), &[]).await;
-        assert!(answer.is_bare_malformed(), "{binding}");
-    }
-    let well_formed = reading.ask("POST", path, &body(HEX), &[]).await;
+    let well_formed = reading
+        .ask(
+            "POST",
+            "/api/v1/questions/run:x",
+            r#"{"reply":"option","option":"yes"}"#,
+            &[],
+        )
+        .await;
     assert_eq!(well_formed.status, 404);
 }
 

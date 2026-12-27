@@ -246,7 +246,7 @@ fn offered(tx: &Transaction<'_>, proposal: &str) -> rusqlite::Result<Option<Offe
 }
 
 /// Puts the version of the open proposal `proposal` in service, or takes the extension away, and
-/// settles it. `false` when it no longer waits or another version is in service by now.
+/// settles it. `false` when it no longer waits.
 fn accept(
     tx: &Transaction<'_>,
     proposal: &str,
@@ -261,9 +261,6 @@ fn accept(
     else {
         return Ok(false);
     };
-    if active_version(tx, &proposed.id)? != proposed.base {
-        return Ok(false);
-    }
     tx.execute(
         "UPDATE definition_version SET approved_at=?4
          WHERE target_kind=?1 AND target_id=?2 AND version=?3",
@@ -322,7 +319,7 @@ impl Store {
     }
 
     /// What answering `proposal` with `choice` would activate: `None` unless it is an open app's
-    /// proposal on the version in service and `choice` is one of its answers.
+    /// proposal and `choice` is one of its answers.
     pub(crate) fn extension_approval(
         &self,
         proposal: String,
@@ -337,9 +334,7 @@ impl Store {
             else {
                 return Ok(None);
             };
-            if !proposed.options.contains(&choice)
-                || active_version(tx, &proposed.id)? != proposed.base
-            {
+            if !proposed.options.contains(&choice) {
                 return Ok(None);
             }
             Ok(Some(Approval {

@@ -7,8 +7,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::time::Duration;
 
-use assistant_core::extension::{self as rules, Tools as Pins, valid_id};
-use assistant_engine::extensions::{APPROVE, APPROVE_ERASE, NewExtension};
+use assistant_core::extension::{self as rules, valid_id};
 use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
 use withnav_harness::agent::actor::AgentActor;
@@ -713,43 +712,16 @@ impl ExtensionTool {
             .map(str::trim)
             .filter(|sentence| (1..=400).contains(&sentence.chars().count()))
             .ok_or("sentence is one French sentence of at most 400 characters")?;
-        let new = |title: &str, files, tools, evidence, options: &[&str]| NewExtension {
-            id: id.to_owned(),
-            title: title.to_owned(),
-            files,
-            tools,
-            trial: None,
-            sentence: sentence.to_owned(),
-            evidence,
-            options: options.iter().map(|option| (*option).to_owned()).collect(),
-            aside: None,
-            conversation: Some(self.conversation.clone()),
-        };
         let put = |proposal: String, version: i64, note: String| {
             let text = json!({"proposal": proposal, "result": {"version": version, "sentence": sentence}, "note": note});
             Ok(text.to_string())
         };
         const SHOWN: &str = "The proposal is shown here in the conversation and on Aujourd'hui. Nothing changes before he answers it on Bosco's page (from Telegram, he opens the page). The proposal is the decision: write no NEEDS_DECISION line.";
         if args["remove"] == true {
-            let known = self
+            let new = self
                 .extensions
-                .list()?
-                .into_iter()
-                .find(|item| item.id == id && item.version.is_some());
-            let title = known
-                .ok_or_else(|| format!("no extension \"{id}\" is in service"))?
-                .title;
-            let options = [APPROVE, APPROVE_ERASE];
-            let (proposal, version) = self
-                .extensions
-                .send(new(
-                    &title,
-                    None,
-                    Pins::new(),
-                    self.extensions.leaving(),
-                    &options,
-                ))
-                .await?;
+                .removing(id, sentence, Some(self.conversation.clone()))?;
+            let (proposal, version) = self.extensions.send(new).await?;
             return put(proposal, version, SHOWN.to_owned());
         }
         if let Some(version) = args["back_to"].as_i64() {
@@ -835,7 +807,7 @@ mod tests {
 
     use super::super::tests::{Home, garden};
     use super::super::trial;
-    use assistant_engine::extensions::APPROVE_KEPT;
+    use assistant_engine::extensions::{APPROVE, APPROVE_KEPT};
 
     fn tool(home: &Home, name: &'static str) -> ExtensionTool {
         ExtensionTool {

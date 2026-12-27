@@ -179,7 +179,7 @@ async fn a_persona_the_editor_refuses_stops_the_replacement_with_nothing_written
     assert_eq!(answer["errors"][0]["code"], "persona_refused", "{answer}");
     assert_eq!(host.administered_files(), files);
     assert_eq!(host.engine.admin_state().unwrap(), state);
-    let cards = json_body(host.read("/api/v1/cards").await).await;
+    let cards = json_body(host.read("/api/v1/questions").await).await;
     assert_eq!(cards["items"], json!([]));
 }
 

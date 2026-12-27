@@ -4,11 +4,8 @@ use assistant_core::time::instant;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use assistant_api::web::{
-    CardAnswer, CardQuery, PairExchange, RunQuery, Session, TaskQuery, WorkflowQuery,
-};
-use assistant_engine::cards::Surface;
-use assistant_engine::{AutoTaskCounts, CardAnswered, Edit, Engine, EngineError, Finish};
+use assistant_api::web::{PairExchange, RunQuery, Session, TaskQuery, WorkflowQuery};
+use assistant_engine::{AutoTaskCounts, Edit, Engine, EngineError, Finish};
 use axum::body::Bytes;
 use axum::extract::rejection::{BytesRejection, PathRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
@@ -19,9 +16,9 @@ use serde::Serialize;
 use tokio_util::sync::CancellationToken;
 
 use super::no_authentication::no_session;
+use super::request::if_match;
 use super::request::params;
 use super::request::{NO_OWN_LIMIT, empty_body, object};
-use super::request::{if_match, is_digest};
 use super::{
     Caller, HostState, browser, foreign_origin,
     problem::{self, Refusal},
@@ -726,82 +723,6 @@ pub(super) async fn finish_task(
         Ok(Finish::Refused) => problem::problem(StatusCode::CONFLICT, "transition_refused", vec![]),
         Err(error) => {
             tracing::error!(%error, "finishing a task failed");
-            problem::internal()
-        }
-    })
-}
-
-pub(super) async fn cards(
-    State(state): State<HostState>,
-    query: Result<Query<CardQuery>, QueryRejection>,
-) -> Response {
-    let Ok(Query(query)) = query else {
-        return problem::malformed();
-    };
-    json(engine_read(state.engine, move |engine| engine.cards(&query)).await)
-}
-
-pub(super) async fn card(
-    State(state): State<HostState>,
-    id: Result<Path<String>, PathRejection>,
-) -> Result<Response, Refusal> {
-    let id = params(id)?;
-    Ok(found(
-        engine_read(state.engine, move |engine| engine.card(&id)).await,
-    ))
-}
-
-/// The most bytes a card answer body may take; `{"option":"approve","binding":"<64 hex>"}` takes
-/// about a hundred.
-const MAX_ANSWER_BYTES: usize = 1024;
-
-/// `POST /api/v1/cards/{id}/answer`, Owner class: the owner answers a card from the web. The
-/// body is exactly `{"option", "binding"}`: the option chosen or `refuse`, and the
-/// 64 hex digits of the binding the owner was shown. The surface is always the web, set here.
-///
-/// `200` with the card as answered, its run resumed;
-/// `409` with the card as it is now: `card_changed` (another binding), `card_withdrawn` or
-/// `card_not_pending` (already answered, or expired at processing). `422 invalid` for an
-/// option the card does not offer, `404` for no card, `400 malformed` for any other body.
-pub(super) async fn answer_card(
-    State(state): State<HostState>,
-    Extension(caller): Extension<Caller>,
-    id: Result<Path<String>, PathRejection>,
-    body: Result<Bytes, BytesRejection>,
-) -> Result<Response, Refusal> {
-    // The Owner class already refuses a bearer; kept here so consent is never built without it.
-    if matches!(caller, Caller::Bearer) {
-        return Err(problem::forbidden("owner_only").into());
-    }
-    let id = params(id)?;
-    let CardAnswer { option, binding } = object::<CardAnswer>(body, MAX_ANSWER_BYTES)?;
-    if !is_digest(&binding) {
-        return Err(problem::malformed().into());
-    }
-    let outcome = state
-        .engine
-        .answer_card(&id, &binding, &option, Surface::Web)
-        .await;
-    Ok(match outcome {
-        Ok(CardAnswered::Answered(card)) => Json(card).into_response(),
-        Ok(CardAnswered::Changed(card)) => problem::card_conflict("card_changed", Some(*card)),
-        Ok(CardAnswered::Withdrawn(card)) => problem::card_conflict("card_withdrawn", Some(*card)),
-        Ok(CardAnswered::NotPending(card)) => {
-            problem::card_conflict("card_not_pending", Some(*card))
-        }
-        Ok(CardAnswered::UnknownOption) => problem::problem(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "invalid",
-            vec![assistant_api::web::Diagnostic {
-                code: "unknown_option".into(),
-                path: "option".into(),
-                step_id: None,
-                message: "not an option of this card, nor refuse".into(),
-            }],
-        ),
-        Ok(CardAnswered::Missing) => problem::not_found(),
-        Err(error) => {
-            tracing::error!(%error, "answering a card failed");
             problem::internal()
         }
     })

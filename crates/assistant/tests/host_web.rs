@@ -1149,9 +1149,6 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         ("POST", "/api/v1/tasks/{id}/stop", Class::Owner),
         ("GET", "/api/v1/questions", Class::Owner),
         ("POST", "/api/v1/questions/{id}", Class::Owner),
-        ("GET", "/api/v1/cards", Class::Read),
-        ("GET", "/api/v1/cards/{id}", Class::Read),
-        ("POST", "/api/v1/cards/{id}/answer", Class::Owner),
         ("GET", "/api/v1/timers", Class::Read),
         ("POST", "/api/v1/timers", Class::Owner),
         ("POST", "/api/v1/timers/{id}/cancel", Class::Owner),
@@ -1517,10 +1514,7 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         ("/api/v1/tasks", None),
         ("/api/v1/tasks", Some(("cookie", cookie.as_str()))),
         ("/api/v1/session", Some(("authorization", bearer.as_str()))),
-        (
-            "/api/v1/cards/demo-card-edf",
-            Some(("cookie", cookie.as_str())),
-        ),
+        ("/api/v1/questions", Some(("cookie", cookie.as_str()))),
     ] {
         let headers: Vec<(&str, &str)> = credential.into_iter().collect();
         let response = host.send("HEAD", path, "", &headers).await;
@@ -1688,13 +1682,8 @@ async fn a_paired_browser_reads_tasks_and_cards() {
     assert_eq!(shown["kind"], "workflow");
     assert_eq!(shown["definition"]["target_id"], "matin");
     assert_eq!(shown["definition"]["version"], 1);
-    // A workflow to accept is no card.
-    let cards = json_body(host.get("/api/v1/cards?state=pending", &with).await).await;
-    assert_eq!(cards["items"], json!([]));
 
     let missing = host.get("/api/v1/tasks/nope", &with).await;
-    assert_problem(missing, StatusCode::NOT_FOUND, "not_found").await;
-    let missing = host.get("/api/v1/cards/nope", &with).await;
     assert_problem(missing, StatusCode::NOT_FOUND, "not_found").await;
     let invalid = host.get("/api/v1/tasks?state=open&limit=500", &with).await;
     let invalid = assert_problem(invalid, StatusCode::UNPROCESSABLE_ENTITY, "invalid").await;
@@ -1705,10 +1694,6 @@ async fn a_paired_browser_reads_tasks_and_cards() {
         .map(|e| e["path"].as_str().unwrap())
         .collect();
     assert_eq!(paths, ["state", "limit"]);
-    for query in ["colour=red", "limit=many"] {
-        let response = host.get(&format!("/api/v1/cards?{query}"), &with).await;
-        assert_problem(response, StatusCode::BAD_REQUEST, "malformed").await;
-    }
 }
 
 #[tokio::test]
@@ -1856,7 +1841,7 @@ async fn framework_rejections_are_problems_with_the_specified_codes() {
     let paired = host.exchange(&code, Some(ORIGIN)).await;
     assert_eq!(paired.status(), StatusCode::NO_CONTENT);
     // An id that is not UTF-8 names no resource.
-    for path in ["/api/v1/tasks/%FF", "/api/v1/cards/%FF%FE"] {
+    for path in ["/api/v1/tasks/%FF", "/api/v1/questions/%FF%FE"] {
         let response = host.get(path, &with).await;
         assert_problem(response, StatusCode::NOT_FOUND, "not_found").await;
     }
@@ -3553,8 +3538,8 @@ async fn a_step_card_answer_is_recorded_only() {
         ("x-assistant-request", "1"),
         ("origin", ORIGIN),
     ];
-    let path = "/api/v1/cards/step/answer";
-    let approve = json!({"option": "approve", "binding": binding}).to_string();
+    let path = "/api/v1/questions/run:step";
+    let approve = json!({"reply": "option", "option": "approve"}).to_string();
     assert_problem(
         host.send("POST", path, &approve, &owner).await,
         StatusCode::UNPROCESSABLE_ENTITY,
@@ -3562,7 +3547,7 @@ async fn a_step_card_answer_is_recorded_only() {
     )
     .await;
     assert_eq!(card_row(&host, "step"), pending());
-    let pay = json!({"option": "pay", "binding": binding}).to_string();
+    let pay = json!({"reply": "option", "option": "pay"}).to_string();
     let answered = host.send("POST", path, &pay, &owner).await;
     assert_eq!(answered.status(), StatusCode::OK);
     assert_eq!(

@@ -247,26 +247,34 @@ impl Extensions {
 
     /// Proposes to take `id` away, its data set aside or erased as he answers; the proposal's
     /// id.
-    pub async fn propose_removal(self: &Arc<Self>, id: &str) -> Result<String, String> {
+    pub(super) fn removing(
+        &self,
+        id: &str,
+        sentence: &str,
+        conversation: Option<String>,
+    ) -> Result<NewExtension, String> {
         let known = self
             .list()?
             .into_iter()
             .find(|item| item.id == id && item.version.is_some());
         let title = known.ok_or("cette extension n’est pas en service")?.title;
-        self.send(NewExtension {
+        Ok(NewExtension {
             id: id.to_owned(),
             title,
             files: None,
             tools: Pins::new(),
             trial: None,
-            sentence: "Ses pages disparaissent.".to_owned(),
+            sentence: sentence.to_owned(),
             evidence: self.leaving(),
             options: vec![APPROVE.to_owned(), APPROVE_ERASE.to_owned()],
             aside: None,
-            conversation: None,
+            conversation,
         })
-        .await
-        .map(|(proposal, _)| proposal)
+    }
+
+    pub async fn propose_removal(self: &Arc<Self>, id: &str) -> Result<String, String> {
+        let new = self.removing(id, "Ses pages disparaissent.", None)?;
+        self.send(new).await.map(|(proposal, _)| proposal)
     }
 }
 

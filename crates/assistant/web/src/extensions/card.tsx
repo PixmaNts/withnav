@@ -33,7 +33,7 @@ export function ProposedApp({ app }: { app: ExtensionCard }) {
   return (
     <div className="@container flex min-w-0 flex-col gap-5">
       <p className="m-0 text-lead font-semibold [overflow-wrap:anywhere]">{typo(visible(app.sentence))}</p>
-      {removal && <p className="m-0">Ses pages disparaissent. Pour ses données, c’est vous qui choisissez.</p>}
+      {removal && <p className="m-0">Pour ses données, c’est vous qui choisissez.</p>}
       {risks.map((risk) => <Callout key={risk.text} tone="warn" title="Vos données et l’extérieur">{typo(risk.text)}</Callout>)}
       {evidence.data && <Effect data={evidence.data} />}
       {evidence.withheld.length > 0 && <Callout tone="warn">Essai sans joindre {evidence.withheld.join(", ")} : vous ne l’avez pas encore approuvé.</Callout>}

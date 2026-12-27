@@ -124,11 +124,8 @@ impl Extensions {
         let Some(mut proposed) = proposed.map_err(|error| error.to_string())? else {
             return Ok(None);
         };
-        let active = self.engine.active_extension(&proposed.id);
-        let active = active.map_err(|error| error.to_string())?;
-        let mut blocked = (active.map(|active| active.version) != proposed.base)
-            .then(|| "la version en service a changé depuis qu’elle a été proposée".to_owned());
-        if let (None, Some(_), Some(files)) = (&blocked, proposed.base, &proposed.files) {
+        let mut blocked = None;
+        if let (Some(_), Some(files)) = (proposed.base, &proposed.files) {
             let manifest = rules::read(&proposed.id, files).map_err(|faults| unreadable(&faults));
             let data = match manifest {
                 Ok(manifest) => {

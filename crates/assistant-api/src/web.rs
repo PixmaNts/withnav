@@ -619,15 +619,6 @@ pub struct DefinitionChange {
     pub reading_tools: Vec<String>,
 }
 
-/// `POST /api/v1/cards/{id}/answer` body: the option chosen (`approve`) or `refuse`, and the
-/// binding the owner was shown.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct CardAnswer {
-    pub option: String,
-    pub binding: String,
-}
-
 /// What asking for an offline preview found: the bound candidate and, per replayed event, only
 /// its outcome and bounded effects. Never an event payload, task title or data, or internal error
 /// text; nothing is persisted and no live step runs.

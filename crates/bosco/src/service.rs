@@ -71,9 +71,9 @@ pub fn install(
     let unit_relative = Path::new("systemd").join("user");
     let env_relative = Path::new(ENV_DIR);
     let credentials_relative = Path::new(ENV_DIR).join(CREDENTIALS_DIR);
-    check_contained_components(&config_home, &unit_relative)?;
-    check_contained_components(&config_home, env_relative)?;
-    check_contained_components(&config_home, &credentials_relative)?;
+    for relative in [&unit_relative, env_relative, &credentials_relative] {
+        ensure_contained_dir(&config_home, &canonical_home, relative, false)?;
+    }
 
     let unit_path = config_home.join(&unit_relative).join(UNIT_NAME);
     let env_dir = config_home.join(env_relative);
@@ -132,19 +132,19 @@ pub fn install(
         &credential_names,
     );
 
-    ensure_contained_dir(&config_home, &canonical_home, &unit_relative)?;
+    ensure_contained_dir(&config_home, &canonical_home, &unit_relative, true)?;
     write_unit(&unit_path, unit.as_bytes())?;
 
     let env_created = if env_existed {
         false
     } else {
-        let env_dir = ensure_contained_dir(&config_home, &canonical_home, env_relative)?;
+        let env_dir = ensure_contained_dir(&config_home, &canonical_home, env_relative, true)?;
         set_dir_mode(&env_dir, 0o700)?;
         write_new_private(&env_path, env_template(&dirs.config_dir).as_bytes())?;
         true
     };
     let credentials_dir =
-        ensure_contained_dir(&config_home, &canonical_home, &credentials_relative)?;
+        ensure_contained_dir(&config_home, &canonical_home, &credentials_relative, true)?;
     set_dir_mode(&credentials_dir, 0o700)?;
     let missing: Vec<&String> = credential_names
         .iter()
@@ -177,14 +177,6 @@ pub fn launch_pointer(home: &Path) -> PathBuf {
 /// The binary the unit starts: `bosco` in the folder [`launch_pointer`] names.
 pub fn pointer_binary(home: &Path) -> PathBuf {
     launch_pointer(home).join("bosco")
-}
-
-/// The user unit's path under `$XDG_CONFIG_HOME` (or `~/.config`).
-///
-/// # Errors
-/// No configuration home can be resolved.
-pub fn unit_path() -> anyhow::Result<PathBuf> {
-    Ok(config_home()?.join("systemd").join("user").join(UNIT_NAME))
 }
 
 /// Creates `<home>/bin/current` pointing at the folder of the running binary, unless a pointer
@@ -636,39 +628,14 @@ fn ensure_config_home() -> anyhow::Result<(PathBuf, PathBuf)> {
     Ok((config_home, canonical))
 }
 
-fn check_contained_components(base: &Path, relative: &Path) -> anyhow::Result<()> {
-    let mut current = base.to_path_buf();
-    for component in relative.components() {
-        let std::path::Component::Normal(name) = component else {
-            bail!("unsafe config path component in {}", relative.display());
-        };
-        current.push(name);
-        match fs::symlink_metadata(&current) {
-            Ok(metadata) => {
-                if metadata.file_type().is_symlink() {
-                    bail!(
-                        "{} is a symlink; refusing to write outside {}",
-                        current.display(),
-                        base.display()
-                    );
-                }
-                if !metadata.is_dir() {
-                    bail!("{} exists and is not a directory", current.display());
-                }
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => break,
-            Err(error) => {
-                return Err(error).with_context(|| format!("check {}", current.display()));
-            }
-        }
-    }
-    Ok(())
-}
-
+/// `base` joined with `relative`, every folder on the way made private when `create` is set and
+/// refused when it is a symlink or not a folder: nothing of the unit may land outside the
+/// configuration home. Without `create`, a missing folder ends the check.
 fn ensure_contained_dir(
     base: &Path,
     canonical_base: &Path,
     relative: &Path,
+    create: bool,
 ) -> anyhow::Result<PathBuf> {
     let mut current = base.to_path_buf();
     for component in relative.components() {
@@ -690,6 +657,9 @@ fn ensure_contained_dir(
                 }
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                if !create {
+                    break;
+                }
                 create_private(&current)?;
             }
             Err(error) => {

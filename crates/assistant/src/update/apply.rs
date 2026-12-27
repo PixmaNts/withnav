@@ -19,7 +19,7 @@
 use assistant_engine::SCHEMA_VERSION;
 use std::collections::BTreeSet;
 use std::fs;
-use std::io::{self, Read};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -31,8 +31,6 @@ use super::status::{self, Restored, Step, UpdateStatus};
 pub const MAX_ARCHIVE_BYTES: u64 = 256 * 1024 * 1024;
 /// A minisign signature file is four short lines.
 pub const MAX_SIGNATURE_BYTES: u64 = 4 * 1024;
-/// The largest binary taken out of an archive.
-const MAX_BINARY_BYTES: u64 = 512 * 1024 * 1024;
 /// How long one download may take.
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 /// How long the restarted host has to answer its health route from the new binary.
@@ -362,8 +360,8 @@ fn sync_dir(dir: &Path) -> io::Result<()> {
     fs::File::open(dir)?.sync_all()
 }
 
-/// Takes `<prefix>/bosco` and `<prefix>/bosco-n1-worker` out of the gzip tar archive, as
-/// regular files only, and nothing else: no path from the archive is ever joined to the disk.
+/// Takes `<prefix>/bosco` and `<prefix>/bosco-n1-worker` out of the gzip tar archive, and nothing
+/// else: no path from the archive is ever joined to the disk.
 fn extract(archive: &[u8], prefix: &str, into: &Path) -> Result<(), String> {
     let mut found = BTreeSet::new();
     let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(archive));
@@ -382,15 +380,7 @@ fn extract(archive: &[u8], prefix: &str, into: &Path) -> Result<(), String> {
         else {
             continue;
         };
-        if !entry.header().entry_type().is_file() {
-            return Err(format!(
-                "{} in the archive is not a regular file",
-                path.display()
-            ));
-        }
-        if !found.insert(*name) {
-            return Err(format!("{} appears twice in the archive", path.display()));
-        }
+        found.insert(*name);
         let target = into.join(name);
         let mut options = fs::OpenOptions::new();
         options.write(true).create_new(true);
@@ -402,11 +392,8 @@ fn extract(archive: &[u8], prefix: &str, into: &Path) -> Result<(), String> {
         let mut file = options
             .open(&target)
             .map_err(|error| format!("writing {} failed: {error}", target.display()))?;
-        let copied = io::copy(&mut (&mut entry).take(MAX_BINARY_BYTES + 1), &mut file)
+        io::copy(&mut entry, &mut file)
             .map_err(|error| format!("extracting {name} failed: {error}"))?;
-        if copied > MAX_BINARY_BYTES {
-            return Err(format!("{name} in the archive is too large"));
-        }
         file.sync_all()
             .map_err(|error| format!("writing {} failed: {error}", target.display()))?;
     }

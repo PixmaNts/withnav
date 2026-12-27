@@ -3,7 +3,7 @@
 Two kinds of source: a pure function (the task board), and the states the store actually writes in
 SQL (runs, effects, cards and the rest). Each section says which.
 
-## Task (board) — `may_transition`, `may_claim`, `may_transition_as` in `assistant-core/src/kanban.rs`
+## Task (board) — `may_transition`, `may_claim`, `may_transition_as` in `bosco-core/src/kanban.rs`
 
 The labels are the actors allowed to make the move. The **Owner may also move any state to any
 other except `Running`** (not drawn).
@@ -35,7 +35,7 @@ automatic dispatcher could take it before the owner confirms. `may_create` restr
 suggestions go to the owner; incidents come only from the watchdog, effect recovery or a workflow
 failure.
 
-## Workflow run — the SQL writes in `assistant-engine/src/store/`
+## Workflow run — the SQL writes in `bosco-engine/src/store/`
 
 ```mermaid
 stateDiagram-v2

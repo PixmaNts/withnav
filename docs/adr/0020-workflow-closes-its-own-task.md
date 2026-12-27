@@ -6,7 +6,7 @@ Status: Accepted.
 
 ## Context
 
-`may_transition` (`crates/assistant-core/src/kanban.rs`) let `Actor::Workflow` move a task only
+`may_transition` (`crates/bosco-core/src/kanban.rs`) let `Actor::Workflow` move a task only
 from `waiting` to `done` or back to `todo`. The same file lets a workflow create a `todo` task
 (`may_create`, `Creator::Workflow`), so the board admitted a state a workflow could not leave.
 A test home hit the contradiction: a workflow created a `todo` invoice task and its next step was
@@ -27,7 +27,7 @@ widened a rule that was already correct.
   stored `creator` is `Creator::Workflow { linked_persona }` and `acting_persona` equals that
   `linked_persona`. Any other combination falls back to the matrix's answer.
 - The store's single transition write, `apply_state_update_inner`
-  (`crates/assistant-engine/src/store/kanban/mod.rs`), reads the task's `creator_kind` and
+  (`crates/bosco-engine/src/store/kanban/mod.rs`), reads the task's `creator_kind` and
   `creator_id` in the `SELECT` it already made inside the transaction, builds the `Creator` from
   them, and passes the workflow's acting persona from the checkpoint's `TaskStepUpdate`. No extra
   query is added.
@@ -43,7 +43,7 @@ widened a rule that was already correct.
   personas cannot close each other's tasks. The acting persona must match the creator's linked
   persona exactly.
 - Every other actor keeps the matrix answer. The extended test in
-  `crates/assistant-core/src/kanban.rs` asserts that no other actor gains `todo -> done`.
+  `crates/bosco-core/src/kanban.rs` asserts that no other actor gains `todo -> done`.
 - `waiting -> done` for a workflow is unchanged; the earlier rule is why that path already worked.
 - Any future actor that needs a creator-aware transition adds its own pair here rather than
   loosening `may_transition`, which stays the single creator-blind description of the board.

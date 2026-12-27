@@ -240,117 +240,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "assistant"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "argon2",
- "assistant-api",
- "assistant-core",
- "assistant-engine",
- "assistant-n1-worker",
- "axum",
- "base64 0.22.1",
- "blake2 0.10.6",
- "clap",
- "directories",
- "ed25519-dalek 2.2.0",
- "flate2",
- "futures-util",
- "getrandom 0.2.17",
- "hex",
- "htmd",
- "http-body-util",
- "include_dir",
- "instinct-flow",
- "openidconnect",
- "percent-encoding",
- "rcgen",
- "reqwest",
- "ring",
- "roxmltree 0.21.2",
- "rusqlite",
- "rustls",
- "serde",
- "serde_json",
- "sha2 0.11.3",
- "subtle",
- "tar",
- "tempfile",
- "thiserror 2.0.21",
- "time",
- "tokio",
- "tokio-util",
- "toml",
- "tower",
- "tracing",
- "tracing-subscriber",
- "ulid",
- "wiremock",
- "withnav-client-api",
- "withnav-harness",
- "withnav-session-http",
- "zeroize",
-]
-
-[[package]]
-name = "assistant-api"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "assistant-core"
-version = "0.1.0"
-dependencies = [
- "assistant-api",
- "jiff 1.1.0",
- "roxmltree 0.21.2",
- "serde",
- "serde_json",
- "serde_json_canonicalizer",
- "sha2 0.11.3",
- "time",
- "toml",
- "url",
-]
-
-[[package]]
-name = "assistant-engine"
-version = "0.1.0"
-dependencies = [
- "assistant-api",
- "assistant-core",
- "futures-util",
- "hex",
- "nix 0.32.0",
- "rusqlite",
- "serde",
- "serde_json",
- "sha2 0.11.3",
- "tempfile",
- "thiserror 2.0.21",
- "time",
- "tokio",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "assistant-n1-worker"
-version = "0.1.0"
-dependencies = [
- "libc",
- "monty",
- "monty-alloc",
- "monty-types",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "async-compression"
 version = "0.4.52"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -649,6 +538,117 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "bosco"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "argon2",
+ "axum",
+ "base64 0.22.1",
+ "blake2 0.10.6",
+ "bosco-api",
+ "bosco-core",
+ "bosco-engine",
+ "bosco-n1-worker",
+ "clap",
+ "directories",
+ "ed25519-dalek 2.2.0",
+ "flate2",
+ "futures-util",
+ "getrandom 0.2.17",
+ "hex",
+ "htmd",
+ "http-body-util",
+ "include_dir",
+ "instinct-flow",
+ "openidconnect",
+ "percent-encoding",
+ "rcgen",
+ "reqwest",
+ "ring",
+ "roxmltree 0.21.2",
+ "rusqlite",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "subtle",
+ "tar",
+ "tempfile",
+ "thiserror 2.0.21",
+ "time",
+ "tokio",
+ "tokio-util",
+ "toml",
+ "tower",
+ "tracing",
+ "tracing-subscriber",
+ "ulid",
+ "wiremock",
+ "withnav-client-api",
+ "withnav-harness",
+ "withnav-session-http",
+ "zeroize",
+]
+
+[[package]]
+name = "bosco-api"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "bosco-core"
+version = "0.1.0"
+dependencies = [
+ "bosco-api",
+ "jiff 1.1.0",
+ "roxmltree 0.21.2",
+ "serde",
+ "serde_json",
+ "serde_json_canonicalizer",
+ "sha2 0.11.3",
+ "time",
+ "toml",
+ "url",
+]
+
+[[package]]
+name = "bosco-engine"
+version = "0.1.0"
+dependencies = [
+ "bosco-api",
+ "bosco-core",
+ "futures-util",
+ "hex",
+ "nix 0.32.0",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.11.3",
+ "tempfile",
+ "thiserror 2.0.21",
+ "time",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "bosco-n1-worker"
+version = "0.1.0"
+dependencies = [
+ "libc",
+ "monty",
+ "monty-alloc",
+ "monty-types",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

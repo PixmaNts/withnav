@@ -13,7 +13,7 @@ const MAX_IMAGES = 8;
 /** Largest image the server stores (`MAX_IMAGE_BYTES` in `src/session/attachments.rs`): it refuses a bigger upload. */
 export const MAX_IMAGE_BYTES = 3_932_160;
 
-/** Largest file the server stores beside images (`MAX_FILE_BYTES` in `crates/assistant/src/persona_files.rs`). */
+/** Largest file the server stores beside images (`MAX_FILE_BYTES` in `crates/bosco/src/persona_files.rs`). */
 const MAX_FILE_BYTES = 20_000_000;
 
 /** Image files among `files`: the server decides the real type from the bytes. */

@@ -2,7 +2,7 @@
 
 Date: 2026-12-16
 
-Status: Accepted. Specification: [assistant-engine.md](../architecture/assistant-engine.md) §2.2, §4.3, §9 and
+Status: Accepted. Specification: [bosco-engine.md](../architecture/bosco-engine.md) §2.2, §4.3, §9 and
 story 15.
 Related: [0011](0011-layers-models-and-agent-overrides.md) (layers, models, agent overrides).
 

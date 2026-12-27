@@ -1,0 +1,476 @@
+//! Drive queued runs to their end. A run belongs to the source of the event that started it (a
+//! demonstration invoice, an owner's note, a clock, a finished task, a webhook, a called workflow,
+//! an HTTP source): [`drain`] claims the queued runs of the sources it is given, several at once
+//! but one per workflow, and [`drive`] takes each from its stored position until it ends or waits.
+//! The engine drains at startup and after an admission; each worker that wakes runs drains those of
+//! its own source.
+//!
+//! Every step goes through the store under the run's claim. Its result, its declared outputs, its
+//! task and the run's next position commit together (a tool call is recorded before it is sent,
+//! and commits with its answer), so a resumed run reads what was committed and never runs a
+//! committed step again. An `if` step commits the branch it takes, which a resumed run follows
+//! without evaluating the condition again.
+//!
+//! A process that stops mid-run leaves its claim behind. Until the claim's lease expires, a later
+//! drain leaves that run alone; once expired, `Store::reclaim_expired` queues it again, unless a
+//! call that may have acted was left without its answer: then the run stops with an incident. A
+//! call harmless to repeat is sent again under the same effect name: a read changes nothing, and
+//! an extension keeps a write once under that name.
+
+mod agent;
+mod compute;
+mod course;
+mod ending;
+mod local;
+mod reading;
+mod step;
+#[cfg(test)]
+mod tests;
+mod tool;
+mod waits;
+
+use crate::engine::EngineError;
+use crate::ports::agents::PersonaAgents;
+use crate::ports::clock::Clock;
+use crate::ports::tools::PersonaTools;
+use crate::run::RunError;
+use crate::store::Store;
+use crate::store::claim::{ClaimedRun, Limits};
+use crate::store::runs::FinishOutcome;
+use bosco_core::definitions::blocks;
+use course::{Course, Script, Turn, loop_back, origin_of, read_script, stored_position};
+use ending::{Stop, conclude};
+use futures_util::stream::{FuturesUnordered, StreamExt};
+pub(super) use reading::{evaluate_value, value_to_json};
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use step::{Step, StepEnd, take_step};
+use tokio::sync::Notify;
+
+/// Who claims the runs, and for how long a claim holds without renewal. An agent turn, a decision
+/// and a tool call are given no longer than the claim still holds; an agent turn with tools,
+/// several turns or a declared result, a decision and a step of a loop's body renew it first when
+/// too little is left.
+const OWNER: &str = "engine-driver";
+
+pub(crate) const LEASE_MS: i64 = 60_000;
+
+const LOOP_BODY_ESTIMATE_MS: i64 = 30_000;
+
+pub(crate) const COORDINATOR: &str = "coordinator";
+
+/// Expired claims looked at per drain and source; these runs are a handful.
+const EXPIRED_BATCH: u32 = 64;
+
+/// The sources whose runs this driver claims: their events' payloads are built by the server,
+/// or carry none (the clock, the owner finishing a task, a webhook source's data-free wake).
+pub(crate) const SOURCES: [&str; 6] = [
+    crate::notes::SOURCE,
+    crate::store::calls::SOURCE,
+    crate::clock::SOURCE,
+    crate::cron::SOURCE,
+    crate::owner_done::SOURCE,
+    crate::webhook::SOURCE,
+];
+
+/// The sources an owner's note is followed by a drain of: never the clock's or the owner
+/// completions', whose runs their own workers drive.
+pub(crate) const EVENT_SOURCES: [&str; 1] = [crate::notes::SOURCE];
+
+/// The persona calls' source alone: their runs are driven by the host's event-run loop, never by
+/// the drain that follows a note.
+pub(crate) const CALL_SOURCES: [&str; 1] = [crate::store::calls::SOURCE];
+
+/// The clock worker's source alone.
+pub(crate) const CLOCK_SOURCES: [&str; 1] = [crate::clock::SOURCE];
+
+/// The recurring clock worker's source alone.
+pub(crate) const CRON_SOURCES: [&str; 1] = [crate::cron::SOURCE];
+
+/// The owner-completion worker's source alone.
+pub(crate) const OWNER_DONE_SOURCES: [&str; 1] = [crate::owner_done::SOURCE];
+
+/// The webhook worker's source alone.
+pub(crate) const WEBHOOK_SOURCES: [&str; 1] = [crate::webhook::SOURCE];
+
+/// Called with a run id after its last checkpoint and before `finish_run`. Returning `false`
+/// stops the drain there, leaving the run claimed, as a process that died at that point would
+/// (crash tests).
+pub(crate) type BeforeFinish = dyn Fn(&str) -> bool + Send + Sync;
+
+/// Called with a run id and the id of the step about to run. Returning `false` stops the drain
+/// there, leaving the run claimed at that step, as a process that died before it would (crash
+/// tests).
+pub(crate) type BeforeStep = dyn Fn(&str, &str) -> bool + Send + Sync;
+
+/// The runs a drain claims: those an event from one of its sources started, one at a time per
+/// workflow. Every other run stays queued for its own worker.
+struct SourceWork(Vec<String>);
+
+impl Limits for SourceWork {
+    fn parallel_limit(&self, _: &str) -> Option<u32> {
+        Some(1)
+    }
+    fn claims_source(&self, source: Option<&str>) -> bool {
+        source.is_some_and(|source| self.0.iter().any(|allowed| allowed == source))
+    }
+}
+
+fn store_error(reason: impl std::fmt::Display) -> EngineError {
+    EngineError::Store(reason.to_string())
+}
+
+fn run_error(error: RunError) -> EngineError {
+    store_error(format!("run: {error:?}"))
+}
+
+/// What the host gave the engine to run steps with: its MCP tools, its personas, its N1 worker
+/// and the signal waking the automatic-task loop after a task step commits.
+#[derive(Clone, Default)]
+pub(crate) struct HostPorts {
+    pub(crate) tools: Option<Arc<dyn PersonaTools>>,
+    pub(crate) agents: Option<Arc<dyn PersonaAgents>>,
+    pub(crate) models: Option<Arc<dyn crate::ports::models::Models>>,
+    pub(crate) transforms: Option<Arc<dyn crate::ports::transform::TransformRunner>>,
+    pub(crate) board_changed: Option<Arc<Notify>>,
+    /// Canned `ask` answers and `call` outputs of a test-case run; none in production.
+    pub(crate) canned: Option<Arc<CannedSteps>>,
+}
+
+/// What a test-case run answers in place of the owner and of a called workflow, by step id.
+/// An `ask` step gets the option chosen (`None`: a refusal); a `call` step the outputs its
+/// child produced. Neither reaches a question or a child run.
+#[derive(Debug, Default)]
+pub(crate) struct CannedSteps {
+    pub(crate) asks: BTreeMap<String, Option<String>>,
+    pub(crate) calls: BTreeMap<String, Value>,
+    /// A replay stops at a list that has items: it has no answer to give. An empty one goes on.
+    pub(crate) stops_at_lists: bool,
+}
+
+/// Requeue the expired claims of the runs `sources` started, expire the pending step questions past
+/// their deadline, then drive every queued one of them to its end; returns how many runs it
+/// finished. The hooks stop the drain at a chosen point (tests).
+pub(crate) async fn drain(
+    store: &Store,
+    clock: Arc<dyn Clock>,
+    ports: HostPorts,
+    sources: &'static [&'static str],
+    before_finish: Option<&BeforeFinish>,
+    before_step: Option<&BeforeStep>,
+) -> Result<u64, EngineError> {
+    let ids: Vec<String> = sources.iter().map(|source| (*source).to_owned()).collect();
+    drain_ids(store, clock, ports, ids, before_finish, before_step).await
+}
+
+/// Drive the queued runs of one installed source whose id is dynamic (an HTTP input source).
+pub(crate) async fn drain_source(
+    store: &Store,
+    clock: Arc<dyn Clock>,
+    ports: HostPorts,
+    source_id: String,
+    before_finish: Option<&BeforeFinish>,
+    before_step: Option<&BeforeStep>,
+) -> Result<u64, EngineError> {
+    drain_ids(
+        store,
+        clock,
+        ports,
+        vec![source_id],
+        before_finish,
+        before_step,
+    )
+    .await
+}
+
+async fn drain_ids(
+    store: &Store,
+    clock: Arc<dyn Clock>,
+    ports: HostPorts,
+    sources: Vec<String>,
+    before_finish: Option<&BeforeFinish>,
+    before_step: Option<&BeforeStep>,
+) -> Result<u64, EngineError> {
+    // An expired ask question counts as a refusal: mark it so and requeue its run, so a run that
+    // waited for an owner who never answered resumes on its own route, without the owner.
+    let now = crate::run::clock_ms(clock.as_ref()).map_err(run_error)?;
+    if let Err(error) = store.expire_step_questions(now).await {
+        tracing::error!(%error, "expiring overdue step questions failed; they are retried next drain");
+    }
+    let mut expired = Vec::new();
+    for source in &sources {
+        // Another source's expired claim belongs to its own recovery.
+        expired.extend(
+            store
+                .expired_runs(EXPIRED_BATCH, Some(source.clone()), clock.clone())
+                .await
+                .map_err(run_error)?,
+        );
+    }
+    for run_id in expired {
+        // One run that cannot be taken back must not keep every other run from being driven:
+        // it stays as it is, and the next drain tries it again.
+        if let Err(error) = store
+            .reclaim_expired(run_id.clone(), clock.clone(), COORDINATOR.into())
+            .await
+        {
+            tracing::error!(
+                run_id = %run_id,
+                error = ?error,
+                "requeuing an expired run failed; the drain goes on without it"
+            );
+        }
+    }
+    // Several runs at once, so one long step does not hold back every other workflow; `Limits`
+    // still gives each workflow one run at a time, in order.
+    let mut finished = 0;
+    let work = Arc::new(SourceWork(sources));
+    let mut going = FuturesUnordered::new();
+    // A hook stands for a process that dies at that point, in the middle of one run.
+    let at_once = if before_finish.is_some() || before_step.is_some() {
+        1
+    } else {
+        DRIVEN_AT_ONCE
+    };
+    let (mut stopped, mut failed) = (false, None);
+    loop {
+        while !stopped && going.len() < at_once {
+            match claim(store, &clock, &work).await {
+                Ok(Some(claimed)) => going.push(drive(
+                    store,
+                    claimed,
+                    clock.clone(),
+                    &ports,
+                    before_finish,
+                    before_step,
+                )),
+                Ok(None) => break,
+                Err(error) => {
+                    stopped = true;
+                    failed.get_or_insert(error);
+                }
+            }
+        }
+        if going.is_empty() {
+            break;
+        }
+        // What is admitted or woken while the others go on is taken up without waiting for them.
+        let driven = tokio::select! {
+            driven = going.next() => driven,
+            () = tokio::time::sleep(LOOK_AGAIN) => continue,
+        };
+        match driven {
+            Some(Ok(Driven::Finished)) => finished += 1,
+            Some(Ok(Driven::Lost | Driven::Waited)) | None => {}
+            Some(Ok(Driven::Stopped)) => stopped = true,
+            // The others go on; the drain answers with the first failure once they ended.
+            Some(Err(error)) => {
+                tracing::error!(%error, "driving a run failed; the drain goes on without it");
+                failed.get_or_insert(error);
+            }
+        }
+    }
+    failed.map_or(Ok(finished), Err)
+}
+
+/// Wakes what may go on and claims the next run of these sources.
+async fn claim(
+    store: &Store,
+    clock: &Arc<dyn Clock>,
+    work: &Arc<SourceWork>,
+) -> Result<Option<ClaimedRun>, EngineError> {
+    let now = || crate::run::clock_ms(clock.as_ref()).map_err(run_error);
+    store.wake_schedules(now()?, Some(&work.0)).await?;
+    store.wake_workflow_call_parents(now()?).await?;
+    store
+        .claim_next(OWNER.into(), LEASE_MS, clock.clone(), work.clone())
+        .await
+        .map_err(run_error)
+}
+
+/// How driving one run ended.
+enum Driven {
+    /// The run ended: the driver ended it, or a call of unknown outcome stopped it.
+    Finished,
+    /// The claim was superseded or expired under the driver: the run is another's now.
+    Lost,
+    /// The run released its worker: into `waiting` for an answer, an instant or a called
+    /// workflow, or back into the queue until its paused persona is resumed.
+    Waited,
+    /// A test hook or a replay stopped the driver, leaving the run claimed.
+    Stopped,
+}
+
+/// Run a claimed run's remaining steps from its stored position, then finish it. A step that
+/// cannot run ends its run as failed; the caller goes on with the next run.
+async fn drive(
+    store: &Store,
+    claimed: ClaimedRun,
+    clock: Arc<dyn Clock>,
+    ports: &HostPorts,
+    before_finish: Option<&BeforeFinish>,
+    before_step: Option<&BeforeStep>,
+) -> Result<Driven, EngineError> {
+    let token = claimed.token;
+    let expires_at = claimed.expires_at;
+    let Some(at) = stored_position(store, &token, &clock).await? else {
+        return Ok(Driven::Lost);
+    };
+    let Some(Script {
+        context,
+        definition,
+        reading,
+    }) = read_script(store, &token)?
+    else {
+        let failed = Stop::Finish(FinishOutcome::Failed);
+        return conclude(store, &token, &at, clock, failed, before_finish).await;
+    };
+    let steps = &definition["steps"];
+    let mut course = Course {
+        store,
+        token: &token,
+        clock: &clock,
+        ports,
+        before_step,
+        origin: origin_of(&token, &context, &definition),
+        definition: &definition,
+        steps,
+        loop_step: blocks::all(steps)
+            .into_iter()
+            .find(|step| step.get("loop").is_some()),
+        at,
+        reading,
+        expires_at,
+    };
+    let (at, stop) = loop {
+        if let Turn::Break(stopped) = course.turn().await? {
+            break stopped;
+        }
+    };
+    conclude(store, &token, &at, clock, stop, before_finish).await
+}
+
+impl Course<'_> {
+    /// One turn: may the run go on from where it stands, what does its step come to, and is
+    /// that committed.
+    async fn turn(&mut self) -> Result<Turn, EngineError> {
+        let at = self.at.clone();
+        if let Some(stop) = self.closed_before(&at)? {
+            return Ok(Turn::Break((at, stop)));
+        }
+        let Some(located) = blocks::locate(self.steps, &at.next_node) else {
+            return Ok(Turn::Break((at, Stop::Finish(FinishOutcome::Failed))));
+        };
+        let started = self.clock.monotonic_now();
+        if let Some(hook) = self.before_step
+            && !hook(self.token.run_id(), &at.next_node)
+        {
+            return Ok(Turn::Break((at, Stop::Left(Driven::Stopped))));
+        }
+        if let Some(stop) = self.enter_iteration(&at).await? {
+            return Ok(Turn::Break((at, stop)));
+        }
+        let step = Step {
+            store: self.store,
+            token: self.token,
+            clock: self.clock,
+            ports: self.ports,
+            origin: &self.origin,
+            reading: &self.reading,
+            at: &at,
+            value: located.step,
+            ask_on_telegram: self.definition["ask_on_telegram"] == true,
+            then: located.then,
+            started,
+        };
+        let expires_at = &mut self.expires_at;
+        match take_step(&step, self.steps, self.loop_step, expires_at).await? {
+            StepEnd::Stop(stop) => Ok(Turn::Break((at, stop))),
+            StepEnd::Recorded(result) => self.read_back(at, result).await,
+            StepEnd::Done {
+                done,
+                next,
+                iteration,
+            } => {
+                let after = loop_back(
+                    self.steps,
+                    self.loop_step,
+                    &at,
+                    &self.reading,
+                    next,
+                    iteration,
+                );
+                let Some((next, iteration)) = after else {
+                    return Ok(Turn::Break((at, Stop::Finish(FinishOutcome::Failed))));
+                };
+                self.commit(at, *done, next, iteration, started).await
+            }
+        }
+    }
+}
+
+/// How one private replay run ended under the production driver.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ReplayDriven {
+    /// The driver finished the run (its final state is read from the store).
+    Finished,
+    /// The driver stopped before the step the hook declined, leaving the run claimed.
+    Stopped,
+    /// The claim was lost under the driver.
+    Lost,
+    /// The run parked on a question (the replay hook blocks ask steps before this).
+    Waited,
+}
+
+/// Run one private replay run through the production driver with no host ports: the hook can
+/// stop before steps the replay will not execute, and no tool, persona, model or transform is
+/// ever called.
+pub(crate) async fn replay_drive(
+    store: &Store,
+    claimed: ClaimedRun,
+    clock: Arc<dyn Clock>,
+    before_step: &BeforeStep,
+) -> Result<ReplayDriven, EngineError> {
+    simulated_drive(
+        store,
+        claimed,
+        clock,
+        HostPorts {
+            canned: Some(Arc::new(CannedSteps {
+                stops_at_lists: true,
+                ..CannedSteps::default()
+            })),
+            ..HostPorts::default()
+        },
+        before_step,
+    )
+    .await
+}
+
+/// Run one private run through the production driver with the given ports: a test-case run
+/// passes canned ports, so every external step is answered from its fixture.
+pub(crate) async fn simulated_drive(
+    store: &Store,
+    claimed: ClaimedRun,
+    clock: Arc<dyn Clock>,
+    ports: HostPorts,
+    before_step: &BeforeStep,
+) -> Result<ReplayDriven, EngineError> {
+    match drive(store, claimed, clock, &ports, None, Some(before_step)).await? {
+        Driven::Finished => Ok(ReplayDriven::Finished),
+        Driven::Stopped => Ok(ReplayDriven::Stopped),
+        Driven::Lost => Ok(ReplayDriven::Lost),
+        Driven::Waited => Ok(ReplayDriven::Waited),
+    }
+}
+
+/// Time kept between a call's deadline and the claim's expiry, so the second commit lands
+/// while the claim still holds.
+const LEASE_MARGIN_MS: i64 = 5_000;
+
+/// The most runs one drain drives at once.
+const DRIVEN_AT_ONCE: usize = 4;
+
+/// How often a drain waiting on its runs looks for another to take.
+const LOOK_AGAIN: std::time::Duration = std::time::Duration::from_millis(250);

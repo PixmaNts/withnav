@@ -3,7 +3,7 @@
 Date: 2026-12-03
 
 Status: Accepted; in service. Specification:
-[02-data-and-storage.md](../architecture/assistant-tech/02-data-and-storage.md).
+[02-data-and-storage.md](../architecture/bosco-tech/02-data-and-storage.md).
 
 ## Context
 

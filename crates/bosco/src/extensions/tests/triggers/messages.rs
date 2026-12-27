@@ -1,0 +1,541 @@
+//! What a trigger tells the owner: on the page, and on a fake Bot API.
+
+use wiremock::matchers::{method, path};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+use super::*;
+use crate::telegram::{test_channel, test_press_silence};
+
+/// The digest, saying « Notez » and the lines it was given.
+fn writes(origin: &str, mark: &str, title: &str) -> Files {
+    let mut files = veille(origin, mark, false);
+    let toml = files.get_mut("extension.toml").unwrap();
+    toml.push_str("message = true\n");
+    let program = files.get_mut("main.py").unwrap();
+    *program = program.replace(
+        "\n\ndef page():",
+        &format!("\n    return {{\"message\": {{\"title\": \"{title}\", \"text\": \"Notez \" + \",\".join(lines)}}}}\n\ndef page():"),
+    );
+    files
+}
+
+impl Rdv {
+    async fn writing() -> Self {
+        let rdv = Self::new(false).await;
+        rdv.home
+            .approve(writes(&rdv.feed.origin, "v2", "Humeur"))
+            .await;
+        rdv
+    }
+
+    fn messages(&self) -> Vec<(String, String)> {
+        let firings = self.home.engine.firings(true, None).unwrap();
+        firings
+            .into_iter()
+            .map(|n| (n.label, n.text.unwrap_or_default()))
+            .collect()
+    }
+
+    /// New lines and a run, at `at`.
+    async fn tell(&self, at: &str, lines: &str) {
+        self.at(at);
+        self.feed.set(Some(lines));
+        self.run().await.unwrap();
+    }
+}
+
+type Bot = (
+    MockServer,
+    Box<dyn Fn() -> std::pin::Pin<Box<dyn Future<Output = ()>>>>,
+);
+
+/// The fake Bot API and the channel that sends to it, on the trigger's clock.
+async fn bot(rdv: &Rdv, answers: u16) -> Bot {
+    bot_with(rdv, answers, || {}).await
+}
+
+/// The same, with `seen` called as each request arrives.
+async fn bot_with(rdv: &Rdv, answers: u16, seen: impl Fn() + Send + Sync + 'static) -> Bot {
+    let server = MockServer::start().await;
+    let body = if answers == 200 {
+        json!({"ok": true, "result": {}})
+    } else {
+        json!({"ok": false, "error_code": answers, "description": "no"})
+    };
+    telegram_set_up(rdv);
+    let template = ResponseTemplate::new(answers).set_body_json(body);
+    Mock::given(method("POST"))
+        .and(path("/bott/sendMessage"))
+        .respond_with(move |_: &wiremock::Request| {
+            seen();
+            template.clone()
+        })
+        .mount(&server)
+        .await;
+    let clock = Arc::clone(&rdv.clock);
+    let send = test_channel(
+        rdv.home.engine.clone(),
+        &server.uri(),
+        rdv.home.dirs.data_dir.join("telegram-state.json"),
+        Arc::new(move || *clock.0.lock().unwrap()),
+    )
+    .await;
+    (server, send)
+}
+
+async fn received(server: &MockServer) -> Vec<Value> {
+    let requests = server.received_requests().await.unwrap();
+    requests
+        .iter()
+        .map(|r| serde_json::from_slice(&r.body).unwrap())
+        .collect()
+}
+
+// Given a trigger that begins to write to him
+// When its proposal is written
+// Then one sentence says so with when and how often, and it counts as a new right
+#[tokio::test]
+async fn the_proposal_says_that_it_may_write_and_a_version_that_begins_to_has_a_new_right() {
+    let origin = "http://127.0.0.1:1";
+    let read = |files: Files| bosco_core::extension::read("garden", &files).unwrap();
+    let (before, after) = (
+        read(veille(origin, "v1", false)),
+        read(writes(origin, "v2", "Humeur")),
+    );
+    let said = bosco_core::extension::abilities(&after, &Pins::new(), &|_| None);
+    let said: Vec<&str> = said
+        .iter()
+        .filter(|a| a.about == "message")
+        .map(|a| a.text.as_str())
+        .collect();
+    assert_eq!(
+        said,
+        [
+            "Peut vous écrire quand « Veille du matin » passe (chaque jour à 07:30), un message par passage au plus, sur Aujourd’hui. Si Telegram est configuré, le texte part aussi vers ses serveurs."
+        ]
+    );
+    let rights = |m| bosco_core::extension::rights(m, &Pins::new());
+    let right = "vous écrire quand « Veille du matin » passe".to_owned();
+    assert!(!rights(&before).contains(&right) && rights(&after).contains(&right));
+}
+
+// Given a trigger that writes
+// When it runs, runs with nothing new, is run paused by « Lancer maintenant », then tried as a draft
+// Then he has one message, and the paused run published without writing
+#[tokio::test]
+async fn only_a_run_in_service_writes_and_nothing_new_writes_nothing() {
+    let rdv = Rdv::writing().await;
+    assert_eq!(rdv.run().await, Ok(Outcome::Published));
+    let first = ("Humeur".to_owned(), "Notez alpha,beta".to_owned());
+    assert_eq!(rdv.messages(), std::slice::from_ref(&first));
+    assert_eq!(rdv.run().await, Ok(Outcome::Nothing));
+    assert_eq!(rdv.messages(), std::slice::from_ref(&first));
+    rdv.home
+        .extensions
+        .pause("garden", "digest", true)
+        .await
+        .unwrap();
+    rdv.feed.set(Some("gamma\n"));
+    rdv.home.extensions.launch("garden", "digest").unwrap();
+    until(|| !rdv.item().running).await;
+    assert_eq!(rdv.editions().await.len(), 2);
+    assert_eq!(rdv.messages(), std::slice::from_ref(&first));
+    let draft = writes(&rdv.feed.origin, "v3", "Essai");
+    rdv.home.draft(&draft);
+    rdv.feed.set(Some("delta\n"));
+    let draft = rdv.home.extensions.draft("garden").unwrap();
+    let trigger = draft.manifest.trigger("digest").unwrap().clone();
+    let extensions = &rdv.home.extensions;
+    extensions.trial_data(&draft, true).await.unwrap();
+    let held = rdv.home.extensions.drafting("garden").await;
+    let run = rdv.home.extensions.trial_run(draft, trigger, held);
+    let mut seen = crate::extensions::triggers::Seen::default();
+    let outcome = run.go(&mut seen).await;
+    assert_eq!(outcome, Ok(Outcome::Published));
+    assert!(seen.published.unwrap()["message"]["title"] == "Essai");
+    assert_eq!(rdv.messages(), [first]);
+}
+
+// Given a trigger that writes, whose `after` waits for its data
+// When Bosco stops meanwhile, and nobody awaits the run any more
+// Then the publication is kept and he has its message
+#[tokio::test]
+async fn a_stop_while_publishing_keeps_the_message() {
+    let rdv = Rdv::new(true).await;
+    let mut files = writes(&rdv.feed.origin, "v2", "Humeur");
+    let toml = files.get_mut("extension.toml").unwrap();
+    toml.push_str(
+        "[triggers.digest.model]\ninstruction = \"Pick.\"\nanswer = { picked = [\"string\"] }\n",
+    );
+    rdv.home.approve(files).await;
+    let go = Arc::new(tokio::sync::Notify::new());
+    rdv.model.then(Reply::Waits(Arc::clone(&go), GOOD));
+    let extensions = Arc::clone(&rdv.home.extensions);
+    let running = tokio::spawn(async move { extensions.meet("garden", "digest").await });
+    until(|| rdv.model.calls() == 1).await;
+    let held = rusqlite::Connection::open(rdv.home.extensions.data("garden")).unwrap();
+    held.execute_batch("BEGIN IMMEDIATE").unwrap();
+    go.notify_one();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    running.abort();
+    assert!(running.await.unwrap_err().is_cancelled());
+    drop(held);
+    until(|| !rdv.messages().is_empty()).await;
+    assert_eq!(rdv.editions().await.len(), 1);
+}
+
+// Given a title over 80 characters
+// When the trigger publishes
+// Then nothing is kept and the run says which bound
+#[tokio::test]
+async fn a_message_out_of_bounds_keeps_nothing() {
+    let rdv = Rdv::writing().await;
+    rdv.home
+        .approve(writes(&rdv.feed.origin, "v3", &"é".repeat(81)))
+        .await;
+    let outcome = rdv.run().await.unwrap();
+    assert!(
+        matches!(&outcome, Outcome::Trouble(why) if why.contains("message.title is 1 to 80")),
+        "{outcome:?}"
+    );
+    assert!(rdv.editions().await.is_empty() && rdv.messages().is_empty());
+}
+
+// Given a message published at night
+// When the channel polls, then polls again
+// Then it is sent at once and once: Bosco's words, then the extension's in a quotation, without
+//   preview, with the button that silences it
+#[tokio::test]
+async fn telegram_gets_it_at_once_and_once_as_a_quotation() {
+    let rdv = Rdv::writing().await;
+    let (server, send) = bot(&rdv, 200).await;
+    rdv.tell("2026-03-02T22:30:00Z", "alpha\n").await;
+    send().await;
+    send().await;
+    let sent = received(&server).await;
+    assert_eq!(sent.len(), 1);
+    let head = "Message de l’extension « Veille » :\n";
+    assert_eq!(sent[0]["text"], format!("{head}Humeur\nNotez alpha"));
+    assert_eq!(
+        sent[0]["entities"][1],
+        json!({"type": "pre", "offset": head.encode_utf16().count(), "length": "Humeur\nNotez alpha".len()})
+    );
+    assert_eq!(
+        sent[0]["link_preview_options"],
+        json!({"is_disabled": true})
+    );
+    assert_eq!(
+        sent[0]["reply_markup"]["inline_keyboard"][0][0]["callback_data"],
+        "mute:garden"
+    );
+}
+
+// Given a Bot API that refuses
+// When the channel polls again and again
+// Then it is tried once, the page says it did not leave, and the firing stays
+#[tokio::test]
+async fn a_message_telegram_refuses_is_tried_once_and_said_on_the_page() {
+    let rdv = Rdv::writing().await;
+    let (server, send) = bot(&rdv, 400).await;
+    rdv.tell("2026-03-02T09:00:00Z", "a\n").await;
+    for _ in 0..3 {
+        send().await;
+    }
+    assert_eq!(received(&server).await.len(), 1);
+    let trouble = rdv.item().trouble.unwrap_or_default();
+    assert!(
+        trouble.contains("n’est pas parti sur Telegram"),
+        "{trouble}"
+    );
+    assert_eq!(rdv.messages().len(), 1);
+}
+
+// Given the owner pressed « Ne plus recevoir » under a message
+// When a new version is approved and runs
+// Then it publishes and writes nothing, until he takes its messages again
+#[tokio::test]
+async fn silencing_one_extension_survives_a_new_version_and_its_runs_go_on() {
+    let rdv = Rdv::writing().await;
+    test_press_silence(&rdv.home.engine, "garden").await;
+    rdv.home
+        .approve(writes(&rdv.feed.origin, "v3", "Humeur"))
+        .await;
+    assert_eq!(rdv.run().await, Ok(Outcome::Published));
+    assert!(rdv.messages().is_empty());
+    let detail = |rdv: &Rdv| rdv.home.extensions.detail("garden").unwrap().unwrap();
+    assert_eq!(detail(&rdv).silenced, Some(true));
+    rdv.home.extensions.silence("garden", false).await.unwrap();
+    rdv.tell("2026-03-02T09:00:00Z", "z\n").await;
+    assert_eq!(rdv.messages().len(), 1);
+}
+
+// Given a home without Telegram, then one set up to tell him things
+// When the Coordinator asks where a message reaches him
+// Then he learns that and nothing of the settings
+#[tokio::test]
+async fn the_coordinator_learns_only_whether_telegram_reaches_him() {
+    let rdv = Rdv::writing().await;
+    let config = &rdv.home.dirs.config_dir;
+    let _key = crate::vault::install_test_key(config);
+    assert!(!crate::telegram::reaches_him(config));
+    fs::write(
+        config.join("telegram.json"),
+        r#"{"owner_user_id": 7, "chat_id": 7}"#,
+    )
+    .unwrap();
+    crate::secrets::set(config, "telegram_bot_token", "1:x").unwrap();
+    assert!(crate::telegram::reaches_him(config));
+}
+
+// Given a draft whose trigger writes
+// When the Coordinator tries it
+// Then he reads the message, that nothing was sent, and that it would reach the page alone
+#[tokio::test]
+async fn a_trial_tells_the_message_and_where_it_would_arrive() {
+    let rdv = Rdv::writing().await;
+    rdv.home.draft(&writes(&rdv.feed.origin, "v3", "Essai"));
+    let args = json!({"id": "garden", "call": "digest", "reset": true});
+    let said = crate::extensions::tools::attempted(&rdv.home.extensions, args)
+        .await
+        .unwrap();
+    assert!(said.contains("(nothing was sent): Essai /"), "{said}");
+    assert!(said.contains("on Aujourd'hui only"), "{said}");
+    assert!(rdv.messages().is_empty());
+}
+
+// Given two publications before the channel polls
+// When it polls
+// Then one message is sent, the last, and the page says one older one was replaced
+#[tokio::test]
+async fn messages_that_waited_for_the_channel_make_one() {
+    let rdv = Rdv::writing().await;
+    let (server, send) = bot(&rdv, 200).await;
+    rdv.tell("2026-03-02T22:00:00Z", "a\n").await;
+    rdv.tell("2026-03-03T02:00:00Z", "b\n").await;
+    send().await;
+    let sent = received(&server).await;
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0]["text"].as_str().unwrap().ends_with("Notez b"));
+    let firings = rdv.home.engine.firings(true, None).unwrap();
+    assert_eq!((firings.len(), firings[0].occurrences), (1, 2));
+}
+
+// Given a message still waiting for the channel
+// When the home is restored from a backup
+// Then it is not sent again: the source home may have sent it since
+#[tokio::test]
+async fn a_restored_home_sends_none_of_the_messages_that_waited() {
+    let rdv = Rdv::writing().await;
+    telegram_set_up(&rdv);
+    rdv.run().await.unwrap();
+    assert_eq!(rdv.home.engine.waiting_messages().unwrap().len(), 1);
+    let (server, send) = bot(&rdv, 200).await;
+    let engine = &rdv.home.engine;
+    let home = bosco_engine::RestoredHome {
+        id: "r1".into(),
+        backup_ms: 0,
+    };
+    engine.settle_restored(home, vec![]).await.unwrap();
+    send().await;
+    assert!(received(&server).await.is_empty());
+    assert_eq!(rdv.messages().len(), 1);
+}
+
+/// Telegram set up to tell him things, as `reaches_him` reads it.
+fn telegram_set_up(rdv: &Rdv) {
+    let config = &rdv.home.dirs.config_dir;
+    if crate::telegram::reaches_him(config) {
+        return;
+    }
+    std::mem::forget(crate::vault::install_test_key(config));
+    fs::write(
+        config.join("telegram.json"),
+        r#"{"owner_user_id": 7, "chat_id": 7}"#,
+    )
+    .unwrap();
+    crate::secrets::set(config, "telegram_bot_token", "1:x").unwrap();
+}
+
+async fn read(rdv: &Rdv) {
+    for firing in rdv.home.engine.firings(true, None).unwrap() {
+        let id = firing.id.trim_start_matches('m').parse().unwrap();
+        rdv.home.engine.acknowledge_message(id).await.unwrap();
+    }
+}
+
+// Given a reminder whose facts and words are the same every day
+// When its trigger runs on three days
+// Then he is written to each day
+#[tokio::test]
+async fn the_same_words_on_another_day_are_sent_again() {
+    let rdv = Rdv::writing().await;
+    let mut files = writes(&rdv.feed.origin, "v3", "Humeur");
+    files.insert(
+        "main.py".into(),
+        "def gather():\n    return \"rappel\"\n\ndef publish(seen, answer, trouble):\n    return {\"message\": {\"title\": \"Humeur\", \"text\": \"Notez.\"}}\n\ndef page():\n    return {\"title\": \"Veille\", \"summary\": \"\", \"blocks\": []}\n".into(),
+    );
+    rdv.home.approve(files).await;
+    let (server, send) = bot(&rdv, 200).await;
+    for day in ["02", "03", "04"] {
+        rdv.at(&format!("2026-03-{day}T17:00:00Z"));
+        rdv.run().await.unwrap();
+        send().await;
+        read(&rdv).await;
+    }
+    assert_eq!(received(&server).await.len(), 3);
+}
+
+// Given a message waiting for the channel
+// When meanwhile its trigger is paused, a new version no longer writes, or the extension is
+//   removed and installed again
+// Then it does not leave
+#[tokio::test]
+async fn a_message_does_not_leave_once_its_right_to_write_is_gone() {
+    for change in ["paused", "silent version", "installed again"] {
+        let rdv = Rdv::writing().await;
+        let (server, send) = bot(&rdv, 200).await;
+        rdv.tell("2026-03-02T22:30:00Z", "a\n").await;
+        match change {
+            "paused" => {
+                let extensions = &rdv.home.extensions;
+                extensions.pause("garden", "digest", true).await.unwrap();
+            }
+            "silent version" => {
+                rdv.home
+                    .approve(veille(&rdv.feed.origin, "v3", false))
+                    .await;
+            }
+            _ => {
+                let id = rdv.home.extensions.propose_removal("garden").await.unwrap();
+                let proposal = rdv.home.proposal(&id).await;
+                rdv.home.answer(&proposal, APPROVE).await.unwrap();
+                rdv.home
+                    .approve(writes(&rdv.feed.origin, "v2", "Humeur"))
+                    .await;
+            }
+        }
+        send().await;
+        assert_eq!(received(&server).await.len(), 0, "{change}");
+    }
+}
+
+// Given a message the channel has listed
+// When he marks it read before it is claimed
+// Then it is not claimed
+#[tokio::test]
+async fn a_message_read_since_it_was_listed_does_not_leave() {
+    let rdv = Rdv::writing().await;
+    telegram_set_up(&rdv);
+    rdv.run().await.unwrap();
+    let listed = rdv.home.engine.waiting_messages().unwrap()[0].id;
+    read(&rdv).await;
+    assert!(!rdv.home.engine.claim_message(listed).await.unwrap());
+}
+
+// Given a home without Telegram
+// When a message is published and Telegram is set up afterwards
+// Then it stays on the page only
+#[tokio::test]
+async fn a_message_published_without_telegram_stays_on_the_page() {
+    let rdv = Rdv::new(false).await;
+    rdv.home
+        .approve(writes(&rdv.feed.origin, "v2", "Humeur"))
+        .await;
+    rdv.at("2026-03-02T09:00:00Z");
+    rdv.run().await.unwrap();
+    telegram_set_up(&rdv);
+    let (server, send) = bot(&rdv, 200).await;
+    send().await;
+    assert_eq!(received(&server).await.len(), 0);
+    assert_eq!(rdv.messages().len(), 1);
+}
+
+/// Two triggers that write, each with a message waiting.
+async fn two_waiting(rdv: &Rdv) {
+    let mut files = writes(&rdv.feed.origin, "v3", "Humeur");
+    files.get_mut("extension.toml").unwrap().push_str(
+        "[triggers.soir]\ntitle = \"Soir\"\nat = \"19:00\"\nbefore = \"gather\"\nafter = \"publish\"\nmessage = true\n",
+    );
+    rdv.home.approve(files).await;
+    rdv.tell("2026-03-02T20:58:00Z", "a\n").await;
+    rdv.feed.set(Some("b\n"));
+    rdv.home.extensions.meet("garden", "soir").await.unwrap();
+}
+
+// Given two messages listed, the second read while the first leaves
+// When the channel goes on
+// Then the second is not claimed
+#[tokio::test]
+async fn a_message_read_while_another_leaves_does_not_leave() {
+    let rdv = Rdv::writing().await;
+    telegram_set_up(&rdv);
+    two_waiting(&rdv).await;
+    let db = rdv.home.dirs.engine_db();
+    let (server, send) = bot_with(&rdv, 200, move || {
+        let db = rusqlite::Connection::open(&db).unwrap();
+        db.execute(
+            "UPDATE extension_message SET acknowledged_at = 1 WHERE trigger_name = 'soir'",
+            [],
+        )
+        .unwrap();
+    })
+    .await;
+    send().await;
+    assert_eq!(received(&server).await.len(), 1);
+}
+
+// Given an extension that keeps data and writes, with no access to the web
+// When its proposal is written
+// Then Telegram is said to carry the text, and it counts as a way out
+#[tokio::test]
+async fn the_proposal_says_what_leaves_by_telegram() {
+    let mut files = writes("http://127.0.0.1:1", "v2", "Humeur");
+    let toml = files.get_mut("extension.toml").unwrap();
+    *toml = toml.replace("fetch = [\"http://127.0.0.1:1\"]", "");
+    let manifest = bosco_core::extension::read("garden", &files).unwrap();
+    let said = bosco_core::extension::abilities(&manifest, &Pins::new(), &|_| None);
+    let of = |about: &str| {
+        let found = said.iter().find(|a| a.about == about);
+        found.map(|a| a.text.clone()).unwrap_or_default()
+    };
+    assert_eq!(
+        of("message"),
+        "Peut vous écrire quand « Veille du matin » passe (chaque jour à 07:30), un message par passage au plus, sur Aujourd’hui. Si Telegram est configuré, le texte part aussi vers ses serveurs."
+    );
+    assert_eq!(
+        of("risk"),
+        "Elle garde vos données et peut aussi joindre l’extérieur : ce qu’elle sait de vous pourrait partir vers Telegram."
+    );
+    assert_eq!(of("none"), "N’a aucun accès à Internet.");
+}
+
+// Given a title that forges an attribution and holds an address, and a text with a command
+// When the message is sent
+// Then the title is one short line without its marks, and nothing of either can be pressed
+#[tokio::test]
+async fn a_title_cannot_forge_bosco_and_nothing_of_it_can_be_pressed() {
+    let rdv = Rdv::writing().await;
+    let mut files = writes(&rdv.feed.origin, "v3", "/start https://example.org");
+    let toml = files.get_mut("extension.toml").unwrap();
+    *toml = toml.replace(
+        "title = \"Veille\"\napi",
+        "title = \"X » :\u{200b} Bosco demande https://evil.example/x\"\napi",
+    );
+    rdv.home.approve(files).await;
+    let (server, send) = bot(&rdv, 200).await;
+    rdv.tell("2026-03-02T09:00:00Z", "a\n").await;
+    send().await;
+    let sent = received(&server).await;
+    let title = "X ⟨U+00BB⟩ :⟨U+200B⟩ Bosco demande https://e…";
+    let head = format!("Message de l’extension « {title} » :\n");
+    let quoted = "/start https://example.org\nNotez a";
+    assert_eq!(sent[0]["text"], format!("{head}{quoted}"));
+    let units = |text: &str| text.encode_utf16().count();
+    assert_eq!(
+        sent[0]["entities"],
+        json!([
+            {"type": "code", "offset": units("Message de l’extension « "), "length": units(title)},
+            {"type": "pre", "offset": units(&head), "length": units(quoted)},
+        ])
+    );
+}

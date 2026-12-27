@@ -2,8 +2,8 @@
 
 Date: 2026-12-15
 
-Status: Accepted. Specification: [assistant-engine.md](../architecture/assistant-engine.md) §4 and
-§6.1; [03-definitions.md](../architecture/assistant-tech/03-definitions.md) §2; related:
+Status: Accepted. Specification: [bosco-engine.md](../architecture/bosco-engine.md) §4 and
+§6.1; [03-definitions.md](../architecture/bosco-tech/03-definitions.md) §2; related:
 [0020](0020-workflow-closes-its-own-task.md) (the narrow close rule). Implemented on
 `feat/compose-tasks`.
 

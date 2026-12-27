@@ -24,10 +24,10 @@ flowchart LR
     tui["withnav-tui<br>ratatui client"]
     instinct["instinct-flow<br>flow engine alone"]
     assistant["assistant (bosco)<br>web routes, personas, telegram, vault"]
-    api["assistant-api<br>wire contracts"]
-    core["assistant-core<br>pure rules: kanban, N0, displays"]
-    engine["assistant-engine<br>SQLite store and its schema, runs, cards"]
-    n1["assistant-n1-worker<br>one bounded process per program"]
+    api["bosco-api<br>wire contracts"]
+    core["bosco-core<br>pure rules: kanban, N0, displays"]
+    engine["bosco-engine<br>SQLite store and its schema, runs, cards"]
+    n1["bosco-n1-worker<br>one bounded process per program"]
 
     withnav --> harness
     withnav --> sessionhttp
@@ -71,10 +71,10 @@ pinned by `crates/withnav-session-http/tests/boundaries.rs`.
 
 Two shapes worth knowing:
 
-- **Wire contracts sit at the bottom.** `withnav-client-api` and `assistant-api` depend on no crate
+- **Wire contracts sit at the bottom.** `withnav-client-api` and `bosco-api` depend on no crate
   of the workspace.
 - **Bosco reuses the harness, not the root.** `assistant` never depends on `withnav`; it adds its
-  own `assistant-engine`, `assistant-core`, `assistant-api` and `assistant-n1-worker`.
+  own `bosco-engine`, `bosco-core`, `bosco-api` and `bosco-n1-worker`.
 
 ## What each crate owns
 
@@ -89,10 +89,10 @@ Two shapes worth knowing:
 | `withnav-session-http` | the session operations over HTTP that every host of the harness serves the same way: request bodies, the server-assigned sender and a posted message's command (`request.rs`), create and resume validation (`create.rs`), the list body (`listing.rs`), the model catalogue body (`catalog.rs`), the permission answer mapping (`permission.rs`), and a subscription as SSE with `id:` = `seq`, `Last-Event-ID` resume, the `resync` frame and keep-alive (`sse.rs`). Plain functions returning `Result<Body, ServerError>`, no router: each host keeps its URLs, guards, session scope and error mapping. Its manifest is pinned by `tests/boundaries.rs`: no product crate, no feature `withnav` does not already enable. | `withnav-harness`, `withnav-client-api`, `axum`, `futures`; never `withnav` or an `assistant*` crate |
 | `assistant` | Bosco, the personal assistant: the `bosco` program. `serve` runs the engine and one session service per persona, and serves its web interface and its Telegram client. The header of each module says what it owns; `ARCHITECTURE.md` says where new code goes. | `withnav-harness`, `withnav-session-http`, `withnav-client-api`; never `withnav` |
 | `instinct-flow` | the flow engine alone: definitions, validation and evaluation; a flow proposes actions and never applies them | no crate of this workspace |
-| `assistant-api` | the wire contracts shared by Bosco's processes | no crate of this workspace |
-| `assistant-core` | Bosco's pure rules: definitions, N0 expressions, kanban, displays, extensions; no I/O | `assistant-api` |
-| `assistant-engine` | Bosco's runtime: its SQLite store, admission of events, workflow runs, the board, and the ports the host implements | `assistant-api`, `assistant-core` |
-| `assistant-n1-worker` | the process that runs one small program under limits (a workflow's transform, or one call of an extension), and the supervisor that starts and stops it | `assistant-api` |
+| `bosco-api` | the wire contracts shared by Bosco's processes | no crate of this workspace |
+| `bosco-core` | Bosco's pure rules: definitions, N0 expressions, kanban, displays, extensions; no I/O | `bosco-api` |
+| `bosco-engine` | Bosco's runtime: its SQLite store, admission of events, workflow runs, the board, and the ports the host implements | `bosco-api`, `bosco-core` |
+| `bosco-n1-worker` | the process that runs one small program under limits (a workflow's transform, or one call of an extension), and the supervisor that starts and stops it | `bosco-api` |
 | `withnav` (root) | the editor host (`navigator/`), the HTTP server (`server/`), the `nav` commands (`app/`) and `nav tui` (`src/app/tui.rs`), which connects to the owner and calls `withnav_tui::run`; `src/lib.rs` re-exports the harness modules so every `withnav::<module>` path still resolves | all of the above but `assistant` |
 
 The root re-exports the moved wire types at their old paths (`bus::event`, `provider`,

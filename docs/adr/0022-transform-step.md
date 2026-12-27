@@ -2,14 +2,14 @@
 
 Date: 2026-12-15
 
-Status: Accepted. Specification: [05-code-n0-n1.md](../architecture/assistant-tech/05-code-n0-n1.md)
+Status: Accepted. Specification: [05-code-n0-n1.md](../architecture/bosco-tech/05-code-n0-n1.md)
 §§2, 3. Related: [0021](0021-n1-worker-monty-supervised-process.md) (the worker and its
 supervisor, which this decision wires). Implemented on `feat/transform-card` across
-`assistant-core`, `assistant-engine`, `assistant` and `assistant-n1-worker`.
+`bosco-core`, `bosco-engine`, `assistant` and `bosco-n1-worker`.
 
 ## Context
 
-`crates/assistant-n1-worker` had proven, against a real child process, that one Monty program can
+`crates/bosco-n1-worker` had proven, against a real child process, that one Monty program can
 run under OS limits with the clock and unseeded entropy configured away, and that a loop, a crash
 or a flooded pipe is killed and reaped without reaching the caller. But it was a bench: no
 workflow step existed, no schema admitted one, and nothing in the engine or the host called the
@@ -26,7 +26,7 @@ without a fallback that would run arbitrary workflow text in-process.
   throughout; the validator bounds program bytes, argument count and names, result fields and the
   limit ceilings with the same constants the worker refuses.
 - **A host port, not a dependency.** The engine talks to a `TransformRunner` trait
-  (`crates/assistant-engine/src/ports/transform.rs`); `assistant-n1-worker` is a dependency of the
+  (`crates/bosco-engine/src/ports/transform.rs`); `bosco-n1-worker` is a dependency of the
   `assistant` host crate alone, which implements the port with `HostTransform` over the worker's
   `Supervisor`. Monty never runs in the engine's process, and there is no in-process interpreter
   for the no-worker case. The engine calls `run` from `tokio::task::spawn_blocking`, because the
@@ -73,7 +73,7 @@ without a fallback that would run arbitrary workflow text in-process.
   never partially.
 - The bench's exactness claims are inherited: boundary precision, the usable heap under a 64 MiB
   `RLIMIT_AS`, and float formatting stability across Monty versions are the worker's open limits.
-- `assistant-n1-worker` remains the worker and supervisor; it is no longer "a bench": the host
+- `bosco-n1-worker` remains the worker and supervisor; it is no longer "a bench": the host
   reaches it at run time through `TransformRunner`.
 
 ## Notes

@@ -11,7 +11,7 @@ Status: Accepted. Related: [0031](0031-named-secrets.md),
 [ADR 0031](0031-named-secrets.md) put the owner's named secrets in `config/secrets.json`, plain
 text protected only by its Unix mode. A copy of the home, a backup of it or any process running
 as its user could read every value; §6 of
-[the rights, guard and secrets specification](../architecture/assistant-tech/06-rights-guard-secrets.md)
+[the rights, guard and secrets specification](../architecture/bosco-tech/06-rights-guard-secrets.md)
 decided instead that secrets at rest are encrypted, that the host tells a missing key from a
 wrong one, and that a locked vault pauses only what needs a secret. The key is delivered by the
 service's own channel (a systemd encrypted credential on the deployment, a private key file

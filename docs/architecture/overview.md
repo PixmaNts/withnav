@@ -1,7 +1,7 @@
 # Overview: what runs and who talks to whom
 
-Sources: `src/app.rs`, `src/app/`, `src/server/`, `crates/assistant/src/` (`web/`, `telegram.rs`,
-`persona_mcp.rs`, `acp/`, `n1.rs`), `crates/assistant/Cargo.toml`.
+Sources: `src/app.rs`, `src/app/`, `src/server/`, `crates/bosco/src/` (`web/`, `telegram.rs`,
+`persona_mcp.rs`, `acp/`, `n1.rs`), `crates/bosco/Cargo.toml`.
 
 ```mermaid
 flowchart TB
@@ -18,9 +18,9 @@ flowchart TB
         srv["src/server/ — HTTP/SSE routes, pairing, embedded webui"]
     end
 
-    subgraph bosco["bosco serve — the personal assistant (crates/assistant)"]
+    subgraph bosco["bosco serve — the personal assistant (crates/bosco)"]
         bweb["web/ — /api/v1 routes, personas, conversations, admin, backup"]
-        beng["assistant-engine — SQLite store, events, runs, board, cards"]
+        beng["bosco-engine — SQLite store, events, runs, board, cards"]
         bn1["bosco-n1-worker — one bounded process per small program"]
         bweb --> beng
         bweb --> bn1
@@ -32,7 +32,7 @@ flowchart TB
         harness --> prov
     end
 
-    bpage["Bosco's page, in a browser<br>crates/assistant/web"]
+    bpage["Bosco's page, in a browser<br>crates/bosco/web"]
     models["Model providers"]
     mcps["MCP servers (stdio / Streamable HTTP)"]
     tg["Telegram bot API"]
@@ -70,4 +70,4 @@ Reading of the diagram:
   owner-only routes (`/v1/shutdown`, `/v1/pair`, `/v1/lsp`) — `src/server/pairing.rs`,
   `src/app/web.rs`.
 
-This page maps processes, not routes: see `src/server/routes.rs` and `crates/assistant/src/web/`.
+This page maps processes, not routes: see `src/server/routes.rs` and `crates/bosco/src/web/`.

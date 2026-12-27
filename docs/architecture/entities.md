@@ -76,7 +76,7 @@ Neither is rebuilt from the other.
 
 ## Bosco's engine (`engine.db`)
 
-One file, `crates/assistant-engine/src/store/schema.sql`, under one number (`PRAGMA user_version`):
+One file, `crates/bosco-engine/src/store/schema.sql`, under one number (`PRAGMA user_version`):
 a database of another number is refused. The main relations follow; `workflow`, `persona` and
 `extension` point at `definition_version`.
 
@@ -125,7 +125,7 @@ Also: `workflow_call` and `nested_call` (a run calling another), `seen_key`, `ke
 | `AgentState` | `withnav-harness/src/agent/actor.rs` | where the agent stands |
 | `Question` | `withnav-harness/src/agent/question.rs` | what a yielded agent waits for: a text or a choice, a secret, a permission |
 | `Verdict`, `Decision` | `withnav-harness/src/permission/decide.rs` | run, deny or ask, plus a trace |
-| `TaskState`, `Actor`, `may_transition` | `assistant-core/src/kanban.rs` | the board's pure transition table |
-| `RunState`, `run_transition` | `assistant-core/src/execution.rs` | a workflow run's states |
-| `EffectState`, `effect_transition` | `assistant-core/src/execution.rs` | an external call's states |
-| `CardState` | `assistant-engine/src/cards/mod.rs` | an authorization card's states |
+| `TaskState`, `Actor`, `may_transition` | `bosco-core/src/kanban.rs` | the board's pure transition table |
+| `RunState`, `run_transition` | `bosco-core/src/execution.rs` | a workflow run's states |
+| `EffectState`, `effect_transition` | `bosco-core/src/execution.rs` | an external call's states |
+| `CardState` | `bosco-engine/src/cards/mod.rs` | an authorization card's states |

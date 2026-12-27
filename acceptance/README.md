@@ -7,7 +7,7 @@ fakes of Telegram, the model provider, an identity provider and an MCP server on
 
 ```sh
 (cd acceptance && npm ci)     # once, for the browser checks
-python3 acceptance/run.py --assistant <path to bosco> [--no-skip] [journey ...]
+python3 acceptance/run.py --bosco <path to bosco> [--no-skip] [journey ...]
 ```
 
 `bosco-n1-worker` must be beside the binary. Python 3.10 or later, Linux, and `openssl` for the

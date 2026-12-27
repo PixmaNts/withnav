@@ -53,8 +53,8 @@ assert lib.assertMsg (lib.versionAtLeast pkgs.rustc.version rustVersion)
     };
     cargoLock.lockFile = ../Cargo.lock;
     cargoBuildFlags = [
-      "--package=assistant"
-      "--package=assistant-n1-worker"
+      "--package=bosco"
+      "--package=bosco-n1-worker"
     ];
     # Several tests need the network or a systemd session, which the Nix sandbox has not.
     doCheck = false;

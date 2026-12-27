@@ -2,9 +2,9 @@
 
 Date: 2026-12-16
 
-Status: Accepted. Specification: [assistant-engine.md](../architecture/assistant-engine.md) §4.2,
-§6.3; [01-execution-core.md](../architecture/assistant-tech/01-execution-core.md) §8;
-[03-definitions.md](../architecture/assistant-tech/03-definitions.md) §2. Related:
+Status: Accepted. Specification: [bosco-engine.md](../architecture/bosco-engine.md) §4.2,
+§6.3; [01-execution-core.md](../architecture/bosco-tech/01-execution-core.md) §8;
+[03-definitions.md](../architecture/bosco-tech/03-definitions.md) §2. Related:
 [0017](../adr/0017-assistant-generic-engine.md), [0023](../adr/0023-task-steps-composable.md),
 [0024](../adr/0024-workflow-modification.md).
 

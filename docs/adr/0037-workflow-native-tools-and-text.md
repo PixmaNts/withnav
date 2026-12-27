@@ -2,7 +2,7 @@
 
 Status: accepted (owner, 2026-12-20: native tools are granted to workflows case by case). Follows
 [0034](0034-workflows-as-persona-tools.md) and section 2 of the
-[definition specification](../architecture/assistant-tech/03-definitions.md).
+[definition specification](../architecture/bosco-tech/03-definitions.md).
 
 ## Context
 

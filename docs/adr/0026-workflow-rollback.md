@@ -3,7 +3,7 @@
 Date: 2026-12-16
 
 Status: Accepted. Builds on [0024](0024-workflow-modification.md). Specification:
-[03-definitions.md](../architecture/assistant-tech/03-definitions.md) §5 ("Rollback creates a new
+[03-definitions.md](../architecture/bosco-tech/03-definitions.md) §5 ("Rollback creates a new
 version whose content is the old one's").
 Implemented on `feat/workflow-rollback`.
 

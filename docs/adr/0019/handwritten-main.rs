@@ -1,4 +1,4 @@
-use assistant_core::n0::syntax::{parse, Limits};
+use bosco_core::n0::syntax::{parse, Limits};
 fn main() {
     let text = std::fs::read_to_string("/tmp/opencode/n0-parser-eval/conditions.txt").unwrap();
     let (mut ok, mut total) = (0, 0);

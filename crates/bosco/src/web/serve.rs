@@ -1,0 +1,264 @@
+//! `bosco serve`: the engine host and the personas' conversations on one listener, until
+//! SIGINT or SIGTERM.
+
+use std::net::SocketAddr;
+
+use bosco_engine::{Engine, EngineError};
+use tokio::task::JoinSet;
+
+use super::{Conversations, HostConfig, HostState, router};
+use crate::AssistantDirs;
+use crate::persona_host::PersonaHost;
+use crate::public_access::{self, PublicAccess};
+
+/// Open engine.db (creating it in a new home), start one session service per conversational
+/// persona, and serve the web app and API on `listen`. The read-only bearer token comes from the
+/// systemd credential `host-token` or, when it is absent, `BOSCO_TOKEN`. On a signal, the
+/// personas' sessions are closed first (each ends its event stream), then the listener drains.
+/// `home` is the explicit `--home` (or `BOSCO_HOME`) the host runs on: only such a host, under
+/// the systemd unit `install-service` wrote for it, may update itself. `flags` holds the public
+/// address and the trusted proxies given on the command line: each wins over `bosco.json`.
+pub async fn serve(
+    dirs: AssistantDirs,
+    home: Option<std::path::PathBuf>,
+    listen: SocketAddr,
+    flags: PublicAccess,
+) -> anyhow::Result<bool> {
+    let token = crate::credentials::credential_or_env(
+        crate::credentials::HOST_TOKEN_CREDENTIAL,
+        crate::service::BEARER_ENV,
+    )?
+    .ok_or_else(|| {
+        anyhow::anyhow!("the host-token credential or BOSCO_TOKEN must be set before serving")
+    })?;
+    crate::auth::validate_token(&token).map_err(anyhow::Error::msg)?;
+    dirs.check_apart_from_withnav()?;
+    dirs.create()?;
+    // Again once the directories exist: creating them follows whatever the missing part of a
+    // path had become in between.
+    dirs.check_apart_from_withnav()?;
+    let (saved, _) =
+        crate::settings::read_public_access(&dirs.config_dir).map_err(anyhow::Error::msg)?;
+    let access = saved.with(&flags).map_err(anyhow::Error::msg)?;
+    // A vault whose key file is unfit stops the start; a locked one is only reported.
+    let vault = crate::vault::status(&dirs.config_dir)?;
+    if vault.state.is_locked() {
+        eprintln!("secrets vault: {}", vault.state.as_str());
+    }
+    // Before the engine opens: its file is what tells a used home from a new one.
+    crate::persona_lifecycle::begin_new_home(&dirs).map_err(anyhow::Error::msg)?;
+    let engine = Engine::open(dirs.engine_db()).map_err(|error| match error {
+        EngineError::OtherVersion(why) => {
+            anyhow::anyhow!("{why}, with {}", dirs.a_new_bosco())
+        }
+        other => other.into(),
+    })?;
+    // bosco.json is what the owner chose; engine.db follows it before anything reads a day.
+    let (zone, _) =
+        crate::settings::read_time_zone(&dirs.config_dir).map_err(anyhow::Error::msg)?;
+    engine.set_owner_zone(zone).await?;
+    // Before anything that acts: a home just restored does nothing its source may have done since.
+    crate::restored::settle(&dirs, &engine).await?;
+    // engine.db is this process's alone, and a delegation lives only inside the tool call of
+    // the host that ran it: one still running now was cut off when a previous server stopped.
+    // It is failed with that reason, never run again. Before the personas start, so no
+    // delegation of this server is running yet.
+    match engine.fail_interrupted_delegations().await {
+        Ok(0) => {}
+        Ok(failed) => eprintln!("failed {failed} delegations a previous server left running"),
+        Err(error) => {
+            tracing::error!(%error, "failing interrupted delegations at start failed; serving anyway");
+        }
+    }
+    // engine.db holds the model catalogue and the assignments: the files the sessions read are
+    // written again from it, which completes a save cut off before them.
+    // A file that cannot be written does not stop the start: the screen says it is out of date.
+    let files = crate::admin::HostAdmin::new(
+        dirs.config_dir.clone(),
+        dirs.models_path(),
+        dirs.personas_dir.clone(),
+        crate::personas::Roster::builtin(),
+        Default::default(),
+    );
+    if let Err(error) = engine.write_admin_files(&files) {
+        tracing::error!(%error, "writing the model files from the database failed");
+    }
+    // The personas the owner deleted since the last start: their databases are open in no service
+    // now, so what they hold is erased before any other persona is served.
+    for line in crate::persona_lifecycle::finish_deletions(&dirs, &engine).await {
+        eprintln!("personas: {line}");
+    }
+    // Each persona with its own conversation database, composition and granted MCP servers, and
+    // the model `config.json` assigns to it unless a conversation picks one.
+    let personas = PersonaHost::start(&dirs, None, &engine)?;
+    // Administration: the host materialises the owner's catalogue and assignments into the two
+    // files the personas' sessions already read, keeps their keys in the home's private store, and
+    // reports the personas' own model choices.
+    engine.set_admin_environment(personas.admin_environment());
+    // The bot token comes from the environment and is never printed. A channel that names a secret refuses only its own start (for example a locked vault);
+    // the host keeps serving so the owner can diagnose it from the screen and health.
+    let outer = crate::telegram::outer_token();
+    let api = std::env::var_os(crate::telegram::API_ENV);
+    let telegram_runtime =
+        std::sync::Arc::new(crate::telegram::TelegramRuntime::new(outer, api, false));
+    let conversations = Conversations::from_host(&personas);
+    let listener = tokio::net::TcpListener::bind(listen).await?;
+    // The bound address, so `--listen 127.0.0.1:0` derives the origin of the real port.
+    let config = HostConfig {
+        listen: listener.local_addr()?,
+        public_origin: access.public_origin.clone(),
+    };
+    let updates = std::sync::Arc::new(crate::update::check::Updater::for_host(
+        home.as_deref(),
+        &dirs.data_dir,
+        config.listen,
+    ));
+    // Held as long as this host lets everybody in, for `health` in another process.
+    let _open_mark = if dirs.authentication_off {
+        // Two copies on purpose: the block cannot be missed on a terminal, and `BOSCO_LOG`
+        // cannot silence it; the log's own line has a level and a date.
+        eprintln!(
+            "{}",
+            super::no_authentication::warning(Some(&config), &dirs.config_dir)
+        );
+        tracing::warn!(
+            "authentication is off: whoever can reach {} controls Bosco, its tools, its \
+             files and its secrets",
+            super::no_authentication::address(&config)
+        );
+        // Without it, `health` could say that an open host asks for something.
+        Some(crate::health::mark_authentication_off(&dirs.data_dir)?)
+    } else {
+        None
+    };
+    let restarter = crate::restart::Restarter::of_this_process();
+    let restart = restarter.clone();
+    let mut state = HostState::new(engine.clone(), dirs.browser_db(), token, &config)
+        .map_err(anyhow::Error::msg)?
+        .with_conversations(conversations)
+        .with_assistant_dirs(&dirs)
+        .with_telegram(telegram_runtime.clone())
+        .with_restarter(restarter.clone())
+        .with_updates(updates.clone())
+        .with_trusted_proxies(access.trusted_proxies.clone(), flags.clone());
+    if dirs.authentication_off {
+        state = state
+            .without_authentication(&config)
+            .map_err(anyhow::Error::msg)?;
+    }
+    // A failed startup must not consume an update or start a billable persona turn: nothing
+    // runs before this point.
+    //
+    // What acts is stopped before the personas close, their tools going with them. No
+    // scheduler: it starts once the listener is bound, so the web app is served while the runs
+    // a previous server left are run; a tool step waits there, within its own time, for its
+    // persona's MCP server to be ready.
+    let mut acting = engine.run_workers();
+    // The installed HTTP input sources: due occurrences claimed and fetched in their own tasks,
+    // bounded so one slow fetch never blocks the others.
+    acting.spawn(crate::source_schedule::run_source_schedule(engine.clone()));
+    // The automatic-task loop: starts the eligible tasks assigned to personas whose switch is on
+    // under the host's bounds, after failing any task lock that expired past its margin.
+    acting.spawn(state.clone().run_auto_tasks());
+    // The rest goes on until the listener has drained.
+    let mut lingering = JoinSet::new();
+    lingering.spawn(engine.clone().run_reminders());
+    // A broken extension is suspended there, after the start: it never holds Bosco up.
+    let extensions = std::sync::Arc::clone(&personas.core().extensions);
+    lingering.spawn(async move {
+        std::sync::Arc::clone(&extensions).start().await;
+        extensions.watch_inbox().await;
+    });
+    lingering.spawn(personas.run_scheduled_tasks(engine.clone()));
+    // The nightly backup, written off the runtime when one is due.
+    if let Some(backups) = state.automatic_backups() {
+        lingering.spawn(backups.run());
+    }
+    // Once a day, only when this host may update itself; a failed check is logged, never fatal.
+    lingering.spawn(updates.run_daily());
+    // The owner's Telegram places, only when config/telegram.json opts in; the bot token is
+    // never printed. Polled only once the listener is bound, so a host that fails to start never
+    // reads or answers a Telegram message.
+    lingering.spawn(telegram_runtime.supervise(&personas, engine.clone()));
+    let shutdown_state = state.clone();
+    let url = config
+        .public_origin
+        .clone()
+        .unwrap_or_else(|| format!("http://{}", config.listen));
+    eprintln!("Bosco listening on http://{}", config.listen);
+    print_public_access(&access, &flags);
+    if dirs.authentication_off {
+        eprintln!("open {url}");
+    } else {
+        eprintln!("pair a browser: bosco pair --url {url}");
+    }
+    axum::serve(
+        listener,
+        router(state).into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(async move {
+        tokio::select! {
+            () = shutdown() => {}
+            () = restart.requested() => eprintln!("restarting, as asked from the page"),
+        }
+        // A run cut off here is taken up at the next start, and a call recorded as sent is not
+        // sent again.
+        drop(acting);
+        shutdown_state.stop_auto_tasks().await;
+        personas.stop_agent_works().await;
+        // An open event stream ends only with its session: closing them first lets the
+        // listener drain instead of waiting on the browsers.
+        personas.close().await;
+    })
+    .await?;
+    drop(lingering);
+    Ok(restarter.was_requested())
+}
+
+/// The public address and the trusted proxies in use, and where each comes from; nothing for a
+/// host reached at its own address.
+fn print_public_access(access: &PublicAccess, flags: &PublicAccess) {
+    let from = |given: bool, option: &'static str| {
+        if given { option } else { "config/bosco.json" }
+    };
+    if let Some(origin) = &access.public_origin {
+        let source = from(flags.public_origin.is_some(), "--public-origin");
+        eprintln!("public address: {origin} ({source})");
+        if access.trusted_proxies.is_empty() {
+            eprintln!(
+                "warning: a public address is set without a trusted proxy: all browsers count as \
+                 one client, the proxy; give its address with --trusted-proxy or \
+                 public_access.trusted_proxies in config/bosco.json"
+            );
+        }
+    }
+    if !access.trusted_proxies.is_empty() {
+        let source = from(!flags.trusted_proxies.is_empty(), "--trusted-proxy");
+        eprintln!(
+            "trusted proxies: {} ({source})",
+            public_access::listed(&access.trusted_proxies)
+        );
+    }
+}
+
+async fn shutdown() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        match signal(SignalKind::terminate()) {
+            Ok(mut term) => {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {}
+                    _ = term.recv() => {}
+                }
+            }
+            Err(_) => {
+                let _ = tokio::signal::ctrl_c().await;
+            }
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
+}

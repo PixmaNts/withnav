@@ -68,8 +68,8 @@ Bosco, the personal assistant, is a second product on the same engine.
 
 | Document | Question it answers | For | State |
 | --- | --- | --- | --- |
-| [`crates/assistant/README.md`](../crates/assistant/README.md) | How do I run, configure, back up and update it? | user, contributor | current |
-| [`crates/assistant/API.md`](../crates/assistant/API.md) | What are its HTTP routes? | contributor | current |
-| [`architecture/assistant-engine.md`](architecture/assistant-engine.md) | What must the product do? | contributor, maintainer | specification |
-| [`architecture/assistant-tech/`](architecture/assistant-tech/README.md) | How must each part be built? | contributor, maintainer | specification |
-| [`crates/assistant-n1-worker/README.md`](../crates/assistant-n1-worker/README.md) | How does the process that runs small transform programs work? | contributor | current |
+| [`crates/bosco/README.md`](../crates/bosco/README.md) | How do I run, configure, back up and update it? | user, contributor | current |
+| [`crates/bosco/API.md`](../crates/bosco/API.md) | What are its HTTP routes? | contributor | current |
+| [`architecture/bosco-engine.md`](architecture/bosco-engine.md) | What must the product do? | contributor, maintainer | specification |
+| [`architecture/bosco-tech/`](architecture/bosco-tech/README.md) | How must each part be built? | contributor, maintainer | specification |
+| [`crates/bosco-n1-worker/README.md`](../crates/bosco-n1-worker/README.md) | How does the process that runs small transform programs work? | contributor | current |

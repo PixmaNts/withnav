@@ -16,7 +16,7 @@ Three levels. Each one runs what the previous one cannot see.
 | --- | --- |
 | Rust code | `cargo build --workspace --bins`, `cargo test --workspace --features test-support` (or `cargo nextest run --workspace --features test-support`, faster, then `cargo test --workspace --features test-support --doc`), `cargo clippy --workspace --all-targets --features test-support -- -D warnings`, `cargo fmt --check` |
 | nav's web client, `webui/` | `npm run typecheck`, `npm test`, then `npm run build` and commit `dist/` |
-| Bosco's page, `crates/assistant/web/` | the same, and commit `dist-single/`. It uses parts of `webui/src`: run both when you change those |
+| Bosco's page, `crates/bosco/web/` | the same, and commit `dist-single/`. It uses parts of `webui/src`: run both when you change those |
 | the VS Code extension | `npm run compile`, `npm test` in `vscode-withnav/` |
 | Bosco's behaviour as a user sees it | the [acceptance journeys](../acceptance/README.md) `first_run`, `sign_in` and `backup_restore`, a little over two minutes. GitHub runs the journeys only when a pull request changes `acceptance/` or the packaging |
 

@@ -203,7 +203,7 @@ MCP status). `src/chat.ts` is the one credential-free entry other products build
 `src/chat.test.ts` fails if a module it reaches is the bearer client, its storage, or names
 `sessionStorage` or a bearer. The composer hides and refuses what a client's server does not offer
 (`ComposerCapabilities`: images, agents, themes, Delegate, server commands). Bosco's
-Conversation tab (`crates/assistant/web/src/engine/conversation.tsx`) imports it as
+Conversation tab (`crates/bosco/web/src/engine/conversation.tsx`) imports it as
 `@withnav/chat` with one React and one React Query (Vite `dedupe`, TypeScript `paths`), over its
 cookie client (`conversation-client.ts`: one client per persona over `/api/v1/personas/{persona}/`,
 its query keys scoped by persona, CSRF header on mutations, problem `code` as the error reason, 401
@@ -501,7 +501,7 @@ each dispatched tool result (output and metadata), the model's response and stre
 request history, and `push_user`; `Service::send` redacts Captain text before `message.received`.
 A root's `session`-long secrets end with `close_session`. MCP servers are service-wide and get none.
 A host that keeps secrets itself answers with `Service::settle_secret_kept` instead: Bosco
-(`crates/assistant/src/secret_requests.rs`) stores the value in its vault under the asked name in
+(`crates/bosco/src/secret_requests.rs`) stores the value in its vault under the asked name in
 lower case, gives the tool its own words, and takes the answer on the conversation's `questions`
 route only; Telegram says the request waits there.
 
@@ -902,18 +902,18 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   `crates/withnav-session-http`, as a function over `&Service` returning `Result<Body,
   ServerError>`. The handler that resolves the session, applies the host's guard and maps the error
   stays in the host: `src/server/routes.rs` (nav's frozen `{"error"}` bodies) or
-  `crates/assistant/src/web/conversations.rs` (problems, the persona's own workspace only). nav's bytes
+  `crates/bosco/src/web/conversations.rs` (problems, the persona's own workspace only). nav's bytes
   are pinned by `tests/server_session_pins.rs` and the `error_response` test in
   `src/server/routes.rs`.
 
-- A route of Bosco's page reads its request with `crates/assistant/src/web/request.rs` (path,
+- A route of Bosco's page reads its request with `crates/bosco/src/web/request.rs` (path,
   `If-Match`, and a JSON body through `object` or `empty_body`), stops short of its work with `?`
   or `Err` (`Refusal`), and takes the answers several routes share from `web/problem.rs`.
 
 - Chat UI shared by nav web and Bosco's page goes in `webui/src`, exported from
   `webui/src/chat.ts`, and talks to the server only through the `SessionClient` it is given; a
   product-only action (nav's bypass, secrets, commands) stays in that product's wrapper
-  (`session/useChat.ts` for nav). Never copy webui code into `crates/assistant/web`.
+  (`session/useChat.ts` for nav). Never copy webui code into `crates/bosco/web`.
 
 - The personas are the roster's (`Roster::personas`): the four built-in ones (`Persona` variants,
   their files written from `assets/personas` when absent) and every other `<id>.md` the owner
@@ -922,13 +922,13 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   with `Persona::is_coordinator`. An added persona is served as soon as its file is written.
 
 - What an update brings to a built-in persona (new tools, a new role) is
-  `crates/assistant/src/persona_update.rs`; `<config>/persona-defaults.json` keeps the shipped tools
+  `crates/bosco/src/persona_update.rs`; `<config>/persona-defaults.json` keeps the shipped tools
   already seen and the digest of the shipped role his file holds.
 - A served persona is `persona_host.rs` (start, add, moved folder, put in service, retire, close);
   what a session gets as it opens is `session_tools.rs`, and a call or a turn outside any
   conversation `off_conversation.rs`.
 - A conversational persona's definition is its `.md` file, read by `personas.rs`
-  (`Roster`, native tool groups); the owner's web editor (`crates/assistant/src/persona_editor.rs`,
+  (`Roster`, native tool groups); the owner's web editor (`crates/bosco/src/persona_editor.rs`,
   routes in `web/persona_definition.rs`) writes that file and installs the result through
   `PersonaHost`'s shared state: `LiveRoster` for the gates and
   `withnav_harness::session::Service::replace_composition` for its sessions. Nothing the owner
@@ -947,22 +947,22 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
 
 - Who may read a persona's conversations is `HostComposition::only_model` (nav leaves it `None`).
   A new harness feature that sends conversation text to a model must honour it, and the persona's
-  page must list it (`crates/assistant/src/persona_readers.rs`). Every model request of a persona
+  page must list it (`crates/bosco/src/persona_readers.rs`). Every model request of a persona
   passes the gate of its client cache (`withnav_provider`'s `ClientCache::gated`), so build no
   other cache for one. Text handed to another persona is refused by `Engine::refused_handover`, a
-  workflow step by `other_reader` (`assistant-engine`'s `store/definitions`), for the run's persona
+  workflow step by `other_reader` (`bosco-engine`'s `store/definitions`), for the run's persona
   and for every persona that called it.
-- Bosco's engine state lives in `assistant-engine` (sole writer of `engine.db`);
-  `crates/assistant` composes the web host, pairing and the harness host. See the
-  [Bosco README](crates/assistant/README.md). SQL stays in `assistant-engine`'s `store/`: a
+- Bosco's engine state lives in `bosco-engine` (sole writer of `engine.db`);
+  `crates/bosco` composes the web host, pairing and the harness host. See the
+  [Bosco README](crates/bosco/README.md). SQL stays in `bosco-engine`'s `store/`: a
   new web read is a store projection (`store/views.rs` for tasks and cards,
   `store/workflow_views.rs` for workflows and runs) behind an `Engine` method returning an
-  `assistant-api` body, in the file of its domain under `engine/` (`engine.rs` keeps the struct,
-  the opening, the ports and the clock), then one row in the host's route table (`crates/assistant/src/web/mod.rs`).
+  `bosco-api` body, in the file of its domain under `engine/` (`engine.rs` keeps the struct,
+  the opening, the ports and the clock), then one row in the host's route table (`crates/bosco/src/web/mod.rs`).
   A write is a public `Engine` method too (`Engine::create_task_after`, `Engine::finish_task_as_owner`
   in `engine/tasks.rs`; `Engine::propose_in`, `Engine::accept_definition` in
   `engine/definitions.rs`, over `store/definitions/`), whose caller names the authenticated actor; a model reaches one only
-  through a tool of `crates/assistant/src/engine_tools.rs`, granted by exact name to its persona
+  through a tool of `crates/bosco/src/engine_tools.rs`, granted by exact name to its persona
   (the task board's two tools to any persona, the others to the Coordinator alone; each persona
   service's `EngineHooks` records that persona as the creator).
   A workflow or a source is installed only by the owner accepting its proposal, which the engine
@@ -974,7 +974,7 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   executed by `workers/drive/`: `mod.rs` claims and holds the course of one run, `step.rs` picks
   the step's kind, `ending.rs` is where the driver ends a run (the store itself stops one whose
   tool call has an unknown outcome) and `workers/failure.rs` names the ways a step fails. A new step executor is one function there, picked by `take_step` (`local_step` when it
-  stays in the home), its static checks in `assistant-core`'s validator, and its admission in
+  stays in the home), its static checks in `bosco-core`'s validator, and its admission in
   `store/definitions/`'s supported steps.
   A run cut short is read in this order: `store/claim/` (a run is taken under a lease, and
   `reclaim_expired` takes it back), `store/effects.rs` (a tool call noted before it leaves, settled
@@ -1006,11 +1006,11 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   `telegram/admin.rs` (Telegram set-up). Each write carries the revision of what the page read, is
   atomic, keeps the fields the page does not show and leaves alone a file the start would refuse.
   A secret goes to the vault and never comes back in an answer. The route is an Owner row of
-  `web/mod.rs`; the screen goes in `crates/assistant/web/src/engine/admin/`.
+  `web/mod.rs`; the screen goes in `crates/bosco/web/src/engine/admin/`.
 
 - The owner's time zone is one setting (`timezone`, `Engine::owner_zone`): anything that decides
   what a day is, or shows a time, uses it, on the page through `engine/owner-zone.ts`. A schedule
-  keeps the zone written in its definition. Zone arithmetic is `assistant-core`'s `time/zone.rs`.
+  keeps the zone written in its definition. Zone arithmetic is `bosco-core`'s `time/zone.rs`.
 
 - Creating, pausing, renaming and deleting a persona: `persona_lifecycle.rs` over the engine's
   `engine/persona.rs`; its `erase` is the only code that removes a persona's files. A pause
@@ -1030,9 +1030,9 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   `store/restored.rs` before any worker starts: anything new that acts by itself must be stopped
   there too, or a restore repeats what the source home already did.
 
-- Extensions: the format is `assistant-core::extension` (manifest, inputs, rights in words, schema steps)
+- Extensions: the format is `bosco-core::extension` (manifest, inputs, rights in words, schema steps)
   and only grows; versions, proposals and approvals are the engine's (`store/extensions.rs`,
-  `engine/extensions.rs`), their data and calls the host's (`crates/assistant/src/extensions/`: `data.rs`
+  `engine/extensions.rs`), their data and calls the host's (`crates/bosco/src/extensions/`: `data.rs`
   one SQLite file, `files.rs` its copies, `call.rs` one call, `real.rs` what a call or a trial may reach and
   `reach.rs` the requests, `given.rs` the owner's files, `handover.rs` a file that is no text handed to an MCP tool (Bosco reads no format), `check.rs` and `story.rs` the checks and the tests,
   `drafts.rs` a draft's folder, `trial.rs` everything done to it before a proposal (writing, checking, its trial data, a try,
@@ -1044,16 +1044,16 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   `ports/extensions.rs`: the host prepares the next data file on a copy, the engine activates the version
   and settles the proposal in one transaction, the host puts the file in place; the file is named by its version, so the start finishes what a stop
   left. A new function
-  for programs goes in `call.rs` and in `assistant-n1-worker`'s `call.rs`; a new thing in the manifest
+  for programs goes in `call.rs` and in `bosco-n1-worker`'s `call.rs`; a new thing in the manifest
   goes in `manifest.rs` with its sentence in `rights.rs`; both go in the authoring skill, whose example is
   a test. A program is launched one way: a `Call`, an outside (`World`; the real one is built only by
   `Real::new`, which says what it may reach) and `Extensions::run`, under `reading` or `writing`. Only
   the checks run `Call::run` directly, on data of their own. What writes an extension's data takes its
   locks (`mod.rs`: `drafting`, `writing`, `alone`), keeps them in the blocking work it starts
   (`blocking`) and commits through `Data::commit`.
-- A page of its own (`html = "page.html"`, a view of the bar): checked in `assistant-core`
+- A page of its own (`html = "page.html"`, a view of the bar): checked in `bosco-core`
   `extension/page.rs` (nothing loaded from outside, with the line), served once per address under its
-  own policy by `crates/assistant/src/extensions/page.rs` with the helper it talks through, framed
+  own policy by `crates/bosco/src/extensions/page.rs` with the helper it talks through, framed
   `sandbox="allow-scripts"` by `web/src/extensions/page.tsx`, which gives it the view's `data` and
   falls back to the display. It only reads. A page that loops freezes the whole tab where the frame
   shares its process (Firefox, seen 2026-12-25: it offers to stop the page, and Bosco then falls back), and
@@ -1072,7 +1072,7 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
 - A drain drives up to four runs at once (`workers/drive/`); a workflow keeps one at a time, in order.
   At start, the claims the database held when it was opened are taken back at once: it is locked to one
   process.
-- A workflow on an extension: a `tool` step whose server is `extension:<id>` (`assistant-core`
+- A workflow on an extension: a `tool` step whose server is `extension:<id>` (`bosco-core`
   `extension/workflow.rs`: the manifest's `workflow = "read"|"write"`, the refusal of any outside reach,
   and `fit`, whether a step still matches). The host runs it (`extensions/workflows.rs`) with no outside
   at all; a write keeps the engine's effect name in the same transaction, so a step made again after a
@@ -1085,9 +1085,9 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   extension's data, which is in one transaction during the call and can be brought back to an earlier
   day. A question waits in `engine.db` for a day, so it survives a restart and Aujourd’hui lists it;
   only the files that are no text of its press stay in memory. An approval of a version and a restored
-  home forget the standing words and end the questions. A new way of acting outside passes through `Act::leave`. A request of the extension’s own (`send`) is declared in `assistant-core` `extension/act.rs`, checked in `call.rs` and sent by `reach::send`, which follows no redirection and tries nothing again. What a server answers a request that carried a secret passes through `veil.rs` before a program sees it: a new way of reading with secrets passes through it too. The record of a press that left is never pruned; its content is.
+  home forget the standing words and end the questions. A new way of acting outside passes through `Act::leave`. A request of the extension’s own (`send`) is declared in `bosco-core` `extension/act.rs`, checked in `call.rs` and sent by `reach::send`, which follows no redirection and tries nothing again. What a server answers a request that carried a secret passes through `veil.rs` before a program sees it: a new way of reading with secrets passes through it too. The record of a press that left is never pruned; its content is.
 
-- Triggers of an app: `[triggers.<name>]` (`assistant-core::extension::trigger`: hour, the two
+- Triggers of an app: `[triggers.<name>]` (`bosco-core::extension::trigger`: hour, the two
   functions, the model step and its closed form). The clock is the scheduled tasks': the transaction that records
   an approval writes one scheduled task per trigger (`app_trigger`), so claim, coalescing of
   missed hours, pause and the task of each firing are not written twice. A run is
@@ -1109,10 +1109,10 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   that builds a host itself keeps the four.
 
 - A page of the owner's own beside Bosco's screens (an extension's, or another kind later) is an entry
-  of `useOwnPages` (`crates/assistant/web/src/engine/pages.tsx`), the one list the bar of applications
+  of `useOwnPages` (`crates/bosco/web/src/engine/pages.tsx`), the one list the bar of applications
   reads. That bar (`web/src/apps/`: `model.ts` arranges, `client.ts` talks to the host) is kept by the host
-  in `data/apps.json` and `data/apps-seen.json` (`crates/assistant/src/apps.rs`); what a view shows
-  and its badges are `extensions/shown.rs`, which alone says when a view is read again. The icons and colours are closed sets (`assistant-core` `extension/look.rs`,
+  in `data/apps.json` and `data/apps-seen.json` (`crates/bosco/src/apps.rs`); what a view shows
+  and its badges are `extensions/shown.rs`, which alone says when a view is read again. The icons and colours are closed sets (`bosco-core` `extension/look.rs`,
   drawn by `web/src/apps/looks.tsx`).
 
 - What the engine erases: `store/retention.rs`, the detail of finished runs only. A table that
@@ -1131,30 +1131,30 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   listed in an `agent` step needs no rule for a public address: the approved version is the consent. A `fetch`
   nobody watches is judged at every hop on the address it connects to
   (`withnav-harness`'s `tools/fetch/destination.rs`): a private address needs a rule naming that
-  host. Text that came from outside keeps its mark through `assistant-core`'s
+  host. Text that came from outside keeps its mark through `bosco-core`'s
   `definitions/origin.rs` (`docs/adr/0037-workflow-native-tools-and-text.md`).
 
-- Information shown to the owner as data is a display: its shapes are `assistant-api`'s
-  `display.rs`; `assistant-core`'s `display/` reads one an author made (`read`, with the bounds in
+- Information shown to the owner as data is a display: its shapes are `bosco-api`'s
+  `display.rs`; `bosco-core`'s `display/` reads one an author made (`read`, with the bounds in
   `limits` and what a drawing may hold in `drawing.rs`), makes one of any JSON value (`of_data`),
   writes its Telegram text (`text`) and gives an author its schema (`schema`). The page draws it with
-  one component, `crates/assistant/web/src/display/display.tsx`, wherever it stands. A new field goes
+  one component, `crates/bosco/web/src/display/display.tsx`, wherever it stands. A new field goes
   in all of them. `values.json` holds the figures and dates both sides must write alike. Data of a run is never read as a display: it stays inside the page's `Observed` mark, drawn with `literal`, and Telegram's quotation (`literal_text`).
 
 - Something Bosco prepares that does not exist until the owner accepts it is a proposal:
-  `assistant-engine` keeps it (`store/proposals.rs`, `engine/proposals.rs`: one open per kind and
-  target), `crates/assistant/src/proposals.rs` shows and answers it, on the version shown, and a
+  `bosco-engine` keeps it (`store/proposals.rs`, `engine/proposals.rs`: one open per kind and
+  target), `crates/bosco/src/proposals.rs` shows and answers it, on the version shown, and a
   module of `proposals/` says for its kind what is shown, why it can no longer be accepted and how
   it is applied (`persona.rs`). The routes are `web/proposals.rs`; the page draws every kind with
   `web/src/engine/proposal.tsx`, under the call that prepared it (`metadata.proposal`) and in
   Aujourd'hui.
 
-- A drawn answer: `crates/assistant/src/displays/tool.rs` holds the persona's two tools,
+- A drawn answer: `crates/bosco/src/displays/tool.rs` holds the persona's two tools,
   `displays/mod.rs` reads a turn back from its conversation's events and says how it can be kept,
   `displays/reads.rs` is the one place that decides which answers may fill a figure and what may be
   read again without the owner, and
   `displays/refresh.rs` reads or asks again. Figures taken from a read go through
-  `assistant-core`'s `display/from.rs`, which computes nothing. The kept ones are `assistant-engine`'s
+  `bosco-core`'s `display/from.rs`, which computes nothing. The kept ones are `bosco-engine`'s
   (`engine/displays.rs`, `store/displays.rs`). Whether an MCP tool only reads, and its fingerprint,
   come from the harness's `AdmittedMcpTool`. One asked again on a rhythm is a scheduled task, never a
   scheduler of its own. Who gave a block is written by `origin`, in `words.rs` and in the page's
@@ -1164,7 +1164,7 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   `engine/pages.tsx` holds the one list of the owner's own pages the bar of applications reads: whatever
   adds a page joins `useOwnPages`.
 
-- A card's sentences come from `assistant-engine`'s `engine/workflows.rs` and `engine/reading.rs`
+- A card's sentences come from `bosco-engine`'s `engine/workflows.rs` and `engine/reading.rs`
   (what a definition does, without an expression) and from the page's `engine/proposal-abilities.tsx`
   (what it may do). A card folds the exact definition and its long explanations. A new kind of step gets its line in both, which `proposal-reading.test.tsx` and `workflows.rs` check in every place a step can stand; what the page cannot read is the `alert` part of each request in `engine/cards.tsx`.
   The page parses a proposed definition (`engine/definition.ts`) once for what it checks and once for what it
@@ -1181,33 +1181,33 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   where nav's permission flow decides unchanged; the owner's answer route accepts Allow once or
   Reject for their cards, and `session_tools.rs` replaces an installed `bash` with
   `tools::bash::BashWithEnv` over `mcp::config::base_env()` so a command never inherits
-  Bosco's credentials. Shipped skills per persona (`crates/assistant/src/shipped_skills.rs`,
+  Bosco's credentials. Shipped skills per persona (`crates/bosco/src/shipped_skills.rs`,
   `python` with `bash`) are synced at start and on each definition save.
 
 - The Coordinator's introspection tools (`personas_list`, `models_list`, `mcp_servers`) live in
-  `crates/assistant/src/introspection.rs`: installed by the Coordinator service's `SessionTools`,
+  `crates/bosco/src/introspection.rs`: installed by the Coordinator service's `SessionTools`,
   they read `HostCore` through a weak reference filled once the host is built, and reuse the
   editor's model precedence and MCP catalogue, the services' MCP status and
   `withnav_session_http::catalog::list_models`. A new question about the host is a field there,
   never a second store.
 
-- `persona_delegate` (`crates/assistant/src/delegation.rs`, group `delegation`) is installed next
+- `persona_delegate` (`crates/bosco/src/delegation.rs`, group `delegation`) is installed next
   to them. It starts a session in the target persona's own service (`create_session_as`, as a
   conversation the owner opens), opens it as a task turn before the first prompt (the gate
   refuses engine writes, questions to the owner and delegation there, and a call that would be
   asked is refused to the model), sends the goal with nav's `parent:agent` source and waits with
   `host::send_and_wait`. A turn that yields on a card is stopped (`close_session`), never
   answered. The task is the engine's: `Engine::start_delegated_task` and `close_delegated_task`
-  (`assistant-engine/src/engine/delegation.rs`, store in `store/kanban/delegation.rs`) take the
+  (`bosco-engine/src/engine/delegation.rs`, store in `store/kanban/delegation.rs`) take the
   kanban's own transitions, fenced by the target session's lock.
 
 - A task turn (delegated, of the board or scheduled) is one `TaskTurn`
-  (`crates/assistant/src/task_turns.rs`), from its opening to the outcome of its task: what its
+  (`crates/bosco/src/task_turns.rs`), from its opening to the outcome of its task: what its
   calls are judged against, their journal, the refusals, the calls left unanswered. The persona
   in service holds them (`TaskTurns`, beside its folder's `Confinement`), so a moved folder
   leaves them as they are. `grants.rs` only decides what may run.
 
-- `agent_delegate` (`crates/assistant/src/agent_work.rs`, ADR 0048) entrusts a work to a declared
+- `agent_delegate` (`crates/bosco/src/agent_work.rs`, ADR 0048) entrusts a work to a declared
   outside agent: no group grants it, the Coordinator's header `agents: [id]` does, read live
   (`persona_host::LiveRoster`). `Engine::start_agent_task` writes the task, its lock and its
   `task_agent` row in one transaction, one running work per agent; the run renews
@@ -1221,36 +1221,36 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   reply back to that work, which alone settles it. A new work that asks is a new `QuestionDetail`
   there and a new arm of its `answer`; the page reads all of them in `engine/question.tsx`.
 
-- Reminders live in `assistant-engine`: `store/reminders.rs` (one transaction per creation,
+- Reminders live in `bosco-engine`: `store/reminders.rs` (one transaction per creation,
   cancellation, firing and acknowledgement), `engine/reminders.rs`
   (`Engine::create_reminder`, `fire_due_reminders`, and `run_reminders`, the worker `web/serve.rs` spawns
-  on the engine's clock). Owner routes are `crates/assistant/src/web/reminders.rs`; the persona tools
+  on the engine's clock). Owner routes are `crates/bosco/src/web/reminders.rs`; the persona tools
   are engine tools (`reminders_read`, `reminder_create`, `reminder_cancel`) whose creator and conversation
   come from the session's hook. A firing writes a notice only: no command, no model call, no event
   in a conversation.
 
-- Scheduled tasks: `assistant-engine` stores them (`store/scheduled_tasks.rs`, `engine/scheduled_tasks.rs`; timing shared with reminders through
+- Scheduled tasks: `bosco-engine` stores them (`store/scheduled_tasks.rs`, `engine/scheduled_tasks.rs`; timing shared with reminders through
   `engine::reminders::schedule`). `Engine::claim_due_scheduled_task` advances a due scheduled task and creates its
   task (the owner's, category `scheduled_task`) already running under a `scheduled_task:<task>` delegation
-  lock, in one transaction; `crates/assistant/src/scheduled_tasks.rs` runs the turn with the delegation's
+  lock, in one transaction; `crates/bosco/src/scheduled_tasks.rs` runs the turn with the delegation's
   `open_turn`/`run_turn` and closes the task with `close_delegated_task`. Its loop
   (`PersonaHost::run_scheduled_tasks`) is spawned by `web/serve.rs` after the interrupted delegations are
   failed, waiting on the engine's clock (`Engine::wait_for_scheduled_tasks`). The Coordinator's
-  `scheduled_task_propose` and `scheduled_tasks_read` (`crates/assistant/src/scheduled_task_tools.rs`, group
+  `scheduled_task_propose` and `scheduled_tasks_read` (`crates/bosco/src/scheduled_task_tools.rs`, group
   `scheduled_tasks`) create none: the owner's route does, or his acceptance of a proposal
   (`Engine::accept_scheduled_task`, which settles it in the same transaction).
 
 - Settings from a conversation: the Coordinator's `settings_read` and `settings_propose`
-  (`crates/assistant/src/settings_tools.rs`, group `settings`, the owner's own conversations only)
+  (`crates/bosco/src/settings_tools.rs`, group `settings`, the owner's own conversations only)
   read five documents (settings, time zone, conversations, retention, backups), listing every value
   that may leave, and check changes with the saves' own validation; the proposal
   (`proposals/setting.rs`) is saved on the revision it read.
 
 - What Administration saves and a proposal may save too (settings documents, outside agents) is
-  written in one place, `crates/assistant/src/administration.rs`, with what takes it into effect;
+  written in one place, `crates/bosco/src/administration.rs`, with what takes it into effect;
   the routes and `proposals::answer` call it.
 
-- MCP servers from a conversation: the Coordinator's `mcp_propose` (`crates/assistant/src/connections.rs`,
+- MCP servers from a conversation: the Coordinator's `mcp_propose` (`crates/bosco/src/connections.rs`,
   group `connections`) refuses anything that reads as a token; that file also holds what a token may
   be and how its secret is named. `web/mcp.rs`'s `mcp-test` lists a server's tools; accepting does
   not try the server again. The proposal (`proposals/mcp_server.rs`) takes the token to the vault and
@@ -1454,16 +1454,16 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   (`redact_in_place`, `redact_json`, `redact_message`), reached from `ToolContext.secrets`; a new
   process the agent starts gets `SecretAccess::environment()`. A value travels only in
   `SecretSubmission` (whose `Debug` hides it), from the client to `session/secrets.rs`.
-- A file Bosco replaces for its owner alone goes through `crates/assistant/src/private_file.rs`
+- A file Bosco replaces for its owner alone goes through `crates/bosco/src/private_file.rs`
   (`write_private`, `write_atomically`, `replace_unchanged`); its header says which failure each
   one reports, and lists the files that are still replaced elsewhere with weaker guarantees. Use
   this module for a new one.
 - Bosco's instants are milliseconds since 1970: convert them through
-  `assistant_core::time::instant`, which says how each conversion rounds (rounded up for a
+  `bosco_core::time::instant`, which says how each conversion rounds (rounded up for a
   workflow's clock and `schedule` instants and the date confirmed before a purge, cut elsewhere). A text shown to the second
   or in the owner's zone is built by its caller.
 - An identifier the engine composes in more than one place, or rebuilds or matches in SQL, is
-  written in `crates/assistant-engine/src/ids.rs`, with its SQL form. One with a single writer stays
+  written in `crates/bosco-engine/src/ids.rs`, with its SQL form. One with a single writer stays
   with it; the header of `ids.rs` names those.
 - A helper you need probably exists. Look first in: `withnav-provider`'s `client.rs` (any HTTP call to a
   model) and `config.rs` (`load_models`), `navigator/log.rs` (`excerpt`, `new_ulid_string`),
@@ -1563,7 +1563,7 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   Agent files are discovered with `AgentRoots` (give it the home, never read `~` in a test).
 - Theme colours have no single source: each client holds its own copy, edited by hand. They are
   `webui/src/theme/theme.css` (nav web), `crates/withnav-tui/src/theme.rs` (terminal) and
-  `crates/assistant/web/src/styles/themes.css` (Bosco, with some text colours changed for more
+  `crates/bosco/web/src/styles/themes.css` (Bosco, with some text colours changed for more
   contrast). The extension follows the VS Code theme. The brand is drawn in
   `docs/design/WithNav Brand.dc.html`, with the logo files beside it in `docs/design/logo/`.
 - Keep a production file under ~600 lines. Past that, split by responsibility, not by size.

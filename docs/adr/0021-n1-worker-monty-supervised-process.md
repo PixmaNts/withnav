@@ -2,15 +2,15 @@
 
 Date: 2026-12-14
 
-Status: Accepted. Specification: [05-code-n0-n1.md](../architecture/assistant-tech/05-code-n0-n1.md)
+Status: Accepted. Specification: [05-code-n0-n1.md](../architecture/bosco-tech/05-code-n0-n1.md)
 §§2, 3. Its last point, « Not wired to workflows », is superseded by
 [0022](0022-transform-step.md). Related:
 [0019](0019-n0-hand-written-subset-parser.md) (the N0 parser, whose confines end where N1 begins).
-Implemented in `crates/assistant-n1-worker/` on branch `feat/workflow-close-task`.
+Implemented in `crates/bosco-n1-worker/` on branch `feat/workflow-close-task`.
 
 ## Context
 
-`crates/assistant-n1-worker/` was a stub that printed "not implemented" and exited.
+`crates/bosco-n1-worker/` was a stub that printed "not implemented" and exited.
 The engine has no N1 step type, and the specification's N1 runtime section has
 been a proposal since 2026-12-03: Monty in a supervised worker process, one second
 of computation, 64 MB of memory, 1 MB of output, limits enforced by the OS.
@@ -96,7 +96,7 @@ is a bound on a hostile program by itself.
   proven for every breach: the endless loop was stopped by Monty's own budget at
   1.003 s, before the parent's deadline, and `RLIMIT_CPU` was not independently
   provoked; the parent's kill is proven separately on a child that never answers.
-- A Monty upgrade must re-run `cargo test -p assistant-n1-worker` before it is
+- A Monty upgrade must re-run `cargo test -p bosco-n1-worker` before it is
   used: the module-list test, the capability tests and the determinism test are
   the gates that would catch a changed subset or a changed default.
 - The fallback to confined CPython stays unimplemented, and a runtime that is

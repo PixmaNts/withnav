@@ -2,7 +2,7 @@
 
 Status: accepted (owner, 2026-12-21: on by default, 30 days, adjustable in the page). Follows
 [0018](0018-assistant-sqlite-storage.md) and section 5 of the
-[storage specification](../architecture/assistant-tech/02-data-and-storage.md).
+[storage specification](../architecture/bosco-tech/02-data-and-storage.md).
 
 ## Context
 

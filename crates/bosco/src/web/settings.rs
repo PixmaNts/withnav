@@ -1,0 +1,392 @@
+//! `GET` and `PUT /api/v1/admin/settings`: the owner's Telegram and automatic-task settings,
+//! read from and written to `config/telegram.json` and `config/bosco.json` under a file
+//! revision. Both are Owner routes: the cookie, the CSRF header and the origin are checked like
+//! the other administration routes.
+//!
+//! `GET` and `PUT /api/v1/admin/retention`: how long the detail of finished runs is kept, stored
+//! in `engine.db` with a revision of its own and applied at once.
+
+use axum::Json;
+use axum::body::Bytes;
+use axum::extract::State;
+use axum::extract::rejection::BytesRejection;
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use bosco_api::admin::{
+    AdminAutomaticBackupsWrite, AdminConversationWrite, AdminPublicAccess, AdminPublicAccessValues,
+    AdminPublicAccessWrite, AdminRetentionWrite, AdminSettingsWrite, AdminTimeZone,
+    AdminTimeZoneWrite, AdminZone, AdminZoneWorkflow,
+};
+use bosco_api::web::{Diagnostic, WorkflowQuery};
+use bosco_core::time::zone;
+use bosco_engine::{Engine, RetentionSaved};
+use std::path::{Path, PathBuf};
+use time::OffsetDateTime;
+
+use super::problem::Refusal;
+use super::request::object;
+use super::{HostState, direct_origins, problem};
+use crate::administration::Administration;
+use crate::public_access::PublicAccess;
+use crate::settings::{
+    APPLIES_RESTART, AccessWriteOutcome, BackupsWriteOutcome, ConversationWriteOutcome,
+    SettingsWriteOutcome, TimeZoneWriteOutcome,
+};
+
+/// A settings body holds two small objects; anything larger is not this body.
+const MAX_SETTINGS_BODY_BYTES: usize = 64 * 1024;
+
+/// `GET /api/v1/admin/settings`: the Telegram settings when `config/telegram.json` exists, the
+/// automatic-task bounds, the file revision and when a save applies.
+pub(super) async fn get(State(state): State<HostState>) -> Response {
+    let Some(config_dir) = state.config_dir.as_deref() else {
+        return problem::internal();
+    };
+    match crate::settings::read(config_dir) {
+        Ok(settings) => Json(settings).into_response(),
+        Err(error) => {
+            tracing::error!(%error, "reading the owner's settings failed");
+            problem::internal()
+        }
+    }
+}
+
+/// `PUT /api/v1/admin/settings`: replace both sections at the revision read. A bad field is
+/// `400 invalid` naming it, a moved revision `409 settings_changed`; both files are written
+/// together, so a failure of the second leaves the first unchanged.
+pub(super) async fn put(
+    State(state): State<HostState>,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Response, Refusal> {
+    let request: AdminSettingsWrite = object(body, MAX_SETTINGS_BODY_BYTES)?;
+    let admin = administration(&state)?;
+    Ok(match admin.settings(&request).await {
+        Ok(SettingsWriteOutcome::Applied(settings)) => Json(settings).into_response(),
+        Ok(SettingsWriteOutcome::Stale { current }) => problem::settings_changed(format!(
+            "settings are at revision {current}; read them again before writing"
+        )),
+        Ok(SettingsWriteOutcome::Refused(errors)) => {
+            problem::problem(StatusCode::BAD_REQUEST, "invalid", errors)
+        }
+        Err(error) => {
+            tracing::error!(%error, "writing the owner's settings failed");
+            problem::internal()
+        }
+    })
+}
+
+fn administration(state: &HostState) -> Result<Administration, Refusal> {
+    state
+        .administration()
+        .ok_or_else(|| problem::internal().into())
+}
+
+/// The zone, every zone the owner may choose with its offset now, and the active schedules
+/// written in another one.
+fn time_zone_state(engine: &Engine, config_dir: &Path) -> Result<AdminTimeZone, String> {
+    let (timezone, revision) = crate::settings::read_time_zone(config_dir)?;
+    let now = OffsetDateTime::now_utc();
+    let zones = zone::names()
+        .filter_map(|name| {
+            let offset = zone::named_zone(name)?.1.offset_at(now)?;
+            Some(AdminZone {
+                name: name.to_owned(),
+                offset_minutes: offset.whole_seconds() / 60,
+            })
+        })
+        .collect();
+    let mut differing = Vec::new();
+    let mut query = WorkflowQuery::default();
+    loop {
+        let page = engine
+            .workflows(&query)
+            .map_err(|error| error.to_string())?;
+        differing.extend(page.items.into_iter().filter_map(|workflow| {
+            let cron = workflow.cron?;
+            (workflow.state == "enabled" && cron.timezone != timezone).then_some(
+                AdminZoneWorkflow {
+                    id: workflow.id,
+                    timezone: cron.timezone,
+                },
+            )
+        }));
+        query.cursor = page.next_cursor;
+        if query.cursor.is_none() {
+            break;
+        }
+    }
+    Ok(AdminTimeZone {
+        revision,
+        timezone: timezone.to_owned(),
+        zones,
+        differing,
+    })
+}
+
+async fn time_zone_response(engine: Engine, config_dir: PathBuf) -> Response {
+    match tokio::task::spawn_blocking(move || time_zone_state(&engine, &config_dir)).await {
+        Ok(Ok(state)) => Json(state).into_response(),
+        Ok(Err(error)) => {
+            tracing::error!(%error, "reading the time zone setting failed");
+            problem::internal()
+        }
+        Err(_) => problem::internal(),
+    }
+}
+
+/// `GET /api/v1/admin/timezone`.
+pub(super) async fn get_time_zone(State(state): State<HostState>) -> Response {
+    let Some(config_dir) = state.config_dir.clone() else {
+        return problem::internal();
+    };
+    time_zone_response(state.engine.clone(), config_dir).await
+}
+
+/// `PUT /api/v1/admin/timezone`: applies at once. `400 invalid` for a name no schedule would
+/// accept, `409 settings_changed` when `bosco.json` moved.
+pub(super) async fn put_time_zone(
+    State(state): State<HostState>,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Response, Refusal> {
+    let request: AdminTimeZoneWrite = object(body, MAX_SETTINGS_BODY_BYTES)?;
+    let admin = administration(&state)?;
+    Ok(match admin.time_zone(&request).await {
+        Ok(TimeZoneWriteOutcome::Applied(_)) => {
+            time_zone_response(admin.engine, admin.config_dir).await
+        }
+        Ok(TimeZoneWriteOutcome::Stale { current }) => bosco_changed(current),
+        Ok(TimeZoneWriteOutcome::Refused(errors)) => {
+            problem::problem(StatusCode::BAD_REQUEST, "invalid", errors)
+        }
+        Err(error) => {
+            tracing::error!(%error, "writing the time zone failed");
+            problem::internal()
+        }
+    })
+}
+
+/// `PUT /api/v1/admin/backups`: when the nightly backups are written and how many are kept,
+/// followed at the host's next look. `400 invalid` naming the field, `409 settings_changed` when
+/// `bosco.json` moved.
+pub(super) async fn put_backups(
+    State(state): State<HostState>,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Response, Refusal> {
+    let Some(backups) = state.automatic_backups() else {
+        return Err(problem::internal().into());
+    };
+    let request: AdminAutomaticBackupsWrite = object(body, MAX_SETTINGS_BODY_BYTES)?;
+    let written = match administration(&state)?.backups(&request).await {
+        Ok(BackupsWriteOutcome::Applied) => tokio::task::spawn_blocking(move || backups.view())
+            .await
+            .map_err(|error| error.to_string())
+            .and_then(|view| view),
+        Ok(BackupsWriteOutcome::Stale { current }) => return Ok(bosco_changed(current)),
+        Ok(BackupsWriteOutcome::Refused(errors)) => {
+            return Ok(problem::problem(StatusCode::BAD_REQUEST, "invalid", errors));
+        }
+        Err(error) => Err(error),
+    };
+    Ok(match written {
+        Ok(view) => Json(view).into_response(),
+        Err(error) => {
+            tracing::error!(%error, "writing the automatic backups' settings failed");
+            problem::internal()
+        }
+    })
+}
+
+/// The two settings as saved, beside what this host runs with and what the command line holds.
+fn public_access_state(state: &HostState, config_dir: &Path) -> Result<AdminPublicAccess, String> {
+    let (saved, revision) = crate::settings::read_public_access(config_dir)?;
+    let problems: Vec<_> = [
+        saved.public_origin.as_ref().err(),
+        saved.trusted_proxies.as_ref().err(),
+    ]
+    .into_iter()
+    .flatten()
+    .cloned()
+    .collect();
+    let values = |access: &PublicAccess| AdminPublicAccessValues {
+        public_origin: access.public_origin.clone(),
+        trusted_proxies: access
+            .trusted_proxies
+            .iter()
+            .map(ToString::to_string)
+            .collect(),
+    };
+    let shown = values(&PublicAccess {
+        public_origin: saved.public_origin.clone().unwrap_or_default(),
+        trusted_proxies: saved.trusted_proxies.clone().unwrap_or_default(),
+    });
+    let flags = &state.access.flags;
+    let from_command = [
+        (flags.public_origin.is_some(), "public_origin"),
+        (!flags.trusted_proxies.is_empty(), "trusted_proxies"),
+    ];
+    Ok(AdminPublicAccess {
+        revision,
+        public_origin: shown.public_origin,
+        trusted_proxies: shown.trusted_proxies,
+        problem: (!problems.is_empty()).then(|| problems.join("; ")),
+        running: values(&state.access.running),
+        from_command: from_command
+            .iter()
+            .filter(|(given, _)| *given)
+            .map(|(_, name)| (*name).to_owned())
+            .collect(),
+        listen: state.access.listen.to_string(),
+        direct_origins: direct_origins(state.access.listen),
+        restart_needed: saved
+            .with(flags)
+            .is_ok_and(|next| next != state.access.running),
+        applies: APPLIES_RESTART.to_owned(),
+    })
+}
+
+fn public_access_response(state: &HostState, config_dir: &Path) -> Response {
+    match public_access_state(state, config_dir) {
+        Ok(access) => Json(access).into_response(),
+        Err(error) => {
+            tracing::error!(%error, "reading the public address setting failed");
+            problem::internal()
+        }
+    }
+}
+
+/// `GET /api/v1/admin/public-access`.
+pub(super) async fn get_public_access(State(state): State<HostState>) -> Response {
+    let Some(config_dir) = state.config_dir.clone() else {
+        return problem::internal();
+    };
+    public_access_response(&state, &config_dir)
+}
+
+/// `PUT /api/v1/admin/public-access`: the public address and the trusted proxies, read at the next
+/// start. `400 invalid` naming each wrong value, `409 settings_changed` when `bosco.json`
+/// moved.
+pub(super) async fn put_public_access(
+    State(state): State<HostState>,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Response, Refusal> {
+    let Some(config_dir) = state.config_dir.clone() else {
+        return Err(problem::internal().into());
+    };
+    let request: AdminPublicAccessWrite = object(body, MAX_SETTINGS_BODY_BYTES)?;
+    let _guard = state.settings_lock.lock().await;
+    Ok(
+        match crate::settings::write_public_access(&config_dir, &request) {
+            Ok(AccessWriteOutcome::Applied) => public_access_response(&state, &config_dir),
+            Ok(AccessWriteOutcome::Stale { current }) => bosco_changed(current),
+            Ok(AccessWriteOutcome::Refused(errors)) => {
+                problem::problem(StatusCode::BAD_REQUEST, "invalid", errors)
+            }
+            Err(error) => {
+                tracing::error!(%error, "writing the public address setting failed");
+                problem::internal()
+            }
+        },
+    )
+}
+
+/// `GET /api/v1/admin/conversations`: the settings of `config.json` each conversation reads.
+pub(super) async fn get_conversations(State(state): State<HostState>) -> Response {
+    let Some(config_dir) = state.config_dir.clone() else {
+        return problem::internal();
+    };
+    match tokio::task::spawn_blocking(move || crate::settings::read_conversations(&config_dir))
+        .await
+    {
+        Ok(Ok(settings)) => Json(settings).into_response(),
+        Ok(Err(error)) => unreadable(&error.to_string()),
+        Err(_) => problem::internal(),
+    }
+}
+
+/// `PUT /api/v1/admin/conversations`: `400 invalid` naming the field, `409 settings_changed` on a
+/// moved revision, `409 confirmation_required` when the review changes to `off` or `on` without
+/// `confirm_review`.
+pub(super) async fn put_conversations(
+    State(state): State<HostState>,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Response, Refusal> {
+    let request: AdminConversationWrite = object(body, MAX_SETTINGS_BODY_BYTES)?;
+    Ok(match administration(&state)?.conversations(request).await {
+        Ok(ConversationWriteOutcome::Applied(settings)) => Json(settings).into_response(),
+        Ok(ConversationWriteOutcome::Stale { current }) => problem::settings_changed(format!(
+            "config.json is at revision {current}; read it again"
+        )),
+        Ok(ConversationWriteOutcome::Refused(errors)) => {
+            problem::problem(StatusCode::BAD_REQUEST, "invalid", errors)
+        }
+        Ok(ConversationWriteOutcome::Unconfirmed) => {
+            problem::problem(StatusCode::CONFLICT, "confirmation_required", vec![])
+        }
+        Err(error) => unreadable(&error),
+    })
+}
+
+/// `409 settings_changed` for a `bosco.json` now at `revision`.
+pub(super) fn bosco_changed(revision: impl std::fmt::Display) -> Response {
+    problem::settings_changed(format!(
+        "bosco.json is at revision {revision}; read it again before writing"
+    ))
+}
+
+/// A `config.json` that cannot be read or parsed is left as it is and reported.
+fn unreadable(error: &str) -> Response {
+    tracing::warn!(%error, "config.json cannot be used");
+    problem::issue(StatusCode::CONFLICT, "config_unreadable", error.to_owned())
+}
+
+/// `GET /api/v1/admin/retention`: the setting, the last purge and the runs erased so far.
+pub(super) async fn get_retention(State(state): State<HostState>) -> Response {
+    match tokio::task::spawn_blocking(move || state.engine.retention()).await {
+        Ok(Ok(retention)) => Json(retention).into_response(),
+        Ok(Err(error)) => {
+            tracing::error!(%error, "reading the retention setting failed");
+            problem::internal()
+        }
+        Err(_) => problem::internal(),
+    }
+}
+
+fn conflict(code: &str, path: &str, message: String) -> Response {
+    problem::problem(
+        StatusCode::CONFLICT,
+        code,
+        vec![Diagnostic {
+            code: code.to_owned(),
+            path: path.to_owned(),
+            step_id: None,
+            message,
+        }],
+    )
+}
+
+/// `PUT /api/v1/admin/retention`: save the setting at the revision read. A duration that would
+/// erase runs at once is `409 retention_unconfirmed`, its diagnostic's message the number of
+/// runs, until `confirmed_runs` covers them: nothing is erased without the owner knowing how much.
+pub(super) async fn put_retention(
+    State(state): State<HostState>,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Response, Refusal> {
+    let request: AdminRetentionWrite = object(body, MAX_SETTINGS_BODY_BYTES)?;
+    Ok(match state.engine.save_retention(&request).await {
+        Ok(RetentionSaved::Applied(retention)) => Json(retention).into_response(),
+        Ok(RetentionSaved::Stale(current)) => problem::settings_changed(format!(
+            "the retention setting is at revision {}; read it again before writing",
+            current.revision
+        )),
+        Ok(RetentionSaved::Unconfirmed(runs)) => {
+            conflict("retention_unconfirmed", "/confirmed_runs", runs.to_string())
+        }
+        Ok(RetentionSaved::Refused(errors)) => {
+            problem::problem(StatusCode::BAD_REQUEST, "invalid", errors)
+        }
+        Err(error) => {
+            tracing::error!(%error, "saving the retention setting failed");
+            problem::internal()
+        }
+    })
+}

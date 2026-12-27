@@ -11,7 +11,7 @@
 #
 #   minisign -G -p minisign.pub -s ~/.minisign/assistant.key
 #
-# - minisign.pub replaces crates/assistant/release.pub, which binaries embed at build time.
+# - minisign.pub replaces crates/bosco/release.pub, which binaries embed at build time.
 #   Until it does, builds report "no release key configured" and never offer updates.
 # - The secret key and its password never enter the repository. For the release workflow they
 #   go into the repository secrets ASSISTANT_MINISIGN_KEY (the secret key file's content) and
@@ -19,7 +19,7 @@
 #
 # Checking a signature by hand:
 #
-#   minisign -Vm <archive> -p crates/assistant/release.pub
+#   minisign -Vm <archive> -p crates/bosco/release.pub
 set -euo pipefail
 
 if [ "$#" -lt 3 ] || [ "$#" -gt 4 ]; then

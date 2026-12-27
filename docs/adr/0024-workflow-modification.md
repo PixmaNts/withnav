@@ -2,8 +2,8 @@
 
 Date: 2026-12-16
 
-Status: Accepted. Specification: [assistant-engine.md](../architecture/assistant-engine.md) §4.7;
-[03-definitions.md](../architecture/assistant-tech/03-definitions.md) §5. Related:
+Status: Accepted. Specification: [bosco-engine.md](../architecture/bosco-engine.md) §4.7;
+[03-definitions.md](../architecture/bosco-tech/03-definitions.md) §5. Related:
 [0020](0020-workflow-closes-its-own-task.md), [0023](0023-task-steps-composable.md).
 Implemented on `feat/workflow-modify`.
 

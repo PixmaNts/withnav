@@ -4,7 +4,7 @@ Date: 2026-12-02
 
 Status: Accepted; in service since release 0.10.0 (2026-12-21). Later decisions changed some points: see
 [What changed since](#what-changed-since). Specification:
-[assistant-engine.md](../architecture/assistant-engine.md).
+[bosco-engine.md](../architecture/bosco-engine.md).
 
 This record holds product decisions only. Technology choices (database, code sandbox, extension
 isolation, API formats, crate layout) are made in the technical specification and recorded in

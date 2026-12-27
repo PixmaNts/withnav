@@ -12,6 +12,7 @@ import { needsFirstRun } from "./admin/shared"
 import { EngineError, listAgentAsks, listPendingCards, listProposals, listTasks, logout, reasonOf, type AgentQuestion, type EngineCard, type EngineTask, type ProposalItem } from "./api"
 import { PROPOSAL_ANSWERED } from "./proposal"
 import { EngineToday, needsYou } from "./today"
+import { listQuestions, type SendAsk } from "../extensions/client"
 import { useReminders, useRemindersPolling } from "./reminders"
 import { refreshKeptList } from "./kept"
 import { EngineWork } from "./work"
@@ -61,7 +62,7 @@ const SIDE_NAV_PX = 224
 const APPS_PX = 208
 const APPS_FOLDED_PX = 56
 
-export type Data = { tasks: EngineTask[]; cards: EngineCard[]; asks?: AgentQuestion[]; proposals?: ProposalItem[]; at: Date }
+export type Data = { tasks: EngineTask[]; cards: EngineCard[]; asks?: AgentQuestion[]; proposals?: ProposalItem[]; sends?: SendAsk[]; at: Date }
 type Load = { status: "loading" } | { status: "ready"; data: Data; error: string | null } | { status: "error"; error: string }
 
 const describe = (e: unknown) => reasonOf(e)
@@ -90,11 +91,12 @@ export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
         unread = `${what}, ${describe(e)}`
         return null
       }
-      const [tasks, cards, asks, proposals] = await Promise.all([listTasks(), listPendingCards(),
-        listAgentAsks().then((read) => read.asks, kept("demandes des agents")), listProposals().catch(kept("propositions"))])
+      const [tasks, cards, asks, proposals, sends] = await Promise.all([listTasks(), listPendingCards(),
+        listAgentAsks().then((read) => read.asks, kept("demandes des agents")), listProposals().catch(kept("propositions")),
+        listQuestions().catch(kept("demandes des apps"))])
       setLoad((l) => {
         const before = l.status === "ready" ? l.data : null
-        return { status: "ready", data: { tasks, cards, asks: asks ?? before?.asks ?? [], proposals: proposals ?? before?.proposals ?? [], at: new Date() }, error: unread }
+        return { status: "ready", data: { tasks, cards, asks: asks ?? before?.asks ?? [], proposals: proposals ?? before?.proposals ?? [], sends: sends ?? before?.sends ?? [], at: new Date() }, error: unread }
       })
     } catch (e) {
       if (e instanceof EngineError && e.status === 401) { onSignedOut(); return }

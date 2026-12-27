@@ -1,11 +1,33 @@
-//! The record of what extensions send outside, for the host that sends it.
+//! What extensions send outside, for the host that sends it: its questions and its record.
 
 use assistant_api::extension::ExtensionWaiver;
 
 use super::{Engine, EngineError};
-use crate::extensions::{ActionMade, ActionState, NewAction, Start};
+use crate::extensions::{ActionMade, ActionState, KeptQuestion, NewAction, Start};
 
 impl Engine {
+    pub async fn keep_extension_question(&self, question: KeptQuestion) -> Result<(), EngineError> {
+        Ok(self
+            .store
+            .keep_extension_question(question, self.now_ms())
+            .await?)
+    }
+
+    pub fn extension_questions(&self) -> Result<Vec<KeptQuestion>, EngineError> {
+        Ok(self.store.extension_questions(self.now_ms())?)
+    }
+
+    pub fn extension_question(&self, id: &str) -> Result<Option<KeptQuestion>, EngineError> {
+        Ok(self.store.extension_question(id.to_owned())?)
+    }
+
+    pub async fn settle_extension_question(&self, id: &str) -> Result<bool, EngineError> {
+        Ok(self
+            .store
+            .settle_extension_question(id.to_owned(), self.now_ms())
+            .await?)
+    }
+
     pub fn extension_action(
         &self,
         extension: &str,

@@ -12,7 +12,8 @@ import type { Data } from "./app"
 import { KIND_FR, PartyMark, StateBadge, dateFr, dueSoon, nextMove, ownerTodo, partyFr, partyInline, taskHref } from "./task-words"
 import { showWork } from "./work"
 import { Lanes, Tile } from "./lanes"
-import { useExtensions } from "../extensions/client"
+import { useExtensions, type SendAsk } from "../extensions/client"
+import { Waiting } from "../extensions/send"
 import { TodayViews } from "../extensions/view"
 import { useReminders } from "./reminders"
 import { KeptToday } from "./kept-views"
@@ -26,8 +27,8 @@ const describe = (e: unknown) => reasonOf(e)
  * What needs the owner: the proposals, cards and agents' questions waiting on an answer, and the owner's own ordinary tasks to do. The navigation's badge
  * and Aujourd'hui's title count exactly these; blocked, failed, waiting and the team's work are shown apart.
  */
-export function needsYou(data: { tasks: EngineTask[]; cards: EngineCard[]; asks?: AgentQuestion[]; proposals?: ProposalItem[] }) {
-  return [...(data.proposals ?? []), ...data.cards.filter((c) => c.state === "pending"), ...(data.asks ?? []), ...data.tasks.filter(ownerTodo)]
+export function needsYou(data: { tasks: EngineTask[]; cards: EngineCard[]; asks?: AgentQuestion[]; proposals?: ProposalItem[]; sends?: SendAsk[] }) {
+  return [...(data.proposals ?? []), ...data.cards.filter((c) => c.state === "pending"), ...(data.asks ?? []), ...(data.sends ?? []), ...data.tasks.filter(ownerTodo)]
 }
 
 type Notice = Outcome | null
@@ -83,7 +84,8 @@ export function EngineToday({ data, reread, onSignedOut }: { data: Data; reread:
   const { notices, error: remindersError } = useReminders()
   const asks = data.asks ?? []
   const proposals = data.proposals ?? []
-  const count = proposals.length + cards.length + asks.length + mine.length + notices.length
+  const sends = data.sends ?? []
+  const count = proposals.length + cards.length + asks.length + sends.length + mine.length + notices.length
   // An extension's card may well ask for something: « Rien ne vous attend » stood above a list of cars to see (2026-12-23).
   const kept = (useExtensions() ?? []).some((e) => e.state === "suspended" || e.views.some((v) => v.place === "today"))
   const { outages, error: outagesError } = useOutages(data.at, onSignedOut)
@@ -142,6 +144,7 @@ export function EngineToday({ data, reread, onSignedOut }: { data: Data; reread:
             <span className="font-medium">{a.agent} attend votre accord</span>
             <a href={taskHref(a.task_id)} className="text-info no-underline hover:underline">Voir la demande : {a.task_title}</a>
           </p></Tile>)}
+          {sends.map((s) => <Tile key={s.id}><Waiting ask={s} answered={(outcome) => { setNotice(outcome); reread() }} /></Tile>)}
           {mine.map((t) => <Tile key={t.id}><OwnerTask task={t} onFinish={finish} /></Tile>)}
           {remindersError && <Tile><p role="status" className="m-0 text-meta text-muted-foreground">Rappels non relus ({remindersError}) : ceux déjà affichés restent, les nouveaux viendront à la prochaine lecture.</p></Tile>}
           {count === 0 && <Tile><p className="m-0 flex items-center gap-2 rounded-xl border border-dashed px-4 py-3 text-muted-foreground"><CheckCircleIcon aria-hidden className="size-4 text-ok" />Ni carte à décider, ni tâche, ni rappel pour vous. L’équipe demandera ici quand votre avis compte.</p></Tile>}

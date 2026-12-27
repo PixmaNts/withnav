@@ -61,7 +61,7 @@ impl Real {
                 ),
             ));
         };
-        act.leave(&self.runtime, Record::request(request, secrets, &headers))?;
+        act.leave(&self.runtime, Record::request(request, secrets))?;
         let body = request
             .body
             .as_ref()

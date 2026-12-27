@@ -781,15 +781,8 @@ impl ExtensionTool {
             ));
         }
         let call = super::token();
-        let pressed = extensions.pressed(
-            id,
-            name,
-            &with,
-            &call,
-            running.version,
-            From::Conversation,
-            None,
-        );
+        let pressed =
+            extensions.pressed(id, name, &with, &call, running.version, From::Conversation);
         match pressed.await? {
             Pressed::Said(text) => Ok(if text.is_empty() {
                 "Done.".to_owned()

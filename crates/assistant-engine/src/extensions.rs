@@ -81,6 +81,16 @@ pub struct KnownExtension {
     pub checked_with: Option<String>,
 }
 
+/// A send the owner is asked about. `press` is the host's own: what he reads and what runs again.
+#[derive(Clone, Debug, PartialEq)]
+pub struct KeptQuestion {
+    pub id: String,
+    pub extension: String,
+    /// The name of the press that asks.
+    pub call: String,
+    pub press: String,
+}
+
 /// One action of a press, about to leave.
 #[derive(Clone, Debug)]
 pub struct NewAction {

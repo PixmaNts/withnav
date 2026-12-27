@@ -19,7 +19,7 @@ use super::{
     problem::{self, Refusal},
 };
 use crate::auth;
-use crate::extensions::{Agree, Extensions, PAGE_POLICY, Pressed};
+use crate::extensions::{Extensions, PAGE_POLICY, Pressed};
 
 /// `422 extension_refused`, its message in the owner's words.
 fn refused(message: String) -> Response {
@@ -153,18 +153,6 @@ struct Press {
     version: i64,
     /// The page's own name for this press: sent again after a lost reply, it is done once.
     call: String,
-    /// His answer to what this press asked him.
-    #[serde(default)]
-    agree: Option<Answered>,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Answered {
-    question: String,
-    send: bool,
-    #[serde(default)]
-    never: bool,
 }
 
 pub(super) async fn press(
@@ -177,24 +165,45 @@ pub(super) async fn press(
     if !(8..=64).contains(&press.call.len()) {
         return Err(problem::malformed().into());
     }
-    let (tool, with, call, version) = (&press.tool, &press.with, &press.call, press.version);
-    let done = match press.agree {
-        None => extensions.press(&id, tool, with, call, version).await,
-        Some(agree) => {
-            let agree = Agree {
-                question: agree.question,
-                send: agree.send,
-                never: agree.never,
-            };
-            extensions
-                .answer(&id, tool, with, call, version, agree)
-                .await
-        }
-    };
-    Ok(match done {
+    let done = extensions
+        .press(&id, &press.tool, &press.with, &press.call, press.version)
+        .await;
+    Ok(came(done))
+}
+
+fn came(done: Result<Pressed, String>) -> Response {
+    match done {
         Ok(pressed) => Json(answered(pressed)).into_response(),
         Err(why) => refused(why),
-    })
+    }
+}
+
+/// `GET /api/v1/extension-questions`: the sends that wait for his answer.
+pub(super) async fn questions(State(state): State<HostState>) -> Response {
+    let items = blocking(&state, |extensions| extensions.questions()).await;
+    found(items.map(|items| Some(json!({"items": items}))))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Answer {
+    send: bool,
+    /// Do not ask again for this button.
+    #[serde(default)]
+    never: bool,
+}
+
+/// `POST /api/v1/extension-questions/{id}`: his answer to one of them.
+pub(super) async fn answer(
+    State(state): State<HostState>,
+    Path(id): Path<String>,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Response, Refusal> {
+    let extensions = extensions(&state)?;
+    let answer: Answer = object(body, NO_OWN_LIMIT)?;
+    Ok(came(
+        extensions.answer(&id, answer.send, answer.never).await,
+    ))
 }
 
 fn answered(pressed: Pressed) -> Value {

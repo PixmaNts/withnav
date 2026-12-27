@@ -1045,8 +1045,9 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   word, then a record in `engine.db` before it leaves; `Act::came` records what came of it). The record
   and the standing words are the engine's (`store/extension_actions.rs`), outside the
   extension's data, which is in one transaction during the call and can be brought back to an earlier
-  day. Questions are held in memory. An approval of a version and a restored home forget the standing
-  words. A new way of acting outside passes through `Act::leave`. A request of the extension’s own (`send`) is declared in `assistant-core` `extension/act.rs`, checked in `call.rs` and sent by `reach::send`, which follows no redirection and tries nothing again. What a server answers a request that carried a secret passes through `veil.rs` before a program sees it: a new way of reading with secrets passes through it too. The record of a press that left is never pruned; its content is.
+  day. A question waits in `engine.db` for a day, so it survives a restart and Aujourd’hui lists it;
+  only the files that are no text of its press stay in memory. An approval of a version and a restored
+  home forget the standing words and end the questions. A new way of acting outside passes through `Act::leave`. A request of the extension’s own (`send`) is declared in `assistant-core` `extension/act.rs`, checked in `call.rs` and sent by `reach::send`, which follows no redirection and tries nothing again. What a server answers a request that carried a secret passes through `veil.rs` before a program sees it: a new way of reading with secrets passes through it too. The record of a press that left is never pruned; its content is.
 
 - Rendez-vous of an extension: `[meetings.<name>]` (`assistant-core::extension::meeting`: hour, the two
   functions, the model step and its closed form). The clock is the missions': the transaction that records

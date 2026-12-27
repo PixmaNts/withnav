@@ -60,7 +60,6 @@ use tokio::sync::{OwnedMutexGuard, OwnedRwLockReadGuard, OwnedRwLockWriteGuard, 
 
 use crate::AssistantDirs;
 use crate::persona_host::{HostCore, PersonaHost};
-use acting::Questions;
 pub(crate) use acting::target_words;
 pub(crate) use approval::Port;
 use call::{Call, Done, World};
@@ -71,7 +70,7 @@ pub use folder::{check_folder, propose_folder};
 pub(crate) use given::received;
 pub(crate) use handover::COPIES as HANDOVER;
 pub(crate) use page::POLICY as PAGE_POLICY;
-pub use press::{Agree, Pressed};
+pub use press::Pressed;
 use real::{Real, Tools};
 pub use tools::OWNER_ASKED;
 pub(crate) use tools::{TOOLS, install};
@@ -130,8 +129,8 @@ pub struct Extensions {
     worker: Result<PathBuf, String>,
     host: OnceLock<Weak<HostCore>>,
     locks: Mutex<HashMap<String, Locks>>,
-    /// What buttons want to send, until the owner answers.
-    questions: Questions,
+    /// The files that are no text of the sends he is asked about, by question.
+    waiting_files: Mutex<HashMap<String, Vec<handover::Held>>>,
     /// Pages of extensions waiting for their one load.
     pages: page::Pages,
     /// Files dropped on a page, until a call reads them.
@@ -196,7 +195,7 @@ impl Extensions {
             worker,
             host: OnceLock::new(),
             locks: Mutex::default(),
-            questions: Questions::default(),
+            waiting_files: Mutex::default(),
             pages: page::Pages::default(),
             given: Mutex::default(),
             folder: OnceLock::new(),

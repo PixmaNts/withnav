@@ -1,18 +1,22 @@
-//! What the buttons of extensions send outside: the record written before anything leaves, and the
-//! owner's standing word to send without being asked.
+//! What the buttons of extensions send outside: the question put to the owner, the record written
+//! before anything leaves, and his standing word to send without being asked.
 
 use assistant_api::extension::ExtensionWaiver;
 use rusqlite::{OptionalExtension, Transaction};
 
 use super::{Store, StoreError};
-use crate::extensions::{ActionMade, ActionState, NewAction, Start};
+use crate::extensions::{ActionMade, ActionState, KeptQuestion, NewAction, Start};
 
 /// The records that still hold what left: a content may weigh megabytes. The record itself is never
 /// dropped: without it the same press, sent again, acted a second time (review of 2026-12-24).
 const WITH_CONTENT: i64 = 100;
 
-/// Forgets every standing word about `extension`, or about all of them.
-pub(super) fn forget_waivers(
+/// How long a question waits for its answer.
+const QUESTION_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// What the owner said or is asked about what `extension` sends, or about all of them, no longer
+/// holds: its standing words go and its questions end.
+pub(super) fn forget_consents(
     tx: &Transaction<'_>,
     extension: Option<&str>,
 ) -> rusqlite::Result<()> {
@@ -20,10 +24,94 @@ pub(super) fn forget_waivers(
         "DELETE FROM extension_waiver WHERE ?1 IS NULL OR extension_id=?1",
         [extension],
     )?;
+    tx.execute(
+        "UPDATE extension_question SET settled=1 WHERE ?1 IS NULL OR extension_id=?1",
+        [extension],
+    )?;
     Ok(())
 }
 
+fn kept_question(row: &rusqlite::Row<'_>) -> rusqlite::Result<KeptQuestion> {
+    Ok(KeptQuestion {
+        id: row.get(0)?,
+        extension: row.get(1)?,
+        call: row.get(2)?,
+        press: row.get(3)?,
+    })
+}
+
 impl Store {
+    /// Puts `question` to the owner, in place of the one the same press had.
+    pub(crate) async fn keep_extension_question(
+        &self,
+        question: KeptQuestion,
+        now_ms: i64,
+    ) -> Result<(), StoreError> {
+        self.write(move |tx| {
+            tx.execute(
+                "DELETE FROM extension_question WHERE expires_at<=?1",
+                [now_ms],
+            )?;
+            tx.execute(
+                "INSERT OR REPLACE INTO extension_question(id, extension_id, call, press, expires_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                (
+                    &question.id,
+                    &question.extension,
+                    &question.call,
+                    &question.press,
+                    now_ms + QUESTION_MS,
+                ),
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// Those that wait for an answer, oldest first.
+    pub(crate) fn extension_questions(&self, now_ms: i64) -> Result<Vec<KeptQuestion>, StoreError> {
+        self.read(|tx| {
+            tx.prepare(
+                "SELECT id, extension_id, call, press FROM extension_question
+                 WHERE settled=0 AND expires_at>?1 ORDER BY expires_at, id",
+            )?
+            .query_map([now_ms], kept_question)?
+            .collect()
+        })
+    }
+
+    /// The question `id`, settled or not.
+    pub(crate) fn extension_question(
+        &self,
+        id: String,
+    ) -> Result<Option<KeptQuestion>, StoreError> {
+        self.read(|tx| {
+            tx.query_row(
+                "SELECT id, extension_id, call, press FROM extension_question WHERE id=?1",
+                [&id],
+                kept_question,
+            )
+            .optional()
+        })
+    }
+
+    /// Ends the wait of `id`; false when it no longer waited. The first answer wins.
+    pub(crate) async fn settle_extension_question(
+        &self,
+        id: String,
+        now_ms: i64,
+    ) -> Result<bool, StoreError> {
+        self.write(move |tx| {
+            let settled = tx.execute(
+                "UPDATE extension_question SET settled=1
+                 WHERE id=?1 AND settled=0 AND expires_at>?2",
+                (&id, now_ms),
+            )?;
+            Ok(settled == 1)
+        })
+        .await
+    }
+
     pub(crate) fn extension_action(
         &self,
         extension: String,

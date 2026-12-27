@@ -119,7 +119,7 @@ erDiagram
 
 Also: `workflow_call` and `nested_call` (a run calling another), `seen_key`, `kept_display`,
 `proposal`, `setting` and `change_log`, the extension tables (`extension`, `extension_file`,
-`extension_proposal`, `extension_action`, `extension_answer`, `extension_waiver`,
+`extension_proposal`, `extension_question`, `extension_action`, `extension_answer`, `extension_waiver`,
 `extension_message`), mail screening and extraction, and run retention.
 
 ## Central types

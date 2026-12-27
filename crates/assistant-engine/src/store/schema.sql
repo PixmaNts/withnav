@@ -697,6 +697,19 @@ CREATE TABLE extension_answer (
     PRIMARY KEY (extension_id, call)
 ) STRICT;
 
+-- A send the owner is asked about. `press` is the host's own: what he reads and what runs again.
+-- Settled once answered or ended, and kept until it expires: a second answer is told what became of
+-- the press.
+CREATE TABLE extension_question (
+    id TEXT PRIMARY KEY NOT NULL,
+    extension_id TEXT NOT NULL,
+    call TEXT NOT NULL,
+    press TEXT NOT NULL,
+    expires_at INTEGER NOT NULL,
+    settled INTEGER NOT NULL DEFAULT 0,
+    UNIQUE (extension_id, call)
+) STRICT;
+
 -- The owner's "do not ask again": one button, one declared target, one version.
 CREATE TABLE extension_waiver (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

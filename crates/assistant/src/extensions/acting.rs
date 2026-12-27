@@ -3,30 +3,22 @@
 //! first. A stop, a lost reply or a timeout after it left is an unknown outcome: it is said as
 //! such and Bosco never sends it again.
 
-use std::sync::{Mutex, PoisonError};
-use std::time::{Duration, Instant};
-
 use assistant_api::extension::{SendAsk, SendField, SendRequest, SendSecret};
 use assistant_core::display::exact;
 use assistant_engine::Engine;
 use assistant_engine::extensions::{ActionMade, ActionState, NewAction, Start};
 use assistant_n1_worker::call::Raise;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::runtime::Handle;
 use withnav_harness::mcp::DirectOutcome;
 
 use super::call::Outgoing;
-use super::handover::Held;
 use super::real::tool_words;
 
-/// How long a question waits for its answer.
-const PATIENCE: Duration = Duration::from_secs(15 * 60);
-/// The questions waiting at once, the oldest dropped first: each holds the files of its press.
-const WAITING: usize = 8;
-
-/// One request as it leaves: what the owner agrees to holds for these bytes only.
-#[derive(Clone, Debug)]
-pub(super) struct Record {
+/// What leaves, byte for byte: the owner agrees to this and nothing else.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub(super) struct Leaving {
     /// The tool, or `METHOD address`.
     pub target: String,
     /// What a standing word would cover: the tool, or the declared `METHOD address`.
@@ -35,76 +27,51 @@ pub(super) struct Record {
     pub declaration: String,
     /// Everything that leaves, as it travels.
     pub wire: String,
-    /// The same, as the owner reads it: a name, a value, and whether that is data.
+}
+
+/// One request about to leave, with how the owner reads it.
+#[derive(Clone, Debug)]
+pub(super) struct Record {
+    pub leaving: Leaving,
+    /// The wire, as the owner reads it: a name, a value, and whether that is data.
     pub shown: Vec<(String, Value, bool)>,
     /// The headers that carry a secret, by name and by the secret's name.
     pub secrets: Vec<SendSecret>,
-    /// What those headers really held when he was asked.
-    sealed: Sealed,
-}
-
-/// A digest of the header values of a request, their secrets inside: a secret changed between the
-/// question and the answer is another request. Held in memory only, never written nor shown.
-#[derive(Clone, Default, PartialEq)]
-struct Sealed([u8; 32]);
-
-impl std::fmt::Debug for Sealed {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("…")
-    }
-}
-
-impl PartialEq for Record {
-    /// Byte for byte: what is written on the wire, not numbers that compare equal.
-    fn eq(&self, other: &Self) -> bool {
-        (&self.target, &self.covers, &self.declaration, &self.wire)
-            == (
-                &other.target,
-                &other.covers,
-                &other.declaration,
-                &other.wire,
-            )
-            && self.sealed == other.sealed
-    }
 }
 
 impl Record {
     /// The arguments of a tool.
     pub(super) fn tool(name: &str, declaration: &str, args: &Map<String, Value>) -> Self {
         Self {
-            target: name.to_owned(),
-            covers: name.to_owned(),
-            declaration: declaration.to_owned(),
-            wire: Value::Object(args.clone()).to_string(),
+            leaving: Leaving {
+                target: name.to_owned(),
+                covers: name.to_owned(),
+                declaration: declaration.to_owned(),
+                wire: Value::Object(args.clone()).to_string(),
+            },
             shown: args
                 .iter()
                 .map(|(name, value)| (name.clone(), value.clone(), !value.is_string()))
                 .collect(),
             secrets: Vec::new(),
-            sealed: Sealed::default(),
         }
     }
 
     /// A request of the extension's own, with the secrets its headers carry.
-    pub(super) fn request(
-        request: &Outgoing,
-        secrets: Vec<SendSecret>,
-        headers: &[(String, String)],
-    ) -> Self {
-        use sha2::Digest;
-        let sent = json!(headers).to_string();
+    pub(super) fn request(request: &Outgoing, secrets: Vec<SendSecret>) -> Self {
         let wire = json!({
             "method": request.method, "url": request.url,
             "body": request.body, "secrets": secrets,
         });
         Self {
-            target: format!("{} {}", request.method, request.url),
-            covers: request.covers.clone(),
-            declaration: "send".to_owned(),
-            wire: wire.to_string(),
+            leaving: Leaving {
+                target: format!("{} {}", request.method, request.url),
+                covers: request.covers.clone(),
+                declaration: "send".to_owned(),
+                wire: wire.to_string(),
+            },
             shown: request.shown.clone(),
             secrets,
-            sealed: Sealed(sha2::Sha256::digest(sent.as_bytes()).into()),
         }
     }
 }
@@ -136,8 +103,8 @@ impl Record {
                 }
             })
             .collect();
-        let request = (self.declaration == "send").then(|| SendRequest {
-            covers: exact(&self.covers),
+        let request = (self.leaving.declaration == "send").then(|| SendRequest {
+            covers: exact(&self.leaving.covers),
             secrets: self
                 .secrets
                 .iter()
@@ -153,10 +120,11 @@ impl Record {
             id,
             extension: exact(title),
             button: exact(button),
-            target: exact(&target_words(&self.target)),
+            target: exact(&target_words(&self.leaving.target)),
             request,
             fields,
             changed,
+            lost: false,
         }
     }
 }
@@ -187,11 +155,10 @@ pub(super) struct Act {
     /// The name of the press, and the digest of what was pressed.
     pub call: String,
     pub what: String,
-    /// The press answers a question. Only the very content of that question may then leave: an
-    /// answer to a question that is gone never leans on a standing word (review of 2026-12-24).
-    pub answering: bool,
-    /// What the owner read and agreed to send, and whether he asked not to be asked again.
-    pub agreed: Option<Record>,
+    /// The press answers a question: what the owner read and agreed to. Only that very content may
+    /// then leave, never under a standing word (review of 2026-12-24).
+    pub agreed: Option<Leaving>,
+    /// He asked not to be asked again.
     pub never: bool,
     /// What he is asked about: the program stops there and keeps nothing.
     pub asked: Option<Record>,
@@ -210,7 +177,11 @@ impl Act {
         if self.sent.is_some() {
             return no("one press sends one request outside");
         }
-        if self.answering && self.agreed.as_ref() != Some(&record) {
+        if self
+            .agreed
+            .as_ref()
+            .is_some_and(|agreed| *agreed != record.leaving)
+        {
             self.asked = Some(record);
             return no("the owner is asked first");
         }
@@ -220,10 +191,10 @@ impl Act {
             button: self.button.clone(),
             call: self.call.clone(),
             what: self.what.clone(),
-            target: record.target.clone(),
-            covers: record.covers.clone(),
-            declaration: record.declaration.clone(),
-            content: record.wire.clone(),
+            target: record.leaving.target.clone(),
+            covers: record.leaving.covers.clone(),
+            declaration: record.leaving.declaration.clone(),
+            content: record.leaving.wire.clone(),
             agreed: self.agreed.is_some(),
             never: self.never.then(|| self.named.clone()),
         };
@@ -272,168 +243,85 @@ pub(super) fn of_tool(answer: &DirectOutcome) -> Option<ActionState> {
     }
 }
 
-/// That a request was received and answered. An address says only what its status says: a 202 is
-/// « accepted », not « done ».
-pub(super) fn received(made: &ActionMade) -> String {
-    let target = target_words(&made.target);
-    match made.status {
-        Some(status) => format!(
-            "{} a reçu la demande et répondu par un succès ({status}).",
-            capital(&target)
-        ),
-        None => format!("C’est fait : {target} a reçu la demande et répondu."),
-    }
-}
-
 /// « l’adresse … » at the start of a sentence.
-pub(super) fn capital(words: &str) -> String {
+fn capital(words: &str) -> String {
     words.replacen('l', "L", 1)
 }
 
-/// What the owner reads of a request that left and did not end in data kept. Nothing of it says
-/// that nothing was done. `kept`: whether the button's changes were kept, `None` when its own
-/// record is not there to say it, since it failed or thousands of presses have passed.
-pub(super) fn warning(made: &ActionMade, kept: Option<bool>) -> String {
+/// What came of a request that left: received, refused, or unknown. An address says only what its
+/// status says: a 202 is « accepted », not « done ».
+pub(super) fn outcome(made: &ActionMade) -> String {
     let target = target_words(&made.target);
-    let lost = match kept {
-        Some(true) => "",
-        Some(false) => " Les données de l’extension n’ont pas été mises à jour.",
-        None => " Les données de l’extension n’ont peut-être pas été mises à jour.",
+    let unknown = |why: String| {
+        format!(
+            "Résultat inconnu : {why}. Bosco ne la renverra pas : vérifiez là-bas avant d’appuyer de nouveau."
+        )
     };
     match made.state {
-        ActionState::Unknown => format!(
-            "Résultat inconnu : une demande à {target} est partie ou allait partir, et Bosco n’a pas de réponse. Elle a peut-être été faite. Bosco ne la renverra pas : vérifiez là-bas avant d’appuyer de nouveau.{lost}"
-        ),
+        ActionState::Done => {
+            let status = made
+                .status
+                .map_or_else(String::new, |status| format!(" par un succès ({status})"));
+            format!("{} a reçu la demande et répondu{status}.", capital(&target))
+        }
         ActionState::Error => format!(
-            "{} a reçu la demande et répondu par une erreur : vérifiez là-bas ce qui a été fait. Bosco ne la renverra pas.{lost}",
+            "{} a reçu la demande et répondu par une erreur : vérifiez là-bas ce qui a été fait. Bosco ne la renverra pas.",
             capital(&target)
         ),
-        ActionState::Moved => format!(
-            "{} a reçu la demande et répondu par une redirection, que Bosco ne suit pas : vérifiez là-bas si elle a été faite. Bosco ne la renverra pas.{lost}",
-            capital(&target)
-        ),
-        ActionState::Done => format!(
-            "{} Mais la suite a échoué : les données de l’extension n’ont pas été mises à jour. Ne recommencez pas sans vérifier.",
-            received(made)
-        ),
+        ActionState::Unknown => unknown(format!(
+            "une demande à {target} est partie ou allait partir, et Bosco n’a pas de réponse ; elle a peut-être été faite"
+        )),
+        ActionState::Moved => unknown(format!(
+            "{target} a répondu par une redirection et Bosco ne la suit pas"
+        )),
     }
 }
 
-/// A request that was answered, when the button's own answer is not there to be given again: it
-/// failed after it, or thousands of presses have passed since.
-pub(super) fn unkept(made: &ActionMade) -> String {
+/// [`outcome`], and when the button's data did not follow, that too. Nothing of it says that
+/// nothing was done.
+pub(super) fn warning(made: &ActionMade, kept: bool) -> String {
+    let said = outcome(made);
+    if kept {
+        return said;
+    }
     format!(
-        "{} Bosco n’a pas gardé la réponse du bouton, et les données de l’extension n’ont peut-être pas été mises à jour. Ne recommencez pas sans vérifier.",
-        received(made)
+        "{said} Les données de l’extension n’ont peut-être pas été mises à jour : ne recommencez pas sans vérifier."
     )
 }
 
-/// A question that waits for the owner, with what its press runs again with.
-#[derive(Clone)]
-pub(super) struct Question {
-    pub id: String,
-    pub extension: String,
-    pub call: String,
-    pub what: String,
-    pub version: i64,
-    pub now: String,
-    pub args: Value,
-    pub files: Vec<Held>,
-    pub record: Record,
-    pub ask: SendAsk,
-    pub until: Instant,
-}
-
-/// Held in memory: a restart forgets the questions, and the next press asks again.
-#[derive(Default)]
-pub(super) struct Questions(Mutex<Vec<Question>>);
-
-impl Questions {
-    fn all(&self, now: Instant) -> std::sync::MutexGuard<'_, Vec<Question>> {
-        let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        all.retain(|question| question.until > now);
-        all
+/// Bosco's own sentence beside the answer of a button whose request was received.
+pub(super) fn note(made: &ActionMade) -> String {
+    if made.state == ActionState::Moved {
+        return format!("Bosco : {}", outcome(made));
     }
-
-    pub(super) fn put(&self, mut question: Question, now: Instant) {
-        question.until = now + PATIENCE;
-        let mut all = self.all(now);
-        all.retain(|had| (&had.extension, &had.call) != (&question.extension, &question.call));
-        if all.len() >= WAITING {
-            all.remove(0);
-        }
-        all.push(question);
-    }
-
-    /// The question of this press, left where it is: the page sent its press twice.
-    pub(super) fn of(&self, extension: &str, call: &str, now: Instant) -> Option<Question> {
-        let all = self.all(now);
-        all.iter()
-            .find(|q| q.extension == extension && q.call == call)
-            .cloned()
-    }
-
-    /// Takes the question of this press: an answer serves once.
-    pub(super) fn take(&self, extension: &str, call: &str, now: Instant) -> Option<Question> {
-        let mut all = self.all(now);
-        let at = all
-            .iter()
-            .position(|q| q.extension == extension && q.call == call)?;
-        Some(all.remove(at))
-    }
+    let status = made
+        .status
+        .map_or_else(String::new, |status| format!(" par un succès ({status})"));
+    format!(
+        "Bosco : la demande a été reçue par {}, qui a répondu{status}.",
+        target_words(&made.target)
+    )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    // Given a request that left and whose button's own record is gone since
-    // When the owner asks again what became of it
-    // Then Bosco does not claim that the data stayed as it was
+    // Given a request that left and whose button's data did not follow
+    // When Bosco says what came of it
+    // Then it does not claim that the data is up to date, nor that nothing was done
     #[test]
-    fn a_missing_record_is_no_proof_that_nothing_was_kept() {
-        for state in [ActionState::Unknown, ActionState::Error] {
+    fn data_that_did_not_follow_is_said() {
+        for state in [ActionState::Done, ActionState::Unknown, ActionState::Error] {
             let made = ActionMade {
                 what: String::new(),
                 target: "maison__send".to_owned(),
                 state,
                 status: None,
             };
-            let said = |kept| warning(&made, kept);
-            assert!(!said(Some(true)).contains("mises à jour"));
-            assert!(said(Some(false)).contains("n’ont pas été mises à jour"));
-            assert!(said(None).contains("n’ont peut-être pas été mises à jour"));
+            assert!(!warning(&made, true).contains("mises à jour"));
+            assert!(warning(&made, false).contains("n’ont peut-être pas été mises à jour"));
         }
-    }
-
-    // Given a question put to the owner
-    // When it is answered in time, a second time, and after its time
-    // Then only the first answer finds it
-    #[test]
-    fn an_agreement_holds_once_and_expires() {
-        let record = Record::tool("maison__send", "d", &Map::new());
-        let now = Instant::now();
-        let question = Question {
-            id: "q".to_owned(),
-            extension: "notes".to_owned(),
-            call: "press:a".to_owned(),
-            what: "w".to_owned(),
-            version: 1,
-            now: "2026-12-24T10:00:00Z".to_owned(),
-            args: Value::Null,
-            files: Vec::new(),
-            ask: record.ask("q".to_owned(), "Notes", "Sonner", false),
-            record,
-            until: now,
-        };
-        let questions = Questions::default();
-        questions.put(question.clone(), now);
-        assert!(questions.of("notes", "press:a", now).is_some());
-        assert!(questions.take("notes", "press:a", now).is_some());
-        assert!(questions.take("notes", "press:a", now).is_none());
-        questions.put(question, now);
-        let late = now + PATIENCE;
-        assert!(questions.take("notes", "press:a", late).is_none());
     }
 
     // Given content that hides characters, reorders them, or is no text

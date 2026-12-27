@@ -22,7 +22,7 @@ static WRITING: Mutex<()> = Mutex::new(());
 /// The bytes of the dropped files kept until a button reads them, all together.
 const WAITING_BYTES: usize = 40_000_000;
 
-const GONE: &str = "le fichier n’est plus là ; déposez-le de nouveau";
+pub(super) const GONE: &str = "le fichier n’est plus là ; déposez-le de nouveau";
 
 /// A file as it came: what the program receives, and for one that is no text what a tool is
 /// handed.

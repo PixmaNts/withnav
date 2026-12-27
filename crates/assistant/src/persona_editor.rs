@@ -65,10 +65,9 @@ turn, which may incur charges.";
 const WORKFLOW_NOTES_NOTE: &str = "workflow_run_note runs one approved, enabled workflow \
 subscribed to owner.note@1 on one note the owner asks the Coordinator to send it, in the owner's \
 conversations only; a card for it allows that one call. It never activates a workflow.";
-const MISSIONS_NOTE: &str = "mission_draft prepares a scheduled mission (a persona, a goal, \
-once or repeated) checked as the owner's save checks it, for the owner to review and save; it \
-schedules nothing. missions_read lists the owner's missions and their last task. Only the \
-owner's save schedules a mission, and each firing then runs a model turn.";
+const MISSIONS_NOTE: &str = "scheduled_task_propose proposes a scheduled task (a persona, a \
+goal, once or repeated); it schedules nothing. missions_read lists those scheduled and their last \
+task. Only the owner's acceptance schedules one, and each firing then runs a model turn.";
 const DELEGATION_NOTE: &str = "persona_delegate hands one goal to another persona from the \
 owner's conversations with the Coordinator: that persona's turn runs now, as itself (its model, \
 tools and folder), and its answer comes back. The owner is not in that conversation: it \

@@ -109,37 +109,37 @@ struct VariantSlot {
     running: bool,
 }
 
-/// The permission request the actor waits on, and whether a decision for it
-/// was already taken in.
-#[derive(Debug, Default)]
-struct PermissionSlot {
-    id: Option<Ulid>,
-    claimed: bool,
-    /// Who holds the claim: the Captain, bypass or the parallel review.
-    claimed_by: Option<crate::agent::permissions::PermissionOrigin>,
-    /// What an answer to this request is bound to: the call digest and the turn that raised it.
-    digest: Option<String>,
-    turn_id: Option<Ulid>,
-    /// The Captain kept the card for themselves: the review may no longer claim it.
-    held: bool,
-    /// Cancels the parallel review of this request; fired whenever the slot changes.
-    review: Option<CancellationToken>,
-    review_state: Option<crate::bus::event::PermissionReviewState>,
-    /// The review's short reasoning once it allowed the call, for `permission.resolved`.
-    review_answer: Option<serde_json::Value>,
-    /// What the waiting list shows for this request.
-    waiting: Option<WaitingRequest>,
+/// The question the actor waits on, as the rest of the process reads it: the actor itself is
+/// lent to the running turn. Only the runtime shows one.
+#[derive(Debug)]
+enum Shown {
+    /// A text, a choice or a secret.
+    Human(Box<crate::agent::response::HumanRequest>),
+    Card(Box<Card>),
 }
 
-impl PermissionSlot {
-    fn reset(&mut self, id: Option<Ulid>) {
+/// A permission request, and whether a decision for it was already taken in.
+#[derive(Debug)]
+struct Card {
+    /// What the waiting list shows; its `turn_id` binds an answer with `digest`.
+    waiting: WaitingRequest,
+    digest: String,
+    /// Who holds the claim: the Captain, bypass or the parallel review.
+    claimed: Option<crate::agent::permissions::PermissionOrigin>,
+    /// The Captain kept the card for themselves: the review may no longer claim it.
+    held: bool,
+    /// Cancels the parallel review of this request.
+    review: Option<CancellationToken>,
+    /// The review's short reasoning once it allowed the call, for `permission.resolved`.
+    review_answer: Option<serde_json::Value>,
+}
+
+/// A request no longer shown is no longer reviewed.
+impl Drop for Card {
+    fn drop(&mut self) {
         if let Some(review) = self.review.take() {
             review.cancel();
         }
-        *self = Self {
-            id,
-            ..Self::default()
-        };
     }
 }
 
@@ -212,7 +212,7 @@ pub struct ConfirmedReader {
 pub struct RuntimeStatus {
     pub permissions_unavailable: Option<String>,
     pub(crate) question_gate: tokio::sync::Mutex<()>,
-    pending_question: Mutex<Option<crate::agent::response::HumanRequest>>,
+    question: Mutex<Option<Shown>>,
     pub bypass: Arc<Mutex<crate::agent::actor::BypassState>>,
     /// The Captain's session goal, shared with the actor (see [`crate::agent::actor::SharedGoal`]).
     /// Changed only by `/goal`, after its event is stored.
@@ -288,9 +288,6 @@ pub struct RuntimeStatus {
     pub(crate) shutting_down: std::sync::atomic::AtomicBool,
     /// Taken by the runtime task when it starts.
     recomposer: Mutex<Option<recompose::Recomposer>>,
-    /// The id of the permission request the actor waits on, if any, so the
-    /// service can refuse a stale decision without waiting for the runtime.
-    pending_permission: Mutex<PermissionSlot>,
     /// Starts the parallel review of a pending request; `None` when no review runs.
     review_starter: Mutex<Option<ReviewStarterCell>>,
     /// The primary agent the session runs as, and the agents it may switch
@@ -380,39 +377,42 @@ impl RuntimeStatus {
     fn record_exit(&self, cause: impl Into<String>) {
         *self.exit_cause.lock().unwrap_or_else(|e| e.into_inner()) = Some(cause.into());
     }
-    fn update_question(&self, actor: &AgentActor) {
-        use crate::agent::question::Question;
-        let question = match &actor.pending {
-            Some(Question::Ask { tool_call_id } | Question::Secret { tool_call_id }) => {
-                actor.transcript.iter().rev().find_map(|message| {
-                    if let crate::provider::openai::ChatMessage::Assistant { tool_calls, .. } =
-                        message
-                    {
-                        tool_calls
-                            .iter()
-                            .find(|call| &call.id == tool_call_id)
-                            .map(|call| {
-                                crate::agent::response::human_request_from(
-                                    &crate::provider::ToolCall {
-                                        id: call.id.clone(),
-                                        name: call.function.name.clone(),
-                                        args: serde_json::from_str(&call.function.arguments)
-                                            .unwrap_or_default(),
-                                        args_valid: true,
-                                    },
-                                )
-                            })
-                    } else {
-                        None
-                    }
-                })
-            }
+    fn shown(&self) -> std::sync::MutexGuard<'_, Option<Shown>> {
+        self.question.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Stops showing a permission request. A text or secret question stays until a message
+    /// is accepted for it or a turn ends: an answer to a stopped runtime is then told so.
+    fn drop_card(&self) {
+        self.shown()
+            .take_if(|shown| matches!(shown, Shown::Card(_)));
+    }
+
+    /// Runs `with` on the card of the permission request `id`, while it is the one shown.
+    fn with_card<R>(&self, id: Ulid, with: impl FnOnce(&mut Card) -> R) -> Option<R> {
+        match &mut *self.shown() {
+            Some(Shown::Card(card)) if card.waiting.request_id == id => Some(with(card)),
             _ => None,
+        }
+    }
+
+    /// Shows what `actor` waits on now. `turn_id` is the turn that ends, or raised the request
+    /// being restored: a request already shown keeps its binding and its claim.
+    pub(crate) fn show_question(&self, actor: &AgentActor, turn_id: Option<Ulid>) {
+        use crate::agent::question::Question;
+        let mut shown = self.shown();
+        *shown = match &actor.pending {
+            None => None,
+            Some(Question::Ask(request) | Question::Secret(request)) => {
+                Some(Shown::Human(request.clone()))
+            }
+            Some(Question::Permission { request, .. }) => match shown.take() {
+                Some(Shown::Card(card)) if card.waiting.request_id == request.id => {
+                    Some(Shown::Card(card))
+                }
+                _ => turn_id.map(|turn| Shown::Card(Box::new(self.card(request, turn)))),
+            },
         };
-        *self
-            .pending_question
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = question;
     }
 
     pub(crate) fn render_answer(
@@ -426,14 +426,11 @@ impl RuntimeStatus {
         {
             return Err("a Captain message is already queued for this question".into());
         }
-        let pending = self
-            .pending_question
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let question = pending
-            .as_ref()
-            .filter(|q| q.tool_call_id == answer.question_call_id)
-            .ok_or("answer does not match the pending question")?;
+        let shown = self.shown();
+        let question = match &*shown {
+            Some(Shown::Human(q)) if q.tool_call_id == answer.question_call_id => q,
+            _ => return Err("answer does not match the pending question".into()),
+        };
         question
             .choices
             .as_ref()
@@ -447,11 +444,7 @@ impl RuntimeStatus {
         &self,
         request_id: &str,
     ) -> Option<crate::secrets::SecretRequestDetails> {
-        if self
-            .queued_captain
-            .load(std::sync::atomic::Ordering::Acquire)
-            > 0
-        {
+        if self.has_queued_captain() {
             return None;
         }
         self.waiting_secret(request_id)
@@ -462,22 +455,42 @@ impl RuntimeStatus {
         &self,
         request_id: &str,
     ) -> Option<crate::secrets::SecretRequestDetails> {
-        let pending = self
-            .pending_question
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        let question = pending
-            .as_ref()
-            .filter(|q| q.tool_call_id == request_id)
-            .filter(|q| q.kind.as_deref() == Some(crate::secrets::SECRET_KIND))?;
-        serde_json::from_value(question.details.clone()?).ok()
+        match &*self.shown() {
+            Some(Shown::Human(q))
+                if q.tool_call_id == request_id
+                    && q.kind.as_deref() == Some(crate::secrets::SECRET_KIND) =>
+            {
+                serde_json::from_value(q.details.clone()?).ok()
+            }
+            _ => None,
+        }
     }
 
+    /// Forgets a text or secret question a Captain message was accepted for.
     pub(crate) fn clear_question(&self) {
-        *self
-            .pending_question
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = None;
+        self.shown()
+            .take_if(|shown| matches!(shown, Shown::Human(_)));
+    }
+
+    /// Whether `question` is the one shown.
+    pub(crate) fn waits_on(&self, question: &str) -> bool {
+        match &*self.shown() {
+            Some(Shown::Human(request)) => request.tool_call_id == question,
+            Some(Shown::Card(card)) => card.waiting.request_id.to_string() == question,
+            None => false,
+        }
+    }
+
+    /// Asks the runtime to end `question` as ignored and go on with the turn. `false` when it
+    /// waits no longer; `None` when the runtime is gone.
+    pub(crate) async fn ignore_question(&self, question: &str) -> Option<bool> {
+        let (reply, ignored) = tokio::sync::oneshot::channel();
+        let question = question.to_owned();
+        self.controls
+            .tx
+            .send(Control::Ignore { question, reply })
+            .ok()?;
+        ignored.await.ok()
     }
     pub fn install_captain_commit(&self, commit: CaptainCommit) {
         *self
@@ -808,7 +821,10 @@ impl RuntimeStatus {
 
     /// The id of the permission request waiting for a decision.
     pub fn pending_permission(&self) -> Option<Ulid> {
-        self.permission_slot().id
+        match &*self.shown() {
+            Some(Shown::Card(card)) => Some(card.waiting.request_id),
+            _ => None,
+        }
     }
 
     /// Takes the right to answer the request `id`: true for the first caller
@@ -826,40 +842,38 @@ impl RuntimeStatus {
         id: Ulid,
         origin: crate::agent::permissions::PermissionOrigin,
     ) -> bool {
-        let mut slot = self.permission_slot();
-        if slot.id == Some(id) && !slot.claimed {
-            slot.claimed = true;
-            slot.claimed_by = Some(origin);
+        self.with_card(id, |card| {
+            if card.claimed.is_some() {
+                return false;
+            }
+            card.claimed = Some(origin);
             if origin != crate::agent::permissions::PermissionOrigin::Metacognition
-                && let Some(review) = slot.review.take()
+                && let Some(review) = card.review.take()
             {
                 review.cancel();
             }
-            return true;
-        }
-        false
+            true
+        }) == Some(true)
     }
 
     /// The review's claim: also requires that the Captain did not hold the card and that the
     /// request is still the call (`digest`) of the turn (`turn_id`) the review read. One lock
     /// with every other claim, so the Captain, bypass and the review never all win.
     pub fn claim_permission_for_review(&self, id: Ulid, digest: &str, turn_id: Ulid) -> bool {
-        let mut slot = self.permission_slot();
-        if slot.id == Some(id)
-            && !slot.claimed
-            && !slot.held
-            && slot.digest.as_deref() == Some(digest)
-            && slot.turn_id == Some(turn_id)
-            && slot
-                .review
-                .as_ref()
-                .is_some_and(|review| !review.is_cancelled())
-        {
-            slot.claimed = true;
-            slot.claimed_by = Some(crate::agent::permissions::PermissionOrigin::Metacognition);
-            return true;
-        }
-        false
+        self.with_card(id, |card| {
+            let free = card.claimed.is_none()
+                && !card.held
+                && card.digest == digest
+                && card.waiting.turn_id == turn_id
+                && card
+                    .review
+                    .as_ref()
+                    .is_some_and(|review| !review.is_cancelled());
+            if free {
+                card.claimed = Some(crate::agent::permissions::PermissionOrigin::Metacognition);
+            }
+            free
+        }) == Some(true)
     }
 
     /// Who holds the claim of the request `id`, if anyone does.
@@ -867,10 +881,7 @@ impl RuntimeStatus {
         &self,
         id: Ulid,
     ) -> Option<crate::agent::permissions::PermissionOrigin> {
-        let slot = self.permission_slot();
-        (slot.id == Some(id) && slot.claimed)
-            .then_some(slot.claimed_by)
-            .flatten()
+        self.with_card(id, |card| card.claimed).flatten()
     }
 
     /// Whether `digest` and `turn_id`, when given, name the waiting request `id`.
@@ -880,83 +891,65 @@ impl RuntimeStatus {
         digest: Option<&str>,
         turn_id: Option<Ulid>,
     ) -> bool {
-        let slot = self.permission_slot();
-        slot.id == Some(id)
-            && digest.is_none_or(|digest| slot.digest.as_deref() == Some(digest))
-            && turn_id.is_none_or(|turn| slot.turn_id == Some(turn))
+        self.with_card(id, |card| {
+            digest.is_none_or(|digest| card.digest == digest)
+                && turn_id.is_none_or(|turn| card.waiting.turn_id == turn)
+        }) == Some(true)
     }
 
     /// "Hold for me": before the review's claim it stops the review and keeps the card for
     /// the Captain; after it, the call already started and the hold changes nothing.
     pub fn hold_permission(&self, id: Ulid) -> HoldOutcome {
-        let mut slot = self.permission_slot();
-        if slot.id != Some(id) {
-            return HoldOutcome::Stale;
-        }
-        if slot.claimed {
-            return if slot.claimed_by
-                == Some(crate::agent::permissions::PermissionOrigin::Metacognition)
-            {
-                HoldOutcome::AlreadyStarted
-            } else {
-                HoldOutcome::Stale
-            };
-        }
-        slot.held = true;
-        if let Some(review) = slot.review.take() {
-            review.cancel();
-        }
-        if slot.review_state.is_some() {
-            slot.review_state = Some(crate::bus::event::PermissionReviewState::Held);
-        }
-        if let Some(waiting) = slot.waiting.as_mut()
-            && waiting.review_state.is_some()
-        {
-            waiting.review_state = Some(crate::bus::event::PermissionReviewState::Held);
-        }
-        HoldOutcome::Held
+        self.with_card(id, |card| {
+            match card.claimed {
+                Some(crate::agent::permissions::PermissionOrigin::Metacognition) => {
+                    return HoldOutcome::AlreadyStarted;
+                }
+                Some(_) => return HoldOutcome::Stale,
+                None => {}
+            }
+            card.held = true;
+            if let Some(review) = card.review.take() {
+                review.cancel();
+            }
+            if card.waiting.review_state.is_some() {
+                card.waiting.review_state = Some(crate::bus::event::PermissionReviewState::Held);
+            }
+            HoldOutcome::Held
+        })
+        .unwrap_or(HoldOutcome::Stale)
     }
 
     /// Records the state the review of request `id` shows, while it still waits.
     pub fn set_review_state(&self, id: Ulid, state: crate::bus::event::PermissionReviewState) {
-        let mut slot = self.permission_slot();
-        if slot.id == Some(id) && !slot.held {
-            slot.review_state = Some(state);
-            if let Some(waiting) = slot.waiting.as_mut() {
-                waiting.review_state = Some(state);
+        self.with_card(id, |card| {
+            if !card.held {
+                card.waiting.review_state = Some(state);
             }
-        }
+        });
     }
 
     /// Keeps the reasoning of a review that claimed request `id`, for its `permission.resolved`.
     pub fn set_review_answer(&self, id: Ulid, answer: serde_json::Value) {
-        let mut slot = self.permission_slot();
-        if slot.id == Some(id) {
-            slot.review_answer = Some(answer);
-        }
+        self.with_card(id, |card| card.review_answer = Some(answer));
     }
 
     /// Forgets the reasoning of a review whose answer the runtime refused.
     pub fn set_review_answer_cleared(&self, id: Ulid) {
-        let mut slot = self.permission_slot();
-        if slot.id == Some(id) {
-            slot.review_answer = None;
-        }
+        self.with_card(id, |card| card.review_answer = None);
     }
 
     fn take_review_answer(&self, id: Ulid) -> Option<serde_json::Value> {
-        let mut slot = self.permission_slot();
-        (slot.id == Some(id))
-            .then(|| slot.review_answer.take())
+        self.with_card(id, |card| card.review_answer.take())
             .flatten()
     }
 
     /// The request this session waits on, as the waiting list shows it.
     pub fn waiting_request(&self) -> Option<WaitingRequest> {
-        let slot = self.permission_slot();
-        slot.waiting
-            .clone()
-            .filter(|waiting| slot.id == Some(waiting.request_id) && !slot.claimed)
+        match &*self.shown() {
+            Some(Shown::Card(card)) if card.claimed.is_none() => Some(card.waiting.clone()),
+            _ => None,
+        }
     }
 
     /// No parallel review from now on: a request raised from here waits for the Captain.
@@ -975,41 +968,26 @@ impl RuntimeStatus {
             .unwrap_or_else(|e| e.into_inner()) = Some(ReviewStarterCell(starter));
     }
 
-    /// The request a restored conversation waits on, bound to the turn that asked it.
-    pub(crate) fn restore_permission(
-        &self,
-        request: &crate::agent::permissions::PermissionRequest,
-        turn_id: Ulid,
-    ) {
-        self.set_pending_permission(Some(request.id));
-        self.bind_permission(request, turn_id);
-    }
-
-    /// Binds the request just raised to its call and turn, and fills its waiting-list entry.
-    /// Runs before `permission.requested` is published, so an answer that names the digest
-    /// it read always finds it bound.
-    fn bind_permission(
-        &self,
-        request: &crate::agent::permissions::PermissionRequest,
-        turn_id: Ulid,
-    ) {
-        let summary = self.waiting_summary(request);
-        let mut slot = self.permission_slot();
-        if slot.id != Some(request.id) {
-            return;
+    /// What is shown of the request `turn_id` raised. Shown before `permission.requested` is
+    /// published, so an answer that names the digest it read always finds it bound.
+    fn card(&self, request: &crate::agent::permissions::PermissionRequest, turn_id: Ulid) -> Card {
+        Card {
+            waiting: WaitingRequest {
+                request_id: request.id,
+                tool_call_id: request.tool_call_id.clone(),
+                turn_id,
+                tool: request.tool.clone(),
+                summary: self.waiting_summary(request),
+                since: crate::bus::event::now_rfc3339(),
+                review_state: None,
+                reusable: request.reusable_approval,
+            },
+            digest: request.call_digest.clone(),
+            claimed: None,
+            held: false,
+            review: None,
+            review_answer: None,
         }
-        slot.digest = Some(request.call_digest.clone());
-        slot.turn_id = Some(turn_id);
-        slot.waiting = Some(WaitingRequest {
-            request_id: request.id,
-            tool_call_id: request.tool_call_id.clone(),
-            turn_id,
-            tool: request.tool.clone(),
-            summary,
-            since: crate::bus::event::now_rfc3339(),
-            review_state: None,
-            reusable: request.reusable_approval,
-        });
     }
 
     fn waiting_summary(&self, request: &crate::agent::permissions::PermissionRequest) -> String {
@@ -1062,12 +1040,15 @@ impl RuntimeStatus {
             return;
         };
         let cancel = CancellationToken::new();
-        {
-            let mut slot = self.permission_slot();
-            if slot.id != Some(request.id) || slot.claimed || slot.held {
-                return;
+        let taken = self.with_card(request.id, |card| {
+            let free = card.claimed.is_none() && !card.held;
+            if free {
+                card.review = Some(cancel.clone());
             }
-            slot.review = Some(cancel.clone());
+            free
+        });
+        if taken != Some(true) {
+            return;
         }
         starter(ReviewJob {
             request: request.clone(),
@@ -1079,36 +1060,12 @@ impl RuntimeStatus {
 
     /// Whether an answer already holds the waiting request.
     pub fn permission_claimed(&self) -> bool {
-        self.permission_slot().claimed
+        matches!(&*self.shown(), Some(Shown::Card(card)) if card.claimed.is_some())
     }
 
     /// Gives a claim back, for an answer the runtime did not take.
     pub fn release_permission(&self, id: Ulid) {
-        let mut slot = self.permission_slot();
-        if slot.id == Some(id) {
-            slot.claimed = false;
-            slot.claimed_by = None;
-        }
-    }
-
-    /// A different request (or none) cancels the review of the previous one and forgets its
-    /// binding: a steer, a stop or a new message settles the request, and a late review answer
-    /// then finds nothing to claim.
-    fn set_pending_permission(&self, id: Option<Ulid>) {
-        let mut slot = self.permission_slot();
-        if slot.id == id && id.is_some() {
-            slot.claimed = false;
-            slot.claimed_by = None;
-        } else {
-            slot.reset(id);
-        }
-    }
-
-    fn permission_slot(&self) -> std::sync::MutexGuard<'_, PermissionSlot> {
-        match self.pending_permission.lock() {
-            Ok(guard) => guard,
-            Err(poisoned) => poisoned.into_inner(),
-        }
+        self.with_card(id, |card| card.claimed = None);
     }
 
     fn slot(&self) -> std::sync::MutexGuard<'_, VariantSlot> {
@@ -1248,7 +1205,8 @@ impl RuntimeStatus {
         self.selection.consume_interaction();
         self.activity.begin_turn();
         self.watchdog.transition(true);
-        self.set_pending_permission(None);
+        // A new message or decision settles the request shown, and cancels its review.
+        self.drop_card();
         let mut slot = self.slot();
         if let Some(pending) = slot.pending.take() {
             slot.active = pending;
@@ -1259,14 +1217,14 @@ impl RuntimeStatus {
 
     /// A policy pin that applied no input must preserve a concurrent permission claim.
     fn release_pin(&self, actor: &AgentActor) {
-        self.update_question(actor);
+        self.show_question(actor, None);
         self.selection.end_turn(actor.has_pending());
         self.slot().running = false;
     }
 
     /// The turn is over: an agent or variant change may apply.
-    fn end_turn(&self, actor: &AgentActor) {
-        self.update_question(actor);
+    fn end_turn(&self, actor: &AgentActor, turn_id: Option<Ulid>) {
+        self.show_question(actor, turn_id);
         #[cfg(any(test, feature = "test-support"))]
         {
             *self
@@ -1276,7 +1234,6 @@ impl RuntimeStatus {
         }
         self.watchdog.transition(false);
         self.selection.end_turn(actor.has_pending());
-        self.set_pending_permission(actor.pending_permission().map(|request| request.id));
         self.slot().running = false;
     }
 
@@ -1409,7 +1366,7 @@ impl RuntimeStatus {
 
     /// Records that the session starts with `actor`'s unanswered `ask`, if any.
     pub fn init_ask(&self, actor: &AgentActor) {
-        self.update_question(actor);
+        self.show_question(actor, None);
         #[cfg(any(test, feature = "test-support"))]
         {
             *self
@@ -1791,10 +1748,7 @@ async fn runtime_loop(
                     inbox.forget_turn();
                     // A claimed replacement supersedes the old turn's progress doubt.
                     status.watchdog.resume();
-                    if let Some(request)=actor.pending_permission().cloned() {
-                        actor.interrupt_pending_permission();
-                        publish_resolved(&sequencer,active_task_id,&request,PermissionResolution::Cancelled);
-                    } else if actor.has_pending() { actor.pending=None; actor.settle_unanswered_calls(); }
+                    close_question(&mut actor, &sequencer, active_task_id, PermissionResolution::Cancelled);
                     // Preserve settled interaction results before appended input.
                     let extra=transcript[previous_len..].to_vec();
                     actor.transcript.extend(extra);
@@ -1812,6 +1766,15 @@ async fn runtime_loop(
                 // Between turns: run it now, publish its result, then answer.
                 match control {
                     Control::McpTools(request) => { mcp_waiting = Some(request); continue; }
+                    Control::Ignore { question, reply } => {
+                        if actor.pending.as_ref().is_none_or(|pending| pending.id() != question) {
+                            let _ = reply.send(false);
+                            continue;
+                        }
+                        close_question(&mut actor, &sequencer, active_task_id, PermissionResolution::Ignored);
+                        let _ = reply.send(true);
+                        Some(Inbound::Continue)
+                    }
                     Control::Steer => {
 
                         if actor.has_pending() || status.progress_parked()
@@ -2103,7 +2066,7 @@ async fn runtime_loop(
         // Only validated commands can reach a callback that persists the transcript.
         if let Err(error) = delivery::apply(&mut actor, &status, &sequencer).await {
             tracing::error!(%error, "subagent transcript delivery failed");
-            status.end_turn(&actor);
+            status.end_turn(&actor, None);
             status.record_exit(format!("subagent transcript delivery failed: {error}"));
             break;
         }
@@ -2224,6 +2187,8 @@ async fn runtime_loop(
                         // A turn is running: accept now, run it at its end.
                         match control {
                             Control::McpTools(request) => { mcp_waiting = Some(request); }
+                            // A running turn waits on nothing.
+                            Control::Ignore { reply, .. } => { let _ = reply.send(false); }
                             Control::Bypass(request) => { bypass::apply(&status, &sequencer, request, None).await; }
                             Control::Steer => {}
                             Control::CancelTurn(command, reply) => {
@@ -2314,7 +2279,7 @@ async fn runtime_loop(
         // The turn's last word on the gauge: it also covers a cancelled turn
         // and the usage of a final response.
         turn.publish_context(actor.context_breakdown());
-        status.end_turn(&actor);
+        status.end_turn(&actor, Some(turn_id));
         if !matches!(outcome, Ok(RunOutcome::WatchdogBoundary)) {
             status.watchdog.discard_unpublished_root();
         }
@@ -2439,7 +2404,6 @@ async fn runtime_loop(
                         CompletionOutcome::Parked,
                     );
                 }
-                status.bind_permission(&request, turn_id);
                 turn.publish(
                     EventKind::PermissionRequested,
                     permission_asked(&actor, &request, turn_id),
@@ -2614,19 +2578,16 @@ async fn runtime_loop(
 
     // A stop (or the end of the inbox) while a request waits: its calls never run, and the
     // request ends as cancelled. A shutdown leaves a kept one in the history, to be found again.
-    status.set_pending_permission(None);
+    status.drop_card();
     let kept = actor.host.keeps_questions
         && status
             .shutting_down
             .load(std::sync::atomic::Ordering::Acquire);
-    if let Some(request) = actor.pending_permission().cloned()
-        && !kept
-    {
-        actor.interrupt_pending_permission();
-        publish_resolved(
+    if actor.pending_permission().is_some() && !kept {
+        close_question(
+            &mut actor,
             &sequencer,
             active_task_id,
-            &request,
             PermissionResolution::Cancelled,
         );
         snapshot_transcript(&sequencer, &on_turn_end, &actor.transcript).await;
@@ -2763,27 +2724,57 @@ fn publish_resolved_with_review(
     let _ = sequencer.publish(candidate);
 }
 
-/// Ends the question or permission a cancelled turn waits on.
+/// Ends the question the actor waits on without running it, ignored or withdrawn, and closes
+/// its card for the clients.
+fn close_question(
+    actor: &mut AgentActor,
+    sequencer: &Sequencer,
+    task_id: Option<Ulid>,
+    resolution: PermissionResolution,
+) {
+    let Some(question) = actor.pending.as_ref().map(|question| question.id()) else {
+        return;
+    };
+    let request = actor.pending_permission().cloned();
+    let ignored = resolution == PermissionResolution::Ignored;
+    let said = if ignored {
+        crate::agent::question::NO_ANSWER
+    } else if request.is_none() && !actor.host.keeps_questions {
+        // What nav's model has always read for a question stopped with its turn.
+        crate::agent::question::UNFINISHED
+    } else {
+        crate::agent::run_loop::NOT_RUN
+    };
+    if request.is_some() && !ignored {
+        actor.end_skill_turn();
+    }
+    actor.end_question(said);
+    match request {
+        Some(request) => publish_resolved(sequencer, task_id, &request, resolution),
+        // A text or secret question has no `permission.resolved`: this closes its card.
+        None if ignored => {
+            let _ = sequencer.publish(Candidate::new(
+                EventKind::CommandResult,
+                serde_json::json!({
+                    "name": "question", "ok": true, "operation_id": Ulid::generate(),
+                    "data": {"ignored": question},
+                }),
+            ));
+        }
+        None => {}
+    }
+}
+
+/// Ends the question a cancelled turn waits on.
 fn withdraw_pending(
     actor: &mut AgentActor,
     status: &RuntimeStatus,
     sequencer: &Sequencer,
     task_id: Option<Ulid>,
 ) {
-    if let Some(request) = actor.pending_permission().cloned() {
-        actor.interrupt_pending_permission();
-        publish_resolved(
-            sequencer,
-            task_id,
-            &request,
-            PermissionResolution::Cancelled,
-        );
-    } else {
-        actor.pending = None;
-        actor.settle_unanswered_calls();
-    }
+    close_question(actor, sequencer, task_id, PermissionResolution::Cancelled);
     actor.state = AgentState::Idle;
-    status.end_turn(actor);
+    status.end_turn(actor, None);
     let idle = AgentStateChanged {
         actor_id: ROOT_ACTOR_ID.into(),
         from: "yielded".into(),
@@ -3421,7 +3412,7 @@ mod tests {
             destination: None,
             steps_left: 3,
         });
-        status.set_pending_permission(Some(request_id));
+        status.show_question(&actor, Some(Ulid::generate()));
         let reached = Arc::new(tokio::sync::Notify::new());
         let release = Arc::new(tokio::sync::Notify::new());
         *status.policy_pin_barrier.lock().unwrap() = Some((reached.clone(), release.clone()));
@@ -4211,6 +4202,35 @@ mod tests {
             cancel,
             std::sync::Arc::new(crate::provider::openai::ClientCache::new()),
         )
+    }
+
+    // Given a turn stopped while its `ask` waits
+    // Then a host that keeps its questions reads that the call did not run, and nav reads what it
+    //   always read
+    #[tokio::test]
+    async fn a_stopped_question_reads_as_not_run_where_questions_are_kept() {
+        for (kept, said) in [
+            (true, crate::agent::run_loop::NOT_RUN),
+            (false, crate::agent::question::UNFINISHED),
+        ] {
+            let mut actor = make_actor(String::new(), CancellationToken::new());
+            let mut host = (*actor.host).clone();
+            host.keeps_questions = kept;
+            actor.host = Arc::new(host);
+            actor.pending = Some(crate::agent::question::Question::ask("q"));
+            let sequencer =
+                Sequencer::spawn(Ulid::generate(), crate::bus::SessionBus::default(), 0);
+            close_question(
+                &mut actor,
+                &sequencer,
+                None,
+                PermissionResolution::Cancelled,
+            );
+            assert!(matches!(
+                actor.transcript.last(),
+                Some(ChatMessage::Tool { content, .. }) if content == said
+            ));
+        }
     }
 
     fn text_command(session_id: Ulid, content: &str) -> Command {
@@ -5206,9 +5226,20 @@ mod tests {
         assert_eq!(status.actor_state(), "idle");
 
         // A pending permission waits for the Captain's decision.
-        status.set_pending_permission(Some(Ulid::generate()));
+        let request = crate::agent::permissions::PermissionRequest::new(
+            &crate::provider::ToolCall {
+                id: "held".into(),
+                name: "write".into(),
+                args: serde_json::json!({}),
+                args_valid: true,
+            },
+            crate::agent::permissions::Scope::Folder("/workspace".into()),
+            "build",
+        );
+        let card = status.card(&request, Ulid::generate());
+        *status.shown() = Some(Shown::Card(Box::new(card)));
         assert_eq!(status.actor_state(), "waiting");
-        status.set_pending_permission(None);
+        *status.shown() = None;
         assert_eq!(status.actor_state(), "idle");
 
         // Maintenance work outside a turn runs: a compaction summary and a

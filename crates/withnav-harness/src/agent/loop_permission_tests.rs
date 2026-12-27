@@ -711,7 +711,7 @@ async fn a_stop_cancels_the_pending_decision() {
         run(&mut actor).await,
         RunOutcome::PermissionRequired(_)
     ));
-    actor.interrupt_pending_permission();
+    actor.end_question(crate::agent::run_loop::NOT_RUN);
     // The cancel is written off the runtime thread.
     for _ in 0..200 {
         if decisions(&actor)[0].outcome == Outcome::Cancelled {
@@ -740,7 +740,7 @@ async fn the_same_call_three_times_in_a_turn_asks_and_a_new_turn_resets() {
         request.requires_captain,
         "bypass skips the loop check itself"
     );
-    actor.interrupt_pending_permission();
+    actor.end_question(crate::agent::run_loop::NOT_RUN);
     let RunOutcome::PermissionRequired(request) = run(&mut actor).await else {
         panic!("again only at the third call of the new turn");
     };
@@ -2453,9 +2453,7 @@ async fn a_turn_begun_after_an_interrupted_one_is_its_own_request() {
     actor.review = crate::settings::ReviewMode::Shadow;
     actor.push_user("deploy the app");
     actor.transcript.push(assistant_calling("q1", "ask"));
-    actor.pending = Some(crate::agent::question::Question::Ask {
-        tool_call_id: "q1".into(),
-    });
+    actor.pending = Some(crate::agent::question::Question::ask("q1"));
     actor.push_user("staging");
     assert_eq!(actor.request_start, Some(0));
     let ctx = review_context_of(&mut actor).await;

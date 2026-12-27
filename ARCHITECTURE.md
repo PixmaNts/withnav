@@ -441,6 +441,13 @@ written `deny` rules and the bound file again: a new rule or a moved file sends 
 through the decision, and a `write` whose file was changed since is asked again. A child
 session's request is never kept.
 
+Bosco's page answers every question of a conversation on
+`POST /api/v1/personas/{persona}/conversations/{id}/questions/{question_id}` (a permission, a
+choice, or `ignore`). `Service::ignore_question` ends one as ignored and the turn goes on. Every
+end without the call running (ignored, a stop, a replacement, a message past a card) goes through
+`AgentActor::end_question`. The service reads the waiting question from one copy the runtime
+publishes, `RuntimeStatus::show_question`: the actor itself is lent to the running turn.
+
 **Parallel review of a question** (`session/permission_review.rs`, ADR 0015 amendment 2026-11-25).
 `authorize` prepares a `ReviewTicket` (the reviewer's 16 KiB input from the consequence projection,
 secrets redacted, and the matching rule id) only for an ordinary question of the built-in
@@ -959,10 +966,13 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
 - What Bosco sends on Telegram without being asked (a task's result, a question, an app's message)
   leaves through `telegram/outbound.rs` alone: marked just before it leaves, and sent again only
   when nothing left.
-- A permission request answered by buttons on Telegram is `telegram/approvals.rs`: `ask_owner`
-  takes a card and a place and yields the owner's press, once; a request from another source goes
-  through it. The cards live in memory. Whether Always may answer is
-  `web/conversations.rs::always_may_answer`, shared with the page.
+- Talking to a persona on Telegram is `telegram/place.rs` (whose message or press, and where) then
+  `telegram/conversation.rs` (deliver, show what came back, answer a permission button). The
+  channel keeps no question of a conversation: a button names the request and the place names the
+  conversation, which is resumed and decides. `telegram/card.rs` writes a permission request.
+  Whether a card offers Always is the persona's gate's (`grants.rs::once_only`), for every client.
+  The cards of workflows and apps are `telegram/engine_cards.rs`; an outside agent's are
+  `telegram/agent_cards.rs`, which keeps no copy of the question.
 
 - A setting of Bosco the owner edits from the page is read and written by the code that
   reads it at start, never by a second parser: `settings.rs` (`config/telegram.json`,
@@ -1172,7 +1182,7 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   the lock while it lives (`renew_task_lock`) and ends with `close_agent_task`. The store never
   starts or reopens a task that has a `task_agent` row. An agent's permission questions live in
   memory with the run (`agent_asks.rs`) and take one answer, from `web/agent_asks.rs` or from the
-  card of `telegram/approvals.rs`, both showing the call as `shown_call` writes it.
+  card of `telegram/agent_cards.rs`, both showing the call as `shown_call` writes it.
 
 - Passive timers live in `assistant-engine`: `store/timers.rs` (one transaction per creation,
   cancellation, firing and acknowledgement), `engine/timers.rs`
@@ -1189,15 +1199,19 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   `open_turn`/`run_turn` and closes the task with `close_delegated_task`. Its loop
   (`PersonaHost::run_missions`) is spawned by `web/serve.rs` after the interrupted delegations are
   failed, waiting on the engine's clock (`Engine::wait_for_missions`). The Coordinator's
-  `mission_draft` and `missions_read` (`crates/assistant/src/mission_tools.rs`, group `missions`)
-  only call `Engine::check_mission` and `Engine::missions`: the owner's route alone creates one.
+  `scheduled_task_propose` and `missions_read` (`crates/assistant/src/mission_tools.rs`, group
+  `missions`) create none: the owner's route does, or his acceptance of a proposal
+  (`Engine::accept_mission`, which settles it in the same transaction).
 
-- Settings from a conversation: the Coordinator's `settings_read` and `settings_draft`
+- Settings from a conversation: the Coordinator's `settings_read` and `settings_propose`
   (`crates/assistant/src/settings_tools.rs`, group `settings`, the owner's own conversations only)
-  read five documents (settings, time zone, conversations, retention, backups), listing
-  every value that may leave, and check changes with the saves' own validation, writing nothing.
-  The page's sheet (`web/src/engine/settings-drafts.tsx`) saves by the Administration routes at
-  the revision the draft was made on.
+  read five documents (settings, time zone, conversations, retention, backups), listing every value
+  that may leave, and check changes with the saves' own validation; the proposal
+  (`proposals/setting.rs`) is saved on the revision it read.
+
+- What Administration saves and a proposal may save too (settings documents, outside agents) is
+  written in one place, `crates/assistant/src/administration.rs`, with what takes it into effect;
+  the routes and `proposals::answer` call it.
 
 - MCP servers from a conversation: the Coordinator's `mcp_draft` (`crates/assistant/src/mcp_sheet.rs`,
   group `connections`) writes nothing and refuses anything that reads as a token; that file also

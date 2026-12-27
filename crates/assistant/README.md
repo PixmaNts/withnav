@@ -625,18 +625,13 @@ conversations. Start this release once after confirming, before going back, to h
 finished deletion of a built-in persona comes back there too, without its data.
 See `docs/adr/0036-persona-lifecycle.md`.
 
-The `missions` group (`mission_draft`, `missions_read`) is granted to the Coordinator alone, each
-tool by name; no built-in definition and no other group grants it. `mission_draft {persona,
-goal, title?, in_minutes?, at?, every_minutes?}` checks a mission exactly as the owner's save does
-(`Engine::check_mission`) and writes nothing: it returns `{"draft": {"kind": "mission", "status":
-"not_scheduled", "mission": <body>, "schedule": {"kind": "once"|"every", "every_minutes",
-"relative_to_save", "first_due_if_saved_now"}, "save": {"method": "POST", "path":
-"/api/v1/missions", "body": <body>}}, "saved": false, "note"}`, where `<body>` holds the checked
-persona, goal and title and the timing as asked (a delay counts from the owner's save). A refused
-draft is the error `invalid_mission` whose text is `{"saved": false, "errors": [Diagnostic]}`.
-Only the owner's `POST` of that body schedules the mission, which stays the owner's.
-`missions_read {state?: "active"|"all"}` returns `{"missions": [MissionItem]}`; neither tool stops
-or changes a mission.
+The `missions` group (`scheduled_task_propose`, `missions_read`) is granted to the Coordinator
+alone, each tool by name; no built-in definition and no other group grants it.
+`scheduled_task_propose {persona, goal, title?, in_minutes?, at?, every_minutes?, replaces?}` checks
+a scheduled task as the owner's own is (`Engine::check_mission`) and keeps it as a
+[proposal](#proposals): a delay counts from his acceptance, and he may correct it first. A refused one
+is the error `invalid_mission`, field by field. `missions_read {state?: "active"|"all"}` returns
+`{"missions": [MissionItem]}`; neither tool schedules, stops or changes one.
 
 The `displays` group (`display`, `display_keep`) may be granted to any persona; the Coordinator holds
 it by default. `display` draws an answer in the owner's conversation from the five blocks of
@@ -717,8 +712,9 @@ declare is granted but unavailable. The file is read at startup; remove the entr
 No resource, MCP App or prompt is opened by a connection. The harness still checks ordinary
 call permissions: in a conversation the owner answers a permission card, as in nav. Writing
 something else in the conversation instead ignores the card: the call does not run, and the model
-reads that it got no answer, not a refusal. A card still waits after Bosco restarts: answering it
-on the page resumes the conversation. If the file it would replace was changed in the meantime,
+reads that it got no answer, not a refusal. « Ignorer » on a permission or choice card says the
+same without writing anything, and the turn goes on. A card still waits after Bosco restarts:
+answering it on the page resumes the conversation. If the file it would replace was changed in the meantime,
 allowing the card asks again instead of writing over the change. Search terms are sent to the configured adapter.
 
 ## Proposals
@@ -726,9 +722,10 @@ allowing the card asks again instead of writing over the change. Search terms ar
 What Bosco proposes is kept in `engine.db` and shown under the message that prepared it and in
 Aujourd'hui, until the owner accepts or refuses it: it survives a restart, and nothing exists before
 he accepts. `GET /api/v1/proposals` lists those waiting, `GET /api/v1/proposals/{id}` shows one as it
-is now (its lines, why it can no longer be accepted, and the version `shown`), and
-`POST /api/v1/proposals/{id}/answer` `{"shown", "accept"}` answers that version, once (`409
-proposal_changed` otherwise). Owner routes. A second proposal for the same thing, or one that names it (`replaces`), replaces the first.
+is now (its lines, the `choices` that accept it, what may be corrected (`edit`), why it can no longer
+be accepted as it is, and the version `shown`), and `POST /api/v1/proposals/{id}/answer`
+`{"shown", "choice", "edited"?}` answers that version with one of those choices or `refuse`, once
+(`409 proposal_changed` otherwise). Owner routes. A second proposal for the same thing, or one that names it (`replaces`), replaces the first.
 
 ## A daily cap
 
@@ -1380,7 +1377,7 @@ ignored without an answer. Text only.
 A question of a workflow (an `ask` step) is sent to the private chat, or to General without one, with one
 button per option and « Refuser ». It is answered once, on Telegram or on the page, and only the owner's
 press counts. What the step asks about is drawn as a quotation, as text, named facts or a table, never as
-Bosco's own words. A workflow or source proposal and a persona's permission card are answered on the page only.
+Bosco's own words. A workflow or source proposal is answered on the page only.
 
 The owner's message goes to the persona of the place it was written in (the Coordinator in the
 private chat and in General, the topic's persona in a topic) exactly as from the web app: same
@@ -1391,11 +1388,25 @@ go on. A stopped conversation stays in the web app's conversation list of its pe
 can be resumed and continued, never again from Telegram. The active ones are listed there too. A
 topic pointed at another persona later starts a new conversation.
 
-A turn runs beside the polling, so a long one never stops other messages from being read. A
-message that cannot be delivered is answered with why: while the place's conversation waits on a
-permission card or a question, the chat says to open it in the web app and approve or refuse
-there (no Telegram text answers a card); while its earlier turn still runs, the chat says so. A
-turn not done within 5 minutes is said to be still working, its answer then in the web app. Long
+A turn runs beside the polling, so a long one never stops other messages from being read. While
+the place's earlier turn still runs, or its persona is paused or gone, a message is not delivered
+and the chat says why.
+
+What a turn waits for shows in the chat, and the conversation keeps it, so it is answered after a
+restart too:
+
+- a permission request: a message with the whole call and « Autoriser une fois », « Toujours »
+  (when the rule can be said whole) and « Refuser ». Only a button answers it. A call that cannot
+  be read whole there can only be refused from Telegram. A button that finds nothing waiting says
+  so and runs nothing;
+- a question of the persona (`ask`): the question and its options, numbered. The next message is
+  the answer;
+- a turn stopped on its step limit: it says so, and a message goes on.
+
+A message written while a permission request waits is delivered and sets the request aside: the
+call does not run.
+
+A turn not done within 5 minutes is said to be still working, its answer then in the web app. Long
 answers come in parts of at most 4000 characters. When the Bot API answers 429 to an answer, it is
 sent again after the wait the API names, and when no connection can be made, after 5 seconds; three
 attempts at most. A wait over 30 seconds, the third failure, or a connection cut once the request

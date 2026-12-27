@@ -1,4 +1,4 @@
-//! The Coordinator's `settings_read` and `settings_draft`, through a running host.
+//! The Coordinator's `settings_read` and `settings_propose`, through a running host.
 
 use super::*;
 
@@ -29,6 +29,22 @@ async fn coordinator() -> (Host, String) {
     (host, id)
 }
 
+/// The proposal the model's last call left, as the owner sees it.
+async fn proposed(host: &Host, requests: &[Value]) -> Value {
+    let told = tool_json(requests.last().unwrap());
+    host.proposal(told["proposal"].as_str().expect("a proposal"))
+        .await
+}
+
+async fn accept(host: &Host, proposal: &Value) -> Response {
+    host.answer(
+        proposal["id"].as_str().unwrap(),
+        &proposal["shown"],
+        "accept",
+    )
+    .await
+}
+
 fn setting<'a>(read: &'a Value, document: &str, key: &str) -> &'a Value {
     let document = read["documents"]
         .as_array()
@@ -52,7 +68,7 @@ fn setting<'a>(read: &'a Value, document: &str, key: &str) -> &'a Value {
 async fn the_coordinator_reads_the_six_settings_documents_and_nothing_else() {
     let (host, id) = coordinator().await;
     let (requests, result) = call(&host, &id, "settings_read", json!({})).await;
-    assert!(support::offered(&requests[0]).contains(&"settings_draft".to_owned()));
+    assert!(support::offered(&requests[0]).contains(&"settings_propose".to_owned()));
     let read = tool_json(requests.last().unwrap());
     let documents: Vec<&str> = read["documents"]
         .as_array()
@@ -96,17 +112,17 @@ async fn the_coordinator_reads_the_six_settings_documents_and_nothing_else() {
 }
 
 // Given the Coordinator
-// When it drafts several changes, some wrong and some of settings these tools leave out
+// When it proposes several changes, some wrong and some of settings these tools leave out
 // Then every problem is answered at once, naming where the owner finds a left-out setting,
 //   and no file is written
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_wrong_draft_names_every_problem_and_writes_nothing() {
+async fn a_wrong_proposal_names_every_problem_and_writes_nothing() {
     let (host, id) = coordinator().await;
     let before = settings_files(&host);
     let (_, result) = call(
         &host,
         &id,
-        "settings_draft",
+        "settings_propose",
         json!({"document": "settings", "changes": {
             "per_persona": 900, "total": "many",
             "web_url": "https://elsewhere.example", "password": "x"}}),
@@ -124,7 +140,7 @@ async fn a_wrong_draft_names_every_problem_and_writes_nothing() {
     let (_, result) = call(
         &host,
         &id,
-        "settings_draft",
+        "settings_propose",
         json!({"document": "providers", "changes": {"model": "x"}}),
     )
     .await;
@@ -132,7 +148,7 @@ async fn a_wrong_draft_names_every_problem_and_writes_nothing() {
     let (_, result) = call(
         &host,
         &id,
-        "settings_draft",
+        "settings_propose",
         json!({"document": "retention", "changes": {"days": 0}}),
     )
     .await;
@@ -141,44 +157,36 @@ async fn a_wrong_draft_names_every_problem_and_writes_nothing() {
 }
 
 // Given settings as they are
-// When the Coordinator drafts a change of the automatic tasks
-// Then the draft holds only what changes, before and after in words, on the revision read,
-//   says it waits for the next start, tells the model nothing is saved and where the owner
-//   presses, and writes nothing; after another save the revision it holds is refused
+// When the Coordinator proposes a change of the automatic tasks and another of the conversations,
+//   and the owner accepts the first after another save, then a new one
+// Then each proposal holds only what changes, before and after in words, and writes nothing; the
+//   outdated one cannot be accepted and says why; the new one is saved as the page saves it
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_draft_shows_before_and_after_and_saves_nothing() {
+async fn a_proposed_setting_is_saved_only_when_accepted_on_the_settings_it_read() {
     let (host, id) = coordinator().await;
     let before = settings_files(&host);
-    let (requests, _) = call(
-        &host,
-        &id,
-        "settings_draft",
-        json!({"document": "settings", "changes": {"total": 8, "per_hour": 6}}),
-    )
-    .await;
-    let out = tool_json(requests.last().unwrap());
-    assert_eq!(out["saved"], false);
-    assert_eq!(out["draft"]["changes"], json!({"total": 8}));
+    let change = json!({"document": "settings", "changes": {"total": 8, "per_hour": 6}});
+    let (requests, _) = call(&host, &id, "settings_propose", change.clone()).await;
+    let shown = proposed(&host, &requests).await;
     assert_eq!(
-        out["draft"]["lines"],
-        json!([{"name": "Tâches automatiques : Au total à la fois", "before": "4", "after": "8"}])
+        shown["lines"],
+        json!([
+            {"label": "Tâches automatiques : Au total à la fois", "value": "4 → 8"},
+            {"label": "S’applique", "value": "tout de suite"}
+        ])
     );
-    assert_eq!(out["draft"]["applies"], "tout de suite");
-    let next = out["next"].as_str().unwrap();
-    assert!(
-        next.contains("Nothing is changed") && next.contains("Telegram"),
-        "{next}"
-    );
-    assert_eq!(out["draft"]["title"], "Tâches automatiques");
+    assert_eq!(shown["summary"], "Réglages : Tâches automatiques");
+    assert_eq!(shown["link"], "#administration/reglages/taches");
     let (requests, _) = call(
         &host,
         &id,
-        "settings_draft",
+        "settings_propose",
         json!({"document": "conversations", "changes": {"chunk_tokens": 30000}}),
     )
     .await;
+    let conversations = proposed(&host, &requests).await;
     assert_eq!(
-        tool_json(requests.last().unwrap())["draft"]["applies"],
+        line(&conversations, "S’applique"),
         "dès le prochain message de chaque conversation"
     );
     assert_eq!(settings_files(&host), before);
@@ -188,20 +196,83 @@ async fn a_draft_shows_before_and_after_and_saves_nothing() {
             .await,
     )
     .await;
-    assert_eq!(out["draft"]["base_revision"], page["revision"]);
     page["auto_tasks"]["total"] = json!(9);
     let saved = host.owner("PUT", "/api/v1/admin/settings", &page).await;
     assert_eq!(saved.status(), StatusCode::OK);
-    let stale = host.owner("PUT", "/api/v1/admin/settings", &page).await;
-    assert_eq!(stale.status(), StatusCode::CONFLICT);
+    let outdated = host.proposal(shown["id"].as_str().unwrap()).await;
+    assert!(
+        outdated["blocked"].as_str().unwrap().contains("ont changé"),
+        "{outdated}"
+    );
+    let refused = accept(&host, &outdated).await;
+    assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+    let (requests, _) = call(&host, &id, "settings_propose", change).await;
+    let again = proposed(&host, &requests).await;
+    assert_eq!(accept(&host, &again).await.status(), StatusCode::NO_CONTENT);
+    assert_eq!(
+        accept(&host, &conversations).await.status(),
+        StatusCode::NO_CONTENT
+    );
+    let page = json_body(
+        host.owner("GET", "/api/v1/admin/settings", &json!({}))
+            .await,
+    )
+    .await;
+    assert_eq!(page["auto_tasks"]["total"], 8, "{page}");
+    let page = json_body(
+        host.owner("GET", "/api/v1/admin/conversations", &json!({}))
+            .await,
+    )
+    .await;
+    assert_eq!(page["chunk_tokens"], 30000, "{page}");
+}
+
+// Given proposals of the other documents
+// When the owner accepts each
+// Then each is saved where its page reads it
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_accepted_setting_is_saved_where_its_page_reads_it() {
+    let (host, id) = coordinator().await;
+    for (document, changes, path, field, value) in [
+        (
+            "timezone",
+            json!({"timezone": "Europe/London"}),
+            "/api/v1/admin/timezone",
+            "/timezone",
+            json!("Europe/London"),
+        ),
+        (
+            "retention",
+            json!({"days": 7}),
+            "/api/v1/admin/retention",
+            "/days",
+            json!(7),
+        ),
+        (
+            "backups",
+            json!({"keep": 2}),
+            "/api/v1/admin/backups",
+            "/automatic/keep",
+            json!(2),
+        ),
+    ] {
+        let change = json!({"document": document, "changes": changes});
+        let (requests, _) = call(&host, &id, "settings_propose", change).await;
+        let shown = proposed(&host, &requests).await;
+        let accepted = accept(&host, &shown).await;
+        assert_eq!(accepted.status(), StatusCode::NO_CONTENT, "{document}");
+        let page = json_body(host.owner("GET", path, &json!({})).await).await;
+        assert_eq!(page.pointer(field), Some(&value), "{document}: {page}");
+    }
 }
 
 // Given four automatic backups and keeping seven
-// When the Coordinator drafts keeping two, then stopping them
+// When the Coordinator proposes keeping two, then stopping them
 // Then the sheet says which are kept from the next backup on, then that none is made anymore
 //   and what turning them on again keeps
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_draft_says_what_the_press_would_lose() {
+async fn a_proposal_says_what_accepting_would_lose() {
     let (host, id) = coordinator().await;
     let nights = HostState::new(
         host.engine.clone(),
@@ -222,77 +293,74 @@ async fn a_draft_says_what_the_press_would_lose() {
     let (requests, _) = call(
         &host,
         &id,
-        "settings_draft",
+        "settings_propose",
         json!({"document": "backups", "changes": {"keep": 2}}),
     )
     .await;
-    let out = tool_json(requests.last().unwrap());
+    let out = proposed(&host, &requests).await;
     let newest = |count: &str| {
         format!(
             "Dès la prochaine sauvegarde automatique, {count} ; les automatiques plus anciennes seront supprimées."
         )
     };
     assert_eq!(
-        out["draft"]["warnings"],
+        out["warnings"],
         json!([newest("seules les 2 plus récentes seront gardées")]),
         "{out}"
     );
     let (requests, _) = call(
         &host,
         &id,
-        "settings_draft",
+        "settings_propose",
         json!({"document": "backups", "changes": {"enabled": false, "keep": 1}}),
     )
     .await;
-    let out = tool_json(requests.last().unwrap());
+    let out = proposed(&host, &requests).await;
     assert_eq!(
-        out["draft"]["warnings"],
+        out["warnings"],
         json!([
             "Plus aucune sauvegarde automatique ne sera faite.",
             "Si vous les réactivez, seule la plus récente sera gardée."
         ]),
         "{out}"
     );
-    let off = json!({"revision": out["draft"]["base_revision"], "enabled": false, "at": "03:00", "keep": 1});
-    let saved = host.owner("PUT", "/api/v1/admin/backups", &off).await;
-    assert_eq!(saved.status(), StatusCode::OK);
+    assert_eq!(accept(&host, &out).await.status(), StatusCode::NO_CONTENT);
     let (requests, _) = call(
         &host,
         &id,
-        "settings_draft",
+        "settings_propose",
         json!({"document": "backups", "changes": {"enabled": true}}),
     )
     .await;
-    let out = tool_json(requests.last().unwrap());
+    let out = proposed(&host, &requests).await;
     assert_eq!(
-        out["draft"]["warnings"],
+        out["warnings"],
         json!([newest("seule la plus récente sera gardée")]),
         "{out}"
     );
 }
 
 // Given no finished run
-// When the Coordinator drafts a shorter retention
-// Then the sheet gives the rule, with the number of runs it erases now
+// When the Coordinator proposes a shorter retention
+// Then the proposal gives the rule
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_shorter_retention_is_said_as_a_rule() {
     let (host, id) = coordinator().await;
     let change = json!({"document": "retention", "changes": {"days": 7}});
     let rule = "Le détail des exécutions terminées depuis plus de 7 jours sera effacé définitivement, dès maintenant.";
-    let (requests, _) = call(&host, &id, "settings_draft", change.clone()).await;
-    let out = tool_json(requests.last().unwrap());
-    assert_eq!(out["draft"]["runs"], 0, "{out}");
-    assert_eq!(out["draft"]["warnings"], json!([rule]), "{out}");
+    let (requests, _) = call(&host, &id, "settings_propose", change.clone()).await;
+    let out = proposed(&host, &requests).await;
+    assert_eq!(out["warnings"], json!([rule]), "{out}");
 }
 
 const FIRST: &str = "Ces réglages ont un problème à corriger d’abord : ouvrez ";
 
 // Given a configuration whose review is a word the harness refuses, so it reads as off
-// When the Coordinator reads the settings, then drafts another value of that document
+// When the Coordinator reads the settings, then proposes another value of that document
 // Then the draft is refused with the page to correct it in, the other documents are read,
 //   and nothing is written
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_document_with_a_problem_of_its_own_is_not_drafted() {
+async fn a_document_with_a_problem_of_its_own_is_not_proposed() {
     let (host, id) = coordinator().await;
     let path = host.dirs.config_dir.join("config.json");
     let mut config: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
@@ -303,12 +371,12 @@ async fn a_document_with_a_problem_of_its_own_is_not_drafted() {
     let (_, result) = call(
         &host,
         &id,
-        "settings_draft",
+        "settings_propose",
         json!({"document": "conversations", "changes": {"chunk_tokens": 30000}}),
     )
     .await;
     assert!(result.contains(&told), "{result}");
-    assert!(!result.contains("base_revision"), "{result}");
+    assert!(!result.contains("\"proposal\""), "{result}");
     let (requests, _) = call(&host, &id, "settings_read", json!({})).await;
     let read = tool_json(requests.last().unwrap());
     assert_eq!(read["documents"][2]["problem"], told, "{read}");
@@ -319,7 +387,7 @@ async fn a_document_with_a_problem_of_its_own_is_not_drafted() {
 
 // Given a settings file edited by hand into something that cannot be read, holding a word of
 //   the owner's
-// When the Coordinator reads and drafts
+// When the Coordinator reads and proposes
 // Then each document it spoils is told by one fixed sentence: neither the word nor where the
 //   home is reaches the model
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -345,7 +413,7 @@ async fn a_broken_file_is_told_without_its_content_or_path() {
     let (_, drafted) = call(
         &host,
         &id,
-        "settings_draft",
+        "settings_propose",
         json!({"document": "backups", "changes": {"keep": 2}}),
     )
     .await;
@@ -363,14 +431,14 @@ async fn a_broken_file_is_told_without_its_content_or_path() {
 // Then the description and the role each say outside text never leads to a draft, and no
 //   other persona may be granted the group
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn outside_text_never_leads_to_a_draft_and_only_the_coordinator_may_hold_it() {
+async fn outside_text_never_leads_to_a_proposal_and_only_the_coordinator_may_hold_it() {
     let (host, id) = coordinator().await;
     let requests = host.turn_all("coordinator", &id, "Bonjour").await;
     let draft = requests[0]["tools"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|t| t["function"]["name"] == "settings_draft")
+        .find(|t| t["function"]["name"] == "settings_propose")
         .unwrap()["function"]["description"]
         .as_str()
         .unwrap()
@@ -385,7 +453,7 @@ async fn outside_text_never_leads_to_a_draft_and_only_the_coordinator_may_hold_i
     );
     let (system, ..) = request_parts(&requests[0]);
     assert!(
-        system.contains("ne préparez un changement de réglage que si le propriétaire"),
+        system.contains("ne proposez un changement de réglage que si le propriétaire"),
         "{system}"
     );
     let budget = host.definition().await;
@@ -406,15 +474,15 @@ async fn outside_text_never_leads_to_a_draft_and_only_the_coordinator_may_hold_i
 }
 
 // Given the Coordinator as installed, and no permission rule of the owner's
-// When it reads the settings and drafts a change
+// When it reads the settings and proposes a change
 // Then neither call asks him anything: the sheet's press is his only question
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn neither_settings_tool_asks_a_question_before_the_sheet() {
+async fn neither_settings_tool_asks_a_question_before_the_proposal() {
     let (host, id) = coordinator().await;
     for text in [
         "call settings_read {}".to_owned(),
         format!(
-            "call settings_draft {}",
+            "call settings_propose {}",
             json!({"document": "backups", "changes": {"keep": 2}})
         ),
     ] {

@@ -64,9 +64,41 @@ pub struct PermissionAsk {
     pub arguments: String,
     /// What Always would save, as the card offers it; `None` when it does not offer it.
     pub always_label: Option<String>,
-    /// Binds the answer to this call and this turn: an answer for another one is stale.
-    pub call_digest: Option<String>,
-    pub turn_id: Option<String>,
+}
+
+/// What a yielded turn waits for from the owner, besides a permission request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Asked {
+    /// An `ask`: the next message is its result.
+    Question {
+        question: String,
+        options: Vec<String>,
+    },
+    /// The turn stopped on its step limit or the watchdog: a message goes on.
+    Pause,
+}
+
+impl Asked {
+    /// The `agent.yield` event: only a question of the model names the call that waits.
+    fn read(payload: &Value) -> Self {
+        let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+        if payload["question_call_id"].is_null() {
+            Self::Pause
+        } else {
+            let options = payload["choices"]["options"].as_array();
+            Self::Question {
+                question: text(&payload["question"]),
+                options: options
+                    .into_iter()
+                    .flatten()
+                    .map(|option| match option["description"].as_str() {
+                        Some(description) => format!("{} : {description}", text(&option["label"])),
+                        None => text(&option["label"]),
+                    })
+                    .collect(),
+            }
+        }
+    }
 }
 
 /// How a turn ended.
@@ -78,6 +110,8 @@ pub struct TurnEnd {
     pub text: String,
     /// Set when the turn stopped on a permission request of its own session.
     pub permission: Option<PermissionAsk>,
+    /// Set when the turn stopped on anything else it waits for.
+    pub asked: Option<Asked>,
     /// The tools whose calls the turn started (`tool.pre_call`), in order; a held call is not
     /// among them.
     pub tools_started: Vec<String>,
@@ -199,52 +233,40 @@ async fn send_and_wait_inner(
     wait_turn(live, timeout, observe_close, None).await
 }
 
-/// Answers the permission request `ask` of session `id` and waits for the resumed turn to end.
-/// The session must still be live and waiting on that very request; otherwise the harness
-/// answers [`withnav_harness::error::ServerError::PermissionStale`] or `ResumeRequired`.
+/// Answers the permission request `request` of session `id`, resuming the conversation when it
+/// stopped since, and waits for the resumed turn to end. A request that no longer waits is
+/// [`withnav_harness::error::ServerError::PermissionStale`].
 pub(crate) async fn answer_and_wait(
     service: &Service,
     id: SessionId,
-    ask: &PermissionAsk,
+    request: &str,
     decision: withnav_harness::agent::permissions::PermissionDecision,
     timeout: Duration,
     resolved: oneshot::Sender<bool>,
 ) -> Result<TurnEnd, HostError> {
-    let parse = |value: &str| {
-        value
-            .parse::<ulid::Ulid>()
-            .map_err(|_| withnav_harness::error::ServerError::PermissionStale)
-    };
-    let request = parse(&ask.request_id).map_err(not_started)?;
-    let turn = ask
-        .turn_id
-        .as_deref()
-        .map(parse)
-        .transpose()
-        .map_err(not_started)?;
+    let waiting = request
+        .parse::<ulid::Ulid>()
+        .map_err(|_| not_started(withnav_harness::error::ServerError::PermissionStale))?;
+    // Before subscribing: a conversation that no longer runs is resumed first.
+    service.answering_handle(id).await.map_err(not_started)?;
     let mut subscription = service.subscribe(id, None).await.map_err(not_started)?;
     let live = subscription
         .live
         .take()
         .ok_or_else(|| not_started(HostError::StreamEnded))?;
-    // Refused (stale, stopped, held): the session never took the answer, so the call did not
-    // run. Accepted, or already started by a parallel review: the call runs.
-    let answered = service
+    // Refused (stale, stopped): the session never took the answer, so the call did not run.
+    // Accepted, or already started by a parallel review: the call runs.
+    service
         .answer_permission_bound(
             id,
-            request,
+            waiting,
             withnav_harness::session::CaptainAnswer::Decide(decision),
-            ask.call_digest.clone(),
-            turn,
+            None,
+            None,
         )
         .await
         .map_err(not_started)?;
-    if answered == withnav_harness::session::AnswerOutcome::Held {
-        return Err(not_started(
-            withnav_harness::error::ServerError::PermissionStale,
-        ));
-    }
-    wait_turn(live, timeout, false, Some((&ask.request_id, resolved))).await
+    wait_turn(live, timeout, false, Some((request, resolved))).await
 }
 
 async fn wait_turn(
@@ -255,6 +277,7 @@ async fn wait_turn(
 ) -> Result<TurnEnd, HostError> {
     let mut text = String::new();
     let mut permission = None;
+    let mut asked = None;
     let mut tools_started = Vec::new();
     let mut drawn = Vec::new();
     let wait = async {
@@ -284,10 +307,9 @@ async fn wait_turn(
                         reason: field("reason").unwrap_or_default(),
                         arguments: field("arguments").unwrap_or_default(),
                         always_label: field("always_label"),
-                        call_digest: field("call_digest"),
-                        turn_id: field("turn_id"),
                     });
                 }
+                "agent.yield" => asked = Some(Asked::read(&event.payload)),
                 // Told as soon as the answer took effect, with whether its rule was saved.
                 "permission.resolved" => {
                     let answered = resolved
@@ -319,11 +341,13 @@ async fn wait_turn(
         .map_err(|_| HostError::Timeout(timeout))??;
     if outcome != "yielded" {
         permission = None;
+        asked = None;
     }
     Ok(TurnEnd {
         outcome,
         text,
         permission,
+        asked,
         tools_started,
         drawn,
         failure_reason,

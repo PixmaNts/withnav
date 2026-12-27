@@ -338,15 +338,22 @@ impl Asks {
         })
     }
 
-    /// The owner's answer to the question `id` of `task`: the first one counts.
-    pub(crate) fn answer(&self, id: &str, task: &str, allow: bool) -> Result<Settled, NotAnswered> {
+    /// The owner's answer to the question `id` (of `task`, when he names it): the first one
+    /// counts.
+    pub(crate) fn answer(
+        &self,
+        id: &str,
+        task: Option<&str>,
+        allow: bool,
+    ) -> Result<Settled, NotAnswered> {
         let mut state = self.state();
+        let of_task = |of: &str| task.is_none_or(|task| task == of);
         let Some(open) = state
             .open
             .iter()
-            .find(|open| open.ask.id == id && open.ask.task_id == task)
+            .find(|open| open.ask.id == id && of_task(&open.ask.task_id))
         else {
-            let past = state.past.iter().find(|(p, t, _)| p == id && t == task);
+            let past = state.past.iter().find(|(p, t, _)| p == id && of_task(t));
             return Err(NotAnswered::Gone(past.map(|(.., how)| *how)));
         };
         let how = if open.changed.is_cancelled() {

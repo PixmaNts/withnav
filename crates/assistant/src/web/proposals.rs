@@ -1,6 +1,6 @@
 //! What Bosco proposes, on the owner's page: `GET /api/v1/proposals` lists those waiting, `GET
-//! /api/v1/proposals/{id}` shows one as it is now, `POST /api/v1/proposals/{id}/answer` accepts or
-//! refuses the version shown. All Owner routes: a proposal holds a persona's role and grants.
+//! /api/v1/proposals/{id}` shows one as it is now, `POST /api/v1/proposals/{id}/answer` answers the
+//! version shown: one of its choices, with what the owner corrected, or `refuse`. All Owner routes: a proposal holds a persona's role and grants.
 
 use axum::Json;
 use axum::body::Bytes;
@@ -15,7 +15,7 @@ use super::{
     HostState,
     problem::{self, Refusal},
 };
-use crate::proposals::{self, Answered};
+use crate::proposals::{self, Answered, Reply};
 
 const WHAT: &str = "the proposals";
 
@@ -39,24 +39,20 @@ pub(super) async fn one(
     })
 }
 
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Answer {
-    shown: String,
-    accept: bool,
-}
-
 pub(super) async fn answer(
     State(state): State<HostState>,
     id: Params<String>,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Response, Refusal> {
     let id = params(id)?;
-    let Answer { shown, accept } = object(body, NO_OWN_LIMIT)?;
+    let reply: Reply = object(body, NO_OWN_LIMIT)?;
     let host = host(&state)?;
+    let Some(admin) = state.administration() else {
+        return Err(problem::internal().into());
+    };
     // A phone that drops the connection must not stop an acceptance half way.
     let answered =
-        tokio::spawn(async move { proposals::answer(&host, &id, &shown, accept).await }).await;
+        tokio::spawn(async move { proposals::answer(&host, &admin, &id, reply).await }).await;
     Ok(match answered {
         Ok(Ok(Answered::Done)) => StatusCode::NO_CONTENT.into_response(),
         Ok(Ok(Answered::Missing)) => problem::not_found(),

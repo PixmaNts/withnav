@@ -75,9 +75,9 @@ async fn an_untouched_former_definition_is_proposed_the_new_rights_and_role() {
     let offered = tools(&update);
     for tool in [
         "workflow_start",
-        "settings_draft",
+        "settings_propose",
         "mcp_draft",
-        "acp_agent_draft",
+        "acp_agent_propose",
     ] {
         assert!(offered.contains(&tool.to_owned()), "{offered:?}");
     }

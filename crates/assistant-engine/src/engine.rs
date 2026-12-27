@@ -61,6 +61,7 @@ mod webhook;
 mod workflows;
 
 pub use admin::{AdminKeyOutcome, AdminWrite, CatalogueConsent, ReplacementWrite};
+pub use assistant_api::web::NewMission;
 pub use calls::{WorkflowCall, WorkflowCallState};
 pub use cancel::RunCancelOutcome;
 pub use definitions::{
@@ -73,7 +74,7 @@ pub use delegation::{
 };
 pub use displays::{ChangeKept, KeepDisplay, MAX_KEPT, Rhythm};
 pub use hand_start::HandStart;
-pub use missions::{CheckedMission, ClaimedMission, MAX_ACTIVE_MISSIONS, NewMission, StopMission};
+pub use missions::{CheckedMission, ClaimedMission, MAX_ACTIVE_MISSIONS, StopMission};
 pub use persona::{NamedUse, PersonaResumed, PersonaRetired, PersonaUse};
 pub use restored::{RestoreSettled, RestoredHome, restored_position};
 pub use retention::RetentionSaved;

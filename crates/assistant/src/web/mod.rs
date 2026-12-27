@@ -126,7 +126,7 @@ const PERSONA_FILES: &str = "/api/v1/personas/{persona}/files";
 const SEARCH: &str = "/api/v1/conversations/search";
 const STOP: &str = "/api/v1/personas/{persona}/conversations/{id}/stop";
 const MODEL: &str = "/api/v1/personas/{persona}/conversations/{id}/model";
-const PERMISSION: &str = "/api/v1/personas/{persona}/conversations/{id}/permissions/{request_id}";
+const QUESTION: &str = "/api/v1/personas/{persona}/conversations/{id}/questions/{question_id}";
 const EVENTS: &str = "/api/v1/personas/{persona}/conversations/{id}/events";
 const SKILLS: &str = "/api/v1/personas/{persona}/conversations/{id}/skills";
 const CONTEXT: &str = "/api/v1/personas/{persona}/conversations/{id}/context";
@@ -441,7 +441,7 @@ pub const ROUTES: &[Route] = &[
     route("DELETE", FILES, Class::Owner),
     route("POST", STOP, Class::Owner),
     route("POST", MODEL, Class::Owner),
-    route("POST", PERMISSION, Class::Owner),
+    route("POST", QUESTION, Class::Owner),
     route("GET", EVENTS, Class::Read),
     route("GET", SKILLS, Class::Read),
     route("GET", CONTEXT, Class::Read),
@@ -568,7 +568,7 @@ pub struct HostState {
     /// Serialises settings writes so two saves cannot both read one revision.
     settings_lock: Arc<tokio::sync::Mutex<()>>,
     /// The tries of outside agents.
-    acp: Arc<acp::Tries>,
+    acp: Arc<crate::acp_agents::Tries>,
     /// At most one offline preview runs at a time per host, bounding the private copy's memory.
     previews: Arc<tokio::sync::Semaphore>,
     /// At most one decision-model test runs at a time per host.
@@ -695,6 +695,18 @@ impl HostState {
         )));
         self.dirs = Some(dirs);
         self
+    }
+
+    /// What saves the owner's changes; `None` for a host without a configuration directory.
+    fn administration(&self) -> Option<crate::administration::Administration> {
+        Some(crate::administration::Administration {
+            engine: self.engine.clone(),
+            config_dir: self.config_dir.clone()?,
+            lock: Arc::clone(&self.settings_lock),
+            telegram: self.telegram.clone(),
+            personas: self.conversations.as_ref().map(|c| c.host.clone()),
+            tries: Arc::clone(&self.acp),
+        })
     }
 
     /// The nightly backups, once the server runs them.
@@ -958,7 +970,7 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("GET", SEARCH) => get(conversation_search::search),
         ("POST", STOP) => post(conversations::stop),
         ("POST", MODEL) => post(conversations::select_model),
-        ("POST", PERMISSION) => post(conversations::answer_permission),
+        ("POST", QUESTION) => post(conversations::answer_question),
         ("GET", EVENTS) => get(conversations::events),
         ("GET", SKILLS) => get(conversations::skills),
         ("GET", CONTEXT) => get(conversations::context),

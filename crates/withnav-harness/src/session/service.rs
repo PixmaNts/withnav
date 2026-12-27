@@ -1868,41 +1868,7 @@ impl Service {
                 .validate_message()
                 .map_err(|message| ServerError::MalformedBody(message.into()))?;
         }
-        let handle = self.answering_handle(session_id).await?;
-        if handle.parent_session_id.is_some() {
-            return Err(ServerError::ChildReadOnly);
-        }
-        // A request of a child session is answered through the parent.
-        let (owned, foreign) = {
-            let sessions = self.lock_sessions();
-            let mut owned = None;
-            let mut foreign = false;
-            for child in sessions.values() {
-                if child.parent_session_id.is_some()
-                    && child.status.pending_permission() == Some(request_id)
-                {
-                    foreign = true;
-                    if child.parent_session_id == Some(session_id)
-                        && child.lifecycle == Lifecycle::Active
-                    {
-                        owned = Some(child.clone());
-                        break;
-                    }
-                }
-            }
-            (owned, foreign)
-        };
-        let handle = if handle.status.pending_permission() == Some(request_id) {
-            handle
-        } else if let Some(child) = owned {
-            child
-        } else {
-            return Err(if foreign {
-                ServerError::ChildReadOnly
-            } else {
-                ServerError::PermissionStale
-            });
-        };
+        let handle = self.asking(session_id, &request_id.to_string()).await?;
         if !handle
             .status
             .permission_binding_matches(request_id, call_digest.as_deref(), turn_id)
@@ -1965,6 +1931,44 @@ impl Service {
             }
             // The runtime ended before it read the decision.
             Err(_) => Err(ServerError::SessionStopping),
+        }
+    }
+
+    /// The session that asked `question` in the conversation `id`, resumed for its answer where
+    /// questions are kept: its own, or one of its running children, answered through it.
+    async fn asking(&self, id: SessionId, question: &str) -> Result<SessionHandle, ServerError> {
+        let handle = self.answering_handle(id).await?;
+        if handle.parent_session_id.is_some() {
+            return Err(ServerError::ChildReadOnly);
+        }
+        if handle.status.waits_on(question) {
+            return Ok(handle);
+        }
+        let mut foreign = false;
+        for child in self.lock_sessions().values() {
+            if child.parent_session_id.is_some() && child.status.waits_on(question) {
+                if child.parent_session_id == Some(id) && child.lifecycle == Lifecycle::Active {
+                    return Ok(child.clone());
+                }
+                foreign = true;
+            }
+        }
+        Err(if foreign {
+            ServerError::ChildReadOnly
+        } else {
+            ServerError::PermissionStale
+        })
+    }
+
+    /// The owner's "not now" to `question` (a permission's request id, else the asking call):
+    /// neither a yes nor a no. Nothing it held runs, the model reads that it got no answer, and
+    /// the turn goes on.
+    pub async fn ignore_question(&self, id: SessionId, question: &str) -> Result<(), ServerError> {
+        let handle = self.asking(id, question).await?;
+        match handle.status.ignore_question(question).await {
+            Some(true) => Ok(()),
+            Some(false) => Err(ServerError::PermissionStale),
+            None => Err(ServerError::SessionStopping),
         }
     }
 
@@ -3688,10 +3692,8 @@ impl Service {
         }
         let status = Arc::new(runtime_status);
         status.init_variant(selected.clone());
-        if let Some(turn_id) = asked_turn
-            && let Some(request) = actor.pending_permission()
-        {
-            status.restore_permission(request, turn_id);
+        if let Some(turn_id) = asked_turn {
+            status.show_question(&actor, Some(turn_id));
         }
         if let Some(seq) = resumed_bypass_seq {
             *status.bypass.lock().unwrap_or_else(|e| e.into_inner()) =

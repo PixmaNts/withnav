@@ -22,14 +22,14 @@ use axum::{Extension, extract::Query};
 use serde::{Deserialize, Serialize};
 use ulid::Ulid;
 use withnav_client_api::attachment::ImageRef;
-use withnav_harness::bus::ResumeOutcome;
-use withnav_harness::bus::command::ContentBlock;
-use withnav_harness::bus::event::{EventEnvelope, ROOT_ACTOR_ID};
+use withnav_harness::bus::command::{ContentBlock, DeliveryMode};
+use withnav_harness::bus::event::ROOT_ACTOR_ID;
 use withnav_harness::error::ServerError;
 use withnav_harness::session::attachments::AttachmentError;
-use withnav_harness::session::{AnswerOutcome, Service, Subscription};
+use withnav_harness::session::{AnswerOutcome, Service};
+use withnav_harness::tools::control::AskAnswer;
 use withnav_session_http::create::{SessionStart, create_session};
-use withnav_session_http::permission::{AnswerPermissionRequest, DecisionKind, captain_answer};
+use withnav_session_http::permission::{AnswerPermissionRequest, captain_answer};
 use withnav_session_http::request::{
     PostMessageRequest, build_command, parse_mode, parse_session_id, present_or_null,
 };
@@ -40,7 +40,6 @@ use super::{
     Caller, HostState,
     problem::{self, Refusal},
 };
-use crate::engine_tools::WRITES;
 use crate::persona_editor::PersonaEditor;
 use crate::persona_host::{LiveRoster, OwnerText, PersonaHost};
 use crate::personas::Persona;
@@ -662,8 +661,6 @@ pub(super) async fn delete(
 #[serde(deny_unknown_fields)]
 struct OwnerMessage {
     #[serde(default)]
-    answer: Option<withnav_harness::tools::control::AskAnswer>,
-    #[serde(default)]
     mode: Option<String>,
     content: Vec<OwnerBlock>,
 }
@@ -716,12 +713,9 @@ pub(super) async fn send(
     let request: OwnerMessage = object(raw, NO_OWN_LIMIT)?;
     let id = chat.reachable(raw_id).await?;
     chat.service.routable_handle(id).await?;
-    // The answer to a question a running turn asked lets that turn go on: a pause cuts none.
-    if request.answer.is_none() {
-        not_paused(&state, &chat.persona).await?;
-    }
+    not_paused(&state, &chat.persona).await?;
     let mode = parse_mode(request.mode.as_deref())?;
-    let content = owner_content(request.content, request.answer.is_some())?;
+    let content = owner_content(request.content)?;
     known_images(&chat, id, &content).await?;
     let names_a_file = content.iter().any(|block| {
         matches!(block, ContentBlock::Text { text } if text.contains(crate::persona_files::FOLDER))
@@ -733,7 +727,7 @@ pub(super) async fn send(
     let command = build_command(
         id,
         PostMessageRequest {
-            answer: request.answer,
+            answer: None,
             target_actor_id: ROOT_ACTOR_ID.into(),
             mode: None,
             content,
@@ -769,7 +763,7 @@ async fn known_images(chat: &Chat, id: Ulid, content: &[ContentBlock]) -> Result
 /// The owner's blocks: each text passes through [`OwnerText`], the only form the owner's words
 /// take in this crate, and at most one skill is named. Anything else (tool blocks) is refused
 /// before the conversation sees it.
-fn owner_content(blocks: Vec<OwnerBlock>, answers: bool) -> Result<Vec<ContentBlock>, ServerError> {
+fn owner_content(blocks: Vec<OwnerBlock>) -> Result<Vec<ContentBlock>, ServerError> {
     let mut content = Vec::with_capacity(blocks.len());
     let mut skills = 0;
     for block in blocks {
@@ -801,10 +795,9 @@ fn owner_content(blocks: Vec<OwnerBlock>, answers: bool) -> Result<Vec<ContentBl
             }
         }
     }
-    if !answers
-        && !content
-            .iter()
-            .any(|b| matches!(b, ContentBlock::Text { .. } | ContentBlock::Image(_)))
+    if !content
+        .iter()
+        .any(|b| matches!(b, ContentBlock::Text { .. } | ContentBlock::Image(_)))
     {
         return Err(ServerError::MalformedBody(
             "a message needs text or an image".into(),
@@ -946,62 +939,75 @@ pub(super) async fn select_model(
     })
 }
 
-/// `POST /api/v1/personas/{persona}/conversations/{id}/permissions/{request_id}`: the owner's
-/// answer to a `permission.requested`, as `nav`'s, except that a write of the engine
-/// ([`WRITES`]) is allowed once only, and a native file write (`write`, `edit`) too unless its
-/// card offers Always (a file in the persona's root), which Always alone may then answer. Always would store an allow rule, and an allow rule skips
-/// the permission flow for every later call, so one card would become standing consent. For the
-/// folder and for the session's configuration are applied by the harness as one approval
-/// (`PermissionDecision::current`), but they name a wider scope than the one call the card
-/// allows, so they are refused too. Each is `409 permission_once_only`, and the card still
-/// waits.
-pub(super) async fn answer_permission(
+/// What the owner answers to the question a conversation waits on.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum Reply {
+    Permission(AnswerPermissionRequest),
+    Choice(ChoiceReply),
+    Ignore(NoFields),
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChoiceReply {
+    selected: Vec<usize>,
+    #[serde(default)]
+    custom: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NoFields {}
+
+/// `POST /api/v1/personas/{persona}/conversations/{id}/questions/{question_id}`: the owner's
+/// answer to a question, named by a `permission.requested`'s `request_id` or an `agent.yield`'s
+/// `question_call_id`. It is taken from a paused persona too: a pause cuts no turn.
+pub(super) async fn answer_question(
     State(state): State<HostState>,
     Extension(caller): Extension<Caller>,
     raw_ids: Params<(String, String, String)>,
     raw: Result<Bytes, BytesRejection>,
 ) -> Result<Response, Refusal> {
     owner(caller)?;
-    let (persona, raw_id, request_id) = params(raw_ids)?;
+    let (persona, raw_id, question) = params(raw_ids)?;
     let chat = chat(&state, &persona)?;
     let id = chat.reachable(raw_id).await?;
-    let handle = chat.service.answering_handle(id).await?;
-    let Ok(request_id) = request_id.parse::<Ulid>() else {
+    Ok(match object(raw, NO_OWN_LIMIT)? {
+        Reply::Permission(answer) => decide(&chat, id, &question, answer).await?,
+        Reply::Choice(ChoiceReply { selected, custom }) => {
+            chat.service.answering_handle(id).await?;
+            let answer = PostMessageRequest {
+                answer: Some(AskAnswer {
+                    question_call_id: question,
+                    selected,
+                    custom,
+                }),
+                target_actor_id: ROOT_ACTOR_ID.into(),
+                mode: None,
+                content: Vec::new(),
+            };
+            let command = build_command(id, answer, DeliveryMode::NextTurn);
+            json(chat.service.send(command).await)
+        }
+        Reply::Ignore(NoFields {}) => match chat.service.ignore_question(id, &question).await {
+            Ok(()) => Json(serde_json::json!({ "accepted": true })).into_response(),
+            Err(error) => session_problem(error),
+        },
+    })
+}
+
+/// The owner's decision on a permission request, as `nav`'s. What one card may allow for good is
+/// the persona's gate's to say, when the request is raised (`grants.rs`).
+async fn decide(
+    chat: &Chat,
+    id: Ulid,
+    question: &str,
+    request: AnswerPermissionRequest,
+) -> Result<Response, Refusal> {
+    let Ok(request_id) = question.parse::<Ulid>() else {
         return Err(ServerError::PermissionStale.into());
     };
-    let request: AnswerPermissionRequest = object(raw, NO_OWN_LIMIT)?;
-    if lasting(request.decision) {
-        let waiting = handle
-            .status
-            .waiting_request()
-            .filter(|waiting| waiting.request_id == request_id);
-        let write = match &waiting {
-            Some(waiting) if request.decision == DecisionKind::AllowAlways => {
-                !always_may_answer(&waiting.tool, waiting.reusable)
-            }
-            Some(waiting) => once_only(&waiting.tool),
-            // Not this conversation's own waiting request (claimed, a child's, or none): the
-            // request cannot be identified, so no lasting answer is accepted for it.
-            None => true,
-        };
-        if write {
-            let tool = waiting.map_or_else(|| "an unidentified request".to_owned(), |w| w.tool);
-            return Err(problem::problem(
-                StatusCode::CONFLICT,
-                "permission_once_only",
-                vec![assistant_api::web::Diagnostic {
-                    code: "permission_once_only".to_owned(),
-                    path: "/decision".to_owned(),
-                    step_id: None,
-                    message: format!(
-                        "{tool} can be allowed once only: this card allows one call, never a rule \
-                         or a wider scope. Answer allow_once or reject."
-                    ),
-                }],
-            )
-            .into());
-        }
-    }
     let answer = captain_answer(request.decision, request.message)?;
     let answered = chat
         .service
@@ -1021,40 +1027,6 @@ pub(super) async fn answer_permission(
         }
         Err(error) => session_problem(error),
     })
-}
-
-/// Whether `decision` names more than this one call: Always (which stores a rule), for the
-/// folder or for the session's configuration (which the harness applies as one approval today).
-/// A machine-wide skill approval is refused by `captain_answer` already.
-/// A tool whose card allows one call only: an engine write, or a native file write unless its
-/// card offers Always. The persona's gate lets a file write's card offer Always only for a file
-/// in the persona's root, whose rule names that exact file; outside it, Always would also store
-/// a rule for the whole parent folder (ADR 0015), lasting consent the owner gave for one call.
-fn once_only(tool: &str) -> bool {
-    WRITES.contains(&tool)
-        || matches!(tool, "write" | "edit")
-        || crate::personas::OUTSIDE_TOOLS.contains(&tool)
-        || crate::note_runs::TOOLS.contains(&tool)
-        || crate::extensions::OWNER_ASKED.contains(&tool)
-}
-
-/// Whether Always may answer a waiting request of `tool`, `reusable` when its card offers a
-/// rule: the one rule of the page and of Telegram. A file write's card that offers Always was
-/// found eligible by the persona's gate from its bound target (a file in the root): Always, and
-/// nothing wider, may answer it.
-pub(crate) fn always_may_answer(tool: &str, reusable: bool) -> bool {
-    if matches!(tool, "write" | "edit") {
-        reusable
-    } else {
-        !once_only(tool)
-    }
-}
-
-fn lasting(decision: DecisionKind) -> bool {
-    matches!(
-        decision,
-        DecisionKind::AllowAlways | DecisionKind::AllowFolder | DecisionKind::AllowConfigSession
-    )
 }
 
 /// `GET /api/v1/personas/{persona}/conversations/{id}/events`: the conversation's events as
@@ -1077,59 +1049,12 @@ pub(super) async fn events(
     .await;
     Ok(match subscription {
         Ok(subscription) => {
-            let stream = withnav_session_http::sse::sse_from_subscription(for_page(subscription))
-                .into_response();
+            let stream =
+                withnav_session_http::sse::sse_from_subscription(subscription).into_response();
             super::devices::until_revoked(&state, caller, &headers, stream)
         }
         Err(error) => session_problem(error),
     })
-}
-
-/// One page event: a permission card that allows one call only carries no `always_label`, so the
-/// page never offers an Always the server would refuse. Everything else passes untouched.
-fn page_event(mut event: EventEnvelope) -> EventEnvelope {
-    if event.kind == "permission.requested"
-        && let Some(payload) = event.payload.as_object_mut()
-        && let Some(tool) = payload
-            .get("tool")
-            .and_then(|tool| tool.as_str())
-            .map(str::to_owned)
-        && payload
-            .get("always_label")
-            .is_some_and(|label| !label.is_null())
-        && !always_may_answer(&tool, true)
-    {
-        payload.remove("always_label");
-    }
-    event
-}
-
-/// The subscription the page reads, its replay and live events alike going through [`page_event`].
-fn for_page(subscription: Subscription) -> Subscription {
-    let replay = match subscription.replay {
-        ResumeOutcome::Replay(events) => {
-            ResumeOutcome::Replay(events.into_iter().map(page_event).collect())
-        }
-        other => other,
-    };
-    let live = subscription.live.map(|mut live| {
-        let (tx, rx) = tokio::sync::mpsc::channel(256);
-        tokio::spawn(async move {
-            loop {
-                let event = tokio::select! {
-                    // The page left: a conversation at rest would keep this task until its next event.
-                    () = tx.closed() => break,
-                    event = live.recv() => event,
-                };
-                let Some(event) = event else { break };
-                if tx.send(page_event(event)).await.is_err() {
-                    break;
-                }
-            }
-        });
-        rx
-    });
-    Subscription { replay, live }
 }
 
 /// `GET /api/v1/personas/{persona}/conversations/{id}/skills`: the skills a message may name.

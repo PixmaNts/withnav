@@ -1,4 +1,4 @@
-//! The `connections` group: the Coordinator's `acp_agent_draft` ([`crate::acp_agents`]) and its
+//! The `connections` group: the Coordinator's `acp_agent_propose` ([`crate::acp_agents`]) and its
 //! `mcp_draft`, which prepares the sheet
 //! the owner fills and saves to connect an HTTP MCP server. It writes nothing and never holds a
 //! token: the token is typed in the sheet and goes from the page to the vault
@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use withnav_harness::agent::actor::AgentActor;
 use withnav_harness::error::ToolError;
+use withnav_harness::session::StartedSession;
 use withnav_harness::tools::{Tool, ToolContext, ToolResult};
 
 use crate::introspection::HostCell;
@@ -22,17 +23,18 @@ use crate::persona_host::HostCore;
 
 pub const MCP_DRAFT: &str = "mcp_draft";
 /// The `connections` group's tools.
-pub const TOOLS: [&str; 2] = [MCP_DRAFT, crate::acp_agents::DRAFT_TOOL];
+pub const TOOLS: [&str; 2] = [MCP_DRAFT, crate::acp_agents::PROPOSE_TOOL];
 
 /// Installs the tool in a Coordinator session; its grants decide whether it is offered.
-pub(crate) fn install(host: &HostCell, actor: &mut AgentActor) {
+pub(crate) fn install(host: &HostCell, session: &StartedSession, actor: &mut AgentActor) {
     actor
         .registry
         .register(Box::new(DraftTool { host: host.clone() }));
     actor
         .registry
-        .register(Box::new(crate::acp_agents::DraftTool {
+        .register(Box::new(crate::acp_agents::ProposeTool {
             host: host.clone(),
+            session: session.id,
         }));
 }
 

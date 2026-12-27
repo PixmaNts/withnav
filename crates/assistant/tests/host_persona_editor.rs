@@ -581,8 +581,15 @@ impl Host {
         json_body(response).await
     }
 
-    async fn answer(&self, id: &str, shown: &Value, accept: bool) -> Response {
-        let body = json!({"shown": shown, "accept": accept});
+    async fn answer(&self, id: &str, shown: &Value, choice: &str) -> Response {
+        let body = json!({"shown": shown, "choice": choice});
+        self.owner("POST", &format!("/api/v1/proposals/{id}/answer"), &body)
+            .await
+    }
+
+    /// Accepts proposal `id` as corrected.
+    async fn correct(&self, id: &str, shown: &Value, edited: &Value) -> Response {
+        let body = json!({"shown": shown, "choice": "accept", "edited": edited});
         self.owner("POST", &format!("/api/v1/proposals/{id}/answer"), &body)
             .await
     }
@@ -749,8 +756,8 @@ impl Host {
             let answered = self
                 .owner(
                     "POST",
-                    &format!("/api/v1/personas/{persona}/conversations/{id}/permissions/{request}"),
-                    &json!({"decision": decision, "call_digest": asked["call_digest"],
+                    &format!("/api/v1/personas/{persona}/conversations/{id}/questions/{request}"),
+                    &json!({"kind": "permission", "decision": decision, "call_digest": asked["call_digest"],
                             "turn_id": asked["turn_id"]}),
                 )
                 .await;
@@ -2449,7 +2456,7 @@ async fn the_coordinator_proposes_personas_and_only_the_owner_accepts_them() {
     assert_eq!(waiting[0]["conversation"], id.as_str());
     let new = host.proposal(&create).await;
     assert_eq!(
-        (new["state"].as_str(), new["accept"].as_str()),
+        (new["state"].as_str(), new["choices"][0]["label"].as_str()),
         (Some("open"), Some("Créer ce persona")),
         "{new}"
     );
@@ -2468,7 +2475,7 @@ async fn the_coordinator_proposes_personas_and_only_the_owner_accepts_them() {
         assert_eq!(line(&new, label), value, "{new}");
     }
     let edit = host.proposal(&change).await;
-    assert_eq!(edit["accept"], "Enregistrer");
+    assert_eq!(edit["choices"][0]["label"], "Enregistrer");
     assert_eq!(edit["text"], Value::Null);
     assert_eq!(line(&edit, "Outils retirés"), "write");
     assert_eq!(
@@ -2482,7 +2489,7 @@ async fn the_coordinator_proposes_personas_and_only_the_owner_accepts_them() {
         .send(
             "POST",
             &format!("/api/v1/proposals/{change}/answer"),
-            &json!({"shown": edit["shown"], "accept": true}).to_string(),
+            &json!({"shown": edit["shown"], "choice": "accept"}).to_string(),
             &[
                 ("authorization", &bearer),
                 ("x-assistant-request", "1"),
@@ -2491,12 +2498,12 @@ async fn the_coordinator_proposes_personas_and_only_the_owner_accepts_them() {
         )
         .await;
     assert_eq!(refused.status(), StatusCode::FORBIDDEN);
-    let other = host.answer(&change, &new["shown"], true).await;
+    let other = host.answer(&change, &new["shown"], "accept").await;
     assert_eq!(other.status(), StatusCode::CONFLICT);
     assert_eq!(json_body(other).await["code"], "proposal_changed");
     assert_eq!(std::fs::read(&budget_file).unwrap(), budget_bytes);
 
-    let accepted = host.answer(&change, &edit["shown"], true).await;
+    let accepted = host.answer(&change, &edit["shown"], "accept").await;
     assert_eq!(accepted.status(), StatusCode::NO_CONTENT);
     let text = std::fs::read_to_string(&budget_file).unwrap();
     assert!(
@@ -2506,7 +2513,7 @@ async fn the_coordinator_proposes_personas_and_only_the_owner_accepts_them() {
             && !text.contains("\"write\": true"),
         "{text}"
     );
-    let again = host.answer(&change, &edit["shown"], true).await;
+    let again = host.answer(&change, &edit["shown"], "accept").await;
     assert_eq!(again.status(), StatusCode::CONFLICT);
     let settled = host.proposal(&change).await;
     assert_eq!(
@@ -2516,8 +2523,8 @@ async fn the_coordinator_proposes_personas_and_only_the_owner_accepts_them() {
 
     // Two devices press at once: applied once.
     let (one, two) = tokio::join!(
-        host.answer(&create, &new["shown"], true),
-        host.answer(&create, &new["shown"], true)
+        host.answer(&create, &new["shown"], "accept"),
+        host.answer(&create, &new["shown"], "accept")
     );
     let mut statuses = [one.status(), two.status()];
     statuses.sort();
@@ -2560,7 +2567,7 @@ async fn a_correction_takes_the_place_of_the_proposal_it_corrects() {
     let shown = host.proposal(&second).await;
     assert_eq!(line(&shown, "Description"), "Keeps reading notes");
     assert_eq!(line(&shown, "Outils ajoutés"), "read");
-    let accepted = host.answer(&second, &shown["shown"], true).await;
+    let accepted = host.answer(&second, &shown["shown"], "accept").await;
     assert_eq!(accepted.status(), StatusCode::NO_CONTENT);
     assert!(host.dirs.personas_dir.join("biblio.md").is_file());
     assert!(!host.dirs.personas_dir.join("bibliothecaire.md").exists());
@@ -2598,17 +2605,17 @@ async fn a_proposal_is_replaced_outdated_or_refused_without_a_write() {
     host.save("budget", &elsewhere).await;
     let budget_file = definition_file(&host.dirs.personas_dir, Persona::Budget);
     let bytes = std::fs::read(&budget_file).unwrap();
-    let stale = host.answer(&second, &shown["shown"], true).await;
+    let stale = host.answer(&second, &shown["shown"], "accept").await;
     assert_eq!(json_body(stale).await["code"], "proposal_changed");
     let outdated = host.proposal(&second).await;
     assert!(
         outdated["blocked"].as_str().unwrap().contains("a changé"),
         "{outdated}"
     );
-    let refused = host.answer(&second, &outdated["shown"], true).await;
+    let refused = host.answer(&second, &outdated["shown"], "accept").await;
     assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(json_body(refused).await["code"], "proposal_invalid");
-    let dismissed = host.answer(&second, &outdated["shown"], false).await;
+    let dismissed = host.answer(&second, &outdated["shown"], "refuse").await;
     assert_eq!(dismissed.status(), StatusCode::NO_CONTENT);
     assert_eq!(host.proposal(&second).await["state"], "refused");
     assert!(host.proposals().await.is_empty());
@@ -2644,7 +2651,7 @@ async fn a_proposed_persona_keeps_an_explicit_model() {
     assert_eq!(line(&shown, "Modèle"), "mock/other-model", "{shown}");
     assert!(!host.dirs.personas_dir.join("bibliothecaire.md").exists());
     assert!(!host.dirs.persona_roots.join("bibliothecaire").exists());
-    let accepted = host.answer(&proposed, &shown["shown"], true).await;
+    let accepted = host.answer(&proposed, &shown["shown"], "accept").await;
     assert_eq!(accepted.status(), StatusCode::NO_CONTENT);
 
     let host = host.restart().await;
@@ -2778,14 +2785,14 @@ async fn a_granted_shell_runs_python_and_fetch_reads_a_page() {
         .map(|e| e["payload"].clone())
         .expect("without an Instinct layer the flow asks the owner");
     let path = format!(
-        "/api/v1/personas/budget/conversations/{id}/permissions/{}",
+        "/api/v1/personas/budget/conversations/{id}/questions/{}",
         asked["request_id"].as_str().unwrap()
     );
     let always = host
-        .owner("POST", &path, &json!({"decision": "allow_always", "call_digest": asked["call_digest"], "turn_id": asked["turn_id"]}))
+        .owner("POST", &path, &json!({"kind": "permission", "decision": "allow_always", "call_digest": asked["call_digest"], "turn_id": asked["turn_id"]}))
         .await;
     assert_eq!(always.status(), StatusCode::CONFLICT);
-    assert_eq!(json_body(always).await["code"], "permission_once_only");
+    assert_eq!(json_body(always).await["code"], "permission_stale");
     host.answer_cards("budget", &id, events, "reject").await;
     assert!(!marker.exists(), "a rejected command ran");
 
@@ -3746,21 +3753,19 @@ fn in_minutes(host: &Host, minutes: i64) -> String {
 fn mission_tools(request: &Value) -> Vec<String> {
     support::offered(request)
         .into_iter()
-        .filter(|t| t.starts_with("mission"))
+        .filter(|t| t.starts_with("mission") || t.starts_with("scheduled_task"))
         .collect()
 }
 
 // Given the Coordinator as installed and a scripted model; no mission worker runs
-// When the owner grants it mission_draft alone, then missions_read too; asks for drafts in 4
-//   hours, every 15 minutes, at an instant, and wrong ones; saves one draft's body as the owner;
-//   and lists the missions from the conversation
-// Then neither tool is offered before its own grant and Budget may hold neither; each draft is
-//   the exact owner's request, checked, with its first deadline if saved now, and says nothing
-//   is scheduled; a wrong one is refused field by field; until the owner's save no mission,
-//   task or Shopper conversation exists; the owner's save schedules exactly the draft, and
-//   missions_read lists it
+// When the owner grants it scheduled_task_propose alone, then missions_read too; asks for
+//   scheduled tasks, right and wrong; Bosco restarts; he accepts one from two devices, corrects
+//   another before accepting it, and one whose instant passed
+// Then neither tool is offered before its own grant and Budget may hold neither; a wrong one is
+//   refused field by field; nothing is scheduled before his answer; each acceptance schedules one
+//   task, as he corrected it, and settles its proposal
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_coordinator_drafts_a_mission_only_the_owner_saves() {
+async fn a_proposed_scheduled_task_is_scheduled_once_as_the_owner_accepts_it() {
     let model = support::scripted_model().await;
     let host = Host::with_provider(model, None).await;
     let budget = host.definition().await;
@@ -3784,75 +3789,24 @@ async fn the_coordinator_drafts_a_mission_only_the_owner_saves() {
     assert!(mission_tools(&requests[0]).is_empty());
 
     let mut edit = edit_of(&host.definition_of("coordinator").await);
-    set_group(&mut edit, "missions", false, &["mission_draft"]);
+    set_group(&mut edit, "missions", false, &["scheduled_task_propose"]);
     host.save("coordinator", &edit).await;
     let id = host.create("coordinator").await;
-    let draft = |args: Value| format!("call mission_draft {args}");
+    let call = |args: Value| format!("call scheduled_task_propose {args}");
     let goal = "Vérifie ma liste de courses";
     let requests = host
         .turn_all(
             "coordinator",
             &id,
-            &draft(json!({"persona": "shopper", "goal": goal, "in_minutes": 240})),
+            &call(json!({"persona": "shopper", "goal": goal, "in_minutes": 240})),
         )
         .await;
-    assert_eq!(mission_tools(&requests[0]), ["mission_draft"]);
+    assert_eq!(mission_tools(&requests[0]), ["scheduled_task_propose"]);
     assert!(!support::offered(&requests[0]).contains(&"persona_delegate".to_owned()));
-    let once = tool_json(requests.last().unwrap());
-    assert_eq!(once["saved"], false);
-    assert_eq!(once["draft"]["status"], "not_scheduled");
-    let body = json!({"persona": "shopper", "goal": goal, "title": goal, "in_minutes": 240});
-    assert_eq!(once["draft"]["mission"], body);
-    assert_eq!(
-        once["draft"]["save"],
-        json!({"method": "POST", "path": "/api/v1/missions", "body": body})
-    );
-    assert_eq!(
-        once["draft"]["schedule"],
-        json!({"kind": "once", "every_minutes": null, "relative_to_save": true,
-               "first_due_if_saved_now": in_minutes(&host, 240)})
-    );
-    assert!(
-        once["note"]
-            .as_str()
-            .unwrap()
-            .contains("Nothing is scheduled")
-    );
+    let once = tool_json(requests.last().unwrap())["proposal"].clone();
+    let once = once.as_str().unwrap();
 
-    let requests = host
-        .turn_all(
-            "coordinator",
-            &id,
-            &draft(
-                json!({"persona": "shopper", "goal": "Relève les prix", "title": "Prix",
-                          "every_minutes": 15}),
-            ),
-        )
-        .await;
-    let every = tool_json(requests.last().unwrap());
-    assert_eq!(
-        every["draft"]["mission"],
-        json!({"persona": "shopper", "goal": "Relève les prix", "title": "Prix", "every_minutes": 15})
-    );
-    assert_eq!(every["draft"]["schedule"]["kind"], "every");
-    assert_eq!(every["draft"]["schedule"]["every_minutes"], 15);
-    assert_eq!(
-        every["draft"]["schedule"]["first_due_if_saved_now"],
-        in_minutes(&host, 15)
-    );
     let at = in_minutes(&host, 120);
-    let requests = host
-        .turn_all(
-            "coordinator",
-            &id,
-            &draft(json!({"persona": "shopper", "goal": "Compare", "at": at})),
-        )
-        .await;
-    let absolute = tool_json(requests.last().unwrap());
-    assert_eq!(absolute["draft"]["mission"]["at"], at);
-    assert_eq!(absolute["draft"]["schedule"]["relative_to_save"], false);
-    assert_eq!(absolute["draft"]["schedule"]["first_due_if_saved_now"], at);
-
     for (args, path) in [
         (
             json!({"persona": "nobody", "goal": "x", "in_minutes": 5}),
@@ -3862,54 +3816,101 @@ async fn the_coordinator_drafts_a_mission_only_the_owner_saves() {
             json!({"persona": "shopper", "goal": "x", "in_minutes": 5, "at": at}),
             "at",
         ),
-        (
-            json!({"persona": "shopper", "goal": "x", "at": "2020-01-01T00:00:00Z"}),
-            "at",
-        ),
         (json!({"persona": "shopper", "goal": "x"}), "in_minutes"),
     ] {
-        let requests = host.turn_all("coordinator", &id, &draft(args)).await;
+        let requests = host.turn_all("coordinator", &id, &call(args)).await;
         let refused = tool_json(requests.last().unwrap());
         assert_eq!(refused["error"]["code"], "invalid_mission", "{refused}");
-        let output: Value = serde_json::from_str(refused["output"].as_str().unwrap()).unwrap();
-        assert_eq!(output["saved"], false);
-        assert_eq!(output["errors"][0]["path"], path, "{output}");
+        let output = refused["output"].as_str().unwrap();
+        assert!(output.starts_with(&format!("{path}: ")), "{output}");
     }
     let requests = host
         .turn_all(
             "coordinator",
             &id,
-            &draft(json!({"persona": "shopper", "goal": "x", "in_minutes": 5, "run": true})),
+            &call(json!({"persona": "shopper", "goal": "x", "in_minutes": 5, "run": true})),
         )
         .await;
     assert!(tool_result(requests.last().unwrap()).contains("invalid_arguments"));
 
-    assert!(
-        host.engine.missions(false).unwrap().is_empty(),
-        "a draft schedules nothing"
-    );
+    let every = json!({"persona": "shopper", "goal": "Relève les prix", "title": "Prix",
+                       "every_minutes": 15});
+    let every = host.propose(&id, &call(every)).await;
+    let hourly = json!({"persona": "shopper", "goal": "Relève les prix", "title": "Prix",
+                        "every_minutes": 60, "replaces": every});
+    let hourly = host.propose(&id, &call(hourly)).await;
+    assert_eq!(host.proposal(&every).await["state"], "replaced");
+    let dated = json!({"persona": "shopper", "goal": "Compare", "at": at});
+    let dated = host.propose(&id, &call(dated)).await;
+
+    assert!(host.engine.missions(false).unwrap().is_empty());
     assert_eq!(host.task_count().await, 0);
     assert_eq!(host.conversation_count("shopper").await, 0);
 
-    let (status, saved) = host.schedule(&once["draft"]["save"]["body"]).await;
-    assert_eq!(status, StatusCode::CREATED, "{saved}");
-    assert_eq!(
-        (
-            saved["persona"].as_str(),
-            saved["goal"].as_str(),
-            saved["title"].as_str()
-        ),
-        (Some("shopper"), Some(goal), Some(goal))
+    let host = host.restart().await;
+    assert_eq!(host.proposals().await.len(), 3);
+    let shown = host.proposal(once).await;
+    assert_eq!(line(&shown, "But"), goal);
+    assert_eq!(line(&shown, "Quand"), "Une fois, 4 h après votre accord");
+    let (one, two) = tokio::join!(
+        host.answer(once, &shown["shown"], "accept"),
+        host.answer(once, &shown["shown"], "accept")
     );
-    assert_eq!(saved["next_due_at"], in_minutes(&host, 240));
-    assert_eq!(host.task_count().await, 0);
+    let mut statuses = [one.status(), two.status()];
+    statuses.sort();
+    assert_eq!(statuses, [StatusCode::NO_CONTENT, StatusCode::CONFLICT]);
+    let missions = host.engine.missions(false).unwrap();
+    assert_eq!(missions.len(), 1, "{missions:?}");
+    assert_eq!(
+        (missions[0].goal.as_str(), missions[0].title.as_str()),
+        (goal, goal)
+    );
+    assert_eq!(
+        missions[0].next_due_at.as_deref(),
+        Some(in_minutes(&host, 240).as_str())
+    );
+    assert_eq!(host.proposal(once).await["state"], "accepted");
+
+    // He corrects before accepting: a wrong correction is refused and the proposal stays.
+    let shown = host.proposal(&hourly).await;
+    assert_eq!(
+        line(&shown, "Quand"),
+        "Toutes les heures, jusqu’à ce que vous l’arrêtiez ; premier tour 1 h après votre accord"
+    );
+    let mut edited = shown["edit"].clone();
+    edited["every_minutes"] = json!(0);
+    let refused = host.correct(&hourly, &shown["shown"], &edited).await;
+    assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    edited["every_minutes"] = json!(90);
+    let accepted = host.correct(&hourly, &shown["shown"], &edited).await;
+    assert_eq!(accepted.status(), StatusCode::NO_CONTENT);
+    let missions = host.engine.missions(false).unwrap();
+    assert_eq!(missions.len(), 2, "{missions:?}");
+    let prices = missions.iter().find(|m| m.title == "Prix").unwrap();
+    assert_eq!(prices.every_minutes, Some(90));
+
+    // Its instant passed: it can only be accepted corrected.
+    host.clock
+        .set(std::time::SystemTime::now() + Duration::from_secs(3 * 3600));
+    let shown = host.proposal(&dated).await;
+    assert!(
+        shown["blocked"].as_str().unwrap().starts_with("at: "),
+        "{shown}"
+    );
+    let refused = host.answer(&dated, &shown["shown"], "accept").await;
+    assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let mut edited = shown["edit"].clone();
+    edited["at"] = json!(in_minutes(&host, 60));
+    let accepted = host.correct(&dated, &shown["shown"], &edited).await;
+    assert_eq!(accepted.status(), StatusCode::NO_CONTENT);
+    assert!(host.proposals().await.is_empty());
 
     let mut edit = edit_of(&host.definition_of("coordinator").await);
     set_group(
         &mut edit,
         "missions",
         false,
-        &["mission_draft", "missions_read"],
+        &["scheduled_task_propose", "missions_read"],
     );
     host.save("coordinator", &edit).await;
     let id = host.create("coordinator").await;
@@ -3918,12 +3919,10 @@ async fn the_coordinator_drafts_a_mission_only_the_owner_saves() {
         .await;
     assert_eq!(
         mission_tools(&requests[0]),
-        ["mission_draft", "missions_read"]
+        ["missions_read", "scheduled_task_propose"]
     );
     let listed = tool_json(requests.last().unwrap());
-    assert_eq!(listed["missions"].as_array().unwrap().len(), 1, "{listed}");
-    assert_eq!(listed["missions"][0]["id"], saved["id"]);
-    assert_eq!(host.engine.missions(false).unwrap().len(), 1);
+    assert_eq!(listed["missions"].as_array().unwrap().len(), 3, "{listed}");
     host.personas.close().await;
 }
 
@@ -4161,8 +4160,6 @@ struct FakeBot {
     /// How many of the next `sendMessage` calls fail for good.
     mute: Arc<std::sync::atomic::AtomicUsize>,
     gone: Arc<std::sync::atomic::AtomicI64>,
-    /// How long, in milliseconds, a message with buttons takes to be answered.
-    slow_cards: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl FakeBot {
@@ -4178,8 +4175,6 @@ impl FakeBot {
             Arc::default();
         let mute: Arc<std::sync::atomic::AtomicUsize> = Arc::default();
         let gone: Arc<std::sync::atomic::AtomicI64> = Arc::default();
-        let slow_cards: Arc<std::sync::atomic::AtomicU64> = Arc::default();
-        let held = Arc::clone(&slow_cards);
         let deleted = Arc::clone(&gone);
         let (served, strange) = (Arc::clone(&files), Arc::clone(&odd));
         let (late, muted) = (Arc::clone(&slow), Arc::clone(&mute));
@@ -4254,14 +4249,7 @@ impl FakeBot {
                     }
                 } else if request.url.path().ends_with("/sendMessage") {
                     let id = ids.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    let body: Value = serde_json::from_slice(&request.body).unwrap();
-                    let wait = if body["reply_markup"].is_object() {
-                        held.load(std::sync::atomic::Ordering::SeqCst)
-                    } else {
-                        0
-                    };
                     ResponseTemplate::new(200)
-                        .set_delay(Duration::from_millis(wait))
                         .set_body_json(json!({"ok": true, "result": {"message_id": id}}))
                 } else {
                     ResponseTemplate::new(200).set_body_json(json!({"ok": true, "result": {}}))
@@ -4278,7 +4266,6 @@ impl FakeBot {
             slow,
             mute,
             gone,
-            slow_cards,
         }
     }
 
@@ -4710,8 +4697,8 @@ async fn a_drawn_answer_is_read_as_text_on_telegram() {
 //   alone reaching the Coordinator; only the owner's message reaches it and only it is
 //   answered; nothing is handled twice, across the restart too, where the thread goes on; /new
 //   closes the thread, which the web app lists and continues, and the next message starts
-//   another; the card is never answered from Telegram and "oui" is not delivered; the token is
-//   in no message, state file or model request
+//   another; "oui" answers no card: it is delivered and the card set aside; the token is in no
+//   message, state file or model request
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_owner_talks_to_the_coordinator_from_telegram() {
     let bot = FakeBot::start().await;
@@ -4827,8 +4814,8 @@ async fn the_owner_talks_to_the_coordinator_from_telegram() {
     );
     bot.queue(vec![owners(216, "oui")]);
     host.channel(&bot).poll_once().await.unwrap();
-    assert!(bot.sent().await.last().unwrap().starts_with("Pas reçu"));
-    assert_eq!(host.asked("oui").await, 0);
+    assert_eq!(bot.sent().await.last().unwrap(), "done");
+    assert_eq!(host.asked("oui").await, 1);
     let found = host
         .personas
         .roster()
@@ -4842,10 +4829,7 @@ async fn the_owner_talks_to_the_coordinator_from_telegram() {
         .session_summary(fresh.parse().unwrap())
         .await
         .unwrap();
-    assert_eq!(
-        summary.actor_state, "waiting",
-        "the card still waits for the owner"
-    );
+    assert_eq!(summary.actor_state, "idle", "the card is set aside");
 
     let state = std::fs::read_to_string(host.dirs.data_dir.join("telegram-state.json")).unwrap();
     assert!(!state.contains(BOT_TOKEN), "{state}");
@@ -5004,37 +4988,6 @@ async fn each_forum_topic_talks_to_its_persona_in_a_thread_of_its_own() {
     host.personas.close().await;
 }
 
-// Given a forum with the Coordinator in General and Budget in topic 3, and a scripted model
-// When the owner's request to the Coordinator stops on a permission card and the owner writes
-//   "oui" in the same topic
-// Then nothing written answers the card and the owner is told, in that topic, that the
-//   conversation waits for his answer, by the buttons or on the page
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_message_while_a_card_waits_is_answered_with_what_to_do() {
-    let bot = FakeBot::start().await;
-    let host = Host::with_provider(support::scripted_model().await, None).await;
-    host.telegram_file(&forum_file());
-    host.channel(&bot).poll_once().await.unwrap();
-    bot.queue(vec![forum_update(10, OWNER_ID, None, "call tasks_read {}")]);
-    host.channel(&bot).poll_once().await.unwrap();
-    let waiting = bot.deliveries().await.pop().unwrap();
-    assert_eq!((waiting.0, waiting.1), (FORUM, None));
-    assert!(
-        waiting.2.contains("demande à utiliser vos tâches"),
-        "{}",
-        waiting.2
-    );
-    bot.queue(vec![forum_update(11, OWNER_ID, None, "oui")]);
-    assert_eq!(host.channel(&bot).poll_once().await.unwrap(), 1);
-    let told = bot.deliveries().await.pop().unwrap();
-    assert_eq!((told.0, told.1), (FORUM, None));
-    for needed in ["Pas reçu", "boutons", "page de Bosco"] {
-        assert!(told.2.contains(needed), "{needed}: {}", told.2);
-    }
-    assert_eq!(host.asked("oui").await, 0, "no text answers a card");
-    host.personas.close().await;
-}
-
 // Given a model slow enough that a turn is still running when the owner writes again
 // When the owner writes in topic 3, and while that turn runs writes in topic 3 again and in
 //   topic 5
@@ -5085,7 +5038,7 @@ async fn a_running_turn_never_leaves_the_channel_deaf() {
     };
     let three = in_topic(3);
     assert_eq!(three.len(), 2, "{three:?}");
-    assert!(three[0].starts_with("Not delivered") && three[0].contains("still being worked on"));
+    assert!(three[0].starts_with("Pas reçu") && three[0].contains("encore en cours"));
     assert_eq!(three[1], "Noté.");
     assert_eq!(in_topic(5), ["Noté."]);
     assert_eq!(host.asked("Long deux").await, 0);
@@ -6887,7 +6840,7 @@ async fn a_paused_or_deleted_persona_gets_nothing_from_telegram() {
     let (_, topic, said) = bot.deliveries().await.pop().unwrap();
     assert_eq!(topic, Some(5));
     assert!(
-        said.starts_with("Not delivered") && said.contains("paused"),
+        said.starts_with("Pas reçu") && said.contains("en pause"),
         "{said}"
     );
     assert_eq!(post("resume", json!({})).await, StatusCode::OK);
@@ -6902,7 +6855,7 @@ async fn a_paused_or_deleted_persona_gets_nothing_from_telegram() {
     bot.queue(vec![forum_update(12, OWNER_ID, Some(5), "Ops disparu")]);
     channel.poll_once().await.unwrap();
     let said = bot.deliveries().await.pop().unwrap().2;
-    assert!(said.contains("not running"), "{said}");
+    assert!(said.contains("ne tourne pas"), "{said}");
     assert_eq!(
         (
             host.asked("Ops en pause").await,
@@ -7058,4 +7011,79 @@ async fn withdrawing_an_mcp_server_says_when_the_personas_cannot_be_checked() {
         .await;
     assert_eq!(status, StatusCode::OK, "{answer}");
     host.personas.close().await;
+}
+
+// Given the Budget persona, granted `ask`, waiting on a choice its model asked for
+// When the owner ignores it, then, on a second one, Bosco restarts and the owner picks an option
+// Then the first card is closed as ignored and the model reads that it got no answer; the second
+//   resumes the conversation and the model reads the option picked
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_choice_is_ignored_or_answered_on_its_own_route_after_a_restart_too() {
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    let mut edit = edit_of(&host.definition().await);
+    set_group(&mut edit, "agentic", false, &["ask"]);
+    host.save("budget", &edit).await;
+    let id = host.create("budget").await;
+    let ask = format!(
+        "call ask {}",
+        json!({"question": "Quelle couleur ?", "options": [{"label": "Bleu"}, {"label": "Rouge"}]})
+    );
+    let asked = |events: &[Value]| {
+        events
+            .iter()
+            .find(|event| event["kind"] == "agent.yield")
+            .map(|event| {
+                event["payload"]["question_call_id"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            })
+            .unwrap_or_else(|| panic!("no question: {events:?}"))
+    };
+    let seq = async |host: &Host| {
+        let found = host.personas.roster().persona("budget").cloned().unwrap();
+        let service = host.personas.service(&found).unwrap();
+        let id = id.parse().unwrap();
+        service.session_summary(id).await.map(|s| s.current_seq)
+    };
+    let say = async |host: &Host| {
+        let cursor = seq(host).await.unwrap();
+        let path = format!("/api/v1/personas/budget/conversations/{id}/messages");
+        let body = json!({"content": [{"type": "text", "text": ask}]});
+        let sent = host.owner("POST", &path, &body).await;
+        assert_eq!(sent.status(), StatusCode::OK);
+        host.until_turn_end("budget", &id, cursor).await
+    };
+    let reply = async |host: &Host, question: &str, reply: Value| {
+        let path = format!("/api/v1/personas/budget/conversations/{id}/questions/{question}");
+        host.owner("POST", &path, &reply).await.status()
+    };
+    let last_request = async |host: &Host| {
+        let requests = host.provider.received_requests().await.unwrap();
+        String::from_utf8_lossy(&requests.last().unwrap().body).into_owned()
+    };
+
+    let question = asked(&say(&host).await);
+    let cursor = seq(&host).await.unwrap();
+    assert_eq!(
+        reply(&host, &question, json!({"kind": "ignore"})).await,
+        StatusCode::OK
+    );
+    let after = host.until_turn_end("budget", &id, cursor).await;
+    assert!(
+        after
+            .iter()
+            .any(|e| e["payload"]["data"]["ignored"] == question.as_str()),
+        "{after:?}"
+    );
+    assert!(last_request(&host).await.contains("no answer"));
+
+    let question = asked(&say(&host).await);
+    let cursor = seq(&host).await.unwrap();
+    let host = host.restart().await;
+    let choice = json!({"kind": "choice", "selected": [1]});
+    assert_eq!(reply(&host, &question, choice).await, StatusCode::OK);
+    host.until_turn_end("budget", &id, cursor).await;
+    let read = last_request(&host).await;
+    assert!(read.contains("Rouge"), "{read}");
 }

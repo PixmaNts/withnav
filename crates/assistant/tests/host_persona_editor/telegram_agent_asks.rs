@@ -266,13 +266,6 @@ async fn the_phone_only_refuses_what_it_cannot_show_as_it_is() {
         assert!(!card.text().contains(&home), "{}", card.text());
         assert!(card.text().encode_utf16().count() <= 4096);
         assert_eq!(on_the_page(&host).await["can_allow"], on_page, "{why}");
-        // A forged approval is no press.
-        say(&bot, &channel, card.press(20, "o")).await;
-        assert!(
-            last_toast(&bot)
-                .await
-                .starts_with("Ce bouton ne répond pas")
-        );
         say(&bot, &channel, card.press(21, "r")).await;
         rewritten(&bot, &card).await;
         host.personas.close().await;
@@ -436,28 +429,6 @@ async fn a_failing_telegram_leaves_the_page_answering() {
     assert!(bot.send_bodies().await.len() > before, "no card was tried");
     let ask = on_the_page(&host).await;
     assert_eq!(page_answers(&host, &ask, true).await, StatusCode::OK);
-    assert_eq!(got(&host).await, "q1=a");
-    host.personas.close().await;
-}
-
-// Given a card waiting in the private chat
-// When the settings give the channel another private chat
-// Then the question is sent there, where one press answers it
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_new_private_chat_gets_the_waiting_question() {
-    let (bot, host, former) = working(json!([command("ls")])).await;
-    let first = asked(&bot, &former, 1).await.remove(0);
-    let other = 5151;
-    let mut file = forum_file();
-    file["owner_user_id"] = json!(other);
-    file["chat_id"] = json!(other);
-    host.telegram_file(&file);
-    let mut channel = host.channel(&bot);
-    channel.succeed(&former);
-    let cards = asked(&bot, &channel, 2).await;
-    let moved = cards.iter().find(|card| card.id != first.id).unwrap();
-    assert_eq!(moved.body["chat_id"], json!(other));
-    say(&bot, &channel, press(30, other, moved, &moved.data("o"))).await;
     assert_eq!(got(&host).await, "q1=a");
     host.personas.close().await;
 }

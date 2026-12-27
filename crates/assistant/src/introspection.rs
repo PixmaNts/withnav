@@ -115,33 +115,14 @@ impl Tool for Introspect {
                 PERSONAS_LIST => personas(&host),
                 MODELS_LIST => models(&host, self.session).await,
                 MCP_SERVERS => servers(&host).await,
-                _ => return Ok(self.propose(&host, args).await),
+                _ => {
+                    let prepared = persona::prepare(&host, args).await;
+                    let conversation = self.session.to_string();
+                    return Ok(proposals::propose(&host, conversation, prepared).await);
+                }
             };
             Ok(ToolResult::ok(body.to_string()))
         })
-    }
-}
-
-impl Introspect {
-    async fn propose(&self, host: &Arc<HostCore>, args: Value) -> ToolResult {
-        let prepared = match persona::prepare(host, args).await {
-            Ok(prepared) => prepared,
-            Err((code, message)) => return ToolResult::error(code, message),
-        };
-        let mut told = json!({
-            "summary": prepared.summary,
-            "proposed": prepared.content.sheet,
-            "saved": false,
-            "next": "Nothing is saved. The owner reads this proposal under this message or in Aujourd'hui and accepts it; until then nothing changes.",
-        });
-        let conversation = self.session.to_string();
-        match proposals::put(host, &Persona::Coordinator, conversation, prepared).await {
-            Ok(id) => {
-                told["proposal"] = json!(id);
-                ToolResult::ok(told.to_string()).with_metadata(json!({ "proposal": id }))
-            }
-            Err(error) => ToolResult::error("unavailable", error.to_string()),
-        }
     }
 }
 

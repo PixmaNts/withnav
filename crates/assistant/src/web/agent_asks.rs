@@ -41,7 +41,7 @@ pub(super) async fn answer(
             .host
             .agent_runs
             .asks
-            .answer(&id, &answer.task_id, answer.allow),
+            .answer(&id, Some(&answer.task_id), answer.allow),
         None => Err(NotAnswered::Gone(None)),
     };
     Ok(match done {

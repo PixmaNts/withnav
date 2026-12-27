@@ -712,12 +712,12 @@ impl Talk {
         let events = self.send(&format!("call extension_allow {args}")).await;
         let asked = of(&events, "permission.requested")[0].clone();
         let request = asked["request_id"].as_str().unwrap();
-        let answer = json!({"decision": "allow_once", "call_digest": asked["call_digest"],
+        let answer = json!({"kind": "permission", "decision": "allow_once", "call_digest": asked["call_digest"],
             "turn_id": asked["turn_id"]});
         let (status, said) = self
             .bosco
             .post(
-                &self.path(&format!("permissions/{request}")),
+                &self.path(&format!("questions/{request}")),
                 answer.to_string(),
             )
             .await;

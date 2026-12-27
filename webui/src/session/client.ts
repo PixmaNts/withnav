@@ -37,6 +37,8 @@ export interface SessionClient {
   context(id: string): Promise<ContextSnapshot>;
   send(id: string, content: ContentBlock[]): Promise<{ accepted: boolean; actor_state: string; notice?: string }>;
   answerQuestion(id: string, answer: AskAnswer): Promise<unknown>;
+  /** "Not now" to the question `questionId`, neither a yes nor a no; absent where the server does not take it. */
+  ignoreQuestion?: (id: string, questionId: string) => Promise<unknown>;
   stop(id: string): Promise<unknown>;
   selectModel(id: string, model: string): Promise<CommandOutcome | undefined>;
   /** `null` clears the variant; a word the server reads (`inherit`) passes as is. */

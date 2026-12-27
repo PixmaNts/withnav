@@ -282,7 +282,7 @@ impl Home {
 /// Asserts that the call of `reply` was refused by the host policy before any question: no
 /// card, no request event, no pending decision.
 async fn assert_floor(home: &Home, persona: Persona, reply: &PersonaReply, what: &str) {
-    assert!(reply.permission.is_none(), "{what}: {reply:?}");
+    assert!(reply.end.permission.is_none(), "{what}: {reply:?}");
     let id = reply.session_id;
     assert!(
         home.events(persona.clone(), id, "permission.requested")
@@ -466,12 +466,8 @@ async fn inside_the_root_the_file_tools_run() {
             &json!({"path": "notes/budget.md", "content": "rent 900"}),
         )
         .await;
-    let reply = match reply.permission.clone() {
-        Some(ask) => home
-            .host
-            .answer_permission(Persona::Budget, reply.session_id, &ask, true, TIMEOUT)
-            .await
-            .unwrap(),
+    let reply = match reply.end.permission.clone() {
+        Some(ask) => answer(&home, reply.session_id, &ask, true).await.unwrap(),
         None => reply,
     };
     assert_eq!(std::fs::read_to_string(&note).unwrap(), "rent 900");
@@ -482,7 +478,7 @@ async fn inside_the_root_the_file_tools_run() {
         ("glob", json!({"pattern": "**/*.md"}), "budget.md"),
     ] {
         let reply = home.call(Persona::Budget, id, tool, &args).await;
-        assert!(reply.permission.is_none(), "{tool}: {reply:?}");
+        assert!(reply.end.permission.is_none(), "{tool}: {reply:?}");
         let posts = home
             .events(Persona::Budget, reply.session_id, "tool.post_call")
             .await;
@@ -510,8 +506,32 @@ async fn a_judged_write_in_the_root_still_raises_the_card() {
             &json!({"path": "a.md", "content": "a"}),
         )
         .await;
-    assert!(reply.permission.is_some(), "{reply:?}");
+    assert!(reply.end.permission.is_some(), "{reply:?}");
     assert!(!home.root(Persona::Budget).join("a.md").exists());
+}
+
+/// The owner's one answer to `ask` in Budget's conversation.
+async fn answer(
+    home: &Home,
+    session: SessionId,
+    ask: &crate::host::PermissionAsk,
+    allow: bool,
+) -> Result<PersonaReply, crate::host::HostError> {
+    let decision = match allow {
+        true => PermissionDecision::AllowOnce,
+        false => PermissionDecision::Reject { message: None },
+    };
+    let unheard = tokio::sync::oneshot::channel().0;
+    home.host
+        .decide(
+            &Persona::Budget,
+            session,
+            &ask.request_id,
+            decision,
+            TIMEOUT,
+            unheard,
+        )
+        .await
 }
 
 /// Writes `path` in Budget's owner conversation `session` (continued when it exists), which
@@ -530,7 +550,11 @@ async fn write_outside(home: &Home, session: &mut Option<SessionId>, path: &Path
         reply.session_id,
         "the conversation was not continued"
     );
-    assert!(reply.permission.is_some(), "{}: {reply:?}", path.display());
+    assert!(
+        reply.end.permission.is_some(),
+        "{}: {reply:?}",
+        path.display()
+    );
     assert!(!path.exists());
     reply
 }
@@ -548,33 +572,27 @@ async fn outside_the_root_the_owner_decides_once() {
     for round in 0..2 {
         let outside = home.base.join(format!("out/x{round}.txt"));
         let reply = write_outside(&home, &mut session, &outside).await;
-        let ask = reply.permission.clone().unwrap();
-        home.host
-            .answer_permission(Persona::Budget, reply.session_id, &ask, true, TIMEOUT)
-            .await
-            .unwrap();
+        let ask = reply.end.permission.clone().unwrap();
+        answer(&home, reply.session_id, &ask, true).await.unwrap();
         assert_eq!(std::fs::read_to_string(&outside).unwrap(), "once");
 
         let scratch = home.base.join(format!("scratch/x{round}.txt"));
         let reply = write_outside(&home, &mut session, &scratch).await;
-        let ask = reply.permission.clone().unwrap();
-        home.host
-            .answer_permission(Persona::Budget, reply.session_id, &ask, false, TIMEOUT)
-            .await
-            .unwrap();
+        let ask = reply.end.permission.clone().unwrap();
+        answer(&home, reply.session_id, &ask, false).await.unwrap();
         assert!(!scratch.exists());
 
         let other = home
             .root(Persona::Coordinator)
             .join(format!("x{round}.txt"));
         let reply = write_outside(&home, &mut session, &other).await;
-        let ask = reply.permission.clone().unwrap();
+        let ask = reply.end.permission.clone().unwrap();
         let rules = home.rules();
         // Refused as stale (the card keeps waiting) or run once: either way no rule.
         let _ = crate::host::answer_and_wait(
             &home.host.service(Persona::Budget).unwrap(),
             reply.session_id,
-            &ask,
+            &ask.request_id,
             PermissionDecision::AllowAlways,
             TIMEOUT,
             tokio::sync::oneshot::channel().0,
@@ -1017,11 +1035,11 @@ async fn an_always_rule_stays_with_its_persona_and_root() {
     let note = root.join("note.md");
     let write = json!({"path": note, "content": "one"});
     let reply = home.call(Persona::Budget, None, "write", &write).await;
-    let ask = reply.permission.clone().expect("the judge asks");
+    let ask = reply.end.permission.clone().expect("the judge asks");
     crate::host::answer_and_wait(
         &home.host.service(Persona::Budget).unwrap(),
         reply.session_id,
-        &ask,
+        &ask.request_id,
         PermissionDecision::AllowAlways,
         TIMEOUT,
         tokio::sync::oneshot::channel().0,
@@ -1032,7 +1050,7 @@ async fn an_always_rule_stays_with_its_persona_and_root() {
     assert_eq!(home.rules(), 1);
     // The same write by Budget, in R, now asks nothing.
     let again = home.call(Persona::Budget, None, "write", &write).await;
-    assert!(again.permission.is_none(), "{again:?}");
+    assert!(again.end.permission.is_none(), "{again:?}");
 
     let elsewhere = home.base.join("budget-elsewhere");
     std::fs::write(
@@ -1054,5 +1072,5 @@ async fn an_always_rule_stays_with_its_persona_and_root() {
     let home = home.restart_serving(&[Persona::Budget, Persona::Ops]).await;
     assert_eq!(home.root(Persona::Ops), root);
     let ops = home.call(Persona::Ops, None, "write", &write).await;
-    assert!(ops.permission.is_some(), "{ops:?}");
+    assert!(ops.end.permission.is_some(), "{ops:?}");
 }

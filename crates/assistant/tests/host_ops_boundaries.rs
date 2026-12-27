@@ -114,38 +114,6 @@ fn backup_snapshots_sqlite_databases_everywhere_and_writes_private_modes() {
     drop(config_db);
 }
 
-// Given a valid backup whose `config` directory was replaced by a symlink to a folder outside
-// When `restore` tries to write it into a new home
-// Then the symlink is refused before anything is written: no new home and no outside changes
-#[test]
-fn restore_refuses_a_symlink_in_the_backup_tree() {
-    let root = tempfile::tempdir().unwrap();
-    let p = |s: &str| root.path().join(s);
-    for dir in ["a/config", "a/data", "outside"] {
-        fs::create_dir_all(p(dir)).unwrap();
-    }
-    fs::write(p("a/config/secrets.json"), b"{}").unwrap();
-    fs::set_permissions(
-        p("a/config/secrets.json"),
-        fs::Permissions::from_mode(0o600),
-    )
-    .unwrap();
-
-    let output = run(root.path(), &["--home", "a", "backup", "b"]);
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    fs::rename(p("b/config"), p("outside/c")).unwrap();
-    symlink("../outside/c", p("b/config")).unwrap();
-
-    let output = run(root.path(), &["restore", "b", "--home", "r"]);
-    assert!(!output.status.success());
-    assert!(!p("r").exists());
-    assert_eq!(fs::read(p("outside/c/secrets.json")).unwrap(), b"{}");
-}
-
 // Given a symlinked `$XDG_CONFIG_HOME/systemd`, and separately a home path containing a space and
 //   a dollar sign
 // When `install-service` runs

@@ -23,7 +23,7 @@ const OUTAGES = {
     { source_id: "source.meteo", reason: "request_too_large", since: "2026-12-22T07:00:00Z" },
     { source_id: "source.velo", reason: "something_new", since: "2026-12-22T07:00:00Z" }],
   capped: [{ workflow_id: "tri", runs_per_day: 4 }],
-  backup: { at: "2026-12-22T02:00:00Z", reason: "insufficient_space" },
+  backup: { at: "2026-12-22T02:00:00Z", reason: "backup_location" },
 }
 
 describe("Aujourd’hui, services that do not answer", () => {
@@ -37,7 +37,7 @@ describe("Aujourd’hui, services that do not answer", () => {
       "source.meteoLecture impossible depuis le 22 déc. 2026, 08:00 : la réponse et le programme de la source sont trop gros ensemble",
       "source.veloLecture impossible depuis le 22 déc. 2026, 08:00 : la vérification a échoué",
       "triPlafond du jour atteint (4 par jour) : les départs suivants sont ignorés jusqu’à minuit",
-      "Sauvegarde automatiqueLa dernière a échoué le 22 déc. 2026, 03:00 : espace disque insuffisant",
+      "Sauvegarde automatiqueLa dernière a échoué le 22 déc. 2026, 03:00 : le dossier des sauvegardes est un lien, ou se trouve dans un dossier sauvegardé",
     ])
     expect(within(section).getByRole("link", { name: /triService/ }).getAttribute("href")).toBe("#workflows/tri")
     expect(within(section).getByRole("link", { name: /Sauvegarde/ }).getAttribute("href")).toBe("#administration/reglages/sauvegardes")

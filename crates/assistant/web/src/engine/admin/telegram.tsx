@@ -49,7 +49,7 @@ const CLEARED = "Autre forum : les sujets de l’ancien ont été retirés, leur
 /**
  * Configurer Telegram: the bot token, the owner's places and the forum topics, a connection test that sends nothing,
  * and the detection of who wrote to the bot. A detected sender becomes the owner only through the owner's click, and
- * even then nothing is written before « Enregistrer le canal ».
+ * even then nothing is written before « Enregistrer Telegram ».
  */
 export function TelegramSetup({ settingsSaves, onSignedOut, onSaved, onDirty }: {
   /** How many times the other settings, which share the file, were saved on this page. */
@@ -179,7 +179,7 @@ export function TelegramSetup({ settingsSaves, onSignedOut, onSaved, onDirty }: 
       setDraft(draftOf(next))
       topicsForum.current = next.forum?.chat_id.toString() ?? ""
       setCleared(false)
-      setSaid({ where: "channel", bad: false, text: "Canal enregistré." })
+      setSaid({ where: "channel", bad: false, text: "Telegram enregistré." })
       onSaved()
     })
   }
@@ -239,7 +239,7 @@ export function TelegramSetup({ settingsSaves, onSignedOut, onSaved, onDirty }: 
       <li>Dans Telegram, écrivez à @BotFather, envoyez /newbot, choisissez un nom : il vous donne le jeton. Gardez ce bot pour Bosco seul.</li>
       <li>Enregistrez le jeton ci-dessous, puis testez la connexion.</li>
       <li>Envoyez un message à votre bot (bouton « Démarrer »). Pour un forum, ajoutez-y le bot en administrateur et écrivez dans chaque sujet.</li>
-      <li>Canal arrêté, utilisez « Détecter » ; sinon, le numéro d’un sujet est celui que porte son lien.</li>
+      <li>Telegram arrêté, utilisez « Détecter » ; sinon, le numéro d’un sujet est celui que porte son lien.</li>
     </ol>
   )
   const locked = state.token.vault !== "unlocked"
@@ -251,15 +251,15 @@ export function TelegramSetup({ settingsSaves, onSignedOut, onSaved, onDirty }: 
   }[state.token.source]
 
   return (
-    <Group title="Configurer Telegram" help="Le canal par lequel vous parlez à vos personas depuis Telegram." data-section="telegram-setup">
+    <Group title="Configurer Telegram" help="Pour parler à vos personas depuis Telegram." data-section="telegram-setup">
       <div className="flex flex-col gap-3 px-4 py-3">
         <p className="m-0" data-telegram-running={state.channel_running}>
-          {state.channel_running ? "Le canal tourne." : "Le canal ne tourne pas."}
+          {state.channel_running ? "Telegram tourne." : "Telegram ne tourne pas."}
           {" "}Un changement enregistré prend effet aussitôt.
         </p>
         {state.start_problem && (
-          <Callout tone="bad" title={state.channel_running ? "Le nouveau réglage n’est pas en service" : "Le canal n’a pas démarré"}>
-            {state.channel_running && <p className="m-0">Le canal continue avec le jeton et les réglages d’avant.</p>}
+          <Callout tone="bad" title={state.channel_running ? "Le nouveau réglage n’est pas en service" : "Telegram n’a pas démarré"}>
+            {state.channel_running && <p className="m-0">Telegram continue avec le jeton et les réglages d’avant.</p>}
             <p className="m-0 [overflow-wrap:anywhere]">{state.start_problem}</p>
           </Callout>
         )}
@@ -327,7 +327,7 @@ export function TelegramSetup({ settingsSaves, onSignedOut, onSaved, onDirty }: 
           <Button size="sm" variant="outline" disabled={busy || state.channel_running || state.token.source === "none"} onClick={() => void detect()}>Détecter</Button>
           <p className="m-0 mt-1 text-meta text-muted-foreground">
             {state.channel_running
-              ? "Le canal lit déjà les messages du bot : pour détecter, désactivez le canal et enregistrez."
+              ? "Bosco lit déjà les messages du bot : pour détecter, désactivez Telegram et enregistrez."
               : "Liste qui a écrit au bot (100 messages en attente au plus), sans afficher leur texte ni rien envoyer."}
           </p>
           {!state.channel_running && (
@@ -360,7 +360,7 @@ export function TelegramSetup({ settingsSaves, onSignedOut, onSaved, onDirty }: 
           </ul>
         )}
 
-        {check("Canal activé", draft.enabled, (enabled) => update({ enabled }))}
+        {check("Telegram activé", draft.enabled, (enabled) => update({ enabled }))}
         <div className="flex flex-wrap items-start gap-2.5">
           {field("telegram-owner", "/owner_user_id", "Votre identifiant Telegram", (props) => (
             <Input {...props} inputMode="numeric" value={draft.owner} onChange={(event: { target: { value: string } }) => update({ owner: event.target.value })} />
@@ -398,7 +398,7 @@ export function TelegramSetup({ settingsSaves, onSignedOut, onSaved, onDirty }: 
         {problem("", "telegram-document-error")}
         <div className="flex flex-wrap gap-2">
           <Button size="sm" variant="outline" onClick={() => update({ topics: [...draft.topics, { topic: "", persona: "" }] })}><PlusIcon aria-hidden />Ajouter un sujet</Button>
-          <Button size="sm" disabled={busy || conflict || state.problem !== null} onClick={save}>Enregistrer le canal</Button>
+          <Button size="sm" disabled={busy || conflict || state.problem !== null} onClick={save}>Enregistrer Telegram</Button>
         </div>
         {note("channel")}
       </div>

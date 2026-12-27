@@ -215,7 +215,7 @@ export function SettingsScreen({ onSignedOut, notify, onDirty }: { onSignedOut: 
           {settings.telegram === null ? (
             <Callout tone="muted" title="Telegram n’est pas configuré">
               <p className="m-0">
-                Ce lien se règle une fois le canal enregistré dans{" "}
+                Ce lien se règle une fois Telegram enregistré dans{" "}
                 <a className="text-info underline" href={partHref("telegram")}>Configurer Telegram</a>.
               </p>
             </Callout>

@@ -1,26 +1,27 @@
-# Is it for you?
+# Bosco in two minutes
 
 <img src="bosco-mark.svg" alt="" width="72" height="72">
 
 [Ce guide en français](../fr/introduction.html)
 
-Bosco is a program that you install on your Linux machine. You talk to it from a browser. It keeps a list of tasks and, at the set time, runs work that you have approved. It is a separate program from `nav`, and it is still young.
-
-**Bosco’s page is in French only.** This guide quotes its buttons and screens exactly as displayed, with the English meaning in parentheses the first time on each page, for example **« Activer »** (activate).
+Bosco is a personal assistant. You install it on a Linux machine of your own, then you talk to it from a browser or from Telegram.
 
 ## What it does
 
 - It answers in a conversation, with the AI model you choose.
-- It creates and follows tasks, for you or for itself.
-- It runs **workflows**: series of steps that start on their own, for example every morning at 8:00.
-- It writes to you on Telegram, if you set that up.
+- It keeps the list of your tasks and sends you reminders.
+- At the set time, it does work you gave it: « every Monday, compare the price of the shopping ».
+- It replays **workflows**, series of steps you have approved: « every morning at 8:00, create the task Water the garden ».
+- It writes **apps**, small programs of your own: a budget from your bills, a log of your plants.
 
 ## What it does not do
 
-- It never activates a workflow without you. It shows you a **card**, a box that asks for a decision, and waits for your click.
+- It puts nothing into service without you. What it prepares is a **proposal**, which you accept or dismiss.
 - It serves one person only. Every browser you connect has full access, like you.
 - It does not provide a model. You need an API key from a provider, or a model server of your own.
-- It only works while its program is running.
+- It only works while its program runs.
+- It does not examine texts that come from outside yet: a mail or a web page may hold orders. [What that changes](troubleshooting.md#texts-from-outside).
+- Before version 1.0.0, it does not take the data of an earlier format. [Before you update](backup-update.md#update).
 
 ## What you need
 
@@ -30,15 +31,12 @@ Bosco is a program that you install on your Linux machine. You talk to it from a
 
 A subscription to a chat application usually does not give you an API key: check with your provider.
 
-## The words of this guide
+## Where to go
 
-| Word | Meaning |
+| You want to | Page |
 |---|---|
-| **Persona** | Someone you talk to in Bosco, with its own role, model, permissions and folder. The Coordinator is the main one. |
-| **Task** | A piece of work to do, given to you or to a persona. |
-| **Workflow** | A series of steps that you approved, with what starts it. |
-| **Run** | One pass of a workflow, from start to end. |
-| **Card** | A request for a decision: approve a workflow, choose an answer. |
-| **Mission** | A goal given to a persona, at a planned time. |
+| Start | [Install Bosco](install.md), or [on NixOS](nixos.md) |
+| Understand what Bosco asks you | [Answer](answering.md) |
+| Know what a word means | [Glossary](glossary.md) |
 
 Next: [install Bosco](install.md).

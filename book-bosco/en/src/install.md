@@ -41,7 +41,7 @@ The archive holds two programs, `bosco` and `bosco-n1-worker`. Keep them togethe
 ~/bosco-home/bin/current/bosco --home ~/bosco-home install-service
 ```
 
-The command writes a `systemd` service and a settings file, and starts nothing. It then prints a list of steps. If you have set `XDG_CONFIG_HOME`, replace `~/.config` with its value in this whole guide. The lines that contain `systemd-creds` are optional: they encrypt the keys for `systemd`.
+The command writes a `systemd` service and a settings file, and starts nothing. It then prints a list of steps in English. If you have set `XDG_CONFIG_HOME`, replace `~/.config` with its value in this whole guide. The lines that contain `systemd-creds` are optional: they encrypt the keys for `systemd`.
 
 ## 5. Create the server token
 
@@ -71,7 +71,7 @@ systemctl --user enable --now bosco
 loginctl enable-linger $USER
 ```
 
-The last command keeps Bosco active when you log out.
+The last command keeps Bosco active when you close your session.
 
 ## 8. Check
 
@@ -86,7 +86,7 @@ Bosco listening on http://127.0.0.1:8711
 pair a browser: bosco pair --url http://127.0.0.1:8711
 ```
 
-Do not copy the second line: it lacks `--home`. The right command is on the next page, [Open Bosco in a browser](devices.md).
+Do not copy the second line: it lacks `--home`. The right command is on the [next page](first-start.md#1-open-the-page).
 
 ## Try it without installing a service
 
@@ -97,3 +97,5 @@ BOSCO_TOKEN=$(openssl rand -hex 32) ~/bosco-home/bin/current/bosco --home ~/bosc
 ```
 
 Leave this terminal open. `Ctrl-C` stops Bosco, and every planned start with it. In this mode, the page does not offer updates either.
+
+Next: [open the page and connect a model](first-start.md).

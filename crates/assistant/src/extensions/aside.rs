@@ -151,13 +151,10 @@ impl Extensions {
         let (at, id) = self.set_aside(folder)?;
         let file = self.locks(&id).file.read_owned().await;
         let bench = self.bench()?;
-        holding(file, async {
-            blocking(move || {
-                let to = bench.path("export.sqlite");
-                copy_unchanged(&at.join(DATA), &to)?;
-                fs::read(to).map_err(|error| error.to_string())
-            })
-            .await
+        blocking(file, move || {
+            let to = bench.path("export.sqlite");
+            copy_unchanged(&at.join(DATA), &to)?;
+            fs::read(to).map_err(|error| error.to_string())
         })
         .await
         .map_err(|_| "the export stopped".to_owned())?
@@ -173,7 +170,7 @@ impl Extensions {
         let file = self.locks(&id).file.read_owned().await;
         let table = table.to_owned();
         let work = move || Data::read(&at.join(DATA))?.csv(&table);
-        holding(file, async { blocking(work).await })
+        blocking(file, work)
             .await
             .map_err(|_| "the export stopped".to_owned())?
     }
@@ -183,18 +180,13 @@ impl Extensions {
         let (_, id) = self.set_aside(folder)?;
         let file = self.locks(&id).file.write_owned().await;
         let (this, folder) = (Arc::clone(self), folder.to_owned());
-        holding(file, async {
-            blocking(move || {
-                let (at, _) = this.set_aside(&folder)?;
-                // A backup under way copies a whole folder or none of it.
-                let _moment = Moment::shared(&this.root()).map_err(|error| error.to_string())?;
-                fs::remove_dir_all(at)
-                    .map_err(|error| format!("Ces données n’ont pas pu être effacées : {error}"))
-            })
-            .await
-            .map_err(|_| "l’effacement s’est arrêté".to_owned())?
+        blocking(file, move || {
+            let (at, _) = this.set_aside(&folder)?;
+            fs::remove_dir_all(at)
+                .map_err(|error| format!("Ces données n’ont pas pu être effacées : {error}"))
         })
         .await
+        .map_err(|_| "l’effacement s’est arrêté".to_owned())?
     }
 
     /// Makes at `next` what the data in `folder` would be under `version`, and tells what that
@@ -314,23 +306,20 @@ impl Extensions {
     ) -> Result<assistant_engine::extensions::NewExtension, String> {
         let (_, id) = self.set_aside(folder)?;
         let file = self.locks(&id).file.read_owned().await;
-        let (version, data) = holding(file, async {
-            let known = self.engine.active_extension(&id);
-            if known.map_err(|error| error.to_string())?.is_none() {
-                return Err("L’extension n’est pas en service : demandez au Coordinateur de la réécrire, ou revenez à une version d’avant, puis redemandez ses données.".to_owned());
-            }
-            let version = self.serving(&id)?;
-            let (this, folder) = (Arc::clone(self), folder.to_owned());
-            blocking(move || {
-                let bench = this.bench()?;
-                let next = bench.path("back.sqlite");
-                let data = this.bring_back((&version.id, &version.files), &folder, &next)?;
-                Ok::<_, String>((version, data))
-            })
-            .await
-            .map_err(|_| "la préparation s’est arrêtée".to_owned())?
+        let known = self.engine.active_extension(&id);
+        if known.map_err(|error| error.to_string())?.is_none() {
+            return Err("L’extension n’est pas en service : demandez au Coordinateur de la réécrire, ou revenez à une version d’avant, puis redemandez ses données.".to_owned());
+        }
+        let running = self.serving(&id)?;
+        let (this, name) = (Arc::clone(self), folder.to_owned());
+        let (version, data) = blocking(file, move || {
+            let bench = this.bench()?;
+            let next = bench.path("back.sqlite");
+            let data = this.bring_back((&running.id, &running.files), &name, &next)?;
+            Ok::<_, String>((running, data))
         })
-        .await?;
+        .await
+        .map_err(|_| "la préparation s’est arrêtée".to_owned())??;
         let (_, zone) = self.engine.owner_zone();
         Ok(assistant_engine::extensions::NewExtension {
             sentence: format!(

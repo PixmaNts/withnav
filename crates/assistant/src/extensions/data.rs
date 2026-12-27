@@ -17,7 +17,6 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, params_from_iter};
 use serde_json::Value;
 
 use super::call::{Then, Writes};
-use super::files::Moment;
 
 const ROWS: usize = 5_000;
 const ANSWER: usize = 1 << 20;
@@ -346,20 +345,11 @@ impl Data {
         writes: &Writes,
         result: &Value,
         now: &str,
-        root: &Path,
     ) -> Result<(), String> {
         let kept = |error: &dyn std::fmt::Display| format!("nothing was kept: {error}");
         if let Some(why) = self.ended() {
             return Err(why.to_owned());
         }
-        // A backup holds the files still for as long as it copies them: the call waits no longer
-        // than it has left.
-        let until = self.until.unwrap_or_else(Instant::now);
-        let _moment = Moment::shared_until(root, until)
-            .map_err(|error| kept(&error))?
-            .ok_or(
-                "Rien n’a été enregistré : une sauvegarde était en cours et l’action n’avait plus le temps de l’attendre. Recommencez.",
-            )?;
         if let Some(Then::Collect { .. }) = &writes.then
             && result.to_string().len() > COLLECTION
         {
@@ -993,8 +983,7 @@ mod tests {
         let call = |id: &str, with: Value| Writes::new(id.to_owned(), "add", &with);
         let secret = json!({"file": {"name": "releve.csv", "text": "IBAN FR76"}});
         let first = call("call-1", secret);
-        data.commit(&first, &json!("noté"), "2026-12-23", dir.path())
-            .unwrap();
+        data.commit(&first, &json!("noté"), "2026-12-23").unwrap();
         // The register holds no word of what was asked, here the file he gave: only its digest
         // (2026-12-23). What the program returns is stored as it is.
         let kept: String = data
@@ -1068,52 +1057,5 @@ mod tests {
         assert_eq!(kept.applied().unwrap().len(), 1);
         assert_eq!(kept.tables(), [("line".to_owned(), 1)]);
         assert!(!next.exists());
-    }
-
-    // Given a commit under way
-    // When a backup asks for the same moment
-    // Then it says it could not have it, and has it once the commit is over
-    #[test]
-    fn a_backup_and_a_commit_never_share_a_moment() {
-        let dir = tempfile::tempdir().unwrap();
-        let commit = Moment::shared(dir.path()).unwrap();
-        let patience = Duration::from_millis(60);
-        assert!(Moment::alone(dir.path(), patience).unwrap().is_none());
-        drop(commit);
-        assert!(Moment::alone(dir.path(), patience).unwrap().is_some());
-    }
-
-    // Given a backup that holds the data still longer than a call has left
-    // When the call commits what it wrote
-    // Then it waits no longer than its own time, says in French that nothing was kept, and nothing
-    //   was
-    #[test]
-    fn a_commit_waits_for_a_backup_no_longer_than_its_call_has() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("data.sqlite");
-        let mut data = Data::open(&path).unwrap();
-        data.migrate("-- step 1\nCREATE TABLE note(text TEXT);")
-            .unwrap();
-        let held = Moment::alone(dir.path(), std::time::Duration::ZERO)
-            .unwrap()
-            .unwrap();
-        // A backup that ends long after the call had to.
-        let backup = std::thread::spawn(move || {
-            std::thread::sleep(std::time::Duration::from_secs(3));
-            drop(held);
-        });
-        let writes = Writes::new("press:1".into(), "add", &json!({}));
-        data.end_at(Instant::now() + std::time::Duration::from_millis(200));
-        data.begin(true).unwrap();
-        data.sql("INSERT INTO note VALUES ('a')", &[], Mode::Write)
-            .unwrap();
-        let why = data
-            .commit(&writes, &json!("noté"), "2026-12-23", dir.path())
-            .unwrap_err();
-        assert!(why.starts_with("Rien n’a été enregistré"), "{why}");
-        data.rollback();
-        backup.join().unwrap();
-        assert_eq!(data.earlier(&writes).unwrap(), None);
-        assert_eq!(data.counted().unwrap(), [("note".to_owned(), 0)]);
     }
 }

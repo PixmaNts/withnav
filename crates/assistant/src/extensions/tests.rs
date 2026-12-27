@@ -666,13 +666,13 @@ async fn the_first_draft_of_a_home_can_be_tried() {
     let call = Some(Writes::new("try:1".to_owned(), "add", &args));
     let done = home
         .extensions
-        .real(&draft, "add", args, call, path.clone(), Some(&state))
+        .real(&draft, "add", args, call, path.clone(), Some(&state), ())
         .await;
     assert_eq!(done.result, Ok(json!("Thym est suivie.")));
     let args = json!({"plant": null});
     let done = home
         .extensions
-        .real(&draft, "page", args, None, path, Some(&state))
+        .real(&draft, "page", args, None, path, Some(&state), ())
         .await;
     let page = done.result.unwrap();
     assert!(

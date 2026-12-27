@@ -89,21 +89,18 @@ impl Extensions {
         version: &Running,
     ) -> Result<Option<DataEffect>, String> {
         let file = self.locks(&version.id).file.read_owned().await;
-        holding(file, async {
-            let live = self.data(&version.id);
-            let (this, version) = (Arc::clone(self), version.clone());
-            blocking(move || {
-                // His buttons go on writing meanwhile: both sides come from one copy.
-                let bench = this.bench()?;
-                let (before, after) = (bench.path("before.sqlite"), bench.path("after.sqlite"));
-                drop(Data::existing(&live)?);
-                copy(&live, &before)?;
-                this.follow(&version.id, &before, version.schema(), &after)
-            })
-            .await
-            .map_err(|_| "la comparaison des données s’est arrêtée".to_owned())?
+        let live = self.data(&version.id);
+        let (this, version) = (Arc::clone(self), version.clone());
+        blocking(file, move || {
+            // His buttons go on writing meanwhile: both sides come from one copy.
+            let bench = this.bench()?;
+            let (before, after) = (bench.path("before.sqlite"), bench.path("after.sqlite"));
+            drop(Data::existing(&live)?);
+            copy(&live, &before)?;
+            this.follow(&version.id, &before, version.schema(), &after)
         })
         .await
+        .map_err(|_| "la comparaison des données s’est arrêtée".to_owned())?
     }
 
     /// What the owner's answer leaves to do on the files, once the engine has recorded it.
@@ -277,15 +274,14 @@ fn shaped(at: &Path, schema: &str) -> Result<(), String> {
     })
 }
 
-/// An approval whose data is ready: it holds every call of the extension, and a backup, until the
-/// engine has answered.
+/// An approval whose data is ready: it holds every call of the extension until the engine has
+/// answered.
 struct Ready {
     extensions: Arc<Extensions>,
     approval: Approval,
     _draft: OwnedMutexGuard<()>,
     _write: OwnedMutexGuard<()>,
     _file: OwnedRwLockWriteGuard<()>,
-    _moment: Moment,
 }
 
 impl Prepared for Ready {
@@ -312,10 +308,7 @@ impl ExtensionHost for Port {
             let write = locks.write.lock_owned().await;
             let file = locks.file.write_owned().await;
             // The guards go with the work and come back with what it made: see `blocking`.
-            let made = blocking(move || {
-                let root = extensions.root();
-                crate::dirs::create_private(&root).map_err(|error| error.to_string())?;
-                let moment = Moment::shared(&root).map_err(|error| error.to_string())?;
+            let made = blocking((), move || {
                 extensions.make(&approval)?;
                 Ok::<_, String>(Ready {
                     extensions,
@@ -323,7 +316,6 @@ impl ExtensionHost for Port {
                     _draft: draft,
                     _write: write,
                     _file: file,
-                    _moment: moment,
                 })
             });
             let ready = made.await.map_err(|_| "la préparation s’est arrêtée")??;

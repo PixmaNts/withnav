@@ -98,7 +98,7 @@ async fn the_rows_a_program_brings_are_allowed_and_said() {
     let state = drafts::trial(&home.dirs, "garden");
     let done = home
         .extensions
-        .real(&draft, "add", args, call, path, Some(&state))
+        .real(&draft, "add", args, call, path, Some(&state), ())
         .await;
     done.result.unwrap();
     let (shown, card) = proposed(&home, &files).await;
@@ -354,7 +354,7 @@ async fn starting_without_trial_data_is_not_called_empty_when_rows_come_with_the
     drafts::keep_trial(&home.dirs, "garden", &state).unwrap();
     let done = home
         .extensions
-        .real(&draft, "add", args, call, path, Some(&state))
+        .real(&draft, "add", args, call, path, Some(&state), ())
         .await;
     done.result.unwrap();
     let proposed = home

@@ -22,7 +22,7 @@ use time::format_description::well_known::Rfc3339;
 use super::call::{Done, PATIENCE, Then, Writes, silence};
 use super::data::{Collected, Data};
 use super::given::From;
-use super::{Extensions, Running, blocking, drafts, holding};
+use super::{Extensions, Running, blocking, drafts};
 use crate::delegation::TURN_TIMEOUT;
 
 /// Bosco's own words before the author's: what follows the goal is what a program collected.
@@ -70,7 +70,11 @@ pub(super) struct Run {
     /// Every wait of the run ends by then, and each program leaves its own time before it.
     deadline: Instant,
     program: Duration,
+    /// The draft a trial holds, until its programs have ended.
+    draft: Option<Draft>,
 }
+
+pub(super) type Draft = Arc<tokio::sync::OwnedMutexGuard<()>>;
 
 /// What a run saw on the way, for whoever tries it.
 #[derive(Debug, Default)]
@@ -257,20 +261,23 @@ impl Extensions {
         work: impl FnOnce(&mut Data) -> Result<T, String> + Send + 'static,
     ) -> Result<Option<T>, String> {
         let file = within(run.deadline, self.locks(&run.version.id).file.read_owned()).await?;
-        holding(file, async {
-            if !self.in_service(run) {
-                return Ok(None);
-            }
-            let path = run.path.clone();
-            blocking(move || work(&mut Data::existing(&path)?).map(Some))
-                .await
-                .map_err(|_| "le rendez-vous s’est arrêté".to_owned())?
-        })
-        .await
+        if !self.in_service(run) {
+            return Ok(None);
+        }
+        let path = run.path.clone();
+        blocking(file, move || work(&mut Data::existing(&path)?).map(Some))
+            .await
+            .map_err(|_| "le rendez-vous s’est arrêté".to_owned())?
     }
 
     /// The run of a trial of `draft` on the data at `path`. The caller holds the draft.
-    pub(super) fn trial_run(&self, draft: Running, meeting: Meeting, path: PathBuf) -> Run {
+    pub(super) fn trial_run(
+        &self,
+        draft: Running,
+        meeting: Meeting,
+        path: PathBuf,
+        held: Option<Draft>,
+    ) -> Run {
         Run {
             version: draft,
             meeting,
@@ -280,6 +287,7 @@ impl Extensions {
             forced: true,
             deadline: Instant::now() + self.budget().0,
             program: self.budget().1,
+            draft: held,
         }
     }
 
@@ -320,6 +328,7 @@ impl Extensions {
             forced,
             deadline,
             program,
+            draft: None,
         };
         self.run_meeting(&run, &mut Seen::default()).await
     }
@@ -357,7 +366,8 @@ impl Extensions {
             (write, locks.file.read_owned().await)
         });
         let held = held.await?;
-        let done = holding(held, async {
+        let held = Arc::new((held, run.draft.clone()));
+        let done = async {
             if !self.in_service(run) {
                 return Ok::<_, String>(None);
             }
@@ -375,10 +385,11 @@ impl Extensions {
                     run.path.clone(),
                     trial.as_ref(),
                     None,
+                    Arc::clone(&held),
                 )
                 .await,
             ))
-        })
+        }
         .await?;
         Ok(done.map(|mut done| {
             seen.trace.append(&mut done.trace);

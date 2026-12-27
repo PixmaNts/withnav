@@ -1,38 +1,26 @@
 //! A call whose caller went away goes on in its blocking work: what it held stays held until that
 //! work ends.
 
+use std::path::Path;
 use std::time::Duration;
 
-use super::super::files::Moment;
 use super::*;
 
-/// Whether someone is writing the data at `path`.
-fn writing(path: &std::path::Path) -> bool {
-    let Ok(db) = rusqlite::Connection::open(path) else {
-        return false;
-    };
-    db.busy_timeout(Duration::ZERO).unwrap();
-    path.exists() && db.execute_batch("BEGIN IMMEDIATE; ROLLBACK").is_err()
+/// Keeps every other writer out of the data at `path`.
+fn stall(path: &Path) -> rusqlite::Connection {
+    let db = rusqlite::Connection::open(path).unwrap();
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    db
 }
 
-async fn until(what: impl Fn() -> bool) {
-    tokio::time::timeout(Duration::from_secs(20), async {
-        while !what() {
-            tokio::time::sleep(Duration::from_millis(10)).await;
-        }
-    })
-    .await
-    .unwrap();
+/// The task is by then in its blocking work, waiting on the data: it is cut there.
+async fn cut<T: std::fmt::Debug>(task: tokio::task::JoinHandle<T>) {
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    task.abort();
+    assert!(task.await.unwrap_err().is_cancelled());
 }
 
-/// A backup under way: a call that writes stops at its commit until it is dropped.
-fn backup(home: &Home) -> Moment {
-    Moment::alone(&home.extensions.root(), Duration::ZERO)
-        .unwrap()
-        .unwrap()
-}
-
-// Given a button whose write waits for a backup
+// Given a button whose write waits for the data
 // When whoever pressed it goes away, and someone presses again
 // Then the next write and an approval wait until the first write ended, and both rows are there
 #[tokio::test]
@@ -40,17 +28,14 @@ async fn a_cancelled_press_holds_its_data_until_its_write_ends() {
     let home = Home::new();
     home.approve(garden()).await;
     home.add("Basilic").await;
-    let held = backup(&home);
+    let held = stall(&home.extensions.data("garden"));
     let extensions = Arc::clone(&home.extensions);
-    let press = tokio::spawn(async move {
+    cut(tokio::spawn(async move {
         let with = json!({"name": "Thym", "every": 3, "place": "salon"});
         let with = with.as_object().unwrap();
         extensions.press("garden", "add", with, "cut", 1).await
-    });
-    let data = home.extensions.data("garden");
-    until(|| writing(&data)).await;
-    press.abort();
-    assert!(press.await.unwrap_err().is_cancelled());
+    }))
+    .await;
 
     let locks = home.extensions.locks("garden");
     assert!(locks.write.try_lock().is_err(), "another write may start");
@@ -63,25 +48,23 @@ async fn a_cancelled_press_holds_its_data_until_its_write_ends() {
     assert_eq!(home.rows(), 3);
 }
 
-// Given a trial whose write waits for a backup
+// Given a trial whose write waits for its data
 // When the Coordinator's turn is cancelled
 // Then the draft stays held until the trial's write ended: no card is made of half a trial
 #[tokio::test]
 async fn a_cancelled_trial_holds_its_draft_until_it_ends() {
     let home = Home::new();
     home.draft(&garden());
-    // The extension's root, which the backup holds, is there before the trial.
-    let held = backup(&home);
+    let draft = home.extensions.draft("garden").unwrap();
+    let data = home.extensions.trial(&draft, false).await.unwrap();
+    let held = stall(&data);
     let extensions = Arc::clone(&home.extensions);
-    let attempt = tokio::spawn(async move {
+    cut(tokio::spawn(async move {
         let args = json!({"id": "garden", "call": "add",
             "args": {"name": "Thym", "every": 3, "place": "salon"}});
         super::super::tools::attempted(&extensions, args).await
-    });
-    let data = drafts::dir(&home.dirs, "garden").join("trial.sqlite");
-    until(|| writing(&data)).await;
-    attempt.abort();
-    assert!(attempt.await.unwrap_err().is_cancelled());
+    }))
+    .await;
 
     let locks = home.extensions.locks("garden");
     assert!(locks.draft.try_lock().is_err(), "the draft may be proposed");
@@ -90,35 +73,40 @@ async fn a_cancelled_trial_holds_its_draft_until_it_ends() {
     drop(draft.await.unwrap());
 }
 
-// Given an approval whose files are being made while a backup copies
+// Given an approval whose files take a while to be made
 // When the request that carried it is gone
 // Then nothing else starts on the extension until that work ended
 #[tokio::test]
 async fn a_cancelled_approval_holds_the_extension_until_its_work_ends() {
     let home = Home::new();
     home.approve(garden()).await;
-    let held = backup(&home);
-    let port = Port(Arc::downgrade(&home.extensions));
+    let mut slow = second();
+    let steps = format!(
+        "{}-- step 3\nCREATE TABLE total AS WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM n WHERE x < 5000000) SELECT count(*) AS n FROM n;\n",
+        slow[SCHEMA]
+    );
+    slow.insert(SCHEMA.into(), steps);
+    let extensions = Arc::clone(&home.extensions);
     let approval = Approval {
         id: "garden".into(),
         version: 2,
-        files: Some(second()),
+        files: Some(slow),
         base: Some(1),
         option: APPROVE.into(),
         trial: None,
         compared: None,
         aside: None,
     };
-    let mut prepare = port.prepare(approval);
-    let cut = tokio::time::timeout(Duration::from_millis(200), &mut prepare).await;
-    assert!(cut.is_err());
-    drop(prepare);
+    cut(tokio::spawn(async move {
+        let port = Port(Arc::downgrade(&extensions));
+        port.prepare(approval).await.map(|_| ())
+    }))
+    .await;
 
     let locks = home.extensions.locks("garden");
     assert!(locks.draft.try_lock().is_err());
     assert!(locks.write.try_lock().is_err());
     assert!(locks.file.try_read().is_err());
-    drop(held);
     let file = tokio::time::timeout(Duration::from_secs(20), locks.file.write());
     drop(file.await.unwrap());
 }

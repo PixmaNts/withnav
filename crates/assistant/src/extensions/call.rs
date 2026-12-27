@@ -1,7 +1,7 @@
 //! One call of one function: a process that computes ([`assistant_n1_worker::call`]), its data in
 //! one transaction, and Bosco between it and the outside.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -174,8 +174,6 @@ pub(super) struct Call<'a> {
     pub now: &'a str,
     /// `None` for a call that only reads.
     pub writes: Option<&'a Writes>,
-    /// Where the extensions' folders are, whose moment a commit takes part in.
-    pub root: PathBuf,
     /// When it is over, whatever it still does: [`PATIENCE`] from the moment it was asked for, the
     /// wait for its tools included. Two waits of three minutes one after the other outlived the turn
     /// a rendez-vous holds (found by reading on 2026-12-23).
@@ -589,9 +587,7 @@ pub(super) fn run(call: &Call, path: &Path, world: &mut dyn World) -> Done {
         result => result,
     };
     let result = match (result, writes.as_ref()) {
-        (Ok(value), Some(writes)) => data
-            .commit(writes, &value, call.now, &call.root)
-            .map(|()| value),
+        (Ok(value), Some(writes)) => data.commit(writes, &value, call.now).map(|()| value),
         (result, _) => result,
     };
     // After a commit there is nothing left to undo.

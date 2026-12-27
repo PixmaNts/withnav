@@ -1,5 +1,4 @@
-//! The files of the extensions' data: copied, swapped, fingerprinted, and all of them held still at
-//! one moment for a backup.
+//! The files of the extensions' data: copied, swapped and fingerprinted.
 
 use std::fs::{self, File};
 use std::io;
@@ -8,59 +7,6 @@ use std::time::{Duration, Instant};
 
 use rusqlite::backup::{Backup, StepResult};
 use rusqlite::{Connection, OpenFlags};
-
-/// Every extension's data and the engine's record of versions, at one moment: a commit holds it
-/// shared for the time of the commit, a backup alone for the time of its copies. It is a lock on
-/// a file, so the `bosco backup` of another process waits for it too.
-pub(super) struct Moment(#[expect(dead_code, reason = "held for its lock")] File);
-
-const MOMENT: &str = "moment.lock";
-
-impl Moment {
-    fn file(root: &Path) -> io::Result<File> {
-        // The first draft of a home is tried before any extension was approved.
-        crate::dirs::create_private(root).map_err(io::Error::other)?;
-        File::options()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(root.join(MOMENT))
-    }
-
-    pub(super) fn shared(root: &Path) -> io::Result<Self> {
-        let file = Self::file(root)?;
-        file.lock_shared()?;
-        Ok(Self(file))
-    }
-
-    /// Alone, waiting at most `patience`; `None` when an extension was still writing then.
-    pub(super) fn alone(root: &Path, patience: Duration) -> io::Result<Option<Self>> {
-        Self::waited(root, File::try_lock, Instant::now() + patience)
-    }
-
-    /// Shared, waiting until `until` at most; `None` when a backup was still copying then.
-    pub(super) fn shared_until(root: &Path, until: Instant) -> io::Result<Option<Self>> {
-        Self::waited(root, File::try_lock_shared, until)
-    }
-
-    fn waited(
-        root: &Path,
-        lock: fn(&File) -> Result<(), fs::TryLockError>,
-        until: Instant,
-    ) -> io::Result<Option<Self>> {
-        let file = Self::file(root)?;
-        loop {
-            match lock(&file) {
-                Ok(()) => return Ok(Some(Self(file))),
-                Err(fs::TryLockError::WouldBlock) if Instant::now() < until => {
-                    std::thread::sleep(Duration::from_millis(20));
-                }
-                Err(fs::TryLockError::WouldBlock) => return Ok(None),
-                Err(fs::TryLockError::Error(error)) => return Err(error),
-            }
-        }
-    }
-}
 
 /// `path` with SQLite's two companions, which belong to it.
 fn with_companions(path: &Path) -> [PathBuf; 3] {

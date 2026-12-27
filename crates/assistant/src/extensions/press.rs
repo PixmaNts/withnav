@@ -12,7 +12,7 @@ use super::acting::{self, Act, Question};
 use super::call::Writes;
 use super::data::Data;
 use super::given::From;
-use super::{Extensions, check, holding, token};
+use super::{Extensions, check, token};
 
 /// What a tool of an extension answered.
 #[derive(Debug, PartialEq)]
@@ -84,7 +84,8 @@ impl Extensions {
         let locks = self.locks(id);
         let write = locks.write.lock_owned().await;
         let file = locks.file.read_owned().await;
-        holding((write, file), async {
+        let held = Arc::new((write, file));
+        async {
             let version = match self.serving(id) {
                 Ok(version) => version,
                 // Removed or suspended since: what this press sent is still said.
@@ -190,6 +191,7 @@ impl Extensions {
                     self.data(id),
                     None,
                     act.map(|act| (act, now.clone())),
+                    Arc::clone(&held),
                 )
                 .await;
             if let Some(record) = done.asked {
@@ -224,7 +226,7 @@ impl Extensions {
                 return Ok(Pressed::Warned(acting::warning(made, kept)));
             }
             told(self, done.result?, &version.manifest, made.as_ref())
-        })
+        }
         .await
     }
 

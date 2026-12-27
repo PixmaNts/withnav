@@ -230,11 +230,9 @@ impl Extensions {
         self.running(id)?;
         let file = self.locks(id).file.read_owned().await;
         let (from, bench) = (self.data(id), self.bench()?);
-        holding(file, async {
-            blocking(move || bench.exported(&from)).await
-        })
-        .await
-        .map_err(|_| "the export stopped".to_owned())?
+        blocking(file, move || bench.exported(&from))
+            .await
+            .map_err(|_| "the export stopped".to_owned())?
     }
 
     /// One table of `id` as CSV, with the comma decimal and the semicolon a French spreadsheet
@@ -244,7 +242,7 @@ impl Extensions {
         let file = self.locks(id).file.read_owned().await;
         let (from, table) = (self.data(id), table.to_owned());
         let work = move || Data::existing(&from)?.csv(&table);
-        holding(file, async { blocking(work).await })
+        blocking(file, work)
             .await
             .map_err(|_| "the export stopped".to_owned())?
     }

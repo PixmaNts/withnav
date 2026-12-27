@@ -1022,7 +1022,6 @@ async fn a_success_takes_off_only_the_failure_of_the_same_request() {
         args: json!({}),
         now: "2026-12-23T07:30:00+01:00",
         writes: None,
-        root: home.dirs.data_dir.clone(),
         until: Instant::now() + super::super::call::PATIENCE,
     };
     let done = run(&call, &path, &mut Half);

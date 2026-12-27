@@ -15,7 +15,7 @@ use assistant_n1_worker::call::Raise;
 use serde_json::{Map, Value};
 
 use super::call::{Call, Outgoing, Outside, PATIENCE, Then, World, Writes, run};
-use super::{Extensions, PROGRAM, blocking, holding};
+use super::{Extensions, PROGRAM, blocking};
 
 /// Why a step's call gave no answer.
 #[derive(Debug)]
@@ -143,7 +143,8 @@ impl Extensions {
         let locks = self.locks(id);
         let write = locks.write.lock_owned().await;
         let file = locks.file.read_owned().await;
-        holding((write, file), async {
+        let held = (write, file);
+        async {
             let version = self.serving(id).map_err(Refused::Unfit)?;
             // Looked at again under the locks: another version may have taken over since.
             let step = request.step.clone().unwrap_or_default();
@@ -176,8 +177,7 @@ impl Extensions {
                 ..Writes::new(format!("workflow:{effect}"), name, &Value::Null)
             });
             let (function, now, path) = (name.to_owned(), self.now(), self.data(id));
-            let root = self.root();
-            let done = blocking(move || {
+            let done = blocking(held, move || {
                 let call = Call {
                     worker: &worker,
                     manifest: &version.manifest,
@@ -186,7 +186,6 @@ impl Extensions {
                     args,
                     now: &now,
                     writes: writes.as_ref(),
-                    root,
                     until,
                 };
                 let mut world = Closed::default();
@@ -195,7 +194,7 @@ impl Extensions {
             .await
             .map_err(|_| Refused::Failed("the call stopped".to_owned()))?;
             done.result.map_err(Refused::Failed)
-        })
+        }
         .await
     }
 }

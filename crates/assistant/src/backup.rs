@@ -603,13 +603,9 @@ fn write_backup(
         key_file: crate::vault::key_file_path(&dirs.config_dir),
         dirs: dirs.clone(),
     };
-    // The engine's record of an extension's version and the data that version wrote are one: no
-    // extension commits while both are copied.
-    let held = crate::extensions::hold(dirs)?;
     for (source, place) in copied_trees(dirs) {
         writer.copy_tree(source, &target.join(place), place)?;
     }
-    drop(held);
     let mut not_included = outside_roots(dirs);
     not_included.append(&mut writer.links);
 

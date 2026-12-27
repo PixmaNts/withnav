@@ -37,7 +37,6 @@ mod veil;
 mod workflows;
 
 use assistant_core::time::instant;
-use std::any::Any;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -67,7 +66,7 @@ pub(crate) use approval::Port;
 use call::{Call, Done, Writes, run};
 use data::Data;
 pub(crate) use files::copy as copy_data;
-use files::{Moment, copy, digest, erase, replace};
+use files::{copy, digest, erase, replace};
 pub use folder::{check_folder, propose_folder};
 use given::From;
 pub(crate) use given::received;
@@ -108,25 +107,14 @@ struct Locks {
     news: Arc<tokio::sync::Mutex<()>>,
 }
 
-tokio::task_local! {
-    /// The guards of the operation under way, for the blocking work it starts.
-    static HELD: Vec<Arc<dyn Any + Send + Sync>>;
-}
-
-/// Does `work` under `guard`, and under what is held already.
-async fn holding<F: Future>(guard: impl Any + Send + Sync, work: F) -> F::Output {
-    let mut held = HELD.try_with(Clone::clone).unwrap_or_default();
-    held.push(Arc::new(guard));
-    HELD.scope(held, work).await
-}
-
-/// Blocking work of an extension. It goes on when whoever awaits it is cancelled, so it owns what
-/// is held until it ends: released with the caller, a second proposal saw a trial not yet written,
-/// and a late write could race an activation (2026-12-23).
+/// Blocking work of an extension. It goes on when whoever awaits it is cancelled (a stopped turn, a
+/// closed page), so it keeps `held`, the locks it works under, until it ends: released with the
+/// caller, a second proposal saw a trial not yet written, and a late write could race an activation
+/// (2026-12-23).
 fn blocking<T: Send + 'static>(
+    held: impl Send + 'static,
     work: impl FnOnce() -> T + Send + 'static,
 ) -> tokio::task::JoinHandle<T> {
-    let held = HELD.try_with(Clone::clone).unwrap_or_default();
     tokio::task::spawn_blocking(move || {
         let _held = held;
         work()
@@ -390,20 +378,17 @@ impl Extensions {
 
     /// Puts version `version` of `id` in service, or suspends it and says why.
     async fn look(self: &Arc<Self>, id: &str, version: i64, tests: bool) -> Result<(), String> {
-        let file = self.locks(id).file.write_owned().await;
-        holding(file, async {
-            let (this, name) = (Arc::clone(self), id.to_owned());
-            let faults = blocking(move || this.faults(&name, tests))
-                .await
-                .unwrap_or_else(|_| Some("Sa vérification s’est arrêtée.".to_owned()));
-            let marked = match &faults {
-                Some(reason) => self.engine.suspend_extension(id, version, reason).await,
-                None => self.engine.trust_extension(id, version, BUILD).await,
-            };
-            marked.map_err(|error| error.to_string())?;
-            faults.map_or(Ok(()), Err)
-        })
-        .await
+        let file = Arc::new(self.locks(id).file.write_owned().await);
+        let (this, name) = (Arc::clone(self), id.to_owned());
+        let faults = blocking(Arc::clone(&file), move || this.faults(&name, tests))
+            .await
+            .unwrap_or_else(|_| Some("Sa vérification s’est arrêtée.".to_owned()));
+        let marked = match &faults {
+            Some(reason) => self.engine.suspend_extension(id, version, reason).await,
+            None => self.engine.trust_extension(id, version, BUILD).await,
+        };
+        marked.map_err(|error| error.to_string())?;
+        faults.map_or(Ok(()), Err)
     }
 
     /// The owner asks to look at a suspended extension again.
@@ -424,9 +409,10 @@ impl Extensions {
         writes: Option<Writes>,
         path: PathBuf,
         trial: Option<&drafts::Trial>,
+        held: impl Send + 'static,
     ) -> Done {
         let none = (writes, None, Vec::new());
-        self.run_real(version, function, args, none, path, trial, None)
+        self.run_real(version, function, args, none, path, trial, None, held)
             .await
     }
 
@@ -440,6 +426,7 @@ impl Extensions {
         path: PathBuf,
         trial: Option<&drafts::Trial>,
         press: Option<(Act, String)>,
+        held: impl Send + 'static,
     ) -> Done {
         let worker = match self.worker() {
             Ok(worker) => worker.to_owned(),
@@ -546,8 +533,7 @@ impl Extensions {
             host: self.core().ok().map(PersonaHost::from_core),
         };
         let (version, function) = (version.clone(), function.to_owned());
-        let root = self.root();
-        let done = blocking(move || {
+        let done = blocking(held, move || {
             let call = Call {
                 worker: &worker,
                 manifest: &version.manifest,
@@ -556,7 +542,6 @@ impl Extensions {
                 args,
                 now: &now,
                 writes: writes.as_ref(),
-                root,
                 until,
             };
             let mut done = run(&call, &path, &mut world);
@@ -609,8 +594,7 @@ impl Extensions {
         with: &Map<String, Value>,
         again: bool,
     ) -> Result<ViewShown, String> {
-        let file = self.locks(id).file.read_owned().await;
-        holding(file, async {
+        let file = Arc::new(self.locks(id).file.read_owned().await);
         let version = self.serving(id)?;
         let view = version
             .manifest
@@ -634,12 +618,18 @@ impl Extensions {
         let entry = if fresh && !again {
             had
         } else {
-            let data = self.data(id);
-            let done = self.real(&version, name, args, None, data, None).await;
+            let (data, held) = (self.data(id), Arc::clone(&file));
+            let done = self
+                .real(&version, name, args, None, data, None, held)
+                .await;
             let shown = done.result.and_then(|mut value| {
                 let page = check::page_data(&mut value, Some(view))?;
                 let value = self.pictures(value, &version.manifest.reach.fetch);
-                Ok((check::shown(&value, &version.manifest)?, check::news(&value)?, page))
+                Ok((
+                    check::shown(&value, &version.manifest)?,
+                    check::news(&value)?,
+                    page,
+                ))
             });
             // Once it named something new, the bar reads it again for its badge.
             let named = had["news"] == true;
@@ -665,8 +655,6 @@ impl Extensions {
             new: serde_json::from_value(entry["new"].clone()).unwrap_or_default(),
             data: serde_json::from_value(entry["data"].clone()).unwrap_or_default(),
         })
-        })
-        .await
     }
 }
 
@@ -686,25 +674,6 @@ pub(crate) fn owns(dirs: &AssistantDirs, path: &Path) -> bool {
     [root(dirs), aside(dirs), drafts::root(dirs)]
         .iter()
         .any(|folder| path.starts_with(folder))
-}
-
-/// Holds every extension still while a backup copies the engine's database and their files, so
-/// that both tell of one moment. Without an extension there is nothing to hold.
-pub(crate) fn hold(dirs: &AssistantDirs) -> anyhow::Result<impl Drop + use<>> {
-    struct Held(#[expect(dead_code, reason = "held for its lock")] Option<Moment>);
-    impl Drop for Held {
-        fn drop(&mut self) {}
-    }
-    let root = root(dirs);
-    if !root.is_dir() {
-        return Ok(Held(None));
-    }
-    match Moment::alone(&root, Duration::from_secs(30))? {
-        Some(moment) => Ok(Held(Some(moment))),
-        None => anyhow::bail!(
-            "an extension kept writing for 30 s: its data and Bosco's could not be copied at one moment; try again"
-        ),
-    }
 }
 
 fn readable(active: ActiveExtension) -> Result<Running, String> {

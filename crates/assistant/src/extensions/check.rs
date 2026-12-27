@@ -185,7 +185,6 @@ impl Version<'_> {
             args,
             now,
             writes: write,
-            root: self.bench.dir.clone(),
             until: std::time::Instant::now() + super::call::PATIENCE,
         };
         run(&call, path, world)

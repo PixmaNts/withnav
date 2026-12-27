@@ -21,10 +21,10 @@ use super::call::Writes;
 use super::check::{SHOWN, as_text, cut, shown};
 use super::given::From;
 use super::handover;
-use super::meetings::{Outcome, Seen};
+use super::meetings::{Draft, Outcome, Seen};
 use super::proposal::By;
 use super::reach::{self, Door, Failed};
-use super::{Extensions, Pressed, Running, drafts, holding, real};
+use super::{Extensions, Pressed, Running, drafts, real};
 use crate::persona_host::{PersonaHost, Sent};
 
 pub(crate) const SOURCES: &str = "extension_sources";
@@ -612,8 +612,8 @@ impl ExtensionTool {
 
     async fn write(&self, args: &Value) -> Said {
         let id = id_of(args)?;
-        let draft = self.extensions.locks(id).draft.lock_owned().await;
-        holding(draft, self.written(id, args)).await
+        let _draft = self.extensions.locks(id).draft.lock_owned().await;
+        self.written(id, args).await
     }
 
     /// The draft is the caller's.
@@ -711,17 +711,17 @@ impl ExtensionTool {
 
     async fn attempt(&self, args: &Value) -> Said {
         let id = id_of(args)?;
-        let draft = self.extensions.locks(id).draft.lock_owned().await;
-        holding(draft, self.attempted_on(id, args)).await
+        let draft = Arc::new(self.extensions.locks(id).draft.lock_owned().await);
+        self.attempted_on(id, args, draft).await
     }
 
     /// The draft is the caller's.
-    async fn attempted_on(&self, id: &str, args: &Value) -> Said {
+    async fn attempted_on(&self, id: &str, args: &Value, lock: Draft) -> Said {
         let extensions = &self.extensions;
         let draft = extensions.draft(id)?;
         let name = args["call"].as_str().unwrap_or_default();
         if let Some(meeting) = draft.manifest.meeting(name).cloned() {
-            return self.rehearse(draft, meeting, args).await;
+            return self.rehearse(draft, meeting, args, lock).await;
         }
         let (inputs, tool) = match (draft.manifest.view(name), draft.manifest.tool(name)) {
             (Some(view), _) => (view.input.clone(), false),
@@ -777,7 +777,7 @@ impl ExtensionTool {
         let call = tool.then(|| Writes::new(format!("try:{}", super::token()), name, &with));
         let how = (call, None, held);
         let done = extensions
-            .run_real(&draft, name, with, how, path, Some(&state), None)
+            .run_real(&draft, name, with, how, path, Some(&state), None, lock)
             .await;
         if !blank && done.result.is_err() && had.made_up != state.made_up {
             // Nothing of a failed call is kept, so nothing typed is there. Read again: the call
@@ -831,7 +831,7 @@ impl ExtensionTool {
     }
 
     /// One run of a rendez-vous of the draft on the trial's data, under the limits of any trial.
-    async fn rehearse(&self, draft: Running, meeting: Meeting, args: &Value) -> Said {
+    async fn rehearse(&self, draft: Running, meeting: Meeting, args: &Value, lock: Draft) -> Said {
         let extensions = &self.extensions;
         let (reset, blank) = (args["reset"] == true, args["blank"] == true);
         let path = if blank {
@@ -841,7 +841,7 @@ impl ExtensionTool {
         };
         let id = draft.id.clone();
         let run_writes = meeting.writes;
-        let run = extensions.trial_run(draft, meeting, path);
+        let run = extensions.trial_run(draft, meeting, path, Some(lock));
         let mut seen = Seen::default();
         let outcome = extensions.run_meeting(&run, &mut seen).await;
         let came = match &outcome {
@@ -982,8 +982,8 @@ impl ExtensionTool {
             id: &self.conversation,
             known_total: &args["known_total"],
         };
-        let draft = self.extensions.locks(id).draft.lock_owned().await;
-        let proposed = holding(draft, self.extensions.propose_draft(id, sentence, by)).await?;
+        let _draft = self.extensions.locks(id).draft.lock_owned().await;
+        let proposed = self.extensions.propose_draft(id, sentence, by).await?;
         let note = format!("{CARD}{}", proposed.note);
         Ok(put(&proposed.card_id, proposed.version, note))
     }

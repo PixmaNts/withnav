@@ -156,7 +156,7 @@ async fn only_a_run_in_service_writes_and_nothing_new_writes_nothing() {
     let draft = rdv.home.extensions.draft("garden").unwrap();
     let meeting = draft.manifest.meeting("digest").unwrap().clone();
     let path = rdv.home.extensions.trial(&draft, true).await.unwrap();
-    let run = rdv.home.extensions.trial_run(draft, meeting, path);
+    let run = rdv.home.extensions.trial_run(draft, meeting, path, None);
     let mut seen = crate::extensions::meetings::Seen::default();
     let outcome = rdv.home.extensions.run_meeting(&run, &mut seen).await;
     assert_eq!(outcome, Ok(Outcome::Published));

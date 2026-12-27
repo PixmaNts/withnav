@@ -127,7 +127,7 @@ impl Data {
                    n INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, what TEXT NOT NULL,
                    result TEXT NOT NULL, at TEXT NOT NULL);
                  CREATE TABLE IF NOT EXISTS _bosco_meeting(
-                   name TEXT PRIMARY KEY, run INTEGER NOT NULL DEFAULT 0, trouble TEXT,
+                   name TEXT PRIMARY KEY, trouble TEXT,
                    last TEXT, published TEXT, dropped INTEGER NOT NULL DEFAULT 0);
                  CREATE TABLE IF NOT EXISTS _bosco_model_call(
                    name TEXT NOT NULL, day TEXT NOT NULL, calls INTEGER NOT NULL,
@@ -405,7 +405,7 @@ impl Data {
     fn settle(&self, then: &Then, result: &Value, now: &str) -> rusqlite::Result<()> {
         match then {
             Then::Step { .. } => {}
-            Then::Collect { name, run, trouble } => {
+            Then::Collect { name } => {
                 if !result.is_null() {
                     self.db.execute(
                         "INSERT INTO _bosco_collected(name, seen, at) VALUES (?1, ?2, ?3)",
@@ -418,10 +418,9 @@ impl Data {
                     (name, WAITING),
                 )?;
                 self.db.execute(
-                    "INSERT INTO _bosco_meeting(name, run, dropped, trouble) VALUES (?1, ?2, ?3, ?4)
-                     ON CONFLICT(name) DO UPDATE SET dropped = dropped + excluded.dropped,
-                       trouble = excluded.trouble",
-                    (name, run, i64::try_from(dropped).unwrap_or_default(), trouble),
+                    "INSERT INTO _bosco_meeting(name, dropped) VALUES (?1, ?2)
+                     ON CONFLICT(name) DO UPDATE SET dropped = dropped + excluded.dropped",
+                    (name, i64::try_from(dropped).unwrap_or_default()),
                 )?;
             }
             Then::Publish {
@@ -509,22 +508,6 @@ impl Data {
             .map_err(words)
     }
 
-    /// The number of the run to come, taken before anything of it runs: a collection that fails
-    /// keeps its number, so that no two runs ever write under one (two runs shared one and the
-    /// second was refused, 2026-12-23).
-    pub(super) fn reserve(&mut self, name: &str) -> Result<i64, String> {
-        let words = |error: rusqlite::Error| format!("the rendez-vous cannot be kept: {error}");
-        self.guarded(None).map_err(words)?;
-        self.db
-            .query_row(
-                "INSERT INTO _bosco_meeting(name, run) VALUES (?1, 1)
-                 ON CONFLICT(name) DO UPDATE SET run = run + 1 RETURNING run",
-                [name],
-                |row| row.get(0),
-            )
-            .map_err(words)
-    }
-
     /// Counts one request to a model before it leaves, on the day `day`; `false` once `most` were
     /// made that day. A day keeps its count: a clock set back finds it again.
     pub(super) fn count_call(&mut self, name: &str, day: &str, most: u32) -> Result<bool, String> {
@@ -575,8 +558,7 @@ impl Data {
     }
 
     /// For data brought back: Bosco's own records are those of the data at `present`, and nothing
-    /// collected waits. Older run numbers would be taken for calls already made, and older counts
-    /// would give the day's model calls again.
+    /// collected waits. Older counts would give the day's model calls again.
     pub(super) fn keep_bookkeeping(self, present: &Path) -> Result<(), String> {
         let words = |error: rusqlite::Error| format!("the data cannot be brought back: {error}");
         let path = self.db.path().unwrap_or_default().to_owned();

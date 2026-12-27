@@ -122,7 +122,7 @@ async function keptAnswer(page, errors) {
   await page.goto(link)
   await page.locator("[data-section=shell]").waitFor()
   await page.goto(`${url}/#conversation/bosco/${input.conversation}`)
-  const answer = page.getByRole("article", { name: "Réponse dessinée : Mes tâches" })
+  const answer = page.getByRole("article", { name: "Affichage : Mes tâches" })
   await answer.waitFor()
   for (const width of WIDTHS) {
     await page.setViewportSize({ width, height: 800 })

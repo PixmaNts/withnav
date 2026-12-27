@@ -33,8 +33,7 @@ export function choiceFr(option: string, card: EngineCard) {
 }
 
 const FROM_FR: Record<string, string> = { real: "Calculé à l’instant avec vos vraies sources", test: "Exemple sur des données inventées pour l’essai", empty: "Au premier jour, avant d’avoir rien lu" }
-const from = ({ from }: Shown, { tried, made_up, withheld }: ExtensionCard["evidence"]) => {
-  if (from === "real" && withheld.length) return `Calculé à l’instant avec vos données, sans joindre ${withheld.join(", ")} : vous ne l’avez pas encore approuvé${made_up ? ". Une partie des données a été saisie par le Coordinateur, pas lue dans un fichier" : ""}`
+const from = ({ from }: Shown, { tried, made_up }: ExtensionCard["evidence"]) => {
   return from !== "real" || !tried ? FROM_FR[from] : made_up ? "Calculé à l’instant ; une partie des données a été saisie par le Coordinateur, pas lue dans un fichier" : "Calculé à l’instant avec vos vraies sources et les fichiers déjà lus"
 }
 
@@ -64,6 +63,7 @@ export function ExtensionRequest({ card, sending, onAnswer }: { card: EngineCard
       {removal && <p className="m-0">Ses pages et ses cartes disparaissent. Pour ses données, c’est vous qui choisissez.</p>}
       {risks.map((risk) => <Callout key={risk.text} tone="warn" title="Vos données et l’extérieur">{typo(risk.text)}</Callout>)}
       {evidence.data && <Effect data={evidence.data} />}
+      {evidence.withheld.length > 0 && <Callout tone="warn">Essai sans joindre {evidence.withheld.join(", ")} : vous ne l’avez pas encore approuvé.</Callout>}
       <Examples card={read} />
       {evidence.rehearsals.length > 0 && <Part title="L’essai des rendez-vous">{evidence.rehearsals.map((came) => <p key={came} className="m-0 [overflow-wrap:anywhere]">{typo(visible(came))}</p>)}</Part>}
       {!same && <Part title="Ce qu’elle peut faire">

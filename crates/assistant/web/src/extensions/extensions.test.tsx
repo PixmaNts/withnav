@@ -350,6 +350,15 @@ describe("the card of an extension", () => {
     expect(document.querySelector("img")).toBeNull()
   })
 
+  it("names what was not joined even when there is only an example", async () => {
+    const example = { label: "Exemple", view: "page", from: "test", display: { title: "Cuisine", summary: "s", blocks: [] } }
+    const evidence = { ...DETAIL.evidence, withheld: ["neuf.example"], shows: [example] }
+    answers["/api/v1/cards/card-1/extension"] = () => ({ body: { ...DETAIL, evidence } })
+    render(<CardView card={card()} onAnswer={async () => {}} />)
+    await screen.findByText(/sans joindre neuf\.example/)
+    expect(screen.getByText(/Exemple sur des données inventées/)).toBeTruthy()
+  })
+
   it("says what a new version does to his data before what he will see, with the rows that go", async () => {
     const data = { title: "Ce que cette version change dans vos données", digest: "d", changes: [
       { text: "« operation » : 1 ligne retirée.", warn: true, rows: ["id : 7 · label : PRLV\u202e Routex · cents : -5000"] }, { text: "« operation » : 1 ligne ajoutée." }] }

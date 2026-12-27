@@ -15,12 +15,13 @@ use withnav_harness::mcp::{DirectOutcome, McpTool, UnknownOutcome};
 use withnav_harness::session::UnattendedRefusal;
 
 use super::acting::{self, Act, Record};
-use super::call::{Outgoing, Outside, World};
+use super::call::{Call, Done, Outgoing, Outside, World};
 use super::drafts;
 use super::handover::{self, Held};
 use super::meetings::Tell;
 use super::reach::{self, Door, Failed, site};
 use super::veil::Veil;
+use super::{Extensions, Running};
 use crate::AssistantDirs;
 use crate::persona_host::{GrantedMcpTool, PersonaHost, Sent};
 use crate::personas::Persona;
@@ -147,6 +148,33 @@ pub(super) fn question(id: &str, name: &str) -> String {
 }
 
 impl Grants {
+    /// What a call of `function` of `id` may reach: what the owner approved in `approved`, the
+    /// version in service, and for a draft what he let its trials do. No button is pressed yet.
+    pub(super) fn new(
+        id: &str,
+        function: &str,
+        approved: Option<&Running>,
+        trial: Option<&drafts::Trial>,
+    ) -> Self {
+        let reach = approved.map(|running| &running.manifest.reach);
+        Self {
+            origins: reach.map(|reach| reach.fetch.clone()).unwrap_or_default(),
+            files: reach.map(|reach| reach.files.clone()).unwrap_or_default(),
+            pins: approved
+                .map(|running| running.tools.clone())
+                .unwrap_or_default(),
+            pressed: false,
+            button: function.to_owned(),
+            trial: trial.map(|trial| Trial {
+                his: trial.his,
+                home: trial.allowed.origins(),
+                id: id.to_owned(),
+                files: trial.files.clone(),
+                acts: trial.acts.clone(),
+            }),
+        }
+    }
+
     /// Whether the file of a call may be handed to the tool `name`, declared now as
     /// `declaration`: one approved for that, or for a trial one he agreed to by name. The data of
     /// a trial that gives a file holds his, so his agreement is what counts, not the rule of new
@@ -269,6 +297,97 @@ fn private(read: &mut bool, keeps: &Option<Keeps>) -> Result<(), (Raise, String)
 }
 
 impl Real {
+    /// The outside of `call` on the data at `data`: what it may reach is said here and nowhere
+    /// else. `trial` for a draft being tried; else its version is one the owner approved.
+    pub(super) async fn new(
+        apps: &Extensions,
+        call: &Call,
+        data: &Path,
+        trial: bool,
+    ) -> Result<Self, String> {
+        let app = &call.app;
+        let manifest = &app.manifest;
+        let tools = if manifest.reach.read.is_empty() {
+            Tools::new()
+        } else {
+            // A server that never lists its tools would hold the call, its guards and the turn of
+            // a rendez-vous without end.
+            tokio::time::timeout_at(call.until.into(), apps.tools())
+                .await
+                .map_err(|_| "the tools did not answer in time".to_owned())?
+        };
+        let state = trial.then(|| drafts::trial_on(&apps.dirs, &app.id, data));
+        // A draft has beside its own trials what the version in service was approved with.
+        let served = trial.then(|| apps.running(&app.id).ok()).flatten();
+        let approved = if trial { served.as_ref() } else { Some(app) };
+        // What leaves in a header, to be taken out of what comes back.
+        let mut sealed = Vec::new();
+        let headers = headers(
+            manifest,
+            |origin, secret| {
+                state.as_ref().is_none_or(|state| {
+                    state.allowed.secret(origin, secret)
+                        || approved.is_some_and(|had| {
+                            let had = &had.manifest.reach.headers;
+                            had.iter().any(|h| h.origin == origin && h.secret == secret)
+                        })
+                })
+            },
+            |name| {
+                let value = crate::secrets::get(&apps.dirs.config_dir, name)
+                    .map_err(|error| error.to_string());
+                sealed.extend(value.clone().ok().flatten());
+                value
+            },
+        );
+        for headers in headers.values().flatten() {
+            sealed.extend(headers.iter().map(|(_, value)| value.clone()));
+        }
+        let mut secrets: BTreeMap<String, Vec<SendSecret>> = BTreeMap::new();
+        for header in &manifest.reach.headers {
+            let carried = SendSecret {
+                header: header.name.clone(),
+                secret: header.secret.clone(),
+                before: header.before.clone(),
+                after: header.after.clone(),
+            };
+            secrets
+                .entry(header.origin.clone())
+                .or_default()
+                .push(carried);
+        }
+        Ok(Self {
+            runtime: Handle::current(),
+            tools,
+            headers,
+            secrets,
+            veil: Veil::new(sealed),
+            reach: manifest.reach.fetch.clone(),
+            grants: Grants::new(&app.id, &call.function, approved, state.as_ref()),
+            withheld: Vec::new(),
+            private_read: false,
+            private_elsewhere: false,
+            files: Vec::new(),
+            data: apps.dirs.data_dir.clone(),
+            refused_file: None,
+            // Only a tool can keep what it read: a view writes nothing.
+            keeps: (trial && call.writes.is_some()).then(|| Keeps {
+                dirs: apps.dirs.clone(),
+                id: app.id.clone(),
+                blank: data.ends_with(drafts::BLANK),
+            }),
+            host: apps.core().ok().map(PersonaHost::from_core),
+            act: None,
+            tell: None,
+        })
+    }
+
+    /// The press of a button on its page: the one case where something may act outside.
+    pub(super) fn pressed(&mut self, act: Act) {
+        self.grants.pressed = true;
+        self.act = Some(act);
+    }
+
     fn read(&mut self, url: &str, form: Option<&str>, until: Instant) -> Outside {
         let from = assistant_core::extension::origin(url).unwrap_or(url);
         let mut trial = self.grants.trial.clone();
@@ -370,6 +489,20 @@ impl Real {
 }
 
 impl World for Real {
+    fn ended(&mut self, done: &mut Done) {
+        // Bosco's sentence on a file, without the program's traceback around it.
+        if let Some(why) = self.refused_file.take()
+            && done
+                .result
+                .as_ref()
+                .is_err_and(|error| error.contains(&why))
+        {
+            done.result = Err(why);
+        }
+        done.withheld = std::mem::take(&mut self.withheld);
+        done.asked = self.act.as_mut().and_then(|act| act.asked.take());
+    }
+
     fn halted(&self) -> bool {
         self.act.as_ref().is_some_and(|act| act.asked.is_some())
     }
@@ -573,7 +706,7 @@ pub(super) fn machine() -> Option<String> {
 pub(super) fn headers(
     manifest: &Manifest,
     allowed: impl Fn(&str, &str) -> bool,
-    value: impl Fn(&str) -> Result<Option<String>, String>,
+    mut value: impl FnMut(&str) -> Result<Option<String>, String>,
 ) -> BTreeMap<String, Result<Vec<(String, String)>, String>> {
     let mut out: BTreeMap<String, Result<Vec<(String, String)>, String>> = BTreeMap::new();
     for header in &manifest.reach.headers {

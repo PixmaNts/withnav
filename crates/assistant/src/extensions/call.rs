@@ -5,13 +5,13 @@ use std::path::Path;
 use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use assistant_core::extension::{Kind, Manifest};
+use assistant_core::extension::Kind;
 use assistant_n1_worker::call::{Answer, Ask, Call as Program, Raise, converse};
 use serde_json::{Map, Value, json};
 
 use super::acting::Record;
 use super::data::{Data, Mode};
-use super::handover;
+use super::{PROGRAM, Running, handover};
 
 /// The requests one call may make outside, and the queries on its own data: a file of ten thousand
 /// lines read one by one, and not a loop without end.
@@ -75,6 +75,8 @@ pub(super) trait World {
     fn missed(&self) -> bool {
         false
     }
+    /// The call is over: what this outside has to say of it.
+    fn ended(&mut self, _done: &mut Done) {}
 }
 
 /// One request as a program asked it, written as it would travel.
@@ -167,15 +169,15 @@ impl Writes {
     }
 }
 
-pub(super) struct Call<'a> {
-    pub worker: &'a Path,
-    pub manifest: &'a Manifest,
-    pub source: &'a str,
-    pub function: &'a str,
+/// One function of one version, as it is asked.
+pub(super) struct Call {
+    pub app: Running,
+    pub function: String,
     pub args: Value,
-    pub now: &'a str,
+    /// What `now()` gives the program.
+    pub now: String,
     /// `None` for a call that only reads.
-    pub writes: Option<&'a Writes>,
+    pub writes: Option<Writes>,
     /// When it is over, whatever it still does: [`PATIENCE`] from the moment it was asked for, the
     /// wait for its tools included. Two waits of three minutes one after the other outlived the turn
     /// a rendez-vous holds (found by reading on 2026-12-23).
@@ -217,7 +219,7 @@ impl Done {
 }
 
 struct Host<'a> {
-    call: &'a Call<'a>,
+    call: &'a Call,
     data: Data,
     world: &'a mut dyn World,
     requests: usize,
@@ -364,10 +366,10 @@ impl Host<'_> {
                     .to_owned(),
             ));
         }
-        if !self.call.manifest.reach.covers(url) {
+        if !self.call.app.manifest.reach.covers(url) {
             let message = format!(
                 "{url} is outside the reach; fetch, under [reach], holds {:?}",
-                self.call.manifest.reach.fetch
+                self.call.app.manifest.reach.fetch
             );
             self.trace.push(format!("fetch {url}\n  → refused"));
             return self.outside_reach(message);
@@ -427,14 +429,14 @@ impl Host<'_> {
             _ => return Err((Raise::Type, SHAPE.to_owned())),
         };
         self.may_ask()?;
-        let Some(sends) = self.call.manifest.reach.sends(method, url) else {
+        let Some(sends) = self.call.app.manifest.reach.sends(method, url) else {
             let message = format!(
                 "nothing was sent: {method} {url} is not declared in act, under [reach]; write the address exactly as it travels (a query percent-encoded, no \"..\", no fragment)"
             );
             return self.outside_reach(message);
         };
         // A file the owner gave never leaves by a request, however the program read it.
-        let tool = self.call.manifest.tool(self.call.function);
+        let tool = self.call.app.manifest.tool(&self.call.function);
         if tool.is_some_and(|tool| {
             tool.input
                 .iter()
@@ -474,7 +476,7 @@ impl Host<'_> {
             ));
         };
         self.may_ask()?;
-        if !self.call.manifest.reach.read.contains(name) {
+        if !self.call.app.manifest.reach.read.contains(name) {
             return self.outside_reach(format!("tool {name} is not in read, under [reach]"));
         }
         if handover::whole(&ask.named) {
@@ -483,7 +485,7 @@ impl Host<'_> {
                 "a tool takes a file as {\"file\": file[\"ref\"], \"as\": \"base64\"}, or \"path\" for a server Bosco starts itself, not the file itself".to_owned(),
             ));
         }
-        if handover::holds(&ask.named) && !self.call.manifest.reach.files.contains(name) {
+        if handover::holds(&ask.named) && !self.call.app.manifest.reach.files.contains(name) {
             return self.outside_reach(format!(
                 "tool {name} receives no file: add it to files, under [reach]"
             ));
@@ -501,108 +503,131 @@ impl Host<'_> {
     }
 }
 
-/// Runs `call` on the data at `path`, in one transaction kept only when the function ends well.
-/// Blocking: it waits for the process and for the outside.
-pub(super) fn run(call: &Call, path: &Path, world: &mut dyn World) -> Done {
-    let failed = Done::failed;
-    let until = call.until;
-    let mut data = match Data::existing(path) {
-        Ok(data) => data,
-        Err(why) => return failed(why),
-    };
-    if let Some(writes) = call.writes {
-        match data.earlier(writes) {
-            Ok(None) => {}
-            Ok(Some(value)) => {
-                return Done {
-                    result: Ok(value),
-                    trace: vec!["already made: its answer is given back".to_owned()],
-                    ..failed(String::new())
-                };
-            }
+impl Call {
+    pub(super) fn new(
+        app: &Running,
+        function: &str,
+        args: Value,
+        now: String,
+        writes: Option<Writes>,
+    ) -> Self {
+        Self {
+            app: app.clone(),
+            function: function.to_owned(),
+            args,
+            now,
+            writes,
+            until: Instant::now() + PATIENCE,
+        }
+    }
+
+    /// Runs it on the data at `path`, in one transaction kept only when the function ends well.
+    /// Blocking: it waits for the process and for the outside.
+    pub(super) fn run(&self, worker: &Path, path: &Path, world: &mut dyn World) -> Done {
+        let call = self;
+        let failed = Done::failed;
+        let until = call.until;
+        let mut data = match Data::existing(path) {
+            Ok(data) => data,
             Err(why) => return failed(why),
+        };
+        if let Some(writes) = &call.writes {
+            match data.earlier(writes) {
+                Ok(None) => {}
+                Ok(Some(value)) => {
+                    return Done {
+                        result: Ok(value),
+                        trace: vec!["already made: its answer is given back".to_owned()],
+                        ..failed(String::new())
+                    };
+                }
+                Err(why) => return failed(why),
+            }
         }
-    }
-    let Some(_place) = Place::wait(until) else {
-        return failed("trop d’extensions travaillent en même temps ; recommencez".to_owned());
-    };
-    data.end_at(until);
-    if let Err(why) = data.begin(call.writes.is_some()) {
-        return failed(why);
-    }
-    let mut host = Host {
-        call,
-        data,
-        world,
-        requests: 0,
-        queries: 0,
-        until,
-        trace: Vec::new(),
-        refused: Vec::new(),
-        failed: Vec::new(),
-    };
-    let program = Program {
-        source: call.source.to_owned(),
-        function: call.function.to_owned(),
-        args: call.args.clone(),
-        now: call.now.to_owned(),
-        limits: Program::LIMITS,
-    };
-    let spoken = converse(call.worker, &program, until, |ask| host.answer(ask));
-    let Host {
-        mut data,
-        mut trace,
-        refused,
-        failed,
-        ..
-    } = host;
-    let mut silent: Vec<String> = Vec::new();
-    for (_, name) in failed {
-        if !silent.contains(&name) {
-            silent.push(name);
+        let Some(_place) = Place::wait(until) else {
+            return failed("trop d’extensions travaillent en même temps ; recommencez".to_owned());
+        };
+        data.end_at(until);
+        if let Err(why) = data.begin(call.writes.is_some()) {
+            return failed(why);
         }
-    }
-    let result = match (data.ended(), spoken) {
-        (Some(why), _) => Err(why.to_owned()),
-        (None, Err(error)) => Err(format!("the program could not be started: {error}")),
-        (None, Ok(spoken)) => {
-            trace.extend(spoken.prints.lines().map(|line| format!("print: {line}")));
-            spoken.result
+        let mut host = Host {
+            call,
+            data,
+            world,
+            requests: 0,
+            queries: 0,
+            until,
+            trace: Vec::new(),
+            refused: Vec::new(),
+            failed: Vec::new(),
+        };
+        let source = call.app.files.get(PROGRAM);
+        let program = Program {
+            source: source.cloned().unwrap_or_default(),
+            function: call.function.clone(),
+            args: call.args.clone(),
+            now: call.now.clone(),
+            limits: Program::LIMITS,
+        };
+        let spoken = converse(worker, &program, until, |ask| host.answer(ask));
+        let Host {
+            mut data,
+            mut trace,
+            refused,
+            failed,
+            ..
+        } = host;
+        let mut silent: Vec<String> = Vec::new();
+        for (_, name) in failed {
+            if !silent.contains(&name) {
+                silent.push(name);
+            }
         }
-    };
-    // A reference is shown nowhere and kept nowhere: the file's name stands for it.
-    let issued = handover::issued(&call.args);
-    let named = |text: String| handover::named(text, &issued);
-    let trace: Vec<String> = trace.into_iter().map(named).collect();
-    let refused: Vec<String> = refused.into_iter().map(named).collect();
-    let result = result
-        .map(|value| handover::scrub(value, &issued))
-        .map_err(named);
-    let mut writes = call.writes.cloned();
-    if let Some(Then::Collect { trouble, .. }) =
-        writes.as_mut().and_then(|writes| writes.then.as_mut())
-    {
-        *trouble = silence(&silent);
-    }
-    let result = match result {
-        Ok(_) if world.missed() => Err("Rien n’a été envoyé ni enregistré : le bouton n’a pas pu envoyer ce que vous aviez lu. Regardez la page, puis recommencez.".to_owned()),
-        result => result,
-    };
-    let result = match (result, writes.as_ref()) {
-        (Ok(value), Some(writes)) => data.commit(writes, &value, call.now).map(|()| {
-            world.kept(&value);
-            value
-        }),
-        (result, _) => result,
-    };
-    // After a commit there is nothing left to undo.
-    data.rollback();
-    Done {
-        result,
-        trace,
-        refused,
-        withheld: Vec::new(),
-        silent,
-        asked: None,
+        let result = match (data.ended(), spoken) {
+            (Some(why), _) => Err(why.to_owned()),
+            (None, Err(error)) => Err(format!("the program could not be started: {error}")),
+            (None, Ok(spoken)) => {
+                trace.extend(spoken.prints.lines().map(|line| format!("print: {line}")));
+                spoken.result
+            }
+        };
+        // A reference is shown nowhere and kept nowhere: the file's name stands for it.
+        let issued = handover::issued(&call.args);
+        let named = |text: String| handover::named(text, &issued);
+        let trace: Vec<String> = trace.into_iter().map(named).collect();
+        let refused: Vec<String> = refused.into_iter().map(named).collect();
+        let result = result
+            .map(|value| handover::scrub(value, &issued))
+            .map_err(named);
+        let mut writes = call.writes.clone();
+        if let Some(Then::Collect { trouble, .. }) =
+            writes.as_mut().and_then(|writes| writes.then.as_mut())
+        {
+            *trouble = silence(&silent);
+        }
+        let result = match result {
+            Ok(_) if world.missed() => Err("Rien n’a été envoyé ni enregistré : le bouton n’a pas pu envoyer ce que vous aviez lu. Regardez la page, puis recommencez.".to_owned()),
+            result => result,
+        };
+        let result = match (result, writes.as_ref()) {
+            (Ok(value), Some(writes)) => data.commit(writes, &value, &call.now).map(|()| {
+                world.kept(&value);
+                value
+            }),
+            (result, _) => result,
+        };
+        // After a commit there is nothing left to undo.
+        data.rollback();
+        let mut done = Done {
+            result,
+            trace,
+            refused,
+            withheld: Vec::new(),
+            silent,
+            asked: None,
+        };
+        world.ended(&mut done);
+        done
     }
 }

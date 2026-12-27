@@ -229,6 +229,15 @@ pub(super) fn trial(dirs: &AssistantDirs, id: &str) -> Trial {
         })
 }
 
+/// The same, for the trial that runs on the tables at `data`: blank ones are his by their own mark.
+pub(super) fn trial_on(dirs: &AssistantDirs, id: &str, data: &Path) -> Trial {
+    let mut trial = trial(dirs, id);
+    if data.ends_with(BLANK) {
+        trial.his = trial.blank_his;
+    }
+    trial
+}
+
 pub(super) fn keep_trial(dirs: &AssistantDirs, id: &str, trial: &Trial) -> Result<(), String> {
     let dir = dir(dirs, id);
     crate::dirs::create_private(&dir).map_err(|error| error.to_string())?;

@@ -14,8 +14,8 @@ use assistant_engine::ports::tools::ToolRequest;
 use assistant_n1_worker::call::Raise;
 use serde_json::{Map, Value};
 
-use super::call::{Call, Outgoing, Outside, PATIENCE, Then, World, Writes, run};
-use super::{Extensions, PROGRAM, blocking};
+use super::Extensions;
+use super::call::{Call, Outgoing, Outside, PATIENCE, Then, World, Writes};
 
 /// Why a step's call gave no answer.
 #[derive(Debug)]
@@ -140,10 +140,7 @@ impl Extensions {
     ) -> Result<Value, Refused> {
         let (name, given) = (request.name.as_str(), &request.arguments);
         let until = Instant::now() + request.timeout.min(PATIENCE);
-        let locks = self.locks(id);
-        let write = locks.write.lock_owned().await;
-        let file = locks.file.read_owned().await;
-        let held = (write, file);
+        let held = self.writing(id).await;
         let version = self.serving(id).map_err(Refused::Unfit)?;
         // Looked at again under the locks: another version may have taken over since.
         let step = request.step.clone().unwrap_or_default();
@@ -166,7 +163,6 @@ impl Extensions {
             .engine
             .unsettled_tool_calls()
             .map_err(|error| Refused::Failed(error.to_string()))?;
-        let worker = self.worker().map_err(Refused::Failed)?.to_owned();
         // Under the step's own name, whatever its arguments: once per step and iteration.
         let writes = (access == Access::Write).then(|| Writes {
             then: Some(Then::Step {
@@ -175,23 +171,10 @@ impl Extensions {
             }),
             ..Writes::new(format!("workflow:{effect}"), name, &Value::Null)
         });
-        let (function, now, path) = (name.to_owned(), self.now(), self.data(id));
-        let done = blocking(held, move || {
-            let call = Call {
-                worker: &worker,
-                manifest: &version.manifest,
-                source: version.files.get(PROGRAM).map_or("", String::as_str),
-                function: &function,
-                args,
-                now: &now,
-                writes: writes.as_ref(),
-                until,
-            };
-            let mut world = Closed::default();
-            run(&call, &path, &mut world)
-        })
-        .await
-        .map_err(|_| Refused::Failed("the call stopped".to_owned()))?;
+        let mut call = Call::new(&version, name, args, self.now(), writes);
+        call.until = until;
+        let closed = Ok(Closed::default());
+        let done = self.run(call, self.data(id), closed, held).await;
         done.result.map_err(Refused::Failed)
     }
 }

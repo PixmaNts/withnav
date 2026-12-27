@@ -43,7 +43,6 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use std::time::Duration;
 
-use assistant_api::extension::SendSecret;
 use assistant_api::extension::{
     ExtensionCard, ExtensionDetail, ExtensionItem, FileChange, ToolItem, ViewItem, ViewShown,
 };
@@ -56,27 +55,24 @@ use assistant_engine::ports::agents::PersonaAgents;
 use assistant_engine::ports::extensions::{Approval, ExtensionHost, Prepared, PreparedFuture};
 use serde_json::{Map, Value, json};
 use time::format_description::well_known::Rfc3339;
-use tokio::sync::{OwnedMutexGuard, OwnedRwLockWriteGuard, RwLock};
+use tokio::sync::{OwnedMutexGuard, OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock};
 
 use crate::AssistantDirs;
 use crate::persona_host::{HostCore, PersonaHost};
+use acting::Questions;
 pub(crate) use acting::target_words;
-use acting::{Act, Questions};
 pub(crate) use approval::Port;
-use call::{Call, Done, Writes, run};
+use call::{Call, Done, World};
 use data::Data;
 pub(crate) use files::copy as copy_data;
 use files::{copy, digest, erase, replace};
 pub use folder::{check_folder, propose_folder};
-use given::From;
 pub(crate) use given::received;
 pub(crate) use handover::COPIES as HANDOVER;
-use handover::Held;
 pub use meetings::Outcome;
-use meetings::Tell;
 pub(crate) use page::POLICY as PAGE_POLICY;
 pub use press::{Agree, Pressed};
-use real::{Grants, Real, Tools};
+use real::{Real, Tools};
 pub use tools::OWNER_ASKED;
 pub(crate) use tools::{TOOLS, install};
 pub(crate) use workflows::Refused;
@@ -107,6 +103,9 @@ struct Locks {
     /// One reading for the badges at a time: devices asking together share it.
     news: Arc<tokio::sync::Mutex<()>>,
 }
+
+/// What a call holds while it runs: the data shared, and for one that writes the only write.
+type Locked = (Option<OwnedMutexGuard<()>>, OwnedRwLockReadGuard<()>);
 
 /// Blocking work of an extension. It goes on when whoever awaits it is cancelled (a stopped turn, a
 /// closed page), so it keeps `held`, the locks it works under, until it ends: released with the
@@ -164,6 +163,17 @@ struct Running {
 }
 
 impl Running {
+    /// Files nobody approved yet: no tool is pinned to them.
+    fn unapproved(id: &str, files: Files, manifest: Manifest) -> Self {
+        Self {
+            id: id.to_owned(),
+            version: 0,
+            files,
+            manifest,
+            tools: Pins::new(),
+        }
+    }
+
     fn schema(&self) -> &str {
         self.files.get(SCHEMA).map_or("", String::as_str)
     }
@@ -379,7 +389,7 @@ impl Extensions {
 
     /// Puts version `version` of `id` in service, or suspends it and says why.
     async fn look(self: &Arc<Self>, id: &str, version: i64, tests: bool) -> Result<(), String> {
-        let file = Arc::new(self.locks(id).file.write_owned().await);
+        let file = Arc::new(self.alone(id).await);
         let (this, name) = (Arc::clone(self), id.to_owned());
         let faults = blocking(Arc::clone(&file), move || this.faults(&name, tests))
             .await
@@ -398,172 +408,53 @@ impl Extensions {
         self.look(id, version, true).await
     }
 
-    // ---- calls
+    // ---- locks, always taken in this order: draft, write, file. The other way round, two would
+    // wait for each other.
 
-    /// One function on the real outside, off the runtime. `trial` is what Bosco knows of a draft's
-    /// trials; without it the version is one he approved.
-    #[expect(clippy::too_many_arguments, reason = "one call and what surrounds it")]
-    async fn real(
-        self: &Arc<Self>,
-        version: &Running,
-        function: &str,
-        args: Value,
-        writes: Option<Writes>,
-        path: PathBuf,
-        trial: Option<&drafts::Trial>,
-        held: impl Send + 'static,
-    ) -> Done {
-        let none = (writes, None, Vec::new(), None);
-        self.run_real(version, function, args, none, path, trial, None, held)
-            .await
+    /// One thing at a time on the draft of `id`.
+    async fn drafting(&self, id: &str) -> OwnedMutexGuard<()> {
+        self.locks(id).draft.lock_owned().await
     }
 
-    #[expect(clippy::too_many_arguments, reason = "one call and what surrounds it")]
-    async fn run_real(
-        self: &Arc<Self>,
-        version: &Running,
-        function: &str,
-        args: Value,
-        (writes, from, files, tell): (Option<Writes>, Option<From>, Vec<Held>, Option<Tell>),
-        path: PathBuf,
-        trial: Option<&drafts::Trial>,
-        press: Option<(Act, String)>,
+    /// A call that only reads the data of `id`.
+    async fn reading(&self, id: &str) -> Locked {
+        (None, self.locks(id).file.read_owned().await)
+    }
+
+    /// A call that writes it: one at a time.
+    async fn writing(&self, id: &str) -> Locked {
+        let write = self.locks(id).write.lock_owned().await;
+        (Some(write), self.reading(id).await.1)
+    }
+
+    /// No call at all: what replaces or removes the data.
+    async fn alone(&self, id: &str) -> (OwnedMutexGuard<()>, OwnedRwLockWriteGuard<()>) {
+        let locks = self.locks(id);
+        let write = locks.write.lock_owned().await;
+        (write, locks.file.write_owned().await)
+    }
+
+    // ---- calls
+
+    /// Runs `call` on the data at `data` with `world` answering for the outside, or says why there
+    /// is none. Every call on an app's data passes here: off the runtime, and `held`, the locks it
+    /// works under, kept until it ends.
+    async fn run<W: World + Send + 'static>(
+        &self,
+        call: Call,
+        data: PathBuf,
+        world: Result<W, String>,
         held: impl Send + 'static,
     ) -> Done {
-        let worker = match self.worker() {
-            Ok(worker) => worker.to_owned(),
+        let ready = self
+            .worker()
+            .and_then(|worker| Ok((worker.to_owned(), world?)));
+        let (worker, mut world) = match ready {
+            Ok(ready) => ready,
             Err(why) => return Done::failed(why),
         };
-        let until = std::time::Instant::now() + call::PATIENCE;
-        let tools = if version.manifest.reach.read.is_empty() {
-            Tools::new()
-        } else {
-            // A server that never lists its tools would hold the call, its guards and the turn of
-            // a rendez-vous without end.
-            match tokio::time::timeout_at(until.into(), self.tools()).await {
-                Ok(tools) => tools,
-                Err(_) => return Done::failed("the tools did not answer in time".to_owned()),
-            }
-        };
-        let config = self.dirs.config_dir.clone();
-        // A draft has beside its own trials what the version in service was approved with.
-        let approved = match trial {
-            None => Some(version.clone()),
-            Some(_) => self.running(&version.id).ok(),
-        };
-        let had = approved
-            .as_ref()
-            .map(|running| running.manifest.reach.clone())
-            .unwrap_or_default();
-        // What leaves in a header, to be taken out of what comes back.
-        let sealed = std::cell::RefCell::new(Vec::new());
-        let headers = real::headers(
-            &version.manifest,
-            |origin, secret| {
-                trial.is_none_or(|trial| {
-                    trial.allowed.secret(origin, secret)
-                        || had
-                            .headers
-                            .iter()
-                            .any(|h| h.origin == origin && h.secret == secret)
-                })
-            },
-            |name| {
-                let value = crate::secrets::get(&config, name).map_err(|error| error.to_string());
-                sealed.borrow_mut().extend(value.clone().ok().flatten());
-                value
-            },
-        );
-        let mut sealed = sealed.into_inner();
-        for headers in headers.values().flatten() {
-            sealed.extend(headers.iter().map(|(_, value)| value.clone()));
-        }
-        let mut secrets: std::collections::BTreeMap<String, Vec<SendSecret>> =
-            std::collections::BTreeMap::new();
-        for header in &version.manifest.reach.headers {
-            let carried = SendSecret {
-                header: header.name.clone(),
-                secret: header.secret.clone(),
-                before: header.before.clone(),
-                after: header.after.clone(),
-            };
-            secrets
-                .entry(header.origin.clone())
-                .or_default()
-                .push(carried);
-        }
-        let grants = Grants {
-            origins: had.fetch,
-            files: had.files,
-            pins: approved.map(|running| running.tools).unwrap_or_default(),
-            pressed: from == Some(From::Page),
-            button: function.to_owned(),
-            trial: trial.map(|trial| real::Trial {
-                his: trial.his,
-                home: trial.allowed.origins(),
-                id: version.id.clone(),
-                files: trial.files.clone(),
-                acts: trial.acts.clone(),
-            }),
-        };
-        // Only a tool can keep what it read: a view writes nothing.
-        let keeps = trial.filter(|_| writes.is_some()).map(|_| real::Keeps {
-            dirs: self.dirs.clone(),
-            id: version.id.clone(),
-            blank: path.ends_with(drafts::BLANK),
-        });
-        let (act, now) = match press {
-            Some((act, now)) => (Some(act), now),
-            None => (None, self.now()),
-        };
-        let mut world = Real {
-            act,
-            keeps,
-            runtime: tokio::runtime::Handle::current(),
-            tools,
-            headers,
-            secrets,
-            veil: veil::Veil::new(sealed),
-            reach: version.manifest.reach.fetch.clone(),
-            grants,
-            withheld: Vec::new(),
-            private_read: false,
-            private_elsewhere: false,
-            files,
-            data: self.dirs.data_dir.clone(),
-            refused_file: None,
-            host: self.core().ok().map(PersonaHost::from_core),
-            tell,
-        };
-        let (version, function) = (version.clone(), function.to_owned());
-        let done = blocking(held, move || {
-            let call = Call {
-                worker: &worker,
-                manifest: &version.manifest,
-                source: version.files.get(PROGRAM).map_or("", String::as_str),
-                function: &function,
-                args,
-                now: &now,
-                writes: writes.as_ref(),
-                until,
-            };
-            let mut done = run(&call, &path, &mut world);
-            // Bosco's sentence on a file, without the program's traceback around it.
-            if let Some(why) = world.refused_file
-                && done
-                    .result
-                    .as_ref()
-                    .is_err_and(|error| error.contains(&why))
-            {
-                done.result = Err(why);
-            }
-            Done {
-                withheld: world.withheld,
-                asked: world.act.and_then(|act| act.asked),
-                ..done
-            }
-        });
-        done.await
+        blocking(held, move || call.run(&worker, &data, &mut world))
+            .await
             .unwrap_or_else(|_| Done::failed("the call stopped".to_owned()))
     }
 
@@ -597,7 +488,7 @@ impl Extensions {
         with: &Map<String, Value>,
         again: bool,
     ) -> Result<ViewShown, String> {
-        let file = Arc::new(self.locks(id).file.read_owned().await);
+        let file = Arc::new(self.reading(id).await);
         let version = self.serving(id)?;
         let view = version
             .manifest
@@ -621,10 +512,10 @@ impl Extensions {
         let entry = if fresh && !again {
             had
         } else {
-            let (data, held) = (self.data(id), Arc::clone(&file));
-            let done = self
-                .real(&version, name, args, None, data, None, held)
-                .await;
+            let call = Call::new(&version, name, args, self.now(), None);
+            let data = self.data(id);
+            let world = Real::new(self, &call, &data, false).await;
+            let done = self.run(call, data, world, Arc::clone(&file)).await;
             let shown = done.result.and_then(|mut value| {
                 let page = check::page_data(&mut value, Some(view))?;
                 let value = self.pictures(value, &version.manifest.reach.fetch);

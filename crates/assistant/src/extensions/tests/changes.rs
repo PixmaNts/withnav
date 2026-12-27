@@ -95,11 +95,7 @@ async fn the_rows_a_program_brings_are_allowed_and_said() {
     let path = home.extensions.trial(&draft, false).await.unwrap();
     let args = json!({"name": "Thym", "every": 4, "place": "balcon"});
     let call = Some(Writes::new("try:1".to_owned(), "add", &args));
-    let state = drafts::trial(&home.dirs, "garden");
-    let done = home
-        .extensions
-        .real(&draft, "add", args, call, path, Some(&state), ())
-        .await;
+    let done = trial_call(&home, &draft, "add", args, call, path).await;
     done.result.unwrap();
     let (shown, card) = proposed(&home, &files).await;
     assert!(shown.evidence.tried);
@@ -352,10 +348,7 @@ async fn starting_without_trial_data_is_not_called_empty_when_rows_come_with_the
     let mut state = drafts::trial(&home.dirs, "garden");
     state.made_up = true;
     drafts::keep_trial(&home.dirs, "garden", &state).unwrap();
-    let done = home
-        .extensions
-        .real(&draft, "add", args, call, path, Some(&state), ())
-        .await;
+    let done = trial_call(&home, &draft, "add", args, call, path).await;
     done.result.unwrap();
     let proposed = home
         .extensions

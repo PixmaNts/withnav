@@ -9,9 +9,10 @@ use assistant_engine::extensions::{ActionMade, ActionState};
 use serde_json::{Map, Value, json};
 
 use super::acting::{self, Act, Question};
-use super::call::Writes;
+use super::call::{Call, Writes};
 use super::data::Data;
 use super::given::From;
+use super::real::Real;
 use super::{Extensions, check, token};
 
 /// What a tool of an extension answered.
@@ -80,11 +81,7 @@ impl Extensions {
         from: From,
         agree: Option<Agree>,
     ) -> Result<Pressed, String> {
-        // In the order an approval takes them: the other way round, each would wait for the other.
-        let locks = self.locks(id);
-        let write = locks.write.lock_owned().await;
-        let file = locks.file.read_owned().await;
-        let held = Arc::new((write, file));
+        let held = Arc::new(self.writing(id).await);
         let version = match self.serving(id) {
             Ok(version) => version,
             // Removed or suspended since: what this press sent is still said.
@@ -178,18 +175,24 @@ impl Extensions {
             asked: None,
             sent: None,
         });
-        let done = self
-            .run_real(
-                &version,
-                name,
-                args.clone(),
-                (Some(writes.clone()), Some(from), files.clone(), None),
-                self.data(id),
-                None,
-                act.map(|act| (act, now.clone())),
-                Arc::clone(&held),
-            )
-            .await;
+        let asked = Call::new(
+            &version,
+            name,
+            args.clone(),
+            now.clone(),
+            Some(writes.clone()),
+        );
+        let data = self.data(id);
+        let world = Real::new(self, &asked, &data, false)
+            .await
+            .map(|mut world| {
+                world.files = files.clone();
+                if let Some(act) = act {
+                    world.pressed(act);
+                }
+                world
+            });
+        let done = self.run(asked, data, world, Arc::clone(&held)).await;
         if let Some(record) = done.asked {
             let ask = record.ask(
                 token(),

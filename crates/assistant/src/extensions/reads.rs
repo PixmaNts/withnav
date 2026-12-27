@@ -228,7 +228,7 @@ impl Extensions {
     /// The data of `id` as one SQLite file, without waiting for a page.
     pub async fn export(self: &Arc<Self>, id: &str) -> Result<Vec<u8>, String> {
         self.running(id)?;
-        let file = self.locks(id).file.read_owned().await;
+        let file = self.reading(id).await;
         let (from, bench) = (self.data(id), self.bench()?);
         blocking(file, move || bench.exported(&from))
             .await
@@ -239,7 +239,7 @@ impl Extensions {
     /// opens directly.
     pub async fn export_table(self: &Arc<Self>, id: &str, table: &str) -> Result<String, String> {
         self.running(id)?;
-        let file = self.locks(id).file.read_owned().await;
+        let file = self.reading(id).await;
         let (from, table) = (self.data(id), table.to_owned());
         let work = move || Data::existing(&from)?.csv(&table);
         blocking(file, work)

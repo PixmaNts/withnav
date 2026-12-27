@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use super::handover::HANDLE;
+use super::handover::{HANDLE, Held};
 use super::*;
 
 /// The attachments Bosco received, beside the data they feed: the path in the message and

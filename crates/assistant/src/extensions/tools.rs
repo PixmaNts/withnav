@@ -17,13 +17,14 @@ use withnav_harness::agent::actor::AgentActor;
 use withnav_harness::error::ToolError;
 use withnav_harness::tools::{Tool, ToolContext, ToolResult};
 
-use super::call::Writes;
+use super::call::{Call, Writes};
 use super::check::{SHOWN, as_text, cut, shown};
 use super::given::From;
 use super::handover;
 use super::meetings::{Draft, Outcome, Seen};
 use super::proposal::By;
 use super::reach::{self, Door, Failed};
+use super::real::Real;
 use super::{Extensions, Pressed, Running, drafts, real};
 use crate::persona_host::{PersonaHost, Sent};
 
@@ -419,22 +420,11 @@ impl ExtensionTool {
             .get(name)
             .ok_or_else(|| handover::silent(name))?
             .clone();
-        let _draft = extensions.locks(id).draft.lock_owned().await;
+        let _draft = extensions.drafting(id).await;
         let mut trial = drafts::trial(&extensions.dirs, id);
         let running = extensions.running(id).ok();
-        let grants = real::Grants {
-            files: running
-                .as_ref()
-                .map(|running| running.manifest.reach.files.clone())
-                .unwrap_or_default(),
-            pins: running.map(|running| running.tools).unwrap_or_default(),
-            trial: Some(real::Trial {
-                id: id.to_owned(),
-                files: trial.files.clone(),
-                ..real::Trial::default()
-            }),
-            ..real::Grants::default()
-        };
+        // No program runs here: only the right to hand the file over is asked.
+        let grants = real::Grants::new(id, "", running.as_ref(), Some(&trial));
         let (read_only, declaration) = tool.declared();
         grants.file(name, read_only, declaration)?;
         let mut with = given_args(args);
@@ -493,7 +483,7 @@ impl ExtensionTool {
     async fn allow(&self, args: &Value) -> Said {
         let id = id_of(args)?;
         let extensions = &self.extensions;
-        let _draft = extensions.locks(id).draft.lock_owned().await;
+        let _draft = extensions.drafting(id).await;
         let mut trial = drafts::trial(&extensions.dirs, id);
         let text = |name: &str| args[name].as_str().filter(|text| !text.is_empty());
         if let Some(name) = text("tool") {
@@ -612,7 +602,7 @@ impl ExtensionTool {
 
     async fn write(&self, args: &Value) -> Said {
         let id = id_of(args)?;
-        let _draft = self.extensions.locks(id).draft.lock_owned().await;
+        let _draft = self.extensions.drafting(id).await;
         self.written(id, args).await
     }
 
@@ -711,7 +701,7 @@ impl ExtensionTool {
 
     async fn attempt(&self, args: &Value) -> Said {
         let id = id_of(args)?;
-        let draft = Arc::new(self.extensions.locks(id).draft.lock_owned().await);
+        let draft = Arc::new(self.extensions.drafting(id).await);
         self.attempted_on(id, args, draft).await
     }
 
@@ -757,7 +747,6 @@ impl ExtensionTool {
         let with =
             arguments(&inputs, &with).map_err(|faults| format!("args: {}", faults.join("; ")))?;
         let had = drafts::trial(&extensions.dirs, id);
-        let mut state = had.clone();
         // One value the model types, beside a file or not, may be made up; a file is his own.
         let typed = tool
             && with
@@ -765,21 +754,24 @@ impl ExtensionTool {
                 .into_iter()
                 .flatten()
                 .any(|(name, value)| !value.is_null() && !files.contains(&name.as_str()));
-        if blank {
-            state.his = had.blank_his;
-        } else {
+        if !blank {
             // Written before the call: what it reads is in the trial's data from then on.
+            let mut state = had.clone();
             state.his |= !files.is_empty();
             state.made_up |= typed;
             drafts::keep_trial(&extensions.dirs, id, &state)?;
         }
         let started = std::time::Instant::now();
-        let call = tool.then(|| Writes::new(format!("try:{}", super::token()), name, &with));
-        let how = (call, None, held, None);
-        let done = extensions
-            .run_real(&draft, name, with, how, path, Some(&state), None, lock)
-            .await;
-        if !blank && done.result.is_err() && had.made_up != state.made_up {
+        let writes = tool.then(|| Writes::new(format!("try:{}", super::token()), name, &with));
+        let call = Call::new(&draft, name, with, extensions.now(), writes);
+        let world = Real::new(extensions, &call, &path, true)
+            .await
+            .map(|world| Real {
+                files: held,
+                ..world
+            });
+        let done = extensions.run(call, path, world, lock).await;
+        if !blank && done.result.is_err() && typed && !had.made_up {
             // Nothing of a failed call is kept, so nothing typed is there. Read again: the call
             // may have marked the trial as holding what is private.
             let mut kept = drafts::trial(&extensions.dirs, id);
@@ -859,9 +851,9 @@ impl ExtensionTool {
             Ok(Outcome::Trouble(why)) | Err(why) => why.clone(),
             Ok(Outcome::Superseded | Outcome::Paused) => "arrêté avant la fin.".to_owned(),
         };
-        let mut kept = drafts::trial(&extensions.dirs, &id);
         // By what the tables hold now, whatever the trial was started with.
-        let his = if blank { kept.blank_his } else { kept.his };
+        let his = drafts::trial_on(&extensions.dirs, &id, &run.path).his;
+        let mut kept = drafts::trial(&extensions.dirs, &id);
         let on = if his { "" } else { ", sans vos données" };
         let had = kept.rehearsed.entry(run.meeting.name.clone()).or_default();
         had.runs += 1;
@@ -982,7 +974,7 @@ impl ExtensionTool {
             id: &self.conversation,
             known_total: &args["known_total"],
         };
-        let _draft = self.extensions.locks(id).draft.lock_owned().await;
+        let _draft = self.extensions.drafting(id).await;
         let proposed = self.extensions.propose_draft(id, sentence, by).await?;
         let note = format!("{CARD}{}", proposed.note);
         Ok(put(&proposed.card_id, proposed.version, note))

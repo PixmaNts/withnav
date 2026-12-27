@@ -20,9 +20,9 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use tokio::runtime::Handle;
 
-use super::call::{Done, PATIENCE, Then, Writes, silence};
+use super::call::{Call, Done, PATIENCE, Then, Writes, silence};
 use super::data::{Collected, Data};
-use super::given::From;
+use super::real::Real;
 use super::{Extensions, Running, blocking, drafts};
 use crate::delegation::TURN_TIMEOUT;
 
@@ -103,8 +103,6 @@ pub(super) struct Run {
     pub meeting: Meeting,
     pub path: PathBuf,
     trial: bool,
-    /// On tables that began without anything of the owner's.
-    blank: bool,
     /// The owner launched it himself: a pause lets it pass.
     forced: bool,
     /// Every wait of the run ends by then, and each program leaves its own time before it.
@@ -300,7 +298,7 @@ impl Extensions {
         run: &Run,
         work: impl FnOnce(&mut Data) -> Result<T, String> + Send + 'static,
     ) -> Result<Option<T>, String> {
-        let file = within(run.deadline, self.locks(&run.version.id).file.read_owned()).await?;
+        let file = within(run.deadline, self.reading(&run.version.id)).await?;
         if !self.in_service(run) {
             return Ok(None);
         }
@@ -321,7 +319,6 @@ impl Extensions {
         Run {
             version: draft,
             meeting,
-            blank: path.ends_with(drafts::BLANK),
             path,
             trial: true,
             forced: true,
@@ -329,17 +326,6 @@ impl Extensions {
             program: self.budget().1,
             draft: held,
         }
-    }
-
-    /// What Bosco knows of the trial now: a call just before may have read something private.
-    fn trial_now(&self, run: &Run) -> Option<drafts::Trial> {
-        run.trial.then(|| {
-            let mut state = drafts::trial(&self.dirs, &run.version.id);
-            if run.blank {
-                state.his = state.blank_his;
-            }
-            state
-        })
     }
 
     async fn meet_taken(
@@ -362,7 +348,6 @@ impl Extensions {
         let run = Run {
             version,
             meeting,
-            blank: false,
             path: self.data(id),
             trial: false,
             forced,
@@ -395,15 +380,13 @@ impl Extensions {
             &args,
         );
         writes.then = Some(then);
-        // In the order an approval takes them; a trial already holds its draft. Waited for no
-        // longer than leaves the program its time within the run's.
-        let locks = self.locks(id);
+        // A trial already holds its draft. Waited for no longer than leaves the program its time
+        // within the run's.
         let held = within(run.deadline - run.program, async {
-            let write = match run.trial {
-                false => Some(locks.write.lock_owned().await),
-                true => None,
-            };
-            (write, locks.file.read_owned().await)
+            match run.trial {
+                false => self.writing(id).await,
+                true => self.reading(id).await,
+            }
         });
         let held = held.await?;
         let held = Arc::new((held, run.draft.clone()));
@@ -414,20 +397,12 @@ impl Extensions {
             // Suspended while the model was answering: nothing more runs.
             self.serving(id)?;
         }
-        let trial = self.trial_now(run);
-        let how = (Some(writes), None::<From>, Vec::new(), tell);
-        let mut done = self
-            .run_real(
-                &run.version,
-                function,
-                args,
-                how,
-                run.path.clone(),
-                trial.as_ref(),
-                None,
-                Arc::clone(&held),
-            )
-            .await;
+        let call = Call::new(&run.version, function, args, self.now(), Some(writes));
+        let world = Real::new(self, &call, &run.path, run.trial)
+            .await
+            .map(|world| Real { tell, ..world });
+        let data = run.path.clone();
+        let mut done = self.run(call, data, world, Arc::clone(&held)).await;
         seen.trace.append(&mut done.trace);
         seen.withheld.append(&mut done.withheld);
         Ok(Some(done))
@@ -581,7 +556,8 @@ impl Extensions {
             }
             // Before the card, what a trial holds of the owner reaches no model he has not
             // approved: the Coordinator's already reads every trial.
-            if self.trial_now(run).is_some_and(|trial| trial.his)
+            if run.trial
+                && drafts::trial_on(&self.dirs, &run.version.id, &run.path).his
                 && persona != "coordinator"
                 && !self.running(&run.version.id).is_ok_and(|had| {
                     had.manifest

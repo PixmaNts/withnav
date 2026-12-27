@@ -43,7 +43,8 @@ function LeftOut({ entries, when }: { entries: NotIncluded[]; when: "next" | "ma
   )
 }
 
-const FAILED: Record<string, string> = {
+/** Why a nightly backup failed, by the reason the host gives. */
+export const BACKUP_FAILED: Record<string, string> = {
   insufficient_space: "espace disque insuffisant",
   backup_location: "le dossier des sauvegardes est un lien, ou se trouve dans un dossier sauvegardé",
   interrupted: "Bosco s’est arrêté pendant l’écriture",
@@ -107,7 +108,7 @@ function AutomaticSection({ state, onSignedOut, onDirty, onSaved }: {
         <li>{state.next ? `Prochaine : ${momentFr(state.next)}.` : "Désactivées : aucune n’est prévue."}</li>
         {state.running && <li>Une sauvegarde automatique est en cours d’écriture.</li>}
         {state.last_failure && (
-          <li className="text-warn">Dernier échec : {momentFr(state.last_failure.at)}, {FAILED[state.last_failure.reason] ?? `erreur pendant la copie (${state.last_failure.message})`}.</li>
+          <li className="text-warn">Dernier échec : {momentFr(state.last_failure.at)}, {BACKUP_FAILED[state.last_failure.reason] ?? `erreur pendant la copie (${state.last_failure.message})`}.</li>
         )}
       </ul>
       <label className="flex items-center gap-2 text-sm pointer-coarse:min-h-11">

@@ -17,6 +17,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use assistant_api::admin::{AdminAutomaticBackups, AdminBackupFailure};
+use assistant_api::web::BackupOutage;
 use assistant_core::time::schedule::Daily;
 use assistant_core::time::zone::{Zone, to_local};
 use assistant_engine::Engine;
@@ -398,6 +399,16 @@ impl AutoBackups {
             tokio::time::sleep(LOOK).await;
             self.clone().look().await;
         }
+    }
+
+    /// The last attempt, when it failed and backups are on.
+    pub(crate) fn failing(&self) -> Option<BackupOutage> {
+        let stored = self.stored();
+        let failure = stored.last_failure.filter(|_| stored.failures > 0)?;
+        Some(BackupOutage {
+            at: instant::from_ms(failure.at).and_then(text)?,
+            reason: failure.reason,
+        })
     }
 
     /// What the page shows.

@@ -71,10 +71,10 @@ function Notice({ children }: { children: ReactNode }) {
 }
 
 /** The owner's applications in a column on the left, or as a second bar at the top. `at` is the page open. */
-export function AppsBar({ bar, place, folded, at }: { bar: Bar; place: "left" | "top"; folded: boolean; at: string }) {
+export function PagesBar({ bar, place, folded, at }: { bar: Bar; place: "left" | "top"; folded: boolean; at: string }) {
   const ids = bar.pages.map((p) => p.id)
   if (place === "top") return (
-    <nav aria-label="Vos applications" data-section="apps-top" className="wn-apps items-center gap-1 border-b bg-background px-3">
+    <nav aria-label="Vos applications" data-section="bar-top" className="wn-bar items-center gap-1 border-b bg-background px-3">
       <ul className="m-0 flex min-w-0 flex-1 list-none items-center gap-1 overflow-x-auto p-1 [scrollbar-width:thin]">
         {bar.entries.map((e) => (e.folder
           ? <li key={e.folder.folder} data-app={e.folder.folder} {...dragProps(e.folder.folder, ids)} className="shrink-0"><FolderPanel folder={e.folder} pages={e.pages} bar={bar} at={at} side="bottom" /></li>
@@ -85,11 +85,11 @@ export function AppsBar({ bar, place, folded, at }: { bar: Bar; place: "left" | 
     </nav>
   )
   return (
-    <nav aria-label="Vos applications" data-section="apps-column" data-folded={folded ? "on" : "off"} className={cn("wn-apps flex-col gap-1 border-r bg-sidebar/60", folded ? "px-1.5 py-2" : "p-2")}>
+    <nav aria-label="Vos applications" data-section="bar-column" data-folded={folded ? "on" : "off"} className={cn("wn-bar flex-col gap-1 border-r bg-sidebar/60", folded ? "px-1.5 py-2" : "p-2")}>
       <div className={cn("flex items-center gap-1", folded ? "justify-center" : "pl-1.5")}>
         {!folded && <span className="min-w-0 flex-1 truncate text-meta font-medium text-muted-foreground">Applications</span>}
-        <Button variant="ghost" size="icon-sm" aria-label={folded ? "Déplier la colonne" : "Replier la colonne"} title={folded ? "Déplier la colonne" : "Replier la colonne"} aria-expanded={!folded} data-action="apps-fold"
-          onClick={() => setLayout({ appsFolded: folded ? undefined : true })}>
+        <Button variant="ghost" size="icon-sm" aria-label={folded ? "Déplier la colonne" : "Replier la colonne"} title={folded ? "Déplier la colonne" : "Replier la colonne"} aria-expanded={!folded} data-action="bar-fold"
+          onClick={() => setLayout({ barFolded: folded ? undefined : true })}>
           <SidebarSimpleIcon aria-hidden />
         </Button>
       </div>

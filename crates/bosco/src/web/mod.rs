@@ -27,9 +27,9 @@
 mod acp;
 mod admin;
 pub(crate) use admin::secret_users;
-mod apps;
 mod auto_tasks;
 mod backups;
+mod bar;
 mod browser;
 mod cancel;
 mod conversation_attachments;
@@ -217,9 +217,9 @@ const PROPOSAL_ANSWER: &str = "/api/v1/proposals/{id}/answer";
 const PROPOSAL_SECRET: &str = "/api/v1/proposals/{id}/secret";
 const PROPOSAL_PREVIEW: &str = "/api/v1/proposals/{id}/preview";
 const PROPOSAL_TEST_CASES: &str = "/api/v1/proposals/{id}/test-cases";
-const APPS: &str = "/api/v1/apps";
-const APPS_BADGES: &str = "/api/v1/apps/badges";
-const APPS_SEEN: &str = "/api/v1/apps/seen";
+const BAR: &str = "/api/v1/bar";
+const BAR_BADGES: &str = "/api/v1/bar/badges";
+const BAR_SEEN: &str = "/api/v1/bar/seen";
 const EXTENSIONS: &str = "/api/v1/extensions";
 const EXTENSION: &str = "/api/v1/extensions/{id}";
 const EXTENSION_VIEW: &str = "/api/v1/extensions/{id}/view";
@@ -379,10 +379,10 @@ pub const ROUTES: &[Route] = &[
     route("GET", "/api/v1/sources/webhook", Class::Read),
     route("POST", "/api/v1/sources/webhook", Class::Owner),
     route("POST", "/api/v1/sources/webhook/stop", Class::Owner),
-    route("GET", APPS, Class::Owner),
-    route("PUT", APPS, Class::Owner),
-    route("GET", APPS_BADGES, Class::Owner),
-    route("POST", APPS_SEEN, Class::Owner),
+    route("GET", BAR, Class::Owner),
+    route("PUT", BAR, Class::Owner),
+    route("GET", BAR_BADGES, Class::Owner),
+    route("POST", BAR_SEEN, Class::Owner),
     route("GET", EXTENSIONS, Class::Owner),
     route("GET", EXTENSION, Class::Owner),
     route("POST", EXTENSION_VIEW, Class::Owner),
@@ -884,10 +884,10 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("GET", "/api/v1/sources/webhook") => get(events::status),
         ("POST", "/api/v1/sources/webhook") => post(webhook::create),
         ("POST", "/api/v1/sources/webhook/stop") => post(events::stop),
-        ("GET", APPS) => get(apps::get),
-        ("PUT", APPS) => put(apps::put),
-        ("GET", APPS_BADGES) => get(apps::badges),
-        ("POST", APPS_SEEN) => post(apps::seen),
+        ("GET", BAR) => get(bar::get),
+        ("PUT", BAR) => put(bar::put),
+        ("GET", BAR_BADGES) => get(bar::badges),
+        ("POST", BAR_SEEN) => post(bar::seen),
         ("GET", EXTENSIONS) => get(extensions::list),
         ("GET", EXTENSION) => get(extensions::detail),
         ("POST", EXTENSION_VIEW) => post(extensions::view),

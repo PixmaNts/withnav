@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use axum::Router;
 use axum::http::StatusCode;
 use axum::routing::get;
-use bosco_api::apps::AppsSeen;
+use bosco_api::bar::BarSeen;
 
 use super::*;
 use crate::source_fetch::serve_loopback;
@@ -123,17 +123,17 @@ async fn a_removed_extension_leaves_nothing_seen() {
         home.approve(garden()).await;
         let data = &home.dirs.data_dir;
         for page in ["garden/page", "other/page"] {
-            let opened = AppsSeen {
+            let opened = BarSeen {
                 page: page.to_owned(),
                 keys: vec!["a".to_owned()],
                 version: 1,
             };
-            crate::apps::mark_seen(data, &opened, Default::default).unwrap();
+            crate::bar::mark_seen(data, &opened, Default::default).unwrap();
         }
         let id = home.extensions.propose_removal("garden").await.unwrap();
         let proposal = home.proposal(&id).await;
         home.answer(&proposal, option).await.unwrap();
-        let seen: Vec<_> = crate::apps::seen(data).into_keys().collect();
+        let seen: Vec<_> = crate::bar::seen(data).into_keys().collect();
         assert_eq!(seen, ["other/page"], "{option}");
     }
 }
@@ -145,13 +145,13 @@ async fn a_removed_extension_leaves_nothing_seen() {
 async fn keys_seen_before_a_removal_never_come_back() {
     let home = Home::new();
     home.approve(garden()).await;
-    let shown = |version: u64| AppsSeen {
+    let shown = |version: u64| BarSeen {
         page: "garden/page".to_owned(),
         keys: vec!["a".to_owned()],
         version,
     };
     let late = shown(home.page().await.version);
-    let seen = || crate::apps::seen(&home.dirs.data_dir).len();
+    let seen = || crate::bar::seen(&home.dirs.data_dir).len();
     assert!(home.extensions.seen(&late, Default::default).await.unwrap());
     assert_eq!(seen(), 1);
     let id = home.extensions.propose_removal("garden").await.unwrap();

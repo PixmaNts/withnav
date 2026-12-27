@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 /**
  * The owner's bar of pages, through the whole page against a fake host that keeps the bar as the real one does: a
- * revision that moves at each write, and `409 apps_changed` for a write made on an older one.
+ * revision that moves at each write, and `409 bar_changed` for a write made on an older one.
  */
 type Item = { page: string } | { folder: string; name: string; pages: string[] }
 type Kept = { revision: string; items: Item[]; looks: Record<string, { icon?: string; color?: string }>; damaged?: boolean }
@@ -38,12 +38,12 @@ function host() {
     if (p === "/api/v1/extensions") return json(200, { items: extensions })
     const shown = p.match(/^\/api\/v1\/extensions\/([^/]+)\/view$/)
     if (shown) return json(200, await (views[shown[1]] ?? { version: 1, display: { title: shown[1], summary: "s", blocks: [] } }))
-    if (p === "/api/v1/apps/badges") return json(200, { badges })
-    if (p === "/api/v1/apps/seen") return json(204, null)
-    if (p === "/api/v1/apps") {
+    if (p === "/api/v1/bar/badges") return json(200, { badges })
+    if (p === "/api/v1/bar/seen") return json(204, null)
+    if (p === "/api/v1/bar") {
       if (c.method === "GET") return json(200, kept)
       const write = c.body as Kept
-      if (write.revision !== kept.revision) return json(409, { code: "apps_changed" })
+      if (write.revision !== kept.revision) return json(409, { code: "bar_changed" })
       kept = { revision: `${kept.revision}+`, items: write.items, looks: write.looks }
       return json(200, kept)
     }
@@ -80,7 +80,7 @@ async function open(hash: string) {
 const press = async (el: Element) => { await act(async () => { fireEvent.click(el) }); await settle() }
 const go = async (hash: string) => { await act(async () => { location.hash = hash; window.dispatchEvent(new HashChangeEvent("hashchange")) }); await settle() }
 const part = (name: string) => document.querySelector<HTMLElement>(`[data-section="${name}"]`)
-const column = () => part("apps-column")!
+const column = () => part("bar-column")!
 const main = () => screen.getByRole("navigation", { name: "Écrans" })
 const hidden = true
 const organiser = async () => {
@@ -117,18 +117,18 @@ describe("a bar of their own", () => {
     expect(column().getAttribute("data-folded")).toBe("on")
     expect(within(column()).getByRole("link", { name: "Budget" })).toBeTruthy()
     await press(within(main()).getByRole("button", { name: /^Thème/ }))
-    const top = [...document.querySelectorAll<HTMLElement>('[data-section="layout-apps"] [role="radio"]')].find((x) => x.tagName !== "INPUT" && x.textContent === "En haut")!
+    const top = [...document.querySelectorAll<HTMLElement>('[data-section="layout-bar"] [role="radio"]')].find((x) => x.tagName !== "INPUT" && x.textContent === "En haut")!
     await press(top)
-    expect(part("apps-column")).toBeNull()
-    expect(names(part("apps-top")!)).toEqual(["budget/page", "garden/page", "news/page"])
-    expect(JSON.parse(localStorage.getItem("bosco.layout")!)).toMatchObject({ apps: "top", appsFolded: true })
+    expect(part("bar-column")).toBeNull()
+    expect(names(part("bar-top")!)).toEqual(["budget/page", "garden/page", "news/page"])
+    expect(JSON.parse(localStorage.getItem("bosco.layout")!)).toMatchObject({ bar: "top", barFolded: true })
   })
 
   it("is not there without a page, and the main nav keeps its six screens", async () => {
     extensions = []
     await open("taches")
-    expect(part("apps-column")).toBeNull()
-    expect(part("apps-top")).toBeNull()
+    expect(part("bar-column")).toBeNull()
+    expect(part("bar-top")).toBeNull()
     expect(within(main()).getAllByRole("link")).toHaveLength(6)
     expect(screen.queryByRole("link", { name: "Apps", hidden })).toBeNull()
   })
@@ -140,16 +140,16 @@ describe("on a phone", () => {
     kept.items = [{ folder: "f1", name: "Maison", pages: ["garden/page", "budget/page"] }]
     await open("taches")
     const tabs = within(screen.getByRole("navigation", { name: "Onglets", hidden })).getAllByRole("link", { hidden })
-    expect(tabs.map((a) => a.getAttribute("href")!.split("/")[0])).toEqual(["#aujourdhui", "#taches", "#workflows", "#conversation", "#personas", "#apps"])
+    expect(tabs.map((a) => a.getAttribute("href")!.split("/")[0])).toEqual(["#aujourdhui", "#taches", "#workflows", "#conversation", "#personas", "#bar"])
     expect(within(screen.getByRole("banner", { name: "En-tête de l’écran étroit", hidden })).getByRole("link", { name: "Administration", hidden })).toBeTruthy()
-    await open("apps")
-    cleanup(); await open("apps")
-    const grid = part("apps-grid")!
+    await open("bar")
+    cleanup(); await open("bar")
+    const grid = part("bar-grid")!
     expect(names(grid)).toEqual(["f1", "news/page"])
-    expect(within(grid).getByRole("link", { name: /Maison/ }).getAttribute("href")).toBe("#apps/f1")
+    expect(within(grid).getByRole("link", { name: /Maison/ }).getAttribute("href")).toBe("#bar/f1")
     cleanup()
-    await open("apps/f1")
-    expect(names(part("apps-grid")!)).toEqual(["garden/page", "budget/page"])
+    await open("bar/f1")
+    expect(names(part("bar-grid")!)).toEqual(["garden/page", "budget/page"])
     expect(screen.getByRole("heading", { level: 1, name: "Maison" })).toBeTruthy()
   })
 })
@@ -279,12 +279,12 @@ describe("badges", () => {
     badges = { "budget/page": 2 }
     views.budget = { version: 1, display: { title: "Budget", summary: "s", blocks: [] }, new: ["a", "b"] }
     await open("page/budget/page")
-    expect(calls.filter((c) => c.path === "/api/v1/apps/seen").map((c) => c.body)).toEqual([{ page: "budget/page", keys: ["a", "b"], version: 1 }])
+    expect(calls.filter((c) => c.path === "/api/v1/bar/seen").map((c) => c.body)).toEqual([{ page: "budget/page", keys: ["a", "b"], version: 1 }])
     expect(column().querySelector("[data-badge]")).toBeNull()
     calls = []
     cleanup()
     await open("page/garden/page")
-    expect(calls.some((c) => c.path === "/api/v1/apps/seen")).toBe(false)
+    expect(calls.some((c) => c.path === "/api/v1/bar/seen")).toBe(false)
   })
 })
 
@@ -293,7 +293,7 @@ describe("what was seen", () => {
     views.budget = { version: 1, new: ["a"], error: "a silent site" }
     await open("page/budget/page")
     expect(await screen.findByText("Lecture impossible")).toBeTruthy()
-    expect(calls.some((c) => c.path === "/api/v1/apps/seen")).toBe(false)
+    expect(calls.some((c) => c.path === "/api/v1/bar/seen")).toBe(false)
   })
 
   it("is nothing of a page left before it answered", async () => {
@@ -303,7 +303,7 @@ describe("what was seen", () => {
     await go("taches")
     await act(async () => { answer({ version: 1, display: { title: "Budget", summary: "s", blocks: [] }, new: ["a"] }) })
     await settle()
-    expect(calls.some((c) => c.path === "/api/v1/apps/seen")).toBe(false)
+    expect(calls.some((c) => c.path === "/api/v1/bar/seen")).toBe(false)
   })
 })
 

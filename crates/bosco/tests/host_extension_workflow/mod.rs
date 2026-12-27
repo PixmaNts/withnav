@@ -644,14 +644,14 @@ async fn a_write_by_a_workflow_sends_nothing_by_itself() {
     let mut s = Shelf { home, talk };
     s.install("veille", "'un-secret'").await;
     s.talk.bosco.page().await;
-    s.talk.bosco.get("/api/v1/apps/badges").await;
+    s.talk.bosco.get("/api/v1/bar/badges").await;
     let list = s.talk.bosco.get("/api/v1/extensions").await;
     assert_eq!(list["items"][0]["views"][0]["held"], true, "{list}");
     let had = support::calls(&mcp).await.len();
     assert_eq!(s.run("veille", "n1").await["state"], "succeeded");
-    s.talk.bosco.get("/api/v1/apps/badges").await;
+    s.talk.bosco.get("/api/v1/bar/badges").await;
     tokio::time::sleep(Duration::from_millis(500)).await;
-    s.talk.bosco.get("/api/v1/apps/badges").await;
+    s.talk.bosco.get("/api/v1/bar/badges").await;
     assert_eq!(support::calls(&mcp).await.len(), had);
 }
 

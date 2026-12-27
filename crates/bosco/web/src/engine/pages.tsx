@@ -8,7 +8,7 @@ import { KeptPage } from "./kept-views"
 
 /**
  * The owner's own pages, the ones he added to Bosco's screens. Whatever adds one joins this list and nothing else: the
- * bar of applications (`../apps`) only reads it, without knowing what a page holds. `proposed` is how its program would
+ * bar of applications (`../bar`) only reads it, without knowing what a page holds. `proposed` is how its program would
  * have it look.
  */
 export type OwnPage = { id: string; label: string; href: string; icon: Icon; proposed?: { icon?: string; color?: string } }

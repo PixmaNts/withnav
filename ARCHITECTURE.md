@@ -1110,10 +1110,10 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
 
 - A page of the owner's own beside Bosco's screens (an extension's, or another kind later) is an entry
   of `useOwnPages` (`crates/bosco/web/src/engine/pages.tsx`), the one list the bar of applications
-  reads. That bar (`web/src/apps/`: `model.ts` arranges, `client.ts` talks to the host) is kept by the host
-  in `data/apps.json` and `data/apps-seen.json` (`crates/bosco/src/apps.rs`); what a view shows
+  reads. That bar (`web/src/bar/`: `model.ts` arranges, `client.ts` talks to the host) is kept by the host
+  in `data/bar.json` and `data/bar-seen.json` (`crates/bosco/src/bar.rs`); what a view shows
   and its badges are `extensions/shown.rs`, which alone says when a view is read again. The icons and colours are closed sets (`bosco-core` `extension/look.rs`,
-  drawn by `web/src/apps/looks.tsx`).
+  drawn by `web/src/bar/looks.tsx`).
 
 - What the engine erases: `store/retention.rs`, the detail of finished runs only. A table that
   holds a run's content must be added to it, and to the rows its ADR says are kept

@@ -6,7 +6,7 @@ import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } f
 import { Input } from "@/components/ui/input"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import type { OwnPage } from "../engine/pages"
-import { changeApps, type Apps } from "./client"
+import { changeBar, type KeptBar } from "./client"
 import { dragProps } from "./drag"
 import { Chip, COLORS, ICONS, type Look } from "./looks"
 import { createFolder, emptyFolder, folderOf, removeFolder, renameFolder, put, settle, step, type Folder } from "./model"
@@ -23,7 +23,7 @@ export function Organise({ bar, compact, className }: { bar: Bar; compact?: bool
   const [open, setOpen] = useState(false)
   return (
     <>
-      <Button variant="ghost" size={compact ? "icon-sm" : "sm"} aria-label="Organiser" title="Organiser les applications" data-action="apps-organise" className={className} disabled={!bar.apps} onClick={() => setOpen(true)}>
+      <Button variant="ghost" size={compact ? "icon-sm" : "sm"} aria-label="Organiser" title="Organiser les applications" data-action="bar-organise" className={className} disabled={!bar.kept} onClick={() => setOpen(true)}>
         <SlidersHorizontalIcon aria-hidden />{!compact && "Organiser"}
       </Button>
       {open && (
@@ -45,14 +45,14 @@ function Lines({ bar }: { bar: Bar }) {
   const ids = bar.pages.map((p) => p.id)
   const there = new Set(ids)
   const folders = bar.entries.flatMap((e) => (e.folder ? [e.folder] : []))
-  const change = (what: (a: Apps) => Apps) => void changeApps((a) => what(settle(a, ids)))
+  const change = (what: (a: KeptBar) => KeptBar) => void changeBar((a) => what(settle(a, ids)))
   const move = (key: string, by: -1 | 1) => change((a) => step(a, key, by, (p) => there.has(p)))
   const [name, setName] = useState("")
   const nameId = useId()
   const page = (p: OwnPage, nested: boolean) => (
-    <Row key={p.id} id={p.id} name={p.label} nested={nested} look={bar.lookOf(p.id)} fallback={p.icon} chosen={bar.apps?.looks[p.id]} drag={dragProps(p.id, ids)} move={(by) => move(p.id, by)} change={change}>
+    <Row key={p.id} id={p.id} name={p.label} nested={nested} look={bar.lookOf(p.id)} fallback={p.icon} chosen={bar.kept?.looks[p.id]} drag={dragProps(p.id, ids)} move={(by) => move(p.id, by)} change={change}>
       {folders.length > 0 && (
-        <NativeSelect size="sm" aria-label={`Dossier de ${p.label}`} value={folderOf(bar.apps?.items ?? [], p.id)?.folder ?? ""} className="max-w-36 pointer-coarse:[&_select]:h-11"
+        <NativeSelect size="sm" aria-label={`Dossier de ${p.label}`} value={folderOf(bar.kept?.items ?? [], p.id)?.folder ?? ""} className="max-w-36 pointer-coarse:[&_select]:h-11"
           onChange={(e) => { const to = e.currentTarget.value || null; change((a) => put(a, p.id, to)) }}>
           <NativeSelectOption value="">Aucun dossier</NativeSelectOption>
           {folders.map((f) => <NativeSelectOption key={f.folder} value={f.folder}>{f.name}</NativeSelectOption>)}
@@ -83,7 +83,7 @@ function Lines({ bar }: { bar: Bar }) {
   )
 }
 
-type Change = (what: (a: Apps) => Apps) => void
+type Change = (what: (a: KeptBar) => KeptBar) => void
 
 function Act({ label, icon, disabled, onClick }: { label: string; icon: ReactNode; disabled?: boolean; onClick: () => void }) {
   return <Button variant="ghost" size="icon-sm" aria-label={label} title={label} disabled={disabled} className="pointer-coarse:size-11" onClick={onClick}>{icon}</Button>
@@ -159,7 +159,7 @@ function FolderLines({ folder, bar, change, move, drag, children }: { folder: Fo
   )
   return (
     <>
-      <Row id={id} name={folder.name} look={bar.lookOf(id)} fallback={FolderIcon} chosen={bar.apps?.looks[id]} drag={drag} move={(by) => move(id, by)} change={change} label={label || undefined}>
+      <Row id={id} name={folder.name} look={bar.lookOf(id)} fallback={FolderIcon} chosen={bar.kept?.looks[id]} drag={drag} move={(by) => move(id, by)} change={change} label={label || undefined}>
         <Act label={`Renommer ${folder.name}`} icon={<PencilSimpleIcon aria-hidden />} onClick={() => setRenaming(folder.name)} />
         <Act label={`Vider ${folder.name}`} icon={<FolderDashedIcon aria-hidden />} disabled={!folder.pages.length} onClick={() => change((a) => emptyFolder(a, id))} />
         <Act label={`Supprimer ${folder.name}`} icon={<TrashIcon aria-hidden />} onClick={() => change((a) => { const looks = { ...a.looks }; delete looks[id]; return { ...removeFolder(a, id), looks } })} />

@@ -1,5 +1,5 @@
-//! The owner's bar of pages, in `data/apps.json`, and the keys he has seen of each, in
-//! `data/apps-seen.json`. Both are plain files of the data folder, so a backup holds them.
+//! The owner's bar of pages, in `data/bar.json`, and the keys he has seen of each, in
+//! `data/bar-seen.json`. Both are plain files of the data folder, so a backup holds them.
 //!
 //! The two are apart so that opening a page never makes another device's arrangement stale. A
 //! file that cannot be read, or is larger than anything Bosco writes, gives the default bar and
@@ -10,15 +10,15 @@ use std::io::Read;
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
-use bosco_api::apps::{Apps, AppsItem, AppsLook, AppsSeen, AppsWrite};
+use bosco_api::bar::{Bar, BarItem, BarLook, BarSeen, BarWrite};
 use bosco_core::extension::look;
 use serde::{Deserialize, Serialize};
 
 use crate::private_file::write_private;
 use crate::settings::revision_of;
 
-const LAYOUT_FILE: &str = "apps.json";
-const SEEN_FILE: &str = "apps-seen.json";
+const LAYOUT_FILE: &str = "bar.json";
+const SEEN_FILE: &str = "bar-seen.json";
 /// The most keys a page names, and the most characters of one.
 const KEYS: usize = 200;
 const KEY_CHARS: usize = 80;
@@ -37,13 +37,13 @@ static ONE: Mutex<()> = Mutex::new(());
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Layout {
-    items: Vec<AppsItem>,
-    looks: BTreeMap<String, AppsLook>,
+    items: Vec<BarItem>,
+    looks: BTreeMap<String, BarLook>,
 }
 
 #[derive(Debug)]
 pub(crate) enum Written {
-    Applied(Apps),
+    Applied(Bar),
     /// Another device changed it since this one read it.
     Stale,
     Refused(&'static str),
@@ -111,8 +111,8 @@ fn refusal(layout: &Layout) -> Option<&'static str> {
     let (mut pages, mut folders) = (Vec::new(), Vec::new());
     for item in &layout.items {
         match item {
-            AppsItem::Page { page } => pages.push(page),
-            AppsItem::Folder {
+            BarItem::Page { page } => pages.push(page),
+            BarItem::Folder {
                 folder,
                 name,
                 pages: held,
@@ -167,12 +167,12 @@ fn revision(kept: &Kept) -> String {
     }
 }
 
-pub(crate) fn read(data: &Path) -> Result<Apps, String> {
+pub(crate) fn read(data: &Path) -> Result<Bar, String> {
     let kept = kept(&data.join(LAYOUT_FILE), LAYOUT_BYTES)?;
     let layout = layout_of(&kept);
     let damaged = layout.is_none();
     let layout = layout.unwrap_or_default();
-    Ok(Apps {
+    Ok(Bar {
         revision: revision(&kept),
         items: layout.items,
         looks: layout.looks,
@@ -182,7 +182,7 @@ pub(crate) fn read(data: &Path) -> Result<Apps, String> {
 
 /// Replaces the bar at the revision it was read. A damaged file is kept aside before it is
 /// replaced: it may hold folders he wants back.
-pub(crate) fn write(data: &Path, write: AppsWrite) -> Result<Written, String> {
+pub(crate) fn write(data: &Path, write: BarWrite) -> Result<Written, String> {
     let layout = Layout {
         items: write.items,
         looks: write.looks,
@@ -238,7 +238,7 @@ fn encoded(seen: &Seen) -> Result<Vec<u8>, String> {
 /// the pages that exist, asked only when something must be forgotten; `None` when unknown.
 pub(crate) fn mark_seen(
     data: &Path,
-    opened: &AppsSeen,
+    opened: &BarSeen,
     there: impl FnOnce() -> Option<BTreeSet<String>>,
 ) -> Result<bool, String> {
     if opened.page.is_empty() || opened.page.chars().count() > PAGE_CHARS {

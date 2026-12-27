@@ -1,8 +1,8 @@
 import type { DragEvent } from "react"
-import { changeApps } from "./client"
+import { changeBar } from "./client"
 import { drop, settle } from "./model"
 
-const TYPE = "text/x-bosco-app"
+const TYPE = "text/x-bosco-bar"
 
 /** What makes a line of the bar movable by drag, and a place to drop another on. `pages` are those there are. */
 export function dragProps(key: string, pages: string[]) {
@@ -15,7 +15,7 @@ export function dragProps(key: string, pages: string[]) {
       if (!from) return
       e.preventDefault()
       e.stopPropagation()
-      void changeApps((a) => drop(settle(a, pages), from, key))
+      void changeBar((a) => drop(settle(a, pages), from, key))
     },
   }
 }

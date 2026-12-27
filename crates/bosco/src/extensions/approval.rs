@@ -123,7 +123,7 @@ impl Extensions {
     /// Takes the data of a removed app out of the way, erased or set aside as he chose. Done
     /// again at the start for one a stop left in place.
     pub(super) fn put_away(&self, id: &str, erased: bool) -> Result<(), String> {
-        crate::apps::forget(&self.dirs.data_dir, id)?;
+        crate::bar::forget(&self.dirs.data_dir, id)?;
         let dir = self.dir(id);
         if dir.exists() {
             let gone = if erased {

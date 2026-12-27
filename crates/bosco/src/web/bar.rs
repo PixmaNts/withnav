@@ -1,4 +1,4 @@
-//! `/api/v1/apps`: the owner's bar of pages, the same for all his devices, and its badges.
+//! `/api/v1/bar`: the owner's bar of pages, the same for all his devices, and its badges.
 
 use std::collections::BTreeSet;
 
@@ -8,12 +8,12 @@ use axum::extract::State;
 use axum::extract::rejection::BytesRejection;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use bosco_api::apps::{AppsBadges, AppsSeen, AppsWrite};
+use bosco_api::bar::{BarBadges, BarSeen, BarWrite};
 
 use super::problem::Refusal;
 use super::request::object;
 use super::{HostState, problem};
-use crate::apps::Written;
+use crate::bar::Written;
 
 /// Five hundred pages and their looks fit; anything larger is not this body.
 const MOST_BYTES: usize = 256 * 1024;
@@ -27,13 +27,13 @@ pub(super) async fn get(State(state): State<HostState>) -> Response {
     let Some(data) = state.data_dir.as_deref() else {
         return problem::internal();
     };
-    match crate::apps::read(data) {
-        Ok(apps) => Json(apps).into_response(),
+    match crate::bar::read(data) {
+        Ok(bar) => Json(bar).into_response(),
         Err(error) => failed(error),
     }
 }
 
-/// `400 invalid` for what cannot be a bar, `409 apps_changed` when another device wrote first.
+/// `400 invalid` for what cannot be a bar, `409 bar_changed` when another device wrote first.
 pub(super) async fn put(
     State(state): State<HostState>,
     body: Result<Bytes, BytesRejection>,
@@ -41,12 +41,12 @@ pub(super) async fn put(
     let Some(data) = state.data_dir.as_deref() else {
         return Err(problem::internal().into());
     };
-    let write: AppsWrite = object(body, MOST_BYTES)?;
-    Ok(match crate::apps::write(data, write) {
-        Ok(Written::Applied(apps)) => Json(apps).into_response(),
+    let write: BarWrite = object(body, MOST_BYTES)?;
+    Ok(match crate::bar::write(data, write) {
+        Ok(Written::Applied(bar)) => Json(bar).into_response(),
         Ok(Written::Stale) => problem::issue(
             StatusCode::CONFLICT,
-            "apps_changed",
+            "bar_changed",
             "the bar changed since it was read; read it again before writing",
         ),
         Ok(Written::Refused(why)) => problem::issue(StatusCode::BAD_REQUEST, "invalid", why),
@@ -65,7 +65,7 @@ pub(super) async fn badges(State(state): State<HostState>) -> Response {
     };
     match news {
         Ok(news) => {
-            let seen = crate::apps::seen(data);
+            let seen = crate::bar::seen(data);
             let badges = news
                 .into_iter()
                 .map(|(page, keys)| {
@@ -75,7 +75,7 @@ pub(super) async fn badges(State(state): State<HostState>) -> Response {
                     (page, count)
                 })
                 .collect();
-            Json(AppsBadges { badges }).into_response()
+            Json(BarBadges { badges }).into_response()
         }
         Err(error) => failed(error),
     }
@@ -88,7 +88,7 @@ pub(super) async fn seen(
     let Some(data) = state.data_dir.as_deref() else {
         return Err(problem::internal().into());
     };
-    let opened: AppsSeen = object(body, MOST_BYTES)?;
+    let opened: BarSeen = object(body, MOST_BYTES)?;
     let there = || {
         let mut pages: BTreeSet<String> = state
             .engine
@@ -107,7 +107,7 @@ pub(super) async fn seen(
     };
     let kept = match &state.conversations {
         Some(conversations) => conversations.extensions().seen(&opened, there).await,
-        None => crate::apps::mark_seen(data, &opened, there),
+        None => crate::bar::mark_seen(data, &opened, there),
     };
     Ok(match kept {
         Ok(true) => StatusCode::NO_CONTENT.into_response(),

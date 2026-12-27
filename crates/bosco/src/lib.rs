@@ -7,7 +7,7 @@
 //!   `engine.db`, with browser [`pairing`] and bearer [`auth`].
 //! - [`public_access`]: the address browsers open, the proxies in front of the host and the client
 //!   they name.
-//! - `apps`: the owner's bar of pages, kept for all his devices.
+//! - `bar`: the owner's bar of pages, kept for all his devices.
 //! - [`backup`]: a consistent, private copy of a home, with its manifest.
 //! - [`restore`]: restore a backup into a fresh home after verifying every file.
 //! - [`service`]: write the systemd user unit and private env template.
@@ -27,11 +27,11 @@ pub mod admin;
 mod administration;
 mod agent_asks;
 mod agent_work;
-pub(crate) mod apps;
 pub mod assets;
 pub mod auth;
 pub mod auto_backup;
 pub mod backup;
+pub(crate) mod bar;
 pub(crate) mod connections;
 pub mod credentials;
 pub(crate) mod decision_models;

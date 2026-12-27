@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 /// `#page/`; one that is not there now keeps its line, and finds it again when it comes back.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged, deny_unknown_fields)]
-pub enum AppsItem {
+pub enum BarItem {
     Folder {
         folder: String,
         name: String,
@@ -23,7 +23,7 @@ pub enum AppsItem {
 /// The icon and the colour the owner chose for a page or a folder, from Bosco's own sets.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct AppsLook {
+pub struct BarLook {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -31,11 +31,11 @@ pub struct AppsLook {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct Apps {
+pub struct Bar {
     /// Of what is kept now: a change names the one it was made on.
     pub revision: String,
-    pub items: Vec<AppsItem>,
-    pub looks: BTreeMap<String, AppsLook>,
+    pub items: Vec<BarItem>,
+    pub looks: BTreeMap<String, BarLook>,
     /// What was kept cannot be read: this is the default bar.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub damaged: bool,
@@ -43,16 +43,16 @@ pub struct Apps {
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct AppsWrite {
+pub struct BarWrite {
     pub revision: String,
-    pub items: Vec<AppsItem>,
-    pub looks: BTreeMap<String, AppsLook>,
+    pub items: Vec<BarItem>,
+    pub looks: BTreeMap<String, BarLook>,
 }
 
 /// The keys a page showed when the owner last opened it.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct AppsSeen {
+pub struct BarSeen {
     pub page: String,
     pub keys: Vec<String>,
     /// The version of the app that showed them, as its view said.
@@ -61,6 +61,6 @@ pub struct AppsSeen {
 
 /// For each page whose view names what is new, how many of those keys he has not seen.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct AppsBadges {
+pub struct BarBadges {
     pub badges: BTreeMap<String, usize>,
 }

@@ -16,7 +16,7 @@ export type NavPos = (typeof NAV_POSITIONS)[number]["id"]
 export type Layout = {
   nav: NavPos; dock: boolean; dockW?: number; hideDockList?: boolean; hideFullList?: boolean
   /** The bar of the owner's applications: a column on the left when absent, else a second bar at the top. */
-  apps?: "top"; appsFolded?: boolean
+  bar?: "top"; barFolded?: boolean
 }
 
 export const LAYOUT_KEY = "bosco.layout"
@@ -43,7 +43,7 @@ export function readLayout(): Layout {
     return {
       nav: isNav(o.nav) ? o.nav : d.nav, dock: typeof o.dock === "boolean" ? o.dock : d.dock,
       ...(isWidth(o.dockW) && { dockW: o.dockW }), ...(o.hideDockList === true && { hideDockList: true }), ...(o.hideFullList === true && { hideFullList: true }),
-      ...(o.apps === "top" && { apps: "top" as const }), ...(o.appsFolded === true && { appsFolded: true }),
+      ...(o.bar === "top" && { bar: "top" as const }), ...(o.barFolded === true && { barFolded: true }),
     }
   } catch { return d }
 }

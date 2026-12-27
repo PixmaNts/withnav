@@ -142,10 +142,10 @@ pub(super) fn news(value: &Value) -> Result<Option<Vec<String>>, String> {
     };
     let keys: Option<Vec<&str>> = new.as_array().and_then(|keys| {
         keys.iter()
-            .map(|key| key.as_str().filter(|key| crate::apps::is_key(key)))
+            .map(|key| key.as_str().filter(|key| crate::bar::is_key(key)))
             .collect()
     });
-    keys.map(|keys| Some(crate::apps::keys(keys)))
+    keys.map(|keys| Some(crate::bar::keys(keys)))
         .ok_or_else(|| "new: a list of keys, each a text of 1 to 80 characters".to_owned())
 }
 

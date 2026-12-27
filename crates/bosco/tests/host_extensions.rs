@@ -1288,11 +1288,11 @@ async fn the_bar_is_kept_by_the_host_and_counts_what_the_program_calls_new() {
         (&json!("book"), &json!("green"))
     );
 
-    let bar = server.get("/api/v1/apps").await;
+    let bar = server.get("/api/v1/bar").await;
     assert_eq!((&bar["items"], &bar["looks"]), (&json!([]), &json!({})));
     assert_eq!(bar.get("damaged"), None);
 
-    let badges = || async { server.get("/api/v1/apps/badges").await["badges"].clone() };
+    let badges = || async { server.get("/api/v1/bar/badges").await["badges"].clone() };
     assert_eq!(badges().await, json!({}), "the page was never read");
     server.page().await;
     assert_eq!(badges().await, json!({"notes/page": 0}));
@@ -1308,7 +1308,7 @@ async fn the_bar_is_kept_by_the_host_and_counts_what_the_program_calls_new() {
     let seen = json!({"page": "notes/page", "keys": page["new"], "version": page["version"]});
     let other = json!({"page": "notes/page", "keys": page["new"], "version": 0});
     for (body, left) in [(other, 2), (seen, 0)] {
-        let (status, _) = server.post("/api/v1/apps/seen", body.to_string()).await;
+        let (status, _) = server.post("/api/v1/bar/seen", body.to_string()).await;
         assert_eq!((status, badges().await), (204, json!({"notes/page": left})));
     }
     assert_eq!(badges().await, json!({"notes/page": 0}));
@@ -1322,32 +1322,32 @@ async fn the_bar_is_kept_by_the_host_and_counts_what_the_program_calls_new() {
         "items": [{"folder": "f1", "name": "Maison", "pages": ["notes/page", "gone/page"]}],
         "looks": {"notes/page": {"icon": "money", "color": "gold"}},
     });
-    let (status, kept) = server.put("/api/v1/apps", &write).await;
+    let (status, kept) = server.put("/api/v1/bar", &write).await;
     assert_eq!(status, 200, "{kept}");
     assert_ne!(kept["revision"], bar["revision"]);
-    assert_eq!(server.get("/api/v1/apps").await, kept);
+    assert_eq!(server.get("/api/v1/bar").await, kept);
 
     // A second device that read before this change is told, and nothing of it is written.
-    let (status, stale) = server.put("/api/v1/apps", &write).await;
-    assert_eq!((status, &stale["code"]), (409, &json!("apps_changed")));
+    let (status, stale) = server.put("/api/v1/bar", &write).await;
+    assert_eq!((status, &stale["code"]), (409, &json!("bar_changed")));
     for refused in [
         json!([{"page": "a/b"}, {"folder": "f", "name": "F", "pages": ["a/b"]}]),
         json!([{"folder": "f", "name": " ", "pages": []}]),
         json!([{"folder": "f", "name": "F", "pages": []}, {"folder": "f", "name": "G", "pages": []}]),
     ] {
         let write = json!({"revision": kept["revision"], "items": refused, "looks": {}});
-        let (status, said) = server.put("/api/v1/apps", &write).await;
+        let (status, said) = server.put("/api/v1/bar", &write).await;
         assert_eq!((status, &said["code"]), (400, &json!("invalid")), "{write}");
     }
     let looks = json!({"notes/page": {"icon": "rocket"}});
     let write = json!({"revision": kept["revision"], "items": [], "looks": looks});
-    assert_eq!(server.put("/api/v1/apps", &write).await.0, 400);
-    assert_eq!(server.get("/api/v1/apps").await, kept);
+    assert_eq!(server.put("/api/v1/bar", &write).await.0, 400);
+    assert_eq!(server.get("/api/v1/bar").await, kept);
 
     let target = home.root.path().join("backup");
     let backup = home.command().arg("backup").arg(&target).output().unwrap();
     assert!(backup.status.success(), "{}", text(&backup.stderr));
-    for name in ["apps.json", "apps-seen.json"] {
+    for name in ["bar.json", "bar-seen.json"] {
         assert_eq!(
             std::fs::read(target.join("data").join(name)).unwrap(),
             std::fs::read(home.data().join(name)).unwrap(),
@@ -1356,15 +1356,15 @@ async fn the_bar_is_kept_by_the_host_and_counts_what_the_program_calls_new() {
     }
     drop(server);
 
-    std::fs::write(home.data().join("apps.json"), "{\"items\": [").unwrap();
+    std::fs::write(home.data().join("bar.json"), "{\"items\": [").unwrap();
     let server = home.serve();
-    let bar = server.get("/api/v1/apps").await;
+    let bar = server.get("/api/v1/bar").await;
     assert_eq!((&bar["items"], &bar["damaged"]), (&json!([]), &json!(true)));
     let write =
         json!({"revision": bar["revision"], "items": [{"page": "notes/page"}], "looks": {}});
-    let (status, mended) = server.put("/api/v1/apps", &write).await;
+    let (status, mended) = server.put("/api/v1/bar", &write).await;
     assert_eq!((status, mended.get("damaged")), (200, None), "{mended}");
-    let aside = std::fs::read_to_string(home.data().join("apps.json.damaged")).unwrap();
+    let aside = std::fs::read_to_string(home.data().join("bar.json.damaged")).unwrap();
     assert_eq!(aside, "{\"items\": [");
 }
 
@@ -1388,32 +1388,31 @@ async fn what_is_kept_of_the_bar_is_bounded_and_unambiguous() {
     approved(&home, &server).await;
     server.page().await;
 
-    let bar = server.get("/api/v1/apps").await;
+    let bar = server.get("/api/v1/bar").await;
     for items in [
         json!([{"page": "a/b", "colour": "red"}]),
         json!([{"page": "a/b", "folder": "f", "name": "F", "pages": []}]),
         json!([{"page": "a/b"}, {"folder": "a/b", "name": "F", "pages": []}]),
     ] {
         let write = json!({"revision": bar["revision"], "items": items, "looks": {}});
-        let (status, _) = server.put("/api/v1/apps", &write).await;
+        let (status, _) = server.put("/api/v1/bar", &write).await;
         assert_eq!(status, 400, "{write}");
     }
-    assert_eq!(server.get("/api/v1/apps").await, bar);
+    assert_eq!(server.get("/api/v1/bar").await, bar);
 
-    let badge =
-        || async { server.get("/api/v1/apps/badges").await["badges"]["notes/page"].clone() };
+    let badge = || async { server.get("/api/v1/bar/badges").await["badges"]["notes/page"].clone() };
     let version = server.page().await["version"].clone();
     let seen = |keys: Value| {
         let body = json!({"page": "notes/page", "keys": keys, "version": version}).to_string();
         let server = &server;
-        async move { server.post("/api/v1/apps/seen", body).await.0 }
+        async move { server.post("/api/v1/bar/seen", body).await.0 }
     };
     // Five hundred pages that are gone: they are forgotten before one that is there.
     let gone: serde_json::Map<String, Value> = (0..499)
         .map(|n| (format!("gone-{n}/page"), json!(["a"])))
         .chain([("z-gone/page".to_owned(), json!(["a"]))])
         .collect();
-    let file = home.data().join("apps-seen.json");
+    let file = home.data().join("bar-seen.json");
     std::fs::write(&file, Value::Object(gone).to_string()).unwrap();
     assert_eq!(seen(json!(["a", "b"])).await, 204);
     assert_eq!(badge().await, json!(0));
@@ -1422,24 +1421,24 @@ async fn what_is_kept_of_the_bar_is_bounded_and_unambiguous() {
 
     let large = |bytes: usize, text: &str| format!("{text}{}", " ".repeat(bytes));
     let layout = large(2 << 20, r#"{"items": [], "looks": {}}"#);
-    std::fs::write(home.data().join("apps.json"), &layout).unwrap();
+    std::fs::write(home.data().join("bar.json"), &layout).unwrap();
     let seen_file = large(9 << 20, r#"{"notes/page": ["a", "b"]}"#);
-    std::fs::write(home.data().join("apps-seen.json"), &seen_file).unwrap();
+    std::fs::write(home.data().join("bar-seen.json"), &seen_file).unwrap();
     drop(server);
     let server = home.serve();
-    let bar = server.get("/api/v1/apps").await;
+    let bar = server.get("/api/v1/bar").await;
     assert_eq!((&bar["items"], &bar["damaged"]), (&json!([]), &json!(true)));
     assert_eq!(
-        server.get("/api/v1/apps/badges").await["badges"]["notes/page"],
+        server.get("/api/v1/bar/badges").await["badges"]["notes/page"],
         json!(2),
         "what cannot be read is not seen"
     );
     let write = json!({"revision": bar["revision"], "items": [], "looks": {}});
-    assert_eq!(server.put("/api/v1/apps", &write).await.0, 200);
+    assert_eq!(server.put("/api/v1/bar", &write).await.0, 200);
     let version = server.page().await["version"].clone();
     let body = json!({"page": "notes/page", "keys": ["a"], "version": version}).to_string();
-    assert_eq!(server.post("/api/v1/apps/seen", body).await.0, 204);
-    for (name, old) in [("apps.json", layout), ("apps-seen.json", seen_file)] {
+    assert_eq!(server.post("/api/v1/bar/seen", body).await.0, 204);
+    for (name, old) in [("bar.json", layout), ("bar-seen.json", seen_file)] {
         let aside = std::fs::read_to_string(home.data().join(format!("{name}.damaged"))).unwrap();
         assert!(aside == old, "{name}");
     }

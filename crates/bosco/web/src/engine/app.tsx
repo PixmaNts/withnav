@@ -27,18 +27,18 @@ import { askSignOut, useAuthenticationOff } from "./no-authentication"
 import { BESIDE_MIN_PX, DOCK_MIN_PX, dockWidth, readLayout, setLayout, useLayout, useMedia } from "./layout"
 import { besideSlot, keepBeside, promoteSide, sideUsed, threadHref, useChats, useFollowConversation, type Slot } from "./chat-route"
 import { OwnPageScreen, useOwnPages } from "./pages"
-import { AppsBar } from "../apps/bar"
-import { AppsGrid } from "../apps/grid"
-import { Badge, useBar } from "../apps/use"
+import { PagesBar } from "../bar/bar"
+import { PagesGrid } from "../bar/grid"
+import { Badge, useBar } from "../bar/use"
 import "./shell.css"
 
 export { PairingPrompt } from "./sign-in"
 
 /**
  * The page's own screens, in the order of the nav. The owner's pages (`page`) have a bar of their own, and on a phone
- * their grid (`apps`). Mail reading is not served by the engine, so it has no tab here.
+ * their grid (`bar`). Mail reading is not served by the engine, so it has no tab here.
  */
-type EngineScreen = "aujourdhui" | "taches" | "workflows" | "conversation" | "personas" | "administration" | "page" | "apps"
+type EngineScreen = "aujourdhui" | "taches" | "workflows" | "conversation" | "personas" | "administration" | "page" | "bar"
 type Item = { id: EngineScreen; label: string; tab: string; icon: typeof SunHorizonIcon }
 export const ENGINE_ITEMS: Item[] = [
   { id: "aujourdhui", label: "Aujourd’hui", tab: "Aujourd’hui", icon: SunHorizonIcon },
@@ -51,7 +51,7 @@ export const ENGINE_ITEMS: Item[] = [
 const useEngineScreen = (): EngineScreen => {
   const head = useHashHead()
   // A page of the owner's own: its address says which (`pages.tsx`).
-  if (head === "page" || head === "apps") return head
+  if (head === "page" || head === "bar") return head
   return ENGINE_ITEMS.find((i) => i.id === head)?.id ?? "aujourdhui"
 }
 /** How often the page reads the engine again while it is open: the change stream is not served yet. */
@@ -59,8 +59,8 @@ export const POLL_MS = 30_000
 
 /** What shell.css gives the nav as a column and the applications' one, open or folded. */
 const SIDE_NAV_PX = 224
-const APPS_PX = 208
-const APPS_FOLDED_PX = 56
+const BAR_PX = 208
+const BAR_FOLDED_PX = 56
 
 export type Data = { tasks: EngineTask[]; questions?: OwnerQuestion[]; proposals?: ProposalItem[]; at: Date }
 type Load = { status: "loading" } | { status: "ready"; data: Data; error: string | null } | { status: "error"; error: string }
@@ -129,7 +129,7 @@ export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
   }, [onSignedOut])
   const at = useHashArg().split("?")[0]
   const own = useOwnPages().find((p) => p.id === at)?.label ?? "Page"
-  const label = screen === "apps" ? "Apps" : ENGINE_ITEMS.find((i) => i.id === screen)?.label ?? own
+  const label = screen === "bar" ? "Apps" : ENGINE_ITEMS.find((i) => i.id === screen)?.label ?? own
   useEffect(() => { document.title = `${label} — Bosco` }, [label])
   const signOut = async () => {
     if (authenticationOff) return askSignOut()
@@ -147,11 +147,11 @@ export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
   const fullChat = screen === "conversation"
   // Below 761 px the applications are a tab, not a bar.
   const wide = useMedia("(min-width: 761px)")
-  const apps = useBar()
-  const hasApps = apps.pages.length > 0
-  const appsBar = wide && hasApps ? layout.apps ?? "left" : null
+  const bar = useBar()
+  const hasBar = bar.pages.length > 0
+  const barPlace = wide && hasBar ? layout.bar ?? "left" : null
   // Two chats side by side need their readable width each, besides what the nav and the applications take.
-  const taken = (layout.nav === "left" || layout.nav === "right" ? SIDE_NAV_PX : 0) + (appsBar === "left" ? (layout.appsFolded ? APPS_FOLDED_PX : APPS_PX) : 0)
+  const taken = (layout.nav === "left" || layout.nav === "right" ? SIDE_NAV_PX : 0) + (barPlace === "left" ? (layout.barFolded ? BAR_FOLDED_PX : BAR_PX) : 0)
   const roomForTwo = useMedia(`(min-width: ${2 * BESIDE_MIN_PX + taken}px)`)
   useFollowConversation()
   useLayoutEffect(() => keepBeside(beside, fullChat), [beside, fullChat])
@@ -187,7 +187,7 @@ export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
   if (setup === "needed" && screen !== "administration") return <><RefusedHere /><FirstRun onSignedOut={onSignedOut} onDone={() => setSetup("done")} /></>
   return (
     <div className="wn-shell bg-background text-foreground" data-nav={layout.nav} data-dock={dockOn ? "on" : "off"} data-two={two || undefined} data-section="shell"
-      data-apps={appsBar === "left" && layout.appsFolded ? "folded" : appsBar ?? undefined}
+      data-bar={barPlace === "left" && layout.barFolded ? "folded" : barPlace ?? undefined}
       style={layout.dockW ? { "--dock-w": `${layout.dockW}px` } as CSSProperties : undefined}>
       <RefusedHere />
       {side
@@ -198,15 +198,15 @@ export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
         <Brand />
         <span className="ml-auto" />
         {update && <UpdatePill version={update} compact />}
-        {/* With an « Apps » tab there is no room for Administration's. */}
-        {hasApps && <Button variant="ghost" size="sm" className={cn(screen === "administration" && "text-accent-text")} render={<a href="#administration" aria-label="Administration" aria-current={screen === "administration" ? "page" : undefined} />}><GearSixIcon aria-hidden /></Button>}
+        {/* With an « Bar » tab there is no room for Administration's. */}
+        {hasBar && <Button variant="ghost" size="sm" className={cn(screen === "administration" && "text-accent-text")} render={<a href="#administration" aria-label="Administration" aria-current={screen === "administration" ? "page" : undefined} />}><GearSixIcon aria-hidden /></Button>}
         <ThemePicker compact side="bottom" />
         <Button variant="ghost" size="sm" onClick={reload} disabled={busy} aria-label="Actualiser">
           <ArrowClockwiseIcon aria-hidden className={cn(busy && "animate-spin motion-reduce:animate-none")} />
         </Button>
         <Button variant="ghost" size="sm" onClick={() => void signOut()} aria-label="Déconnecter ce navigateur"><SignOutIcon aria-hidden /></Button>
       </header>
-      {appsBar && <AppsBar bar={apps} place={appsBar} folded={!!layout.appsFolded} at={screen === "page" ? at : ""} />}
+      {barPlace && <PagesBar bar={bar} place={barPlace} folded={!!layout.barFolded} at={screen === "page" ? at : ""} />}
       {!fullChat && <main id="contenu" tabIndex={-1} aria-label={label} className="@container relative flex min-h-0 min-w-0 flex-col overflow-auto outline-none">
         <Screen screen={screen} load={load} retry={refresh} onSignedOut={onSignedOut} />
       </main>}
@@ -286,15 +286,15 @@ function SideNav({ at, screen, open, chatWaiting, chatHref, dock, tools }: NavPr
 function NavList({ screen, open, chatWaiting, chatHref, variant }: Pick<NavProps, "screen" | "open" | "chatWaiting" | "chatHref"> & { variant: "side" | "bar" | "tabs" }) {
   const tabs = variant === "tabs"
   const { pages, total } = useBar()
-  // Six tabs fill a phone: with applications, « Apps » takes Administration's place, which moves to the header.
-  const withApps = tabs && pages.length > 0
+  // Six tabs fill a phone: with applications, « Bar » takes Administration's place, which moves to the header.
+  const withBar = tabs && pages.length > 0
   // A badge stands above its icon, inside its tab: beside it, « 99+ » covered the icon and left a 360 px screen. The
   // words are at 12 px on touch screens too: at 13, six of them left 6 px between each.
   const tab = (on: boolean) => cn("relative flex min-h-15 flex-col items-center justify-center gap-0.5 px-0.5 pt-4 pb-1 text-center text-[12px] leading-tight whitespace-nowrap no-underline", on ? "font-medium text-accent-text" : "text-muted-foreground")
   const entry = (on: boolean) => cn(variant === "bar" ? "flex min-h-9 items-center gap-2 rounded-md px-2.5" : "flex min-h-9 items-center gap-2.5 rounded-md px-2", "text-muted-foreground no-underline hover:bg-muted hover:text-foreground", on && "bg-tint font-medium text-accent-text hover:bg-tint hover:text-accent-text")
   return (
     <ul className={cn("m-0 list-none p-0", tabs ? "flex" : variant === "bar" ? "flex min-w-0 gap-0.5 overflow-x-auto [scrollbar-width:none]" : "flex flex-col gap-0.5")}>
-      {(withApps ? ENGINE_ITEMS.slice(0, -1) : ENGINE_ITEMS).map((it) => {
+      {(withBar ? ENGINE_ITEMS.slice(0, -1) : ENGINE_ITEMS).map((it) => {
         const on = screen === it.id
         const badge = it.id === "aujourdhui" ? open : it.id === "conversation" ? chatWaiting : 0
         // The Conversation screen opens on the conversation the owner is in, the one the dock shows.
@@ -313,11 +313,11 @@ function NavList({ screen, open, chatWaiting, chatHref, variant }: Pick<NavProps
           </li>
         )
       })}
-      {withApps && (
+      {withBar && (
         <li className="flex-auto">
-          <a href="#apps" aria-current={screen === "apps" || screen === "page" ? "page" : undefined} className={tab(screen === "apps" || screen === "page")}>
-            <SquaresFourIcon aria-hidden weight={screen === "apps" || screen === "page" ? "fill" : "regular"} className="size-5" />
-            <span>Apps<Badge n={total} className="absolute top-0 left-1/2 -translate-x-1/2" /></span>
+          <a href="#bar" aria-current={screen === "bar" || screen === "page" ? "page" : undefined} className={tab(screen === "bar" || screen === "page")}>
+            <SquaresFourIcon aria-hidden weight={screen === "bar" || screen === "page" ? "fill" : "regular"} className="size-5" />
+            <span>Bar<Badge n={total} className="absolute top-0 left-1/2 -translate-x-1/2" /></span>
           </a>
         </li>
       )}
@@ -392,7 +392,7 @@ function DockEdge({ two }: { two: boolean }) {
   const pane = () => edge.current?.parentElement?.getBoundingClientRect().width ?? DOCK_MIN_PX
   const frame = () => edge.current?.closest<HTMLElement>(".wn-shell")
   const taken = (part: string) => frame()?.querySelector(part)?.getBoundingClientRect().width ?? 0
-  const room = () => (frame()?.clientWidth || window.innerWidth) - (nav === "left" || nav === "right" ? taken(".wn-nav") : 0) - taken('[data-section="apps-column"]')
+  const room = () => (frame()?.clientWidth || window.innerWidth) - (nav === "left" || nav === "right" ? taken(".wn-nav") : 0) - taken('[data-section="bar-column"]')
   const [now, setNow] = useState({ width: dockW ?? DOCK_MIN_PX, max: DOCK_MIN_PX })
   useLayoutEffect(() => {
     const read = () => setNow({ width: Math.round(pane()), max: dockWidth(Infinity, room()) })
@@ -450,7 +450,7 @@ function ChatContainer({ docked, two, ...props }: ComponentProps<"main"> & { doc
 
 function Screen({ screen, load, retry, onSignedOut }: { screen: EngineScreen; load: Load; retry: () => void; onSignedOut: () => void }) {
   if (screen === "page") return <OwnPageScreen />
-  if (screen === "apps") return <AppsGrid />
+  if (screen === "bar") return <PagesGrid />
   if (screen === "personas") return <EnginePersonas onUnauthorized={onSignedOut} />
   if (screen === "administration") return <Admin onSignedOut={onSignedOut} />
   if (screen === "workflows") return <EngineWorkflows onSignedOut={onSignedOut} proposals={load.status === "ready" ? load.data.proposals ?? [] : []} />

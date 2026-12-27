@@ -189,7 +189,7 @@ Each block may have a `label`. `state` is `ok`, `warn`, `bad`, `info` or `off`, 
 
 ## Its place among his applications
 
-His pages stand in a bar of their own. Propose `icon` and `color` in the manifest (his own choice wins over them): icons `apps`, `chart`, `money`, `cart`, `home`, `garden`, `health`, `sport`, `book`, `news`, `code`, `server`, `package`, `calendar`, `mail`, `car`, `travel`, `food`, `music`, `film`, `game`, `heart`, `star`, `bell`, `key`, `tool`, `idea`, `pet`; colours `blue`, `gold`, `red`, `green`, `purple`, `indigo`.
+His pages stand in a bar of their own. Propose `icon` and `color` in the manifest (his own choice wins over them): icons `bar`, `chart`, `money`, `cart`, `home`, `garden`, `health`, `sport`, `book`, `news`, `code`, `server`, `package`, `calendar`, `mail`, `car`, `travel`, `food`, `music`, `film`, `game`, `heart`, `star`, `bell`, `key`, `tool`, `idea`, `pet`; colours `blue`, `gold`, `red`, `green`, `purple`, `indigo`.
 
 When things arrive that he has not seen (ads, articles, releases), a view with `place = "bar"` may return `"new": [keys]` beside `title`: one key per new thing, a short stable identifier such as its row id or the site's own id (not a long address). At most 200 keys, of 1 to 80 characters each: a longer one is a fault of the view. Bosco badges those he had not seen when he last opened the page. Give that view an `every`, or the badge moves only when its data does. Never invent novelty: without it, no `new`.
 

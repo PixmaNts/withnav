@@ -56,9 +56,9 @@ function LayoutChoices() {
         <Seg<NavPos> label="Barre de navigation" value={l.nav} onChange={(nav) => setLayout({ nav })} size="md"
           options={NAV_POSITIONS.map((p) => ({ value: p.id, label: p.label }))} />
       </div>
-      <div className="flex flex-col gap-1.5" data-section="layout-apps">
+      <div className="flex flex-col gap-1.5" data-section="layout-bar">
         <span className="text-meta text-muted-foreground">Barre des applications</span>
-        <Seg<"left" | "top"> label="Barre des applications" value={l.apps ?? "left"} onChange={(v) => setLayout({ apps: v === "top" ? "top" : undefined })} size="md"
+        <Seg<"left" | "top"> label="Barre des applications" value={l.bar ?? "left"} onChange={(v) => setLayout({ bar: v === "top" ? "top" : undefined })} size="md"
           options={[{ value: "left", label: "Colonne à gauche" }, { value: "top", label: "En haut" }]} />
       </div>
       <div className="flex flex-col gap-1.5" data-section="layout-dock">

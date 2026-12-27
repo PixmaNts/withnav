@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use bosco_api::apps::AppsSeen;
+use bosco_api::bar::BarSeen;
 use bosco_core::extension::{Access, PROGRAM};
 use serde::{Deserialize, Serialize};
 use tokio::task::JoinSet;
@@ -161,7 +161,7 @@ impl Extensions {
     /// for a reading, so that no removal passes between the check and the write.
     pub(crate) async fn seen(
         &self,
-        opened: &AppsSeen,
+        opened: &BarSeen,
         there: impl FnOnce() -> Option<BTreeSet<String>>,
     ) -> Result<bool, String> {
         // Only a view of an extension names keys.
@@ -175,7 +175,7 @@ impl Extensions {
         if !shows {
             return Ok(true);
         }
-        crate::apps::mark_seen(&self.dirs.data_dir, opened, there)
+        crate::bar::mark_seen(&self.dirs.data_dir, opened, there)
     }
 }
 

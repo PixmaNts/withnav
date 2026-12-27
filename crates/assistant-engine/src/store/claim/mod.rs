@@ -1,4 +1,5 @@
-//! Store-owned run acquisition; all selection and fencing happen in one transaction.
+//! A run is taken under a lease, renewed while its steps run, and taken back once the lease of
+//! a stopped process expired; each in one transaction.
 #![allow(clippy::disallowed_macros)]
 
 use super::{Store, StoreError};
@@ -140,8 +141,8 @@ impl Store {
         .map_err(map_store_error)?
     }
 
-    /// Once admitted to the writer, cancellation cannot undo the claim: a caller that abandons
-    /// its future leaves it to [`Self::reclaim_expired`].
+    /// Takes the next run that may go on. Once admitted to the writer the claim cannot be undone:
+    /// a caller that abandons its future leaves it to [`Self::reclaim_expired`].
     pub(crate) async fn claim_next(
         &self,
         owner: String,

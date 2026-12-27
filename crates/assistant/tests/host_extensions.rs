@@ -308,7 +308,7 @@ async fn data_set_aside_is_kept_by_a_backup_and_managed_over_http() {
         .unwrap();
     assert!(table.text().await.unwrap().contains("\"Pain\""));
     let (status, said) = server.post(&format!("{at}/restore"), "").await;
-    assert_eq!(status, 422, "{said}");
+    assert_eq!(status, 201, "{said}");
     let (status, _) = server.post(&format!("{at}/erase"), "").await;
     assert_eq!(status, 204);
     let all = server.get("/api/v1/extensions-aside").await;

@@ -441,8 +441,8 @@ describe("the data set aside", () => {
     render(<AsideScreen />)
   }
 
-  it("lists it with its downloads, asks before erasing, and prepares the card that brings it back", async () => {
-    let items: object[] = [ASIDE]
+  it("lists it with its downloads, asks before erasing, and prepares the card that installs its app again", async () => {
+    let items: object[] = [{ ...ASIDE, state: "none", back: 3 }]
     const sent: string[] = []
     answers["/api/v1/extensions-aside"] = () => ({ body: { items } })
     answers[`/api/v1/extensions-aside/${ASIDE.folder}/erase`] = () => { sent.push("erase"); items = []; return { status: 204 } }
@@ -454,7 +454,7 @@ describe("the data set aside", () => {
     fireEvent.click(screen.getByRole("button", { name: "Effacer pour de bon" }))
     expect(sent).toEqual([])
     fireEvent.click(await screen.findByRole("button", { name: "Annuler" }))
-    fireEvent.click(screen.getByRole("button", { name: "Remettre ces données" }))
+    fireEvent.click(screen.getByRole("button", { name: "Remettre l’app avec ces données" }))
     await waitFor(() => expect(location.hash).toBe("#aujourdhui"))
     fireEvent.click(screen.getByRole("button", { name: "Effacer pour de bon" }))
     fireEvent.click(await screen.findByRole("button", { name: "Oui, effacer" }))
@@ -478,20 +478,11 @@ describe("the data set aside", () => {
     expect(within(second).getByRole("group").textContent).toContain("10:00:07 (n° 2)")
   })
 
-  it("says what to do without an extension in service", async () => {
-    answers["/api/v1/extensions-aside"] = () => ({ body: { items: [{ ...ASIDE, state: "none", back: 3 }] } })
+  it("offers no data back to an app in service, and says what to do without a version to install", async () => {
+    answers["/api/v1/extensions-aside"] = () => ({ body: { items: [ASIDE, { ...ASIDE, folder: "budget-2026-12-24T10h00h01", state: "none" }] } })
     await admin()
-    expect(await screen.findByText(/Demandez au Coordinateur de la réécrire, ou revenez à la version 3/)).toBeTruthy()
-    expect(screen.queryByRole("button", { name: "Remettre ces données" })).toBeNull()
-    expect(screen.getByRole("button", { name: "Revenir à la version 3" })).toBeTruthy()
-  })
-
-  it("shows on the card of a return what is replaced, and nothing about rights or code", async () => {
-    answers["/api/v1/cards/card-1/extension"] = () => ({ body: { ...DETAIL, restores: true, evidence: { data: { title: "Ce que ce retour remplace", changes: [{ text: "« line » : 2 lignes aujourd’hui, remplacées par 1 ligne.", warn: true }] } } } })
-    render(<ExtensionRequest card={card()} sending={false} onAnswer={() => {}} />)
-    expect(await screen.findByText(/remplacées par 1 ligne/)).toBeTruthy()
-    expect(screen.queryByText("Ce qu’elle peut faire")).toBeNull()
-    expect(screen.queryByText(/Empreinte de la version/)).toBeNull()
+    expect(await screen.findByText(/Demandez au Coordinateur de la réécrire/)).toBeTruthy()
+    expect(screen.queryByRole("button", { name: "Remettre l’app avec ces données" })).toBeNull()
   })
 })
 

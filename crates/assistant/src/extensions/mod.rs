@@ -248,10 +248,6 @@ impl Extensions {
         self.dir(id).join(format!("next-{version}.sqlite"))
     }
 
-    fn swap(&self, id: &str, version: i64) -> PathBuf {
-        self.dir(id).join(format!("swap-{version}.sqlite"))
-    }
-
     fn locks(&self, id: &str) -> Locks {
         let mut all = self.locks.lock().unwrap_or_else(PoisonError::into_inner);
         all.entry(id.to_owned()).or_default().clone()

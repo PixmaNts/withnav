@@ -20,7 +20,6 @@ export type Evidence = { shows: Shown[]; tests: string[]; rehearsals: string[]; 
 export type FileChange = { name: string; text?: string; old?: string }
 export type Aside = { folder: string; id: string; title: string; at: string; size: number; version?: number; tables: [string, number][]; state: string; reason?: string; back?: number }
 export type ExtensionCard = {
-  restores: boolean
   card_id: string; id: string; title: string; version: number; base_version?: number; sentence: string; removal: boolean
   abilities: Ability[]; added: string[]; dropped: string[]; evidence: Evidence; files: FileChange[]
 }
@@ -162,7 +161,7 @@ export async function readCard(cardId: string): Promise<ExtensionCard> {
   const o = await get(`/api/v1/cards/${encodeURIComponent(cardId)}/extension`)
   const e = isObject(o.evidence) ? o.evidence : {}
   return {
-    card_id: text(o.card_id), id: text(o.id), title: text(o.title), version: num(o.version) ?? 0, base_version: num(o.base_version), sentence: text(o.sentence), removal: o.removal === true, restores: o.restores === true,
+    card_id: text(o.card_id), id: text(o.id), title: text(o.title), version: num(o.version) ?? 0, base_version: num(o.base_version), sentence: text(o.sentence), removal: o.removal === true,
     abilities: list(o.abilities, ability), added: strings(o.added), dropped: strings(o.dropped),
     evidence: {
       shows: list(e.shows, (s) => ({ label: text(s.label), view: text(s.view), from: text(s.from), display: displayOf(s.display) })).filter((s): s is Shown => !!s.display),

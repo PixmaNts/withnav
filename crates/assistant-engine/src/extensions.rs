@@ -9,6 +9,8 @@ pub const KIND: &str = "extension";
 /// The card's other approvals, beside [`crate::cards::APPROVE`]. Approving a first version starts
 /// it empty; with this, it starts with what the trials collected.
 pub const APPROVE_TRIED: &str = "approve_tried";
+/// Approving a removed app again takes its set-aside data back.
+pub const APPROVE_KEPT: &str = "approve_kept";
 /// Approving a removal sets the data aside; with this, it is erased.
 pub const APPROVE_ERASE: &str = "approve_erase";
 
@@ -29,11 +31,8 @@ pub struct NewExtension {
     pub options: Vec<String>,
     /// The conversation it was proposed in.
     pub conversation: Option<String>,
-    /// The data set aside that the approval puts back in place of the present one.
+    /// The set-aside data [`APPROVE_KEPT`] takes back.
     pub aside: Option<String>,
-    /// The version that must still be in service when the card is made: one prepared from its
-    /// program, then bound to a newer one, would bring the older program and its rights back.
-    pub prepared_on: Option<i64>,
 }
 
 /// What an extension's card holds, checked against its digests.
@@ -48,7 +47,7 @@ pub struct ProposedExtension {
     pub evidence: Evidence,
     /// `None` for a removal.
     pub files: Option<Files>,
-    /// The data set aside it puts back.
+    /// The set-aside data it may take back.
     pub aside: Option<String>,
     pub tools: Tools,
     /// The files of the version it replaces, and the tools it was approved with.

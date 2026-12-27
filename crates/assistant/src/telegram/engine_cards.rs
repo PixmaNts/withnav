@@ -191,8 +191,7 @@ pub(super) fn format_extension(
     let (manifest, old) = (read(&proposed.files), read(&proposed.old));
     // Its files no longer read: what it may do is unknown, and so is not approved from here.
     let mut whole = proposed.files.is_none() || manifest.is_some();
-    // A return of data changes nothing of what it may do.
-    if let Some(manifest) = manifest.as_ref().filter(|_| proposed.aside.is_none()) {
+    if let Some(manifest) = manifest.as_ref() {
         let models = |persona: &str| engine.persona_model(persona);
         let mut abilities =
             assistant_core::extension::abilities(manifest, &proposed.tools, &models);
@@ -272,12 +271,7 @@ pub(super) fn format_extension(
         text.push_str(&format!("\n\n{}", visible(came)));
     }
     let deadline = deadline_text(&card.expires_at, zone);
-    let there = if proposed.aside.is_some() {
-        "La carte est aussi dans Bosco."
-    } else {
-        "Ses écrans et son code sont dans Bosco."
-    };
-    let end = format!("\n\n{there} Répondez avant {deadline}.");
+    let end = format!("\n\nSes écrans et son code sont dans Bosco. Répondez avant {deadline}.");
     whole &= units(&text) + units(&end) <= CHUNK && units(&change.does) == units(&does);
     let text = if whole {
         text + &end
@@ -296,7 +290,7 @@ pub(super) fn format_extension(
 
 /// The words of a card's option. An extension's options are fixed words of the engine.
 fn option_text(card: &CardItem, option: &str) -> String {
-    use assistant_engine::extensions::{APPROVE_ERASE, APPROVE_TRIED};
+    use assistant_engine::extensions::{APPROVE_ERASE, APPROVE_KEPT, APPROVE_TRIED};
     if !of_extension(card) {
         return button_text(option);
     }
@@ -304,8 +298,12 @@ fn option_text(card: &CardItem, option: &str) -> String {
     let removal = card.options.iter().any(|option| option == APPROVE_ERASE);
     match option {
         APPROVE_TRIED => "Approuver, avec les données déjà lues",
+        APPROVE_KEPT => "Approuver, avec les données mises de côté",
         APPROVE_ERASE => "Retirer et effacer ses données",
         _ if removal => "Retirer, garder ses données de côté",
+        _ if card.options.iter().any(|option| option == APPROVE_KEPT) => {
+            "Approuver, en repartant de zéro"
+        }
         _ if several => "Approuver, sans les données déjà lues",
         _ => "Approuver",
     }
@@ -580,7 +578,6 @@ mod tests {
                 assistant_engine::cards::APPROVE.into(),
             ],
             aside: None,
-            prepared_on: None,
             conversation: None,
         };
         engine
@@ -991,7 +988,6 @@ mod tests {
                 evidence: Default::default(),
                 options: vec![assistant_engine::cards::APPROVE.into()],
                 aside: None,
-                prepared_on: None,
                 conversation: None,
             };
             engine.propose_extension(new).await.unwrap().unwrap();

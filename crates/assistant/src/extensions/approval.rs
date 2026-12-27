@@ -1,12 +1,13 @@
 //! An approval, on the side of the data: the next file made on a copy, put in place once the engine
 //! has recorded the owner's answer; and the cards that go back to a version or take one away.
 //!
-//! The file made ready is named by its version, `next-<v>.sqlite`, or `swap-<v>.sqlite` when the
-//! data in place is to be set aside: a stop between the answer and the rename leaves all the start
-//! needs to finish it.
+//! The file made ready is named by its version, `next-<v>.sqlite`: a stop between the answer and
+//! the rename leaves all the start needs to finish it.
 
 use assistant_api::extension::{DataEffect, Evidence};
+use assistant_engine::extensions::{APPROVE_KEPT, NewExtension};
 
+use super::proposal::install_options;
 use super::*;
 
 impl Extensions {
@@ -18,14 +19,11 @@ impl Extensions {
         };
         crate::dirs::create_private(&self.dir(id)).map_err(|error| error.to_string())?;
         let schema = files.get(SCHEMA).map_or("", String::as_str);
-        let next = if approval.aside.is_some() {
-            self.swap(id, approval.version)
-        } else {
-            self.next(id, approval.version)
-        };
+        let next = self.next(id, approval.version);
         erase(&next);
-        if let Some(folder) = &approval.aside {
-            self.bring_back((id, files), folder, &next)
+        if approval.option == APPROVE_KEPT {
+            let folder = approval.aside.as_deref().unwrap_or_default();
+            self.take_back(id, files, folder, &next)
                 .inspect_err(|_| erase(&next))?;
         } else if approval.base.is_some() {
             let effect = self.follow(id, &self.data(id), schema, &next)?;
@@ -124,25 +122,13 @@ impl Extensions {
     /// Puts in place the data made ready for version `version`, the one the owner approved; nothing
     /// when none waits. Blocking; the caller holds the file.
     pub(super) fn put_in_place(&self, id: &str, version: i64) -> Result<(), String> {
-        let words = |error: std::io::Error| error.to_string();
-        let (next, swap) = (self.next(id, version), self.swap(id, version));
-        if next.exists() {
-            let kept = self.kept(id, version)?;
-            replace(&next, &self.data(id), Some(&kept)).map_err(words)?;
-            drafts::forget(&self.dirs, id);
-        } else if swap.exists() {
-            // Gone already when a stop fell between the two renames: no empty folder is made.
-            let aside = if self.data(id).exists() {
-                let to = self.aside().join(self.aside_name(id));
-                crate::dirs::create_private(&to).map_err(|error| error.to_string())?;
-                Some(to.join("data.sqlite"))
-            } else {
-                None
-            };
-            replace(&swap, &self.data(id), aside.as_deref()).map_err(words)?;
-        } else {
+        let next = self.next(id, version);
+        if !next.exists() {
             return Ok(());
         }
+        let kept = self.kept(id, version)?;
+        replace(&next, &self.data(id), Some(&kept)).map_err(|error| error.to_string())?;
+        drafts::forget(&self.dirs, id);
         let _ = fs::remove_file(self.dir(id).join("shown.json"));
         Ok(())
     }
@@ -161,18 +147,22 @@ impl Extensions {
             })
     }
 
-    /// Version `version` of `id`, to be proposed again with the tools it was approved with, and what
-    /// its card shows of the data.
+    /// The card that puts version `version` of `id` in service again, with the tools it was
+    /// approved with. For a removed app, its data set aside in `named`, or else the newest this
+    /// version can read, is one of the two choices.
     pub(super) async fn going_back(
         self: &Arc<Self>,
         id: &str,
         version: i64,
-    ) -> Result<(Running, Evidence), String> {
+        named: Option<&str>,
+        sentence: &str,
+        conversation: Option<String>,
+    ) -> Result<NewExtension, String> {
         let now = self
             .engine
             .active_extension(id)
             .map_err(|error| error.to_string())?;
-        if now.is_some_and(|now| now.version == version) {
+        if now.as_ref().is_some_and(|now| now.version == version) {
             return Err(format!("la version {version} est déjà en service"));
         }
         let old = self
@@ -191,17 +181,33 @@ impl Extensions {
             return Err(format!("vous n’avez jamais approuvé la version {version}"));
         }
         let old = readable(old)?;
-        // A removed one is installed again: there is no data in place to tell of.
-        let in_service = self.engine.active_extension(id);
-        let data = match in_service.map_err(|error| error.to_string())? {
-            Some(_) => self.forecast(&old).await?,
-            None => None,
+        let (aside, data) = if now.is_some() {
+            (None, self.forecast(&old).await?)
+        } else {
+            let file = self.reading(id).await;
+            let (this, old, named) = (Arc::clone(self), old.clone(), named.map(str::to_owned));
+            let kept = blocking(file, move || {
+                this.kept_data(&old.id, &old.files, named.as_deref())
+            })
+            .await
+            .map_err(|_| "la préparation s’est arrêtée".to_owned())??;
+            kept.unzip()
         };
-        let evidence = Evidence {
-            data,
-            ..Evidence::default()
-        };
-        Ok((old, evidence))
+        Ok(NewExtension {
+            id: id.to_owned(),
+            title: old.manifest.title,
+            options: install_options(aside.is_some(), None),
+            files: Some(old.files),
+            tools: old.tools,
+            trial: None,
+            sentence: sentence.to_owned(),
+            evidence: Evidence {
+                data,
+                ..Evidence::default()
+            },
+            aside,
+            conversation,
+        })
     }
 
     /// What the card of a removal shows, whoever asked for it.
@@ -214,22 +220,9 @@ impl Extensions {
 
     /// Puts a card before the owner that brings version `version` back; the card's id.
     pub async fn propose_back(self: &Arc<Self>, id: &str, version: i64) -> Result<String, String> {
-        let (old, evidence) = self.going_back(id, version).await?;
-        self.send(assistant_engine::extensions::NewExtension {
-            id: id.to_owned(),
-            title: old.manifest.title,
-            files: Some(old.files),
-            tools: old.tools,
-            trial: None,
-            sentence: format!("Revient à la version {version}."),
-            evidence,
-            options: vec![assistant_engine::cards::APPROVE.to_owned()],
-            aside: None,
-            prepared_on: None,
-            conversation: None,
-        })
-        .await
-        .map(|(card_id, _)| card_id)
+        let sentence = format!("Revient à la version {version}.");
+        let new = self.going_back(id, version, None, &sentence, None).await?;
+        self.send(new).await.map(|(card_id, _)| card_id)
     }
 
     /// Puts a card before the owner that takes `id` away, its data set aside or erased as he
@@ -240,7 +233,7 @@ impl Extensions {
             .into_iter()
             .find(|item| item.id == id && item.version.is_some());
         let title = known.ok_or("cette extension n’est pas en service")?.title;
-        self.send(assistant_engine::extensions::NewExtension {
+        self.send(NewExtension {
             id: id.to_owned(),
             title,
             files: None,
@@ -253,7 +246,6 @@ impl Extensions {
                 APPROVE_ERASE.to_owned(),
             ],
             aside: None,
-            prepared_on: None,
             conversation: None,
         })
         .await

@@ -27,8 +27,10 @@ export function Abilities({ all }: { all: Ability[] }) {
 /** The words of each way to approve, the same as Telegram's buttons. */
 export function choiceFr(option: string, card: EngineCard) {
   if (option === "approve_tried") return "Approuver, avec les données déjà lues"
+  if (option === "approve_kept") return "Approuver, avec les données mises de côté"
   if (option === "approve_erase") return "Retirer et effacer ses données"
   if (card.options.includes("approve_erase")) return "Retirer, garder ses données de côté"
+  if (card.options.includes("approve_kept")) return "Approuver, en repartant de zéro"
   return card.options.length > 1 ? "Approuver, sans les données déjà lues" : "Approuver"
 }
 
@@ -52,11 +54,9 @@ export function ExtensionRequest({ card, sending, onAnswer }: { card: EngineCard
   const does = <p className="m-0 text-lead font-semibold [overflow-wrap:anywhere]">{typo(visible(card.change!.does ?? card.change!.sentence))}</p>
   const refuse = <Button size="sm" variant="outline" data-action="card-refuse" disabled={sending} onClick={() => onAnswer("refuse")}>Refuser</Button>
   if (!read) return <>{does}{error ? <Callout tone="bad" title="Ce que la carte propose n’a pas pu être lu"><Reason text={error} /></Callout> : <Loading rows={2} label="Lecture de la carte" />}{card.state === "pending" && <div>{refuse}</div>}</>
-  const { evidence, removal, restores } = read
-  // Neither a removal nor a return of data changes the program: its rights and code are not asked about.
-  const same = removal || restores
+  const { evidence, removal } = read
   // What could leave his home is read before what the page looks like.
-  const risks = same ? [] : read.abilities.filter((a) => a.about === "risk")
+  const risks = removal ? [] : read.abilities.filter((a) => a.about === "risk")
   return (
     <div className="@container flex min-w-0 flex-col gap-5">
       {does}
@@ -66,7 +66,7 @@ export function ExtensionRequest({ card, sending, onAnswer }: { card: EngineCard
       {evidence.withheld.length > 0 && <Callout tone="warn">Essai sans joindre {evidence.withheld.join(", ")} : vous ne l’avez pas encore approuvé.</Callout>}
       <Examples card={read} />
       {evidence.rehearsals.length > 0 && <Part title="L’essai des rendez-vous">{evidence.rehearsals.map((came) => <p key={came} className="m-0 [overflow-wrap:anywhere]">{typo(visible(came))}</p>)}</Part>}
-      {!same && <Part title="Ce qu’elle peut faire">
+      {!removal && <Part title="Ce qu’elle peut faire">
         {read.base_version !== undefined && <p className="m-0 font-medium">
           {read.added.length ? <span className="text-warn">Ce changement lui permet en plus de : {read.added.join(" ; ")}.</span> : "Aucun droit ajouté par ce changement."}
           {read.dropped.length > 0 && <> Elle ne pourra plus : {read.dropped.join(" ; ")}.</>}
@@ -75,7 +75,7 @@ export function ExtensionRequest({ card, sending, onAnswer }: { card: EngineCard
         {evidence.missing_secrets.length > 0 && <Callout tone="warn">Il lui faudra le secret « {evidence.missing_secrets.join(" », « ")} », à écrire dans Administration › Secrets.</Callout>}
         <p className="m-0 text-meta text-muted-foreground">Phrases écrites par Bosco d’après ce que l’extension déclare ; tout le reste lui est refusé.</p>
       </Part>}
-      {!same && <Code files={read.files} change={read.base_version !== undefined} tests={evidence.tests} />}
+      {!removal && <Code files={read.files} change={read.base_version !== undefined} tests={evidence.tests} />}
       {card.state === "pending" && (
         <div className="flex flex-wrap items-center gap-2">
           {card.options.map((option, i) => (
@@ -86,7 +86,7 @@ export function ExtensionRequest({ card, sending, onAnswer }: { card: EngineCard
           {refuse}
         </div>
       )}
-      {!same && <p className="m-0 text-meta text-muted-foreground">Pour changer quelque chose, dites-le au Coordinateur. Empreinte de la version : <code className="font-mono">{card.change!.proposed_hash.slice(0, 8)}</code></p>}
+      {!removal && <p className="m-0 text-meta text-muted-foreground">Pour changer quelque chose, dites-le au Coordinateur. Empreinte de la version : <code className="font-mono">{card.change!.proposed_hash.slice(0, 8)}</code></p>}
     </div>
   )
 }

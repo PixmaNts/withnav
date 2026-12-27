@@ -525,31 +525,6 @@ impl Data {
         self.begun = false;
     }
 
-    /// For data brought back: Bosco's own records are those of the data at `present`, and nothing
-    /// collected waits. Older counts would give the day's model calls again.
-    pub(super) fn keep_bookkeeping(self, present: &Path) -> Result<(), String> {
-        let words = |error: rusqlite::Error| format!("the data cannot be brought back: {error}");
-        let path = self.db.path().unwrap_or_default().to_owned();
-        drop(self);
-        // Another connection: the one a program uses may attach nothing.
-        let db = Connection::open(path).map_err(words)?;
-        db.execute("ATTACH ?1 AS present", [present.to_string_lossy()])
-            .map_err(words)?;
-        let mut all = String::from("BEGIN;");
-        for table in ["_bosco_call", "_bosco_meeting", "_bosco_model_call"] {
-            all.push_str(&format!(
-                "DELETE FROM main.{table}; INSERT INTO main.{table} SELECT * FROM present.{table};"
-            ));
-        }
-        all.push_str(
-            "DELETE FROM main._bosco_collected;
-             DELETE FROM main._bosco_retry;
-             UPDATE main._bosco_meeting SET trouble = NULL;
-             COMMIT;",
-        );
-        db.execute_batch(&all).map_err(words)
-    }
-
     /// Moves each time a workflow wrote here; 0 when none did.
     pub(super) fn written_by_workflows(&self) -> i64 {
         let last = "SELECT coalesce(max(n), 0) FROM _bosco_call WHERE id LIKE 'workflow:%'";

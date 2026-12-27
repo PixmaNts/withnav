@@ -1,18 +1,17 @@
-//! The data set aside: listed, taken away, erased, and brought back by a card.
+//! The data set aside: listed, taken away, erased, and taken back as its app is installed again.
 
 use assistant_api::extension::AsideItem;
 
+use assistant_engine::extensions::APPROVE_KEPT;
+
 use super::*;
 
-/// A garden with one plant, removed with its data kept, then installed again with two others.
-async fn removed_and_back() -> (Home, AsideItem) {
+/// A garden with one plant, removed with its data kept.
+async fn removed() -> (Home, AsideItem) {
     let home = Home::new();
     home.approve(garden()).await;
     home.add("Basilic").await;
     let aside = remove(&home).await;
-    home.approve(garden()).await;
-    home.add("Menthe").await;
-    home.add("Thym").await;
     (home, aside)
 }
 
@@ -94,91 +93,49 @@ async fn what_was_set_aside_is_listed_downloaded_and_erased() {
     assert!(!set_aside(&home, &aside).exists());
 }
 
-// Given data set aside and no extension of this id in service
-// When he asks for it back, then goes back to the version Bosco still holds
-// Then the first is refused saying what to do, and the second is a card that installs it again,
-//   after which the data can be asked for
+// Given an extension removed with its data kept
+// When he asks to have it back from that folder, and starts from zero, then asks again and takes
+//   the data back
+// Then the card counts the data and offers both, the first leaves it aside, the second brings it
+//   back and keeps the folder, and an app in service takes none back
 #[tokio::test]
-async fn without_the_extension_in_service_a_former_version_comes_back_first() {
-    let home = Home::new();
-    home.approve(garden()).await;
-    home.add("Basilic").await;
-    let aside = remove(&home).await;
+async fn a_removed_app_comes_back_with_its_data_or_from_zero() {
+    let (home, aside) = removed().await;
     assert_eq!((aside.state.as_str(), aside.back), ("none", Some(1)));
-    let why = home.extensions.propose_restore(&aside.folder).await;
-    assert!(why.unwrap_err().contains("n’est pas en service"));
-    let id = home.extensions.propose_back("garden", 1).await.unwrap();
-    let card = home.engine.card(&id).unwrap().unwrap();
+    let card = restore_card(&home, &aside).await;
+    assert_eq!(card.options, [APPROVE_KEPT, APPROVE]);
+    let text = said(&home, &card);
+    assert!(text.contains("« plant » : 1 ligne."), "{text}");
+    let message = crate::telegram::extension_text(&home.engine, &card);
+    assert!(message.starts_with("Nouvelle extension"), "{message}");
+    assert!(message.contains("Ce qu’elle peut faire"), "{message}");
     home.answer(&card, APPROVE).await;
     assert_eq!(home.rows(), 0);
-    let now = home.extensions.aside_list().unwrap().remove(0);
-    assert_eq!(now.state, "active");
-    let card = restore_card(&home, &now).await;
-    home.answer(&card, APPROVE).await;
-    assert_eq!(home.rows(), 1);
-}
-
-// Given an extension with two plants and one plant set aside
-// When he reads the card and approves it
-// Then the card counted each table, the one plant is back, the two are set aside and not erased,
-//   and what was brought back stays listed
-#[tokio::test]
-async fn the_card_counts_what_is_replaced_and_the_present_data_is_set_aside() {
-    let (home, aside) = removed_and_back().await;
+    let why = home.extensions.propose_restore(&aside.folder).await;
+    assert!(why.unwrap_err().contains("est en service"));
+    home.add("Thym").await;
+    remove(&home).await;
     let card = restore_card(&home, &aside).await;
-    let text = said(&home, &card);
-    assert!(
-        text.contains("« plant » : 2 lignes aujourd’hui, remplacées par 1 ligne."),
-        "{text}"
-    );
-    assert!(
-        text.contains("mises de côté à leur tour, pas effacées"),
-        "{text}"
-    );
-    let sentence = home.extensions.card(&card.id).unwrap().unwrap().sentence;
-    let dated = sentence.starts_with("Remet les données gardées de côté le ");
-    assert!(
-        dated && !sentence.contains("T0") && !sentence.contains("-"),
-        "{sentence}"
-    );
-    assert!(home.extensions.card(&card.id).unwrap().unwrap().restores);
-    // Telegram says what is replaced, and nothing of rights or code, which do not change.
-    let message = crate::telegram::extension_text(&home.engine, &card);
-    assert!(
-        message.starts_with("Remet des données de côté dans"),
-        "{message}"
-    );
-    assert!(
-        message.contains("remplacées par 1 ligne")
-            && message.contains("La carte est aussi dans Bosco."),
-        "{message}"
-    );
-    assert!(!message.contains("Ce qu’elle peut faire"), "{message}");
-    assert_eq!(home.rows(), 2, "nothing before the approval");
-    home.answer(&card, APPROVE).await;
+    home.answer(&card, APPROVE_KEPT).await;
     assert_eq!(
         names(&home.extensions.data("garden")),
         r#"[{"name":"Basilic"}]"#
     );
-    let all = home.extensions.aside_list().unwrap();
-    assert_eq!(all.len(), 2);
-    let present = all.iter().find(|item| item.folder != aside.folder).unwrap();
-    assert_eq!(
-        names(&set_aside(&home, present)),
-        r#"[{"name":"Menthe"},{"name":"Thym"}]"#
-    );
+    assert_eq!(home.extensions.aside_list().unwrap().len(), 2);
+    assert_eq!(names(&set_aside(&home, &aside)), r#"[{"name":"Basilic"}]"#);
 }
 
-// Given data of one step set aside, then a version of two steps in service, and the reverse
+// Given data of one step set aside, then a version of two steps approved and removed
 // When each is asked back
 // Then the older data takes the missing step on a copy, data of a later shape is refused, and so
 //   is data whose applied step differs, each with its reason
 #[tokio::test]
 async fn another_shape_is_followed_forward_or_refused() {
-    let (home, aside) = removed_and_back().await;
+    let (home, aside) = removed().await;
     home.approve(second()).await;
+    remove(&home).await;
     let card = restore_card(&home, &aside).await;
-    home.answer(&card, APPROVE).await;
+    home.answer(&card, APPROVE_KEPT).await;
     let applied = |path: &Path| Data::existing(path).unwrap().applied().unwrap().len();
     assert_eq!(applied(&home.extensions.data("garden")), 2);
     assert_eq!(
@@ -186,30 +143,23 @@ async fn another_shape_is_followed_forward_or_refused() {
         1,
         "the copy took the step"
     );
+    remove(&home).await;
 
-    let later = home.extensions.aside_list().unwrap();
-    let later = later
-        .iter()
-        .find(|item| item.folder != aside.folder)
-        .unwrap();
-    let id = home.extensions.propose_back("garden", 2).await;
-    if let Ok(id) = id {
-        let card = home.engine.card(&id).unwrap().unwrap();
-        home.answer(&card, APPROVE).await;
-    }
-    let db = rusqlite::Connection::open(set_aside(&home, later)).unwrap();
+    let db = rusqlite::Connection::open(set_aside(&home, &aside)).unwrap();
     db.execute(
         "INSERT INTO _bosco_step VALUES (3, 'CREATE TABLE x(y);')",
         [],
     )
     .unwrap();
+    db.execute("INSERT INTO _bosco_step VALUES (2, 'x')", [])
+        .unwrap();
     drop(db);
-    let why = home.extensions.propose_restore(&later.folder).await;
+    let why = home.extensions.propose_restore(&aside.folder).await;
     assert!(why.unwrap_err().contains("forme plus récente"));
     let db = rusqlite::Connection::open(set_aside(&home, &aside)).unwrap();
-    db.execute(
-        "UPDATE _bosco_step SET text = 'CREATE TABLE other(y);' WHERE n = 1",
-        [],
+    db.execute_batch(
+        "DELETE FROM _bosco_step WHERE n > 1;
+         UPDATE _bosco_step SET text = 'CREATE TABLE other(y);'",
     )
     .unwrap();
     drop(db);
@@ -217,86 +167,18 @@ async fn another_shape_is_followed_forward_or_refused() {
     assert!(why.unwrap_err().contains("diffèrent"));
 }
 
-// Given the approval recorded and Bosco killed before, or between the two moves of the files
+// Given the approval recorded and Bosco killed before the data taken back is in place
 // When Bosco starts again
-// Then the data brought back is in place and the former one set aside, both whole
+// Then it is in place
 #[tokio::test]
-async fn a_stop_leaves_one_whole_data_or_the_other() {
-    for moved in [false, true] {
-        let (home, aside) = removed_and_back().await;
-        let card = restore_card(&home, &aside).await;
-        let again = home.killed();
-        home.answer(&card, APPROVE).await;
-        assert_eq!(
-            names(&again.data("garden")),
-            r#"[{"name":"Menthe"},{"name":"Thym"}]"#
-        );
-        if moved {
-            // As a stop between the two renames leaves it.
-            let to = again.aside().join("garden-2020-01-01T00h00h00");
-            fs::create_dir_all(&to).unwrap();
-            replace_away(&again.data("garden"), &to.join("data.sqlite"));
-        }
-        Arc::clone(&again).start().await;
-        assert_eq!(names(&again.data("garden")), r#"[{"name":"Basilic"}]"#);
-        let all = again.aside_list().unwrap();
-        assert_eq!(all.len(), 2, "{moved}");
-        let present = all.iter().find(|item| item.folder != aside.folder).unwrap();
-        assert!(present.tables.contains(&("plant".to_owned(), 2)), "{moved}");
-    }
-}
-
-fn replace_away(from: &Path, to: &Path) {
-    for end in ["", "-wal", "-shm"] {
-        let with = |path: &Path| PathBuf::from(format!("{}{end}", path.display()));
-        if with(from).exists() {
-            fs::rename(with(from), with(to)).unwrap();
-        }
-    }
-}
-
-// Given set-aside data holding a collection a stop left, and a present data that ran later
-// When it is brought back
-// Then nothing of the past is left to publish, the last run is the present's, the day's model
-//   calls stay counted, and it is the same installation, so his pages keep what he saw
-#[tokio::test]
-async fn nothing_of_the_past_waits_to_be_told() {
-    let home = Home::new();
-    home.approve(garden()).await;
-    let db = rusqlite::Connection::open(home.extensions.data("garden")).unwrap();
-    db.execute_batch(
-        "INSERT INTO _bosco_collected(name, seen, at) VALUES ('morning', '1', '2026-01-01')",
-    )
-    .unwrap();
-    drop(db);
-    let aside = remove(&home).await;
-    home.approve(garden()).await;
-    let mut present = Data::existing(&home.extensions.data("garden")).unwrap();
-    present
-        .ran("morning", "2026-12-24T07:30:00", None, false)
-        .unwrap();
-    assert!(present.count_call("morning", "2026-12-24", 2).unwrap());
-    drop(present);
+async fn a_stop_after_the_approval_still_takes_the_data_back() {
+    let (home, aside) = removed().await;
     let card = restore_card(&home, &aside).await;
-    home.answer(&card, APPROVE).await;
-    let mut data = Data::existing(&home.extensions.data("garden")).unwrap();
-    assert!(data.collected("morning").unwrap().is_empty());
-    let last = data.meeting("morning").unwrap().last;
-    assert_eq!(last.as_deref(), Some("2026-12-24T07:30:00"));
-    assert!(data.count_call("morning", "2026-12-24", 2).unwrap());
-    assert!(!data.count_call("morning", "2026-12-24", 2).unwrap());
-}
-
-// Given a return prepared, and a new version of the program approved before its card is made
-// When the card is sent
-// Then it is refused: bound to the new version, it would have brought the old program back
-#[tokio::test]
-async fn a_return_prepared_on_another_version_makes_no_card() {
-    let (home, aside) = removed_and_back().await;
-    let prepared = home.extensions.prepared_restore(&aside.folder, None).await;
-    home.approve(second()).await;
-    let why = home.extensions.send(prepared.unwrap()).await.unwrap_err();
-    assert!(why.contains("a changé pendant"), "{why}");
+    let again = home.killed();
+    home.answer(&card, APPROVE_KEPT).await;
+    assert!(!again.data("garden").exists());
+    Arc::clone(&again).start().await;
+    assert_eq!(names(&again.data("garden")), r#"[{"name":"Basilic"}]"#);
 }
 
 // Given an extension removed with its data kept, then another program installed under the same id
@@ -321,7 +203,7 @@ async fn what_is_set_aside_says_which_version_its_data_came_from() {
 // Then reading changes not a byte
 #[tokio::test]
 async fn reading_what_is_set_aside_writes_nothing() {
-    let (home, aside) = removed_and_back().await;
+    let (home, aside) = removed().await;
     let file = set_aside(&home, &aside);
     let db = rusqlite::Connection::open(&file).unwrap();
     db.execute_batch("PRAGMA journal_mode = delete").unwrap();

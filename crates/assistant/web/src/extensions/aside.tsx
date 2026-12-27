@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button"
 import { typo, visible } from "../display/values"
 import { Loading, plural } from "../ui"
 import { why } from "./ask"
-import { askBack, askRestore, eraseAside, readAside, type Aside } from "./client"
+import { askRestore, eraseAside, readAside, type Aside } from "./client"
 import { Reason } from "./words"
 
 /** « 40 Ko », « 1,2 Mo ». */
@@ -22,7 +22,7 @@ const when = (item: Aside) => {
   return `${day(item.at)}${n ? ` (n° ${n})` : ""}`
 }
 
-/** The data set aside by removals and returns: he takes it, erases it, or asks for it back. */
+/** The data set aside by removals: he takes it, erases it, or installs its app again with it. */
 export function AsideScreen() {
   const [items, setItems] = useState<Aside[] | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -37,7 +37,7 @@ export function AsideScreen() {
   return (
     <section className="flex max-w-prose flex-col gap-4" data-section="extensions-aside">
       <h1 className="m-0 font-heading text-title font-semibold tracking-tight">Données de côté</h1>
-      <p className="m-0 text-muted-foreground">{typo("Les données des extensions retirées, et celles qu’un retour a remplacées. Elles sont dans les sauvegardes de Bosco.")}</p>
+      <p className="m-0 text-muted-foreground">{typo("Les données des extensions retirées. Elles sont dans les sauvegardes de Bosco.")}</p>
       {error && <div role="alert" className="text-destructive"><Reason text={error} /></div>}
       {!items && !error && <Loading rows={2} />}
       {items?.length === 0 && <p className="m-0">Aucune donnée de côté.</p>}
@@ -48,11 +48,9 @@ export function AsideScreen() {
             <Download href={at(item, "/export")}>Tout, en SQLite</Download>
             {item.tables.map(([name, rows]) => <Download key={name} href={at(item, `/export/${encodeURIComponent(name)}`)}>{`${name}, en CSV (${plural(rows, "ligne")})`}</Download>)}
           </span>
-          {item.state === "none" && <p className="m-0 text-meta">{typo(`Aucune extension « ${item.id} » n’est en service. Demandez au Coordinateur de la réécrire${item.back ? `, ou revenez à la version ${item.back}` : ""} ; vous pourrez ensuite remettre ces données.`)}</p>}
-          {item.state === "suspended" && <p className="m-0 text-meta [overflow-wrap:anywhere]">{typo(`L’extension est suspendue. ${item.reason ?? ""}`)}</p>}
+          {item.state === "none" && !item.back && <p className="m-0 text-meta">{typo(`Aucune extension « ${item.id} » n’est en service. Demandez au Coordinateur de la réécrire : il vous proposera de reprendre ces données.`)}</p>}
           <span className="flex flex-wrap gap-2">
-            {item.state === "active" && <Button size="sm" disabled={busy} onClick={() => void ask(askRestore(item.folder), "aujourdhui")}>Remettre ces données</Button>}
-            {item.state === "none" && !!item.back && <Button size="sm" variant="outline" disabled={busy} onClick={() => void ask(askBack(item.id, item.back!), "aujourdhui")}>Revenir à la version {item.back}</Button>}
+            {item.state === "none" && !!item.back && <Button size="sm" disabled={busy} onClick={() => void ask(askRestore(item.folder), "aujourdhui")}>Remettre l’app avec ces données</Button>}
             {erasing !== item.folder && <Button size="sm" variant="ghost" disabled={busy} onClick={() => setErasing(item.folder)}>Effacer pour de bon</Button>}
           </span>
           {erasing === item.folder && (
@@ -66,7 +64,7 @@ export function AsideScreen() {
           )}
         </li>
       ))}</ul>
-      <p className="m-0 text-meta text-muted-foreground">{typo("Remettre des données prépare une carte sur Aujourd’hui : rien ne change avant votre réponse.")}</p>
+      <p className="m-0 text-meta text-muted-foreground">{typo("Remettre une app prépare une carte sur Aujourd’hui : rien ne change avant votre réponse.")}</p>
     </section>
   )
 }

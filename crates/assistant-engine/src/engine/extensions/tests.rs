@@ -77,7 +77,6 @@ fn version(program: &str) -> NewExtension {
         },
         options: vec![APPROVE_TRIED.into(), APPROVE.into()],
         aside: None,
-        prepared_on: None,
         conversation: Some("c1".into()),
     }
 }

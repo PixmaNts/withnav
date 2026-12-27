@@ -1,10 +1,9 @@
-//! The data set aside: what the owner sees of it, takes away, erases, and brings back.
+//! The data set aside: what the owner sees of it, takes away, erases, and takes back.
 //!
-//! `data/extensions-removed/<id>-<day>/data.sqlite` is one removal, or the data another one
-//! replaced. Bringing it back is a card like any change: the data is made on a copy, the present
-//! one goes to a folder of its own at the approval, and the folder brought back stays as it was.
+//! `data/extensions-removed/<id>-<day>/data.sqlite` is one removal. It is taken back only as the
+//! app is installed again: a copy is brought to the version's shape, and the folder stays as it is.
 
-use assistant_api::extension::{AsideItem, DataChange, DataEffect, Evidence};
+use assistant_api::extension::{AsideItem, DataChange, DataEffect};
 use assistant_core::display::words;
 use assistant_core::time::zone::Zone;
 
@@ -189,142 +188,98 @@ impl Extensions {
         .map_err(|_| "l’effacement s’est arrêté".to_owned())?
     }
 
-    /// Makes at `next` what the data in `folder` would be under `version`, and tells what that
-    /// replaces. The card is made of it, and the approval does it again. Blocking; the caller
-    /// holds the file.
-    pub(super) fn bring_back(
+    /// Makes at `next` the data a version of `id` with these `files` has from the data in
+    /// `folder`, and tells what that holds. Blocking.
+    pub(super) fn take_back(
         &self,
-        version: (&str, &Files),
+        id: &str,
+        files: &Files,
         folder: &str,
         next: &Path,
     ) -> Result<DataEffect, String> {
-        let (id, files) = version;
         let (at, of) = self.set_aside(folder)?;
         if of != id {
             return Err("Ces données sont celles d’une autre extension.".to_owned());
         }
         let schema = files.get(SCHEMA).map_or("", String::as_str);
         let steps = rules::steps(schema)?;
-        let manifest = rules::read(id, files).map_err(|faults| unreadable(&faults))?;
         erase(next);
         copy_unchanged(&at.join(DATA), next)?;
         let had = Data::existing(next)?.applied()?;
         if had.len() > steps.len() {
             erase(next);
-            return Err("Ces données ont une forme plus récente que celle que la version en service connaît : Bosco ne les remet pas.".to_owned());
+            return Err("Ces données ont une forme plus récente que celle que cette version connaît : Bosco ne les reprend pas.".to_owned());
         }
         if had.iter().zip(&steps).any(|(had, now)| had != now) {
             erase(next);
-            return Err("Les étapes déjà appliquées à ces données diffèrent de celles de la version en service : Bosco ne les remet pas.".to_owned());
+            return Err("Les étapes déjà appliquées à ces données diffèrent de celles de cette version : Bosco ne les reprend pas.".to_owned());
         }
         let done = Data::open(next)?.migrate(schema);
         done.map_err(|why| {
-            format!("Ces données ne peuvent pas prendre la forme de la version en service : {why}")
+            format!("Ces données ne peuvent pas prendre la forme de cette version : {why}")
         })?;
-        // The counts and the digest come from one copy of the present data: a rendez-vous may
-        // write between two readings.
-        let bench = self.bench()?;
-        let live = bench.path("present.sqlite");
-        copy(&self.data(id), &live)?;
-
-        let (now, back) = (Data::read(&live)?.tables(), Data::open(next)?.tables());
-        let change = |text: String, warn| DataChange {
+        let line = |text: String| DataChange {
             text,
-            warn,
             ..DataChange::default()
         };
-        let mut names: Vec<&String> = now.iter().chain(&back).map(|(name, _)| name).collect();
-        names.sort();
-        names.dedup();
-        let count = |tables: &[(String, i64)], name: &String| {
-            let found = tables.iter().find(|(known, _)| known == name);
-            lines(found.map_or(0, |(_, rows)| *rows))
-        };
-        let mut changes: Vec<DataChange> = names
+        let mut changes: Vec<DataChange> = Data::read(next)?
+            .tables()
             .into_iter()
-            .map(|name| {
-                let (old, new) = (count(&now, name), count(&back, name));
-                let many = if old.ends_with('s') { "s" } else { "" };
-                let text = format!("« {name} » : {old} aujourd’hui, remplacée{many} par {new}.");
-                change(text, true)
-            })
+            .map(|(name, rows)| line(format!("« {name} » : {}.", lines(rows))))
             .collect();
         if had.len() < steps.len() {
-            changes.push(change("Elles viennent d’une forme plus ancienne : Bosco leur applique, sur une copie, les étapes de la version en service.".to_owned(), false));
+            changes.push(line("Elles viennent d’une forme plus ancienne : Bosco leur applique, sur une copie, les étapes de cette version.".to_owned()));
         }
-        changes.push(change(
-            "Les données d’aujourd’hui sont mises de côté à leur tour, pas effacées.".to_owned(),
-            false,
+        changes.push(line(
+            "Si vous repartez de zéro, elles restent de côté.".to_owned(),
         ));
-        if !manifest.meetings.is_empty() {
-            changes.push(change("Les rendez-vous gardent leur heure. Ce qu’ils ont signalé depuis que ces données ont été mises de côté pourra être signalé de nouveau.".to_owned(), false));
-        }
-        Data::open(next)?.keep_bookkeeping(&live)?;
+        let (_, zone) = self.engine.owner_zone();
         Ok(DataEffect {
-            title: "Ce que ce retour remplace".to_owned(),
+            title: format!(
+                "Les données mises de côté le {}, si vous les reprenez",
+                when(folder, id, zone)
+            ),
             changes,
             digest: None,
         })
     }
 
-    /// Puts a card before the owner that brings `folder` back; the card's id.
-    pub async fn propose_restore(self: &Arc<Self>, folder: &str) -> Result<String, String> {
-        self.send_restore(folder, None)
-            .await
-            .map(|(card_id, _)| card_id)
-    }
-
-    /// The same, in the conversation that asked; the card's id and version.
-    pub(super) async fn send_restore(
-        self: &Arc<Self>,
-        folder: &str,
-        conversation: Option<String>,
-    ) -> Result<(String, i64), String> {
-        let new = self.prepared_restore(folder, conversation).await?;
-        self.send(new).await
-    }
-
-    /// What the card of that return holds.
-    pub(super) async fn prepared_restore(
-        self: &Arc<Self>,
-        folder: &str,
-        conversation: Option<String>,
-    ) -> Result<assistant_engine::extensions::NewExtension, String> {
-        let (_, id) = self.set_aside(folder)?;
-        let file = self.reading(&id).await;
-        let known = self.engine.active_extension(&id);
-        if known.map_err(|error| error.to_string())?.is_none() {
-            return Err("L’extension n’est pas en service : demandez au Coordinateur de la réécrire, ou revenez à une version d’avant, puis redemandez ses données.".to_owned());
+    /// The set-aside data the owner may take back as a version of `id` with these `files` is put in
+    /// service again: the folder `named`, or else the newest this version can read. Blocking.
+    pub(super) fn kept_data(
+        &self,
+        id: &str,
+        files: &Files,
+        named: Option<&str>,
+    ) -> Result<Option<(String, DataEffect)>, String> {
+        let bench = self.bench()?;
+        let next = bench.path("back.sqlite");
+        if let Some(folder) = named {
+            let effect = self.take_back(id, files, folder, &next)?;
+            return Ok(Some((folder.to_owned(), effect)));
         }
-        let running = self.serving(&id)?;
-        let (this, name) = (Arc::clone(self), folder.to_owned());
-        let (version, data) = blocking(file, move || {
-            let bench = this.bench()?;
-            let next = bench.path("back.sqlite");
-            let data = this.bring_back((&running.id, &running.files), &name, &next)?;
-            Ok::<_, String>((running, data))
-        })
-        .await
-        .map_err(|_| "la préparation s’est arrêtée".to_owned())??;
-        let (_, zone) = self.engine.owner_zone();
-        Ok(assistant_engine::extensions::NewExtension {
-            sentence: format!(
-                "Remet les données gardées de côté le {}.",
-                when(folder, &id, zone)
-            ),
-            id,
-            title: version.manifest.title,
-            files: Some(version.files),
-            tools: version.tools,
-            trial: None,
-            evidence: Evidence {
-                data: Some(data),
-                ..Evidence::default()
-            },
-            options: vec![assistant_engine::cards::APPROVE.to_owned()],
-            conversation,
-            aside: Some(folder.to_owned()),
-            prepared_on: Some(version.version),
-        })
+        let all = self.aside_list()?;
+        Ok(all
+            .into_iter()
+            .filter(|item| item.id == id)
+            .find_map(|item| {
+                let effect = self.take_back(id, files, &item.folder, &next).ok()?;
+                Some((item.folder, effect))
+            }))
+    }
+
+    /// Puts a card before the owner that installs the app of `folder` again, with that data as
+    /// one of his two choices; the card's id.
+    pub async fn propose_restore(self: &Arc<Self>, folder: &str) -> Result<String, String> {
+        let (_, id) = self.set_aside(folder)?;
+        if self.approved(&id)? {
+            return Err("L’extension est en service : ses données de côté se téléchargent ou s’effacent, et ne se reprennent que lorsque vous la remettez.".to_owned());
+        }
+        let version = self.former(&id)?.ok_or(
+            "Bosco n’a plus de version de cette extension qu’il sache lire : demandez au Coordinateur de la réécrire.",
+        )?;
+        let sentence = format!("Revient à la version {version}.");
+        let new = self.going_back(&id, version, Some(folder), &sentence, None);
+        self.send(new.await?).await.map(|(card_id, _)| card_id)
     }
 }

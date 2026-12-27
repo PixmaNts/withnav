@@ -8,14 +8,14 @@ use std::sync::Arc;
 use assistant_api::extension::{Evidence, Shown};
 use assistant_core::extension::{self as rules, ToolPin, Tools as Pins};
 use assistant_engine::cards::APPROVE;
-use assistant_engine::extensions::{APPROVE_TRIED, NewExtension};
+use assistant_engine::extensions::{APPROVE_KEPT, APPROVE_TRIED, NewExtension};
 use serde::{Deserialize, Serialize};
 
 use super::call::Call;
 use super::check::opened;
 use super::data::Data;
 use super::trial;
-use super::{Draft, Extensions, Running, changes, drafts};
+use super::{Draft, Extensions, Running, blocking, changes, drafts};
 
 /// A draft put before the owner.
 #[derive(Debug)]
@@ -168,7 +168,7 @@ impl Extensions {
     }
 
     /// Whether a version is in service: its data is there, even when Bosco no longer reads its files.
-    fn approved(&self, id: &str) -> Result<bool, String> {
+    pub(super) fn approved(&self, id: &str) -> Result<bool, String> {
         let active = self.engine.active_extension(id);
         active
             .map(|active| active.is_some())
@@ -202,19 +202,30 @@ impl Extensions {
             );
         }
         let tools = self.pins(&draft, &trial::record(&self.dirs, id)).await?;
-        let (evidence, tried) = self.evidence(&draft, held).await?;
+        let (mut evidence, tried) = self.evidence(&draft, held).await?;
         let first = !self.approved(id)?;
+        let mut aside = None;
+        if first {
+            let file = self.reading(id).await;
+            let (this, name, files) = (Arc::clone(self), id.to_owned(), draft.files.clone());
+            let kept = blocking(file, move || this.kept_data(&name, &files, None))
+                .await
+                .map_err(|_| "la préparation s’est arrêtée".to_owned())??;
+            if let Some((folder, effect)) = kept {
+                aside = Some(folder);
+                evidence.data = Some(effect);
+            }
+        }
         // Frozen before the card is there: he approves the data it was made of, by its digest.
         let trial = (first && tried)
             .then(|| drafts::freeze(&self.dirs, id))
             .transpose()?;
-        // The advised way first: with the trials' data when it is all his own.
-        let options: &[&str] = match (first && tried, evidence.made_up) {
-            (false, _) => &[APPROVE],
-            (true, false) => &[APPROVE_TRIED, APPROVE],
-            (true, true) => &[APPROVE, APPROVE_TRIED],
-        };
+        let tried_data = (first && tried).then_some(evidence.made_up);
+        let options = install_options(aside.is_some(), tried_data);
         let mut note = String::new();
+        if aside.is_some() {
+            note.push_str(" Data set aside when this app was removed exists: the card offers him to take it back or to start from zero.");
+        }
         if first && tried {
             note.push_str(if evidence.made_up && evidence.data.is_some() {
                 " The trial data holds things you typed, so the card advises him to start without the trial data, with only the rows the program brings: if they are his, say so."
@@ -249,9 +260,8 @@ impl Extensions {
             trial: trial.clone(),
             sentence: sentence.to_owned(),
             evidence,
-            options: options.iter().map(|option| (*option).to_owned()).collect(),
-            aside: None,
-            prepared_on: None,
+            options,
+            aside,
             conversation: conversation.map(str::to_owned),
         };
         let (card_id, version) = self.send(new).await?;
@@ -312,6 +322,21 @@ impl Extensions {
         let proposed = self.propose_draft(&request.id, &request.sentence, None, &held);
         Ok(proposed.await?.card_id)
     }
+}
+
+/// The approvals a card that installs a version offers, the one Bosco advises first. `kept`:
+/// set-aside data may be taken back. `tried`: the trials' data may start it, and whether part of
+/// it was typed by the model.
+pub(super) fn install_options(kept: bool, tried: Option<bool>) -> Vec<String> {
+    let mut options = match tried {
+        None => vec![APPROVE],
+        Some(false) => vec![APPROVE_TRIED, APPROVE],
+        Some(true) => vec![APPROVE, APPROVE_TRIED],
+    };
+    if kept {
+        options.insert(0, APPROVE_KEPT);
+    }
+    options.into_iter().map(str::to_owned).collect()
 }
 
 /// What `bosco ext propose` asks a running Bosco.

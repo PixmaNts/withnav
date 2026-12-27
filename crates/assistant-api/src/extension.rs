@@ -315,9 +315,6 @@ pub struct ExtensionCard {
     /// The card takes the extension away.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub removal: bool,
-    /// The card puts data set aside back in place; the extension itself does not change.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub restores: bool,
     pub abilities: Vec<Ability>,
     /// For a change: the rights it adds and the ones it gives up.
     pub added: Vec<String>,

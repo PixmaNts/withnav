@@ -101,7 +101,6 @@ impl Home {
             evidence: Evidence::default(),
             options: options.iter().map(|o| (*o).to_owned()).collect(),
             aside: None,
-            prepared_on: None,
             conversation: None,
         };
         *self.engine.propose_extension(new).await.unwrap().unwrap().0

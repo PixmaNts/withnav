@@ -135,17 +135,6 @@ fn propose(
     let (created_ms, _) = deadline_ms(clock.now()).map_err(abort)?;
     let id = proposed.id.as_str();
     let base = active_version(tx, id)?;
-    if proposed
-        .prepared_on
-        .is_some_and(|version| base != Some(version))
-    {
-        return Ok(Err(vec![Diagnostic {
-            code: "stale_base".into(),
-            path: "/id".into(),
-            step_id: None,
-            message: "La version en service a changé pendant la préparation de la carte : aucune carte n’a été faite. Redemandez-la.".into(),
-        }]));
-    }
     let base_hash = match base {
         Some(version) => stored(tx, id, version)?.map(|(_, hash)| hash),
         None => None,

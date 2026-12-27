@@ -161,13 +161,12 @@ impl Tool for ExtensionTool {
                 json!(["id", "call"]),
             ),
             PROPOSE => (
-                "Put the draft on a card for the owner to approve: Bosco checks it again, draws its views, and writes itself what it may do. It is in service only once he approves the card, never on a yes in the conversation. With `back_to`, the card asks to return to that earlier version. With `remove`, it asks to take the whole extension away. With `restore`, a folder of `set_aside`, the card asks to put that data back in place of the present data of the extension in service, which is then set aside; without one in service, write it again or use `back_to` first. Only the owner erases set-aside data, in Administration.",
+                "Put the draft on a card for the owner to approve: Bosco checks it again, draws its views, and writes itself what it may do. It is in service only once he approves the card, never on a yes in the conversation. With `back_to`, the card asks to return to that earlier version. With `remove`, it asks to take the whole extension away. Set-aside data (`set_aside`) is taken back only as a removed app is installed again: the card of its draft or of `back_to` then lets him choose to take it back or start from zero. Only the owner erases it, in Administration.",
                 json!({
                     "id": id,
                     "sentence": {"type": "string", "description": "In French, one sentence: what it does for him, or what this version changes."},
                     "remove": {"type": "boolean", "description": "He wants this extension gone."},
-                    "back_to": {"type": "integer", "description": "The number of the version he wants back."},
-                    "restore": {"type": "string", "description": "The `folder` of the set-aside data he wants back."}
+                    "back_to": {"type": "integer", "description": "The number of the version he wants back."}
                 }),
                 json!(["id", "sentence"]),
             ),
@@ -721,7 +720,6 @@ impl ExtensionTool {
             evidence,
             options: options.iter().map(|option| (*option).to_owned()).collect(),
             aside: None,
-            prepared_on: None,
             conversation: Some(self.conversation.clone()),
         };
         // The page links the card to this conversation by reading this answer.
@@ -730,17 +728,6 @@ impl ExtensionTool {
                 .to_string()
         };
         const CARD: &str = "The card is shown here in the conversation and on Aujourd'hui. Nothing changes before he answers it there. The card is the decision: write no NEEDS_DECISION line.";
-        if let Some(folder) = args["restore"].as_str().filter(|folder| !folder.is_empty()) {
-            if args["remove"] == true || !args["back_to"].is_null() {
-                return Err("restore is asked alone: without remove and back_to".to_owned());
-            }
-            if super::aside::id_of(folder) != Some(id) {
-                return Err(format!("{folder} is not set-aside data of \"{id}\""));
-            }
-            let conversation = Some(self.conversation.clone());
-            let (card, version) = self.extensions.send_restore(folder, conversation).await?;
-            return Ok(put(&card, version, CARD.to_owned()));
-        }
         if args["remove"] == true {
             let known = self
                 .extensions
@@ -764,17 +751,11 @@ impl ExtensionTool {
             return Ok(put(&card, version, CARD.to_owned()));
         }
         if let Some(version) = args["back_to"].as_i64() {
-            let (old, evidence) = self.extensions.going_back(id, version).await?;
-            let (card, version) = self
+            let conversation = Some(self.conversation.clone());
+            let new = self
                 .extensions
-                .send(new(
-                    &old.manifest.title,
-                    Some(old.files),
-                    old.tools,
-                    evidence,
-                    &[APPROVE],
-                ))
-                .await?;
+                .going_back(id, version, None, sentence, conversation);
+            let (card, version) = self.extensions.send(new.await?).await?;
             return Ok(put(&card, version, CARD.to_owned()));
         }
         let draft = self.extensions.drafting(id).await;
@@ -852,6 +833,7 @@ mod tests {
 
     use super::super::tests::{Home, garden};
     use super::super::trial;
+    use assistant_engine::extensions::APPROVE_KEPT;
 
     fn tool(home: &Home, name: &'static str) -> ExtensionTool {
         ExtensionTool {
@@ -979,85 +961,19 @@ mod tests {
         let id = home.extensions.propose_removal("garden").await.unwrap();
         let card = home.engine.card(&id).unwrap().unwrap();
         home.answer(&card, APPROVE).await;
-        home.approve(garden()).await;
         let said = tool(&home, SOURCES).sources(&json!({})).await.unwrap();
         let said: Value = serde_json::from_str(&said).unwrap();
         let aside = &said["set_aside"][0];
         assert_eq!(aside["id"], "garden", "{said}");
         assert!(aside["tables"].to_string().contains(r#"["plant",1]"#));
-        let args = json!({"id": "garden", "sentence": "Remet.", "restore": aside["folder"]});
+        let args = json!({"id": "garden", "sentence": "Remet.", "back_to": 1});
         let put = tool(&home, PROPOSE).propose(&args).await.unwrap();
         let put: Value = serde_json::from_str(&put).unwrap();
         let card = put["result"]["card_id"].as_str().unwrap();
-        assert!(home.extensions.card(card).unwrap().unwrap().restores);
-        assert_eq!(home.rows(), 0);
+        let card = home.engine.card(card).unwrap().unwrap();
+        assert_eq!(card.options, [APPROVE_KEPT, APPROVE]);
+        assert!(home.extensions.active_files("garden").is_empty());
         assert_eq!(home.extensions.aside_list().unwrap().len(), 1);
-    }
-
-    // Given data set aside of an extension whose id begins as another's, both in service
-    // When the Coordinator asks it back for the shorter one, or asks two things at once
-    // Then no card is made
-    #[tokio::test]
-    async fn the_coordinator_brings_back_only_what_the_id_names_and_one_thing_at_a_time() {
-        let home = Home::new();
-        home.approve(garden()).await;
-        home.add("Basilic").await;
-        let id = home.extensions.propose_removal("garden").await.unwrap();
-        let card = home.engine.card(&id).unwrap().unwrap();
-        home.answer(&card, APPROVE).await;
-        home.approve(garden()).await;
-        let mut other = garden();
-        let toml = other["extension.toml"].replace("id = \"garden\"", "id = \"garden-private\"");
-        other.insert("extension.toml".into(), toml);
-        let new = NewExtension {
-            id: "garden-private".into(),
-            title: "Privé".into(),
-            files: Some(other),
-            tools: Pins::new(),
-            trial: None,
-            sentence: "Privé.".into(),
-            evidence: Default::default(),
-            options: vec![APPROVE.to_owned()],
-            conversation: None,
-            aside: None,
-            prepared_on: None,
-        };
-        let (card, _) = home.extensions.send(new).await.unwrap();
-        let card = home.engine.card(&card).unwrap().unwrap();
-        home.answer(&card, APPROVE).await;
-        let folder = home.extensions.aside_list().unwrap().remove(0).folder;
-        let theirs = folder.replace("garden-", "garden-private-");
-        let at = home.extensions.aside();
-        std::fs::create_dir(at.join(&theirs)).unwrap();
-        std::fs::copy(
-            at.join(&folder).join("data.sqlite"),
-            at.join(&theirs).join("data.sqlite"),
-        )
-        .unwrap();
-        let propose = tool(&home, PROPOSE);
-        let args = |more: Value| {
-            let mut args = json!({"id": "garden", "sentence": "Remet."});
-            for (name, value) in more.as_object().unwrap() {
-                args[name] = value.clone();
-            }
-            args
-        };
-        for more in [
-            json!({"restore": theirs}),
-            json!({"restore": folder, "remove": true}),
-            json!({"restore": folder, "back_to": 1}),
-        ] {
-            let asked = args(more);
-            let said = propose.propose(&asked).await;
-            assert!(said.is_err(), "{asked}: {said:?}");
-        }
-        assert!(
-            home.extensions
-                .list()
-                .unwrap()
-                .iter()
-                .all(|item| item.card_id.is_none())
-        );
     }
 
     // Given an owner in Tokyo and an extension whose page and button show an instant

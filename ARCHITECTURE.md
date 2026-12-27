@@ -987,7 +987,7 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   keeps the zone written in its definition. Zone arithmetic is `assistant-core`'s `time/zone.rs`.
 
 - Creating, pausing, renaming and deleting a persona: `persona_lifecycle.rs` over the engine's
-  `engine/persona.rs`; `persona_erase.rs` is the only code that removes a persona's files. A pause
+  `engine/persona.rs`; its `erase` is the only code that removes a persona's files. A pause
   holds what the persona would start; a deletion is agreed to on an exact list, the persona's
   service is closed and its data erased at once; one cut short is finished by the next start
   (`docs/adr/0036-persona-lifecycle.md`).

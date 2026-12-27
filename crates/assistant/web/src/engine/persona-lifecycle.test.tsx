@@ -66,10 +66,6 @@ function host(opts: { personas?: Listed[]; changes?: unknown[]; override?: (c: C
       state.changes = (state.changes as { persona: string }[]).filter((x) => x.persona !== persona) as typeof state.changes
       return json(200, { persona })
     }
-    if (what === "deletion" && c.method === "DELETE") {
-      state.changes = []
-      return json(200, { persona })
-    }
     if (what === "deletion") {
       if (c.method === "GET") return json(200, deletionOf(persona))
       state.personas = state.personas.filter((p) => p.id !== persona)
@@ -319,38 +315,6 @@ describe("Restaurer un persona fourni", () => {
     await click(within(waiting).getByRole("button", { name: /Rétablir Shopper/ }))
     expect(sent("POST", /shopper\/restore$/)).toHaveLength(1)
     expect(screen.getByRole("region", { name: "Changements en attente" }).textContent).not.toMatch(/shopper/i)
-  })
-})
-
-describe("Ce qu’une suppression a laissé", () => {
-  it("reports a deletion not confirmed here, says nothing is erased, and lets the owner keep the persona", async () => {
-    host({ changes: [{ persona: "ops", builtin: true, state: "unmatched" }] })
-    await open("#personas/coordinator")
-    const waiting = screen.getByRole("region", { name: "Changements en attente" })
-    expect(waiting.textContent).toMatch(/ops.*pas été confirmée dans cette installation.*Rien n’est effacé/)
-    await click(within(waiting).getByRole("button", { name: "Garder Ops" }))
-    expect(sent("DELETE", /personas\/ops\/deletion$/)).toHaveLength(1)
-    expect(screen.queryByRole("region", { name: "Changements en attente" })).toBeNull()
-    expect(screen.getByRole("status").textContent).toMatch(/Ops est gardé\./)
-  })
-  it("lists each path left in place with its reason until it is read, a built-in one restorable still", async () => {
-    const kept = [{ path: "/home/o/.assistant/shopper", code: "replaced", detail: "x" }, { path: "/home/o/.config/personas/shopper", code: "foreign", detail: "y" }]
-    host({ changes: [{ persona: "shopper", builtin: true, state: "deleted", kept }, { persona: "jardin", builtin: false, state: "kept", kept: [{ path: "/c/jardin.db-wal", code: "not_a_file", detail: "z" }] }] })
-    await open("#personas/coordinator")
-    const waiting = screen.getByRole("region", { name: "Changements en attente" })
-    expect(waiting.textContent).toMatch(/\.assistant\/shopper est laissé en place : un autre dossier a pris la place/)
-    expect(waiting.textContent).toMatch(/personas\/shopper est laissé en place : il contient autre chose/)
-    expect(waiting.textContent).toMatch(/jardin\.db-wal est laissé en place : un fichier était attendu/)
-    expect(within(waiting).getByRole("button", { name: "Rétablir Shopper" })).toBeTruthy()
-    await click(within(waiting).getByRole("button", { name: "J’ai lu, pour Jardin" }))
-    expect(sent("DELETE", /personas\/jardin\/deletion$/)).toHaveLength(1)
-  })
-  it("says why a persona could not be kept", async () => {
-    host({ changes: [{ persona: "ops", builtin: true, state: "unmatched" }], override: (c) => c.method === "DELETE" ? { status: 409, body: { code: "not_a_file" } } : undefined })
-    await open("#personas/coordinator")
-    const waiting = screen.getByRole("region", { name: "Changements en attente" })
-    await click(within(waiting).getByRole("button", { name: "Garder Ops" }))
-    expect(within(waiting).getByRole("alert").textContent).toMatch(/déplacez-le à la main/)
   })
 })
 

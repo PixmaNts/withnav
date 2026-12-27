@@ -913,13 +913,6 @@ impl HostCore {
         self.running().get(persona).map(|r| folder_of(&r.root))
     }
 
-    pub(crate) fn roots(&self) -> Vec<(Persona, PathBuf)> {
-        self.running()
-            .iter()
-            .map(|(persona, r)| (persona.clone(), folder_of(&r.root)))
-            .collect()
-    }
-
     pub(crate) fn files(&self, persona: &Persona) -> Option<Arc<Confinement>> {
         self.running().get(persona).map(|r| Arc::clone(&r.files))
     }

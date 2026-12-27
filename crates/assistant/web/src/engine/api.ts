@@ -1861,11 +1861,8 @@ export type DeletionBlocker = { code: string; message: string; items: { id: stri
 export type PersonaDeletion = {
   persona: string; builtin: boolean; conversations: number; folder: PersonaFolder | null; kept: KeptFolder[]; open_tasks: number; blockers: DeletionBlocker[]
 }
-/**
- * A persona the running host does not reflect yet, a deletion that failed, was not confirmed in this home (`unmatched`)
- * or left something in place, or a built-in one that can be restored.
- */
-export type PersonaChange = { persona: string; builtin: boolean; state: "created" | "erasing" | "failed" | "unmatched" | "kept" | "deleted" | (string & {}); kept: KeptFolder[]; error?: string }
+/** A persona the running host does not reflect yet, a deletion that is not finished, or a built-in one that can be restored. */
+export type PersonaChange = { persona: string; builtin: boolean; state: "created" | "erasing" | "failed" | "deleted" | "available" | (string & {}); error?: string }
 
 const keptOf = (v: unknown): KeptFolder[] => objects(v).map((k) => ({ path: str(k.path) ?? "", code: str(k.code) ?? "", detail: str(k.detail) ?? "" }))
 
@@ -1892,15 +1889,13 @@ export async function personaDeletion(persona: string): Promise<PersonaDeletion>
 /** Deletes `persona`: `confirm` is its id as typed, `folder` the folder shown as erased. */
 export const deletePersona = (persona: string, confirm: string, folder: string | null) =>
   ownerPost(`${personaPath(persona)}/deletion`, { confirm, folder }, (v) => (isObject(v) && (v.state === "deleted" || v.state === "failed") ? { tasks: num(v.tasks) ?? 0 } : null))
-/** Keeps a persona whose deletion was not confirmed in this home, or marks a finished deletion's report as read. */
-export const dismissDeletion = (persona: string) => ownerPost(`${personaPath(persona)}/deletion`, undefined, (v) => (isObject(v) ? true : null), "DELETE")
 /** A deleted built-in persona is served again, with its default definition. */
 export const restorePersona = (persona: string) => ownerPost(`${personaPath(persona)}/restore`, undefined, (v) => (isObject(v) ? true : null))
-/** The deletions that failed or left something, and the built-in personas that can be restored; none from an older host. */
+/** The deletions that are not finished, and the built-in personas that can be restored. */
 export async function personaChanges(): Promise<PersonaChange[]> {
   const body = await getOne("/api/v1/persona-changes")
   return objects(body?.changes).flatMap((c) => typeof c.persona === "string" && typeof c.state === "string"
-    ? [{ persona: c.persona, builtin: c.builtin === true, state: c.state, kept: keptOf(c.kept), error: str(c.error) }] : [])
+    ? [{ persona: c.persona, builtin: c.builtin === true, state: c.state, error: str(c.error) }] : [])
 }
 
 /** Sets a reminder for the owner; 201 with it, 422 `invalid` with each refused field. */

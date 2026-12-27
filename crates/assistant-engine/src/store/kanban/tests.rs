@@ -480,10 +480,7 @@ async fn two_concurrent_closes_of_a_waiting_task_apply_once() {
         actor: Actor::Workflow,
     };
     let close = |update: StateUpdate| store.write(move |tx| apply_state_update(tx, update));
-    let (a, b) = tokio::join!(
-        close(update.clone()),
-        close(update)
-    );
+    let (a, b) = tokio::join!(close(update.clone()), close(update));
     let outcomes = [a.unwrap(), b.unwrap()];
     assert_eq!(
         outcomes

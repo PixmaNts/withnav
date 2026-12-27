@@ -683,10 +683,7 @@ fn simulation_snapshot_refuses_creation_source_and_settled_proposals() {
         home.snapshot(&creation),
         ReplaySnapshotOutcome::NotModification
     );
-    assert_eq!(
-        home.snapshot(&source),
-        ReplaySnapshotOutcome::NotWorkflow
-    );
+    assert_eq!(home.snapshot(&source), ReplaySnapshotOutcome::NotWorkflow);
     home.refuse(&card);
     assert_eq!(home.snapshot(&card), ReplaySnapshotOutcome::Missing);
     assert_eq!(home.state(&card), "refused");

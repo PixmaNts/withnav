@@ -28,7 +28,7 @@ fn refused(message: String) -> Response {
 }
 
 /// Reads or does something with the extensions, off the runtime.
-async fn blocking<T: Send + 'static>(
+pub(super) async fn blocking<T: Send + 'static>(
     state: &HostState,
     work: impl FnOnce(Arc<Extensions>) -> Result<T, String> + Send + 'static,
 ) -> Result<T, Refusal> {
@@ -40,7 +40,7 @@ async fn blocking<T: Send + 'static>(
     }
 }
 
-fn extensions(state: &HostState) -> Result<Arc<Extensions>, Refusal> {
+pub(super) fn extensions(state: &HostState) -> Result<Arc<Extensions>, Refusal> {
     let conversations = state.conversations.as_ref();
     conversations
         .map(|conversations| conversations.extensions())
@@ -178,46 +178,18 @@ pub(super) async fn press(
     Ok(came(done))
 }
 
-fn came(done: Result<Pressed, String>) -> Response {
+pub(super) fn came(done: Result<Pressed, String>) -> Response {
     match done {
         Ok(pressed) => Json(answered(pressed)).into_response(),
         Err(why) => refused(why),
     }
 }
 
-/// `GET /api/v1/extension-questions`: the sends that wait for his answer.
-pub(super) async fn questions(State(state): State<HostState>) -> Response {
-    let items = blocking(&state, |extensions| extensions.questions()).await;
-    found(items.map(|items| Some(json!({"items": items}))))
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Answer {
-    send: bool,
-    /// Do not ask again for this button.
-    #[serde(default)]
-    never: bool,
-}
-
-/// `POST /api/v1/extension-questions/{id}`: his answer to one of them.
-pub(super) async fn answer(
-    State(state): State<HostState>,
-    Path(id): Path<String>,
-    body: Result<Bytes, BytesRejection>,
-) -> Result<Response, Refusal> {
-    let extensions = extensions(&state)?;
-    let answer: Answer = object(body, NO_OWN_LIMIT)?;
-    Ok(came(
-        extensions.answer(&id, answer.send, answer.never).await,
-    ))
-}
-
 fn answered(pressed: Pressed) -> Value {
     match pressed {
         Pressed::Said(text) => json!({"said": text}),
         Pressed::Shown(display) => json!({"display": display}),
-        Pressed::Ask(ask) => json!({"ask": ask}),
+        Pressed::Ask(ask) => json!({"question": super::questions::app(*ask)}),
         Pressed::Warned(text) => json!({"warn": text}),
         Pressed::Sent { note, answer } => {
             let mut body = answered(*answer);

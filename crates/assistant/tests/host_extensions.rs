@@ -843,12 +843,12 @@ async fn a_tool_that_acts_runs_only_on_the_owners_press() {
     let (_, said) = talk.bosco.press("ring", json!({}), "press-0001").await;
     assert_eq!(calls().await, 0, "asked first: {said}");
     let question = format!(
-        "/api/v1/extension-questions/{}",
-        said["ask"]["id"].as_str().unwrap()
+        "/api/v1/questions/{}",
+        said["question"]["id"].as_str().unwrap()
     );
     let (status, said) = talk
         .bosco
-        .post(&question, json!({"send": true}).to_string())
+        .post(&question, json!({"reply": "allow"}).to_string())
         .await;
     assert_eq!((status, &said["said"]), (200, &json!("Envoyé")));
     assert_eq!(calls().await, 1);

@@ -48,7 +48,7 @@ impl Inner {
         let Some(host) = self.host.upgrade() else {
             return;
         };
-        match host.agent_runs.asks.answer(id, None, choice == "o") {
+        match host.agent_runs.asks.answer(id, Some(choice == "o")) {
             Ok(how) => self.answer_callback(query, Some(how.words())).await,
             Err(refused @ NotAnswered::Gone(_)) => {
                 self.gone(&refused.words(), query, message).await;

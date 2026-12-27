@@ -38,6 +38,7 @@ mod engine_cards;
 pub(crate) use card::{shown_call, shown_line};
 #[cfg(test)]
 pub(crate) use engine_cards::extension_text;
+pub(crate) use engine_cards::settled_card_fr;
 mod media;
 mod messages;
 mod outbound;

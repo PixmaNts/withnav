@@ -1,9 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react"
-import { ShieldCheckIcon } from "@phosphor-icons/react"
 import { Button } from "@/components/ui/button"
-import { Observed } from "../ui"
-import { EngineError, answerAgentAsk, listAgentAsks, reasonOf, type AgentQuestion, type AgentAsks, type AgentDecision, type EngineTaskDetail } from "./api"
-import { dateTimeFr } from "./owner-zone"
+import { answerQuestion, listQuestions, Unknown, type Reply } from "../extensions/client"
+import { AgentCall } from "./question"
+import { EngineError, reasonOf, type AgentQuestion, type AgentDecision, type EngineTaskDetail } from "./api"
 
 /** A question appears on the page this soon after the agent asks it. */
 const POLL_MS = 4_000
@@ -19,7 +18,7 @@ function decisionsOf(task: EngineTaskDetail, live: AgentDecision[]): Omit<AgentD
 
 /** The permission questions of an outside agent's work, on its task's page, and what was answered. */
 export function AgentAsksPanel({ task, onAnswered, onSignedOut }: { task: EngineTaskDetail; onAnswered: () => void; onSignedOut: () => void }) {
-  const [read, setRead] = useState<AgentAsks>({ asks: [], decided: [] })
+  const [read, setRead] = useState<{ asks: AgentQuestion[]; decided: AgentDecision[] }>({ asks: [], decided: [] })
   const [busy, setBusy] = useState<string | null>(null)
   const [told, setTold] = useState<string | null>(null)
   const [unread, setUnread] = useState<string | null>(null)
@@ -30,7 +29,8 @@ export function AgentAsksPanel({ task, onAnswered, onSignedOut }: { task: Engine
   const running = task.state === "running"
   const load = useCallback(async () => {
     try {
-      setRead(await listAgentAsks(task.id))
+      const { items, decided } = await listQuestions(task.id)
+      setRead({ asks: items.flatMap((q) => q.kind === "agent" ? [q.detail] : []), decided })
       setLoaded(true)
       setUnread(null)
     } catch (e) {
@@ -51,15 +51,14 @@ export function AgentAsksPanel({ task, onAnswered, onSignedOut }: { task: Engine
     const next = section.current?.querySelector<HTMLElement>("[data-ask]") ?? section.current?.querySelector<HTMLElement>("h2")
     next?.focus()
   }, [busy])
-  const answer = async (ask: AgentQuestion, allow: boolean) => {
+  const answer = async (ask: AgentQuestion, reply: Reply) => {
     setBusy(ask.id)
     setTold(null)
     try {
-      await answerAgentAsk(ask, allow)
+      setTold((await answerQuestion(`agent:${ask.id}`, reply)).warn ?? null)
     } catch (e) {
       if (e instanceof EngineError && e.status === 401) { onSignedOut(); return }
-      setTold(e instanceof EngineError && e.told ? e.told : e instanceof EngineError && e.unknown
-        ? "Résultat inconnu : la réponse a peut-être été reçue." : `Réponse non envoyée : ${reasonOf(e)}.`)
+      setTold(e instanceof Unknown ? "Résultat inconnu : la réponse a peut-être été reçue." : e instanceof Error && e.constructor === Error ? e.message : `Réponse non envoyée : ${reasonOf(e)}.`)
     }
     await load()
     refocus.current = true
@@ -82,25 +81,11 @@ export function AgentAsksPanel({ task, onAnswered, onSignedOut }: { task: Engine
       {told !== null && <p role="alert" className="m-0 rounded-lg border border-destructive/40 bg-destructive/6 px-3 py-2 text-destructive [overflow-wrap:anywhere]">{told}</p>}
       {asks.map((ask) => (
         <div key={ask.id} data-ask={ask.id} tabIndex={-1} role="group" aria-label={`Autorisation demandée par ${ask.agent}`} className="flex min-w-0 flex-col gap-2 rounded-xl border border-warn bg-card p-4">
-          <p className="m-0 flex items-center gap-2 font-medium"><ShieldCheckIcon aria-hidden className="size-4 shrink-0" />{ask.agent} attend votre accord</p>
-          <Observed block label={`Appel demandé par ${ask.agent}`}>
-            <span className="flex min-w-0 flex-col gap-2">
-              {(ask.parts ?? []).map((part, i) => (
-                <span key={i} className="flex min-w-0 flex-col gap-0.5">
-                  <span className={heading}>{part.label}</span>
-                  {/* Laid out whole: a cut would hide the end of a call while it can be allowed. */}
-                  <pre className="m-0 rounded-md bg-muted px-2.5 py-1.5 font-mono text-meta whitespace-pre-wrap [overflow-wrap:anywhere]">{part.text}</pre>
-                </span>
-              ))}
-            </span>
-          </Observed>
-          {ask.why_not && <p className="m-0 text-meta text-warn">{ask.why_not} : vous pouvez seulement refuser.</p>}
-          {ask.masked && <p className="m-0 text-meta text-warn">Un secret est masqué ici : l’appel réel le contient.</p>}
-          {ask.can_allow && ask.allow_name && <p className="m-0 text-meta [overflow-wrap:anywhere]">« Autoriser une fois » choisit l’option que l’agent appelle « {ask.allow_name} ».</p>}
-          <p className="m-0 text-meta text-muted-foreground">Sans réponse avant le {dateTimeFr(ask.expires_at)} : refusé.</p>
+          <AgentCall ask={ask} />
           <div className="flex flex-wrap gap-2">
-            {ask.can_allow && <Button className="min-h-11 sm:min-h-8" data-action="ask-allow" disabled={busy !== null} onClick={() => void answer(ask, true)}>Autoriser une fois</Button>}
-            <Button variant="outline" className="min-h-11 sm:min-h-8" data-action="ask-refuse" disabled={busy !== null} onClick={() => void answer(ask, false)}>Refuser</Button>
+            {ask.can_allow && <Button className="min-h-11 sm:min-h-8" data-action="ask-allow" disabled={busy !== null} onClick={() => void answer(ask, { reply: "allow" })}>Autoriser une fois</Button>}
+            <Button variant="outline" className="min-h-11 sm:min-h-8" data-action="ask-refuse" disabled={busy !== null} onClick={() => void answer(ask, { reply: "refuse" })}>Refuser</Button>
+            <Button variant="ghost" className="min-h-11 sm:min-h-8" data-action="ask-ignore" disabled={busy !== null} onClick={() => void answer(ask, { reply: "ignore" })}>Ignorer</Button>
           </div>
         </div>
       ))}

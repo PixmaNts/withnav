@@ -143,21 +143,31 @@ async fn the_owner_takes_one_item_and_later_steps_read_the_frozen_one() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn none_and_an_expiry_take_the_none_arm() {
-    for expire in [false, true] {
+    for way in ["refuse", "ignore", "expire"] {
         let (_dir, clock, engine, transforms) = home();
         let run = run_found(&engine, &transforms, cars(2)).await;
         let card = pending_card(&engine, &run).await;
-        if expire {
-            clock.advance(crate::cards::CARD_LIFETIME + Duration::from_secs(1));
-        } else {
-            engine
-                .answer_card(&card.id, &card.binding, "refuse", Surface::Web)
-                .await
-                .unwrap();
+        match way {
+            "expire" => clock.advance(crate::cards::CARD_LIFETIME + Duration::from_secs(1)),
+            "ignore" => {
+                let answered = engine.ignore_card(&card.id, &card.binding, Surface::Web);
+                let answered = answered.await.unwrap();
+                assert!(matches!(answered, CardAnswered::Answered(c) if c.state == "ignored"));
+            }
+            _ => {
+                engine
+                    .answer_card(&card.id, &card.binding, "refuse", Surface::Web)
+                    .await
+                    .unwrap();
+            }
         }
         engine.drain_runs().await.unwrap();
         assert_eq!(run_state(&engine, &run), "succeeded");
         assert_eq!(outputs(&engine, &run), taken("aucune", 0));
+        // Only a « no » reads as one: the run says it got no answer otherwise.
+        let path = engine.run(&run).unwrap().unwrap().path;
+        let step = path.iter().find(|step| step.node_id == "which").unwrap();
+        assert_eq!(step.unanswered, way != "refuse", "{way}");
     }
 }
 

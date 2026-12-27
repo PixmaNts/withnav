@@ -108,7 +108,14 @@ const TASK_STATES: &[&str] = &[
     "failure",
     "cancelled",
 ];
-const CARD_STATES: &[&str] = &["pending", "approved", "refused", "expired", "withdrawn"];
+const CARD_STATES: &[&str] = &[
+    "pending",
+    "approved",
+    "refused",
+    "ignored",
+    "expired",
+    "withdrawn",
+];
 
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {
@@ -784,6 +791,7 @@ impl Engine {
                     decision: node.decision,
                     failure: node.failure,
                     nothing_found: node.nothing_found,
+                    unanswered: node.unanswered,
                 })
                 .collect(),
             truncated: history.truncated,

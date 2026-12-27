@@ -32,7 +32,7 @@ Every step has an id, unique in the whole definition. Steps that can go several 
 | --- | --- |
 | `if` | `then` and `else` (may be empty) |
 | `decide` | one per answer, plus `unsure` |
-| `ask` | one per option, plus `on_refused`; an expired card counts as a refusal |
+| `ask` | one per option, plus `on_refused`, also taken when the question is ignored or expires |
 | `find_tasks` | `none`, `one` and `several` |
 
 - `find_tasks` and `task.find` match exact criteria: `state`, `assignee`, `category` and named pairs in

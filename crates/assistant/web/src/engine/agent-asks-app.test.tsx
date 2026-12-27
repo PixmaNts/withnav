@@ -13,8 +13,8 @@ it("keeps counting an agent's question and says the read failed when it cannot b
   location.hash = "#aujourdhui"
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
     const path = String(input)
-    if (path === "/api/v1/agent-asks") {
-      return failing ? new Response("", { status: 500 }) : json({ asks: [{ id: "a1", task_id: "t1", task_title: "Shelf", agent: "Helper", can_allow: true, expires_at: "2026-12-25T11:00:00Z" }], decided: [] })
+    if (path === "/api/v1/questions") {
+      return failing ? new Response("", { status: 500 }) : json({ items: [{ id: "agent:a1", from: "Helper", text: "Attend votre accord : Shelf", kind: "agent", detail: { id: "a1", task_id: "t1", task_title: "Shelf", agent: "Helper", can_allow: true, expires_at: "2026-12-25T11:00:00Z" } }] })
     }
     if (path.startsWith("/api/v1/tasks?") || path.startsWith("/api/v1/cards?")) return json({ items: [], watermark: 0 })
     return new Response("", { status: 404 })

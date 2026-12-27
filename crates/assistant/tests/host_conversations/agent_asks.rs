@@ -2,7 +2,7 @@
 
 use super::*;
 
-const ASKS: &str = "/api/v1/agent-asks";
+const QUESTIONS: &str = "/api/v1/questions";
 
 fn command(text: &str) -> Value {
     json!({"toolCallId": format!("t-{text}"), "title": format!("Run {text}"), "kind": "execute",
@@ -31,13 +31,13 @@ async fn read(host: &Host, path: &str) -> Value {
     json_body(response).await
 }
 
-/// The summary of every task, then each question as its own task shows it, and the answers.
+/// The list's questions of agents, then each as its own task shows it, and the answers.
 async fn listed(host: &Host) -> Value {
-    let summary = read(host, ASKS).await;
+    let summary = read(host, QUESTIONS).await;
     let mut tasks: Vec<String> = Vec::new();
-    for ask in summary["asks"].as_array().unwrap() {
-        assert!(ask.get("parts").is_none(), "{summary}");
-        tasks.push(ask["task_id"].as_str().unwrap().to_owned());
+    for question in summary["items"].as_array().unwrap() {
+        assert_eq!(question["kind"], "agent", "{summary}");
+        tasks.push(question["detail"]["task_id"].as_str().unwrap().to_owned());
     }
     let board = read(host, "/api/v1/tasks?category=agent").await;
     for task in board["items"].as_array().unwrap() {
@@ -47,9 +47,10 @@ async fn listed(host: &Host) -> Value {
     tasks.dedup();
     let (mut asks, mut decided) = (Vec::new(), Vec::new());
     for task in tasks {
-        let mut of = read(host, &format!("{ASKS}?task={task}")).await;
-        asks.append(of["asks"].as_array_mut().unwrap());
-        decided.append(of["decided"].as_array_mut().unwrap());
+        let of = read(host, &format!("{QUESTIONS}?task={task}")).await;
+        let items = of["items"].as_array().unwrap();
+        asks.extend(items.iter().map(|question| question["detail"].clone()));
+        decided.extend(of["decided"].as_array().cloned().unwrap_or_default());
     }
     json!({"asks": asks, "decided": decided})
 }
@@ -66,9 +67,17 @@ async fn waiting(host: &Host, count: usize) -> Vec<Value> {
     panic!("never {count} questions: {}", listed(host).await);
 }
 
+fn of_question(ask: &Value) -> String {
+    format!("{QUESTIONS}/agent:{}", ask["id"].as_str().unwrap())
+}
+
 async fn answer(host: &Host, ask: &Value, allow: bool) -> (StatusCode, Value) {
-    let path = format!("{ASKS}/{}/answer", ask["id"].as_str().unwrap());
-    let body = json!({"task_id": ask["task_id"], "allow": allow});
+    reply(host, ask, if allow { "allow" } else { "refuse" }).await
+}
+
+async fn reply(host: &Host, ask: &Value, reply: &str) -> (StatusCode, Value) {
+    let path = of_question(ask);
+    let body = json!({"reply": reply});
     let response = host.owner("POST", &path, body).await;
     let status = response.status();
     (status, json_body(response).await)
@@ -109,12 +118,16 @@ fn row(what: &str, allowed: bool, by: &str) -> (String, bool, String) {
 }
 
 // Given a question of the agent
-// When the owner allows or refuses it on the page
+// When the owner allows, refuses or ignores it on the page
 // Then the agent gets that option alone, the task keeps who decided, and a second answer is a
 //   conflict that grants nothing
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn one_answer_allows_once_or_refuses() {
-    for (allow, got, expected) in [(true, "q1=a", true), (false, "q1=r", false)] {
+    for (given, got, expected, by) in [
+        ("allow", "q1=a", true, "vous"),
+        ("refuse", "q1=r", false, "vous"),
+        ("ignore", "q1=r", false, "ignorée"),
+    ] {
         let (host, _folder, id) = asking("ask", json!([question("ls /srv")])).await;
         let ask = waiting(&host, 1).await.remove(0);
         assert_eq!(shown(&ask, "Nature"), "commande");
@@ -123,15 +136,15 @@ async fn one_answer_allows_once_or_refuses() {
         assert_eq!(ask["can_allow"], true, "{ask}");
         assert_eq!(shown(&ask, "Commande"), "ls /srv");
         assert!(ask["expires_at"].as_str().is_some(), "{ask}");
-        let (status, body) = answer(&host, &ask, allow).await;
+        let (status, body) = reply(&host, &ask, given).await;
         assert_eq!(status, StatusCode::OK, "{body}");
         let task = ended(&host, &id).await;
         assert_eq!(said(&task), got, "{task}");
-        assert_eq!(decided(&task), [row("ls /srv", expected, "vous")]);
+        assert_eq!(decided(&task), [row("ls /srv", expected, by)]);
         assert_eq!(listed(&host).await["asks"], json!([]));
-        let (status, body) = answer(&host, &ask, !allow).await;
+        let (status, body) = answer(&host, &ask, !expected).await;
         assert_eq!(status, StatusCode::CONFLICT, "{body}");
-        assert_eq!(body["code"], "ask_gone", "{body}");
+        assert_eq!(body["code"], "question_gone", "{body}");
         host.personas.close().await;
     }
 }
@@ -143,33 +156,29 @@ async fn one_answer_allows_once_or_refuses() {
 async fn a_wrong_answer_grants_nothing() {
     let (host, _folder, _) = asking("ask", json!([question("ls")])).await;
     let ask = waiting(&host, 1).await.remove(0);
-    let path = format!("{ASKS}/{}/answer", ask["id"].as_str().unwrap());
+    let path = of_question(&ask);
     for (path, body, expected) in [
         (
-            format!("{ASKS}/nothing/answer"),
-            json!({"task_id": ask["task_id"], "allow": true}),
+            format!("{QUESTIONS}/agent:nothing"),
+            json!({"reply": "allow"}),
             StatusCode::CONFLICT,
         ),
         (
             path.clone(),
-            json!({"task_id": "other", "allow": true}),
-            StatusCode::CONFLICT,
+            json!({"reply": "allow", "always": true}),
+            StatusCode::UNPROCESSABLE_ENTITY,
         ),
+        (path.clone(), json!({}), StatusCode::BAD_REQUEST),
         (
             path.clone(),
-            json!({"task_id": ask["task_id"]}),
-            StatusCode::BAD_REQUEST,
-        ),
-        (
-            path.clone(),
-            json!({"task_id": ask["task_id"], "allow": "yes"}),
+            json!({"reply": "yes"}),
             StatusCode::BAD_REQUEST,
         ),
     ] {
         let response = host.owner("POST", &path, body.clone()).await;
         assert_eq!(response.status(), expected, "{path} {body}");
     }
-    let body = json!({"task_id": ask["task_id"], "allow": true}).to_string();
+    let body = json!({"reply": "allow"}).to_string();
     for headers in [
         vec![("cookie", host.cookie.as_str()), ("origin", ORIGIN)],
         vec![
@@ -300,7 +309,7 @@ async fn the_wait_is_no_working_time_and_the_deadline_refuses() {
     assert_eq!(decided(&task), [row("ls", false, "délai")]);
     let (status, body) = answer(&host, &expired, true).await;
     assert_eq!(status, StatusCode::CONFLICT, "{body}");
-    assert_eq!(body["code"], "ask_gone", "{body}");
+    assert_eq!(body["code"], "question_gone", "{body}");
     host.personas.close().await;
 }
 

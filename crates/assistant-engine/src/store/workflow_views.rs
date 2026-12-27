@@ -487,6 +487,9 @@ impl Store {
                     let nothing_found = result.as_ref().and_then(|r| r.get("found"))
                         .and_then(serde_json::Value::as_u64) == Some(0)
                         && definition.as_ref().and_then(|v| assistant_core::definitions::blocks::locate(&v["steps"], &node_id)).is_some_and(|s| s.step.pointer("/ask/choose").is_some());
+                    let unanswered = result.as_ref().and_then(|r| r.get("unanswered"))
+                        .and_then(serde_json::Value::as_bool) == Some(true)
+                        && definition.as_ref().and_then(|v| assistant_core::definitions::blocks::locate(&v["steps"], &node_id)).is_some_and(|s| s.step.get("ask").is_some());
                     Ok(NodeHistory {
                         node_id,
                         iteration: unsigned(row, 1)?,
@@ -495,6 +498,7 @@ impl Store {
                         decision,
                         failure,
                         nothing_found,
+                        unanswered,
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;

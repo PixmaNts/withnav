@@ -717,6 +717,16 @@ same without writing anything, and the turn goes on. A card still waits after Bo
 answering it on the page resumes the conversation. If the file it would replace was changed in the meantime,
 allowing the card asks again instead of writing over the change. Search terms are sent to the configured adapter.
 
+## What waits for you
+
+Aujourd'hui lists every question, one row each, read and answered in one box: a workflow's `ask`
+step, a send an app asks about, a call of an outside agent. You answer it, refuse it, or ignore it
+(« Ignorer »: not now, neither yes nor no); closing the box leaves it waiting. Each work keeps its
+own question and settles it: a workflow's ignored or expired question takes its `on_refused`
+branch, and its run says « sans réponse ». `GET /api/v1/questions` lists them and
+`POST /api/v1/questions/{id}` answers one with `{"reply": "option", "option"}`, `"allow"` (with
+`always` for an app's button), `"refuse"` or `"ignore"`.
+
 ## Proposals
 
 What Bosco proposes is kept in `engine.db` and shown under the message that prepared it and in

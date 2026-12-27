@@ -5139,9 +5139,41 @@ impl Host {
     }
 }
 
-impl Host {}
+// Given a run that waits at its question
+// When the owner reads the list, answers, then answers again
+// Then he is told what his answer does, then that the question no longer waits
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_workflows_question_is_listed_and_answered_once() {
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    host.activate(&ask_workflow("choix")).await;
+    let (run, _) = host.note_state("choix", "n-1", "Garder ?").await;
+    let mut waiting = Value::Null;
+    for _ in 0..400 {
+        let list = json_body(host.read("/api/v1/questions").await).await;
+        if list["items"][0].is_object() {
+            waiting = list["items"][0].clone();
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(waiting["kind"], "run", "{waiting}");
+    assert_eq!(waiting["from"], "choix");
+    assert_eq!(waiting["detail"]["subject"]["run_id"], run.as_str());
 
-impl Host {}
+    let path = format!("/api/v1/questions/{}", waiting["id"].as_str().unwrap());
+    let body = json!({"reply": "option", "option": "keep"});
+    let response = host.owner("POST", &path, &body).await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let said = json_body(response).await["said"].to_string();
+    assert!(said.contains("Réponse enregistrée"), "{said}");
+    let response = host.owner("POST", &path, &json!({"reply": "ignore"})).await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    let refused = json_body(response).await;
+    assert_eq!(refused["code"], "question_gone", "{refused}");
+    let list = json_body(host.read("/api/v1/questions").await).await;
+    assert_eq!(list["items"], json!([]));
+    host.personas.close().await;
+}
 
 // Given a serving channel that no longer reaches Telegram
 // When a task whose result was asked for ends meanwhile, then Telegram answers again

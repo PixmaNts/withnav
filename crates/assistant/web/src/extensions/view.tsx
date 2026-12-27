@@ -11,8 +11,8 @@ import { Tile } from "../engine/lanes"
 import { Callout, Loading } from "../ui"
 import { AddTask, Ask, why, type Question } from "./ask"
 import { OwnPage } from "./page"
-import { answerQuestion, openView, picturesOf, pressTool, questionsChanged, refreshExtensions, useExtensions, type ExtensionItem, type Pressed, type SendAsk, type ViewShown } from "./client"
-import { Send } from "./send"
+import { answerQuestion, openView, picturesOf, pressTool, questionsChanged, refreshExtensions, useExtensions, type ExtensionItem, type OwnerQuestion, type Pressed, type Reply, type ViewShown } from "./client"
+import { QuestionBox } from "../engine/question"
 import { Reason, whenFr } from "./words"
 
 /** `#page/<extension>/<view>`, and after a touch `?<inputs>`: a screen survives a reload and the back button works. */
@@ -44,7 +44,7 @@ export function ViewBox({ of, view, given, page = false }: { of: ExtensionItem; 
   const [note, setNote] = useState<Note | null>(null)
   const [question, setQuestion] = useState<Question | null>(null)
   const [task, setTask] = useState<Press["task"]>()
-  const [sending, setSending] = useState<SendAsk | null>(null)
+  const [sending, setSending] = useState<OwnerQuestion | null>(null)
   const [over, setOver] = useState(false)
   const key = JSON.stringify(given)
   const bar = of.views.some((v) => v.name === view && v.place === "bar")
@@ -107,16 +107,16 @@ export function ViewBox({ of, view, given, page = false }: { of: ExtensionItem; 
 
   const came = async (done: Pressed) => {
     setQuestion(null)
-    setSending(done.ask ?? null)
+    setSending(done.question ?? null)
     const answered = done.display ? { display: done.display } : done.said ? { text: done.said } : null
     setNote(done.warn ? { bad: true, text: done.warn } : done.sent ? { sent: done.sent, ...answered } : answered)
-    if (!done.ask) await load()
+    if (!done.question) await load()
   }
   // A dialog that stayed open over a change of version still belongs to the page it was opened from.
   const call = async (tool: string, values: With, version = shown?.version ?? 0) => came(await pressTool(of.id, tool, values, version))
-  const answer = async ({ id }: SendAsk, send: boolean, never: boolean) => {
-    const reply = () => answerQuestion(id, send, never)
-    if (send) return came(await reply())
+  const answer = async ({ id }: OwnerQuestion, chosen: Reply) => {
+    const reply = () => answerQuestion(id, chosen)
+    if (chosen.reply === "allow") return came(await reply())
     // Nothing left and nothing will: the dialog closes whether Bosco hears of it or not, unless he asks what became of it.
     setQuestion(null); setSending(null)
     await came(await reply()).catch(() => {})
@@ -182,7 +182,7 @@ export function ViewBox({ of, view, given, page = false }: { of: ExtensionItem; 
   // The buttons of the whole view stand with its title: they are what it is for.
   const buttons = display?.do && <Buttons main={page} all={display.do} acts={acts} />
   // A new question draws a new dialog: the box he ticked belongs to the one before.
-  const dialog = sending ? <Send key={sending.id} ask={sending} answer={(send, never) => answer(sending, send, never)} later={() => { setSending(null); questionsChanged() }}
+  const dialog = sending ? <QuestionBox key={sending.id} q={sending} reply={(chosen) => answer(sending, chosen)} later={() => { setSending(null); questionsChanged() }}
       close={() => { setSending(null); setNote({ bad: true, text: "Résultat inconnu : la réponse de Bosco s’est perdue. Regardez à l’arrivée avant de recommencer." }) }} />
     : question ? <Ask question={question} close={() => setQuestion(null)} send={(values) => call(question.tool, values, question.version)} />
     : task && <AddTask task={task} close={() => setTask(undefined)} add={() => add(task)} />

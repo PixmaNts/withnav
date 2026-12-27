@@ -11,7 +11,6 @@ import { typo, visible } from "../display/values"
 import { Callout, More, Observed, Pill } from "../ui"
 import { CardAbilities } from "./card-abilities"
 import { cardDefinitions, parseDefinition, type CardReading, type Definition } from "./definition"
-import { answeredWords, ChooseList, chosenWords, listOf } from "./cards-choose"
 import { EngineError, activatable, agentAsks, agentToolActsOutside, agentToolWords, askSteps, callableContract, decisions, clockAt, cronSchedule, ownerDoneBinding, answerCard, getCard, extensionOf, mcpCalls, mcpRight, rightsCheck, seenSteps, sourceCard, sourceRightsCheck, taskWaits, transformAsks, reasonOf, type AgentAsk, type CardChange, type CardChoice, type EngineCard, type McpCall, type TransformAsk } from "./api"
 import { CallableRequest } from "./workflow-callable"
 import { PersonaMark } from "./workflow-canvas"
@@ -38,7 +37,7 @@ const ANSWER_REFUSED: Record<string, string> = {
   change_invalid: "la version proposée n’est plus valide ; la carte est retirée et rien n’a été activé",
 }
 
-const CARD_STATE_FR: Record<string, string> = { pending: "en attente", approved: "approuvée", refused: "refusée", expired: "expirée", withdrawn: "retirée" }
+const CARD_STATE_FR: Record<string, string> = { pending: "en attente", approved: "approuvée", refused: "refusée", ignored: "ignorée", expired: "expirée", withdrawn: "retirée" }
 const SURFACE_FR: Record<string, string> = { web: "depuis le web", telegram: "depuis Telegram" }
 const WITHDRAWAL_FR: Record<string, string> = {
   replaced: "remplacée par une proposition plus récente", stale_base: "le workflow a changé depuis la proposition",
@@ -483,10 +482,10 @@ function WaitsRequest({ reading: { card, proposed }, part }: RequestProps) {
   )
 }
 
-export const CHOOSE_LIMITS = "Pour une liste : ce que vous choisissez est l’élément tel qu’il vous a été montré. « Aucun » ou une carte expirée prend la branche « aucun » ; une liste vide la prend aussi, sans vous poser la question."
+export const CHOOSE_LIMITS = "Pour une liste : ce que vous choisissez est l’élément tel qu’il vous a été montré. « Aucun », « Ignorer » ou une question expirée prennent la branche « aucun » ; une liste vide la prend aussi, sans vous poser la question."
 
 /** What a workflow's `ask` steps wait for and how answers resume the run. */
-export const ASK_STEPS_LIMITS = "Quand l’exécution arrive à une étape « demander », elle s’arrête et attend votre réponse sur une carte dans Aujourd’hui ou dans la conversation du workflow : une seule carte en attente à la fois. Choisir une option reprend l’exécution dans la branche de cette option ; refuser ou laisser la carte expirer la reprend dans la branche de refus. Dans une boucle, chaque élément pose sa question l’un après l’autre, dans l’ordre."
+export const ASK_STEPS_LIMITS = "Quand l’exécution arrive à une étape « demander », elle s’arrête et attend votre réponse dans Aujourd’hui : une seule question en attente à la fois. Choisir une option reprend l’exécution dans la branche de cette option ; refuser, ignorer ou laisser la question expirer la reprend dans la branche de refus. Dans une boucle, chaque élément pose sa question l’un après l’autre, dans l’ordre."
 
 function AskStepsRequest({ reading: { card, proposed }, part }: RequestProps) {
   if (!card.change) return null
@@ -655,9 +654,6 @@ export function CardView({ card, onAnswer }: { card: EngineCard; onAnswer: (card
   const [sending, setSending] = useState(false)
   const change = card.change
   const reading = useMemo(() => cardDefinitions(card), [card])
-  const step = card.subject.kind === "step" ? card.subject : null
-  const ask = step ? askDetails(card) : null
-  const list = listOf(card)
   const answer = async (choice: CardChoice) => {
     setSending(true)
     try { await onAnswer(card, choice) } finally { setSending(false) }
@@ -665,7 +661,7 @@ export function CardView({ card, onAnswer }: { card: EngineCard; onAnswer: (card
   return (
     <article aria-label="Carte à décider" data-card-id={card.id} className="flex flex-col gap-2 rounded-xl border border-foreground/15 bg-card p-4 shadow-xs">
       <div className="flex flex-wrap items-center gap-2 text-meta text-muted-foreground">
-        <Pill tone="accent">{card.subject.kind === "change" ? "Changement à approuver" : "Étape à confirmer"}</Pill>
+        <Pill tone="accent">Changement à approuver</Pill>
         {change && (change.target_kind === "extension"
           ? <Pill className={WRAP}>{change.base_version === undefined ? `nouvelle extension ${change.target_id}` : `extension ${change.target_id} · en service : version ${change.base_version}`} · version {change.version}</Pill>
           : change.target_kind === "source"
@@ -680,41 +676,14 @@ export function CardView({ card, onAnswer }: { card: EngineCard; onAnswer: (card
         <ExtensionRequest key={card.id} card={card} sending={sending} onAnswer={(choice) => void answer(choice)} />
       ) : change ? (
         <ChangeRequest reading={reading} change={change} />
-      ) : list ? (
-        <>
-          <p className="m-0 text-lead font-semibold [overflow-wrap:anywhere]">L’exécution vous demande de choisir, ou aucun.</p>
-          <AskRequest card={card} />
-          <p className="m-0 font-medium">Éléments à choisir, numérotés par Bosco</p>
-          <ChooseList card={card} items={list} sending={sending} onAnswer={(choice) => void answer(choice)} />
-          {(card.request as { choose: { unshown?: boolean } }).choose.unshown && (
-            <p className="m-0 text-meta text-muted-foreground">Certains champs de ces éléments ne sont pas affichés ; ils sont dans « Les données exactes ».</p>
-          )}
-        </>
-      ) : ask ? (
-        <>
-          <p className="m-0 text-lead font-semibold [overflow-wrap:anywhere]">L’exécution vous demande de trancher.</p>
-          <AskRequest card={card} />
-        </>
       ) : <UnreadCard card={card} />}
       {card.state !== "pending" ? (
         // An answered, expired or withdrawn card is shown as it is now: no button, its outcome in words.
-        <p className="m-0 font-medium [overflow-wrap:anywhere]" data-card-state={card.state}>{(list && chosenWords(card)) ?? `État : ${cardStateFr(card)}.`}</p>
+        <p className="m-0 font-medium [overflow-wrap:anywhere]" data-card-state={card.state}>{`État : ${cardStateFr(card)}.`}</p>
       ) : (
         <>
         <p className="m-0 text-meta text-muted-foreground">{late ? `Échéance passée (${dateTimeFr(card.expires_at)}) : sans réponse, la carte compte comme refusée.` : `Réponse attendue avant ${dateTimeFr(card.expires_at)}.`}</p>
-        {change?.target_kind === "extension" ? null : list ? (
-          <Button size="sm" variant="outline" className="self-start pointer-coarse:min-h-11" data-action="card-refuse" disabled={sending}
-            onClick={() => void answer("refuse")}>Aucun</Button>
-        ) : ask ? (
-          <div className="flex flex-wrap gap-2" role="group" aria-label="Choix proposés">
-            {card.options.map((option) => (
-              <Button key={option} size="sm" data-ask-option={option} disabled={sending}
-                aria-label={`Répondre ${visible(option)}`} onClick={() => void answer(option)}>{visible(option)}</Button>
-            ))}
-            <Button size="sm" variant="outline" data-action="card-refuse" disabled={sending}
-              aria-label="Refuser la carte" onClick={() => void answer("refuse")}>Refuser</Button>
-          </div>
-        ) : activatable(reading) ? (
+        {change?.target_kind === "extension" ? null : activatable(reading) ? (
           <div className="flex flex-wrap gap-2">
             <Button size="sm" data-action="card-approve" disabled={sending} aria-label={`Activer ${change!.target_id} version ${change!.version}`} onClick={() => void answer("approve")}><CheckIcon aria-hidden />Activer</Button>
             <Button size="sm" variant="outline" data-action="card-refuse" disabled={sending} aria-label={`Refuser ${change!.target_id} version ${change!.version}`} onClick={() => void answer("refuse")}>Refuser</Button>
@@ -727,44 +696,6 @@ export function CardView({ card, onAnswer }: { card: EngineCard; onAnswer: (card
         </>
       )}
     </article>
-  )
-}
-
-/** The ask card's context and options when the request has the shape an `ask` card always has;
- * any other step card stays unsettled by this page. */
-function askDetails(card: EngineCard): { context: unknown; options: string[] } | null {
-  if (listOf(card)) return null
-  const request = isObject(card.request) ? card.request : undefined
-  if (!request || !("context" in request)) return null
-  const options = request.options
-  if (!Array.isArray(options) || options.length < 1 || options.length > 4) return null
-  if (!options.every((option): option is string => typeof option === "string")) return null
-  if (options.length !== card.options.length || options.some((option, index) => option !== card.options[index])) return null
-  return { context: request.context, options: card.options }
-}
-
-/**
- * What an `ask` step's card shows the owner: the step and its context as the engine lays it out, which is how
- * Telegram shows it too. The context comes from the run, and may quote a mail: it stands inside the mark of outside
- * text, so none of it reads as a sentence of Bosco. The exact value the answer is bound to is one click away.
- */
-function AskRequest({ card }: { card: EngineCard }) {
-  const context = isObject(card.request) ? card.request.context : undefined
-  const list = listOf(card)
-  const display = list && card.display ? { ...card.display, blocks: card.display.blocks.slice(0, -1) } : card.display
-  const subject = card.subject
-  const exact = <pre data-ask-context-exact className="m-0 max-h-72 overflow-auto rounded-lg border bg-background p-3 font-mono text-meta leading-snug whitespace-pre-wrap [overflow-wrap:anywhere]">{visible(JSON.stringify(list ? { question: context, éléments: (card.request as { choose: { items?: unknown } }).choose.items } : context, null, 2))}</pre>
-  return (
-    <section data-section="card-ask" aria-label="Question posée" className="flex min-w-0 flex-col gap-2">
-      {subject.kind === "step" && (
-        <p className="m-0 text-meta text-muted-foreground">Étape <code className="font-mono">{subject.node_id}</code>{typeof subject.iteration === "number" && subject.iteration > 0 ? ` · itération ${subject.iteration}` : ""}</p>
-      )}
-      <div data-ask-context={context === undefined ? "empty" : ""} className="min-w-0">
-        {context === undefined ? <p className="m-0 text-meta text-muted-foreground">Aucun contexte.</p>
-          : <Observed block label="Données de l’exécution">{display ? <DisplayView literal display={display} /> : exact}</Observed>}
-      </div>
-      {context !== undefined && card.display && <More label="Les données exactes" className="max-w-none">{exact}</More>}
-    </section>
   )
 }
 
@@ -792,16 +723,6 @@ export async function answerAndDescribe(card: EngineCard, choice: CardChoice, on
   const name = card.change ? `« ${card.change.target_id} » version ${card.change.version}` : "la carte"
   try {
     const answered = await answerCard(card, choice)
-    if (card.subject.kind === "step") {
-      if (listOf(card) && (answered.state === "approved" || answered.state === "refused")) {
-        return { text: answeredWords(card, answered.state === "approved" ? answered.answer ?? choice : undefined), bad: false }
-      }
-      return answered.state === "approved"
-        ? { text: `Réponse « ${answered.answer ?? choice} » enregistrée : l’exécution reprend.`, bad: false }
-        : answered.state === "refused"
-          ? { text: "Refusée : l’exécution reprend sur le refus.", bad: false }
-          : { text: `la carte : ${cardStateFr(answered)}.`, bad: false }
-    }
     if (card.change?.target_kind === "extension") {
       void refreshExtensions()
       const done = answered.state === "approved"

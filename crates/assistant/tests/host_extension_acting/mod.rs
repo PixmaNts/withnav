@@ -224,12 +224,18 @@ impl Acting {
     /// The question of a press that asks; nothing has left.
     async fn asked(&self, mode: &str, call: &str) -> Value {
         let (status, said) = self.ring("Bonjour", mode, call).await;
-        assert!(status == 200 && said["ask"].is_object(), "{status} {said}");
-        said["ask"].clone()
+        assert!(
+            status == 200 && said["question"].is_object(),
+            "{status} {said}"
+        );
+        said["question"]["detail"].clone()
     }
 
     async fn answer(&self, ask: &Value, send: bool, never: bool) -> (u16, Value) {
-        let body = json!({"send": send, "never": never});
+        let body = match send {
+            true => json!({"reply": "allow", "always": never}),
+            false => json!({"reply": "refuse"}),
+        };
         self.talk
             .bosco
             .post(&of_question(ask), body.to_string())
@@ -237,8 +243,9 @@ impl Acting {
     }
 
     async fn waiting(&self) -> Vec<Value> {
-        let waiting = self.talk.bosco.get("/api/v1/extension-questions").await;
-        waiting["items"].as_array().cloned().unwrap_or_default()
+        let waiting = self.talk.bosco.get("/api/v1/questions").await;
+        let items = waiting["items"].as_array().into_iter().flatten();
+        items.map(|question| question["detail"].clone()).collect()
     }
 
     /// Asked, then sent.
@@ -313,10 +320,7 @@ impl Acting {
 }
 
 fn of_question(ask: &Value) -> String {
-    format!(
-        "/api/v1/extension-questions/{}",
-        ask["id"].as_str().unwrap()
-    )
+    format!("/api/v1/questions/app:{}", ask["id"].as_str().unwrap())
 }
 
 const PRESS: &str = "/api/v1/extensions/notes/press";
@@ -401,7 +405,7 @@ async fn a_stop_of_bosco_never_makes_an_action_twice() {
     let ask = a.asked("plain", "call-during").await;
     a.mood.lock().unwrap().send = 30_000;
     assert_eq!(a.sent().await, ["Bonjour"]);
-    a.stop_during("send", &of_question(&ask), json!({"send": true}))
+    a.stop_during("send", &of_question(&ask), json!({"reply": "allow"}))
         .await;
     a.mood.lock().unwrap().send = 0;
     // What was about to leave was on disk before the stop.
@@ -431,7 +435,7 @@ async fn a_stop_of_bosco_never_makes_an_action_twice() {
     // After « Envoyer », before anything left: the question still waits, and serves once.
     let ask = a.asked("before", "call-early").await;
     a.mood.lock().unwrap().slow = 30_000;
-    a.stop_during("slow", &of_question(&ask), json!({"send": true}))
+    a.stop_during("slow", &of_question(&ask), json!({"reply": "allow"}))
         .await;
     a.mood.lock().unwrap().slow = 0;
     assert_eq!(a.waiting().await, std::slice::from_ref(&ask));
@@ -443,7 +447,7 @@ async fn a_stop_of_bosco_never_makes_an_action_twice() {
     let ask = a.asked("after", "call-after").await;
     a.mood.lock().unwrap().slow = 30_000;
     let done_before = a.sent().await.len();
-    a.stop_during("slow", &of_question(&ask), json!({"send": true}))
+    a.stop_during("slow", &of_question(&ask), json!({"reply": "allow"}))
         .await;
     a.mood.lock().unwrap().slow = 0;
     warned(
@@ -526,7 +530,7 @@ async fn an_agreement_holds_only_for_what_was_read() {
     assert_eq!(ask["fields"][0]["value"], "0");
     add(&a, "call-add-1").await;
     let (_, said) = a.answer(&ask, true, false).await;
-    let again = said["ask"].clone();
+    let again = said["question"]["detail"].clone();
     assert_eq!(
         (&again["changed"], &again["fields"][0]["value"]),
         (&json!(true), &json!("1"))
@@ -546,8 +550,11 @@ async fn an_agreement_holds_only_for_what_was_read() {
     let one = a.asked("plain", "call-page-1").await;
     let (_, two) = a.ring("Autre", "plain", "call-page-2").await;
     a.answer(&one, false, false).await;
-    assert_eq!(a.waiting().await, std::slice::from_ref(&two["ask"]));
-    a.answer(&two["ask"], false, false).await;
+    assert_eq!(
+        a.waiting().await,
+        std::slice::from_ref(&two["question"]["detail"])
+    );
+    a.answer(&two["question"]["detail"], false, false).await;
 
     let ask = a.asked("quiet", "call-quiet").await;
     let had = a.notes().await;
@@ -626,10 +633,10 @@ async fn not_asking_again_covers_one_button_as_it_was() {
         ),
     );
     let (_, said) = a.press_as("knock", json!({}), "call-knock").await;
-    assert_eq!(said["ask"]["button"], "Frapper", "{said}");
+    assert_eq!(said["question"]["detail"]["button"], "Frapper", "{said}");
     let (_, said) = a.ring("Bonjour", "other", "call-other").await;
     assert_eq!(
-        said["ask"]["target"], "l’outil « other » du serveur maison",
+        said["question"]["detail"]["target"], "l’outil « other » du serveur maison",
         "the same button, another tool: {said}"
     );
 
@@ -653,7 +660,7 @@ async fn not_asking_again_covers_one_button_as_it_was() {
             .header("x-assistant-request", "1");
         assert_eq!(request.send().await.unwrap().status(), 204);
     });
-    assert!(during.1["ask"].is_object(), "{during:?}");
+    assert!(during.1["question"].is_object(), "{during:?}");
     a.mood.lock().unwrap().slow = 0;
     assert_eq!((a.sent().await.len(), a.rights().await), (had, vec![]));
 
@@ -663,7 +670,7 @@ async fn not_asking_again_covers_one_button_as_it_was() {
     a.asked("plain", "call-newer").await;
 
     let (_, waiting) = a.ring("Autre texte", "plain", "call-waiting").await;
-    let waiting = waiting["ask"].clone();
+    let waiting = waiting["question"]["detail"].clone();
     tick(&a, "call-tick-3").await;
     let had = a.sent().await.len();
     a.mood.lock().unwrap().about = "autrement".to_owned();
@@ -811,8 +818,11 @@ async fn an_answer_never_leans_on_a_standing_word() {
     a.restart();
     let (_, said) = a.answer(&old, true, false).await;
     assert_eq!(a.sent().await, ["Bonjour"], "{said}");
-    assert_eq!(said["ask"]["fields"][0]["value"], "1", "{said}");
-    assert_eq!(said["ask"]["changed"], true, "{said}");
+    assert_eq!(
+        said["question"]["detail"]["fields"][0]["value"], "1",
+        "{said}"
+    );
+    assert_eq!(said["question"]["detail"]["changed"], true, "{said}");
 }
 
 // Given content with an invisible selector, spaces that matter and the very marker Bosco writes
@@ -823,7 +833,7 @@ async fn the_question_cannot_read_the_same_for_two_contents() {
     let a = Acting::new().await;
     let shown = async |text: &str, call: &str| {
         let (_, said) = a.ring(text, "plain", call).await;
-        said["ask"]["fields"][0]["value"]
+        said["question"]["detail"]["fields"][0]["value"]
             .as_str()
             .unwrap()
             .to_owned()
@@ -908,8 +918,8 @@ async fn a_file_does_not_outlive_a_restart() {
         assert_eq!(status, 200, "{token}");
         let with = json!({"file": token["token"]});
         let (_, said) = a.press_as("scan", with, call).await;
-        assert!(said["ask"].is_object(), "{said}");
-        said["ask"].clone()
+        assert!(said["question"].is_object(), "{said}");
+        said["question"]["detail"].clone()
     };
     let ask = asked(&a, "call-scan-1").await;
     assert_eq!(a.answer(&ask, true, false).await, sent_and("Envoyé"));

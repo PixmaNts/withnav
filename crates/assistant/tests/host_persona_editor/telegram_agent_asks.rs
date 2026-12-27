@@ -94,13 +94,13 @@ async fn asked(
 }
 
 async fn on_the_page(host: &Host) -> Value {
-    let summary = json_body(host.read("/api/v1/agent-asks").await).await;
-    summary["asks"][0].clone()
+    let summary = json_body(host.read("/api/v1/questions").await).await;
+    summary["items"][0]["detail"].clone()
 }
 
 async fn page_answers(host: &Host, ask: &Value, allow: bool) -> StatusCode {
-    let path = format!("/api/v1/agent-asks/{}/answer", ask["id"].as_str().unwrap());
-    let body = json!({"task_id": ask["task_id"], "allow": allow});
+    let path = format!("/api/v1/questions/agent:{}", ask["id"].as_str().unwrap());
+    let body = json!({"reply": if allow { "allow" } else { "refuse" }});
     host.owner("POST", &path, &body).await.status()
 }
 

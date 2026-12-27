@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react"
 import { WITHHELD } from "../display/display"
 import { displayOf, fieldOf, type DisplayData, type Field, type With } from "../display/read"
-import { EngineError } from "../engine/api"
+import { cardOf, EngineError, type AgentDecision, type AgentQuestion, type EngineCard } from "../engine/api"
 import { PROPOSAL_ANSWERED } from "../engine/proposal"
 
 /** What the page knows of the owner's extensions: read on its own clock, and again after each thing he does. */
@@ -26,7 +26,11 @@ export type ExtensionCard = {
 }
 /** What a button wants to send outside, in Bosco's words: nothing has left. */
 export type SendAsk = { id: string; extension: string; button: string; target: string; request?: { covers: string; secrets: { header: string; secret: string; before: string; after: string }[] }; fields: { name: string; value: string; data: boolean }[]; changed: boolean; over?: string }
-export type Pressed = { sent?: string; said?: string; display?: DisplayData; warn?: string; ask?: SendAsk }
+export type Pressed = { sent?: string; said?: string; display?: DisplayData; warn?: string; question?: OwnerQuestion }
+/** One thing that waits for the owner's answer, whichever work asks it (`GET /api/v1/questions`). */
+export type OwnerQuestion = { id: string; from: string; text: string; href?: string; expires_at?: string } & (
+  { kind: "run"; detail: EngineCard } | { kind: "app"; detail: SendAsk } | { kind: "agent"; detail: AgentQuestion } | { kind: "conversation" })
+export type Reply = { reply: "option"; option: string } | { reply: "allow"; always?: boolean } | { reply: "refuse" } | { reply: "ignore" }
 
 type Json = Record<string, unknown>
 const isObject = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v)
@@ -51,6 +55,9 @@ async function read(response: Response): Promise<Json> {
   const problem = isObject(body) ? body : {}
   const told = list(problem.errors, (e) => str(e.message)).find((m) => m)
   if (told && problem.code === "extension_refused") throw new Error(told)
+  // A question settled elsewhere: what became of it is the answer to read.
+  if (told && problem.code === "question_gone") return { warn: told }
+  if (told && problem.code === "allow_refused") throw new Error(told)
   throw new EngineError(response.status, str(problem.code) ?? null)
 }
 
@@ -87,7 +94,7 @@ async function once(path: string, body: object): Promise<Pressed> {
     if (!refused && (lost || !answered)) throw new Unknown("La réponse de Bosco s’est perdue : on ne sait pas si c’est fait. Regardez avant de recommencer.")
     throw e
   }
-  return { sent: str(o.sent), said: str(o.said), display: displayOf(o.display), warn: str(o.warn), ask: isObject(o.ask) ? sendAsk(o.ask) : undefined }
+  return { sent: str(o.sent), said: str(o.said), display: displayOf(o.display), warn: str(o.warn), question: questionOf(o.question) ?? undefined }
 }
 
 /** Calls a tool under a name of its own. `version` is that of the page it was pressed on: Bosco refuses it when
@@ -97,11 +104,26 @@ export const pressTool = (id: string, tool: string, given: With, version: number
 /** Has Aujourd'hui read again what waits for him, as after a proposal. */
 export const questionsChanged = () => window.dispatchEvent(new Event(PROPOSAL_ANSWERED))
 
-/** The owner's answer to one of the sends Bosco asks him about; `send` false ends it with nothing sent. */
-export const answerQuestion = (id: string, send: boolean, never: boolean) => once(`/api/v1/extension-questions/${encodeURIComponent(id)}`, { send, never }).finally(questionsChanged)
+/** The owner's answer to a question, whichever work asked it. */
+export const answerQuestion = (id: string, reply: Reply) => once(`/api/v1/questions/${encodeURIComponent(id)}`, reply).finally(questionsChanged)
 
-/** The sends that wait for his answer. */
-export const listQuestions = () => get("/api/v1/extension-questions").then((o) => list(o.items, sendAsk))
+/** What waits for the owner; with `task`, that task's agent questions and what it was answered. */
+export async function listQuestions(task?: string): Promise<{ items: OwnerQuestion[]; decided: AgentDecision[] }> {
+  const o = await get(`/api/v1/questions${task === undefined ? "" : `?task=${encodeURIComponent(task)}`}`)
+  if (!Array.isArray(o.items)) throw new EngineError(200, "réponse illisible")
+  return { items: o.items.map(questionOf).filter((q) => q !== null), decided: Array.isArray(o.decided) ? o.decided as AgentDecision[] : [] }
+}
+
+function questionOf(o: unknown): OwnerQuestion | null {
+  if (!isObject(o) || typeof o.id !== "string") return null
+  const of = { id: o.id, from: text(o.from), text: text(o.text), href: str(o.href), expires_at: str(o.expires_at) }
+  if (o.kind === "conversation") return { ...of, kind: o.kind }
+  if (!isObject(o.detail)) return null
+  if (o.kind === "app") return { ...of, kind: o.kind, detail: sendAsk(o.detail) }
+  if (o.kind === "agent") return { ...of, kind: o.kind, detail: o.detail as unknown as AgentQuestion }
+  const card = o.kind === "run" ? cardOf(o.detail) : null
+  return card && { ...of, kind: "run", detail: card }
+}
 
 const sendAsk = (o: Json): SendAsk => ({
   id: text(o.id), extension: text(o.extension), button: text(o.button), target: text(o.target), changed: o.changed === true, over: str(o.over),

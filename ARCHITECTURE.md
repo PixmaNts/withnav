@@ -1183,8 +1183,13 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   `task_agent` row in one transaction, one running work per agent; the run renews
   the lock while it lives (`renew_task_lock`) and ends with `close_agent_task`. The store never
   starts or reopens a task that has a `task_agent` row. An agent's permission questions live in
-  memory with the run (`agent_asks.rs`) and take one answer, from `web/agent_asks.rs` or from the
+  memory with the run (`agent_asks.rs`) and take one answer, from `web/questions.rs` or from the
   card of `telegram/agent_cards.rs`, both showing the call as `shown_call` writes it.
+
+- What waits for the owner is one list and one answer route (`web/questions.rs`): it reads each
+  work's own questions (pending step cards, `extensions.questions()`, `agent_asks`) and passes the
+  reply back to that work, which alone settles it. A new work that asks is a new `QuestionDetail`
+  there and a new arm of its `answer`; the page reads all of them in `engine/question.tsx`.
 
 - Passive timers live in `assistant-engine`: `store/timers.rs` (one transaction per creation,
   cancellation, firing and acknowledgement), `engine/timers.rs`

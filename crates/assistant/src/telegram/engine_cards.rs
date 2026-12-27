@@ -147,9 +147,10 @@ pub(crate) fn extension_text(engine: &Engine, card: &CardItem) -> String {
 
 /// What a press on a card that no longer waits is answered with. Nobody answered an expired card or
 /// a withdrawn one: said to be answered, they would tell the owner of a decision he never took.
-fn settled_card_fr(card: &CardItem) -> &'static str {
+pub(crate) fn settled_card_fr(card: &CardItem) -> &'static str {
     match card.state.as_str() {
         "expired" => "Trop tard, cette question a expiré.",
+        "ignored" => "Cette question a été ignorée.",
         "withdrawn" => "Cette question a été retirée.",
         _ => "Cette question a déjà reçu une réponse.",
     }

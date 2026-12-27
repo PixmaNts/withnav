@@ -46,7 +46,7 @@ function answers(path: string): unknown {
     "/api/v1/session": { via: "cookie" },
     "/api/v1/tasks": { items: [], watermark: 0 },
     "/api/v1/cards": { items: [], watermark: 0 },
-    "/api/v1/agent-asks": { asks: [], decided: [] },
+    "/api/v1/questions": { items: [] },
     "/api/v1/timers": { timers: [] },
     "/api/v1/notices": { notices: [] },
     "/api/v1/proposals": { proposals: open },

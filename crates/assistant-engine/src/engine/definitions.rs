@@ -381,8 +381,39 @@ impl Engine {
             answer,
             surface,
         };
+        self.record_answer(answering, restores).await
+    }
+
+    /// « Ignorer » on a workflow's question: its run goes on without his agreement.
+    pub async fn ignore_card(
+        &self,
+        card_id: &str,
+        binding: &str,
+        surface: Surface,
+    ) -> Result<CardAnswered, EngineError> {
+        let answering = Answering {
+            card_id: card_id.to_owned(),
+            binding: binding.to_owned(),
+            answer: Answer::Ignore,
+            surface,
+        };
+        self.record_answer(answering, Vec::new()).await
+    }
+
+    async fn record_answer(
+        &self,
+        answering: Answering,
+        restores: Vec<WithdrawnRight>,
+    ) -> Result<CardAnswered, EngineError> {
         // An extension's data is tried first, and held until the answer is recorded.
-        let prepared = match self.prepare_extension(card_id, binding, option).await? {
+        let prepared = match &answering.answer {
+            Answer::Option(option) => {
+                let (card, binding) = (&answering.card_id, &answering.binding);
+                self.prepare_extension(card, binding, option).await?
+            }
+            Answer::Refuse | Answer::Ignore => Ok(None),
+        };
+        let prepared = match prepared {
             Ok(prepared) => prepared,
             Err(message) => {
                 return Ok(CardAnswered::Rejected(vec![Diagnostic {

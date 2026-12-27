@@ -29,8 +29,10 @@ enum AskStep {
     Answered(String, Option<Value>),
     /// The list to choose from was empty: continue into `on_refused` without a card.
     Nothing,
-    /// The owner refused, or the card expired: continue into `on_refused`.
+    /// The owner refused: continue into `on_refused`.
     Refused,
+    /// Ignored or expired: `on_refused` too, and the run says « sans réponse ».
+    Unanswered,
     /// The card was withdrawn: the run it asked for was cancelled.
     Cancelled,
     /// The context could not be shown: the run fails without a card.
@@ -159,6 +161,7 @@ async fn drive_ask(
             Ok(AskStep::Answered(option, item))
         }
         Ok(crate::store::cards::AskResolved::Refused) => Ok(AskStep::Refused),
+        Ok(crate::store::cards::AskResolved::Unanswered) => Ok(AskStep::Unanswered),
         Ok(crate::store::cards::AskResolved::Withdrawn) => Ok(AskStep::Cancelled),
         Err(RunError::StaleClaim) => Ok(AskStep::Lost),
         Err(error) => Err(run_error(error)),
@@ -208,6 +211,7 @@ pub(super) async fn ask_step<'d>(
         AskStep::Nothing => step.goes(refused(), json!({"found": 0})),
         AskStep::Code(code) => step.coded(code),
         AskStep::Refused => step.goes(refused(), json!({})),
+        AskStep::Unanswered => step.goes(refused(), json!({"unanswered": true})),
         AskStep::Cancelled => StepEnd::ended(FinishOutcome::Cancelled),
         AskStep::Lost => StepEnd::left(Driven::Lost),
         AskStep::Failed(outcome) => StepEnd::ended(outcome),

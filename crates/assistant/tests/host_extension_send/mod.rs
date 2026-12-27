@@ -256,11 +256,8 @@ impl Sending {
     }
 
     async fn answer(&self, ask: &Value, never: bool) -> Value {
-        let url = format!(
-            "/api/v1/extension-questions/{}",
-            ask["id"].as_str().unwrap()
-        );
-        let body = json!({"send": true, "never": never});
+        let url = format!("/api/v1/questions/app:{}", ask["id"].as_str().unwrap());
+        let body = json!({"reply": "allow", "always": never});
         let (status, said) = self.talk.bosco.post(&url, body.to_string()).await;
         assert_eq!(status, 200, "{said}");
         said
@@ -268,8 +265,8 @@ impl Sending {
 
     async fn asked(&self, path: &str, method: &str, kind: &str, call: &str) -> Value {
         let said = self.press(path, method, kind, call).await;
-        assert!(said["ask"].is_object(), "{said}");
-        said["ask"].clone()
+        assert!(said["question"].is_object(), "{said}");
+        said["question"]["detail"].clone()
     }
 
     async fn send(&self, path: &str, method: &str, kind: &str, call: &str, never: bool) -> Value {
@@ -500,19 +497,16 @@ async fn a_server_that_is_down_leaves_the_question_waiting() {
     let s = Sending::new().await;
     let never = format!("{}/never", s.dead);
     let ask = s.asked(&never, "POST", "none", "call-dead").await;
-    let url = format!(
-        "/api/v1/extension-questions/{}",
-        ask["id"].as_str().unwrap()
-    );
-    let body = json!({"send": true, "never": true}).to_string();
+    let url = format!("/api/v1/questions/app:{}", ask["id"].as_str().unwrap());
+    let body = json!({"reply": "allow", "always": true}).to_string();
     let (status, said) = s.talk.bosco.post(&url, body.clone()).await;
     assert!(
         status == 422 && said.to_string().contains("Rien n’a été envoyé"),
         "{status} {said}"
     );
     assert_eq!(s.rights().await, Vec::<Value>::new());
-    let waiting = s.talk.bosco.get("/api/v1/extension-questions").await;
-    assert_eq!(waiting["items"], json!([ask]));
+    let waiting = s.talk.bosco.get("/api/v1/questions").await;
+    assert_eq!(waiting["items"][0]["detail"], ask);
 
     let address = s.dead.strip_prefix("http://").unwrap();
     let listener = std::net::TcpListener::bind(address).unwrap();

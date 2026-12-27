@@ -6,14 +6,14 @@ import { Button } from "@/components/ui/button"
 import { H2, Observed, Pill, plural } from "../ui"
 import { BACKUP_FAILED } from "./admin/backups"
 import { partHref } from "./admin/settings-parts"
-import { EngineError, finishTask, finishable, listOutages, reasonOf, type AgentQuestion, type CardChoice, type EngineCard, type EngineOutages, type EngineTask, type ProposalItem } from "./api"
+import { EngineError, finishTask, finishable, listOutages, reasonOf, type CardChoice, type EngineCard, type EngineOutages, type EngineTask, type ProposalItem } from "./api"
 import { CardView, OutcomeLine, answerAndDescribe, type Outcome } from "./cards"
 import type { Data } from "./app"
 import { KIND_FR, PartyMark, StateBadge, dateFr, dueSoon, nextMove, ownerTodo, partyFr, partyInline, taskHref } from "./task-words"
 import { showWork } from "./work"
 import { Lanes, Tile } from "./lanes"
-import { useExtensions, type SendAsk } from "../extensions/client"
-import { Waiting } from "../extensions/send"
+import { useExtensions, type OwnerQuestion } from "../extensions/client"
+import { QuestionRow } from "./question"
 import { TodayViews } from "../extensions/view"
 import { useReminders } from "./reminders"
 import { KeptToday } from "./kept-views"
@@ -23,12 +23,16 @@ import { NoticeCard } from "./reminder-views"
 
 const describe = (e: unknown) => reasonOf(e)
 
+/** The cards that propose a change: a workflow's question is in the questions. */
+const changes = (cards: EngineCard[]) => cards.filter((c) => c.state === "pending" && c.subject.kind === "change")
+
 /**
- * What needs the owner: the proposals, cards and agents' questions waiting on an answer, and the owner's own ordinary tasks to do. The navigation's badge
- * and Aujourd'hui's title count exactly these; blocked, failed, waiting and the team's work are shown apart.
+ * What needs the owner: the proposals and questions waiting on an answer, and the owner's own ordinary tasks to do. The
+ * navigation's badge and Aujourd'hui's title count exactly these; blocked, failed, waiting and the team's work are
+ * shown apart.
  */
-export function needsYou(data: { tasks: EngineTask[]; cards: EngineCard[]; asks?: AgentQuestion[]; proposals?: ProposalItem[]; sends?: SendAsk[] }) {
-  return [...(data.proposals ?? []), ...data.cards.filter((c) => c.state === "pending"), ...(data.asks ?? []), ...(data.sends ?? []), ...data.tasks.filter(ownerTodo)]
+export function needsYou(data: { tasks: EngineTask[]; cards: EngineCard[]; questions?: OwnerQuestion[]; proposals?: ProposalItem[] }) {
+  return [...(data.proposals ?? []), ...changes(data.cards), ...(data.questions ?? []), ...data.tasks.filter(ownerTodo)]
 }
 
 type Notice = Outcome | null
@@ -73,7 +77,7 @@ function useOutages(at: Date, onSignedOut: () => void) {
  * screen. Read from the engine only.
  */
 export function EngineToday({ data, reread, onSignedOut }: { data: Data; reread: () => void; onSignedOut: () => void }) {
-  const cards = data.cards.filter((c) => c.state === "pending").sort((a, b) => a.expires_at.localeCompare(b.expires_at))
+  const cards = changes(data.cards).sort((a, b) => a.expires_at.localeCompare(b.expires_at))
   const mine = data.tasks.filter(ownerTodo).sort((a, b) => (a.due_at ?? "\uffff").localeCompare(b.due_at ?? "\uffff"))
   const stuck = data.tasks.filter((t) => t.state === "blocked" || t.state === "failure" || (t.kind === "incident" && t.state !== "done" && t.state !== "cancelled"))
   const suggestions = data.tasks.filter((t) => t.kind === "suggestion" && t.state === "todo")
@@ -82,10 +86,9 @@ export function EngineToday({ data, reread, onSignedOut }: { data: Data; reread:
   const done = data.tasks.filter((t) => t.state === "done").slice(0, 5)
   // Unread reminders are each one thing to read; timers still to come are not counted, they are listed in Travail.
   const { notices, error: remindersError } = useReminders()
-  const asks = data.asks ?? []
   const proposals = data.proposals ?? []
-  const sends = data.sends ?? []
-  const count = proposals.length + cards.length + asks.length + sends.length + mine.length + notices.length
+  const questions = data.questions ?? []
+  const count = proposals.length + cards.length + questions.length + mine.length + notices.length
   // An extension's card may well ask for something: « Rien ne vous attend » stood above a list of cars to see (2026-12-23).
   const kept = (useExtensions() ?? []).some((e) => e.state === "suspended" || e.views.some((v) => v.place === "today"))
   const { outages, error: outagesError } = useOutages(data.at, onSignedOut)
@@ -140,11 +143,7 @@ export function EngineToday({ data, reread, onSignedOut }: { data: Data; reread:
           {notices.map((n) => <Tile key={n.id}><NoticeCard notice={n} /></Tile>)}
           {proposals.map((p) => <Tile key={p.id}><Proposal id={p.id} away onAnswered={setNotice} /></Tile>)}
           {cards.map((c) => <Tile key={c.id}><CardView card={c} onAnswer={answer} /></Tile>)}
-          {asks.map((a) => <Tile key={a.id}><p data-section="today-ask" className="m-0 flex flex-col gap-1 rounded-xl border border-warn bg-card p-4 [overflow-wrap:anywhere]">
-            <span className="font-medium">{a.agent} attend votre accord</span>
-            <a href={taskHref(a.task_id)} className="text-info no-underline hover:underline">Voir la demande : {a.task_title}</a>
-          </p></Tile>)}
-          {sends.map((s) => <Tile key={s.id}><Waiting ask={s} answered={setNotice} /></Tile>)}
+          {questions.map((q) => <Tile key={q.id}><QuestionRow q={q} answered={setNotice} /></Tile>)}
           {mine.map((t) => <Tile key={t.id}><OwnerTask task={t} onFinish={finish} /></Tile>)}
           {remindersError && <Tile><p role="status" className="m-0 text-meta text-muted-foreground">Rappels non relus ({remindersError}) : ceux déjà affichés restent, les nouveaux viendront à la prochaine lecture.</p></Tile>}
           {count === 0 && <Tile><p className="m-0 flex items-center gap-2 rounded-xl border border-dashed px-4 py-3 text-muted-foreground"><CheckCircleIcon aria-hidden className="size-4 text-ok" />Ni carte à décider, ni tâche, ni rappel pour vous. L’équipe demandera ici quand votre avis compte.</p></Tile>}

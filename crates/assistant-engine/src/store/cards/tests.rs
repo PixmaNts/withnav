@@ -2,6 +2,7 @@ use super::WaitReason;
 use crate::cards::{
     self, Answer, AnswerOutcome, Answering, CardState, CreateOutcome, NewCard, Subject, Surface,
 };
+use crate::store::definitions::{Answered, Host};
 use crate::store::{Store, open_writer};
 use crate::test_support::clock::ControlledClock;
 use std::sync::Arc;
@@ -37,6 +38,24 @@ fn step_card(id: &str, request: &str) -> NewCard {
         },
         request: serde_json::json!({"shown": "Pay EDF 82.00 EUR?"}),
         options: vec!["pay".into(), "later".into()],
+    }
+}
+
+/// The owner's answer as production records it. A step card reads nothing of the host.
+async fn answered(store: &Store, clock: &ControlledClock, answering: Answering) -> AnswerOutcome {
+    let host = Host {
+        personas: Vec::new(),
+        tools: None,
+        agents: None,
+        models: None,
+        transforms: None,
+        decision_model: String::new(),
+    };
+    let clock = Arc::new(clock.clone());
+    let result = store.answer_restoring(answering, Vec::new(), clock, host);
+    match result.await.unwrap().answered {
+        Answered::Card(outcome) => outcome,
+        _ => panic!("a step card's answer is its outcome"),
     }
 }
 
@@ -86,24 +105,22 @@ async fn card_answer_is_bound_timed_and_single() {
         answer,
         surface,
     };
-    let answer = |a| cards::answer(&store, Arc::new(clock.clone()), a);
+    let answer = |a| answered(&store, &clock, a);
     let wrong = "0".repeat(64);
     assert_eq!(
-        answer(answering(&wrong, Answer::Refuse, Surface::Web))
-            .await
-            .unwrap(),
+        answer(answering(&wrong, Answer::Refuse, Surface::Web)).await,
         AnswerOutcome::Changed
     );
     let unknown = answering(&binding, Answer::Option("now".into()), Surface::Web);
-    assert_eq!(answer(unknown).await.unwrap(), AnswerOutcome::UnknownOption);
+    assert_eq!(answer(unknown).await, AnswerOutcome::UnknownOption);
     let web = answering(&binding, Answer::Option("pay".into()), Surface::Web);
     assert_eq!(
-        answer(web).await.unwrap(),
+        answer(web).await,
         AnswerOutcome::Accepted(CardState::Approved)
     );
     let telegram = answering(&binding, Answer::Refuse, Surface::Telegram);
     assert_eq!(
-        answer(telegram).await.unwrap(),
+        answer(telegram).await,
         AnswerOutcome::AlreadyAnswered {
             state: CardState::Approved,
             answer: Some("pay".into()),
@@ -134,15 +151,11 @@ async fn card_answer_is_bound_timed_and_single() {
         ..answering.clone()
     };
     assert_eq!(
-        cards::answer(&store, Arc::new(clock.clone()), stale)
-            .await
-            .unwrap(),
+        answered(&store, &clock, stale).await,
         AnswerOutcome::Expired
     );
     assert_eq!(
-        cards::answer(&store, Arc::new(clock.clone()), answering)
-            .await
-            .unwrap(),
+        answered(&store, &clock, answering).await,
         AnswerOutcome::Expired
     );
     assert!(!store.claim_card_application("c4".into(), 3).await.unwrap());
@@ -190,9 +203,7 @@ async fn card_deadline_is_a_day_and_withdrawal_is_final() {
         surface: Surface::Telegram,
     };
     assert_eq!(
-        cards::answer(&store, Arc::new(clock.clone()), answering)
-            .await
-            .unwrap(),
+        answered(&store, &clock, answering).await,
         AnswerOutcome::Withdrawn {
             replaced_by: Some("c3".into())
         }

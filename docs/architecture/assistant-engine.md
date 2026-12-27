@@ -594,8 +594,8 @@ otherwise a summary, the change of rights and a link to the page, bound to the s
   adds a mail to the accountant"; before the owner answers, the draft gains a second recipient. The
   owner's "Yes" must not approve a version they did not see, so the old card is withdrawn and a new
   one is sent. A "Yes" applies once.
-- **No answer by the deadline counts as a refusal**, not a permanent one: the request can be asked
-  again later. The definition says what the run does on refusal; by default, no effect.
+- **No answer by the deadline grants nothing**, and is not a refusal: the run takes `on_refused`,
+  as when the owner ignores the question, and says it got no answer.
 
 ```mermaid
 stateDiagram-v2

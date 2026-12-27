@@ -14,6 +14,7 @@ pub struct NodeHistory {
     pub failure: Option<String>,
     /// This question had an empty list to choose from, so it was never asked.
     pub nothing_found: bool,
+    pub unanswered: bool,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -56,6 +57,7 @@ mod tests {
             decision: None,
             failure: None,
             nothing_found: false,
+            unanswered: false,
         }];
         let result = project(RunState::Failed, nodes.clone(), 1);
         assert_eq!(
@@ -78,6 +80,7 @@ mod tests {
             decision: None,
             failure: None,
             nothing_found: false,
+            unanswered: false,
         });
         let result = project(RunState::Running, nodes, 2);
         assert_eq!(result.nodes.len(), 2);
@@ -94,6 +97,7 @@ mod tests {
                 decision: None,
                 failure: None,
                 nothing_found: false,
+                unanswered: false,
             }],
             0,
         );

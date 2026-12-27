@@ -26,7 +26,6 @@
 
 mod acp;
 mod admin;
-mod agent_asks;
 mod apps;
 mod auto_tasks;
 mod backups;
@@ -53,6 +52,7 @@ mod persona_definition;
 mod persona_lifecycle;
 mod problem;
 mod proposals;
+mod questions;
 mod request;
 mod restart;
 mod retire;
@@ -239,8 +239,6 @@ const ASIDE_TABLE: &str = "/api/v1/extensions-aside/{folder}/export/{table}";
 const ASIDE_ERASE: &str = "/api/v1/extensions-aside/{folder}/erase";
 const ASIDE_RESTORE: &str = "/api/v1/extensions-aside/{folder}/restore";
 const EXTENSION_FILES: &str = "/api/v1/extension-files";
-const EXTENSION_QUESTIONS: &str = "/api/v1/extension-questions";
-const EXTENSION_QUESTION: &str = "/api/v1/extension-questions/{id}";
 const EXTENSION_MEDIA: &str = "/api/v1/extension-media/{key}";
 const EXTENSION_PAGE_OPEN: &str = "/api/v1/extensions/{id}/page";
 const EXTENSION_PAGE: &str = "/api/v1/extension-page/{token}";
@@ -267,8 +265,8 @@ pub const ROUTES: &[Route] = &[
     route("POST", "/api/v1/tasks/{id}/start", Class::Owner),
     route("POST", "/api/v1/tasks/{id}/relaunch", Class::Owner),
     route("POST", "/api/v1/tasks/{id}/stop", Class::Owner),
-    route("GET", "/api/v1/agent-asks", Class::Read),
-    route("POST", "/api/v1/agent-asks/{id}/answer", Class::Owner),
+    route("GET", "/api/v1/questions", Class::Owner),
+    route("POST", "/api/v1/questions/{id}", Class::Owner),
     route("GET", "/api/v1/cards", Class::Read),
     route("GET", "/api/v1/cards/{id}", Class::Read),
     route("POST", "/api/v1/cards/{id}/answer", Class::Owner),
@@ -395,8 +393,6 @@ pub const ROUTES: &[Route] = &[
     route("GET", EXTENSION, Class::Owner),
     route("POST", EXTENSION_VIEW, Class::Owner),
     route("POST", EXTENSION_PRESS, Class::Owner),
-    route("GET", EXTENSION_QUESTIONS, Class::Owner),
-    route("POST", EXTENSION_QUESTION, Class::Owner),
     route("POST", EXTENSION_RETRY, Class::Owner),
     route("POST", EXTENSION_MEETING, Class::Owner),
     route("POST", EXTENSION_MESSAGES, Class::Owner),
@@ -776,8 +772,8 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("POST", "/api/v1/tasks/{id}/start") => post(handlers::start_task),
         ("POST", "/api/v1/tasks/{id}/relaunch") => post(handlers::relaunch_task),
         ("POST", "/api/v1/tasks/{id}/stop") => post(handlers::stop_task),
-        ("GET", "/api/v1/agent-asks") => get(agent_asks::list),
-        ("POST", "/api/v1/agent-asks/{id}/answer") => post(agent_asks::answer),
+        ("GET", "/api/v1/questions") => get(questions::list),
+        ("POST", "/api/v1/questions/{id}") => post(questions::answer),
         ("GET", "/api/v1/cards") => get(handlers::cards),
         ("GET", "/api/v1/cards/{id}") => get(handlers::card),
         ("POST", "/api/v1/cards/{id}/answer") => post(handlers::answer_card),
@@ -916,8 +912,6 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("GET", EXTENSION) => get(extensions::detail),
         ("POST", EXTENSION_VIEW) => post(extensions::view),
         ("POST", EXTENSION_PRESS) => post(extensions::press),
-        ("GET", EXTENSION_QUESTIONS) => get(extensions::questions),
-        ("POST", EXTENSION_QUESTION) => post(extensions::answer),
         ("POST", EXTENSION_RETRY) => post(extensions::retry),
         ("POST", EXTENSION_MEETING) => post(extensions::meeting),
         ("POST", EXTENSION_MESSAGES) => post(extensions::messages),

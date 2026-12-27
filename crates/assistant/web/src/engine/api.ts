@@ -78,7 +78,6 @@ export type AgentQuestion = {
   can_allow: boolean; why_not?: string; allow_name?: string; masked?: boolean; expires_at: string
 }
 export type AgentDecision = { task_id: string; what: string; allowed: boolean; by: string }
-export type AgentAsks = { asks: AgentQuestion[]; decided: AgentDecision[] }
 
 /** `GET /api/v1/auto-tasks`: automatic-start defaults, per-persona resolved limits and live counts. */
 export type AutoTasksStatus = {
@@ -598,7 +597,7 @@ function change(v: unknown): CardChange | undefined {
   }
 }
 
-function cardOf(v: unknown): EngineCard | null {
+export function cardOf(v: unknown): EngineCard | null {
   if (!isObject(v) || typeof v.id !== "string" || typeof v.state !== "string" || typeof v.expires_at !== "string") return null
   const subject = isObject(v.subject) && typeof v.subject.kind === "string" ? (v.subject as EngineCard["subject"]) : { kind: "inconnu" }
   return {
@@ -662,29 +661,6 @@ export async function answerCard(card: EngineCard, choice: CardChoice): Promise<
   if (isObject(first) && first.code === "extension_data") error.told = str(first.message)
   // A success the page cannot read, or a gateway's own error page, says nothing of whether the answer was recorded.
   error.unknown = response.ok || (problem === null && [502, 503, 504].includes(response.status))
-  throw error
-}
-
-/** A summary of every question; with `task`, its whole questions and what was answered. */
-export async function listAgentAsks(task?: string): Promise<AgentAsks> {
-  const body = await getOne(task === undefined ? "/api/v1/agent-asks" : `/api/v1/agent-asks?task=${encodeURIComponent(task)}`)
-  if (!body || !Array.isArray(body.asks) || !Array.isArray(body.decided)) throw new EngineError(200, "réponse illisible")
-  return body as unknown as AgentAsks
-}
-
-/** Allows one question once, or refuses it. A refused answer carries what became of the question in `told`. */
-export async function answerAgentAsk(ask: AgentQuestion, allow: boolean): Promise<void> {
-  let response: Response
-  try {
-    response = await fetch(`/api/v1/agent-asks/${encodeURIComponent(ask.id)}/answer`, { method: "POST", credentials: "same-origin",
-      headers: { "content-type": "application/json", "x-assistant-request": "1" }, body: JSON.stringify({ task_id: ask.task_id, allow }) })
-  } catch { const lost = new EngineError(null, null); lost.unknown = true; throw lost }
-  if (response.ok) return
-  const body: unknown = await response.json().catch(() => null)
-  const first: unknown = isObject(body) && Array.isArray(body.errors) ? body.errors[0] : undefined
-  const error = new EngineError(response.status, isObject(body) && typeof body.code === "string" ? body.code : null)
-  if (isObject(first)) error.told = str(first.message)
-  error.unknown = response.status >= 500
   throw error
 }
 
@@ -1450,7 +1426,7 @@ export type RunItem = {
 export type RunDetail = RunItem & {
   /** The step this run was refused at because the owner had withdrawn the right it needed. */
   right_withdrawn?: string
-  path: { node_id: string; iteration: number; duration_ms?: number; usage?: { input_tokens?: number; output_tokens?: number }; decision?: string; failure?: string; /** The list this question had to choose from was empty: it was never asked. */ nothing_found?: boolean }[]
+  path: { node_id: string; iteration: number; duration_ms?: number; usage?: { input_tokens?: number; output_tokens?: number }; decision?: string; failure?: string; /** The list this question had to choose from was empty: it was never asked. */ nothing_found?: boolean; unanswered?: boolean }[]
   truncated: boolean
   outputs: { name: string; value: unknown; triggering_time: string; provenance: string }[]
   effects: { node_id: string; iteration: number; attempt: number; class: string; state: string
@@ -1523,7 +1499,7 @@ function runDetail(v: Record<string, unknown>): RunDetail | null {
         input_tokens: typeof s.usage.input_tokens === "number" && Number.isFinite(s.usage.input_tokens) ? s.usage.input_tokens : undefined,
         output_tokens: typeof s.usage.output_tokens === "number" && Number.isFinite(s.usage.output_tokens) ? s.usage.output_tokens : undefined,
       } : undefined,
-      decision: str(s.decision), failure: str(s.failure), nothing_found: s.nothing_found === true || undefined })),
+      decision: str(s.decision), failure: str(s.failure), nothing_found: s.nothing_found === true || undefined, unanswered: s.unanswered === true || undefined })),
     truncated: v.truncated === true, right_withdrawn: str(v.right_withdrawn),
     outputs: objects(v.outputs).map((o) => ({ name: str(o.name) ?? "", value: o.value, triggering_time: str(o.triggering_time) ?? "", provenance: str(o.provenance) ?? "external" })),
     effects: objects(v.effects).map((e) => ({ node_id: str(e.node_id) ?? "", iteration: num(e.iteration) ?? 0, attempt: num(e.attempt) ?? 0, class: str(e.class) ?? "", state: str(e.state) ?? "", text_truncated: e.text_truncated === true || undefined, needed_rule: str(e.needed_rule) })),

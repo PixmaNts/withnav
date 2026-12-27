@@ -2,6 +2,7 @@
 //! the session and RFC 9457 problem details. Times are RFC 3339 strings in UTC; ids are opaque strings.
 
 use crate::display::Display;
+use crate::extension::SendAsk;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -78,7 +79,7 @@ pub struct AgentAsk {
     pub task_id: String,
     pub task_title: String,
     pub agent: String,
-    /// The whole call; left out of the list of every task.
+    /// The whole call.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parts: Vec<AgentAskPart>,
     /// Whether it may be allowed; `why_not` says why when it may not.
@@ -95,8 +96,8 @@ pub struct AgentAsk {
 }
 
 /// The answer a running work was given to a question, which does not prove the agent received
-/// it: by « vous », « délai », « retirée », « limite » (too many questions at once) or « appel
-/// changé ».
+/// it: by « vous », « ignorée », « délai », « retirée », « limite » (too many questions at once)
+/// or « appel changé ».
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AgentDecision {
     pub task_id: String,
@@ -105,19 +106,59 @@ pub struct AgentDecision {
     pub by: String,
 }
 
-/// `GET /api/v1/agent-asks`.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AgentAsks {
-    pub asks: Vec<AgentAsk>,
+/// One thing that waits for the owner's answer, whichever work asks it. That work keeps it and
+/// alone settles it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Question {
+    /// `run:`, `app:`, `agent:` or `conversation:` then the work's own name of it.
+    pub id: String,
+    pub from: String,
+    /// What is asked, in one line.
+    pub text: String,
+    /// The screen of the work that asks.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub href: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<String>,
+    #[serde(flatten)]
+    pub detail: QuestionDetail,
+}
+
+/// What each work shows before its answer. A conversation's is answered in the conversation.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "detail", rename_all = "lowercase")]
+pub enum QuestionDetail {
+    Run(Box<CardItem>),
+    App(Box<SendAsk>),
+    Agent(Box<AgentAsk>),
+    Conversation,
+}
+
+/// `GET /api/v1/questions`. With `?task=`, the agent's questions of that task and what it was
+/// already answered.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Questions {
+    pub items: Vec<Question>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub decided: Vec<AgentDecision>,
 }
 
-/// `POST /api/v1/agent-asks/{id}/answer`.
+/// `POST /api/v1/questions/{id}` body. Each kind of question takes some of these.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AgentAskAnswer {
-    pub task_id: String,
-    pub allow: bool,
+#[serde(tag = "reply", rename_all = "lowercase", deny_unknown_fields)]
+pub enum Reply {
+    /// A workflow's: one of its options.
+    Option {
+        option: String,
+    },
+    /// An app's or an outside agent's; `always` asks no more for that button of an app.
+    Allow {
+        #[serde(default)]
+        always: bool,
+    },
+    Refuse,
+    /// Not now: neither yes nor no.
+    Ignore,
 }
 
 /// A task as every list and the change stream show it.
@@ -1720,6 +1761,9 @@ pub struct PathStep {
     /// This step had nothing to choose from: no question was asked.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub nothing_found: bool,
+    /// This step's question was ignored or expired: the run went on without his agreement.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unanswered: bool,
 }
 
 /// A declared output a run wrote, with its schema-typed value.

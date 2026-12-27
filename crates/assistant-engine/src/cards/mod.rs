@@ -60,6 +60,8 @@ pub enum Answer {
     Option(String),
     /// The owner refuses.
     Refuse,
+    /// « Pas maintenant »: neither yes nor no.
+    Ignore,
 }
 
 /// An answer as submitted, with the binding the answering surface showed.
@@ -76,6 +78,7 @@ pub enum CardState {
     Pending,
     Approved,
     Refused,
+    Ignored,
     Expired,
     Withdrawn,
 }
@@ -219,6 +222,7 @@ pub(crate) fn state_name(state: &CardState) -> &'static str {
         CardState::Pending => "pending",
         CardState::Approved => "approved",
         CardState::Refused => "refused",
+        CardState::Ignored => "ignored",
         CardState::Expired => "expired",
         CardState::Withdrawn => "withdrawn",
     }
@@ -229,6 +233,7 @@ pub(crate) fn parse_state(text: &str) -> Option<CardState> {
         "pending" => CardState::Pending,
         "approved" => CardState::Approved,
         "refused" => CardState::Refused,
+        "ignored" => CardState::Ignored,
         "expired" => CardState::Expired,
         "withdrawn" => CardState::Withdrawn,
         _ => return None,
@@ -262,18 +267,6 @@ pub(crate) async fn create(
         Ok((created, expires)) => store.create_card(card, None, created, expires).await,
         Err(reason) => Ok(CreateOutcome::Invalid(reason)),
     }
-}
-
-/// Record an answer at the clock's time when the writer processes it, not when it was submitted:
-/// an answer queued before the deadline and processed at or after it is late. Tests and fixtures
-/// only: production answers go through `Store::answer_restoring`.
-#[cfg(test)]
-pub(crate) async fn answer(
-    store: &crate::store::Store,
-    clock: std::sync::Arc<dyn crate::ports::clock::Clock>,
-    answering: Answering,
-) -> Result<AnswerOutcome, crate::store::StoreError> {
-    store.answer_card(answering, clock).await
 }
 
 /// The clock's time in Unix milliseconds, or `None` before 1970 or past the range.

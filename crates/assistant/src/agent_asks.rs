@@ -6,7 +6,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
-use assistant_api::web::{AgentAsk, AgentAskPart, AgentAsks, AgentDecision};
+use assistant_api::web::{AgentAsk, AgentAskPart, AgentDecision};
 use serde_json::Value;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
@@ -28,6 +28,8 @@ const MAX_WHAT: usize = 200;
 pub(crate) enum Settled {
     Allowed,
     Refused,
+    /// Not now: nothing is granted.
+    Ignored,
     Expired,
     Withdrawn,
     /// Refused unasked: too many were waiting.
@@ -44,6 +46,7 @@ impl Settled {
     pub(crate) fn by(self) -> &'static str {
         match self {
             Self::Allowed | Self::Refused => "vous",
+            Self::Ignored => "ignorée",
             Self::Expired => "délai",
             Self::Withdrawn => "retirée",
             Self::Over => "limite",
@@ -57,6 +60,7 @@ impl Settled {
             // His answer: nothing proves the agent received it.
             Self::Allowed => "✅ Vous avez autorisé une fois.",
             Self::Refused => "❌ Refusé.",
+            Self::Ignored => "Ignorée : rien n’est accordé.",
             Self::Expired => "⌛ Sans réponse à temps : refusé.",
             Self::Withdrawn => "Demande retirée : l’agent ne l’attend plus.",
             Self::Over => "❌ Refusé : trop de demandes en attente.",
@@ -338,29 +342,20 @@ impl Asks {
         })
     }
 
-    /// The owner's answer to the question `id` (of `task`, when he names it): the first one
-    /// counts.
-    pub(crate) fn answer(
-        &self,
-        id: &str,
-        task: Option<&str>,
-        allow: bool,
-    ) -> Result<Settled, NotAnswered> {
+    /// The owner's answer to the question `id`, `None` to ignore it: the first one counts.
+    pub(crate) fn answer(&self, id: &str, allow: Option<bool>) -> Result<Settled, NotAnswered> {
         let mut state = self.state();
-        let of_task = |of: &str| task.is_none_or(|task| task == of);
-        let Some(open) = state
-            .open
-            .iter()
-            .find(|open| open.ask.id == id && of_task(&open.ask.task_id))
-        else {
-            let past = state.past.iter().find(|(p, t, _)| p == id && of_task(t));
+        let Some(open) = state.open.iter().find(|open| open.ask.id == id) else {
+            let past = state.past.iter().find(|(p, ..)| p == id);
             return Err(NotAnswered::Gone(past.map(|(.., how)| *how)));
         };
         let how = if open.changed.is_cancelled() {
             Settled::Changed
         } else if SystemTime::now() >= open.expires {
             Settled::Expired
-        } else if !allow {
+        } else if allow.is_none() {
+            Settled::Ignored
+        } else if allow == Some(false) {
             Settled::Refused
         } else if open.once.is_some() {
             Settled::Allowed
@@ -378,18 +373,14 @@ impl Asks {
         }
     }
 
-    /// What waits. With `task`, its questions carry their whole call and its answers come too;
-    /// without, a short summary of every question.
-    pub(crate) fn list(&self, task: Option<&str>) -> AgentAsks {
+    /// What waits, of `task` alone when given; then with what that task was answered.
+    pub(crate) fn list(&self, task: Option<&str>) -> (Vec<AgentAsk>, Vec<AgentDecision>) {
         let state = self.state();
         let asks = state
             .open
             .iter()
             .filter(|open| task.is_none_or(|task| open.ask.task_id == task))
-            .map(|open| AgentAsk {
-                parts: task.map_or_else(Vec::new, |_| open.ask.parts.clone()),
-                ..open.ask.clone()
-            })
+            .map(|open| open.ask.clone())
             .collect();
         let decided = task
             .and_then(|task| Some((task, state.runs.get(task)?)))
@@ -406,7 +397,7 @@ impl Asks {
                     })
             })
             .collect();
-        AgentAsks { asks, decided }
+        (asks, decided)
     }
 
     /// Gives the question `id`, if it still waits, to the phone once more: the card it was on

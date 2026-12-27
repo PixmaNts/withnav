@@ -5,7 +5,7 @@ import { EngineToday } from "./today"
 import { EngineWork } from "./work"
 import type { EngineTask } from "./api"
 
-// An outside agent's permission questions (crates/assistant/src/web/agent_asks.rs): answered on the task's page,
+// An outside agent's permission questions (crates/assistant/src/web/questions.rs): answered on the task's page,
 // marked on the board and counted in Aujourd'hui.
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } })
@@ -19,6 +19,9 @@ const ask = {
   id: "a1", task_id: "t1", task_title: "Shelf", agent: "Helper", can_allow: true, asked_at: "2026-12-25T10:00:00Z",
   expires_at: "2026-12-25T11:00:00Z", parts: [{ label: "Titre", text: "Run" }, { label: "Commande", text: "ls ⟨U+202E⟩ /srv\n" + "x\n".repeat(80) + "END" }],
 }
+
+/** The questions route's row for one of them. */
+const waiting = (a: typeof ask) => ({ id: `agent:${a.id}`, from: a.agent, text: `Attend votre accord : ${a.task_title}`, href: `#taches/${a.task_id}`, kind: "agent" as const, detail: a })
 
 let asks: unknown[]
 let decided: unknown[]
@@ -38,7 +41,7 @@ beforeEach(() => {
       posts.push({ path, body: JSON.parse(String(init.body)), headers: init.headers as Record<string, string> })
       return answer()
     }
-    if (path.split("?")[0] === "/api/v1/agent-asks") return asks ? json({ asks, decided }) : new Response("", { status: 500 })
+    if (path.split("?")[0] === "/api/v1/questions") return asks ? json({ items: (asks as (typeof ask)[]).map(waiting), decided }) : new Response("", { status: 500 })
     if (path === "/api/v1/tasks/t1") return json(detail)
     return new Response("", { status: 404 })
   }))
@@ -58,7 +61,7 @@ describe("an agent's question on the task page", () => {
     expect(panel.textContent).toContain("END")
     await act(async () => { fireEvent.click(button("Autoriser une fois")!) })
     await settle()
-    expect(posts).toEqual([{ path: "/api/v1/agent-asks/a1/answer", body: { task_id: "t1", allow: true }, headers: expect.objectContaining({ "x-assistant-request": "1" }) }])
+    expect(posts).toEqual([{ path: "/api/v1/questions/agent%3Aa1", body: { reply: "allow" }, headers: expect.objectContaining({ "x-assistant-request": "1" }) }])
     expect(button("Autoriser une fois")).toBeUndefined()
   })
 
@@ -110,13 +113,13 @@ describe("an agent's question on the task page", () => {
     expect(button("Autoriser une fois")).toBeUndefined()
     expect(document.body.textContent).toContain("La demande n’est pas montrée en entier")
     await act(async () => { fireEvent.click(button("Refuser")!) })
-    expect(posts[0].body).toEqual({ task_id: "t1", allow: false })
+    expect(posts[0].body).toEqual({ reply: "refuse" })
   })
 
   it("says what happened when the question no longer waits", async () => {
     answer = () => {
       asks = []
-      return new Response(JSON.stringify({ code: "ask_gone", errors: [{ message: "Sans réponse à temps : refusé." }] }), { status: 409, headers: { "content-type": "application/problem+json" } })
+      return new Response(JSON.stringify({ code: "question_gone", errors: [{ message: "Sans réponse à temps : refusé." }] }), { status: 409, headers: { "content-type": "application/problem+json" } })
     }
     page(); await settle()
     await act(async () => { fireEvent.click(button("Autoriser une fois")!) })
@@ -173,8 +176,12 @@ describe("a waiting question elsewhere", () => {
   })
 
   it("is counted and listed in Aujourd’hui", async () => {
-    render(<EngineToday data={{ tasks: [task], cards: [], asks: [ask], at: new Date() }} reread={() => {}} onSignedOut={() => {}} />); await settle()
+    render(<EngineToday data={{ tasks: [task], cards: [], questions: [waiting(ask)], at: new Date() }} reread={() => {}} onSignedOut={() => {}} />); await settle()
     expect(document.querySelector("h1")!.textContent).toBe("1 chose vous attend.")
-    expect(document.querySelector('[data-section="today-ask"] a')!.getAttribute("href")).toBe("#taches/t1")
+    await act(async () => { fireEvent.click(button("Voir la demande")!) })
+    expect(document.querySelector('[data-section="question-box"] a')!.getAttribute("href")).toBe("#taches/t1")
+    expect(document.querySelector('[data-section="question-box"]')!.textContent).toContain("END")
+    await act(async () => { fireEvent.click(button("Ignorer")!) })
+    expect(posts).toEqual([expect.objectContaining({ path: "/api/v1/questions/agent%3Aa1", body: { reply: "ignore" } })])
   })
 })

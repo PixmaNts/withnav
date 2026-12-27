@@ -25,24 +25,6 @@ impl Store {
             .await
     }
 
-    /// Record `answering` if the card is still pending, before its deadline and bound to the
-    /// submitted binding; otherwise say why not. The deadline is checked against `clock` read
-    /// inside the writer transaction, when the answer is processed.
-    #[cfg(test)]
-    pub(crate) async fn answer_card(
-        &self,
-        answering: Answering,
-        clock: std::sync::Arc<dyn crate::ports::clock::Clock>,
-    ) -> Result<AnswerOutcome, StoreError> {
-        self.write(move |tx| {
-            let Some(now_ms) = cards::now_ms(clock.as_ref()) else {
-                return Ok(AnswerOutcome::InvalidClock);
-            };
-            answer(tx, &answering, now_ms)
-        })
-        .await
-    }
-
     /// Claim an application alone, committed by itself. Only for tests and fixtures: production
     /// code claims inside the transaction that applies the change or effect (see
     /// `claim_application`), or a crash between the two would lose the approval.
@@ -140,8 +122,10 @@ pub(crate) enum AskResolved {
     Wait,
     /// The card was answered: the owner chose this option, on this request.
     Answered(String, serde_json::Value),
-    /// The card was refused or expired: the run takes `on_refused`.
+    /// The card was refused: the run takes `on_refused`.
     Refused,
+    /// Nobody answered it, ignored or expired: the run takes `on_refused` and says so.
+    Unanswered,
     /// The run is asked to stop, or its card was withdrawn with it: it ends cancelled.
     Withdrawn,
 }
@@ -265,7 +249,8 @@ impl Store {
                         },
                         None => Err(invalid("an approved ask card holds no answer".into())),
                     },
-                    "refused" | "expired" => Ok(Ok(AskResolved::Refused)),
+                    "refused" => Ok(Ok(AskResolved::Refused)),
+                    "ignored" | "expired" => Ok(Ok(AskResolved::Unanswered)),
                     "withdrawn" => Ok(Ok(AskResolved::Withdrawn)),
                     _ => Err(invalid("an ask card has an unknown state".into())),
                 },
@@ -424,18 +409,6 @@ type CardRow = (
     Option<String>,
 );
 
-#[cfg(test)]
-fn answer(
-    tx: &Transaction<'_>,
-    answering: &Answering,
-    now_ms: i64,
-) -> rusqlite::Result<AnswerOutcome> {
-    match check(tx, answering, now_ms)? {
-        Some(outcome) => Ok(outcome),
-        None => record(tx, answering, now_ms),
-    }
-}
-
 /// Whether `answering` can be recorded at `now_ms`: `None` when it can, else the outcome to
 /// return. A pending card past its deadline is marked expired here, in the caller's transaction,
 /// which must commit so the expiry is kept.
@@ -508,6 +481,7 @@ pub(in crate::store) fn record(
 ) -> rusqlite::Result<AnswerOutcome> {
     let (state, chosen) = match &answering.answer {
         Answer::Refuse => (CardState::Refused, None),
+        Answer::Ignore => (CardState::Ignored, None),
         Answer::Option(option) => (CardState::Approved, Some(option.as_str())),
     };
     // The compare-and-swap: only a pending card takes an answer.

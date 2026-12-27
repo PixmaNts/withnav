@@ -866,6 +866,7 @@ function Run({ run, workflow, onChanged, onSignedOut }: { run: RunDetail; workfl
                {trace && kinds.get(s.node_id) === "agent" && <span data-agent-answered> · réponse enregistrée</span>}
                {s.failure && <span className="text-destructive"> · Échec : {stepFailureWords(s.failure)}{failureDetail(s.failure, run.failure_cause)}</span>}
               {s.nothing_found && <span> · Rien trouvé : la question n’a pas été posée.</span>}
+              {s.unanswered && <span> · Sans réponse.</span>}
               {s.duration_ms !== undefined && <span className="text-muted-foreground"> · {s.duration_ms} ms</span>}</li>
           })}
           {run.truncated && <li className="text-muted-foreground">… chemin tronqué</li>}

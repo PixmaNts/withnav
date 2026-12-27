@@ -195,7 +195,7 @@ impl Kind {
             Self::CardsRead => (
                 "Read the decision cards the engine put to the owner, newest first, or one card with `id`. The owner answers cards on the Today screen, not here.",
                 page(json!({
-                    "state": {"type": "string", "enum": ["pending", "approved", "refused", "expired", "withdrawn"]}
+                    "state": {"type": "string", "enum": ["pending", "approved", "refused", "ignored", "expired", "withdrawn"]}
                 })),
             ),
             Self::TaskCreate => (

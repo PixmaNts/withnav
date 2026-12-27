@@ -1050,17 +1050,15 @@ describe("engine host", () => {
     expect(reads.every((p) => p.includes("state=pending"))).toBe(true)
   })
 
-  it("offers no Activer on a card the page cannot settle: a step, a change without its rendering, or rights asked", async () => {
+  it("offers no Activer on a card the page cannot settle: a change without its rendering, or rights asked", async () => {
     const host = engineHost({ paired: true })
-    const step = { ...CARDS[0], id: "s", subject: { kind: "step", run_id: "r", node_id: "n", iteration: 0 }, request: { shown: "Payer ?" }, options: ["pay"], change: undefined }
     const bare = { ...CARDS[0], id: "b", change: undefined }
     const rights = { ...CARDS[0], id: "r", change: { ...CARDS[0].change, target_id: "lecteur", rights_delta: { added: ["mail"], removed: [] } } }
-    serve((c) => (c.path.startsWith("/api/v1/cards?") ? { status: 200, body: { items: [step, bare, rights], watermark: 0 } } : host(c)))
+    serve((c) => (c.path.startsWith("/api/v1/cards?") ? { status: 200, body: { items: [bare, rights], watermark: 0 } } : host(c)))
     await open("aujourdhui")
-    expect(await screen.findByText("Payer ?")).toBeTruthy()
-    expect(screen.getByText("Droits demandés : ajoute mail")).toBeTruthy()
+    expect(await screen.findByText("Droits demandés : ajoute mail")).toBeTruthy()
     expect(screen.queryByRole("button", { name: /^Activer/ })).toBeNull()
-    expect(screen.getAllByText("Cette carte ne se règle pas encore depuis cette page.")).toHaveLength(3)
+    expect(screen.getAllByText("Cette carte ne se règle pas encore depuis cette page.")).toHaveLength(2)
   })
 
   it("signs this browser out with the CSRF header, then shows how to pair", async () => {

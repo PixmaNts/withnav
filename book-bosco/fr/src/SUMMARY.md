@@ -16,3 +16,9 @@
 - [Workflows et déclencheurs](workflows.md)
 - [Apps](apps.md)
 - [Telegram](telegram.md)
+
+# Régler
+
+- [Personas, droits et secrets](personas.md)
+- [Agents extérieurs et serveurs MCP](outside-agents.md)
+- [Accès, mot de passe, proxy](sign-in.md)

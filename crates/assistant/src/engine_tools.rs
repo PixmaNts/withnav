@@ -19,9 +19,8 @@
 //!
 //! The engine is the only writer: `task_create` calls [`Engine::create_task`] with the creator
 //! the persona whose service installed it, never taken from the model's arguments. `workflow_propose` only proposes: the
-//! engine stores the version and a card, and nothing is active until the owner answers that card
-//! in Aujourd'hui (`POST /api/v1/cards/{id}/answer`). Allowing the tool call is never approval
-//! of the workflow.
+//! engine stores the version and its proposal, and nothing is active until the owner accepts it
+//! ([`crate::proposals`]). Allowing the tool call is never approval of the workflow.
 
 use std::future::Future;
 use std::path::{Path, PathBuf};
@@ -70,7 +69,7 @@ pub const READS: [&str; 5] = [
 ];
 /// The tools offered to the owner's conversations only: the writes, and `workflow_test`, which
 /// changes nothing live (it runs in a private copy) but is held back with them because it
-/// reads a pending proposal card and spends a simulation slot that belongs to the owner's page.
+/// reads a waiting proposal and spends a simulation slot that belongs to the owner's page.
 pub const WRITES: [&str; 7] = [
     TASK_CREATE,
     WORKFLOW_PROPOSE,
@@ -192,7 +191,7 @@ impl Kind {
                 })),
             ),
             Self::CardsRead => (
-                "Read the decision cards the engine put to the owner, newest first, or one card with `id`. The owner answers cards on the Today screen, not here.",
+                "Read what the owner has to decide: the engine's cards (a workflow's question, an extension's change), newest first, with the proposals still waiting, or one card or proposal with `id`. A proposal is `open`, `accepted`, `refused`, `replaced` or `withdrawn`. The owner answers on his page, not here.",
                 page(json!({
                     "state": {"type": "string", "enum": ["pending", "approved", "refused", "ignored", "expired", "withdrawn"]}
                 })),
@@ -215,7 +214,7 @@ impl Kind {
                 }),
             ),
             Self::WorkflowPropose => (
-                "Propose a new workflow, or a new version of an existing one when the definition keeps its `id`, to the owner. The engine validates the definition, stores it as a numbered version and puts a card in the owner's Today screen (Aujourd'hui) showing the definition and, for a modification, the diff from the active version and the rights added or removed; nothing runs and nothing changes until the owner presses Activer on that card. A modification is based on the active version: if that version moves before the owner answers, the card is withdrawn as stale and nothing is applied. For a modification, read the workflow with `workflows_read {id}` to get its active `definition`, then propose the whole modified definition with the same id; existing runs pinned to the old version finish on it, new events use the new version. Use it only when the owner asks for a workflow, after loading the workflow-authoring skill. The result names the pending card (its first eight binding digits, the version and the sentence); tell the owner to review and activate it in Aujourd'hui, and never say the workflow is active or changed before workflows_read shows the active version. A refusal lists each problem with its code, path and step id: fix them and propose again.",
+                "Propose a new workflow, or a new version of an existing one when the definition keeps its `id`, to the owner. The engine validates the definition, stores it as a numbered version and proposes it to the owner, under your message and in Aujourd'hui, showing the definition and, for a modification, the diff from the active version and the rights added or removed; nothing runs and nothing changes until the owner presses Activer. A modification is based on the active version: if that version moves before the owner answers, the proposal can no longer be accepted. To correct a waiting proposal, propose the same id again: it replaces the former. For a modification, read the workflow with `workflows_read {id}` to get its active `definition`, then propose the whole modified definition with the same id; existing runs pinned to the old version finish on it, new events use the new version. Use it only when the owner asks for a workflow, after loading the workflow-authoring skill. The result names the proposal (its id, the version and the sentence); tell the owner to review and activate it, and never say the workflow is active or changed before workflows_read shows the active version. A refusal lists each problem with its code, path and step id: fix them and propose again.",
                 json!({
                     "type": "object",
                     "properties": {
@@ -226,11 +225,11 @@ impl Kind {
                 }),
             ),
             Self::WorkflowTest => (
-                "Run 1 to 20 test cases against a workflow proposal that is still pending (the `card_id` `workflow_propose` returned), new or modified, before the owner is asked. Each case is one synthetic event, canned results keyed by step id, and what the run must come to. The engine runs it in a private copy with the production driver; every model, persona, tool, transform, owner answer and called workflow is replaced by its canned result, so a step with no fixture fails the case as `fixture_missing`, and nothing is called, sent or changed. The canned results check the wiring (branches, outputs, tasks), never the quality of a model or tool answer. Fixtures: a `decide` step's answer name or `unsure`; an `agent` step's answer text (an object when its `result` is declared); a `tool` step's structured content (a string when it declares `text`); an `ask` step's chosen option or null for a refusal (with `choose`, the number of the item, counted from 1, or null, also when the list is empty); a `call` step's outputs object; a `transform` step's result. A fixture the step cannot accept (an ask option it does not offer, a decide answer it does not list) fails the case as `fixture_invalid`; a fixture keyed by an unknown step id is a `warnings` entry (`unused_fixture`), not a failure. `expect` is `state` (a run state, default `succeeded`), `outputs` (name to value, numbers compared by value) and `tasks` (exactly the tasks created, in order: `title`, `assignee` as `owner` or `persona:<id>`, `category`). A case `name` takes at most 120 characters. The answer gives each case's verdict (pass, fail, partial), the steps it went through and, for a fail, the mismatches with expected and got.",
+                "Run 1 to 20 test cases against a workflow proposal that is still open (the `proposal` `workflow_propose` returned), new or modified, before the owner is asked. Each case is one synthetic event, canned results keyed by step id, and what the run must come to. The engine runs it in a private copy with the production driver; every model, persona, tool, transform, owner answer and called workflow is replaced by its canned result, so a step with no fixture fails the case as `fixture_missing`, and nothing is called, sent or changed. The canned results check the wiring (branches, outputs, tasks), never the quality of a model or tool answer. Fixtures: a `decide` step's answer name or `unsure`; an `agent` step's answer text (an object when its `result` is declared); a `tool` step's structured content (a string when it declares `text`); an `ask` step's chosen option or null for a refusal (with `choose`, the number of the item, counted from 1, or null, also when the list is empty); a `call` step's outputs object; a `transform` step's result. A fixture the step cannot accept (an ask option it does not offer, a decide answer it does not list) fails the case as `fixture_invalid`; a fixture keyed by an unknown step id is a `warnings` entry (`unused_fixture`), not a failure. `expect` is `state` (a run state, default `succeeded`), `outputs` (name to value, numbers compared by value) and `tasks` (exactly the tasks created, in order: `title`, `assignee` as `owner` or `persona:<id>`, `category`). A case `name` takes at most 120 characters. The answer gives each case's verdict (pass, fail, partial), the steps it went through and, for a fail, the mismatches with expected and got.",
                 json!({
                     "type": "object",
                     "properties": {
-                        "card_id": {"type": "string", "description": "the pending proposal's card id"},
+                        "proposal": {"type": "string", "description": "the open proposal's id"},
                         "cases": {
                             "type": "array", "minItems": 1, "maxItems": assistant_api::web::MAX_TEST_CASES,
                             "items": {
@@ -267,12 +266,12 @@ impl Kind {
                             }
                         }
                     },
-                    "required": ["card_id", "cases"],
+                    "required": ["proposal", "cases"],
                     "additionalProperties": false
                 }),
             ),
             Self::SourcePropose => (
-                "Propose a new HTTP input source, or a new version of one when the definition keeps its `id`, to the owner. A source performs one HTTPS GET of a fixed URL on a recurring schedule, runs a sandboxed N1 program over the decoded JSON body (`source` = {body, status, fetched_at}) and admits one event of the kind `source.<id>@1` from the program's object result; the host broker performs the GET and the program has no network access. The engine validates the definition and puts a card in the owner's Today screen (Aujourd'hui) showing the exact network access (one URL, read-only GET), the schedule, the program and the event fields; the owner approves the network access on that card and nothing is fetched until then. A modification is based on the active version: if that version moves before the owner answers, the card is withdrawn as stale and nothing is applied. Use it only when the owner asks for a new source or a change to one. The result names the pending card (its first eight binding digits, the version and the sentence); tell the owner to review the network access and approve it in Aujourd'hui, and never say the source is active before the sources list shows it. A refusal lists each problem with its code, path and step id: fix them and propose again.",
+                "Propose a new HTTP input source, or a new version of one when the definition keeps its `id`, to the owner. A source performs one HTTPS GET of a fixed URL on a recurring schedule, runs a sandboxed N1 program over the decoded JSON body (`source` = {body, status, fetched_at}) and admits one event of the kind `source.<id>@1` from the program's object result; the host broker performs the GET and the program has no network access. The engine validates the definition and proposes it to the owner, under your message and in Aujourd'hui, showing the exact network access (one URL, read-only GET), the schedule, the program and the event fields; nothing is fetched until the owner accepts it. A modification is based on the active version: if that version moves before the owner answers, the proposal can no longer be accepted. Use it only when the owner asks for a new source or a change to one. The result names the proposal (its id, the version and the sentence); tell the owner to review the network access and activate it, and never say the source is active before the sources list shows it. A refusal lists each problem with its code, path and step id: fix them and propose again.",
                 json!({
                     "type": "object",
                     "properties": {
@@ -446,19 +445,7 @@ impl EngineTool {
                 )
                 .await
             }
-            Kind::CardsRead => {
-                read::<CardQuery, _, _, _, _>(
-                    &self.engine,
-                    args,
-                    |e, q| e.cards(q),
-                    |e, id| e.card(id),
-                    Shape {
-                        quote: Some(drop_reading),
-                        shrink: Some(compact_card),
-                    },
-                )
-                .await
-            }
+            Kind::CardsRead => self.read_cards(args).await,
             Kind::TaskCreate => self.create(args, now).await,
             Kind::WorkflowPropose => self.propose(args, false).await,
             Kind::WorkflowTest => self.test_cases(args).await,
@@ -472,9 +459,16 @@ impl EngineTool {
             Ok(body) => {
                 let (timezone, zone) = self.engine.owner_zone();
                 let today = assistant_engine::local_today(now, zone).unwrap_or_default();
-                ToolResult::ok(
+                // The conversation shows the proposal under the call that made it.
+                let proposal = matches!(self.kind, Kind::WorkflowPropose | Kind::SourcePropose)
+                    .then(|| body["proposal"].clone());
+                let answer = ToolResult::ok(
                     json!({"today": today, "timezone": timezone, "result": body}).to_string(),
-                )
+                );
+                match proposal {
+                    Some(id) => answer.with_metadata(json!({ "proposal": id })),
+                    None => answer,
+                }
             }
             Err(Refusal { code, message }) => ToolResult::error(code, message),
         }
@@ -503,6 +497,33 @@ pub(crate) async fn read_again(
 }
 
 impl EngineTool {
+    /// The cards, with the proposals still waiting; or the card or proposal `id` names.
+    async fn read_cards(&self, args: Value) -> Result<Value, Refusal> {
+        let asked = args.get("id").and_then(Value::as_str);
+        if let Some(id) = asked
+            && let Some(proposal) = self.engine.proposal(id).map_err(failure)?
+        {
+            return Ok(json!(proposal));
+        }
+        let one = asked.is_some();
+        let mut body = read::<CardQuery, _, _, _, _>(
+            &self.engine,
+            args,
+            |e, q| e.cards(q),
+            |e, id| e.card(id),
+            Shape {
+                quote: Some(drop_reading),
+                shrink: Some(compact_card),
+            },
+        )
+        .await?;
+        if !one {
+            let open = self.engine.open_proposals().map_err(failure)?;
+            body["proposals"] = json!(open);
+        }
+        Ok(body)
+    }
+
     /// One workflow with its active definition, so the Coordinator can propose a modification
     /// under the same id with the full current content in hand.
     async fn read_workflow(&self, args: Value) -> Result<Value, Refusal> {
@@ -601,23 +622,23 @@ impl EngineTool {
     fn testable(&self, args: &Value) -> Result<(), Refusal> {
         let args = TestArgs::deserialize(args)
             .map_err(|error| Refusal::invalid(format!("{WORKFLOW_TEST}: {error}")))?;
-        match self.engine.card(&args.card_id).map_err(failure)? {
-            Some(card) if card.state == "pending" => Ok(()),
+        match self.engine.proposal(&args.proposal).map_err(failure)? {
+            Some(proposal) if proposal.state == "open" && proposal.kind == "workflow" => Ok(()),
             _ => Err(Refusal {
                 code: "not_testable",
-                message: "no proposal waits under this card_id".into(),
+                message: "no workflow proposal waits under this id".into(),
             }),
         }
     }
 
-    /// Run the cases against the pending proposal and answer the bounded report: cases past the
+    /// Run the cases against the open proposal and answer the bounded report: cases past the
     /// answer bound are counted, never cut in the middle.
     async fn test_cases(&self, args: Value) -> Result<Value, Refusal> {
         let args: TestArgs = serde_json::from_value(args)
             .map_err(|error| Refusal::invalid(format!("{WORKFLOW_TEST}: {error}")))?;
         let outcome = self
             .engine
-            .test_proposal(&args.card_id, &args.cases)
+            .test_proposal(&args.proposal, &args.cases)
             .await
             .map_err(failure)?;
         let refused = |message: &str| Refusal {
@@ -626,21 +647,14 @@ impl EngineTool {
         };
         let report = match outcome {
             TestCasesOutcome::Ran(report) => *report,
-            TestCasesOutcome::MissingCard => return Err(refused("no card has this id")),
-            TestCasesOutcome::NotChangeCard | TestCasesOutcome::NotWorkflowChange => {
-                return Err(refused("this card is not a workflow proposal"));
+            TestCasesOutcome::Missing | TestCasesOutcome::NotWorkflow => {
+                return Err(refused("no workflow proposal waits under this id"));
             }
-            TestCasesOutcome::NotPending { state } => {
-                return Err(refused(&format!("the card is {state}, not pending")));
-            }
-            TestCasesOutcome::Expired => return Err(refused("the card expired")),
-            TestCasesOutcome::StaleBase => {
-                return Err(refused(
-                    "the workflow changed since this proposal: propose again",
-                ));
-            }
-            TestCasesOutcome::Invalidated => {
-                return Err(refused("the proposal is no longer valid: propose again"));
+            TestCasesOutcome::Blocked(why) => {
+                let why = why.first().map_or("", |d| d.message.as_str());
+                return Err(refused(&format!(
+                    "the proposal can no longer be accepted ({why}): propose again"
+                )));
             }
             TestCasesOutcome::NoKeptCases => {
                 return Err(refused("no case was run on this proposal"));
@@ -727,45 +741,44 @@ impl EngineTool {
         }
         // The text goes to the engine's strict parser as bytes: a JSON value decoded here would
         // already have folded duplicate keys.
-        let proposed = if source {
-            self.engine
-                .propose_source(args.definition.into_bytes())
-                .await
-        } else {
-            self.engine
-                .propose_workflow(args.definition.into_bytes())
-                .await
-        };
+        let conversation = self.conversation.as_deref().unwrap_or_default();
+        let proposed = self
+            .engine
+            .propose_in(
+                source,
+                args.definition.into_bytes(),
+                self.creator.id(),
+                conversation,
+            )
+            .await;
         match proposed.map_err(failure)? {
             Proposal::Proposed {
-                card,
+                proposal,
                 version,
                 reused,
             } => {
-                let withdrawn = card
-                    .change
+                let offered = self
+                    .engine
+                    .proposed_definition(&proposal)
+                    .map_err(failure)?
+                    .map(|offered| offered.change);
+                let withdrawn = offered
                     .as_ref()
                     .map(|change| change.withdrawn_rights.as_slice())
                     .unwrap_or_default();
-                let mut next = if card.state == "pending" {
-                    "the owner reviews and activates it in Aujourd'hui; it is not active yet"
-                        .to_owned()
-                } else {
-                    format!("the card is {}: read it with cards_read", card.state)
-                };
+                let mut next = "the owner reviews and activates it, under this message or in Aujourd'hui; it is not active yet".to_owned();
                 if !withdrawn.is_empty() {
                     next.push_str(
-                        ". The owner withdrew the rights in withdrawn_rights from this workflow and approving this card would give them back: tell the owner, and do not ask for them again unless they want them",
+                        ". The owner withdrew the rights in withdrawn_rights from this workflow and activating this version would give them back: tell the owner, and do not ask for them again unless they want them",
                     );
                 }
                 let mut answer = json!({
-                "card_id": card.id,
-                "state": card.state,
-                "version": version,
-                "binding_short": card.binding.get(..8).unwrap_or_default(),
-                "sentence": card.change.as_ref().map(|c| bounded(&c.sentence, MAX_SENTENCE_CHARS)),
-                "already_pending": reused,
-                "next": next,
+                    "proposal": proposal,
+                    "state": "open",
+                    "version": version,
+                    "sentence": offered.as_ref().map(|change| bounded(&change.sentence, MAX_SENTENCE_CHARS)),
+                    "already_pending": reused,
+                    "next": next,
                 });
                 if !withdrawn.is_empty() {
                     answer["withdrawn_rights"] = json!(withdrawn);
@@ -888,11 +901,11 @@ struct ProposeArgs {
     definition: String,
 }
 
-/// `workflow_test`'s arguments: the pending proposal's card and the cases.
+/// `workflow_test`'s arguments: the open proposal and the cases.
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct TestArgs {
-    card_id: String,
+    proposal: String,
     cases: Vec<assistant_api::web::TestCase>,
 }
 
@@ -1139,8 +1152,6 @@ const MAX_SENTENCE_CHARS: usize = 600;
 const MAX_MESSAGE_CHARS: usize = 300;
 /// The most diagnostics a refused proposal lists; the rest are counted.
 const MAX_DIAGNOSTICS: usize = 10;
-/// The most characters of a card's target id a compact card shows.
-const MAX_TARGET_CHARS: usize = 200;
 /// A step card's request larger than this is left out of a compact card.
 const MAX_REQUEST_BYTES: usize = 4 * 1024;
 
@@ -1167,22 +1178,11 @@ fn drop_reading(card: &mut Value) {
     }
 }
 
-/// A card without what makes it large: the definition (the owner sees it whole in Aujourd'hui),
-/// an oversized request and an overlong target id (a valid workflow id may alone exceed a
-/// result). Its decision (id, state, answer, surface, withdrawal, replacement and version) stays
-/// whole.
+/// A card without what makes it large: an extension's definition (the owner sees it whole in
+/// Aujourd'hui) and an oversized request. Its decision (id, state, answer, surface, withdrawal,
+/// replacement and version) stays whole.
 fn compact_card(card: &mut Value) {
     if let Some(change) = card.get_mut("change").and_then(Value::as_object_mut) {
-        if let Some(Value::String(target)) = change.get("target_id")
-            && target.chars().count() > MAX_TARGET_CHARS
-        {
-            let target = bounded(target, MAX_TARGET_CHARS);
-            change.insert("target_id".into(), json!(target));
-            change.insert(
-                "target_id_cut".into(),
-                json!("the target id is longer than a result shows; the owner sees it whole in Aujourd'hui"),
-            );
-        }
         if let Some(Value::String(definition)) = change.remove("definition") {
             change.insert(
                 "definition_omitted".into(),

@@ -1,5 +1,6 @@
 //! What Bosco prepared and the owner settles: one open proposal per kind and target, settled
-//! once. What it says is the host's.
+//! once. What it says is the host's, except a workflow's or a source's version, which the engine
+//! proposes and accepts itself (`definitions`).
 #![allow(clippy::disallowed_macros)]
 
 use assistant_api::web::ProposalItem;
@@ -31,38 +32,45 @@ pub(super) fn settle(tx: &Transaction<'_>, id: &str, state: &str) -> rusqlite::R
     .map(drop)
 }
 
+/// Writes `new` as open, in place of the open one of the same target and of `replaces`, and
+/// returns what those held.
+pub(super) fn put(
+    tx: &Transaction<'_>,
+    new: &ProposalItem,
+    replaces: Option<&str>,
+) -> rusqlite::Result<Vec<String>> {
+    let former = tx
+        .prepare(
+            "UPDATE proposal SET state='replaced'
+             WHERE state='open' AND kind=?1 AND (target=?2 OR id=?3) RETURNING content",
+        )?
+        .query_map(params![new.kind, new.target, replaces], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    tx.execute(
+        "INSERT INTO proposal(id,kind,target,persona,conversation,summary,content,state)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,'open')",
+        params![
+            new.id,
+            new.kind,
+            new.target,
+            new.persona,
+            new.conversation,
+            new.summary,
+            new.content
+        ],
+    )?;
+    Ok(former)
+}
+
 impl Store {
-    /// Keeps `new` as open, in place of the open one of the same target and of `replaces`, and
-    /// returns what those held.
+    /// [`put`] alone in its transaction.
     pub(crate) async fn put_proposal(
         &self,
         new: ProposalItem,
         replaces: Option<String>,
     ) -> Result<Vec<String>, StoreError> {
-        self.write(move |tx| {
-            let former = tx
-                .prepare(
-                    "UPDATE proposal SET state='replaced'
-                     WHERE state='open' AND kind=?1 AND (target=?2 OR id=?3) RETURNING content",
-                )?
-                .query_map(params![new.kind, new.target, replaces], |row| row.get(0))?
-                .collect::<rusqlite::Result<_>>()?;
-            tx.execute(
-                "INSERT INTO proposal(id,kind,target,persona,conversation,summary,content,state)
-                 VALUES (?1,?2,?3,?4,?5,?6,?7,'open')",
-                params![
-                    new.id,
-                    new.kind,
-                    new.target,
-                    new.persona,
-                    new.conversation,
-                    new.summary,
-                    new.content
-                ],
-            )?;
-            Ok(former)
-        })
-        .await
+        self.write(move |tx| put(tx, &new, replaces.as_deref()))
+            .await
     }
 
     pub(crate) fn proposal(&self, id: &str) -> Result<Option<ProposalItem>, StoreError> {

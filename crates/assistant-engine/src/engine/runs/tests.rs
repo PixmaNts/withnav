@@ -55,21 +55,18 @@ async fn sample_home(workflow: Value) -> Home {
     sample::seed(&path, morning()).await.unwrap();
     let clock = ControlledClock::new(morning());
     let engine = open(&path, &clock);
-    let Proposal::Proposed { card, .. } = engine
+    let Proposal::Proposed { proposal: card, .. } = engine
         .propose_workflow(serde_json::to_vec(&workflow).unwrap())
         .await
         .unwrap()
     else {
         panic!("the invoice workflow is refused");
     };
-    let answered = engine
-        .answer_card(&card.id, &card.binding, "approve", Surface::Web)
+    engine
+        .accept_definition(&card, Vec::new())
         .await
+        .unwrap()
         .unwrap();
-    assert!(
-        matches!(answered, crate::CardAnswered::Answered(_)),
-        "{answered:?}"
-    );
     Home { dir, engine, clock }
 }
 
@@ -424,7 +421,7 @@ fn note_workflow(id: &str) -> Value {
 
 /// Proposes `workflow` and, with `approve`, approves its card as the owner.
 async fn propose(engine: &Engine, workflow: &Value, approve: bool) {
-    let Proposal::Proposed { card, .. } = engine
+    let Proposal::Proposed { proposal: card, .. } = engine
         .propose_workflow(serde_json::to_vec(workflow).unwrap())
         .await
         .unwrap()
@@ -433,8 +430,9 @@ async fn propose(engine: &Engine, workflow: &Value, approve: bool) {
     };
     if approve {
         engine
-            .answer_card(&card.id, &card.binding, "approve", Surface::Web)
+            .accept_definition(&card, Vec::new())
             .await
+            .unwrap()
             .unwrap();
     }
 }

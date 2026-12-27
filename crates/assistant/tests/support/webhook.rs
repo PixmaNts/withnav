@@ -40,23 +40,13 @@ pub async fn provision_and_approve(engine: &Engine, workflow: &str, token: &str)
             .unwrap(),
         WebhookProvisioned::Provisioned { generation: 1 }
     );
-    let Proposal::Proposed { card, .. } = engine
+    let Proposal::Proposed { proposal, .. } = engine
         .propose_workflow(serde_json::to_vec(&wake_workflow(workflow, 1)).unwrap())
         .await
         .unwrap()
     else {
         panic!("refused");
     };
-    assert!(matches!(
-        engine
-            .answer_card(
-                &card.id,
-                &card.binding,
-                "approve",
-                assistant_engine::cards::Surface::Web
-            )
-            .await
-            .unwrap(),
-        assistant_engine::CardAnswered::Answered(_)
-    ));
+    let accepted = engine.accept_definition(&proposal, Vec::new()).await;
+    accepted.unwrap().unwrap();
 }

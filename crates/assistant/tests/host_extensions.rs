@@ -205,6 +205,24 @@ impl Server {
         )
     }
 
+    /// The owner accepts the workflow waiting on his page; the proposal as he read it. `said` is
+    /// what the tool that proposed it answered.
+    async fn accept_workflow(&self, said: &str) -> Value {
+        let waiting = self.get("/api/v1/proposals").await;
+        let id = waiting["proposals"][0]["id"].as_str();
+        let path = format!(
+            "/api/v1/proposals/{}",
+            id.unwrap_or_else(|| panic!("{said}"))
+        );
+        let shown = self.get(&path).await;
+        let answer = json!({"shown": shown["shown"], "choice": "accept"});
+        let (status, answered) = self
+            .post(&format!("{path}/answer"), answer.to_string())
+            .await;
+        assert_eq!(status, 204, "{answered}");
+        shown
+    }
+
     async fn page(&self) -> Value {
         self.post(
             "/api/v1/extensions/notes/view",

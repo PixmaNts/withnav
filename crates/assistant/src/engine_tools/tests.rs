@@ -271,16 +271,25 @@ fn proposal(id: &str, inputs: Value, step: Value) -> String {
     .to_string()
 }
 
-fn card_count(engine: &Engine) -> usize {
-    engine.cards(&CardQuery::default()).unwrap().items.len()
+fn proposal_count(engine: &Engine) -> usize {
+    engine.open_proposals().unwrap().len()
+}
+
+/// Accept, as the owner, the proposal `proposed` made.
+async fn accept(engine: &Engine, proposed: assistant_engine::Proposal) {
+    let assistant_engine::Proposal::Proposed { proposal, .. } = proposed else {
+        panic!("refused: {proposed:?}");
+    };
+    let accepted = engine.accept_definition(&proposal, Vec::new()).await;
+    accepted.unwrap().unwrap();
 }
 
 // Given an empty engine
 // When the Coordinator proposes a valid new workflow as a JSON string
-// Then the result names the pending card, the version, eight binding digits and the sentence,
-//   and nothing is active: the workflow waits for the owner's card
+// Then the result names the proposal, the version and the sentence, shows the proposal under the
+//   call, and nothing is active: the workflow waits for the owner
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn workflow_propose_returns_the_pending_card() {
+async fn workflow_propose_returns_the_waiting_proposal() {
     let root = tempfile::tempdir().unwrap();
     let engine = Engine::open(root.path().join("engine.db")).unwrap();
     let propose = tool(Kind::WorkflowPropose, &engine);
@@ -297,14 +306,14 @@ async fn workflow_propose_returns_the_pending_card() {
     );
     let output: Value = serde_json::from_str(&result.output).unwrap();
     let body = &output["result"];
-    let card = engine
-        .card(body["card_id"].as_str().unwrap())
+    let proposal = engine
+        .proposal(body["proposal"].as_str().unwrap())
         .unwrap()
         .unwrap();
-    assert_eq!(card.state, "pending");
+    assert_eq!(proposal.state, "open");
     assert_eq!(body["version"], 1);
-    assert_eq!(body["binding_short"], &card.binding[..8]);
-    assert_eq!(body["state"], "pending");
+    assert_eq!(body["state"], "open");
+    assert_eq!(result.metadata["proposal"], proposal.id.as_str());
     assert!(
         body["sentence"].as_str().unwrap().contains("morning"),
         "{body}"
@@ -335,11 +344,11 @@ async fn workflow_test_answers_a_bounded_report() {
     ))
     .unwrap();
     definition["subscribe"] = json!([{"event": "owner.note@1"}]);
-    let card_id = {
+    let proposal = {
         let propose = tool(Kind::WorkflowPropose, &engine);
         let result = call(&propose, json!({"definition": definition.to_string()})).await;
         let output: Value = serde_json::from_str(&result.output).unwrap();
-        output["result"]["card_id"].as_str().unwrap().to_owned()
+        output["result"]["proposal"].as_str().unwrap().to_owned()
     };
     let case = |text: &str, expected: bool| {
         json!({
@@ -351,7 +360,7 @@ async fn workflow_test_answers_a_bounded_report() {
     let test = tool(Kind::WorkflowTest, &engine);
     let result = call(
         &test,
-        json!({"card_id": card_id, "cases": [case("matin", true), case("soir", true)]}),
+        json!({"proposal": proposal, "cases": [case("matin", true), case("soir", true)]}),
     )
     .await;
     assert_eq!(
@@ -373,9 +382,9 @@ async fn workflow_test_answers_a_bounded_report() {
     assert_eq!(body["cases_omitted"], 0);
 
     for arguments in [
-        json!({"card_id": "nope", "cases": [case("matin", true)]}),
-        json!({"card_id": card_id, "cases": []}),
-        json!({"card_id": card_id, "cases": [case("matin", true)], "extra": 1}),
+        json!({"proposal": "nope", "cases": [case("matin", true)]}),
+        json!({"proposal": proposal, "cases": []}),
+        json!({"proposal": proposal, "cases": [case("matin", true)], "extra": 1}),
     ] {
         let refused = call(&test, arguments).await;
         assert_eq!(
@@ -388,10 +397,10 @@ async fn workflow_test_answers_a_bounded_report() {
 
 // Given an empty engine
 // When the Coordinator proposes a valid source as a JSON string
-// Then the result names the pending card with its net origin right and schedule sentence, and no
-//   source is installed before the owner approves the card
+// Then the result names the proposal with its net origin right and schedule sentence, and no
+//   source is installed before the owner accepts it
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn source_propose_returns_the_pending_card_with_its_network_right() {
+async fn source_propose_returns_the_waiting_proposal_with_its_network_right() {
     let root = tempfile::tempdir().unwrap();
     let engine = Engine::open(root.path().join("engine.db")).unwrap();
     let propose = tool(Kind::SourcePropose, &engine);
@@ -423,14 +432,12 @@ async fn source_propose_returns_the_pending_card_with_its_network_right() {
     );
     let output: Value = serde_json::from_str(&result.output).unwrap();
     let body = &output["result"];
-    let card = engine
-        .card(body["card_id"].as_str().unwrap())
-        .unwrap()
-        .unwrap();
-    assert_eq!(card.state, "pending");
     assert_eq!(body["version"], 1);
-    assert_eq!(body["binding_short"], &card.binding[..8]);
-    let change = card.change.as_ref().unwrap();
+    let change = engine
+        .proposed_definition(body["proposal"].as_str().unwrap())
+        .unwrap()
+        .unwrap()
+        .change;
     assert_eq!(change.target_kind, "source");
     assert_eq!(change.target_id, "source.prices");
     assert_eq!(
@@ -448,7 +455,7 @@ async fn source_propose_returns_the_pending_card_with_its_network_right() {
     assert_eq!(error.code, "invalid_arguments");
 }
 
-// Given an approved workflow
+// Given an accepted workflow
 // When the Coordinator reads that workflow by id
 // Then the record includes its active definition, so a modification can be proposed with the same
 //   id and the full current content
@@ -458,22 +465,11 @@ async fn reading_one_workflow_returns_its_active_definition() {
     let engine = Engine::open(root.path().join("engine.db")).unwrap();
     engine.set_personas(CONVERSATIONAL.iter().map(|p| p.id()));
     let step = json!({"id": "morning_check", "output": {"morning": "dates.hour(now) < 12"}});
-    let assistant_engine::Proposal::Proposed { card, .. } = engine
+    let proposed = engine
         .propose_workflow(proposal("matin", json!([]), step).into_bytes())
         .await
-        .unwrap()
-    else {
-        panic!("the workflow is refused");
-    };
-    engine
-        .answer_card(
-            &card.id,
-            &card.binding,
-            "approve",
-            assistant_engine::cards::Surface::Web,
-        )
-        .await
         .unwrap();
+    accept(&engine, proposed).await;
     let read = tool(Kind::WorkflowsRead, &engine);
     let result = call(&read, json!({"id": "matin"})).await;
     assert_eq!(
@@ -535,12 +531,11 @@ async fn workflow_propose_refuses_without_storing() {
         let error = result.error.as_ref().unwrap_or_else(|| panic!("{args}"));
         assert_eq!(error.code, code, "{args}");
         assert!(error.message.contains(message), "{}", error.message);
-        assert_eq!(card_count(&engine), 0, "{args}");
+        assert_eq!(proposal_count(&engine), 0, "{args}");
     }
 }
 
-/// A valid definition with `outputs` boolean outputs of long names: its card renders over the
-/// result bound.
+/// A valid definition with `outputs` boolean outputs of long names.
 fn wide_proposal(id: &str, outputs: usize) -> String {
     let names: Vec<String> = (0..outputs)
         .map(|n| format!("output_{n:04}_{}", "x".repeat(48)))
@@ -562,160 +557,37 @@ fn wide_proposal(id: &str, outputs: usize) -> String {
     .to_string()
 }
 
-/// `name`'s card, read from the engine.
-fn card_of(engine: &Engine, name: &str) -> assistant_api::web::CardItem {
-    engine
-        .cards(&CardQuery::default())
-        .unwrap()
-        .items
-        .into_iter()
-        .find(|c| c.change.as_ref().is_some_and(|c| c.target_id == name))
-        .unwrap()
-}
-
-// Given two cards whose definitions do not fit a result: one withdrawn because its workflow
-//   appeared since the proposal, one approved
-// When the model reads the cards as a list and each by its id
-// Then every read succeeds and gives each card's decision (state, answer, surface, why it was
-//   withdrawn, target, version) without the definition, which it says it left out
+// Given two workflow proposals, one accepted and one waiting
+// When the model reads the cards, then each proposal by its id
+// Then the list holds the waiting one, and each is read with its state
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_large_card_still_shows_its_decision() {
-    let root = tempfile::tempdir().unwrap();
-    let path = root.path().join("engine.db");
-    let engine = Engine::open(&path).unwrap();
-    let propose = tool(Kind::WorkflowPropose, &engine);
-    for id in ["stale", "approved"] {
-        let result = call(&propose, json!({"definition": wide_proposal(id, 300)})).await;
-        assert_eq!(
-            result.status,
-            withnav_harness::tools::ToolStatus::Ok,
-            "{id}: {result:?}"
-        );
-        let output: Value = serde_json::from_str(&result.output).unwrap();
-        assert!(
-            output["result"]["sentence"]
-                .as_str()
-                .unwrap()
-                .chars()
-                .count()
-                <= 600,
-            "the sentence is bounded"
-        );
-    }
-    let db = rusqlite::Connection::open(&path).unwrap();
-    db.execute(
-        "INSERT INTO workflow(id,mode,state,active_version) VALUES ('stale','parallel','disabled',1)",
-        [],
-    )
-    .unwrap();
-    drop(db);
-    for (name, expected) in [("stale", "StaleBase"), ("approved", "Answered")] {
-        let card = card_of(&engine, name);
-        let answered = engine
-            .answer_card(
-                &card.id,
-                &card.binding,
-                "approve",
-                assistant_engine::cards::Surface::Web,
-            )
-            .await
-            .unwrap();
-        assert!(
-            format!("{answered:?}").starts_with(expected),
-            "{answered:?}"
-        );
-    }
-    let read = tool(Kind::CardsRead, &engine);
-    let list = call(&read, json!({})).await;
-    assert_eq!(
-        list.status,
-        withnav_harness::tools::ToolStatus::Ok,
-        "{list:?}"
-    );
-    assert!(list.output.len() <= 32 * 1024);
-    let output: Value = serde_json::from_str(&list.output).unwrap();
-    let items = output["result"]["items"].as_array().unwrap().clone();
-    assert_eq!(items.len(), 2, "{output}");
-    for name in ["stale", "approved"] {
-        let id = card_of(&engine, name).id;
-        let alone = call(&read, json!({"id": id})).await;
-        assert_eq!(
-            alone.status,
-            withnav_harness::tools::ToolStatus::Ok,
-            "{alone:?}"
-        );
-        let alone: Value = serde_json::from_str(&alone.output).unwrap();
-        let listed = items.iter().find(|c| c["id"] == id.as_str()).unwrap();
-        for card in [listed, &alone["result"]] {
-            assert_eq!(card["change"]["target_id"], name, "{card}");
-            // What is laid out for the page is not told to the model a second time.
-            assert!(card["change"].get("does").is_none(), "{card}");
-            assert_eq!(card["change"]["version"], 1, "{card}");
-            assert!(card["change"].get("definition").is_none(), "{card}");
-            assert!(card["change"]["definition_omitted"].is_string(), "{card}");
-            if name == "stale" {
-                assert_eq!(card["state"], "withdrawn");
-                assert_eq!(card["withdrawal"], "stale_base");
-            } else {
-                assert_eq!(
-                    (
-                        card["state"].as_str(),
-                        card["answer"].as_str(),
-                        card["surface"].as_str()
-                    ),
-                    (Some("approved"), Some("approve"), Some("web"))
-                );
-            }
-        }
-    }
-}
-
-// Given a pending card for a workflow whose id alone (32 KiB, a valid id) exceeds a result
-// When the model reads the cards as a list and the card by its id
-// Then both reads succeed, with the card id, its state and version whole and the target bounded
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_card_with_a_huge_target_id_is_still_readable() {
+async fn cards_read_gives_the_waiting_proposals_and_what_became_of_one() {
     let root = tempfile::tempdir().unwrap();
     let engine = Engine::open(root.path().join("engine.db")).unwrap();
-    let long = format!("w{}", "x".repeat(32 * 1024));
-    let step = json!({"id": "morning_check", "output": {"morning": "dates.hour(now) < 12"}});
-    let proposed = call(
-        &tool(Kind::WorkflowPropose, &engine),
-        json!({"definition": proposal(&long, json!([]), step)}),
-    )
-    .await;
-    assert_eq!(
-        proposed.status,
-        withnav_harness::tools::ToolStatus::Ok,
-        "{:?}",
-        proposed.error
-    );
-    let id = card_of(&engine, &long).id;
+    let propose = tool(Kind::WorkflowPropose, &engine);
+    let mut ids = Vec::new();
+    for id in ["accepted", "waiting"] {
+        let result = call(&propose, json!({"definition": wide_proposal(id, 300)})).await;
+        let output: Value = serde_json::from_str(&result.output).unwrap();
+        let sentence = output["result"]["sentence"].as_str().unwrap();
+        assert!(sentence.chars().count() <= 600, "the sentence is bounded");
+        ids.push(output["result"]["proposal"].as_str().unwrap().to_owned());
+    }
+    engine
+        .accept_definition(&ids[0], Vec::new())
+        .await
+        .unwrap()
+        .unwrap();
     let read = tool(Kind::CardsRead, &engine);
     let list = call(&read, json!({})).await;
-    let alone = call(&read, json!({"id": id})).await;
-    for result in [list, alone] {
-        assert_eq!(
-            result.status,
-            withnav_harness::tools::ToolStatus::Ok,
-            "{:?}",
-            result.error
-        );
-        assert!(result.output.len() <= 32 * 1024);
-        let output: Value = serde_json::from_str(&result.output).unwrap();
-        let card = output["result"]["items"]
-            .get(0)
-            .unwrap_or(&output["result"])
-            .clone();
-        assert_eq!(card["id"], id.as_str(), "{card}");
-        assert_eq!(card["state"], "pending");
-        assert_eq!(card["change"]["version"], 1);
-        let shown = card["change"]["target_id"].as_str().unwrap();
-        assert!(
-            shown.chars().count() <= 200 && shown.ends_with('…'),
-            "{shown}"
-        );
-        assert!(long.starts_with(shown.trim_end_matches('…')));
+    let list: Value = serde_json::from_str(&list.output).unwrap();
+    let waiting = &list["result"]["proposals"];
+    assert_eq!(waiting.as_array().unwrap().len(), 1, "{list}");
+    assert_eq!(waiting[0]["id"], ids[1].as_str());
+    for (id, state) in ids.iter().zip(["accepted", "open"]) {
+        let alone = call(&read, json!({"id": id})).await;
+        let alone: Value = serde_json::from_str(&alone.output).unwrap();
+        assert_eq!(alone["result"]["state"], state, "{alone}");
     }
 }
 
@@ -733,7 +605,7 @@ async fn a_refusal_with_many_problems_is_bounded() {
     assert_eq!(error.code, "invalid_definition");
     assert!(error.message.len() <= 4096, "{}", error.message.len());
     assert!(error.message.contains("more"), "{}", error.message);
-    assert_eq!(card_count(&engine), 0);
+    assert_eq!(proposal_count(&engine), 0);
 }
 
 // Given a list of three records whose middle one fits no result even alone, and no compact form
@@ -948,23 +820,11 @@ async fn runs_read_links_unknown_effects_to_incidents_by_id() {
             "result": {"accepted": {"type": "boolean"}}}},
             {"id": "record", "output": {"accepted": "send.accepted"}}]
     });
-    let card = match engine
+    let proposed = engine
         .propose_workflow(serde_json::to_vec(&flow).unwrap())
         .await
-        .unwrap()
-    {
-        Proposal::Proposed { card, .. } => card,
-        Proposal::Invalid(errors) => panic!("the workflow is refused: {errors:?}"),
-    };
-    engine
-        .answer_card(
-            &card.id,
-            &card.binding,
-            "approve",
-            assistant_engine::cards::Surface::Web,
-        )
-        .await
         .unwrap();
+    accept(&engine, proposed).await;
     let submitted = engine
         .run_owner_note("uncertain", "one", "uncertain", None)
         .await
@@ -1041,8 +901,8 @@ async fn workflow_test_refuses_while_another_test_run_holds_the_slot() {
     let propose = tool(Kind::WorkflowPropose, &engine);
     let result = call(&propose, json!({"definition": definition.to_string()})).await;
     let output: Value = serde_json::from_str(&result.output).unwrap();
-    let card_id = output["result"]["card_id"].as_str().unwrap().to_owned();
-    let arguments = json!({"card_id": card_id, "cases": [{
+    let proposal = output["result"]["proposal"].as_str().unwrap().to_owned();
+    let arguments = json!({"proposal": proposal, "cases": [{
         "event": {"payload": {"reference": "R-1", "text": "x"}},
         "expect": {"outputs": {"morning": true}}
     }]});

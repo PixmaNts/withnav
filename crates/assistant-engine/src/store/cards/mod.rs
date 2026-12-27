@@ -2,13 +2,80 @@
 //! its application are compare-and-swaps on committed state, across surfaces and restarts.
 #![allow(clippy::disallowed_macros)]
 
+use super::views::{CardRecord, card_record};
 use super::{Store, StoreError, claim::map_store_error};
 use crate::cards::{
     self, Answer, AnswerOutcome, Answering, CardState, CreateOutcome, NewCard, Subject,
 };
+use crate::ports::clock::Clock;
 use crate::run::{ClaimToken, RunError, clock_ms};
 use rusqlite::{OptionalExtension, Transaction, params};
 use std::sync::Arc;
+
+/// What answering a card did, with the card as the answer's transaction left it (none for a
+/// missing card).
+#[derive(Debug)]
+pub(crate) struct AnswerResult {
+    pub(crate) answered: Answered,
+    pub(crate) card: Option<CardRecord>,
+}
+
+/// What answering a card did.
+#[derive(Debug, Eq, PartialEq)]
+pub(crate) enum Answered {
+    /// The card's own outcome. An accepted approval of a change card has activated its version.
+    Card(AnswerOutcome),
+    /// The extension gained an active version after the proposal: the card is now withdrawn and
+    /// nothing was applied.
+    StaleBase,
+    /// The stored version no longer matches the card: the card is now withdrawn and nothing was
+    /// applied.
+    Invalidated,
+}
+
+fn answer(tx: &Transaction<'_>, answering: &Answering, now_ms: i64) -> rusqlite::Result<Answered> {
+    // A step card holds the run of the `ask` step it came from: recording its answer, or finding
+    // it expired, resumes that run in the same transaction, so the run takes `on_answer` or
+    // `on_refused` on its next claim and never waits for a card nobody can answer.
+    let step: bool = tx
+        .query_row(
+            "SELECT run_id IS NOT NULL FROM card WHERE id=?1",
+            [&answering.card_id],
+            |row| row.get(0),
+        )
+        .optional()?
+        .unwrap_or(false);
+    let answered = match check(tx, answering, now_ms)? {
+        Some(outcome) => Answered::Card(outcome),
+        // `check` already refused an option that is not one of the card's. A change card is an
+        // extension's.
+        None if !step && matches!(answering.answer, Answer::Option(_)) => {
+            let approved =
+                super::extensions::approve(tx, answering, now_ms)?.unwrap_or(Answered::Invalidated);
+            let reason = match approved {
+                Answered::Card(_) => return Ok(approved),
+                Answered::StaleBase => "stale_base",
+                Answered::Invalidated => "invalidated",
+            };
+            tx.execute(
+                "UPDATE card SET state='withdrawn' WHERE id=?1 AND state='pending'",
+                [&answering.card_id],
+            )?;
+            record_withdrawal(tx, &answering.card_id, reason)?;
+            return Ok(approved);
+        }
+        None => Answered::Card(record(tx, answering, now_ms)?),
+    };
+    if step {
+        // Only a run still waiting moves: one already resumed or cancelled is left as it is.
+        tx.execute(
+            "UPDATE run SET state='queued', claim_owner=NULL, claim_expiry=NULL, wait_reason=NULL
+             WHERE id=(SELECT run_id FROM card WHERE id=?1) AND state='waiting'",
+            [&answering.card_id],
+        )?;
+    }
+    Ok(answered)
+}
 
 impl Store {
     /// Record a card, bound to what it shows and expiring at `expires_ms`. With `replacing`, the
@@ -41,21 +108,30 @@ impl Store {
     /// Withdraw a pending card whose run was cancelled.
     #[cfg(test)]
     pub(crate) async fn withdraw_card(&self, card_id: String) -> Result<bool, StoreError> {
-        self.withdraw_card_because(card_id, "run_cancelled").await
-    }
-
-    /// Withdraw a pending card, recording `reason` (one the withdrawal table accepts).
-    pub(crate) async fn withdraw_card_because(
-        &self,
-        card_id: String,
-        reason: &'static str,
-    ) -> Result<bool, StoreError> {
         self.write(move |tx| {
             Ok(tx.execute(
                 "UPDATE card SET state='withdrawn' WHERE id=?1 AND state='pending'",
                 [&card_id],
             )? == 1
-                && record_withdrawal(tx, &card_id, reason)?)
+                && record_withdrawal(tx, &card_id, "run_cancelled")?)
+        })
+        .await
+    }
+
+    /// Answer a card at the clock's time when the writer processes it; an approval of an
+    /// extension's card puts its version in service in the same transaction.
+    pub(crate) async fn answer_card(
+        &self,
+        answering: Answering,
+        clock: Arc<dyn Clock>,
+    ) -> Result<AnswerResult, StoreError> {
+        self.write(move |tx| {
+            let answered = match cards::now_ms(clock.as_ref()) {
+                Some(now_ms) => answer(tx, &answering, now_ms)?,
+                None => Answered::Card(AnswerOutcome::InvalidClock),
+            };
+            let card = card_record(tx, &answering.card_id)?;
+            Ok(AnswerResult { answered, card })
         })
         .await
     }

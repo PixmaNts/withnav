@@ -6,9 +6,8 @@ use serde_json::{Value, json};
 use time::format_description::well_known::Rfc3339;
 
 use super::*;
-use crate::cards::Surface;
 use crate::test_support::clock::ControlledClock;
-use crate::{CardAnswered, Proposal, SourceStop};
+use crate::{Proposal, SourceStop};
 
 fn instant(text: &str) -> SystemTime {
     let parsed = time::OffsetDateTime::parse(text, &Rfc3339).unwrap();
@@ -74,7 +73,7 @@ impl Home {
     }
 
     async fn approve(&self, document: &Value) {
-        let Proposal::Proposed { card, .. } = self
+        let Proposal::Proposed { proposal: card, .. } = self
             .engine
             .propose_source(serde_json::to_vec(document).unwrap())
             .await
@@ -82,14 +81,11 @@ impl Home {
         else {
             panic!("the source was refused");
         };
-        let CardAnswered::Answered(_) = self
-            .engine
-            .answer_card(&card.id, &card.binding, "approve", Surface::Web)
+        self.engine
+            .accept_definition(&card, Vec::new())
             .await
             .unwrap()
-        else {
-            panic!("the source was not approved");
-        };
+            .unwrap();
     }
 
     async fn claim(&self, at: &str) -> Option<String> {

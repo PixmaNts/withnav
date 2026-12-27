@@ -219,30 +219,13 @@ impl Watch {
         watch
     }
 
-    async fn pending(&mut self) -> Value {
-        self.talk.bosco.get("/api/v1/cards?state=pending").await["items"][0].clone()
-    }
-
-    /// Proposes and approves; the card as the owner read it.
+    /// Proposes and accepts; the proposal as the owner read it.
     async fn install(&mut self, definition: &str) -> Value {
         let said = self
             .talk
             .call("workflow_propose", json!({"definition": definition}))
             .await;
-        let card = self.pending().await;
-        let id = card["id"]
-            .as_str()
-            .unwrap_or_else(|| panic!("{said}"))
-            .to_owned();
-        let shown = self.talk.bosco.get(&format!("/api/v1/cards/{id}")).await;
-        let answer = json!({"option": "approve", "binding": card["binding"]});
-        let (status, said) = self
-            .talk
-            .bosco
-            .post(&format!("/api/v1/cards/{id}/answer"), answer.to_string())
-            .await;
-        assert_eq!(status, 200, "{said}");
-        shown
+        self.talk.bosco.accept_workflow(&said).await
     }
 
     fn searches(&self, calls: Vec<(&str, Value)>, titles: &[&str]) {
@@ -307,12 +290,12 @@ fn search(query: &str) -> (&'static str, Value) {
 async fn a_step_researches_in_several_turns_and_keeps_what_it_found() {
     let mut w = Watch::new().await;
     let card = w.install(&research(&[SEARCH], "budget")).await;
-    let sentence = card["change"]["does"].as_str().unwrap();
+    let sentence = card["definition"]["does"].as_str().unwrap();
     assert!(
         sentence.contains("avec l’outil searxng_web_search (searxng)"),
         "{sentence}"
     );
-    assert_eq!(card["change"]["reading_tools"], Value::Null, "{card}");
+    assert_eq!(card["definition"]["reading_tools"], Value::Null, "{card}");
     w.searches(vec![search("rust"), search("lamp")], &["Une nouveauté"]);
     let run = w.run("n1").await;
     assert_eq!(run["state"], "succeeded", "{run}");
@@ -456,7 +439,11 @@ async fn a_tool_declared_read_only_is_not_said_to_act() {
     let mut w = Watch::new().await;
     let reads = "mcp:searxng/searxng_status";
     let card = w.install(&research(&[SEARCH, reads], "budget")).await;
-    assert_eq!(card["change"]["reading_tools"], json!([reads]), "{card}");
+    assert_eq!(
+        card["definition"]["reading_tools"],
+        json!([reads]),
+        "{card}"
+    );
 }
 
 /// The owner saves Budget with no MCP tool left.
@@ -584,7 +571,7 @@ async fn a_listed_fetch_reads_the_web_without_a_rule_for_each_site() {
         .mount(&local)
         .await;
     let card = w.install(&research(&["fetch"], "budget")).await;
-    let sentence = card["change"]["does"].as_str().unwrap();
+    let sentence = card["definition"]["does"].as_str().unwrap();
     assert!(
         sentence.contains("peut lire n’importe quelle page du web"),
         "{sentence}"

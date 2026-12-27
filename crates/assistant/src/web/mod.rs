@@ -215,8 +215,8 @@ const PROPOSALS: &str = "/api/v1/proposals";
 const PROPOSAL: &str = "/api/v1/proposals/{id}";
 const PROPOSAL_ANSWER: &str = "/api/v1/proposals/{id}/answer";
 const PROPOSAL_SECRET: &str = "/api/v1/proposals/{id}/secret";
-const CARD_PREVIEW: &str = "/api/v1/cards/{id}/preview";
-const CARD_TEST_CASES: &str = "/api/v1/cards/{id}/test-cases";
+const PROPOSAL_PREVIEW: &str = "/api/v1/proposals/{id}/preview";
+const PROPOSAL_TEST_CASES: &str = "/api/v1/proposals/{id}/test-cases";
 const APPS: &str = "/api/v1/apps";
 const APPS_BADGES: &str = "/api/v1/apps/badges";
 const APPS_SEEN: &str = "/api/v1/apps/seen";
@@ -269,8 +269,6 @@ pub const ROUTES: &[Route] = &[
     route("GET", "/api/v1/cards", Class::Read),
     route("GET", "/api/v1/cards/{id}", Class::Read),
     route("POST", "/api/v1/cards/{id}/answer", Class::Owner),
-    route("POST", CARD_PREVIEW, Class::Owner),
-    route("POST", CARD_TEST_CASES, Class::Owner),
     route("GET", "/api/v1/timers", Class::Read),
     route("POST", "/api/v1/timers", Class::Owner),
     route("POST", "/api/v1/timers/{id}/cancel", Class::Owner),
@@ -289,6 +287,8 @@ pub const ROUTES: &[Route] = &[
     route("GET", PROPOSAL, Class::Owner),
     route("POST", PROPOSAL_ANSWER, Class::Owner),
     route("PUT", PROPOSAL_SECRET, Class::Owner),
+    route("POST", PROPOSAL_PREVIEW, Class::Owner),
+    route("POST", PROPOSAL_TEST_CASES, Class::Owner),
     route("GET", "/api/v1/workflows", Class::Read),
     route("GET", "/api/v1/workflows/{id}", Class::Read),
     route("GET", "/api/v1/workflows/{id}/definition", Class::Owner),
@@ -766,8 +766,6 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("GET", "/api/v1/cards") => get(handlers::cards),
         ("GET", "/api/v1/cards/{id}") => get(handlers::card),
         ("POST", "/api/v1/cards/{id}/answer") => post(handlers::answer_card),
-        ("POST", CARD_PREVIEW) => post(simulation::preview),
-        ("POST", CARD_TEST_CASES) => post(simulation::test_cases),
         ("GET", "/api/v1/timers") => get(timers::list),
         ("POST", "/api/v1/timers") => post(timers::create),
         ("POST", "/api/v1/timers/{id}/cancel") => post(timers::cancel),
@@ -786,6 +784,8 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("GET", PROPOSAL) => get(proposals::one),
         ("POST", PROPOSAL_ANSWER) => post(proposals::answer),
         ("PUT", PROPOSAL_SECRET) => put(proposals::secret),
+        ("POST", PROPOSAL_PREVIEW) => post(simulation::preview),
+        ("POST", PROPOSAL_TEST_CASES) => post(simulation::test_cases),
         ("GET", "/api/v1/workflows") => get(handlers::workflows),
         ("GET", "/api/v1/workflows/{id}") => get(handlers::workflow),
         ("GET", "/api/v1/workflows/{id}/definition") => get(handlers::workflow_definition),

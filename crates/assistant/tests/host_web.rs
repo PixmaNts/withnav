@@ -4,7 +4,9 @@ use std::time::{Duration, SystemTime};
 
 use assistant::AssistantDirs;
 use assistant::pairing::{CODE_TTL, PairingStore, SESSION_TTL};
-use assistant::web::{Class, HostConfig, HostState, ROUTES, Route, router};
+use assistant::persona_host::PersonaHost;
+use assistant::personas::Persona;
+use assistant::web::{Class, Conversations, HostConfig, HostState, ROUTES, Route, router};
 use assistant_engine::Engine;
 use assistant_engine::test_support::sample;
 use axum::{
@@ -28,6 +30,7 @@ struct Host {
     dir: tempfile::TempDir,
     app: Router,
     engine: Engine,
+    personas: Option<PersonaHost>,
 }
 
 /// The directories of a test host whose database and settings sit at `root`.
@@ -54,7 +57,20 @@ impl Host {
         Self::with(config(None), |state| state).await
     }
 
+    /// A host with the personas too, which the routes of what Bosco proposes read.
+    async fn proposing() -> Self {
+        Self::build(config(None), true, |state| state).await
+    }
+
     async fn with(config: HostConfig, adjust: impl FnOnce(HostState) -> HostState) -> Self {
+        Self::build(config, false, adjust).await
+    }
+
+    async fn build(
+        config: HostConfig,
+        proposing: bool,
+        adjust: impl FnOnce(HostState) -> HostState,
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("engine.db");
         sample::seed(&path, SystemTime::now()).await.unwrap();
@@ -68,10 +84,31 @@ impl Host {
         )
         .unwrap()
         .with_assistant_dirs(&host_dirs(dir.path()));
+        let mut state = state;
+        let personas = proposing.then(|| {
+            // Their own directories: a persona's folder may not sit in Bosco's data.
+            let dirs = AssistantDirs::under(&dir.path().join("bosco")).unwrap();
+            dirs.create().unwrap();
+            let models = json!({
+                "providers": {"mock": {"base_url": "http://127.0.0.1:9/v1",
+                    "api_key_env": "BOSCO_TEST_KEY_NEVER_SET"}},
+                "models": {"mock/m": {"provider": "mock", "model": "m",
+                    "context_window": 128000, "supports_tools": true}}
+            });
+            std::fs::write(dirs.models_path(), models.to_string()).unwrap();
+            let settings =
+                json!({"default_agent": "assistant", "agents": {"assistant": {"model": "mock/m"}}});
+            std::fs::write(dirs.config_dir.join("config.json"), settings.to_string()).unwrap();
+            PersonaHost::start_only(&dirs, None, &[Persona::Coordinator], &engine).unwrap()
+        });
+        if let Some(personas) = &personas {
+            state = state.with_conversations(Conversations::from_host(personas));
+        }
         Self {
             app: router(adjust(state)),
             dir,
             engine,
+            personas,
         }
     }
 
@@ -121,25 +158,34 @@ impl Host {
         }
     }
 
-    /// Propose the new workflow `id`, subscribed to the demonstration kind, and return its card.
-    async fn propose(&self, id: &str, expression: &str) -> Value {
+    /// Propose the new workflow `id`, subscribed to the demonstration kind: its proposal's id.
+    async fn propose(&self, id: &str, expression: &str) -> String {
         let definition = json!({
             "lang": 1, "kind": "workflow", "id": id, "persona": "budget", "mode": "parallel",
             "sensitivity": "private", "inputs": [], "subscribe": [{"event": "demo.reading@1"}],
             "limits": {"allowance_s": 60}, "outputs": {"morning": {"type": "boolean"}},
             "steps": [{"id": "morning_check", "output": {"morning": expression}}]
         });
-        match self
-            .engine
-            .propose_workflow(serde_json::to_vec(&definition).unwrap())
-            .await
-            .unwrap()
-        {
-            assistant_engine::Proposal::Proposed { card, .. } => {
-                serde_json::to_value(card).unwrap()
-            }
-            other => panic!("refused: {other:?}"),
-        }
+        propose_engine_workflow(self, &definition).await
+    }
+
+    /// Proposal `id` as the owner reads it.
+    async fn proposal(&self, headers: &[(&str, &str)], id: &str) -> Value {
+        let response = self.get(&format!("/api/v1/proposals/{id}"), headers).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        json_body(response).await
+    }
+
+    /// The owner's `choice` on the version of proposal `id` he reads now.
+    async fn answer(&self, owner: &[(&str, &str)], id: &str, choice: &str) -> Response {
+        let shown = self.proposal(owner, id).await;
+        let body = json!({"shown": shown["shown"], "choice": choice}).to_string();
+        let path = format!("/api/v1/proposals/{id}/answer");
+        self.send("POST", &path, &body, owner).await
+    }
+
+    fn proposal_state(&self, id: &str) -> String {
+        self.engine.proposal(id).unwrap().unwrap().state
     }
 
     /// Pair a browser and return its `Cookie` header.
@@ -1106,8 +1152,6 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         ("GET", "/api/v1/cards", Class::Read),
         ("GET", "/api/v1/cards/{id}", Class::Read),
         ("POST", "/api/v1/cards/{id}/answer", Class::Owner),
-        ("POST", "/api/v1/cards/{id}/preview", Class::Owner),
-        ("POST", "/api/v1/cards/{id}/test-cases", Class::Owner),
         ("GET", "/api/v1/timers", Class::Read),
         ("POST", "/api/v1/timers", Class::Owner),
         ("POST", "/api/v1/timers/{id}/cancel", Class::Owner),
@@ -1126,6 +1170,8 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         ("GET", "/api/v1/proposals/{id}", Class::Owner),
         ("POST", "/api/v1/proposals/{id}/answer", Class::Owner),
         ("PUT", "/api/v1/proposals/{id}/secret", Class::Owner),
+        ("POST", "/api/v1/proposals/{id}/preview", Class::Owner),
+        ("POST", "/api/v1/proposals/{id}/test-cases", Class::Owner),
         ("GET", "/api/v1/workflows", Class::Read),
         ("GET", "/api/v1/workflows/{id}", Class::Read),
         ("GET", "/api/v1/workflows/{id}/definition", Class::Owner),
@@ -1580,7 +1626,7 @@ async fn the_cookie_is_secure_behind_a_trusted_https_origin() {
 
 #[tokio::test]
 async fn a_paired_browser_reads_tasks_and_cards() {
-    let host = Host::new().await;
+    let host = Host::proposing().await;
     let cookie = host.pair().await;
     let with = [("cookie", cookie.as_str())];
     let session = host.get("/api/v1/session", &with).await;
@@ -1636,17 +1682,16 @@ async fn a_paired_browser_reads_tasks_and_cards() {
     assert_eq!(detail["revision"], 0);
 
     let proposed = host.propose("matin", "dates.hour(now) < 12").await;
+    let waiting = json_body(host.get("/api/v1/proposals", &with).await).await;
+    assert_eq!(waiting["proposals"].as_array().unwrap().len(), 1);
+    assert_eq!(waiting["proposals"][0]["id"], proposed.as_str());
+    let shown = host.proposal(&with, &proposed).await;
+    assert_eq!(shown["kind"], "workflow");
+    assert_eq!(shown["definition"]["target_id"], "matin");
+    assert_eq!(shown["definition"]["version"], 1);
+    // A workflow to accept is no card.
     let cards = json_body(host.get("/api/v1/cards?state=pending", &with).await).await;
-    assert_eq!(cards["items"].as_array().unwrap().len(), 1);
-    assert_eq!(cards["items"][0]["id"], proposed["id"]);
-    assert_eq!(cards["items"][0]["subject"]["kind"], "change");
-    assert_eq!(cards["items"][0]["change"]["target_id"], "matin");
-    assert_eq!(cards["items"][0]["change"]["version"], 1);
-    let path = format!("/api/v1/cards/{}", proposed["id"].as_str().unwrap());
-    let card = host.get(&path, &with).await;
-    assert_eq!(card.status(), StatusCode::OK);
-    assert!(card.headers().get(header::ETAG).is_none());
-    assert_eq!(json_body(card).await, cards["items"][0]);
+    assert_eq!(cards["items"], json!([]));
 
     let missing = host.get("/api/v1/tasks/nope", &with).await;
     assert_problem(missing, StatusCode::NOT_FOUND, "not_found").await;
@@ -1924,24 +1969,15 @@ async fn workflows_and_runs_are_read_routes_for_a_paired_browser_or_the_bearer()
 //   and detail carry the persona but never the definition
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_owner_reads_a_workflows_stored_definition() {
-    let host = Host::new().await;
+    let host = Host::proposing().await;
     let cookie = host.pair().await;
     let owner = vec![
         ("cookie", cookie.as_str()),
         ("x-assistant-request", "1"),
         ("origin", ORIGIN),
     ];
-    let card = host.propose("matin", "dates.hour(now) < 12").await;
-    let approve = json!({"option": "approve", "binding": card["binding"]}).to_string();
-    let answered = host
-        .send(
-            "POST",
-            &format!("/api/v1/cards/{}/answer", card["id"].as_str().unwrap()),
-            &approve,
-            &owner,
-        )
-        .await;
-    assert_eq!(answered.status(), StatusCode::OK);
+    let proposed = host.propose("matin", "dates.hour(now) < 12").await;
+    approve(&host, &owner, &proposed).await;
     let with = [("cookie", cookie.as_str())];
     for id in ["demo-releve-matin", "matin"] {
         let path = format!("/api/v1/workflows/{id}/definition");
@@ -1997,7 +2033,7 @@ async fn the_owner_reads_a_workflows_stored_definition() {
 //   coordinator reads it pinned, budget searchable, ops absent; no subscription or run exists
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_owner_reads_and_activates_a_callable_workflow_contract() {
-    let host = Host::new().await;
+    let host = Host::proposing().await;
     let cookie = host.pair().await;
     let owner = vec![
         ("cookie", cookie.as_str()),
@@ -2021,33 +2057,27 @@ async fn the_owner_reads_and_activates_a_callable_workflow_contract() {
         .propose_workflow(serde_json::to_vec(&definition).unwrap())
         .await
         .unwrap();
-    let assistant_engine::Proposal::Proposed { card, version, .. } = proposal else {
+    let assistant_engine::Proposal::Proposed {
+        proposal, version, ..
+    } = proposal
+    else {
         panic!("refused: {proposal:?}");
     };
     assert_eq!(version, 1);
     let with = [("cookie", cookie.as_str())];
-    let read = json_body(host.get(&format!("/api/v1/cards/{}", card.id), &with).await).await;
+    let read = host.proposal(&with, &proposal).await;
     assert_eq!(
-        read["change"]["rights_delta"],
+        read["definition"]["rights_delta"],
         json!({"added": ["execute:budget", "execute:coordinator"], "removed": []})
     );
     let proposed: Value = serde_json::from_str(
-        read["change"]["definition"]
+        read["definition"]["definition"]
             .as_str()
             .expect("rendered definition"),
     )
     .unwrap();
     assert_eq!(proposed["callable"], definition["callable"]);
-    let approve = json!({"option": "approve", "binding": read["binding"]}).to_string();
-    let answered = host
-        .send(
-            "POST",
-            &format!("/api/v1/cards/{}/answer", card.id),
-            &approve,
-            &owner,
-        )
-        .await;
-    assert_eq!(answered.status(), StatusCode::OK);
+    approve(&host, &owner, &proposal).await;
     let detail = json_body(host.get("/api/v1/workflows/classeur", &with).await).await;
     assert!(detail["subscriptions"].as_array().unwrap().is_empty());
     assert_eq!(
@@ -2082,7 +2112,7 @@ async fn the_owner_reads_and_activates_a_callable_workflow_contract() {
 //   last key
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_workflow_detail_carries_its_seen_summary_after_a_run() {
-    let host = Host::new().await;
+    let host = Host::proposing().await;
     let cookie = host.pair().await;
     let owner = vec![
         ("cookie", cookie.as_str()),
@@ -2097,21 +2127,8 @@ async fn a_workflow_detail_carries_its_seen_summary_after_a_run() {
             "set": "offers", "key": "event.payload.reference", "mode": "add"
         }}]
     });
-    let card = match host
-        .engine
-        .propose_workflow(serde_json::to_vec(&definition).unwrap())
-        .await
-        .unwrap()
-    {
-        assistant_engine::Proposal::Proposed { card, .. } => card,
-        other => panic!("refused: {other:?}"),
-    };
-    let approve = json!({"option": "approve", "binding": card.binding}).to_string();
-    let path = format!("/api/v1/cards/{}/answer", card.id);
-    assert_eq!(
-        host.send("POST", &path, &approve, &owner).await.status(),
-        StatusCode::OK
-    );
+    let proposed = propose_engine_workflow(&host, &definition).await;
+    approve(&host, &owner, &proposed).await;
     let with = [("cookie", cookie.as_str())];
     let before = json_body(host.get("/api/v1/workflows/memoire-factures", &with).await).await;
     assert_eq!(before["seen"], json!([]));
@@ -2131,10 +2148,10 @@ async fn a_workflow_detail_carries_its_seen_summary_after_a_run() {
 // Given a workflow approved at version 1 and modified to version 2
 // When the history is read with the cookie, the bearer and no credential
 // Then the owner and the bearer get the versions newest first with the active one, hash, base and
-//   card state and never a definition; an unpaired caller gets 401 and an unknown workflow 404
+//   proposal state and never a definition; an unpaired caller gets 401 and an unknown workflow 404
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_workflows_versions_are_listed_to_every_reader_as_metadata() {
-    let host = Host::new().await;
+    let host = Host::proposing().await;
     let cookie = host.pair().await;
     let owner = vec![
         ("cookie", cookie.as_str()),
@@ -2142,7 +2159,8 @@ async fn a_workflows_versions_are_listed_to_every_reader_as_metadata() {
         ("origin", ORIGIN),
     ];
     for expression in ["dates.hour(now) < 12", "dates.hour(now) < 11"] {
-        approve(&host, &owner, &host.propose("matin", expression).await).await;
+        let proposed = host.propose("matin", expression).await;
+        approve(&host, &owner, &proposed).await;
     }
     let path = "/api/v1/workflows/matin/versions";
     let bearer = format!("Bearer {TOKEN}");
@@ -2169,15 +2187,15 @@ async fn a_workflows_versions_are_listed_to_every_reader_as_metadata() {
         assert_eq!(
             summary,
             [
-                (Some(2), Some(true), Some("approved")),
-                (Some(1), Some(false), Some("approved"))
+                (Some(2), Some(true), Some("accepted")),
+                (Some(1), Some(false), Some("accepted"))
             ]
         );
         assert_eq!(items[0]["base_version"], 1);
         assert!(items[1].get("base_version").is_none(), "{}", items[1]);
         assert_eq!(items[0]["hash"].as_str().unwrap().len(), 64);
         assert!(items[0]["sentence"].as_str().unwrap().contains("morning"));
-        assert!(items[0]["card_id"].is_string() && items[0]["created_at"].is_string());
+        assert!(items[0]["created_at"].is_string());
         assert!(!body.to_string().contains("\"steps\""), "{body}");
     }
     assert_problem(
@@ -2207,18 +2225,10 @@ async fn versions(host: &Host, cookie: &str) -> Value {
     .await
 }
 
-/// Answer `card` with its approval over the owner's cookie.
-async fn approve(host: &Host, owner: &[(&str, &str)], card: &Value) {
-    let approve = json!({"option": "approve", "binding": card["binding"]}).to_string();
-    let answered = host
-        .send(
-            "POST",
-            &format!("/api/v1/cards/{}/answer", card["id"].as_str().unwrap()),
-            &approve,
-            owner,
-        )
-        .await;
-    assert_eq!(answered.status(), StatusCode::OK);
+/// The owner accepts proposal `id` over his cookie.
+async fn approve(host: &Host, owner: &[(&str, &str)], id: &str) {
+    let answered = host.answer(owner, id, "accept").await;
+    assert_eq!(answered.status(), StatusCode::NO_CONTENT);
 }
 
 // Given a workflow at version 2 with version 1 stored
@@ -2226,10 +2236,10 @@ async fn approve(host: &Host, owner: &[(&str, &str)], card: &Value) {
 //   bodies, without the owner's credentials, and then to version 1
 // Then 404 (workflow or version), 409 already_active and 400 malformed change nothing, the
 //   bearer, a missing CSRF header and a foreign origin are refused, and version 1 answers 200 with
-//   a pending card of version 3 based on 2 that activates nothing until approved
+//   the proposal of version 3 based on 2, which activates nothing until accepted
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_owner_proposes_a_return_to_an_earlier_version_as_a_pending_card() {
-    let host = Host::new().await;
+async fn the_owner_proposes_a_return_to_an_earlier_version() {
+    let host = Host::proposing().await;
     let cookie = host.pair().await;
     let owner = vec![
         ("cookie", cookie.as_str()),
@@ -2237,7 +2247,8 @@ async fn the_owner_proposes_a_return_to_an_earlier_version_as_a_pending_card() {
         ("origin", ORIGIN),
     ];
     for expression in ["dates.hour(now) < 12", "dates.hour(now) < 11"] {
-        approve(&host, &owner, &host.propose("matin", expression).await).await;
+        let proposed = host.propose("matin", expression).await;
+        approve(&host, &owner, &proposed).await;
     }
     let path = "/api/v1/workflows/matin/rollback";
     let before = versions(&host, &cookie).await;
@@ -2336,18 +2347,21 @@ async fn the_owner_proposes_a_return_to_an_earlier_version_as_a_pending_card() {
 
     let response = host.send("POST", path, body, &owner).await;
     assert_eq!(response.status(), StatusCode::OK);
-    let card = json_body(response).await;
-    assert_eq!(card["state"], "pending");
-    assert_eq!(card["change"]["version"], 3);
-    assert_eq!(card["change"]["base_version"], 2);
+    let offered = json_body(response).await;
+    assert_eq!(offered["version"], 3);
+    let id = offered["proposal"].as_str().unwrap();
+    let shown = host.proposal(&owner, id).await;
+    assert_eq!(shown["state"], "open");
+    assert_eq!(shown["definition"]["version"], 3);
+    assert_eq!(shown["definition"]["base_version"], 2);
     assert!(
-        card["change"]["definition"]
+        shown["definition"]["definition"]
             .as_str()
             .unwrap()
             .contains("< 12")
     );
     assert!(
-        card["change"]["base_definition"]
+        shown["definition"]["base_definition"]
             .as_str()
             .unwrap()
             .contains("< 11")
@@ -2357,8 +2371,8 @@ async fn the_owner_proposes_a_return_to_an_earlier_version_as_a_pending_card() {
         listed["active_version"], 2,
         "nothing activates before the answer"
     );
-    assert_eq!(listed["items"][0]["state"], "pending");
-    approve(&host, &owner, &card).await;
+    assert_eq!(listed["items"][0]["state"], "open");
+    approve(&host, &owner, id).await;
     let listed = versions(&host, &cookie).await;
     assert_eq!(listed["active_version"], 3);
     assert_eq!(listed["items"][0]["hash"], listed["items"][2]["hash"]);
@@ -2369,7 +2383,7 @@ async fn the_owner_proposes_a_return_to_an_earlier_version_as_a_pending_card() {
 // Then the answer is 422 invalid with the validator's diagnostics and no version is added
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_return_to_a_version_the_catalogue_no_longer_accepts_is_unprocessable() {
-    let host = Host::new().await;
+    let host = Host::proposing().await;
     let cookie = host.pair().await;
     let owner = vec![
         ("cookie", cookie.as_str()),
@@ -2377,7 +2391,8 @@ async fn a_return_to_a_version_the_catalogue_no_longer_accepts_is_unprocessable(
         ("origin", ORIGIN),
     ];
     for expression in ["dates.hour(now) < 12", "dates.hour(now) < 11"] {
-        approve(&host, &owner, &host.propose("matin", expression).await).await;
+        let proposed = host.propose("matin", expression).await;
+        approve(&host, &owner, &proposed).await;
     }
     host.engine.set_personas(["coordinator"]);
     let answer = assert_problem(
@@ -2846,7 +2861,9 @@ async fn the_owner_manages_a_manual_wait_without_dispatching_the_task() {
     assert!(listed.get("waiting_for").is_none());
     assert!(listed.get("waiting_pairs").is_none());
 
-    let Host { dir, app, engine } = host;
+    let Host {
+        dir, app, engine, ..
+    } = host;
     drop(app);
     engine.close();
     let engine = Engine::open(dir.path().join("engine.db")).unwrap();
@@ -2862,6 +2879,7 @@ async fn the_owner_manages_a_manual_wait_without_dispatching_the_task() {
         app: router(state),
         dir,
         engine,
+        personas: None,
     };
     let detail = json_body(host.get(&path, &owner).await).await;
     assert_eq!(
@@ -3323,29 +3341,31 @@ fn pending() -> (String, Option<String>, Option<String>, bool) {
     ("pending".into(), None, None, false)
 }
 
-// Given a pending proposal card and a paired browser
+// Given an open proposal and a paired browser
 // When the owner answers without the owner's credentials (a bearer beside a valid cookie
-//   included), the CSRF header or one allowed Origin, with a malformed, unknown-field,
-//   duplicate-field or short binding body, an option the card does not offer, or a full but
-//   wrong binding, then with Activer, then again
-// Then only the paired owner's approval with the shown binding changes the row, once, to
-//   approved on the web and applied, with the workflow enabled at the proposed version; every
-//   other request is refused with its problem and leaves the card pending
+//   included), the CSRF header or one allowed Origin, with a malformed, unknown-field or
+//   duplicate-field body, a choice the proposal does not offer, or another version than the one
+//   shown, then accepts, then accepts again
+// Then only the paired owner's answer on the shown version accepts it, once, with the workflow
+//   enabled at the proposed version; every other request is refused with its problem and leaves
+//   the proposal open
 #[tokio::test]
-async fn the_owner_activates_a_proposal_from_its_card() {
-    let host = Host::new().await;
+async fn the_owner_activates_a_workflow_from_its_proposal() {
+    let host = Host::proposing().await;
     let cookie = host.pair().await;
-    let card = host.propose("matin", "dates.hour(now) < 12").await;
-    let id = card["id"].as_str().unwrap().to_owned();
-    let binding = card["binding"].as_str().unwrap().to_owned();
-    let path = format!("/api/v1/cards/{id}/answer");
+    let id = host.propose("matin", "dates.hour(now) < 12").await;
+    let path = format!("/api/v1/proposals/{id}/answer");
     let bearer = format!("Bearer {TOKEN}");
     let owner = vec![
         ("cookie", cookie.as_str()),
         ("x-assistant-request", "1"),
         ("origin", ORIGIN),
     ];
-    let approve = json!({"option": "approve", "binding": binding}).to_string();
+    let shown = host.proposal(&owner, &id).await["shown"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let accept = json!({"shown": shown, "choice": "accept"}).to_string();
     let with_bearer = vec![
         ("authorization", bearer.as_str()),
         ("cookie", cookie.as_str()),
@@ -3353,41 +3373,18 @@ async fn the_owner_activates_a_proposal_from_its_card() {
         ("origin", ORIGIN),
     ];
     let no_csrf = vec![("cookie", cookie.as_str()), ("origin", ORIGIN)];
-    let wrong_csrf = vec![
-        ("cookie", cookie.as_str()),
-        ("x-assistant-request", "yes"),
-        ("origin", ORIGIN),
-    ];
     let no_origin = vec![("cookie", cookie.as_str()), ("x-assistant-request", "1")];
-    let two_origins = vec![
-        ("cookie", cookie.as_str()),
-        ("x-assistant-request", "1"),
-        ("origin", ORIGIN),
-        ("origin", ORIGIN),
-    ];
     let unknown_field =
-        json!({"option": "approve", "binding": binding, "surface": "telegram"}).to_string();
-    let duplicate = format!(r#"{{"option":"refuse","option":"approve","binding":"{binding}"}}"#);
-    let short = json!({"option": "approve", "binding": &binding[..8]}).to_string();
-    let positional = json!(["approve", binding]).to_string();
-    let upper = json!({"option": "approve", "binding": binding.to_uppercase()}).to_string();
-    let huge = json!({"option": "x".repeat(2000), "binding": binding}).to_string();
-    let other_option = json!({"option": "Activer", "binding": binding}).to_string();
-    let wrong = json!({"option": "approve", "binding": "0".repeat(64)}).to_string();
+        json!({"shown": shown, "choice": "accept", "surface": "telegram"}).to_string();
+    let duplicate = format!(r#"{{"choice":"refuse","choice":"accept","shown":"{shown}"}}"#);
+    let other_choice = json!({"shown": shown, "choice": "Activer"}).to_string();
+    let other_version = json!({"shown": "0".repeat(64), "choice": "accept"}).to_string();
     type Refusal<'a> = (Vec<(&'a str, &'a str)>, &'a str, StatusCode, &'a str);
     let refusals: Vec<Refusal> = vec![
-        (
-            vec![],
-            &approve,
-            StatusCode::UNAUTHORIZED,
-            "unauthenticated",
-        ),
-        (with_bearer, &approve, StatusCode::FORBIDDEN, "owner_only"),
-        (no_csrf, &approve, StatusCode::FORBIDDEN, "csrf"),
-        (wrong_csrf, &approve, StatusCode::FORBIDDEN, "csrf"),
-        (no_origin, &approve, StatusCode::FORBIDDEN, "origin"),
-        (two_origins, &approve, StatusCode::FORBIDDEN, "origin"),
-        (owner.clone(), "", StatusCode::BAD_REQUEST, "malformed"),
+        (vec![], &accept, StatusCode::UNAUTHORIZED, "unauthenticated"),
+        (with_bearer, &accept, StatusCode::FORBIDDEN, "owner_only"),
+        (no_csrf, &accept, StatusCode::FORBIDDEN, "csrf"),
+        (no_origin, &accept, StatusCode::FORBIDDEN, "origin"),
         (owner.clone(), "{", StatusCode::BAD_REQUEST, "malformed"),
         (
             owner.clone(),
@@ -3401,64 +3398,37 @@ async fn the_owner_activates_a_proposal_from_its_card() {
             StatusCode::BAD_REQUEST,
             "malformed",
         ),
-        (owner.clone(), &short, StatusCode::BAD_REQUEST, "malformed"),
         (
             owner.clone(),
-            &positional,
-            StatusCode::BAD_REQUEST,
-            "malformed",
-        ),
-        (owner.clone(), &upper, StatusCode::BAD_REQUEST, "malformed"),
-        (owner.clone(), &huge, StatusCode::BAD_REQUEST, "malformed"),
-        (
-            owner.clone(),
-            &other_option,
+            &other_choice,
             StatusCode::UNPROCESSABLE_ENTITY,
-            "invalid",
+            "proposal_invalid",
         ),
-        (owner.clone(), &wrong, StatusCode::CONFLICT, "card_changed"),
+        (
+            owner.clone(),
+            &other_version,
+            StatusCode::CONFLICT,
+            "proposal_changed",
+        ),
     ];
     for (headers, body, status, code) in refusals {
         assert_problem(host.send("POST", &path, body, &headers).await, status, code).await;
-        assert_eq!(card_row(&host, &id), pending(), "{code}");
+        assert_eq!(host.proposal_state(&id), "open", "{code}");
         assert_eq!(enabled_workflow(&host, "matin"), None, "{code}");
     }
-    let done = host.send("POST", &path, &approve, &owner).await;
-    assert_eq!(done.status(), StatusCode::OK);
-    let body = json_body(done).await;
-    assert_eq!(
-        (
-            body["state"].as_str(),
-            body["answer"].as_str(),
-            body["surface"].as_str()
-        ),
-        (Some("approved"), Some("approve"), Some("web"))
-    );
-    let approved = (
-        "approved".to_owned(),
-        Some("approve".to_owned()),
-        Some("web".to_owned()),
-        true,
-    );
-    assert_eq!(card_row(&host, &id), approved);
+    let done = host.send("POST", &path, &accept, &owner).await;
+    assert_eq!(done.status(), StatusCode::NO_CONTENT);
+    assert_eq!(host.proposal_state(&id), "accepted");
     assert_eq!(enabled_workflow(&host, "matin"), Some(1));
-    // A second click: who answered and how, nothing applied twice.
-    let again = assert_problem(
-        host.send("POST", &path, &approve, &owner).await,
+    // A second click: nothing applied twice.
+    assert_problem(
+        host.send("POST", &path, &accept, &owner).await,
         StatusCode::CONFLICT,
-        "card_not_pending",
+        "proposal_changed",
     )
     .await;
-    assert_eq!(
-        (
-            again["card"]["answer"].as_str(),
-            again["card"]["surface"].as_str()
-        ),
-        (Some("approve"), Some("web"))
-    );
-    assert_eq!(card_row(&host, &id), approved);
     assert_problem(
-        host.send("POST", "/api/v1/cards/missing/answer", &approve, &owner)
+        host.send("POST", "/api/v1/proposals/missing/answer", &accept, &owner)
             .await,
         StatusCode::NOT_FOUND,
         "not_found",
@@ -3466,49 +3436,36 @@ async fn the_owner_activates_a_proposal_from_its_card() {
     .await;
 }
 
-// Given pending proposal cards
-// When the owner refuses one, answers a card a newer proposal replaced, and approves one whose
-//   workflow appeared since the proposal
-// Then the refusal is recorded with nothing activated, the replaced card names its replacement,
-//   and the stale card ends withdrawn with nothing applied
+// Given open proposals
+// When the owner refuses one, accepts one a newer proposal replaced, and accepts one whose
+//   workflow appeared since it was proposed
+// Then the refusal is recorded with nothing activated, the replaced one no longer waits, and the
+//   last stays open, says why it cannot be accepted, and applies nothing
 #[tokio::test]
-async fn a_refusal_a_replaced_card_and_a_moved_base_apply_nothing() {
-    let host = Host::new().await;
+async fn a_refusal_a_replaced_proposal_and_a_moved_base_apply_nothing() {
+    let host = Host::proposing().await;
     let cookie = host.pair().await;
     let owner = vec![
         ("cookie", cookie.as_str()),
         ("x-assistant-request", "1"),
         ("origin", ORIGIN),
     ];
-    let answer = |card: &Value, option: &str| {
-        (
-            format!("/api/v1/cards/{}/answer", card["id"].as_str().unwrap()),
-            json!({"option": option, "binding": card["binding"]}).to_string(),
-        )
-    };
 
     let soir = host.propose("soir", "dates.hour(now) >= 18").await;
-    let (path, body) = answer(&soir, "refuse");
-    let refused = host.send("POST", &path, &body, &owner).await;
-    assert_eq!(refused.status(), StatusCode::OK);
-    assert_eq!(json_body(refused).await["state"], "refused");
-    let id = soir["id"].as_str().unwrap();
-    assert_eq!(
-        card_row(&host, id),
-        ("refused".into(), None, Some("web".into()), false)
-    );
+    let refused = host.answer(&owner, &soir, "refuse").await;
+    assert_eq!(refused.status(), StatusCode::NO_CONTENT);
+    assert_eq!(host.proposal_state(&soir), "refused");
     assert_eq!(enabled_workflow(&host, "soir"), None);
 
     let first = host.propose("midi", "dates.hour(now) < 12").await;
-    let second = host.propose("midi", "dates.hour(now) < 13").await;
-    let (path, body) = answer(&first, "approve");
-    let withdrawn = assert_problem(
-        host.send("POST", &path, &body, &owner).await,
+    host.propose("midi", "dates.hour(now) < 13").await;
+    assert_eq!(host.proposal_state(&first), "replaced");
+    assert_problem(
+        host.answer(&owner, &first, "accept").await,
         StatusCode::CONFLICT,
-        "card_withdrawn",
+        "proposal_changed",
     )
     .await;
-    assert_eq!(withdrawn["card"]["replaced_by"], second["id"]);
     assert_eq!(enabled_workflow(&host, "midi"), None);
 
     let stale = host.propose("nuit", "dates.hour(now) < 6").await;
@@ -3519,39 +3476,43 @@ async fn a_refusal_a_replaced_card_and_a_moved_base_apply_nothing() {
     )
     .unwrap();
     drop(db);
-    let (path, body) = answer(&stale, "approve");
+    let shown = host.proposal(&owner, &stale).await;
+    assert!(
+        shown["blocked"].as_str().unwrap().contains("a changé"),
+        "{shown}"
+    );
     assert_problem(
-        host.send("POST", &path, &body, &owner).await,
-        StatusCode::CONFLICT,
-        "stale_base",
+        host.answer(&owner, &stale, "accept").await,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        "proposal_invalid",
     )
     .await;
-    let id = stale["id"].as_str().unwrap();
-    assert_eq!(card_row(&host, id), ("withdrawn".into(), None, None, false));
+    assert_eq!(host.proposal_state(&stale), "open");
     assert_eq!(enabled_workflow(&host, "nuit"), None);
 }
 
-// Given an approved proposal
+// Given an accepted proposal
 // When the host restarts before anything reads it
-// Then exactly one workflow is listed, enabled at the approved version
+// Then exactly one workflow is listed, enabled at the accepted version
 #[tokio::test]
 async fn an_activation_survives_a_restart() {
-    let host = Host::new().await;
+    let host = Host::proposing().await;
     let cookie = host.pair().await;
-    let card = host.propose("matin", "dates.hour(now) < 12").await;
-    let path = format!("/api/v1/cards/{}/answer", card["id"].as_str().unwrap());
-    let body = json!({"option": "approve", "binding": card["binding"]}).to_string();
+    let proposed = host.propose("matin", "dates.hour(now) < 12").await;
     let owner = [
         ("cookie", cookie.as_str()),
         ("x-assistant-request", "1"),
         ("origin", ORIGIN),
     ];
-    assert_eq!(
-        host.send("POST", &path, &body, &owner).await.status(),
-        StatusCode::OK
-    );
-    let Host { dir, app, engine } = host;
+    approve(&host, &owner, &proposed).await;
+    let Host {
+        dir,
+        app,
+        engine,
+        personas,
+    } = host;
     drop(app);
+    personas.unwrap().close().await;
     engine.close();
     let reopened = Engine::open(dir.path().join("engine.db")).unwrap();
     let workflows = reopened
@@ -3626,22 +3587,11 @@ async fn approve_document(engine: &Engine, document: &Value) {
     } else {
         engine.propose_workflow(bytes).await.unwrap()
     };
-    let assistant_engine::Proposal::Proposed { card, .. } = proposal else {
+    let assistant_engine::Proposal::Proposed { proposal, .. } = proposal else {
         panic!("refused: {proposal:?}");
     };
-    let answered = engine
-        .answer_card(
-            &card.id,
-            &card.binding,
-            "approve",
-            assistant_engine::cards::Surface::Web,
-        )
-        .await
-        .unwrap();
-    assert!(
-        matches!(answered, assistant_engine::CardAnswered::Answered(_)),
-        "{answered:?}"
-    );
+    let accepted = engine.accept_definition(&proposal, Vec::new()).await;
+    accepted.unwrap().unwrap();
 }
 
 fn price_source(description: &str) -> Value {
@@ -3789,12 +3739,12 @@ async fn the_outages_are_read_through_the_web_api() {
 // Given a callable workflow, one calling it inside a branch, one giving it to a persona step as a
 //   tool, one that is retired and calls it, and one started by a source's event
 // When a new version of the callable, of a workflow nobody calls, and of the source are proposed,
-//   then the callers change while the cards wait, then a stored definition is damaged or missing
-// Then each card names, when it is read, the other workflows in service its change affects, an
+//   then the callers change while they wait, then a stored definition is damaged or missing
+// Then each names, when it is read, the other workflows in service its change affects, an
 //   empty list when there are none, and no list at all when it could not be read
 #[tokio::test]
-async fn a_change_card_names_the_workflows_it_affects() {
-    let host = Host::new().await;
+async fn a_proposed_version_names_the_workflows_it_affects() {
+    let host = Host::proposing().await;
     let cookie = host.pair().await;
     let headers = [("cookie", cookie.as_str())];
     let callee = |text: &str| {
@@ -3851,7 +3801,7 @@ async fn a_change_card_names_the_workflows_it_affects() {
 
     let mut unread = budget_workflow("abonne", "source.prices@1", vec![]);
     unread["limits"]["allowance_s"] = json!(30);
-    let mut cards = Vec::new();
+    let mut waiting = Vec::new();
     for document in [callee("Un autre total"), unread, price_source("Autrement")] {
         let bytes = serde_json::to_vec(&document).unwrap();
         let proposal = if document["kind"] == "source" {
@@ -3859,26 +3809,17 @@ async fn a_change_card_names_the_workflows_it_affects() {
         } else {
             host.engine.propose_workflow(bytes).await.unwrap()
         };
-        let assistant_engine::Proposal::Proposed { card, .. } = proposal else {
+        let assistant_engine::Proposal::Proposed { proposal, .. } = proposal else {
             panic!("refused: {proposal:?}");
         };
-        cards.push(card.id);
+        waiting.push(proposal);
     }
-    let affected = async |card: &str| {
-        let one = json_body(host.get(&format!("/api/v1/cards/{card}"), &headers).await).await;
-        let list = json_body(host.get("/api/v1/cards?state=pending", &headers).await).await;
-        let listed = list["items"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|item| item["id"] == card)
-            .unwrap();
-        assert_eq!(listed["change"], one["change"]);
-        one["change"]["affected_readers"].clone()
+    let affected = async |id: &str| {
+        host.proposal(&headers, id).await["definition"]["affected_readers"].clone()
     };
-    assert_eq!(affected(&cards[0]).await, json!(["appelant", "delegue"]));
-    assert_eq!(affected(&cards[1]).await, json!([]));
-    assert_eq!(affected(&cards[2]).await, json!(["abonne"]));
+    assert_eq!(affected(&waiting[0]).await, json!(["appelant", "delegue"]));
+    assert_eq!(affected(&waiting[1]).await, json!([]));
+    assert_eq!(affected(&waiting[2]).await, json!(["abonne"]));
 
     approve_document(
         &host.engine,
@@ -3886,7 +3827,7 @@ async fn a_change_card_names_the_workflows_it_affects() {
     )
     .await;
     assert_eq!(
-        affected(&cards[0]).await,
+        affected(&waiting[0]).await,
         json!(["appelant", "delegue", "nouveau"])
     );
 
@@ -3908,8 +3849,8 @@ async fn a_change_card_names_the_workflows_it_affects() {
             [damaged],
         )
         .unwrap();
-        for card in &cards {
-            assert_eq!(affected(card).await, Value::Null, "{damaged}");
+        for id in &waiting {
+            assert_eq!(affected(id).await, Value::Null, "{damaged}");
         }
     }
     db.execute(
@@ -3917,11 +3858,11 @@ async fn a_change_card_names_the_workflows_it_affects() {
         [&stored],
     )
     .unwrap();
-    assert_eq!(affected(&cards[1]).await, json!([]));
+    assert_eq!(affected(&waiting[1]).await, json!([]));
     db.execute_batch("DELETE FROM definition_version WHERE target_id='nouveau'")
         .unwrap();
-    for card in &cards {
-        assert_eq!(affected(card).await, Value::Null, "the version is missing");
+    for id in &waiting {
+        assert_eq!(affected(id).await, Value::Null, "the version is missing");
     }
 }
 
@@ -3949,27 +3890,7 @@ async fn the_sources_list_shows_http_input_health_through_the_web_api() {
             "id_field": "id"
         }
     });
-    let assistant_engine::Proposal::Proposed { card, .. } = host
-        .engine
-        .propose_source(serde_json::to_vec(&document).unwrap())
-        .await
-        .unwrap()
-    else {
-        panic!("the source was refused");
-    };
-    let assistant_engine::CardAnswered::Answered(_) = host
-        .engine
-        .answer_card(
-            &card.id,
-            &card.binding,
-            "approve",
-            assistant_engine::cards::Surface::Web,
-        )
-        .await
-        .unwrap()
-    else {
-        panic!("the source was not approved");
-    };
+    approve_document(&host.engine, &document).await;
     let listed = json_body(host.get("/api/v1/sources", &headers).await).await;
     assert_eq!(listed["sources"][0]["id"], "source.prices");
     assert_eq!(listed["sources"][0]["active_version"], 1);
@@ -4044,27 +3965,7 @@ async fn the_owner_stops_a_source_at_its_generation_and_a_stale_generation_confl
             "id_field": "id"
         }
     });
-    let assistant_engine::Proposal::Proposed { card, .. } = host
-        .engine
-        .propose_source(serde_json::to_vec(&document).unwrap())
-        .await
-        .unwrap()
-    else {
-        panic!("the source was refused");
-    };
-    let assistant_engine::CardAnswered::Answered(_) = host
-        .engine
-        .answer_card(
-            &card.id,
-            &card.binding,
-            "approve",
-            assistant_engine::cards::Surface::Web,
-        )
-        .await
-        .unwrap()
-    else {
-        panic!("the source was not approved");
-    };
+    approve_document(&host.engine, &document).await;
     let stopped = host
         .send(
             "POST",
@@ -4119,41 +4020,27 @@ fn note_preview_workflow(id: &str, outputs: Value, steps: Value) -> Value {
     })
 }
 
-/// Propose `definition` through the engine and return its pending card.
-async fn propose_engine_workflow(host: &Host, definition: &Value) -> assistant_api::web::CardItem {
+/// Propose `definition` through the engine: its proposal's id.
+async fn propose_engine_workflow(host: &Host, definition: &Value) -> String {
     match host
         .engine
         .propose_workflow(serde_json::to_vec(definition).unwrap())
         .await
         .unwrap()
     {
-        assistant_engine::Proposal::Proposed { card, .. } => *card,
+        assistant_engine::Proposal::Proposed { proposal, .. } => proposal,
         other => panic!("refused: {other:?}"),
     }
 }
 
-/// Propose `definition` and approve its card as the owner, activating version 1.
-async fn activate_engine_workflow(host: &Host, definition: &Value) -> assistant_api::web::CardItem {
-    let card = propose_engine_workflow(host, definition).await;
-    match host
-        .engine
-        .answer_card(
-            &card.id,
-            &card.binding,
-            "approve",
-            assistant_engine::cards::Surface::Web,
-        )
-        .await
-        .unwrap()
-    {
-        assistant_engine::CardAnswered::Answered(_) => card,
-        other => panic!("not approved: {other:?}"),
-    }
+/// Propose `definition` and accept it as the owner, activating version 1.
+async fn activate_engine_workflow(host: &Host, definition: &Value) {
+    approve_document(&host.engine, definition).await;
 }
 
 // Given a pending workflow modification and two retained owner notes for its active version
 // When the paired owner asks for a preview, then repeats it, then limits it to one event
-// Then 200 lists the bound workflow, base and proposed versions and hashes, the snapshot time,
+// Then 200 lists the workflow, base and proposed versions, the snapshot time,
 //   one entry per event in admission order with its outputs, task effects and seen effects, and
 //   no event payload text or task title or data; live state is unchanged, the repeat answers the
 //   same report, and the limited preview keeps only the latest event and flags truncated history
@@ -4196,8 +4083,8 @@ async fn the_owner_previews_a_pending_modification_without_raw_payloads() {
         ]),
     );
     let card = propose_engine_workflow(&host, &candidate).await;
-    let path = format!("/api/v1/cards/{}/preview", card.id);
-    let body = json!({"binding": card.binding}).to_string();
+    let path = format!("/api/v1/proposals/{card}/preview");
+    let body = json!({}).to_string();
     let tasks_before: Vec<String> = host
         .engine
         .tasks(&assistant_api::web::TaskQuery::default())
@@ -4211,21 +4098,10 @@ async fn the_owner_previews_a_pending_modification_without_raw_payloads() {
     let bytes = response.into_body().collect().await.unwrap().to_bytes();
     let text = String::from_utf8(bytes.to_vec()).unwrap();
     let preview: Value = serde_json::from_str(&text).unwrap();
-    let change = card.change.as_ref().unwrap();
-    let active_hash = host
-        .engine
-        .workflow("notes")
-        .unwrap()
-        .unwrap()
-        .definition_hash
-        .unwrap();
-    assert_eq!(preview["card_id"], card.id.as_str());
-    assert_eq!(preview["binding"], card.binding.as_str());
+    assert_eq!(preview["proposal"], card.as_str());
     assert_eq!(preview["workflow"], "notes");
     assert_eq!(preview["base_version"], 1);
-    assert_eq!(preview["base_hash"], active_hash.as_str());
     assert_eq!(preview["proposed_version"], 2);
-    assert_eq!(preview["proposed_hash"], change.proposed_hash.as_str());
     let snapshot_at = preview["snapshot_at"].as_str().unwrap();
     assert!(
         snapshot_at.contains('T') && snapshot_at.ends_with('Z'),
@@ -4272,7 +4148,7 @@ async fn the_owner_previews_a_pending_modification_without_raw_payloads() {
         .map(|task| task.id)
         .collect();
     assert_eq!(tasks_after, tasks_before);
-    assert_eq!(card_row(&host, &card.id), pending());
+    assert_eq!(host.proposal_state(&card), "open");
     let again = host.send("POST", &path, &body, &owner).await;
     assert_eq!(again.status(), StatusCode::OK);
     let mut repeat = json_body(again).await;
@@ -4282,12 +4158,7 @@ async fn the_owner_previews_a_pending_modification_without_raw_payloads() {
     repeat.as_object_mut().unwrap().remove("snapshot_at");
     assert_eq!(repeat, first);
     let limited = host
-        .send(
-            "POST",
-            &path,
-            &json!({"binding": card.binding, "limit": 1}).to_string(),
-            &owner,
-        )
+        .send("POST", &path, &json!({"limit": 1}).to_string(), &owner)
         .await;
     assert_eq!(limited.status(), StatusCode::OK);
     let limited = json_body(limited).await;
@@ -4304,11 +4175,11 @@ async fn the_owner_previews_a_pending_modification_without_raw_payloads() {
 //   planted title and data text while a retained note payload carries a third planted string
 // When the paired owner previews the modification
 // Then the response omits all three planted strings and carries no task title, data or
-//   description fields, while tasks, runs, the workflow's active version and the card stay as
-//   they were; approving the card afterwards still activates the proposed version
+//   description fields, while tasks, runs, the workflow's active version and the proposal stay
+//   as they were; accepting it afterwards still activates the proposed version
 #[tokio::test]
-async fn preview_hides_planted_private_text_and_leaves_live_state_until_approval() {
-    let host = Host::new().await;
+async fn preview_hides_planted_private_text_and_leaves_live_state_until_accepted() {
+    let host = Host::proposing().await;
     let cookie = host.pair().await;
     let owner = [
         ("cookie", cookie.as_str()),
@@ -4360,8 +4231,8 @@ async fn preview_hides_planted_private_text_and_leaves_live_state_until_approval
     let response = host
         .send(
             "POST",
-            &format!("/api/v1/cards/{}/preview", card.id),
-            &json!({"binding": card.binding}).to_string(),
+            &format!("/api/v1/proposals/{card}/preview"),
+            &json!({}).to_string(),
             &owner,
         )
         .await;
@@ -4403,17 +4274,8 @@ async fn preview_hides_planted_private_text_and_leaves_live_state_until_approval
         workflow_after.definition_hash,
         workflow_before.definition_hash
     );
-    assert_eq!(card_row(&host, &card.id), pending());
-    let approved = host
-        .send(
-            "POST",
-            &format!("/api/v1/cards/{}/answer", card.id),
-            &json!({"option": "approve", "binding": card.binding}).to_string(),
-            &owner,
-        )
-        .await;
-    assert_eq!(approved.status(), StatusCode::OK);
-    assert_eq!(json_body(approved).await["state"], "approved");
+    assert_eq!(host.proposal_state(&card), "open");
+    approve(&host, &owner, &card).await;
     assert_eq!(
         host.engine
             .workflow("notes")
@@ -4425,15 +4287,15 @@ async fn preview_hides_planted_private_text_and_leaves_live_state_until_approval
     );
 }
 
-// Given a pending workflow modification, a creation card, an answered card and an expired card
+// Given a waiting workflow modification, a waiting creation and a refused proposal
 // When the paired owner previews them with wrong credentials, a missing CSRF header or Origin,
-//   a malformed body, an unknown field or duplicate field, a short or uppercase binding, a wrong
-//   binding, an out-of-bounds limit or an unknown card
-// Then each refusal has its status and stable code, the owner-only checks hold, and every card
-//   stays in its state
+//   a malformed body, an unknown or duplicate field, an out-of-bounds limit or an unknown
+//   proposal
+// Then each refusal has its status and stable code, the owner-only checks hold, and every
+//   proposal stays as it was
 #[tokio::test]
-async fn preview_refuses_non_owners_bad_bodies_and_stale_or_unpreviewable_cards() {
-    let host = Host::new().await;
+async fn preview_refuses_non_owners_bad_bodies_and_unpreviewable_proposals() {
+    let host = Host::proposing().await;
     let cookie = host.pair().await;
     let owner = vec![
         ("cookie", cookie.as_str()),
@@ -4453,8 +4315,8 @@ async fn preview_refuses_non_owners_bad_bodies_and_stale_or_unpreviewable_cards(
         .await
         .unwrap();
     let card = propose_engine_workflow(&host, &definition("False")).await;
-    let path = format!("/api/v1/cards/{}/preview", card.id);
-    let body = json!({"binding": card.binding}).to_string();
+    let path = format!("/api/v1/proposals/{card}/preview");
+    let body = json!({}).to_string();
     let bearer = format!("Bearer {TOKEN}");
     let with_bearer = vec![
         ("authorization", bearer.as_str()),
@@ -4464,18 +4326,11 @@ async fn preview_refuses_non_owners_bad_bodies_and_stale_or_unpreviewable_cards(
     ];
     let no_csrf = vec![("cookie", cookie.as_str()), ("origin", ORIGIN)];
     let no_origin = vec![("cookie", cookie.as_str()), ("x-assistant-request", "1")];
-    let unknown = json!({"binding": card.binding, "surface": "web"}).to_string();
-    let duplicate = format!(
-        r#"{{"binding":"{}","binding":"{}"}}"#,
-        card.binding, card.binding
-    );
-    let positional = json!([card.binding]).to_string();
-    let short = json!({"binding": &card.binding[..8]}).to_string();
-    let upper = json!({"binding": card.binding.to_uppercase()}).to_string();
-    let huge = json!({"binding": card.binding, "pad": "x".repeat(2000)}).to_string();
-    let wrong = json!({"binding": "0".repeat(64)}).to_string();
-    let negative = json!({"binding": card.binding, "limit": -1}).to_string();
-    let fractional = json!({"binding": card.binding, "limit": 1.5}).to_string();
+    let unknown = json!({"surface": "web"}).to_string();
+    let duplicate = r#"{"limit":1,"limit":2}"#;
+    let huge = json!({"pad": "x".repeat(2000)}).to_string();
+    let negative = json!({"limit": -1}).to_string();
+    let fractional = json!({"limit": 1.5}).to_string();
     type Refusal<'a> = (Vec<(&'a str, &'a str)>, &'a str, StatusCode, &'a str);
     let refusals: Vec<Refusal> = vec![
         (vec![], &body, StatusCode::UNAUTHORIZED, "unauthenticated"),
@@ -4492,18 +4347,11 @@ async fn preview_refuses_non_owners_bad_bodies_and_stale_or_unpreviewable_cards(
         ),
         (
             owner.clone(),
-            &duplicate,
+            duplicate,
             StatusCode::BAD_REQUEST,
             "malformed",
         ),
-        (
-            owner.clone(),
-            &positional,
-            StatusCode::BAD_REQUEST,
-            "malformed",
-        ),
-        (owner.clone(), &short, StatusCode::BAD_REQUEST, "malformed"),
-        (owner.clone(), &upper, StatusCode::BAD_REQUEST, "malformed"),
+        (owner.clone(), "[10]", StatusCode::BAD_REQUEST, "malformed"),
         (owner.clone(), &huge, StatusCode::BAD_REQUEST, "malformed"),
         (
             owner.clone(),
@@ -4517,7 +4365,6 @@ async fn preview_refuses_non_owners_bad_bodies_and_stale_or_unpreviewable_cards(
             StatusCode::BAD_REQUEST,
             "malformed",
         ),
-        (owner.clone(), &wrong, StatusCode::CONFLICT, "card_changed"),
     ];
     for (headers, payload, status, code) in refusals {
         assert_problem(
@@ -4526,26 +4373,20 @@ async fn preview_refuses_non_owners_bad_bodies_and_stale_or_unpreviewable_cards(
             code,
         )
         .await;
-        assert_eq!(card_row(&host, &card.id), pending(), "{code}");
+        assert_eq!(host.proposal_state(&card), "open", "{code}");
     }
     for limit in [0, 51] {
         let invalid = assert_problem(
-            host.send(
-                "POST",
-                &path,
-                &json!({"binding": card.binding, "limit": limit}).to_string(),
-                &owner,
-            )
-            .await,
+            host.send("POST", &path, &json!({"limit": limit}).to_string(), &owner)
+                .await,
             StatusCode::UNPROCESSABLE_ENTITY,
             "invalid",
         )
         .await;
         assert_eq!(invalid["errors"][0]["path"], "limit");
-        assert_eq!(card_row(&host, &card.id), pending());
     }
     assert_problem(
-        host.send("POST", "/api/v1/cards/missing/preview", &body, &owner)
+        host.send("POST", "/api/v1/proposals/missing/preview", &body, &owner)
             .await,
         StatusCode::NOT_FOUND,
         "not_found",
@@ -4564,8 +4405,8 @@ async fn preview_refuses_non_owners_bad_bodies_and_stale_or_unpreviewable_cards(
     assert_problem(
         host.send(
             "POST",
-            &format!("/api/v1/cards/{}/preview", creation.id),
-            &json!({"binding": creation.binding}).to_string(),
+            &format!("/api/v1/proposals/{creation}/preview"),
+            &body,
             &owner,
         )
         .await,
@@ -4574,63 +4415,20 @@ async fn preview_refuses_non_owners_bad_bodies_and_stale_or_unpreviewable_cards(
     )
     .await;
 
-    // An answered card is no longer pending.
-    activate_engine_workflow(&host, &definition("True")).await;
-    let answered = propose_engine_workflow(&host, &definition("False")).await;
-    let assistant_engine::CardAnswered::Answered(_) = host
-        .engine
-        .answer_card(
-            &answered.id,
-            &answered.binding,
-            "refuse",
-            assistant_engine::cards::Surface::Web,
-        )
-        .await
-        .unwrap()
-    else {
-        panic!("the card was not refused");
-    };
+    // A refused one waits no more.
+    let refused = host.answer(&owner, &card, "refuse").await;
+    assert_eq!(refused.status(), StatusCode::NO_CONTENT);
     assert_problem(
-        host.send(
-            "POST",
-            &format!("/api/v1/cards/{}/preview", answered.id),
-            &json!({"binding": answered.binding}).to_string(),
-            &owner,
-        )
-        .await,
-        StatusCode::CONFLICT,
-        "card_not_pending",
+        host.send("POST", &path, &body, &owner).await,
+        StatusCode::NOT_FOUND,
+        "not_found",
     )
     .await;
-
-    // A pending card past its deadline is refused as expired without being expired.
-    activate_engine_workflow(&host, &definition("True")).await;
-    let late = propose_engine_workflow(&host, &definition("False")).await;
-    let db = rusqlite::Connection::open(host.dir.path().join("engine.db")).unwrap();
-    db.execute(
-        "UPDATE card SET created_at=0, expires_at=1 WHERE id=?1",
-        [&late.id],
-    )
-    .unwrap();
-    drop(db);
-    assert_problem(
-        host.send(
-            "POST",
-            &format!("/api/v1/cards/{}/preview", late.id),
-            &json!({"binding": late.binding}).to_string(),
-            &owner,
-        )
-        .await,
-        StatusCode::CONFLICT,
-        "card_expired",
-    )
-    .await;
-    assert_eq!(card_row(&host, &late.id), pending());
 }
 
 // Given a pending workflow modification and a paired browser
 // When preview and answer receive no credential, a non-owner bearer, no CSRF header or no Origin
-// Then both routes refuse with the same status and stable code and the card stays pending
+// Then both routes refuse with the same status and stable code and the proposal stays open
 #[tokio::test]
 async fn preview_refusals_match_the_answer_route() {
     let host = Host::new().await;
@@ -4648,10 +4446,10 @@ async fn preview_refusals_match_the_answer_route() {
         .await
         .unwrap();
     let card = propose_engine_workflow(&host, &definition("False")).await;
-    let preview_path = format!("/api/v1/cards/{}/preview", card.id);
-    let answer_path = format!("/api/v1/cards/{}/answer", card.id);
-    let preview_body = json!({"binding": card.binding}).to_string();
-    let answer_body = json!({"option": "refuse", "binding": card.binding}).to_string();
+    let preview_path = format!("/api/v1/proposals/{card}/preview");
+    let answer_path = format!("/api/v1/proposals/{card}/answer");
+    let preview_body = json!({}).to_string();
+    let answer_body = json!({"shown": "0".repeat(64), "choice": "refuse"}).to_string();
     let bearer = format!("Bearer {TOKEN}");
     let with_bearer = vec![
         ("authorization", bearer.as_str()),
@@ -4681,20 +4479,19 @@ async fn preview_refusals_match_the_answer_route() {
             code,
         )
         .await;
-        assert_eq!(card_row(&host, &card.id), pending(), "{code}");
+        assert_eq!(host.proposal_state(&card), "open", "{code}");
     }
 }
 
-// Given a pending modification whose base moved, then another whose proposed version was
-//   altered, then one whose selected event lost its payload, then one over oversized task state,
-//   and a modification with no retained event at all
+// Given a waiting modification whose base moved, then one whose selected event lost its
+//   payload, then one over oversized task state, and one with no retained event at all
 // When each is previewed
-// Then stale_base and change_invalid are 409, unavailable input is 422 input_unavailable naming
+// Then the moved base is 409 change_invalid, unavailable input is 422 input_unavailable naming
 //   its closed reason, oversized state is 422 state_too_large, and no history answers 200 with
 //   no events and no flags
 #[tokio::test]
-async fn preview_maps_stale_altered_unavailable_and_oversized_previews() {
-    let host = Host::new().await;
+async fn preview_maps_blocked_unavailable_and_oversized_previews() {
+    let host = Host::proposing().await;
     let cookie = host.pair().await;
     let owner = [
         ("cookie", cookie.as_str()),
@@ -4708,16 +4505,16 @@ async fn preview_maps_stale_altered_unavailable_and_oversized_previews() {
             json!([{"id": "out", "output": {"ok": value}}]),
         )
     };
-    let preview = |id: String, binding: String| {
+    let preview = |id: &str| {
         (
-            format!("/api/v1/cards/{id}/preview"),
-            json!({"binding": binding}).to_string(),
+            format!("/api/v1/proposals/{id}/preview"),
+            json!({}).to_string(),
         )
     };
 
     activate_engine_workflow(&host, &definition("quiet", "True")).await;
     let quiet = propose_engine_workflow(&host, &definition("quiet", "False")).await;
-    let (path, body) = preview(quiet.id.clone(), quiet.binding.clone());
+    let (path, body) = preview(&quiet);
     let response = host.send("POST", &path, &body, &owner).await;
     assert_eq!(response.status(), StatusCode::OK);
     let no_history = json_body(response).await;
@@ -4741,26 +4538,7 @@ async fn preview_maps_stale_altered_unavailable_and_oversized_previews() {
     )
     .unwrap();
     drop(db);
-    let (path, body) = preview(moved.id.clone(), moved.binding.clone());
-    assert_problem(
-        host.send("POST", &path, &body, &owner).await,
-        StatusCode::CONFLICT,
-        "stale_base",
-    )
-    .await;
-
-    // The stored proposed version no longer matches its card.
-    activate_engine_workflow(&host, &definition("altered", "True")).await;
-    let altered = propose_engine_workflow(&host, &definition("altered", "False")).await;
-    let db = rusqlite::Connection::open(host.dir.path().join("engine.db")).unwrap();
-    db.execute(
-        "UPDATE definition_version SET definition=replace(definition, 'False', 'True')
-         WHERE target_kind='workflow' AND target_id='altered' AND version=2",
-        [],
-    )
-    .unwrap();
-    drop(db);
-    let (path, body) = preview(altered.id.clone(), altered.binding.clone());
+    let (path, body) = preview(&moved);
     assert_problem(
         host.send("POST", &path, &body, &owner).await,
         StatusCode::CONFLICT,
@@ -4779,7 +4557,7 @@ async fn preview_maps_stale_altered_unavailable_and_oversized_previews() {
     db.execute("UPDATE event SET payload=NULL WHERE kind='owner.note'", [])
         .unwrap();
     drop(db);
-    let (path, body) = preview(lossy.id.clone(), lossy.binding.clone());
+    let (path, body) = preview(&lossy);
     let unavailable = assert_problem(
         host.send("POST", &path, &body, &owner).await,
         StatusCode::UNPROCESSABLE_ENTITY,
@@ -4815,7 +4593,7 @@ async fn preview_maps_stale_altered_unavailable_and_oversized_previews() {
     )
     .unwrap();
     drop(db);
-    let (path, body) = preview(bulky.id.clone(), bulky.binding.clone());
+    let (path, body) = preview(&bulky);
     assert_problem(
         host.send("POST", &path, &body, &owner).await,
         StatusCode::UNPROCESSABLE_ENTITY,
@@ -4854,8 +4632,8 @@ async fn preview_error_releases_the_permit_for_the_next_preview() {
     db.execute("UPDATE event SET payload=NULL WHERE kind='owner.note'", [])
         .unwrap();
     drop(db);
-    let path = format!("/api/v1/cards/{}/preview", card.id);
-    let body = json!({"binding": card.binding}).to_string();
+    let path = format!("/api/v1/proposals/{card}/preview");
+    let body = json!({}).to_string();
     for _ in 0..2 {
         assert_problem(
             host.send("POST", &path, &body, &owner).await,
@@ -4875,7 +4653,7 @@ async fn preview_error_releases_the_permit_for_the_next_preview() {
     assert_eq!(response.status(), StatusCode::OK);
     let preview = json_body(response).await;
     assert_eq!(preview["events"].as_array().unwrap().len(), 1);
-    assert_eq!(card_row(&host, &card.id), pending());
+    assert_eq!(host.proposal_state(&card), "open");
 }
 
 // Given a pending modification with enough retained events and effects that one preview keeps the
@@ -4919,8 +4697,8 @@ async fn a_second_concurrent_preview_is_refused() {
         ]),
     );
     let card = propose_engine_workflow(&host, &candidate).await;
-    let path = format!("/api/v1/cards/{}/preview", card.id);
-    let body = json!({"binding": card.binding, "limit": 50}).to_string();
+    let path = format!("/api/v1/proposals/{card}/preview");
+    let body = json!({"limit": 50}).to_string();
     let owner = [
         ("cookie", cookie.as_str()),
         ("x-assistant-request", "1"),
@@ -4956,22 +4734,23 @@ async fn a_second_concurrent_preview_is_refused() {
     for other in refused {
         assert_problem(other, StatusCode::CONFLICT, "preview_in_progress").await;
     }
-    assert_eq!(card_row(&host, &card.id), pending());
+    assert_eq!(host.proposal_state(&card), "open");
     // The first is finished, so the permit was released and a later preview succeeds.
     let third = host.send("POST", &path, &body, &owner).await;
     assert_eq!(third.status(), StatusCode::OK);
-    assert_eq!(card_row(&host, &card.id), pending());
+    assert_eq!(host.proposal_state(&card), "open");
 }
 
 // Given a pending workflow proposal
 // When the paired owner posts test cases, a bearer, an unpaired caller and a caller without the
-//   CSRF header try the same, and the owner sends malformed bodies, too many cases or an unknown card
+//   CSRF header try the same, and the owner sends malformed bodies, too many cases or an unknown
+//   proposal
 // Then only the owner gets 200 with one verdict per case (a wrong expectation fails with expected
-//   and got), the others are refused before any run, bad bodies are 400 or 422, an unknown card
-//   is 404, and the card read afterwards carries the report
+//   and got), the others are refused before any run, bad bodies are 400 or 422, an unknown
+//   proposal is 404, and the proposal read afterwards carries the report
 #[tokio::test]
 async fn test_cases_route_is_owner_only_and_reports_each_case() {
-    let host = Host::new().await;
+    let host = Host::proposing().await;
     let cookie = host.pair().await;
     let bearer = format!("Bearer {TOKEN}");
     let owner = [
@@ -4988,7 +4767,7 @@ async fn test_cases_route_is_owner_only_and_reports_each_case() {
         ),
     )
     .await;
-    let path = format!("/api/v1/cards/{}/test-cases", card.id);
+    let path = format!("/api/v1/proposals/{card}/test-cases");
     let case = |text: &str, ok: bool| {
         json!({
             "name": text,
@@ -5034,12 +4813,8 @@ async fn test_cases_route_is_owner_only_and_reports_each_case() {
         (&wrong["code"], &wrong["expected"], &wrong["got"]),
         (&json!("output"), &json!("true"), &json!("false"))
     );
-    let shown = json_body(
-        host.send("GET", &format!("/api/v1/cards/{}", card.id), "", &owner)
-            .await,
-    )
-    .await;
-    assert_eq!(shown["change"]["test_report"]["failed"], 1);
+    let shown = host.proposal(&owner, &card).await;
+    assert_eq!(shown["definition"]["test_report"]["failed"], 1);
 
     for malformed in ["[]", "{}", r#"{"cases":[],"extra":1}"#, "not json"] {
         assert_problem(
@@ -5059,7 +4834,7 @@ async fn test_cases_route_is_owner_only_and_reports_each_case() {
         .await;
     }
     assert_problem(
-        host.send("POST", "/api/v1/cards/nope/test-cases", &body, &owner)
+        host.send("POST", "/api/v1/proposals/nope/test-cases", &body, &owner)
             .await,
         StatusCode::NOT_FOUND,
         "not_found",
@@ -5080,7 +4855,7 @@ async fn test_cases_route_is_owner_only_and_reports_each_case() {
         .await;
     }
 
-    // The card keeps the cases of the last run: a re-run takes no cases and repeats them.
+    // The proposal keeps the cases of the last run: a re-run takes no cases and repeats them.
     let rerun = host.send("POST", &path, r#"{"rerun":true}"#, &owner).await;
     assert_eq!(rerun.status(), StatusCode::OK);
     let again = json_body(rerun).await;
@@ -5117,7 +4892,7 @@ async fn test_cases_share_the_engine_slot_and_need_kept_cases_to_rerun() {
         ),
     )
     .await;
-    let path = format!("/api/v1/cards/{}/test-cases", card.id);
+    let path = format!("/api/v1/proposals/{card}/test-cases");
     let cases = json!({"cases": [{
         "event": {"payload": {"reference": "R-1", "text": "x"}},
         "expect": {"outputs": {"ok": true}}

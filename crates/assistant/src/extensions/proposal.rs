@@ -8,7 +8,6 @@ use std::sync::Arc;
 use assistant_api::extension::{Evidence, Shown};
 use assistant_core::extension::{self as rules, Kind, Manifest, ToolPin, Tools as Pins};
 use assistant_core::time::zone::Zone;
-use assistant_engine::Proposal;
 use assistant_engine::cards::APPROVE;
 use assistant_engine::extensions::{APPROVE_TRIED, NewExtension};
 use serde::{Deserialize, Serialize};
@@ -307,10 +306,8 @@ impl Extensions {
     pub(super) async fn send(&self, new: NewExtension) -> Result<(String, i64), String> {
         let proposed = self.engine.propose_extension(new).await;
         match proposed.map_err(|error| error.to_string())? {
-            Proposal::Proposed { card, version, .. } => {
-                Ok((card.id, i64::try_from(version).unwrap_or_default()))
-            }
-            Proposal::Invalid(why) => Err(why
+            Ok((card, version)) => Ok((card.id, version)),
+            Err(why) => Err(why
                 .into_iter()
                 .map(|problem| problem.message)
                 .collect::<Vec<_>>()

@@ -119,13 +119,10 @@ pub struct ReplayEventReport {
 /// An inert preview of the pending modification over its retained inputs.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ReplayReport {
-    pub card_id: String,
-    pub binding: String,
+    pub proposal: String,
     pub workflow_id: String,
     pub base_version: i64,
-    pub base_hash: String,
     pub proposed_version: i64,
-    pub proposed_hash: String,
     /// When the read snapshot was taken, Unix milliseconds.
     pub snapshot_ms: i64,
     pub events: Vec<ReplayEventReport>,
@@ -144,13 +141,10 @@ pub enum ReplayOutcome {
     Preview(Box<ReplayReport>),
     /// The candidate is a valid pending modification, but no retained input matches it.
     NoHistory {
-        card_id: String,
-        binding: String,
+        proposal: String,
         workflow_id: String,
         base_version: i64,
-        base_hash: String,
         proposed_version: i64,
-        proposed_hash: String,
         snapshot_ms: i64,
     },
     /// A retained input cannot be replayed as it was admitted (missing or changed data).
@@ -158,28 +152,22 @@ pub enum ReplayOutcome {
         admission_id: i64,
         reason: ReplayInputUnavailable,
     },
-    MissingCard,
-    NotChangeCard,
-    NotWorkflowChange,
+    /// No open proposal of a version has this id.
+    Missing,
+    /// It does not modify an active workflow.
     NotModification,
-    NotPending {
-        state: String,
-    },
-    Expired,
-    Changed,
-    StaleBase,
-    Invalidated,
+    /// The proposal can no longer be accepted as it is.
+    Blocked(Vec<assistant_api::web::Diagnostic>),
     StateTooLarge,
 }
 
 impl Engine {
-    /// The recent retained inputs a simulation would replay for pending workflow modification
-    /// card `card_id` with `binding`, at most `limit` (1 to `MAX_REPLAY_INPUTS`) in ascending
+    /// The recent retained inputs a simulation would replay for the open workflow modification
+    /// `proposal`, at most `limit` (1 to `MAX_REPLAY_INPUTS`) in ascending
     /// admission order. Read-only; nothing is activated, expired or dispatched.
     pub(crate) fn replay_input_snapshot(
         &self,
-        card_id: &str,
-        binding: &str,
+        proposal: &str,
         limit: u32,
     ) -> Result<ReplaySnapshotOutcome, EngineError> {
         if !(1..=MAX_REPLAY_INPUTS).contains(&limit) {
@@ -199,37 +187,29 @@ impl Engine {
             transforms: None,
             decision_model: assistant_core::definitions::DEFAULT_DECISION_MODEL.to_owned(),
         };
-        Ok(self.store.replay_input_snapshot(
-            card_id.to_owned(),
-            binding.to_owned(),
-            limit,
-            host,
-            self.now_ms(),
-        )?)
+        Ok(self
+            .store
+            .replay_input_snapshot(proposal.to_owned(), limit, host, self.now_ms())?)
     }
 
-    /// Replay the pending workflow modification named by `card_id` and `binding` over its recent
+    /// Replay the workflow modification `proposal` offers over its recent
     /// retained inputs, privately and sequentially in admission order. The candidate, inputs and
     /// relevant current state are read in one snapshot, released before a private in-memory
     /// store executes them; no live state or external port is touched.
     pub async fn replay_pending_modification(
         &self,
-        card_id: &str,
-        binding: &str,
+        proposal: &str,
         limit: u32,
     ) -> Result<ReplayOutcome, EngineError> {
-        match self.replay_input_snapshot(card_id, binding, limit)? {
+        match self.replay_input_snapshot(proposal, limit)? {
             ReplaySnapshotOutcome::Ready(snapshot) => {
                 let snapshot = *snapshot;
                 if snapshot.inputs.is_empty() {
                     return Ok(ReplayOutcome::NoHistory {
-                        card_id: snapshot.card_id,
-                        binding: snapshot.binding,
+                        proposal: snapshot.proposal,
                         workflow_id: snapshot.workflow_id,
                         base_version: snapshot.base_version,
-                        base_hash: snapshot.base_hash,
                         proposed_version: snapshot.proposed_version,
-                        proposed_hash: snapshot.proposed_hash,
                         snapshot_ms: snapshot.snapshot_ms,
                     });
                 }
@@ -253,15 +233,11 @@ impl Engine {
                     }
                 },
             }),
-            ReplaySnapshotOutcome::MissingCard => Ok(ReplayOutcome::MissingCard),
-            ReplaySnapshotOutcome::NotChangeCard => Ok(ReplayOutcome::NotChangeCard),
-            ReplaySnapshotOutcome::NotWorkflowChange => Ok(ReplayOutcome::NotWorkflowChange),
-            ReplaySnapshotOutcome::NotModification => Ok(ReplayOutcome::NotModification),
-            ReplaySnapshotOutcome::NotPending { state } => Ok(ReplayOutcome::NotPending { state }),
-            ReplaySnapshotOutcome::Expired => Ok(ReplayOutcome::Expired),
-            ReplaySnapshotOutcome::Changed => Ok(ReplayOutcome::Changed),
-            ReplaySnapshotOutcome::StaleBase => Ok(ReplayOutcome::StaleBase),
-            ReplaySnapshotOutcome::Invalidated => Ok(ReplayOutcome::Invalidated),
+            ReplaySnapshotOutcome::Missing => Ok(ReplayOutcome::Missing),
+            ReplaySnapshotOutcome::NotWorkflow | ReplaySnapshotOutcome::NotModification => {
+                Ok(ReplayOutcome::NotModification)
+            }
+            ReplaySnapshotOutcome::Blocked(why) => Ok(ReplayOutcome::Blocked(why)),
             ReplaySnapshotOutcome::StateTooLarge => Ok(ReplayOutcome::StateTooLarge),
         }
     }

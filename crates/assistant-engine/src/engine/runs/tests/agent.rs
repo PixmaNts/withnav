@@ -263,12 +263,13 @@ async fn bounded_agent_returns_typed_result() {
         .propose_workflow(workflow.to_string().into_bytes())
         .await
         .unwrap();
-    let Proposal::Proposed { card, .. } = proposal else {
+    let Proposal::Proposed { proposal: card, .. } = proposal else {
         panic!("the typed workflow was refused: {proposal:?}");
     };
     engine
-        .answer_card(&card.id, &card.binding, "approve", Surface::Web)
+        .accept_definition(&card, Vec::new())
         .await
+        .unwrap()
         .unwrap();
     let run = started(
         engine
@@ -469,14 +470,14 @@ async fn bounded_agent_finishes_when_dispatch_is_cancelled_or_revoked() {
 async fn an_agent_answer_picks_the_branch_and_the_output() {
     let (_dir, _clock, engine) = fresh();
     let agents = with_agents(&engine);
-    let Proposal::Proposed { card, .. } = engine
+    let Proposal::Proposed { proposal: card, .. } = engine
         .propose_workflow(serde_json::to_vec(&classify_workflow("tri")).unwrap())
         .await
         .unwrap()
     else {
         panic!("the agent workflow is refused");
     };
-    let change = card.change.as_ref().unwrap();
+    let change = engine.proposed_definition(&card).unwrap().unwrap().change;
     assert_eq!(change.rights_delta, json!({"added": [], "removed": []}));
     assert!(
         change
@@ -486,8 +487,9 @@ async fn an_agent_answer_picks_the_branch_and_the_output() {
         change.sentence
     );
     engine
-        .answer_card(&card.id, &card.binding, "approve", Surface::Web)
+        .accept_definition(&card, Vec::new())
         .await
+        .unwrap()
         .unwrap();
     for (reference, note, urgent, label, branch) in [
         ("A-1", "Une fuite d'eau", true, "urgent", "flag"),

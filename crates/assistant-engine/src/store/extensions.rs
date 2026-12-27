@@ -14,9 +14,10 @@ use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
+use super::cards::Answered;
 use super::cards::{claim_application, create, record};
-use super::definitions::{Answered, ProposalIds, Proposed, intact};
-use super::views::card_record;
+use super::definitions::intact;
+use super::views::{CardRecord, card_record};
 use super::{Store, StoreError};
 use crate::cards::{Answering, CreateOutcome, NewCard, Subject, deadline_ms};
 use crate::extensions::{ActiveExtension, KIND, KnownExtension, NewExtension, ProposedExtension};
@@ -116,12 +117,21 @@ fn stored(
     Ok(row.and_then(|(text, hash)| Some((intact(&text, &hash)?, hash))))
 }
 
+/// The ids a new card takes if anything is recorded.
+pub(crate) struct ProposalIds {
+    pub(crate) change_id: String,
+    pub(crate) card_id: String,
+}
+
+/// The card made of a proposed version with its number, or why none was.
+pub(crate) type Carded = Result<(Box<CardRecord>, i64), Vec<Diagnostic>>;
+
 fn propose(
     tx: &Transaction<'_>,
     proposed: &NewExtension,
     ids: &ProposalIds,
     clock: &dyn Clock,
-) -> rusqlite::Result<Proposed> {
+) -> rusqlite::Result<Carded> {
     let (created_ms, _) = deadline_ms(clock.now()).map_err(abort)?;
     let id = proposed.id.as_str();
     let base = active_version(tx, id)?;
@@ -129,7 +139,7 @@ fn propose(
         .prepared_on
         .is_some_and(|version| base != Some(version))
     {
-        return Ok(Proposed::Invalid(vec![Diagnostic {
+        return Ok(Err(vec![Diagnostic {
             code: "stale_base".into(),
             path: "/id".into(),
             step_id: None,
@@ -207,14 +217,13 @@ fn propose(
         created_ms,
         created_ms + DEADLINE_MS,
     )? {
-        CreateOutcome::Created { .. } => Ok(Proposed::Card {
-            record: Box::new(
+        CreateOutcome::Created { .. } => Ok(Ok((
+            Box::new(
                 card_record(tx, &ids.card_id)?
                     .ok_or_else(|| abort("a created card could not be read back"))?,
             ),
             version,
-            reused: false,
-        }),
+        ))),
         _ => Err(abort("the extension's card could not be created")),
     }
 }
@@ -351,7 +360,7 @@ impl Store {
         proposed: NewExtension,
         ids: ProposalIds,
         clock: Arc<dyn Clock>,
-    ) -> Result<Proposed, StoreError> {
+    ) -> Result<Carded, StoreError> {
         self.write(move |tx| propose(tx, &proposed, &ids, clock.as_ref()))
             .await
     }

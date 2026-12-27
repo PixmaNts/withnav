@@ -7138,9 +7138,9 @@ fn propose_workflow(id: &str) -> String {
     )
 }
 
-/// Workflow versions, cards and their states, and workflows in engine.db, read apart from the
-/// engine: `(versions, [(card state, applied)], workflows)`.
-fn proposal_rows(host: &Host) -> (i64, Vec<(String, bool)>, i64) {
+/// Versions of the workflow `factures`, the states of the proposals, and the workflow itself in
+/// engine.db, read apart from the engine: `(versions, states, workflows)`.
+fn proposal_rows(host: &Host) -> (i64, Vec<String>, i64) {
     let db = rusqlite::Connection::open_with_flags(
         host.dirs.data_dir.join("engine.db"),
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
@@ -7153,10 +7153,10 @@ fn proposal_rows(host: &Host) -> (i64, Vec<(String, bool)>, i64) {
             |r| r.get(0),
         )
         .unwrap();
-    let cards = db
-        .prepare("SELECT state, applied_at IS NOT NULL FROM card ORDER BY rowid")
+    let states = db
+        .prepare("SELECT state FROM proposal ORDER BY rowid")
         .unwrap()
-        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+        .query_map([], |r| r.get(0))
         .unwrap()
         .collect::<Result<_, _>>()
         .unwrap();
@@ -7167,19 +7167,19 @@ fn proposal_rows(host: &Host) -> (i64, Vec<(String, bool)>, i64) {
             |r| r.get(0),
         )
         .unwrap();
-    (versions, cards, workflows)
+    (versions, states, workflows)
 }
 
-fn waiting_card() -> Vec<(String, bool)> {
-    vec![("pending".into(), false)]
+fn one_open() -> Vec<String> {
+    vec!["open".into()]
 }
 
 // Given a permission flow that finds the proposal requested and harmless
 // When the Coordinator's model calls workflow_propose
 // Then the call runs without a permission card and leaves exactly one version and one pending
-//   card: nothing is active until the owner answers that card
+//   proposal, shown under the call: nothing is active until the owner accepts it
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_workflow_proposal_the_flow_allows_is_one_pending_card() {
+async fn a_workflow_proposal_the_flow_allows_is_one_waiting_proposal() {
     let host = engine_host(support::Judge {
         requested: 1.0,
         read_only: 1.0,
@@ -7194,8 +7194,12 @@ async fn a_workflow_proposal_the_flow_allows_is_one_pending_card() {
     assert_eq!(result["status"], "ok", "{result}");
     let output: Value = serde_json::from_str(result["output"].as_str().unwrap()).unwrap();
     assert_eq!(output["result"]["version"], 1, "{output}");
-    assert_eq!(output["result"]["state"], "pending", "{output}");
-    assert_eq!(proposal_rows(&host), (1, waiting_card(), 0));
+    assert_eq!(output["result"]["state"], "open", "{output}");
+    assert_eq!(
+        result["metadata"]["proposal"], output["result"]["proposal"],
+        "{result}"
+    );
+    assert_eq!(proposal_rows(&host), (1, one_open(), 0));
     host.personas.close().await;
 }
 
@@ -7225,10 +7229,10 @@ fn propose_source(id: &str, url: &str) -> String {
 
 // Given a permission flow that finds the proposal requested and harmless
 // When the Coordinator's model calls source_propose
-// Then the call runs without a permission card and leaves one pending card whose rights hold the
-//   canonical network origin, with no source installed until the owner approves it
+// Then the call runs without a permission card and leaves one proposal whose rights hold the
+//   canonical network origin, with no source installed until the owner accepts it
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_source_proposal_the_flow_allows_is_one_pending_card_with_its_net_right() {
+async fn a_source_proposal_the_flow_allows_waits_with_its_net_right() {
     let host = engine_host(support::Judge {
         requested: 1.0,
         read_only: 1.0,
@@ -7247,24 +7251,21 @@ async fn a_source_proposal_the_flow_allows_is_one_pending_card_with_its_net_righ
     assert_eq!(result["status"], "ok", "{result}");
     let output: Value = serde_json::from_str(result["output"].as_str().unwrap()).unwrap();
     assert_eq!(output["result"]["version"], 1, "{output}");
-    assert_eq!(output["result"]["state"], "pending", "{output}");
-    let card_id = output["result"]["card_id"].as_str().unwrap().to_owned();
-    let card = json_body(
-        host.owner("GET", &format!("/api/v1/cards/{card_id}"), json!({}))
-            .await,
-    )
-    .await;
-    assert_eq!(card["state"], "pending", "{card}");
-    assert_eq!(card["change"]["target_kind"], "source", "{card}");
-    assert_eq!(card["change"]["target_id"], "source.prices", "{card}");
+    assert_eq!(output["result"]["state"], "open", "{output}");
+    let id = output["result"]["proposal"].as_str().unwrap();
+    let shown = host.proposal(id).await;
+    assert_eq!(shown["state"], "open", "{shown}");
+    let change = &shown["definition"];
+    assert_eq!(change["target_kind"], "source", "{shown}");
+    assert_eq!(change["target_id"], "source.prices", "{shown}");
     assert_eq!(
-        card["change"]["rights_delta"],
+        change["rights_delta"],
         json!({"added": ["net:https://example.org"], "removed": []}),
-        "{card}"
+        "{shown}"
     );
     assert_eq!(
-        card["change"]["schedule"], "chaque jour à 08:00 (Europe/Paris)",
-        "{card}"
+        change["schedule"], "chaque jour à 08:00 (Europe/Paris)",
+        "{shown}"
     );
     let sources = json_body(host.owner("GET", "/api/v1/sources", json!({})).await).await;
     assert_eq!(sources["sources"], json!([]), "{sources}");
@@ -7273,8 +7274,8 @@ async fn a_source_proposal_the_flow_allows_is_one_pending_card_with_its_net_righ
 
 // Given the sample engine and a permission flow that finds the proposal requested and harmless
 // When the owner asks « une tâche pour chaque facture », the Coordinator's model proposes the
-//   invoice workflow, the owner activates its card in Aujourd'hui and sends two sample invoices
-// Then the proposal validates into one pending card, the activation lists the workflow, and each
+//   invoice workflow, the owner accepts it and sends two sample invoices
+// Then the definition validates into one proposal, accepting it lists the workflow, and each
 //   invoice gives one owner task labelled synthetic
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_coordinators_invoice_workflow_activates_and_turns_invoices_into_tasks() {
@@ -7300,27 +7301,17 @@ async fn the_coordinators_invoice_workflow_activates_and_turns_invoices_into_tas
     let result = single_result(&host.turn("coordinator", &id, &call).await);
     assert_eq!(result["status"], "ok", "{result}");
     let output: Value = serde_json::from_str(result["output"].as_str().unwrap()).unwrap();
-    let card_id = output["result"]["card_id"].as_str().unwrap().to_owned();
-    let card = json_body(
-        host.owner("GET", &format!("/api/v1/cards/{card_id}"), json!({}))
-            .await,
-    )
-    .await;
+    let shown = host
+        .proposal(output["result"]["proposal"].as_str().unwrap())
+        .await;
     assert!(
-        card["change"]["sentence"]
+        shown["definition"]["sentence"]
             .as_str()
             .unwrap()
             .contains("vous crée la tâche"),
-        "{card}"
+        "{shown}"
     );
-    let answered = host
-        .owner(
-            "POST",
-            &format!("/api/v1/cards/{card_id}/answer"),
-            json!({"option": "approve", "binding": card["binding"]}),
-        )
-        .await;
-    assert_eq!(answered.status(), StatusCode::OK);
+    assert_eq!(host.accept(&shown).await.status(), StatusCode::NO_CONTENT);
     for reference in ["F-1", "F-2"] {
         let invoice = sample::SampleInvoice {
             reference: reference.into(),
@@ -7341,8 +7332,8 @@ async fn the_coordinators_invoice_workflow_activates_and_turns_invoices_into_tas
 
 // Given a permission flow that finds no call requested or read-only
 // When the Coordinator's model calls workflow_propose
-// Then the owner is asked nothing but the proposal: one version and one pending card, never an
-//   active workflow, and no rule
+// Then the owner is asked nothing but the proposal: one version waiting, never an active
+//   workflow, and no rule
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_workflow_proposal_asks_nothing_and_waits_for_the_owner() {
     let host = engine_host(support::Judge {
@@ -7358,7 +7349,7 @@ async fn a_workflow_proposal_asks_nothing_and_waits_for_the_owner() {
         payloads(&frames, "permission.requested").is_empty(),
         "{frames:?}"
     );
-    assert_eq!(proposal_rows(&host), (1, waiting_card(), 0));
+    assert_eq!(proposal_rows(&host), (1, one_open(), 0));
     assert!(rules(&host).is_empty(), "{:?}", rules(&host));
     host.personas.close().await;
 }
@@ -7366,7 +7357,7 @@ async fn a_workflow_proposal_asks_nothing_and_waits_for_the_owner() {
 // Given a permission flow that would allow any requested call
 // When the Shopper's model, a Coordinator editor session and a Coordinator session in another
 //   folder each call workflow_propose
-// Then every call is refused before it runs, with no card, and engine.db holds no proposal
+// Then every call is refused before it runs, and engine.db holds no proposal
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn workflow_propose_reaches_only_the_owners_conversations() {
     let host = engine_host(support::Judge {
@@ -8036,7 +8027,7 @@ async fn an_approved_workflow_calls_its_personas_mcp_tool() {
     let mcp = support::mcp_server().await;
     let host = unattended_host(&mcp, Arc::new(Revocable::default())).await;
     let allow = host.shopper_rule(support::SEARCH_WIRE, Effect::Allow);
-    let Proposal::Proposed { card, .. } = host
+    let Proposal::Proposed { proposal, .. } = host
         .engine
         .propose_workflow(serde_json::to_vec(&search_workflow()).unwrap())
         .await
@@ -8044,19 +8035,13 @@ async fn an_approved_workflow_calls_its_personas_mcp_tool() {
     else {
         panic!("the search workflow is refused");
     };
+    let offered = host.engine.proposed_definition(&proposal).unwrap().unwrap();
     assert_eq!(
-        card.change.as_ref().unwrap().rights_delta,
+        offered.change.rights_delta,
         json!({"added": [format!("mcp:searxng/{}", support::SEARCH)], "removed": []})
     );
-    host.engine
-        .answer_card(
-            &card.id,
-            &card.binding,
-            "approve",
-            assistant_engine::cards::Surface::Web,
-        )
-        .await
-        .unwrap();
+    let accepted = host.engine.accept_definition(&proposal, Vec::new()).await;
+    accepted.unwrap().unwrap();
     // Withdrawing the server would break this workflow: the refusal names it beside its persona.
     let servers = json_body(host.read("/api/v1/admin/mcp").await).await;
     let refused = host
@@ -8199,7 +8184,7 @@ async fn a_tool_step_right_after_a_restart_waits_for_its_server() {
     let mcp = support::mcp_server().await;
     let host = unattended_host(&mcp, Arc::new(Revocable::default())).await;
     host.shopper_rule(support::SEARCH_WIRE, Effect::Allow);
-    let Proposal::Proposed { card, .. } = host
+    let Proposal::Proposed { proposal, .. } = host
         .engine
         .propose_workflow(serde_json::to_vec(&search_workflow()).unwrap())
         .await
@@ -8207,15 +8192,8 @@ async fn a_tool_step_right_after_a_restart_waits_for_its_server() {
     else {
         panic!("the search workflow is refused");
     };
-    host.engine
-        .answer_card(
-            &card.id,
-            &card.binding,
-            "approve",
-            assistant_engine::cards::Surface::Web,
-        )
-        .await
-        .unwrap();
+    let accepted = host.engine.accept_definition(&proposal, Vec::new()).await;
+    accepted.unwrap().unwrap();
     let host = host
         .restart(&[Persona::Coordinator, Persona::Shopper])
         .await;
@@ -8250,27 +8228,20 @@ fn native_workflow(id: &str, name: &str, argument: &str) -> Value {
 }
 
 impl Host {
-    /// Proposes `workflow`: the codes refusing it, or none once its card is approved.
+    /// Proposes `workflow`: the codes refusing it, or none once it is accepted.
     async fn activate(&self, workflow: &Value) -> Vec<String> {
         use assistant_engine::Proposal;
-        let card = match self
+        let proposal = match self
             .engine
             .propose_workflow(serde_json::to_vec(workflow).unwrap())
             .await
             .unwrap()
         {
-            Proposal::Proposed { card, .. } => card,
+            Proposal::Proposed { proposal, .. } => proposal,
             Proposal::Invalid(errors) => return errors.into_iter().map(|e| e.code).collect(),
         };
-        self.engine
-            .answer_card(
-                &card.id,
-                &card.binding,
-                "approve",
-                assistant_engine::cards::Surface::Web,
-            )
-            .await
-            .unwrap();
+        let accepted = self.engine.accept_definition(&proposal, Vec::new()).await;
+        accepted.unwrap().unwrap();
         vec![]
     }
 
@@ -9114,24 +9085,19 @@ async fn workflow_host(provider: MockServer) -> (Host, tokio::task::JoinHandle<(
 }
 
 impl Host {
-    /// Proposes `definition` and approves its card as the owner does.
+    /// Proposes `definition` and accepts it as the owner does.
     async fn approve_workflow(&self, definition: &Value) {
         let proposed = self
             .engine
             .propose_workflow(serde_json::to_vec(definition).unwrap())
             .await
             .unwrap();
-        let assistant_engine::Proposal::Proposed { card, .. } = proposed else {
+        let assistant_engine::Proposal::Proposed { proposal, .. } = proposed else {
             panic!("the workflow is refused: {proposed:?}");
         };
-        let answered = self
-            .owner(
-                "POST",
-                &format!("/api/v1/cards/{}/answer", card.id),
-                json!({"option": "approve", "binding": card.binding}),
-            )
-            .await;
-        assert_eq!(answered.status(), StatusCode::OK);
+        let shown = self.proposal(&proposal).await;
+        let answered = self.accept(&shown).await;
+        assert_eq!(answered.status(), StatusCode::NO_CONTENT);
     }
 
     /// Lets `persona` use `wires` without a permission card.
@@ -9891,33 +9857,30 @@ impl Host {
 }
 
 impl Host {
-    /// Proposes `definition` and returns its pending card as the owner's browser reads it.
-    async fn proposed_card(&self, definition: &Value) -> Value {
+    /// Proposes `definition` and returns its proposal as the owner's browser reads it.
+    async fn proposed(&self, definition: &Value) -> Value {
         let proposed = self
             .engine
             .propose_workflow(serde_json::to_vec(definition).unwrap())
             .await
             .unwrap();
-        let assistant_engine::Proposal::Proposed { card, .. } = proposed else {
+        let assistant_engine::Proposal::Proposed { proposal, .. } = proposed else {
             panic!("the workflow is refused: {proposed:?}");
         };
-        self.card(&card.id).await
+        self.proposal(&proposal).await
     }
 
-    async fn card(&self, id: &str) -> Value {
-        let response = self.read(&format!("/api/v1/cards/{id}")).await;
+    async fn proposal(&self, id: &str) -> Value {
+        let response = self.read(&format!("/api/v1/proposals/{id}")).await;
         assert_eq!(response.status(), StatusCode::OK);
         json_body(response).await
     }
 
-    /// Approves `card`, naming `restores` as the withdrawn rights the owner was shown.
-    async fn approve_card(&self, card: &Value, restores: &Value) -> Response {
-        let id = card["id"].as_str().unwrap();
-        let mut body = json!({"option": "approve", "binding": card["binding"]});
-        if !restores.is_null() {
-            body["restores"] = restores.clone();
-        }
-        self.owner("POST", &format!("/api/v1/cards/{id}/answer"), body)
+    /// The owner accepts the version `shown` names.
+    async fn accept(&self, shown: &Value) -> Response {
+        let id = shown["id"].as_str().unwrap();
+        let body = json!({"shown": shown["shown"], "choice": "accept"});
+        self.owner("POST", &format!("/api/v1/proposals/{id}/answer"), body)
             .await
     }
 
@@ -10108,30 +10071,19 @@ async fn a_withdrawn_tool_right_stops_the_next_call_and_stays_withdrawn() {
     assert_eq!(detail.item.failure_cause.as_deref(), Some("revoked"));
     assert_eq!(support::calls(&mcp).await.len(), 1, "no request after it");
 
-    // A new version that needs the right says so, and cannot be approved without naming it.
+    // A new version that needs the right says so, and accepting what says it gives it back.
     let mut second = search_workflow();
     second["limits"]["allowance_s"] = json!(90);
-    let card = host.proposed_card(&second).await;
-    let withdrawn = card["change"]["withdrawn_rights"].clone();
-    assert_eq!(withdrawn.as_array().map(Vec::len), Some(1), "{card}");
+    let shown = host.proposed(&second).await;
+    let withdrawn = &shown["definition"]["withdrawn_rights"];
+    assert_eq!(withdrawn.as_array().map(Vec::len), Some(1), "{shown}");
     assert_eq!(withdrawn[0]["kind"], "tool");
     assert_eq!(withdrawn[0]["target"], target.as_str());
     assert_eq!(withdrawn[0]["withdrawn_at"], journal[0]["at"]);
-    for unseen in [
-        Value::Null,
-        json!([{"kind": "tool", "target": target, "withdrawn_at": 1}]),
-    ] {
-        let refused = host.approve_card(&card, &unseen).await;
-        assert_eq!(refused.status(), StatusCode::CONFLICT, "{unseen}");
-        let body = json_body(refused).await;
-        assert_eq!(body["code"], "card_changed", "{body}");
-        assert_eq!(body["card"]["change"]["withdrawn_rights"], withdrawn);
-    }
     assert_eq!(run("N-3").await.state.as_deref(), Some("failed"));
     assert_eq!(support::calls(&mcp).await.len(), 1);
 
-    let approved = host.approve_card(&card, &withdrawn).await;
-    assert_eq!(approved.status(), StatusCode::OK);
+    assert_eq!(host.accept(&shown).await.status(), StatusCode::NO_CONTENT);
     assert_eq!(run("N-4").await.state.as_deref(), Some("succeeded"));
     assert_eq!(support::calls(&mcp).await.len(), 2);
     let journal = host.withdrawals();
@@ -10148,7 +10100,7 @@ async fn a_withdrawn_tool_right_stops_the_next_call_and_stays_withdrawn() {
     // Withdrawn again, a rollback asks for it again, by name.
     let again = host.withdraw_right("recherche", "tool", &target).await;
     assert_eq!(again.status(), StatusCode::NO_CONTENT);
-    let Proposal::Proposed { card, .. } = host
+    let Proposal::Proposed { proposal, .. } = host
         .engine
         .propose_workflow_rollback("recherche", 1)
         .await
@@ -10156,11 +10108,11 @@ async fn a_withdrawn_tool_right_stops_the_next_call_and_stays_withdrawn() {
     else {
         panic!("the rollback is refused");
     };
-    let card = host.card(&card.id).await;
+    let shown = host.proposal(&proposal).await;
     assert_eq!(
-        card["change"]["withdrawn_rights"][0]["target"],
+        shown["definition"]["withdrawn_rights"][0]["target"],
         target.as_str(),
-        "{card}"
+        "{shown}"
     );
     assert_eq!(run("N-5").await.state.as_deref(), Some("failed"));
     host.personas.close().await;
@@ -10169,11 +10121,10 @@ async fn a_withdrawn_tool_right_stops_the_next_call_and_stays_withdrawn() {
 // Given an approved workflow whose step reads with Budget's native `read`
 // When the owner withdraws that right under the name the screen gives it, runs the workflow, then
 //   approves a version that does not need it and is asked for one that does
-// Then the right was listed with its step; the next call is refused and the run says why; the card
-//   names the right, is refused when approved without it, and once approved gives it back to that
-//   version alone
+// Then the right was listed with its step; the next call is refused and the run says why; the
+//   proposal names the right, and accepting it gives it back to that version alone
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_withdrawn_native_right_comes_back_only_by_a_card_that_names_it() {
+async fn a_withdrawn_native_right_comes_back_only_by_a_proposal_that_names_it() {
     let model = support::scripted_model().await;
     let base = model.uri();
     let personas = [Persona::Coordinator, Persona::Budget];
@@ -10184,13 +10135,13 @@ async fn a_withdrawn_native_right_comes_back_only_by_a_card_that_names_it() {
     )
     .unwrap();
     let workflow = native_workflow("lire", "read", "path");
-    let card = host.proposed_card(&workflow).await;
+    let shown = host.proposed(&workflow).await;
     assert!(
-        card["change"]["sentence"]
+        shown["definition"]["sentence"]
             .as_str()
             .unwrap()
             .contains("lit avec l’outil read"),
-        "{card}"
+        "{shown}"
     );
     assert_eq!(host.activate(&workflow).await, Vec::<String>::new());
     assert_eq!(host.note("lire", "notes.md").await, Ok("loyer".into()));
@@ -10225,15 +10176,12 @@ async fn a_withdrawn_native_right_comes_back_only_by_a_card_that_names_it() {
     let right = right_where(&listed["workflows"], "workflow", "lire")[0].clone();
     assert!(right["withdrawn_at"].is_i64(), "still in sight: {right}");
 
-    let card = host.proposed_card(&workflow).await;
-    let named = card["change"]["withdrawn_rights"].clone();
-    assert_eq!(named.as_array().map(Vec::len), Some(1), "{card}");
+    let shown = host.proposed(&workflow).await;
+    let named = &shown["definition"]["withdrawn_rights"];
+    assert_eq!(named.as_array().map(Vec::len), Some(1), "{shown}");
     assert_eq!(named[0]["target"], "native:read");
-    let refused = host.approve_card(&card, &Value::Null).await;
-    assert_eq!(refused.status(), StatusCode::CONFLICT);
     assert_eq!(host.revocations("read"), [(1, true)]);
-    let approved = host.approve_card(&card, &named).await;
-    assert_eq!(approved.status(), StatusCode::OK);
+    assert_eq!(host.accept(&shown).await.status(), StatusCode::NO_CONTENT);
     assert_eq!(host.revocations("read"), [(1, true), (3, false)]);
     assert_eq!(host.note("lire", ".//notes.md").await, Ok("loyer".into()));
     host.personas.close().await;
@@ -10278,43 +10226,46 @@ async fn a_withdrawn_execute_right_refuses_the_next_call_and_survives_a_restart(
     host.personas.close().await;
 }
 
-// Given a card for a new version of a callable workflow, read before any withdrawal
-// When the owner withdraws Budget's execute right and then approves the card as they read it
-// Then the approval is refused as stale and grants nothing; the card read again names the right
-//   and its date, and approving what it names gives it back; a later version keeps it without
-//   naming it
+// Given a proposed new version of a callable workflow, read before any withdrawal
+// When the owner withdraws Budget's execute right and then accepts the version as he read it
+// Then it is refused as changed and grants nothing; read again it names the right and its date,
+//   and accepting what it names gives it back; a later version keeps it without naming it
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_right_withdrawn_after_a_card_was_read_is_only_restored_by_a_fresh_approval() {
+async fn a_right_withdrawn_after_a_proposal_was_read_is_only_restored_by_a_fresh_acceptance() {
     let (host, worker) = workflow_host(support::scripted_model().await).await;
     let mut definition = callable_workflow("classeur", &["budget"], &[]);
     host.approve_workflow(&definition).await;
     definition["limits"]["allowance_s"] = json!(90);
-    let read = host.proposed_card(&definition).await;
-    assert!(read["change"].get("withdrawn_rights").is_none(), "{read}");
+    let read = host.proposed(&definition).await;
+    assert!(
+        read["definition"].get("withdrawn_rights").is_none(),
+        "{read}"
+    );
     let withdrawn = host.withdraw_right("classeur", "execute", "budget").await;
     assert_eq!(withdrawn.status(), StatusCode::NO_CONTENT);
 
-    let stale = host.approve_card(&read, &Value::Null).await;
+    let stale = host.accept(&read).await;
     assert_eq!(stale.status(), StatusCode::CONFLICT);
-    assert_eq!(json_body(stale).await["code"], "card_changed");
+    assert_eq!(json_body(stale).await["code"], "proposal_changed");
     assert!(host.engine.callable_workflows("budget").unwrap().is_empty());
 
-    let card = host.card(read["id"].as_str().unwrap()).await;
-    assert_eq!(card["state"], "pending");
-    let restores = card["change"]["withdrawn_rights"].clone();
-    assert_eq!(restores[0]["kind"], "execute", "{card}");
+    let shown = host.proposal(read["id"].as_str().unwrap()).await;
+    assert_eq!(shown["state"], "open");
+    let restores = &shown["definition"]["withdrawn_rights"];
+    assert_eq!(restores[0]["kind"], "execute", "{shown}");
     assert_eq!(restores[0]["target"], "budget");
     assert!(restores[0]["withdrawn_at"].is_i64());
-    let approved = host.approve_card(&card, &restores).await;
-    assert_eq!(approved.status(), StatusCode::OK);
+    assert_eq!(host.accept(&shown).await.status(), StatusCode::NO_CONTENT);
     assert_eq!(host.engine.callable_workflows("budget").unwrap().len(), 1);
     assert_eq!(host.withdrawals()[1]["action"], "restored");
 
     definition["limits"]["allowance_s"] = json!(120);
-    let next = host.proposed_card(&definition).await;
-    assert!(next["change"].get("withdrawn_rights").is_none(), "{next}");
-    let approved = host.approve_card(&next, &Value::Null).await;
-    assert_eq!(approved.status(), StatusCode::OK);
+    let next = host.proposed(&definition).await;
+    assert!(
+        next["definition"].get("withdrawn_rights").is_none(),
+        "{next}"
+    );
+    assert_eq!(host.accept(&next).await.status(), StatusCode::NO_CONTENT);
     assert_eq!(host.engine.callable_workflows("budget").unwrap().len(), 1);
     worker.abort();
     host.personas.close().await;

@@ -2,6 +2,7 @@
 //! he reads is fixed when it is prepared, his answer names the version he was shown, and the thing
 //! exists only once he accepts.
 
+pub(crate) mod definition;
 pub(crate) mod mcp_server;
 pub(crate) mod outside_agent;
 pub(crate) mod persona;
@@ -10,7 +11,7 @@ pub(crate) mod setting;
 
 use std::sync::Arc;
 
-use assistant_api::web::ProposalItem;
+use assistant_api::web::{DefinitionChange, ProposalItem};
 use assistant_engine::EngineError;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -70,6 +71,9 @@ pub(crate) struct Sheet {
     link: Option<String>,
     /// What he may correct before he accepts; his correction comes back with his answer.
     edit: Option<Value>,
+    /// The workflow or source version accepting activates.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    definition: Option<DefinitionChange>,
 }
 
 impl Sheet {
@@ -90,6 +94,9 @@ pub(crate) enum Change {
     Setting(setting::Change),
     OutsideAgent(outside_agent::Change),
     McpServer(mcp_server::Change),
+    /// The id of the engine's own proposal of a workflow or a source.
+    #[serde(skip)]
+    Definition(String),
 }
 
 impl Change {
@@ -100,6 +107,8 @@ impl Change {
             Self::Setting(_) => "setting",
             Self::OutsideAgent(_) => "outside_agent",
             Self::McpServer(_) => "mcp_server",
+            // The engine writes these proposals itself, under their own kinds.
+            Self::Definition(_) => "workflow",
         }
     }
 
@@ -116,6 +125,7 @@ impl Change {
                 change.complete(host, sheet);
                 None
             }
+            Self::Definition(id) => definition::show(host, id, sheet),
         }
     }
 
@@ -126,7 +136,8 @@ impl Change {
             Self::Persona(_)
             | Self::ScheduledTask(_)
             | Self::Setting(_)
-            | Self::OutsideAgent(_) => {}
+            | Self::OutsideAgent(_)
+            | Self::Definition(_) => {}
         }
     }
 
@@ -147,6 +158,7 @@ impl Change {
         host: &Arc<HostCore>,
         admin: &Administration,
         id: &str,
+        sheet: &Sheet,
         choice: &str,
         edited: Option<Value>,
     ) -> Result<(), String> {
@@ -156,6 +168,7 @@ impl Change {
             Self::Setting(change) => change.apply(host, admin).await,
             Self::OutsideAgent(change) => change.apply(admin, choice == "replace", edited).await,
             Self::McpServer(change) => change.apply(host, admin, edited).await,
+            Self::Definition(id) => definition::apply(host, &id, sheet).await,
         }
     }
 }
@@ -256,7 +269,10 @@ pub(crate) async fn read(
     let Some(item) = host.engine.proposal(id)? else {
         return Ok(None);
     };
-    let Content { mut sheet, change } = serde_json::from_str(&item.content).map_err(unreadable)?;
+    let Content { mut sheet, change } = match item.kind.as_str() {
+        "workflow" | "source" => definition::content(&item.id),
+        _ => serde_json::from_str(&item.content).map_err(unreadable)?,
+    };
     let blocked = if item.state == "open" {
         change.show(host, &mut sheet).await
     } else {
@@ -268,7 +284,16 @@ pub(crate) async fn read(
         blocked,
         shown: String::new(),
     };
+    // A try run since he read it is no change of what he accepts.
+    let report = view
+        .sheet
+        .definition
+        .as_mut()
+        .and_then(|definition| definition.test_report.take());
     view.shown = digest(&serde_json::to_vec(&view).map_err(unreadable)?);
+    if let Some(definition) = &mut view.sheet.definition {
+        definition.test_report = report;
+    }
     Ok(Some((view, change)))
 }
 
@@ -315,7 +340,7 @@ pub(crate) async fn answer(
         if let (Some(why), None) = (view.blocked, &reply.edited) {
             return Ok(Answered::Invalid(why));
         }
-        let applied = change.apply(host, admin, id, &reply.choice, reply.edited);
+        let applied = change.apply(host, admin, id, &view.sheet, &reply.choice, reply.edited);
         if let Err(why) = applied.await {
             return Ok(Answered::Invalid(why));
         }

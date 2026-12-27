@@ -48,10 +48,14 @@ async fn approve(engine: &Engine, document: &Value) {
     } else {
         engine.propose_workflow(bytes).await.unwrap()
     };
-    let Proposal::Proposed { card, .. } = proposal else {
+    let Proposal::Proposed { proposal: card, .. } = proposal else {
         panic!("refused: {proposal:?}");
     };
-    answer(engine, &card.id, &card.binding, "approve").await;
+    engine
+        .accept_definition(&card, Vec::new())
+        .await
+        .unwrap()
+        .unwrap();
 }
 
 /// A home with the approved source `source.prices`.

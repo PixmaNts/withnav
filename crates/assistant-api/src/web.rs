@@ -562,7 +562,7 @@ pub struct CardItem {
     /// For a change card, the change rendered from the stored version an approval activates;
     /// absent for a step card, and for a change whose stored bytes no longer match its digest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub change: Option<CardChange>,
+    pub change: Option<DefinitionChange>,
     /// For a step card, its request's `context` laid out for reading: the context itself when it
     /// is a valid display, else its facts. Data of the run, never words of Bosco; the page and
     /// Telegram both draw this. `request` still holds the exact value the binding covers.
@@ -570,9 +570,9 @@ pub struct CardItem {
     pub display: Option<Display>,
 }
 
-/// The structural change a card asks the owner to approve.
+/// A version to accept: of a workflow or a source in its proposal, of an app in its card.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct CardChange {
+pub struct DefinitionChange {
     /// `workflow` today.
     pub target_kind: String,
     pub target_id: String,
@@ -636,18 +636,13 @@ pub struct CardChange {
 pub struct CardAnswer {
     pub option: String,
     pub binding: String,
-    /// The card's `withdrawn_rights` as the owner was shown them: an approval whose list no
-    /// longer matches is refused as `card_changed`.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub restores: Vec<WithdrawnRight>,
 }
 
-/// `POST /api/v1/cards/{id}/preview` body: the binding of the pending workflow modification card
-/// to preview and how many of its most recent retained events to replay (default 10, 1 to 50).
+/// `POST /api/v1/proposals/{id}/preview` body: how many of its workflow's most recent retained
+/// events to replay (default 10, 1 to 50).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct CardPreviewRequest {
-    pub binding: String,
+pub struct ProposalPreviewRequest {
     #[serde(default)]
     pub limit: Option<u32>,
 }
@@ -656,14 +651,11 @@ pub struct CardPreviewRequest {
 /// its outcome and bounded effects. Never an event payload, task title or data, or internal error
 /// text; nothing is persisted and no live step runs.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct CardPreview {
-    pub card_id: String,
-    pub binding: String,
+pub struct ProposalPreview {
+    pub proposal: String,
     pub workflow: String,
     pub base_version: i64,
-    pub base_hash: String,
     pub proposed_version: i64,
-    pub proposed_hash: String,
     /// When the current state was snapshotted, RFC 3339 UTC.
     pub snapshot_at: String,
     /// More matching retained events existed before the oldest included event.
@@ -673,21 +665,21 @@ pub struct CardPreview {
     /// At least one event's effect list or output value was cut by the bounds.
     pub truncated: bool,
     /// The replayed events in ascending admission order.
-    pub events: Vec<CardPreviewEvent>,
+    pub events: Vec<ProposalPreviewEvent>,
 }
 
 /// One replayed event, in admission order, with only its outcome and bounded effects.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct CardPreviewEvent {
+pub struct ProposalPreviewEvent {
     pub admission_sequence: i64,
     /// The event's own time, as admitted, RFC 3339: the clock of its replay.
     pub occurred: String,
     /// The event kind name, never its payload.
     pub kind: String,
-    pub outcome: CardPreviewOutcome,
-    pub outputs: Vec<CardPreviewOutput>,
-    pub tasks: Vec<CardPreviewTaskEffect>,
-    pub seen: Vec<CardPreviewSeenEffect>,
+    pub outcome: ProposalPreviewOutcome,
+    pub outputs: Vec<ProposalPreviewOutput>,
+    pub tasks: Vec<ProposalPreviewTaskEffect>,
+    pub seen: Vec<ProposalPreviewSeenEffect>,
     /// This event's effect list or output value was cut by the bounds.
     pub truncated: bool,
 }
@@ -695,7 +687,7 @@ pub struct CardPreviewEvent {
 /// How one replayed event ended on the proposed definition.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
-pub enum CardPreviewOutcome {
+pub enum ProposalPreviewOutcome {
     /// The production driver finished the run on the proposed definition.
     Completed,
     /// A deterministic step failed; `code` is a closed stable code when one was recorded.
@@ -710,14 +702,14 @@ pub enum CardPreviewOutcome {
     /// The run stopped before external or unsupported work; earlier effects were kept.
     Partial {
         step: String,
-        reason: CardPreviewPartialReason,
+        reason: ProposalPreviewPartialReason,
     },
 }
 
 /// What a replayed event stopped before, when it did not reach the end of the definition.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum CardPreviewPartialReason {
+pub enum ProposalPreviewPartialReason {
     WouldWait,
     Tool,
     Model,
@@ -729,7 +721,7 @@ pub enum CardPreviewPartialReason {
 /// One declared output written by a replayed event; `value` is absent when its JSON exceeded the
 /// bound.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct CardPreviewOutput {
+pub struct ProposalPreviewOutput {
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value: Option<Value>,
@@ -737,32 +729,32 @@ pub struct CardPreviewOutput {
 
 /// What a task step did on the private copy: identity, action and state only.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CardPreviewTaskEffect {
+pub struct ProposalPreviewTaskEffect {
     pub id: String,
-    pub action: CardPreviewTaskAction,
+    pub action: ProposalPreviewTaskAction,
     pub state: String,
 }
 
 /// The task write a replayed step made on the private copy.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum CardPreviewTaskAction {
+pub enum ProposalPreviewTaskAction {
     Created,
     Updated,
 }
 
 /// One seen-key check or add on the private copy: set, mode and boolean result, never the key.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CardPreviewSeenEffect {
+pub struct ProposalPreviewSeenEffect {
     pub set: String,
-    pub mode: CardPreviewSeenMode,
+    pub mode: ProposalPreviewSeenMode,
     pub result: bool,
 }
 
 /// Whether the seen step checked the key or added it.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum CardPreviewSeenMode {
+pub enum ProposalPreviewSeenMode {
     Check,
     Add,
 }
@@ -773,8 +765,8 @@ pub const MAX_TEST_CASES: usize = 20;
 /// The longest test-case name, in characters: a label is read in a card, not a document.
 pub const MAX_TEST_CASE_NAME: usize = 120;
 
-/// `POST /api/v1/cards/{id}/test-cases` body: bounded test cases for the workflow the pending
-/// change card proposes, new or modified; or `rerun: true` alone to run again the cases last
+/// `POST /api/v1/proposals/{id}/test-cases` body: bounded test cases for the workflow the
+/// proposal offers, new or modified; or `rerun: true` alone to run again the cases last
 /// run on this proposal (kept in memory, so a restart forgets them).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -899,9 +891,8 @@ pub struct TestCaseReport {
 /// The report of one test-case run, kept in memory for the card until the host restarts.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TestCasesReport {
-    pub card_id: String,
+    pub proposal: String,
     pub workflow: String,
-    pub proposed_hash: String,
     /// When the cases ran, RFC 3339 UTC.
     pub ran_at: String,
     pub passed: u32,
@@ -1305,7 +1296,7 @@ pub struct WorkflowVersionItem {
     /// SHA-256 of the version's canonical definition, 64 hex digits.
     pub hash: String,
     /// The active version this one was proposed on; absent for a first version and for a
-    /// version the engine did not record a change for.
+    /// version with no proposal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub base_version: Option<u64>,
     /// Whether this is the version new runs are pinned to now.
@@ -1313,14 +1304,10 @@ pub struct WorkflowVersionItem {
     /// The version in one sentence; absent when its stored record does not read as a definition.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sentence: Option<String>,
-    /// The state of the change card that proposed it (`pending`, `approved`, `refused`,
-    /// `expired` or `withdrawn`); absent for a version with no card.
+    /// What became of its proposal: `open`, `accepted`, `refused`, `replaced` or `withdrawn`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<String>,
-    /// That card's id.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub card_id: Option<String>,
-    /// When that card was created, RFC 3339 in UTC.
+    /// When it was proposed, RFC 3339 in UTC.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_at: Option<String>,
 }
@@ -1772,13 +1759,13 @@ pub struct NewMission {
 }
 
 /// What Bosco prepared and the owner settles.
-#[derive(Clone, Debug, Serialize)]
+#[derive(PartialEq, Eq, Clone, Debug, Serialize)]
 pub struct ProposalItem {
     pub id: String,
     pub kind: String,
     /// What accepting creates or changes; none when each acceptance makes a new thing.
     pub target: Option<String>,
-    /// `open`, `accepted`, `refused` or `replaced`.
+    /// `open`, `accepted`, `refused`, `replaced` or `withdrawn`.
     pub state: String,
     pub summary: String,
     pub persona: Option<String>,

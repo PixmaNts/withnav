@@ -2,7 +2,7 @@ use super::WaitReason;
 use crate::cards::{
     self, Answer, AnswerOutcome, Answering, CardState, CreateOutcome, NewCard, Subject, Surface,
 };
-use crate::store::definitions::{Answered, Host};
+use crate::store::cards::Answered;
 use crate::store::{Store, open_writer};
 use crate::test_support::clock::ControlledClock;
 use std::sync::Arc;
@@ -41,18 +41,9 @@ fn step_card(id: &str, request: &str) -> NewCard {
     }
 }
 
-/// The owner's answer as production records it. A step card reads nothing of the host.
+/// The owner's answer as production records it.
 async fn answered(store: &Store, clock: &ControlledClock, answering: Answering) -> AnswerOutcome {
-    let host = Host {
-        personas: Vec::new(),
-        tools: None,
-        agents: None,
-        models: None,
-        transforms: None,
-        decision_model: String::new(),
-    };
-    let clock = Arc::new(clock.clone());
-    let result = store.answer_restoring(answering, Vec::new(), clock, host);
+    let result = store.answer_card(answering, Arc::new(clock.clone()));
     match result.await.unwrap().answered {
         Answered::Card(outcome) => outcome,
         _ => panic!("a step card's answer is its outcome"),

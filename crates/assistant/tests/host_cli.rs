@@ -541,14 +541,11 @@ fn the_served_program_fetches_a_page_as_markdown_for_a_workflow() {
             .propose_workflow(serde_json::to_vec(&workflow).unwrap())
             .await
             .unwrap();
-        let assistant_engine::Proposal::Proposed { card, .. } = proposed else {
+        let assistant_engine::Proposal::Proposed { proposal, .. } = proposed else {
             panic!("refused: {proposed:?}");
         };
-        let surface = assistant_engine::cards::Surface::Web;
-        engine
-            .answer_card(&card.id, &card.binding, "approve", surface)
-            .await
-            .unwrap();
+        let accepted = engine.accept_definition(&proposal, Vec::new()).await;
+        accepted.unwrap().unwrap();
         engine.close();
     });
     let (mut child, _) = serve(&home);

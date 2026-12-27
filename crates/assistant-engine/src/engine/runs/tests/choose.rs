@@ -156,7 +156,7 @@ async fn none_and_an_expiry_take_the_none_arm() {
                     answer: crate::cards::Answer::Ignore,
                     surface: Surface::Web,
                 };
-                let answered = engine.record_answer(ignoring, Vec::new()).await.unwrap();
+                let answered = engine.record_answer(ignoring).await.unwrap();
                 assert!(matches!(answered, CardAnswered::Answered(c) if c.state == "ignored"));
             }
             _ => {
@@ -287,7 +287,7 @@ async fn a_loop_asks_each_list_in_turn() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_approval_card_says_what_he_will_choose_among_and_what_follows() {
     let (_dir, _clock, engine, _) = home();
-    let Proposal::Proposed { card, .. } = engine
+    let Proposal::Proposed { proposal: card, .. } = engine
         .propose_workflow(serde_json::to_vec(&choose_workflow()).unwrap())
         .await
         .unwrap()
@@ -295,7 +295,12 @@ async fn the_approval_card_says_what_he_will_choose_among_and_what_follows() {
         panic!("refused");
     };
     assert_eq!(
-        card.change.unwrap().does,
+        engine
+            .proposed_definition(&card)
+            .unwrap()
+            .unwrap()
+            .change
+            .does,
         "Fait un calcul, puis vous fait choisir un élément, ou aucun, dans la liste « cars » \
          (20 au plus) : si vous en choisissez un, note le résultat chosen et le résultat price ; \
          si vous n’en choisissez aucun, ne répondez pas ou que la liste est vide, note chosen : \
@@ -360,14 +365,14 @@ async fn a_question_with_options_keeps_its_hash_and_its_card() {
         "subscribe":[{"event":"owner.note@1"}],"limits":{"allowance_s":60},"outputs":{},
         "steps":[{"id":"which","ask":{"context":"event.payload.text","options":["keep"],
             "on_answer":{"keep":[]},"on_refused":[]}}]});
-    let Proposal::Proposed { card, .. } = engine
+    let Proposal::Proposed { proposal: card, .. } = engine
         .propose_workflow(serde_json::to_vec(&workflow).unwrap())
         .await
         .unwrap()
     else {
         panic!("refused");
     };
-    let change = card.change.unwrap();
+    let change = engine.proposed_definition(&card).unwrap().unwrap().change;
     assert_eq!(
         (change.proposed_hash.as_str(), change.does.as_str()),
         (
@@ -475,7 +480,7 @@ async fn the_list_is_settled_before_the_question_in_a_run_and_in_a_test_case() {
 
         let mut tested = workflow.clone();
         tested["id"] = json!("voiture-essai");
-        let Proposal::Proposed { card, .. } = engine
+        let Proposal::Proposed { proposal: card, .. } = engine
             .propose_workflow(serde_json::to_vec(&tested).unwrap())
             .await
             .unwrap()
@@ -486,7 +491,7 @@ async fn the_list_is_settled_before_the_question_in_a_run_and_in_a_test_case() {
             "name": "c", "event": {"payload": {"reference": "R-1", "text": "x"}},
             "fixtures": {"tri": found, "which": null}, "expect": {"state": state}}))
         .unwrap();
-        let outcome = engine.test_proposal(&card.id, &[case]).await.unwrap();
+        let outcome = engine.test_proposal(&card, &[case]).await.unwrap();
         let crate::TestCasesOutcome::Ran(report) = outcome else {
             panic!("not run: {outcome:?}");
         };

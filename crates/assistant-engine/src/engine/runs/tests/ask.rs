@@ -21,7 +21,7 @@ fn ask_workflow() -> Value {
 /// Proposes and approves `workflow` in `engine`; returns the workflow id it names.
 pub(super) async fn approved(engine: &Engine, workflow: &Value) -> String {
     let id = workflow["id"].as_str().unwrap().to_owned();
-    let Proposal::Proposed { card, .. } = engine
+    let Proposal::Proposed { proposal: card, .. } = engine
         .propose_workflow(serde_json::to_vec(workflow).unwrap())
         .await
         .unwrap()
@@ -29,8 +29,9 @@ pub(super) async fn approved(engine: &Engine, workflow: &Value) -> String {
         panic!("the ask workflow was refused");
     };
     engine
-        .answer_card(&card.id, &card.binding, "approve", Surface::Web)
+        .accept_definition(&card, Vec::new())
         .await
+        .unwrap()
         .unwrap();
     id
 }
@@ -302,7 +303,9 @@ async fn an_answer_given_just_before_a_restart_stays_answered() {
     let path = dir.path().join("engine.db");
     let clock = ControlledClock::new(morning());
     let engine = open(&path, &clock);
-    let Proposal::Proposed { card: change, .. } = engine
+    let Proposal::Proposed {
+        proposal: change, ..
+    } = engine
         .propose_workflow(serde_json::to_vec(&ask_workflow()).unwrap())
         .await
         .unwrap()
@@ -310,17 +313,19 @@ async fn an_answer_given_just_before_a_restart_stays_answered() {
         panic!("the ask workflow was refused");
     };
     engine
-        .answer_card(&change.id, &change.binding, "approve", Surface::Web)
+        .accept_definition(&change, Vec::new())
         .await
+        .unwrap()
         .unwrap();
     engine.close();
 
     let engine = open(&path, &clock);
     let again = engine
-        .answer_card(&change.id, &change.binding, "approve", Surface::Web)
+        .accept_definition(&change, Vec::new())
         .await
-        .unwrap();
-    assert!(matches!(again, CardAnswered::NotPending(_)), "{again:?}");
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(again[0].code, "not_open", "{again:?}");
     let NoteSubmitted::Started(first) = engine
         .run_owner_note("choix", "R-1", "que faire ?", None)
         .await

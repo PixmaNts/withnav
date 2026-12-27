@@ -1,12 +1,13 @@
-//! The owner's offline preview of a pending workflow modification (class Owner):
-//! `POST /api/v1/cards/{id}/preview` replays the candidate on its most recent retained events in
+//! The owner's tries of a proposed workflow (class Owner):
+//! `POST /api/v1/proposals/{id}/preview` replays a modification on its most recent retained events in
 //! a private copy and answers the bounded report. Nothing is activated, persisted or executed
 //! outside that copy; only one preview runs at a time per host.
 
 use assistant_api::web::{
-    CardPreview, CardPreviewEvent, CardPreviewOutcome, CardPreviewOutput, CardPreviewPartialReason,
-    CardPreviewRequest, CardPreviewSeenEffect, CardPreviewSeenMode, CardPreviewTaskAction,
-    CardPreviewTaskEffect, Diagnostic, MAX_TEST_CASES, TestCasesRequest,
+    Diagnostic, MAX_TEST_CASES, ProposalPreview, ProposalPreviewEvent, ProposalPreviewOutcome,
+    ProposalPreviewOutput, ProposalPreviewPartialReason, ProposalPreviewRequest,
+    ProposalPreviewSeenEffect, ProposalPreviewSeenMode, ProposalPreviewTaskAction,
+    ProposalPreviewTaskEffect, TestCasesRequest,
 };
 use assistant_core::time::instant;
 use assistant_engine::{
@@ -21,20 +22,19 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 
 use super::problem::Refusal;
-use super::request::is_digest;
 use super::request::object;
 use super::request::params;
 use super::{Caller, HostState, problem};
 
 /// Default number of most recent retained events a preview replays.
 const DEFAULT_PREVIEW_LIMIT: u32 = 10;
-/// The most bytes a preview body (its 64-hex binding and optional limit) may take.
+/// The most bytes a preview body (its optional limit) may take.
 const MAX_PREVIEW_BYTES: usize = 1024;
-/// `POST /api/v1/cards/{id}/preview`: `200` with the bounded offline report (or no events),
-/// `404 not_found` for an unknown card, `409` for a changed binding, stale base, invalid change,
-/// non-pending or expired card, `422` for another card kind (`not_modification`), an unavailable
-/// retained input (`input_unavailable`), oversized state (`state_too_large`) or an out-of-bounds
-/// limit (`invalid`), `400 malformed` for any other body, `409 preview_in_progress` while another
+/// `POST /api/v1/proposals/{id}/preview`: `200` with the bounded offline report (or no events),
+/// `404 not_found` for no open proposal, `409 change_invalid` when it can no longer be accepted,
+/// `422` for one that modifies no workflow (`not_modification`), an unavailable retained input
+/// (`input_unavailable`), oversized state (`state_too_large`) or an out-of-bounds limit
+/// (`invalid`), `400 malformed` for any other body, `409 preview_in_progress` while another
 /// preview runs on this host, `500 internal` for a store fault.
 pub(super) async fn preview(
     State(state): State<HostState>,
@@ -47,20 +47,13 @@ pub(super) async fn preview(
         return Err(problem::forbidden("owner_only").into());
     }
     let id = params(id)?;
-    let CardPreviewRequest { binding, limit } =
-        object::<CardPreviewRequest>(body, MAX_PREVIEW_BYTES)?;
-    if !is_digest(&binding) {
-        return Err(problem::malformed().into());
-    }
+    let ProposalPreviewRequest { limit } =
+        object::<ProposalPreviewRequest>(body, MAX_PREVIEW_BYTES)?;
     let limit = limit.unwrap_or(DEFAULT_PREVIEW_LIMIT);
     let Ok(permit) = state.previews.clone().try_acquire_owned() else {
         return Err(problem::problem(StatusCode::CONFLICT, "preview_in_progress", vec![]).into());
     };
-    let response = match state
-        .engine
-        .replay_pending_modification(&id, &binding, limit)
-        .await
-    {
+    let response = match state.engine.replay_pending_modification(&id, limit).await {
         Ok(outcome) => preview_response(outcome),
         Err(error) => problem::engine_failure(error, "previewing a pending modification failed"),
     };
@@ -73,22 +66,16 @@ fn preview_response(outcome: ReplayOutcome) -> Response {
     match outcome {
         ReplayOutcome::Preview(report) => Json(render(*report)).into_response(),
         ReplayOutcome::NoHistory {
-            card_id,
-            binding,
+            proposal,
             workflow_id,
             base_version,
-            base_hash,
             proposed_version,
-            proposed_hash,
             snapshot_ms,
-        } => Json(CardPreview {
-            card_id,
-            binding,
+        } => Json(ProposalPreview {
+            proposal,
             workflow: workflow_id,
             base_version,
-            base_hash,
             proposed_version,
-            proposed_hash,
             snapshot_at: instant::text_or_empty(snapshot_ms),
             history_truncated: false,
             partial: false,
@@ -107,20 +94,12 @@ fn preview_response(outcome: ReplayOutcome) -> Response {
                     .to_owned(),
             }],
         ),
-        ReplayOutcome::MissingCard => problem::not_found(),
-        ReplayOutcome::NotChangeCard
-        | ReplayOutcome::NotWorkflowChange
-        | ReplayOutcome::NotModification => {
+        ReplayOutcome::Missing => problem::not_found(),
+        ReplayOutcome::NotModification => {
             problem::problem(StatusCode::UNPROCESSABLE_ENTITY, "not_modification", vec![])
         }
-        ReplayOutcome::NotPending { .. } => {
-            problem::problem(StatusCode::CONFLICT, "card_not_pending", vec![])
-        }
-        ReplayOutcome::Expired => problem::problem(StatusCode::CONFLICT, "card_expired", vec![]),
-        ReplayOutcome::Changed => problem::problem(StatusCode::CONFLICT, "card_changed", vec![]),
-        ReplayOutcome::StaleBase => problem::problem(StatusCode::CONFLICT, "stale_base", vec![]),
-        ReplayOutcome::Invalidated => {
-            problem::problem(StatusCode::CONFLICT, "change_invalid", vec![])
+        ReplayOutcome::Blocked(why) => {
+            problem::problem(StatusCode::CONFLICT, "change_invalid", why)
         }
         ReplayOutcome::StateTooLarge => {
             problem::problem(StatusCode::UNPROCESSABLE_ENTITY, "state_too_large", vec![])
@@ -138,15 +117,12 @@ fn input_reason_code(reason: ReplayInputUnavailable) -> &'static str {
 }
 
 /// The wire report of a replay: versions, snapshot time and bounded events only.
-fn render(report: ReplayReport) -> CardPreview {
-    CardPreview {
-        card_id: report.card_id,
-        binding: report.binding,
+fn render(report: ReplayReport) -> ProposalPreview {
+    ProposalPreview {
+        proposal: report.proposal,
         workflow: report.workflow_id,
         base_version: report.base_version,
-        base_hash: report.base_hash,
         proposed_version: report.proposed_version,
-        proposed_hash: report.proposed_hash,
         snapshot_at: instant::text_or_empty(report.snapshot_ms),
         history_truncated: report.history_truncated,
         partial: report.partial,
@@ -156,37 +132,37 @@ fn render(report: ReplayReport) -> CardPreview {
 }
 
 /// One event's bounded report; only its kind and time, outcome and effects leave the engine.
-fn render_event(event: ReplayEventReport) -> CardPreviewEvent {
-    CardPreviewEvent {
+fn render_event(event: ReplayEventReport) -> ProposalPreviewEvent {
+    ProposalPreviewEvent {
         admission_sequence: event.admission_sequence,
         occurred: event.occurred,
         kind: event.kind,
         outcome: match event.outcome {
-            ReplayEventOutcome::Completed => CardPreviewOutcome::Completed,
-            ReplayEventOutcome::Failed { step_id, code } => CardPreviewOutcome::Failed {
+            ReplayEventOutcome::Completed => ProposalPreviewOutcome::Completed,
+            ReplayEventOutcome::Failed { step_id, code } => ProposalPreviewOutcome::Failed {
                 step: step_id,
                 code,
             },
-            ReplayEventOutcome::WouldAsk { step_id, options } => CardPreviewOutcome::WouldAsk {
+            ReplayEventOutcome::WouldAsk { step_id, options } => ProposalPreviewOutcome::WouldAsk {
                 step: step_id,
                 options,
             },
-            ReplayEventOutcome::Partial { step_id, reason } => CardPreviewOutcome::Partial {
+            ReplayEventOutcome::Partial { step_id, reason } => ProposalPreviewOutcome::Partial {
                 step: step_id,
                 reason: match reason {
-                    ReplayPartialReason::Tool => CardPreviewPartialReason::Tool,
-                    ReplayPartialReason::Model => CardPreviewPartialReason::Model,
-                    ReplayPartialReason::Persona => CardPreviewPartialReason::Persona,
-                    ReplayPartialReason::Transform => CardPreviewPartialReason::Transform,
-                    ReplayPartialReason::WouldWait => CardPreviewPartialReason::WouldWait,
-                    ReplayPartialReason::Unsupported => CardPreviewPartialReason::Unsupported,
+                    ReplayPartialReason::Tool => ProposalPreviewPartialReason::Tool,
+                    ReplayPartialReason::Model => ProposalPreviewPartialReason::Model,
+                    ReplayPartialReason::Persona => ProposalPreviewPartialReason::Persona,
+                    ReplayPartialReason::Transform => ProposalPreviewPartialReason::Transform,
+                    ReplayPartialReason::WouldWait => ProposalPreviewPartialReason::WouldWait,
+                    ReplayPartialReason::Unsupported => ProposalPreviewPartialReason::Unsupported,
                 },
             },
         },
         outputs: event
             .outputs
             .into_iter()
-            .map(|output| CardPreviewOutput {
+            .map(|output| ProposalPreviewOutput {
                 name: output.name,
                 value: output.value,
             })
@@ -194,11 +170,11 @@ fn render_event(event: ReplayEventReport) -> CardPreviewEvent {
         tasks: event
             .tasks
             .into_iter()
-            .map(|task| CardPreviewTaskEffect {
+            .map(|task| ProposalPreviewTaskEffect {
                 id: task.id,
                 action: match task.action {
-                    ReplayTaskEffectKind::Created => CardPreviewTaskAction::Created,
-                    ReplayTaskEffectKind::Updated => CardPreviewTaskAction::Updated,
+                    ReplayTaskEffectKind::Created => ProposalPreviewTaskAction::Created,
+                    ReplayTaskEffectKind::Updated => ProposalPreviewTaskAction::Updated,
                 },
                 state: task.state,
             })
@@ -208,11 +184,11 @@ fn render_event(event: ReplayEventReport) -> CardPreviewEvent {
             .into_iter()
             .map(|seen| {
                 let mode = if seen.adds_key() {
-                    CardPreviewSeenMode::Add
+                    ProposalPreviewSeenMode::Add
                 } else {
-                    CardPreviewSeenMode::Check
+                    ProposalPreviewSeenMode::Check
                 };
-                CardPreviewSeenEffect {
+                ProposalPreviewSeenEffect {
                     set: seen.set,
                     mode,
                     result: seen.result,
@@ -226,14 +202,13 @@ fn render_event(event: ReplayEventReport) -> CardPreviewEvent {
 /// The most bytes a test-case body may take: at most 20 cases with their events and fixtures.
 const MAX_TEST_CASES_BYTES: usize = 256 * 1024;
 
-/// `POST /api/v1/cards/{id}/test-cases` (class Owner): runs 1 to 20 test cases against the
-/// workflow proposal the pending card stands for, privately with canned results, and answers the
-/// bounded report; `{"rerun": true}` runs again the cases last run on the proposal. `404
-/// not_found` for an unknown card, `409` for a non-pending, expired, stale or invalid proposal,
-/// `409 no_kept_cases` for a re-run with nothing kept, `422 not_workflow_change` for another
-/// card kind, `422 invalid` for an out-of-bounds case count, a name over 120 characters or an
-/// unknown expected state, `400 malformed` for any other body, `409 preview_in_progress` while
-/// another test run holds the engine's slot.
+/// `POST /api/v1/proposals/{id}/test-cases` (class Owner): runs 1 to 20 test cases against the
+/// open workflow proposal, privately with canned results, and answers the bounded report;
+/// `{"rerun": true}` runs again the cases last run on it. `404 not_found` for no open proposal,
+/// `409 change_invalid` when it can no longer be accepted, `409 no_kept_cases` for a re-run with
+/// nothing kept, `422 not_workflow_change` for a source, `422 invalid` for an out-of-bounds case
+/// count, a name over 120 characters or an unknown expected state, `400 malformed` for any other
+/// body, `409 preview_in_progress` while another test run holds the engine's slot.
 pub(super) async fn test_cases(
     State(state): State<HostState>,
     Extension(caller): Extension<Caller>,
@@ -270,25 +245,14 @@ pub(super) async fn test_cases(
     };
     Ok(match outcome {
         Ok(TestCasesOutcome::Ran(report)) => Json(*report).into_response(),
-        Ok(TestCasesOutcome::MissingCard) => problem::not_found(),
-        Ok(TestCasesOutcome::NotChangeCard | TestCasesOutcome::NotWorkflowChange) => {
-            problem::problem(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                "not_workflow_change",
-                vec![],
-            )
-        }
-        Ok(TestCasesOutcome::NotPending { .. }) => {
-            problem::problem(StatusCode::CONFLICT, "card_not_pending", vec![])
-        }
-        Ok(TestCasesOutcome::Expired) => {
-            problem::problem(StatusCode::CONFLICT, "card_expired", vec![])
-        }
-        Ok(TestCasesOutcome::StaleBase) => {
-            problem::problem(StatusCode::CONFLICT, "stale_base", vec![])
-        }
-        Ok(TestCasesOutcome::Invalidated) => {
-            problem::problem(StatusCode::CONFLICT, "change_invalid", vec![])
+        Ok(TestCasesOutcome::Missing) => problem::not_found(),
+        Ok(TestCasesOutcome::NotWorkflow) => problem::problem(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "not_workflow_change",
+            vec![],
+        ),
+        Ok(TestCasesOutcome::Blocked(why)) => {
+            problem::problem(StatusCode::CONFLICT, "change_invalid", why)
         }
         Ok(TestCasesOutcome::Busy) => {
             problem::problem(StatusCode::CONFLICT, "preview_in_progress", vec![])

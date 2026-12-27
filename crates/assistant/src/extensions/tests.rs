@@ -4,9 +4,9 @@
 use assistant_api::display::Block;
 use assistant_api::extension::Evidence;
 use assistant_api::web::CardItem;
+use assistant_engine::CardAnswered;
 use assistant_engine::cards::{APPROVE, REFUSE, Surface};
 use assistant_engine::extensions::NewExtension;
-use assistant_engine::{CardAnswered, Proposal};
 
 use super::call::Writes;
 use super::given::Giver;
@@ -106,10 +106,7 @@ impl Home {
             prepared_on: None,
             conversation: None,
         };
-        match self.engine.propose_extension(new).await.unwrap() {
-            Proposal::Proposed { card, .. } => *card,
-            other => panic!("{other:?}"),
-        }
+        *self.engine.propose_extension(new).await.unwrap().unwrap().0
     }
 
     pub(super) async fn answer(&self, card: &CardItem, option: &str) -> CardAnswered {

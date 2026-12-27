@@ -2,8 +2,6 @@
 
 use std::sync::Mutex;
 
-use time::format_description::well_known::Rfc3339;
-
 use super::branch::{fresh, reopen};
 use super::*;
 use crate::Permit;
@@ -78,31 +76,34 @@ async fn pending_of(engine: &Engine, workflow: &str) -> crate::store::clock::Pen
 // Given a workflow proposed to wake once at 11:00 Paris, an hour ahead
 // When its card is read, it is approved, the clock is woken before and after the instant, and
 //   twice more at once after it
-// Then the card names the instant as written and expires by it; nothing runs before the
+// Then the proposal names the instant as written; nothing runs before the
 //   instant; at it, one run on that version, whose `now` is the instant; the owner's view says
 //   scheduled, then started with its run; no other wake adds a run
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_clock_workflow_runs_once_at_its_instant() {
     let (_dir, clock, engine) = fresh();
     let at = paris(11, 0);
-    let Proposal::Proposed { card, .. } = engine
+    let Proposal::Proposed { proposal: card, .. } = engine
         .propose_workflow(serde_json::to_vec(&clock_workflow("matin", &at)).unwrap())
         .await
         .unwrap()
     else {
         panic!("the clock workflow is refused");
     };
-    let sentence = &card.change.as_ref().unwrap().sentence;
+    let sentence = &engine
+        .proposed_definition(&card)
+        .unwrap()
+        .unwrap()
+        .change
+        .sentence;
     assert!(
         sentence.starts_with("Une fois, le 9 décembre 2026 à 11:00 (UTC+01:00) :"),
         "{sentence}"
     );
-    let expires = time::OffsetDateTime::parse(&card.expires_at, &Rfc3339).unwrap();
-    let instant = time::OffsetDateTime::parse(&at, &Rfc3339).unwrap();
-    assert!(expires <= instant, "{} after {at}", card.expires_at);
     engine
-        .answer_card(&card.id, &card.binding, "approve", Surface::Web)
+        .accept_definition(&card, Vec::new())
         .await
+        .unwrap()
         .unwrap();
     let view = clock_of(&engine, "matin");
     assert_eq!(
@@ -262,13 +263,14 @@ async fn a_clock_instant_outside_the_contract_is_refused_before_any_card() {
     );
 }
 
-// Given a clock workflow at 10:30 whose card waits
-// When the owner approves it at 10:31
-// Then the card has expired: nothing is activated and the clock never wakes it
+// Given a clock workflow at 10:30 whose proposal waits
+// When the owner accepts it at 10:31
+// Then the proposal still waits and says the instant has passed: nothing is activated and the
+//   clock never wakes it
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_card_approved_after_its_instant_activates_nothing() {
+async fn a_proposal_accepted_after_its_instant_activates_nothing() {
     let (_dir, clock, engine) = fresh();
-    let Proposal::Proposed { card, .. } = engine
+    let Proposal::Proposed { proposal: card, .. } = engine
         .propose_workflow(serde_json::to_vec(&clock_workflow("vite", &paris(10, 30))).unwrap())
         .await
         .unwrap()
@@ -276,14 +278,15 @@ async fn a_card_approved_after_its_instant_activates_nothing() {
         panic!("refused");
     };
     clock.advance(Duration::from_secs(31 * 60));
-    let answered = engine
-        .answer_card(&card.id, &card.binding, "approve", Surface::Web)
+    let why = engine
+        .accept_definition(&card, Vec::new())
         .await
-        .unwrap();
-    assert!(
-        matches!(answered, crate::CardAnswered::NotPending(_)),
-        "{answered:?}"
-    );
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(why[0].code, "instant_passed", "{why:?}");
+    let shown = engine.proposed_definition(&card).unwrap().unwrap();
+    assert_eq!(shown.problems[0].code, "instant_passed");
+    assert_eq!(engine.proposal(&card).unwrap().unwrap().state, "open");
     assert!(engine.workflow("vite").unwrap().is_none());
     assert_eq!(engine.wake_due_clocks().await.unwrap(), 0);
     assert_eq!(
@@ -475,39 +478,26 @@ async fn a_clock_workflow_calls_its_tool_once_and_a_cancelled_one_never() {
 
 // Given a clock workflow whose instant falls half a millisecond after 10:30 Paris
 // When its card is approved at 10:30:00.000, and the clock woken then and a millisecond later
-// Then the card, capped by the instant, has not expired yet; nothing runs at 10:30:00.000, and
+// Then the proposal is still accepted; nothing runs at 10:30:00.000, and
 //   its one run starts at the next millisecond: an instant between two milliseconds is due at
 //   the later one
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_instant_finer_than_a_millisecond_is_never_reached_early() {
     let (_dir, clock, engine) = fresh();
     let at = "2026-12-09T10:30:00.0005+01:00";
-    let Proposal::Proposed { card, .. } = engine
+    let Proposal::Proposed { proposal: card, .. } = engine
         .propose_workflow(serde_json::to_vec(&clock_workflow("fin", at)).unwrap())
         .await
         .unwrap()
     else {
         panic!("refused");
     };
-    let expires = time::OffsetDateTime::parse(&card.expires_at, &Rfc3339).unwrap();
-    let instant = time::OffsetDateTime::parse(at, &Rfc3339).unwrap();
-    // Capped at the instant rounded up to its millisecond: never before it, never a
-    // millisecond after.
-    assert!(expires >= instant, "{} before {at}", card.expires_at);
-    assert!(
-        expires <= instant + time::Duration::milliseconds(1),
-        "{} after {at}",
-        card.expires_at
-    );
     clock.advance(Duration::from_secs(30 * 60));
-    let answered = engine
-        .answer_card(&card.id, &card.binding, "approve", Surface::Web)
+    engine
+        .accept_definition(&card, Vec::new())
         .await
+        .unwrap()
         .unwrap();
-    assert!(
-        matches!(answered, crate::CardAnswered::Answered(_)),
-        "{answered:?}"
-    );
     assert_eq!(engine.wake_due_clocks().await.unwrap(), 0);
     assert!(runs_of(&engine, "fin").is_empty());
     clock.advance(Duration::from_millis(1));

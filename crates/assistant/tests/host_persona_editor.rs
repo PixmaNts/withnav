@@ -5265,9 +5265,9 @@ fn ask_workflow(id: &str) -> Value {
 }
 
 impl Host {
-    /// Proposes `workflow` and approves its card, as the owner does in the web app.
+    /// Proposes `workflow` and accepts it, as the owner does.
     async fn activate(&self, workflow: &Value) {
-        let assistant_engine::Proposal::Proposed { card, .. } = self
+        let assistant_engine::Proposal::Proposed { proposal, .. } = self
             .engine
             .propose_workflow(serde_json::to_vec(workflow).unwrap())
             .await
@@ -5275,15 +5275,8 @@ impl Host {
         else {
             panic!("the workflow is refused");
         };
-        self.engine
-            .answer_card(
-                &card.id,
-                &card.binding,
-                "approve",
-                assistant_engine::cards::Surface::Web,
-            )
-            .await
-            .unwrap();
+        let accepted = self.engine.accept_definition(&proposal, Vec::new()).await;
+        accepted.unwrap().unwrap();
     }
 
     /// Runs one owner's note for `workflow` and returns its id and final state.
@@ -6223,17 +6216,11 @@ impl Host {
         tool_json(requests.last().unwrap())
     }
 
-    /// The owner approves the pending card `card_id` as the web app does.
-    async fn approve(&self, card_id: &str) {
-        let card = json_body(self.read(&format!("/api/v1/cards/{card_id}")).await).await;
-        let answered = self
-            .owner(
-                "POST",
-                &format!("/api/v1/cards/{card_id}/answer"),
-                &json!({"option": "approve", "binding": card["binding"]}),
-            )
-            .await;
-        assert_eq!(answered.status(), StatusCode::OK);
+    /// The owner accepts the workflow proposal `id` as the web app does.
+    async fn approve(&self, id: &str) {
+        let shown = self.proposal(id).await;
+        let answered = self.answer(id, &shown["shown"], "accept").await;
+        assert_eq!(answered.status(), StatusCode::NO_CONTENT);
     }
 
     fn engine_counts(&self) -> (usize, usize) {
@@ -6297,7 +6284,7 @@ async fn the_coordinator_runs_an_approved_workflow_on_an_owners_note() {
             )
             .await;
         cards.push(
-            proposed["result"]["card_id"]
+            proposed["result"]["proposal"]
                 .as_str()
                 .unwrap_or_else(|| panic!("{proposed}"))
                 .to_owned(),
@@ -6388,7 +6375,7 @@ async fn the_coordinator_is_told_when_the_workflow_is_paused() {
             &json!({"definition": note_workflow("notes-a").to_string()}),
         )
         .await;
-    let card = proposed["result"]["card_id"].as_str().unwrap().to_owned();
+    let card = proposed["result"]["proposal"].as_str().unwrap().to_owned();
     host.approve(&card).await;
     host.engine.pause_workflow("notes-a").await.unwrap();
     let note = json!({"workflow": "notes-a", "reference": "R-1", "text": "Rappeler le plombier"});
@@ -6433,7 +6420,7 @@ async fn the_coordinator_is_told_when_the_daily_cap_is_reached() {
             &json!({"definition": capped.to_string()}),
         )
         .await;
-    let card = proposed["result"]["card_id"].as_str().unwrap().to_owned();
+    let card = proposed["result"]["proposal"].as_str().unwrap().to_owned();
     host.approve(&card).await;
     let first = json!({"workflow": "capped", "reference": "R-1", "text": "Rappeler le plombier"});
     let started = host
@@ -6830,7 +6817,7 @@ async fn an_approved_agent_step_asks_the_persona_once_per_note() {
     let id = host.create("shopper").await;
     host.turn("shopper", &id, "MARKER-OWNER-CHAT").await;
     let conversations = host.conversation_count("shopper").await;
-    let Proposal::Proposed { card, .. } = host
+    let Proposal::Proposed { proposal, .. } = host
         .engine
         .propose_workflow(serde_json::to_vec(&shopper_agent_workflow()).unwrap())
         .await
@@ -6838,24 +6825,17 @@ async fn an_approved_agent_step_asks_the_persona_once_per_note() {
     else {
         panic!("the agent workflow is refused");
     };
+    let offered = host.engine.proposed_definition(&proposal).unwrap().unwrap();
     assert!(
-        card.change
-            .as_ref()
-            .unwrap()
+        offered
+            .change
             .sentence
             .contains("demande à son persona « Name the item"),
         "{:?}",
-        card.change
+        offered.change
     );
-    host.engine
-        .answer_card(
-            &card.id,
-            &card.binding,
-            "approve",
-            assistant_engine::cards::Surface::Web,
-        )
-        .await
-        .unwrap();
+    let accepted = host.engine.accept_definition(&proposal, Vec::new()).await;
+    accepted.unwrap().unwrap();
     for (reference, note, lamp, item) in [
         ("O-1", "ANSWER-LAMP sur le bureau", true, "lampe"),
         ("O-2", "ANSWER-CHAIR au salon", false, "chaise"),

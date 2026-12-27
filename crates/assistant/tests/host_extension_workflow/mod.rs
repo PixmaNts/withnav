@@ -1,4 +1,4 @@
-//! A workflow's step on an extension, through the real server: what the two cards say, what a run
+//! A workflow's step on an extension, through the real server: what the two sides say, what a run
 //! writes, a write made once across a crash, and a version that no longer fits.
 
 use std::time::Duration;
@@ -112,15 +112,7 @@ impl Shelf {
 
     async fn install(&mut self, id: &str, title: &str) -> Value {
         let said = self.propose(&workflow(id, title)).await;
-        let card = self.card().await;
-        assert!(card["id"].is_string(), "{said}");
-        let change = self
-            .talk
-            .bosco
-            .get(&format!("/api/v1/cards/{}", card["id"].as_str().unwrap()))
-            .await;
-        self.answer(&card).await;
-        change
+        self.talk.bosco.accept_workflow(&said).await
     }
 
     fn stop(&mut self) {
@@ -217,13 +209,13 @@ fn abilities(all: &Value) -> Vec<String> {
 
 // Given an extension whose tools are open to workflows
 // When a workflow that reads and writes in it is proposed, approved and run twice
-// Then each card says who reads and writes what, each run writes once, and the page, which tells
+// Then each proposal says who reads and writes what, each run writes once, and the page, which tells
 //   that it was written, shows it
 #[tokio::test(flavor = "multi_thread")]
 async fn a_workflow_reads_and_writes_in_an_extension() {
     let mut s = Shelf::new().await;
     let change = s.install("veille", "'premier'").await;
-    let definition = change["change"]["definition"].as_str().unwrap();
+    let definition = change["definition"]["definition"].as_str().unwrap();
     assert!(definition.contains("\"access\": \"write\""), "{change}");
     let said = change.to_string();
     assert!(
@@ -430,9 +422,7 @@ async fn a_step_that_does_not_fit_is_refused_with_what_to_do() {
         r#""junk":{"type":"string"}"#,
     );
     let said = s.propose(&definition).await;
-    let card = s.card().await;
-    assert!(card["id"].is_string(), "{said}");
-    s.answer(&card).await;
+    s.talk.bosco.accept_workflow(&said).await;
     let run = s.run("gros", "n1").await;
     assert_eq!(run["state"], "failed", "{run}");
     assert_eq!(
@@ -521,7 +511,7 @@ def keep(title, why, source):
 
 // Given the worked example of the authoring guide, and the extension it speaks of
 // When it is proposed as it is written, for a persona of this home
-// Then Bosco accepts it, and its card says what it reads and writes
+// Then Bosco accepts it, and its proposal says what it reads and writes
 #[tokio::test(flavor = "multi_thread")]
 async fn the_example_of_the_guide_is_accepted() {
     let mut s = Shelf::new().await;
@@ -541,19 +531,11 @@ async fn the_example_of_the_guide_is_accepted() {
     let example = &SKILL[start..start + SKILL[start..].find("```").unwrap()];
     let definition = example.replace("\"persona\": \"jardinier\"", "\"persona\": \"budget\"");
     let said = s.propose(&definition).await;
-    let card = s.card().await;
-    assert!(card["id"].is_string(), "{said}");
-    let text = card.to_string();
-    let detail = s
-        .talk
-        .bosco
-        .get(&format!("/api/v1/cards/{}", card["id"].as_str().unwrap()))
-        .await
-        .to_string();
+    let shown = s.talk.bosco.accept_workflow(&said).await.to_string();
     assert!(
-        detail.contains("lit dans l’extension jardin (action recent)")
-            && detail.contains("écrit dans l’extension jardin (action keep)"),
-        "{text} {detail}"
+        shown.contains("lit dans l’extension jardin (action recent)")
+            && shown.contains("écrit dans l’extension jardin (action keep)"),
+        "{shown}"
     );
 }
 
@@ -576,9 +558,7 @@ async fn each_item_of_a_list_is_kept_once_by_runs_at_once() {
         ]
     });
     let said = s.propose(&definition.to_string()).await;
-    let card = s.card().await;
-    assert!(card["id"].is_string(), "{said}");
-    s.answer(&card).await;
+    s.talk.bosco.accept_workflow(&said).await;
     for (reference, items) in [("a", ["un", "deux"]), ("b", ["trois", "quatre"])] {
         s.talk
             .call(
@@ -644,9 +624,7 @@ async fn a_step_that_cannot_keep_its_answer_writes_nothing() {
     );
     assert!(definition.contains("total"));
     let said = s.propose(&definition).await;
-    let card = s.card().await;
-    assert!(card["id"].is_string(), "{said}");
-    s.answer(&card).await;
+    s.talk.bosco.accept_workflow(&said).await;
     let run = s.run("veille", "n1").await;
     assert_eq!(run["state"], "failed", "{run}");
     assert_eq!(s.titles().await, [""; 0]);

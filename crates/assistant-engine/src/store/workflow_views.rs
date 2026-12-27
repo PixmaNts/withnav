@@ -82,7 +82,7 @@ pub(crate) struct WorkflowRow {
     pub(crate) clock_skipped: bool,
 }
 
-/// One stored version of a workflow with the card that proposed it.
+/// One stored version of a workflow with the proposal that offered it.
 #[derive(Clone, Debug)]
 pub(crate) struct VersionRow {
     pub(crate) version: u64,
@@ -90,9 +90,9 @@ pub(crate) struct VersionRow {
     /// The canonical definition text as stored.
     pub(crate) definition: String,
     pub(crate) base_version: Option<u64>,
-    pub(crate) card_id: Option<String>,
-    pub(crate) card_state: Option<String>,
-    pub(crate) card_created_at: Option<String>,
+    /// The proposal's state.
+    pub(crate) state: Option<String>,
+    pub(crate) proposed_at: Option<String>,
 }
 
 /// A workflow's versions, newest first, and the one that is active.
@@ -296,44 +296,41 @@ impl Store {
         })
     }
 
-    /// Every stored version of workflow `id`, newest first, with the change card that proposed
-    /// it. `None` when no workflow row has this id: a proposal not yet approved has versions but
-    /// is no workflow. A pending card past its deadline reads as expired, as answering it would
-    /// find it. Read in one transaction, so the active version and the rows agree.
+    /// Every stored version of workflow `id`, newest first, with what became of its proposal.
+    /// `None` when no workflow row has this id: a proposal not yet accepted has versions but is
+    /// no workflow. Read in one transaction, so the active version and the rows agree.
     pub(crate) fn workflow_versions(
         &self,
         id: String,
-        now_ms: i64,
     ) -> Result<Option<WorkflowVersionRows>, StoreError> {
         self.read(move |tx| {
             let active: Option<Option<i64>> = tx
-                .query_row("SELECT active_version FROM workflow WHERE id=?1", [&id], |row| {
-                    row.get(0)
-                })
+                .query_row(
+                    "SELECT active_version FROM workflow WHERE id=?1",
+                    [&id],
+                    |row| row.get(0),
+                )
                 .optional()?;
             let Some(active) = active else {
                 return Ok(None);
             };
             let rows = tx
                 .prepare(
-                    "SELECT v.version,v.content_hash,v.definition,ch.base_version,c.id,
-                            CASE WHEN c.state='pending' AND c.expires_at<=?2 THEN 'expired' ELSE c.state END,
-                            c.created_at
+                    "SELECT v.version,v.content_hash,v.definition,json_extract(p.content,'$.base'),
+                            p.state,json_extract(p.content,'$.at')
                      FROM definition_version v
-                     LEFT JOIN definition_change ch ON ch.target_kind=v.target_kind
-                          AND ch.target_id=v.target_id AND ch.proposed_version=v.version
-                     LEFT JOIN card c ON c.change_id=ch.id
+                     LEFT JOIN proposal p ON p.kind=v.target_kind AND p.target=v.target_id
+                          AND json_extract(p.content,'$.version')=v.version
                      WHERE v.target_kind='workflow' AND v.target_id=?1 ORDER BY v.version DESC",
                 )?
-                .query_map(params![id, now_ms], |row| {
+                .query_map(params![id], |row| {
                     Ok(VersionRow {
                         version: unsigned(row, 0)?,
                         hash: row.get(1)?,
                         definition: row.get(2)?,
                         base_version: optional_unsigned(row, 3)?,
-                        card_id: row.get(4)?,
-                        card_state: row.get(5)?,
-                        card_created_at: instant(row, 6)?,
+                        state: row.get(4)?,
+                        proposed_at: instant(row, 5)?,
                     })
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;

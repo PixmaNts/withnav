@@ -245,14 +245,14 @@ fn output_of(outputs: &[(String, Value)], name: &str) -> Option<Value> {
 async fn a_tool_answer_picks_the_branch_and_the_output() {
     let (_dir, _clock, engine) = fresh();
     let tools = with_tools(&engine);
-    let Proposal::Proposed { card, .. } = engine
+    let Proposal::Proposed { proposal: card, .. } = engine
         .propose_workflow(serde_json::to_vec(&stock_workflow("stock")).unwrap())
         .await
         .unwrap()
     else {
         panic!("the tool workflow is refused");
     };
-    let change = card.change.as_ref().unwrap();
+    let change = engine.proposed_definition(&card).unwrap().unwrap().change;
     assert_eq!(
         change.rights_delta,
         json!({"added": ["mcp:catalogue/stock"], "removed": []})
@@ -265,8 +265,9 @@ async fn a_tool_answer_picks_the_branch_and_the_output() {
         change.sentence
     );
     engine
-        .answer_card(&card.id, &card.binding, "approve", Surface::Web)
+        .accept_definition(&card, Vec::new())
         .await
+        .unwrap()
         .unwrap();
     assert_eq!(
         text(
@@ -836,7 +837,7 @@ async fn a_startup_drain_recovers_a_run_once_its_claim_expires() {
 async fn a_run_pinned_to_the_previous_version_still_calls_its_tool_after_a_modification() {
     let (_dir, clock, engine) = fresh();
     let tools = with_tools(&engine);
-    let Proposal::Proposed { card, .. } = engine
+    let Proposal::Proposed { proposal: card, .. } = engine
         .propose_workflow(serde_json::to_vec(&stock_workflow("stock")).unwrap())
         .await
         .unwrap()
@@ -844,8 +845,9 @@ async fn a_run_pinned_to_the_previous_version_still_calls_its_tool_after_a_modif
         panic!("the tool workflow is refused");
     };
     engine
-        .answer_card(&card.id, &card.binding, "approve", Surface::Web)
+        .accept_definition(&card, Vec::new())
         .await
+        .unwrap()
         .unwrap();
     let bytes =
         crate::notes::event("stock", "before", "lampe", None, "2026-12-09T09:00:00Z").unwrap();
@@ -860,7 +862,7 @@ async fn a_run_pinned_to_the_previous_version_still_calls_its_tool_after_a_modif
         .unwrap();
     let mut modified = stock_workflow("stock");
     modified["mode"] = json!("queued");
-    let Proposal::Proposed { card, .. } = engine
+    let Proposal::Proposed { proposal: card, .. } = engine
         .propose_workflow(serde_json::to_vec(&modified).unwrap())
         .await
         .unwrap()
@@ -868,8 +870,9 @@ async fn a_run_pinned_to_the_previous_version_still_calls_its_tool_after_a_modif
         panic!("the modification is refused");
     };
     engine
-        .answer_card(&card.id, &card.binding, "approve", Surface::Web)
+        .accept_definition(&card, Vec::new())
         .await
+        .unwrap()
         .unwrap();
     assert_eq!(engine.drain_runs().await.unwrap(), 1);
     let old = engine
@@ -1457,14 +1460,14 @@ async fn a_loop_body_tool_call_is_listed_in_the_card_rights_and_an_ungranted_per
             }}],
             "else": []}]
     });
-    let Proposal::Proposed { card, .. } = engine
+    let Proposal::Proposed { proposal: card, .. } = engine
         .propose_workflow(serde_json::to_vec(&flow).unwrap())
         .await
         .unwrap()
     else {
         panic!("the loop tool workflow is refused");
     };
-    let change = card.change.as_ref().unwrap();
+    let change = engine.proposed_definition(&card).unwrap().unwrap().change;
     assert_eq!(
         change.rights_delta,
         json!({"added": ["mcp:catalogue/notify", "mcp:catalogue/stock"], "removed": []})
@@ -1476,8 +1479,9 @@ async fn a_loop_body_tool_call_is_listed_in_the_card_rights_and_an_ungranted_per
         change.sentence
     );
     engine
-        .answer_card(&card.id, &card.binding, "approve", Surface::Web)
+        .accept_definition(&card, Vec::new())
         .await
+        .unwrap()
         .unwrap();
     assert_eq!(
         text(

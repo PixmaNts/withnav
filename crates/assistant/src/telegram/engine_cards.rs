@@ -592,7 +592,11 @@ mod tests {
             prepared_on: None,
             conversation: None,
         };
-        engine.propose_extension(new.clone()).await.unwrap();
+        engine
+            .propose_extension(new.clone())
+            .await
+            .unwrap()
+            .unwrap();
         let card = pending_asks(&engine).unwrap().remove(0);
         let message = format_extension(&engine, &card, OwnerZone::default().get()).unwrap();
         assert_eq!(quoted(&message), "Suit vos dépenses par mois.");
@@ -638,7 +642,11 @@ mod tests {
             ..new.clone()
         };
         for (rows, fits) in [(1, true), (300, false)] {
-            engine.propose_extension(going(rows)).await.unwrap();
+            engine
+                .propose_extension(going(rows))
+                .await
+                .unwrap()
+                .unwrap();
             let card = pending_asks(&engine).unwrap().remove(0);
             let message = format_extension(&engine, &card, OwnerZone::default().get()).unwrap();
             assert_eq!(message.approvable, fits, "{}", message.text);
@@ -654,7 +662,7 @@ mod tests {
             "extension.toml".into(),
             toml.replace("\"https://taux.example\"", &sites.join(", ")),
         );
-        engine.propose_extension(wide).await.unwrap();
+        engine.propose_extension(wide).await.unwrap().unwrap();
         let card = pending_asks(&engine).unwrap().remove(0);
         let message = format_extension(&engine, &card, OwnerZone::default().get()).unwrap();
         assert!(!message.approvable && message.text.contains("ne tient pas dans un message"));
@@ -703,7 +711,7 @@ mod tests {
             options: vec!["approve".into(), APPROVE_ERASE.into()],
             ..new
         };
-        engine.propose_extension(gone).await.unwrap();
+        engine.propose_extension(gone).await.unwrap().unwrap();
         let card = pending_asks(&engine).unwrap().remove(0);
         assert_eq!(
             words(&card),
@@ -996,7 +1004,7 @@ mod tests {
                 prepared_on: None,
                 conversation: None,
             };
-            engine.propose_extension(new).await.unwrap();
+            engine.propose_extension(new).await.unwrap().unwrap();
         }
         rusqlite::Connection::open(database)
             .unwrap()

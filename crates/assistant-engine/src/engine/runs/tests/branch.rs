@@ -94,21 +94,27 @@ fn owner_tasks(engine: &Engine) -> Vec<TaskItem> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_note_runs_exactly_the_branch_its_condition_selects() {
     let (_dir, _clock, engine) = fresh();
-    let Proposal::Proposed { card, .. } = engine
+    let Proposal::Proposed { proposal: card, .. } = engine
         .propose_workflow(serde_json::to_vec(&triage_workflow("tri", URGENT)).unwrap())
         .await
         .unwrap()
     else {
         panic!("the branching workflow is refused");
     };
-    let sentence = &card.change.as_ref().unwrap().sentence;
+    let sentence = &engine
+        .proposed_definition(&card)
+        .unwrap()
+        .unwrap()
+        .change
+        .sentence;
     assert!(
         sentence.contains("si ") && sentence.contains("sinon"),
         "{sentence}"
     );
     engine
-        .answer_card(&card.id, &card.binding, "approve", Surface::Web)
+        .accept_definition(&card, Vec::new())
         .await
+        .unwrap()
         .unwrap();
 
     let urgent = started(

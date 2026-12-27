@@ -120,7 +120,7 @@ async fn a_transform_step_needs_an_available_worker_and_a_valid_scope() {
     );
 
     let transforms = runner(&engine);
-    let Proposal::Proposed { card, .. } = engine
+    let Proposal::Proposed { proposal: card, .. } = engine
         .propose_workflow(serde_json::to_vec(&transform_workflow()).unwrap())
         .await
         .unwrap()
@@ -128,9 +128,11 @@ async fn a_transform_step_needs_an_available_worker_and_a_valid_scope() {
         panic!("a transform workflow with a worker was refused");
     };
     assert!(
-        card.change
-            .as_ref()
+        engine
+            .proposed_definition(&card)
             .unwrap()
+            .unwrap()
+            .change
             .sentence
             .contains("fait un calcul")
     );

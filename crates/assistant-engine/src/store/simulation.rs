@@ -13,7 +13,7 @@ use rusqlite::{Transaction, params};
 use serde_json::Value;
 
 use super::definitions::Host;
-use super::definitions::simulation::{ProposalCandidate, candidate, proposal};
+use super::definitions::simulation::candidate;
 use super::{Store, StoreError};
 
 mod private;
@@ -118,11 +118,9 @@ pub(crate) enum ReplayInputUnavailable {
 /// The read-only snapshot a later private run replays sequentially, in ascending admission order.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ReplayInputSnapshot {
-    pub(crate) card_id: String,
-    pub(crate) binding: String,
+    pub(crate) proposal: String,
     pub(crate) workflow_id: String,
     pub(crate) base_version: i64,
-    pub(crate) base_hash: String,
     pub(crate) proposed_version: i64,
     pub(crate) proposed_hash: String,
     /// The proposed (candidate) canonical definition.
@@ -141,12 +139,12 @@ pub(crate) struct ReplayInputSnapshot {
     pub(crate) kind_definitions: Vec<ReplayKindDefinition>,
 }
 
-/// The validated pending workflow modification a snapshot is bound to.
+/// The checked workflow proposal a simulation runs.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ReplayCandidate {
     pub(crate) workflow_id: String,
-    pub(crate) base_version: i64,
-    pub(crate) base_hash: String,
+    /// None for a new workflow.
+    pub(crate) base_version: Option<i64>,
     pub(crate) proposed_version: i64,
     pub(crate) proposed_hash: String,
     pub(crate) definition: Value,
@@ -156,17 +154,12 @@ pub(crate) struct ReplayCandidate {
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum ReplaySnapshotOutcome {
     Ready(Box<ReplayInputSnapshot>),
-    MissingCard,
-    NotChangeCard,
-    NotWorkflowChange,
+    /// No open proposal of a version has this id.
+    Missing,
+    /// It offers a source.
+    NotWorkflow,
     NotModification,
-    NotPending {
-        state: String,
-    },
-    Expired,
-    Changed,
-    StaleBase,
-    Invalidated,
+    Blocked(Vec<assistant_api::web::Diagnostic>),
     StateTooLarge,
     InputUnavailable {
         admission_id: i64,
@@ -175,22 +168,23 @@ pub(crate) enum ReplaySnapshotOutcome {
 }
 
 impl Store {
-    /// Read the replay input snapshot for pending workflow modification card `card_id`, naming
-    /// binding `binding`, at most `limit` inputs. Every check, the input selection and the
-    /// relevant current state are read in one read transaction; an expired pending card is
-    /// refused without being expired, and nothing is written.
+    /// Read the replay input snapshot of the open workflow modification `proposal`, at most
+    /// `limit` inputs. Every check, the input selection and the relevant current state are read
+    /// in one read transaction, and nothing is written.
     pub(crate) fn replay_input_snapshot(
         &self,
-        card_id: String,
-        binding: String,
+        proposal: String,
         limit: u32,
         host: Host,
         now_ms: i64,
     ) -> Result<ReplaySnapshotOutcome, StoreError> {
         self.read(move |tx| {
-            let candidate = match candidate(tx, &card_id, &binding, &host, now_ms)? {
+            let candidate = match candidate(tx, &proposal, &host, now_ms)? {
                 Ok(candidate) => candidate,
                 Err(refusal) => return Ok(refusal),
+            };
+            let Some(base_version) = candidate.base_version else {
+                return Ok(ReplaySnapshotOutcome::NotModification);
             };
             let (inputs, truncated) = match recent_inputs(tx, &candidate, limit)? {
                 Ok(loaded) => loaded,
@@ -250,11 +244,9 @@ impl Store {
             } = state;
             Ok(ReplaySnapshotOutcome::Ready(Box::new(
                 ReplayInputSnapshot {
-                    card_id,
-                    binding,
+                    proposal,
                     workflow_id: candidate.workflow_id,
-                    base_version: candidate.base_version,
-                    base_hash: candidate.base_hash,
+                    base_version,
                     proposed_version: candidate.proposed_version,
                     proposed_hash: candidate.proposed_hash,
                     definition: candidate.definition,
@@ -271,25 +263,25 @@ impl Store {
     }
 }
 
-/// A pending workflow proposal and the approved event kinds its subscriptions name: all a
+/// An open workflow proposal and the approved event kinds its subscriptions name: all a
 /// test-case run needs from the live store, read in one transaction.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ProposalSnapshot {
-    pub(crate) candidate: ProposalCandidate,
+    pub(crate) candidate: ReplayCandidate,
     pub(crate) kind_definitions: Vec<ReplayKindDefinition>,
 }
 
 impl Store {
-    /// Read the proposal pending card `card_id` stands for, new or modified, with the event
-    /// kinds it subscribes to. Read-only: nothing is written, expired or dispatched.
+    /// Read the workflow proposal `proposal`, new or modified, with the event kinds it
+    /// subscribes to. Read-only: nothing is written or dispatched.
     pub(crate) fn proposal_snapshot(
         &self,
-        card_id: String,
+        proposal: String,
         host: Host,
         now_ms: i64,
     ) -> Result<Result<ProposalSnapshot, ReplaySnapshotOutcome>, StoreError> {
         self.read(move |tx| {
-            let candidate = match proposal(tx, &card_id, &host, now_ms)? {
+            let candidate = match candidate(tx, &proposal, &host, now_ms)? {
                 Ok(candidate) => candidate,
                 Err(refusal) => return Ok(Err(refusal)),
             };

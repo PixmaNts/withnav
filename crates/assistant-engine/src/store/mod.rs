@@ -77,7 +77,7 @@ pub(crate) mod effects;
 mod extension_actions;
 mod extension_messages;
 pub use extension_messages::{Outgoing, Posted, Sending};
-mod extensions;
+pub(crate) mod extensions;
 mod grants;
 mod hand_start;
 pub(crate) mod kanban;

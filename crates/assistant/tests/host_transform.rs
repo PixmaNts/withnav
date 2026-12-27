@@ -16,7 +16,6 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use assistant_core::definitions::DEFAULT_DECISION_MODEL;
-use assistant_engine::cards::Surface;
 use assistant_engine::ports::models::{
     CompleteRequest, DecideRequest, Decision, ModelCall, ModelError, ModelFuture, Models, Usage,
 };
@@ -88,14 +87,12 @@ async fn approve(engine: &Engine, definition: &Value) -> String {
         .propose_workflow(serde_json::to_vec(definition).unwrap())
         .await
         .unwrap();
-    let Proposal::Proposed { card, .. } = proposal else {
+    let Proposal::Proposed { proposal, .. } = proposal else {
         panic!("workflow refused: {proposal:?}");
     };
-    engine
-        .answer_card(&card.id, &card.binding, "approve", Surface::Web)
-        .await
-        .unwrap();
-    card.id
+    let accepted = engine.accept_definition(&proposal, Vec::new()).await;
+    accepted.unwrap().unwrap();
+    proposal
 }
 
 /// `run_owner_note`, reading back the one started run.

@@ -341,18 +341,24 @@ async fn a_new_version_approved_while_retired_stays_retired_and_its_card_says_so
     retire(&engine, "tri").await;
     let mut next = note("tri");
     next["limits"] = json!({"allowance_s": 30});
-    let Proposal::Proposed { card, .. } = engine
+    let Proposal::Proposed { proposal: card, .. } = engine
         .propose_workflow(serde_json::to_vec(&next).unwrap())
         .await
         .unwrap()
     else {
         panic!("refused");
     };
-    let sentence = &card.change.as_ref().unwrap().sentence;
+    let sentence = &engine
+        .proposed_definition(&card)
+        .unwrap()
+        .unwrap()
+        .change
+        .sentence;
     assert!(sentence.contains("retiré"), "{sentence}");
     engine
-        .answer_card(&card.id, &card.binding, "approve", Surface::Web)
+        .accept_definition(&card, Vec::new())
         .await
+        .unwrap()
         .unwrap();
     let item = engine.workflow("tri").unwrap().unwrap().item;
     assert_eq!(

@@ -305,7 +305,7 @@ async fn the_pause_says_what_becomes_of_each_triggers_events() {
         cron("skip"),
     ] {
         let card = propose(&engine, &definition).await;
-        approve(&engine, &card).await;
+        approve(&engine, &card).await.unwrap();
     }
     for (id, sentence) in [
         (

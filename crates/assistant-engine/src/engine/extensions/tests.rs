@@ -83,10 +83,7 @@ fn version(program: &str) -> NewExtension {
 }
 
 async fn propose(engine: &Engine, new: NewExtension) -> assistant_api::web::CardItem {
-    match engine.propose_extension(new).await.unwrap() {
-        Proposal::Proposed { card, .. } => *card,
-        other => panic!("{other:?}"),
-    }
+    *engine.propose_extension(new).await.unwrap().unwrap().0
 }
 
 async fn answer(

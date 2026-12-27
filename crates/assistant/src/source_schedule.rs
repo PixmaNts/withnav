@@ -130,10 +130,9 @@ mod tests {
     use super::*;
     use crate::source_fetch::{LoopbackHttp, fetch_once, serve_loopback};
     use assistant_api::web::RunQuery;
-    use assistant_engine::cards::Surface;
     use assistant_engine::ports::clock::{Clock, Wait};
     use assistant_engine::ports::transform::TransformRunner;
-    use assistant_engine::{CardAnswered, Engine, Proposal, SourceStop};
+    use assistant_engine::{Engine, Proposal, SourceStop};
     use axum::Router;
     use axum::body::Body;
     use axum::extract::State;
@@ -218,20 +217,18 @@ mod tests {
     }
 
     async fn approve_source(engine: &Engine, document: &Value) {
-        let Proposal::Proposed { card, .. } = engine
+        let Proposal::Proposed { proposal, .. } = engine
             .propose_source(serde_json::to_vec(document).unwrap())
             .await
             .unwrap()
         else {
             panic!("the source was refused");
         };
-        let CardAnswered::Answered(_) = engine
-            .answer_card(&card.id, &card.binding, "approve", Surface::Web)
+        engine
+            .accept_definition(&proposal, Vec::new())
             .await
             .unwrap()
-        else {
-            panic!("the source was not approved");
-        };
+            .unwrap();
     }
 
     async fn approve_reader(engine: &Engine, source_id: &str) {
@@ -243,20 +240,18 @@ mod tests {
             "outputs": {"amount": {"type": "integer"}},
             "steps": [{"id": "read", "output": {"amount": "event.payload.amount"}}]
         });
-        let Proposal::Proposed { card, .. } = engine
+        let Proposal::Proposed { proposal, .. } = engine
             .propose_workflow(serde_json::to_vec(&workflow).unwrap())
             .await
             .unwrap()
         else {
             panic!("the reader workflow was refused");
         };
-        let CardAnswered::Answered(_) = engine
-            .answer_card(&card.id, &card.binding, "approve", Surface::Web)
+        engine
+            .accept_definition(&proposal, Vec::new())
             .await
             .unwrap()
-        else {
-            panic!("the reader workflow was not approved");
-        };
+            .unwrap();
     }
 
     fn loopback_fetch(addr: SocketAddr) -> SourceFetch {

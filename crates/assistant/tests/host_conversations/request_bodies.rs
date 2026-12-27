@@ -243,14 +243,14 @@ pub(super) fn object_only() -> Vec<Case> {
         .within(1024),
         case(
             "POST",
-            "/api/v1/cards/x/preview",
-            json!({"binding": HEX}),
-            json!([HEX]),
+            "/api/v1/proposals/x/preview",
+            json!({"limit": 1}),
+            json!([1]),
         )
         .within(1024),
         case(
             "POST",
-            "/api/v1/cards/x/test-cases",
+            "/api/v1/proposals/x/test-cases",
             json!({"rerun": true}),
             json!([null, true]),
         )
@@ -455,18 +455,14 @@ async fn a_revision_or_a_binding_of_another_form_is_refused_before_anything_is_l
         &HEX.replacen('0', "g", 1),
     ]
     .map(str::to_owned);
-    for (path, wrap) in [
-        ("/api/v1/cards/x/answer", r#""option":"approve","#),
-        ("/api/v1/cards/x/preview", ""),
-    ] {
-        let body = |binding: &str| format!(r#"{{{wrap}"binding":"{binding}"}}"#);
-        for binding in &other {
-            let answer = reading.ask("POST", path, &body(binding), &[]).await;
-            assert!(answer.is_bare_malformed(), "{path} {binding}");
-        }
-        let well_formed = reading.ask("POST", path, &body(HEX), &[]).await;
-        assert_eq!(well_formed.status, 404, "{path}");
+    let path = "/api/v1/cards/x/answer";
+    let body = |binding: &str| format!(r#"{{"option":"approve","binding":"{binding}"}}"#);
+    for binding in &other {
+        let answer = reading.ask("POST", path, &body(binding), &[]).await;
+        assert!(answer.is_bare_malformed(), "{binding}");
     }
+    let well_formed = reading.ask("POST", path, &body(HEX), &[]).await;
+    assert_eq!(well_formed.status, 404);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

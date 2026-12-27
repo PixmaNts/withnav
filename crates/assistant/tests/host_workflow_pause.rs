@@ -42,25 +42,15 @@ fn event(id: &str) -> String {
 }
 
 async fn approve(engine: &Engine, definition: Value) {
-    let Proposal::Proposed { card, .. } = engine
+    let Proposal::Proposed { proposal, .. } = engine
         .propose_workflow(serde_json::to_vec(&definition).unwrap())
         .await
         .unwrap()
     else {
         panic!("refused");
     };
-    assert!(matches!(
-        engine
-            .answer_card(
-                &card.id,
-                &card.binding,
-                "approve",
-                assistant_engine::cards::Surface::Web
-            )
-            .await
-            .unwrap(),
-        assistant_engine::CardAnswered::Answered(_)
-    ));
+    let accepted = engine.accept_definition(&proposal, Vec::new()).await;
+    accepted.unwrap().unwrap();
 }
 
 /// Provision the source for `relance` and approve that webhook-only workflow.

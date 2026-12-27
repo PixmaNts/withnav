@@ -12,8 +12,7 @@ use assistant::persona_host::PersonaHost;
 use assistant::web::{HostConfig, HostState, router};
 use assistant::{AssistantDirs, profile};
 use assistant_api::web::{CardQuery, RunQuery};
-use assistant_engine::cards::Surface;
-use assistant_engine::{CardAnswered, Engine, Finish, NewTask, NoteSubmitted, Proposal};
+use assistant_engine::{Engine, Finish, NewTask, NoteSubmitted, Proposal};
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
@@ -675,20 +674,15 @@ fn ask_definition() -> Value {
 }
 
 async fn approve(engine: &Engine, definition: Value) {
-    let Proposal::Proposed { card, .. } = engine
+    let Proposal::Proposed { proposal, .. } = engine
         .propose_workflow(serde_json::to_vec(&definition).unwrap())
         .await
         .unwrap()
     else {
         panic!("workflow was refused");
     };
-    assert!(matches!(
-        engine
-            .answer_card(&card.id, &card.binding, "approve", Surface::Web)
-            .await
-            .unwrap(),
-        CardAnswered::Answered(_)
-    ));
+    let accepted = engine.accept_definition(&proposal, Vec::new()).await;
+    accepted.unwrap().unwrap();
 }
 
 /// A fake Bot API: `getUpdates` returns whatever `queue` holds, whatever offset is asked.

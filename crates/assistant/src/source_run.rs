@@ -166,9 +166,8 @@ mod tests {
     use super::*;
     use crate::source_fetch::{LoopbackHttp, MAX_BODY_BYTES, fetch_once, serve_loopback};
     use assistant_api::web::RunQuery;
-    use assistant_engine::cards::Surface;
     use assistant_engine::ports::transform::TransformRunner;
-    use assistant_engine::{CardAnswered, Engine, Proposal};
+    use assistant_engine::{Engine, Proposal};
     use axum::Router;
     use axum::body::Body;
     use axum::http::{StatusCode, header};
@@ -208,20 +207,18 @@ mod tests {
     }
 
     async fn approve_source(engine: &Engine, document: &Value) {
-        let Proposal::Proposed { card, .. } = engine
+        let Proposal::Proposed { proposal, .. } = engine
             .propose_source(serde_json::to_vec(document).unwrap())
             .await
             .unwrap()
         else {
             panic!("the source was refused");
         };
-        let CardAnswered::Answered(_) = engine
-            .answer_card(&card.id, &card.binding, "approve", Surface::Web)
+        engine
+            .accept_definition(&proposal, Vec::new())
             .await
             .unwrap()
-        else {
-            panic!("the source was not approved");
-        };
+            .unwrap();
     }
 
     async fn approve_reader(engine: &Engine) {
@@ -233,20 +230,18 @@ mod tests {
             "outputs": {"amount": {"type": "integer"}},
             "steps": [{"id": "read", "output": {"amount": "event.payload.amount"}}]
         });
-        let Proposal::Proposed { card, .. } = engine
+        let Proposal::Proposed { proposal, .. } = engine
             .propose_workflow(serde_json::to_vec(&workflow).unwrap())
             .await
             .unwrap()
         else {
             panic!("the reader workflow was refused");
         };
-        let CardAnswered::Answered(_) = engine
-            .answer_card(&card.id, &card.binding, "approve", Surface::Web)
+        engine
+            .accept_definition(&proposal, Vec::new())
             .await
             .unwrap()
-        else {
-            panic!("the reader workflow was not approved");
-        };
+            .unwrap();
     }
 
     fn loopback_fetch(addr: std::net::SocketAddr) -> impl FnOnce(String) -> FetchBox {
@@ -476,20 +471,18 @@ mod tests {
                     "source['body']['items'][0]",
                 );
                 next["description"] = json!("Deuxième version");
-                let Proposal::Proposed { card, .. } = engine
+                let Proposal::Proposed { proposal, .. } = engine
                     .propose_source(serde_json::to_vec(&next).unwrap())
                     .await
                     .unwrap()
                 else {
                     panic!("the second version was refused");
                 };
-                let CardAnswered::Answered(_) = engine
-                    .answer_card(&card.id, &card.binding, "approve", Surface::Web)
+                engine
+                    .accept_definition(&proposal, Vec::new())
                     .await
                     .unwrap()
-                else {
-                    panic!("the second version was not approved");
-                };
+                    .unwrap();
                 fetched
             })
         };
@@ -606,20 +599,18 @@ mod tests {
             "outputs": {"label": {"type": "string"}},
             "steps": [{"id": "read", "output": {"label": "event.payload.label"}}]
         });
-        let Proposal::Proposed { card, .. } = engine
+        let Proposal::Proposed { proposal, .. } = engine
             .propose_workflow(serde_json::to_vec(&workflow).unwrap())
             .await
             .unwrap()
         else {
             panic!("the subscribed workflow was refused");
         };
-        let CardAnswered::Answered(_) = engine
-            .answer_card(&card.id, &card.binding, "approve", Surface::Web)
+        engine
+            .accept_definition(&proposal, Vec::new())
             .await
             .unwrap()
-        else {
-            panic!("the subscribed workflow was not approved");
-        };
+            .unwrap();
         let run = run_source_once(&engine, "source.prix", None, loopback_fetch(addr))
             .await
             .unwrap();
@@ -654,13 +645,7 @@ mod tests {
             ),
             other => panic!("workflow entry accepted a source: {other:?}"),
         }
-        assert!(
-            engine
-                .cards(&assistant_api::web::CardQuery::default())
-                .unwrap()
-                .items
-                .is_empty()
-        );
+        assert!(engine.open_proposals().unwrap().is_empty());
     }
 
     // Given a workflow definition
@@ -690,13 +675,7 @@ mod tests {
             ),
             other => panic!("source entry accepted a workflow: {other:?}"),
         }
-        assert!(
-            engine
-                .cards(&assistant_api::web::CardQuery::default())
-                .unwrap()
-                .items
-                .is_empty()
-        );
+        assert!(engine.open_proposals().unwrap().is_empty());
     }
 
     // Given a program result whose nested object fields include an undeclared property

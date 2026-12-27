@@ -6,11 +6,12 @@ use std::sync::Arc;
 
 use assistant_api::extension::ExtensionVersion;
 
-use super::definitions::{Proposal, proposal};
+use super::definitions::render;
 use super::{Engine, EngineError, fresh_id};
 use crate::extensions::{ActiveExtension, KnownExtension, NewExtension, ProposedExtension};
 use crate::ports::extensions::{ExtensionHost, Prepared};
-use crate::store::definitions::ProposalIds;
+use crate::store::extensions::ProposalIds;
+use assistant_api::web::{CardItem, Diagnostic};
 
 impl Engine {
     /// Give the host's side of extensions. Until then no extension can be approved.
@@ -18,8 +19,12 @@ impl Engine {
         *self.extensions.write().unwrap_or_else(|e| e.into_inner()) = Some(host);
     }
 
-    /// Propose a version. A pending card of the same extension is replaced by this one.
-    pub async fn propose_extension(&self, proposed: NewExtension) -> Result<Proposal, EngineError> {
+    /// Propose a version with its card and number, or say why none was made. A pending card of
+    /// the same extension is replaced by this one.
+    pub async fn propose_extension(
+        &self,
+        proposed: NewExtension,
+    ) -> Result<Result<(Box<CardItem>, i64), Vec<Diagnostic>>, EngineError> {
         let now = self.clock.now();
         let ids = ProposalIds {
             change_id: fresh_id("change", now),
@@ -29,7 +34,7 @@ impl Engine {
             .store
             .propose_extension(proposed, ids, self.clock.clone())
             .await?;
-        proposal(done)
+        Ok(done.map(|(record, version)| (Box::new(render(*record)), version)))
     }
 
     /// What the card `card_id` proposes; `None` when it is not an extension's, or when what it

@@ -1,4 +1,3 @@
-use crate::cards::Surface;
 use crate::engine::simulation::{
     ReplayEventOutcome, ReplayInputUnavailable as ReplayOutcomeInputUnavailable, ReplayOutcome,
     ReplayPartialReason, ReplayReport, ReplayTaskEffectKind,
@@ -13,16 +12,18 @@ use crate::store::simulation::{
 use crate::test_support::clock::ControlledClock;
 use crate::test_support::ports::{ScriptedModels, ScriptedTransforms};
 use crate::{
-    CardAnswered, Engine, EngineError, NewTask, NoteRun, NoteSubmitted, Permit, Proposal,
-    WebhookEvent, WebhookProvisioned,
+    Engine, EngineError, NewTask, NoteRun, NoteSubmitted, Permit, Proposal, WebhookEvent,
+    WebhookProvisioned,
 };
-use assistant_api::web::{CardItem, CardQuery, RunItem, RunQuery, TaskItem, TaskQuery};
+use assistant_api::web::{
+    DefinitionChange, Diagnostic, ProposalItem, RunItem, RunQuery, TaskItem, TaskQuery,
+};
 use serde_json::{Value, json};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-/// 2026-12-09 10:00 in Paris (UTC+1), a card expires a day later.
+/// 2026-12-09 10:00 in Paris (UTC+1).
 fn morning() -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(1_796_806_800)
 }
@@ -119,6 +120,17 @@ fn quote(text: &str) -> String {
     format!("'{}'", text.replace('\'', "''"))
 }
 
+/// A proposal as it was made: its id and what it offered then.
+struct Made {
+    id: String,
+    change: DefinitionChange,
+}
+
+/// The codes of why a proposal cannot be accepted, in `outcome`.
+fn codes(why: &[Diagnostic]) -> Vec<&str> {
+    why.iter().map(|error| error.code.as_str()).collect()
+}
+
 impl Home {
     fn propose(&self, value: &Value) -> Proposal {
         self.rt
@@ -126,53 +138,60 @@ impl Home {
             .unwrap()
     }
 
-    fn proposed(&self, value: &Value) -> CardItem {
-        match self.propose(value) {
-            Proposal::Proposed { card, .. } => *card,
+    fn made(&self, proposal: Proposal) -> Made {
+        match proposal {
+            Proposal::Proposed { proposal, .. } => Made {
+                change: self.change(&proposal),
+                id: proposal,
+            },
             Proposal::Invalid(errors) => panic!("refused: {errors:?}"),
         }
     }
 
-    fn proposed_source(&self, value: &Value) -> CardItem {
-        match self
-            .rt
-            .block_on(self.engine.propose_source(bytes(value)))
-            .unwrap()
-        {
-            Proposal::Proposed { card, .. } => *card,
-            Proposal::Invalid(errors) => panic!("refused: {errors:?}"),
-        }
+    fn proposed(&self, value: &Value) -> Made {
+        self.made(self.propose(value))
     }
 
-    fn answer(&self, card: &CardItem, option: &str) -> CardAnswered {
+    fn proposed_source(&self, value: &Value) -> Made {
+        self.made(
+            self.rt
+                .block_on(self.engine.propose_source(bytes(value)))
+                .unwrap(),
+        )
+    }
+
+    fn change(&self, id: &str) -> DefinitionChange {
+        self.engine.proposed_definition(id).unwrap().unwrap().change
+    }
+
+    fn accept(&self, made: &Made) -> Result<(), Vec<Diagnostic>> {
         self.rt
-            .block_on(
-                self.engine
-                    .answer_card(&card.id, &card.binding, option, Surface::Web),
-            )
+            .block_on(self.engine.accept_definition(&made.id, Vec::new()))
             .unwrap()
+    }
+
+    fn refuse(&self, made: &Made) {
+        self.rt
+            .block_on(self.engine.settle_proposal(&made.id, "refused"))
+            .unwrap();
+    }
+
+    fn state(&self, made: &Made) -> String {
+        self.engine.proposal(&made.id).unwrap().unwrap().state
     }
 
     fn activate(&self, value: &Value) {
-        let card = self.proposed(value);
-        match self.answer(&card, "approve") {
-            CardAnswered::Answered(_) => {}
-            other => panic!("not approved: {other:?}"),
-        }
+        let made = self.proposed(value);
+        self.accept(&made).unwrap();
     }
 
-    fn snapshot(&self, card: &CardItem, limit: u32) -> ReplaySnapshotOutcome {
-        self.engine
-            .replay_input_snapshot(&card.id, &card.binding, limit)
-            .unwrap()
+    fn snapshot(&self, made: &Made, limit: u32) -> ReplaySnapshotOutcome {
+        self.engine.replay_input_snapshot(&made.id, limit).unwrap()
     }
 
-    fn replay(&self, card: &CardItem, limit: u32) -> ReplayOutcome {
+    fn replay(&self, made: &Made, limit: u32) -> ReplayOutcome {
         self.rt
-            .block_on(
-                self.engine
-                    .replay_pending_modification(&card.id, &card.binding, limit),
-            )
+            .block_on(self.engine.replay_pending_modification(&made.id, limit))
             .unwrap()
     }
 
@@ -223,11 +242,11 @@ impl Home {
         self.engine.tasks(&TaskQuery::default()).unwrap().items
     }
 
-    /// The live rows a preview must leave untouched: cards, the workflow's runs, tasks and the
-    /// relevant table counts.
-    fn live(&self, workflow: &str) -> (Vec<CardItem>, Vec<RunItem>, Vec<TaskItem>, [i64; 6]) {
+    /// The live rows a preview must leave untouched: proposals, the workflow's runs, tasks and
+    /// the relevant table counts.
+    fn live(&self, workflow: &str) -> (Vec<ProposalItem>, Vec<RunItem>, Vec<TaskItem>, [i64; 6]) {
         (
-            self.engine.cards(&CardQuery::default()).unwrap().items,
+            self.engine.open_proposals().unwrap(),
             self.runs(workflow),
             self.tasks(),
             [
@@ -362,11 +381,9 @@ fn ready(outcome: ReplaySnapshotOutcome) -> ReplayInputSnapshot {
 fn simulation_snapshot_loads_recent_routed_inputs_in_admission_order() {
     let home = home();
     home.activate(&definition("matin", "dates.hour(now) < 12"));
-    let active = home.engine.workflow("matin").unwrap().unwrap();
-    let base_hash = active.definition_hash.unwrap();
     let card = home.proposed(&definition("matin", "dates.hour(now) < 11"));
-    let change = card.change.clone().expect("a rendered change");
-    let card_before = home.engine.card(&card.id).unwrap().unwrap();
+    let change = card.change.clone();
+    let card_before = home.engine.proposal(&card.id).unwrap().unwrap();
     let routed = [("matin", 1)];
     let first = home.admit(
         "e1",
@@ -402,10 +419,7 @@ fn simulation_snapshot_loads_recent_routed_inputs_in_admission_order() {
 
     let recent = ready(home.snapshot(&card, 2));
     assert_eq!(recent.workflow_id, "matin");
-    assert_eq!(
-        (recent.base_version, recent.base_hash.as_str()),
-        (1, base_hash.as_str())
-    );
+    assert_eq!(recent.base_version, 1);
     assert_eq!(
         (recent.proposed_version, recent.proposed_hash.as_str()),
         (2, change.proposed_hash.as_str())
@@ -476,7 +490,10 @@ fn simulation_snapshot_loads_recent_routed_inputs_in_admission_order() {
         ]
     );
     assert_eq!(all.inputs[1].payload, json!({"kwh": 2}));
-    assert_eq!(home.engine.card(&card.id).unwrap().unwrap(), card_before);
+    assert_eq!(
+        home.engine.proposal(&card.id).unwrap().unwrap(),
+        card_before
+    );
     assert_eq!(home.runs("matin"), runs_before);
 }
 
@@ -563,11 +580,11 @@ fn simulation_snapshot_filters_by_workflow_and_candidate_subscriptions() {
     assert_ne!(unrouted, shared);
 }
 
-// Given a pending modification whose workflow gained another active version
+// Given an open modification whose workflow gained another active version
 // When its replay snapshot is requested
-// Then the snapshot is refused as stale and the card, its deadline and its runs are untouched
+// Then the snapshot is refused as stale and the proposal and runs are untouched
 #[test]
-fn simulation_snapshot_refuses_a_moved_base_without_changing_cards_or_runs() {
+fn simulation_snapshot_refuses_a_moved_base_without_changing_proposals_or_runs() {
     let home = home();
     home.activate(&definition("matin", "dates.hour(now) < 12"));
     let card = home.proposed(&definition("matin", "dates.hour(now) < 11"));
@@ -583,114 +600,14 @@ fn simulation_snapshot_refuses_a_moved_base_without_changing_cards_or_runs() {
          UPDATE workflow SET active_version=3 WHERE id='matin';"
             .into(),
     );
-    let card_before = home.engine.card(&card.id).unwrap().unwrap();
-    let runs_before = home.runs("matin");
-    let rows_before = [
-        home.count("SELECT CAST(COUNT(*) AS TEXT) FROM definition_version"),
-        home.count("SELECT CAST(COUNT(*) AS TEXT) FROM definition_change"),
-        home.count("SELECT CAST(COUNT(*) AS TEXT) FROM card"),
-        home.count("SELECT CAST(COUNT(*) AS TEXT) FROM run"),
-        home.count("SELECT CAST(COUNT(*) AS TEXT) FROM event"),
-    ];
+    let before = home.live("matin");
 
-    assert_eq!(home.snapshot(&card, 10), ReplaySnapshotOutcome::StaleBase);
-    assert_eq!(home.engine.card(&card.id).unwrap().unwrap(), card_before);
-    assert_eq!(card_before.state, "pending");
-    assert_eq!(home.runs("matin"), runs_before);
-    assert_eq!(
-        home.count("SELECT CAST(COUNT(*) AS TEXT) FROM definition_version"),
-        rows_before[0]
-    );
-    assert_eq!(
-        home.count("SELECT CAST(COUNT(*) AS TEXT) FROM definition_change"),
-        rows_before[1]
-    );
-    assert_eq!(
-        home.count("SELECT CAST(COUNT(*) AS TEXT) FROM card"),
-        rows_before[2]
-    );
-    assert_eq!(
-        home.count("SELECT CAST(COUNT(*) AS TEXT) FROM run"),
-        rows_before[3]
-    );
-    assert_eq!(
-        home.count("SELECT CAST(COUNT(*) AS TEXT) FROM event"),
-        rows_before[4]
-    );
-    assert_eq!(
-        home.text("SELECT CAST(active_version AS TEXT) FROM workflow WHERE id='matin'".into()),
-        Some("3".into())
-    );
-}
-
-// Given a pending modification whose stored proposed version no longer hashes to its card
-// When its replay snapshot is requested
-// Then the snapshot is refused as invalidated and leaves the card and runs unchanged
-#[test]
-fn simulation_snapshot_refuses_an_altered_proposed_version() {
-    let home = home();
-    home.activate(&definition("matin", "dates.hour(now) < 12"));
-    let card = home.proposed(&definition("matin", "dates.hour(now) < 11"));
-    home.admit(
-        "e1",
-        "demo.reading@1",
-        "2026-12-09T09:00:00+01:00",
-        &json!({"kwh": 1}),
-        &[("matin", 1)],
-    );
-    home.execute(
-        "UPDATE definition_version SET definition=replace(definition,'< 11','< 10')
-         WHERE target_kind='workflow' AND target_id='matin' AND version=2;"
-            .into(),
-    );
-    let card_before = home.engine.card(&card.id).unwrap().unwrap();
-    let runs_before = home.runs("matin");
-
-    assert_eq!(home.snapshot(&card, 10), ReplaySnapshotOutcome::Invalidated);
-    assert_eq!(home.engine.card(&card.id).unwrap().unwrap(), card_before);
-    assert_eq!(card_before.state, "pending");
-    assert_eq!(home.runs("matin"), runs_before);
-    assert_eq!(
-        home.text(format!(
-            "SELECT CAST(applied_at IS NOT NULL AS TEXT) FROM card WHERE id='{}'",
-            card.id
-        )),
-        Some("0".into())
-    );
-}
-
-// Given a pending modification card past its deadline
-// When its replay snapshot is requested
-// Then it is refused as expired, the card is still pending with the same deadline (never
-//   expired by the read), and nothing else changed
-#[test]
-fn simulation_snapshot_refuses_an_expired_pending_card_without_expiring_it() {
-    let home = home();
-    home.activate(&definition("matin", "dates.hour(now) < 12"));
-    let card = home.proposed(&definition("matin", "dates.hour(now) < 11"));
-    home.clock
-        .advance(crate::cards::CARD_LIFETIME + Duration::from_secs(1));
-    let card_before = home.engine.card(&card.id).unwrap().unwrap();
-    let counts_before = [
-        home.count("SELECT CAST(COUNT(*) AS TEXT) FROM card WHERE state='pending'"),
-        home.count("SELECT CAST(COUNT(*) AS TEXT) FROM card WHERE state='expired'"),
-    ];
-
-    assert_eq!(home.snapshot(&card, 10), ReplaySnapshotOutcome::Expired);
-    let after = home.engine.card(&card.id).unwrap().unwrap();
-    assert_eq!(after, card_before);
-    assert_eq!(
-        (after.state.as_str(), after.answered_at.as_deref()),
-        ("pending", None)
-    );
-    assert_eq!(
-        home.count("SELECT CAST(COUNT(*) AS TEXT) FROM card WHERE state='pending'"),
-        counts_before[0]
-    );
-    assert_eq!(
-        home.count("SELECT CAST(COUNT(*) AS TEXT) FROM card WHERE state='expired'"),
-        counts_before[1]
-    );
+    let ReplaySnapshotOutcome::Blocked(why) = home.snapshot(&card, 10) else {
+        panic!("not stale");
+    };
+    assert_eq!(codes(&why), ["stale_base"]);
+    assert_eq!(home.live("matin"), before);
+    assert_eq!(home.state(&card), "open");
 }
 
 // Given a selected event whose retained payload was purged, changed, or whose event time is
@@ -730,7 +647,7 @@ fn simulation_snapshot_reports_changed_or_missing_inputs() {
             &[("matin", 1)],
         );
         home.execute(format!("{mutation} WHERE admission_id={admission_id};"));
-        let card_before = home.engine.card(&card.id).unwrap().unwrap();
+        let card_before = home.engine.proposal(&card.id).unwrap().unwrap();
         let runs_before = home.runs("matin");
 
         assert_eq!(
@@ -741,17 +658,19 @@ fn simulation_snapshot_reports_changed_or_missing_inputs() {
             },
             "{mutation}"
         );
-        assert_eq!(home.engine.card(&card.id).unwrap().unwrap(), card_before);
+        assert_eq!(
+            home.engine.proposal(&card.id).unwrap().unwrap(),
+            card_before
+        );
         assert_eq!(home.runs("matin"), runs_before);
     }
 }
 
-// Given no card, a wrong binding, a creation card, a source change card, a step card, and an
-//   answered modification
+// Given no proposal, a creation, a source, and a refused modification
 // When each replay snapshot is requested
-// Then each is refused with its own reason and every card and run stays as it was
+// Then each is refused with its own reason and nothing changes
 #[test]
-fn simulation_snapshot_refuses_wrong_binding_creation_source_and_answered_cards() {
+fn simulation_snapshot_refuses_creation_source_and_settled_proposals() {
     let home = home();
     home.activate(&definition("matin", "dates.hour(now) < 12"));
     let card = home.proposed(&definition("matin", "dates.hour(now) < 11"));
@@ -760,84 +679,31 @@ fn simulation_snapshot_refuses_wrong_binding_creation_source_and_answered_cards(
         "prices",
         "https://example.invalid/prices",
     ));
-    let admission_id = home.admit(
-        "e1",
-        "demo.reading@1",
-        "2026-12-09T09:00:00+01:00",
-        &json!({"kwh": 1}),
-        &[("matin", 1)],
-    );
-    let run_id = format!("event:{admission_id}:matin");
-    home.execute(format!(
-        "INSERT INTO card(id,request_id,run_id,node_id,iteration,binding,request,options,state,created_at,expires_at)
-         VALUES ('step','req-step',{},'n',0,{},'{{}}','[\"go\"]','pending',{MORNING_MS},{});",
-        quote(&run_id),
-        quote(&"0".repeat(64)),
-        MORNING_MS + 3_600_000,
-    ));
-
-    let missing = home
-        .engine
-        .replay_input_snapshot("missing", &card.binding, 10)
-        .unwrap();
-    assert_eq!(missing, ReplaySnapshotOutcome::MissingCard);
-    let wrong = home
-        .engine
-        .replay_input_snapshot(&card.id, &"0".repeat(64), 10)
-        .unwrap();
-    assert_eq!(wrong, ReplaySnapshotOutcome::Changed);
+    let missing = home.engine.replay_input_snapshot("missing", 10).unwrap();
+    assert_eq!(missing, ReplaySnapshotOutcome::Missing);
     assert_eq!(
         home.snapshot(&creation, 10),
         ReplaySnapshotOutcome::NotModification
     );
     assert_eq!(
         home.snapshot(&source, 10),
-        ReplaySnapshotOutcome::NotWorkflowChange
+        ReplaySnapshotOutcome::NotWorkflow
     );
-    let step = home
-        .engine
-        .replay_input_snapshot("step", &"0".repeat(64), 10)
-        .unwrap();
-    assert_eq!(step, ReplaySnapshotOutcome::NotChangeCard);
-
-    let card_before = home.engine.card(&card.id).unwrap().unwrap();
-    let CardAnswered::Answered(refused) = home.answer(&card, "refuse") else {
-        panic!("not answered");
-    };
-    assert_eq!(refused.state, "refused");
-    assert_eq!(
-        home.snapshot(&card, 10),
-        ReplaySnapshotOutcome::NotPending {
-            state: "refused".into(),
-        }
-    );
-    assert_eq!(
-        home.engine.card(&card.id).unwrap().unwrap().state,
-        "refused"
-    );
-    assert_eq!(
-        home.engine.card(&creation.id).unwrap().unwrap().state,
-        "pending"
-    );
-    assert_eq!(
-        home.engine.card(&source.id).unwrap().unwrap().state,
-        "pending"
-    );
-    assert_eq!(home.engine.card("step").unwrap().unwrap().state, "pending");
-    assert_eq!(card_before.state, "pending");
+    home.refuse(&card);
+    assert_eq!(home.snapshot(&card, 10), ReplaySnapshotOutcome::Missing);
+    assert_eq!(home.state(&card), "refused");
+    assert_eq!(home.state(&creation), "open");
+    assert_eq!(home.state(&source), "open");
 }
 
 // Given a limit outside the supported bound
 // When a snapshot is requested
-// Then it is refused as an invalid query naming the limit, before reading any card
+// Then it is refused as an invalid query naming the limit, before reading anything
 #[test]
 fn simulation_snapshot_rejects_an_unbounded_or_zero_limit() {
     let home = home();
     for limit in [0, MAX_REPLAY_INPUTS + 1] {
-        let error = home
-            .engine
-            .replay_input_snapshot("any", "binding", limit)
-            .unwrap_err();
+        let error = home.engine.replay_input_snapshot("any", limit).unwrap_err();
         let EngineError::Invalid(diagnostics) = error else {
             panic!("not invalid: {error:?}");
         };
@@ -928,26 +794,13 @@ fn simulation_replay_two_events_see_sequential_private_writes() {
     home.clock.advance(Duration::from_secs(60));
     let second_live = home.run_note("matin", "R-2", "invoice-1");
     assert_eq!(second_live.state.as_deref(), Some("succeeded"));
-    let active = home.engine.workflow("matin").unwrap().unwrap();
-    let base_hash = active.definition_hash.unwrap();
     let card = home.proposed(&note_close_workflow("matin"));
-    let proposed_hash = card.change.as_ref().unwrap().proposed_hash.clone();
     let before = home.live("matin");
 
     let report = preview(home.replay(&card, 10));
-    assert_eq!(
-        (report.card_id.as_str(), report.binding.as_str()),
-        (card.id.as_str(), card.binding.as_str())
-    );
+    assert_eq!(report.proposal, card.id);
     assert_eq!(report.workflow_id, "matin");
-    assert_eq!(
-        (report.base_version, report.base_hash.as_str()),
-        (1, base_hash.as_str())
-    );
-    assert_eq!(
-        (report.proposed_version, report.proposed_hash.as_str()),
-        (2, proposed_hash.as_str())
-    );
+    assert_eq!((report.base_version, report.proposed_version), (1, 2));
     assert_eq!(
         report.snapshot_ms,
         morning().duration_since(UNIX_EPOCH).unwrap().as_millis() as i64 + 60_000
@@ -1414,10 +1267,7 @@ fn simulation_preview_leaves_real_execution_unchanged() {
             .definition_hash,
         active_hash
     );
-    assert_eq!(
-        home.engine.card(&card.id).unwrap().unwrap().state,
-        "pending"
-    );
+    assert_eq!(home.state(&card), "open");
 }
 
 // Given a pending modification, one home with no retained input and one whose selected event lost
@@ -1431,18 +1281,14 @@ fn simulation_replay_distinguishes_no_history_and_missing_data() {
     empty.install_note();
     empty.activate(&note_echo("matin"));
     let card = empty.proposed(&note_close_workflow("matin"));
-    let active = empty.engine.workflow("matin").unwrap().unwrap();
-    let proposed_hash = card.change.as_ref().unwrap().proposed_hash.clone();
+
     assert_eq!(
         empty.replay(&card, 10),
         ReplayOutcome::NoHistory {
-            card_id: card.id.clone(),
-            binding: card.binding.clone(),
+            proposal: card.id.clone(),
             workflow_id: "matin".into(),
             base_version: 1,
-            base_hash: active.definition_hash.unwrap(),
             proposed_version: 2,
-            proposed_hash,
             snapshot_ms: morning().duration_since(UNIX_EPOCH).unwrap().as_millis() as i64,
         }
     );
@@ -1722,8 +1568,8 @@ fn simulation_replay_rejects_pre_epoch_trigger_time_as_input_unavailable() {
 // Given a pending owner-done workflow rebound to task B while the retained completion belongs
 //   to task A, and then B is completed
 // When the modification is previewed before and after B's completion
-// Then A's completion is never previewed as B's (NoHistory), then the now-stale B binding is
-//   invalidated, while live execution keeps waking only the active task's completion
+// Then A's completion is never previewed as B's (NoHistory), then the now-stale B proposal is
+//   blocked, while live execution keeps waking only the active task's completion
 #[test]
 fn simulation_replay_owner_done_matches_exact_task_revision_binding() {
     let home = home();
@@ -1752,7 +1598,10 @@ fn simulation_replay_owner_done_matches_exact_task_revision_binding() {
         .block_on(home.engine.finish_task_as_owner(&b, 0))
         .unwrap();
     assert_eq!(home.rt.block_on(home.engine.drive_owner_done()).unwrap(), 0);
-    assert_eq!(home.replay(&card, 10), ReplayOutcome::Invalidated);
+    let ReplayOutcome::Blocked(why) = home.replay(&card, 10) else {
+        panic!("not blocked");
+    };
+    assert_eq!(codes(&why), ["task_not_todo"]);
 }
 
 // Given a preview with exactly 32 effects (31 seen checks plus one output), a loop producing
@@ -1974,9 +1823,9 @@ fn simulation_snapshot_state_row_bound_is_exact_and_unused_tasks_are_skipped() {
 // Given candidates with a tool, decision model, persona turn and transform step, and host ports
 //   whose availability can be switched off
 // When each candidate is proposed while its port is unavailable, then with it available, then
-//   previewed while it is unavailable again, then approved while it stays unavailable
+//   previewed while it is unavailable again, then accepted while it stays unavailable
 // Then proposal refuses the unavailable port with its diagnostic, the preview stops as a partial
-//   step without probing any port, and approval refuses the candidate while probing it again
+//   step without probing any port, and accepting refuses it while probing it again
 #[test]
 fn simulation_replay_skips_port_capability_checks_only_while_previewing() {
     use crate::ports::models::{CompleteRequest, DecideRequest, Decision, ModelFuture, Models};
@@ -2116,10 +1965,7 @@ fn simulation_replay_skips_port_capability_checks_only_while_previewing() {
             }
         );
         assert_eq!(gate.calls.load(Ordering::SeqCst), 0, "{reason:?}");
-        assert!(
-            matches!(home.answer(&card, "approve"), CardAnswered::Invalidated(_)),
-            "{reason:?}"
-        );
+        assert!(home.accept(&card).is_err(), "{reason:?}");
         assert!(gate.calls.load(Ordering::SeqCst) > 0, "{reason:?}");
         assert_eq!(
             home.engine
@@ -2181,7 +2027,7 @@ fn ran(outcome: TestCasesOutcome) -> TestCasesReport {
 }
 
 impl Home {
-    fn test_cases(&self, card: &CardItem, cases: &[TestCase]) -> TestCasesReport {
+    fn test_cases(&self, card: &Made, cases: &[TestCase]) -> TestCasesReport {
         ran(self
             .rt
             .block_on(self.engine.test_proposal(&card.id, cases))
@@ -2257,9 +2103,8 @@ fn test_cases_pass_on_every_decision_branch_without_touching_the_live_store() {
     assert_eq!(report.cases[0].state.as_deref(), Some("succeeded"));
     assert_eq!(ports.models.counts(), (0, 0));
     assert_eq!(home.live_counts(), before);
-    // The card carries the report while its proposal stands.
-    let shown = home.engine.card(&card.id).unwrap().unwrap();
-    assert_eq!(shown.change.unwrap().test_report.unwrap().passed, 3);
+    // The proposal carries the report.
+    assert_eq!(home.change(&card.id).test_report.unwrap().passed, 3);
 }
 
 // Given a workflow whose agent declares a result and a tool step with a declared result
@@ -2486,7 +2331,7 @@ fn test_cases_pick_an_item_by_its_number() {
 }
 
 // Given a pending modification of an active workflow
-// When its cases run, and when too many, none, an answered card or a missing card is named
+// When its cases run, and when too many, none, a settled proposal or a missing one is named
 // Then the modification is tested on its proposed version, and the others are refused
 #[test]
 fn test_cases_support_a_modification_and_refuse_a_bad_request() {
@@ -2517,21 +2362,13 @@ fn test_cases_support_a_modification_and_refuse_a_bad_request() {
     ));
     assert_eq!(
         run("nope", std::slice::from_ref(&case)).unwrap(),
-        TestCasesOutcome::MissingCard
+        TestCasesOutcome::Missing
     );
-    home.answer(&card, "refuse");
-    let after = run(&card.id, &[case]).unwrap();
-    assert!(
-        matches!(after, TestCasesOutcome::NotPending { .. }),
-        "{after:?}"
-    );
+    home.refuse(&card);
+    assert_eq!(run(&card.id, &[case]).unwrap(), TestCasesOutcome::Missing);
 }
 
-fn tested(
-    home: &Home,
-    card: &CardItem,
-    cases: &[TestCase],
-) -> Result<TestCasesOutcome, EngineError> {
+fn tested(home: &Home, card: &Made, cases: &[TestCase]) -> Result<TestCasesOutcome, EngineError> {
     home.rt.block_on(home.engine.test_proposal(&card.id, cases))
 }
 

@@ -29,12 +29,13 @@ async fn bounded_note_loop_creates_one_task_per_item() {
         .propose_workflow(serde_json::to_vec(&workflow()).unwrap())
         .await
         .unwrap();
-    let Proposal::Proposed { card, .. } = proposal else {
+    let Proposal::Proposed { proposal: card, .. } = proposal else {
         panic!("{proposal:?}")
     };
     engine
-        .answer_card(&card.id, &card.binding, "approve", Surface::Web)
+        .accept_definition(&card, Vec::new())
         .await
+        .unwrap()
         .unwrap();
     for (index, count) in [0, 1, 3, 5].into_iter().enumerate() {
         let items: Vec<String> = (0..count).map(|n| format!("item-{index}-{n}")).collect();
@@ -221,10 +222,15 @@ async fn loop_approval_sentence_names_bound_and_body() {
         .propose_workflow(serde_json::to_vec(&workflow()).unwrap())
         .await
         .unwrap();
-    let Proposal::Proposed { card, .. } = proposal else {
+    let Proposal::Proposed { proposal: card, .. } = proposal else {
         panic!("{proposal:?}")
     };
-    let sentence = &card.change.as_ref().unwrap().sentence;
+    let sentence = &engine
+        .proposed_definition(&card)
+        .unwrap()
+        .unwrap()
+        .change
+        .sentence;
     assert!(
         sentence.contains("pour chaque élément (3 au plus) : vous crée la tâche"),
         "{sentence}"

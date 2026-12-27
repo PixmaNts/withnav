@@ -48,13 +48,13 @@ async fn provision(engine: &Engine, workflow: &str, verifier: &str, replace: boo
     }
 }
 
-async fn propose(engine: &Engine, definition: &Value) -> Box<assistant_api::web::CardItem> {
+async fn propose(engine: &Engine, definition: &Value) -> String {
     match engine
         .propose_workflow(serde_json::to_vec(definition).unwrap())
         .await
         .unwrap()
     {
-        Proposal::Proposed { card, .. } => card,
+        Proposal::Proposed { proposal: card, .. } => card,
         Proposal::Invalid(errors) => panic!("refused: {errors:?}"),
     }
 }
@@ -70,11 +70,8 @@ async fn refused(engine: &Engine, definition: &Value) -> Vec<String> {
     }
 }
 
-async fn approve(engine: &Engine, card: &assistant_api::web::CardItem) -> crate::CardAnswered {
-    engine
-        .answer_card(&card.id, &card.binding, "approve", Surface::Web)
-        .await
-        .unwrap()
+async fn approve(engine: &Engine, card: &str) -> Result<(), Vec<assistant_api::web::Diagnostic>> {
+    engine.accept_definition(card, Vec::new()).await.unwrap()
 }
 
 /// A home whose webhook source is provisioned for `id` and whose owner approved it.
@@ -83,10 +80,7 @@ async fn approved_home(definition: &Value) -> (tempfile::TempDir, ControlledCloc
     let id = definition["id"].as_str().unwrap();
     assert_eq!(provision(&engine, id, VERIFIER, false).await, 1);
     let card = propose(&engine, definition).await;
-    assert!(matches!(
-        approve(&engine, &card).await,
-        crate::CardAnswered::Answered(_)
-    ));
+    approve(&engine, &card).await.unwrap();
     (dir, clock, engine)
 }
 
@@ -245,7 +239,12 @@ async fn an_approved_source_wakes_its_one_workflow_each_time_without_data() {
         WebhookEvent::Unauthorized
     );
     let card = propose(&engine, &wake_workflow("relance", 1)).await;
-    let sentence = &card.change.as_ref().unwrap().sentence;
+    let sentence = &engine
+        .proposed_definition(&card)
+        .unwrap()
+        .unwrap()
+        .change
+        .sentence;
     assert!(
         sentence.starts_with(
             "À chaque signal de la source webhook (génération 1), sans données ; peut démarrer plusieurs fois :"
@@ -261,10 +260,7 @@ async fn an_approved_source_wakes_its_one_workflow_each_time_without_data() {
         send(&engine, VERIFIER, &first).await,
         WebhookEvent::Unauthorized
     );
-    assert!(matches!(
-        approve(&engine, &card).await,
-        crate::CardAnswered::Answered(_)
-    ));
+    approve(&engine, &card).await.unwrap();
     assert!(engine.webhook_source().unwrap().unwrap().approved);
 
     let id = admitted(send(&engine, VERIFIER, &first).await);
@@ -419,7 +415,7 @@ async fn only_the_exact_target_at_its_generation_can_bind() {
         WebhookProvisioned::Exists
     );
     let card = propose(&engine, &wake_workflow("relance", 1)).await;
-    approve(&engine, &card).await;
+    approve(&engine, &card).await.unwrap();
     assert_eq!(
         engine
             .provision_webhook("relance", OTHER, true)
@@ -449,10 +445,7 @@ async fn a_stale_card_never_approves_a_stopped_or_replaced_source() {
             ));
         }
         assert!(
-            matches!(
-                approve(&engine, &card).await,
-                crate::CardAnswered::Invalidated(_)
-            ),
+            approve(&engine, &card).await.is_err(),
             "replaced: {replaced}"
         );
         assert!(engine.workflow("relance").unwrap().is_none());
@@ -646,7 +639,7 @@ async fn a_woken_workflow_reads_with_its_own_tool_once_per_event() {
     ]);
     provision(&engine, "stock", VERIFIER, false).await;
     let card = propose(&engine, &definition).await;
-    approve(&engine, &card).await;
+    approve(&engine, &card).await.unwrap();
     admitted(send(&engine, VERIFIER, &event("e-1", "2026-12-09T09:00:00Z")).await);
     admitted(send(&engine, VERIFIER, &event("e-2", "2026-12-09T09:00:00Z")).await);
     assert!(matches!(
@@ -679,16 +672,10 @@ async fn a_replacement_before_approval_needs_a_fresh_card_and_never_targets_a_cr
         None
     );
     assert_eq!(provision(&engine, "relance", OTHER, true).await, 2);
-    assert!(matches!(
-        approve(&engine, &stale).await,
-        crate::CardAnswered::Invalidated(_)
-    ));
+    assert!(approve(&engine, &stale).await.is_err());
     assert!(engine.workflow("relance").unwrap().is_none());
     let fresh_card = propose(&engine, &wake_workflow("relance", 2)).await;
-    assert!(matches!(
-        approve(&engine, &fresh_card).await,
-        crate::CardAnswered::Answered(_)
-    ));
+    approve(&engine, &fresh_card).await.unwrap();
     assert_eq!(
         send(&engine, VERIFIER, &event("e-1", "2026-12-09T09:00:00Z")).await,
         WebhookEvent::Unauthorized

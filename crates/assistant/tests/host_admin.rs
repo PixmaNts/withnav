@@ -13,7 +13,6 @@ use assistant::pairing::PairingStore;
 use assistant::personas::Roster;
 use assistant::web::{HostConfig, HostState, router};
 use assistant_engine::AdminKeyOutcome;
-use assistant_engine::cards::Surface;
 use assistant_engine::ports::models::{
     CompleteRequest, DecideRequest, Decision, ModelCall, ModelError, ModelFuture, Models, Usage,
 };
@@ -1035,7 +1034,7 @@ async fn replacement_round_trip_and_owner_boundary() {
     assert_eq!(result.status(), StatusCode::OK);
     let result = body(result).await;
     assert_eq!(result["revision"], before.revision + 1);
-    assert_eq!(result["card_ids"], json!([]));
+    assert_eq!(result["proposals"], json!([]));
     let config = home.dirs().config_dir.join("config.json");
     let assignment = || {
         serde_json::from_slice::<Value>(&std::fs::read(&config).unwrap()).unwrap()["agents"]["assistant"]["model"].clone()
@@ -1116,33 +1115,40 @@ fn replace_path(alias: &str) -> String {
 }
 
 impl Home {
-    /// Proposes `definition` and approves it as the owner would; returns the definition as the
-    /// approval card showed it, which is the approved version's canonical text.
+    /// Proposes `definition` and accepts it as the owner would; returns the definition as the
+    /// proposal showed it, which is the accepted version's canonical text.
     async fn approve_workflow(&self, definition: &Value) -> String {
         let proposal = self
             .engine
             .propose_workflow(serde_json::to_vec(definition).unwrap())
             .await
             .unwrap();
-        let Proposal::Proposed { card, .. } = proposal else {
+        let Proposal::Proposed { proposal, .. } = proposal else {
             panic!("workflow refused: {proposal:?}");
         };
-        let shown = card.change.as_ref().unwrap().definition.clone();
-        self.engine
-            .answer_card(&card.id, &card.binding, "approve", Surface::Web)
-            .await
-            .unwrap();
+        let offered = self.engine.proposed_definition(&proposal).unwrap();
+        let shown = offered.unwrap().change.definition;
+        let accepted = self.engine.accept_definition(&proposal, Vec::new()).await;
+        accepted.unwrap().unwrap();
         shown
     }
 
-    /// The cards the web app lists in `state`.
-    async fn cards(&self, cookie: &str, state: &str) -> Vec<Value> {
-        let page = body(
-            self.read(cookie, &format!("/api/v1/cards?state={state}"))
-                .await,
-        )
-        .await;
-        page["items"].as_array().unwrap().clone()
+    /// The workflow proposals waiting, each with what it offers.
+    fn waiting(&self) -> Vec<Value> {
+        let open = self.engine.open_proposals().unwrap();
+        open.iter().map(|item| self.proposal(&item.id)).collect()
+    }
+
+    fn proposal(&self, id: &str) -> Value {
+        let state = self.engine.proposal(id).unwrap().unwrap().state;
+        let offered = self.engine.proposed_definition(id).unwrap();
+        json!({"id": id, "state": state, "definition": offered.map(|offered| offered.change)})
+    }
+
+    async fn accept(&self, proposal: &Value) {
+        let id = proposal["id"].as_str().unwrap();
+        let accepted = self.engine.accept_definition(id, Vec::new()).await;
+        accepted.unwrap().unwrap();
     }
 
     /// The active version number of workflow `id`, as the workflow route reads it.
@@ -1177,8 +1183,8 @@ fn on_model(definition: &str, model: &str) -> Value {
 
 // Given two approved workflows that decide on one model, and a second decision model
 // When the owner replaces the first model by the second
-// Then exactly two pending cards exist, each proposing the approved definition unchanged but for
-//   that model; both approved versions stay the active ones until a card is approved
+// Then exactly two proposals wait, each offering the approved definition unchanged but for that
+//   model; both approved versions stay the active ones until one is accepted
 #[tokio::test]
 async fn replacing_a_model_proposes_each_affected_workflow_and_activates_none() {
     let home = Home::deciding("http://127.0.0.1:9/v1").await;
@@ -1195,32 +1201,32 @@ async fn replacing_a_model_proposes_each_affected_workflow_and_activates_none() 
                 .await,
         ),
     ];
-    assert!(home.cards(&cookie, "pending").await.is_empty());
+    assert!(home.waiting().is_empty());
 
     let result = home.replace_decision(&cookie).await;
 
     assert_eq!(result["not_changed"], json!([]));
-    let pending = home.cards(&cookie, "pending").await;
+    let pending = home.waiting();
     assert_eq!(pending.len(), 2, "{pending:?}");
     let mut proposed_ids = pending
         .iter()
-        .map(|card| card["id"].as_str().unwrap().to_owned())
+        .map(|proposal| proposal["id"].as_str().unwrap().to_owned())
         .collect::<Vec<_>>();
     proposed_ids.sort();
-    let mut reported = result["card_ids"]
+    let mut reported = result["proposals"]
         .as_array()
         .unwrap()
         .iter()
         .map(|id| id.as_str().unwrap().to_owned())
         .collect::<Vec<_>>();
     reported.sort();
-    assert_eq!(reported, proposed_ids, "the answer names the cards it made");
+    assert_eq!(reported, proposed_ids, "the answer names what it proposed");
     for (id, shown) in &approved {
-        let card = pending
+        let proposal = pending
             .iter()
-            .find(|card| card["change"]["target_id"] == *id)
-            .unwrap_or_else(|| panic!("no pending card for {id}: {pending:?}"));
-        let change = &card["change"];
+            .find(|proposal| proposal["definition"]["target_id"] == *id)
+            .unwrap_or_else(|| panic!("nothing waits for {id}: {pending:?}"));
+        let change = &proposal["definition"];
         assert_eq!(
             serde_json::from_str::<Value>(change["definition"].as_str().unwrap()).unwrap(),
             on_model(shown, OTHER_DECISION),
@@ -1232,20 +1238,12 @@ async fn replacing_a_model_proposes_each_affected_workflow_and_activates_none() 
         assert_eq!(home.active_version(&cookie, id).await, json!(1));
     }
 
-    // Approval is the normal one: it alone moves a workflow to the replacement.
+    // Accepting is the normal one: it alone moves a workflow to the replacement.
     let first = pending
         .iter()
-        .find(|card| card["change"]["target_id"] == "tri-a")
+        .find(|proposal| proposal["definition"]["target_id"] == "tri-a")
         .unwrap();
-    let answered = home
-        .owner(
-            &cookie,
-            "POST",
-            &format!("/api/v1/cards/{}/answer", first["id"].as_str().unwrap()),
-            Some(json!({"option": "approve", "binding": first["binding"]})),
-        )
-        .await;
-    assert_eq!(answered.status(), StatusCode::OK);
+    home.accept(first).await;
     assert_eq!(home.active_version(&cookie, "tri-a").await, json!(2));
     assert_eq!(home.active_version(&cookie, "tri-b").await, json!(1));
 }
@@ -1253,10 +1251,10 @@ async fn replacing_a_model_proposes_each_affected_workflow_and_activates_none() 
 // Given an approved one-shot workflow whose instant has passed, and an ordinary approved workflow,
 //   both deciding on one model
 // When the owner previews and applies the replacement of that model
-// Then the one-shot is listed as `one_shot_past` in both answers and gets no card, while the
-//   ordinary workflow is proposed as usual
+// Then the one-shot is listed as `one_shot_past` in both answers and nothing is proposed for it,
+//   while the ordinary workflow is proposed as usual
 #[tokio::test]
-async fn a_past_one_shot_workflow_is_listed_apart_and_gets_no_card() {
+async fn a_past_one_shot_workflow_is_listed_apart_and_is_not_proposed() {
     let home = Home::deciding("http://127.0.0.1:9/v1").await;
     let cookie = home.cookie().await;
     let at = (time::OffsetDateTime::now_utc() + time::Duration::hours(1))
@@ -1299,28 +1297,19 @@ async fn a_past_one_shot_workflow_is_listed_apart_and_gets_no_card() {
 
     assert_eq!(result["not_changed"], excluded);
     assert_eq!(result["changed"]["workflows"], json!(["daily"]));
-    assert_eq!(result["card_ids"].as_array().unwrap().len(), 1);
-    let pending = home.cards(&cookie, "pending").await;
+    assert_eq!(result["proposals"].as_array().unwrap().len(), 1);
+    let pending = home.waiting();
     assert_eq!(pending.len(), 1, "{pending:?}");
-    assert_eq!(pending[0]["change"]["target_id"], "daily");
-    let approved = home.cards(&cookie, "approved").await;
-    assert_eq!(
-        approved
-            .iter()
-            .filter(|card| card["change"]["target_id"] == "once")
-            .count(),
-        1,
-        "the one-shot keeps only the card its own approval answered"
-    );
+    assert_eq!(pending[0]["definition"]["target_id"], "daily");
     assert_eq!(home.active_version(&cookie, "once").await, json!(1));
 }
 
-// Given a replacement that proposed two workflows, one of which the owner approved
+// Given a replacement that proposed two workflows, one of which the owner accepted
 // When the owner undoes the replacement
-// Then the still-pending card is withdrawn and named in the answer, the approved card and its
-//   activated version are left alone, and the token cannot be used again
+// Then the one still waiting is withdrawn, the accepted one and its activated version are left
+//   alone, and the token cannot be used again
 #[tokio::test]
-async fn undo_withdraws_the_pending_cards_and_leaves_an_approved_one() {
+async fn undo_withdraws_the_waiting_proposals_and_leaves_an_accepted_one() {
     let home = Home::deciding("http://127.0.0.1:9/v1").await;
     let cookie = home.cookie().await;
     for id in ["tri-a", "tri-b"] {
@@ -1328,24 +1317,16 @@ async fn undo_withdraws_the_pending_cards_and_leaves_an_approved_one() {
             .await;
     }
     let result = home.replace_decision(&cookie).await;
-    let pending = home.cards(&cookie, "pending").await;
-    let card_of = |id: &str| {
+    let pending = home.waiting();
+    let proposal_of = |id: &str| {
         pending
             .iter()
-            .find(|card| card["change"]["target_id"] == id)
+            .find(|proposal| proposal["definition"]["target_id"] == id)
             .unwrap()
             .clone()
     };
-    let (approved, left) = (card_of("tri-a"), card_of("tri-b"));
-    let answered = home
-        .owner(
-            &cookie,
-            "POST",
-            &format!("/api/v1/cards/{}/answer", approved["id"].as_str().unwrap()),
-            Some(json!({"option": "approve", "binding": approved["binding"]})),
-        )
-        .await;
-    assert_eq!(answered.status(), StatusCode::OK);
+    let (approved, left) = (proposal_of("tri-a"), proposal_of("tri-b"));
+    home.accept(&approved).await;
 
     let undo = format!(
         "/api/v1/admin/models/replace/{}/undo",
@@ -1353,34 +1334,13 @@ async fn undo_withdraws_the_pending_cards_and_leaves_an_approved_one() {
     );
     let undone = home.owner(&cookie, "POST", &undo, None).await;
     assert_eq!(undone.status(), StatusCode::OK);
-    let undone = body(undone).await;
-
-    assert_eq!(undone["withdrawn_card_ids"], json!([left["id"]]));
-    let card_state = |id: &Value| {
-        let id = id.as_str().unwrap().to_owned();
-        let cookie = cookie.clone();
-        let home = &home;
-        async move {
-            body(home.read(&cookie, &format!("/api/v1/cards/{id}")).await).await["state"].clone()
-        }
-    };
-    assert_eq!(card_state(&left["id"]).await, json!("withdrawn"));
-    assert_eq!(card_state(&approved["id"]).await, json!("approved"));
-    let withdrawn = body(
-        home.read(
-            &cookie,
-            &format!("/api/v1/cards/{}", left["id"].as_str().unwrap()),
-        )
-        .await,
-    )
-    .await;
-    assert_eq!(
-        withdrawn["withdrawal"], "invalidated",
-        "the proposal's replacement was undone, so it no longer stands; it was not a cancelled run"
-    );
+    for (proposal, state) in [(&left, "withdrawn"), (&approved, "accepted")] {
+        let id = proposal["id"].as_str().unwrap();
+        assert_eq!(home.proposal(id)["state"], state);
+    }
     assert_eq!(home.active_version(&cookie, "tri-a").await, json!(2));
     assert_eq!(home.active_version(&cookie, "tri-b").await, json!(1));
-    assert!(home.cards(&cookie, "pending").await.is_empty());
+    assert!(home.waiting().is_empty());
     assert_eq!(
         home.owner(&cookie, "POST", &undo, None).await.status(),
         StatusCode::NOT_FOUND
@@ -2566,7 +2526,7 @@ async fn retention_is_read_and_saved_by_the_owner_with_a_confirmation_when_short
         read().await,
         json!({"revision": 0, "enabled": true, "days": 30, "last_purge": null, "erased_runs": 0,})
     );
-    let Proposal::Proposed { card, .. } = home
+    let Proposal::Proposed { proposal, .. } = home
         .engine
         .propose_workflow(
             json!({
@@ -2587,10 +2547,8 @@ async fn retention_is_read_and_saved_by_the_owner_with_a_confirmation_when_short
     else {
         panic!("the workflow is refused");
     };
-    home.engine
-        .answer_card(&card.id, &card.binding, "approve", Surface::Web)
-        .await
-        .unwrap();
+    let accepted = home.engine.accept_definition(&proposal, Vec::new()).await;
+    accepted.unwrap().unwrap();
     let day = std::time::Duration::from_secs(24 * 60 * 60);
     let mut runs = Vec::new();
     let mut erased = 0;
@@ -2738,14 +2696,13 @@ async fn the_owner_chooses_a_time_zone_that_applies_at_once() {
     let cookie = home.cookie().await;
     for (id, zone) in [("paris", "Europe/Paris"), ("tokyo", "Asia/Tokyo")] {
         let bytes = serde_json::to_vec(&daily_workflow(id, zone)).unwrap();
-        let Proposal::Proposed { card, .. } = home.engine.propose_workflow(bytes).await.unwrap()
+        let Proposal::Proposed { proposal, .. } =
+            home.engine.propose_workflow(bytes).await.unwrap()
         else {
             panic!("{id} is refused");
         };
-        home.engine
-            .answer_card(&card.id, &card.binding, "approve", Surface::Web)
-            .await
-            .unwrap();
+        let accepted = home.engine.accept_definition(&proposal, Vec::new()).await;
+        accepted.unwrap().unwrap();
     }
 
     let first = home.read(&cookie, PATH).await;

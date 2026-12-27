@@ -33,7 +33,7 @@ pub use engine::{
     CardAnswered, CatalogueConsent, ChangeKept, CheckedMission, ClaimedMission, DelegatedTask,
     DelegationEnd, Edit, Engine, EngineError, Finish, HandStart, KeepDisplay, MAX_ACTIVE_MISSIONS,
     MAX_ACTIVE_TIMERS, MAX_DEFINITION_BYTES, MAX_KEPT, MAX_TIMER_MINUTES, NOT_FOUND, NamedUse,
-    NewMission, NewTask, NewTimer, NoteRun, NoteSubmitted, PersonaAutoTaskCounts,
+    NewMission, NewTask, NewTimer, NoteRun, NoteSubmitted, Offered, PersonaAutoTaskCounts,
     PersonaAutoTaskLimits, PersonaResumed, PersonaRetired, PersonaUse, Proposal, ReplacementWrite,
     ReplayEventOutcome, ReplayEventReport, ReplayInputUnavailable, ReplayOutcome,
     ReplayOutputEffect, ReplayPartialReason, ReplayReport, ReplaySeenEffect, ReplayTaskEffect,

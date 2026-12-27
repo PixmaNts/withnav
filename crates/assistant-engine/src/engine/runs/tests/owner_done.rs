@@ -3,7 +3,7 @@
 
 use super::branch::{fresh, reopen};
 use super::*;
-use crate::engine::{CardAnswered, Edit, Finish, NewTask, TaskEdit};
+use crate::engine::{Edit, Finish, NewTask, TaskEdit};
 
 /// A workflow `id` of Budget's, woken once when the owner finishes `task` at `revision`, that
 /// writes the hour it runs at.
@@ -109,14 +109,19 @@ fn to(state: &str) -> TaskEdit {
 async fn the_owner_finishing_the_task_wakes_its_workflow_once() {
     let (_dir, clock, engine) = fresh();
     let task = owner_task(&engine, &clock).await;
-    let Proposal::Proposed { card, .. } = engine
+    let Proposal::Proposed { proposal: card, .. } = engine
         .propose_workflow(serde_json::to_vec(&done_workflow("suite", &task, 0)).unwrap())
         .await
         .unwrap()
     else {
         panic!("the owner-completion workflow is refused");
     };
-    let sentence = &card.change.as_ref().unwrap().sentence;
+    let sentence = &engine
+        .proposed_definition(&card)
+        .unwrap()
+        .unwrap()
+        .change
+        .sentence;
     assert!(
         sentence.starts_with(&format!(
             "Une fois, quand vous terminez la tâche {task} (révision 0) :"
@@ -124,8 +129,9 @@ async fn the_owner_finishing_the_task_wakes_its_workflow_once() {
         "{sentence}"
     );
     engine
-        .answer_card(&card.id, &card.binding, "approve", Surface::Web)
+        .accept_definition(&card, Vec::new())
         .await
+        .unwrap()
         .unwrap();
     let view = wake_of(&engine, "suite");
     assert_eq!(
@@ -694,16 +700,16 @@ async fn a_completion_committed_before_a_stop_runs_once_after_restarts() {
 }
 
 // Given a task to do at revision 0
-// When the card for a workflow bound to it is approved after the task was edited, and other
+// When the proposal of a workflow bound to it is accepted after the task was edited, and other
 //   workflows name a task that is missing, an incident, already done, a stale revision, a
 //   malformed binding, a task step, or a binding beside another subscription
-// Then the approval activates nothing and withdraws the card; each proposal is refused before
-//   any card
+// Then accepting activates nothing and says why; each other definition is refused before any
+//   proposal
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_binding_is_checked_at_proposal_and_again_at_approval() {
     let (_dir, clock, engine) = fresh();
     let task = owner_task(&engine, &clock).await;
-    let Proposal::Proposed { card, .. } = engine
+    let Proposal::Proposed { proposal: card, .. } = engine
         .propose_workflow(serde_json::to_vec(&done_workflow("late", &task, 0)).unwrap())
         .await
         .unwrap()
@@ -718,14 +724,12 @@ async fn a_binding_is_checked_at_proposal_and_again_at_approval() {
         edit(&engine, &task, 0, retitle).await,
         Edit::Edited(_)
     ));
-    let answered = engine
-        .answer_card(&card.id, &card.binding, "approve", Surface::Web)
+    let why = engine
+        .accept_definition(&card, Vec::new())
         .await
-        .unwrap();
-    assert!(
-        matches!(answered, CardAnswered::Invalidated(_)),
-        "{answered:?}"
-    );
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(why[0].code, "task_revision_changed", "{why:?}");
     assert!(engine.workflow("late").unwrap().is_none());
 
     let done = owner_task(&engine, &clock).await;

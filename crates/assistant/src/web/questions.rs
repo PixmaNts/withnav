@@ -213,7 +213,7 @@ async fn run(state: &HostState, card: String, reply: Reply) -> Result<Response, 
         answer,
         surface: Surface::Web,
     };
-    let outcome = state.engine.record_answer(answering, Vec::new()).await;
+    let outcome = state.engine.record_answer(answering).await;
     Ok(match outcome {
         Ok(CardAnswered::Answered(_)) => Json(json!({"said": said})).into_response(),
         Ok(CardAnswered::NotPending(card) | CardAnswered::Withdrawn(card)) => {

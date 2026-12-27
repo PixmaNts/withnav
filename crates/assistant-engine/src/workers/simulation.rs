@@ -247,13 +247,10 @@ pub(crate) async fn replay(snapshot: ReplayInputSnapshot) -> Result<ReplayReport
         events.push(report);
     }
     Ok(ReplayReport {
-        card_id: snapshot.card_id,
-        binding: snapshot.binding,
+        proposal: snapshot.proposal,
         workflow_id: snapshot.workflow_id,
         base_version: snapshot.base_version,
-        base_hash: snapshot.base_hash,
         proposed_version: snapshot.proposed_version,
-        proposed_hash: snapshot.proposed_hash,
         snapshot_ms: snapshot.snapshot_ms,
         events,
         partial,

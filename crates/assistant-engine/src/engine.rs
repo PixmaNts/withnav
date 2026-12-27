@@ -66,7 +66,8 @@ pub use assistant_api::web::NewMission;
 pub use calls::{WorkflowCall, WorkflowCallState};
 pub use cancel::RunCancelOutcome;
 pub use definitions::{
-    ALREADY_ACTIVE, CardAnswered, MAX_DEFINITION_BYTES, NOT_FOUND, Proposal, UNKNOWN_VERSION,
+    ALREADY_ACTIVE, CardAnswered, MAX_DEFINITION_BYTES, NOT_FOUND, Offered, Proposal,
+    UNKNOWN_VERSION,
 };
 pub use delegation::{
     AgentEnd, AgentStart, AgentTask, AttemptCallOutcome, AutoTaskCounts, AutoTaskLimits,
@@ -513,26 +514,18 @@ impl Engine {
             after,
             limit,
         })?;
-        let mut items: Vec<CardItem> = page
-            .items
-            .into_iter()
-            .map(|record| self.with_test_report(definitions::render(record)))
-            .collect();
-        self.complete(&mut items)?;
         Ok(Page {
-            items,
+            items: page.items.into_iter().map(definitions::render).collect(),
             next_cursor: page.next_cursor,
             watermark: page.watermark,
         })
     }
 
     pub fn card(&self, id: &str) -> Result<Option<CardItem>, EngineError> {
-        let Some(record) = self.store.card_detail(id.to_owned())? else {
-            return Ok(None);
-        };
-        let mut card = self.with_test_report(definitions::render(record));
-        self.complete(std::slice::from_mut(&mut card))?;
-        Ok(Some(card))
+        Ok(self
+            .store
+            .card_detail(id.to_owned())?
+            .map(definitions::render))
     }
 
     /// Workflows, newest first, each with the sentence of its active version.

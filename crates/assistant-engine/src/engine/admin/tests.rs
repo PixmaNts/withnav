@@ -1200,7 +1200,7 @@ async fn approved_decision_home(
         .unwrap();
     engine.write_assignments(1, assignments()).await.unwrap();
     for id in ["tri-a", "tri-b"] {
-        let crate::Proposal::Proposed { card, .. } = engine
+        let crate::Proposal::Proposed { proposal: card, .. } = engine
             .propose_workflow(serde_json::to_vec(&decision_workflow(id, DECISION)).unwrap())
             .await
             .unwrap()
@@ -1208,13 +1208,9 @@ async fn approved_decision_home(
             panic!("workflow refused");
         };
         engine
-            .answer_card(
-                &card.id,
-                &card.binding,
-                "approve",
-                crate::cards::Surface::Web,
-            )
+            .accept_definition(&card, Vec::new())
             .await
+            .unwrap()
             .unwrap();
     }
     (dir, engine, admin)
@@ -1243,21 +1239,25 @@ async fn a_replacement_and_its_undo_each_write_the_runtime_files_once() {
 
     let result = replaced(&engine).await;
 
-    assert_eq!(result["card_ids"].as_array().unwrap().len(), 2, "{result}");
+    assert_eq!(result["proposals"].as_array().unwrap().len(), 2, "{result}");
     assert_eq!(admin.writes().count, writes_before + 1);
     assert_eq!(
         admin.writes().assignments.unwrap()["layers"]["instinct"],
         OTHER_DECISION
     );
 
-    let ReplacementWrite::Done(undone) = engine
+    let ReplacementWrite::Done(_) = engine
         .undo_model_replacement(result["undo_token"].as_str().unwrap())
         .await
         .unwrap()
     else {
         panic!("the undo was refused");
     };
-    assert_eq!(undone["withdrawn_card_ids"].as_array().unwrap().len(), 2);
+    assert!(engine.open_proposals().unwrap().is_empty());
+    for id in result["proposals"].as_array().unwrap() {
+        let proposal = engine.proposal(id.as_str().unwrap()).unwrap().unwrap();
+        assert_eq!(proposal.state, "withdrawn");
+    }
     assert_eq!(admin.writes().count, writes_before + 2);
     assert_eq!(
         admin.writes().assignments.unwrap()["layers"]["instinct"],
@@ -1269,7 +1269,7 @@ async fn a_replacement_and_its_undo_each_write_the_runtime_files_once() {
 //   destination as a decision model
 // When the owner replaces the model
 // Then both are listed only under `not_changed` as `proposal_refused`, never also as changed, no
-//   card is made, and the assignments still moved
+//   proposal is made, and the assignments still moved
 #[tokio::test]
 async fn a_workflow_whose_proposal_is_refused_is_not_reported_as_changed() {
     let (_dir, engine, _admin) = approved_decision_home(&[DECISION]).await;
@@ -1284,53 +1284,8 @@ async fn a_workflow_whose_proposal_is_refused_is_not_reported_as_changed() {
             {"workflow": "tri-b", "reason": "proposal_refused"}
         ])
     );
-    assert_eq!(result["card_ids"], json!([]));
+    assert_eq!(result["proposals"], json!([]));
     assert_eq!(result["changed"]["roles"], json!(["layers.instinct"]));
-}
-
-// Given a replacement whose undo cannot withdraw its pending cards
-// When the owner undoes it
-// Then the restore is committed and the answer names the cards it could not withdraw, and the
-//   token is spent: a retry cannot run a second restore that would then conflict
-#[tokio::test]
-async fn an_undo_that_cannot_withdraw_a_card_spends_its_token_and_says_so() {
-    let (_dir, engine, _admin) = approved_decision_home(&[DECISION, OTHER_DECISION]).await;
-    let result = replaced(&engine).await;
-    let token = result["undo_token"].as_str().unwrap().to_owned();
-    engine
-        .store
-        .execute_batch_for_test(
-            "CREATE TRIGGER no_withdrawal BEFORE UPDATE OF state ON card
-             BEGIN SELECT RAISE(ABORT, 'cards are read only'); END;"
-                .into(),
-        )
-        .await;
-
-    let ReplacementWrite::Done(undone) = engine.undo_model_replacement(&token).await.unwrap()
-    else {
-        panic!("the undo was refused");
-    };
-
-    assert_eq!(undone["withdrawn_card_ids"], json!([]), "{undone}");
-    let mut failed: Vec<_> = undone["failed_card_ids"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|id| id.as_str().unwrap().to_owned())
-        .collect();
-    failed.sort();
-    let mut made: Vec<_> = result["card_ids"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|id| id.as_str().unwrap().to_owned())
-        .collect();
-    made.sort();
-    assert_eq!(failed, made);
-    assert!(matches!(
-        engine.undo_model_replacement(&token).await.unwrap(),
-        ReplacementWrite::Missing
-    ));
 }
 
 // Given two approved workflows on a model

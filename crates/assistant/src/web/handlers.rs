@@ -754,20 +754,17 @@ pub(super) async fn card(
 /// The most bytes a card answer body may take; `{"option":"approve","binding":"<64 hex>"}` takes
 /// about a hundred.
 const MAX_ANSWER_BYTES: usize = 1024;
-/// An approval that gives withdrawn rights back also names each, in about a hundred and fifty
-/// bytes.
-const MAX_RESTORING_BYTES: usize = 16 * 1024;
 
 /// `POST /api/v1/cards/{id}/answer`, Owner class: the owner answers a card from the web. The
 /// body is exactly `{"option", "binding"}`: the option chosen (`approve`) or `refuse`, and the
 /// 64 hex digits of the binding the owner was shown. The surface is always the web, set here.
 ///
-/// `200` with the card as answered (an approved change card has activated its version; a step
-/// card's answer is only recorded, nothing resumes its run yet);
+/// `200` with the card as answered (an approved change card has put its extension's version in
+/// service; a step card's answer resumes its run);
 /// `409` with the card as it is now: `card_changed` (another binding), `card_withdrawn` (with
 /// `replaced_by`), `card_not_pending` (already answered, or expired at processing),
-/// `stale_base` (the target moved since the proposal; the card is withdrawn) or
-/// `change_invalid` (the stored version no longer validates; withdrawn). `422 invalid` for an
+/// `stale_base` (the extension moved since the proposal; the card is withdrawn) or
+/// `change_invalid` (the stored version no longer matches; withdrawn). `422 invalid` for an
 /// option the card does not offer, `404` for no card, `400 malformed` for any other body.
 pub(super) async fn answer_card(
     State(state): State<HostState>,
@@ -780,21 +777,13 @@ pub(super) async fn answer_card(
         return Err(problem::forbidden("owner_only").into());
     }
     let id = params(id)?;
-    let length = body.as_ref().map_or(0, Bytes::len);
-    let CardAnswer {
-        option,
-        binding,
-        restores,
-    } = object::<CardAnswer>(body, MAX_RESTORING_BYTES)?;
-    if restores.is_empty() && length > MAX_ANSWER_BYTES {
-        return Err(problem::malformed().into());
-    }
+    let CardAnswer { option, binding } = object::<CardAnswer>(body, MAX_ANSWER_BYTES)?;
     if !is_digest(&binding) {
         return Err(problem::malformed().into());
     }
     let outcome = state
         .engine
-        .answer_card_restoring(&id, &binding, &option, Surface::Web, restores)
+        .answer_card(&id, &binding, &option, Surface::Web)
         .await;
     Ok(match outcome {
         Ok(CardAnswered::Answered(card)) => Json(card).into_response(),

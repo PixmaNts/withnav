@@ -165,12 +165,13 @@ async fn find_exposes_its_revision_and_a_stale_update_is_refused_without_overwri
             .propose_workflow(serde_json::to_vec(&flow).unwrap())
             .await
             .unwrap();
-        let Proposal::Proposed { card, .. } = &proposal else {
+        let Proposal::Proposed { proposal: card, .. } = &proposal else {
             panic!("{id}: {proposal:?}");
         };
         engine
-            .answer_card(&card.id, &card.binding, "approve", Surface::Web)
+            .accept_definition(card, Vec::new())
             .await
+            .unwrap()
             .unwrap();
     }
 

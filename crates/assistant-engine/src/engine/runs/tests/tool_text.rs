@@ -300,7 +300,7 @@ async fn a_native_read_is_approved_by_name_and_a_writing_tool_is_refused() {
         text(&engine, "SELECT CAST(COUNT(*) AS TEXT) FROM card"),
         "0"
     );
-    let Proposal::Proposed { card, .. } = engine
+    let Proposal::Proposed { proposal: card, .. } = engine
         .propose_workflow(bytes(native_step("read")))
         .await
         .unwrap()
@@ -308,12 +308,18 @@ async fn a_native_read_is_approved_by_name_and_a_writing_tool_is_refused() {
         panic!("a native read is refused");
     };
     assert_eq!(
-        card.change.as_ref().unwrap().rights_delta,
+        engine
+            .proposed_definition(&card)
+            .unwrap()
+            .unwrap()
+            .change
+            .rights_delta,
         json!({"added": ["native:read"], "removed": []})
     );
     engine
-        .answer_card(&card.id, &card.binding, "approve", Surface::Web)
+        .accept_definition(&card, Vec::new())
         .await
+        .unwrap()
         .unwrap();
     assert_eq!(
         text(
@@ -380,7 +386,7 @@ async fn a_test_case_answers_a_text_step_with_a_bounded_string() {
     engine.install_owner_note().await.unwrap();
     let mut step = native_step("read");
     step["tool"]["text"] = json!({"max_bytes": 7, "too_long": "truncate"});
-    let Proposal::Proposed { card, .. } = engine
+    let Proposal::Proposed { proposal: card, .. } = engine
         .propose_workflow(serde_json::to_vec(&page_workflow("t", step)).unwrap())
         .await
         .unwrap()
@@ -399,7 +405,7 @@ async fn a_test_case_answers_a_text_step_with_a_bounded_string() {
     ]))
     .unwrap();
     let crate::engine::test_cases::TestCasesOutcome::Ran(report) =
-        engine.test_proposal(&card.id, &cases).await.unwrap()
+        engine.test_proposal(&card, &cases).await.unwrap()
     else {
         panic!("the cases did not run");
     };

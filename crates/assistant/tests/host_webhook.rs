@@ -819,22 +819,15 @@ fn a_served_loopback_host_admits_the_provisioned_event() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     runtime.block_on(async {
         let engine = open_engine(&home.join("data/engine.db")).await;
-        let Proposal::Proposed { card, .. } = engine
+        let Proposal::Proposed { proposal, .. } = engine
             .propose_workflow(serde_json::to_vec(&wake_workflow("relance", 1)).unwrap())
             .await
             .unwrap()
         else {
             panic!("refused");
         };
-        engine
-            .answer_card(
-                &card.id,
-                &card.binding,
-                "approve",
-                assistant_engine::cards::Surface::Web,
-            )
-            .await
-            .unwrap();
+        let accepted = engine.accept_definition(&proposal, Vec::new()).await;
+        accepted.unwrap().unwrap();
         engine.close();
     });
     let (mut child, address) = serve(&home);
@@ -954,7 +947,7 @@ impl Host {
     }
 
     async fn approve(&self, workflow: &str, generation: i64) {
-        let Proposal::Proposed { card, .. } = self
+        let Proposal::Proposed { proposal, .. } = self
             .engine
             .propose_workflow(serde_json::to_vec(&wake_workflow(workflow, generation)).unwrap())
             .await
@@ -962,15 +955,8 @@ impl Host {
         else {
             panic!("refused");
         };
-        self.engine
-            .answer_card(
-                &card.id,
-                &card.binding,
-                "approve",
-                assistant_engine::cards::Surface::Web,
-            )
-            .await
-            .unwrap();
+        let accepted = self.engine.accept_definition(&proposal, Vec::new()).await;
+        accepted.unwrap().unwrap();
     }
 }
 

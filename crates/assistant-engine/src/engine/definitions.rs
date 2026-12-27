@@ -1,10 +1,9 @@
-//! Workflow versions as the owner approves them: a persona proposes a definition, the engine
-//! stores it as one numbered version with a card, and the owner's answer to that card activates
-//! exactly that version or nothing. A proposal whose id names an existing workflow replaces its
-//! active version when approved, based on the version active at proposal time.
+//! Workflow and source versions as the owner accepts them: a definition is proposed, the engine
+//! stores it as one numbered version with its proposal, and accepting that proposal activates
+//! exactly that version or nothing. Here too, what an extension's card and a question show.
 
 use assistant_api::web::{
-    CallableWorkflowItem, CardChange, CardItem, CardSubject, Diagnostic, KindRef, SourceItem,
+    CallableWorkflowItem, CardItem, CardSubject, DefinitionChange, Diagnostic, KindRef, SourceItem,
     WithdrawnRight, WorkflowCallable, WorkflowVersionItem,
 };
 use assistant_core::{definitions, display};
@@ -12,7 +11,8 @@ use serde_json::Value;
 
 use super::{Engine, EngineError, fresh_id, workflows};
 use crate::cards::{Answer, AnswerOutcome, Answering, REFUSE, Surface};
-use crate::store::definitions::{AnswerResult, Answered, ProposalIds, Proposed, RolledBack};
+use crate::store::cards::{AnswerResult, Answered};
+use crate::store::definitions::{Author, OfferedDefinition, Proposed, RolledBack, callable};
 use crate::store::views::{CardRecord, StoredChange};
 
 /// The most bytes a proposed definition may take. The supported subset fits in a few kilobytes;
@@ -33,15 +33,22 @@ pub const ALREADY_ACTIVE: &str = "already_active";
 /// What a proposal did.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Proposal {
-    /// The pending card of the proposed version. `reused` when the same definition already had
-    /// a pending card, which is returned unchanged.
+    /// The version waits under this proposal. `reused` when the same definition already did.
     Proposed {
-        card: Box<CardItem>,
+        proposal: String,
         version: u64,
         reused: bool,
     },
     /// Refused, nothing stored: one diagnostic per problem, with its path and step id.
     Invalid(Vec<Diagnostic>),
+}
+
+/// What a proposal of a version offers, as it stands now.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Offered {
+    pub change: DefinitionChange,
+    /// Why it can no longer be accepted; empty when it can, and once it is settled.
+    pub problems: Vec<Diagnostic>,
 }
 
 /// What the owner's answer to a card did. Every variant but [`CardAnswered::Missing`] and
@@ -56,12 +63,11 @@ pub enum CardAnswered {
     Withdrawn(Box<CardItem>),
     /// Already answered (the card says by whom and how), or expired, now included.
     NotPending(Box<CardItem>),
-    /// The target gained an active version since the proposal: the card is withdrawn.
+    /// The extension gained an active version since the proposal: the card is withdrawn.
     StaleBase(Box<CardItem>),
-    /// The stored version no longer validates or no longer matches the card: withdrawn.
+    /// The stored version no longer matches the card: withdrawn.
     Invalidated(Box<CardItem>),
-    /// An approval was refused by the target's installed state (for a source, an installed event
-    /// kind with a different payload schema): nothing changed and the card is still pending.
+    /// The extension's data could not be prepared: nothing changed and the card is still pending.
     Rejected(Vec<Diagnostic>),
     UnknownOption,
     Missing,
@@ -69,11 +75,10 @@ pub enum CardAnswered {
 
 impl Engine {
     /// The MCP tools the agent steps of `definition` list that the host knows to only read.
-    fn reading_tools(&self, definition: &str) -> Vec<String> {
+    fn reading_tools(&self, definition: &Value) -> Vec<String> {
         use assistant_core::definitions::{blocks, validator::AGENT_MCP_TOOL_PREFIX};
         let tools = self.tools.read().unwrap_or_else(|e| e.into_inner()).clone();
-        let (Some(tools), Ok(definition)) = (tools, serde_json::from_str::<Value>(definition))
-        else {
+        let Some(tools) = tools else {
             return Vec::new();
         };
         let persona = definition["persona"].as_str().unwrap_or_default();
@@ -99,7 +104,28 @@ impl Engine {
     /// they are: duplicate keys and fractional numbers are refused there, never folded by an
     /// earlier decoding.
     pub async fn propose_workflow(&self, bytes: Vec<u8>) -> Result<Proposal, EngineError> {
-        self.propose_workflow_on_base(bytes, None).await
+        self.propose_definition(false, bytes, None, None).await
+    }
+
+    /// Propose `bytes`, the JSON text of a lang 1 source definition: one fixed https fetch, a
+    /// cron schedule, an N1 program and the event payload schema. Accepting it installs the event
+    /// kind `source.<id>@1` and the source row.
+    pub async fn propose_source(&self, bytes: Vec<u8>) -> Result<Proposal, EngineError> {
+        self.propose_definition(true, bytes, None, None).await
+    }
+
+    /// [`Engine::propose_workflow`], or [`Engine::propose_source`] when `source`, by `persona`
+    /// in `conversation`.
+    pub async fn propose_in(
+        &self,
+        source: bool,
+        bytes: Vec<u8>,
+        persona: &str,
+        conversation: &str,
+    ) -> Result<Proposal, EngineError> {
+        let author = (persona.to_owned(), conversation.to_owned());
+        self.propose_definition(source, bytes, Some(author), None)
+            .await
     }
 
     pub(super) async fn propose_workflow_replacement(
@@ -108,13 +134,15 @@ impl Engine {
         id: String,
         version: u64,
     ) -> Result<Proposal, EngineError> {
-        self.propose_workflow_on_base(bytes, Some((id, version)))
+        self.propose_definition(false, bytes, None, Some((id, version)))
             .await
     }
 
-    async fn propose_workflow_on_base(
+    async fn propose_definition(
         &self,
+        source: bool,
         bytes: Vec<u8>,
+        author: Option<Author>,
         base: Option<(String, u64)>,
     ) -> Result<Proposal, EngineError> {
         if bytes.len() > MAX_DEFINITION_BYTES {
@@ -126,41 +154,133 @@ impl Engine {
             }]));
         }
         self.install_approved_kinds().await?;
-        let now = self.clock.now();
-        let ids = ProposalIds {
-            change_id: fresh_id("change", now),
-            card_id: fresh_id("card", now),
+        let id = fresh_id("proposal", self.clock.now());
+        let (clock, host) = (self.clock.clone(), self.host());
+        let proposed = if source {
+            self.store
+                .propose_source(bytes, id, author, clock, host)
+                .await?
+        } else {
+            self.store
+                .propose_workflow(bytes, id, author, clock, host, base)
+                .await?
         };
-        let proposed = self
-            .store
-            .propose_workflow(bytes, ids, self.clock.clone(), self.host(), base)
-            .await?;
-        self.completed(proposal(proposed)?)
+        proposal(proposed)
     }
 
-    /// Propose `bytes`, the JSON text of a lang 1 source definition: one fixed https fetch, a
-    /// cron schedule, an N1 program and the event payload schema. The card names the network
-    /// origin right; approval installs the event kind `source.<id>@1` and the source row.
-    pub async fn propose_source(&self, bytes: Vec<u8>) -> Result<Proposal, EngineError> {
-        if bytes.len() > MAX_DEFINITION_BYTES {
-            return Ok(Proposal::Invalid(vec![Diagnostic {
-                code: "too_large".into(),
-                path: String::new(),
-                step_id: None,
-                message: format!("a definition takes at most {MAX_DEFINITION_BYTES} bytes"),
-            }]));
-        }
-        self.install_approved_kinds().await?;
-        let now = self.clock.now();
-        let ids = ProposalIds {
-            change_id: fresh_id("change", now),
-            card_id: fresh_id("card", now),
-        };
-        let proposed = self
+    /// What proposal `id` offers as it stands now; `None` when it is no proposal of a version.
+    pub fn proposed_definition(&self, id: &str) -> Result<Option<Offered>, EngineError> {
+        let offered = self
             .store
-            .propose_source(bytes, ids, self.clock.clone(), self.host())
+            .offered_definition(id.to_owned(), self.host(), self.now_ms())?;
+        let Some(mut offered) = offered else {
+            return Ok(None);
+        };
+        let problems = std::mem::take(&mut offered.problems);
+        let mut change = self.change_of(offered)?;
+        change.test_report = self.test_report(id);
+        Ok(Some(Offered { change, problems }))
+    }
+
+    /// Activate the version proposal `id` offers and settle it, or say why it cannot be, changing
+    /// nothing. The caller authenticated the owner; `restores` are the withdrawn rights he was
+    /// shown, which this gives back to the version.
+    pub async fn accept_definition(
+        &self,
+        id: &str,
+        restores: Vec<WithdrawnRight>,
+    ) -> Result<Result<(), Vec<Diagnostic>>, EngineError> {
+        let accepted = self
+            .store
+            .accept_definition(id.to_owned(), restores, self.clock.clone(), self.host())
             .await?;
-        self.completed(proposal(proposed)?)
+        // A workflow activated now may wait for a clock instant the worker does not know yet.
+        self.clocks.notify_one();
+        self.crons.notify_one();
+        Ok(accepted)
+    }
+
+    /// What an offered version shows: its sentences and rights against the version it replaces,
+    /// and what of the home as it stands now bears on it.
+    fn change_of(&self, offered: OfferedDefinition) -> Result<DefinitionChange, EngineError> {
+        let parse = |text: &str| {
+            definitions::parse(text.as_bytes())
+                .map(|(value, _)| value)
+                .map_err(|_| EngineError::Store("a proposed definition no longer parses".into()))
+        };
+        let value = parse(&offered.definition)?;
+        let base = offered.base_definition.as_deref().map(parse).transpose()?;
+        let source = offered.target_kind == crate::source::TARGET_KIND;
+        let read = |value: &Value| {
+            if source {
+                let (starts, does) = crate::source::reading(value);
+                (crate::source::sentence(value), starts, does)
+            } else {
+                let (starts, does) = workflows::reading(value, &subscriptions(value));
+                (
+                    workflows::sentence(value, &subscriptions(value)),
+                    starts,
+                    does,
+                )
+            }
+        };
+        let (mut sentence, starts, does) = read(&value);
+        // Accepting a version does not bring a retired workflow back.
+        if offered.retired {
+            sentence.push_str(
+                " Ce workflow est retiré : accepter cette version ne le remet pas en service.",
+            );
+        }
+        let pretty = |value: &Value| {
+            serde_json::to_string_pretty(value)
+                .map_err(|_| EngineError::Store("a definition is plain JSON".into()))
+        };
+        // A home that cannot be read this way still shows the change, which says so.
+        let affected_readers = self
+            .store
+            .readers()
+            .inspect_err(|error| tracing::warn!(%error, "reading the workflows a change affects"))
+            .ok()
+            .map(|readers| {
+                readers
+                    .iter()
+                    .filter(|reader| reader.reads(offered.target_kind, &offered.target_id))
+                    .map(|reader| reader.id.clone())
+                    .collect()
+            });
+        let withdrawn_rights = if source {
+            Vec::new()
+        } else {
+            self.store
+                .withdrawn_workflow_rights(offered.target_id.clone(), value.clone())?
+        };
+        Ok(DefinitionChange {
+            target_kind: offered.target_kind.to_owned(),
+            target_id: offered.target_id,
+            version: u64::try_from(offered.version)
+                .map_err(|_| EngineError::Store("a negative version".into()))?,
+            base_version: offered.base_version.and_then(|v| u64::try_from(v).ok()),
+            proposed_hash: hex::encode(
+                assistant_core::canonical::encode(&value)
+                    .map_err(|_| EngineError::Store("a definition is plain JSON".into()))?
+                    .sha256,
+            ),
+            rights_delta: callable::rights_delta(base.as_ref(), &value).to_value(),
+            affected_readers,
+            sentence,
+            does,
+            starts,
+            base_sentence: base.as_ref().map(|base| read(base).0),
+            retired: offered.retired,
+            schedule: source
+                .then(|| crate::source::schedule_sentence(&value))
+                .flatten(),
+            definition: pretty(&value)?,
+            withdrawn_rights,
+            reading_tools: self.reading_tools(&value),
+            base_definition: base.as_ref().map(pretty).transpose()?,
+            test_report: None,
+        })
     }
 
     /// The home's approved HTTP input sources, ordered by id.
@@ -177,10 +297,9 @@ impl Engine {
     }
 
     /// Propose version `version` of workflow `id` again, as a new version based on the active
-    /// one: the stored canonical definition goes through the same validation, card and approval
-    /// as any modification, so the card shows the active version as `base_definition`, the
-    /// version proposed again as `definition` and the rights that change. Nothing activates
-    /// before the owner approves, and no version is deleted or rewritten.
+    /// one: the stored canonical definition goes through the same validation, proposal and
+    /// acceptance as any modification. Nothing activates before the owner accepts, and no version
+    /// is deleted or rewritten.
     ///
     /// Refused as `Proposal::Invalid`, with nothing stored: [`NOT_FOUND`],
     /// [`UNKNOWN_VERSION`], [`ALREADY_ACTIVE`] (the version is the active one or has its exact
@@ -192,11 +311,7 @@ impl Engine {
         version: u64,
     ) -> Result<Proposal, EngineError> {
         self.install_approved_kinds().await?;
-        let now = self.clock.now();
-        let ids = ProposalIds {
-            change_id: fresh_id("change", now),
-            card_id: fresh_id("card", now),
-        };
+        let proposal_id = fresh_id("proposal", self.clock.now());
         let refused = |code: &str, path: &str, message: &str| {
             Ok(Proposal::Invalid(vec![Diagnostic {
                 code: code.into(),
@@ -217,7 +332,7 @@ impl Engine {
             .propose_workflow_rollback(
                 id.to_owned(),
                 stored_version,
-                ids,
+                proposal_id,
                 self.clock.clone(),
                 self.host(),
             )
@@ -234,7 +349,7 @@ impl Engine {
                 "/version",
                 "this version is the active one, or has exactly its content",
             ),
-            RolledBack::Proposed(proposed) => self.completed(proposal(proposed)?),
+            RolledBack::Proposed(proposed) => proposal(proposed),
         }
     }
 
@@ -244,7 +359,7 @@ impl Engine {
         &self,
         id: &str,
     ) -> Result<Option<Vec<WorkflowVersionItem>>, EngineError> {
-        let Some(stored) = self.store.workflow_versions(id.to_owned(), self.now_ms())? else {
+        let Some(stored) = self.store.workflow_versions(id.to_owned())? else {
             return Ok(None);
         };
         let active = stored.active_version;
@@ -261,9 +376,8 @@ impl Engine {
                     version: row.version,
                     hash: row.hash,
                     base_version: row.base_version,
-                    state: row.card_state,
-                    card_id: row.card_id,
-                    created_at: row.card_created_at,
+                    state: row.state,
+                    created_at: row.proposed_at,
                 })
                 .collect(),
         ))
@@ -288,66 +402,8 @@ impl Engine {
             .persona_callables(persona.to_owned(), self.now_ms())?)
     }
 
-    fn completed(&self, mut proposal: Proposal) -> Result<Proposal, EngineError> {
-        if let Proposal::Proposed { card, .. } = &mut proposal {
-            self.complete(std::slice::from_mut(card))?;
-        }
-        Ok(proposal)
-    }
-
-    /// Fill what change cards show of the home as it stands now, stored nowhere: the withdrawn
-    /// rights they ask for and the other workflows they affect.
-    pub(super) fn complete(&self, cards: &mut [CardItem]) -> Result<(), EngineError> {
-        if cards.iter().all(|card| card.change.is_none()) {
-            return Ok(());
-        }
-        // A home that cannot be read this way still shows its cards, which say so.
-        let readers = self
-            .store
-            .readers()
-            .inspect_err(|error| tracing::warn!(%error, "reading the workflows a card affects"))
-            .ok();
-        for card in cards {
-            self.name_withdrawn(card)?;
-            if let Some(change) = &mut card.change {
-                change.affected_readers = readers.as_ref().map(|readers| {
-                    readers
-                        .iter()
-                        .filter(|reader| reader.reads(&change.target_kind, &change.target_id))
-                        .map(|reader| reader.id.clone())
-                        .collect()
-                });
-            }
-        }
-        Ok(())
-    }
-
-    /// Fill a pending workflow change card's withdrawn rights as they stand now, so a
-    /// withdrawal made after the proposal is shown too.
-    fn name_withdrawn(&self, card: &mut CardItem) -> Result<(), EngineError> {
-        if card.state != "pending" {
-            return Ok(());
-        }
-        let Some(change) = card
-            .change
-            .as_mut()
-            .filter(|change| change.target_kind == "workflow")
-        else {
-            return Ok(());
-        };
-        let definition = serde_json::from_str(&change.definition)
-            .map_err(|_| EngineError::Store("a card's definition is not JSON".into()))?;
-        change.reading_tools = self.reading_tools(&change.definition);
-        change.withdrawn_rights = self
-            .store
-            .withdrawn_workflow_rights(change.target_id.clone(), definition)?;
-        Ok(())
-    }
-
     /// Answer card `card_id` with `option` (one of its options, or `refuse`), naming the binding
-    /// the owner was shown, from `surface`. The caller authenticated the owner. A change card
-    /// that asks for withdrawn rights is not approved this way: see
-    /// [`Engine::answer_card_restoring`].
+    /// the owner was shown, from `surface`. The caller authenticated the owner.
     pub async fn answer_card(
         &self,
         card_id: &str,
@@ -355,41 +411,22 @@ impl Engine {
         option: &str,
         surface: Surface,
     ) -> Result<CardAnswered, EngineError> {
-        self.answer_card_restoring(card_id, binding, option, surface, Vec::new())
-            .await
-    }
-
-    /// [`Engine::answer_card`] by an owner who was shown `restores`, the card's withdrawn
-    /// rights: an approval gives exactly those back, and is refused as changed when they are no
-    /// longer the withdrawn ones.
-    pub async fn answer_card_restoring(
-        &self,
-        card_id: &str,
-        binding: &str,
-        option: &str,
-        surface: Surface,
-        restores: Vec<WithdrawnRight>,
-    ) -> Result<CardAnswered, EngineError> {
         let answer = if option == REFUSE {
             Answer::Refuse
         } else {
             Answer::Option(option.to_owned())
         };
-        let answering = Answering {
+        self.record_answer(Answering {
             card_id: card_id.to_owned(),
             binding: binding.to_owned(),
             answer,
             surface,
-        };
-        self.record_answer(answering, restores).await
+        })
+        .await
     }
 
-    /// [`Engine::answer_card_restoring`] for an answer already read, « Ignorer » included.
-    pub async fn record_answer(
-        &self,
-        answering: Answering,
-        restores: Vec<WithdrawnRight>,
-    ) -> Result<CardAnswered, EngineError> {
+    /// [`Engine::answer_card`] for an answer already read, « Ignorer » included.
+    pub async fn record_answer(&self, answering: Answering) -> Result<CardAnswered, EngineError> {
         // An extension's data is tried first, and held until the answer is recorded.
         let prepared = match &answering.answer {
             Answer::Option(option) => {
@@ -409,11 +446,9 @@ impl Engine {
                 }]));
             }
         };
-        let (store, clock, host) = (self.store.clone(), self.clock.clone(), self.host());
+        let (store, clock) = (self.store.clone(), self.clock.clone());
         let recorded = async move {
-            let result = store
-                .answer_restoring(answering, restores, clock, host)
-                .await?;
+            let result = store.answer_card(answering, clock).await?;
             if let (Some(prepared), Answered::Card(AnswerOutcome::Accepted(_))) =
                 (prepared, &result.answered)
             {
@@ -426,8 +461,7 @@ impl Engine {
         let AnswerResult { answered, card } = tokio::spawn(recorded)
             .await
             .map_err(|_| EngineError::Store("the answer stopped before its end".into()))??;
-        // Committed: a workflow activated now may wait for a clock instant the worker does not
-        // know yet.
+        // Committed: an extension's rendez-vous may be due before the worker expects it.
         self.clocks.notify_one();
         self.crons.notify_one();
         // An answered step card resumes its run (the store moved it to `queued`): the event-run
@@ -440,14 +474,9 @@ impl Engine {
         }
         // The card as the answer's own transaction left it: no later read on this thread.
         let card = || {
-            let mut item = card
-                .clone()
+            card.clone()
                 .map(|record| Box::new(render(record)))
-                .ok_or_else(|| {
-                    EngineError::Store("an answered card could not be read back".into())
-                })?;
-            self.complete(std::slice::from_mut(&mut item))?;
-            Ok::<_, EngineError>(item)
+                .ok_or_else(|| EngineError::Store("an answered card could not be read back".into()))
         };
         Ok(match answered {
             Answered::Card(outcome) => match outcome {
@@ -465,20 +494,19 @@ impl Engine {
             },
             Answered::StaleBase => CardAnswered::StaleBase(card()?),
             Answered::Invalidated => CardAnswered::Invalidated(card()?),
-            Answered::Rejected(errors) => CardAnswered::Rejected(errors),
         })
     }
 }
 
-pub(super) fn proposal(proposed: Proposed) -> Result<Proposal, EngineError> {
+fn proposal(proposed: Proposed) -> Result<Proposal, EngineError> {
     match proposed {
         Proposed::Invalid(errors) => Ok(Proposal::Invalid(errors)),
-        Proposed::Card {
-            record,
+        Proposed::Waiting {
+            proposal,
             version,
             reused,
         } => Ok(Proposal::Proposed {
-            card: Box::new(render(*record)),
+            proposal,
             version: u64::try_from(version)
                 .map_err(|_| EngineError::Store("a negative version".into()))?,
             reused,
@@ -502,11 +530,11 @@ fn subscriptions(value: &Value) -> Vec<KindRef> {
         .collect()
 }
 
-/// A stored card as the API shows it: a change card carries its change, rendered from the stored
-/// version only when those bytes still hash to the digest the card is bound to.
+/// A stored card as the API shows it: a change card carries its extension's change, rendered
+/// from the stored version only when those bytes still hash to the digest the card is bound to.
 pub(super) fn render(record: CardRecord) -> CardItem {
     let CardRecord { mut item, change } = record;
-    item.change = change.and_then(|change| change_view(&item, change));
+    item.change = change.and_then(|change| extension_view(&item, change));
     if matches!(item.subject, CardSubject::Step { .. }) {
         item.display = item.request.get("context").map(display::of_data);
         if let Some(list) = chosen_from(&item.request) {
@@ -525,82 +553,15 @@ fn chosen_from(request: &Value) -> Option<assistant_api::display::Block> {
     .ok()
 }
 
-fn change_view(item: &CardItem, change: StoredChange) -> Option<CardChange> {
+/// An extension's change in a list of cards: its sentence. Its files, its rights and its displays
+/// are read apart ([`Engine::proposed_extension`]): they weigh up to a quarter of a megabyte.
+fn extension_view(item: &CardItem, change: StoredChange) -> Option<DefinitionChange> {
     let value = crate::store::definitions::intact(&change.definition, &change.stored_hash)?;
     if change.proposed_hash != change.stored_hash
         || item.request["proposed_hash"] != change.stored_hash.as_str()
     {
         return None;
     }
-    if change.target_kind == crate::extensions::KIND {
-        return extension_view(item, change, &value);
-    }
-    let base = change
-        .base_definition
-        .as_deref()
-        .and_then(|text| definitions::parse(text.as_bytes()).ok())
-        .map(|(base, _)| base);
-    let read = |value: &Value| match (change.target_kind.as_str(), value["kind"].as_str()) {
-        ("workflow", Some("workflow")) => {
-            let (starts, does) = workflows::reading(value, &subscriptions(value));
-            Some((
-                workflows::sentence(value, &subscriptions(value)),
-                starts,
-                does,
-            ))
-        }
-        (kind, Some(crate::source::KIND)) if kind == crate::source::TARGET_KIND => {
-            let (starts, does) = crate::source::reading(value);
-            Some((crate::source::sentence(value), starts, does))
-        }
-        _ => None,
-    };
-    let (sentence, starts, does) = read(&value)?;
-    // Approving a version does not bring a retired workflow back.
-    let retired = change.target_retired && item.state == "pending";
-    let sentence = if retired {
-        format!(
-            "{sentence} Ce workflow est retiré : approuver cette version ne le remet pas en service."
-        )
-    } else {
-        sentence
-    };
-    let base_sentence = base
-        .as_ref()
-        .and_then(read)
-        .map(|(sentence, _, _)| sentence);
-    let schedule = (change.target_kind == crate::source::TARGET_KIND)
-        .then(|| crate::source::schedule_sentence(&value))
-        .flatten();
-    Some(CardChange {
-        target_kind: change.target_kind,
-        target_id: change.target_id,
-        version: u64::try_from(change.version).ok()?,
-        base_version: change.base_version.and_then(|v| u64::try_from(v).ok()),
-        proposed_hash: change.proposed_hash,
-        rights_delta: item
-            .request
-            .get("rights_delta")
-            .cloned()
-            .unwrap_or(Value::Null),
-        affected_readers: None,
-        sentence,
-        does,
-        starts,
-        base_sentence,
-        retired,
-        schedule,
-        definition: serde_json::to_string_pretty(&value).ok()?,
-        withdrawn_rights: Vec::new(),
-        reading_tools: Vec::new(),
-        base_definition: base.and_then(|base| serde_json::to_string_pretty(&base).ok()),
-        test_report: None,
-    })
-}
-
-/// An extension's change in a list of cards: its sentence. Its files, its rights and its displays
-/// are read apart ([`Engine::proposed_extension`]): they weigh up to a quarter of a megabyte.
-fn extension_view(item: &CardItem, change: StoredChange, value: &Value) -> Option<CardChange> {
     let title = value["title"].as_str().unwrap_or_default();
     let does = display::visible(item.request["sentence"].as_str().unwrap_or_default());
     let removed = value["removed"] == true;
@@ -617,7 +578,7 @@ fn extension_view(item: &CardItem, change: StoredChange, value: &Value) -> Optio
             change.version
         ),
     };
-    Some(CardChange {
+    Some(DefinitionChange {
         target_kind: change.target_kind,
         target_id: change.target_id,
         version: u64::try_from(change.version).ok()?,
@@ -631,7 +592,7 @@ fn extension_view(item: &CardItem, change: StoredChange, value: &Value) -> Optio
         base_sentence: None,
         retired: false,
         schedule: None,
-        definition: serde_json::to_string_pretty(value).ok()?,
+        definition: serde_json::to_string_pretty(&value).ok()?,
         withdrawn_rights: Vec::new(),
         reading_tools: Vec::new(),
         base_definition: None,

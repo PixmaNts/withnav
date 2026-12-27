@@ -34,7 +34,11 @@ async fn a_new_version_replaces_the_active_one_while_a_queued_run_keeps_its_pinn
         .unwrap();
 
     let modified = note_workflow("'v2'");
-    let Proposal::Proposed { card, version, .. } = engine
+    let Proposal::Proposed {
+        proposal: card,
+        version,
+        ..
+    } = engine
         .propose_workflow(serde_json::to_vec(&modified).unwrap())
         .await
         .unwrap()
@@ -42,16 +46,11 @@ async fn a_new_version_replaces_the_active_one_while_a_queued_run_keeps_its_pinn
         panic!("the modification is refused");
     };
     assert_eq!(version, 2);
-    assert!(
-        matches!(
-            engine
-                .answer_card(&card.id, &card.binding, "approve", Surface::Web)
-                .await
-                .unwrap(),
-            crate::CardAnswered::Answered(_)
-        ),
-        "the modification is not approved"
-    );
+    engine
+        .accept_definition(&card, Vec::new())
+        .await
+        .unwrap()
+        .unwrap();
 
     assert_eq!(engine.drain_runs().await.unwrap(), 1);
     let old_run = engine
@@ -110,19 +109,20 @@ async fn a_rollback_activates_the_old_content_while_a_queued_run_keeps_its_pinne
         .await
         .unwrap();
 
-    let Proposal::Proposed { card, version, .. } =
-        engine.propose_workflow_rollback("change", 1).await.unwrap()
+    let Proposal::Proposed {
+        proposal: card,
+        version,
+        ..
+    } = engine.propose_workflow_rollback("change", 1).await.unwrap()
     else {
         panic!("the rollback is refused");
     };
     assert_eq!(version, 3);
-    assert!(matches!(
-        engine
-            .answer_card(&card.id, &card.binding, "approve", Surface::Web)
-            .await
-            .unwrap(),
-        crate::CardAnswered::Answered(_)
-    ));
+    engine
+        .accept_definition(&card, Vec::new())
+        .await
+        .unwrap()
+        .unwrap();
 
     assert_eq!(engine.drain_runs().await.unwrap(), 1);
     let old_run = engine

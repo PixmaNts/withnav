@@ -22,8 +22,8 @@ use assistant_engine::ports::tools::{
     PersonaTools, ToolAnswer, ToolDescription, ToolFailure, ToolRequest,
 };
 use assistant_engine::{
-    CardAnswered, Edit, Engine, NewMission, NewTask, NewTimer, NoteSubmitted, Permit, Proposal,
-    TaskEdit, TimerCreator, WebhookEvent,
+    Edit, Engine, NewMission, NewTask, NewTimer, NoteSubmitted, Permit, Proposal, TaskEdit,
+    TimerCreator, WebhookEvent,
 };
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
@@ -117,16 +117,11 @@ async fn approve(engine: &Engine, definition: Value) {
         .propose_workflow(serde_json::to_vec(&definition).unwrap())
         .await
         .unwrap();
-    let Proposal::Proposed { card, .. } = proposed else {
+    let Proposal::Proposed { proposal, .. } = proposed else {
         panic!("workflow was refused: {proposed:?}");
     };
-    assert!(matches!(
-        engine
-            .answer_card(&card.id, &card.binding, "approve", Surface::Web)
-            .await
-            .unwrap(),
-        CardAnswered::Answered(_)
-    ));
+    let accepted = engine.accept_definition(&proposal, Vec::new()).await;
+    accepted.unwrap().unwrap();
 }
 
 async fn note(engine: &Engine, workflow: &str, text: &str) -> String {

@@ -374,7 +374,7 @@ CREATE TABLE proposal (
   conversation TEXT,
   summary TEXT NOT NULL,
   content TEXT NOT NULL,
-  state TEXT NOT NULL CHECK (state IN ('open','accepted','refused','replaced'))
+  state TEXT NOT NULL CHECK (state IN ('open','accepted','refused','replaced','withdrawn'))
 ) STRICT;
 CREATE UNIQUE INDEX proposal_open ON proposal(kind, target) WHERE state='open';
 

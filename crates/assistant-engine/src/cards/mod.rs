@@ -1,10 +1,9 @@
 //! Authorization requests ("cards"): what the owner is asked, until when, and the single answer.
 //!
 //! A card is bound to exactly what it shows. A step card's binding is the SHA-256 of the RFC 8785
-//! canonical JSON of the subject, the request shown and the options. A change card's request is
-//! the change itself ([`change_request`]: target, base and proposed digests, rights delta), and
-//! its binding is the SHA-256 of that object alone, so the binding names the exact version an
-//! approval activates. An answer names the binding it saw, so an answer to a version the owner
+//! canonical JSON of the subject, the request shown and the options. A change card is an
+//! extension's: its binding is the SHA-256 of its request alone, which holds the digests of the
+//! proposed version, so the binding names the exact version an approval puts in service. An answer names the binding it saw, so an answer to a version the owner
 //! did not see is refused. The deadline is fixed at creation,
 //! a day later; no answer by then counts as a refusal. Answering is one compare-and-swap from
 //! `pending`, so of two answers, from Telegram and the web or before and after a restart, exactly
@@ -151,27 +150,8 @@ pub(crate) fn validate(card: &NewCard) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// What a change card asks the owner to approve, as hashed into its binding: the target, the
-/// digest of the active version it replaces (`null` for a new target), the digest of the proposed
-/// version and the rights delta (`{"added":[],"removed":[]}` when nothing changes).
-pub(crate) fn change_request(
-    target_kind: &str,
-    target_id: &str,
-    base_hash: Option<&str>,
-    proposed_hash: &str,
-    rights_delta: &Value,
-) -> Value {
-    json!({
-        "target": {"kind": target_kind, "id": target_id},
-        "base_hash": base_hash,
-        "proposed_hash": proposed_hash,
-        "rights_delta": rights_delta,
-    })
-}
-
 /// The binding digest, as 64 lowercase hex digits: for a change card, SHA-256 of the canonical
-/// JSON of its request (the change, [`change_request`]); for a step card, of the subject, the
-/// request and the options.
+/// JSON of its request; for a step card, of the subject, the request and the options.
 pub(crate) fn binding(card: &NewCard) -> Result<String, &'static str> {
     let bound = match &card.subject {
         Subject::Change { .. } => card.request.clone(),
@@ -290,39 +270,6 @@ mod tests {
             request: json!({"shown": "Pay EDF 82.00 EUR?"}),
             options: vec!["pay".into(), "later".into()],
         }
-    }
-
-    // The exact bytes a change card's binding hashes, pinned: a change here changes every
-    // binding an owner was ever shown, so an approval would no longer match its card.
-    #[test]
-    fn change_binding_golden_vector() {
-        let request = change_request(
-            "workflow",
-            "matin",
-            None,
-            "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-            &json!({"added": [], "removed": []}),
-        );
-        let canonical = canonical::encode(&request).unwrap();
-        assert_eq!(
-            String::from_utf8(canonical.bytes).unwrap(),
-            r#"{"base_hash":null,"proposed_hash":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef","rights_delta":{"added":[],"removed":[]},"target":{"id":"matin","kind":"workflow"}}"#
-        );
-        let card = NewCard {
-            id: "c".into(),
-            request_id: "r".into(),
-            subject: Subject::Change {
-                change_id: "change".into(),
-            },
-            request: request.clone(),
-            options: vec![APPROVE.into()],
-        };
-        // The change object alone is hashed, not wrapped with the subject and options.
-        assert_eq!(binding(&card).unwrap(), digest(&request).unwrap());
-        assert_eq!(
-            binding(&card).unwrap(),
-            "416ded6f4cee0f224bce3ee62694ff7ccf4386fd592811e978298876d51c399a"
-        );
     }
 
     #[test]

@@ -12,7 +12,7 @@ pub(in crate::engine) struct ReplacementUndo {
     before: Assignments,
     after: Assignments,
     personas: PersonaEdits,
-    cards: Vec<String>,
+    proposals: Vec<String>,
 }
 
 pub(super) fn replaced(
@@ -190,19 +190,21 @@ impl Engine {
         let AdminWrite::Applied(state) = outcome else {
             return Ok(ReplacementWrite::Admin(outcome));
         };
-        let mut cards = Vec::new();
-        let mut owned_cards = Vec::new();
+        let mut offered = Vec::new();
+        let mut made = Vec::new();
         let mut not_changed = preview.not_changed;
         for (id, version, bytes) in proposals {
             match self
                 .propose_workflow_replacement(bytes, id.clone(), version)
                 .await
             {
-                Ok(crate::engine::Proposal::Proposed { card, reused, .. }) => {
+                Ok(crate::engine::Proposal::Proposed {
+                    proposal, reused, ..
+                }) => {
                     if !reused {
-                        owned_cards.push(card.id.clone());
+                        made.push(proposal.clone());
                     }
-                    cards.push(card.id);
+                    offered.push(proposal);
                 }
                 other => {
                     tracing::warn!(
@@ -229,11 +231,11 @@ impl Engine {
                 before,
                 after,
                 personas,
-                cards: owned_cards,
+                proposals: made,
             },
         );
         Ok(ReplacementWrite::Done(
-            serde_json::json!({"revision": state.revision, "changed": preview.usage, "card_ids": cards, "not_changed": not_changed, "undo_token": token}),
+            serde_json::json!({"revision": state.revision, "changed": preview.usage, "proposals": offered, "not_changed": not_changed, "undo_token": token}),
         ))
     }
 
@@ -285,31 +287,14 @@ impl Engine {
             return Ok(ReplacementWrite::Admin(outcome));
         };
         // Spent as soon as the restore is committed: a second restore would find the assignments
-        // already put back and answer a conflict while the cards were still pending.
+        // already put back and answer a conflict while the proposals still waited. One already
+        // answered is left as it is.
         let spent = undos.remove(token);
-        let mut withdrawn = Vec::new();
-        let mut failed = Vec::new();
-        for id in spent.map(|undo| undo.cards).unwrap_or_default() {
-            // `invalidated`: the replacement that proposed the card was undone, so its proposal no
-            // longer stands. The withdrawal table has no reason of its own for this.
-            match self
-                .store
-                .withdraw_card_because(id.clone(), "invalidated")
-                .await
-            {
-                Ok(true) => withdrawn.push(id),
-                // Already answered or withdrawn since: left as it is.
-                Ok(false) => {}
-                Err(error) => {
-                    tracing::warn!(%error, card = id, "a replacement's card was not withdrawn by its undo");
-                    failed.push(id);
-                }
-            }
+        for id in spent.map(|undo| undo.proposals).unwrap_or_default() {
+            self.store.settle_proposal(&id, "withdrawn").await?;
         }
-        Ok(ReplacementWrite::Done(serde_json::json!({
-            "revision": state.revision,
-            "withdrawn_card_ids": withdrawn,
-            "failed_card_ids": failed,
-        })))
+        Ok(ReplacementWrite::Done(
+            serde_json::json!({ "revision": state.revision }),
+        ))
     }
 }

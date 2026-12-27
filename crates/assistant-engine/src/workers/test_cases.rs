@@ -594,11 +594,9 @@ pub(crate) async fn run_cases(
             UNIX_EPOCH + Duration::from_millis(planned.occurred_ms),
         ));
         let seed = ReplayInputSnapshot {
-            card_id: String::new(),
-            binding: String::new(),
+            proposal: String::new(),
             workflow_id: candidate.workflow_id.clone(),
             base_version: 0,
-            base_hash: String::new(),
             proposed_version: candidate.proposed_version,
             proposed_hash: candidate.proposed_hash.clone(),
             definition: definition.clone(),

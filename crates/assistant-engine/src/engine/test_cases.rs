@@ -3,12 +3,13 @@
 //! activated, expired, dispatched or written to the live store.
 
 use assistant_api::web::{
-    CardItem, MAX_TEST_CASE_NAME, MAX_TEST_CASES, TestCase, TestCasesReport, TestVerdict,
+    MAX_TEST_CASE_NAME, MAX_TEST_CASES, TestCase, TestCasesReport, TestVerdict,
 };
 use assistant_core::time::instant;
 
 use super::{Engine, EngineError, RUN_STATES, diagnostic};
 use crate::store::simulation::ReplaySnapshotOutcome;
+use assistant_api::web::Diagnostic;
 
 /// The reports kept per engine; the oldest is forgotten first.
 const KEPT_REPORTS: usize = 16;
@@ -24,15 +25,12 @@ pub(super) struct KeptTest {
 #[derive(Clone, Debug, PartialEq)]
 pub enum TestCasesOutcome {
     Ran(Box<TestCasesReport>),
-    MissingCard,
-    NotChangeCard,
-    NotWorkflowChange,
-    NotPending {
-        state: String,
-    },
-    Expired,
-    StaleBase,
-    Invalidated,
+    /// No open proposal of a version has this id.
+    Missing,
+    /// It offers a source, which takes no case.
+    NotWorkflow,
+    /// The proposal can no longer be accepted as it is.
+    Blocked(Vec<Diagnostic>),
     /// Another test run holds the engine's single slot: a run builds a private store per case,
     /// and the owner's page and the Coordinator would otherwise stack them.
     Busy,
@@ -41,15 +39,15 @@ pub enum TestCasesOutcome {
 }
 
 impl Engine {
-    /// Run `cases` against the workflow proposal pending card `card_id` stands for, new or
-    /// modified. The report is kept in memory for the card's view while its proposal stands.
+    /// Run `cases` against the open workflow proposal `id`, new or modified. The report is kept
+    /// in memory for the proposal's sheet.
     pub async fn test_proposal(
         &self,
-        card_id: &str,
+        id: &str,
         cases: &[TestCase],
     ) -> Result<TestCasesOutcome, EngineError> {
         valid_cases(cases)?;
-        self.run_test_cases(card_id, Some(cases)).await
+        self.run_test_cases(id, Some(cases)).await
     }
 
     /// Hold the single test slot as a run in progress does, so the host's tests can meet a busy
@@ -61,53 +59,41 @@ impl Engine {
             .expect("the test slot is free")
     }
 
-    /// Run again the cases last run on the proposal `card_id` carries now.
-    pub async fn rerun_test_cases(&self, card_id: &str) -> Result<TestCasesOutcome, EngineError> {
-        self.run_test_cases(card_id, None).await
+    /// Run again the cases last run on proposal `id`.
+    pub async fn rerun_test_cases(&self, id: &str) -> Result<TestCasesOutcome, EngineError> {
+        self.run_test_cases(id, None).await
     }
 
     async fn run_test_cases(
         &self,
-        card_id: &str,
+        id: &str,
         given: Option<&[TestCase]>,
     ) -> Result<TestCasesOutcome, EngineError> {
         let Ok(_slot) = self.test_runs.try_acquire() else {
             return Ok(TestCasesOutcome::Busy);
         };
         let now_ms = self.now_ms();
-        let snapshot =
-            match self
-                .store
-                .proposal_snapshot(card_id.to_owned(), self.host(), now_ms)?
-            {
-                Ok(snapshot) => snapshot,
-                Err(refusal) => {
-                    return match refusal {
-                        ReplaySnapshotOutcome::MissingCard => Ok(TestCasesOutcome::MissingCard),
-                        ReplaySnapshotOutcome::NotChangeCard => Ok(TestCasesOutcome::NotChangeCard),
-                        ReplaySnapshotOutcome::NotWorkflowChange => {
-                            Ok(TestCasesOutcome::NotWorkflowChange)
-                        }
-                        ReplaySnapshotOutcome::NotPending { state } => {
-                            Ok(TestCasesOutcome::NotPending { state })
-                        }
-                        ReplaySnapshotOutcome::Expired => Ok(TestCasesOutcome::Expired),
-                        ReplaySnapshotOutcome::StaleBase => Ok(TestCasesOutcome::StaleBase),
-                        ReplaySnapshotOutcome::Invalidated => Ok(TestCasesOutcome::Invalidated),
-                        other => Err(EngineError::Store(format!(
-                            "a proposal snapshot refused with {other:?}"
-                        ))),
-                    };
-                }
-            };
+        let snapshot = match self
+            .store
+            .proposal_snapshot(id.to_owned(), self.host(), now_ms)?
+        {
+            Ok(snapshot) => snapshot,
+            Err(refusal) => {
+                return match refusal {
+                    ReplaySnapshotOutcome::Missing => Ok(TestCasesOutcome::Missing),
+                    ReplaySnapshotOutcome::NotWorkflow => Ok(TestCasesOutcome::NotWorkflow),
+                    ReplaySnapshotOutcome::Blocked(why) => Ok(TestCasesOutcome::Blocked(why)),
+                    other => Err(EngineError::Store(format!(
+                        "a proposal snapshot refused with {other:?}"
+                    ))),
+                };
+            }
+        };
         let cases = match given {
             Some(cases) => cases.to_vec(),
             None => {
                 let kept = self.test_reports.lock().unwrap_or_else(|e| e.into_inner());
-                match kept.iter().find(|old| {
-                    old.report.card_id == card_id
-                        && old.report.proposed_hash == snapshot.candidate.proposed_hash
-                }) {
+                match kept.iter().find(|old| old.report.proposal == id) {
                     Some(old) => old.cases.clone(),
                     None => return Ok(TestCasesOutcome::NoKeptCases),
                 }
@@ -124,9 +110,8 @@ impl Engine {
             .unwrap_or(u32::MAX)
         };
         let report = TestCasesReport {
-            card_id: card_id.to_owned(),
+            proposal: id.to_owned(),
             workflow: snapshot.candidate.workflow_id.clone(),
-            proposed_hash: snapshot.candidate.proposed_hash.clone(),
             ran_at: instant::text(now_ms).unwrap_or_default(),
             passed: count(TestVerdict::Pass),
             failed: count(TestVerdict::Fail),
@@ -134,7 +119,7 @@ impl Engine {
             cases: reports,
         };
         let mut kept = self.test_reports.lock().unwrap_or_else(|e| e.into_inner());
-        kept.retain(|old| old.report.card_id != report.card_id);
+        kept.retain(|old| old.report.proposal != report.proposal);
         if kept.len() >= KEPT_REPORTS {
             kept.pop_front();
         }
@@ -145,20 +130,12 @@ impl Engine {
         Ok(TestCasesOutcome::Ran(Box::new(report)))
     }
 
-    /// `item` with the last test-case report of its proposal, when one ran on this exact
-    /// definition.
-    pub(super) fn with_test_report(&self, mut item: CardItem) -> CardItem {
-        if let Some(change) = item.change.as_mut() {
-            let kept = self.test_reports.lock().unwrap_or_else(|e| e.into_inner());
-            change.test_report = kept
-                .iter()
-                .find(|old| {
-                    old.report.card_id == item.id
-                        && old.report.proposed_hash == change.proposed_hash
-                })
-                .map(|old| old.report.clone());
-        }
-        item
+    /// The last test-case report run on proposal `id`.
+    pub(super) fn test_report(&self, id: &str) -> Option<TestCasesReport> {
+        let kept = self.test_reports.lock().unwrap_or_else(|e| e.into_inner());
+        kept.iter()
+            .find(|old| old.report.proposal == id)
+            .map(|old| old.report.clone())
     }
 }
 

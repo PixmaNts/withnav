@@ -1,15 +1,12 @@
 //! A workflow's version history and the return to an earlier version.
 //!
 //! `GET /api/v1/workflows/{id}/versions` (class Read) lists the stored versions as metadata: the
-//! number, hash, base, sentence and card state of each, never a definition. It is Read because
-//! `GET /api/v1/workflows/{id}` already shows the active sentence to the bearer, and the cards
-//! (also Read) already carry each proposed definition in full, refused ones included; the list
-//! adds no content those do not show. The stored definition itself stays behind the Owner-only
-//! `/definition` route.
+//! number, hash, base, sentence and proposal state of each, never a definition. The stored
+//! definition itself stays behind the Owner-only `/definition` route.
 //!
 //! `POST /api/v1/workflows/{id}/rollback` (class Owner, so cookie, CSRF header and origin) proposes
-//! a stored version's content again as the next version. It activates nothing: its `200` body is
-//! the pending change card, which the owner answers as any other.
+//! a stored version's content again as the next version. It activates nothing: its `200` body
+//! names the proposal, which the owner accepts as any other.
 
 use assistant_api::web::{WorkflowRollbackRequest, WorkflowVersions};
 use assistant_engine::{ALREADY_ACTIVE, NOT_FOUND, Proposal, UNKNOWN_VERSION};
@@ -50,8 +47,7 @@ pub(super) async fn versions(
 }
 
 /// `POST /api/v1/workflows/{id}/rollback` with exactly `{"version": <integer >= 1>}`:
-/// `200` with the pending change card of the new version, whose diff is the active version
-/// against the one proposed again; `404 not_found` (no such workflow) or `404 unknown_version`;
+/// `200` with `{"proposal", "version"}` of the new version; `404 not_found` (no such workflow) or `404 unknown_version`;
 /// `409 already_active` (the version is the active one or has its exact content); `422 invalid`
 /// with the diagnostics when the stored definition no longer validates; `400 malformed` for any
 /// other body. Nothing is stored for a refusal.
@@ -68,7 +64,11 @@ pub(super) async fn rollback(
     }
     Ok(
         match state.engine.propose_workflow_rollback(&id, version).await {
-            Ok(Proposal::Proposed { card, .. }) => Json(card).into_response(),
+            Ok(Proposal::Proposed {
+                proposal, version, ..
+            }) => {
+                Json(serde_json::json!({"proposal": proposal, "version": version})).into_response()
+            }
             Ok(Proposal::Invalid(errors)) => match errors.as_slice() {
                 [only] if only.code == NOT_FOUND => problem::not_found(),
                 [only] if only.code == UNKNOWN_VERSION => {

@@ -238,12 +238,9 @@ def run(report, world):
         code, out, err = bosco.run("app", "propose", write(world.folder / name, files), "--sentence", "Une page.")
         report.equal(f"{name} is proposed", (code, err), (0, ""))
 
-    def questions():
-        return [c for c in bosco.items("questions?state=pending") if c.get("change")]
-
     def approve():
-        question = questions()[0]
-        bosco.request("POST", f"questions/{question['id']}/answer", {"option": "approve", "binding": question["binding"]})
+        proposal = bosco.get("proposals")["proposals"][0]
+        bosco.approve(bosco.get(f"proposals/{proposal['id']}"))
 
     propose(TRIP, "trip")
     approve()

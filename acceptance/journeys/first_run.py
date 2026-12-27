@@ -43,7 +43,7 @@ def run(report, world):
     filled.env.update(write_config(filled.home, model))
     filled.start().pair()
     for title in ("Payer la facture EDF", "Renouveler l’assurance", "Suivre le colis"):
-        filled.request("POST", "tasks", {"title": title})
+        filled.request("POST", "tasks", {"title": title, "category": "essai"})
     drive(
         report,
         world,

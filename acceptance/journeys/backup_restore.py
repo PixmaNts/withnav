@@ -4,6 +4,7 @@ import json
 from datetime import datetime, timedelta, timezone
 
 from harness.fakes import Bot, Call, Mcp, Model
+from harness.browser import drive
 from harness.world import Bosco, write_config
 
 TOOL = "mcp__mail__send"
@@ -25,6 +26,7 @@ def workflow(name, subscribe, message, ask=False):
         "persona": "budget",
         "mode": "parallel",
         "sensitivity": "private",
+        "ask_on_telegram": ask,
         "inputs": [],
         "subscribe": [subscribe],
         "limits": {"allowance_s": 60},
@@ -67,7 +69,17 @@ def run(report, world):
     on_note = {"event": "owner.note@1"}
     text = "event.payload.text"
     source.approve(source.propose(model, workflow("direct", on_note, text)))
-    source.approve(source.propose(model, workflow("asked", on_note, text, ask=True)))
+    offered = source.propose(model, workflow("asked", on_note, text, ask=True))
+    report.check("the proposal shows its right to ask on Telegram", json.loads(offered["definition"]["definition"])["ask_on_telegram"] is True)
+    source.approve(offered)
+    quiet = workflow("quiet", on_note, text, ask=True)
+    quiet.pop("ask_on_telegram")
+    source.approve(source.propose(model, quiet))
+    note(source, "quiet", "sans Telegram")
+    waiting = report.wait("a question without Telegram rights waits on Today", lambda: [q for q in source.items("questions") if q.get("from") == "quiet"])
+    drive(report, world, "quietQuestion", "the question without Telegram rights appears on Today", link=source.pairing_link())
+    report.equal("the question without Telegram rights sends nothing", bot.questions("sans Telegram"), [])
+    source.request("POST", f"questions/{waiting[0]['id']}", {"reply": "option", "option": "garder"})
     note(source, "direct", "avant")
     create(source, "Créée avant la sauvegarde")
     note(source, "asked", "question")

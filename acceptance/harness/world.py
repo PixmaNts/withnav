@@ -110,6 +110,7 @@ class Bosco:
         self.log = world.folder / f"{home}.log"
         self.child = None
         self.url = None
+        self.configured = False
         # No proxy, whatever the caller's settings: every address here is loopback.
         self.opener = urllib.request.build_opener(
             urllib.request.ProxyHandler({}),
@@ -139,6 +140,20 @@ class Bosco:
             return found and found[1]
 
         self.url = wait_for("serve listens", address)
+        fixture = self.home / "acceptance-model.json"
+        if fixture.exists() and not self.configured:
+            self.pair()
+            state = self.get("admin")
+            if not state["models"]:
+                provider = json.loads(fixture.read_text())
+                catalogue = {"version": 1, "providers": {"fake": provider}, "models": [
+                    {"provider": "fake", "model": "chat", "api": "chat", "supports_tools": True, "context_window": 128000},
+                    {"provider": "fake", "model": "decision", "api": "systemone"},
+                ]}
+                state = self.request("POST", "admin/catalogue", {"revision": state["revision"], "catalogue": catalogue, "confirm_redirect": True})
+                assignments = {"version": 1, "default_agent": "bosco", "agents": {"bosco": {"model": "fake/chat"}}, "layers": {"instinct": {"model": "fake/decision"}}}
+                self.request("POST", "admin/assignments", {"revision": state["revision"], "assignments": assignments})
+            self.configured = True
         return self
 
     def stop(self):
@@ -263,11 +278,12 @@ class Bosco:
                 if event["kind"] == "permission.requested":
                     asked.append(payload["tool"])
                     answer = {
+                        "kind": "permission",
                         "decision": decision,
                         "call_digest": payload["call_digest"],
                         "turn_id": payload["turn_id"],
                     }
-                    self.request("POST", f"{route}/permissions/{payload['request_id']}", answer)
+                    self.request("POST", f"{route}/questions/{payload['request_id']}", answer)
                 elif event["kind"] == "tool.post_call":
                     results[payload["name"]] = payload
                 elif event["kind"] == "turn.end" and payload.get("outcome") != "yielded":
@@ -282,15 +298,15 @@ class Bosco:
         sentence = f"Propose le workflow {workflow}."
         model.replies[sentence] = Call("workflow_propose", {"definition": json.dumps(definition)})
         _, results = self.say("bosco", sentence)
-        questions = self.items("questions?state=pending")
-        question = next((c for c in questions if (c.get("change") or {}).get("target_id") == workflow), None)
-        if question is None:
-            raise AssertionError(f"no question for {workflow}: {results}")
-        return question
+        proposals = self.get("proposals")["proposals"]
+        proposal = next((p for p in proposals if p.get("target") == workflow), None)
+        if proposal is None:
+            raise AssertionError(f"no proposal for {workflow}: {results}, {proposals}")
+        return self.get(f"proposals/{proposal['id']}")
 
-    def approve(self, question):
-        body = {"binding": question["binding"], "option": "approve"}
-        return self.request("POST", f"questions/{question['id']}/answer", body)
+    def approve(self, proposal):
+        body = {"shown": proposal["shown"], "choice": "approve" if proposal["kind"] == "app" else "accept"}
+        return self.request("POST", f"proposals/{proposal['id']}/answer", body)
 
 
 def write_config(home, model, mcp=None, telegram=None, zone="Europe/Paris"):
@@ -303,6 +319,7 @@ def write_config(home, model, mcp=None, telegram=None, zone="Europe/Paris"):
         "connect_timeout_ms": 2000,
         "request_timeout_ms": 30000,
     }
+    write_json(home / "acceptance-model.json", provider)
     chat = {"provider": "fake", "model": "chat", "api": "chat", "supports_tools": True}
     decision = {"provider": "fake", "model": "decision", "api": "systemone"}
     models = {"fake/chat": {**chat, "context_window": 128000}, "fake/decision": decision}

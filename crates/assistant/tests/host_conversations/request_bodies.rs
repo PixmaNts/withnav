@@ -207,8 +207,8 @@ pub(super) fn object_only() -> Vec<Case> {
         case(
             "POST",
             "/api/v1/admin/mcp-test",
-            json!({"id": "a", "url": "nope"}),
-            json!(["a", "nope"]),
+            json!({"url": "nope"}),
+            json!(["nope"]),
         )
         .within(64 * 1024),
         case(

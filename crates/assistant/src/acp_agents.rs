@@ -22,8 +22,8 @@ use withnav_harness::session::SessionId;
 use withnav_harness::tools::{Tool, ToolContext, ToolResult};
 
 use crate::acp::{Agent, STARTUP};
+use crate::connections::{looks_like_token, named_secret};
 use crate::introspection::HostCell;
-use crate::mcp_sheet::{looks_like_token, named_secret};
 use crate::proposals::{self, outside_agent};
 use crate::settings::revision_of;
 

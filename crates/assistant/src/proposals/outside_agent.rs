@@ -13,7 +13,7 @@ use crate::acp_agents::{
     Agents, Asked, BYPASS, Declared, NotSaved, check_start, check_words, valid_id,
 };
 use crate::administration::Administration;
-use crate::mcp_sheet::{looks_like_token, named_secret};
+use crate::connections::{looks_like_token, named_secret};
 
 const CHANGED: &str = "Les agents ont changé depuis cette proposition : demandez-en une nouvelle.";
 const TYPE_IT: &str = "Refusé : un jeton ou un mot de passe ne passe jamais par la conversation, \

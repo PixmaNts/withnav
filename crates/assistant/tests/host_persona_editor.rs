@@ -290,8 +290,8 @@ mod acp_agents;
 #[path = "host_persona_editor/live_changes.rs"]
 mod live_changes;
 
-#[path = "host_persona_editor/mcp_sheet.rs"]
-mod mcp_sheet;
+#[path = "host_persona_editor/mcp_proposal.rs"]
+mod mcp_proposal;
 
 #[path = "host_persona_editor/settings_tools.rs"]
 mod settings_tools;

@@ -168,6 +168,62 @@ describe("a proposed outside agent", () => {
   })
 })
 
+describe("a proposed MCP server", () => {
+  const tool = (name: string) => ({ name, description: `does ${name}`, read_only: name === "browse" })
+  const SERVER = { ...VIEW, kind: "mcp_server", target: "camofox", summary: "Serveur MCP « camofox »", link: "#administration/mcp",
+    edit: { url: "https://camofox.example/mcp", headers: {} as Record<string, string>, token_header: "Authorization", persona: "coordinator", tools: ["browse"] } }
+  const HELD = { Authorization: "Bearer {secret:mcp_camofox}" }
+  let sent: { path: string; body: unknown }[]
+  let tested: unknown
+  beforeEach(() => {
+    sent = []
+    tested = { ok: true, tools: [tool("browse"), tool("click")] }
+    view = SERVER
+    const page = globalThis.fetch
+    vi.stubGlobal("fetch", async (path: string, init: RequestInit = {}) => {
+      if (path !== "/api/v1/proposals/proposal-1/secret" && path !== "/api/v1/admin/mcp-test") return page(path, init)
+      sent.push({ path, body: JSON.parse(String(init.body)) })
+      if (path.endsWith("/secret")) view = { ...SERVER, shown: "v2", edit: { ...SERVER.edit, headers: HELD } }
+      return path.endsWith("/secret") ? new Response(null, { status: 204 }) : new Response(JSON.stringify(tested), { status: 200 })
+    })
+  })
+  const button = (card: ReturnType<typeof within>, name: string) => card.getByRole("button", { name }) as HTMLButtonElement
+
+  it("takes the token to the vault, tries the server by its name and accepts what is ticked", async () => {
+    render(<Proposal id="proposal-1" />)
+    const card = within(await screen.findByRole("article", { name: SERVER.summary }))
+    expect(button(card, "Tester").disabled).toBe(true)
+    expect(button(card, "Enregistrer").disabled).toBe(true)
+    expect(card.queryByRole("button", { name: "Corriger" })).toBeNull()
+    const field = card.getByLabelText("Jeton (en-tête Authorization)") as HTMLInputElement
+    fireEvent.change(field, { target: { value: "typed-token" } })
+    fireEvent.click(button(card, "Enregistrer dans le coffre"))
+    await waitFor(() => expect(button(card, "Tester").disabled).toBe(false))
+    expect((card.getByLabelText("Remplacer le jeton enregistré (en-tête Authorization)") as HTMLInputElement).value).toBe("")
+    fireEvent.click(button(card, "Tester"))
+    await waitFor(() => expect((card.getByRole("checkbox", { name: /browse/ }) as HTMLInputElement).checked).toBe(true))
+    expect((card.getByRole("checkbox", { name: /click/ }) as HTMLInputElement).checked).toBe(false)
+    fireEvent.click(card.getByRole("checkbox", { name: /click/ }))
+    fireEvent.click(button(card, "Enregistrer"))
+    await waitFor(() => expect(card.getByRole("status").textContent).toBe("Acceptée."))
+    expect(sent).toEqual([
+      { path: "/api/v1/proposals/proposal-1/secret", body: { value: "typed-token" } },
+      { path: "/api/v1/admin/mcp-test", body: { url: SERVER.edit.url, headers: HELD } },
+    ])
+    expect(posted).toEqual([{ shown: "v2", choice: "accept", edited: { persona: "coordinator", tools: ["browse", "click"] } }])
+  })
+
+  it("says why the server cannot be reached, and cannot be accepted untried", async () => {
+    view = { ...SERVER, edit: { ...SERVER.edit, headers: HELD } }
+    tested = { ok: false, problem: "token_refused" }
+    render(<Proposal id="proposal-1" />)
+    const card = within(await screen.findByRole("article", { name: SERVER.summary }))
+    fireEvent.click(button(card, "Tester"))
+    await waitFor(() => expect(card.getByText(/Jeton refusé par le serveur/)).toBeTruthy())
+    expect(button(card, "Enregistrer").disabled).toBe(true)
+  })
+})
+
 function conversation(metadata: object, status = "ok"): SessionView {
   let seq = 0
   const event = (kind: string, payload: object) => ({ kind, seq: ++seq, payload, schema_version: 1, event_id: `e${seq}`, session_id: "c1", actor_id: "agent:main", occurred_at: "2026-12-23T10:00:00Z" }) as unknown as Envelope

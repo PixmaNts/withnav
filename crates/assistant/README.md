@@ -725,7 +725,9 @@ he accepts. `GET /api/v1/proposals` lists those waiting, `GET /api/v1/proposals/
 is now (its lines, the `choices` that accept it, what may be corrected (`edit`), why it can no longer
 be accepted as it is, and the version `shown`), and `POST /api/v1/proposals/{id}/answer`
 `{"shown", "choice", "edited"?}` answers that version with one of those choices or `refuse`, once
-(`409 proposal_changed` otherwise). Owner routes. A second proposal for the same thing, or one that names it (`replaces`), replaces the first.
+(`409 proposal_changed` otherwise). `PUT /api/v1/proposals/{id}/secret` `{"value"}` stores the token a
+proposed MCP server asks for in the vault; the proposal keeps its name only, and erases it if it is
+refused or replaced. Owner routes. A second proposal for the same thing, or one that names it (`replaces`), replaces the first.
 
 ## A daily cap
 

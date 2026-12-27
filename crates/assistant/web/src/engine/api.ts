@@ -690,7 +690,7 @@ export async function answerAgentAsk(ask: AgentQuestion, allow: boolean): Promis
 
 /** What Bosco prepared and the owner settles. */
 export type ProposalItem = {
-  id: string; kind: "persona" | "scheduled_task" | "setting" | "outside_agent"; target: string | null; state: "open" | "accepted" | "refused" | "replaced"
+  id: string; kind: "persona" | "scheduled_task" | "setting" | "outside_agent" | "mcp_server"; target: string | null; state: "open" | "accepted" | "refused" | "replaced"
   summary: string; persona: string | null; conversation: string | null
 }
 /** One as it is now. `shown` names this version: an answer is given on it. */
@@ -710,12 +710,20 @@ export async function getProposal(id: string): Promise<ProposalView | null> {
   return (await getOne(`/api/v1/proposals/${encodeURIComponent(id)}`)) as ProposalView | null
 }
 
-/** Answers the version `shown`: a choice of the proposal or `refuse`, with what was corrected. A refusal carries the server's reason in `told`. */
-export async function answerProposal(id: string, shown: string, choice: string, edited?: unknown): Promise<void> {
+/** Answers the version `shown`: a choice of the proposal or `refuse`, with what was corrected. */
+export const answerProposal = (id: string, shown: string, choice: string, edited?: unknown): Promise<void> =>
+  writeProposal("POST", `${encodeURIComponent(id)}/answer`, { shown, choice, edited })
+
+/** Sends a proposal's token to the vault; the proposal keeps its name. */
+export const storeProposalSecret = (id: string, value: string): Promise<void> =>
+  writeProposal("PUT", `${encodeURIComponent(id)}/secret`, { value })
+
+/** A refusal carries the server's reason in `told`. */
+async function writeProposal(method: "POST" | "PUT", path: string, sent: object): Promise<void> {
   let response: Response
   try {
-    response = await fetch(`/api/v1/proposals/${encodeURIComponent(id)}/answer`, { method: "POST", credentials: "same-origin",
-      headers: { "content-type": "application/json", "x-assistant-request": "1" }, body: JSON.stringify({ shown, choice, edited }) })
+    response = await fetch(`/api/v1/proposals/${path}`, { method, credentials: "same-origin",
+      headers: { "content-type": "application/json", "x-assistant-request": "1" }, body: JSON.stringify(sent) })
   } catch { throw new EngineError(null, null) }
   if (response.ok) return
   const body: unknown = await response.json().catch(() => null)

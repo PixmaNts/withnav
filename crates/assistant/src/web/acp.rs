@@ -17,7 +17,6 @@ use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use withnav_harness::mcp::redact;
 
-use super::mcp_install::MAX_BODY_BYTES;
 use super::problem::issue;
 use super::request::object;
 use super::request::params;
@@ -32,6 +31,8 @@ use crate::acp_agents::{
 };
 use crate::settings::revision_of;
 
+/// One declaration is a few references and a command; anything larger is not this body.
+const MAX_BODY_BYTES: usize = 64 * 1024;
 /// Characters of a failed try's reason shown to the owner.
 const DETAIL_CHARS: usize = 600;
 

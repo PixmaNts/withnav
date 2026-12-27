@@ -6130,7 +6130,7 @@ const COORDINATOR_OFFERED: [&str; 33] = [
     "extension_write",
     "glob",
     "grep",
-    "mcp_draft",
+    "mcp_propose",
     "mcp_servers",
     "models_list",
     "persona_propose",
@@ -6702,7 +6702,7 @@ fn rules(host: &Host) -> Vec<withnav_harness::permission::rules::Rule> {
         .filter(|rule| !rule.action.starts_with("extension_"))
         .filter(|rule| !rule.action.starts_with("settings_"))
         .filter(|rule| rule.action != "display*")
-        .filter(|rule| !["mcp_draft", "acp_agent_propose"].contains(&rule.action.as_str()))
+        .filter(|rule| !["mcp_propose", "acp_agent_propose"].contains(&rule.action.as_str()))
         .filter(|rule| !BOSCO_READS.contains(&rule.action.as_str()))
         .collect()
 }
@@ -9995,7 +9995,7 @@ async fn a_saved_always_rule_is_listed_and_withdrawn_at_the_next_call() {
         .filter(|rule| !rule["action"].as_str().unwrap().starts_with("extension_"))
         .filter(|rule| !rule["action"].as_str().unwrap().starts_with("settings_"))
         .filter(|rule| {
-            !["mcp_draft", "acp_agent_propose"].contains(&rule["action"].as_str().unwrap())
+            !["mcp_propose", "acp_agent_propose"].contains(&rule["action"].as_str().unwrap())
         })
         .filter(|rule| !BOSCO_READS.contains(&rule["action"].as_str().unwrap()))
         .collect();
@@ -10046,7 +10046,7 @@ async fn a_saved_always_rule_is_listed_and_withdrawn_at_the_next_call() {
         .filter(|rule| !rule["action"].as_str().unwrap().starts_with("extension_"))
         .filter(|rule| !rule["action"].as_str().unwrap().starts_with("settings_"))
         .filter(|rule| {
-            !["mcp_draft", "acp_agent_propose"].contains(&rule["action"].as_str().unwrap())
+            !["mcp_propose", "acp_agent_propose"].contains(&rule["action"].as_str().unwrap())
         })
         .filter(|rule| !BOSCO_READS.contains(&rule["action"].as_str().unwrap()))
         .collect();

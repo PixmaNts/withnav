@@ -1212,12 +1212,13 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   written in one place, `crates/assistant/src/administration.rs`, with what takes it into effect;
   the routes and `proposals::answer` call it.
 
-- MCP servers from a conversation: the Coordinator's `mcp_draft` (`crates/assistant/src/mcp_sheet.rs`,
-  group `connections`) writes nothing and refuses anything that reads as a token; that file also
-  holds what a token may be and how its secret is named. The page's sheet
-  (`web/src/engine/mcp-drafts.tsx`) posts to `web/mcp_install.rs`: `mcp-test` connects once
-  (`withnav_harness::mcp::probe`), `mcp-install` saves secret, declaration and grants, journalled by
-  `mcp_journal.rs` so a refusal or a stop part way is taken back (at once, or at the next start).
+- MCP servers from a conversation: the Coordinator's `mcp_propose` (`crates/assistant/src/connections.rs`,
+  group `connections`) refuses anything that reads as a token; that file also holds what a token may
+  be, how its secret is named and the probe that lists a server's tools, which `web/mcp.rs`'s
+  `mcp-test` runs too. The proposal (`proposals/mcp_server.rs`) takes the token to the vault and
+  keeps its name, erases it when refused or replaced, and on acceptance withdraws the rights on a
+  former server of the id, writes the declaration, then grants. Cut part way it stays open, and
+  accepting again finishes. `persona-mcp.json` is written by `administration::write_servers` alone.
 
 - Images in conversations: the bytes live in the `attachments` table of `withnav.db`
   (`session/attachments.rs`: magic-byte and header check, size and side limits, per-session quota,

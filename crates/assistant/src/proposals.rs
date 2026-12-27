@@ -2,6 +2,7 @@
 //! he reads is fixed when it is prepared, his answer names the version he was shown, and the thing
 //! exists only once he accepts.
 
+pub(crate) mod mcp_server;
 pub(crate) mod outside_agent;
 pub(crate) mod persona;
 pub(crate) mod scheduled_task;
@@ -80,6 +81,14 @@ impl Sheet {
     }
 }
 
+/// The persona's name as the owner reads it.
+fn name_of(host: &HostCore, persona: &str) -> String {
+    let live = host.live.current();
+    live.persona(persona)
+        .and_then(|persona| live.definition(persona)?.name.clone())
+        .unwrap_or_else(|| persona.to_owned())
+}
+
 /// What accepting a proposal of each kind does; never holds a secret.
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -88,6 +97,7 @@ pub(crate) enum Change {
     ScheduledTask(scheduled_task::Change),
     Setting(setting::Change),
     OutsideAgent(outside_agent::Change),
+    McpServer(mcp_server::Change),
 }
 
 impl Change {
@@ -97,6 +107,7 @@ impl Change {
             Self::ScheduledTask(_) => "scheduled_task",
             Self::Setting(_) => "setting",
             Self::OutsideAgent(_) => "outside_agent",
+            Self::McpServer(_) => "mcp_server",
         }
     }
 
@@ -107,6 +118,8 @@ impl Change {
             Self::ScheduledTask(change) => change.blocked(host),
             Self::Setting(change) => change.blocked(host),
             Self::OutsideAgent(change) => change.blocked(&host.dirs.config_dir),
+            // Nothing keeps it from being accepted: what it replaces is told and chosen.
+            Self::McpServer(_) => None,
         }
     }
 
@@ -123,6 +136,7 @@ impl Change {
             Self::ScheduledTask(change) => change.apply(host, id, edited).await,
             Self::Setting(change) => change.apply(host, admin).await,
             Self::OutsideAgent(change) => change.apply(admin, choice == "replace", edited).await,
+            Self::McpServer(change) => change.apply(host, admin, edited).await,
         }
     }
 }
@@ -153,9 +167,14 @@ fn unreadable(error: serde_json::Error) -> EngineError {
 async fn keep(
     host: &Arc<HostCore>,
     conversation: String,
-    prepared: Prepared,
+    mut prepared: Prepared,
 ) -> Result<String, EngineError> {
     let _one = host.proposals.lock().await;
+    if let Change::McpServer(server) = &mut prepared.content.change
+        && let Some(sheet) = server.succeed(host, &host.engine.open_proposals()?)
+    {
+        prepared.content.sheet = sheet;
+    }
     let proposal = ProposalItem {
         id: String::new(),
         kind: prepared.content.change.kind().to_owned(),
@@ -214,8 +233,11 @@ pub(crate) async fn read(
     let Some(item) = host.engine.proposal(id)? else {
         return Ok(None);
     };
-    let Content { sheet, change } = serde_json::from_str(&item.content).map_err(unreadable)?;
+    let Content { mut sheet, change } = serde_json::from_str(&item.content).map_err(unreadable)?;
     let blocked = if item.state == "open" {
+        if let Change::McpServer(server) = &change {
+            server.complete(host, &mut sheet);
+        }
         change.blocked(host).await
     } else {
         None
@@ -264,6 +286,9 @@ pub(crate) async fn answer(
         return Ok(Answered::Changed);
     }
     let state = if reply.choice == "refuse" {
+        if let Change::McpServer(server) = &change {
+            server.discard(host);
+        }
         "refused"
     } else {
         if !view.sheet.choices.iter().any(|c| c.id == reply.choice) {
@@ -279,5 +304,35 @@ pub(crate) async fn answer(
         "accepted"
     };
     host.engine.settle_proposal(id, state).await?;
+    Ok(Answered::Done)
+}
+
+/// Stores the token the owner typed for proposal `id`, which keeps the secret's name only.
+pub(crate) async fn keep_token(
+    host: &Arc<HostCore>,
+    id: &str,
+    value: &str,
+) -> Result<Answered, EngineError> {
+    let _one = host.proposals.lock().await;
+    let Some(item) = host.engine.proposal(id)? else {
+        return Ok(Answered::Missing);
+    };
+    if item.state != "open" {
+        return Ok(Answered::Changed);
+    }
+    let content: Content = serde_json::from_str(&item.content).map_err(unreadable)?;
+    let Change::McpServer(mut server) = content.change else {
+        return Ok(Answered::Invalid("no token is asked here".to_owned()));
+    };
+    let sheet = match server.keep_token(host, value) {
+        Ok(sheet) => sheet,
+        Err(why) => return Ok(Answered::Invalid(why)),
+    };
+    let content = Content {
+        sheet,
+        change: Change::McpServer(server),
+    };
+    let content = serde_json::to_string(&content).map_err(unreadable)?;
+    host.engine.rewrite_proposal(id, content).await?;
     Ok(Answered::Done)
 }

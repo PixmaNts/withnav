@@ -25,8 +25,6 @@ import type { EngineCard, EngineTask, ProposalItem } from "./api"
 import { createdIn, delegationsIn, linkedWork, type CardsById, type Delegation, type Linked } from "./linked-work"
 import { getCard, type CardChoice } from "./api"
 import { CardView, OutcomeLine, answerAndDescribe, type Outcome } from "./cards"
-import { McpDraftItem, McpDraftSheet, mcpDraftsIn, type McpDraft } from "./mcp-drafts"
-import { outcomeOf, useDraftOutcomes, type DraftOutcome } from "./proposed-drafts"
 import { DEFAULT_PERSONA, PersonaAvatar, colorOf, nameOf } from "./persona"
 import { setNames } from "./persona-names"
 import { modelHref } from "./admin/shared"
@@ -314,23 +312,16 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
   const composerDisabled = chat.readOnly ? chat.summary?.resume_disabled_reason ?? "Cette conversation est en lecture seule." : undefined
   const waiting = pendingPermissions(chat.view)
 
-
   const openFound = (thread: Thread) => goThread(thread, { docked })
   const threads = <Threads persona={persona} personas={personas} rows={rows} selected={id} listFailed={list.isError} onDelete={setDeleting} go={go} docked={docked}
     search={<ConversationSearch query={query} onQuery={onQuery} selected={id} onOpen={docked ? openFound : undefined} onUnauthorized={onUnauthorized} />} searching={query.trim() !== ""} />
-  const draftOutcomes = useDraftOutcomes()
-  const proposals = id ? (work?.proposals ?? []).filter((p) => p.conversation === id) : []
-  // MCP servers prepared come only from this conversation's successful mcp_draft results.
-  const mcpDrafts = useMemo(() => (id ? mcpDraftsIn(chat.view) : []), [chat.view, id])
-  const [mcpOpen, setMcpOpen] = useState<string | null>(null)
-  const mcpOutcome = (d: McpDraft) => (id ? outcomeOf(draftOutcomes, id, d.call) : undefined)
-  const openMcp = mcpDrafts.find((d) => d.call === mcpOpen)
   const reminders = useReminders()
-  const waitingCount = waiting.length + proposals.length + mcpDrafts.filter((d) => !mcpOutcome(d)).length + linked.filter((l) => l.kind === "card" && l.now?.state === "pending").length
+  const proposals = id ? (work?.proposals ?? []).filter((p) => p.conversation === id) : []
+  const waitingCount = waiting.length + proposals.length + linked.filter((l) => l.kind === "card" && l.now?.state === "pending").length
     + fromHere(reminders.notices, persona, id).length
   useEffect(() => { onWaitingChange?.(waitingCount) }, [waitingCount, onWaitingChange])
   useEffect(() => () => onWaitingChange?.(0), [onWaitingChange])
-  const context = <Context mcpDrafts={mcpDrafts} mcpOutcome={mcpOutcome} onOpenMcpDraft={(call) => { setSheet(null); setMcpOpen(call) }} delegations={delegations} tasks={work?.tasks ?? null} proposals={proposals} persona={persona} conversation={id} model={chat.selection.model ? modelLabel : null} waiting={waiting} linked={linked} tools={tools} onUnauthorized={onUnauthorized} onOpenCard={(card) => { setSheet(null); setCardOpen(card) }} />
+  const context = <Context delegations={delegations} tasks={work?.tasks ?? null} proposals={proposals} persona={persona} conversation={id} model={chat.selection.model ? modelLabel : null} waiting={waiting} linked={linked} tools={tools} onUnauthorized={onUnauthorized} onOpenCard={(card) => { setSheet(null); setCardOpen(card) }} />
   const about = useAbout()
   const mention = about && about.slot === slot && persona === DEFAULT_PERSONA && id === about.thread ? about : null
   // Gone to another conversation, the line is not kept for a later one.
@@ -444,9 +435,6 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
         </ShadowScope>
       </section>
       {!plain && <aside aria-label="Contexte de la conversation" className="hidden w-64 shrink-0 overflow-auto border-l bg-sidebar/60 @min-[55rem]:block">{context}</aside>}
-      {openMcp && id && (
-        <McpDraftSheet key={`${id}:${openMcp.call}`} draft={openMcp} conversation={id} personas={personas} onClose={() => setMcpOpen(null)} onUnauthorized={onUnauthorized} />
-      )}
       {cardOpen && <CardSheet id={cardOpen} onClose={() => setCardOpen(null)} reread={reread} onSignedOut={onUnauthorized} />}
       <Sheet open={sheet !== null} onOpenChange={(open) => { if (!open) setSheet(null) }}>
         <SheetContent side={sheet === "threads" ? "left" : "right"} showCloseButton={false} className="w-[min(20rem,88vw)] gap-0 bg-sidebar p-0">
@@ -603,16 +591,14 @@ function fromHere<T extends { created_by: { kind: string; id?: string }; convers
   return conversation ? items.filter((x) => x.created_by.kind === "persona" && x.created_by.id === persona && x.conversation === conversation) : []
 }
 
-function Context({ mcpDrafts, mcpOutcome, onOpenMcpDraft, delegations, tasks, proposals, persona, conversation, model, waiting, linked, tools, onUnauthorized, onOpenCard }: { mcpDrafts: McpDraft[]; mcpOutcome: (d: McpDraft) => DraftOutcome | undefined; onOpenMcpDraft: (call: string) => void; delegations: Delegation[]; tasks: EngineTask[] | null; proposals: ProposalItem[]; persona: string; conversation: string | null; model: string | null; waiting: ReturnType<typeof pendingPermissions>; linked: Linked[]; tools: ToolsRead; onUnauthorized: () => void; onOpenCard: (id: string) => void }) {
+function Context({ delegations, tasks, proposals, persona, conversation, model, waiting, linked, tools, onUnauthorized, onOpenCard }: { delegations: Delegation[]; tasks: EngineTask[] | null; proposals: ProposalItem[]; persona: string; conversation: string | null; model: string | null; waiting: ReturnType<typeof pendingPermissions>; linked: Linked[]; tools: ToolsRead; onUnauthorized: () => void; onOpenCard: (id: string) => void }) {
   // Two chats can each show their context: the headings' ids are this one's.
   const uid = useId()
   const cards = linked.filter((l) => l.kind === "card" && l.now?.state === "pending")
   const reminders = useReminders()
   const notices = fromHere(reminders.notices, persona, conversation)
   const timers = fromHere(reminders.timers, persona, conversation).filter((t) => t.state === "active")
-  const openMcps = mcpDrafts.filter((d) => !mcpOutcome(d))
-  const doneMcps = mcpDrafts.filter((d) => mcpOutcome(d))
-  const count = openMcps.length + waiting.length + cards.length + notices.length + proposals.length
+  const count = waiting.length + cards.length + notices.length + proposals.length
   return (
     <div className="flex flex-col gap-5 p-3.5 text-meta">
       <section aria-labelledby={`${uid}ctx-wait`} className="flex flex-col gap-1.5">
@@ -634,7 +620,6 @@ function Context({ mcpDrafts, mcpOutcome, onOpenMcpDraft, delegations, tasks, pr
               <div className="text-muted-foreground">Proposition : répondez dans la conversation ou dans Aujourd’hui.</div></div>
           </div>
         ))}
-        {openMcps.map((d) => <McpDraftItem key={d.call} draft={d} outcome={undefined} onOpen={() => onOpenMcpDraft(d.call)} />)}
         {notices.map((n) => <NoticeCard key={n.id} notice={n} compact showOrigin={false} />)}
         {cards.map((l) => (
           <button key={l.id} type="button" data-action="card-open" data-card-id={l.id} onClick={() => onOpenCard(l.id)}
@@ -678,12 +663,6 @@ function Context({ mcpDrafts, mcpOutcome, onOpenMcpDraft, delegations, tasks, pr
         )}
         <p className="m-0 text-muted-foreground">Lu dans le moteur : les tâches vivent dans Travail, jamais seulement dans une conversation.</p>
       </section>
-      {doneMcps.length > 0 && (
-        <section aria-labelledby={`${uid}ctx-mcp-drafts`} className="flex flex-col gap-1.5">
-          <h2 id={`${uid}ctx-mcp-drafts`} className="m-0 text-[11px] font-medium tracking-wider text-muted-foreground uppercase">Serveurs MCP proposés traités</h2>
-          {doneMcps.map((d) => <McpDraftItem key={d.call} draft={d} outcome={mcpOutcome(d)} onOpen={() => onOpenMcpDraft(d.call)} />)}
-        </section>
-      )}
       {timers.length > 0 && (
         <section aria-labelledby={`${uid}ctx-timers`} className="flex flex-col gap-1.5">
           <h2 id={`${uid}ctx-timers`} className="m-0 text-[11px] font-medium tracking-wider text-muted-foreground uppercase">Rappels posés ici</h2>

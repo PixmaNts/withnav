@@ -26,6 +26,7 @@
 
 mod acp;
 mod admin;
+pub(crate) use admin::secret_users;
 mod agent_asks;
 mod apps;
 mod auto_tasks;
@@ -44,7 +45,6 @@ mod handlers;
 mod limit;
 mod mcp;
 pub(crate) use mcp::changes_loading;
-mod mcp_install;
 mod missions;
 pub mod no_authentication;
 mod page;
@@ -187,7 +187,6 @@ const ADMIN_ACP_TEST: &str = "/api/v1/admin/acp-agents-test";
 const ADMIN_MCP: &str = "/api/v1/admin/mcp";
 const ADMIN_MCP_SERVER: &str = "/api/v1/admin/mcp/{id}";
 const ADMIN_MCP_TEST: &str = "/api/v1/admin/mcp-test";
-const ADMIN_MCP_INSTALL: &str = "/api/v1/admin/mcp-install";
 const ADMIN_TELEGRAM: &str = "/api/v1/admin/telegram";
 const ADMIN_TELEGRAM_TOKEN: &str = "/api/v1/admin/telegram/token";
 const ADMIN_TELEGRAM_TEST: &str = "/api/v1/admin/telegram/test";
@@ -216,6 +215,7 @@ const DISPLAY_REFRESH: &str = "/api/v1/displays/{id}/refresh";
 const PROPOSALS: &str = "/api/v1/proposals";
 const PROPOSAL: &str = "/api/v1/proposals/{id}";
 const PROPOSAL_ANSWER: &str = "/api/v1/proposals/{id}/answer";
+const PROPOSAL_SECRET: &str = "/api/v1/proposals/{id}/secret";
 const CARD_PREVIEW: &str = "/api/v1/cards/{id}/preview";
 const CARD_TEST_CASES: &str = "/api/v1/cards/{id}/test-cases";
 const APPS: &str = "/api/v1/apps";
@@ -289,6 +289,7 @@ pub const ROUTES: &[Route] = &[
     route("GET", PROPOSALS, Class::Owner),
     route("GET", PROPOSAL, Class::Owner),
     route("POST", PROPOSAL_ANSWER, Class::Owner),
+    route("PUT", PROPOSAL_SECRET, Class::Owner),
     route("GET", "/api/v1/workflows", Class::Read),
     route("GET", "/api/v1/workflows/{id}", Class::Read),
     route("GET", "/api/v1/workflows/{id}/definition", Class::Owner),
@@ -346,7 +347,6 @@ pub const ROUTES: &[Route] = &[
     route("GET", ADMIN_MCP, Class::Owner),
     route("POST", ADMIN_MCP, Class::Owner),
     route("POST", ADMIN_MCP_TEST, Class::Owner),
-    route("POST", ADMIN_MCP_INSTALL, Class::Owner),
     route("PUT", ADMIN_MCP_SERVER, Class::Owner),
     route("PATCH", ADMIN_MCP_SERVER, Class::Owner),
     route("DELETE", ADMIN_MCP_SERVER, Class::Owner),
@@ -796,6 +796,7 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("GET", PROPOSALS) => get(proposals::list),
         ("GET", PROPOSAL) => get(proposals::one),
         ("POST", PROPOSAL_ANSWER) => post(proposals::answer),
+        ("PUT", PROPOSAL_SECRET) => put(proposals::secret),
         ("GET", "/api/v1/workflows") => get(handlers::workflows),
         ("GET", "/api/v1/workflows/{id}") => get(handlers::workflow),
         ("GET", "/api/v1/workflows/{id}/definition") => get(handlers::workflow_definition),
@@ -827,8 +828,7 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("DELETE", ADMIN_ACP_AGENT) => delete(acp::remove),
         ("GET", ADMIN_MCP) => get(mcp::get),
         ("POST", ADMIN_MCP) => post(mcp::create),
-        ("POST", ADMIN_MCP_TEST) => post(mcp_install::test),
-        ("POST", ADMIN_MCP_INSTALL) => post(mcp_install::install),
+        ("POST", ADMIN_MCP_TEST) => post(mcp::test),
         ("PUT", ADMIN_MCP_SERVER) => put(mcp::replace),
         ("PATCH", ADMIN_MCP_SERVER) => patch(mcp::toggle),
         ("DELETE", ADMIN_MCP_SERVER) => delete(mcp::remove),

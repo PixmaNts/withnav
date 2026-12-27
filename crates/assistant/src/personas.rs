@@ -285,10 +285,10 @@ pub const TOOL_GROUPS: [ToolGroup; 16] = [
         whole: true,
         coordinator_only: true,
     },
-    // The sheets that connect an MCP server or declare an outside agent, prepared; only the owner's press saves.
+    // The proposals that connect an MCP server or declare an outside agent; only the owner saves one.
     ToolGroup {
         id: "connections",
-        members: &crate::mcp_sheet::TOOLS,
+        members: &crate::connections::TOOLS,
         whole: true,
         coordinator_only: true,
     },
@@ -386,7 +386,7 @@ pub fn refusal(persona: &Persona, name: &str) -> Option<String> {
         return (!persona.is_coordinator())
             .then(|| format!("{name} prepares Bosco's settings, granted to the Coordinator only"));
     }
-    if crate::mcp_sheet::TOOLS.contains(&name) {
+    if crate::connections::TOOLS.contains(&name) {
         return (!persona.is_coordinator())
             .then(|| format!("{name} prepares connections, granted to the Coordinator only"));
     }
@@ -1282,7 +1282,7 @@ mod tests {
                 .into_iter()
                 .chain(crate::extensions::TOOLS)
                 .chain(crate::settings_tools::TOOLS)
-                .chain(crate::mcp_sheet::TOOLS)
+                .chain(crate::connections::TOOLS)
                 .chain(files)
                 .collect()
             } else {
@@ -1726,7 +1726,7 @@ mod tests {
                     .chain(crate::delegation::TOOLS)
                     .chain(crate::mission_tools::TOOLS)
                     .chain(crate::settings_tools::TOOLS)
-                    .chain(crate::mcp_sheet::TOOLS)
+                    .chain(crate::connections::TOOLS)
                     .chain(crate::displays::tool::TOOLS)
                     .chain(crate::note_runs::TOOLS)
                     .chain(crate::extensions::TOOLS)

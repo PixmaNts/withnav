@@ -1,6 +1,5 @@
-//! Running workflows: drain the queued runs the engine drives; admit one owner's note for one
-//! named workflow and run it; and, in a demo home, admit one synthetic invoice and run the
-//! workflows it triggers.
+//! Running workflows: drain the queued runs, admit one owner's note for one named workflow and
+//! run it, and resume the runs that waited. And the runs as the web API reads them.
 
 use assistant_api::input::Admission;
 use assistant_api::web::{Page, PathStep, RunDetail, RunItem, RunQuery};

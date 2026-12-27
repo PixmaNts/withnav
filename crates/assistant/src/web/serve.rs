@@ -11,7 +11,7 @@ use crate::AssistantDirs;
 use crate::persona_host::PersonaHost;
 use crate::public_access::{self, PublicAccess};
 
-/// Open engine.db (creating or upgrading it), start one session service per conversational
+/// Open engine.db (creating it in a new home), start one session service per conversational
 /// persona, and serve the web app and API on `listen`. The read-only bearer token comes from the
 /// systemd credential `host-token` or, when it is absent, `BOSCO_TOKEN`. On a signal, the
 /// personas' sessions are closed first (each ends its event stream), then the listener drains.
@@ -70,9 +70,6 @@ pub async fn serve(
             tracing::error!(%error, "failing interrupted delegations at start failed; serving anyway");
         }
     }
-    // Each persona with its own conversation database, composition and granted MCP servers;
-    // the model `config.json` assigns to its agent unless a conversation picks one. This host
-    // serves the owner's own conversations.
     // engine.db holds the model catalogue and the assignments: the files the sessions read are
     // written again from it, which completes a save cut off before them.
     // A file that cannot be written does not stop the start: the screen says it is out of date.
@@ -91,16 +88,14 @@ pub async fn serve(
     for line in crate::persona_lifecycle::finish_deletions(&dirs, &engine).await {
         eprintln!("personas: {line}");
     }
+    // Each persona with its own conversation database, composition and granted MCP servers, and
+    // the model `config.json` assigns to it unless a conversation picks one.
     let personas = PersonaHost::start(&dirs, None, &engine)?;
     // Administration: the host materialises the owner's catalogue and assignments into the two
     // files the personas' sessions already read, keeps their keys in the home's private store, and
     // reports the personas' own model choices.
     engine.set_admin_environment(personas.admin_environment());
-    // The owner's Telegram places, only when config/telegram.json opts in; the bot token comes
-    // from the environment and is never printed. Checked now, polled only once the listener is
-    // bound, so a host that fails to start never reads or answers a Telegram message.
-    // The engine is given to it only to read failures from, when the file turns notifications on.
-    // A channel that names a secret refuses only its own start (for example a locked vault);
+    // The bot token comes from the environment and is never printed. A channel that names a secret refuses only its own start (for example a locked vault);
     // the host keeps serving so the owner can diagnose it from the screen and health.
     let outer = crate::telegram::outer_token();
     let api = std::env::var_os(crate::telegram::API_ENV);

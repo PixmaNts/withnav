@@ -179,8 +179,8 @@ pub struct Engine {
 }
 
 impl Engine {
-    /// Open `path`, creating it or upgrading it to the latest schema first (with a backup of the
-    /// previous version). A database from a newer engine is refused.
+    /// Open `path`, creating it when absent. A database of another version of Bosco is refused,
+    /// never converted.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, EngineError> {
         Self::open_with_clock(path, Arc::new(SystemClock))
     }
@@ -328,7 +328,6 @@ impl Engine {
         }
     }
 
-    /// What a definition is checked against of the host now.
     /// The `engine.db` path this handle opened.
     pub fn database_path(&self) -> &std::path::Path {
         self.store.path()
@@ -350,6 +349,7 @@ impl Engine {
             .map_err(|error| EngineError::Store(format!("run: {error:?}")))
     }
 
+    /// What a definition is checked against of the host now.
     pub(crate) fn host(&self) -> crate::store::definitions::Host {
         crate::store::definitions::Host {
             personas: self.personas(),

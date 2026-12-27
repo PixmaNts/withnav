@@ -60,8 +60,8 @@ bosco --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
 
 - `serve` requires the read-only bearer token (at least 32 visible ASCII characters) from the
   systemd credential `host-token` or, when that credential is absent, from `BOSCO_TOKEN`;
-  the credential wins. It serves the web app and the engine API on `data/engine.db`, creating or
-  upgrading it, until Ctrl-C or SIGTERM. For `serve` only, before the runtime starts, each
+  the credential wins. It serves the web app and the engine API on `data/engine.db`, creating it
+  in a new home, until Ctrl-C or SIGTERM. For `serve` only, before the runtime starts, each
   provider key delivered as a systemd credential named by a provider's `api_key_env` is placed
   in the process environment, overriding any value already there. It recovers unfinished runs at
   startup and wakes approved clock workflows while it serves. `--public-origin` and

@@ -27,6 +27,8 @@ use withnav_harness::error::ToolError;
 use withnav_harness::permission::floor::{self, FloorContext};
 use withnav_harness::tools::{ToolResult, ToolStatus, path_key};
 
+use withnav_harness::tools::secret::REQUEST_SECRET_TOOL;
+
 use crate::personas::{FILE_TOOLS, OUTSIDE_TOOLS, Persona};
 
 /// Where a persona's grants are read: native tool names and MCP wire names
@@ -954,6 +956,12 @@ impl GrantGate {
         if query.point == GatePoint::Offer {
             return GateVerdict::Run;
         }
+        if query.point == GatePoint::Yield
+            && query.tool == REQUEST_SECRET_TOOL
+            && let Some(why) = crate::secret_requests::refusal(query.args)
+        {
+            return GateVerdict::Refuse(why);
+        }
         if query.point == GatePoint::SaveRule && once_only(query.tool) {
             return GateVerdict::Refuse("it can be allowed once only, never as a rule".into());
         }
@@ -1013,7 +1021,7 @@ fn session_refusal(files: Option<&Confinement>, query: &GateQuery<'_>) -> Option
         || crate::displays::tool::TOOLS.contains(&query.tool)
         || crate::note_runs::TOOLS.contains(&query.tool)
         || crate::settings_tools::TOOLS.contains(&query.tool)
-        || crate::mcp_sheet::TOOLS.contains(&query.tool)
+        || crate::connections::TOOLS.contains(&query.tool)
     {
         // A shell or a fetch reaches past the persona's files, a delegation starts another
         // persona's turn, a drawing is for his eyes: only in the owner's own conversation. There the harness's permission
@@ -1184,7 +1192,7 @@ mod tests {
                 let runs = !FILE_TOOLS.contains(&name.as_str())
                     && !crate::displays::tool::TOOLS.contains(&name.as_str())
                     && !crate::settings_tools::TOOLS.contains(&name.as_str())
-                    && !crate::mcp_sheet::TOOLS.contains(&name.as_str());
+                    && !crate::connections::TOOLS.contains(&name.as_str());
                 assert_eq!(
                     check(&gate, &name) == GateVerdict::Run,
                     runs,
@@ -1799,7 +1807,7 @@ mod tests {
         files.open_task("delegated", None);
         for tool in crate::settings_tools::TOOLS
             .into_iter()
-            .chain(crate::mcp_sheet::TOOLS)
+            .chain(crate::connections::TOOLS)
         {
             let check = |session: &str| {
                 gate.check(&GateQuery {

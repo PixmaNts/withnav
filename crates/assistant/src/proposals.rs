@@ -2,6 +2,7 @@
 //! he reads is fixed when it is prepared, his answer names the version he was shown, and the thing
 //! exists only once he accepts.
 
+pub(crate) mod mcp_server;
 pub(crate) mod outside_agent;
 pub(crate) mod persona;
 pub(crate) mod scheduled_task;
@@ -88,6 +89,7 @@ pub(crate) enum Change {
     ScheduledTask(scheduled_task::Change),
     Setting(setting::Change),
     OutsideAgent(outside_agent::Change),
+    McpServer(mcp_server::Change),
 }
 
 impl Change {
@@ -97,16 +99,46 @@ impl Change {
             Self::ScheduledTask(_) => "scheduled_task",
             Self::Setting(_) => "setting",
             Self::OutsideAgent(_) => "outside_agent",
+            Self::McpServer(_) => "mcp_server",
         }
     }
 
-    /// Why it can no longer be accepted as it is, as things are now.
-    async fn blocked(&self, host: &Arc<HostCore>) -> Option<String> {
+    /// Adds to `sheet` what depends on how things are now, and says why it can no longer be
+    /// accepted as it is.
+    async fn show(&self, host: &Arc<HostCore>, sheet: &mut Sheet) -> Option<String> {
         match self {
             Self::Persona(change) => change.blocked(host).await,
             Self::ScheduledTask(change) => change.blocked(host),
             Self::Setting(change) => change.blocked(host),
             Self::OutsideAgent(change) => change.blocked(&host.dirs.config_dir),
+            // Nothing blocks it: what it replaces is told, and chosen.
+            Self::McpServer(change) => {
+                change.complete(host, sheet);
+                None
+            }
+        }
+    }
+
+    /// Lets go of what it stored: it will never be accepted.
+    fn discard(&self, host: &HostCore) {
+        match self {
+            Self::McpServer(change) => change.discard(host),
+            Self::Persona(_)
+            | Self::ScheduledTask(_)
+            | Self::Setting(_)
+            | Self::OutsideAgent(_) => {}
+        }
+    }
+
+    /// Takes over what it may keep of `former`, which it replaces, and discards the rest; the
+    /// sheet, when that changes it.
+    fn succeed(&mut self, host: &HostCore, former: Change) -> Option<Sheet> {
+        match (self, former) {
+            (Self::McpServer(change), Self::McpServer(former)) => change.succeed(host, former),
+            (_, former) => {
+                former.discard(host);
+                None
+            }
         }
     }
 
@@ -123,6 +155,7 @@ impl Change {
             Self::ScheduledTask(change) => change.apply(host, id, edited).await,
             Self::Setting(change) => change.apply(host, admin).await,
             Self::OutsideAgent(change) => change.apply(admin, choice == "replace", edited).await,
+            Self::McpServer(change) => change.apply(host, admin, edited).await,
         }
     }
 }
@@ -153,7 +186,7 @@ fn unreadable(error: serde_json::Error) -> EngineError {
 async fn keep(
     host: &Arc<HostCore>,
     conversation: String,
-    prepared: Prepared,
+    mut prepared: Prepared,
 ) -> Result<String, EngineError> {
     let _one = host.proposals.lock().await;
     let proposal = ProposalItem {
@@ -166,7 +199,16 @@ async fn keep(
         conversation: Some(conversation),
         content: serde_json::to_string(&prepared.content).map_err(unreadable)?,
     };
-    host.engine.propose(proposal, prepared.replaces).await
+    let (id, former) = host.engine.propose(proposal, prepared.replaces).await?;
+    for former in former {
+        let former: Content = serde_json::from_str(&former).map_err(unreadable)?;
+        if let Some(sheet) = prepared.content.change.succeed(host, former.change) {
+            prepared.content.sheet = sheet;
+            let content = serde_json::to_string(&prepared.content).map_err(unreadable)?;
+            host.engine.rewrite_proposal(&id, content).await?;
+        }
+    }
+    Ok(id)
 }
 
 /// Keeps what the Coordinator prepared in `conversation` and tells its model that it waits.
@@ -214,9 +256,9 @@ pub(crate) async fn read(
     let Some(item) = host.engine.proposal(id)? else {
         return Ok(None);
     };
-    let Content { sheet, change } = serde_json::from_str(&item.content).map_err(unreadable)?;
+    let Content { mut sheet, change } = serde_json::from_str(&item.content).map_err(unreadable)?;
     let blocked = if item.state == "open" {
-        change.blocked(host).await
+        change.show(host, &mut sheet).await
     } else {
         None
     };
@@ -264,6 +306,7 @@ pub(crate) async fn answer(
         return Ok(Answered::Changed);
     }
     let state = if reply.choice == "refuse" {
+        change.discard(host);
         "refused"
     } else {
         if !view.sheet.choices.iter().any(|c| c.id == reply.choice) {
@@ -279,5 +322,35 @@ pub(crate) async fn answer(
         "accepted"
     };
     host.engine.settle_proposal(id, state).await?;
+    Ok(Answered::Done)
+}
+
+/// Stores the token the owner typed for proposal `id`, which keeps the secret's name only.
+pub(crate) async fn keep_token(
+    host: &Arc<HostCore>,
+    id: &str,
+    value: &str,
+) -> Result<Answered, EngineError> {
+    let _one = host.proposals.lock().await;
+    let Some(item) = host.engine.proposal(id)? else {
+        return Ok(Answered::Missing);
+    };
+    if item.state != "open" {
+        return Ok(Answered::Changed);
+    }
+    let content: Content = serde_json::from_str(&item.content).map_err(unreadable)?;
+    let Change::McpServer(mut server) = content.change else {
+        return Ok(Answered::Invalid("no token is asked here".to_owned()));
+    };
+    let sheet = match server.keep_token(host, value) {
+        Ok(sheet) => sheet,
+        Err(why) => return Ok(Answered::Invalid(why)),
+    };
+    let content = Content {
+        sheet,
+        change: Change::McpServer(server),
+    };
+    let content = serde_json::to_string(&content).map_err(unreadable)?;
+    host.engine.rewrite_proposal(id, content).await?;
     Ok(Answered::Done)
 }

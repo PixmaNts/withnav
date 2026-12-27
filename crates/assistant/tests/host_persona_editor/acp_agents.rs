@@ -340,6 +340,25 @@ async fn a_proposed_agent_is_declared_only_when_accepted_and_starts_nothing() {
     assert_eq!(agents["agents"][0]["enabled"], false, "{agents}");
 }
 
+// Given a proposed agent
+// When a correction under another id names it in replaces
+// Then only the correction waits
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_correction_under_another_id_replaces_the_proposed_agent() {
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    let id = host.create("coordinator").await;
+    let mut args = json!({"id": "nav", "command": ["true"], "folder": "/srv"});
+    let call = |args: &Value| format!("call acp_agent_propose {args}");
+    let first = host.propose(&id, &call(&args)).await;
+    args["id"] = json!("navigateur");
+    args["replaces"] = json!(first);
+    let second = host.propose(&id, &call(&args)).await;
+    assert_eq!(host.proposal(&first).await["state"], "replaced");
+    let waiting: Vec<Value> = host.proposals().await;
+    assert_eq!(waiting.len(), 1, "{waiting:?}");
+    assert_eq!(waiting[0]["id"], second.as_str());
+}
+
 // Given a saved agent whose try succeeded
 // When a later try fails, then another succeeds
 // Then the list says the failure, redacted and bounded, until the success, on the same revision

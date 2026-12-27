@@ -38,9 +38,9 @@ const OFFER = {
   error: null,
 }
 const IDLE = { step: "idle" }
-const disabled = (reason: string, command?: string) => ({
+const disabled = (reason: string) => ({
   current: reason === "dev_build" ? "dev" : "0.1.0",
-  channel: { state: "disabled", reason, detail: "english detail", ...(command ? { command } : {}) },
+  channel: { state: "disabled", reason, detail: "english detail" },
   latest: null, available: false, checked_at: null, error: null,
 })
 
@@ -123,14 +123,6 @@ describe("the updates screen", () => {
     expect(document.querySelector("[data-update-disabled=nix_package]")?.textContent).toBe("La page ne propose pas de mise à jour ici : votre configuration NixOS s’en charge. Mettez-y à jour l’entrée qui fournit Bosco, puis lancez nixos-rebuild switch.")
     expect(document.body.textContent).not.toContain("L’installation redémarre le service")
     expect(screen.queryByRole("button", { name: /Installer/ })).toBeNull()
-  })
-
-  it("gives the exact reinstall command when the unit does not use the launch pointer", async () => {
-    const command = "/h/bin/0.1.0/bosco --home /h install-service --force --listen 127.0.0.1:8711 && systemctl --user daemon-reload && systemctl --user restart bosco"
-    serve((call) => (call.path === "/api/v1/admin/update" ? { status: 200, body: disabled("service_outdated", command) } : call.path === "/api/v1/admin/update/status" ? { status: 200, body: IDLE } : undefined))
-    render(<UpdatesScreen onSignedOut={signedOut} notify={notify} />)
-    expect(await screen.findByText("Service à réinstaller")).toBeTruthy()
-    expect(document.querySelector("[data-update-command]")?.textContent).toBe(command)
   })
 
   it("reports a failed check without offering anything", async () => {
@@ -222,13 +214,4 @@ describe("the updates screen", () => {
     expect(document.querySelector("[data-section=update-stale]")?.textContent).toContain("L’installation de 0.2.0 s’est arrêtée à l’étape « installation »")
   })
 
-  it("names an interrupted update and where bin/current points now", async () => {
-    const interrupted = { step: "failed", version: "0.2.0", from: "0.1.0", failed_step: "restart", reason: "interrupted: the update helper stopped before finishing", pointer: "0.2.0" }
-    serve((call) => (call.path === "/api/v1/admin/update" ? { status: 200, body: OFFER } : call.path === "/api/v1/admin/update/status" ? { status: 200, body: interrupted } : undefined))
-    render(<UpdatesScreen onSignedOut={signedOut} notify={notify} />)
-    const banner = await waitFor(() => { const found = document.querySelector("[data-section=update-failed]"); expect(found).toBeTruthy(); return found as HTMLElement })
-    expect(banner.textContent).toContain("La mise à jour vers 0.2.0 a été interrompue à l’étape « redémarrage du service ».")
-    expect(banner.textContent).toContain("bin/current pointe sur 0.2.0")
-    expect(screen.getByRole("button", { name: "Installer 0.2.0" })).toBeTruthy()
-  })
 })

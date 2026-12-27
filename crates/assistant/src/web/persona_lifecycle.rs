@@ -21,7 +21,7 @@ use super::{
     Caller, HostState,
     problem::{self, Refusal},
 };
-use crate::persona_lifecycle::{self as lifecycle, DeleteError, DismissError, RestoreError};
+use crate::persona_lifecycle::{self as lifecycle, DeleteError, RestoreError};
 
 fn diagnostic(code: &str, path: &str, message: String) -> assistant_api::web::Diagnostic {
     assistant_api::web::Diagnostic {
@@ -195,44 +195,9 @@ pub(super) async fn delete(
     let confirmation: Confirmation = object(body, NO_OWN_LIMIT)?;
     Ok(to_the_end(async move {
         let folder = confirmation.folder.as_deref();
-        match lifecycle::request(&core, &persona, &confirmation.confirm, folder).await {
+        match lifecycle::delete(&core, &persona, &confirmation.confirm, folder).await {
             Ok(deleted) => (StatusCode::ACCEPTED, Json(deleted)).into_response(),
             Err(error) => delete_problem(error),
-        }
-    })
-    .await)
-}
-
-/// `DELETE /api/v1/personas/{persona}/deletion`, empty body: keeps a persona whose deletion was
-/// not confirmed in this home, or marks as read what a finished deletion left in place. Erases
-/// nothing.
-pub(super) async fn dismiss(
-    State(state): State<HostState>,
-    Extension(caller): Extension<Caller>,
-    raw: Params<String>,
-    body: Result<Bytes, BytesRejection>,
-) -> Result<Response, Refusal> {
-    owner_only(caller)?;
-    let id = params(raw)?;
-    let core = host(&state)?;
-    empty_body(body)?;
-    Ok(to_the_end(async move {
-        match lifecycle::dismiss(&core, &id).await {
-            Ok(()) => Json(json!({ "persona": id })).into_response(),
-            Err(DismissError::NotDeleted) => problem::not_found(),
-            Err(error @ DismissError::Pending) => refused(
-                StatusCode::CONFLICT,
-                "deletion_pending",
-                "",
-                error.to_string(),
-            ),
-            Err(error @ DismissError::ByHand(_)) => {
-                refused(StatusCode::CONFLICT, "not_a_file", "", error.to_string())
-            }
-            Err(DismissError::Failed(error)) => {
-                tracing::error!(%error, "dismissing a deletion failed");
-                problem::internal()
-            }
         }
     })
     .await)

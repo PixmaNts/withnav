@@ -2,11 +2,9 @@
 //! anything (docs/adr/0040-automatic-backups.md): the source home may have gone on after the
 //! backup, so nothing it may have done is done a second time.
 //!
-//! The mark is a file of the data directory holding the restore's id, the backup's date and how far
-//! its engine database had been used. It is written before any restored file and removed once
-//! everything is settled, so a start cut off at any point is taken up again by the next one. An
-//! older release does not read it: a home it served first is in use, and is left alone. No backup
-//! copies the mark, and none is restored from one.
+//! The mark is a file of the data directory holding the restore's id and the backup's date. It is
+//! written before any restored file and removed once everything is settled, so a start cut off at
+//! any point is taken up again by the next one. No backup copies it.
 
 use assistant_core::time::instant;
 use std::path::Path;
@@ -22,28 +20,19 @@ use crate::personas::Roster;
 
 pub(crate) const MARK_FILE: &str = "restored.mark";
 
-/// The mark in a backup, as a manifest names it: another home's, never restored.
-pub(crate) const MARK_IN_BACKUP: &str = "data/restored.mark";
-
 #[derive(Serialize, Deserialize)]
 struct Mark {
     id: String,
     /// The backup's `created_at`.
     backup_created_at: String,
-    /// [`assistant_engine::restored_position`] of the backup's engine database.
-    position: String,
 }
 
-/// Marks the home whose data directory is `data_dir` as restored just now from `backup_dir`, made
-/// at `created_at`.
-pub(crate) fn mark(data_dir: &Path, backup_dir: &Path, created_at: &str) -> anyhow::Result<()> {
-    OffsetDateTime::parse(created_at, &Rfc3339)
-        .with_context(|| format!("the backup's date {created_at:?} is not a date"))?;
+/// Marks the home whose data directory is `data_dir` as restored just now from the backup made at
+/// `created_at`.
+pub(crate) fn mark(data_dir: &Path, created_at: &str) -> anyhow::Result<()> {
     let mark = Mark {
         id: ulid::Ulid::generate().to_string(),
         backup_created_at: created_at.to_owned(),
-        position: assistant_engine::restored_position(&backup_dir.join("data/engine.db"))
-            .context("read the backup's engine database")?,
     };
     crate::dirs::create_private(data_dir)?;
     crate::private_file::write_private(&data_dir.join(MARK_FILE), &serde_json::to_vec(&mark)?)
@@ -120,7 +109,6 @@ async fn settle_marked(
     let home = RestoredHome {
         id: mark.id,
         backup_ms: instant::to_ms(backup_at).context("the backup's date is out of range")?,
-        position: mark.position,
     };
     let at = |ms: i64| instant::from_ms(ms).context("the engine's clock is out of range");
     match engine.settle_restored(home, automatic).await? {
@@ -130,13 +118,8 @@ async fn settle_marked(
             at(now_ms)?.format(&Rfc3339)?,
             mark.backup_created_at
         ),
-        RestoreSettled::InUse => {
-            tracing::warn!("the restored home was already in use: nothing is stopped");
-            eprintln!("restored home: already in use, nothing was stopped; see the incident");
-        }
         settled @ (RestoreSettled::Stopped(_) | RestoreSettled::Already) => {
-            // After the commit, which alone tells that the home was not in use; a start cut off
-            // in between comes back here, the mark being still there.
+            // A start cut off after the commit comes back here, the mark being still there.
             if let Err(error) = crate::telegram::skip_replayed(dirs) {
                 // The channel refuses a state it cannot read or write, so it replays nothing.
                 tracing::warn!(%error, "the Telegram channel's state is left as restored");

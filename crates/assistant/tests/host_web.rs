@@ -1125,6 +1125,7 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         ("GET", "/api/v1/proposals", Class::Owner),
         ("GET", "/api/v1/proposals/{id}", Class::Owner),
         ("POST", "/api/v1/proposals/{id}/answer", Class::Owner),
+        ("PUT", "/api/v1/proposals/{id}/secret", Class::Owner),
         ("GET", "/api/v1/workflows", Class::Read),
         ("GET", "/api/v1/workflows/{id}", Class::Read),
         ("GET", "/api/v1/workflows/{id}/definition", Class::Owner),
@@ -1190,7 +1191,6 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         ("GET", MCP_ADMIN, Class::Owner),
         ("POST", MCP_ADMIN, Class::Owner),
         ("POST", "/api/v1/admin/mcp-test", Class::Owner),
-        ("POST", "/api/v1/admin/mcp-install", Class::Owner),
         ("PUT", "/api/v1/admin/mcp/{id}", Class::Owner),
         ("PATCH", "/api/v1/admin/mcp/{id}", Class::Owner),
         ("DELETE", "/api/v1/admin/mcp/{id}", Class::Owner),
@@ -1321,11 +1321,6 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         ("POST", "/api/v1/personas/{persona}/resume", Class::Owner),
         ("GET", "/api/v1/personas/{persona}/deletion", Class::Owner),
         ("POST", "/api/v1/personas/{persona}/deletion", Class::Owner),
-        (
-            "DELETE",
-            "/api/v1/personas/{persona}/deletion",
-            Class::Owner,
-        ),
         ("POST", "/api/v1/personas/{persona}/restore", Class::Owner),
         ("GET", "/api/v1/persona-changes", Class::Owner),
         ("GET", "/api/v1/persona-updates", Class::Owner),
@@ -5254,7 +5249,7 @@ async fn a_dev_build_reports_updates_disabled_and_refuses_an_install() {
 //   once; the status route reports the download step; the second install is 409 update_running
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_owner_installs_the_release_offered_once() {
-    use assistant::update::check::{ServiceProbe, Updater, UpdaterConfig};
+    use assistant::update::check::{Updater, UpdaterConfig};
     let server = wiremock::MockServer::start().await;
     let target = "x86_64-unknown-linux-musl";
     let archive = format!("bosco-0.2.0-{target}.tar.gz");
@@ -5276,11 +5271,7 @@ async fn the_owner_installs_the_release_offered_once() {
         package: None,
         target: target.to_owned(),
         key_present: true,
-        service: ServiceProbe {
-            under_unit: true,
-            unit_uses_pointer: true,
-            reinstall_command: String::new(),
-        },
+        under_service: true,
         releases_url: format!("{}/releases", server.uri()),
         home: Some(data.path().to_path_buf()),
         status_path: Some(assistant::update::status::path(data.path())),

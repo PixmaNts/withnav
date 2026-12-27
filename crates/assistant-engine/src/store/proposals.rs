@@ -32,18 +32,21 @@ pub(super) fn settle(tx: &Transaction<'_>, id: &str, state: &str) -> rusqlite::R
 }
 
 impl Store {
-    /// Keeps `new` as open, in place of the open one of the same target and of `replaces`.
+    /// Keeps `new` as open, in place of the open one of the same target and of `replaces`, and
+    /// returns what those held.
     pub(crate) async fn put_proposal(
         &self,
         new: ProposalItem,
         replaces: Option<String>,
-    ) -> Result<(), StoreError> {
+    ) -> Result<Vec<String>, StoreError> {
         self.write(move |tx| {
-            tx.execute(
-                "UPDATE proposal SET state='replaced'
-                 WHERE state='open' AND kind=?1 AND (target=?2 OR id=?3)",
-                params![new.kind, new.target, replaces],
-            )?;
+            let former = tx
+                .prepare(
+                    "UPDATE proposal SET state='replaced'
+                     WHERE state='open' AND kind=?1 AND (target=?2 OR id=?3) RETURNING content",
+                )?
+                .query_map(params![new.kind, new.target, replaces], |row| row.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
             tx.execute(
                 "INSERT INTO proposal(id,kind,target,persona,conversation,summary,content,state)
                  VALUES (?1,?2,?3,?4,?5,?6,?7,'open')",
@@ -56,8 +59,8 @@ impl Store {
                     new.summary,
                     new.content
                 ],
-            )
-            .map(drop)
+            )?;
+            Ok(former)
         })
         .await
     }
@@ -82,6 +85,23 @@ impl Store {
             .query_map([], item)?
             .collect()
         })
+    }
+
+    /// Replaces what an open proposal holds.
+    pub(crate) async fn rewrite_proposal(
+        &self,
+        id: &str,
+        content: String,
+    ) -> Result<(), StoreError> {
+        let id = id.to_owned();
+        self.write(move |tx| {
+            tx.execute(
+                "UPDATE proposal SET content=?2 WHERE id=?1 AND state='open'",
+                params![id, content],
+            )
+            .map(drop)
+        })
+        .await
     }
 
     pub(crate) async fn settle_proposal(

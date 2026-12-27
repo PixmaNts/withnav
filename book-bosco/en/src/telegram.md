@@ -24,6 +24,8 @@ Bosco writes to you in the private chat, at once, one message at a time:
 - the result of a task, if you asked for it when it was created;
 - the message of an extension you allowed to write to you.
 
+Of a conversation, Telegram shows only what concerns you: questions, permissions still open, drawn answers and the last text of the turn. Comments written while the persona works stay on the page.
+
 Everything else is read in the page: failures, outages and missed backups are in **« Aujourd’hui »** (today).
 
 To end these messages with a link to the page, give its address in **« Réglages »**, **« Lien dans Telegram »** (link in Telegram).

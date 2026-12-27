@@ -31,6 +31,21 @@ pub fn reserved(name: &str) -> Option<&'static str> {
     )
 }
 
+/// Whether a persona may name `name`, to ask for it or to send its value to a server: never
+/// the identity provider's secret or Telegram's token.
+pub(crate) fn citable(name: &str) -> bool {
+    valid_name(name) && reserved(name).is_none() && name != crate::telegram::TOKEN_SECRET
+}
+
+/// Stores a secret the owner typed where Bosco asked for it. The error is a code the page words,
+/// or a sentence.
+pub(crate) fn keep(config_dir: &Path, name: &str, value: &str) -> Result<(), String> {
+    set(config_dir, name, value).map_err(|error| match error {
+        SecretError::Locked(_) => "vault_locked".to_owned(),
+        other => other.to_string(),
+    })
+}
+
 /// Whether `value` is a secret value: 1 to 4096 bytes.
 pub fn valid_value(value: &str) -> bool {
     (1..=MAX_VALUE_BYTES).contains(&value.len())
@@ -96,36 +111,6 @@ pub fn set(config_dir: &Path, name: &str, value: &str) -> Result<(), SecretError
         Ok(()) => Ok(()),
         Err(state) => Err(SecretError::Locked(state)),
     }
-}
-
-/// [`set`] for a name no secret has: `false`, with nothing written, when one does. `set_at`
-/// identifies this write for [`remove_set_at`].
-pub(crate) fn create(
-    config_dir: &Path,
-    name: &str,
-    value: &str,
-    set_at: &str,
-) -> Result<bool, SecretError> {
-    if !valid_name(name) {
-        return Err(SecretError::InvalidName);
-    }
-    if !valid_value(value) {
-        return Err(SecretError::InvalidValue);
-    }
-    crate::vault::create_secret(config_dir, name, value, set_at)
-        .map_err(store)?
-        .map_err(SecretError::Locked)
-}
-
-/// Removes `name` unless it was written again since `set_at`.
-pub(crate) fn remove_set_at(
-    config_dir: &Path,
-    name: &str,
-    set_at: &str,
-) -> Result<(), SecretError> {
-    crate::vault::delete_secret_set_at(config_dir, name, set_at)
-        .map_err(store)?
-        .map_err(SecretError::Locked)
 }
 
 /// Removes `name`; returns whether it existed. Refused while locked.

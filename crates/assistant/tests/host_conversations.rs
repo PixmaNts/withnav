@@ -4840,30 +4840,6 @@ async fn uploads_wait_for_a_place_before_their_bytes_are_read() {
     host.personas.close().await;
 }
 
-// Given a disk with less free space than the host keeps
-// When a file or an image is attached
-// Then it is refused as such and nothing is stored
-#[cfg(unix)]
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn nothing_is_attached_when_the_disk_is_nearly_full() {
-    let host = Host::new().await.limited(ConversationLimits {
-        keep_free: u64::MAX,
-        ..ConversationLimits::default()
-    });
-    let id = host.create(json!({})).await;
-    for rest in ["/files?name=a.txt", "/attachments?name=a.png"] {
-        assert_problem(
-            host.upload(&below("coordinator", &id, rest), png()).await,
-            StatusCode::INSUFFICIENT_STORAGE,
-            "disk_full",
-        )
-        .await;
-    }
-    let root = host.personas.workspace(Persona::Coordinator);
-    assert_eq!(std::fs::read_dir(root).unwrap().count(), 0);
-    host.personas.close().await;
-}
-
 // Given no place left for another search
 // Then one more is refused as busy after a short wait
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -6105,7 +6081,7 @@ async fn exact_name_admission_holds_after_the_tool_list_changes() {
 
 /// What the Coordinator's model is offered, in the registry's order: its skill, the five file
 /// tools, the engine tools, the display tools, the two settings tools and the eight extension tools.
-const COORDINATOR_OFFERED: [&str; 33] = [
+const COORDINATOR_OFFERED: [&str; 34] = [
     "acp_agent_propose",
     "cards_read",
     "display",
@@ -6121,12 +6097,13 @@ const COORDINATOR_OFFERED: [&str; 33] = [
     "extension_write",
     "glob",
     "grep",
-    "mcp_draft",
+    "mcp_propose",
     "mcp_servers",
     "models_list",
     "persona_propose",
     "personas_list",
     "read",
+    "request_secret",
     "runs_read",
     "settings_propose",
     "settings_read",
@@ -6693,7 +6670,7 @@ fn rules(host: &Host) -> Vec<withnav_harness::permission::rules::Rule> {
         .filter(|rule| !rule.action.starts_with("extension_"))
         .filter(|rule| !rule.action.starts_with("settings_"))
         .filter(|rule| rule.action != "display*")
-        .filter(|rule| !["mcp_draft", "acp_agent_propose"].contains(&rule.action.as_str()))
+        .filter(|rule| !["mcp_propose", "acp_agent_propose"].contains(&rule.action.as_str()))
         .filter(|rule| !BOSCO_READS.contains(&rule.action.as_str()))
         .collect()
 }
@@ -9986,7 +9963,7 @@ async fn a_saved_always_rule_is_listed_and_withdrawn_at_the_next_call() {
         .filter(|rule| !rule["action"].as_str().unwrap().starts_with("extension_"))
         .filter(|rule| !rule["action"].as_str().unwrap().starts_with("settings_"))
         .filter(|rule| {
-            !["mcp_draft", "acp_agent_propose"].contains(&rule["action"].as_str().unwrap())
+            !["mcp_propose", "acp_agent_propose"].contains(&rule["action"].as_str().unwrap())
         })
         .filter(|rule| !BOSCO_READS.contains(&rule["action"].as_str().unwrap()))
         .collect();
@@ -10037,7 +10014,7 @@ async fn a_saved_always_rule_is_listed_and_withdrawn_at_the_next_call() {
         .filter(|rule| !rule["action"].as_str().unwrap().starts_with("extension_"))
         .filter(|rule| !rule["action"].as_str().unwrap().starts_with("settings_"))
         .filter(|rule| {
-            !["mcp_draft", "acp_agent_propose"].contains(&rule["action"].as_str().unwrap())
+            !["mcp_propose", "acp_agent_propose"].contains(&rule["action"].as_str().unwrap())
         })
         .filter(|rule| !BOSCO_READS.contains(&rule["action"].as_str().unwrap()))
         .collect();

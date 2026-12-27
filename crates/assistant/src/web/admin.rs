@@ -265,8 +265,8 @@ async fn apply_secret(state: &HostState) -> Response {
 
 /// What names the secret `name`, one diagnostic each: its code says what it is, its message
 /// which. What cannot be read to know it is one too, code `unreadable`.
-pub(super) fn secret_users(
-    state: &HostState,
+pub(crate) fn secret_users(
+    engine: &assistant_engine::Engine,
     config_dir: &std::path::Path,
     name: &str,
 ) -> Vec<Diagnostic> {
@@ -295,7 +295,7 @@ pub(super) fn secret_users(
             Err(why) => users.push(unreadable("telegram.json", &why)),
         }
     }
-    let known = match state.engine.known_extensions() {
+    let known = match engine.known_extensions() {
         Ok(known) => known,
         Err(why) => {
             users.push(unreadable("la liste des extensions", &why));
@@ -304,7 +304,7 @@ pub(super) fn secret_users(
     };
     for known in known {
         let what = format!("l’extension « {} »", known.title);
-        match state.engine.active_extension(&known.id) {
+        match engine.active_extension(&known.id) {
             Ok(None) => {}
             Ok(Some(active)) => match assistant_core::extension::read(&active.id, &active.files) {
                 Ok(manifest) => {
@@ -334,7 +334,7 @@ pub(super) fn unconfirmed_change(
     if confirm || absent {
         return None;
     }
-    let mut users = secret_users(state, config_dir, name);
+    let mut users = secret_users(&state.engine, config_dir, name);
     users.retain(|user| Some(user.code.as_str()) != own);
     (!users.is_empty()).then(|| problem::problem(StatusCode::CONFLICT, "secret_in_use", users))
 }

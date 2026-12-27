@@ -93,8 +93,8 @@ persona's folder and `fetch` follows written rules
 the page, which shows a program's exact command and asks for a confirmation. A program gets a small base
 environment and its declared variables, and runs with the service's account.
 
-**Never granted**: `request_secret`, which stores values in the harness's plain-text store, the editor's tools,
-and the harness's own memory tools.
+**Never granted**: the editor's tools and the harness's own memory tools. `request_secret` is a right like `ask`;
+Bosco keeps the value in its vault, not in the harness's plain-text store.
 
 So the fixed floor of the product specification (7.4) holds for the file tools. It is not a limit on `bash` or
 on a local MCP program. Grant them as you would give access to the account.

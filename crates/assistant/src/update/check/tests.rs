@@ -9,14 +9,6 @@ use super::*;
 
 const TARGET: &str = "x86_64-unknown-linux-musl";
 
-fn enabled_service() -> ServiceProbe {
-    ServiceProbe {
-        under_unit: true,
-        unit_uses_pointer: true,
-        reinstall_command: "bosco --home /h install-service --force".to_owned(),
-    }
-}
-
 fn release(tag: &str, prerelease: bool, draft: bool) -> Value {
     let version = tag.trim_start_matches('v');
     let archive = format!("bosco-{version}-{TARGET}.tar.gz");
@@ -91,7 +83,7 @@ impl Setup {
             package: None,
             target: TARGET.to_owned(),
             key_present: true,
-            service: enabled_service(),
+            under_service: true,
             releases_url: format!("{}/releases", self.server.uri()),
             home: Some(self.dir.path().to_path_buf()),
             status_path: Some(self.status_path.clone()),
@@ -107,7 +99,7 @@ impl Setup {
 
 #[test]
 fn a_dev_build_is_disabled_before_anything_else() {
-    let channel = channel("dev", false, &ServiceProbe::default());
+    let channel = channel("dev", false, false);
     assert_eq!(
         serde_json::to_value(&channel).unwrap(),
         json!({"state": "disabled", "reason": "dev_build", "detail": "a build made outside the release workflow is never updated"})
@@ -117,10 +109,9 @@ fn a_dev_build_is_disabled_before_anything_else() {
 #[test]
 fn a_release_without_key_is_disabled() {
     assert!(matches!(
-        channel("0.1.0", false, &enabled_service()),
+        channel("0.1.0", false, true),
         Channel::Disabled {
             reason: DisabledReason::NoReleaseKey,
-            command: None,
             ..
         }
     ));
@@ -128,36 +119,14 @@ fn a_release_without_key_is_disabled() {
 
 #[test]
 fn a_release_outside_the_unit_is_restarted_by_hand() {
-    let service = ServiceProbe {
-        under_unit: false,
-        ..enabled_service()
-    };
     assert!(matches!(
-        channel("0.1.0", true, &service),
+        channel("0.1.0", true, false),
         Channel::Disabled {
             reason: DisabledReason::NotUnderService,
-            command: None,
             ..
         }
     ));
-}
-
-#[test]
-fn a_unit_without_the_pointer_asks_for_the_reinstall_command() {
-    let service = ServiceProbe {
-        unit_uses_pointer: false,
-        ..enabled_service()
-    };
-    assert_eq!(
-        channel("0.1.0", true, &service),
-        Channel::Disabled {
-            reason: DisabledReason::ServiceOutdated,
-            detail: "the unit does not start Bosco through bin/current: reinstall it once"
-                .to_owned(),
-            command: Some("bosco --home /h install-service --force".to_owned()),
-        }
-    );
-    assert_eq!(channel("0.1.0", true, &enabled_service()), Channel::Enabled);
+    assert_eq!(channel("0.1.0", true, true), Channel::Enabled);
 }
 
 #[test]
@@ -172,18 +141,6 @@ fn the_unit_is_recognised_from_the_cgroup_and_a_terminal_is_not() {
         "0::/user.slice/user-1000.slice/user@1000.service/app.slice/bosco-update.service\n"
     ));
     assert!(!under_unit(""));
-}
-
-#[test]
-fn the_reinstall_command_keeps_the_home_and_the_listen_address() {
-    assert_eq!(
-        reinstall_command(
-            "/h/bin/0.1.0/bosco",
-            Path::new("/srv/my home"),
-            "127.0.0.1:9000".parse().unwrap()
-        ),
-        "/h/bin/0.1.0/bosco --home '/srv/my home' install-service --force --listen 127.0.0.1:9000 && systemctl --user daemon-reload && systemctl --user restart bosco"
-    );
 }
 
 #[tokio::test]
@@ -421,13 +378,12 @@ async fn a_running_helper_refuses_an_install_and_keeps_its_status() {
     assert!(setup.launcher.launched.lock().unwrap().is_empty());
 }
 
-#[cfg(unix)]
+// Given an update whose helper died mid-way, as a power cut leaves it
+// When its status is read
+// Then it is stale, and the install is offered again
 #[tokio::test]
-async fn a_helper_that_died_mid_way_is_stale_and_recorded_as_interrupted_at_start() {
+async fn a_helper_that_died_mid_way_is_stale_and_the_install_can_be_asked_again() {
     let setup = offering_setup().await;
-    let bin = setup.dir.path().join("bin");
-    std::fs::create_dir_all(bin.join("0.2.0")).unwrap();
-    std::os::unix::fs::symlink("0.2.0", bin.join("current")).unwrap();
     status::write(
         &setup.status_path,
         &UpdateStatus::at(Step::Restart, "0.2.0", "0.1.0"),
@@ -438,41 +394,7 @@ async fn a_helper_that_died_mid_way_is_stale_and_recorded_as_interrupted_at_star
     let read = serde_json::to_value(updater.status()).unwrap();
     assert_eq!(read["step"], "restart");
     assert_eq!(read["stale"], true);
-
-    updater.recover_interrupted();
-
-    let status = updater.status();
-    assert_eq!(status.step, Step::Failed);
-    assert_eq!(status.failed_step, Some(Step::Restart));
-    assert_eq!(
-        status.reason.as_deref(),
-        Some("interrupted: the update helper stopped before finishing")
-    );
-    assert_eq!(status.pointer.as_deref(), Some("0.2.0"));
-    assert!(!status.stale);
-    assert!(
-        updater.install("0.2.0").await.is_ok(),
-        "the install is offered again"
-    );
-}
-
-#[tokio::test]
-async fn recovery_leaves_a_finished_or_running_update_alone() {
-    let setup = offering_setup().await;
-    let updater = setup.updater("0.1.0");
-    let done = UpdateStatus::at(Step::Done, "0.2.0", "0.1.0");
-    status::write(&setup.status_path, &done).unwrap();
-    updater.recover_interrupted();
-    assert_eq!(updater.status().step, Step::Done);
-
-    status::write(
-        &setup.status_path,
-        &UpdateStatus::at(Step::Download, "0.2.0", "0.1.0"),
-    )
-    .unwrap();
-    setup.launcher.active.store(true, Ordering::SeqCst);
-    updater.recover_interrupted();
-    assert_eq!(updater.status().step, Step::Download);
+    assert!(updater.install("0.2.0").await.is_ok());
 }
 
 #[cfg(unix)]

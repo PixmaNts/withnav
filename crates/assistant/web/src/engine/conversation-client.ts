@@ -1,5 +1,4 @@
 import { HttpError, type SessionClient } from "@withnav/chat"
-import { DISK_FULL_FR } from "./api"
 import { noteRefusal } from "./origin-refused-store"
 
 // The Conversation tab's transport: the owner's conversations with one persona on the engine host
@@ -32,7 +31,6 @@ const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typ
 
 /** The refusals the owner can put right, or must not take for a success, said as this page says things. */
 function ownWords(code: string | undefined, body: unknown): string | null {
-  if (code === "disk_full") return `Rien n’a été enregistré : ${DISK_FULL_FR}.`
   const model = modelToSize(code, body)
   if (model === null) return null
   return code === "no_context_window"
@@ -106,7 +104,6 @@ const REFUSED_FR: Record<string, string> = {
   files_not_readable: "ce persona n’a pas le droit de lire des fichiers",
   uploads_busy: "Bosco reçoit déjà d’autres fichiers ; réessayez dans un instant",
   upload_too_slow: "la connexion est trop lente ou s’est interrompue",
-  disk_full: "le disque de Bosco n’a plus assez de place libre",
   folder_unavailable: "le dossier du persona ne peut pas recevoir de fichier (absent, fermé en écriture, ou un lien à la place d’un dossier)",
 }
 
@@ -319,6 +316,15 @@ export const answerPersonaUpdate = (persona: string, answer: { revision: string;
 /** The models a conversation of `persona`, and so its definition, may name. */
 export const personaModels = (persona: string, onUnauthorized: () => void) =>
   request<{ models?: { name: string; gateway?: string; provider_group?: string; disabled_reason?: string }[] }>(onUnauthorized, "GET", `${personaPath(persona)}/models`).then((b) => b.models ?? [])
+
+/** Answers a conversation's request for a secret: the value, for Bosco's vault, or null for « Ignorer ». */
+export const answerSecret = (persona: string, conversation: string, question: string, value: string | null) =>
+  request(() => {}, "POST", `${personaPath(persona)}/conversations/${encodeURIComponent(conversation)}/questions/${encodeURIComponent(question)}`,
+    value === null ? { kind: "ignore" } : { kind: "secret", value })
+
+/** The names of the secrets in the vault. */
+export const secretNames = () =>
+  request<{ items?: { name: string }[] }>(() => {}, "GET", "/api/v1/admin/secrets").then((b) => (b.items ?? []).map((s) => s.name))
 
 // The host receives few uploads at once, for every page and persona together: this page sends one at a time, whichever
 // of its chats asks.

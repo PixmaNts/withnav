@@ -8,14 +8,27 @@ requests land in `develop`.
 
 ### After updating
 
-- Bosco: the tools `persona_draft`, `mission_draft`, `settings_draft` and `acp_agent_draft` are now
-  `persona_propose`, `scheduled_task_propose`, `settings_propose` and `acp_agent_propose`. A persona
-  definition you keep that ticks an old name is refused: write the new one in its `tools`.
+- Bosco: the tools `persona_draft`, `mission_draft`, `settings_draft`, `acp_agent_draft` and
+  `mcp_draft` are now `persona_propose`, `scheduled_task_propose`, `settings_propose`,
+  `acp_agent_propose` and `mcp_propose`. A persona definition you keep that ticks an old name is
+  refused: write the new one in its `tools`.
 - Bosco: this version no longer upgrades its data. A release whose database format differs is not
   installed by the update page and refuses the old data, which it leaves untouched: it needs a new
   data directory and a new configuration directory. `bosco vault init` no longer imports `config/secrets.json`.
-- Bosco: events and workflow calls are no longer refused ahead of time when the disk is nearly
-  full. A full disk now shows as the error of the write that met it.
+- Bosco: deleting a persona no longer leaves a report to read or a persona « à garder »: what stays
+  is listed before the confirmation, and a deletion cut short is finished by the next start.
+- Bosco: a nightly backup is due when none succeeded since the chosen hour last passed, so a night
+  missed while the machine was off can give two backups that day. A failed one is tried again every
+  hour, the free space is no longer measured before a backup, and nightly backups made before this
+  version are no longer counted by the rotation.
+- Bosco: a backup made by an earlier version is not restored by this one, and the page says another
+  version made it. A restore copies the backup and refuses one with bytes missing: file checksums
+  are no longer kept or checked. Links are named once a backup is written, no longer before.
+- Bosco: the update page no longer recognises a unit that starts a fixed binary path instead of
+  `bin/current` (run `bosco install-service --force` once if yours does). A failed release stays
+  under `bin/` and is replaced by the next install of that version.
+- Bosco: nothing is refused ahead of time when the disk is nearly full, attached files included,
+  and no sentence names a full disk. It shows as the error of the write that met it.
 - Bosco: `models.json` and `config.json` written by hand are no longer imported: set up the models
   from Administration. What is saved there is written into both files again at each start.
 - Bosco: the purge of finished runs follows the machine's date and no longer suspends itself or asks
@@ -33,7 +46,10 @@ requests land in `develop`.
   while the persona is paused (nothing starts before the persona resumes).
 - Bosco, Telegram: the chat follows the conversation. The rest of a turn arrives whether you
   answered on the page, the automatic review allowed the call or the work took long, and after a
-  restart too. Each thing the persona says is a message of its own. A message written while a
+  restart too. Telegram only says what calls for you: questions, permissions still open,
+  displays and the last text of the turn; comments made while the persona works stay on the
+  page, and a call the automatic review allows does not ring. A card settled elsewhere loses its
+  buttons. A message written while a
   turn runs is no longer refused: it waits its turn. After updating, your next message in each
   place starts a new conversation.
 - Bosco, Telegram: a permission button answers after a restart too; a message written while a
@@ -42,8 +58,11 @@ requests land in `develop`.
 
 ### Changed
 
-- Bosco: a persona, a scheduled task, a settings change or an outside agent the Coordinator
-  prepares is now a proposal, kept by Bosco.
+- Bosco: a persona, a scheduled task, a settings change, an outside agent or an MCP server the
+  Coordinator prepares is now a proposal, kept by Bosco. The token of a proposed server goes to the
+  vault as soon as you type it, and is erased if you refuse the proposal.
+- Bosco: a persona can ask you for a secret (`request_secret`, the Coordinator by default): you type
+  it on Bosco's page, it goes to the vault and the model learns its name only.
   You accept, correct or refuse it under the message that prepared it or in Aujourd'hui, after a
   restart and from another device too; it is applied once.
 

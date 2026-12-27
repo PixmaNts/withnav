@@ -168,6 +168,115 @@ describe("a proposed outside agent", () => {
   })
 })
 
+describe("a proposed MCP server", () => {
+  const tool = (name: string) => ({ name, description: `does ${name}`, read_only: name === "browse" })
+  const SERVER = { ...VIEW, kind: "mcp_server", target: "camofox", summary: "Serveur MCP « camofox »", link: "#administration/mcp",
+    edit: { url: "https://camofox.example/mcp", headers: {} as Record<string, string>, token_header: "Authorization", persona: "coordinator", tools: ["browse"] } }
+  const HELD = { Authorization: "Bearer {secret:mcp_camofox}" }
+  let sent: { path: string; body: unknown }[]
+  let tested: unknown
+  beforeEach(() => {
+    sent = []
+    tested = { ok: true, tools: [tool("browse"), tool("click")] }
+    view = SERVER
+    const page = globalThis.fetch
+    vi.stubGlobal("fetch", async (path: string, init: RequestInit = {}) => {
+      if (path !== "/api/v1/proposals/proposal-1/secret" && path !== "/api/v1/admin/mcp-test") return page(path, init)
+      sent.push({ path, body: JSON.parse(String(init.body)) })
+      if (path.endsWith("/secret")) view = { ...SERVER, shown: "v2", edit: { ...SERVER.edit, headers: HELD } }
+      return path.endsWith("/secret") ? new Response(null, { status: 204 }) : new Response(JSON.stringify(tested), { status: 200 })
+    })
+  })
+  const button = (card: ReturnType<typeof within>, name: string) => card.getByRole("button", { name }) as HTMLButtonElement
+
+  it("takes the token to the vault, tries the server by its name and accepts what is ticked", async () => {
+    render(<Proposal id="proposal-1" />)
+    const card = within(await screen.findByRole("article", { name: SERVER.summary }))
+    expect(button(card, "Tester").disabled).toBe(true)
+    expect(button(card, "Enregistrer").disabled).toBe(true)
+    expect(card.queryByRole("button", { name: "Corriger" })).toBeNull()
+    const field = card.getByLabelText("Jeton (en-tête Authorization)") as HTMLInputElement
+    fireEvent.change(field, { target: { value: "typed-token" } })
+    fireEvent.click(button(card, "Enregistrer dans le coffre"))
+    await waitFor(() => expect(button(card, "Tester").disabled).toBe(false))
+    expect((card.getByLabelText("Remplacer le jeton enregistré (en-tête Authorization)") as HTMLInputElement).value).toBe("")
+    fireEvent.click(button(card, "Tester"))
+    await waitFor(() => expect((card.getByRole("checkbox", { name: /browse/ }) as HTMLInputElement).checked).toBe(true))
+    expect((card.getByRole("checkbox", { name: /click/ }) as HTMLInputElement).checked).toBe(false)
+    fireEvent.click(card.getByRole("checkbox", { name: /click/ }))
+    fireEvent.click(button(card, "Enregistrer"))
+    await waitFor(() => expect(card.getByRole("status").textContent).toBe("Acceptée."))
+    expect(sent).toEqual([
+      { path: "/api/v1/proposals/proposal-1/secret", body: { value: "typed-token" } },
+      { path: "/api/v1/admin/mcp-test", body: { url: SERVER.edit.url, headers: HELD } },
+    ])
+    expect(posted).toEqual([{ shown: "v2", choice: "accept", edited: { persona: "coordinator", tools: ["browse", "click"] } }])
+  })
+
+  it("says why the server cannot be reached, and cannot be accepted untried", async () => {
+    view = { ...SERVER, edit: { ...SERVER.edit, headers: HELD } }
+    tested = { ok: false, problem: "token_refused" }
+    render(<Proposal id="proposal-1" />)
+    const card = within(await screen.findByRole("article", { name: SERVER.summary }))
+    fireEvent.click(button(card, "Tester"))
+    await waitFor(() => expect(card.getByText(/Jeton refusé par le serveur/)).toBeTruthy())
+    expect(button(card, "Enregistrer").disabled).toBe(true)
+  })
+})
+
+describe("a secret a persona asks for", () => {
+  function asking(...more: [string, object][]): SessionView {
+    let seq = 0
+    const event = (kind: string, payload: object) => ({ kind, seq: ++seq, payload, schema_version: 1, event_id: `e${seq}`, session_id: "c1", actor_id: "agent:main", occurred_at: "2026-12-23T10:00:00Z" }) as unknown as Envelope
+    return [event("message.received", { source: "user:http", content: "la météo", message_id: "m" }), event("turn.start", { turn_id: "t" }),
+      event("agent.yield", { turn_id: "t", question_call_id: "s1", kind: "secret", question: "secret", details: { name: "WEATHER_KEY", label: "Clé météo", reason: "lire les prévisions" } }),
+      ...more.map(([kind, payload]) => event(kind, payload))].reduce(reduce, emptyView())
+  }
+  let sent: unknown[]
+  let status: number
+  beforeEach(() => {
+    sent = []
+    status = 200
+    const page = globalThis.fetch
+    vi.stubGlobal("fetch", async (path: string, init: RequestInit = {}) => {
+      if (path === "/api/v1/admin/secrets") return new Response(JSON.stringify({ items: [{ name: "weather_key" }] }), { status: 200 })
+      if (path !== "/api/v1/personas/coordinator/conversations/c1/questions/s1") return page(path, init)
+      sent.push(JSON.parse(String(init.body)))
+      return new Response(JSON.stringify(status === 200 ? { accepted: true } : { code: "secret_not_saved" }), { status })
+    })
+  })
+
+  it("stands in the thread with its own field, which sends the value to the vault", async () => {
+    render(<Thread view={asking()} />)
+    const card = within(await screen.findByRole("article", { name: "Secret demandé : Clé météo" }))
+    const shadow = screen.getByTestId("host").shadowRoot!
+    await waitFor(() => expect(shadow.querySelector("slot")?.name).toBe("drawn-s1"))
+    expect(shadow.querySelector(".secret-card")).toBeNull()
+    await waitFor(() => expect(card.getByText(/existe déjà/)).toBeTruthy())
+    const field = card.getByLabelText("Valeur du secret « weather_key »") as HTMLInputElement
+    expect(field.type).toBe("password")
+    status = 409
+    fireEvent.change(field, { target: { value: "typed-value" } })
+    fireEvent.click(card.getByRole("button", { name: "Enregistrer dans le coffre" }))
+    await waitFor(() => expect(card.getByText(/le coffre est ouvert/)).toBeTruthy())
+    expect(field.value).toBe("typed-value")
+    status = 200
+    fireEvent.click(card.getByRole("button", { name: "Enregistrer dans le coffre" }))
+    await waitFor(() => expect(field.value).toBe(""))
+    fireEvent.click(card.getByRole("button", { name: "Ignorer" }))
+    await waitFor(() => expect(sent).toEqual([{ kind: "secret", value: "typed-value" }, { kind: "secret", value: "typed-value" }, { kind: "ignore" }]))
+  })
+
+  it("says what became of it, with no field left", async () => {
+    const stored = asking(["message.received", { source: "user:http", content: "stored", message_id: "n", secret: { request_id: "s1", name: "WEATHER_KEY", outcome: "stored" } }])
+    render(<Thread view={stored} />)
+    const card = within(await screen.findByRole("article", { name: "Secret demandé : Clé météo" }))
+    expect(card.getByRole("status").textContent?.replace(/\u00a0/g, " ")).toBe("Enregistré sous « weather_key ».")
+    expect(card.queryByRole("button")).toBeNull()
+    expect(card.queryByLabelText(/Valeur du secret/)).toBeNull()
+  })
+})
+
 function conversation(metadata: object, status = "ok"): SessionView {
   let seq = 0
   const event = (kind: string, payload: object) => ({ kind, seq: ++seq, payload, schema_version: 1, event_id: `e${seq}`, session_id: "c1", actor_id: "agent:main", occurred_at: "2026-12-23T10:00:00Z" }) as unknown as Envelope

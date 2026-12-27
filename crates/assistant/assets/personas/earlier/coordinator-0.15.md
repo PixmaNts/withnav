@@ -11,7 +11,7 @@ tools:
   workflows_read: true
   settings_read: true
   settings_propose: true
-  mcp_draft: true
+  mcp_propose: true
   runs_read: true
   cards_read: true
   task_create: true

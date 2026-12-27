@@ -494,6 +494,10 @@ other question waits). Each actor's `ToolContext.secrets` is the `SecretAccess` 
 each dispatched tool result (output and metadata), the model's response and streamed deltas, the
 request history, and `push_user`; `Service::send` redacts Captain text before `message.received`.
 A root's `session`-long secrets end with `close_session`. MCP servers are service-wide and get none.
+A host that keeps secrets itself answers with `Service::settle_secret_kept` instead: Bosco
+(`crates/assistant/src/secret_requests.rs`) stores the value in its vault under the asked name in
+lower case, gives the tool its own words, and takes the answer on the conversation's `questions`
+route only; Telegram says the request waits there.
 
 **Bypass.** `BypassState {enabled, seq}` is the actor's ephemeral setting, shared with `RuntimeStatus`;
 only `Control::Bypass` changes it, after the `session.bypass` event is durable (`commit_acked`), in the
@@ -975,7 +979,9 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
 - Talking to a persona on Telegram is `telegram/place.rs` (whose message or press, and where) then
   `telegram/conversation.rs` (deliver, follow, answer a permission button). No turn is waited
   for: one follower reads each conversation's stored events (`Service::events_after`) after the
-  last one shown, whoever asked for the turn, and marks each just before it leaves. The
+  last one shown, whoever asked for the turn, and marks each just before it leaves. It wakes when
+  a conversation has a new event (`HostCore::news`); `Inner::line` alone says which events reach
+  Telegram. The
   channel keeps no question of a conversation: a button names the request and the place names the
   conversation, which is resumed and decides. `telegram/card.rs` writes a permission request.
   Whether a card offers Always is the persona's gate's (`grants.rs::once_only`), for every client.
@@ -995,7 +1001,7 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   keeps the zone written in its definition. Zone arithmetic is `assistant-core`'s `time/zone.rs`.
 
 - Creating, pausing, renaming and deleting a persona: `persona_lifecycle.rs` over the engine's
-  `engine/persona.rs`; `persona_erase.rs` is the only code that removes a persona's files. A pause
+  `engine/persona.rs`; its `erase` is the only code that removes a persona's files. A pause
   holds what the persona would start; a deletion is agreed to on an exact list, the persona's
   service is closed and its data erased at once; one cut short is finished by the next start
   (`docs/adr/0036-persona-lifecycle.md`).
@@ -1222,12 +1228,13 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   written in one place, `crates/assistant/src/administration.rs`, with what takes it into effect;
   the routes and `proposals::answer` call it.
 
-- MCP servers from a conversation: the Coordinator's `mcp_draft` (`crates/assistant/src/mcp_sheet.rs`,
-  group `connections`) writes nothing and refuses anything that reads as a token; that file also
-  holds what a token may be and how its secret is named. The page's sheet
-  (`web/src/engine/mcp-drafts.tsx`) posts to `web/mcp_install.rs`: `mcp-test` connects once
-  (`withnav_harness::mcp::probe`), `mcp-install` saves secret, declaration and grants, journalled by
-  `mcp_journal.rs` so a refusal or a stop part way is taken back (at once, or at the next start).
+- MCP servers from a conversation: the Coordinator's `mcp_propose` (`crates/assistant/src/connections.rs`,
+  group `connections`) refuses anything that reads as a token; that file also holds what a token may
+  be and how its secret is named. `web/mcp.rs`'s `mcp-test` lists a server's tools; accepting does
+  not try the server again. The proposal (`proposals/mcp_server.rs`) takes the token to the vault and
+  keeps its name, erases it when refused or replaced, and on acceptance withdraws the rights on a
+  former server of the id, writes the declaration, then grants. Cut part way it stays open, and
+  accepting again finishes. `persona-mcp.json` is written by `administration::write_servers` alone.
 
 - Images in conversations: the bytes live in the `attachments` table of `withnav.db`
   (`session/attachments.rs`: magic-byte and header check, size and side limits, per-session quota,

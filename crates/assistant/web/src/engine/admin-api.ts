@@ -904,11 +904,11 @@ async function writeRaw(path: string, payload?: unknown): Promise<unknown> {
 // runs apart from the service, so the page keeps reading its status across the restart.
 
 /** Why this host never updates itself. */
-export type UpdateDisabledReason = "dev_build" | "nix_package" | "no_release_key" | "not_under_service" | "service_outdated"
+export type UpdateDisabledReason = "dev_build" | "nix_package" | "no_release_key" | "not_under_service"
 
 export type UpdateChannel =
   | { state: "enabled" }
-  | { state: "disabled"; reason: UpdateDisabledReason | string; detail: string; command?: string }
+  | { state: "disabled"; reason: UpdateDisabledReason | string; detail: string }
 
 export type UpdateOffer = { version: string; notes: string; published_at: string | null; size: number }
 
@@ -1183,7 +1183,7 @@ export async function createWebhookSource(workflow: string, generation: number |
 }
 
 export type NotIncluded = { kind: string; path: string }
-export type AdminBackup = { not_included: NotIncluded[]; name: string; automatic: boolean; created_at: string | null; size_bytes: number; complete: boolean; restore_command: string }
+export type AdminBackup = { not_included: NotIncluded[]; name: string; automatic: boolean; created_at: string | null; size_bytes: number; complete: boolean; other_version: boolean; restore_command: string }
 export type AdminBackups = {
   directory: string
   vault_key_file: string | null

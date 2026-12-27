@@ -1,9 +1,6 @@
 //! The first start of a restored home ([`crate::store::restored`]).
 
-use std::path::Path;
-
 use super::{Engine, EngineError};
-use crate::store::restored;
 use crate::workers::drive::COORDINATOR;
 
 /// What the restore recorded of itself.
@@ -13,8 +10,6 @@ pub struct RestoredHome {
     pub id: String,
     /// When the backup was made, in Unix milliseconds.
     pub backup_ms: i64,
-    /// [`restored_position`] of the backup's engine database.
-    pub position: String,
 }
 
 /// What settling a restored home came to.
@@ -24,17 +19,8 @@ pub enum RestoreSettled {
     Stopped(usize),
     /// An earlier pass had committed; nothing changed.
     Already,
-    /// The home was used since the restore, by a release that settles nothing: left alone, and
-    /// the owner told so once.
-    InUse,
     /// Nothing written: the clock is earlier than the backup.
     ClockBehind { now_ms: i64 },
-}
-
-/// How far the engine database at `path` was used, to know later whether it was used since. A
-/// missing file is an unused one.
-pub fn restored_position(path: &Path) -> Result<String, EngineError> {
-    Ok(restored::position_of(path)?)
 }
 
 impl Engine {

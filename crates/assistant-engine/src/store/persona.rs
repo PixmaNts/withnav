@@ -21,8 +21,8 @@ pub(super) const NEXT_DUE_AFTER: &str = "next_due+((?1-next_due)/interval_ms+1)*
 const PAUSE: &str = "persona.pause";
 const SINCE: &str = "since";
 
-/// The `kv_entry` owner kind and key keeping the host's record of a persona's deletion, written
-/// with the retirement itself: what tells a confirmed deletion from a file that claims one.
+/// The `kv_entry` owner kind and key keeping what the host still has to erase of a retired
+/// persona, written with the retirement itself and dropped once it is done.
 const DELETION: &str = "persona.deletion";
 const RECORD: &str = "record";
 

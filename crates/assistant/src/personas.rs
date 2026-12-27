@@ -181,10 +181,9 @@ pub(crate) fn shipped_earlier(persona: &Persona) -> impl Iterator<Item = &'stati
     )
 }
 
-/// Harness tools no persona definition may grant: the plain-text secret store, the editor's
-/// tools and the harness's memory register.
-pub const EXCLUDED_TOOLS: [&str; 7] = [
-    "request_secret",
+/// Harness tools no persona definition may grant: the editor's tools and the harness's memory
+/// register.
+pub const EXCLUDED_TOOLS: [&str; 6] = [
     "intent",
     "reveal",
     "project_group_add",
@@ -229,7 +228,14 @@ pub const TOOL_GROUPS: [ToolGroup; 16] = [
     },
     ToolGroup {
         id: "agentic",
-        members: &["ask", "skill", "task", "steer_subagent", "decide_subagent"],
+        members: &[
+            "ask",
+            "request_secret",
+            "skill",
+            "task",
+            "steer_subagent",
+            "decide_subagent",
+        ],
         whole: true,
         coordinator_only: false,
     },
@@ -285,10 +291,10 @@ pub const TOOL_GROUPS: [ToolGroup; 16] = [
         whole: true,
         coordinator_only: true,
     },
-    // The sheets that connect an MCP server or declare an outside agent, prepared; only the owner's press saves.
+    // The proposals that connect an MCP server or declare an outside agent; only the owner saves one.
     ToolGroup {
         id: "connections",
-        members: &crate::mcp_sheet::TOOLS,
+        members: &crate::connections::TOOLS,
         whole: true,
         coordinator_only: true,
     },
@@ -386,7 +392,7 @@ pub fn refusal(persona: &Persona, name: &str) -> Option<String> {
         return (!persona.is_coordinator())
             .then(|| format!("{name} prepares Bosco's settings, granted to the Coordinator only"));
     }
-    if crate::mcp_sheet::TOOLS.contains(&name) {
+    if crate::connections::TOOLS.contains(&name) {
         return (!persona.is_coordinator())
             .then(|| format!("{name} prepares connections, granted to the Coordinator only"));
     }
@@ -695,6 +701,22 @@ impl Roster {
         self.definitions.keys().find(|p| p.id() == id)
     }
 
+    /// The persona's name as the owner reads it.
+    pub(crate) fn shown_name(&self, id: &str) -> String {
+        let given = self
+            .persona(id)
+            .and_then(|persona| self.definition(persona)?.name.clone());
+        given.unwrap_or_else(|| match id {
+            "coordinator" => "Coordinateur".to_owned(),
+            id => {
+                let mut letters = id.chars();
+                letters.next().map_or_else(String::new, |first| {
+                    first.to_uppercase().chain(letters).collect()
+                })
+            }
+        })
+    }
+
     /// This roster with `definition` as `persona`'s.
     pub(crate) fn replace(&mut self, persona: &Persona, definition: Definition) {
         self.definitions.insert(persona.clone(), definition);
@@ -922,9 +944,8 @@ pub fn definition_file(personas_dir: &Path, persona: impl std::borrow::Borrow<Pe
     personas_dir.join(format!("{}.md", persona.id()))
 }
 
-/// `<personas_dir>/<id>.deleted`: the owner deleted this persona. While its data is not erased
-/// yet the file says what remains to do ([`crate::persona_lifecycle`]); for a built-in persona it
-/// then stays, or the next start would write the built-in definition again.
+/// `<personas_dir>/<id>.deleted`: the owner deleted this persona ([`crate::persona_lifecycle`]).
+/// For a built-in persona it stays, or the next start would write the built-in definition again.
 pub(crate) fn deletion_marker(personas_dir: &Path, id: &str) -> PathBuf {
     personas_dir.join(format!("{id}.deleted"))
 }
@@ -937,11 +958,9 @@ pub(crate) fn own_personas(personas_dir: &Path) -> std::io::Result<usize> {
         let path = entry?.path();
         let kind = path.extension().and_then(|e| e.to_str());
         if let (Some("md" | "deleted"), Some(stem)) = (kind, path.file_stem()) {
-            // `<id>.md.deleted` is the definition a deletion set aside.
-            let id = stem.to_string_lossy();
-            let id = id.strip_suffix(".md").unwrap_or(&id);
-            if Persona::conversational(id).is_none() {
-                ids.insert(id.to_owned());
+            let id = stem.to_string_lossy().into_owned();
+            if Persona::conversational(&id).is_none() {
+                ids.insert(id);
             }
         }
     }
@@ -1263,6 +1282,7 @@ mod tests {
             let expected: Vec<&str> = if persona.is_coordinator() {
                 [
                     "skill",
+                    "request_secret",
                     "tasks_read",
                     "workflows_read",
                     "runs_read",
@@ -1282,7 +1302,7 @@ mod tests {
                 .into_iter()
                 .chain(crate::extensions::TOOLS)
                 .chain(crate::settings_tools::TOOLS)
-                .chain(crate::mcp_sheet::TOOLS)
+                .chain(crate::connections::TOOLS)
                 .chain(files)
                 .collect()
             } else {
@@ -1306,7 +1326,6 @@ mod tests {
             for name in [
                 "bash",
                 "fetch",
-                "request_secret",
                 "mcp__mail__send",
                 "mcp__searxng__searxng_images",
             ] {
@@ -1504,7 +1523,7 @@ mod tests {
             (ops("tools:\n  workflows_read: true"), "Coordinator only"),
             (ops("tools:\n  workflow_propose: true"), "Coordinator only"),
             (ops("tools:\n  source_propose: true"), "Coordinator only"),
-            (ops("tools:\n  request_secret: true"), "never granted"),
+            (ops("tools:\n  session_attach: true"), "never granted"),
             (ops("tools:\n  session_attach: true"), "never granted"),
             (
                 ops("tools:\n  mcp__searxng__searxng_web_search: true"),
@@ -1699,6 +1718,7 @@ mod tests {
             "glob",
             "grep",
             "read",
+            "request_secret",
             "skill",
             "steer_subagent",
             "task",
@@ -1726,7 +1746,7 @@ mod tests {
                     .chain(crate::delegation::TOOLS)
                     .chain(crate::mission_tools::TOOLS)
                     .chain(crate::settings_tools::TOOLS)
-                    .chain(crate::mcp_sheet::TOOLS)
+                    .chain(crate::connections::TOOLS)
                     .chain(crate::displays::tool::TOOLS)
                     .chain(crate::note_runs::TOOLS)
                     .chain(crate::extensions::TOOLS)
@@ -1754,7 +1774,7 @@ mod tests {
             ToolGroup::named(OTHER_GROUP)
                 .unwrap()
                 .tools()
-                .contains(&"request_secret".to_owned())
+                .contains(&"session_attach".to_owned())
         );
     }
 

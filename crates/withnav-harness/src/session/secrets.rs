@@ -12,8 +12,8 @@ use crate::bus::command::{Command, ContentBlock, DeliveryMode};
 use crate::bus::event::ROOT_ACTOR_ID;
 use crate::error::ServerError;
 use crate::secrets::{
-    SecretAccepted, SecretAccess, SecretError, SecretNote, SecretOutcome, SecretSubmission,
-    SecretView, declined_text, stored_text,
+    SecretAccepted, SecretAccess, SecretError, SecretNote, SecretOutcome, SecretRequestDetails,
+    SecretSubmission, SecretView, declined_text, stored_text,
 };
 
 /// How many parent links the owner lookup follows. Live trees are one level deep (a child cannot
@@ -143,6 +143,26 @@ impl Service {
         })
         .await;
         settle_result(accepted, stored)
+    }
+
+    /// The answer to a `request_secret` when the host keeps the value itself: `keep` stores it
+    /// while the request still waits, and returns what the model reads. Nothing enters this
+    /// service's store.
+    pub async fn settle_secret_kept(
+        &self,
+        id: SessionId,
+        request_id: &str,
+        keep: impl FnOnce(&SecretRequestDetails) -> Result<String, ServerError>,
+    ) -> Result<(), ServerError> {
+        let handle = self.secret_handle(id).await?;
+        accept_secret_answer(&handle, request_id, |details| {
+            let told = keep(&details)?;
+            let stored = SecretOutcome::Stored;
+            let note = note(Some(request_id), &details.name, stored, None);
+            Ok(note_command(id, told, note))
+        })
+        .await
+        .map(drop)
     }
 
     async fn provide_later(

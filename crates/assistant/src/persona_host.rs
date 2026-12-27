@@ -280,13 +280,12 @@ pub(crate) struct HostCore {
     pub(crate) catalog: tokio::sync::Mutex<Option<crate::persona_editor::Catalog>>,
     /// The extensions the Coordinator writes and the owner approves.
     pub(crate) extensions: Arc<crate::extensions::Extensions>,
-    /// Holds a replacement between reading who holds a server and writing it, for a test.
-    #[cfg(test)]
-    pub(crate) replacing: std::sync::OnceLock<Arc<tokio::sync::Barrier>>,
     /// The works entrusted to outside agents running here.
     pub(crate) agent_runs: crate::agent_work::AgentRuns,
     /// The kept displays being read again now.
     pub(crate) refreshing: crate::displays::refresh::Running,
+    /// Marked when a conversation of a persona has something new: Telegram follows them.
+    pub(crate) news: tokio::sync::watch::Sender<()>,
 }
 
 impl PersonaHost {
@@ -338,10 +337,6 @@ impl PersonaHost {
         boundary: Option<&std::path::Path>,
     ) -> Result<Self, HostError> {
         dirs.create()?;
-        // A server's save cut in the middle is taken back before anything reads what it wrote.
-        if let Err(error) = crate::mcp_journal::undo(&dirs.config_dir) {
-            tracing::warn!(%error, "an interrupted MCP save could not be taken back yet");
-        }
         let roster = Arc::new(Roster::load(&dirs.personas_dir)?);
         // Recorded before anything can change a definition, so that a tool removed later is
         // never taken for a new one.
@@ -395,9 +390,8 @@ impl PersonaHost {
                 engine.clone(),
                 crate::n1::HostTransform::next_to_exe().worker(),
             )),
-            #[cfg(test)]
-            replacing: Default::default(),
             refreshing: Default::default(),
+            news: Default::default(),
             agent_runs: Default::default(),
         });
         for persona in personas {
@@ -835,13 +829,6 @@ impl HostCore {
         self.running().get(persona).map(|r| folder_of(&r.root))
     }
 
-    pub(crate) fn roots(&self) -> Vec<(Persona, PathBuf)> {
-        self.running()
-            .iter()
-            .map(|(persona, r)| (persona.clone(), folder_of(&r.root)))
-            .collect()
-    }
-
     pub(crate) fn files(&self, persona: &Persona) -> Option<Arc<Confinement>> {
         self.running().get(persona).map(|r| Arc::clone(&r.files))
     }
@@ -881,6 +868,7 @@ impl HostCore {
             persona: persona.clone(),
             host: Arc::clone(&self.introspected),
             workflows: self.engine.clone(),
+            news: self.news.clone(),
         });
         let config = SessionConfig {
             history_db: self
@@ -1288,6 +1276,7 @@ struct PersonaHooks {
     host: crate::introspection::HostCell,
     /// The engine whose callable workflows the persona's workflow tools read and call.
     workflows: Engine,
+    news: tokio::sync::watch::Sender<()>,
 }
 
 impl std::fmt::Debug for PersonaHooks {
@@ -1310,9 +1299,19 @@ impl SessionHooks for PersonaHooks {
         &self,
         info: StartedSession,
         _sender: withnav_harness::session::SessionSender,
-        _subscription: withnav_harness::session::Subscription,
+        subscription: withnav_harness::session::Subscription,
         cancel: tokio_util::sync::CancellationToken,
     ) {
+        if let Some(mut live) = subscription.live {
+            let news = self.news.clone();
+            tokio::spawn(async move {
+                while let Some(event) = live.recv().await {
+                    if event.kind != "llm.delta" {
+                        news.send_replace(());
+                    }
+                }
+            });
+        }
         let session = info.id.to_string();
         tokio::spawn(async move {
             cancel.cancelled().await;
@@ -1332,7 +1331,7 @@ impl SessionHooks for PersonaHooks {
         if let Some(host) = &self.introspection {
             crate::introspection::install(host, session, actor);
             crate::settings_tools::install(host, session, actor);
-            crate::mcp_sheet::install(host, session, actor);
+            crate::connections::install(host, session, actor);
             if let Some(engine) = &self.delegation {
                 crate::delegation::install(host, engine, session, actor);
                 crate::agent_work::install(host, engine, session, actor);
@@ -1350,6 +1349,7 @@ impl SessionHooks for PersonaHooks {
                 }
             }
         }
+        crate::secret_requests::install(actor);
         // Only a registry that already holds bash (granted, not read-only) gets it, under the
         // same name.
         if actor.registry.get("bash").is_some() {
@@ -1541,7 +1541,7 @@ fn allow_own_tools(dirs: &AssistantDirs) -> Result<(), HostError> {
         .into_iter()
         .filter(|tool| !crate::extensions::OWNER_ASKED.contains(tool))
         .chain(crate::settings_tools::TOOLS)
-        .chain(crate::mcp_sheet::TOOLS)
+        .chain(crate::connections::TOOLS)
         .map(|tool| (tool, coordinator.clone()))
         // The reads are global, the weakest scope, so a `deny` written at any scope wins; who
         // holds each is still decided by the grants.
@@ -2124,7 +2124,7 @@ mod tests {
         std::fs::create_dir_all(checkout.join(".git")).unwrap();
         let ops = crate::personas::definition_file(&dirs.personas_dir, Persona::Ops);
         for text in [
-            "---\ntools:\n  request_secret: true\n---\nPlan.".to_owned(),
+            "---\ntools:\n  session_attach: true\n---\nPlan.".to_owned(),
             format!("---\nroot: {}\n---\nPlan.", checkout.join("ops").display()),
         ] {
             std::fs::create_dir_all(&dirs.personas_dir).unwrap();

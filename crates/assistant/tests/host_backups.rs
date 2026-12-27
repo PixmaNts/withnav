@@ -213,7 +213,7 @@ async fn one_backup_runs_at_a_time() {
 
 // Given a link inside a copied folder
 // When the owner lists backups and writes one
-// Then the link is named as left out, before and in the answer
+// Then the link is named as left out in the answer
 #[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_page_names_what_a_backup_leaves_out() {
@@ -221,8 +221,6 @@ async fn the_page_names_what_a_backup_leaves_out() {
     let link = home.root.path().join("config/linked");
     std::os::unix::fs::symlink("/nowhere", &link).unwrap();
     let left_out = json!([{"kind": "link", "path": link}]);
-    let listed = body(home.owner("GET", PATH).await).await;
-    assert_eq!(listed["not_included"], left_out);
     let made = body(home.owner("POST", PATH).await).await;
     assert_eq!(made["not_included"], left_out);
 }

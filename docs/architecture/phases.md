@@ -202,14 +202,10 @@ sequenceDiagram
     participant H as new home
     participant S as first bosco serve
     B->>B: copy every database consistently, then the files, then write the manifest
-    R->>R: check the manifest (size, SHA-256, schema version)
-    R->>H: mark as restored, write the files
+    R->>R: read the manifest, refuse another schema version
+    R->>H: mark as restored, copy the trees
     R->>H: sign browsers out, move conversations, rewrite permission rules
     S->>H: mark present?
-    alt the home was not used since the backup
-        S->>S: stop unfinished runs, skip missed occurrences
-    else it already served (older release)
-        S->>S: stop nothing, open an incident for the owner
-    end
+    S->>S: stop unfinished runs, skip missed occurrences
     S->>H: remove the mark
 ```

@@ -628,8 +628,7 @@ pub struct AdminAutomaticBackups {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct AdminBackupFailure {
     pub at: String,
-    /// `insufficient_space`, `backup_location`, `interrupted` (the host stopped meanwhile) or
-    /// `failed`.
+    /// `backup_location` or `failed`.
     pub reason: String,
     pub message: String,
 }
@@ -652,8 +651,10 @@ pub struct AdminBackup {
     pub automatic: bool,
     pub created_at: Option<String>,
     pub size_bytes: u64,
-    /// False for a backup cut off before its manifest: it cannot be restored.
+    /// False for a backup this version cannot restore: cut off, or written by another one.
     pub complete: bool,
+    /// Not complete for this version only: another one wrote it.
+    pub other_version: bool,
     pub restore_command: String,
     /// What this backup left out, from its manifest.
     pub not_included: Vec<NotIncluded>,

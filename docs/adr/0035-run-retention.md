@@ -32,8 +32,7 @@ twice or sending something twice, so deleting them by age would break those guar
   suspends the purge: nothing is dated, nothing is erased, and every transaction checks again. It
   resumes after 24 hours of running, added up across restarts, on a date that stayed consistent,
   or at once when the owner confirms the date the page shows, refused if the clock moved since.
-  The migration derives the first such date from the most recent instant the database holds,
-  before the engine writes anything. A run that ended while the date was wrong is dated again when
+  A new database believes the first date it reads. A run that ended while the date was wrong is dated again when
   the date is believed (`run_end_seen`), so one that finished "in 2020" is not taken for an old one.
 - **The setting** is a row of `setting` with a revision of its own: the shared one guards the model
   catalogue, whose open screens would otherwise be told their document changed. A setting that
@@ -59,14 +58,11 @@ it ended (`run_end_seen`), so it is kept longer rather than less.
 
 ## Consequences
 
-- An older release refuses a database at schema 32. Going back means putting back the copy the
-  upgrade made (`engine.db.pre-migration-31-to-32.db`), and losing what happened since.
-- A home left off for more than 3 days, or upgraded after more than 3 idle days, keeps everything
+- A home left off for more than 3 days keeps everything
   for one more day of running, or until the owner confirms the date.
 - A wrong date that stays consistent for a day of running is believed: no other clock is asked.
 - The number the owner confirms for a shorter duration is a snapshot; the rule keeps applying, and
   a run that reaches the age before the purge starts is erased with the others.
-- An existing home follows the setting from its first start on this version.
 - Reading an erased run says so (`detail_erased_at`), to the page and to the Coordinator.
 - Previewing a workflow change passes over erased events; before, one missing payload among the
   latest events refused the whole preview.

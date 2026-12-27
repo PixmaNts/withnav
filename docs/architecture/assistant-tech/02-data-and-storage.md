@@ -36,7 +36,7 @@ is in one file.
 
 ## 3. Tables
 
-The schema is the list of migrations in `crates/assistant-engine/src/store/migrations/`. JSON is stored as
+The schema is `crates/assistant-engine/src/store/schema.sql`. JSON is stored as
 text, readable with `sqlite3`; the fields that are searched are columns.
 
 | Subject | Tables |
@@ -54,8 +54,7 @@ text, readable with `sqlite3`; the fields that are searched are columns.
 | Retention | `run_erasure`, `run_end_seen`, `retention_clock`, `retention_pass` |
 | Journal of changes | `change_log` |
 
-`mail_*` and `dispatcher_reservation` are empty tables that nothing uses: a registered migration is never
-edited. A cron schedule has no row: its next occurrence is computed from the definition and the last
+`mail_*` and `dispatcher_reservation` are empty tables that nothing uses. A cron schedule has no row: its next occurrence is computed from the definition and the last
 admission.
 
 ## 4. Writer
@@ -73,11 +72,10 @@ The detail of a finished run is erased 30 days after its end; the owner sets the
 is erased, what is kept and why, table by table: [ADR 0035](../../adr/0035-run-retention.md). A table that
 holds a run's content must be added there. A shorter duration for one workflow is planned.
 
-## 6. Migrations, backups and restore
+## 6. Versions, backups and restore
 
-- **Migrations** run at startup before any worker, forward only. The engine first writes a consistent copy
-  with `VACUUM INTO`; a plain file copy would miss what is still in the WAL. A failed migration stops the
-  startup and keeps the copy. A database newer than the program is refused.
+- **No migrations before 1.0.0.** An empty database gets the schema; one of the same number opens; any
+  other is refused before a byte is written. An update to a release of another number is not installed.
 - **Backups** copy the whole home, and the first start after a restore stops what was unfinished, so
   nothing is sent twice ([ADR 0040](../../adr/0040-automatic-backups.md)).
 

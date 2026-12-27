@@ -128,16 +128,9 @@ async fn health_detail_reports_counts_and_never_leaks_titles_or_ids() {
     assert_eq!(body["version"], env!("CARGO_PKG_VERSION"));
     // Test builds never carry BOSCO_RELEASE_VERSION, so they identify as a dev build.
     assert_eq!(body["release"], "dev");
-    assert_eq!(
-        body["engine_schema"],
-        assistant_engine::latest_schema_version()
-    );
-    assert_eq!(
-        body["latest_schema"],
-        assistant_engine::latest_schema_version()
-    );
+    assert_eq!(body["engine_schema"], assistant_engine::SCHEMA_VERSION);
+    assert_eq!(body["latest_schema"], assistant_engine::SCHEMA_VERSION);
     assert_eq!(body["quick_check"], "ok");
-    assert_eq!(body["migration_marker"], false);
     assert_eq!(body["pending_cards"], 1);
     assert_eq!(body["unresolved_incidents"], 1);
     assert_eq!(body["stalled_runs"], 1);
@@ -201,16 +194,9 @@ fn assistant_health_reports_the_schema_and_counts_without_starting_personas() {
     assert_eq!(report["version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(report["release"], "dev");
     assert_eq!(report["status"], "ok");
-    assert_eq!(
-        report["engine_schema"],
-        assistant_engine::latest_schema_version()
-    );
-    assert_eq!(
-        report["latest_schema"],
-        assistant_engine::latest_schema_version()
-    );
+    assert_eq!(report["engine_schema"], assistant_engine::SCHEMA_VERSION);
+    assert_eq!(report["latest_schema"], assistant_engine::SCHEMA_VERSION);
     assert_eq!(report["quick_check"], "ok");
-    assert_eq!(report["migration_marker"], false);
     assert_eq!(report["pending_cards"], 1);
     assert_eq!(report["unresolved_incidents"], 1);
     assert_eq!(report["stalled_runs"], 1);
@@ -224,27 +210,6 @@ fn assistant_health_reports_the_schema_and_counts_without_starting_personas() {
     assert!(!home.join("data/personas").exists());
     assert!(!home.join("config/personas").exists());
     assert!(!home.join("personas").exists());
-}
-
-#[test]
-fn assistant_health_reports_a_migration_marker_and_exits_non_zero() {
-    let root = tempfile::tempdir().unwrap();
-    let user_home = root.path().join("user");
-    std::fs::create_dir_all(&user_home).unwrap();
-    let home = root.path().join("home");
-    let engine = home_with_health_conditions(&home);
-    engine.close();
-    std::fs::write(
-        home.join("data/engine.db.migration-in-progress"),
-        "from=1\nto=2\n",
-    )
-    .unwrap();
-
-    let output = health_command(&home, &user_home);
-    assert!(!output.status.success());
-    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(report["migration_marker"], true);
-    assert_ne!(report["status"], "ok");
 }
 
 // Given a home whose vault holds a secret and a key file outside it

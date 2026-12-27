@@ -76,9 +76,7 @@ impl Extensions {
                 all
             })
             .unwrap_or_default();
-        let tables = self
-            .live(id)
-            .and_then(|path| Data::existing(&path))
+        let tables = Data::existing(&self.data(id))
             .map(|mut data| data.tables())
             .unwrap_or_default();
         Ok(Some(ExtensionDetail {
@@ -231,12 +229,10 @@ impl Extensions {
     pub async fn export(self: &Arc<Self>, id: &str) -> Result<Vec<u8>, String> {
         self.running(id)?;
         let file = self.locks(id).file.read_owned().await;
-        let (from, bench) = (self.live(id)?, self.bench()?);
-        holding(file, async {
-            blocking(move || bench.exported(&from)).await
-        })
-        .await
-        .map_err(|_| "the export stopped".to_owned())?
+        let (from, bench) = (self.data(id), self.bench()?);
+        blocking(file, move || bench.exported(&from))
+            .await
+            .map_err(|_| "the export stopped".to_owned())?
     }
 
     /// One table of `id` as CSV, with the comma decimal and the semicolon a French spreadsheet
@@ -244,9 +240,9 @@ impl Extensions {
     pub async fn export_table(self: &Arc<Self>, id: &str, table: &str) -> Result<String, String> {
         self.running(id)?;
         let file = self.locks(id).file.read_owned().await;
-        let (from, table) = (self.live(id)?, table.to_owned());
+        let (from, table) = (self.data(id), table.to_owned());
         let work = move || Data::existing(&from)?.csv(&table);
-        holding(file, async { blocking(work).await })
+        blocking(file, work)
             .await
             .map_err(|_| "the export stopped".to_owned())?
     }

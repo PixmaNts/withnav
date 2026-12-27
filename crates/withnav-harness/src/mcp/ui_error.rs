@@ -1,4 +1,4 @@
-//! Failures of the MCP App bridge (`read_ui_resource`, `call_ui_tool`, and the permission decision
+//! Failures of the MCP App bridge (`read_ui_resource`, `call_admitted_ui_tool`, and the permission decision
 //! of [`crate::session::Service::call_mcp_from_app`]): one variant per failure
 //! class, so the HTTP layer can give each its own status. The public text is static, except a
 //! server's own JSON-RPC error message, which is redacted, stripped of control characters and

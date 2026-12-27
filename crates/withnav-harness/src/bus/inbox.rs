@@ -189,12 +189,6 @@ impl ActorInbox {
         self.held = None;
     }
 
-    /// The command_id of the FIRST buffered command — the task_id source for
-    /// the runtime (`active_task_id.or(first command_id)`).
-    pub fn peek_first_buffered_command_id(&self) -> Option<Ulid> {
-        self.commands.first().map(|cmd| cmd.command_id)
-    }
-
     /// Drain everything currently in the transport into the in-actor buffer
     /// (FIFO). Returns how many commands were drained. The runtime drive loop
     /// calls this ONLY at a turn boundary — while the actor runs this stays
@@ -205,20 +199,6 @@ impl ActorInbox {
             self.commands.push(cmd);
         }
         self.commands.len()
-    }
-
-    /// The runtime drive loop's WAIT primitive: await the first command
-    /// (yielding `None` only when all senders are gone), then scoop up
-    /// everything already queued behind it into the in-actor buffer as one
-    /// FIFO batch. The batch itself is applied by the existing
-    /// `apply_batch_to_actor` — this only refills the buffer, so the runtime
-    /// must never call it while a turn is mid-flight.
-    pub async fn next_batch(&mut self) -> Option<usize> {
-        if self.commands.is_empty() {
-            let first = self._rx.recv().await?;
-            self.commands.push(first);
-        }
-        Some(self.drain_transport())
     }
 
     /// Whether a held command waits for the actor to have nothing pending.
@@ -884,18 +864,21 @@ mod tests {
         assert_eq!(inbox.cancel(id), CancelOutcome::Over);
     }
 
-    // Given a parked next_batch() call with one command already queued
+    // Given a parked next_inbound() call with one command already queued
     // When a second command arrives before the wait is served
     // Then the buffer refills with BOTH commands in arrival order and
     //      apply_batch_to_actor applies them FIFO; a later
     //      all-senders-dropped resolves to None
     #[tokio::test]
-    async fn next_batch_returns_one_fifo_batch_then_none_when_senders_drop() {
+    async fn next_inbound_returns_one_fifo_batch_then_none_when_senders_drop() {
         let (tx, mut inbox) = ActorInbox::channel();
         send(&tx, text_command(DeliveryMode::NextTurn, "one"));
         send(&tx, text_command(DeliveryMode::NextTurn, "two"));
 
-        assert_eq!(inbox.next_batch().await, Some(2));
+        assert!(matches!(
+            inbox.next_inbound().await,
+            Some(Inbound::Batch(2))
+        ));
         assert!(inbox.has_buffered(), "the batch stays buffered for apply");
 
         let mut actor = test_actor();
@@ -905,7 +888,7 @@ mod tests {
 
         drop(tx);
         assert!(
-            inbox.next_batch().await.is_none(),
+            inbox.next_inbound().await.is_none(),
             "all senders dropped ends the drive loop"
         );
     }

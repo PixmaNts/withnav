@@ -17,7 +17,7 @@ use serde_json::Value;
 use super::check::{check, opened, shown};
 use super::data::Data;
 use super::files::{copy, gone};
-use super::{Extensions, Running, blocking, changes, drafts, holding, total};
+use super::{Extensions, Running, blocking, changes, drafts, total};
 
 /// A draft put before the owner.
 #[derive(Debug)]
@@ -63,20 +63,17 @@ impl Extensions {
         }
         let extensions = Arc::clone(self);
         let file = extensions.locks(id).file.read_owned().await;
-        holding(file, async {
-            let live = match extensions.running(id) {
-                Ok(_) => Some(extensions.live(id)?),
-                Err(_) => None,
-            };
-            let (id, files) = (id.to_owned(), files.clone());
-            blocking(move || {
-                let bench = extensions.bench()?;
-                Ok(check(&bench, &id, &files, live.as_deref()))
-            })
-            .await
-            .map_err(|_| "the check stopped".to_owned())?
+        let live = match extensions.running(id) {
+            Ok(_) => Some(extensions.data(id)),
+            Err(_) => None,
+        };
+        let (id, files) = (id.to_owned(), files.clone());
+        blocking(file, move || {
+            let bench = extensions.bench()?;
+            Ok(check(&bench, &id, &files, live.as_deref()))
         })
         .await
+        .map_err(|_| "the check stopped".to_owned())?
     }
 
     /// The draft of `id`, ready to run, or its faults.
@@ -121,7 +118,7 @@ impl Extensions {
             trial.looked || self.running(&draft.id).is_ok() || reads_a_machine(&draft.manifest);
         drafts::keep_trial(&self.dirs, &draft.id, &trial)?;
         if self.running(&draft.id).is_ok() {
-            copy(&self.live(&draft.id)?, &path)?;
+            copy(&self.data(&draft.id), &path)?;
         }
         migrate()?;
         Ok(path)
@@ -214,6 +211,7 @@ impl Extensions {
                     None,
                     path.to_owned(),
                     Some(state),
+                    (),
                 )
                 .await;
             let held = !done.withheld.is_empty();
@@ -476,12 +474,12 @@ impl Extensions {
             return Err("the id of the extension is not one".to_owned());
         }
         let files = drafts::read(&folder.join("files")).map_err(|error| error.to_string())?;
-        let draft = self.locks(&request.id).draft.lock_owned().await;
+        let _draft = self.locks(&request.id).draft.lock_owned().await;
         let dir = drafts::dir(&self.dirs, &request.id);
         crate::dirs::create_private(&dir).map_err(|error| error.to_string())?;
         drafts::write(&dir.join("files"), &files)?;
         let proposed = self.propose_draft(&request.id, &request.sentence, By::Owner);
-        Ok(holding(draft, proposed).await?.card_id)
+        Ok(proposed.await?.card_id)
     }
 }
 

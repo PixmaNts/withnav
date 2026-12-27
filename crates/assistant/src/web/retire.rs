@@ -17,7 +17,7 @@ use axum::response::{IntoResponse, Response};
 
 use super::problem::Refusal;
 use super::request::params;
-use super::request::{ROUTER_LIMIT, object};
+use super::request::{NO_OWN_LIMIT, object};
 use super::{HostState, problem};
 
 /// `GET /api/v1/workflows/{id}/retirement`: `200`, `404` when no such workflow exists, `503
@@ -69,7 +69,7 @@ async fn confirm(
     action: WorkflowRetirementAction,
 ) -> Result<Response, Refusal> {
     let id = params(id)?;
-    let read: WorkflowRetirementRequest = object(body, ROUTER_LIMIT)?;
+    let read: WorkflowRetirementRequest = object(body, NO_OWN_LIMIT)?;
     let outcome = state
         .engine
         .apply_workflow_retirement(&id, action, read)
@@ -96,14 +96,12 @@ async fn confirm(
 pub(super) async fn run_now(
     State(state): State<HostState>,
     id: Result<Path<String>, PathRejection>,
-) -> Response {
-    let Ok(Path(id)) = id else {
-        return problem::not_found();
-    };
+) -> Result<Response, Refusal> {
+    let id = params(id)?;
     let started = |run_id: String, already: bool| {
         Json(serde_json::json!({"run_id": run_id, "already": already})).into_response()
     };
-    match state.engine.start_by_hand(&id).await {
+    Ok(match state.engine.start_by_hand(&id).await {
         Ok(HandStart::Started(run)) => started(run, false),
         Ok(HandStart::Already(run)) => started(run, true),
         Ok(HandStart::Refused(code)) => problem::problem(StatusCode::CONFLICT, code, vec![]),
@@ -112,5 +110,5 @@ pub(super) async fn run_now(
             tracing::error!(%error, "starting a workflow by hand failed");
             problem::unavailable()
         }
-    }
+    })
 }

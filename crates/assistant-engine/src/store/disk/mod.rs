@@ -27,21 +27,15 @@ pub(crate) trait DiskProbe: Send + Sync {
 /// A disk floor cannot authorize work when the measurement is unavailable.
 #[derive(Debug)]
 pub(crate) enum DiskFloor {
-    Sufficient {
-        sample: DiskSample,
-        required_bytes: u128,
-    },
-    Below {
-        sample: DiskSample,
-        required_bytes: u128,
-    },
-    Unavailable(io::Error),
+    Sufficient,
+    Below,
+    Unavailable,
 }
 
 impl DiskFloor {
     /// Only a successful observation at or above the floor permits work.
     pub(crate) fn is_sufficient(&self) -> bool {
-        matches!(self, Self::Sufficient { .. })
+        matches!(self, Self::Sufficient)
     }
 
     /// Sample at the boundary where a decision is needed; do not cache this result.
@@ -50,18 +44,12 @@ impl DiskFloor {
             Ok(sample) => {
                 let required_bytes = MINIMUM_FREE_BYTES.max(u128::from(sample.database_bytes) * 3);
                 if u128::from(sample.available_bytes) < required_bytes {
-                    Self::Below {
-                        sample,
-                        required_bytes,
-                    }
+                    Self::Below
                 } else {
-                    Self::Sufficient {
-                        sample,
-                        required_bytes,
-                    }
+                    Self::Sufficient
                 }
             }
-            Err(error) => Self::Unavailable(error),
+            Err(_) => Self::Unavailable,
         }
     }
 }

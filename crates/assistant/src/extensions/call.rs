@@ -1,7 +1,7 @@
 //! One call of one function: a process that computes ([`assistant_n1_worker::call`]), its data in
 //! one transaction, and Bosco between it and the outside.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -69,6 +69,8 @@ pub(super) trait World {
     fn halted(&self) -> bool {
         false
     }
+    /// What the call wrote is kept, `value` being what it returned.
+    fn kept(&mut self, _value: &Value) {}
     /// The program ran to its end without sending what the owner agreed to: nothing is kept.
     fn missed(&self) -> bool {
         false
@@ -132,7 +134,6 @@ pub(super) enum Then {
     Collect {
         name: String,
         run: i64,
-        version: i64,
         /// The sources Bosco saw fail, whatever the program made of it.
         trouble: Option<String>,
     },
@@ -141,8 +142,8 @@ pub(super) enum Then {
         name: String,
         upto: i64,
         consume: bool,
-        /// Set when the rendez-vous may write to him.
-        message: Option<ForHim>,
+        /// The rendez-vous may write to him: a message out of bounds keeps nothing.
+        message: bool,
     },
     /// The call of a workflow's step: an answer the step could not keep is refused before the
     /// write is, or the run would fail with its rows already there.
@@ -152,21 +153,6 @@ pub(super) enum Then {
         /// The calls the engine has not settled: their receipts stay, however old.
         unsettled: Vec<String>,
     },
-    /// The transaction a killed process never committed.
-    #[cfg(test)]
-    Die,
-}
-
-/// How the message `after` returns is kept.
-#[derive(Clone, Debug)]
-pub(super) struct ForHim {
-    /// `false` on a trial and on a paused rendez-vous: the message is checked, never kept.
-    pub keep: bool,
-    /// Telegram reached him when it was published: one set up later does not send it.
-    pub send: bool,
-    /// The version whose rendez-vous wrote it, and when, in milliseconds.
-    pub version: i64,
-    pub at: i64,
 }
 
 impl Writes {
@@ -190,8 +176,6 @@ pub(super) struct Call<'a> {
     pub now: &'a str,
     /// `None` for a call that only reads.
     pub writes: Option<&'a Writes>,
-    /// Where the extensions' folders are, whose moment a commit takes part in.
-    pub root: PathBuf,
     /// When it is over, whatever it still does: [`PATIENCE`] from the moment it was asked for, the
     /// wait for its tools included. Two waits of three minutes one after the other outlived the turn
     /// a rendez-vous holds (found by reading on 2026-12-23).
@@ -605,9 +589,10 @@ pub(super) fn run(call: &Call, path: &Path, world: &mut dyn World) -> Done {
         result => result,
     };
     let result = match (result, writes.as_ref()) {
-        (Ok(value), Some(writes)) => data
-            .commit(writes, &value, call.now, &call.root)
-            .map(|()| value),
+        (Ok(value), Some(writes)) => data.commit(writes, &value, call.now).map(|()| {
+            world.kept(&value);
+            value
+        }),
         (result, _) => result,
     };
     // After a commit there is nothing left to undo.

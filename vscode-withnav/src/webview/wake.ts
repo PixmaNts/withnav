@@ -1,37 +1,22 @@
 // Parses a Nav wake into the parts the chat shows as a note.
 //
-// Structured shape (legacy server text, still accepted):
+// Structured shape:
 //   Navigator noticed: <reason> in <path>:<line>
 //   ```diff ... ```
 //   Intent on record:
 //   <intent>
-//
-// Legacy shape, still in stored histories:
-//   Navigator wake: <sentence>
-//   File: <uri>
-//   What changed:
-//   <unfenced diff>
-//   Intent on record:
-//   <intent>
-//   Recent conversation:
-//   <digest, dropped: the Captain already sees it>
 
 export type WakeNote = {
-  shape: "current" | "legacy" | "other";
   /** Short reason for the summary row, without the score. */
   reason: string;
   score?: string;
   path?: string;
   line?: number;
-  /** Legacy only: the original opening sentence, shown in the details. */
-  lead?: string;
   diff?: string;
   intent?: string;
   /** Anything not recognised, rendered as Markdown in the details. */
   rest: string;
 };
-
-const LEGACY_REASON = "an edit at odds with the intent or the conversation";
 
 // Sections only move forward: a later header cannot reopen an earlier one,
 // so a wake quoted inside the conversation digest stays dropped.
@@ -40,11 +25,10 @@ type Section = typeof SECTIONS[number];
 
 export function parseWake(source: string): WakeNote {
   const lines = source.replace(/\r\n?/g, "\n").split("\n");
-  const note: WakeNote = { shape: "other", reason: "", rest: "" };
+  const note: WakeNote = { reason: "", rest: "" };
   let i = 0;
   const header = /^\s*Navigator noticed:\s*(.*?)(?:\s+in\s+(\S+?)(?::(\d+))?)?\s*$/.exec(lines[0] ?? "");
   if (header) {
-    note.shape = "current";
     note.reason = header[1];
     // "drift in naming" has no file: keep it in the reason.
     if (header[2] && (header[3] || /[./\\]/.test(header[2]))) {
@@ -52,15 +36,8 @@ export function parseWake(source: string): WakeNote {
       if (header[3]) note.line = Number(header[3]);
     } else if (header[2]) note.reason = `${header[1]} in ${header[2]}`;
     i = 1;
-  } else if (/^\s*Navigator wake:/.test(lines[0] ?? "")) {
-    note.shape = "legacy";
-    note.reason = LEGACY_REASON;
-    const lead: string[] = [];
-    while (i < lines.length && lines[i].trim()) lead.push(lines[i++]);
-    const sentence = lead.join(" ").replace(/^\s*Navigator wake:\s*/, "").trim();
-    note.lead = sentence.charAt(0).toUpperCase() + sentence.slice(1);
   } else {
-    // Unknown shape: the first line is the summary, the rest the details.
+    // Unstructured note: the first line is the summary, the rest the details.
     while (i < lines.length && !lines[i].trim()) i++;
     note.reason = (lines[i++] ?? "").trim();
   }
@@ -82,10 +59,6 @@ export function parseWake(source: string): WakeNote {
       for (i++; i < lines.length && !close.test(lines[i]); i++) code.push(lines[i]);
       note.diff = code.join("\n");
       continue;
-    }
-    if (note.shape === "legacy" && section === "rest" && note.path === undefined) {
-      const file = /^File:\s*(\S.*)$/.exec(line);
-      if (file) { note.path = toPath(file[1].trim()); continue; }
     }
     if (/^What changed:\s*$/.test(line) && enter("diff")) continue;
     if (/^Intent on record:\s*$/.test(line) && enter("intent")) continue;

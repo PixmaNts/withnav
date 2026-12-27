@@ -79,7 +79,7 @@ window or another profile, or it replaces the owner's session.
   three name the expected version. For a local build, `--version` reads `<version> (dev)` and `release`
   reads `dev`: record the commit the owner gives.
 - **A2 Health.** `A health`. PASS on exit 0, `status` `ok`, `quick_check` `ok` (or `skipped`),
-  `migration_marker` false, `engine_schema` equal to `latest_schema`, and `telegram.running` true when
+  `engine_schema` equal to `latest_schema`, and `telegram.running` true when
   Telegram is configured. When a vault is used, read `vault.state` from `GET /api/v1/health/detail`:
   it must be `unlocked`. Your shell may lack the key that the service was given, so the command can
   say locked while the service is not. Record
@@ -112,7 +112,7 @@ window or another profile, or it replaces the owner's session.
 - **A9 Way back.** Record the version of A1, `engine_schema`, `readlink <home>/bin/current` and
   `ls <home>/bin` when the home has them, and the backup's date and folder (Administration ›
   Réglages shows it). PASS when an earlier release folder or archive and a backup are both named.
-  An older release cannot open a newer schema: going back after a migration means restoring the
+  A release of another schema refuses the database: going back then means restoring the
   backup (`bosco restore <backup-dir> --home <new-empty-home>`).
 
 ## Full pass (before a release)

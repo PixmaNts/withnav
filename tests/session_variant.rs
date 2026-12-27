@@ -45,11 +45,12 @@ async fn child_inherits_parent_variant_and_saved_resolution() {
     let (tmp, ws) = temp_workspace();
     let state = config(tmp.path(), "http://127.0.0.1:1/v1", Some("high")).state();
     let parent = state
-        .create_session_with_variant(
+        .create_session_with(
             &ws,
             Some("mock/mock-model"),
             false,
             VariantChoice::Exact("low".into()),
+            None,
         )
         .await
         .unwrap();
@@ -81,13 +82,25 @@ async fn creation_picks_default_named_none_or_fails() {
     assert_eq!(state.summary(id).await.variant.as_deref(), Some("high"));
 
     let id = state
-        .create_session_with_variant(&ws, None, false, VariantChoice::from_word(Some("low")))
+        .create_session_with(
+            &ws,
+            None,
+            false,
+            VariantChoice::from_word(Some("low")),
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(saved(&state, id).await.as_deref(), Some("low"));
 
     let id = state
-        .create_session_with_variant(&ws, None, false, VariantChoice::from_word(Some("off")))
+        .create_session_with(
+            &ws,
+            None,
+            false,
+            VariantChoice::from_word(Some("off")),
+            None,
+        )
         .await
         .unwrap();
     assert_eq!(saved(&state, id).await, None);
@@ -95,12 +108,24 @@ async fn creation_picks_default_named_none_or_fails() {
 
     let before = state.session_count();
     let err = state
-        .create_session_with_variant(&ws, None, false, VariantChoice::from_word(Some("none")))
+        .create_session_with(
+            &ws,
+            None,
+            false,
+            VariantChoice::from_word(Some("none")),
+            None,
+        )
         .await
         .unwrap_err();
     assert!(matches!(err, ServerError::UnknownVariant { .. }), "{err:?}");
     let err = state
-        .create_session_with_variant(&ws, None, false, VariantChoice::from_word(Some("max")))
+        .create_session_with(
+            &ws,
+            None,
+            false,
+            VariantChoice::from_word(Some("max")),
+            None,
+        )
         .await
         .unwrap_err();
     assert!(matches!(err, ServerError::UnknownVariant { .. }), "{err:?}");
@@ -135,7 +160,13 @@ async fn resume_keeps_the_variant_and_a_missing_one_is_an_error() {
     let cfg = config(tmp.path(), "http://127.0.0.1:1/v1", None);
     let state = cfg.state();
     let id = state
-        .create_session_with_variant(&ws, None, false, VariantChoice::from_word(Some("low")))
+        .create_session_with(
+            &ws,
+            None,
+            false,
+            VariantChoice::from_word(Some("low")),
+            None,
+        )
         .await
         .unwrap();
     state.close(id).await;
@@ -518,7 +549,13 @@ async fn stopped_generated(
         .omniroute()
         .state();
     let id = state
-        .create_session_with_variant(ws, None, false, VariantChoice::from_word(Some("high")))
+        .create_session_with(
+            ws,
+            None,
+            false,
+            VariantChoice::from_word(Some("high")),
+            None,
+        )
         .await
         .expect("create");
     state.close(id).await;
@@ -569,7 +606,13 @@ async fn resume_with_a_stale_list_and_the_provider_down_keeps_the_variant() {
         .omniroute()
         .state();
     let other = seeded
-        .create_session_with_variant(&ws, None, false, VariantChoice::from_word(Some("low")))
+        .create_session_with(
+            &ws,
+            None,
+            false,
+            VariantChoice::from_word(Some("low")),
+            None,
+        )
         .await
         .unwrap();
     seeded.close(other).await;
@@ -617,7 +660,13 @@ async fn choosing_a_variant_while_the_offer_is_unknown_is_retryable() {
         .omniroute()
         .state();
     let err = state
-        .create_session_with_variant(&ws, None, false, VariantChoice::from_word(Some("high")))
+        .create_session_with(
+            &ws,
+            None,
+            false,
+            VariantChoice::from_word(Some("high")),
+            None,
+        )
         .await
         .unwrap_err();
     assert!(
@@ -698,7 +747,13 @@ async fn new_starts_from_assignment_without_inheriting_variant_override() {
     let cfg = TestServerConfig::unreachable(tmp.path()).variants(with_none_tier(), None);
     let state = cfg.state();
     let id = state
-        .create_session_with_variant(&ws, None, false, VariantChoice::from_word(Some("none")))
+        .create_session_with(
+            &ws,
+            None,
+            false,
+            VariantChoice::from_word(Some("none")),
+            None,
+        )
         .await
         .unwrap();
 
@@ -736,7 +791,13 @@ async fn variant_errors_name_the_models_file_that_was_loaded() {
     session.models_path = None;
     let service = withnav::session::Service::new(session, clients()).expect("service");
     let id = service
-        .create_session_with_variant(&ws, None, false, VariantChoice::from_word(Some("low")))
+        .create_session_with(
+            &ws,
+            None,
+            false,
+            VariantChoice::from_word(Some("low")),
+            None,
+        )
         .await
         .unwrap();
     service.close(id).await;
@@ -793,7 +854,13 @@ async fn an_unknown_offer_resumes_with_the_saved_override() {
         .variants(explicit, None)
         .state();
     let id = state
-        .create_session_with_variant(&ws, None, false, VariantChoice::from_word(Some("deep")))
+        .create_session_with(
+            &ws,
+            None,
+            false,
+            VariantChoice::from_word(Some("deep")),
+            None,
+        )
         .await
         .unwrap();
     state.close(id).await;

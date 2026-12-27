@@ -113,7 +113,7 @@ pub enum EngineError {
     /// Another process (a running `bosco serve`) holds this engine.db.
     #[error("{0} is in use by another process; stop `bosco serve` on this home first")]
     InUse(String),
-    /// The database could not be opened, upgraded or read. The text names the cause, never data.
+    /// The database could not be opened or read. The text names the cause, never data.
     #[error("engine store: {0}")]
     Store(String),
     /// A query parameter is not acceptable; one diagnostic per parameter.

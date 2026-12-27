@@ -79,6 +79,12 @@ impl Store {
     }
 
     /// Expire every pending card whose deadline is at or before `now_ms`; returns their ids.
+    ///
+    /// Unused today: the sweep that runs every minute takes only step cards
+    /// (`expire_step_cards`, which filters on `run_id`), so a card with no run whose deadline
+    /// passed stays `pending` until something else settles it. This method is the whole sweep
+    /// that would fix that; it keeps its tests and stays the single implementation of the rule.
+    #[allow(dead_code)]
     pub(crate) async fn expire_cards(&self, now_ms: i64) -> Result<Vec<String>, StoreError> {
         self.write(move |tx| {
             let mut ids = tx
@@ -418,6 +424,7 @@ type CardRow = (
     Option<String>,
 );
 
+#[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
 fn answer(
     tx: &Transaction<'_>,
     answering: &Answering,

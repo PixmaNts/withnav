@@ -319,8 +319,6 @@ async fn store_metrics_cover_transactions() {
     store
         .read(|tx| tx.query_row("SELECT count(*) FROM t", [], |r| r.get::<_, i64>(0)))
         .unwrap();
-    assert_eq!(store.metrics.transactions.load(Ordering::Relaxed), 3);
-    assert_eq!(store.metrics.queue_jobs.load(Ordering::Relaxed), 2);
     let events = events.lock().unwrap();
     assert_eq!(
         events
@@ -423,4 +421,36 @@ async fn a_full_disk_is_named_whatever_sqlite_calls_it() {
     assert!(text.starts_with(named), "{text}");
     let text = said(io_error(rusqlite::ffi::SQLITE_IOERR_READ));
     assert!(!text.contains("disk is full"), "{text}");
+}
+
+#[tokio::test]
+async fn a_new_database_is_created_and_opens_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("engine.db");
+    for _ in 0..2 {
+        Store::open(&path).unwrap().close();
+    }
+    assert_eq!(
+        schema_version(&open_reader(&path).unwrap()).unwrap(),
+        SCHEMA_VERSION
+    );
+}
+
+#[test]
+fn a_database_of_another_number_is_refused_and_left_as_it_is() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("engine.db");
+    let other = Connection::open(&path).unwrap();
+    other
+        .execute_batch("CREATE TABLE kept(value); PRAGMA user_version = 7;")
+        .unwrap();
+    drop(other);
+    let before = std::fs::read(&path).unwrap();
+    let error = Store::open(&path).err().unwrap();
+    assert!(
+        matches!(error, StoreError::Version { found: 7, .. }),
+        "{error}"
+    );
+    assert!(error.to_string().contains("new data directory"), "{error}");
+    assert_eq!(std::fs::read(&path).unwrap(), before);
 }

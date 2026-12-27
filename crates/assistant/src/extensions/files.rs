@@ -1,5 +1,4 @@
-//! The files of the extensions' data: copied, swapped, fingerprinted, and all of them held still at
-//! one moment for a backup.
+//! The files of the extensions' data: copied, swapped and fingerprinted.
 
 use std::fs::{self, File};
 use std::io;
@@ -8,59 +7,6 @@ use std::time::{Duration, Instant};
 
 use rusqlite::backup::{Backup, StepResult};
 use rusqlite::{Connection, OpenFlags};
-
-/// Every extension's data and the engine's record of versions, at one moment: a commit holds it
-/// shared for the time of the commit, a backup alone for the time of its copies. It is a lock on
-/// a file, so the `bosco backup` of another process waits for it too.
-pub(super) struct Moment(#[expect(dead_code, reason = "held for its lock")] File);
-
-const MOMENT: &str = "moment.lock";
-
-impl Moment {
-    fn file(root: &Path) -> io::Result<File> {
-        // The first draft of a home is tried before any extension was approved.
-        crate::dirs::create_private(root).map_err(io::Error::other)?;
-        File::options()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(root.join(MOMENT))
-    }
-
-    pub(super) fn shared(root: &Path) -> io::Result<Self> {
-        let file = Self::file(root)?;
-        file.lock_shared()?;
-        Ok(Self(file))
-    }
-
-    /// Alone, waiting at most `patience`; `None` when an extension was still writing then.
-    pub(super) fn alone(root: &Path, patience: Duration) -> io::Result<Option<Self>> {
-        Self::waited(root, File::try_lock, Instant::now() + patience)
-    }
-
-    /// Shared, waiting until `until` at most; `None` when a backup was still copying then.
-    pub(super) fn shared_until(root: &Path, until: Instant) -> io::Result<Option<Self>> {
-        Self::waited(root, File::try_lock_shared, until)
-    }
-
-    fn waited(
-        root: &Path,
-        lock: fn(&File) -> Result<(), fs::TryLockError>,
-        until: Instant,
-    ) -> io::Result<Option<Self>> {
-        let file = Self::file(root)?;
-        loop {
-            match lock(&file) {
-                Ok(()) => return Ok(Some(Self(file))),
-                Err(fs::TryLockError::WouldBlock) if Instant::now() < until => {
-                    std::thread::sleep(Duration::from_millis(20));
-                }
-                Err(fs::TryLockError::WouldBlock) => return Ok(None),
-                Err(fs::TryLockError::Error(error)) => return Err(error),
-            }
-        }
-    }
-}
 
 /// `path` with SQLite's two companions, which belong to it.
 fn with_companions(path: &Path) -> [PathBuf; 3] {
@@ -138,17 +84,13 @@ fn back_up(from: &Path, to: &Path, flags: OpenFlags) -> Result<(), String> {
 }
 
 /// Puts the file at `next` in the place of `at`, whose old content goes to `kept` when it is
-/// given. The caller holds every call of the extension: no connection is open on either.
+/// given. The caller holds every call of the extension; a page may still be reading `at`.
 pub(super) fn replace(next: &Path, at: &Path, kept: Option<&Path>) -> io::Result<()> {
     // Its companions are folded into it first: a journal left behind would be read as the new
     // file's own.
     for file in [next, at] {
         if file.exists() {
-            let folded = Connection::open(file).and_then(|c| {
-                c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
-                c.pragma_update(None, "journal_mode", "delete")
-            });
-            folded.map_err(io::Error::other)?;
+            fold(file)?;
         }
     }
     if at.exists() {
@@ -158,6 +100,22 @@ pub(super) fn replace(next: &Path, at: &Path, kept: Option<&Path>) -> io::Result
         }
     }
     fs::rename(next, at)
+}
+
+/// Folds SQLite's companions into the file at `path`. SQLite refuses at once while another
+/// connection is open on it: a page reading at that instant is waited out.
+fn fold(path: &Path) -> io::Result<()> {
+    let until = Instant::now() + Duration::from_secs(5);
+    loop {
+        let folded = Connection::open(path).and_then(|c| {
+            c.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))?;
+            c.pragma_update(None, "journal_mode", "delete")
+        });
+        match folded {
+            Err(_) if Instant::now() < until => std::thread::sleep(Duration::from_millis(20)),
+            folded => return folded.map_err(io::Error::other),
+        }
+    }
 }
 
 /// The digest of the file at `path`, whose companions were folded into it.

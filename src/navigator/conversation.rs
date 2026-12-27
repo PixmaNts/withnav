@@ -53,12 +53,6 @@ const MAX_EXCHANGES: usize = 12;
 /// recognize what was agreed, not enough to mirror the whole chat.
 const MAX_EXCHANGE_CHARS: usize = 600;
 
-/// Posts one navigator-sourced message into a live session. Built by the
-/// session server around a session handle; the feed stays independent of
-/// the server types.
-pub type SessionPost =
-    Arc<dyn Fn(String) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send>> + Send + Sync>;
-
 /// Asks the Captain's editor to reveal a file: installed by the language
 /// server, called by the cognition's `reveal` tool.
 pub type EditorReveal = Arc<
@@ -318,20 +312,6 @@ impl WorkspaceFeedRegistry {
     }
 }
 
-/// What came of posting a wake.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum WakeOutcome {
-    /// Posted as a navigator-sourced message to this session.
-    Posted(Ulid),
-    /// The cognition is waiting on the Captain: queued (latest wins), to be
-    /// delivered right after the next captain message.
-    Queued(Ulid),
-    /// No active conversation in this process.
-    NoSession,
-    /// The session exists but refused the post (stopping, full inbox).
-    Failed(Ulid, String),
-}
-
 /// What the feed tells its subscribers.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ConversationEvent {
@@ -376,13 +356,11 @@ struct Exchange {
     text: String,
 }
 
-/// One watched navigator session: its poster, its ask state, its queued
-/// wake, its bounded digest, and its lifecycle incarnation.
+/// One watched navigator session: its flow poster, its ask state, its
+/// bounded digest, and its lifecycle incarnation.
 struct SessionConversation {
     flow_post: Option<FlowPost>,
-    post: SessionPost,
     waiting_on_captain: bool,
-    queued_wake: Option<String>,
     exchanges: VecDeque<Exchange>,
     captain_pending: bool,
     incarnation: Ulid,
@@ -414,7 +392,6 @@ struct FeedState {
     editors: HashMap<EditorId, RegisteredEditor>,
     /// Maps session id to (bound editor id, bound incarnation).
     session_editors: HashMap<Ulid, (EditorId, Ulid)>,
-    legacy_editor: Option<EditorReveal>,
 }
 
 /// The shared hub. Cheap to clone (one `Arc`); every method is safe under
@@ -479,21 +456,6 @@ impl ConversationFeed {
         feed_key == WorkspaceKey::from_path(target_workspace)
     }
 
-    /// Installs the editor that `reveal` drives (the language server's client).
-    pub fn set_editor(&self, editor: EditorReveal) {
-        let mut state = self.lock();
-        state.legacy_editor = Some(editor);
-    }
-
-    /// The connected editor, if any.
-    pub fn editor(&self) -> Option<EditorReveal> {
-        let state = self.lock();
-        if let Ok(selected) = self.select_editor_with_lock(&state, None) {
-            return Some(selected.reveal);
-        }
-        state.legacy_editor.clone()
-    }
-
     /// Resolves an editor according to the unified selection algorithm:
     /// 1. Valid explicit binding for the session and matching incarnation.
     /// 2. Sole eligible registered editor.
@@ -534,13 +496,6 @@ impl ConversationFeed {
             });
         }
         if state.editors.is_empty() {
-            if let Some(legacy) = &state.legacy_editor {
-                return Ok(SelectedEditor {
-                    id: EditorId::from_ulid(Ulid::nil()),
-                    reveal: legacy.clone(),
-                    cancel: CancellationToken::new(),
-                });
-            }
             return Err(EditorSelectionError::Unavailable);
         }
         Err(EditorSelectionError::Ambiguous)
@@ -631,12 +586,6 @@ impl ConversationFeed {
         Ok(())
     }
 
-    /// Clears an explicit session-to-editor binding unconditionally.
-    pub fn unbind_editor(&self, session_id: Ulid) {
-        let mut state = self.lock();
-        state.session_editors.remove(&session_id);
-    }
-
     /// Clears an explicit session-to-editor binding only if it matches the expected incarnation.
     /// Prevents a delayed unbind from an older watcher from removing a newer incarnation's binding.
     pub fn unbind_editor_incarnation(&self, session_id: Ulid, incarnation: Ulid) -> bool {
@@ -681,7 +630,6 @@ impl ConversationFeed {
         &self,
         session_id: Ulid,
         incarnation: Ulid,
-        post: SessionPost,
         available: bool,
     ) {
         let mut state = self.lock();
@@ -690,9 +638,7 @@ impl ConversationFeed {
             session_id,
             SessionConversation {
                 flow_post: None,
-                post,
                 waiting_on_captain: false,
-                queued_wake: None,
                 exchanges: VecDeque::new(),
                 captain_pending: false,
                 incarnation,
@@ -708,9 +654,9 @@ impl ConversationFeed {
     }
 
     /// Registers a navigator session as immediately available (convenience helper).
-    pub fn register_session(&self, session_id: Ulid, post: SessionPost) -> Ulid {
+    pub fn register_session(&self, session_id: Ulid) -> Ulid {
         let incarnation = Ulid::generate();
-        self.register_session_incarnation(session_id, incarnation, post, true);
+        self.register_session_incarnation(session_id, incarnation, true);
         incarnation
     }
 
@@ -749,13 +695,6 @@ impl ConversationFeed {
         }
     }
 
-    pub fn register_flow_poster(&self, session_id: Ulid, post: FlowPost) {
-        let mut state = self.lock();
-        if let Some(entry) = state.sessions.get_mut(&session_id) {
-            entry.flow_post = Some(post);
-        }
-    }
-
     /// Drops a session if the current entry matches the expected incarnation.
     pub fn forget_session_incarnation(&self, session_id: Ulid, incarnation: Ulid) -> bool {
         let mut state = self.lock();
@@ -776,18 +715,8 @@ impl ConversationFeed {
         false
     }
 
-    /// Drops a session unconditionally; its queued wake, if any, goes with it.
-    pub fn forget_session(&self, session_id: Ulid) {
-        let mut state = self.lock();
-        state.sessions.remove(&session_id);
-        state.session_editors.remove(&session_id);
-        if state.active == Some(session_id) {
-            state.active = None;
-        }
-    }
-
     /// Invalidates a session incarnation (e.g. after a lagged subscription, resync, or disconnect).
-    /// Drops queued wakes and marks the entry unavailable without removing transcript history.
+    /// Marks the entry unavailable without removing transcript history.
     pub fn invalidate_session_incarnation(&self, session_id: Ulid, incarnation: Ulid) -> bool {
         let mut state = self.lock();
         if let Some(entry) = state.sessions.get_mut(&session_id)
@@ -795,7 +724,6 @@ impl ConversationFeed {
         {
             entry.available = false;
             entry.invalidated = true;
-            entry.queued_wake = None;
             if state.active == Some(session_id) {
                 state.active = None;
             }
@@ -1031,7 +959,9 @@ impl ConversationFeed {
         post(text, flow, run_id, wake)
     }
 
-    #[allow(dead_code)]
+    /// Posts a flow note to the active conversation. Test-only: the product names its target
+    /// through `post_targeted_flow_note`.
+    #[cfg(test)]
     pub(crate) fn post_flow_note(
         &self,
         text: String,
@@ -1059,11 +989,6 @@ impl ConversationFeed {
     /// Feeds one durable session event with an expected session incarnation.
     pub async fn observe_incarnation(&self, incarnation: Ulid, envelope: &EventEnvelope) {
         self.apply(envelope, true, Some(incarnation)).await;
-    }
-
-    /// Feeds one event read back from storage.
-    pub async fn observe_replayed(&self, envelope: &EventEnvelope) {
-        self.apply(envelope, false, None).await;
     }
 
     /// Feeds one event read back from storage with an expected session incarnation.
@@ -1221,58 +1146,39 @@ impl ConversationFeed {
             return;
         }
         let captain = crate::bus::command::is_captain_source(source);
-        let flush = {
-            let mut state = self.lock();
-            let Some(entry) = state.sessions.get_mut(&envelope.session_id) else {
-                return;
-            };
-            if let Some(inc) = expected_incarnation
-                && entry.incarnation != inc
-            {
-                return;
-            }
-            if entry.invalidated {
-                return;
-            }
-            if announce && !entry.available {
-                return;
-            }
-            if captain {
-                entry.waiting_on_captain = false;
-                entry.captain_pending = true;
-                entry.has_captain_turns = true;
-            }
-            entry.push_exchange(
-                if captain {
-                    Author::Captain
-                } else if matches!(source, "subagent" | "user:subagent") {
-                    Author::Subagent
-                } else {
-                    Author::Navigator
-                },
-                content,
-            );
-            // Replay events must not flush queued wakes:
-            let queued = if captain && announce {
-                entry.queued_wake.take()
-            } else {
-                None
-            };
-            let post = queued.map(|text| (entry.post.clone(), text));
-            // Rebuilding replay must NOT choose active:
-            if captain && announce {
-                state.active = Some(envelope.session_id);
-            }
-            post
+        let mut state = self.lock();
+        let Some(entry) = state.sessions.get_mut(&envelope.session_id) else {
+            return;
         };
-        if let Some((post, text)) = flush
-            && let Err(error) = post(text).await
+        if let Some(inc) = expected_incarnation
+            && entry.incarnation != inc
         {
-            tracing::warn!(
-                session = %envelope.session_id,
-                error = %error,
-                "queued wake delivery failed"
-            );
+            return;
+        }
+        if entry.invalidated {
+            return;
+        }
+        if announce && !entry.available {
+            return;
+        }
+        if captain {
+            entry.waiting_on_captain = false;
+            entry.captain_pending = true;
+            entry.has_captain_turns = true;
+        }
+        entry.push_exchange(
+            if captain {
+                Author::Captain
+            } else if matches!(source, "subagent" | "user:subagent") {
+                Author::Subagent
+            } else {
+                Author::Navigator
+            },
+            content,
+        );
+        // Rebuilding replay must NOT choose active:
+        if captain && announce {
+            state.active = Some(envelope.session_id);
         }
     }
 
@@ -1315,67 +1221,6 @@ impl ConversationFeed {
                 out
             }
             _ => String::new(),
-        }
-    }
-
-    /// Posts a wake to a pinned conversation target, validating workspace equality.
-    pub async fn post_targeted_wake(&self, target: &ConversationTarget, text: &str) -> WakeOutcome {
-        if !self.matches_workspace(&target.workspace) {
-            return WakeOutcome::Failed(
-                target.session_id,
-                "workspace mismatch: target workspace does not match feed workspace".to_string(),
-            );
-        }
-        let (session_id, post) = {
-            let mut state = self.lock();
-            let Some(entry) = state.sessions.get_mut(&target.session_id) else {
-                return WakeOutcome::NoSession;
-            };
-            if entry.incarnation != target.incarnation || !entry.available || entry.invalidated {
-                return WakeOutcome::Failed(
-                    target.session_id,
-                    "session incarnation is unavailable or superseded".to_string(),
-                );
-            }
-            if entry.waiting_on_captain {
-                entry.queued_wake = Some(text.to_string());
-                return WakeOutcome::Queued(target.session_id);
-            }
-            (target.session_id, entry.post.clone())
-        };
-        match post(text.to_string()).await {
-            Ok(()) => WakeOutcome::Posted(session_id),
-            Err(error) => WakeOutcome::Failed(session_id, error),
-        }
-    }
-
-    /// Posts a wake to the active conversation as a navigator-sourced
-    /// message. The ask guard: while the cognition waits on the Captain, the
-    /// wake is queued instead (coalesced, latest wins) and delivered by the
-    /// next captain message.
-    pub async fn post_wake(&self, text: &str) -> WakeOutcome {
-        let (session_id, post) = {
-            let mut state = self.lock();
-            let Some(session_id) = state.active else {
-                return WakeOutcome::NoSession;
-            };
-            let Some(entry) = state.sessions.get_mut(&session_id) else {
-                state.active = None;
-                return WakeOutcome::NoSession;
-            };
-            if !entry.available || entry.invalidated {
-                state.active = None;
-                return WakeOutcome::NoSession;
-            }
-            if entry.waiting_on_captain {
-                entry.queued_wake = Some(text.to_string());
-                return WakeOutcome::Queued(session_id);
-            }
-            (session_id, entry.post.clone())
-        };
-        match post(text.to_string()).await {
-            Ok(()) => WakeOutcome::Posted(session_id),
-            Err(error) => WakeOutcome::Failed(session_id, error),
         }
     }
 
@@ -1468,18 +1313,11 @@ mod tests {
         )
     }
 
-    fn recording_poster(sink: Arc<Mutex<Vec<String>>>) -> SessionPost {
-        Arc::new(move |text| {
-            sink.lock().unwrap().push(text);
-            Box::pin(async { Ok::<(), String>(()) })
-        })
-    }
-
     #[tokio::test]
     async fn legacy_human_event_is_read_as_captain() {
         let feed = ConversationFeed::new();
         let id = Ulid::generate();
-        feed.register_session(id, recording_poster(Arc::new(Mutex::new(Vec::new()))));
+        feed.register_session(id);
         feed.observe(&message_envelope(id, "driver", "legacy request"))
             .await;
         assert!(feed.digest().contains("captain: legacy request"));
@@ -1520,8 +1358,7 @@ mod tests {
     async fn digest_records_authors_newest_last_and_strips_the_block() {
         let feed = ConversationFeed::new();
         let id = Ulid::generate();
-        let posted = Arc::new(Mutex::new(Vec::new()));
-        feed.register_session(id, recording_poster(posted.clone()));
+        feed.register_session(id);
 
         feed.observe(&message_envelope(
             id,
@@ -1547,8 +1384,7 @@ mod tests {
     async fn digest_is_bounded_to_the_last_twelve_exchanges() {
         let feed = ConversationFeed::new();
         let id = Ulid::generate();
-        let posted = Arc::new(Mutex::new(Vec::new()));
-        feed.register_session(id, recording_poster(posted));
+        feed.register_session(id);
         for i in 0..20 {
             feed.observe(&message_envelope(id, "user:http", &format!("m{i}")))
                 .await;
@@ -1564,8 +1400,7 @@ mod tests {
     async fn long_texts_are_cut_near_six_hundred_characters() {
         let feed = ConversationFeed::new();
         let id = Ulid::generate();
-        let posted = Arc::new(Mutex::new(Vec::new()));
-        feed.register_session(id, recording_poster(posted));
+        feed.register_session(id);
         let long = "x".repeat(5_000);
         feed.observe(&message_envelope(id, "user:http", &long))
             .await;
@@ -1579,9 +1414,8 @@ mod tests {
         let feed = ConversationFeed::new();
         let a = Ulid::generate();
         let b = Ulid::generate();
-        let posted = Arc::new(Mutex::new(Vec::new()));
-        feed.register_session(a, recording_poster(posted.clone()));
-        feed.register_session(b, recording_poster(posted));
+        feed.register_session(a);
+        feed.register_session(b);
 
         feed.observe(&message_envelope(a, "user:http", "first conversation"))
             .await;
@@ -1601,46 +1435,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn queued_wakes_coalesce_and_deliver_after_the_captain_answers() {
-        let feed = ConversationFeed::new();
-        let id = Ulid::generate();
-        let posted = Arc::new(Mutex::new(Vec::new()));
-        feed.register_session(id, recording_poster(posted.clone()));
-
-        feed.observe(&message_envelope(id, "user:http", "add a command"))
-            .await;
-        assert!(!feed.is_waiting_on_captain());
-
-        feed.observe(&yield_envelope(id)).await;
-        assert!(feed.is_waiting_on_captain(), "agent.yield starts the wait");
-
-        assert_eq!(
-            feed.post_wake("first wake").await,
-            WakeOutcome::Queued(id),
-            "a wake while waiting is queued, not posted"
-        );
-        assert_eq!(feed.post_wake("latest wake").await, WakeOutcome::Queued(id));
-        assert!(posted.lock().unwrap().is_empty(), "nothing posted yet");
-
-        feed.observe(&message_envelope(id, "user:http", "the auth remove one"))
-            .await;
-        assert!(!feed.is_waiting_on_captain());
-        assert_eq!(
-            posted.lock().unwrap().clone(),
-            vec!["latest wake".to_string()],
-            "coalesced: latest wins, delivered once"
-        );
-        feed.observe(&message_envelope(id, NAVIGATOR_ACTOR_ID, "latest wake"))
-            .await;
-        let digest = feed.digest();
-        assert!(digest.contains("navigator: latest wake"));
-    }
-
-    #[tokio::test]
     async fn watchdog_resolution_clears_waiting_on_captain() {
         let feed = ConversationFeed::new();
         let id = Ulid::generate();
-        feed.register_session(id, recording_poster(Arc::new(Mutex::new(Vec::new()))));
+        feed.register_session(id);
         feed.observe(&message_envelope(id, "user:http", "work"))
             .await;
         feed.observe(&yield_envelope(id)).await;
@@ -1656,7 +1454,7 @@ mod tests {
     async fn paused_turn_supersession_keeps_replacement_captain_causality() {
         let feed = ConversationFeed::new();
         let id = Ulid::generate();
-        feed.register_session(id, recording_poster(Arc::new(Mutex::new(Vec::new()))));
+        feed.register_session(id);
         let mut events = feed.subscribe();
         feed.observe(&message_envelope(id, "user:http", "original"))
             .await;
@@ -1692,34 +1490,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_wake_without_wait_or_session_posts_or_reports_none() {
-        let feed = ConversationFeed::new();
-        assert_eq!(
-            feed.post_wake("anyone?").await,
-            WakeOutcome::NoSession,
-            "no conversation at all"
-        );
-
-        let id = Ulid::generate();
-        let posted = Arc::new(Mutex::new(Vec::new()));
-        feed.register_session(id, recording_poster(posted.clone()));
-        feed.observe(&message_envelope(id, "user:http", "hello"))
-            .await;
-        assert_eq!(feed.post_wake("not waiting").await, WakeOutcome::Posted(id));
-        assert_eq!(posted.lock().unwrap().len(), 1);
-
-        feed.forget_session(id);
-        assert_eq!(feed.active_session(), None);
-        assert_eq!(feed.digest(), "");
-        assert_eq!(feed.post_wake("gone").await, WakeOutcome::NoSession);
-    }
-
-    #[tokio::test]
     async fn turn_ended_tells_whether_the_captain_caused_it() {
         let feed = ConversationFeed::new();
         let id = Ulid::generate();
-        let posted = Arc::new(Mutex::new(Vec::new()));
-        let inc = feed.register_session(id, recording_poster(posted));
+        let inc = feed.register_session(id);
         let mut events = feed.subscribe();
 
         feed.observe(&message_envelope(id, "user:http", "add a command"))
@@ -1756,13 +1530,13 @@ mod tests {
     async fn replayed_turn_ends_and_unknown_sessions_announce_nothing() {
         let feed = ConversationFeed::new();
         let id = Ulid::generate();
-        let posted = Arc::new(Mutex::new(Vec::new()));
-        let inc = feed.register_session(id, recording_poster(posted));
+        let inc = feed.register_session(id);
         let mut events = feed.subscribe();
 
-        feed.observe_replayed(&message_envelope(id, "user:http", "old chat"))
+        feed.observe_replayed_incarnation(inc, &message_envelope(id, "user:http", "old chat"))
             .await;
-        feed.observe_replayed(&turn_end_envelope(id)).await;
+        feed.observe_replayed_incarnation(inc, &turn_end_envelope(id))
+            .await;
         feed.observe(&turn_end_envelope(Ulid::generate())).await;
         assert!(events.try_recv().is_err());
         feed.mark_incarnation_ready(id, inc);
@@ -1785,7 +1559,7 @@ mod tests {
         let feed = ConversationFeed::new();
         let root = Ulid::generate();
         let child = Ulid::generate();
-        feed.register_session(root, recording_poster(Arc::new(Mutex::new(Vec::new()))));
+        feed.register_session(root);
         feed.observe(&message_envelope(root, "user:http", "root request"))
             .await;
         feed.observe(&yield_envelope(root)).await;
@@ -1841,29 +1615,25 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn replay_does_not_flush_queued_wakes_or_steal_active_selection() {
+    async fn replay_does_not_steal_the_active_selection() {
         let feed = ConversationFeed::new();
         let live_session = Ulid::generate();
         let replay_session = Ulid::generate();
-        let posted = Arc::new(Mutex::new(Vec::new()));
-        feed.register_session(live_session, recording_poster(posted.clone()));
-        feed.register_session(replay_session, recording_poster(posted.clone()));
+        feed.register_session(live_session);
+        let replay_incarnation = feed.register_session(replay_session);
 
-        // Establish live active conversation and queue a wake behind an ask
+        // Establish the live active conversation
         feed.observe(&message_envelope(live_session, "user:http", "live turn"))
             .await;
-        feed.observe(&yield_envelope(live_session)).await;
-        assert_eq!(
-            feed.post_wake("queued wake").await,
-            WakeOutcome::Queued(live_session)
-        );
         assert_eq!(feed.active_session(), Some(live_session));
 
-        // Replaying messages for another session must not steal the active session or flush wakes
-        feed.observe_replayed(&message_envelope(replay_session, "user:http", "past turn"))
-            .await;
+        // Replaying messages for another session must not steal the active session
+        feed.observe_replayed_incarnation(
+            replay_incarnation,
+            &message_envelope(replay_session, "user:http", "past turn"),
+        )
+        .await;
         assert_eq!(feed.active_session(), Some(live_session));
-        assert!(posted.lock().unwrap().is_empty());
     }
 
     #[tokio::test]
@@ -1875,12 +1645,7 @@ mod tests {
         let resumed_inc = Ulid::generate();
 
         // 1. Live session receives a message and becomes active
-        feed.register_session_incarnation(
-            live_id,
-            live_inc,
-            recording_poster(Arc::new(Mutex::new(Vec::new()))),
-            true,
-        );
+        feed.register_session_incarnation(live_id, live_inc, true);
         feed.observe_incarnation(
             live_inc,
             &message_envelope(live_id, "user:http", "live captain"),
@@ -1889,12 +1654,7 @@ mod tests {
         assert_eq!(feed.active_session(), Some(live_id));
 
         // 2. Resumed session starts in rebuilding state (available = false)
-        feed.register_session_incarnation(
-            resumed_id,
-            resumed_inc,
-            recording_poster(Arc::new(Mutex::new(Vec::new()))),
-            false,
-        );
+        feed.register_session_incarnation(resumed_id, resumed_inc, false);
 
         // 3. Replay occurs for resumed session: rebuilding replay MUST NOT steal active
         feed.observe_replayed_incarnation(
@@ -1920,12 +1680,7 @@ mod tests {
         let solo_feed = ConversationFeed::new();
         let solo_id = Ulid::generate();
         let solo_inc = Ulid::generate();
-        solo_feed.register_session_incarnation(
-            solo_id,
-            solo_inc,
-            recording_poster(Arc::new(Mutex::new(Vec::new()))),
-            false,
-        );
+        solo_feed.register_session_incarnation(solo_id, solo_inc, false);
         solo_feed
             .observe_replayed_incarnation(
                 solo_inc,
@@ -1976,20 +1731,10 @@ mod tests {
             )
         };
 
-        feed.register_session_incarnation(
-            session_a,
-            inc_a,
-            recording_poster(Arc::new(Mutex::new(Vec::new()))),
-            true,
-        );
+        feed.register_session_incarnation(session_a, inc_a, true);
         feed.register_flow_poster_incarnation(session_a, inc_a, post_a);
 
-        feed.register_session_incarnation(
-            session_b,
-            inc_b,
-            recording_poster(Arc::new(Mutex::new(Vec::new()))),
-            true,
-        );
+        feed.register_session_incarnation(session_b, inc_b, true);
         feed.register_flow_poster_incarnation(session_b, inc_b, post_b);
 
         // Make session A active and capture snapshot
@@ -2027,12 +1772,7 @@ mod tests {
         let old_inc = Ulid::generate();
         let new_inc = Ulid::generate();
 
-        feed.register_session_incarnation(
-            session_id,
-            old_inc,
-            recording_poster(Arc::new(Mutex::new(Vec::new()))),
-            true,
-        );
+        feed.register_session_incarnation(session_id, old_inc, true);
         let target_old = ConversationTarget {
             workspace: PathBuf::from("/workspace"),
             session_id,
@@ -2040,12 +1780,7 @@ mod tests {
         };
 
         // Resume starts new incarnation
-        feed.register_session_incarnation(
-            session_id,
-            new_inc,
-            recording_poster(Arc::new(Mutex::new(Vec::new()))),
-            true,
-        );
+        feed.register_session_incarnation(session_id, new_inc, true);
 
         let result = feed.post_targeted_flow_note(
             &target_old,
@@ -2063,16 +1798,10 @@ mod tests {
         let feed = ConversationFeed::with_workspace(PathBuf::from("/workspace"));
         let session_id = Ulid::generate();
         let inc = Ulid::generate();
-        feed.register_session_incarnation(
-            session_id,
-            inc,
-            recording_poster(Arc::new(Mutex::new(Vec::new()))),
-            true,
-        );
+        feed.register_session_incarnation(session_id, inc, true);
         feed.observe(&message_envelope(session_id, "user:http", "hello"))
             .await;
         feed.observe(&yield_envelope(session_id)).await;
-        feed.post_wake("wake").await;
 
         let target = ConversationTarget {
             workspace: PathBuf::from("/workspace"),
@@ -2080,17 +1809,17 @@ mod tests {
             incarnation: inc,
         };
 
-        // Invalidation marks the incarnation unavailable and drops queued wake
+        // Invalidation marks the incarnation unavailable
         assert!(feed.invalidate_session_incarnation(session_id, inc));
         assert!(!feed.is_incarnation_available(session_id, inc));
         assert_eq!(feed.active_session(), None);
         assert_eq!(feed.digest(), "");
 
-        // Late wake to invalidated target is rejected
-        assert!(matches!(
-            feed.post_targeted_wake(&target, "late wake").await,
-            WakeOutcome::Failed(_, msg) if msg.contains("unavailable")
-        ));
+        // A late flow note to the invalidated target is rejected
+        assert_eq!(
+            feed.post_targeted_flow_note(&target, "late".into(), "f".into(), "r".into(), true),
+            Err("session incarnation is unavailable or superseded".to_string())
+        );
     }
 
     #[tokio::test]
@@ -2100,12 +1829,7 @@ mod tests {
         let inc = Ulid::generate();
 
         // Starts rebuilding (available = false)
-        feed.register_session_incarnation(
-            session_id,
-            inc,
-            recording_poster(Arc::new(Mutex::new(Vec::new()))),
-            false,
-        );
+        feed.register_session_incarnation(session_id, inc, false);
         assert!(!feed.is_incarnation_available(session_id, inc));
         assert!(!feed.snapshot().available);
 
@@ -2122,10 +1846,10 @@ mod tests {
             session_id,
             incarnation: inc,
         };
-        assert!(matches!(
-            feed.post_targeted_wake(&target, "wake").await,
-            WakeOutcome::Failed(_, msg) if msg.contains("unavailable")
-        ));
+        assert_eq!(
+            feed.post_targeted_flow_note(&target, "wake".into(), "f".into(), "r".into(), true),
+            Err("session incarnation is unavailable or superseded".to_string())
+        );
 
         // Mark ready: now available and digest is accessible
         assert!(feed.mark_incarnation_ready(session_id, inc));
@@ -2139,12 +1863,7 @@ mod tests {
         let feed = ConversationFeed::with_workspace(PathBuf::from("/workspace/a"));
         let session_id = Ulid::generate();
         let inc = Ulid::generate();
-        feed.register_session_incarnation(
-            session_id,
-            inc,
-            recording_poster(Arc::new(Mutex::new(Vec::new()))),
-            true,
-        );
+        feed.register_session_incarnation(session_id, inc, true);
 
         let foreign_target = ConversationTarget {
             workspace: PathBuf::from("/workspace/b"),
@@ -2152,14 +1871,7 @@ mod tests {
             incarnation: inc,
         };
 
-        // Targeted wake with workspace mismatch is rejected
-        assert!(matches!(
-            feed.post_targeted_wake(&foreign_target, "cross-workspace wake")
-                .await,
-            WakeOutcome::Failed(_, err) if err.contains("workspace mismatch")
-        ));
-
-        // Targeted flow note with workspace mismatch is rejected
+        // A targeted flow note with a workspace mismatch is rejected
         let res = feed.post_targeted_flow_note(
             &foreign_target,
             "note".into(),
@@ -2197,12 +1909,7 @@ mod tests {
         );
 
         // Session registered with available=false -> SessionUnavailable
-        feed.register_session_incarnation(
-            session_id,
-            inc,
-            recording_poster(Arc::new(Mutex::new(Vec::new()))),
-            false,
-        );
+        feed.register_session_incarnation(session_id, inc, false);
         assert_eq!(
             feed.bind_editor(session_id, editor_id),
             Err(BindingError::SessionUnavailable)
@@ -2239,23 +1946,13 @@ mod tests {
         );
 
         // 1. I1 registered and bound to E1
-        feed.register_session_incarnation(
-            session_id,
-            i1,
-            recording_poster(Arc::new(Mutex::new(Vec::new()))),
-            true,
-        );
+        feed.register_session_incarnation(session_id, i1, true);
         assert_eq!(feed.bind_editor(session_id, e1), Ok(()));
         let sel = feed.select_editor(Some(session_id)).unwrap();
         assert_eq!(sel.id, e1);
 
         // 2. Replaced by I2 (e.g. session resume) before old watcher cleanup runs
-        feed.register_session_incarnation(
-            session_id,
-            i2,
-            recording_poster(Arc::new(Mutex::new(Vec::new()))),
-            false,
-        );
+        feed.register_session_incarnation(session_id, i2, false);
 
         // 3. Mark I2 ready with 2 editors connected => ambiguous until new bind!
         feed.mark_incarnation_ready(session_id, i2);
@@ -2296,12 +1993,7 @@ mod tests {
         let session_b = Ulid::generate();
         let inc_b = Ulid::generate();
 
-        feed.register_session_incarnation(
-            session_a,
-            inc_a,
-            recording_poster(Arc::new(Mutex::new(Vec::new()))),
-            true,
-        );
+        feed.register_session_incarnation(session_a, inc_a, true);
         feed.observe_incarnation(
             inc_a,
             &message_envelope(session_a, "user:http", "conversation A"),
@@ -2320,12 +2012,7 @@ mod tests {
         assert!(snap_a.digest.contains("conversation A"));
 
         // Switch active conversation to B
-        feed.register_session_incarnation(
-            session_b,
-            inc_b,
-            recording_poster(Arc::new(Mutex::new(Vec::new()))),
-            true,
-        );
+        feed.register_session_incarnation(session_b, inc_b, true);
         feed.observe_incarnation(
             inc_b,
             &message_envelope(session_b, "user:http", "conversation B"),
@@ -2353,12 +2040,7 @@ mod tests {
         let session_a = Ulid::generate();
         let inc_a = Ulid::generate();
 
-        feed.register_session_incarnation(
-            session_a,
-            inc_a,
-            recording_poster(Arc::new(Mutex::new(Vec::new()))),
-            true,
-        );
+        feed.register_session_incarnation(session_a, inc_a, true);
         feed.observe_incarnation(
             inc_a,
             &message_envelope(session_a, "user:http", "chat for editor A"),
@@ -2407,24 +2089,9 @@ mod tests {
         let s3 = Ulid::generate();
         let inc3 = Ulid::generate();
 
-        feed.register_session_incarnation(
-            s1,
-            inc1,
-            recording_poster(Arc::new(Mutex::new(Vec::new()))),
-            true,
-        );
-        feed.register_session_incarnation(
-            s2,
-            inc2,
-            recording_poster(Arc::new(Mutex::new(Vec::new()))),
-            true,
-        );
-        feed.register_session_incarnation(
-            s3,
-            inc3,
-            recording_poster(Arc::new(Mutex::new(Vec::new()))),
-            true,
-        );
+        feed.register_session_incarnation(s1, inc1, true);
+        feed.register_session_incarnation(s2, inc2, true);
+        feed.register_session_incarnation(s3, inc3, true);
 
         let editor = EditorId::new();
         feed.register_editor(
@@ -2473,18 +2140,8 @@ mod tests {
         let session_2 = Ulid::generate();
         let inc_2 = Ulid::generate();
 
-        feed.register_session_incarnation(
-            session_1,
-            inc_1,
-            recording_poster(Arc::new(Mutex::new(Vec::new()))),
-            true,
-        );
-        feed.register_session_incarnation(
-            session_2,
-            inc_2,
-            recording_poster(Arc::new(Mutex::new(Vec::new()))),
-            true,
-        );
+        feed.register_session_incarnation(session_1, inc_1, true);
+        feed.register_session_incarnation(session_2, inc_2, true);
 
         // 0 editors connected: Unavailable
         assert_eq!(
@@ -2549,12 +2206,7 @@ mod tests {
         let old_inc = Ulid::generate();
         let new_inc = Ulid::generate();
 
-        feed.register_session_incarnation(
-            session_id,
-            new_inc,
-            recording_poster(Arc::new(Mutex::new(Vec::new()))),
-            true,
-        );
+        feed.register_session_incarnation(session_id, new_inc, true);
         feed.observe_incarnation(
             new_inc,
             &message_envelope(session_id, "user:http", "new incarnation message"),

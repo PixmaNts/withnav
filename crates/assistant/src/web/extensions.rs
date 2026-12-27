@@ -13,7 +13,7 @@ use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-use super::request::{ROUTER_LIMIT, object_or_array};
+use super::request::{NO_OWN_LIMIT, object};
 use super::{
     HostState,
     problem::{self, Refusal},
@@ -79,7 +79,7 @@ pub(super) async fn open_page(
     headers: HeaderMap,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Response, Refusal> {
-    let asked = object_or_array::<OfPage>(body, ROUTER_LIMIT)?;
+    let asked = object::<OfPage>(body, NO_OWN_LIMIT)?;
     let session = auth::session_cookie(&headers).map(str::to_owned);
     let address = blocking(&state, move |extensions| {
         extensions.open_page(&id, &asked.view, asked.version, session)
@@ -133,7 +133,7 @@ pub(super) async fn view(
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Response, Refusal> {
     let extensions = extensions(&state)?;
-    let open: Open = object_or_array(body, ROUTER_LIMIT)?;
+    let open: Open = object(body, NO_OWN_LIMIT)?;
     let done = extensions
         .view(&id, &open.view, &open.with, open.again)
         .await;
@@ -173,7 +173,7 @@ pub(super) async fn press(
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Response, Refusal> {
     let extensions = extensions(&state)?;
-    let press: Press = object_or_array(body, ROUTER_LIMIT)?;
+    let press: Press = object(body, NO_OWN_LIMIT)?;
     if !(8..=64).contains(&press.call.len()) {
         return Err(problem::malformed().into());
     }
@@ -244,7 +244,7 @@ pub(super) async fn messages(
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Response, Refusal> {
     let extensions = extensions(&state)?;
-    let asked: OfMessages = object_or_array(body, ROUTER_LIMIT)?;
+    let asked: OfMessages = object(body, NO_OWN_LIMIT)?;
     Ok(match extensions.silence(&id, asked.silenced).await {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(why) => refused(why),
@@ -266,7 +266,7 @@ pub(super) async fn meeting(
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Response, Refusal> {
     let extensions = extensions(&state)?;
-    let asked: OfMeeting = object_or_array(body, ROUTER_LIMIT)?;
+    let asked: OfMeeting = object(body, NO_OWN_LIMIT)?;
     let done = match asked.action {
         Ask::Run => extensions.launch(&id, &asked.name),
         Ask::Pause => extensions.pause(&id, &asked.name, true).await,
@@ -298,7 +298,7 @@ pub(super) async fn back(
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Response, Refusal> {
     let extensions = extensions(&state)?;
-    let back: Back = object_or_array(body, ROUTER_LIMIT)?;
+    let back: Back = object(body, NO_OWN_LIMIT)?;
     Ok(proposed(extensions.propose_back(&id, back.version).await))
 }
 

@@ -30,7 +30,7 @@ copy the configuration whole, so the key is beside it and never in it.
 | `config/acp-agents.json` | Optional: the outside ACP agents the owner declares (command, folder, variables by reference), written from Administration › Agents extérieurs. |
 | `config/acp-failed-tries.json` | The latest failed tries of those agents, redacted, for their cards. Only a record: it may be removed. |
 | `config/persona-mcp.json` | Optional, owner-managed connections to the MCP servers personas are granted: plain HTTP, or opted into WithNav's stdio and authenticated HTTP transports. |
-| `data/engine.db` | The engine: definitions, events, runs, tasks, cards. Upgraded in place with a `engine.db.pre-migration-<from>-to-<to>.db` backup. |
+| `data/engine.db` | The engine: definitions, events, runs, tasks, cards. One schema: a database written by another version is refused and left as it is. |
 | `data/engine.db.lock` | Held by the process that has `engine.db` open; a second one is refused. |
 | `data/browser.db` | Paired browser sessions and pending pairing codes, hashed; a short name, the last use of each browser and how it was opened; while the password is on, the owner's e-mail and the Argon2id hash of the password; while an identity provider is set, its address, the client identifier and the owner's `sub` there. |
 | `data/assistant.db` | Conversation history of `ask`. |
@@ -76,19 +76,17 @@ bosco --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
 - The engine holds `data/engine.db.lock` for as long as it is open, so a second `serve` on the
   same home is refused.
 - `health` prints, without starting the server or the personas (the engine database is opened
-  read-only, and immutable when the host is stopped, so it creates nothing), the version and data directories, the engine schema, a bounded `quick_check`, a
-  migration marker if one was left, and counts: pending decisions, unresolved unknown-outcome
+  read-only, and immutable when the host is stopped, so it creates nothing), the version and data directories, the engine schema, a bounded `quick_check`, and counts: pending decisions, unresolved unknown-outcome
   incidents, runs that do not move, disabled workflows, the last cron admission, the last automatic backup, Telegram's state,
   and the secrets vault's state (`unlocked`, `locked:key_missing` or `locked:key_wrong`; an invalid
   key configuration is reported with a message naming its path), never a secret value or key
   material. `authentication` is `off` when the file turns it off or a running host has it off; the
-  warning is then printed too, on stderr. It exits non-zero on a migration marker or a failed check. The same facts, counts
+  warning is then printed too, on stderr. It exits non-zero on a failed check. The same facts, counts
   only, are at `GET /api/v1/health/detail` (bearer or owner); `GET /api/v1/health` stays a bare
   liveness probe.
 - `vault init` creates a private 32-byte key file (`BOSCO_VAULT_KEY_FILE`, or the user's
   `~/.config/bosco/vault.key`; parent directory 0700, file 0600, never overwriting)
-  and an empty vault, or migrates `config/secrets.json` into it; it refuses a home that already
-  has a vault. `vault status` prints the vault state and where its key is looked for, never a
+  and an empty vault; it refuses a home that already has a vault. `vault status` prints the vault state and where its key is looked for, never a
   value.
 - `backup <new-dir>` writes a consistent copy of the home into a new directory (refused if it
   exists; every directory 0700 and every file 0600, or 0700 when its owner may run it): every SQLite
@@ -99,10 +97,10 @@ bosco --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
   while `serve` runs, but it is then not one snapshot of the whole home: each database is
   consistent on its own, copied one after the other, and a JSON state file (the Telegram offset, for
   example) may miss its last seconds. For one instant of the whole home, stop the host before
-  backing up. Locks, migration markers and pre-migration copies are left out. The
+  backing up. Locks are left out. The
   encrypted vault `config/secrets.vault` travels in the backup; the vault key file never does (a
   key file is skipped even if one was misplaced in the home). **A backup holds the provider keys in
-  clear** (`config/auth.json`), and a `secrets.json` not moved into the vault yet: it is as private
+  clear** (`config/auth.json`): it is as private
   as the home. Whoever reads a copy, on another disk or a remote storage, has those keys.
 - `restore <backup-dir> --home <new-empty-home>` checks every file against the manifest and the
   engine schema against this binary before writing anything, refuses a non-empty home and any
@@ -1152,7 +1150,8 @@ the restart. The helper writes each step to `data/update/status.json`, which the
 2. verifies the signature before extracting anything, and requires the signed trusted comment to
    name this version, this target and this archive;
 3. extracts only `bosco` and `bosco-n1-worker` into `<home>/bin/<version>/` (an existing
-   folder is never overwritten) and switches `bin/current` to it in one rename;
+   folder is never overwritten), asks the new binary which database schema it reads, and switches
+   `bin/current` to it in one rename;
 4. `systemctl --user restart bosco`, then waits up to 60 s for the health route to
    answer from the new binary (the unit's main process must run from that folder).
 
@@ -1160,17 +1159,13 @@ The helper's end is one line of its own journal (`journalctl --user -u bosco-upd
 versions: `update from 0.12.0 to 0.12.1 done`, or `… failed at <step>: <reason>` and what runs now.
 
 The helper installs only a stable release strictly newer than its own, and downloads over HTTPS
-only. If the restart fails or the new release never answers, the helper stops the unit, points
-`bin/current` back, and restores `engine.db` from the copy the engine took before migrating it, only
-when the new release did migrate and the unit is confirmed stopped. The copy is written beside the
-database first (`engine.db.restoring`, synced) and renamed over it, so there is an `engine.db` at
-every instant. The migrated database takes its write-ahead log in first, so it is whole until it is
-replaced; it is kept as `engine.db.failed-update-<version>-<time>`, and a failure leaves it in
-place. It then starts the previous release, renames the failed release folder
-to `bin/<version>.failed-<time>` (so the same version can be retried) and reports what it put back
-and where `bin/current` points. Previous release folders are kept; removing old ones is left to the
-owner. A host that starts while the status shows a step but no helper runs (a reboot, a killed
-helper) records the update as interrupted, and the screen offers the install again.
+only. A release that reads another database schema could not open the home: it is not installed,
+and the status says it needs a new data directory. If the restart fails or the new release never
+answers, the helper points `bin/current` back, restarts the previous release, renames the failed
+release folder to `bin/<version>.failed-<time>` (so the same version can be retried) and reports
+what it put back and where `bin/current` points. Previous release folders are kept; removing old
+ones is left to the owner. A host that starts while the status shows a step but no helper runs (a
+reboot, a killed helper) records the update as interrupted, and the screen offers the install again.
 
 ## Administration
 
@@ -1277,9 +1272,7 @@ bosco serve                 # adopts the files on the first start, then serves t
   (0400 or 0600; systemd delivers credentials 0400), owned by the service's user and outside
   Bosco home backups copy (any other permission, owner or an in-home path is refused, naming
   the path, never the bytes). `bosco vault init` creates
-  that key (never overwriting) and an empty vault, or migrates an earlier `config/secrets.json`:
-  each value is encrypted, the vault is written atomically, re-read and every value decrypted and
-  compared, and only then is `secrets.json` deleted (a failure keeps it and is reported).
+  that key (never overwriting) and an empty vault.
   `bosco vault status` prints the state and key path. While the vault is locked the host
   still starts, reads and writes of values refuse, names and set times stay listed, the screen
   shows « Coffre : déverrouillé » or « verrouillé : clé absente » / « clé incorrecte » and
@@ -1315,9 +1308,7 @@ bosco serve                 # adopts the files on the first start, then serves t
   (`GET`/`PUT /api/v1/admin/retention`), and asks first when a shorter one erases runs at once.
   A machine whose date jumps (a dead battery, no NTP yet) erases nothing: the purge is suspended
   until its date has stayed consistent for 24 hours of running, or the owner confirms it there.
-  An older release refuses a database this version upgraded (schema 32): going back means putting
-  back the `engine.db.pre-migration-31-to-32.db` copy made by the upgrade, and losing what
-  happened since. Backups, and the `engine.db.pre-migration-*.db` copies an upgrade leaves, keep what they held.
+  Backups keep what they held.
   See [ADR 0035](../../docs/adr/0035-run-retention.md).
 
 ### Droits: what was allowed, and taking it back

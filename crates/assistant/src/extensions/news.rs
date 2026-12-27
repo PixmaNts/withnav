@@ -51,9 +51,7 @@ impl Extensions {
             return Ok(true);
         }
         let _file = self.locks(id).file.read_owned().await;
-        let install = self
-            .live(id)
-            .and_then(|path| Data::existing(&path)?.install());
+        let install = Data::existing(&self.data(id)).and_then(|mut data| data.install());
         if install.ok().as_ref() != Some(&opened.install) {
             return Ok(true);
         }

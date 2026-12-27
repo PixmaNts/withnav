@@ -343,7 +343,6 @@ dependencies = [
 name = "assistant-n1-worker"
 version = "0.1.0"
 dependencies = [
- "assistant-api",
  "libc",
  "monty",
  "monty-alloc",
@@ -6761,7 +6760,6 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
- "toml",
  "tracing",
  "tracing-subscriber",
  "windows-sys 0.61.2",

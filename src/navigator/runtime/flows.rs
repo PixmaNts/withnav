@@ -617,16 +617,14 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let feed = crate::navigator::ConversationFeed::new();
         let id = ulid::Ulid::generate();
-        feed.register_session(
-            id,
-            Arc::new(|_| Box::pin(async { panic!("flow note must not enter message admission") })),
-        );
+        let incarnation = feed.register_session(id);
         let observed = Arc::new(std::sync::Mutex::new(Vec::new()));
         let sink = observed.clone();
         let suppress = Arc::new(AtomicBool::new(false));
         let suppress_post = suppress.clone();
-        feed.register_flow_poster(
+        feed.register_flow_poster_incarnation(
             id,
+            incarnation,
             Arc::new(move |text, flow, run_id, wake| {
                 if suppress_post.load(Ordering::SeqCst) {
                     return Err("wake cooldown".into());

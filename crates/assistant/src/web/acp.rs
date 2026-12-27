@@ -363,7 +363,7 @@ pub(super) async fn test(
         env,
     } = object::<Start>(request, MAX_BODY_BYTES)?;
     if let Err(why) = check_start(&command, &folder, &env) {
-        return Ok(invalid(why));
+        return Err(invalid(why).into());
     }
     let Ok(_one) = state.acp.busy.try_lock() else {
         return Err(issue(StatusCode::CONFLICT, "acp_busy", "another try is under way").into());

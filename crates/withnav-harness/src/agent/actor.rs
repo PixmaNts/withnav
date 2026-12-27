@@ -392,12 +392,6 @@ impl AgentActor {
         }
     }
 
-    /// Sets the role prompt sent after the system contract.
-    pub fn with_system_prompt(mut self, prompt: impl Into<String>) -> Self {
-        self.system_prompt = Some(prompt.into());
-        self
-    }
-
     /// The text of the role system message: the selected agent's prompt, then
     /// the editor's instructions (the editor has the last word). `None`
     /// when both are empty, which is the case for the default `build` agent
@@ -773,6 +767,7 @@ impl AgentActor {
         unanswered.len()
     }
 
+    /// Adds a Captain message to the transcript.
     pub fn push_user(&mut self, text: impl Into<String>) {
         self.push_user_with_provenance(text, crate::provider::openai::UserProvenance::Captain);
     }

@@ -948,7 +948,7 @@ export type UpdateStatus = {
   from?: string
   failed_step?: UpdateStep | string
   reason?: string
-  restored?: { pointer: boolean; database: boolean; previous_running: boolean }
+  restored?: { pointer: boolean; previous_running: boolean }
   /** Where `bin/current` points once the helper stopped, as read from the disk. */
   pointer?: string
   /** An in-progress step whose helper no longer runs: it will never move, and the install is offered again. */
@@ -983,7 +983,7 @@ export function updateStatus(v: unknown): UpdateStatus | null {
     step: o.step,
     version: str(o.version), from: str(o.from), failed_step: str(o.failed_step), reason: str(o.reason), updated_at: str(o.updated_at),
     pointer: str(o.pointer), stale: o.stale === true,
-    restored: restored ? { pointer: restored.pointer === true, database: restored.database === true, previous_running: restored.previous_running === true } : undefined,
+    restored: restored ? { pointer: restored.pointer === true, previous_running: restored.previous_running === true } : undefined,
   }
 }
 

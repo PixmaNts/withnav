@@ -308,8 +308,7 @@ impl Engine {
         let mut failed = Vec::new();
         for id in spent.map(|undo| undo.cards).unwrap_or_default() {
             // `invalidated`: the replacement that proposed the card was undone, so its proposal no
-            // longer stands. The withdrawal table has no reason of its own for this, and adding one
-            // would rebuild a table the migrations cannot alter.
+            // longer stands. The withdrawal table has no reason of its own for this.
             match self
                 .store
                 .withdraw_card_because(id.clone(), "invalidated")

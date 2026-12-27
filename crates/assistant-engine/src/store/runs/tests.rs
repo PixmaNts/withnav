@@ -11,17 +11,6 @@ async fn terminal_failures_invalidate_once_in_finish_order() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("runs.db");
     let writer = open_writer(&path).unwrap();
-    for sql in [
-        include_str!("../migrations/event_workflow_run.sql"),
-        include_str!("../migrations/node_effect_output.sql"),
-        include_str!("../migrations/definition_grant_settings.sql"),
-        include_str!("../migrations/task.sql"),
-        include_str!("../migrations/task_agent.sql"),
-        include_str!("../migrations/agent_call.sql"),
-        include_str!("../migrations/nested_workflow_call.sql"),
-    ] {
-        writer.execute_batch(sql).unwrap();
-    }
     writer.execute_batch("INSERT INTO definition_version VALUES ('workflow','wf',1,'fixture','{}'); INSERT INTO workflow(id,mode,state,active_version) VALUES ('wf','parallel','enabled',1); INSERT INTO run(id,workflow_id,definition_version,state,admission_sequence,claim_owner,claim_generation,claim_expiry,next_node,remaining_allowance_ms) VALUES ('a','wf',1,'running',1,'w',1,100,'done',50),('b','wf',1,'running',2,'w',1,100,'done',50),('c','wf',1,'running',3,'w',1,100,'done',50),('d','wf',1,'running',4,'w',1,100,'done',50);").unwrap();
     let store = Store::start_writer(path.clone(), writer, 4).unwrap();
     let clock = Arc::new(ControlledClock::new(UNIX_EPOCH + Duration::from_millis(10)));
@@ -73,16 +62,6 @@ async fn terminal_refusals_leave_the_run_unchanged() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("fence.db");
     let writer = open_writer(&path).unwrap();
-    for sql in [
-        include_str!("../migrations/event_workflow_run.sql"),
-        include_str!("../migrations/node_effect_output.sql"),
-        include_str!("../migrations/definition_grant_settings.sql"),
-        include_str!("../migrations/task.sql"),
-        include_str!("../migrations/task_agent.sql"),
-        include_str!("../migrations/agent_call.sql"),
-    ] {
-        writer.execute_batch(sql).unwrap();
-    }
     writer.execute_batch("INSERT INTO definition_version VALUES ('workflow','wf',1,'fixture','{}'); INSERT INTO workflow(id,mode,state,active_version) VALUES ('wf','parallel','enabled',1); INSERT INTO run(id,workflow_id,definition_version,state,admission_sequence,claim_owner,claim_generation,claim_expiry,next_node,remaining_allowance_ms) VALUES ('r','wf',1,'running',1,'w',2,100,'done',50);").unwrap();
     let store = Store::start_writer(path.clone(), writer, 4).unwrap();
     let clock = Arc::new(ControlledClock::new(UNIX_EPOCH + Duration::from_millis(10)));
@@ -161,13 +140,11 @@ async fn terminal_refusals_leave_the_run_unchanged() {
 fn the_sql_lists_of_run_states_are_the_ones_the_states_give() {
     for outcome in [
         FinishOutcome::Succeeded,
-        FinishOutcome::FailureBranch,
         FinishOutcome::Failed,
         FinishOutcome::InvalidModelResponse,
         FinishOutcome::TimedOut,
         FinishOutcome::Cancelled,
         FinishOutcome::Revoked,
-        FinishOutcome::RevokedFailureBranch,
         FinishOutcome::OutsideServiceUnavailable,
         FinishOutcome::AgentEffectUnknown(1),
     ] {
@@ -193,8 +170,9 @@ fn the_sql_lists_of_run_states_are_the_ones_the_states_give() {
     };
     assert_eq!(words(sql_finished_run_states!()), stored(true));
     assert_eq!(words(sql_unfinished_run_states!()), stored(false));
-    let column = include_str!("../migrations/event_workflow_run.sql")
-        .split_once("CHECK (state IN (")
+    let column = crate::store::SCHEMA
+        .split_once("CREATE TABLE run (")
+        .and_then(|(_, rest)| rest.split_once("CHECK (state IN ("))
         .and_then(|(_, rest)| rest.split_once("))"))
         .map(|(list, _)| list)
         .expect("the run state's CHECK");

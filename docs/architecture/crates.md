@@ -26,7 +26,7 @@ flowchart LR
     assistant["assistant (bosco)<br>web routes, personas, telegram, vault"]
     api["assistant-api<br>wire contracts"]
     core["assistant-core<br>pure rules: kanban, N0, displays"]
-    engine["assistant-engine<br>SQLite store + migrations, runs, cards"]
+    engine["assistant-engine<br>SQLite store and its schema, runs, cards"]
     n1["assistant-n1-worker<br>one bounded process per program"]
 
     withnav --> harness
@@ -91,7 +91,7 @@ Two shapes worth knowing:
 | `instinct-flow` | the flow engine alone: definitions, validation and evaluation; a flow proposes actions and never applies them | no crate of this workspace |
 | `assistant-api` | the wire contracts shared by Bosco's processes | no crate of this workspace |
 | `assistant-core` | Bosco's pure rules: definitions, N0 expressions, kanban, displays, extensions; no I/O | `assistant-api` |
-| `assistant-engine` | Bosco's runtime: its SQLite store and migrations, admission of events, workflow runs, the board, and the ports the host implements | `assistant-api`, `assistant-core` |
+| `assistant-engine` | Bosco's runtime: its SQLite store, admission of events, workflow runs, the board, and the ports the host implements | `assistant-api`, `assistant-core` |
 | `assistant-n1-worker` | the process that runs one small program under limits (a workflow's transform, or one call of an extension), and the supervisor that starts and stops it | `assistant-api` |
 | `withnav` (root) | the editor host (`navigator/`), the HTTP server (`server/`), the `nav` commands (`app/`) and `nav tui` (`src/app/tui.rs`), which connects to the owner and calls `withnav_tui::run`; `src/lib.rs` re-exports the harness modules so every `withnav::<module>` path still resolves | all of the above but `assistant` |
 

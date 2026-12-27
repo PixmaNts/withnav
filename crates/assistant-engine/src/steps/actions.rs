@@ -5,25 +5,6 @@
 
 use crate::Permit;
 use crate::ports::actuator::{Actuator, EffectOutcome};
-use serde_json::Value;
-
-/// Local proposals need authorization and a store-owned transaction that
-/// applies the action and checkpoints its actual outcome together.
-#[derive(Debug, PartialEq)]
-pub enum LocalAction {
-    Output {
-        name: String,
-        value: Value,
-    },
-    TaskCreate {
-        data: Value,
-    },
-    TaskUpdate {
-        task_id: String,
-        expected_revision: u64,
-        data: Value,
-    },
-}
 
 /// The caller must bind the request to the permit and persist its effect class
 /// at commit 1. The caller must supervise the call in its own task: a timeout

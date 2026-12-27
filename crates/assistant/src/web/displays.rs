@@ -14,7 +14,7 @@ use axum::response::{IntoResponse, Response};
 
 use super::conversations::host;
 use super::request::params;
-use super::request::{ROUTER_LIMIT, empty_body, object_or_array};
+use super::request::{NO_OWN_LIMIT, empty_body, object};
 use super::{
     HostState,
     problem::{self, Refusal},
@@ -80,7 +80,7 @@ pub(super) async fn create(
     State(state): State<HostState>,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Response, Refusal> {
-    let request: KeepRequest = object_or_array(body, ROUTER_LIMIT)?;
+    let request: KeepRequest = object(body, NO_OWN_LIMIT)?;
     let host = host(&state)?;
     Ok(match keep(&host, request).await {
         Ok(Kept::Yes(kept)) => (StatusCode::CREATED, Json(kept)).into_response(),
@@ -97,7 +97,7 @@ pub(super) async fn change(
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Response, Refusal> {
     let id = params(id)?;
-    let KeptChange { name, place } = object_or_array(body, ROUTER_LIMIT)?;
+    let KeptChange { name, place } = object(body, NO_OWN_LIMIT)?;
     let (running, changing) = beside(&state, || {
         state
             .engine
@@ -147,13 +147,11 @@ pub(super) async fn refresh(
 pub(super) async fn remove(
     State(state): State<HostState>,
     id: Result<Path<String>, PathRejection>,
-) -> Response {
-    let Ok(Path(id)) = id else {
-        return problem::not_found();
-    };
-    match state.engine.remove_kept_display(&id).await {
+) -> Result<Response, Refusal> {
+    let id = params(id)?;
+    Ok(match state.engine.remove_kept_display(&id).await {
         Ok(true) => StatusCode::NO_CONTENT.into_response(),
         Ok(false) => problem::not_found(),
         Err(error) => problem::engine_failure(error, "the kept displays"),
-    }
+    })
 }

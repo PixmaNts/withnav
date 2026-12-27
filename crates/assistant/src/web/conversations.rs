@@ -35,7 +35,7 @@ use withnav_session_http::request::{
 };
 
 use super::conversation_attachments::image_problem;
-use super::request::{Params, ROUTER_LIMIT, empty_body, object_or_array, params};
+use super::request::{NO_OWN_LIMIT, Params, empty_body, object, params};
 use super::{
     Caller, HostState,
     problem::{self, Refusal},
@@ -560,7 +560,7 @@ pub(super) async fn create(
     owner(caller)?;
     let persona = params(persona)?;
     let chat = chat(&state, &persona)?;
-    let request: CreateConversation = object_or_array(raw, ROUTER_LIMIT)?;
+    let request: CreateConversation = object(raw, NO_OWN_LIMIT)?;
     let start = match request.resume {
         Some(resume) => {
             if request.model.is_some() || request.variant.is_some() {
@@ -713,7 +713,7 @@ pub(super) async fn send(
     owner(caller)?;
     let (persona, raw_id) = params(raw_id)?;
     let chat = chat(&state, &persona)?;
-    let request: OwnerMessage = object_or_array(raw, ROUTER_LIMIT)?;
+    let request: OwnerMessage = object(raw, NO_OWN_LIMIT)?;
     let id = chat.reachable(raw_id).await?;
     chat.service.routable_handle(id).await?;
     // The answer to a question a running turn asked lets that turn go on: a pause cuts none.
@@ -895,7 +895,7 @@ pub(super) async fn select_model(
     owner(caller)?;
     let (persona, raw_id) = params(raw_id)?;
     let chat = chat(&state, &persona)?;
-    let choice: ModelChoice = object_or_array(raw, ROUTER_LIMIT)?;
+    let choice: ModelChoice = object(raw, NO_OWN_LIMIT)?;
     let (name, argument) = match (&choice.model, &choice.variant) {
         (Some(model), None) => ("model", model.as_str()),
         (None, Some(Some(variant))) => ("variant", variant.as_str()),
@@ -969,7 +969,7 @@ pub(super) async fn answer_permission(
     let Ok(request_id) = request_id.parse::<Ulid>() else {
         return Err(ServerError::PermissionStale.into());
     };
-    let request: AnswerPermissionRequest = object_or_array(raw, ROUTER_LIMIT)?;
+    let request: AnswerPermissionRequest = object(raw, NO_OWN_LIMIT)?;
     if lasting(request.decision) {
         let waiting = handle
             .status

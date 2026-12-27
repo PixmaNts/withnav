@@ -71,12 +71,6 @@ outside the backed-up home as the fallback), never stored beside the vault.
   secret (an MCP `{secret:NAME}` declaration, the Telegram bot-token fallback) refuses what
   names it, naming the secret and the locked vault; a declaration with no secret reference is
   unaffected, so the host still starts and serves the screen.
-- **Migration.** At host start or `bosco vault init`, when `config/secrets.json` exists and
-  a valid key is available, every entry is encrypted into the vault, written atomically, the
-  vault is read back and every value decrypted and compared, and only then is `secrets.json`
-  deleted. Any failure keeps `secrets.json` and is reported. After migration no code path reads
-  a value from the plaintext file; without a key the host starts locked and says
-  `secrets.json present; run bosco vault init`.
 - **Commands.** `bosco vault init` creates the key (never overwriting; parent directory
   0700, file 0600) and an empty or migrated vault, and refuses to create a new key for an
   existing vault. `bosco vault status` prints the state and where the key is looked for.

@@ -18,6 +18,7 @@ use super::acting::{self, Act, Record};
 use super::call::{Outgoing, Outside, World};
 use super::drafts;
 use super::handover::{self, Held};
+use super::meetings::Tell;
 use super::reach::{self, Door, Failed, site};
 use super::veil::Veil;
 use crate::AssistantDirs;
@@ -252,6 +253,8 @@ pub(super) struct Real {
     pub host: Option<PersonaHost>,
     /// The press under way; `None` for anything else, which sends nothing outside.
     pub act: Option<Act>,
+    /// The message of a publication under way.
+    pub tell: Option<Tell>,
 }
 
 /// This call read something private. What a trial may keep of it is marked first: the call after
@@ -369,6 +372,12 @@ impl Real {
 impl World for Real {
     fn halted(&self) -> bool {
         self.act.as_ref().is_some_and(|act| act.asked.is_some())
+    }
+
+    fn kept(&mut self, value: &Value) {
+        if let Some(tell) = self.tell.take() {
+            tell.post(&self.runtime, value);
+        }
     }
 
     fn missed(&self) -> bool {

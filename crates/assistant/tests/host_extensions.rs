@@ -1,7 +1,6 @@
 //! An extension through the real program: written in the owner's editor, proposed to a running
 //! Bosco, approved, used, backed up, and found again after a restart.
 
-use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Output, Stdio};
@@ -567,34 +566,6 @@ async fn an_mcp_tool_is_used_as_it_was_approved() {
         "{page}"
     );
     assert_eq!(called(&server).await, before);
-}
-
-// Given an extension in the middle of a commit
-// When a backup is asked
-// Then it waits for the commit, and copies once it is over
-#[test]
-fn a_backup_waits_for_a_commit() {
-    let home = Home::new();
-    let extensions = home.data().join("extensions");
-    std::fs::create_dir_all(&extensions).unwrap();
-    let commit = File::create(extensions.join("moment.lock")).unwrap();
-    commit.lock_shared().unwrap();
-    let target = home.root.path().join("backup");
-    let mut backup = home
-        .command()
-        .arg("backup")
-        .arg(&target)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    std::thread::sleep(Duration::from_millis(700));
-    assert!(
-        backup.try_wait().unwrap().is_none(),
-        "the backup did not wait"
-    );
-    drop(commit);
-    assert!(backup.wait().unwrap().success());
 }
 
 // ---- what a trial, a view and a conversation may send outside

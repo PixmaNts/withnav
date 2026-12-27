@@ -34,11 +34,9 @@ const MAX_ROLLBACK_BYTES: usize = 256;
 pub(super) async fn versions(
     State(state): State<HostState>,
     id: Result<Path<String>, PathRejection>,
-) -> Response {
-    let Ok(Path(id)) = id else {
-        return problem::not_found();
-    };
-    found(
+) -> Result<Response, Refusal> {
+    let id = params(id)?;
+    Ok(found(
         engine_read(state.engine, move |engine| {
             Ok(engine
                 .workflow_versions(&id)?
@@ -48,7 +46,7 @@ pub(super) async fn versions(
                 }))
         })
         .await,
-    )
+    ))
 }
 
 /// `POST /api/v1/workflows/{id}/rollback` with exactly `{"version": <integer >= 1>}`:

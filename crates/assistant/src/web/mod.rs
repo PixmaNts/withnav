@@ -1108,13 +1108,13 @@ async fn source(State(state): State<HostState>, request: Request, next: Next) ->
 }
 
 /// Why a request carries no usable credential.
-enum Refusal {
+enum NoCredential {
     Unauthenticated,
     /// browser.db could not be read.
     Internal,
 }
 
-impl Refusal {
+impl NoCredential {
     fn response(self) -> Response {
         match self {
             Self::Unauthenticated => problem::unauthenticated(),
@@ -1130,19 +1130,19 @@ async fn authenticate(
     state: &HostState,
     headers: &HeaderMap,
     address: Option<IpAddr>,
-) -> Result<Caller, Refusal> {
+) -> Result<Caller, NoCredential> {
     if headers.contains_key(header::AUTHORIZATION) {
         return if auth::authorized(headers, &state.token) {
             Ok(Caller::Bearer)
         } else {
-            Err(Refusal::Unauthenticated)
+            Err(NoCredential::Unauthenticated)
         };
     }
     if state.open_as.is_some() {
         return Ok(Caller::Anyone);
     }
     let Some(secret) = auth::session_cookie(headers) else {
-        return Err(Refusal::Unauthenticated);
+        return Err(NoCredential::Unauthenticated);
     };
     let secret = secret.to_owned();
     match browser::browser_operation(state.browser_db.clone(), move |store| {
@@ -1157,8 +1157,8 @@ async fn authenticate(
     .await
     {
         Ok(Some(expires_at)) => Ok(Caller::Cookie { expires_at }),
-        Ok(None) => Err(Refusal::Unauthenticated),
-        Err(_) => Err(Refusal::Internal),
+        Ok(None) => Err(NoCredential::Unauthenticated),
+        Err(_) => Err(NoCredential::Internal),
     }
 }
 

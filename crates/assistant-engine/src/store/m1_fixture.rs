@@ -54,27 +54,6 @@ impl Limits for Limit {
 
 pub(crate) fn seed(path: &Path) {
     let writer = open_writer(path).unwrap();
-    for sql in [
-        include_str!("migrations/event_workflow_run.sql"),
-        include_str!("migrations/workflow_pause_control.sql"),
-        include_str!("migrations/node_effect_output.sql"),
-        include_str!("migrations/definition_grant_settings.sql"),
-        include_str!("migrations/task.sql"),
-        // Every state change of a task asks whether it was entrusted to an outside agent.
-        include_str!("migrations/task_agent.sql"),
-        include_str!("migrations/effect_checkpoint.sql"),
-        // Finishing a run as cancelled or timed out also cancels the child of a nested
-        // workflow call, so the journey's timeout stage needs the link table to exist.
-        include_str!("migrations/nested_workflow_call.sql"),
-        // Finishing a run also reads the agent step call journal to tell an outside effect in
-        // doubt from a clean stop, so every stage needs that table too.
-        include_str!("migrations/agent_call.sql"),
-        // Finishing a run as cancelled withdraws the questions it left.
-        include_str!("migrations/card.sql"),
-        include_str!("migrations/card_withdrawal.sql"),
-    ] {
-        writer.execute_batch(sql).unwrap();
-    }
     writer.execute_batch("INSERT INTO source(id,kind) VALUES ('source','fixture'); INSERT INTO definition_version VALUES ('workflow','wf',1,'fixture','{}'),('event_kind','mail.received',1,'fixture','{}'); INSERT INTO workflow(id,mode,state,active_version) VALUES ('wf','parallel','enabled',1); INSERT INTO subscription(workflow_id,kind,kind_version) VALUES ('wf','mail.received',1);").unwrap();
 }
 

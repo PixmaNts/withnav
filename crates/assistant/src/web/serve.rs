@@ -40,23 +40,10 @@ pub async fn serve(
     let (saved, _) =
         crate::settings::read_public_access(&dirs.config_dir).map_err(anyhow::Error::msg)?;
     let access = saved.with(&flags).map_err(anyhow::Error::msg)?;
-    // The encrypted secrets vault: validate the key configuration, migrate a legacy plaintext
-    // store when a key is available, and report a locked vault without stopping the host.
-    let vault_start = crate::vault::startup(&dirs.config_dir)?;
-    if vault_start.migrated > 0 {
-        eprintln!(
-            "secrets vault: migrated {} secret(s) from {}",
-            vault_start.migrated,
-            crate::vault::LEGACY_FILE
-        );
-    }
-    if vault_start.status.state.is_locked() {
-        eprintln!("secrets vault: {}", vault_start.status.state.as_str());
-        if vault_start.status.state == crate::vault::VaultState::LockedKeyMissing
-            && vault_start.status.legacy_present
-        {
-            eprintln!("secrets.json present; run bosco vault init");
-        }
+    // A vault whose key file is unfit stops the start; a locked one is only reported.
+    let vault = crate::vault::status(&dirs.config_dir)?;
+    if vault.state.is_locked() {
+        eprintln!("secrets vault: {}", vault.state.as_str());
     }
     // Before the engine opens: its file is what tells a used home from a new one.
     crate::persona_lifecycle::begin_new_home(&dirs).map_err(anyhow::Error::msg)?;
@@ -230,7 +217,6 @@ pub async fn serve(
     let extensions = std::sync::Arc::clone(&personas.core().extensions);
     let extensions = tokio::spawn(async move {
         std::sync::Arc::clone(&extensions).start().await;
-        tokio::spawn(std::sync::Arc::clone(&extensions).take_up_meetings());
         extensions.watch_inbox().await;
     });
     let missions = tokio::spawn(personas.run_missions(engine.clone()));

@@ -76,9 +76,9 @@ Neither is rebuilt from the other.
 
 ## Bosco's engine (`engine.db`)
 
-Numbered SQL files in `crates/assistant-engine/src/store/migrations/`, registered in `mod.rs`
-(a registered one is never edited; `PRAGMA user_version` tracks them). The main relations follow;
-`workflow`, `persona` and `extension` point at `definition_version`.
+One file, `crates/assistant-engine/src/store/schema.sql`, under one number (`PRAGMA user_version`):
+a database of another number is refused. The main relations follow; `workflow`, `persona` and
+`extension` point at `definition_version`.
 
 ```mermaid
 erDiagram

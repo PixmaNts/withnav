@@ -179,7 +179,7 @@ describe("the updates screen", () => {
     const failed = {
       step: "failed", version: "0.2.0", from: "0.1.0", failed_step: "health",
       reason: "the new release did not answer its health check within 60 s",
-      restored: { pointer: true, database: true, previous_running: true },
+      restored: { pointer: true, previous_running: true },
       pointer: "/opt/assistant/0.1.0",
     }
     serve((call) => (call.path === "/api/v1/admin/update" ? { status: 200, body: OFFER } : call.path === "/api/v1/admin/update/status" ? { status: 200, body: failed } : undefined))
@@ -188,12 +188,11 @@ describe("the updates screen", () => {
     expect(banner.textContent).toContain("La mise à jour vers 0.2.0 a échoué à l’étape « contrôle de santé ».")
     expect(banner.textContent).toContain("the new release did not answer its health check within 60 s")
     expect(banner.textContent).toContain("le lien bin/current pointe de nouveau sur /opt/assistant/0.1.0")
-    expect(banner.textContent).toContain("la base engine.db d’avant la migration a été remise en place")
     expect(banner.textContent).toContain("0.1.0 répond de nouveau.")
   })
 
   it("says nothing changed when the failure came before the install", async () => {
-    const failed = { step: "failed", version: "0.2.0", from: "0.1.0", failed_step: "signature", reason: "signature refused: signed by another key", restored: { pointer: false, database: false, previous_running: false } }
+    const failed = { step: "failed", version: "0.2.0", from: "0.1.0", failed_step: "signature", reason: "signature refused: signed by another key", restored: { pointer: false, previous_running: false } }
     serve((call) => (call.path === "/api/v1/admin/update" ? { status: 200, body: OFFER } : call.path === "/api/v1/admin/update/status" ? { status: 200, body: failed } : undefined))
     render(<UpdatesScreen onSignedOut={signedOut} notify={notify} />)
     const banner = await waitFor(() => { const found = document.querySelector("[data-section=update-failed]"); expect(found).toBeTruthy(); return found as HTMLElement })

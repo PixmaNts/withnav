@@ -13,10 +13,7 @@
 //!
 //! A missing or wrong key does not stop the host: [`status`] and [`startup`] report
 //! `locked:key_missing` / `locked:key_wrong`, reads and writes of values refuse until it
-//! unlocks, and names and set times stay readable (they are not secret). The old plaintext
-//! `secrets.json` is migrated at start or by `bosco vault init`: every value is sealed
-//! into the vault, the vault is re-read and every value decrypted and compared, and only then
-//! is the plaintext file deleted. Any failure keeps the plaintext file and is reported.
+//! unlocks, and names and set times stay readable (they are not secret).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -33,8 +30,6 @@ use crate::dirs::{APP_NAME, AssistantDirs};
 
 /// The vault file name, in the assistant's configuration directory.
 pub const FILE: &str = "secrets.vault";
-/// The plaintext file migrated into the vault, then removed.
-pub const LEGACY_FILE: &str = "secrets.json";
 /// The environment variable naming a key file, after the service credential directory.
 pub const KEY_FILE_ENV: &str = "BOSCO_VAULT_KEY_FILE";
 /// systemd sets this to the directory holding its credentials.
@@ -131,8 +126,6 @@ pub struct VaultStatus {
     pub state: VaultState,
     pub key_path: Option<PathBuf>,
     pub key_source: Option<KeySource>,
-    /// A plaintext `secrets.json` is still present (migration pending or failed).
-    pub legacy_present: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -174,30 +167,17 @@ pub enum VaultError {
     Store(String),
 }
 
-/// What `startup` found and did.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Startup {
-    pub status: VaultStatus,
-    /// How many legacy secrets were migrated into the vault.
-    pub migrated: usize,
-}
-
 /// What `init` created.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InitReport {
     pub status: VaultStatus,
     pub key_path: PathBuf,
     pub key_source: KeySource,
-    pub migrated: usize,
 }
 
 /// The vault file path under `config_dir`.
 pub fn path(config_dir: &Path) -> PathBuf {
     config_dir.join(FILE)
-}
-
-fn legacy_path(config_dir: &Path) -> PathBuf {
-    config_dir.join(LEGACY_FILE)
 }
 
 /// The key file path the service would use, if any; for `backup` to keep it out of a copy.
@@ -686,10 +666,6 @@ fn open_vault(config_dir: &Path) -> Result<Opened, VaultError> {
     }))
 }
 
-fn legacy_present(config_dir: &Path) -> bool {
-    std::fs::symlink_metadata(legacy_path(config_dir)).is_ok()
-}
-
 /// The vault's state, without creating or changing anything.
 pub fn status(config_dir: &Path) -> Result<VaultStatus, VaultError> {
     let location = key_location(config_dir);
@@ -701,182 +677,7 @@ pub fn status(config_dir: &Path) -> Result<VaultStatus, VaultError> {
         state,
         key_path: location.as_ref().map(|location| location.path.clone()),
         key_source: location.map(|location| location.source),
-        legacy_present: legacy_present(config_dir),
     })
-}
-
-#[derive(Debug, Clone)]
-struct LegacySecret {
-    value: String,
-    set_at: String,
-}
-
-#[derive(Deserialize)]
-struct LegacyBody {
-    version: u32,
-    secrets: BTreeMap<String, LegacySecretEntry>,
-}
-
-#[derive(Deserialize)]
-struct LegacySecretEntry {
-    value: String,
-    set_at: String,
-}
-
-/// Loads the old plaintext store, enforcing its private permissions and shape (error text names
-/// the file and where parsing stopped, never a value).
-fn load_legacy(config_dir: &Path) -> Result<BTreeMap<String, LegacySecret>, VaultError> {
-    let file = legacy_path(config_dir);
-    let metadata = match std::fs::symlink_metadata(&file) {
-        Ok(metadata) => metadata,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(BTreeMap::new()),
-        Err(error) => {
-            return Err(VaultError::Store(format!(
-                "cannot read {}: {error}",
-                file.display()
-            )));
-        }
-    };
-    if metadata.file_type().is_symlink() || !metadata.is_file() {
-        return Err(VaultError::Store(format!(
-            "{} is not a regular file",
-            file.display()
-        )));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let mode = metadata.permissions().mode() & 0o777;
-        if mode & 0o077 != 0 {
-            return Err(VaultError::Store(format!(
-                "{} has insecure permissions {mode:o}; run: chmod 600 {}",
-                file.display(),
-                file.display()
-            )));
-        }
-    }
-    let bytes = std::fs::read(&file)
-        .map_err(|error| VaultError::Store(format!("cannot read {}: {error}", file.display())))?;
-    let body: LegacyBody = serde_json::from_slice(&bytes).map_err(|error| {
-        let category = match error.classify() {
-            serde_json::error::Category::Io => "io",
-            serde_json::error::Category::Syntax => "syntax",
-            serde_json::error::Category::Data => "data",
-            serde_json::error::Category::Eof => "eof",
-        };
-        VaultError::Store(format!(
-            "{} is not a valid secret store: {category} at line {}, column {}",
-            file.display(),
-            error.line(),
-            error.column()
-        ))
-    })?;
-    if body.version != VERSION {
-        return Err(VaultError::Store(format!(
-            "{} has unsupported secret store version {}",
-            file.display(),
-            body.version
-        )));
-    }
-    Ok(body
-        .secrets
-        .into_iter()
-        .map(|(name, entry)| {
-            (
-                name,
-                LegacySecret {
-                    value: entry.value,
-                    set_at: entry.set_at,
-                },
-            )
-        })
-        .collect())
-}
-
-/// Seals `entries` (when any) into the vault, writes it atomically, re-reads it with the key
-/// and decrypt-compares every value; with entries, deletes the legacy file last.
-fn seal_save_and_verify(
-    config_dir: &Path,
-    entries: Option<&BTreeMap<String, LegacySecret>>,
-) -> Result<usize, VaultError> {
-    let mut vault = match open_vault(config_dir)? {
-        Opened::Unlocked(vault) => vault,
-        Opened::Locked(state) => {
-            return Err(VaultError::Store(format!(
-                "the secrets vault is locked ({state}); cannot migrate {LEGACY_FILE}"
-            )));
-        }
-    };
-    let mut count = 0;
-    if let Some(entries) = entries {
-        for (name, entry) in entries {
-            vault.insert(name, &entry.value, entry.set_at.clone())?;
-            count += 1;
-        }
-    }
-    vault.save()?;
-    let reopened = match open_vault(config_dir)? {
-        Opened::Unlocked(vault) => vault,
-        Opened::Locked(state) => {
-            return Err(VaultError::Store(format!(
-                "the written vault did not unlock with its key ({state})"
-            )));
-        }
-    };
-    if let Some(entries) = entries {
-        for (name, entry) in entries {
-            let Some(decrypted) = reopened.decrypt(name)? else {
-                return Err(VaultError::Store(format!(
-                    "the migrated secret {name} is missing from the vault"
-                )));
-            };
-            if !constant_time_eq(decrypted.as_bytes(), entry.value.as_bytes()) {
-                return Err(VaultError::Store(format!(
-                    "the migrated secret {name} did not match its plaintext"
-                )));
-            }
-        }
-        let file = legacy_path(config_dir);
-        std::fs::remove_file(&file).map_err(|error| {
-            VaultError::Store(format!(
-                "cannot delete {} after migration: {error}",
-                file.display()
-            ))
-        })?;
-    }
-    Ok(count)
-}
-
-fn migrate_locked(config_dir: &Path) -> Result<usize, VaultError> {
-    let entries = load_legacy(config_dir)?;
-    seal_save_and_verify(config_dir, Some(&entries))
-}
-
-/// Validates the key configuration and migrates `secrets.json` when a key is available.
-pub fn startup(config_dir: &Path) -> Result<Startup, VaultError> {
-    let _guard = lock();
-    let legacy = legacy_present(config_dir);
-    match open_vault(config_dir)? {
-        Opened::Locked(_) => {
-            let status = status(config_dir)?;
-            Ok(Startup {
-                status,
-                migrated: 0,
-            })
-        }
-        Opened::Unlocked(_) if !legacy => {
-            let status = status(config_dir)?;
-            Ok(Startup {
-                status,
-                migrated: 0,
-            })
-        }
-        Opened::Unlocked(_) => {
-            let migrated = migrate_locked(config_dir)?;
-            let status = status(config_dir)?;
-            Ok(Startup { status, migrated })
-        }
-    }
 }
 
 fn init_target(config_dir: &Path) -> Result<(PathBuf, KeySource), VaultError> {
@@ -949,8 +750,7 @@ fn write_key_file(path: &Path, bytes: &[u8; KEY_BYTES]) -> Result<(), VaultError
     Ok(())
 }
 
-/// `bosco vault init`: creates a key file (never overwriting) and an empty vault, or
-/// migrates `secrets.json` into it.
+/// `bosco vault init`: creates a key file (never overwriting) and an empty vault.
 pub fn init(config_dir: &Path) -> Result<InitReport, VaultError> {
     let _guard = lock();
     if let Some(dir) = env_path(CREDENTIALS_ENV) {
@@ -971,16 +771,9 @@ pub fn init(config_dir: &Path) -> Result<InitReport, VaultError> {
     if std::fs::symlink_metadata(&vault_file).is_ok() {
         return Err(VaultError::VaultExists { path: vault_file });
     }
-    let legacy_entries = if legacy_present(config_dir) {
-        Some(load_legacy(config_dir)?)
-    } else {
-        None
-    };
     if key_exists {
-        // A key without a vault is what an interrupted first init leaves behind (for example the
-        // config folder was not writable): the plaintext store is still there, so finishing the
-        // migration with that same key is the documented retry. A new key is never drawn over an
-        // existing file, and the existing one must pass the usual key-file checks.
+        // A key without a vault is what an interrupted first init leaves behind (the config
+        // folder was not writable): the retry makes the vault with that key, never a new one.
         if load_key(&target, config_dir)?.is_none() {
             return Err(VaultError::KeyExists { path: target });
         }
@@ -991,13 +784,19 @@ pub fn init(config_dir: &Path) -> Result<InitReport, VaultError> {
             .map_err(|_| VaultError::Store("cannot draw the vault key".into()))?;
         write_key_file(&target, &key_bytes)?;
     }
-    let migrated = seal_save_and_verify(config_dir, legacy_entries.as_ref())?;
+    match open_vault(config_dir)? {
+        Opened::Unlocked(vault) => vault.save()?,
+        Opened::Locked(state) => {
+            return Err(VaultError::Store(format!(
+                "the new vault did not unlock with its key ({state})"
+            )));
+        }
+    }
     let status = status(config_dir)?;
     Ok(InitReport {
         status,
         key_path: target,
         key_source: source,
-        migrated,
     })
 }
 
@@ -1104,18 +903,12 @@ pub(crate) fn delete_secret(
 }
 
 pub(crate) fn list_names(config_dir: &Path) -> Result<Vec<(String, String)>, VaultError> {
-    let mut names: BTreeMap<String, String> = BTreeMap::new();
-    if let Some(body) = load_body(&path(config_dir))? {
-        for (name, secret) in body.secrets {
-            names.insert(name, secret.set_at);
-        }
-    }
-    if legacy_present(config_dir) {
-        for (name, entry) in load_legacy(config_dir)? {
-            names.entry(name).or_insert(entry.set_at);
-        }
-    }
-    Ok(names.into_iter().collect())
+    let secrets = load_body(&path(config_dir))?.map(|body| body.secrets);
+    Ok(secrets
+        .into_iter()
+        .flatten()
+        .map(|(name, secret)| (name, secret.set_at))
+        .collect())
 }
 
 /// A test helper: installs a random private key in a temporary folder outside the assistant

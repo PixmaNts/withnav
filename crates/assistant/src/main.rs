@@ -63,6 +63,9 @@ enum Commands {
     /// Start the session service, check the persona definitions and roots, print where it keeps
     /// its data, and stop.
     Health,
+    /// Print the database schema this binary reads; the updater asks a new release.
+    #[command(hide = true)]
+    SchemaVersion,
     /// Write a consistent copy of the home into a new directory: every SQLite database with
     /// `VACUUM INTO`, the configuration, state files, workspace and persona roots, and a
     /// manifest of sizes and SHA-256 digests. Refused if the directory exists; safe while
@@ -178,8 +181,8 @@ impl From<AccessArgs> for PublicAccess {
 #[derive(Debug, Subcommand)]
 enum VaultCommand {
     /// Create a private 32-byte key file (at `BOSCO_VAULT_KEY_FILE` or the user's
-    /// `~/.config/bosco/vault.key`) and an empty vault, migrating
-    /// `config/secrets.json` if present. Refuses to overwrite an existing key or vault.
+    /// `~/.config/bosco/vault.key`) and an empty vault. Refuses to overwrite an existing key
+    /// or vault.
     Init,
     /// Print the vault state (`unlocked`, `locked:key_missing`, `locked:key_wrong`) and where
     /// its key is looked for; never a value.
@@ -324,6 +327,10 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 assistant::webhook::provision(dirs(cli.home)?, &workflow, &token_file, replace)
                     .await?;
             println!("{}", serde_json::to_string(&report)?);
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::SchemaVersion => {
+            println!("{}", assistant_engine::SCHEMA_VERSION);
             Ok(ExitCode::SUCCESS)
         }
         Commands::Health => {
@@ -535,13 +542,6 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                         report.key_source.as_str()
                     );
                     println!("state: {}", report.status.state.as_str());
-                    if report.migrated > 0 {
-                        println!(
-                            "migrated: {} secret(s) from {}",
-                            report.migrated,
-                            assistant::vault::LEGACY_FILE
-                        );
-                    }
                 }
                 VaultCommand::Status => {
                     let status = assistant::vault::status(&dirs.config_dir)?;

@@ -91,10 +91,7 @@ fn health_reports_the_engine_in_its_own_home() {
     assert!(output.status.success(), "{output:?}");
     assert_eq!(report["status"], "ok");
     assert_eq!(report["product"], "bosco");
-    assert_eq!(
-        report["engine_schema"],
-        assistant_engine::latest_schema_version()
-    );
+    assert_eq!(report["engine_schema"], assistant_engine::SCHEMA_VERSION);
     assert_eq!(report["quick_check"], "ok");
     assert_eq!(report["pending_cards"], 0);
     assert_eq!(report["agents"], json!([profile::AGENT]));

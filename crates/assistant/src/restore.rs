@@ -62,13 +62,14 @@ pub fn restore(backup_dir: &Path, home: &Path) -> anyhow::Result<RestoreReport> 
         .with_context(|| format!("read backup manifest {}", manifest_path.display()))?;
     let manifest: Manifest = serde_json::from_slice(&manifest_bytes)
         .with_context(|| format!("parse backup manifest {}", manifest_path.display()))?;
-    let latest = assistant_engine::latest_schema_version();
+    let read = assistant_engine::SCHEMA_VERSION;
     if let Some(version) = manifest.engine_schema_version
-        && version > latest
+        && version != read
     {
         bail!(
-            "backup manifest engine schema version {version} is newer than this binary's latest \
-             schema version {latest}; upgrade Bosco before restoring"
+            "backup manifest engine schema version {version} is not this binary's {read}; restore \
+             it with Bosco {}, which wrote it",
+            manifest.assistant_version
         );
     }
 
@@ -428,14 +429,14 @@ mod page_states {
     fn the_pages_unfinished_runs_are_the_engines() {
         let mut engine: Vec<&str> = unfinished_run_states().collect();
         engine.sort_unstable();
-        let page = include_str!("../web/src/engine/run-states.ts");
-        let (_, list) = page
+        let (_, words) = include_str!("../web/src/engine/run-states.ts")
             .split_once("const UNFINISHED: Record<string, string> = {")
             .expect("the page's list");
-        let (list, _) = list.split_once('}').expect("the end of the list");
-        let mut listed: Vec<&str> = list
+        let (words, _) = words.split_once('}').expect("the end of the list");
+        let mut listed: Vec<&str> = words
             .split(',')
-            .filter_map(|entry| Some(entry.split_once(':')?.0.trim()))
+            .filter_map(|entry| entry.split_once(':'))
+            .map(|(state, _)| state.trim())
             .collect();
         listed.sort_unstable();
         assert_eq!(listed, engine);

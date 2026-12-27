@@ -27,9 +27,8 @@ pub struct Approval {
 
 /// The data made ready for one approval. Dropped, nothing of the owner's data changed.
 pub trait Prepared: Send {
-    /// The engine recorded the approval: put the data made ready in its place. The host wrote down
-    /// what it is about to do before it answered [`ExtensionHost::prepare`], and finishes it at its
-    /// next start when it stops before this runs, or in the middle of it.
+    /// The engine recorded the approval: put the data made ready in its place. A host stopped
+    /// before this ends finishes it from that data at its next start.
     fn commit(self: Box<Self>);
 }
 

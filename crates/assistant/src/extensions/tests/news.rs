@@ -104,11 +104,7 @@ async fn a_badge_is_read_once_for_all_devices_and_waits_after_a_failure() {
 // Then nothing of it is seen any more
 #[tokio::test]
 async fn a_removed_extension_leaves_nothing_seen() {
-    for (option, killed) in [
-        (APPROVE_ERASE, false),
-        (APPROVE, false),
-        (APPROVE_ERASE, true),
-    ] {
+    for option in [APPROVE_ERASE, APPROVE] {
         let home = Home::new();
         home.approve(garden()).await;
         let data = &home.dirs.data_dir;
@@ -121,14 +117,10 @@ async fn a_removed_extension_leaves_nothing_seen() {
             crate::apps::mark_seen(data, &opened, Default::default).unwrap();
         }
         let id = home.extensions.propose_removal("garden").await.unwrap();
-        let again = killed.then(|| home.killed());
         let card = home.engine.card(&id).unwrap().unwrap();
         home.answer(&card, option).await;
-        if let Some(again) = again {
-            Arc::clone(&again).start().await;
-        }
         let seen: Vec<_> = crate::apps::seen(data).into_keys().collect();
-        assert_eq!(seen, ["other/page"], "{option} {killed}");
+        assert_eq!(seen, ["other/page"], "{option}");
     }
 }
 

@@ -82,7 +82,7 @@ async fn page(home: &Home, state: &drafts::Trial, blank: bool) -> Done {
     };
     let args = json!({"plant": null});
     home.extensions
-        .real(&draft, "page", args, None, path, Some(state))
+        .real(&draft, "page", args, None, path, Some(state), ())
         .await
 }
 
@@ -358,7 +358,7 @@ async fn try_add(home: &Home, name: &str) {
     let state = drafts::trial(&home.dirs, "garden");
     let done = home
         .extensions
-        .real(&draft, "add", args, call, path, Some(&state));
+        .real(&draft, "add", args, call, path, Some(&state), ());
     done.await.result.unwrap();
 }
 
@@ -490,7 +490,6 @@ fn a_fixed_number_of_programs_run_at_once() {
                         args: json!({"plant": null}),
                         now: "2026-12-23T07:30:00+01:00",
                         writes: None,
-                        root: root.clone(),
                         until: std::time::Instant::now() + super::super::call::PATIENCE,
                     };
                     run(&call, &path, &mut Nobody).result.unwrap();

@@ -32,8 +32,8 @@ const BLOCKED: &str = "Bosco a été restauré depuis une sauvegarde : ce person
 
 /// What was used of an engine database, as counters every worker or owner's action moves: compared
 /// between the backup and the first start. It leaves out what a start or an offline command writes
-/// before any worker (the owner's zone, a provisioned webhook), and a table an older schema lacks
-/// counts as empty, since a migration creates it so. The text is stored in the home's mark, which
+/// before any worker (the owner's zone, a provisioned webhook), and a missing table (no database
+/// yet) counts as empty. The text is stored in the home's mark, which
 /// another release may compare: a changed formula would read an unused home as a used one, and its
 /// runs would go on. Never change it.
 pub(super) fn position(connection: &Connection) -> rusqlite::Result<String> {

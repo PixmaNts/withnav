@@ -1375,7 +1375,7 @@ ignored without an answer. Text only.
 A question of a workflow (an `ask` step) is sent to the private chat, or to General without one, with one
 button per option and « Refuser ». It is answered once, on Telegram or on the page, and only the owner's
 press counts. What the step asks about is drawn as a quotation, as text, named facts or a table, never as
-Bosco's own words. A workflow or source proposal and a persona's permission card are answered on the page only.
+Bosco's own words. A workflow or source proposal is answered on the page only.
 
 The owner's message goes to the persona of the place it was written in (the Coordinator in the
 private chat and in General, the topic's persona in a topic) exactly as from the web app: same
@@ -1386,11 +1386,25 @@ go on. A stopped conversation stays in the web app's conversation list of its pe
 can be resumed and continued, never again from Telegram. The active ones are listed there too. A
 topic pointed at another persona later starts a new conversation.
 
-A turn runs beside the polling, so a long one never stops other messages from being read. A
-message that cannot be delivered is answered with why: while the place's conversation waits on a
-permission card or a question, the chat says to open it in the web app and approve or refuse
-there (no Telegram text answers a card); while its earlier turn still runs, the chat says so. A
-turn not done within 5 minutes is said to be still working, its answer then in the web app. Long
+A turn runs beside the polling, so a long one never stops other messages from being read. While
+the place's earlier turn still runs, or its persona is paused or gone, a message is not delivered
+and the chat says why.
+
+What a turn waits for shows in the chat, and the conversation keeps it, so it is answered after a
+restart too:
+
+- a permission request: a message with the whole call and « Autoriser une fois », « Toujours »
+  (when the rule can be said whole) and « Refuser ». Only a button answers it. A call that cannot
+  be read whole there can only be refused from Telegram. A button that finds nothing waiting says
+  so and runs nothing;
+- a question of the persona (`ask`): the question and its options, numbered. The next message is
+  the answer;
+- a turn stopped on its step limit: it says so, and a message goes on.
+
+A message written while a permission request waits is delivered and sets the request aside: the
+call does not run.
+
+A turn not done within 5 minutes is said to be still working, its answer then in the web app. Long
 answers come in parts of at most 4000 characters. When the Bot API answers 429 to an answer, it is
 sent again after the wait the API names, and when no connection can be made, after 5 seconds; three
 attempts at most. A wait over 30 seconds, the third failure, or a connection cut once the request

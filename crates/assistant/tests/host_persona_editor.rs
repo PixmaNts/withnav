@@ -4071,8 +4071,6 @@ struct FakeBot {
     /// How many of the next `sendMessage` calls fail for good.
     mute: Arc<std::sync::atomic::AtomicUsize>,
     gone: Arc<std::sync::atomic::AtomicI64>,
-    /// How long, in milliseconds, a message with buttons takes to be answered.
-    slow_cards: Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl FakeBot {
@@ -4088,8 +4086,6 @@ impl FakeBot {
             Arc::default();
         let mute: Arc<std::sync::atomic::AtomicUsize> = Arc::default();
         let gone: Arc<std::sync::atomic::AtomicI64> = Arc::default();
-        let slow_cards: Arc<std::sync::atomic::AtomicU64> = Arc::default();
-        let held = Arc::clone(&slow_cards);
         let deleted = Arc::clone(&gone);
         let (served, strange) = (Arc::clone(&files), Arc::clone(&odd));
         let (late, muted) = (Arc::clone(&slow), Arc::clone(&mute));
@@ -4164,14 +4160,7 @@ impl FakeBot {
                     }
                 } else if request.url.path().ends_with("/sendMessage") {
                     let id = ids.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    let body: Value = serde_json::from_slice(&request.body).unwrap();
-                    let wait = if body["reply_markup"].is_object() {
-                        held.load(std::sync::atomic::Ordering::SeqCst)
-                    } else {
-                        0
-                    };
                     ResponseTemplate::new(200)
-                        .set_delay(Duration::from_millis(wait))
                         .set_body_json(json!({"ok": true, "result": {"message_id": id}}))
                 } else {
                     ResponseTemplate::new(200).set_body_json(json!({"ok": true, "result": {}}))
@@ -4188,7 +4177,6 @@ impl FakeBot {
             slow,
             mute,
             gone,
-            slow_cards,
         }
     }
 
@@ -4620,8 +4608,8 @@ async fn a_drawn_answer_is_read_as_text_on_telegram() {
 //   alone reaching the Coordinator; only the owner's message reaches it and only it is
 //   answered; nothing is handled twice, across the restart too, where the thread goes on; /new
 //   closes the thread, which the web app lists and continues, and the next message starts
-//   another; the card is never answered from Telegram and "oui" is not delivered; the token is
-//   in no message, state file or model request
+//   another; "oui" answers no card: it is delivered and the card set aside; the token is in no
+//   message, state file or model request
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_owner_talks_to_the_coordinator_from_telegram() {
     let bot = FakeBot::start().await;
@@ -4737,8 +4725,8 @@ async fn the_owner_talks_to_the_coordinator_from_telegram() {
     );
     bot.queue(vec![owners(216, "oui")]);
     host.channel(&bot).poll_once().await.unwrap();
-    assert!(bot.sent().await.last().unwrap().starts_with("Pas reçu"));
-    assert_eq!(host.asked("oui").await, 0);
+    assert_eq!(bot.sent().await.last().unwrap(), "done");
+    assert_eq!(host.asked("oui").await, 1);
     let found = host
         .personas
         .roster()
@@ -4752,10 +4740,7 @@ async fn the_owner_talks_to_the_coordinator_from_telegram() {
         .session_summary(fresh.parse().unwrap())
         .await
         .unwrap();
-    assert_eq!(
-        summary.actor_state, "waiting",
-        "the card still waits for the owner"
-    );
+    assert_eq!(summary.actor_state, "idle", "the card is set aside");
 
     let state = std::fs::read_to_string(host.dirs.data_dir.join("telegram-state.json")).unwrap();
     assert!(!state.contains(BOT_TOKEN), "{state}");
@@ -4911,37 +4896,6 @@ async fn each_forum_topic_talks_to_its_persona_in_a_thread_of_its_own() {
     for (_, _, text) in bot.deliveries().await {
         assert!(!text.contains(BOT_TOKEN));
     }
-    host.personas.close().await;
-}
-
-// Given a forum with the Coordinator in General and Budget in topic 3, and a scripted model
-// When the owner's request to the Coordinator stops on a permission card and the owner writes
-//   "oui" in the same topic
-// Then nothing written answers the card and the owner is told, in that topic, that the
-//   conversation waits for his answer, by the buttons or on the page
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_message_while_a_card_waits_is_answered_with_what_to_do() {
-    let bot = FakeBot::start().await;
-    let host = Host::with_provider(support::scripted_model().await, None).await;
-    host.telegram_file(&forum_file());
-    host.channel(&bot).poll_once().await.unwrap();
-    bot.queue(vec![forum_update(10, OWNER_ID, None, "call tasks_read {}")]);
-    host.channel(&bot).poll_once().await.unwrap();
-    let waiting = bot.deliveries().await.pop().unwrap();
-    assert_eq!((waiting.0, waiting.1), (FORUM, None));
-    assert!(
-        waiting.2.contains("demande à utiliser vos tâches"),
-        "{}",
-        waiting.2
-    );
-    bot.queue(vec![forum_update(11, OWNER_ID, None, "oui")]);
-    assert_eq!(host.channel(&bot).poll_once().await.unwrap(), 1);
-    let told = bot.deliveries().await.pop().unwrap();
-    assert_eq!((told.0, told.1), (FORUM, None));
-    for needed in ["Pas reçu", "boutons", "page de Bosco"] {
-        assert!(told.2.contains(needed), "{needed}: {}", told.2);
-    }
-    assert_eq!(host.asked("oui").await, 0, "no text answers a card");
     host.personas.close().await;
 }
 

@@ -22,6 +22,12 @@ requests land in `develop`.
 - Bosco: a permission or choice card has « Ignorer »: neither a yes nor a no, nothing runs and the
   conversation goes on. A page opened before the update has to be reloaded to answer a card.
 
+### Changed
+
+- Bosco, Telegram: a permission button answers after a restart too; a message written while a
+  request waits is delivered and sets the request aside, instead of being refused; a persona's
+  question shows with its options, and your next message answers it.
+
 ### Fixed
 
 - nav and Bosco: a long conversation can be compacted even when one round of tool results is

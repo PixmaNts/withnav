@@ -24,9 +24,10 @@ use tokio::task::JoinSet;
 use assistant_engine::Engine;
 
 use super::TelegramChannel;
+use super::place::relayed;
 use super::{
     API_ENV, BotError, CONFIG_FILE, TOKEN_ENV, TOKEN_SECRET, TelegramConfig, api_override, bot_api,
-    bot_call, parse, relayed, unknown_persona,
+    bot_call, parse, unknown_persona,
 };
 use crate::persona_host::PersonaHost;
 

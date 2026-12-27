@@ -16,7 +16,9 @@ use withnav_harness::session::attachments::{
 };
 use withnav_harness::session::{Service, SessionId};
 
-use super::{Blocked, ChannelError, Claim, Inner, Place, TURN, Target, clip};
+use super::conversation::Blocked;
+use super::place::{Place, Target};
+use super::{ChannelError, Inner, TURN, clip};
 use crate::host::HostError;
 use crate::persona_host::{OwnerText, PersonaHost};
 use crate::personas::Persona;
@@ -318,12 +320,7 @@ impl Inner {
             self.say(jobs, place.target, why.sentence(), update);
             return;
         }
-        let claimed = self
-            .busy
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .insert(place.key.clone());
-        if !claimed {
+        let Some(claim) = self.claim(&place.key) else {
             if let Some(key) = album {
                 albums.finish(key, true);
             }
@@ -336,10 +333,6 @@ impl Inner {
                 update,
             );
             return;
-        }
-        let claim = Claim {
-            inner: Arc::clone(self),
-            key: place.key.clone(),
         };
         let mut open = Open {
             items: vec![item],
@@ -420,14 +413,6 @@ impl Inner {
         }
     }
 
-    /// Whether the configuration still has the place `chat_id`, `topic`.
-    fn declared(&self, chat_id: i64, topic: Option<i64>) -> bool {
-        let private = self.config.private_chat == Some(chat_id) && topic.is_none();
-        let forum = self.config.forum.as_ref().map(|forum| forum.chat_id) == Some(chat_id)
-            && topic.is_none_or(|topic| self.topics.contains_key(&topic));
-        private || forum
-    }
-
     /// Tells what a stop interrupted while it was being received, once per place.
     pub(super) async fn tell_lost(&self) -> Result<(), ChannelError> {
         for kept in self.snapshot_state()?.unsent {
@@ -505,7 +490,7 @@ impl Inner {
             })
             .await;
         let not_started = matches!(reply, Err(HostError::NotStarted(_)));
-        self.answer(place, reply).await?;
+        self.show(place, reply).await?;
         if not_started {
             self.received(&updates);
         }
@@ -578,7 +563,7 @@ impl Inner {
             self.not_read(place, album, &refused).await;
             return Ok(None);
         }
-        // Asked again: a pause or a card may have come while the files arrived.
+        // Asked again: a pause or a turn may have come while the files arrived.
         let (service, thread) = match self.free(&host, place).await? {
             Ok(free) => free,
             Err(blocked) => {
@@ -684,10 +669,6 @@ impl Inner {
             Blocked::NotRunning => "ce persona ne tourne pas.",
             Blocked::Paused => {
                 "ce persona est en pause. Reprenez-le dans « Personas », puis renvoyez."
-            }
-            Blocked::Waiting => {
-                "la conversation attend votre réponse à une carte. Répondez par ses boutons ou sur \
-                 la page de Bosco, puis renvoyez."
             }
             Blocked::Running => {
                 "la conversation travaille encore sur un tour précédent. Renvoyez quand sa \

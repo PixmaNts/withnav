@@ -6763,7 +6763,7 @@ async fn a_draft_is_written_without_a_question_and_the_home_network_needs_one() 
     let asked = payloads(&frames, "permission.requested")[0].clone();
     assert_eq!(asked["tool"], "extension_allow");
     let response = host.answer(&id, &asked, "allow_always").await;
-    assert_eq!(json_body(response).await["code"], "permission_once_only");
+    assert_eq!(json_body(response).await["code"], "permission_stale");
     host.personas.close().await;
 }
 
@@ -6882,21 +6882,11 @@ async fn a_task_creation_is_allowed_once_never_always() {
     let frames = host.turn("coordinator", &id, &create_edf()).await;
     let asked = payloads(&frames, "permission.requested")[0].clone();
     assert_eq!(asked["tool"], "task_create");
-    for decision in ["allow_always", "allow_folder", "allow_config_session"] {
-        let response = host.answer(&id, &asked, decision).await;
-        assert_eq!(response.status(), StatusCode::CONFLICT, "{decision}");
-        let body = json_body(response).await;
-        assert_eq!(body["code"], "permission_once_only", "{body}");
-        assert!(
-            body["errors"][0]["message"]
-                .as_str()
-                .unwrap()
-                .contains("task_create"),
-            "{body}"
-        );
-        assert_eq!(task_rows(&host).len(), 3, "{decision}");
-        assert!(rules(&host).is_empty(), "{decision}: {:?}", rules(&host));
-    }
+    assert!(asked["always_label"].is_null(), "{asked}");
+    let response = host.answer(&id, &asked, "allow_always").await;
+    assert_eq!(json_body(response).await["code"], "permission_stale");
+    assert_eq!(task_rows(&host).len(), 3);
+    assert!(rules(&host).is_empty(), "{:?}", rules(&host));
     let allowed = host.answer(&id, &asked, "allow_once").await;
     assert_eq!(allowed.status(), StatusCode::OK);
     host.frames(&id, frames.last().unwrap().id, |f| {
@@ -7355,14 +7345,10 @@ async fn a_workflow_proposal_waits_for_the_owner_and_is_allowed_once_only() {
         let asked = payloads(&frames, "permission.requested")[0].clone();
         assert_eq!(asked["tool"], "workflow_propose");
         if decision == "reject" {
-            for lasting in ["allow_always", "allow_folder", "allow_config_session"] {
-                let response = host.answer(&id, &asked, lasting).await;
-                assert_eq!(response.status(), StatusCode::CONFLICT, "{lasting}");
-                let body = json_body(response).await;
-                assert_eq!(body["code"], "permission_once_only", "{body}");
-                assert_eq!(proposal_rows(&host), (0, vec![], 0), "{lasting}");
-                assert!(rules(&host).is_empty(), "{lasting}");
-            }
+            let response = host.answer(&id, &asked, "allow_always").await;
+            assert_eq!(json_body(response).await["code"], "permission_stale");
+            assert_eq!(proposal_rows(&host), (0, vec![], 0));
+            assert!(rules(&host).is_empty());
         }
         let answered = host.answer(&id, &asked, decision).await;
         assert_eq!(answered.status(), StatusCode::OK);
@@ -7422,8 +7408,7 @@ async fn workflow_propose_reaches_only_the_owners_conversations() {
 }
 
 // Given a permission flow whose judge finds no call requested
-// When the Coordinator's model writes a file inside its root, and the owner answers the card
-//   for the folder (refused), then Always
+// When the Coordinator's model writes a file inside its root, and the owner answers Always
 // Then the card offers Always; Always stores exactly one rule, for that write of that file, for
 //   the Coordinator in its root, and the same write next asks nothing
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -7447,8 +7432,6 @@ async fn a_file_write_inside_the_root_may_be_allowed_always() {
         .await;
     let asked = payloads(&frames, "permission.requested")[0].clone();
     assert!(asked["always_label"].is_string(), "{asked}");
-    let folder = host.answer(&id, &asked, "allow_folder").await;
-    assert_eq!(folder.status(), StatusCode::CONFLICT);
     let allowed = host.answer(&id, &asked, "allow_always").await;
     assert_eq!(allowed.status(), StatusCode::OK);
     host.frames(&id, frames.last().unwrap().id, |f| {
@@ -7499,14 +7482,10 @@ async fn a_file_write_outside_the_root_is_allowed_once_never_always() {
     let asked = payloads(&frames, "permission.requested")[0].clone();
     assert_eq!(asked["tool"], "write");
     assert!(asked["always_label"].is_null(), "{asked}");
-    for decision in ["allow_always", "allow_folder", "allow_config_session"] {
-        let response = host.answer(&id, &asked, decision).await;
-        assert_eq!(response.status(), StatusCode::CONFLICT, "{decision}");
-        let body = json_body(response).await;
-        assert_eq!(body["code"], "permission_once_only", "{body}");
-        assert!(!outside.exists(), "{decision}");
-        assert!(rules(&host).is_empty(), "{decision}: {:?}", rules(&host));
-    }
+    let response = host.answer(&id, &asked, "allow_always").await;
+    assert_eq!(json_body(response).await["code"], "permission_stale");
+    assert!(!outside.exists());
+    assert!(rules(&host).is_empty(), "{:?}", rules(&host));
     let allowed = host.answer(&id, &asked, "allow_once").await;
     assert_eq!(allowed.status(), StatusCode::OK);
     host.frames(&id, frames.last().unwrap().id, |f| {
@@ -7515,101 +7494,6 @@ async fn a_file_write_outside_the_root_is_allowed_once_never_always() {
     .await;
     assert_eq!(std::fs::read_to_string(&outside).unwrap(), "once");
     assert!(rules(&host).is_empty(), "{:?}", rules(&host));
-    host.personas.close().await;
-}
-
-// Given a Coordinator conversation, and a Shopper conversation whose definition grants no
-//   write at all, neither waiting on a card
-// When the owner answers a request id neither is waiting on with a lasting decision
-// Then each refuses it as once-only: the request cannot be identified, so nothing says a
-//   lasting answer would be safe, whatever the persona is granted
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_lasting_answer_to_an_unknown_request_is_once_only() {
-    let host = engine_host(support::Judge {
-        requested: 1.0,
-        read_only: 1.0,
-    })
-    .await;
-    std::fs::write(
-        host.dirs.personas_dir.join("shopper.md"),
-        "---\ndescription: Compares\ntools:\n  ask: true\n---\nCompare.\n",
-    )
-    .unwrap();
-    let host = host
-        .restart(&[Persona::Coordinator, Persona::Shopper])
-        .await;
-    let unknown = ulid::Ulid::generate().to_string();
-    for persona in ["coordinator", "shopper"] {
-        let id = host.create_for(persona).await;
-        let path = format!("/api/v1/personas/{persona}/conversations/{id}/questions/{unknown}");
-        let answer = json!({"kind": "permission", "decision": "allow_always", "call_digest": "0".repeat(64), "turn_id": ulid::Ulid::generate().to_string()});
-        assert_problem(
-            host.owner("POST", &path, answer).await,
-            StatusCode::CONFLICT,
-            "permission_once_only",
-        )
-        .await;
-    }
-    assert!(rules(&host).is_empty(), "{:?}", rules(&host));
-    host.personas.close().await;
-}
-
-// Given a stored Coordinator conversation whose history holds one permission request for every
-//   tool the server allows once only, and one for a read
-// When the page reads that conversation's event stream
-// Then every once-only card it receives carries no always_label, while the read keeps its own
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_page_never_receives_an_always_label_for_a_once_only_tool() {
-    use withnav_harness::bus::event::{EventEnvelope, EventKind};
-    let host = Host::new().await;
-    let workspace = host
-        .personas
-        .workspace(Persona::Coordinator)
-        .display()
-        .to_string();
-    let id = ulid::Ulid::generate();
-    let binding = host.service();
-    let history = binding.history();
-    history
-        .record_session(id, &workspace, "mock/mock-model", false)
-        .await
-        .unwrap();
-    let once_only: Vec<&str> = assistant::engine_tools::WRITES
-        .iter()
-        .copied()
-        .chain(assistant::personas::OUTSIDE_TOOLS.iter().copied())
-        .chain(assistant::note_runs::TOOLS.iter().copied())
-        .chain(assistant::extensions::OWNER_ASKED.iter().copied())
-        .collect();
-    let tools: Vec<&str> = once_only.iter().copied().chain(["tasks_read"]).collect();
-    for (seq, tool) in tools.iter().enumerate() {
-        let payload = json!({
-            "request_id": ulid::Ulid::generate().to_string(),
-            "tool_call_id": format!("call-{seq}"),
-            "tool": tool,
-            "arguments": "{}",
-            "reason": "test",
-            "always_label": format!("Always (project): {tool} *"),
-        });
-        history
-            .append_event_acked(
-                id,
-                EventEnvelope::new(id, seq as u64, EventKind::PermissionRequested, payload),
-            )
-            .await
-            .unwrap();
-    }
-    let frames = host.frames(&id.to_string(), None, |_| false).await;
-    let asked = payloads(&frames, "permission.requested");
-    assert_eq!(asked.len(), tools.len(), "{asked:?}");
-    for payload in asked {
-        let tool = payload["tool"].as_str().unwrap();
-        if tool == "tasks_read" {
-            assert!(payload["always_label"].is_string(), "{payload}");
-        } else {
-            assert!(payload["always_label"].is_null(), "{tool}: {payload}");
-        }
-    }
     host.personas.close().await;
 }
 

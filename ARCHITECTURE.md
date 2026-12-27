@@ -969,8 +969,8 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
 - Talking to a persona on Telegram is `telegram/place.rs` (whose message or press, and where) then
   `telegram/conversation.rs` (deliver, show what came back, answer a permission button). The
   channel keeps no question of a conversation: a button names the request and the place names the
-  conversation, which is resumed and decides. `telegram/card.rs` writes a permission request;
-  whether Always may answer is `web/conversations.rs::always_may_answer`, shared with the page.
+  conversation, which is resumed and decides. `telegram/card.rs` writes a permission request.
+  Whether a card offers Always is the persona's gate's (`grants.rs::once_only`), for every client.
   The cards of workflows and apps are `telegram/engine_cards.rs`; an outside agent's, whose work
   waits in memory, `telegram/agent_cards.rs`.
 

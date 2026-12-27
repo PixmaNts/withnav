@@ -963,6 +963,9 @@ impl GrantGate {
         if query.point == GatePoint::Offer {
             return GateVerdict::Run;
         }
+        if query.point == GatePoint::SaveRule && once_only(query.tool) {
+            return GateVerdict::Refuse("it can be allowed once only, never as a rule".into());
+        }
         if !FILE_TOOLS.contains(&query.tool) {
             return GateVerdict::Run;
         }
@@ -975,6 +978,17 @@ impl GrantGate {
             Some(reason) => GateVerdict::Refuse(reason),
         }
     }
+}
+
+/// Whether the card of `tool` allows one call only, on every client: Always stores an allow rule,
+/// which skips the permission flow for every later call, so one card would become standing
+/// consent. A file write is judged on its target instead ([`Confinement`]): in the persona's root
+/// the rule names that exact file.
+fn once_only(tool: &str) -> bool {
+    crate::engine_tools::WRITES.contains(&tool)
+        || OUTSIDE_TOOLS.contains(&tool)
+        || crate::note_runs::TOOLS.contains(&tool)
+        || crate::extensions::OWNER_ASKED.contains(&tool)
 }
 
 /// The refusal of `query` that follows from where the conversation runs and what the tool
@@ -1592,11 +1606,8 @@ mod tests {
                     runs,
                     "{tool}"
                 );
-                assert_eq!(
-                    check(GatePoint::SaveRule) == GateVerdict::Run,
-                    runs,
-                    "{tool}"
-                );
+                // Allowed once only, wherever it runs: no card of it saves a rule.
+                assert!(refused(&check(GatePoint::SaveRule)), "{tool}");
             }
         }
         let none = GrantGate::persona(Persona::Budget, Arc::new(Outside), None);

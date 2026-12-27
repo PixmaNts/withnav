@@ -2695,7 +2695,7 @@ async fn a_granted_shell_runs_python_and_fetch_reads_a_page() {
         .owner("POST", &path, &json!({"kind": "permission", "decision": "allow_always", "call_digest": asked["call_digest"], "turn_id": asked["turn_id"]}))
         .await;
     assert_eq!(always.status(), StatusCode::CONFLICT);
-    assert_eq!(json_body(always).await["code"], "permission_once_only");
+    assert_eq!(json_body(always).await["code"], "permission_stale");
     host.answer_cards("budget", &id, events, "reject").await;
     assert!(!marker.exists(), "a rejected command ran");
 

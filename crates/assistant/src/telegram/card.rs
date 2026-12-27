@@ -573,8 +573,7 @@ pub(super) fn permission_card(
         card.line(&hide(&reason_words(&ask.reason)), false);
     }
     let mut always = false;
-    if crate::web::conversations::always_may_answer(&ask.tool, true)
-        && let Some(label) = &ask.always_label
+    if let Some(label) = &ask.always_label
         && let Some(said) = reach(
             &hide(label),
             &ask.tool,

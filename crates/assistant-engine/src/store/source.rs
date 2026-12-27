@@ -518,7 +518,6 @@ impl Store {
         event_id: String,
         clock: Arc<dyn Clock>,
     ) -> Result<SourceAdmission, StoreError> {
-        let boundary = self.admission_boundary();
         self.write(move |tx| {
             let now =
                 crate::run::clock_ms(clock.as_ref()).map_err(|_| rusqlite::Error::InvalidQuery)?;
@@ -561,15 +560,7 @@ impl Store {
                 source_id: source_id.clone(),
                 generation,
             };
-            let admitted = admit_within(
-                tx,
-                &boundary,
-                &proof,
-                std::slice::from_ref(&event),
-                now,
-                &policy,
-            )?;
-            let outcomes = admitted.map_err(|_| rusqlite::Error::InvalidQuery)?;
+            let outcomes = admit_within(tx, &proof, std::slice::from_ref(&event), now, &policy)?;
             match outcomes.into_iter().next() {
                 Some(Admission::Admitted { admission_id }) => {
                     mark_checked(tx, &source_id, now)?;

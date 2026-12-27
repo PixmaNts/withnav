@@ -54,29 +54,16 @@ macro_rules! sql_unfinished_run_states {
     };
 }
 
-/// The stored words of the effect classes whose call may be made again, as the SQL list recovery
-/// is built with. `EffectClass::may_be_made_again` is the answer; a test holds this list to it.
-macro_rules! sql_repeatable_effect_classes {
-    () => {
-        "'read','idempotent'"
-    };
-}
-
 pub(crate) mod admission;
 pub(crate) mod agent_calls;
 pub(crate) mod calls;
 pub(crate) mod cancel;
-#[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
-pub(crate) mod card_fixture;
 pub(crate) mod cards;
 pub(crate) mod checkpoint;
 pub(crate) mod claim;
 pub(crate) mod clock;
-#[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
-pub(crate) mod crash_fixture;
 pub(crate) mod cron;
 pub(crate) mod definitions;
-mod disk;
 pub(crate) mod displays;
 pub(crate) mod drive;
 pub(crate) mod effects;
@@ -88,8 +75,6 @@ mod grants;
 mod hand_start;
 pub(crate) mod kanban;
 pub(crate) mod limits;
-#[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
-pub(crate) mod m1_fixture;
 pub(crate) mod missions;
 pub(crate) mod notes;
 pub(crate) mod owner_done;
@@ -127,8 +112,6 @@ pub(crate) enum StoreError {
     WriterStopped,
     #[error("writer job panicked and was rolled back")]
     Panicked,
-    #[error("sqlite connection setting {0} does not match the required value")]
-    Setting(&'static str),
     #[error(
         "{} comes from another version of Bosco (schema {found}, this one reads {SCHEMA_VERSION}); \
          it is left untouched: run that version again, or start Bosco on a new data directory",
@@ -142,24 +125,6 @@ pub(crate) enum StoreError {
     InUse(PathBuf),
     #[error("writer lock file: {0}")]
     Lock(std::io::Error),
-}
-
-impl StoreError {
-    /// Whether the cause is a disk with no room left. `SQLITE_IOERR_SHMSIZE` is how SQLite says
-    /// it when the shared memory file beside the database cannot grow, which any first read or
-    /// write after a start needs (seen in a virtual machine, 2026-12-22).
-    pub(crate) fn disk_full(&self) -> bool {
-        match self {
-            Self::Sqlite(rusqlite::Error::SqliteFailure(failure, _)) => {
-                failure.code == rusqlite::ErrorCode::DiskFull
-                    || failure.extended_code == rusqlite::ffi::SQLITE_IOERR_SHMSIZE
-            }
-            Self::Lock(error) | Self::Thread(error) => {
-                error.kind() == std::io::ErrorKind::StorageFull
-            }
-            _ => false,
-        }
-    }
 }
 
 type Result<T> = std::result::Result<T, StoreError>;
@@ -180,8 +145,6 @@ struct Metrics {
 pub(crate) struct Store {
     pub(crate) schedule_changed: Arc<tokio::sync::Notify>,
     path: Arc<PathBuf>,
-    #[cfg(unix)]
-    disk_identity: std::result::Result<disk::real::DatabaseIdentity, String>,
     sender: mpsc::Sender<Job>,
     /// Write jobs accepted into the writer's queue, so a test can wait until one is queued.
     #[cfg(test)]
@@ -203,7 +166,7 @@ impl Store {
     /// path, sidecar, writer lock or WAL exists, and all access uses this one connection.
     pub(crate) fn open_memory() -> Result<Self> {
         let mut connection = Connection::open_in_memory()?;
-        configure_memory(&connection)?;
+        connection.pragma_update(None, "foreign_keys", "ON")?;
         install_schema(&mut connection)?;
         // No writer thread reads this channel; the memory branch of `write` uses the
         // connection directly and never yields a job.
@@ -212,8 +175,6 @@ impl Store {
         Ok(Self {
             schedule_changed: Arc::default(),
             path: Arc::new(PathBuf::from(":memory:")),
-            #[cfg(unix)]
-            disk_identity: Err("in-memory database has no file identity".into()),
             sender,
             #[cfg(test)]
             metrics: Arc::new(Metrics::default()),
@@ -240,7 +201,7 @@ impl Store {
 
     /// The writer over a connection the caller already opened. Test-only: production goes
     /// through [`Self::start_writer_holding`], which takes the cross-process lock first.
-    #[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
+    #[cfg(test)]
     fn start_writer(path: PathBuf, connection: Connection, capacity: usize) -> Result<Self> {
         Self::start_writer_holding(path, connection, capacity, None)
     }
@@ -255,9 +216,6 @@ impl Store {
             connection,
             _lock: lock,
         };
-        #[cfg(unix)]
-        let disk_identity = disk::real::DatabaseIdentity::capture(&held.connection, &path)
-            .map_err(|error| error.to_string());
         drop(open_reader(&path)?);
         let (sender, mut receiver) = mpsc::channel::<Job>(capacity);
         #[cfg(test)]
@@ -279,8 +237,6 @@ impl Store {
         Ok(Self {
             schedule_changed: Arc::default(),
             path: Arc::new(path),
-            #[cfg(unix)]
-            disk_identity,
             sender,
             #[cfg(test)]
             metrics,
@@ -506,14 +462,9 @@ pub(crate) fn open_writer(path: &Path) -> Result<Connection> {
     // This setting is effective before the first schema page is created.
     connection.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
     connection.pragma_update(None, "journal_mode", "WAL")?;
-    // Overwritten and deleted content is zeroed instead of lingering in free space, so what the
-    // retention purge erases cannot be read back from the file.
+    // Deleted content is zeroed, so what the retention purge erases cannot be read back.
     connection.pragma_update(None, "secure_delete", "ON")?;
-    let secure: i64 = connection.pragma_query_value(None, "secure_delete", |row| row.get(0))?;
-    if secure != 1 {
-        return Err(StoreError::Setting("secure_delete"));
-    }
-    configure(&connection, false)?;
+    configure(&connection)?;
     install_schema(&mut connection)?;
     Ok(connection)
 }
@@ -524,48 +475,14 @@ fn open_reader(path: &Path) -> Result<Connection> {
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
     connection.busy_timeout(READER_BUSY_TIMEOUT)?;
-    configure(&connection, true)?;
+    configure(&connection)?;
     Ok(connection)
 }
 
-fn configure_memory(connection: &Connection) -> Result<()> {
-    connection.pragma_update(None, "foreign_keys", "ON")?;
-    let foreign_keys: i64 =
-        connection.pragma_query_value(None, "foreign_keys", |row| row.get(0))?;
-    if foreign_keys != 1 {
-        return Err(StoreError::Setting("foreign_keys"));
-    }
-    Ok(())
-}
-
-fn configure(connection: &Connection, reader: bool) -> Result<()> {
+fn configure(connection: &Connection) -> rusqlite::Result<()> {
     connection.pragma_update(None, "synchronous", "FULL")?;
     connection.pragma_update(None, "foreign_keys", "ON")?;
-    connection.pragma_update(None, "journal_size_limit", JOURNAL_SIZE_LIMIT)?;
-    let journal: String = connection.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
-    if !journal.eq_ignore_ascii_case("wal") {
-        return Err(StoreError::Setting("journal_mode"));
-    }
-    for (name, expected) in [
-        ("synchronous", 2),
-        ("foreign_keys", 1),
-        ("auto_vacuum", 2),
-        ("journal_size_limit", JOURNAL_SIZE_LIMIT),
-        (
-            "busy_timeout",
-            if reader {
-                READER_BUSY_TIMEOUT.as_millis() as i64
-            } else {
-                0
-            },
-        ),
-    ] {
-        let actual: i64 = connection.pragma_query_value(None, name, |row| row.get(0))?;
-        if actual != expected {
-            return Err(StoreError::Setting(name));
-        }
-    }
-    Ok(())
+    connection.pragma_update(None, "journal_size_limit", JOURNAL_SIZE_LIMIT)
 }
 
 /// Runs `sql` on `path`'s engine.db through a connection of its own, as another process would,

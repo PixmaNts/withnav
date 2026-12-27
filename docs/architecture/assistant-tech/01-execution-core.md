@@ -104,10 +104,7 @@ never sent again.**
 | `read` | native reading tools (`read`, `grep`, `glob`, `fetch`) | called again |
 | `non_idempotent` | every MCP call | outcome `unknown`: the run stops, one incident is recorded, the owner decides |
 
-Two more classes exist in the schema and serve no tool today: `idempotent`, and `verifiable` for a tool
-that could say afterwards whether it acted. A class like that needs a **reliable negative**. For example,
-a mail found in the Sent folder proves it was sent; a mail not found proves nothing, since a copy can be
-missing, deleted or unreadable.
+A third class, `idempotent`, is an app's write kept once under the call's name: it is called again.
 
 Bosco's own Telegram messages are not effects of a run: the channel sends a notice at most once, and
 may send a permission or ask card again when it cannot tell whether the card arrived.

@@ -5,7 +5,7 @@
 //! their outcome and numeric model usage; never a node's input or result, nor the event's payload.
 #![allow(clippy::disallowed_macros)]
 
-use super::effects::tool::{NEEDS_RULE, TEXT_TRUNCATED};
+use super::effects::{NEEDS_RULE, TEXT_TRUNCATED};
 use super::views::{instant, invalid, page};
 use super::{Store, StoreError};
 use crate::history::projection::NodeHistory;

@@ -57,7 +57,7 @@ impl Store {
 impl Journal {
     async fn record(&self, tool: &str, settlement: Option<(i64, AgentCallOutcome)>) -> Option<i64> {
         let token = self.token.clone();
-        let generation = token.stored_generation().ok()?;
+        let generation = token.generation();
         let step = self.step.clone();
         let iteration = self.iteration;
         let tool = tool.to_owned();
@@ -102,8 +102,8 @@ impl Journal {
 impl AgentCallObserver for Journal {
     fn may_ask(&self) -> CallRecord<'_> {
         Box::pin(async move {
-            let pinned = self.token.stored_generation().ok().and_then(|generation| {
-                let now = clock_ms(self.clock.as_ref()).ok()?;
+            let generation = self.token.generation();
+            let pinned = clock_ms(self.clock.as_ref()).ok().and_then(|now| {
                 let run = self.token.run_id().to_owned();
                 let owner = self.token.owner().to_owned();
                 self.store

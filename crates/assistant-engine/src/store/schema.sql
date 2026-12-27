@@ -343,10 +343,8 @@ CREATE TABLE effect (
     task_id TEXT,
     session_id TEXT,
     call_id TEXT,
-    effect_class TEXT NOT NULL CHECK (effect_class IN ('read', 'idempotent', 'verifiable', 'non_idempotent')),
+    effect_class TEXT NOT NULL CHECK (effect_class IN ('read', 'idempotent', 'non_idempotent')),
     state TEXT NOT NULL CHECK (state IN ('intent', 'dispatching', 'sent', 'failed', 'refused', 'unknown')),
-    message_id TEXT,
-    sending_account TEXT,
     incident_task_id TEXT UNIQUE,
     arguments TEXT,
     outcome TEXT,
@@ -362,14 +360,6 @@ CREATE TABLE effect (
 CREATE UNIQUE INDEX effect_run_key ON effect(run_id, node_id, iteration, attempt) WHERE run_id IS NOT NULL;
 
 CREATE UNIQUE INDEX effect_task_key ON effect(task_id, session_id, call_id) WHERE task_id IS NOT NULL;
-
-CREATE TABLE effect_checkpoint (
-    effect_id TEXT PRIMARY KEY NOT NULL REFERENCES effect(id),
-    node_result TEXT NOT NULL,
-    next_node TEXT NOT NULL,
-    next_iteration INTEGER NOT NULL CHECK (next_iteration >= 0),
-    remaining_ms INTEGER NOT NULL CHECK (remaining_ms >= 0)
-) STRICT;
 
 -- Retention
 

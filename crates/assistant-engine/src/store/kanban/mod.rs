@@ -44,7 +44,7 @@ pub(super) fn insert_owner_incident(
 }
 
 mod records;
-pub(super) use records::{check_task, insert_task};
+pub(super) use records::{CheckedTask, check_task, insert_task};
 mod delegation;
 mod dependency;
 pub(crate) use delegation::{

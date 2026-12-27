@@ -8,4 +8,3 @@ pub mod extensions;
 pub mod models;
 pub mod tools;
 pub mod transform;
-pub mod verification;

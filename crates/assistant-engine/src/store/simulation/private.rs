@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 
-use super::super::effects::tool::ToolTarget;
+use super::super::effects::ToolTarget;
 use super::super::{Store, StoreError};
 use super::{
     ReplayInput, ReplayInputSnapshot, ReplayKindDefinition, ReplaySeenKey, ReplayTaskRow,
@@ -140,7 +140,7 @@ impl Store {
                         workflow_id,
                         target_kind,
                         tool,
-                        crate::store::effects::tool::CALL,
+                        crate::store::effects::CALL,
                         version
                     ],
                 )?;

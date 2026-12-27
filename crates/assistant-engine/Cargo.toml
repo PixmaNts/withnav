@@ -14,7 +14,7 @@ assistant-api = { path = "../assistant-api" }
 assistant-core = { path = "../assistant-core" }
 futures-util.workspace = true
 serde_json = "1"
-rusqlite = { version = "0.42", features = ["bundled", "hooks"] }
+rusqlite = { version = "0.42", features = ["bundled"] }
 tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
 tracing.workspace = true
 thiserror.workspace = true
@@ -35,8 +35,3 @@ tracing-subscriber = "0.3"
 
 [target.'cfg(unix)'.dev-dependencies]
 nix = { version = "0.32", features = ["fs", "process"] }
-
-[[bin]]
-name = "assistant-crash-fixture"
-path = "src/test_support/crash_fixture_main.rs"
-required-features = ["test-support"]

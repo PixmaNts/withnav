@@ -93,7 +93,6 @@ erDiagram
     workflow ||--o{ run : ""
     run ||--o{ run : "parent"
     run ||--o{ effect : ""
-    effect ||--o| effect_checkpoint : ""
     run ||--o{ node_result : ""
     run ||--o{ agent_call : ""
     run ||--o| run_schedule : "parked until due_ms"

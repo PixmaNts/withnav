@@ -1,32 +1,36 @@
-//! The two commits of one tool call by a workflow step.
+//! The journal of the calls a workflow step sends outside, so an action is never done twice.
 //!
-//! The first records the call as `dispatching`, non-idempotent for an MCP tool and a read for a
-//! read-only native one, only under the run's live
-//! claim at that step, with no cancellation asked for, while its workflow is enabled at the
-//! run's pinned version with its persona not paused and that version holds an unrevoked right
-//! to call exactly this tool; it is the only place a permit for the call is issued. The second
-//! records what the call came to, once: a usable answer
-//! commits the effect as sent with the step's result and the run's next position together;
-//! an answer that cannot be used, a definite failure or a refusal is recorded on the effect
-//! and the run stays at the step; an unknown outcome stops the run with an incident and the
-//! call is never sent again. A read interrupted by a crash is the one call made again: recovery
-//! leaves it as `intent`, and the first commit takes that same record back.
+//! [`Store::begin_tool_effect`] notes a call as `dispatching` before it leaves and is the only
+//! source of the permit to send it. [`Store::settle_tool`] records what came back, once, with the
+//! step's result. A run cut between the two keeps that row, and `Store::reclaim_expired` reads it:
+//! a call harmless to repeat goes back to `intent`, for the first commit to take again; any other
+//! is recorded as `unknown`, its run stopped with an incident, and is never sent again.
+#![allow(clippy::disallowed_macros)]
 
-use crate::ids::sql_tool_effect;
 use std::sync::Arc;
 
 use assistant_core::definitions::rights;
 use assistant_core::execution::EffectClass;
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{OptionalExtension, Transaction, params};
 
-use super::super::{Store, claim::map_store_error};
-use super::class_name;
+use super::{Store, claim::map_store_error};
 use crate::guard::Dispatching;
+use crate::ids::sql_tool_effect;
 use crate::{
     Permit,
     ports::clock::Clock,
     run::{ClaimToken, RunError, clock_ms},
 };
+
+/// A call's class as `effect.effect_class` stores it: recovery decides by it whether the call may
+/// be made again.
+pub(super) fn class_name(class: EffectClass) -> &'static str {
+    match class {
+        EffectClass::Read => "read",
+        EffectClass::Idempotent => "idempotent",
+        EffectClass::NonIdempotent => "non_idempotent",
+    }
+}
 
 /// The right a workflow version holds on an MCP tool it calls (`grant_right`).
 pub(crate) const TOOL_TARGET: &str = "mcp_tool";
@@ -158,7 +162,7 @@ pub(crate) enum ToolSettlement {
 impl Store {
     /// The tool calls begun whose result is not recorded, of the runs that can still go on: each
     /// may be made again.
-    pub(crate) fn unsettled_tool_calls(&self) -> Result<Vec<String>, super::super::StoreError> {
+    pub(crate) fn unsettled_tool_calls(&self) -> Result<Vec<String>, super::StoreError> {
         self.read(|tx| {
             tx.prepare(concat!(
                 "SELECT e.id FROM effect e JOIN run r ON r.id=e.run_id
@@ -172,14 +176,16 @@ impl Store {
         })
     }
 
-    /// The first commit; `Ok(Err(refusal))` when the workflow may not make this call, with
-    /// nothing written.
+    /// The first commit: the call is noted only under the run's live claim at that step, with no
+    /// cancellation asked for, while its workflow is enabled at the run's pinned version, its
+    /// persona not paused and that version holding an unrevoked right to call exactly this tool.
+    /// `Ok(Err(refusal))` writes nothing.
     pub(crate) async fn begin_tool_effect(
         &self,
         dispatch: ToolDispatch,
         clock: Arc<dyn Clock>,
     ) -> Result<Result<Permit, DispatchRefusal>, RunError> {
-        let generation = dispatch.token.stored_generation()?;
+        let generation = dispatch.token.generation();
         self.write(move |tx| {
             let now = match clock_ms(clock.as_ref()) {
                 Ok(now) => now,
@@ -282,7 +288,7 @@ impl Store {
         settlement: ToolSettlement,
         clock: Arc<dyn Clock>,
     ) -> Result<(), RunError> {
-        let generation = token.stored_generation()?;
+        let generation = token.generation();
         self.write(move |tx| {
             let now = match clock_ms(clock.as_ref()) {
                 Ok(now) => now,
@@ -347,12 +353,112 @@ impl Store {
                     reason,
                     coordinator,
                 } => {
-                    super::record_unknown(tx, run, &effect_id, &coordinator, &reason)?;
+                    record_unknown(tx, run, &effect_id, &coordinator, &reason)?;
                 }
             }
             Ok(Ok(()))
         })
         .await
         .map_err(map_store_error)?
+    }
+}
+
+/// Records a call being sent as of unknown outcome, with its incident.
+pub(super) fn mark_unknown(
+    tx: &Transaction<'_>,
+    run_id: &str,
+    effect_id: &str,
+    coordinator: &str,
+    reason: &str,
+) -> rusqlite::Result<()> {
+    let incident = insert_unknown_incident(tx, run_id, effect_id, coordinator, reason)?;
+    if tx.execute("UPDATE effect SET state='unknown',incident_task_id=?1 WHERE id=?2 AND run_id=?3 AND state='dispatching'", params![incident,effect_id,run_id])? != 1 { return Err(rusqlite::Error::QueryReturnedNoRows); }
+    Ok(())
+}
+
+/// Must share the caller's transaction with stopping the run and changing the effect.
+pub(super) fn record_unknown(
+    tx: &Transaction<'_>,
+    run_id: &str,
+    effect_id: &str,
+    coordinator: &str,
+    reason: &str,
+) -> rusqlite::Result<()> {
+    mark_unknown(tx, run_id, effect_id, coordinator, reason)?;
+    if tx.execute("UPDATE run SET state='stopped',claim_owner=NULL,claim_expiry=NULL WHERE id=?1 AND state='running'", [run_id])? != 1 { return Err(rusqlite::Error::QueryReturnedNoRows); }
+    Ok(())
+}
+
+pub(super) fn insert_unknown_incident(
+    tx: &Transaction<'_>,
+    run_id: &str,
+    effect_id: &str,
+    coordinator: &str,
+    reason: &str,
+) -> rusqlite::Result<String> {
+    let incident = crate::ids::effect_recovery(effect_id);
+    super::kanban::insert_incident(
+        tx,
+        &incident,
+        "effect_recovery",
+        coordinator,
+        "Effect outcome unknown",
+        reason,
+        &format!("run={run_id} effect={effect_id}"),
+    )?;
+    Ok(incident)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Store;
+
+    // Given a tool call left unrecorded by runs in each state
+    // Then only the calls of runs that can still go on are held as unsettled
+    #[tokio::test]
+    async fn a_call_is_unsettled_only_while_its_run_can_resume() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("engine.db");
+        let store = Store::open(&path).unwrap();
+        let writer = rusqlite::Connection::open(&path).unwrap();
+        writer
+        .execute_batch(
+            "INSERT INTO definition_version VALUES ('workflow','wf',1,'fixture','{}');
+             INSERT INTO workflow(id,mode,state,active_version) VALUES ('wf','parallel','enabled',1);",
+        )
+        .unwrap();
+        for (at, state) in [
+            "queued",
+            "running",
+            "waiting",
+            "cancelled",
+            "failed",
+            "timed_out",
+            "stopped",
+        ]
+        .iter()
+        .enumerate()
+        {
+            writer
+            .execute(
+                "INSERT INTO run(id,workflow_id,definition_version,state,admission_sequence,remaining_allowance_ms) VALUES (?1,'wf',1,?1,?2,50)",
+                rusqlite::params![state, i64::try_from(at).unwrap() + 1],
+            )
+            .unwrap();
+            writer
+            .execute(
+                "INSERT INTO effect(id,run_id,node_id,iteration,attempt,effect_class,state) VALUES ('tool:'||?1,?1,'first',0,0,'idempotent','dispatching')",
+                [state],
+            )
+            .unwrap();
+        }
+        let mut unsettled = store.unsettled_tool_calls().unwrap();
+        unsettled.sort();
+        assert_eq!(unsettled, ["tool:queued", "tool:running", "tool:waiting"]);
+        store
+            .write(|tx| crate::store::retire::end_invalidated(tx, "wf", 1))
+            .await
+            .unwrap();
+        assert!(store.unsettled_tool_calls().unwrap().is_empty());
     }
 }

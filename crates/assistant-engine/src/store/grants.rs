@@ -20,7 +20,7 @@ use assistant_api::web::{
 };
 use assistant_core::definitions::{blocks, validator::AGENT_WORKFLOW_TOOL_PREFIX};
 
-use super::effects::tool::{CALL, NATIVE_TARGET, TOOL_TARGET, ToolTarget};
+use super::effects::{CALL, NATIVE_TARGET, TOOL_TARGET, ToolTarget};
 use super::{Store, StoreError};
 use crate::source;
 

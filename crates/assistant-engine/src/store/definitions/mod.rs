@@ -28,7 +28,7 @@ use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::Value;
 
 use super::cards::{check, claim_application, create, record};
-use super::effects::tool::ToolTarget;
+use super::effects::ToolTarget;
 use super::grants;
 use super::source::schema_conflict;
 use super::views::{CardRecord, card_record};
@@ -1003,20 +1003,8 @@ impl Store {
     }
 
     /// Answer a card at the clock's time when the writer processes it; an accepted approval of a
-    /// change card activates its version in the same transaction.
-    #[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
-    pub(crate) async fn answer_activating(
-        &self,
-        answering: Answering,
-        clock: Arc<dyn Clock>,
-        host: Host,
-    ) -> Result<AnswerResult, StoreError> {
-        self.answer_restoring(answering, Vec::new(), clock, host)
-            .await
-    }
-
-    /// [`Self::answer_activating`] by an owner who was shown `restores`, the card's withdrawn
-    /// rights, which an approval gives back to the activated version.
+    /// change card activates its version in the same transaction. `restores` are the card's
+    /// withdrawn rights the owner was shown, which an approval gives back to that version.
     pub(crate) async fn answer_restoring(
         &self,
         answering: Answering,
@@ -1580,7 +1568,7 @@ fn activate(
                 change.target_id,
                 target_kind,
                 tool,
-                crate::store::effects::tool::CALL,
+                crate::store::effects::CALL,
                 change.proposed_version,
                 revoked_at
             ],

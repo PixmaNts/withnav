@@ -1,10 +1,7 @@
 //! Transactional admission identity and fan-out; transport remains separate.
 #![allow(clippy::disallowed_macros)]
 
-use super::{
-    Store, StoreError,
-    disk::{DiskFloor, DiskProbe},
-};
+use super::{Store, StoreError};
 use crate::admission::ParsedEvent;
 use crate::{ports::clock::Clock, run::clock_ms};
 use assistant_api::input::Admission;
@@ -226,79 +223,19 @@ pub(super) fn resolve_identity(
     Ok(Outcome::NewIdentity)
 }
 
-/// The checks of the admission boundary that need the open store: the database file is still
-/// the one opened, and the disk keeps its floor.
-#[derive(Clone)]
-pub(super) struct Boundary {
-    #[cfg(unix)]
-    identity: Result<super::disk::real::DatabaseIdentity, String>,
-    #[cfg(not(unix))]
-    path: Arc<std::path::PathBuf>,
-    probe: Arc<dyn DiskProbe>,
-}
-
-/// Admits `events` at `now` in `tx`, a transaction its caller owns and commits: the boundary's
-/// identity and disk checks, then identity resolution and fan-out, each event with its runs.
-/// `Ok(Err(_))` writes nothing of the events; the caller decides whether its own writes still
-/// commit.
+/// Admits `events` at `now` in `tx`, a transaction its caller owns and commits: identity
+/// resolution and fan-out, each event with its runs.
 pub(super) fn admit_within(
     tx: &Transaction<'_>,
-    boundary: &Boundary,
     proof: &SourceProof,
     events: &[ParsedEvent],
     now: i64,
     policy: &dyn Policy,
-) -> rusqlite::Result<Result<Vec<Admission<String>>, BatchError>> {
-    if let Err(error) = check_boundary(tx, boundary) {
-        return Ok(Err(error));
-    }
-    apply_batch(tx, proof, events, now, policy)
-        .and_then(|outcomes| {
-            outcomes
-                .iter()
-                .map(|outcome| api_outcome(outcome).ok_or(rusqlite::Error::InvalidQuery))
-                .collect::<rusqlite::Result<Vec<_>>>()
-        })
-        .map(Ok)
-}
-
-/// The boundary's identity and disk checks, made before any identity is resolved: low space
-/// blocks the whole admission boundary, retries and duplicates included.
-pub(super) fn check_boundary(tx: &Transaction<'_>, boundary: &Boundary) -> Result<(), BatchError> {
-    // Only the Unix identity check reads the database through the transaction.
-    #[cfg(not(unix))]
-    let _ = tx;
-    #[cfg(unix)]
-    let identity_check = || {
-        boundary
-            .identity
-            .as_ref()
-            .map_err(|error| {
-                std::io::Error::other(format!("open database identity unavailable: {error}"))
-            })?
-            .check(tx)
-    };
-    #[cfg(unix)]
-    if identity_check().is_err() {
-        return Err(BatchError::DiskFloor);
-    }
-    #[cfg(unix)]
-    let measured_path = boundary
-        .identity
-        .as_ref()
-        .expect("checked identity")
-        .original_path();
-    #[cfg(not(unix))]
-    let measured_path = boundary.path.as_path();
-    let floor = DiskFloor::check(boundary.probe.as_ref(), measured_path);
-    #[cfg(unix)]
-    if identity_check().is_err() {
-        return Err(BatchError::DiskFloor);
-    }
-    if !floor.is_sufficient() {
-        return Err(BatchError::DiskFloor);
-    }
-    Ok(())
+) -> rusqlite::Result<Vec<Admission<String>>> {
+    apply_batch(tx, proof, events, now, policy)?
+        .iter()
+        .map(|outcome| api_outcome(outcome).ok_or(rusqlite::Error::InvalidQuery))
+        .collect()
 }
 
 impl Store {
@@ -313,9 +250,15 @@ impl Store {
     where
         F: FnOnce(&[Admission<String>]) + Send + 'static,
     {
-        let probe: Arc<dyn DiskProbe> = Arc::new(super::disk::real::FilesystemProbe);
-        self.admit_batch_with_probe(proof, events, clock, policy, probe, acknowledge)
-            .await
+        self.write(move |tx| {
+            let Ok(now) = clock_ms(clock.as_ref()) else {
+                return Ok(Err(BatchError::Clock));
+            };
+            admit_within(tx, &proof, &events, now, policy.as_ref()).map(Ok)
+        })
+        .await
+        .map_err(BatchError::Store)?
+        .map(|outcomes| acknowledge(&outcomes))
     }
 
     /// [`Store::admit_batch`] for a trigger that raises one event: what became of it.
@@ -335,51 +278,9 @@ impl Store {
         .map_err(|error| match error {
             BatchError::Store(error) => error,
             BatchError::Clock => StoreError::Input("the clock is out of range"),
-            BatchError::DiskFloor => StoreError::Input("too little disk space to admit"),
         })?;
         let outcome = outcome.lock().expect("not poisoned").take();
         outcome.ok_or(StoreError::Input("admission returned no outcome"))
-    }
-
-    async fn admit_batch_with_probe<F>(
-        &self,
-        proof: SourceProof,
-        events: Vec<ParsedEvent>,
-        clock: Arc<dyn Clock>,
-        policy: Arc<dyn Policy>,
-        probe: Arc<dyn DiskProbe>,
-        acknowledge: F,
-    ) -> Result<(), BatchError>
-    where
-        F: FnOnce(&[Admission<String>]) + Send + 'static,
-    {
-        let boundary = self.admission_boundary_with_probe(probe);
-        self.write(move |tx| {
-            let now = match clock_ms(clock.as_ref()) {
-                Ok(now) => now,
-                Err(_) => return Ok(Err(BatchError::Clock)),
-            };
-            admit_within(tx, &boundary, &proof, &events, now, policy.as_ref())
-        })
-        .await
-        .map_err(BatchError::Store)?
-        .map(|outcomes| acknowledge(&outcomes))
-    }
-
-    /// What an admission made inside a transaction another write owns checks, as
-    /// [`Store::admit_batch`] does: the open database's identity and the disk floor.
-    pub(super) fn admission_boundary(&self) -> Boundary {
-        self.admission_boundary_with_probe(Arc::new(super::disk::real::FilesystemProbe))
-    }
-
-    pub(super) fn admission_boundary_with_probe(&self, probe: Arc<dyn DiskProbe>) -> Boundary {
-        Boundary {
-            #[cfg(unix)]
-            identity: self.disk_identity.clone(),
-            #[cfg(not(unix))]
-            path: self.path.clone(),
-            probe,
-        }
     }
 
     #[cfg(test)]
@@ -402,7 +303,6 @@ impl Store {
 pub(super) enum BatchError {
     Store(StoreError),
     Clock,
-    DiskFloor,
 }
 
 #[cfg(test)]

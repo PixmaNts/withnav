@@ -11,6 +11,8 @@ requests land in `develop`.
 - Bosco: this version no longer upgrades its data. A release whose database format differs is not
   installed by the update page and refuses the old data, which it leaves untouched: it needs a new
   data directory. `bosco vault init` no longer imports `config/secrets.json`.
+- Bosco: events and workflow calls are no longer refused ahead of time when the disk is nearly
+  full. A full disk now shows as the error of the write that met it.
 - Bosco: a workflow or a source scheduled with a step on a day, such as `0 8 */2 * *`, ran every
   day. It now runs on the days its schedule names, here the 1st, the 3rd, the 5th and so on.
 

@@ -8,7 +8,7 @@ use super::local::local_step;
 use super::reading::{Origin, Reading};
 use super::tool::tool_step;
 use super::waits::{ask_step, call_step, wait_until};
-use super::{Driven, HostPorts, run_error};
+use super::{Driven, HostPorts};
 use crate::engine::EngineError;
 use crate::kanban::TaskStepUpdate;
 use crate::ports::clock::Clock;
@@ -29,7 +29,7 @@ pub(super) enum StepEnd<'a> {
     Done {
         done: Box<StepDone>,
         next: Option<&'a str>,
-        iteration: u64,
+        iteration: i64,
     },
     /// The step committed its result and the run's next position itself (a tool call).
     Recorded(Value),
@@ -38,12 +38,12 @@ pub(super) enum StepEnd<'a> {
 }
 
 impl<'a> StepEnd<'a> {
-    pub(super) fn result(result: Value, next: Option<&'a str>, iteration: u64) -> Self {
+    pub(super) fn result(result: Value, next: Option<&'a str>, iteration: i64) -> Self {
         Self::of(Some(StepDone::result(result)), next, iteration)
     }
 
     /// A step without work to commit could not run: the run fails there.
-    pub(super) fn of(done: Option<StepDone>, next: Option<&'a str>, iteration: u64) -> Self {
+    pub(super) fn of(done: Option<StepDone>, next: Option<&'a str>, iteration: i64) -> Self {
         match done {
             Some(done) => Self::Done {
                 done: Box::new(done),
@@ -92,8 +92,8 @@ pub(super) struct Step<'a, 'd> {
 }
 
 impl<'d> Step<'_, 'd> {
-    pub(super) fn iteration(&self) -> u64 {
-        u64::try_from(self.at.iteration).unwrap_or_default()
+    pub(super) fn iteration(&self) -> i64 {
+        self.at.iteration
     }
 
     pub(super) fn done(&self, result: Value) -> StepEnd<'d> {
@@ -114,7 +114,7 @@ impl<'d> Step<'_, 'd> {
         Ok(self.store.pinned_at(
             self.token.run_id().to_owned(),
             self.token.owner().to_owned(),
-            self.token.stored_generation().map_err(run_error)?,
+            self.token.generation(),
             self.at.next_node.clone(),
             self.at.iteration,
             now,

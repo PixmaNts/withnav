@@ -12,11 +12,10 @@
 //! without evaluating the condition again.
 //!
 //! A process that stops mid-run leaves its claim behind. Until the claim's lease expires, a later
-//! drain leaves that run alone (another process may still be driving it); once expired, the run is
-//! queued again and resumed. A tool call recorded without its answer is then sent again under the
-//! same effect name when repeating it is harmless: a read changes nothing, and an extension keeps
-//! a write once under that name. Any other call is never sent again: its run is stopped with an
-//! incident, or held until the effect is verified.
+//! drain leaves that run alone; once expired, `Store::reclaim_expired` queues it again, unless a
+//! call that may have acted was left without its answer: then the run stops with an incident. A
+//! call harmless to repeat is sent again under the same effect name: a read changes nothing, and
+//! an extension keeps a write once under that name.
 
 mod agent;
 mod compute;
@@ -34,13 +33,12 @@ use crate::engine::EngineError;
 use crate::ports::agents::PersonaAgents;
 use crate::ports::clock::Clock;
 use crate::ports::tools::PersonaTools;
-use crate::run::{END_NODE, RunError};
+use crate::run::RunError;
 use crate::store::Store;
-use crate::store::claim::{ClaimedRun, Limits, ReclaimOutcome};
+use crate::store::claim::{ClaimedRun, Limits};
 use crate::store::runs::FinishOutcome;
-use crate::workers::checkpoint::CompletedNode;
 use assistant_core::definitions::blocks;
-use course::{Course, Script, Turn, loop_back, origin_of, position, read_script, resume};
+use course::{Course, Script, Turn, loop_back, origin_of, read_script, stored_position};
 use ending::{Stop, conclude};
 use futures_util::stream::{FuturesUnordered, StreamExt};
 pub(super) use reading::{evaluate_value, value_to_json};
@@ -211,32 +209,17 @@ async fn drain_ids(
         );
     }
     for run_id in expired {
-        let outcome = store
-            .reclaim_expired(
-                run_id.clone(),
-                OWNER.into(),
-                LEASE_MS,
-                clock.clone(),
-                COORDINATOR.into(),
-            )
-            .await;
-        match outcome {
-            // One run that cannot be requeued must not keep every other run from being driven:
-            // it stays as it is, and the next drain tries it again.
-            Err(error) => tracing::error!(
+        // One run that cannot be taken back must not keep every other run from being driven:
+        // it stays as it is, and the next drain tries it again.
+        if let Err(error) = store
+            .reclaim_expired(run_id.clone(), clock.clone(), COORDINATOR.into())
+            .await
+        {
+            tracing::error!(
                 run_id = %run_id,
                 error = ?error,
                 "requeuing an expired run failed; the drain goes on without it"
-            ),
-            // No step this driver runs starts a verifiable effect (a tool call is a read, an
-            // idempotent write or a call never sent again), so this is a run another path wrote.
-            // Its verification belongs to effect recovery; it must not stop every other run.
-            Ok(ReclaimOutcome::Verify { hold, .. }) => tracing::warn!(
-                run_id = hold.run_id(),
-                "the run has an effect to verify; this driver does not verify effects, so the \
-                 run stays held until effect recovery runs"
-            ),
-            Ok(_) => {}
+            );
         }
     }
     // Several runs at once, so one long step does not hold back every other workflow; `Limits`
@@ -331,7 +314,7 @@ async fn drive(
 ) -> Result<Driven, EngineError> {
     let token = claimed.token;
     let expires_at = claimed.expires_at;
-    let Some(run) = resume(store, &token, expires_at, &clock).await? else {
+    let Some(at) = stored_position(store, &token, &clock).await? else {
         return Ok(Driven::Lost);
     };
     let Some(Script {
@@ -340,7 +323,6 @@ async fn drive(
         reading,
     }) = read_script(store, &token)?
     else {
-        let at = position(&run)?;
         let failed = Stop::Finish(FinishOutcome::Failed);
         return conclude(store, &token, &at, clock, failed, before_finish).await;
     };
@@ -357,7 +339,7 @@ async fn drive(
         loop_step: blocks::all(steps)
             .into_iter()
             .find(|step| step.get("loop").is_some()),
-        run,
+        at,
         reading,
         expires_at,
     };
@@ -373,7 +355,7 @@ impl Course<'_> {
     /// One turn: may the run go on from where it stands, what does its step come to, and is
     /// that committed.
     async fn turn(&mut self) -> Result<Turn, EngineError> {
-        let at = position(&self.run)?;
+        let at = self.at.clone();
         if let Some(stop) = self.closed_before(&at)? {
             return Ok(Turn::Break((at, stop)));
         }
@@ -424,17 +406,7 @@ impl Course<'_> {
                 let Some((next, iteration)) = after else {
                     return Ok(Turn::Break((at, Stop::Finish(FinishOutcome::Failed))));
                 };
-                let completed = CompletedNode {
-                    node_id: at.next_node.clone(),
-                    result: done.result.to_string(),
-                    next_node: next.unwrap_or(END_NODE).to_owned(),
-                    next_iteration: iteration,
-                    outputs: done.outputs,
-                    task: done.task,
-                    task_update: done.task_update,
-                    seen: done.seen,
-                };
-                self.commit(at, completed, started).await
+                self.commit(at, *done, next, iteration, started).await
             }
         }
     }

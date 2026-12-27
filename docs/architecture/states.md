@@ -43,14 +43,14 @@ stateDiagram-v2
     [*] --> queued : event admitted
     held --> queued : persona resumed (persona.rs)
     queued --> running : claimed (claim/)
-    running --> queued : claim released or expired, effect verified
+    running --> queued : claim released or expired
     running --> waiting : card, call or schedule (cards/)
     waiting --> queued : card answered or expired, call ended, time due
     running --> succeeded : runs/
     running --> failed : runs/
     running --> timed_out : runs/
     running --> cancelled : runs/
-    running --> stopped : outcome of a call unknown (effects/)
+    running --> stopped : outcome of a call unknown (effects.rs)
     held --> cancelled : cancel.rs
     queued --> cancelled : cancel.rs
     waiting --> cancelled : cancel.rs
@@ -61,15 +61,12 @@ stateDiagram-v2
 ```
 
 A cancel of a run that a worker holds, or with a call in doubt, only sets `cancel_requested`.
-`run_transition` in `assistant-core/src/execution.rs` describes part of these moves; the store does
-not pass every write through it (for example it cancels `held` and `queued` runs).
-
-## External call of a run (effect) — the SQL writes in `store/effects/`, `claim/`, `restored.rs`
+## External call of a run (effect) — the SQL writes in `store/effects.rs`, `claim/`, `restored.rs`
 
 ```mermaid
 stateDiagram-v2
     [*] --> dispatching : written before the call leaves
-    dispatching --> sent : answered or verified
+    dispatching --> sent : answered
     dispatching --> failed : definite failure, or a read in a restored home
     dispatching --> refused : refused
     dispatching --> unknown : outcome unknown
@@ -77,8 +74,8 @@ stateDiagram-v2
     intent --> dispatching : sent again
 ```
 
-Recovery uses the class stored with the effect (`EffectClass::on_doubt`): read and idempotent are
-retried, verifiable is verified, non-idempotent ends `unknown` with an incident.
+Recovery uses the class stored with the effect (`Store::reclaim_expired`): a read or idempotent call
+is sent again, a non-idempotent one ends `unknown` with an incident.
 
 ## Card (authorization request) — `store/cards/`
 

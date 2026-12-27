@@ -4,15 +4,15 @@
 use super::super::failure::FailureCode;
 use super::ending::Stop;
 use super::reading::{Origin, Reading, reading};
+use super::step::StepDone;
 use super::{BeforeStep, Driven, HostPorts, LEASE_MS, LOOP_BODY_ESTIMATE_MS, run_error};
 use crate::engine::EngineError;
 use crate::ports::clock::Clock;
-use crate::run::{ClaimToken, END_NODE, Run, RunError, RunPosition};
+use crate::run::{ClaimToken, END_NODE, RunError, RunPosition};
 use crate::store::Store;
+use crate::store::checkpoint::{Checkpoint, CheckpointOutcome};
 use crate::store::drive::{Pinned, StepContext};
 use crate::store::runs::FinishOutcome;
-use crate::workers::checkpoint;
-use crate::workers::checkpoint::CompletedNode;
 use assistant_core::definitions::{blocks, origin};
 use serde_json::Value;
 use std::ops::ControlFlow;
@@ -20,23 +20,19 @@ use std::sync::Arc;
 use std::time::Instant;
 
 /// The run's stored position, read under its claim; `None` when the claim is lost.
-pub(super) async fn resume(
+pub(super) async fn stored_position(
     store: &Store,
     token: &ClaimToken,
-    expires_at: i64,
     clock: &Arc<dyn Clock>,
-) -> Result<Option<Run>, EngineError> {
-    match checkpoint::resume(store, token, expires_at, clock.clone()).await {
-        Ok(run) => Ok(Some(run)),
+) -> Result<Option<RunPosition>, EngineError> {
+    match store
+        .checkpoint_position(token.clone(), clock.clone())
+        .await
+    {
+        Ok(at) => Ok(Some(at)),
         Err(RunError::StaleClaim) => Ok(None),
         Err(error) => Err(run_error(error)),
     }
-}
-
-pub(super) fn position(run: &Run) -> Result<RunPosition, EngineError> {
-    run.position()
-        .cloned()
-        .ok_or_else(|| run_error(RunError::InvalidTransition))
 }
 
 /// What a run goes by: its event's context, its pinned definition and what its steps read.
@@ -109,7 +105,7 @@ pub(super) struct Course<'a> {
     /// The definition's loop, if it has one.
     pub(super) loop_step: Option<&'a Value>,
     /// The stored position, as last read or committed.
-    pub(super) run: Run,
+    pub(super) at: RunPosition,
     pub(super) reading: Reading,
     /// When the claim expires.
     pub(super) expires_at: i64,
@@ -122,7 +118,7 @@ impl Course<'_> {
         // Every step, and the end, waits on the owner's cancellation: a run cancelled once
         // admitted commits no further step, output or success, whatever its steps are.
         let now = crate::run::clock_ms(self.clock.as_ref()).map_err(run_error)?;
-        let generation = self.token.stored_generation().map_err(run_error)?;
+        let generation = self.token.generation();
         match self.store.pinned_at(
             self.token.run_id().to_owned(),
             self.token.owner().to_owned(),
@@ -219,69 +215,79 @@ impl Course<'_> {
     ) -> Result<Turn, EngineError> {
         self.reading
             .record(self.definition, &at.next_node, at.iteration, &result);
-        let Some(run) = resume(self.store, self.token, self.expires_at, self.clock).await? else {
+        let Some(next) = stored_position(self.store, self.token, self.clock).await? else {
             return Ok(Turn::Break((at, Stop::Left(Driven::Lost))));
         };
-        self.run = run;
+        self.at = next;
         Ok(Turn::Continue(()))
     }
 
     /// Commit a step's work with the run's next position, and wake the automatic-task loop when
-    /// it wrote a task. Work the store refuses ends the run.
+    /// it wrote a task. Work the store refuses ends the run where it stands.
     pub(super) async fn commit(
         &mut self,
         at: RunPosition,
-        completed: CompletedNode,
+        done: StepDone,
+        next: Option<&str>,
+        iteration: i64,
         started: Instant,
     ) -> Result<Turn, EngineError> {
-        let writes_task = completed.task.is_some() || completed.task_update.is_some();
-        let committed = checkpoint::checkpoint(
-            self.store,
-            &mut self.run,
-            self.token,
-            completed,
-            started,
-            self.clock.clone(),
-        )
-        .await;
+        let elapsed = self
+            .clock
+            .monotonic_now()
+            .saturating_duration_since(started);
+        let duration_ms = i64::try_from(elapsed.as_nanos().div_ceil(1_000_000)).unwrap_or(i64::MAX);
+        let after = RunPosition {
+            next_node: next.unwrap_or(END_NODE).to_owned(),
+            iteration,
+            remaining_ms: at.remaining_ms.saturating_sub(duration_ms).max(0),
+        };
+        let writes_task = done.task.is_some() || done.task_update.is_some();
+        let request = Checkpoint {
+            token: self.token.clone(),
+            node_id: at.next_node.clone(),
+            iteration: at.iteration,
+            next_iteration: after.iteration,
+            result: done.result.to_string(),
+            next_node: after.next_node.clone(),
+            remaining_ms: after.remaining_ms,
+            duration_ms: Some(duration_ms),
+            outputs: done.outputs,
+            task: done.task,
+            task_update: done.task_update,
+            seen: done.seen,
+        };
+        let committed = self
+            .store
+            .checkpoint(request, self.clock.clone())
+            .await
+            .map_err(run_error)?;
         let refused = match committed {
-            Ok(result) => {
+            CheckpointOutcome::Committed(result) => {
                 if writes_task && let Some(changed) = &self.ports.board_changed {
                     changed.notify_one();
                 }
                 let result = serde_json::from_str::<Value>(&result).unwrap_or(Value::Null);
                 self.reading
                     .record(self.definition, &at.next_node, at.iteration, &result);
+                self.at = after;
                 return Ok(Turn::Continue(()));
             }
-            Err(RunError::StaleClaim) => {
-                return Ok(Turn::Break((at, Stop::Left(Driven::Lost))));
-            }
-            Err(RunError::AllowanceExhausted) => Stop::Finish(FinishOutcome::TimedOut),
-            // The task was already there, or against the task rules.
-            Err(RunError::TaskRefused) => Stop::Finish(FinishOutcome::Failed),
+            CheckpointOutcome::Moved => Stop::Left(Driven::Lost),
+            CheckpointOutcome::TaskRefused(_) => Stop::Finish(FinishOutcome::Failed),
             // The update's name is the run's last node result, so the owner reads which rule
             // stopped the step, not only that one did.
-            Err(RunError::TaskUpdateRefused(refusal)) => Stop::Fail {
-                code: FailureCode::TaskUpdateRefused(refusal),
-                started,
-            },
-            Err(error) => return Err(run_error(error)),
+            CheckpointOutcome::TaskUpdateRefused(refusal) => {
+                let code = FailureCode::TaskUpdateRefused(refusal);
+                tracing::warn!(
+                    run_id = self.token.run_id(),
+                    step = %at.next_node,
+                    code = code.name(),
+                    "a task step's update was refused; the task is unchanged and the run fails there"
+                );
+                Stop::Fail { code, started }
+            }
         };
-        // Nothing was written: the run kept its position, which is read again under the fence
-        // before the run ends there.
-        let Some(run) = resume(self.store, self.token, self.expires_at, self.clock).await? else {
-            return Ok(Turn::Break((at, Stop::Left(Driven::Lost))));
-        };
-        let at = position(&run)?;
-        if let Stop::Fail { code, .. } = &refused {
-            tracing::warn!(
-                run_id = self.token.run_id(),
-                step = %at.next_node,
-                code = code.name(),
-                "a task step's update was refused; the task is unchanged and the run fails there"
-            );
-        }
         Ok(Turn::Break((at, refused)))
     }
 }
@@ -297,8 +303,8 @@ pub(super) fn loop_back<'a>(
     at: &RunPosition,
     reading: &Reading,
     next: Option<&'a str>,
-    iteration: u64,
-) -> Option<(Option<&'a str>, u64)> {
+    iteration: i64,
+) -> Option<(Option<&'a str>, i64)> {
     let Some(loop_step) = loop_step else {
         return Some((next, iteration));
     };
@@ -310,7 +316,7 @@ pub(super) fn loop_back<'a>(
         return Some((next, iteration));
     }
     let items = reading.loop_items.as_ref()?;
-    let next_iteration = iteration.saturating_add(1);
+    let next_iteration = iteration + 1;
     if usize::try_from(next_iteration)
         .ok()
         .is_some_and(|i| i < items.len())

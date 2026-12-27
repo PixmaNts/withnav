@@ -16,8 +16,8 @@ use assistant_core::n0::{schema, value};
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::Value;
 
+use super::admission::next_admission_sequence;
 use super::admission::pinned_allowance_ms;
-use super::admission::{Boundary, check_boundary, next_admission_sequence};
 use super::cards::WaitReason;
 use super::definitions::callable;
 use super::views::occurred_text;
@@ -140,7 +140,6 @@ struct Request<'a> {
 
 fn admit_call(
     tx: &Transaction<'_>,
-    boundary: &Boundary,
     Request {
         caller,
         request_id,
@@ -152,9 +151,6 @@ fn admit_call(
 ) -> rusqlite::Result<CallOutcome> {
     if !valid_identity(caller) || !valid_identity(request_id) || !valid_identity(workflow) {
         return Ok(CallOutcome::Refused(Refusal::InvalidRequest));
-    }
-    if check_boundary(tx, boundary).is_err() {
-        return Ok(CallOutcome::Refused(Refusal::Unavailable));
     }
     let now = crate::run::clock_ms(clock).map_err(|_| rusqlite::Error::InvalidQuery)?;
     let ancestry = if let Some((token, generation, node)) = parent {
@@ -436,11 +432,9 @@ impl Store {
         arguments: Value,
         clock: Arc<dyn Clock>,
     ) -> Result<CallOutcome, StoreError> {
-        let boundary = self.admission_boundary();
         self.write(move |tx| {
             admit_call(
                 tx,
-                &boundary,
                 Request {
                     caller: &caller_persona,
                     request_id: &request_id,
@@ -463,16 +457,12 @@ impl Store {
         arguments: Value,
         clock: Arc<dyn Clock>,
     ) -> Result<CallOutcome, StoreError> {
-        let boundary = self.admission_boundary();
         let request = crate::ids::call_request(token.run_id(), &node);
         let result = self
             .write(move |tx| {
-                let generation = token
-                    .stored_generation()
-                    .map_err(|_| rusqlite::Error::InvalidQuery)?;
+                let generation = token.generation();
                 let outcome = admit_call(
                     tx,
-                    &boundary,
                     Request {
                         caller: &caller,
                         request_id: &request,

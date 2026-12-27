@@ -10,7 +10,7 @@ use crate::engine::EngineError;
 use crate::ports::actuator::EffectOutcome;
 use crate::ports::tools::{TextAnswer, ToolAnswer, ToolFailure, ToolRequest, declared_result};
 use crate::run::{END_NODE, RunError};
-use crate::store::effects::tool::{
+use crate::store::effects::{
     DispatchRefusal, NEEDS_RULE, TEXT_TRUNCATED, ToolDispatch, ToolSettlement, ToolTarget,
 };
 use crate::store::runs::FinishOutcome;
@@ -120,8 +120,7 @@ pub(super) async fn tool_step<'d>(
     let call = ToolCall {
         tool,
         next_node: next.unwrap_or(END_NODE).to_owned(),
-        next_iteration: i64::try_from(next_iteration)
-            .map_err(|_| run_error(RunError::IterationMismatch))?,
+        next_iteration,
         expires_at,
     };
     call_tool(step, call).await

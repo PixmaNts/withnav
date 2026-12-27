@@ -252,7 +252,7 @@ pub(crate) fn parse_surface(text: &str) -> Option<Surface> {
 
 /// Time a new card from the clock and record it; the store validates and binds it. Tests and
 /// fixtures only: production cards are created inside the transaction that records what they ask.
-#[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
+#[cfg(test)]
 pub(crate) async fn create(
     store: &crate::store::Store,
     clock: &dyn crate::ports::clock::Clock,
@@ -266,8 +266,8 @@ pub(crate) async fn create(
 
 /// Record an answer at the clock's time when the writer processes it, not when it was submitted:
 /// an answer queued before the deadline and processed at or after it is late. Tests and fixtures
-/// only: production answers go through `Store::answer_activating`.
-#[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
+/// only: production answers go through `Store::answer_restoring`.
+#[cfg(test)]
 pub(crate) async fn answer(
     store: &crate::store::Store,
     clock: std::sync::Arc<dyn crate::ports::clock::Clock>,

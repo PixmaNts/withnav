@@ -1,14 +1,12 @@
-//! Store-owned run acquisition; all selection and fencing happen in one transaction.
+//! A run is taken under a lease, renewed while its steps run, and taken back once the lease of
+//! a stopped process expired; each in one transaction.
 #![allow(clippy::disallowed_macros)]
 
-use super::effects::class_named;
 use super::{Store, StoreError};
-use crate::effects::recovery::{RecoveryDecision, on_doubt};
 use crate::{
     ports::clock::Clock,
-    run::{ClaimToken, RunError, clock_ms, next_generation},
+    run::{ClaimToken, RunError, clock_ms},
 };
-use assistant_core::execution::EffectClass;
 use rusqlite::{OptionalExtension, params};
 use std::sync::Arc;
 
@@ -27,32 +25,6 @@ pub(crate) struct ClaimedRun {
     pub(crate) token: ClaimToken,
     pub(crate) expires_at: i64,
     pub(crate) remaining_ms: i64,
-}
-
-#[derive(Debug, Clone)]
-pub(crate) enum ReclaimOutcome {
-    Absent,
-    Queued,
-    Stopped,
-    Verify {
-        hold: RecoveryHold,
-        request: crate::ports::verification::VerificationRequest,
-    },
-}
-
-/// A verification hold cannot be used to dispatch or settle an ordinary effect.
-#[derive(Debug, Clone)]
-pub(crate) struct RecoveryHold(ClaimToken);
-
-impl RecoveryHold {
-    pub(super) fn token(&self) -> &ClaimToken {
-        &self.0
-    }
-
-    /// The run under verification.
-    pub(crate) fn run_id(&self) -> &str {
-        self.0.run_id()
-    }
 }
 
 /// Limits come from validated configuration, never from the definition's provisional hash.
@@ -93,18 +65,6 @@ const CANDIDATES: &str = "SELECT r.id, r.workflow_id, r.claim_generation, r.rema
     ORDER BY r.admission_sequence, r.id";
 
 impl Store {
-    /// Bounded discovery for terminal runs whose effect audit was interrupted. Test-only: the
-    /// journey fixture walks it; the product leaves a timed-out run terminal.
-    #[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
-    pub(crate) async fn timed_out_with_dispatching_effects(
-        &self,
-        limit: u32,
-    ) -> Result<Vec<String>, RunError> {
-        self.write(move |tx| {
-            let mut statement = tx.prepare("SELECT r.id FROM run r WHERE r.state='timed_out' AND EXISTS (SELECT 1 FROM effect e WHERE e.run_id=r.id AND e.state='dispatching') ORDER BY r.id LIMIT ?1")?;
-            statement.query_map([limit], |row| row.get(0))?.collect::<rusqlite::Result<Vec<_>>>()
-        }).await.map_err(map_store_error)
-    }
     /// Discover expired claims in bounded batches; reclaim rechecks under the writer lock.
     /// With `source`, only runs started by an event admitted from it, so other runs never fill
     /// the batch.
@@ -133,68 +93,56 @@ impl Store {
         .map_err(map_store_error)?
     }
 
-    /// Pilot: timed-out runs remain terminal while unresolved effects are inspected.
-    /// Test-only, with [`Self::timed_out_with_dispatching_effects`].
-    #[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
-    pub(crate) async fn recover_timed_out_effect(
-        &self,
-        run_id: String,
-        coordinator: String,
-    ) -> Result<Option<crate::ports::verification::VerificationRequest>, RunError> {
-        if coordinator.is_empty() {
-            return Err(RunError::InvalidTransition);
-        }
-        self.write(move |tx| {
-            let row: Option<(String,String,Option<String>,Option<String>)> = tx.query_row("SELECT e.id,e.effect_class,e.message_id,e.sending_account FROM effect e JOIN run r ON r.id=e.run_id WHERE r.id=?1 AND r.state='timed_out' AND e.state='dispatching'", [&run_id], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional()?;
-            let Some((id,class,message_id,sending_account)) = row else { return Ok(Ok(None)); };
-            if class_named(&class) == Some(EffectClass::Verifiable) { return Ok(Ok(Some(crate::ports::verification::VerificationRequest { effect_id:id, message_id, sending_account }))); }
-            super::effects::record_unknown(tx,&run_id,&id,&coordinator,"effect in doubt after timeout")?;
-            Ok(Ok(None))
-        }).await.map_err(map_store_error)?
-    }
-    /// Recover one expired run; effect transitions and queue/incident changes commit together.
+    /// Takes back a run whose claim expired: the process that drove it stopped. A call it had
+    /// noted and not settled goes back to `intent`, to be sent again, when repeating it is
+    /// harmless; any other is of unknown outcome and stops the run with an incident.
     pub(crate) async fn reclaim_expired(
         &self,
         run_id: String,
-        owner: String,
-        lease_ms: i64,
         clock: Arc<dyn Clock>,
         coordinator: String,
-    ) -> Result<ReclaimOutcome, RunError> {
-        if lease_ms <= 0 || owner.is_empty() || coordinator.is_empty() {
-            return Err(RunError::InvalidExpiry);
-        }
+    ) -> Result<(), RunError> {
         self.write(move |tx| {
-            let now = match clock_ms(clock.as_ref()) { Ok(now) => now, Err(error) => return Ok(Err(error)) };
-            let Some(expiry) = now.checked_add(lease_ms) else { return Ok(Err(RunError::InvalidExpiry)); };
-            let generation: Option<i64> = tx.query_row("SELECT claim_generation FROM run WHERE id=?1 AND state='running' AND claim_expiry<=?2", params![run_id,now], |r| r.get(0)).optional()?;
-            let Some(generation) = generation else { return Ok(Ok(ReclaimOutcome::Absent)); };
-            let mut statement = tx.prepare("SELECT id,effect_class,message_id,sending_account FROM effect WHERE run_id=?1 AND state='dispatching' ORDER BY id")?;
-            let effects = statement.query_map([&run_id], |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,Option<String>>(2)?,r.get::<_,Option<String>>(3)?)))?.collect::<rusqlite::Result<Vec<_>>>()?;
-            drop(statement);
-            // A word that names no class is taken for the one that is never sent again.
-            let decision = |class: &str| on_doubt(class_named(class).unwrap_or(EffectClass::NonIdempotent));
-            let uncertain = effects.iter().find(|(_,class,_,_)| decision(class) == RecoveryDecision::RecordUnknownAndIncident);
-            if let Some((id,_,_,_)) = uncertain {
-                super::effects::record_unknown(tx, &run_id, id, &coordinator, "non-idempotent effect in doubt")?;
-                return Ok(Ok(ReclaimOutcome::Stopped));
+            let now = match clock_ms(clock.as_ref()) {
+                Ok(now) => now,
+                Err(error) => return Ok(Err(error)),
+            };
+            let expired: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM run WHERE id=?1 AND state='running' AND claim_expiry<=?2)",
+                params![run_id, now],
+                |r| r.get(0),
+            )?;
+            if !expired {
+                return Ok(Ok(()));
             }
-            if let Some((id,_,message_id,account)) = effects.iter().find(|(_,class,_,_)| decision(class) == RecoveryDecision::Verify) {
-                if effects.len() != 1 { return Err(rusqlite::Error::InvalidQuery); }
-                let next = match u64::try_from(generation).ok().and_then(|n| next_generation(n).ok()) { Some(next) => next, None => return Ok(Err(RunError::GenerationExhausted)) };
-                let token = match ClaimToken::new(run_id.clone(), owner.clone(), next) { Ok(token) => token, Err(error) => return Ok(Err(error)) };
-                if tx.execute("UPDATE run SET claim_owner=?1,claim_generation=?2,claim_expiry=?3 WHERE id=?4 AND state='running' AND claim_generation=?5 AND claim_expiry<=?6", params![owner,token.stored_generation().expect("validated"),expiry,run_id,generation,now])? != 1 { return Err(rusqlite::Error::QueryReturnedNoRows); }
-                return Ok(Ok(ReclaimOutcome::Verify { hold: RecoveryHold(token), request: crate::ports::verification::VerificationRequest { effect_id: id.clone(), message_id: message_id.clone(), sending_account: account.clone() } }));
+            let in_doubt: Option<String> = tx
+                .query_row(
+                    "SELECT id FROM effect WHERE run_id=?1 AND state='dispatching' AND effect_class='non_idempotent'",
+                    [&run_id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(effect) = in_doubt {
+                let reason = "non-idempotent effect in doubt";
+                super::effects::record_unknown(tx, &run_id, &effect, &coordinator, reason)?;
+            } else {
+                tx.execute(
+                    "UPDATE effect SET state='intent' WHERE run_id=?1 AND state='dispatching'",
+                    [&run_id],
+                )?;
+                tx.execute(
+                    "UPDATE run SET state='queued',claim_owner=NULL,claim_expiry=NULL WHERE id=?1",
+                    [&run_id],
+                )?;
             }
-            tx.execute(concat!("UPDATE effect SET state='intent' WHERE run_id=?1 AND state='dispatching' AND effect_class IN (", sql_repeatable_effect_classes!(), ")"), [&run_id])?;
-            if tx.execute("UPDATE run SET state='queued',claim_owner=NULL,claim_expiry=NULL WHERE id=?1 AND state='running' AND claim_generation=?2 AND claim_expiry<=?3", params![run_id,generation,now])? != 1 { return Err(rusqlite::Error::QueryReturnedNoRows); }
-            Ok(Ok(ReclaimOutcome::Queued))
-        }).await.map_err(map_store_error)?
+            Ok(Ok(()))
+        })
+        .await
+        .map_err(map_store_error)?
     }
-    /// Once admitted to the writer, cancellation cannot undo the claim. A caller
-    /// that abandons its future must rely on the later expired-claim recovery.
-    /// Recovery must settle in-flight effects atomically before requeue and
-    /// preserve the generation so an old worker cannot regain its fence.
+
+    /// Takes the next run that may go on. Once admitted to the writer the claim cannot be undone:
+    /// a caller that abandons its future leaves it to [`Self::reclaim_expired`].
     pub(crate) async fn claim_next(
         &self,
         owner: String,
@@ -202,15 +150,11 @@ impl Store {
         clock: Arc<dyn Clock>,
         limits: Arc<dyn Limits>,
     ) -> Result<Option<ClaimedRun>, RunError> {
-        if lease_ms <= 0 {
-            return Err(RunError::InvalidExpiry);
-        }
         self.write(move |tx| {
             let now = match clock_ms(clock.as_ref()) { Ok(now) => now, Err(error) => return Ok(Err(error)) };
-            let Some(expiry) = now.checked_add(lease_ms) else { return Ok(Err(RunError::InvalidExpiry)); };
+            let expiry = now.saturating_add(lease_ms);
             let mut statement = tx.prepare(CANDIDATES)?;
             let mut rows = statement.query([])?;
-            let mut exhausted = false;
             while let Some(row) = rows.next()? {
                 let id: String = row.get(0)?;
                 let workflow: String = row.get(1)?;
@@ -228,8 +172,7 @@ impl Store {
                     active < i64::from(limit)
                 };
                 if !eligible { continue; }
-                let generation = match u64::try_from(current).ok().and_then(|g| next_generation(g).ok()) { Some(g) => g, None => { exhausted = true; continue; } };
-                let token = match ClaimToken::new(id.clone(), owner.clone(), generation) { Ok(token) => token, Err(error) => return Ok(Err(error)) };
+                let token = ClaimToken::new(id.clone(), owner.clone(), current + 1);
                 drop(rows);
                 drop(statement);
                 // A run admitted without a position starts at its pinned definition's first step, bound
@@ -237,11 +180,11 @@ impl Store {
                 let changed = tx.execute("UPDATE run SET state='running', claim_owner=?1, claim_generation=?2, claim_expiry=?3, wait_reason=CASE WHEN wait_reason='schedule' THEN NULL ELSE wait_reason END,
                     next_node=COALESCE(next_node,(SELECT json_extract(v.definition,'$.steps[0].id') FROM definition_version v
                       WHERE v.target_kind='workflow' AND v.target_id=run.workflow_id AND v.version=run.definition_version))
-                    WHERE id=?4 AND state='queued' AND claim_owner IS NULL", params![owner, token.stored_generation().expect("validated generation"), expiry, id])?;
+                    WHERE id=?4 AND state='queued' AND claim_owner IS NULL", params![owner, token.generation(), expiry, id])?;
                 if changed != 1 { return Err(rusqlite::Error::QueryReturnedNoRows); }
                 return Ok(Ok(Some(ClaimedRun { token, expires_at: expiry, remaining_ms: remaining })));
             }
-            if exhausted { Ok(Err(RunError::GenerationExhausted)) } else { Ok(Ok(None)) }
+            Ok(Ok(None))
         }).await.map_err(map_store_error)?
     }
 
@@ -252,7 +195,7 @@ impl Store {
         token: ClaimToken,
         clock: Arc<dyn Clock>,
     ) -> Result<bool, RunError> {
-        let generation = token.stored_generation()?;
+        let generation = token.generation();
         self.write(move |tx| {
             let now = match clock_ms(clock.as_ref()) { Ok(now) => now, Err(error) => return Ok(Err(error)) };
             Ok(Ok(tx.execute(
@@ -272,13 +215,10 @@ impl Store {
         lease_ms: i64,
         clock: Arc<dyn Clock>,
     ) -> Result<i64, RunError> {
-        let generation = token.stored_generation()?;
-        if lease_ms <= 0 {
-            return Err(RunError::InvalidExpiry);
-        }
+        let generation = token.generation();
         self.write(move |tx| {
             let now = match clock_ms(clock.as_ref()) { Ok(now) => now, Err(error) => return Ok(Err(error)) };
-            let Some(expiry) = now.checked_add(lease_ms) else { return Ok(Err(RunError::InvalidExpiry)); };
+            let expiry = now.saturating_add(lease_ms);
             let old: Option<i64> = tx.query_row("SELECT claim_expiry FROM run WHERE id=?1 AND state='running' AND claim_owner=?2 AND claim_generation=?3 AND claim_expiry>?4", params![token.run_id(), token.owner(), generation, now], |r| r.get(0)).optional()?;
             let Some(old) = old else { return Ok(Err(RunError::StaleClaim)); };
             let expiry = expiry.max(old);

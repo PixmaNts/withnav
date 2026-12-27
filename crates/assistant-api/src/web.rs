@@ -1719,7 +1719,7 @@ pub struct RunEffect {
     pub node_id: String,
     pub iteration: u64,
     pub attempt: u64,
-    /// `read`, `idempotent`, `verifiable` or `non_idempotent`.
+    /// `read`, `idempotent` or `non_idempotent`.
     pub class: String,
     /// `intent`, `dispatching`, `sent`, `failed`, `refused` or `unknown`.
     pub state: String,

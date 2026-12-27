@@ -94,21 +94,20 @@ impl Store {
         if coordinator.is_empty() {
             return Err(RunError::InvalidTransition);
         }
-        let generation = token.stored_generation()?;
+        let generation = token.generation();
         let result = self.write(move |tx| {
             let now = match clock_ms(clock.as_ref()) { Ok(now) => now, Err(error) => return Ok(Err(error)) };
-            let row: Option<(String,i64,String,i64)> = tx.query_row("SELECT r.workflow_id,w.failure_streak,w.state,r.cancel_requested FROM run r JOIN workflow w ON w.id=r.workflow_id WHERE r.id=?1 AND r.state='running' AND r.claim_owner=?2 AND r.claim_generation=?3 AND r.claim_expiry>?4 AND r.next_node=?5 AND r.iteration=?6 AND (?7 OR NOT EXISTS (SELECT 1 FROM effect WHERE run_id=r.id AND state='dispatching'))", params![token.run_id(),token.owner(),generation,now,expected_node,iteration,outcome == FinishOutcome::TimedOut], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional()?;
+            let row: Option<(String,i64,String,i64)> = tx.query_row("SELECT r.workflow_id,w.failure_streak,w.state,r.cancel_requested FROM run r JOIN workflow w ON w.id=r.workflow_id WHERE r.id=?1 AND r.state='running' AND r.claim_owner=?2 AND r.claim_generation=?3 AND r.claim_expiry>?4 AND r.next_node=?5 AND r.iteration=?6 AND NOT EXISTS (SELECT 1 FROM effect WHERE run_id=r.id AND state='dispatching')", params![token.run_id(),token.owner(),generation,now,expected_node,iteration], |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?))).optional()?;
             let Some((workflow,streak,state,cancel_requested)) = row else {
                 let live: Option<(Option<String>,i64,bool)> = tx.query_row("SELECT next_node,iteration,EXISTS(SELECT 1 FROM effect WHERE run_id=run.id AND state='dispatching') FROM run WHERE id=?1 AND state='running' AND claim_owner=?2 AND claim_generation=?3 AND claim_expiry>?4",params![token.run_id(),token.owner(),generation,now],|r| Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
                 return Ok(Err(match live { None => RunError::StaleClaim, Some((node,current,_)) if node.as_deref()!=Some(expected_node.as_str()) || current!=iteration => RunError::IterationMismatch, Some(_) => RunError::InvalidTransition }));
             };
             // Read in the transaction that ends the run: one asked to stop while its last step
             // ran is cancelled, whether that step failed or was the end. A call whose outcome is
-            // unknown, or still being sent after a timeout, is never hidden behind it.
-            let sending: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM effect WHERE run_id=?1 AND state='dispatching')", [token.run_id()], |r| r.get(0))?;
+            // unknown is never hidden behind it.
             let outcome = match super::agent_calls::in_doubt(tx, token.run_id(), &expected_node, iteration)? {
                 Some(seq) => FinishOutcome::AgentEffectUnknown(seq),
-                None if cancel_requested != 0 && !sending => FinishOutcome::Cancelled,
+                None if cancel_requested != 0 => FinishOutcome::Cancelled,
                 None if outcome == FinishOutcome::Cancelled => return Ok(Err(RunError::InvalidTransition)),
                 None => outcome,
             };

@@ -4,12 +4,10 @@ use std::future::Future;
 use std::pin::Pin;
 
 use crate::Permit;
-pub use assistant_core::execution::EffectClass;
 
 /// The actuator's observation, before the engine records its outcome.
 ///
-/// A timeout or connection reset may leave the effect in doubt. The engine
-/// must recover it according to its class, never treat it as a definite failure.
+/// A timeout or connection reset may leave the effect in doubt, never a definite failure.
 #[derive(Debug, Eq, PartialEq)]
 pub enum EffectOutcome<T, E> {
     Succeeded(T),

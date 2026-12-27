@@ -16,18 +16,17 @@ use assistant_api::input::Admission;
 use assistant_core::kanban::TaskState;
 use rusqlite::{Transaction, params};
 
-use super::admission::{Boundary, Policy, SourceProof, admit_within};
+use super::admission::{Policy, SourceProof, admit_within};
 use super::definitions::StoredDefinition;
 use super::{Store, StoreError};
 use crate::admission::ParsedEvent;
 use crate::owner_done::{KIND, KIND_VERSION, SOURCE};
 use crate::ports::clock::Clock;
 
-/// What an owner's task write needs to admit its transition: the admission boundary of the open
-/// store and the engine's clock, read inside the write's transaction.
+/// What an owner's task write needs to admit its transition: the engine's clock, read inside the
+/// write's transaction.
 #[derive(Clone)]
 pub(crate) struct OwnerDoneWake {
-    boundary: Boundary,
     clock: Arc<dyn Clock>,
 }
 
@@ -142,14 +141,13 @@ pub(super) fn wake_on_owner_done(
     )?;
     let proof = SourceProof::internal(SOURCE);
     let policy = OwnerDonePolicy { workflows };
-    match admit_within(tx, &wake.boundary, &proof, &[event], now, &policy)? {
-        Ok(outcomes) if matches!(outcomes[..], [Admission::Admitted { .. }]) => Ok(true),
-        Ok(outcomes) => Err(abort(format!(
+    let outcomes = admit_within(tx, &proof, &[event], now, &policy)?;
+    if matches!(outcomes[..], [Admission::Admitted { .. }]) {
+        Ok(true)
+    } else {
+        Err(abort(format!(
             "an owner completion was not admitted: {outcomes:?}"
-        ))),
-        Err(error) => Err(abort(format!(
-            "an owner completion could not be admitted: {error:?}"
-        ))),
+        )))
     }
 }
 
@@ -176,9 +174,6 @@ impl Store {
 
     /// What the owner's task writes admit their transition with, at `clock`'s time.
     pub(crate) fn owner_done_wake(&self, clock: Arc<dyn Clock>) -> OwnerDoneWake {
-        OwnerDoneWake {
-            boundary: self.admission_boundary(),
-            clock,
-        }
+        OwnerDoneWake { clock }
     }
 }

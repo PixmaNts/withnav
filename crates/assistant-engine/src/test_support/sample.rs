@@ -464,4 +464,37 @@ mod tests {
         assert_eq!(sibling.failure_streak, 0);
         assert_eq!(sibling.outputs.len(), 1);
     }
+
+    // Given one event two workflows subscribe to
+    // When the drain stops before the first run is finished, then the sample is seeded again
+    //   while that run's claim still holds and once it expired
+    // Then the sibling runs at once, and the stopped run finishes without running its step again
+    #[tokio::test]
+    async fn a_stopped_run_holds_back_no_sibling_and_resumes_without_a_second_step() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("engine.db");
+        let now = UNIX_EPOCH + Duration::from_secs(1_796_806_800);
+        let stop = |run: &str| !run.ends_with(WORKFLOWS[0]);
+        seed_with(&path, now, workflows(), Some(&stop))
+            .await
+            .unwrap();
+        let [first, second] = <[_; 2]>::try_from(runs(&path)).unwrap();
+        assert_eq!((first.state.as_str(), first.claimed), ("running", true));
+        assert_eq!((first.node_results.len(), first.outputs.len()), (1, 1));
+        assert_eq!((second.state.as_str(), second.claimed), ("queued", false));
+
+        let early = seed(&path, now + Duration::from_secs(30)).await.unwrap();
+        assert_eq!(early.runs_finished, 1);
+        let [held, sibling] = <[_; 2]>::try_from(runs(&path)).unwrap();
+        assert_eq!(held, first);
+        assert_eq!(sibling.state, "succeeded");
+
+        let late = seed(&path, now + Duration::from_secs(120)).await.unwrap();
+        assert_eq!(late.runs_finished, 1);
+        let [finished, unchanged] = <[_; 2]>::try_from(runs(&path)).unwrap();
+        assert_eq!(finished.state, "succeeded");
+        assert_eq!(finished.node_results, first.node_results);
+        assert_eq!(finished.outputs, first.outputs);
+        assert_eq!(unchanged, sibling);
+    }
 }

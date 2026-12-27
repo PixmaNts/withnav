@@ -181,11 +181,6 @@ fn erase_run(tx: &Transaction<'_>, id: &str, cutoff: i64, now: i64) -> rusqlite:
         "UPDATE effect SET arguments=NULL,outcome=NULL WHERE run_id=?1",
         [id],
     )?;
-    // What a send in progress would have committed; none is left, and a settled one has none.
-    tx.execute(
-        "DELETE FROM effect_checkpoint WHERE effect_id IN (SELECT id FROM effect WHERE run_id=?1)",
-        [id],
-    )?;
     tx.execute(
         "INSERT INTO run_erasure(run_id,erased_at) VALUES (?1,?2)",
         params![id, now],

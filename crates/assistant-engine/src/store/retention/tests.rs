@@ -71,9 +71,8 @@ impl Home {
                VALUES ('{id}','step',0,'\"{SECRET}\"','{SECRET}',12);
              INSERT INTO output(run_id,workflow_id,name,triggering_time,admission_sequence,schema_version,value)
                VALUES ('{id}','w','out',1,{n},1,'\"journal\"');
-             INSERT INTO effect(id,run_id,node_id,iteration,attempt,effect_class,state,message_id,sending_account,arguments,outcome)
-               VALUES ('effect-{id}','{id}','send',0,0,'non_idempotent','sent','<m{n}>','me','{SECRET}','{SECRET}');
-             INSERT INTO effect_checkpoint VALUES ('effect-{id}','{SECRET}','next',0,1);"
+             INSERT INTO effect(id,run_id,node_id,iteration,attempt,effect_class,state,arguments,outcome)
+               VALUES ('effect-{id}','{id}','send',0,0,'non_idempotent','sent','{SECRET}','{SECRET}');"
         ))
         .await;
     }
@@ -157,7 +156,6 @@ fn holding(home: &Home, id: &str) -> Vec<String> {
         format!("SELECT 'input' FROM node_result WHERE run_id='{id}' AND masked_input IS NOT NULL"),
         format!("SELECT 'arguments' FROM effect WHERE run_id='{id}' AND arguments IS NOT NULL"),
         format!("SELECT 'outcome' FROM effect WHERE run_id='{id}' AND outcome IS NOT NULL"),
-        format!("SELECT 'checkpoint' FROM effect_checkpoint WHERE effect_id='effect-{id}'"),
     ]
     .iter()
     .flat_map(|sql| home.rows(sql))
@@ -191,8 +189,8 @@ async fn only_final_runs_ended_more_than_thirty_days_ago_are_erased_by_default()
     assert_eq!(home.purge().await, 5);
     old.sort();
     assert_eq!(home.erased(), old);
-    assert_eq!(holding(&home, "failed-edge").len(), 7);
-    assert_eq!(holding(&home, "live-waiting").len(), 7);
+    assert_eq!(holding(&home, "failed-edge").len(), 6);
+    assert_eq!(holding(&home, "live-waiting").len(), 6);
 }
 
 // Given an old finished run with content in every column
@@ -209,7 +207,7 @@ async fn erasing_blanks_every_content_and_keeps_every_identity() {
         "SELECT json_array(source_id,event_id,kind,kind_version,occurred,received,admission_sequence,content_hash,evidence) FROM event",
         "SELECT json_array(admission_id,original_hash,conflicting_hash,received) FROM event_conflict",
         "SELECT json_array(run_id,node_id,iteration,duration_ms) FROM node_result",
-        "SELECT json_array(id,run_id,node_id,iteration,attempt,effect_class,state,message_id,sending_account) FROM effect",
+        "SELECT json_array(id,run_id,node_id,iteration,attempt,effect_class,state) FROM effect",
         "SELECT json_array(run_id,workflow_id,name,triggering_time,value) FROM output",
     ]
     .map(|sql| (sql, home.rows(sql)));
@@ -281,7 +279,7 @@ async fn a_run_something_still_needs_is_kept_until_it_is_settled() {
     assert_eq!(home.purge().await, 0, "{:?}", home.erased());
     assert_eq!(home.erased(), Vec::<String>::new());
     for id in ids {
-        assert_eq!(holding(&home, id).len(), 7, "{id}");
+        assert_eq!(holding(&home, id).len(), 6, "{id}");
     }
 
     home.sql(

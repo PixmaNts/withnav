@@ -34,7 +34,7 @@ use crate::ports::tools::{
 use crate::ports::transform::{TransformReply, TransformRequest, TransformRunner};
 use crate::store::Store;
 use crate::store::claim::Limits;
-use crate::store::effects::tool::ToolTarget;
+use crate::store::effects::ToolTarget;
 use crate::store::simulation::{
     ProposalSnapshot, ReplayInput, ReplayInputSnapshot, ReplayRunSnapshot,
 };

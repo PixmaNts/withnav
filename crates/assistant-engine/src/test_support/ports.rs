@@ -1,50 +1,14 @@
-//! Scripted model and actuator fakes. Never issues a dispatch permit.
+//! Scripted model and transform fakes.
 
-use std::collections::{HashSet, VecDeque};
+use std::collections::VecDeque;
 use std::sync::Mutex;
 
 use serde_json::Value;
 
-use crate::Permit;
-use crate::ports::actuator::{Actuator, ActuatorFuture, EffectClass, EffectOutcome};
 use crate::ports::models::{
     CompleteRequest, DecideRequest, Decision, ModelCall, ModelError, ModelFuture, Models, Usage,
 };
 use crate::ports::transform::{TransformReply, TransformRequest, TransformRunner};
-use crate::ports::verification::{VerificationFuture, VerificationRequest, Verifier};
-use assistant_core::execution::Verification;
-
-/// A scripted read-only verification endpoint.
-pub struct ScriptedVerifier {
-    results: Mutex<VecDeque<Verification>>,
-    calls: Mutex<Vec<VerificationRequest>>,
-}
-
-impl ScriptedVerifier {
-    pub fn new(results: impl IntoIterator<Item = Verification>) -> Self {
-        Self {
-            results: Mutex::new(results.into_iter().collect()),
-            calls: Mutex::new(Vec::new()),
-        }
-    }
-    pub fn calls(&self) -> Vec<VerificationRequest> {
-        self.calls.lock().unwrap().clone()
-    }
-}
-
-impl Verifier for ScriptedVerifier {
-    fn verify(&self, request: VerificationRequest) -> VerificationFuture<'_> {
-        Box::pin(async move {
-            self.calls.lock().unwrap().push(request);
-            self.results
-                .lock()
-                .unwrap()
-                .pop_front()
-                .unwrap_or(Verification::Inconclusive)
-        })
-    }
-}
-
 /// A scripted transform runner: caller-set availability, queued replies popped per call, and a
 /// record of every request. An exhausted queue replies `Unavailable`, never a silent success.
 pub struct ScriptedTransforms {
@@ -173,136 +137,9 @@ impl Models for ScriptedModels {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ActuatorMode {
-    Success,
-    Failure,
-    Timeout,
-    AcceptedThenTimeout,
-}
-
-/// Counts accepted fake remote mutations, not real external delivery. Calls
-/// and delivery are recorded on first poll; dropping an unpolled future records none.
-pub struct RecordingActuator {
-    class: EffectClass,
-    state: Mutex<ActuatorState>,
-}
-
-#[derive(Default)]
-struct ActuatorState {
-    modes: VecDeque<ActuatorMode>,
-    calls: Vec<(String, String)>,
-    deliveries: usize,
-    delivered_keys: HashSet<String>,
-}
-
-impl RecordingActuator {
-    pub fn new(class: EffectClass, modes: impl IntoIterator<Item = ActuatorMode>) -> Self {
-        Self {
-            class,
-            state: Mutex::new(ActuatorState {
-                modes: modes.into_iter().collect(),
-                ..ActuatorState::default()
-            }),
-        }
-    }
-    pub fn calls(&self) -> Vec<(String, String)> {
-        self.state.lock().unwrap().calls.clone()
-    }
-    pub fn deliveries(&self) -> usize {
-        self.state.lock().unwrap().deliveries
-    }
-}
-
-impl Actuator for RecordingActuator {
-    type Request = String;
-    type Response = ();
-    type Error = &'static str;
-
-    fn perform(&self, permit: Permit, request: String) -> ActuatorFuture<'_, (), &'static str> {
-        Box::pin(async move {
-            let mut state = self.state.lock().unwrap();
-            let key = permit.effect_key().to_owned();
-            state.calls.push((key.clone(), request));
-            let mode = state.modes.pop_front().expect("unscripted actuator call");
-            if matches!(
-                mode,
-                ActuatorMode::Success | ActuatorMode::AcceptedThenTimeout
-            ) && self.class != EffectClass::Read
-                && (self.class != EffectClass::Idempotent || state.delivered_keys.insert(key))
-            {
-                state.deliveries += 1;
-            }
-            match mode {
-                ActuatorMode::Success => EffectOutcome::Succeeded(()),
-                ActuatorMode::Failure => EffectOutcome::Failed("rejected before application"),
-                ActuatorMode::Timeout | ActuatorMode::AcceptedThenTimeout => EffectOutcome::InDoubt,
-            }
-        })
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::guard::Dispatching;
-
-    #[tokio::test]
-    async fn scripted_verifier_tracks_requests_and_defaults_to_inconclusive() {
-        let verifier = ScriptedVerifier::new([Verification::ConfirmedSent]);
-        let request = VerificationRequest {
-            effect_id: "effect".into(),
-            message_id: Some("message".into()),
-            sending_account: None,
-        };
-        assert_eq!(
-            verifier.verify(request.clone()).await,
-            Verification::ConfirmedSent
-        );
-        assert_eq!(
-            verifier.verify(request.clone()).await,
-            Verification::Inconclusive
-        );
-        assert_eq!(verifier.calls(), vec![request.clone(), request]);
-    }
-
-    #[tokio::test]
-    async fn recording_actuator_distinguishes_ambiguous_delivery() {
-        let fake = RecordingActuator::new(
-            EffectClass::NonIdempotent,
-            [
-                ActuatorMode::Success,
-                ActuatorMode::Failure,
-                ActuatorMode::Timeout,
-                ActuatorMode::AcceptedThenTimeout,
-            ],
-        );
-        for (expected, deliveries) in [
-            (EffectOutcome::Succeeded(()), 1),
-            (EffectOutcome::Failed("rejected before application"), 1),
-            (EffectOutcome::InDoubt, 1),
-            (EffectOutcome::InDoubt, 2),
-        ] {
-            let permit = Permit::issue(Dispatching::fake("effect"));
-            assert_eq!(fake.perform(permit, "request".into()).await, expected);
-            assert_eq!(fake.deliveries(), deliveries);
-        }
-        assert_eq!(fake.calls().len(), 4);
-    }
-
-    #[tokio::test]
-    async fn idempotent_deliveries_are_deduplicated_per_effect_key() {
-        let fake = RecordingActuator::new(EffectClass::Idempotent, [ActuatorMode::Success; 3]);
-        for key in ["one", "one", "two"] {
-            assert_eq!(
-                fake.perform(Permit::issue(Dispatching::fake(key)), "request".into())
-                    .await,
-                EffectOutcome::Succeeded(())
-            );
-        }
-        assert_eq!(fake.deliveries(), 2);
-        assert_eq!(fake.calls().len(), 3);
-    }
 
     #[tokio::test]
     async fn scripted_model_calls_are_counted_and_exhaustion_is_explicit() {

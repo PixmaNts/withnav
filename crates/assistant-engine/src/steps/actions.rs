@@ -57,7 +57,7 @@ mod tests {
             ("failed", EffectOutcome::Failed(())),
             ("doubt", EffectOutcome::InDoubt),
         ] {
-            let permit = Permit::issue(Dispatching::fake("effect-1"));
+            let permit = Permit::issue(Dispatching::committed("effect-1".into()));
             assert_eq!(execute_tool(&fake, permit, request.into()).await, expected);
         }
         assert_eq!(

@@ -16,7 +16,7 @@ use std::sync::Arc;
 use assistant_core::execution::EffectClass;
 use rusqlite::{Connection, OpenFlags, Transaction, params};
 
-use super::effects::class_named;
+use super::effects::class_name;
 use super::{Store, StoreError};
 use crate::engine::{RestoreSettled, RestoredHome};
 use crate::ports::clock::Clock;
@@ -105,7 +105,7 @@ fn settle_calls(tx: &Transaction<'_>, run: &str, coordinator: &str) -> rusqlite:
         .query_map([run], |r| Ok((r.get(0)?, r.get(1)?)))?
         .collect::<rusqlite::Result<_>>()?;
     for (effect, class) in effects {
-        if class_named(&class) == Some(EffectClass::Read) {
+        if class == class_name(EffectClass::Read) {
             tx.execute(
                 "UPDATE effect SET state='failed', outcome=?2 WHERE id=?1",
                 params![effect, REASON],

@@ -54,14 +54,6 @@ macro_rules! sql_unfinished_run_states {
     };
 }
 
-/// The stored words of the effect classes whose call may be made again, as the SQL list recovery
-/// is built with. `EffectClass::may_be_made_again` is the answer; a test holds this list to it.
-macro_rules! sql_repeatable_effect_classes {
-    () => {
-        "'read','idempotent'"
-    };
-}
-
 pub(crate) mod admission;
 pub(crate) mod agent_calls;
 pub(crate) mod calls;
@@ -104,7 +96,7 @@ pub(crate) mod workflow_views;
 
 /// The number of `schema.sql`: change it with every change of that file. A database of another
 /// number is refused, never converted.
-pub const SCHEMA_VERSION: i64 = 40;
+pub const SCHEMA_VERSION: i64 = 41;
 const SCHEMA: &str = include_str!("schema.sql");
 
 const QUEUE_CAPACITY: usize = 64;

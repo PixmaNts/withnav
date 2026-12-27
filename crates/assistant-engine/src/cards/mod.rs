@@ -281,7 +281,7 @@ pub(crate) async fn create(
 
 /// Record an answer at the clock's time when the writer processes it, not when it was submitted:
 /// an answer queued before the deadline and processed at or after it is late. Tests and fixtures
-/// only: production answers go through `Store::answer_activating`.
+/// only: production answers go through `Store::answer_restoring`.
 #[cfg(test)]
 pub(crate) async fn answer(
     store: &crate::store::Store,

@@ -420,19 +420,10 @@ async fn restart_resumes_each_checkpoint_in_process() {
         assert_eq!(stored.2, 50 - 4 * stop_after as i64);
         let store = Store::start_writer(path.clone(), reopened, 4).unwrap();
         clock.set_wall(UNIX_EPOCH + Duration::from_millis(10000));
-        assert!(matches!(
-            store
-                .reclaim_expired(
-                    "run".into(),
-                    "recovery".into(),
-                    1000,
-                    clock.clone(),
-                    "coordinator".into()
-                )
-                .await
-                .unwrap(),
-            crate::store::claim::ReclaimOutcome::Queued
-        ));
+        store
+            .reclaim_expired("run".into(), clock.clone(), "coordinator".into())
+            .await
+            .unwrap();
         struct Limit;
         impl crate::store::claim::Limits for Limit {
             fn parallel_limit(&self, _: &str) -> Option<u32> {

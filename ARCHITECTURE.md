@@ -925,6 +925,9 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   `crates/assistant/src/persona_update.rs`; `<config>/persona-defaults.json` keeps the shipped tools
   already seen. A release that changes a shipped definition adds the former text to
   `assets/personas/earlier` and to `personas::shipped_earlier`.
+- A served persona is `persona_host.rs` (start, add, moved folder, put in service, retire, close);
+  what a session gets as it opens is `session_tools.rs`, and a call or a turn outside any
+  conversation `off_conversation.rs`.
 - A conversational persona's definition is its `.md` file, read by `personas.rs`
   (`Roster`, native tool groups); the owner's web editor (`crates/assistant/src/persona_editor.rs`,
   routes in `web/persona_definition.rs`) writes that file and installs the result through
@@ -1173,13 +1176,13 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
 - A persona's `bash` and `fetch` (`personas::OUTSIDE_TOOLS`, groups `shell` and `web`, by name
   only) are the harness's own tools: `grants.rs` lets them through only with the owner present,
   where nav's permission flow decides unchanged; the owner's answer route accepts Allow once or
-  Reject for their cards, and `PersonaHooks` replaces an installed `bash` with
+  Reject for their cards, and `session_tools.rs` replaces an installed `bash` with
   `tools::bash::BashWithEnv` over `mcp::config::base_env()` so a command never inherits
-  Bosco's credentials. Shipped skills per persona (`persona_host::shipped_skills`,
+  Bosco's credentials. Shipped skills per persona (`crates/assistant/src/shipped_skills.rs`,
   `python` with `bash`) are synced at start and on each definition save.
 
 - The Coordinator's introspection tools (`personas_list`, `models_list`, `mcp_servers`) live in
-  `crates/assistant/src/introspection.rs`: installed by the Coordinator service's `PersonaHooks`,
+  `crates/assistant/src/introspection.rs`: installed by the Coordinator service's `SessionTools`,
   they read `HostCore` through a weak reference filled once the host is built, and reuse the
   editor's model precedence and MCP catalogue, the services' MCP status and
   `withnav_session_http::catalog::list_models`. A new question about the host is a field there,

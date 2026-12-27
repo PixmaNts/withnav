@@ -16,8 +16,9 @@ use withnav_harness::permission::rules::{RuleFilter, RuleScope};
 use withnav_harness::permission::store::PermissionStore;
 
 use crate::dirs::AssistantDirs;
-use crate::persona_host::{HostCore, SHELL_SKILLS};
+use crate::persona_host::HostCore;
 use crate::personas::{Persona, Roster, definition_file, deletion_marker};
+use crate::shipped_skills::SHELL_SKILLS;
 
 /// Why nothing written to a paused persona is delivered.
 pub(crate) const PAUSED: &str = "this persona is paused: resume it in Personas to write to it";

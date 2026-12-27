@@ -13,7 +13,8 @@ use withnav_harness::session::OneShotError;
 
 use super::reads::{may_draw, read};
 use super::{Answered, Recipe, tool, values};
-use crate::persona_host::{HostCore, OneShotLimits, PersonaHost};
+use crate::off_conversation::OneShotLimits;
+use crate::persona_host::{HostCore, PersonaHost};
 
 /// How long the model may take to answer again.
 const TURN: Duration = Duration::from_secs(300);

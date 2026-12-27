@@ -6642,8 +6642,8 @@ async fn bounded_turn_restricts_requests_and_awaits_the_dispatch_record() {
     }
 }
 
-fn one_shot_limits() -> assistant::persona_host::OneShotLimits {
-    assistant::persona_host::OneShotLimits {
+fn one_shot_limits() -> assistant::off_conversation::OneShotLimits {
+    assistant::off_conversation::OneShotLimits {
         max_output_tokens: 50,
         max_answer_bytes: 100,
         deadline: Duration::from_secs(10),
@@ -6754,7 +6754,7 @@ async fn a_one_shot_turn_without_a_finished_bounded_answer_fails() {
         .wait_for_mcp()
         .await;
     let cancel = tokio_util::sync::CancellationToken::new();
-    let short = assistant::persona_host::OneShotLimits {
+    let short = assistant::off_conversation::OneShotLimits {
         deadline: Duration::from_secs(1),
         ..one_shot_limits()
     };
@@ -6939,7 +6939,7 @@ async fn a_one_shot_turn_is_held_to_the_models_own_output_limit() {
     models["models"]["mock/other-model"]["max_output_tokens"] = json!(20);
     std::fs::write(host.dirs.models_path(), models.to_string()).unwrap();
     let cancel = tokio_util::sync::CancellationToken::new();
-    let limits = assistant::persona_host::OneShotLimits {
+    let limits = assistant::off_conversation::OneShotLimits {
         max_output_tokens: 64,
         ..one_shot_limits()
     };

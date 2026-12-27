@@ -892,16 +892,11 @@ async fn a_child_has_only_its_personas_root_to_write_in() {
             history_db: home.base.join("child-test.db"),
             ..persona_config(&home.dirs, &Persona::Budget)
         },
-        Arc::new(PersonaHooks {
-            root: std::sync::Arc::new(std::sync::RwLock::new(files.canonical_root().to_path_buf())),
-            engine: None,
-            introspection: None,
-            delegation: None,
-            persona: Persona::Budget,
-            host: Arc::default(),
-            workflows: home.engine.clone(),
-            news: Default::default(),
-        }),
+        Arc::new(SessionTools::of(
+            home.host.core(),
+            &Persona::Budget,
+            Arc::new(std::sync::RwLock::new(files.canonical_root().to_path_buf())),
+        )),
         Arc::new(host),
         Arc::new(ClientCache::new()),
     )

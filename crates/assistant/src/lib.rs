@@ -17,9 +17,9 @@
 //! - [`host`]: the session service started over both, answering the owner or analysing an
 //!   external observation.
 //! - [`persona_host`], [`persona_mcp`], [`personas`]: the Coordinator, Budget, Ops and Shopper,
-//!   each in its own session service; [`engine_tools`]: the Coordinator's reads of the engine
-//!   and its task creation; [`grants`]: the tool gate that checks each of their actions against
-//!   the persona's grants.
+//!   each in its own session service; [`off_conversation`]: what they do outside one;
+//!   [`engine_tools`]: the Coordinator's reads of the engine and its task creation; [`grants`]:
+//!   the tool gate that checks each of their actions against the persona's grants.
 
 pub mod acp;
 pub mod acp_agents;
@@ -49,6 +49,7 @@ pub mod mission_tools;
 pub mod missions;
 pub mod n1;
 pub mod note_runs;
+pub mod off_conversation;
 pub mod oidc;
 pub mod pairing;
 pub(crate) mod password;
@@ -72,8 +73,10 @@ pub mod restored;
 mod secret_requests;
 pub mod secrets;
 pub mod service;
+mod session_tools;
 pub mod settings;
 pub mod settings_tools;
+mod shipped_skills;
 pub(crate) mod source_fetch;
 pub(crate) mod source_run;
 pub(crate) mod source_schedule;

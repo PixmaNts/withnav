@@ -7820,7 +7820,7 @@ impl Host {
     async fn call_unattended(
         &self,
         persona: Persona,
-        tool: assistant::persona_host::GrantedMcpTool<'_>,
+        tool: assistant::off_conversation::GrantedMcpTool<'_>,
         text: &str,
     ) -> Result<withnav_harness::mcp::DirectOutcome, withnav_harness::session::UnattendedRefusal>
     {
@@ -7873,8 +7873,8 @@ impl Host {
     }
 }
 
-const SEARCH_TOOL: assistant::persona_host::GrantedMcpTool<'static> =
-    assistant::persona_host::GrantedMcpTool {
+const SEARCH_TOOL: assistant::off_conversation::GrantedMcpTool<'static> =
+    assistant::off_conversation::GrantedMcpTool {
         server: "searxng",
         tool: support::SEARCH,
         wire: support::SEARCH_WIRE,
@@ -7950,7 +7950,7 @@ async fn an_unattended_mcp_call_runs_only_on_a_written_allow_rule() {
 // Then each is refused before any request, and the server never receives a call
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_unattended_mcp_call_outside_the_personas_grants_sends_nothing() {
-    use assistant::persona_host::GrantedMcpTool;
+    use assistant::off_conversation::GrantedMcpTool;
     use withnav_harness::permission::rules::Effect;
     use withnav_harness::session::UnattendedRefusal;
     let mcp = support::mcp_server().await;

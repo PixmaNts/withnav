@@ -43,56 +43,23 @@ pub(crate) struct ReplayInput {
     pub(crate) content_hash: String,
 }
 
-/// One current task row copied into the private replay store.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct ReplayTaskRow {
-    pub(crate) id: String,
-    pub(crate) title: String,
-    pub(crate) description: String,
-    pub(crate) kind: String,
-    pub(crate) category: String,
-    pub(crate) state: String,
-    pub(crate) assignee_kind: String,
-    pub(crate) assignee_id: Option<String>,
-    pub(crate) creator_kind: String,
-    pub(crate) creator_id: Option<String>,
-    pub(crate) parent_id: Option<String>,
-    pub(crate) required_rights: String,
-    pub(crate) due_at: Option<i64>,
-    pub(crate) expires_at: Option<i64>,
-    pub(crate) data: Option<String>,
-    pub(crate) source_label: Option<String>,
-    pub(crate) result: Option<String>,
-    pub(crate) evidence: String,
-    pub(crate) waiting_for: Option<String>,
-    pub(crate) block_reason: Option<String>,
-    pub(crate) trigger_reason: Option<String>,
-    pub(crate) lock_owner: Option<String>,
-    pub(crate) lock_expiry: Option<i64>,
-    pub(crate) last_lock_generation: i64,
-    pub(crate) ever_terminal: i64,
-    pub(crate) revision: i64,
-    pub(crate) interrupted_task_id: Option<String>,
-    pub(crate) interrupted_generation: Option<i64>,
+/// Rows selected from one live table, with their schema-derived column names.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct ReplayTable {
+    columns: Vec<String>,
+    rows: Vec<Vec<rusqlite::types::Value>>,
 }
 
-/// One current waiting-index row copied with its task.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ReplayWaitingKey {
-    pub(crate) task_id: String,
-    pub(crate) key: String,
-    pub(crate) value: String,
-}
+impl ReplayTable {
+    #[cfg(test)]
+    pub(crate) fn is_empty(&self) -> bool {
+        self.rows.is_empty()
+    }
 
-/// One current seen key of the candidate workflow, preserving its insertion order.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct ReplaySeenKey {
-    pub(crate) seq: i64,
-    pub(crate) workflow_id: String,
-    pub(crate) set_name: String,
-    pub(crate) key: String,
-    pub(crate) added_at: String,
-    pub(crate) run_id: String,
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.rows.len()
+    }
 }
 
 /// One approved event kind definition the candidate's events need to be read and typed.
@@ -133,9 +100,9 @@ pub(crate) struct ReplayInputSnapshot {
     pub(crate) truncated: bool,
     /// Relevant current state for the private overlay: tasks, their waiting index, the
     /// workflow's seen keys and the event kind schemas the retained inputs need.
-    pub(crate) tasks: Vec<ReplayTaskRow>,
-    pub(crate) waiting_keys: Vec<ReplayWaitingKey>,
-    pub(crate) seen_keys: Vec<ReplaySeenKey>,
+    pub(crate) tasks: ReplayTable,
+    pub(crate) waiting_keys: ReplayTable,
+    pub(crate) seen_keys: ReplayTable,
     pub(crate) kind_definitions: Vec<ReplayKindDefinition>,
 }
 
@@ -211,27 +178,32 @@ impl Store {
                 }
                 ReplayState {
                     tasks: if uses_tasks {
-                        load_tasks(tx)?
+                        load_table(tx, "task", "ORDER BY id", &[])?
                     } else {
-                        Vec::new()
+                        ReplayTable::default()
                     },
                     waiting_keys: if uses_tasks {
-                        load_waiting_keys(tx)?
+                        load_table(tx, "waiting_task_key", "ORDER BY task_id,key", &[])?
                     } else {
-                        Vec::new()
+                        ReplayTable::default()
                     },
                     seen_keys: if uses_seen {
-                        load_seen_keys(tx, &candidate.workflow_id)?
+                        load_table(
+                            tx,
+                            "seen_key",
+                            "WHERE workflow_id=?1 ORDER BY seq",
+                            &[&candidate.workflow_id],
+                        )?
                     } else {
-                        Vec::new()
+                        ReplayTable::default()
                     },
                     kind_definitions: load_kind_definitions(tx, filter.as_deref())?,
                 }
             } else {
                 ReplayState {
-                    tasks: Vec::new(),
-                    waiting_keys: Vec::new(),
-                    seen_keys: Vec::new(),
+                    tasks: ReplayTable::default(),
+                    waiting_keys: ReplayTable::default(),
+                    seen_keys: ReplayTable::default(),
                     kind_definitions: Vec::new(),
                 }
             };
@@ -295,9 +267,9 @@ impl Store {
 }
 
 struct ReplayState {
-    tasks: Vec<ReplayTaskRow>,
-    waiting_keys: Vec<ReplayWaitingKey>,
-    seen_keys: Vec<ReplaySeenKey>,
+    tasks: ReplayTable,
+    waiting_keys: ReplayTable,
+    seen_keys: ReplayTable,
     kind_definitions: Vec<ReplayKindDefinition>,
 }
 
@@ -568,78 +540,20 @@ fn state_rows(
     Ok(total)
 }
 
-fn load_tasks(tx: &Transaction<'_>) -> rusqlite::Result<Vec<ReplayTaskRow>> {
-    tx.prepare(
-        "SELECT id,title,description,kind,category,state,assignee_kind,assignee_id,
-                creator_kind,creator_id,parent_id,required_rights,due_at,expires_at,data,
-                source_label,result,evidence,waiting_for,block_reason,trigger_reason,lock_owner,
-                lock_expiry,last_lock_generation,ever_terminal,revision,interrupted_task_id,
-                interrupted_generation
-         FROM task ORDER BY id",
-    )?
-    .query_map([], |row| {
-        Ok(ReplayTaskRow {
-            id: row.get(0)?,
-            title: row.get(1)?,
-            description: row.get(2)?,
-            kind: row.get(3)?,
-            category: row.get(4)?,
-            state: row.get(5)?,
-            assignee_kind: row.get(6)?,
-            assignee_id: row.get(7)?,
-            creator_kind: row.get(8)?,
-            creator_id: row.get(9)?,
-            parent_id: row.get(10)?,
-            required_rights: row.get(11)?,
-            due_at: row.get(12)?,
-            expires_at: row.get(13)?,
-            data: row.get(14)?,
-            source_label: row.get(15)?,
-            result: row.get(16)?,
-            evidence: row.get(17)?,
-            waiting_for: row.get(18)?,
-            block_reason: row.get(19)?,
-            trigger_reason: row.get(20)?,
-            lock_owner: row.get(21)?,
-            lock_expiry: row.get(22)?,
-            last_lock_generation: row.get(23)?,
-            ever_terminal: row.get(24)?,
-            revision: row.get(25)?,
-            interrupted_task_id: row.get(26)?,
-            interrupted_generation: row.get(27)?,
-        })
-    })?
-    .collect()
-}
-
-fn load_waiting_keys(tx: &Transaction<'_>) -> rusqlite::Result<Vec<ReplayWaitingKey>> {
-    tx.prepare("SELECT task_id,key,value FROM waiting_task_key ORDER BY task_id,key")?
-        .query_map([], |row| {
-            Ok(ReplayWaitingKey {
-                task_id: row.get(0)?,
-                key: row.get(1)?,
-                value: row.get(2)?,
-            })
+fn load_table(
+    tx: &Transaction<'_>,
+    table: &str,
+    filter: &str,
+    parameters: &[&dyn rusqlite::ToSql],
+) -> rusqlite::Result<ReplayTable> {
+    let mut statement = tx.prepare(&format!("SELECT * FROM {table} {filter}"))?;
+    let columns: Vec<String> = statement.column_names().map(str::to_owned).collect();
+    let rows = statement
+        .query_map(parameters, |row| {
+            (0..columns.len()).map(|index| row.get(index)).collect()
         })?
-        .collect()
-}
-
-fn load_seen_keys(tx: &Transaction<'_>, workflow_id: &str) -> rusqlite::Result<Vec<ReplaySeenKey>> {
-    tx.prepare(
-        "SELECT seq,workflow_id,set_name,key,added_at,run_id
-         FROM seen_key WHERE workflow_id=?1 ORDER BY seq",
-    )?
-    .query_map([workflow_id], |row| {
-        Ok(ReplaySeenKey {
-            seq: row.get(0)?,
-            workflow_id: row.get(1)?,
-            set_name: row.get(2)?,
-            key: row.get(3)?,
-            added_at: row.get(4)?,
-            run_id: row.get(5)?,
-        })
-    })?
-    .collect()
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(ReplayTable { columns, rows })
 }
 
 fn load_kind_definitions(

@@ -613,9 +613,9 @@ pub(crate) async fn run_cases(
                 content_hash: "test-case".into(),
             }],
             truncated: false,
-            tasks: Vec::new(),
-            waiting_keys: Vec::new(),
-            seen_keys: Vec::new(),
+            tasks: Default::default(),
+            waiting_keys: Default::default(),
+            seen_keys: Default::default(),
             kind_definitions: snapshot.kind_definitions.clone(),
         };
         let store = Store::replay_private_store(&seed)?;

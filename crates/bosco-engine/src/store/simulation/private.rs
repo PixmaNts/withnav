@@ -9,10 +9,7 @@ use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 
 use super::super::effects::ToolTarget;
 use super::super::{Store, StoreError};
-use super::{
-    ReplayInput, ReplayInputSnapshot, ReplayKindDefinition, ReplaySeenKey, ReplayTaskRow,
-    ReplayWaitingKey,
-};
+use super::{ReplayInput, ReplayInputSnapshot, ReplayKindDefinition, ReplayTable};
 
 /// A private run as its replay report reads it after the driver stopped or finished it.
 #[derive(Clone, Debug, PartialEq)]
@@ -258,15 +255,9 @@ fn seed_replay(tx: &Transaction<'_>, snapshot: &ReplayInputSnapshot) -> rusqlite
             [source],
         )?;
     }
-    for task in &snapshot.tasks {
-        seed_task(tx, task)?;
-    }
-    for key in &snapshot.waiting_keys {
-        seed_waiting_key(tx, key)?;
-    }
-    for key in &snapshot.seen_keys {
-        seed_seen_key(tx, key)?;
-    }
+    seed_table(tx, "task", &snapshot.tasks)?;
+    seed_table(tx, "waiting_task_key", &snapshot.waiting_keys)?;
+    seed_table(tx, "seen_key", &snapshot.seen_keys)?;
     for input in &snapshot.inputs {
         seed_event(tx, input, snapshot.snapshot_ms)?;
     }
@@ -283,70 +274,26 @@ fn seed_kind(tx: &Transaction<'_>, kind: &ReplayKindDefinition) -> rusqlite::Res
     Ok(())
 }
 
-fn seed_task(tx: &Transaction<'_>, task: &ReplayTaskRow) -> rusqlite::Result<()> {
-    tx.execute(
-        "INSERT INTO task(id,title,description,kind,category,state,assignee_kind,assignee_id,
-                          creator_kind,creator_id,parent_id,required_rights,due_at,expires_at,
-                          data,source_label,result,evidence,waiting_for,block_reason,trigger_reason,
-                          lock_owner,lock_expiry,last_lock_generation,ever_terminal,revision,
-                          interrupted_task_id,interrupted_generation)
-         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,
-                 ?22,?23,?24,?25,?26,?27,?28)",
-        params![
-            task.id,
-            task.title,
-            task.description,
-            task.kind,
-            task.category,
-            task.state,
-            task.assignee_kind,
-            task.assignee_id,
-            task.creator_kind,
-            task.creator_id,
-            task.parent_id,
-            task.required_rights,
-            task.due_at,
-            task.expires_at,
-            task.data,
-            task.source_label,
-            task.result,
-            task.evidence,
-            task.waiting_for,
-            task.block_reason,
-            task.trigger_reason,
-            task.lock_owner,
-            task.lock_expiry,
-            task.last_lock_generation,
-            task.ever_terminal,
-            task.revision,
-            task.interrupted_task_id,
-            task.interrupted_generation
-        ],
-    )?;
-    Ok(())
-}
-
-fn seed_waiting_key(tx: &Transaction<'_>, key: &ReplayWaitingKey) -> rusqlite::Result<()> {
-    tx.execute(
-        "INSERT INTO waiting_task_key(task_id,key,value) VALUES (?1,?2,?3)",
-        params![key.task_id, key.key, key.value],
-    )?;
-    Ok(())
-}
-
-fn seed_seen_key(tx: &Transaction<'_>, key: &ReplaySeenKey) -> rusqlite::Result<()> {
-    tx.execute(
-        "INSERT INTO seen_key(seq,workflow_id,set_name,key,added_at,run_id)
-         VALUES (?1,?2,?3,?4,?5,?6)",
-        params![
-            key.seq,
-            key.workflow_id,
-            key.set_name,
-            key.key,
-            key.added_at,
-            key.run_id
-        ],
-    )?;
+fn seed_table(tx: &Transaction<'_>, name: &str, table: &ReplayTable) -> rusqlite::Result<()> {
+    if table.rows.is_empty() {
+        return Ok(());
+    }
+    let columns = table
+        .columns
+        .iter()
+        .map(|name| format!("\"{}\"", name.replace('"', "\"\"")))
+        .collect::<Vec<_>>()
+        .join(",");
+    let parameters = (0..table.columns.len())
+        .map(|_| "?")
+        .collect::<Vec<_>>()
+        .join(",");
+    let mut statement = tx.prepare(&format!(
+        "INSERT INTO {name} ({columns}) VALUES ({parameters})"
+    ))?;
+    for row in &table.rows {
+        statement.execute(rusqlite::params_from_iter(row))?;
+    }
     Ok(())
 }
 
@@ -370,4 +317,37 @@ fn seed_event(tx: &Transaction<'_>, input: &ReplayInput, received_ms: i64) -> ru
         ],
     )?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::simulation::load_table;
+    use rusqlite::Connection;
+
+    #[test]
+    fn simulation_copies_schema_columns_and_sqlite_values_with_filter() {
+        let mut source = Connection::open_in_memory().unwrap();
+        let mut target = Connection::open_in_memory().unwrap();
+        for connection in [&source, &target] {
+            connection
+                .execute_batch(
+                    "CREATE TABLE sample (id INTEGER, text TEXT, added BLOB, optional INTEGER);",
+                )
+                .unwrap();
+        }
+        source
+            .execute(
+                "INSERT INTO sample VALUES (1, 'kept', x'00ff', NULL), (2, 'excluded', x'01', 9)",
+                [],
+            )
+            .unwrap();
+        let source_tx = source.transaction().unwrap();
+        let table = load_table(&source_tx, "sample", "WHERE id=?1", &[&1]).unwrap();
+        let target_tx = target.transaction().unwrap();
+        seed_table(&target_tx, "sample", &table).unwrap();
+        let copied = load_table(&target_tx, "sample", "", &[]).unwrap();
+        assert_eq!(copied, table);
+        assert_eq!(copied.rows.len(), 1);
+    }
 }

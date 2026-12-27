@@ -279,7 +279,7 @@ fn shaped(at: &Path, schema: &str) -> Result<(), String> {
 struct Ready {
     extensions: Arc<Extensions>,
     approval: Approval,
-    _draft: OwnedMutexGuard<()>,
+    _draft: Draft,
     _write: OwnedMutexGuard<()>,
     _file: OwnedRwLockWriteGuard<()>,
 }

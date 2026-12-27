@@ -104,6 +104,9 @@ struct Locks {
     news: Arc<tokio::sync::Mutex<()>>,
 }
 
+/// The draft, held until whatever reads or writes its trials has ended.
+type Draft = Arc<OwnedMutexGuard<()>>;
+
 /// What a call holds while it runs: the data shared, and for one that writes the only write.
 type Locked = (Option<OwnedMutexGuard<()>>, OwnedRwLockReadGuard<()>);
 
@@ -412,8 +415,8 @@ impl Extensions {
     // wait for each other.
 
     /// One thing at a time on the draft of `id`.
-    async fn drafting(&self, id: &str) -> OwnedMutexGuard<()> {
-        self.locks(id).draft.lock_owned().await
+    async fn drafting(&self, id: &str) -> Draft {
+        Arc::new(self.locks(id).draft.lock_owned().await)
     }
 
     /// A call that only reads the data of `id`.

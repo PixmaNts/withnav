@@ -84,6 +84,23 @@ impl Store {
         })
     }
 
+    /// Replaces what an open proposal holds.
+    pub(crate) async fn rewrite_proposal(
+        &self,
+        id: &str,
+        content: String,
+    ) -> Result<(), StoreError> {
+        let id = id.to_owned();
+        self.write(move |tx| {
+            tx.execute(
+                "UPDATE proposal SET content=?2 WHERE id=?1 AND state='open'",
+                params![id, content],
+            )
+            .map(drop)
+        })
+        .await
+    }
+
     pub(crate) async fn settle_proposal(
         &self,
         id: &str,

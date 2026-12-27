@@ -8,9 +8,10 @@ requests land in `develop`.
 
 ### After updating
 
-- Bosco: the tools `persona_draft`, `mission_draft`, `settings_draft` and `acp_agent_draft` are now
-  `persona_propose`, `scheduled_task_propose`, `settings_propose` and `acp_agent_propose`. A persona
-  definition you keep that ticks an old name is refused: write the new one in its `tools`.
+- Bosco: the tools `persona_draft`, `mission_draft`, `settings_draft`, `acp_agent_draft` and
+  `mcp_draft` are now `persona_propose`, `scheduled_task_propose`, `settings_propose`,
+  `acp_agent_propose` and `mcp_propose`. A persona definition you keep that ticks an old name is
+  refused: write the new one in its `tools`.
 - Bosco: this version no longer upgrades its data. A release whose database format differs is not
   installed by the update page and refuses the old data, which it leaves untouched: it needs a new
   data directory and a new configuration directory. `bosco vault init` no longer imports `config/secrets.json`.
@@ -42,8 +43,11 @@ requests land in `develop`.
 
 ### Changed
 
-- Bosco: a persona, a scheduled task, a settings change or an outside agent the Coordinator
-  prepares is now a proposal, kept by Bosco.
+- Bosco: a persona, a scheduled task, a settings change, an outside agent or an MCP server the
+  Coordinator prepares is now a proposal, kept by Bosco. The token of a proposed server goes to the
+  vault as soon as you type it, and is erased if you refuse the proposal.
+- Bosco: a persona can ask you for a secret (`request_secret`, the Coordinator by default): you type
+  it on Bosco's page, it goes to the vault and the model learns its name only.
   You accept, correct or refuse it under the message that prepared it or in Aujourd'hui, after a
   restart and from another device too; it is applied once.
 

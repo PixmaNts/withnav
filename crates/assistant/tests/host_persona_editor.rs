@@ -290,11 +290,30 @@ mod acp_agents;
 #[path = "host_persona_editor/live_changes.rs"]
 mod live_changes;
 
-#[path = "host_persona_editor/mcp_sheet.rs"]
-mod mcp_sheet;
+#[path = "host_persona_editor/mcp_proposal.rs"]
+mod mcp_proposal;
+
+#[path = "host_persona_editor/secret_requests.rs"]
+mod secret_requests;
 
 #[path = "host_persona_editor/settings_tools.rs"]
 mod settings_tools;
+
+/// Every file under `dir` that holds `needle`.
+fn holding(dir: &std::path::Path, needle: &str) -> Vec<std::path::PathBuf> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            found.extend(holding(&path, needle));
+        } else if let Ok(bytes) = std::fs::read(&path)
+            && bytes.windows(needle.len()).any(|w| w == needle.as_bytes())
+        {
+            found.push(path);
+        }
+    }
+    found
+}
 
 #[path = "host_persona_editor/updates.rs"]
 mod updates;
@@ -983,7 +1002,7 @@ async fn the_owner_reads_a_persona_definition_from_its_file() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|t| t["name"] == "request_secret" && t["available"] == false)
+            .any(|t| t["name"] == "session_attach" && t["available"] == false)
     );
     assert_eq!(view["mcp"]["servers"], json!([]));
     assert_eq!(view["pending_restart"], json!([]));

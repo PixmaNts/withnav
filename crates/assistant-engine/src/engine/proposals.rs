@@ -29,6 +29,10 @@ impl Engine {
     }
 
     /// Settles an open proposal as `accepted` or `refused`; one already settled is left as it is.
+    pub async fn rewrite_proposal(&self, id: &str, content: String) -> Result<(), EngineError> {
+        Ok(self.store.rewrite_proposal(id, content).await?)
+    }
+
     pub async fn settle_proposal(&self, id: &str, state: &'static str) -> Result<(), EngineError> {
         Ok(self.store.settle_proposal(id, state).await?)
     }

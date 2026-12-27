@@ -71,10 +71,14 @@ fn no_longer_waits(why: &ServerError) -> bool {
     )
 }
 
-/// An `agent.yield` as Telegram says it: only a question of the model names the call that waits.
+/// An `agent.yield` as Telegram says it: only a question or a secret request names the call that waits.
 fn yield_words(payload: &Value) -> String {
     if payload["question_call_id"].is_null() {
         return "Le tour s’est arrêté avant la fin. Écrivez pour qu’il continue.".into();
+    }
+    if payload["kind"] == "secret" {
+        return "Une demande de secret vous attend dans l’interface web : ne l’envoyez pas ici."
+            .into();
     }
     let mut said = payload["question"].as_str().unwrap_or_default().to_owned();
     let options = payload["choices"]["options"].as_array();

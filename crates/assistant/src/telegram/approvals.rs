@@ -20,7 +20,8 @@ use withnav_harness::permission::decisions;
 use withnav_harness::permission::floor::{self, FloorContext};
 use withnav_harness::session::SessionId;
 
-use super::{CHUNK, ChannelError, Claim, Inner, Place, TURN, Target, deadline_text};
+use super::engine_cards::deadline_text;
+use super::{CHUNK, ChannelError, Claim, Inner, Place, TURN, Target};
 use crate::agent_asks::{Asks, Untold, part};
 use crate::host::{HostError, PermissionAsk};
 use crate::persona_host::PersonaHost;

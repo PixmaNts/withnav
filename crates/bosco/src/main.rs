@@ -210,7 +210,7 @@ enum WebhookCommand {
 }
 
 /// The home named by `--home` or `BOSCO_HOME`, made absolute, if any.
-fn explicit_home(home: Option<PathBuf>) -> anyhow::Result<Option<PathBuf>> {
+fn home_of(home: Option<PathBuf>) -> anyhow::Result<Option<PathBuf>> {
     let home = home.or_else(|| {
         std::env::var_os("BOSCO_HOME")
             .filter(|value| !value.is_empty())
@@ -223,9 +223,8 @@ fn explicit_home(home: Option<PathBuf>) -> anyhow::Result<Option<PathBuf>> {
 }
 
 fn dirs(home: Option<PathBuf>) -> anyhow::Result<BoscoDirs> {
-    let home = home.or_else(|| std::env::var_os("BOSCO_HOME").map(PathBuf::from));
-    let dirs = match home {
-        Some(home) => BoscoDirs::under(&std::path::absolute(home)?)?,
+    let dirs = match home_of(home)? {
+        Some(home) => BoscoDirs::under(&home)?,
         None => BoscoDirs::user()?,
     };
     Ok(dirs.configured()?)
@@ -249,7 +248,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             access,
             dangerously_disable_authentication,
         } => {
-            let home = explicit_home(cli.home.clone())?;
+            let home = home_of(cli.home.clone())?;
             let mut dirs = dirs(cli.home)?;
             dirs.authentication_off |= dangerously_disable_authentication;
             let restart = bosco::web::serve(dirs, home, listen, access.into()).await?;
@@ -263,7 +262,7 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             signature_url,
             health_url,
         } => {
-            let home = explicit_home(cli.home)?
+            let home = home_of(cli.home)?
                 .ok_or_else(|| anyhow::anyhow!("update-apply requires an explicit --home"))?;
             let plan = bosco::update::apply::Plan {
                 version,
@@ -457,17 +456,9 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             from_settings,
             force,
         } => {
-            let home = cli
-                .home
-                .or_else(|| {
-                    std::env::var_os("BOSCO_HOME")
-                        .filter(|value| !value.is_empty())
-                        .map(PathBuf::from)
-                })
-                .ok_or_else(|| {
-                    anyhow::anyhow!("install-service requires an explicit --home or BOSCO_HOME")
-                })?;
-            let home = std::path::absolute(home)?;
+            let home = home_of(cli.home)?.ok_or_else(|| {
+                anyhow::anyhow!("install-service requires an explicit --home or BOSCO_HOME")
+            })?;
             let dirs = BoscoDirs::under(&home)?.configured()?;
             let report = bosco::service::install(
                 &home,

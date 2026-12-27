@@ -8,8 +8,9 @@ requests land in `develop`.
 
 ### After updating
 
-- Bosco: the tool `persona_draft` is now `persona_propose`. A persona definition you keep that
-  ticks the old name is refused: write the new one in its `tools`.
+- Bosco: the tools `persona_draft`, `mission_draft`, `settings_draft` and `acp_agent_draft` are now
+  `persona_propose`, `scheduled_task_propose`, `settings_propose` and `acp_agent_propose`. A persona
+  definition you keep that ticks an old name is refused: write the new one in its `tools`.
 - Bosco: this version no longer upgrades its data. A release whose database format differs is not
   installed by the update page and refuses the old data, which it leaves untouched: it needs a new
   data directory and a new configuration directory. `bosco vault init` no longer imports `config/secrets.json`.
@@ -38,15 +39,25 @@ requests land in `develop`.
 
 ### Changed
 
+- Bosco: pausing or resuming a workflow is one press. The page says beforehand what it does, without
+  a confirmation window or an acknowledgement; pressing twice does nothing more. A pause is no
+  longer refused for a long backlog or an older version still running, and a resume is accepted
+  while the persona is paused (nothing starts before the persona resumes).
+- Bosco, Telegram: the chat follows the conversation. The rest of a turn arrives whether you
+  answered on the page, the automatic review allowed the call or the work took long, and after a
+  restart too. Each thing the persona says is a message of its own. A message written while a
+  turn runs is no longer refused: it waits its turn. After updating, your next message in each
+  place starts a new conversation.
 - Bosco, Telegram: a permission button answers after a restart too; a message written while a
   request waits is delivered and sets the request aside, instead of being refused; a persona's
   question shows with its options, and your next message answers it.
 
 ### Changed
 
-- Bosco: a persona the Coordinator prepares is now a proposal, kept by Bosco. You accept or refuse
-  it under the message that prepared it or in Aujourd'hui, after a restart and from another device
-  too.
+- Bosco: a persona, a scheduled task, a settings change or an outside agent the Coordinator
+  prepares is now a proposal, kept by Bosco.
+  You accept, correct or refuse it under the message that prepared it or in Aujourd'hui, after a
+  restart and from another device too; it is applied once.
 
 ### Fixed
 

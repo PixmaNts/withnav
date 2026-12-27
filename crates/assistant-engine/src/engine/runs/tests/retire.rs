@@ -413,7 +413,7 @@ async fn a_paused_workflow_with_runs_waiting_is_resumed_before_it_is_retired() {
     engine
         .store
         .execute_batch_for_test(
-            "INSERT INTO workflow_pause_control(workflow_id,paused) VALUES ('tri',1);
+            "UPDATE workflow SET paused=1 WHERE id='tri';
              UPDATE run SET state='queued', finished_at=NULL, finished_sequence=NULL, next_node='done';"
                 .into(),
         )
@@ -594,7 +594,7 @@ async fn a_paused_workflow_with_a_run_still_running_is_resumed_before_it_is_reti
         .unwrap();
     sql(
         &engine,
-        "INSERT INTO workflow_pause_control(workflow_id,paused) VALUES ('tri',1);
+        "UPDATE workflow SET paused=1 WHERE id='tri';
          UPDATE run SET state='running', finished_at=NULL, finished_sequence=NULL,
            claim_owner='w', claim_generation=1, claim_expiry=9999999999999;",
     )

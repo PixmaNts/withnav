@@ -2,6 +2,7 @@ import { useSyncExternalStore } from "react"
 import { WITHHELD } from "../display/display"
 import { displayOf, fieldOf, type DisplayData, type Field, type With } from "../display/read"
 import { EngineError } from "../engine/api"
+import { PROPOSAL_ANSWERED } from "../engine/proposal"
 
 /** What the page knows of the owner's extensions: read on its own clock, and again after each thing he does. */
 export type ViewItem = { name: string; title: string; place: string; icon?: string; color?: string; held?: boolean; html?: boolean }
@@ -24,9 +25,8 @@ export type ExtensionCard = {
   abilities: Ability[]; added: string[]; dropped: string[]; evidence: Evidence; files: FileChange[]
 }
 /** What a button wants to send outside, in Bosco's words: nothing has left. */
-export type SendAsk = { id: string; extension: string; button: string; target: string; request?: { covers: string; secrets: { header: string; secret: string; before: string; after: string }[] }; fields: { name: string; value: string; data: boolean }[]; changed: boolean }
-export type Pressed = { sent?: string; said?: string; display?: DisplayData; warn?: string; ask?: SendAsk; call: string }
-export type Agree = { question: string; send: boolean; never: boolean }
+export type SendAsk = { id: string; extension: string; button: string; target: string; request?: { covers: string; secrets: { header: string; secret: string; before: string; after: string }[] }; fields: { name: string; value: string; data: boolean }[]; changed: boolean; over?: string }
+export type Pressed = { sent?: string; said?: string; display?: DisplayData; warn?: string; ask?: SendAsk }
 
 type Json = Record<string, unknown>
 const isObject = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v)
@@ -72,12 +72,9 @@ const callName = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), (b
 /** Nobody knows what Bosco did with a press: its reply never came, or cannot be read. */
 export class Unknown extends Error {}
 
-/** Calls a tool once: when the reply is lost the same press is sent again under its name, and Bosco does it once.
- * `version` is that of the page it was pressed on: Bosco refuses it when another one is in service. The answer to a
- * question goes under the name of its press, `again`. */
-export async function pressTool(id: string, tool: string, given: With, version: number, again?: { call: string; agree: Agree }): Promise<Pressed> {
-  const call = again?.call ?? callName()
-  const send = () => post(of(id, "/press"), body), body = { tool, with: given, version, call, agree: again?.agree }
+/** Posts what may be sent twice: when the reply is lost it is sent again as it was, and Bosco does it once. */
+async function once(path: string, body: object): Promise<Pressed> {
+  const send = () => post(path, body)
   let lost = false
   let o: Json
   try {
@@ -90,11 +87,24 @@ export async function pressTool(id: string, tool: string, given: With, version: 
     if (!refused && (lost || !answered)) throw new Unknown("La réponse de Bosco s’est perdue : on ne sait pas si c’est fait. Regardez avant de recommencer.")
     throw e
   }
-  return { sent: str(o.sent), said: str(o.said), display: displayOf(o.display), warn: str(o.warn), ask: isObject(o.ask) ? sendAsk(o.ask) : undefined, call }
+  return { sent: str(o.sent), said: str(o.said), display: displayOf(o.display), warn: str(o.warn), ask: isObject(o.ask) ? sendAsk(o.ask) : undefined }
 }
 
+/** Calls a tool under a name of its own. `version` is that of the page it was pressed on: Bosco refuses it when
+ * another one is in service. */
+export const pressTool = (id: string, tool: string, given: With, version: number) => once(of(id, "/press"), { tool, with: given, version, call: callName() })
+
+/** Has Aujourd'hui read again what waits for him, as after a proposal. */
+export const questionsChanged = () => window.dispatchEvent(new Event(PROPOSAL_ANSWERED))
+
+/** The owner's answer to one of the sends Bosco asks him about; `send` false ends it with nothing sent. */
+export const answerQuestion = (id: string, send: boolean, never: boolean) => once(`/api/v1/extension-questions/${encodeURIComponent(id)}`, { send, never }).finally(questionsChanged)
+
+/** The sends that wait for his answer. */
+export const listQuestions = () => get("/api/v1/extension-questions").then((o) => list(o.items, sendAsk))
+
 const sendAsk = (o: Json): SendAsk => ({
-  id: text(o.id), extension: text(o.extension), button: text(o.button), target: text(o.target), changed: o.changed === true,
+  id: text(o.id), extension: text(o.extension), button: text(o.button), target: text(o.target), changed: o.changed === true, over: str(o.over),
   request: isObject(o.request) ? { covers: text(o.request.covers), secrets: list(o.request.secrets, (s) => ({ header: text(s.header), secret: text(s.secret), before: text(s.before), after: text(s.after) })) } : undefined,
   fields: list(o.fields, (f) => ({ name: text(f.name), value: text(f.value), data: f.data === true })),
 })

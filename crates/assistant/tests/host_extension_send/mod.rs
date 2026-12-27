@@ -236,19 +236,16 @@ impl Sending {
             .collect()
     }
 
-    async fn press(&self, path: &str, method: &str, kind: &str, call: &str, agree: Value) -> Value {
+    async fn press(&self, path: &str, method: &str, kind: &str, call: &str) -> Value {
         let url = if path.starts_with("http") || path.starts_with("HTTP") {
             path.to_owned()
         } else {
             format!("{}{path}", self.base)
         };
         let detail = self.talk.bosco.get("/api/v1/extensions/notes").await;
-        let mut body = json!({"tool": "ring", "call": call,
+        let body = json!({"tool": "ring", "call": call,
             "with": {"url": url, "method": method, "kind": kind},
             "version": detail["item"]["version"]});
-        if !agree.is_null() {
-            body["agree"] = agree;
-        }
         let (status, said) = self
             .talk
             .bosco
@@ -258,16 +255,26 @@ impl Sending {
         said
     }
 
+    async fn answer(&self, ask: &Value, never: bool) -> Value {
+        let url = format!(
+            "/api/v1/extension-questions/{}",
+            ask["id"].as_str().unwrap()
+        );
+        let body = json!({"send": true, "never": never});
+        let (status, said) = self.talk.bosco.post(&url, body.to_string()).await;
+        assert_eq!(status, 200, "{said}");
+        said
+    }
+
     async fn asked(&self, path: &str, method: &str, kind: &str, call: &str) -> Value {
-        let said = self.press(path, method, kind, call, Value::Null).await;
+        let said = self.press(path, method, kind, call).await;
         assert!(said["ask"].is_object(), "{said}");
         said["ask"].clone()
     }
 
     async fn send(&self, path: &str, method: &str, kind: &str, call: &str, never: bool) -> Value {
         let ask = self.asked(path, method, kind, call).await;
-        let agree = json!({"question": ask["id"], "send": true, "never": never});
-        self.press(path, method, kind, call, agree).await
+        self.answer(&ask, never).await
     }
 
     async fn rights(&self) -> Vec<Value> {
@@ -314,13 +321,7 @@ async fn only_what_is_declared_leaves() {
             "PUT"
         };
         let said = s
-            .press(
-                url,
-                method,
-                "json",
-                &format!("call-trick-{at}"),
-                Value::Null,
-            )
+            .press(url, method, "json", &format!("call-trick-{at}"))
             .await;
         assert!(said["said"].as_str().is_some(), "{url}: {said}");
     }
@@ -334,13 +335,7 @@ async fn only_what_is_declared_leaves() {
     .enumerate()
     {
         let said = s
-            .press(
-                path,
-                method,
-                "json",
-                &format!("call-method-{at}"),
-                Value::Null,
-            )
+            .press(path, method, "json", &format!("call-method-{at}"))
             .await;
         assert!(said["said"].as_str().is_some(), "{method} {path}: {said}");
     }
@@ -387,22 +382,17 @@ async fn a_request_is_read_before_it_leaves_and_leaves_once() {
     );
     assert_eq!(s.received().await, []);
 
-    let agree = json!({"question": ask["id"], "send": true});
-    let done = s
-        .press("/items/7/close", "POST", "json", "call-json", agree.clone())
-        .await;
+    let done = s.answer(&ask, false).await;
     assert_eq!(done["said"], "{'ok': True}", "{done}");
     assert_eq!(
         done["sent"],
         format!(
-            "Bosco : la demande a été reçue par l’adresse POST {}/items/7/close, qui a répondu par un succès (200).",
+            "Bosco : L’adresse POST {}/items/7/close a reçu la demande et répondu par un succès (200).",
             s.base
         )
     );
-    s.press("/items/7/close", "POST", "json", "call-json", agree)
-        .await;
-    s.press("/items/7/close", "POST", "json", "call-json", Value::Null)
-        .await;
+    s.answer(&ask, false).await;
+    s.press("/items/7/close", "POST", "json", "call-json").await;
     let got = s.received().await;
     assert_eq!(got.len(), 1, "{got:?}");
     let (method, path, kind, body, key) = &got[0];
@@ -424,8 +414,7 @@ async fn a_request_is_read_before_it_leaves_and_leaves_once() {
         .map(|f| (f["name"].as_str().unwrap(), f["value"].as_str().unwrap()))
         .collect();
     assert_eq!(fields, [("n", "2"), ("text", "é & b")]);
-    let agree = json!({"question": ask["id"], "send": true});
-    s.press("/echo", "PUT", "form", "call-form", agree).await;
+    s.answer(&ask, false).await;
     let got = s.received().await;
     assert_eq!(
         (got[1].2.as_str(), got[1].3.as_str()),
@@ -443,8 +432,7 @@ async fn a_request_is_read_before_it_leaves_and_leaves_once() {
     assert_eq!(s.received().await.len(), 3);
 }
 
-// Given an address that sends elsewhere, one that answers an error, one that never answers and one
-//   nobody listens on
+// Given an address that sends elsewhere, one that answers an error and one that never answers
 // When each is sent to, then pressed again
 // Then no redirect is followed, and what Bosco says of each is true
 #[tokio::test(flavor = "multi_thread")]
@@ -456,10 +444,15 @@ async fn what_came_of_a_request_is_said_as_it_is() {
             && done["said"].as_str().unwrap().contains("/elsewhere"),
         "{done}"
     );
+    let sent = done["sent"].as_str().unwrap();
     assert!(
-        done["sent"].as_str().unwrap().contains("redirection")
-            && done["sent"].as_str().unwrap().contains("ne la suit pas"),
+        sent.starts_with("Bosco : Résultat inconnu") && sent.contains("une redirection (302)"),
         "{done}"
+    );
+    assert_eq!(
+        s.press("/moved", "POST", "none", "call-moved").await,
+        done,
+        "known after the fact"
     );
     let paths: Vec<String> = s.received().await.into_iter().map(|r| r.1).collect();
     assert_eq!(paths, ["/moved"]);
@@ -472,11 +465,7 @@ async fn what_came_of_a_request_is_said_as_it_is() {
             .contains("répondu par une erreur"),
         "{failed}"
     );
-    assert_eq!(
-        s.press("/gone", "POST", "none", "call-gone", Value::Null)
-            .await,
-        failed
-    );
+    assert_eq!(s.press("/gone", "POST", "none", "call-gone").await, failed);
     assert_eq!(s.received().await.len(), 2);
 
     let huge = s.send("/huge", "POST", "none", "call-huge", false).await;
@@ -490,9 +479,7 @@ async fn what_came_of_a_request_is_said_as_it_is() {
         lost["warn"].as_str().unwrap().contains("Résultat inconnu"),
         "{lost}"
     );
-    let again = s
-        .press(&quiet, "POST", "none", "call-quiet", Value::Null)
-        .await;
+    let again = s.press(&quiet, "POST", "none", "call-quiet").await;
     assert!(
         again["warn"].as_str().unwrap().contains("Résultat inconnu"),
         "{again}"
@@ -503,19 +490,43 @@ async fn what_came_of_a_request_is_said_as_it_is() {
         Vec::<Value>::new(),
         "no answer, no standing word"
     );
+}
 
+// Given an address nobody listens on, then one that does
+// When the owner agrees to send, then agrees again
+// Then the question waits, no standing word is kept until it answered, and one request leaves
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_is_down_leaves_the_question_waiting() {
+    let s = Sending::new().await;
     let never = format!("{}/never", s.dead);
-    let done = s.send(&never, "POST", "none", "call-dead", true).await;
-    assert!(
-        done["said"].as_str().unwrap().contains("nothing was sent"),
-        "{done}"
+    let ask = s.asked(&never, "POST", "none", "call-dead").await;
+    let url = format!(
+        "/api/v1/extension-questions/{}",
+        ask["id"].as_str().unwrap()
     );
+    let body = json!({"send": true, "never": true}).to_string();
+    let (status, said) = s.talk.bosco.post(&url, body.clone()).await;
     assert!(
-        done.get("sent").is_none() && done.get("warn").is_none(),
-        "{done}"
+        status == 422 && said.to_string().contains("Rien n’a été envoyé"),
+        "{status} {said}"
     );
     assert_eq!(s.rights().await, Vec::<Value>::new());
-    s.asked(&never, "POST", "none", "call-dead-2").await;
+    let waiting = s.talk.bosco.get("/api/v1/extension-questions").await;
+    assert_eq!(waiting["items"], json!([ask]));
+
+    let address = s.dead.strip_prefix("http://").unwrap();
+    let listener = std::net::TcpListener::bind(address).unwrap();
+    let back = MockServer::builder().listener(listener).start().await;
+    Mock::given(wiremock::matchers::any())
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&back)
+        .await;
+    for _ in 0..2 {
+        let (status, said) = s.talk.bosco.post(&url, body.clone()).await;
+        assert!(status == 200 && said["sent"].is_string(), "{status} {said}");
+    }
+    assert_eq!(back.received_requests().await.unwrap().len(), 1);
+    assert_eq!(s.rights().await.len(), 1);
 }
 
 // Given a press that was given a file, a body too large, and a rendez-vous of the same program
@@ -542,9 +553,7 @@ async fn a_file_or_too_much_never_leaves() {
         said["said"].as_str().unwrap().contains("given a file"),
         "{said}"
     );
-    let said = s
-        .press("/echo", "PUT", "big", "call-big", Value::Null)
-        .await;
+    let said = s.press("/echo", "PUT", "big", "call-big").await;
     assert!(said["said"].as_str().unwrap().contains("1 MiB"), "{said}");
     let run = json!({"name": "digest", "action": "run"}).to_string();
     let (status, said) = s
@@ -671,43 +680,12 @@ async fn the_card_the_trial_and_the_standing_word_name_the_address() {
         "{rights:?}"
     );
     let free = s
-        .press(
-            "/items/2/close",
-            "POST",
-            "none",
-            "call-other-item",
-            Value::Null,
-        )
+        .press("/items/2/close", "POST", "none", "call-other-item")
         .await;
     assert!(free.get("ask").is_none(), "{free}");
     assert_eq!(s.received().await.len(), 2);
     s.asked("/echo", "PUT", "none", "call-other-address").await;
     s.asked("/moved", "POST", "none", "call-other-path").await;
-}
-
-// Given a question about a request that carries a secret
-// When the secret is changed before he answers
-// Then nothing leaves and he is asked again
-#[tokio::test(flavor = "multi_thread")]
-async fn an_agreement_does_not_hold_for_another_secret() {
-    let s = Sending::new().await;
-    let ask = s.asked("/items/7/close", "POST", "none", "call-key").await;
-    let (status, said) = s
-        .talk
-        .bosco
-        .put(
-            "/api/v1/admin/secrets/meteo",
-            &json!({"value": "an0ther-value"}),
-        )
-        .await;
-    assert_eq!(status, 204, "{said}");
-    let agree = json!({"question": ask["id"], "send": true});
-    let said = s
-        .press("/items/7/close", "POST", "none", "call-key", agree)
-        .await;
-    assert_eq!(s.received().await, [], "{said}");
-    assert_eq!(said["ask"]["changed"], true, "{said}");
-    assert!(!said.to_string().contains("an0ther"), "{said}");
 }
 
 // Given a server that says back the secret it was shown, in its body or where it redirects
@@ -727,7 +705,7 @@ async fn a_secret_never_comes_back_to_the_program() {
     {
         let call = format!("call-echo-{at}");
         let said = if kind == "read" {
-            s.press(path, "POST", kind, &call, Value::Null).await
+            s.press(path, "POST", kind, &call).await
         } else {
             s.send(path, "POST", kind, &call, false).await
         };
@@ -751,7 +729,7 @@ async fn what_bosco_says_of_an_address_claims_no_more_than_it_answered() {
     assert_eq!(
         done["sent"],
         format!(
-            "Bosco : la demande a été reçue par l’adresse POST {base}/accepted, qui a répondu par un succès (202)."
+            "Bosco : L’adresse POST {base}/accepted a reçu la demande et répondu par un succès (202)."
         ),
     );
     let shown = s

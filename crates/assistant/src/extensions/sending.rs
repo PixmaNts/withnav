@@ -61,7 +61,7 @@ impl Real {
                 ),
             ));
         };
-        act.leave(&self.runtime, Record::request(request, secrets, &headers))?;
+        act.leave(&self.runtime, Record::request(request, secrets))?;
         let body = request
             .body
             .as_ref()
@@ -77,7 +77,7 @@ impl Real {
             Posted::Unknown(_) => Some(ActionState::Unknown),
             Posted::Answered { status, .. } => Some(match status {
                 200..300 => ActionState::Done,
-                300..400 => ActionState::Moved,
+                300..400 => ActionState::Unknown,
                 _ => ActionState::Error,
             }),
         };

@@ -176,7 +176,7 @@ async fn nested_wait_expires_and_requests_child_cancel() {
     let home = call_home();
     let engine = &home.engine;
     let parent = queued_nested_child(engine).await;
-    engine.store.execute_batch_for_test("INSERT INTO workflow_pause_control(workflow_id,paused) VALUES ('child',1); UPDATE run SET state='queued',claim_owner=NULL,claim_expiry=NULL WHERE workflow_id='child'".into()).await;
+    engine.store.execute_batch_for_test("UPDATE workflow SET paused=1 WHERE id='child'; UPDATE run SET state='queued',claim_owner=NULL,claim_expiry=NULL WHERE workflow_id='child'".into()).await;
     // When the wait exceeds a week, then the parent fails and cancellation is requested.
     home.clock.advance(Duration::from_secs(7 * 86_400 + 1));
     engine.drive_call_runs().await.unwrap();
@@ -390,7 +390,7 @@ async fn nested_call_checks_current_pause_and_revocation() {
     engine
         .store
         .execute_batch_for_test(
-            "INSERT INTO workflow_pause_control(workflow_id,paused) VALUES ('paused',1);
+            "UPDATE workflow SET paused=1 WHERE id='paused';
         UPDATE grant_right SET revoked_at=1 WHERE holder_kind='persona' AND holder_id='budget'
         AND target_kind='workflow' AND target_id='revoked' AND right_name='execute';"
                 .into(),
@@ -914,9 +914,7 @@ async fn callable_rejections_revoked_wrong_paused_writes_nothing() {
     );
     engine
         .store
-        .execute_batch_for_test(
-            "INSERT INTO workflow_pause_control(workflow_id,paused) VALUES ('classeur',1);".into(),
-        )
+        .execute_batch_for_test("UPDATE workflow SET paused=1 WHERE id='classeur';".into())
         .await;
     assert_eq!(
         call("coordinator", "r3", "classeur").await,
@@ -925,7 +923,7 @@ async fn callable_rejections_revoked_wrong_paused_writes_nothing() {
     engine
         .store
         .execute_batch_for_test(
-            "UPDATE workflow_pause_control SET paused=0 WHERE workflow_id='classeur';
+            "UPDATE workflow SET paused=0 WHERE id='classeur';
              UPDATE persona SET state='paused' WHERE id='budget';"
                 .into(),
         )

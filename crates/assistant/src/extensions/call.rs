@@ -591,7 +591,7 @@ impl Call {
             .map(|value| handover::scrub(value, &issued))
             .map_err(named);
         let result = match result {
-            Ok(_) if world.missed() => Err("Rien n’a été envoyé ni enregistré : le bouton n’a pas pu envoyer ce que vous aviez lu. Regardez la page, puis recommencez.".to_owned()),
+            Ok(_) if world.missed() => Err("Rien n’a été envoyé ni enregistré : le bouton n’a pas pu envoyer ce que vous aviez lu. La demande attend toujours votre réponse.".to_owned()),
             result => result,
         };
         let result = match (result, call.writes.as_ref()) {

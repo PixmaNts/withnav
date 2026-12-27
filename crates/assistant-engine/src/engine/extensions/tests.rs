@@ -274,3 +274,47 @@ async fn an_extension_is_suspended_restored_and_removed() {
     let card = propose(&engine, version("un")).await;
     assert_eq!(card.change.unwrap().base_version, None);
 }
+
+// Given a question about a send
+// When the same content is pressed again, when it is settled, when a day passes, and when another
+//   version is approved
+// Then one question waits for one content, a day at most, and a new version ends it
+#[tokio::test]
+async fn a_question_waits_a_day_for_one_answer() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(ControlledClock::new(
+        std::time::UNIX_EPOCH + std::time::Duration::from_secs(1_796_806_800),
+    ));
+    let engine = Engine::open_with_clock(dir.path().join("e.db"), Arc::clone(&clock) as _).unwrap();
+    engine.set_extensions(Arc::new(Data::default()) as Arc<dyn ExtensionHost>);
+    let ask = async |id: &str, what: &str| {
+        let question = crate::extensions::KeptQuestion {
+            id: id.into(),
+            extension: "budget".into(),
+            call: id.into(),
+            what: what.into(),
+            press: "{}".into(),
+            waits: true,
+        };
+        engine.keep_extension_question(question).await.unwrap();
+    };
+    let open = || {
+        let open = engine.extension_questions().unwrap().into_iter();
+        open.filter(|q| q.waits).map(|q| q.id).collect::<Vec<_>>()
+    };
+    ask("q1", "a").await;
+    ask("q2", "a").await;
+    assert_eq!(open(), ["q2"], "one question for one content");
+    engine.settle_extension_question("q2").await.unwrap();
+    assert!(open().is_empty());
+
+    ask("q3", "b").await;
+    let card = propose(&engine, version("un")).await;
+    assert_eq!(open(), ["q3"], "a proposal ends nothing");
+    answer(&engine, &card, APPROVE).await;
+    assert!(open().is_empty());
+
+    ask("q4", "c").await;
+    clock.advance(std::time::Duration::from_secs(24 * 60 * 60));
+    assert!(open().is_empty());
+}

@@ -21,7 +21,7 @@ use super::call::{Call, Done, Writes};
 use super::check::{self, Checked, check};
 use super::data::Data;
 use super::files::{copy, gone};
-use super::given::From;
+use super::given::Giver;
 use super::handover::{self, Held};
 use super::meetings::{Outcome, Seen};
 use super::real::{self, Real};
@@ -363,7 +363,7 @@ impl Extensions {
             );
         }
         let takes = !draft.manifest.reach.files.is_empty();
-        let (with, given, _) = self.given_files(inputs, args, From::Conversation, takes)?;
+        let (with, given, _) = self.given_files(inputs, args, Giver::Conversation, takes)?;
         let with =
             arguments(inputs, &with).map_err(|faults| format!("args: {}", faults.join("; ")))?;
         // One value the model types, beside a file or not, may be made up; a file is his own.

@@ -11,12 +11,11 @@
 //!   ignored without an answer.
 //!
 //! Reading a message or a button: `telegram/place.rs` says whether it is his and where it is,
-//! `telegram/conversation.rs` carries it to the persona and shows what comes back. A persona's
-//! conversation keeps its own question; the channel holds none, so a button answers after a
-//! restart. A turn never blocks the channel: places are served side by side.
+//! `telegram/conversation.rs` carries it to the persona and follows what the conversation says.
+//! No turn is waited for, and the channel holds no question, so a button answers after a restart.
 //!
-//! State (`data/telegram-state.json`): the next update to read, the active thread of each place
-//! and the task results already sent. The offset is saved before an update is handled, so an
+//! State (`data/telegram-state.json`): the next update to read, the conversation of each place
+//! with the last event shown, and the task results already sent. The offset is saved before an update is handled, so an
 //! update is handled at most once, across restarts too; a message older than [`STALE`] is not
 //! answered, and the first start skips whatever waited before it (the whole pending queue,
 //! through the latest update). The bot token is never written, logged or put in an error: a
@@ -142,8 +141,6 @@ fn api_override(value: Option<OsString>) -> Result<Option<String>, String> {
 
 /// How long one `getUpdates` waits for a message.
 const POLL: Duration = Duration::from_secs(25);
-/// How long the owner's message may take to be answered before the reply says so.
-const TURN: Duration = Duration::from_secs(300);
 /// A message older than this when read is not answered: it waited while the host was off.
 const STALE: Duration = Duration::from_secs(600);
 /// The most characters of one Telegram message (the API's limit is 4096).
@@ -361,11 +358,13 @@ pub(crate) fn web_app_url(value: &str) -> Result<String, String> {
     Ok(normalized.to_owned())
 }
 
-/// The conversation Telegram continues in one place: which persona's, and which session.
+/// The conversation Telegram follows in one place: which persona's, which session, and the number
+/// of the last event shown.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct Thread {
     persona: String,
     session: String,
+    shown: u64,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -376,9 +375,9 @@ struct State {
     /// bot's own, so another bot starts as a first start does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     bot: Option<String>,
-    /// The active thread of each place, by key (`private`, `forum:general`, `forum:topic:<id>`).
+    /// The conversation of each place, by key (`private`, `forum:general`, `forum:topic:<id>`).
     #[serde(default)]
-    threads: BTreeMap<String, Thread>,
+    followed: BTreeMap<String, Thread>,
     /// The task attempts whose result was sent; `None` until the channel first looks, when what
     /// already ended is recorded without being sent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -413,6 +412,8 @@ pub enum ChannelError {
     State(PathBuf, String),
     #[error("reading the engine: {0}")]
     Engine(String),
+    #[error("reading a conversation: {0}")]
+    Conversation(#[from] withnav_harness::error::ServerError),
     #[error("Bosco is stopping")]
     Stopped,
 }
@@ -433,9 +434,8 @@ struct Inner {
     /// other's change.
     /// Shared with the channel that replaces this one: they write the same state file.
     io: Arc<Mutex<()>>,
-    /// The keys of the places whose turn is running.
-    /// Shared too: a turn the former channel still runs keeps its conversation.
-    busy: Arc<Mutex<HashSet<String>>>,
+    /// Held while a place's conversation is opened. Shared too: the former channel may be at it.
+    opening: Arc<tokio::sync::Mutex<()>>,
     /// The wall clock a waiting message ages on; `SystemTime::now` unless a test fixes it.
     now: Arc<dyn Fn() -> SystemTime + Send + Sync>,
     /// The pause before another try after a failure; [`RETRY`] unless a test shortens it.
@@ -599,7 +599,7 @@ impl PersonaHost {
                 host: Arc::downgrade(core),
                 engine: OnceLock::new(),
                 io: Arc::default(),
-                busy: Arc::default(),
+                opening: Arc::default(),
                 now: Arc::new(SystemTime::now),
                 retry: RETRY,
                 download_timeout: Duration::from_secs(30),
@@ -682,21 +682,21 @@ impl TelegramChannel {
     pub fn succeed(&mut self, former: &TelegramChannel) {
         if let Some(inner) = Arc::get_mut(&mut self.inner) {
             inner.io = Arc::clone(&former.inner.io);
-            inner.busy = Arc::clone(&former.inner.busy);
+            inner.opening = Arc::clone(&former.inner.opening);
             inner.albums = Arc::clone(&former.inner.albums);
             inner.ours = Arc::clone(&former.inner.ours);
         }
     }
 
-    /// Polls and answers until the host stops. A turn runs beside the polling, so a long one
-    /// never leaves the owner's other messages unread.
+    /// Polls and answers until the host stops. No turn is waited for, so a long one never leaves
+    /// the owner's other messages unread.
     pub async fn run(self) {
         let (_keep, stop) = tokio::sync::watch::channel(false);
         self.run_until(stop).await;
     }
 
     /// [`TelegramChannel::run`] until `stop` says true. The read under way is given up, which
-    /// takes no update from the queue; the turns started go on and answer.
+    /// takes no update from the queue; the turns started go on, and are shown by the next channel.
     async fn run_until(&self, mut stop: tokio::sync::watch::Receiver<bool>) {
         let mut jobs = JoinSet::new();
         // Beside the polling: an agent's question must not wait for the end of a long read.
@@ -719,6 +719,9 @@ impl TelegramChannel {
                 }
             }
         });
+        let inner = Arc::clone(&self.inner);
+        let stopping = stop.clone();
+        let follower = tokio::spawn(async move { inner.follow_until(stopping).await });
         loop {
             while jobs.try_join_next().is_some() {}
             let read = tokio::select! {
@@ -754,10 +757,12 @@ impl TelegramChannel {
             self.inner.send_due().await;
         }
         jobs.detach_all();
+        // Before the next channel follows the same conversations.
+        let _ = follower.await;
     }
 
-    /// Reads one batch of updates, handles each, waits for their turns and then sends what is
-    /// due; returns how many were the owner's messages it delivered or answered.
+    /// Reads one batch of updates, handles each, waits for the turns to end and then shows them
+    /// and sends what is due; returns how many were the owner's messages it delivered or answered.
     ///
     /// # Errors
     /// A failed request, an unreadable state, or a stopped host.
@@ -765,14 +770,15 @@ impl TelegramChannel {
         let mut jobs = JoinSet::new();
         let handled = self.inner.read_batch(&mut jobs).await?;
         while jobs.join_next().await.is_some() {}
+        self.inner.at_rest().await;
+        self.inner.follow_all().await;
         self.inner.send_agent_questions().await;
         self.inner.send_due().await;
         Ok(handled)
     }
 
-    /// [`TelegramChannel::poll_once`] without waiting for the turns it starts, which stay in
-    /// `jobs`: what [`TelegramChannel::run`] does, so a test can see the channel read on while
-    /// a turn runs.
+    /// [`TelegramChannel::poll_once`] without waiting or showing anything; what goes on beside
+    /// the polling stays in `jobs`.
     ///
     /// # Errors
     /// As [`TelegramChannel::poll_once`].
@@ -790,8 +796,7 @@ impl Inner {
             .map_or_else(|| OwnerZone::default().get(), Engine::owner_zone)
     }
 
-    /// Reads one batch of updates and starts a job for each of the owner's messages; returns how
-    /// many it started a job for.
+    /// Reads one batch of updates and handles each of the owner's; returns how many.
     async fn read_batch(self: &Arc<Self>, jobs: &mut JoinSet<()>) -> Result<usize, ChannelError> {
         if self.host.strong_count() == 0 {
             return Err(ChannelError::Stopped);
@@ -855,7 +860,7 @@ impl Inner {
             let Some(message) = message else {
                 continue;
             };
-            self.dispatch(message, id, jobs);
+            self.dispatch(message, id, jobs).await;
             handled += 1;
         }
         Ok(handled)
@@ -1034,11 +1039,6 @@ impl Inner {
 
     /// Sends `text` to `target`, in parts within Telegram's limit.
     async fn send(&self, target: &Target, text: &str) -> Result<(), ChannelError> {
-        let text = if text.trim().is_empty() {
-            "(no text answer)"
-        } else {
-            text
-        };
         let chars: Vec<char> = text.chars().collect();
         for (index, part) in chars.chunks(CHUNK).enumerate() {
             let part: String = part.iter().collect();
@@ -1491,7 +1491,7 @@ pub(crate) mod tests {
             host: Weak::new(),
             engine: OnceLock::new(),
             io: Arc::default(),
-            busy: Arc::default(),
+            opening: Arc::default(),
             now: Arc::new(SystemTime::now),
             retry: RETRY,
             download_timeout: Duration::from_secs(30),

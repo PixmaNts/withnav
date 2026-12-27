@@ -1,18 +1,22 @@
-//! What the buttons of extensions send outside: the record written before anything leaves, and the
-//! owner's standing word to send without being asked.
+//! What the buttons of extensions send outside: the question put to the owner, the record written
+//! before anything leaves, and his standing word to send without being asked.
 
 use assistant_api::extension::ExtensionWaiver;
 use rusqlite::{OptionalExtension, Transaction};
 
 use super::{Store, StoreError};
-use crate::extensions::{ActionMade, ActionState, NewAction, Start};
+use crate::extensions::{ActionMade, ActionState, KeptQuestion, NewAction, Start};
 
 /// The records that still hold what left: a content may weigh megabytes. The record itself is never
 /// dropped: without it the same press, sent again, acted a second time (review of 2026-12-24).
 const WITH_CONTENT: i64 = 100;
 
-/// Forgets every standing word about `extension`, or about all of them.
-pub(super) fn forget_waivers(
+/// How long a question waits for its answer.
+const QUESTION_MS: i64 = 24 * 60 * 60 * 1000;
+
+/// What the owner said or is asked about what `extension` sends, or about all of them, no longer
+/// holds: its standing words go and its questions end.
+pub(super) fn forget_consents(
     tx: &Transaction<'_>,
     extension: Option<&str>,
 ) -> rusqlite::Result<()> {
@@ -20,10 +24,73 @@ pub(super) fn forget_waivers(
         "DELETE FROM extension_waiver WHERE ?1 IS NULL OR extension_id=?1",
         [extension],
     )?;
+    tx.execute(
+        "UPDATE extension_question SET settled=1 WHERE ?1 IS NULL OR extension_id=?1",
+        [extension],
+    )?;
     Ok(())
 }
 
 impl Store {
+    /// Puts `question` to the owner, in place of the one the same press had.
+    pub(crate) async fn keep_extension_question(
+        &self,
+        question: KeptQuestion,
+        now_ms: i64,
+    ) -> Result<(), StoreError> {
+        self.write(move |tx| {
+            tx.execute(
+                "DELETE FROM extension_question WHERE expires_at<=?1",
+                [now_ms],
+            )?;
+            tx.execute(
+                "INSERT OR REPLACE INTO extension_question(id, extension_id, call, what, press,
+                   expires_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                (
+                    &question.id,
+                    &question.extension,
+                    &question.call,
+                    &question.what,
+                    &question.press,
+                    now_ms + QUESTION_MS,
+                ),
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// Those not yet expired, settled or not, oldest first.
+    pub(crate) fn extension_questions(&self, now_ms: i64) -> Result<Vec<KeptQuestion>, StoreError> {
+        self.read(|tx| {
+            tx.prepare(
+                "SELECT id, extension_id, call, what, press, settled=0 FROM extension_question
+                 WHERE expires_at>?1 ORDER BY expires_at, id",
+            )?
+            .query_map([now_ms], |row| {
+                Ok(KeptQuestion {
+                    id: row.get(0)?,
+                    extension: row.get(1)?,
+                    call: row.get(2)?,
+                    what: row.get(3)?,
+                    press: row.get(4)?,
+                    waits: row.get(5)?,
+                })
+            })?
+            .collect()
+        })
+    }
+
+    /// Ends the wait of `id`.
+    pub(crate) async fn settle_extension_question(&self, id: String) -> Result<(), StoreError> {
+        self.write(move |tx| {
+            tx.execute("UPDATE extension_question SET settled=1 WHERE id=?1", [&id])?;
+            Ok(())
+        })
+        .await
+    }
+
     pub(crate) fn extension_action(
         &self,
         extension: String,
@@ -31,15 +98,11 @@ impl Store {
     ) -> Result<Option<ActionMade>, StoreError> {
         self.read(|tx| {
             tx.query_row(
-                "SELECT what, target, state, (SELECT status FROM extension_answer a
-                   WHERE a.extension_id=?1 AND a.call=?2)
-                 FROM extension_action WHERE extension_id=?1 AND call=?2",
+                "SELECT what, target, state, status FROM extension_action
+                 WHERE extension_id=?1 AND call=?2",
                 [&extension, &call],
                 |row| {
-                    let status: Option<u16> = row.get(3)?;
-                    let moved = status.is_some_and(|status| (300..400).contains(&status));
                     let state = match row.get::<_, String>(2)?.as_str() {
-                        "done" if moved => ActionState::Moved,
                         "done" => ActionState::Done,
                         "error" => ActionState::Error,
                         _ => ActionState::Unknown,
@@ -48,7 +111,7 @@ impl Store {
                         what: row.get(0)?,
                         target: row.get(1)?,
                         state,
-                        status,
+                        status: row.get(3)?,
                     })
                 },
             )
@@ -123,9 +186,10 @@ impl Store {
             let key = [action.extension.as_str(), action.call.as_str()];
             let state = match state {
                 Some(ActionState::Done) => "done",
-                Some(ActionState::Moved) => "done",
                 Some(ActionState::Error) => "error",
-                Some(ActionState::Unknown) => return Ok(()),
+                // No answer at all: it stays as it was written.
+                Some(ActionState::Unknown) if status.is_none() => return Ok(()),
+                Some(ActionState::Unknown) => "sent",
                 None => {
                     tx.execute(
                         "DELETE FROM extension_action WHERE extension_id=?1 AND call=?2",
@@ -135,16 +199,10 @@ impl Store {
                 }
             };
             tx.execute(
-                "UPDATE extension_action SET state=?3 WHERE extension_id=?1 AND call=?2",
-                [key[0], key[1], state],
+                "UPDATE extension_action SET state=?3, status=?4
+                 WHERE extension_id=?1 AND call=?2",
+                (key[0], key[1], state, status),
             )?;
-            if let Some(status) = status {
-                tx.execute(
-                    "INSERT OR REPLACE INTO extension_answer(extension_id, call, status)
-                     VALUES (?1, ?2, ?3)",
-                    (key[0], key[1], status),
-                )?;
-            }
             if let Some((title, label)) = &action.never {
                 tx.execute(
                     "INSERT OR IGNORE INTO extension_waiver(extension_id, version, button, target,

@@ -625,18 +625,13 @@ conversations. Start this release once after confirming, before going back, to h
 finished deletion of a built-in persona comes back there too, without its data.
 See `docs/adr/0036-persona-lifecycle.md`.
 
-The `missions` group (`mission_draft`, `missions_read`) is granted to the Coordinator alone, each
-tool by name; no built-in definition and no other group grants it. `mission_draft {persona,
-goal, title?, in_minutes?, at?, every_minutes?}` checks a mission exactly as the owner's save does
-(`Engine::check_mission`) and writes nothing: it returns `{"draft": {"kind": "mission", "status":
-"not_scheduled", "mission": <body>, "schedule": {"kind": "once"|"every", "every_minutes",
-"relative_to_save", "first_due_if_saved_now"}, "save": {"method": "POST", "path":
-"/api/v1/missions", "body": <body>}}, "saved": false, "note"}`, where `<body>` holds the checked
-persona, goal and title and the timing as asked (a delay counts from the owner's save). A refused
-draft is the error `invalid_mission` whose text is `{"saved": false, "errors": [Diagnostic]}`.
-Only the owner's `POST` of that body schedules the mission, which stays the owner's.
-`missions_read {state?: "active"|"all"}` returns `{"missions": [MissionItem]}`; neither tool stops
-or changes a mission.
+The `missions` group (`scheduled_task_propose`, `missions_read`) is granted to the Coordinator
+alone, each tool by name; no built-in definition and no other group grants it.
+`scheduled_task_propose {persona, goal, title?, in_minutes?, at?, every_minutes?, replaces?}` checks
+a scheduled task as the owner's own is (`Engine::check_mission`) and keeps it as a
+[proposal](#proposals): a delay counts from his acceptance, and he may correct it first. A refused one
+is the error `invalid_mission`, field by field. `missions_read {state?: "active"|"all"}` returns
+`{"missions": [MissionItem]}`; neither tool schedules, stops or changes one.
 
 The `displays` group (`display`, `display_keep`) may be granted to any persona; the Coordinator holds
 it by default. `display` draws an answer in the owner's conversation from the five blocks of
@@ -727,9 +722,10 @@ allowing the card asks again instead of writing over the change. Search terms ar
 What Bosco proposes is kept in `engine.db` and shown under the message that prepared it and in
 Aujourd'hui, until the owner accepts or refuses it: it survives a restart, and nothing exists before
 he accepts. `GET /api/v1/proposals` lists those waiting, `GET /api/v1/proposals/{id}` shows one as it
-is now (its lines, why it can no longer be accepted, and the version `shown`), and
-`POST /api/v1/proposals/{id}/answer` `{"shown", "accept"}` answers that version, once (`409
-proposal_changed` otherwise). Owner routes. A second proposal for the same thing, or one that names it (`replaces`), replaces the first.
+is now (its lines, the `choices` that accept it, what may be corrected (`edit`), why it can no longer
+be accepted as it is, and the version `shown`), and `POST /api/v1/proposals/{id}/answer`
+`{"shown", "choice", "edited"?}` answers that version with one of those choices or `refuse`, once
+(`409 proposal_changed` otherwise). Owner routes. A second proposal for the same thing, or one that names it (`replaces`), replaces the first.
 
 ## A daily cap
 
@@ -743,17 +739,17 @@ duplicate is still acknowledged). The approval card states the cap.
 ## Pausing a workflow
 
 The owner pauses and resumes a workflow from its page in the web app (`GET`/`POST
-/api/v1/workflows/{id}/pause`, `/resume`, each confirmed with the preview's token). A pause does
-not stop what already started; it keeps new work from starting, per trigger: a cron's missed
+/api/v1/workflows/{id}/pause`, `/resume`), one press each; a second press changes nothing. A pause
+does not stop what is executing; it keeps new work from starting, per trigger: a cron's missed
 occurrences are caught up at resume as its `catch_up` says (`once` one run, `all` each missed
 occurrence up to the bound of 24 and then one for the latest, `skip` none of the missed ones
 while an on-time occurrence still runs; a daily cap (`limits.runs_per_day`) limits what resume
 starts); a one-off instant that passed runs once at resume; a note is refused (`workflow_paused`,
 which the Coordinator reports); a task closure is missed and never replayed (the task still
 closes and other workflows still wake); webhook events are kept, at most 100, and run after
-resume. The pause preview says this for the workflow's own trigger before confirming; the resume
-preview lists what will start, computed as the workers compute it and within the daily cap, and a
-confirmation refused as `preview_changed` means it changed since.
+resume. A run waiting for an answer, a date or another run goes on only after the resume. The page
+says this for the workflow's own triggers before the press, and, while paused, what waits and which
+missed due times the resume catches up.
 
 ## Retiring a workflow
 
@@ -1392,9 +1388,11 @@ go on. A stopped conversation stays in the web app's conversation list of its pe
 can be resumed and continued, never again from Telegram. The active ones are listed there too. A
 topic pointed at another persona later starts a new conversation.
 
-A turn runs beside the polling, so a long one never stops other messages from being read. While
-the place's earlier turn still runs, or its persona is paused or gone, a message is not delivered
-and the chat says why.
+Telegram waits for no turn: it shows what the place's conversation says, in order, as it comes,
+whether the turn was asked from Telegram, continued from the web app or let through by the
+automatic review, and after a restart from the last thing shown. What you write on the web page is
+not copied; its answer is. A message written while a turn runs waits for its turn in the
+conversation. While its persona is paused or gone, a message is not delivered and the chat says why.
 
 What a turn waits for shows in the chat, and the conversation keeps it, so it is answered after a
 restart too:
@@ -1403,18 +1401,17 @@ restart too:
   (when the rule can be said whole) and « Refuser ». Only a button answers it. A call that cannot
   be read whole there can only be refused from Telegram. A button that finds nothing waiting says
   so and runs nothing;
-- a question of the persona (`ask`): the question and its options, numbered. The next message is
-  the answer;
+- a question of the persona (`ask`): the question and its options. The next message is the
+  answer;
 - a turn stopped on its step limit: it says so, and a message goes on.
 
 A message written while a permission request waits is delivered and sets the request aside: the
 call does not run.
 
-A turn not done within 5 minutes is said to be still working, its answer then in the web app. Long
-answers come in parts of at most 4000 characters. When the Bot API answers 429 to an answer, it is
-sent again after the wait the API names, and when no connection can be made, after 5 seconds; three
-attempts at most. A wait over 30 seconds, the third failure, or a connection cut once the request
-left drops the answer (logged, without its text) and never runs the turn again.
+Long answers come in parts of at most 4000 characters. When the Bot API answers 429 to an answer,
+it is sent again after the wait the API names, and when no connection can be made, after 5
+seconds. An answer that never left is kept and tried again later; one whose connection was cut once
+the request left may have arrived and is not sent again. The turn is never run again.
 
 Besides its answers, Bosco writes to the private chat only what the owner asked for, each message
 alone and at once: a question waiting for him, the message of an extension he allowed to write,

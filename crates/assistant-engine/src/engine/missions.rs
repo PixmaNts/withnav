@@ -7,7 +7,7 @@
 
 use std::time::Duration;
 
-use assistant_api::web::{Diagnostic, MissionItem};
+use assistant_api::web::{Diagnostic, MissionItem, NewMission};
 
 pub(super) use super::timers::millis;
 use super::{Engine, EngineError};
@@ -18,19 +18,6 @@ use crate::store::missions::{NewMissionRow, Stopped};
 pub const MAX_ACTIVE_MISSIONS: i64 = 20;
 /// The longest title made of the goal when none is given, in characters.
 const TITLE_CHARS: usize = 80;
-/// What the owner schedules: `persona`'s turn on `goal`, in `in_minutes` or `at`, then every
-/// `every_minutes` when given (alone: first one interval from now).
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct NewMission {
-    pub persona: String,
-    pub title: Option<String>,
-    pub goal: String,
-    pub in_minutes: Option<u64>,
-    /// An RFC 3339 instant.
-    pub at: Option<String>,
-    pub every_minutes: Option<u64>,
-}
-
 /// A mission as [`Engine::create_mission`] would store it now; nothing is written.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CheckedMission {
@@ -150,6 +137,25 @@ impl Engine {
     /// not run, an empty or too long goal or title, a refused timing), or when
     /// [`MAX_ACTIVE_MISSIONS`] are already active; nothing written.
     pub async fn create_mission(&self, mission: NewMission) -> Result<MissionItem, EngineError> {
+        self.schedule_mission(mission, None).await
+    }
+
+    /// [`Engine::create_mission`] of what `proposal` proposed, settling it as accepted in the same
+    /// transaction: a stop between the two never leaves it to be scheduled twice.
+    pub async fn accept_mission(
+        &self,
+        mission: NewMission,
+        proposal: &str,
+    ) -> Result<MissionItem, EngineError> {
+        self.schedule_mission(mission, Some(proposal.to_owned()))
+            .await
+    }
+
+    async fn schedule_mission(
+        &self,
+        mission: NewMission,
+        settles: Option<String>,
+    ) -> Result<MissionItem, EngineError> {
         let checked = self.check_mission(&mission)?;
         let created = self
             .store
@@ -165,6 +171,7 @@ impl Engine {
                     display: None,
                 },
                 MAX_ACTIVE_MISSIONS,
+                settles,
             )
             .await?;
         let Some(created) = created else {

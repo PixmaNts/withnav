@@ -138,17 +138,18 @@ sequenceDiagram
     O->>X: press (call id, version of the page shown)
     X->>N: run the button's program
     N->>X: asks to send a request
-    X->>E: write it as sent
     alt no agreement and no standing waiver
+        X->>E: keep the question (24 h), survives a restart
         X-->>O: ask first, nothing sent
-    else this press already sent one
-        X-->>N: refused
-    else
-        X->>R: send once
-        R-->>X: answer, or nothing
-        X->>E: done or error (unknown stays sent)
-        X-->>O: result
+        O->>X: answer it (dialog, or Aujourd'hui)
+        X->>N: run the program again, same gate
+        N->>X: the same request, byte for byte, else asked again
     end
+    X->>E: write it as sent (refused if this press already sent one)
+    X->>R: send once
+    R-->>X: answer, or nothing
+    X->>E: done or error (unknown stays sent)
+    X-->>O: received, refused or unknown
 ```
 
 ## An outside-agent request

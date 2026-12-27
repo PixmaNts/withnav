@@ -1,19 +1,27 @@
-//! One press of a button, from the page or a conversation: what it was already known to have done,
-//! the owner's answer to what it asked, then the call.
+//! One press of a button, from the page or a conversation, and his answer to what it asked to
+//! send. What a press already did is said again, never done again; a question waits in the engine,
+//! through a restart, until what came of his answer is known.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::ops::ControlFlow;
+use std::sync::{Arc, MutexGuard, PoisonError};
 
 use assistant_api::extension::SendAsk;
 use assistant_core::extension::{Manifest, arguments};
-use assistant_engine::extensions::{ActionMade, ActionState};
+use assistant_engine::extensions::{ActionMade, ActionState, KeptQuestion};
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use super::acting::{self, Act, Question};
+use super::acting::{self, Act, Leaving};
 use super::call::{Call, Writes};
 use super::data::Data;
-use super::given::From;
+use super::given::{GONE, Giver};
+use super::handover::Held;
 use super::real::Real;
-use super::{Extensions, check, token};
+use super::{Extensions, Locked, Running, check, token};
+
+/// Answered, ignored, expired or withdrawn.
+const NO_LONGER: &str = "Cette demande n’attend plus votre réponse.";
 
 /// What a tool of an extension answered.
 #[derive(Debug, PartialEq)]
@@ -31,72 +39,250 @@ pub enum Pressed {
     },
 }
 
-/// The owner's answer to the question of a press.
-#[derive(Clone, Debug)]
-pub struct Agree {
-    /// The question he answers.
-    pub question: String,
-    pub send: bool,
-    /// Do not ask again for this button.
-    pub never: bool,
+/// One press as its program runs with it, the second time as the first.
+#[derive(Serialize, Deserialize)]
+struct Press {
+    tool: String,
+    args: Value,
+    /// What `now()` gives.
+    now: String,
+}
+
+/// A send that waits for his answer. The engine keeps it as it is.
+#[derive(Serialize, Deserialize)]
+struct Waiting {
+    press: Press,
+    /// The press was given files that are no text, which only the process that asked holds.
+    files: bool,
+    leaving: Leaving,
+    ask: SendAsk,
+}
+
+/// What may leave during one run.
+enum Gate {
+    /// From a conversation: nothing.
+    Shut,
+    /// From the page: what his standing word covers, else he is asked.
+    Open,
+    /// His answer: what he read and agreed to, and whether to stop asking.
+    Agreed(Leaving, bool),
 }
 
 impl Extensions {
     /// What a button does. `call` names this press: the same one sent twice, after a reply that
     /// was lost, is done once. `shown` is the version of the page it was pressed on.
-    pub async fn press(
+    pub(crate) async fn press(
         self: &Arc<Self>,
         id: &str,
         name: &str,
         with: &Map<String, Value>,
         call: &str,
         shown: i64,
-    ) -> Result<Pressed, String> {
-        self.pressed(id, name, with, call, shown, From::Page, None)
-            .await
-    }
-
-    /// [`Extensions::press`] with the owner's answer to the question it asked.
-    pub async fn answer(
-        self: &Arc<Self>,
-        id: &str,
-        name: &str,
-        with: &Map<String, Value>,
-        call: &str,
-        shown: i64,
-        agree: Agree,
-    ) -> Result<Pressed, String> {
-        self.pressed(id, name, with, call, shown, From::Page, Some(agree))
-            .await
-    }
-
-    #[expect(clippy::too_many_arguments, reason = "one press as it was made")]
-    pub(super) async fn pressed(
-        self: &Arc<Self>,
-        id: &str,
-        name: &str,
-        with: &Map<String, Value>,
-        call: &str,
-        shown: i64,
-        from: From,
-        agree: Option<Agree>,
+        from: Giver,
     ) -> Result<Pressed, String> {
         let held = Arc::new(self.writing(id).await);
+        // What was asked, as it was sent: a file by its reference, which serves once.
+        let writes = Writes::new(format!("press:{call}"), name, &json!([shown, with]));
+        let version = match self.entry(id, &writes)? {
+            ControlFlow::Continue(version) => version,
+            ControlFlow::Break(done) => return Ok(done),
+        };
+        // The page sent its press twice: the same question, not another run.
+        if let Some(ask) = self.asked(id, &writes)? {
+            return Ok(Pressed::Ask(Box::new(ask)));
+        }
+        if shown != version.version {
+            return Err("La page a changé : regardez-la de nouveau, puis recommencez.".to_owned());
+        }
+        let tool = version
+            .manifest
+            .tool(name)
+            .ok_or_else(|| format!("elle n’a pas d’action « {name} »"))?;
+        let takes = !version.manifest.reach.files.is_empty();
+        let (with, files, tokens) = self.given_files(&tool.input, with, from, takes)?;
+        let args = arguments(&tool.input, &with).map_err(|faults| faults.join(" ; "))?;
+        self.take_given(&tokens)?;
+        let press = Press {
+            tool: name.to_owned(),
+            args,
+            now: self.now(),
+        };
+        let gate = match from {
+            Giver::Page => Gate::Open,
+            Giver::Conversation => Gate::Shut,
+        };
+        self.button(&version, writes, press, files, gate, held)
+            .await
+    }
+
+    /// His answer to the question `question`. `send` false covers « no » and « not now »: nothing
+    /// leaves and the question ends. Else it ends once what came of the send is known: a run that
+    /// sent nothing and failed leaves it waiting.
+    pub async fn answer(
+        self: &Arc<Self>,
+        question: &str,
+        send: bool,
+        never: bool,
+    ) -> Result<Pressed, String> {
+        let id = self.question(question)?.extension;
+        let held = Arc::new(self.writing(&id).await);
+        // Read under the lock: the answer before this one may have ended it.
+        let kept = self.question(question)?;
+        if !send && kept.waits && self.made(&id, &kept.call)?.is_none() {
+            self.settle(question).await?;
+            return Ok(Pressed::Said("Rien n’est parti.".to_owned()));
+        }
+        let writes = Writes {
+            id: kept.call.clone(),
+            what: kept.what.clone(),
+            then: None,
+        };
+        let version = match self.entry(&id, &writes)? {
+            ControlFlow::Continue(version) => version,
+            ControlFlow::Break(done) => {
+                self.settle(question).await?;
+                return Ok(done);
+            }
+        };
+        if !kept.waits {
+            return Ok(Pressed::Said(format!("{NO_LONGER} Rien n’est parti.")));
+        }
+        let waiting = read(&kept)?;
+        let files = self.waiting_files().get(question).cloned();
+        if waiting.files && files.is_none() {
+            return Err(GONE.to_owned());
+        }
+        let gate = Gate::Agreed(waiting.leaving, never);
+        let files = files.unwrap_or_default();
+        let done = self
+            .button(
+                &version,
+                writes,
+                waiting.press,
+                files,
+                gate,
+                Arc::clone(&held),
+            )
+            .await?;
+        self.settle(question).await?;
+        Ok(done)
+    }
+
+    /// What waits for his answer, oldest first, with why it can no longer be sent when it cannot.
+    pub fn questions(&self) -> Result<Vec<SendAsk>, String> {
+        let mut asks = Vec::new();
+        for kept in self.kept_questions()?.into_iter().filter(|kept| kept.waits) {
+            let waiting = read(&kept)?;
+            let over = match self.made(&kept.extension, &kept.call)? {
+                // It left, and Bosco stopped before it could say what came of it.
+                Some(made) => Some(acting::outcome(&made)),
+                None => (waiting.files && !self.waiting_files().contains_key(&kept.id)).then(|| {
+                    "Bosco a redémarré et n’a plus le fichier : déposez-le de nouveau sur la page de l’app."
+                        .to_owned()
+                }),
+            };
+            asks.push(SendAsk {
+                over,
+                ..waiting.ask
+            });
+        }
+        Ok(asks)
+    }
+
+    /// Runs the program of a button, and says what came of it or keeps what it wants to send.
+    async fn button(
+        self: &Arc<Self>,
+        version: &Running,
+        writes: Writes,
+        press: Press,
+        files: Vec<Held>,
+        gate: Gate,
+        held: Arc<Locked>,
+    ) -> Result<Pressed, String> {
+        let (id, name) = (&version.id, &press.tool);
+        let tool = version
+            .manifest
+            .tool(name)
+            .ok_or_else(|| format!("elle n’a pas d’action « {name} »"))?;
+        let changed = matches!(gate, Gate::Agreed(..));
+        let may_send = match gate {
+            Gate::Shut => None,
+            Gate::Open => Some((None, false)),
+            Gate::Agreed(leaving, never) => Some((Some(leaving), never)),
+        };
+        let act = may_send.map(|(agreed, never)| Act {
+            engine: self.engine.clone(),
+            extension: id.clone(),
+            version: version.version,
+            button: name.clone(),
+            named: (version.manifest.title.clone(), tool.label.clone()),
+            call: writes.id.clone(),
+            what: writes.what.clone(),
+            agreed,
+            never,
+            asked: None,
+            sent: None,
+        });
+        let call = Call::new(
+            version,
+            name,
+            press.args.clone(),
+            press.now.clone(),
+            Some(writes.clone()),
+        );
+        let world = Real::new(self, &call, None).await.map(|mut world| {
+            world.files = files.clone();
+            if let Some(act) = act {
+                world.pressed(act);
+            }
+            world
+        });
+        let done = self.run(call, self.data(id), world, held).await;
+        let Some(record) = done.asked else {
+            // The record says what left, whatever the program or its process made of it.
+            let made = self.made(id, &writes.id)?;
+            return self.told(&version.manifest, made, done.result);
+        };
+        let ask = record.ask(token(), &version.manifest.title, &tool.label, changed);
+        let waiting = Waiting {
+            files: !files.is_empty(),
+            leaving: record.leaving,
+            ask: ask.clone(),
+            press,
+        };
+        let question = KeptQuestion {
+            id: ask.id.clone(),
+            extension: id.clone(),
+            call: writes.id,
+            what: writes.what,
+            press: serde_json::to_string(&waiting).map_err(|error| error.to_string())?,
+            waits: true,
+        };
+        self.engine
+            .keep_extension_question(question)
+            .await
+            .map_err(|error| error.to_string())?;
+        let kept = self.kept_questions()?;
+        let mut all = self.waiting_files();
+        if !files.is_empty() {
+            all.insert(ask.id.clone(), files);
+        }
+        // Only what still waits holds its files.
+        all.retain(|question, _| kept.iter().any(|had| had.waits && had.id == *question));
+        Ok(Pressed::Ask(Box::new(ask)))
+    }
+
+    /// What a press under this name already did, said again whatever changed since; else the
+    /// version that runs it.
+    fn entry(&self, id: &str, writes: &Writes) -> Result<ControlFlow<Pressed, Running>, String> {
         let version = match self.serving(id) {
             Ok(version) => version,
             // Removed or suspended since: what this press sent is still said.
             Err(why) => {
-                let made = self.made(id, &format!("press:{call}"))?.ok_or(why)?;
-                return Ok(Pressed::Warned(match made.state {
-                    ActionState::Done => acting::received(&made),
-                    _ => acting::warning(&made, Some(true)),
-                }));
+                let made = self.made(id, &writes.id)?.ok_or(why)?;
+                return Ok(ControlFlow::Break(Pressed::Warned(acting::outcome(&made))));
             }
         };
-        // What was asked, as it was sent: a file by its reference, which serves once.
-        let asked = json!([shown, with]);
-        let writes = Writes::new(format!("press:{call}"), name, &asked);
-        // What already left is looked at first: whatever changed since, it is not sent again.
         let made = self.made(id, &writes.id)?;
         if made.as_ref().is_some_and(|made| made.what != writes.what) {
             return Err(format!(
@@ -104,125 +290,82 @@ impl Extensions {
                 writes.id
             ));
         }
-        if let Some(made) = &made
-            && !was_answered(made.state)
-        {
-            let kept = Data::existing(&self.data(id))?
-                .earlier(&writes)?
-                .map(|_| true);
-            return Ok(Pressed::Warned(acting::warning(made, kept)));
+        let kept = Data::existing(&self.data(id))?.earlier(writes)?;
+        if made.is_none() && kept.is_none() {
+            return Ok(ControlFlow::Continue(version));
         }
-        if let Some(value) = Data::existing(&self.data(id))?.earlier(&writes)? {
-            return told(self, value, &version.manifest, made.as_ref());
-        }
-        if let Some(made) = made {
-            return Ok(Pressed::Warned(match made.state {
-                ActionState::Done => acting::unkept(&made),
-                _ => acting::warning(&made, None),
-            }));
-        }
-        let at = std::time::Instant::now();
-        let waiting = self
-            .questions
-            .of(id, &writes.id, at)
-            .filter(|q| q.what == writes.what && q.version == version.version);
-        if agree.as_ref().is_some_and(|agree| !agree.send) {
-            self.questions.take(id, &writes.id, at);
-            return Ok(Pressed::Said(String::new()));
-        }
-        if shown != version.version {
-            return Err("La page a changé : regardez-la de nouveau, puis recommencez.".to_owned());
-        }
-        // The page sent its press twice: the same question, not another run.
-        if agree.is_none()
-            && let Some(question) = &waiting
-        {
-            return Ok(Pressed::Ask(Box::new(question.ask.clone())));
-        }
-        let tool = version
-            .manifest
-            .tool(name)
-            .ok_or_else(|| format!("elle n’a pas d’action « {name} »"))?;
-        let waiting = waiting.and_then(|_| self.questions.take(id, &writes.id, at));
-        let answered = waiting
-            .as_ref()
-            .zip(agree.as_ref())
-            .filter(|(question, agree)| question.id == agree.question);
-        let agreed = answered.map(|(question, _)| question.record.clone());
-        let never = answered.is_some_and(|(_, agree)| agree.never);
-        // The second run has what the first had: its files, which serve once, and its time.
-        let (args, files, now) = match waiting {
-            Some(question) => (question.args, question.files, question.now),
-            None => {
-                let takes = !version.manifest.reach.files.is_empty();
-                let (with, files, tokens) = self.given_files(&tool.input, with, from, takes)?;
-                let args = arguments(&tool.input, &with).map_err(|faults| faults.join(" ; "))?;
-                self.take_given(&tokens)?;
-                (args, files, self.now())
-            }
+        let done = self.told(&version.manifest, made, kept.ok_or_else(String::new));
+        done.map(ControlFlow::Break)
+    }
+
+    /// What he reads of a press: what left comes first, then what the program answered.
+    fn told(
+        &self,
+        manifest: &Manifest,
+        made: Option<ActionMade>,
+        result: Result<Value, String>,
+    ) -> Result<Pressed, String> {
+        let Some(made) = made else {
+            return said(self, result?, manifest);
         };
-        let act = (from == From::Page).then(|| Act {
-            engine: self.engine.clone(),
-            extension: id.to_owned(),
-            version: version.version,
-            button: name.to_owned(),
-            named: (version.manifest.title.clone(), tool.label.clone()),
-            call: writes.id.clone(),
-            what: writes.what.clone(),
-            answering: agree.is_some(),
-            agreed,
-            never,
-            asked: None,
-            sent: None,
-        });
-        let asked = Call::new(
-            &version,
-            name,
-            args.clone(),
-            now.clone(),
-            Some(writes.clone()),
+        // Received, or sent elsewhere by the address: its answer says where.
+        let answered = matches!(
+            (made.state, made.status),
+            (ActionState::Done, _) | (ActionState::Unknown, Some(_))
         );
-        let data = self.data(id);
-        let world = Real::new(self, &asked, None).await.map(|mut world| {
-            world.files = files.clone();
-            if let Some(act) = act {
-                world.pressed(act);
-            }
-            world
+        Ok(match result {
+            // The program's answer may say the contrary: Bosco's sentence stands beside it.
+            Ok(value) if answered => match said(self, value, manifest) {
+                Ok(answer) => Pressed::Sent {
+                    note: format!("Bosco : {}", acting::outcome(&made)),
+                    answer: Box::new(answer),
+                },
+                Err(_) => Pressed::Warned(format!(
+                    "{} La réponse du bouton ne peut pas être affichée.",
+                    acting::outcome(&made)
+                )),
+            },
+            result => Pressed::Warned(acting::warning(&made, result.is_ok())),
+        })
+    }
+
+    /// The questions not yet expired, settled or not.
+    fn kept_questions(&self) -> Result<Vec<KeptQuestion>, String> {
+        self.engine
+            .extension_questions()
+            .map_err(|error| error.to_string())
+    }
+
+    fn question(&self, id: &str) -> Result<KeptQuestion, String> {
+        let kept = self
+            .kept_questions()?
+            .into_iter()
+            .find(|kept| kept.id == id);
+        kept.ok_or_else(|| NO_LONGER.to_owned())
+    }
+
+    /// The question this press already waits on.
+    fn asked(&self, id: &str, writes: &Writes) -> Result<Option<SendAsk>, String> {
+        let kept = self.kept_questions()?.into_iter().find(|kept| {
+            kept.waits && kept.extension == id && kept.call == writes.id && kept.what == writes.what
         });
-        let done = self.run(asked, data, world, Arc::clone(&held)).await;
-        if let Some(record) = done.asked {
-            let ask = record.ask(
-                token(),
-                &version.manifest.title,
-                &tool.label,
-                agree.is_some(),
-            );
-            let question = Question {
-                id: ask.id.clone(),
-                extension: id.to_owned(),
-                call: writes.id,
-                what: writes.what,
-                version: version.version,
-                now,
-                args,
-                files,
-                record,
-                ask: ask.clone(),
-                until: at,
-            };
-            self.questions.put(question, std::time::Instant::now());
-            return Ok(Pressed::Ask(Box::new(ask)));
-        }
-        // The record says what left, whatever the program or its process made of it.
-        let made = self.made(id, &writes.id)?;
-        if let Some(made) = &made
-            && (!was_answered(made.state) || done.result.is_err())
-        {
-            let kept = Some(done.result.is_ok());
-            return Ok(Pressed::Warned(acting::warning(made, kept)));
-        }
-        told(self, done.result?, &version.manifest, made.as_ref())
+        kept.map(|kept| read(&kept).map(|waiting| waiting.ask))
+            .transpose()
+    }
+
+    async fn settle(&self, question: &str) -> Result<(), String> {
+        self.engine
+            .settle_extension_question(question)
+            .await
+            .map_err(|error| error.to_string())?;
+        self.waiting_files().remove(question);
+        Ok(())
+    }
+
+    fn waiting_files(&self) -> MutexGuard<'_, HashMap<String, Vec<Held>>> {
+        self.waiting_files
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
     }
 
     fn made(&self, id: &str, call: &str) -> Result<Option<ActionMade>, String> {
@@ -232,55 +375,8 @@ impl Extensions {
     }
 }
 
-/// [`said`]; after a request that left, Bosco says so beside the answer, which is the program's and
-/// may say the contrary.
-fn told(
-    extensions: &Extensions,
-    value: Value,
-    manifest: &Manifest,
-    made: Option<&ActionMade>,
-) -> Result<Pressed, String> {
-    let answer = said(extensions, value, manifest);
-    let Some(made) = made else {
-        return answer;
-    };
-    let target = acting::target_words(&made.target);
-    let note = if made.state == ActionState::Moved {
-        format!(
-            "Bosco : la demande a été reçue par {target}, qui a répondu par une redirection. Bosco ne la suit pas : rien ne dit qu’elle ait été faite."
-        )
-    } else if let Some(status) = made.status {
-        format!(
-            "Bosco : la demande a été reçue par {target}, qui a répondu par un succès ({status})."
-        )
-    } else {
-        format!("Bosco : la demande a été reçue par {target}, qui a répondu.")
-    };
-    Ok(match answer {
-        Ok(answer) => Pressed::Sent {
-            note,
-            answer: Box::new(answer),
-        },
-        // What was received stays as true as it was: a redirection is not « done ».
-        Err(_) => {
-            let said = if made.state == ActionState::Moved {
-                format!(
-                    "{} a reçu la demande et répondu par une redirection, que Bosco ne suit pas : vérifiez là-bas si elle a été faite.",
-                    acting::capital(&target)
-                )
-            } else {
-                acting::received(made)
-            };
-            Pressed::Warned(format!(
-                "{said} La réponse du bouton ne peut pas être affichée."
-            ))
-        }
-    })
-}
-
-/// The other side received it and said so.
-fn was_answered(state: ActionState) -> bool {
-    matches!(state, ActionState::Done | ActionState::Moved)
+fn read(kept: &KeptQuestion) -> Result<Waiting, String> {
+    serde_json::from_str(&kept.press).map_err(|error| error.to_string())
 }
 
 /// What a tool returned: a display, or a sentence.

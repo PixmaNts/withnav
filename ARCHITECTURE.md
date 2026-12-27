@@ -967,7 +967,9 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   leaves through `telegram/outbound.rs` alone: marked just before it leaves, and sent again only
   when nothing left.
 - Talking to a persona on Telegram is `telegram/place.rs` (whose message or press, and where) then
-  `telegram/conversation.rs` (deliver, show what came back, answer a permission button). The
+  `telegram/conversation.rs` (deliver, follow, answer a permission button). No turn is waited
+  for: one follower reads each conversation's stored events (`Service::events_after`) after the
+  last one shown, whoever asked for the turn, and marks each just before it leaves. The
   channel keeps no question of a conversation: a button names the request and the place names the
   conversation, which is resumed and decides. `telegram/card.rs` writes a permission request.
   Whether a card offers Always is the persona's gate's (`grants.rs::once_only`), for every client.
@@ -1055,8 +1057,9 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   word, then a record in `engine.db` before it leaves; `Act::came` records what came of it). The record
   and the standing words are the engine's (`store/extension_actions.rs`), outside the
   extension's data, which is in one transaction during the call and can be brought back to an earlier
-  day. Questions are held in memory. An approval of a version and a restored home forget the standing
-  words. A new way of acting outside passes through `Act::leave`. A request of the extension’s own (`send`) is declared in `assistant-core` `extension/act.rs`, checked in `call.rs` and sent by `reach::send`, which follows no redirection and tries nothing again. What a server answers a request that carried a secret passes through `veil.rs` before a program sees it: a new way of reading with secrets passes through it too. The record of a press that left is never pruned; its content is.
+  day. A question waits in `engine.db` for a day, so it survives a restart and Aujourd’hui lists it;
+  only the files that are no text of its press stay in memory. An approval of a version and a restored
+  home forget the standing words and end the questions. A new way of acting outside passes through `Act::leave`. A request of the extension’s own (`send`) is declared in `assistant-core` `extension/act.rs`, checked in `call.rs` and sent by `reach::send`, which follows no redirection and tries nothing again. What a server answers a request that carried a secret passes through `veil.rs` before a program sees it: a new way of reading with secrets passes through it too. The record of a press that left is never pruned; its content is.
 
 - Rendez-vous of an extension: `[meetings.<name>]` (`assistant-core::extension::meeting`: hour, the two
   functions, the model step and its closed form). The clock is the missions': the transaction that records
@@ -1198,15 +1201,19 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   `open_turn`/`run_turn` and closes the task with `close_delegated_task`. Its loop
   (`PersonaHost::run_missions`) is spawned by `web/serve.rs` after the interrupted delegations are
   failed, waiting on the engine's clock (`Engine::wait_for_missions`). The Coordinator's
-  `mission_draft` and `missions_read` (`crates/assistant/src/mission_tools.rs`, group `missions`)
-  only call `Engine::check_mission` and `Engine::missions`: the owner's route alone creates one.
+  `scheduled_task_propose` and `missions_read` (`crates/assistant/src/mission_tools.rs`, group
+  `missions`) create none: the owner's route does, or his acceptance of a proposal
+  (`Engine::accept_mission`, which settles it in the same transaction).
 
-- Settings from a conversation: the Coordinator's `settings_read` and `settings_draft`
+- Settings from a conversation: the Coordinator's `settings_read` and `settings_propose`
   (`crates/assistant/src/settings_tools.rs`, group `settings`, the owner's own conversations only)
-  read five documents (settings, time zone, conversations, retention, backups), listing
-  every value that may leave, and check changes with the saves' own validation, writing nothing.
-  The page's sheet (`web/src/engine/settings-drafts.tsx`) saves by the Administration routes at
-  the revision the draft was made on.
+  read five documents (settings, time zone, conversations, retention, backups), listing every value
+  that may leave, and check changes with the saves' own validation; the proposal
+  (`proposals/setting.rs`) is saved on the revision it read.
+
+- What Administration saves and a proposal may save too (settings documents, outside agents) is
+  written in one place, `crates/assistant/src/administration.rs`, with what takes it into effect;
+  the routes and `proposals::answer` call it.
 
 - MCP servers from a conversation: the Coordinator's `mcp_draft` (`crates/assistant/src/mcp_sheet.rs`,
   group `connections`) writes nothing and refuses anything that reads as a token; that file also

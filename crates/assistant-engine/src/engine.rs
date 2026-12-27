@@ -44,6 +44,7 @@ mod extensions;
 mod hand_start;
 mod missions;
 mod owner_done_wake;
+mod pause;
 mod persona;
 mod proposals;
 pub(crate) mod reading;
@@ -61,6 +62,7 @@ mod webhook;
 mod workflows;
 
 pub use admin::{AdminKeyOutcome, AdminWrite, CatalogueConsent, ReplacementWrite};
+pub use assistant_api::web::NewMission;
 pub use calls::{WorkflowCall, WorkflowCallState};
 pub use cancel::RunCancelOutcome;
 pub use definitions::{
@@ -73,7 +75,7 @@ pub use delegation::{
 };
 pub use displays::{ChangeKept, KeepDisplay, MAX_KEPT, Rhythm};
 pub use hand_start::HandStart;
-pub use missions::{CheckedMission, ClaimedMission, MAX_ACTIVE_MISSIONS, NewMission, StopMission};
+pub use missions::{CheckedMission, ClaimedMission, MAX_ACTIVE_MISSIONS, StopMission};
 pub use persona::{NamedUse, PersonaResumed, PersonaRetired, PersonaUse};
 pub use restored::{RestoreSettled, RestoredHome};
 pub use retention::RetentionSaved;
@@ -90,7 +92,6 @@ pub use timers::{
     CancelTimer, MAX_ACTIVE as MAX_ACTIVE_TIMERS, MAX_MINUTES as MAX_TIMER_MINUTES, NewTimer,
     TimerCreator,
 };
-pub use webhook::pause::{WorkflowPauseAction, WorkflowPauseOutcome};
 pub use webhook::{WebhookEvent, WebhookProvisioned, WebhookStop};
 
 /// The most nodes a run detail lists; a longer path is marked truncated.
@@ -209,9 +210,6 @@ pub struct Engine {
     left: Arc<std::sync::Mutex<Vec<(String, i64)>>>,
     /// Woken when the retention setting is saved, so a shorter duration is applied at once.
     retention: Arc<tokio::sync::Notify>,
-    /// Signs workflow pause previews; drawn at open and never stored, so a restart voids them.
-    /// `None` when no random source answered: only pause operations are then refused.
-    pause_key: Option<Arc<crate::store::webhook::pause::PauseKey>>,
 }
 
 impl Engine {
@@ -226,19 +224,6 @@ impl Engine {
         path: impl AsRef<Path>,
         clock: Arc<dyn Clock>,
     ) -> Result<Self, EngineError> {
-        Self::open_with_random(path, clock, getrandom::getrandom)
-    }
-
-    /// [`Engine::open_with_clock`] drawing the pause key from `random`, a failing source in tests.
-    fn open_with_random(
-        path: impl AsRef<Path>,
-        clock: Arc<dyn Clock>,
-        random: crate::store::webhook::pause::Random,
-    ) -> Result<Self, EngineError> {
-        let pause_key = crate::store::webhook::pause::PauseKey::generate(random).map(Arc::new);
-        if pause_key.is_none() {
-            tracing::error!("no random source: workflow pause is unavailable until a restart");
-        }
         let store = Store::open(path)?;
         let left = Arc::new(std::sync::Mutex::new(store.held_claims()?));
         let owner_zone = OwnerZone::default();
@@ -274,7 +259,6 @@ impl Engine {
             call_settled: Arc::new(tokio::sync::Notify::new()),
             retention: Arc::new(tokio::sync::Notify::new()),
             left,
-            pause_key,
         })
     }
 

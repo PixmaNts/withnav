@@ -76,6 +76,21 @@ impl Inner {
         self.place_at(chat_id, topic)
     }
 
+    /// Every place of the settings.
+    pub(super) fn places(&self) -> impl Iterator<Item = Place> + '_ {
+        let forum = self.config.forum.as_ref().map(|forum| forum.chat_id);
+        let private = self.config.private_chat.map(|chat| (chat, None));
+        let general = forum.map(|chat| (chat, None));
+        let topics = forum
+            .into_iter()
+            .flat_map(|chat| self.topics.keys().map(move |topic| (chat, Some(*topic))));
+        private
+            .into_iter()
+            .chain(general)
+            .chain(topics)
+            .filter_map(|(chat, topic)| self.place_at(chat, topic))
+    }
+
     /// The private chat, or a declared topic of the forum (its General topic too).
     pub(super) fn place_at(&self, chat_id: i64, topic: Option<i64>) -> Option<Place> {
         let place = |key: String, persona: Persona, topic| Place {

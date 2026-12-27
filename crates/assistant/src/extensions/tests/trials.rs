@@ -313,43 +313,43 @@ async fn a_file_is_only_what_the_owner_gave() {
             .given_files(&inputs, with.as_object().unwrap(), from, false)
             .map(|with| with.0["file"]["text"].as_str().unwrap().to_owned())
     };
-    let file = give(json!({"path": given}), From::Conversation);
+    let file = give(json!({"path": given}), Giver::Conversation);
     assert_eq!(file.unwrap(), "nom;jours\nThym;4\n");
     assert_eq!(home.extensions.attached(), [changed.clone(), given.clone()]);
     for (value, from, part) in [
         (
             json!({"path": typed}),
-            From::Conversation,
+            Giver::Conversation,
             "received no file",
         ),
         (
             json!({"path": "../../engine.db"}),
-            From::Conversation,
+            Giver::Conversation,
             "received no file",
         ),
         (
             json!({"path": changed}),
-            From::Conversation,
+            Giver::Conversation,
             "no longer the file",
         ),
         (
             json!({"name": "a.csv", "text": "nom;jours\n"}),
-            From::Conversation,
+            Giver::Conversation,
             "Text you type is not a file",
         ),
         (
             json!({"name": "a", "text": "x", "path": given}),
-            From::Conversation,
+            Giver::Conversation,
             "Text you type",
         ),
         // From a page, only a file he just dropped there.
-        (json!({"path": given}), From::Page, "déposez-le de nouveau"),
+        (json!({"path": given}), Giver::Page, "déposez-le de nouveau"),
         (
             json!({"name": "a.csv", "text": "x"}),
-            From::Page,
+            Giver::Page,
             "déposez-le de nouveau",
         ),
-        (json!(given), From::Page, "déposez-le de nouveau"),
+        (json!(given), Giver::Page, "déposez-le de nouveau"),
     ] {
         let why = give(value.clone(), from).unwrap_err();
         assert!(why.contains(part), "{value}: {why}");
@@ -407,7 +407,7 @@ async fn a_button_of_an_older_page_does_nothing() {
     let with = with.as_object().unwrap();
     let press = |version| {
         home.extensions
-            .press("garden", "add", with, "press-1", version)
+            .press("garden", "add", with, "press-1", version, Giver::Page)
     };
     assert!(press(1).await.unwrap_err().contains("La page a changé"));
     assert_eq!(home.rows(), 0);

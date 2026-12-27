@@ -4,8 +4,6 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::sync::oneshot;
-
 use serde_json::{Value, json};
 use withnav_harness::bus::command::{Command, ContentBlock, DeliveryMode};
 use withnav_harness::bus::event::ROOT_ACTOR_ID;
@@ -66,38 +64,17 @@ pub struct PermissionAsk {
     pub always_label: Option<String>,
 }
 
-/// What a yielded turn waits for from the owner, besides a permission request.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Asked {
-    /// An `ask`: the next message is its result.
-    Question {
-        question: String,
-        options: Vec<String>,
-    },
-    /// The turn stopped on its step limit or the watchdog: a message goes on.
-    Pause,
-}
-
-impl Asked {
-    /// The `agent.yield` event: only a question of the model names the call that waits.
-    fn read(payload: &Value) -> Self {
-        let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
-        if payload["question_call_id"].is_null() {
-            Self::Pause
-        } else {
-            let options = payload["choices"]["options"].as_array();
-            Self::Question {
-                question: text(&payload["question"]),
-                options: options
-                    .into_iter()
-                    .flatten()
-                    .map(|option| match option["description"].as_str() {
-                        Some(description) => format!("{} : {description}", text(&option["label"])),
-                        None => text(&option["label"]),
-                    })
-                    .collect(),
-            }
-        }
+impl PermissionAsk {
+    /// A `permission.requested` event's request.
+    pub(crate) fn read(payload: &Value) -> Option<Self> {
+        let field = |name: &str| payload[name].as_str().map(str::to_owned);
+        Some(Self {
+            request_id: field("request_id")?,
+            tool: field("tool").unwrap_or_default(),
+            reason: field("reason").unwrap_or_default(),
+            arguments: field("arguments").unwrap_or_default(),
+            always_label: field("always_label"),
+        })
     }
 }
 
@@ -110,13 +87,9 @@ pub struct TurnEnd {
     pub text: String,
     /// Set when the turn stopped on a permission request of its own session.
     pub permission: Option<PermissionAsk>,
-    /// Set when the turn stopped on anything else it waits for.
-    pub asked: Option<Asked>,
     /// The tools whose calls the turn started (`tool.pre_call`), in order; a held call is not
     /// among them.
     pub tools_started: Vec<String>,
-    /// The answers the turn drew, in order: a channel that cannot draw writes them as text.
-    pub drawn: Vec<assistant_api::display::Answer>,
     /// Fixed, owner-facing diagnosis; never the provider's text.
     pub(crate) failure_reason: Option<&'static str>,
 }
@@ -164,58 +137,13 @@ fn not_started(error: impl Into<HostError>) -> HostError {
     HostError::NotStarted(Box::new(error.into()))
 }
 
-/// Sends `prompt` into the live session `id` under `source` and waits for the turn to end.
-pub(crate) async fn send_and_wait(
-    service: &Service,
-    id: SessionId,
-    source: &str,
-    prompt: &str,
-    timeout: Duration,
-) -> Result<TurnEnd, HostError> {
-    send_content_and_wait(service, id, source, text_content(prompt), timeout, || {}).await
-}
-
-/// [`send_and_wait`] with a message that is not text alone.
-pub(crate) async fn send_content_and_wait(
+/// Sends `content` into the live session `id` under `source`; the turn goes on by itself.
+pub(crate) async fn submit(
     service: &Service,
     id: SessionId,
     source: &str,
     content: Vec<ContentBlock>,
-    timeout: Duration,
-    submitted: impl FnOnce() + Send,
-) -> Result<TurnEnd, HostError> {
-    send_and_wait_inner(service, id, source, content, timeout, false, submitted).await
-}
-
-fn text_content(prompt: &str) -> Vec<ContentBlock> {
-    vec![ContentBlock::Text {
-        text: prompt.to_owned(),
-    }]
-}
-
-/// An owner-started task may close the session while the turn's evidence is being read.
-pub(crate) async fn send_and_wait_owner_task(
-    service: &Service,
-    id: SessionId,
-    source: &str,
-    prompt: &str,
-    timeout: Duration,
-) -> Result<TurnEnd, HostError> {
-    let content = text_content(prompt);
-    send_and_wait_inner(service, id, source, content, timeout, true, || {}).await
-}
-
-async fn send_and_wait_inner(
-    service: &Service,
-    id: SessionId,
-    source: &str,
-    content: Vec<ContentBlock>,
-    timeout: Duration,
-    observe_close: bool,
-    submitted: impl FnOnce() + Send,
-) -> Result<TurnEnd, HostError> {
-    // Subscribe before sending: the turn's events are read live, after the replay.
-    let mut subscription = service.subscribe(id, None).await.map_err(not_started)?;
+) -> Result<(), HostError> {
     service
         .send(Command {
             command_id: ulid::Ulid::generate(),
@@ -228,58 +156,57 @@ async fn send_and_wait_inner(
         })
         .await
         .map_err(not_started)?;
-    submitted();
-    let live = subscription.live.take().ok_or(HostError::StreamEnded)?;
-    wait_turn(live, timeout, observe_close, None).await
+    Ok(())
 }
 
-/// Answers the permission request `request` of session `id`, resuming the conversation when it
-/// stopped since, and waits for the resumed turn to end. A request that no longer waits is
-/// [`withnav_harness::error::ServerError::PermissionStale`].
-pub(crate) async fn answer_and_wait(
+/// Sends `prompt` into the live session `id` under `source` and waits for the turn to end.
+pub(crate) async fn send_and_wait(
     service: &Service,
     id: SessionId,
-    request: &str,
-    decision: withnav_harness::agent::permissions::PermissionDecision,
+    source: &str,
+    prompt: &str,
     timeout: Duration,
-    resolved: oneshot::Sender<bool>,
 ) -> Result<TurnEnd, HostError> {
-    let waiting = request
-        .parse::<ulid::Ulid>()
-        .map_err(|_| not_started(withnav_harness::error::ServerError::PermissionStale))?;
-    // Before subscribing: a conversation that no longer runs is resumed first.
-    service.answering_handle(id).await.map_err(not_started)?;
-    let mut subscription = service.subscribe(id, None).await.map_err(not_started)?;
-    let live = subscription
-        .live
-        .take()
-        .ok_or_else(|| not_started(HostError::StreamEnded))?;
-    // Refused (stale, stopped): the session never took the answer, so the call did not run.
-    // Accepted, or already started by a parallel review: the call runs.
-    service
-        .answer_permission_bound(
-            id,
-            waiting,
-            withnav_harness::session::CaptainAnswer::Decide(decision),
-            None,
-            None,
-        )
-        .await
-        .map_err(not_started)?;
-    wait_turn(live, timeout, false, Some((request, resolved))).await
+    send_and_wait_inner(service, id, source, prompt, timeout, false).await
 }
 
-async fn wait_turn(
+/// An owner-started task may close the session while the turn's evidence is being read.
+pub(crate) async fn send_and_wait_owner_task(
+    service: &Service,
+    id: SessionId,
+    source: &str,
+    prompt: &str,
+    timeout: Duration,
+) -> Result<TurnEnd, HostError> {
+    send_and_wait_inner(service, id, source, prompt, timeout, true).await
+}
+
+async fn send_and_wait_inner(
+    service: &Service,
+    id: SessionId,
+    source: &str,
+    prompt: &str,
+    timeout: Duration,
+    observe_close: bool,
+) -> Result<TurnEnd, HostError> {
+    // Subscribe before sending: the turn's events are read live, after the replay.
+    let mut subscription = service.subscribe(id, None).await.map_err(not_started)?;
+    let content = vec![ContentBlock::Text {
+        text: prompt.to_owned(),
+    }];
+    submit(service, id, source, content).await?;
+    let live = subscription.live.take().ok_or(HostError::StreamEnded)?;
+    wait_turn(live, timeout, observe_close).await
+}
+
+pub(crate) async fn wait_turn(
     mut live: tokio::sync::mpsc::Receiver<withnav_harness::bus::event::EventEnvelope>,
     timeout: Duration,
     observe_close: bool,
-    mut resolved: Option<(&str, oneshot::Sender<bool>)>,
 ) -> Result<TurnEnd, HostError> {
     let mut text = String::new();
     let mut permission = None;
-    let mut asked = None;
     let mut tools_started = Vec::new();
-    let mut drawn = Vec::new();
     let wait = async {
         while let Some(event) = live.recv().await {
             match event.kind.as_str() {
@@ -295,29 +222,8 @@ async fn wait_turn(
                         tools_started.push(name.to_owned());
                     }
                 }
-                "tool.post_call" => {
-                    let answer = event.payload["metadata"][crate::displays::tool::DISPLAY].clone();
-                    drawn.extend(serde_json::from_value(answer).ok());
-                }
                 "permission.requested" if event.payload["child_session_id"].is_null() => {
-                    let field = |name: &str| event.payload[name].as_str().map(str::to_owned);
-                    permission = field("request_id").map(|request_id| PermissionAsk {
-                        request_id,
-                        tool: field("tool").unwrap_or_default(),
-                        reason: field("reason").unwrap_or_default(),
-                        arguments: field("arguments").unwrap_or_default(),
-                        always_label: field("always_label"),
-                    });
-                }
-                "agent.yield" => asked = Some(Asked::read(&event.payload)),
-                // Told as soon as the answer took effect, with whether its rule was saved.
-                "permission.resolved" => {
-                    let answered = resolved
-                        .as_ref()
-                        .is_some_and(|(id, _)| event.payload["request_id"] == *id);
-                    if answered && let Some((_, resolved)) = resolved.take() {
-                        let _ = resolved.send(event.payload["always_saved"] == true);
-                    }
+                    permission = PermissionAsk::read(&event.payload);
                 }
                 "turn.end" => {
                     let outcome = event.payload["outcome"]
@@ -341,15 +247,12 @@ async fn wait_turn(
         .map_err(|_| HostError::Timeout(timeout))??;
     if outcome != "yielded" {
         permission = None;
-        asked = None;
     }
     Ok(TurnEnd {
         outcome,
         text,
         permission,
-        asked,
         tools_started,
-        drawn,
         failure_reason,
     })
 }

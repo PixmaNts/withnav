@@ -10,7 +10,7 @@ tools:
   tasks_read: true
   workflows_read: true
   settings_read: true
-  settings_draft: true
+  settings_propose: true
   runs_read: true
   cards_read: true
   task_create: true

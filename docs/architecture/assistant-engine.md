@@ -425,8 +425,8 @@ There is no universal simulator, by the owner's choice (2026-12-20).
 
 Status: **in service**. These actions are the owner's alone, on the page; no tool does them.
 
-- **Pause** keeps new work from starting; what already started goes on. The page says, for each kind of
-  trigger, what will be caught up at the resume.
+- **Pause** keeps new work from starting; what is executing goes on. The page says, for each kind of
+  trigger, what becomes of its events, and, while paused, what the resume will catch up.
 - **Retire** takes a workflow out of service. No trigger starts it and no persona can call it; admitted
   runs finish; its history, versions and settings stay. Bringing it back catches up on nothing.
 - **Cancel** ends one run. A run that is executing stops at its next step; a call already sent is not
@@ -447,8 +447,8 @@ Status: **in service in part**. Planned: the incident tools of the Coordinator (
   owner's request**. It never takes initiative. A proposal does nothing until the owner approves its
   card (6.3).
 - The owner may also grant it tools that no built-in definition holds: hand a goal to another persona
-  now, run a workflow on a note, propose a persona (which the owner accepts) or draft a mission (which
-  he saves), and list what the host is made of.
+  now, run a workflow on a note, propose a persona or a scheduled task (which the owner accepts), and list
+  what the host is made of.
 - **Dispatcher**: **deterministic code, not a model**. It starts the board's automatic tasks (6.2). It
   holds no rights of its own and cannot be prompted.
 - **Budget, Ops and Shopper** ship as example personas. The owner can change or delete them.

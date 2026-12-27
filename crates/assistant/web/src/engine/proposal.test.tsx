@@ -13,7 +13,7 @@ configure({ defaultHidden: true })
 const VIEW = {
   id: "proposal-1", kind: "persona", target: "budget", state: "open", summary: "Modifier le persona « budget »", persona: "coordinator", conversation: "c1",
   lines: [{ label: "Description", value: "Household budget" }], text: { title: "Nouveau rôle", markdown: "Tenez le budget." },
-  accept: "Enregistrer", link: "#personas/budget", blocked: null as string | null, shown: "v1",
+  warnings: [] as string[], choices: [{ id: "accept", label: "Enregistrer" }], link: "#personas/budget", edit: null as unknown, blocked: null as string | null, shown: "v1",
 }
 let view: typeof VIEW
 let answer: { status: number; body?: unknown }
@@ -25,9 +25,9 @@ beforeEach(() => {
   vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} })
   vi.stubGlobal("fetch", async (path: string, init: RequestInit = {}) => {
     if (path === "/api/v1/proposals/proposal-1/answer") {
-      const sent = JSON.parse(String(init.body)) as { accept: boolean }
+      const sent = JSON.parse(String(init.body)) as { choice: string }
       posted.push(sent)
-      if (answer.status === 204) view = { ...view, state: sent.accept ? "accepted" : "refused" }
+      if (answer.status === 204) view = { ...view, state: sent.choice === "refuse" ? "refused" : "accepted" }
       return new Response(answer.status === 204 ? null : JSON.stringify(answer.body), { status: answer.status })
     }
     if (path === "/api/v1/proposals/proposal-1") return new Response(JSON.stringify(view), { status: 200 })
@@ -87,7 +87,7 @@ describe("a proposal", () => {
     expect(posted).toEqual([])
     fireEvent.click(card.getByRole("button", { name: "Enregistrer" }))
     await waitFor(() => expect(card.getByRole("status").textContent).toBe("Acceptée."))
-    expect(posted).toEqual([{ shown: "v1", accept: true }])
+    expect(posted).toEqual([{ shown: "v1", choice: "accept" }])
     expect(card.queryByRole("button")).toBeNull()
     expect(card.getByRole("link", { name: /Ouvrir/ }).getAttribute("href")).toBe("#personas/budget")
     expect(saved).toEqual(["budget"])
@@ -101,7 +101,7 @@ describe("a proposal", () => {
     render(<Proposal id="proposal-1" />)
     fireEvent.click(await screen.findByRole("button", { name: "Écarter" }))
     await waitFor(() => expect(within(screen.getByRole("article")).getByRole("status").textContent).toBe("Écartée : rien n’a été écrit."))
-    expect(posted).toEqual([{ shown: "v1", accept: false }])
+    expect(posted).toEqual([{ shown: "v1", choice: "refuse" }])
   })
 
   it("says why it can no longer be accepted", async () => {
@@ -115,7 +115,7 @@ describe("a proposal", () => {
 
   it.each([
     [{ status: 409, body: { code: "proposal_changed", errors: [] } }, /a changé depuis son affichage/],
-    [{ status: 422, body: { code: "proposal_invalid", errors: [{ code: "proposal_invalid", path: "", message: "the disk is full" }] } }, /^Refusé : the disk is full$/],
+    [{ status: 422, body: { code: "proposal_invalid", errors: [{ code: "proposal_invalid", path: "", message: "the disk is full" }] } }, /^Refusé\s: the disk is full$/],
     [{ status: 502 }, /^Réponse non confirmée/],
   ])("reads what Bosco says after %o, and sends the answer once", async (refusal, text) => {
     answer = refusal
@@ -124,6 +124,47 @@ describe("a proposal", () => {
     await waitFor(() => expect(screen.getByRole("status").textContent).toMatch(text))
     expect(posted).toHaveLength(1)
     expect(screen.getByRole("button", { name: "Enregistrer" })).toBeTruthy()
+  })
+})
+
+describe("a proposed scheduled task", () => {
+  const TASK = { ...VIEW, kind: "scheduled_task", summary: "Tâche programmée « Prix »", choices: [{ id: "accept", label: "Programmer" }], link: "#taches",
+    warnings: ["Il peut consommer des jetons."], edit: { persona: "budget", goal: "Relève les prix", title: "Prix", every_minutes: 60 },
+    blocked: "at: in the past" }
+
+  it("is corrected in the owner's own form, and the correction is what he accepts", async () => {
+    view = TASK
+    render(<Proposal id="proposal-1" />)
+    const card = within(await screen.findByRole("article", { name: TASK.summary }))
+    expect(card.getByText("Il peut consommer des jetons.")).toBeTruthy()
+    // Blocked as it is: only a correction can be accepted.
+    expect((card.getByRole("button", { name: "Programmer" }) as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.click(card.getByRole("button", { name: "Corriger" }))
+    expect((card.getByLabelText("But") as HTMLTextAreaElement).value).toBe("Relève les prix")
+    expect((card.getByLabelText("Durée") as HTMLInputElement).value).toBe("1")
+    fireEvent.change(card.getByLabelText("Durée"), { target: { value: "2" } })
+    fireEvent.click(card.getByRole("button", { name: "Programmer" }))
+    await waitFor(() => expect(card.getByRole("status").textContent).toBe("Acceptée."))
+    expect(posted).toEqual([{ shown: "v1", choice: "accept", edited: { persona: "budget", goal: "Relève les prix", title: "Prix", every_minutes: 120 } }])
+  })
+})
+
+describe("a proposed outside agent", () => {
+  const AGENT = { ...VIEW, kind: "outside_agent", summary: "Agent extérieur « nav »", choices: [{ id: "replace", label: "Remplacer l’agent déclaré" }], link: "#administration/acp",
+    edit: { id: "nav", name: "nav", command: ["nav", "acp"], folder: "/srv", env: {}, mode: "bypass" } }
+
+  it("says what such an agent can do, and is corrected in Administration's own form", async () => {
+    view = AGENT
+    answer = { status: 422, body: { code: "proposal_invalid", errors: [{ code: "proposal_invalid", path: "", message: "folder_missing" }] } }
+    render(<Proposal id="proposal-1" />)
+    const card = within(await screen.findByRole("article", { name: AGENT.summary }))
+    expect(card.getByText(/suit ses propres règles/)).toBeTruthy()
+    fireEvent.click(card.getByRole("button", { name: "Corriger" }))
+    expect(card.getByRole("button", { name: "Essayer" })).toBeTruthy()
+    fireEvent.change(card.getByLabelText("Nom"), { target: { value: "Nav" } })
+    fireEvent.click(card.getByRole("button", { name: "Enregistrer" }))
+    await waitFor(() => expect(card.getByText(/Ce dossier n’existe pas/)).toBeTruthy())
+    expect(posted).toEqual([{ shown: "v1", choice: "replace", edited: { ...AGENT.edit, name: "Nav" } }])
   })
 })
 

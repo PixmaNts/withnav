@@ -26,6 +26,7 @@ use time::OffsetDateTime;
 use super::problem::Refusal;
 use super::request::object;
 use super::{HostState, direct_origins, problem};
+use crate::administration::Administration;
 use crate::public_access::PublicAccess;
 use crate::settings::{
     APPLIES_RESTART, AccessWriteOutcome, BackupsWriteOutcome, ConversationWriteOutcome,
@@ -57,20 +58,10 @@ pub(super) async fn put(
     State(state): State<HostState>,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Response, Refusal> {
-    let Some(config_dir) = state.config_dir.as_deref() else {
-        return Err(problem::internal().into());
-    };
     let request: AdminSettingsWrite = object(body, MAX_SETTINGS_BODY_BYTES)?;
-    let _guard = state.settings_lock.lock().await;
-    Ok(match crate::settings::write(config_dir, &request) {
-        Ok(SettingsWriteOutcome::Applied(settings)) => {
-            // In effect at once: the channel is replaced.
-            if let Some(runtime) = &state.telegram {
-                runtime.apply().await;
-            }
-            state.engine.notify_board_changed();
-            Json(settings).into_response()
-        }
+    let admin = administration(&state)?;
+    Ok(match admin.settings(&request).await {
+        Ok(SettingsWriteOutcome::Applied(settings)) => Json(settings).into_response(),
         Ok(SettingsWriteOutcome::Stale { current }) => problem::settings_changed(format!(
             "settings are at revision {current}; read them again before writing"
         )),
@@ -82,6 +73,12 @@ pub(super) async fn put(
             problem::internal()
         }
     })
+}
+
+fn administration(state: &HostState) -> Result<Administration, Refusal> {
+    state
+        .administration()
+        .ok_or_else(|| problem::internal().into())
 }
 
 /// The zone, every zone the owner may choose with its offset now, and the active schedules
@@ -151,30 +148,21 @@ pub(super) async fn put_time_zone(
     State(state): State<HostState>,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Response, Refusal> {
-    let Some(config_dir) = state.config_dir.clone() else {
-        return Err(problem::internal().into());
-    };
     let request: AdminTimeZoneWrite = object(body, MAX_SETTINGS_BODY_BYTES)?;
-    let _guard = state.settings_lock.lock().await;
-    Ok(
-        match crate::settings::write_time_zone(&config_dir, &request) {
-            Ok(TimeZoneWriteOutcome::Applied(zone)) => {
-                if let Err(error) = state.engine.set_owner_zone(zone).await {
-                    tracing::error!(%error, "applying the time zone failed; it applies at next start");
-                    return Err(problem::internal().into());
-                }
-                time_zone_response(state.engine.clone(), config_dir).await
-            }
-            Ok(TimeZoneWriteOutcome::Stale { current }) => bosco_changed(current),
-            Ok(TimeZoneWriteOutcome::Refused(errors)) => {
-                problem::problem(StatusCode::BAD_REQUEST, "invalid", errors)
-            }
-            Err(error) => {
-                tracing::error!(%error, "writing the time zone failed");
-                problem::internal()
-            }
-        },
-    )
+    let admin = administration(&state)?;
+    Ok(match admin.time_zone(&request).await {
+        Ok(TimeZoneWriteOutcome::Applied(_)) => {
+            time_zone_response(admin.engine, admin.config_dir).await
+        }
+        Ok(TimeZoneWriteOutcome::Stale { current }) => bosco_changed(current),
+        Ok(TimeZoneWriteOutcome::Refused(errors)) => {
+            problem::problem(StatusCode::BAD_REQUEST, "invalid", errors)
+        }
+        Err(error) => {
+            tracing::error!(%error, "writing the time zone failed");
+            problem::internal()
+        }
+    })
 }
 
 /// `PUT /api/v1/admin/backups`: when the nightly backups are written and how many are kept,
@@ -184,28 +172,27 @@ pub(super) async fn put_backups(
     State(state): State<HostState>,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Response, Refusal> {
-    let (Some(config_dir), Some(backups)) = (state.config_dir.clone(), state.automatic_backups())
-    else {
+    let Some(backups) = state.automatic_backups() else {
         return Err(problem::internal().into());
     };
     let request: AdminAutomaticBackupsWrite = object(body, MAX_SETTINGS_BODY_BYTES)?;
-    let _guard = state.settings_lock.lock().await;
-    let written = tokio::task::spawn_blocking(move || {
-        let outcome = crate::settings::write_backups(&config_dir, &request)?;
-        Ok::<_, String>((outcome, backups.view()?))
-    })
-    .await;
-    Ok(match written {
-        Ok(Ok((BackupsWriteOutcome::Applied, view))) => Json(view).into_response(),
-        Ok(Ok((BackupsWriteOutcome::Stale { current }, _))) => bosco_changed(current),
-        Ok(Ok((BackupsWriteOutcome::Refused(errors), _))) => {
-            problem::problem(StatusCode::BAD_REQUEST, "invalid", errors)
+    let written = match administration(&state)?.backups(&request).await {
+        Ok(BackupsWriteOutcome::Applied) => tokio::task::spawn_blocking(move || backups.view())
+            .await
+            .map_err(|error| error.to_string())
+            .and_then(|view| view),
+        Ok(BackupsWriteOutcome::Stale { current }) => return Ok(bosco_changed(current)),
+        Ok(BackupsWriteOutcome::Refused(errors)) => {
+            return Ok(problem::problem(StatusCode::BAD_REQUEST, "invalid", errors));
         }
-        Ok(Err(error)) => {
+        Err(error) => Err(error),
+    };
+    Ok(match written {
+        Ok(view) => Json(view).into_response(),
+        Err(error) => {
             tracing::error!(%error, "writing the automatic backups' settings failed");
             problem::internal()
         }
-        Err(_) => problem::internal(),
     })
 }
 
@@ -323,35 +310,19 @@ pub(super) async fn put_conversations(
     State(state): State<HostState>,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Response, Refusal> {
-    let Some(config_dir) = state.config_dir.clone() else {
-        return Err(problem::internal().into());
-    };
     let request: AdminConversationWrite = object(body, MAX_SETTINGS_BODY_BYTES)?;
-    // Off the runtime: the file's lock may be held by another process.
-    let written = tokio::task::spawn_blocking(move || {
-        crate::settings::write_conversations(&config_dir, &request)
-    })
-    .await;
-    Ok(match written {
-        Ok(Ok(ConversationWriteOutcome::Applied(settings))) => {
-            // Open conversations take it up at their next message.
-            if let Some(conversations) = &state.conversations {
-                let saved = conversations.host.edits.lock().await;
-                conversations.host.put_all_in_service(saved).await;
-            }
-            Json(settings).into_response()
-        }
-        Ok(Ok(ConversationWriteOutcome::Stale { current })) => problem::settings_changed(format!(
+    Ok(match administration(&state)?.conversations(request).await {
+        Ok(ConversationWriteOutcome::Applied(settings)) => Json(settings).into_response(),
+        Ok(ConversationWriteOutcome::Stale { current }) => problem::settings_changed(format!(
             "config.json is at revision {current}; read it again"
         )),
-        Ok(Ok(ConversationWriteOutcome::Refused(errors))) => {
+        Ok(ConversationWriteOutcome::Refused(errors)) => {
             problem::problem(StatusCode::BAD_REQUEST, "invalid", errors)
         }
-        Ok(Ok(ConversationWriteOutcome::Unconfirmed)) => {
+        Ok(ConversationWriteOutcome::Unconfirmed) => {
             problem::problem(StatusCode::CONFLICT, "confirmation_required", vec![])
         }
-        Ok(Err(error)) => unreadable(&error.to_string()),
-        Err(_) => problem::internal(),
+        Err(error) => unreadable(&error),
     })
 }
 

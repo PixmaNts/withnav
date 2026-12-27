@@ -49,7 +49,7 @@ use withnav_harness::tools::ToolStatus;
 
 use crate::dirs::AssistantDirs;
 use crate::grants::{Confinement, PersonaGrants, Presence};
-use crate::host::{HostError, TurnEnd, answer_and_wait, send_content_and_wait};
+use crate::host::{HostError, submit};
 use crate::persona_mcp::PersonaService;
 use crate::personas::{Persona, Roster};
 
@@ -123,12 +123,13 @@ impl OwnerText {
     }
 }
 
-/// One persona's answer to the owner.
-#[derive(Debug, Clone, PartialEq)]
-pub struct PersonaReply {
-    /// The persona's conversation, to continue next time.
-    pub session_id: SessionId,
-    pub end: TurnEnd,
+/// Sends the owner's `content` to conversation `id`, without waiting for the turn.
+pub(crate) async fn say(
+    service: &Service,
+    id: SessionId,
+    content: Vec<ContentBlock>,
+) -> Result<(), HostError> {
+    submit(service, id, OWNER_SOURCE, content).await
 }
 
 /// The definitions in effect: what the persona services' gates read at each action and what
@@ -532,24 +533,6 @@ impl PersonaHost {
         self.core.composition(&self.core.live.current(), persona)
     }
 
-    /// Continues `persona`'s conversation `session` (a new one when `None`, or when it is no
-    /// longer stored), sends `text` as the owner's and waits for the turn to end.
-    pub async fn converse(
-        &self,
-        persona: impl std::borrow::Borrow<Persona>,
-        session: Option<SessionId>,
-        text: &OwnerText,
-        timeout: Duration,
-    ) -> Result<PersonaReply, HostError> {
-        let persona = persona.borrow();
-        let id = self.open_conversation(persona, session).await?;
-        let content = vec![ContentBlock::Text {
-            text: text.as_str().to_owned(),
-        }];
-        self.say_in(&self.service_of(persona)?, id, content, timeout, || {})
-            .await
-    }
-
     /// The conversation `session` of `persona`, continued, or a new one.
     pub(crate) async fn open_conversation(
         &self,
@@ -584,44 +567,6 @@ impl PersonaHost {
                 .map_err(|e| HostError::NotStarted(Box::new(e.into())))?,
         };
         Ok(id)
-    }
-
-    /// Sends the owner's `content` to conversation `id` and waits for the turn to end;
-    /// `submitted` runs once the conversation has accepted it.
-    pub(crate) async fn say_in(
-        &self,
-        service: &Service,
-        id: SessionId,
-        content: Vec<ContentBlock>,
-        timeout: Duration,
-        submitted: impl FnOnce() + Send,
-    ) -> Result<PersonaReply, HostError> {
-        let end =
-            send_content_and_wait(service, id, OWNER_SOURCE, content, timeout, submitted).await?;
-        Ok(PersonaReply {
-            session_id: id,
-            end,
-        })
-    }
-
-    /// Answers the permission request `request` of `persona`'s conversation `session` and
-    /// waits for the resumed turn; `resolved` is told once the decision has taken effect, with
-    /// whether an Always rule was saved.
-    pub(crate) async fn decide(
-        &self,
-        persona: &Persona,
-        session: SessionId,
-        request: &str,
-        decision: withnav_harness::agent::permissions::PermissionDecision,
-        timeout: Duration,
-        resolved: tokio::sync::oneshot::Sender<bool>,
-    ) -> Result<PersonaReply, HostError> {
-        let service = self.service_of(persona)?;
-        let end = answer_and_wait(&service, session, request, decision, timeout, resolved).await?;
-        Ok(PersonaReply {
-            session_id: session,
-            end,
-        })
     }
 
     /// Calls `tool`, granted to `persona`, once with `arguments`, outside any conversation, for
@@ -1405,12 +1350,12 @@ impl SessionHooks for PersonaHooks {
         crate::displays::tool::install(&self.host, &self.persona, session, actor);
         if let Some(host) = &self.introspection {
             crate::introspection::install(host, session, actor);
-            crate::settings_tools::install(host, actor);
-            crate::mcp_sheet::install(host, actor);
+            crate::settings_tools::install(host, session, actor);
+            crate::mcp_sheet::install(host, session, actor);
             if let Some(engine) = &self.delegation {
                 crate::delegation::install(host, engine, session, actor);
                 crate::agent_work::install(host, engine, session, actor);
-                crate::mission_tools::install(engine, actor);
+                crate::mission_tools::install(host, engine, session, actor);
                 crate::note_runs::install(engine, actor);
                 let owner = self.engine.as_ref().is_some_and(|hooks| {
                     hooks

@@ -315,6 +315,7 @@ async fn the_button_of_before_a_restart_answers_and_the_turn_goes_on() {
     assert_eq!(answer, (FORUM, Some(BUDGET), "done".to_owned()));
     say(&bot, &channel, before.press(12, "o")).await;
     assert_eq!(runs(&ran), 1);
+    assert_eq!(bot.deliveries().await.len(), 2, "the card, then the answer");
     host.personas.close().await;
 }
 
@@ -381,6 +382,42 @@ async fn answered_on_the_page_a_press_says_so_and_never_answers_the_next_request
     }
     say(&bot, &channel, new.press(14, "o")).await;
     assert!(second.exists() && !first.exists());
+}
+
+// Given a card waiting on Telegram, and the channel running as in `bosco serve`
+// When the owner answers on the page
+// Then the rest of the turn arrives in the topic, once, after a restart too
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn answered_on_the_page_the_rest_of_the_turn_arrives_on_telegram() {
+    let (bot, host) = with_shell().await;
+    let ran = marker(&host, "ran");
+    say(&bot, &host.channel(&bot), budget(10, &touch(&ran))).await;
+    let running = tokio::spawn(host.channel(&bot).run());
+    answered_on_the_page(&host, "budget").await;
+    let done = (FORUM, Some(BUDGET), "done".to_owned());
+    eventually::within(Duration::from_secs(10), "the rest on Telegram", async {
+        while !bot.deliveries().await.contains(&done) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await;
+    running.abort();
+    let host = host.restart().await;
+    host.channel(&bot).poll_once().await.unwrap();
+    assert_eq!(bot.deliveries().await.len(), 2, "the card, then the answer");
+}
+
+// Given a Bot API that drops the connection under an answer
+// When the channel looks again, before and after a restart
+// Then the answer, which may have reached him, is not sent again
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_answer_that_may_have_arrived_is_not_sent_again() {
+    let (bot, host) = opened().await;
+    bot.cuts_send("done").await;
+    say(&bot, &host.channel(&bot), owners(10, "Bonjour")).await;
+    let host = host.restart().await;
+    host.channel(&bot).poll_once().await.unwrap();
+    assert_eq!(bot.send_bodies().await.len(), 1);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

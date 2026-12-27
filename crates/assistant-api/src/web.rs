@@ -1070,154 +1070,15 @@ pub struct EventAccepted {
     pub duplicate: bool,
 }
 
-/// The acknowledgement a pause confirmation must carry: what has started is not stopped.
-pub const PAUSE_ACKNOWLEDGEMENT: &str = "pause_does_not_stop_started_runs";
-/// The acknowledgement a resume confirmation must carry: queued runs may call tools and cost.
-pub const RESUME_ACKNOWLEDGEMENT: &str = "resume_may_start_calls_and_costs";
-
-/// `GET /api/v1/workflows/{id}/pause?action=pause|resume`: what the transition would do now, read
-/// in one snapshot, and the token that confirms exactly it. Every counter that can exceed a
-/// JavaScript number's safe range is a decimal string. Never a payload, a sender's event id, the
-/// source's token or verifier.
+/// `GET /api/v1/workflows/{id}/pause`, and what `POST .../pause` and `.../resume` answer.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct WorkflowPausePreview {
-    /// `pause` or `resume`.
-    pub action: String,
-    pub workflow: PauseWorkflow,
-    /// The persona the workflow names; `null` when it names none.
-    pub persona: Option<PausePersona>,
-    /// The home's webhook source; `null` when none is provisioned.
-    pub source: Option<PauseSource>,
-    pub control: PauseControl,
-    /// Exact counts of the runs not finished, listed or not.
-    pub counts: PauseCounts,
-    /// The most runs not finished a transition accepts; above it, both are refused.
-    pub limit: i64,
-    /// `runs` lists every run not finished. `false` above `limit`: `runs` is empty, the counts
-    /// stay exact, and a blocker refuses the transition.
-    pub complete: bool,
-    /// By admission order.
-    pub runs: Vec<PauseRun>,
-    /// One French sentence per trigger of this workflow, saying what pausing it does; on a
-    /// resume preview, the sentence saying how many cron occurrences the daily cap skips when
-    /// it cuts, if any.
+pub struct WorkflowPause {
+    pub paused: bool,
+    /// One French sentence per consequence of the gesture offered now: of pausing while the
+    /// workflow runs, of resuming while it is paused.
     pub sentences: Vec<String>,
-    /// Resume only: the overdue one-shot clock instant that will run once, as the approved
-    /// version wrote it; `null` when none is waiting.
-    pub clock_once: Option<String>,
-    /// Resume only: the cron occurrence instants the next scan would admit, oldest first, in
-    /// UTC RFC 3339, limited to what the daily cap leaves room for; empty when the next scan
-    /// would admit none.
-    pub cron_occurrences: Vec<String>,
-    /// Resume only: how many of the cron occurrences the next scan computes the daily cap will
-    /// skip; 0 when none.
-    pub cron_skipped: i64,
-    /// Why the transition is refused now; empty when `preview_token` is set.
-    pub blockers: Vec<PauseNotice>,
-    /// What the owner is told, transition allowed or not.
-    pub warnings: Vec<PauseNotice>,
-    /// The `acknowledge` value the confirmation must carry.
-    pub acknowledge: String,
-    /// Confirms exactly this preview, for this workflow and action, until a fact it shows
-    /// changes or the server restarts; `null` when a blocker refuses the transition.
-    pub preview_token: Option<PreviewToken>,
-}
-
-/// 64 lowercase hex digits; masked from `Debug` output.
-#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct PreviewToken(pub String);
-
-impl std::fmt::Debug for PreviewToken {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("PreviewToken(<redacted>)")
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct PauseWorkflow {
-    pub id: String,
-    /// `enabled`, `disabled` or `invalid`.
-    pub state: String,
-    pub mode: String,
-    pub active_version: Option<String>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct PausePersona {
-    pub id: String,
-    pub exists: bool,
-    /// `enabled` or `paused`; `null` when the persona does not exist.
-    pub state: Option<String>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct PauseSource {
-    /// `active` or `stopped`; neither transition changes it.
-    pub state: String,
-    pub generation: String,
-    /// The source was provisioned for this workflow.
-    pub target_matches: bool,
-    /// This workflow's active version names the source at its current generation.
-    pub approved: bool,
-}
-
-/// The workflow's pause control: revision `0`, not paused, before any transition.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct PauseControl {
-    pub paused: bool,
-    pub revision: String,
-    /// Events admitted while paused, ever.
-    pub watermark: String,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct PauseCounts {
-    pub total: i64,
-    /// Held without a version before any pause: neither transition delivers them.
-    pub legacy_held: i64,
-    /// Waiting to start, each on its pinned version.
-    pub queued: i64,
-    /// Running or waiting: neither transition stops them.
-    pub started: i64,
-    pub cancel_requested: i64,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct PauseRun {
-    /// `event:{admission}:{workflow}` for an event's run: the engine's admission number, never
-    /// the sender's event id.
-    pub id: String,
-    pub sequence: String,
-    /// The pinned version; `null` for a legacy held run.
-    pub version: Option<String>,
-    /// `legacy_held`, `queued` or `started`.
-    pub class: String,
-    pub cancel_requested: bool,
-    pub claim_generation: String,
-}
-
-/// One blocker or warning: a stable `code`, and the runs it concerns when it counts some.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct PauseNotice {
-    pub code: String,
-    pub runs: Option<i64>,
-}
-
-/// `POST /api/v1/workflows/{id}/pause` and `/resume` body; any other field is malformed.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct WorkflowPauseRequest {
-    pub preview_token: PreviewToken,
-    /// [`PAUSE_ACKNOWLEDGEMENT`] or [`RESUME_ACKNOWLEDGEMENT`], as the endpoint asks.
-    pub acknowledge: String,
-}
-
-/// A committed transition: the control's new revision and whether the workflow is paused now.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct WorkflowPauseApplied {
-    pub revision: String,
-    pub paused: bool,
+    /// While paused: the missed due times a resume catches up, oldest first, RFC 3339.
+    pub catch_up: Vec<String>,
 }
 
 /// What retiring a workflow, or bringing it back, would act on now.
@@ -1847,6 +1708,23 @@ pub struct OidcDeparture {
 pub struct PasswordSignIn {
     pub email: String,
     pub password: String,
+}
+
+/// A scheduled task as it is asked for: `persona`'s turn on `goal`, in `in_minutes` or `at` (an
+/// RFC 3339 instant), then every `every_minutes` when given (alone: first one interval from now).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NewMission {
+    pub persona: String,
+    pub goal: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub in_minutes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub every_minutes: Option<u64>,
 }
 
 /// What Bosco prepared and the owner settles.

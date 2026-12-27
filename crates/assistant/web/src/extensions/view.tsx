@@ -11,7 +11,7 @@ import { Tile } from "../engine/lanes"
 import { Callout, Loading } from "../ui"
 import { AddTask, Ask, why, type Question } from "./ask"
 import { OwnPage } from "./page"
-import { openView, picturesOf, pressTool, refreshExtensions, useExtensions, type ExtensionItem, type Pressed, type SendAsk, type ViewShown } from "./client"
+import { answerQuestion, openView, picturesOf, pressTool, questionsChanged, refreshExtensions, useExtensions, type ExtensionItem, type Pressed, type SendAsk, type ViewShown } from "./client"
 import { Send } from "./send"
 import { Reason, whenFr } from "./words"
 
@@ -29,8 +29,6 @@ export class Guard extends Component<{ children: ReactNode }, { failed: boolean 
 }
 
 type Note = { bad?: boolean; text?: string } & Pick<Pressed, "display" | "sent">
-/** A press that waits for his word, with what it was made with. */
-type Sending = { ask: SendAsk; call: string; tool: string; values: With; version: number }
 
 /** The age from which a view left open is read again. */
 const STALE_MS = 15 * 60_000
@@ -46,7 +44,7 @@ export function ViewBox({ of, view, given, page = false }: { of: ExtensionItem; 
   const [note, setNote] = useState<Note | null>(null)
   const [question, setQuestion] = useState<Question | null>(null)
   const [task, setTask] = useState<Press["task"]>()
-  const [sending, setSending] = useState<Sending | null>(null)
+  const [sending, setSending] = useState<SendAsk | null>(null)
   const [over, setOver] = useState(false)
   const key = JSON.stringify(given)
   const bar = of.views.some((v) => v.name === view && v.place === "bar")
@@ -107,31 +105,35 @@ export function ViewBox({ of, view, given, page = false }: { of: ExtensionItem; 
     return () => { clearInterval(timer); document.removeEventListener("visibilitychange", look) }
   }, [load])
 
-  // A dialog that stayed open over a change of version still belongs to the page it was opened from.
-  const came = async (done: Pressed, tool: string, values: With, version: number) => {
+  const came = async (done: Pressed) => {
     setQuestion(null)
-    setSending(done.ask ? { ask: done.ask, call: done.call, tool, values, version } : null)
+    setSending(done.ask ?? null)
     const answered = done.display ? { display: done.display } : done.said ? { text: done.said } : null
     setNote(done.warn ? { bad: true, text: done.warn } : done.sent ? { sent: done.sent, ...answered } : answered)
     if (!done.ask) await load()
   }
-  const call = async (tool: string, values: With, version = shown?.version ?? 0) => came(await pressTool(of.id, tool, values, version), tool, values, version)
-  const answer = async ({ call, tool, values, version }: Sending, send: boolean, never: boolean, question: string) => {
-    const reply = () => pressTool(of.id, tool, values, version, { call, agree: { question, send, never } })
-    if (send) return came(await reply(), tool, values, version)
-    // Nothing left and nothing will: the dialog closes whether Bosco hears of it or not, and the question expires.
+  // A dialog that stayed open over a change of version still belongs to the page it was opened from.
+  const call = async (tool: string, values: With, version = shown?.version ?? 0) => came(await pressTool(of.id, tool, values, version))
+  const answer = async ({ id }: SendAsk, send: boolean, never: boolean) => {
+    const reply = () => answerQuestion(id, send, never)
+    if (send) return came(await reply())
+    // Nothing left and nothing will: the dialog closes whether Bosco hears of it or not, unless he asks what became of it.
     setQuestion(null); setSending(null)
-    await reply().catch(() => {})
+    await came(await reply()).catch(() => {})
   }
+  // A second click while Bosco has not answered the first is the same wish: it would ask, or send, twice.
+  const pressing = useRef(false)
   const press = async (button: Press, about?: string) => {
+    if (pressing.current) return
     setNote(null)
     if (button.task) return setTask(button.task)
     if (button.asks.length) return setQuestion({ tool: button.tool!, label: button.label ?? button.tool!, on: about ?? (key === "{}" || !display?.title ? undefined : typo(`« ${display.title} »`)), fields: button.asks, given: button.with, version: shown?.version })
+    pressing.current = true
     try { await call(button.tool!, button.with) } catch (e) {
       setNote({ bad: true, text: why(e) })
       // Another version may be in service: the page he looks at next is the one there is.
       await refreshExtensions(); await load()
-    }
+    } finally { pressing.current = false }
   }
   const add = async (offer: NonNullable<Press["task"]>) => {
     await createTask({ title: offer.title, category: of.title.slice(0, 64), ...(offer.due ? { due_at: offer.due } : {}) })
@@ -180,7 +182,7 @@ export function ViewBox({ of, view, given, page = false }: { of: ExtensionItem; 
   // The buttons of the whole view stand with its title: they are what it is for.
   const buttons = display?.do && <Buttons main={page} all={display.do} acts={acts} />
   // A new question draws a new dialog: the box he ticked belongs to the one before.
-  const dialog = sending ? <Send key={sending.ask.id} ask={sending.ask} answer={(send, never, question) => answer(sending, send, never, question)}
+  const dialog = sending ? <Send key={sending.id} ask={sending} answer={(send, never) => answer(sending, send, never)} later={() => { setSending(null); questionsChanged() }}
       close={() => { setSending(null); setNote({ bad: true, text: "Résultat inconnu : la réponse de Bosco s’est perdue. Regardez à l’arrivée avant de recommencer." }) }} />
     : question ? <Ask question={question} close={() => setQuestion(null)} send={(values) => call(question.tool, values, question.version)} />
     : task && <AddTask task={task} close={() => setTask(undefined)} add={() => add(task)} />

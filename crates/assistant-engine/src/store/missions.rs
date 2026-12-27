@@ -14,6 +14,7 @@ use assistant_core::time::instant;
 use rusqlite::{OptionalExtension, Row, Transaction, params};
 
 use super::kanban::{check_task, insert_task, start_locked};
+use super::proposals::settle as settle_proposal;
 use super::views::{instant, invalid};
 use super::{Store, StoreError};
 use crate::kanban::{CreateResult, CreateTask};
@@ -275,9 +276,16 @@ impl Store {
         &self,
         mission: NewMissionRow,
         max_active: i64,
+        settles: Option<String>,
     ) -> Result<Option<MissionItem>, StoreError> {
-        self.write(move |tx| insert_mission(tx, &mission, max_active))
-            .await
+        self.write(move |tx| {
+            let created = insert_mission(tx, &mission, max_active)?;
+            if let (Some(_), Some(proposal)) = (&created, &settles) {
+                settle_proposal(tx, proposal, "accepted")?;
+            }
+            Ok(created)
+        })
+        .await
     }
 
     /// Stops mission `id`'s future firings if it is active; a task already started is left to

@@ -238,6 +238,8 @@ const ASIDE_TABLE: &str = "/api/v1/extensions-aside/{folder}/export/{table}";
 const ASIDE_ERASE: &str = "/api/v1/extensions-aside/{folder}/erase";
 const ASIDE_RESTORE: &str = "/api/v1/extensions-aside/{folder}/restore";
 const EXTENSION_FILES: &str = "/api/v1/extension-files";
+const EXTENSION_QUESTIONS: &str = "/api/v1/extension-questions";
+const EXTENSION_QUESTION: &str = "/api/v1/extension-questions/{id}";
 const EXTENSION_MEDIA: &str = "/api/v1/extension-media/{key}";
 const EXTENSION_PAGE_OPEN: &str = "/api/v1/extensions/{id}/page";
 const EXTENSION_PAGE: &str = "/api/v1/extension-page/{token}";
@@ -392,6 +394,8 @@ pub const ROUTES: &[Route] = &[
     route("GET", EXTENSION, Class::Owner),
     route("POST", EXTENSION_VIEW, Class::Owner),
     route("POST", EXTENSION_PRESS, Class::Owner),
+    route("GET", EXTENSION_QUESTIONS, Class::Owner),
+    route("POST", EXTENSION_QUESTION, Class::Owner),
     route("POST", EXTENSION_RETRY, Class::Owner),
     route("POST", EXTENSION_MEETING, Class::Owner),
     route("POST", EXTENSION_MESSAGES, Class::Owner),
@@ -560,7 +564,7 @@ pub struct HostState {
     /// Serialises settings writes so two saves cannot both read one revision.
     settings_lock: Arc<tokio::sync::Mutex<()>>,
     /// The tries of outside agents.
-    acp: Arc<acp::Tries>,
+    acp: Arc<crate::acp_agents::Tries>,
     /// At most one offline preview runs at a time per host, bounding the private copy's memory.
     previews: Arc<tokio::sync::Semaphore>,
     /// At most one decision-model test runs at a time per host.
@@ -688,6 +692,18 @@ impl HostState {
         self
     }
 
+    /// What saves the owner's changes; `None` for a host without a configuration directory.
+    fn administration(&self) -> Option<crate::administration::Administration> {
+        Some(crate::administration::Administration {
+            engine: self.engine.clone(),
+            config_dir: self.config_dir.clone()?,
+            lock: Arc::clone(&self.settings_lock),
+            telegram: self.telegram.clone(),
+            personas: self.conversations.as_ref().map(|c| c.host.clone()),
+            tries: Arc::clone(&self.acp),
+        })
+    }
+
     /// The nightly backups, once the server runs them.
     pub fn automatic_backups(&self) -> Option<Arc<crate::auto_backup::AutoBackups>> {
         self.auto_backups.clone()
@@ -776,7 +792,7 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("GET", "/api/v1/workflows") => get(handlers::workflows),
         ("GET", "/api/v1/workflows/{id}") => get(handlers::workflow),
         ("GET", "/api/v1/workflows/{id}/definition") => get(handlers::workflow_definition),
-        ("GET", WORKFLOW_PAUSE) => get(pause::preview),
+        ("GET", WORKFLOW_PAUSE) => get(pause::read),
         ("POST", WORKFLOW_PAUSE) => post(pause::pause),
         ("POST", WORKFLOW_RESUME) => post(pause::resume),
         ("GET", WORKFLOW_RETIREMENT) => get(retire::read),
@@ -889,6 +905,8 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("GET", EXTENSION) => get(extensions::detail),
         ("POST", EXTENSION_VIEW) => post(extensions::view),
         ("POST", EXTENSION_PRESS) => post(extensions::press),
+        ("GET", EXTENSION_QUESTIONS) => get(extensions::questions),
+        ("POST", EXTENSION_QUESTION) => post(extensions::answer),
         ("POST", EXTENSION_RETRY) => post(extensions::retry),
         ("POST", EXTENSION_MEETING) => post(extensions::meeting),
         ("POST", EXTENSION_MESSAGES) => post(extensions::messages),

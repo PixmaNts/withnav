@@ -27,22 +27,6 @@ pub(super) struct StateQuery {
     state: Option<String>,
 }
 
-/// `POST /api/v1/missions` body; any other field is malformed.
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct OwnerMission {
-    persona: String,
-    goal: String,
-    #[serde(default)]
-    title: Option<String>,
-    #[serde(default)]
-    in_minutes: Option<u64>,
-    #[serde(default)]
-    at: Option<String>,
-    #[serde(default)]
-    every_minutes: Option<u64>,
-}
-
 /// `GET /api/v1/missions[?state=active|all]`: `{"missions": [...]}`, newest first, at most 200.
 pub(super) async fn list(
     State(state): State<HostState>,
@@ -72,15 +56,7 @@ pub(super) async fn create(
     State(state): State<HostState>,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Response, Refusal> {
-    let mission: OwnerMission = object(body, NO_OWN_LIMIT)?;
-    let mission = NewMission {
-        persona: mission.persona,
-        title: mission.title,
-        goal: mission.goal,
-        in_minutes: mission.in_minutes,
-        at: mission.at,
-        every_minutes: mission.every_minutes,
-    };
+    let mission: NewMission = object(body, NO_OWN_LIMIT)?;
     Ok(match state.engine.create_mission(mission).await {
         Ok(mission) => (StatusCode::CREATED, Json(mission)).into_response(),
         Err(error) => problem::engine_failure(error, "scheduling a mission failed"),

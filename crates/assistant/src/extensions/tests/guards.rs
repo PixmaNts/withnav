@@ -33,7 +33,9 @@ async fn a_cancelled_press_holds_its_data_until_its_write_ends() {
     cut(tokio::spawn(async move {
         let with = json!({"name": "Thym", "every": 3, "place": "salon"});
         let with = with.as_object().unwrap();
-        extensions.press("garden", "add", with, "cut", 1).await
+        extensions
+            .press("garden", "add", with, "cut", 1, Giver::Page)
+            .await
     }))
     .await;
 

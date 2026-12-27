@@ -59,7 +59,7 @@ pub(super) async fn granted(
 ) -> Result<DirectOutcome, String> {
     let (server, original, _) = tool.described().ok_or_else(|| not_granted(""))?;
     let wire = tool.wire();
-    host.call_mcp_with_rules(
+    host.call_mcp_tool(
         &Persona::Coordinator,
         "extension",
         GrantedMcpTool {
@@ -599,7 +599,8 @@ impl Real {
             return false;
         };
         let args = Value::Object(args.clone());
-        self.runtime.block_on(host.app_may_call(tool.wire(), &args))
+        let asked = crate::persona_tools::app_may_call(host.core(), tool.wire(), &args);
+        self.runtime.block_on(asked)
     }
 
     /// A call that hands a file of this call to a tool.

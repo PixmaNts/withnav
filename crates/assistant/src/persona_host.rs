@@ -436,10 +436,6 @@ impl PersonaHost {
         &self.core
     }
 
-    pub(crate) async fn app_may_call(&self, wire: &str, args: &serde_json::Value) -> bool {
-        crate::persona_tools::app_may_call(&self.core, wire, args).await
-    }
-
     /// The host over `core`, for a channel that holds it weakly between its turns.
     pub(crate) fn from_core(core: Arc<HostCore>) -> Self {
         Self { core }
@@ -538,32 +534,11 @@ impl PersonaHost {
     }
 
     /// Calls `tool`, granted to `persona`, once with `arguments`, outside any conversation, for
-    /// `requester` (a workflow run): through
-    /// `persona`'s own service, its admitted servers, its current tool ceiling and live grants,
-    /// and the permission rules of its root and agent, approved only by a written `allow` rule
-    /// ([`Service::call_alone`]). `Err` means nothing was sent; a persona this host
-    /// does not serve has no tool to call.
+    /// `requester` (a workflow run): through `persona`'s own service, its admitted servers, its
+    /// current tool ceiling and live grants, and the permission rules of its root and agent, with
+    /// what `consent` says the caller's frame holds ([`Service::call_alone`]). `Err` means
+    /// nothing was sent; a persona this host does not serve has no tool to call.
     pub async fn call_mcp_tool(
-        &self,
-        persona: &Persona,
-        requester: &str,
-        tool: GrantedMcpTool<'_>,
-        arguments: serde_json::Map<String, serde_json::Value>,
-        cancel: &tokio_util::sync::CancellationToken,
-    ) -> Result<withnav_harness::mcp::DirectOutcome, withnav_harness::session::UnattendedRefusal>
-    {
-        self.call_mcp_with_rules(
-            persona,
-            requester,
-            tool,
-            arguments,
-            cancel,
-            Consent::Written,
-        )
-        .await
-    }
-
-    pub(crate) async fn call_mcp_with_rules(
         &self,
         persona: &Persona,
         requester: &str,
@@ -573,7 +548,7 @@ impl PersonaHost {
         consent: Consent,
     ) -> Result<withnav_harness::mcp::DirectOutcome, withnav_harness::session::UnattendedRefusal>
     {
-        use withnav_harness::session::{UnattendedCall, UnattendedRefusal};
+        use withnav_harness::session::{AloneCall, UnattendedRefusal};
         let (Some(service), Some(root)) = (self.service(persona), self.core.root(persona)) else {
             return Err(UnattendedRefusal::NotAdmitted);
         };
@@ -593,16 +568,17 @@ impl PersonaHost {
                 tool.tool
             )));
         }
-        let call = UnattendedCall {
+        let arguments = serde_json::Value::Object(arguments);
+        let call = AloneCall {
             workspace: &root,
             agent: persona.id(),
             requester,
-            server: tool.server,
-            tool: tool.tool,
-            wire: tool.wire,
-            arguments,
+            tool: tool.wire,
+            args: &arguments,
+            target: None,
         };
-        service.call_alone(call, consent, cancel).await
+        let named = (tool.server, tool.tool);
+        service.call_alone(call, named, consent, cancel).await
     }
 
     /// One turn of `persona` outside any conversation: its own service, agent, model and

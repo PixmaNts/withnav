@@ -9,7 +9,7 @@
 use std::path::Path;
 
 use futures::future::BoxFuture;
-use serde_json::{Map, Value};
+use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 use super::Service;
@@ -22,22 +22,6 @@ use crate::permission::floor::FloorContext;
 use crate::permission::rules::Rule;
 use crate::permission::store::PermissionStore;
 use crate::provider::ToolCall;
-
-/// One MCP tool call for the host. `workspace` and `agent` are the ones the service's sessions
-/// for this caller run with: the permission rules are read for them. `requester` names who asks
-/// (a workflow run), as the gate's session.
-#[derive(Debug, Clone)]
-pub struct UnattendedCall<'a> {
-    pub workspace: &'a Path,
-    pub agent: &'a str,
-    pub requester: &'a str,
-    pub server: &'a str,
-    /// The tool's name on its server.
-    pub tool: &'a str,
-    /// The tool's name in a session (`mcp__<server>__<tool>`), as granted.
-    pub wire: &'a str,
-    pub arguments: Map<String, Value>,
-}
 
 /// Why a call was not sent: in every case the server received no request for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,8 +41,6 @@ pub enum UnattendedRefusal {
     /// Nothing allows it without asking someone: no written `allow` rule covers it, or an `ask`
     /// rule or the floor asks; the decision's reason.
     NotAllowed(String),
-    /// The server is not connected now.
-    Unavailable,
 }
 
 /// What the frame of a call made outside a conversation has already consented to.
@@ -76,7 +58,8 @@ pub enum Consent {
     File,
 }
 
-/// One call to decide, as a session of `agent` working in `workspace` would make it.
+/// One call, as a session of `agent` working in `workspace` would make it: the permission rules
+/// are read for them. `requester` names who asks (a workflow run), as the gate's session.
 #[derive(Debug, Clone, Copy)]
 pub struct AloneCall<'a> {
     pub workspace: &'a Path,
@@ -224,25 +207,26 @@ impl Service {
         }
     }
 
-    /// Calls the MCP tool `call` names once, outside any conversation, if every check allows it
-    /// now; see the module documentation. `Err` means nothing was sent. `cancel` interrupts it.
+    /// Calls the MCP tool `tool` of `server`, whose name in a session is `call.tool`, once, if
+    /// every check allows it now; see the module documentation. `Err` means nothing was sent.
+    /// `cancel` interrupts it.
     pub async fn call_alone(
         &self,
-        call: UnattendedCall<'_>,
+        call: AloneCall<'_>,
+        (server, tool): (&str, &str),
         consent: Consent,
         cancel: &CancellationToken,
     ) -> Result<DirectOutcome, UnattendedRefusal> {
-        let tool = self
+        let admitted = self
             .mcp
-            .admitted_call(call.server, call.tool, call.wire)
+            .admitted_call(server, tool, call.tool)
             .ok_or(UnattendedRefusal::NotAdmitted)?;
-        if matches!(consent, Consent::Read | Consent::File) && !tool.declared().0 {
+        if matches!(consent, Consent::Read | Consent::File) && !admitted.declared().0 {
             return Err(UnattendedRefusal::NotAdmitted);
         }
-        let args = Value::Object(call.arguments.clone());
         let held = |point| {
             let host = self.host();
-            if !host.permits(call.wire) {
+            if !host.permits(call.tool) {
                 return Err(UnattendedRefusal::OutsideCeiling);
             }
             let refusal = host.refusal(&GateQuery {
@@ -250,35 +234,25 @@ impl Service {
                 agent: Some(call.agent),
                 point,
                 call_id: None,
-                tool: call.wire,
-                args: &args,
+                tool: call.tool,
+                args: call.args,
                 target: None,
             });
             refusal.map_or(Ok(()), |why| Err(UnattendedRefusal::Gated(why)))
         };
         held(GatePoint::Admission)?;
+        let arguments = call.args.as_object().cloned().unwrap_or_default();
         let check = if consent == Consent::File {
             crate::mcp::check_file_arguments
         } else {
             crate::mcp::check_arguments
         };
-        check(&call.arguments).map_err(UnattendedRefusal::InvalidArguments)?;
-        let decided = AloneCall {
-            workspace: call.workspace,
-            agent: call.agent,
-            requester: call.requester,
-            tool: call.wire,
-            args: &args,
-            target: None,
-        };
-        self.may_call_alone(decided, consent)
+        check(&arguments).map_err(UnattendedRefusal::InvalidArguments)?;
+        self.may_call_alone(call, consent)
             .await
             .map_err(|withheld| withheld.refusal)?;
         // Read again right before the request: a grant revoked during the decision stops it.
         held(GatePoint::Dispatch)?;
-        match tool.call_direct(call.arguments, cancel).await {
-            DirectOutcome::NotSent => Err(UnattendedRefusal::Unavailable),
-            outcome => Ok(outcome),
-        }
+        Ok(admitted.call_direct(arguments, cancel).await)
     }
 }

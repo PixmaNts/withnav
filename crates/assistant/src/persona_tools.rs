@@ -39,14 +39,12 @@ use withnav_harness::error::ToolError;
 use withnav_harness::mcp::{DirectOutcome, DirectText};
 use withnav_harness::permission::floor::{self, FloorContext};
 use withnav_harness::permission::rules::{Rule, names_host};
-use withnav_harness::session::{
-    AdmittedMcpTool, AloneCall, Consent, UnattendedCall, UnattendedRefusal, Withheld,
-};
+use withnav_harness::session::{AdmittedMcpTool, AloneCall, Consent, UnattendedRefusal, Withheld};
 use withnav_harness::tools::fetch::{FetchGuard, FetchTool, FetchVerdict, UNAVAILABLE};
 use withnav_harness::tools::{Tool, ToolContext, ToolResult, ToolStatus};
 
 use crate::grants::{Confinement, WorkflowGate};
-use crate::persona_host::{GrantedMcpTool, HostCore, PersonaHost, service_composition};
+use crate::persona_host::{GrantedMcpTool, HostCore, PersonaHost};
 use crate::personas::{FILE_TOOLS, Persona};
 
 /// The port the host gives the engine ([`assistant_engine::Engine::set_tools`]).
@@ -111,9 +109,9 @@ fn lookup(core: &HostCore, id: &str, server: &str, name: &str) -> Lookup {
 pub(crate) fn failure(refusal: &UnattendedRefusal) -> ToolFailure {
     let reason = reason(refusal);
     match refusal {
-        UnattendedRefusal::NotAdmitted
-        | UnattendedRefusal::Unavailable
-        | UnattendedRefusal::RulesUnavailable => ToolFailure::Unavailable(reason),
+        UnattendedRefusal::NotAdmitted | UnattendedRefusal::RulesUnavailable => {
+            ToolFailure::Unavailable(reason)
+        }
         UnattendedRefusal::InvalidArguments(_) => ToolFailure::Invalid(reason),
         UnattendedRefusal::OutsideCeiling
         | UnattendedRefusal::Gated(_)
@@ -134,7 +132,6 @@ fn reason(refusal: &UnattendedRefusal) -> String {
         UnattendedRefusal::NotAllowed(reason) => {
             format!("no written allow rule covers this call: {reason}")
         }
-        UnattendedRefusal::Unavailable => "the MCP server is not connected".into(),
     }
 }
 
@@ -179,35 +176,23 @@ struct NativeCall<'a> {
 }
 
 impl NativeCall<'_> {
-    /// The persona's tool ceiling and gate as they are now, then the rule that nobody is there to
-    /// allow a file outside its folder.
-    fn gate(&self, point: GatePoint) -> Result<Persona, ToolFailure> {
+    /// The persona must hold the tool now, then the rule that nobody is there to allow a file
+    /// outside its folder.
+    fn gate(&self) -> Result<Persona, ToolFailure> {
         let refused = |reason: String| Err(ToolFailure::Refused(reason));
         let name = &self.request.name;
         let Some(persona) = native_holder(self.core, &self.request.persona, name) else {
             return refused("the persona does not hold this native tool now".into());
         };
-        let host = service_composition(
-            &self.core.live.current(),
-            &persona,
-            Arc::clone(&self.core.grants),
-            Some(Arc::clone(&self.files)),
-        );
-        if !host.permits(name) {
-            return refused("the persona's tool ceiling does not hold it".into());
-        }
         let query = GateQuery {
             session: &self.request.requester,
             agent: Some(persona.id()),
-            point,
+            point: GatePoint::Dispatch,
             call_id: None,
             tool: name,
             args: &self.args,
             target: self.target.as_deref(),
         };
-        if let Some(reason) = host.refusal(&query) {
-            return refused(reason);
-        }
         match WorkflowGate(Arc::clone(&self.files)).check(&query) {
             GateVerdict::Run => Ok(persona),
             GateVerdict::Refuse(reason) => refused(reason),
@@ -238,23 +223,6 @@ async fn ruled(
         target,
     };
     service.may_call_alone(call, consent).await
-}
-
-/// What a native call is told of a refusal: what a session would have asked.
-fn unasked(refusal: &UnattendedRefusal) -> String {
-    match refusal {
-        UnattendedRefusal::NotAllowed(why) => {
-            format!("it would ask the owner, who is not there: {why}")
-        }
-        other => reason(other),
-    }
-}
-
-fn native_failure(refusal: &UnattendedRefusal) -> ToolFailure {
-    match refusal {
-        UnattendedRefusal::RulesUnavailable => ToolFailure::Unavailable(unasked(refusal)),
-        _ => ToolFailure::Refused(unasked(refusal)),
-    }
 }
 
 /// The rules of `persona`, asked about each request of a `fetch` nobody attends.
@@ -295,9 +263,9 @@ impl FetchGuard for FetchRules {
                 Err(Withheld { unruled: true, .. }) => FetchVerdict::NeedsRule,
                 Err(Withheld { refusal, .. }) => match refusal {
                     UnattendedRefusal::RulesUnavailable => {
-                        FetchVerdict::Unavailable(unasked(&refusal))
+                        FetchVerdict::Unavailable(reason(&refusal))
                     }
-                    _ => FetchVerdict::Refused(unasked(&refusal)),
+                    _ => FetchVerdict::Refused(reason(&refusal)),
                 },
             }
         })
@@ -405,23 +373,19 @@ impl StepTool {
         else {
             return Err("you are not served now".into());
         };
-        let call = UnattendedCall {
+        let call = AloneCall {
             workspace: &root,
             agent: self.persona.id(),
             requester: &self.requester,
-            server: &self.server,
-            tool: &self.tool,
-            wire: &admitted.wire,
-            arguments: args.as_object().cloned().unwrap_or_default(),
+            tool: &admitted.wire,
+            args: &args,
+            target: None,
         };
-        let silent = || "its server does not answer now: go on without it".to_owned();
+        let named = (self.server.as_str(), self.tool.as_str());
         let outcome = service
-            .call_alone(call, Consent::Listed, cancel)
+            .call_alone(call, named, Consent::Listed, cancel)
             .await
-            .map_err(|refusal| match refusal {
-                UnattendedRefusal::Unavailable => silent(),
-                other => format!("nothing was sent: {}", reason(&other)),
-            })?;
+            .map_err(|refusal| format!("nothing was sent: {}", reason(&refusal)))?;
         match outcome {
             DirectOutcome::Answered {
                 structured,
@@ -452,7 +416,9 @@ impl StepTool {
                     ToolResult::ok(said)
                 })
             }
-            DirectOutcome::NotSent => Err(silent()),
+            DirectOutcome::NotSent => {
+                Err("its server does not answer now: go on without it".into())
+            }
             DirectOutcome::Rejected(code) => Err(format!(
                 "the server refused the request ({code}): check the names of its arguments"
             )),
@@ -532,7 +498,7 @@ pub(crate) async fn may_call_alone(
     match ruled(core, persona, "check", call, Consent::Written).await {
         Ok(Some(_)) => Ok(()),
         Ok(None) => Err(ToolFailure::Refused("no written rule allows it".into())),
-        Err(withheld) => Err(native_failure(&withheld.refusal)),
+        Err(withheld) => Err(failure(&withheld.refusal)),
     }
 }
 
@@ -568,7 +534,7 @@ pub(crate) async fn call_native(
     let (tool, call) = prepare_native(core, request, false).await?;
     // Read again right before the call: a grant withdrawn during the decision stops it.
     let root = core
-        .root(&call.gate(GatePoint::Dispatch)?)
+        .root(&call.gate()?)
         .ok_or_else(|| refused("the persona has no working folder"))?;
     let mut args = call.args.clone();
     // The tool opens the path that was judged, not the spelling, and checks again that it lies in
@@ -651,7 +617,7 @@ async fn prepare_native<'a>(
         args,
         target,
     };
-    let persona = call.gate(GatePoint::Admission)?;
+    let persona = call.gate()?;
     let tool = if request.name == "fetch" {
         // Decided for each request it makes, the first included; whoever only asks is told now.
         if asking {
@@ -659,7 +625,7 @@ async fn prepare_native<'a>(
             let judged = ("fetch", &first, None);
             ruled(core, &persona, &request.requester, judged, Consent::Written)
                 .await
-                .map_err(|withheld| native_failure(&withheld.refusal))?;
+                .map_err(|withheld| failure(&withheld.refusal))?;
         }
         Box::new(FetchTool::guarded(Arc::new(FetchRules {
             core: Arc::clone(core),
@@ -677,7 +643,7 @@ async fn prepare_native<'a>(
             Consent::Written,
         )
         .await
-        .map_err(|withheld| native_failure(&withheld.refusal))?;
+        .map_err(|withheld| failure(&withheld.refusal))?;
         tool
     };
     Ok((tool, call))
@@ -818,6 +784,7 @@ impl HostTools {
             },
             request.arguments,
             &cancel,
+            Consent::Written,
         );
         tokio::pin!(call);
         let outcome = tokio::select! {

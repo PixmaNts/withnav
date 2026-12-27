@@ -12,7 +12,7 @@ use assistant_engine::ports::tools::{ToolFailure, ToolRequest};
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 use withnav_harness::mcp::DirectOutcome;
-use withnav_harness::session::AdmittedMcpTool;
+use withnav_harness::session::{AdmittedMcpTool, Consent};
 
 use super::{Answered, ReadCall, data_of, named};
 use crate::persona_host::{GrantedMcpTool, HostCore, PersonaHost};
@@ -210,7 +210,14 @@ async fn outside(
     };
     let answer = tokio::time::timeout(
         TIMEOUT,
-        host.call_mcp_tool(persona, REQUESTER, granted, arguments, &cancel),
+        host.call_mcp_tool(
+            persona,
+            REQUESTER,
+            granted,
+            arguments,
+            &cancel,
+            Consent::Written,
+        ),
     )
     .await;
     match answer {

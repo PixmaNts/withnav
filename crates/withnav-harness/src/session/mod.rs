@@ -43,7 +43,7 @@ pub mod subagents;
 mod subscription;
 
 pub use actor::native_tool_names;
-pub use alone::{AdmittedMcpTool, AloneCall, Consent, UnattendedCall, UnattendedRefusal, Withheld};
+pub use alone::{AdmittedMcpTool, AloneCall, Consent, UnattendedRefusal, Withheld};
 pub use catalog::SessionListing;
 pub use commands::{COMMANDS, CommandOutcome, CommandSpec, Routed, route_line};
 pub use config::SessionConfig;

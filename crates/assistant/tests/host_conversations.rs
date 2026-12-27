@@ -7800,6 +7800,7 @@ impl Host {
                 tool,
                 arguments,
                 &tokio_util::sync::CancellationToken::new(),
+                withnav_harness::session::Consent::Written,
             )
             .await
     }

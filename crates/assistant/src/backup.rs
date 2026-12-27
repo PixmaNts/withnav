@@ -217,7 +217,8 @@ pub(crate) fn create_automatic_backup(
     now: OffsetDateTime,
 ) -> Result<PageBackup, PageBackupError> {
     for backup in list_page_backups(dirs)? {
-        if backup.automatic && !backup.complete {
+        // Never one whose manifest is only unreadable here: another version wrote it whole.
+        if backup.automatic && !backup.directory.join(MANIFEST_FILE).exists() {
             delete_page_backup(dirs, &backup.name)?;
         }
     }

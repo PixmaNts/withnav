@@ -376,17 +376,21 @@ async fn a_refusal_is_a_failure_with_its_reason() {
     );
 }
 
-// Given what an attempt cut off by a stop left: a folder without its manifest
+// Given what an attempt cut off by a stop left, a folder without its manifest, and a backup whose
+//   manifest another version wrote
 // When the next backup is made
-// Then that folder is removed
+// Then the first folder is removed and the second is kept
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_backup_cut_off_is_removed_by_the_next_one() {
     let home = Home::new("2026-12-01T02:00:00Z").await;
     let remains = home.backups().join("backup-auto-20261130-020000-ABCDEF");
     std::fs::create_dir_all(remains.join("config")).unwrap();
+    let older = home.backups().join("backup-auto-20261129-020000-ABCDEF");
+    std::fs::create_dir(&older).unwrap();
+    std::fs::write(older.join("manifest.json"), "{}").unwrap();
     home.look("2026-12-01T02:00:00Z").await;
-    assert!(!remains.exists());
-    assert_eq!(home.names().len(), 1);
+    assert!(!remains.exists() && older.exists());
+    assert_eq!(home.names().len(), 2);
 }
 
 // Given nights when the clocks change in the owner's zone

@@ -180,11 +180,7 @@ impl AutoBackups {
         let mut stored = self.stored();
         stored.failing = written.is_err();
         let written = match written {
-            Ok(written) => {
-                stored.last_success = Some(unix_ms(now));
-                self.save(&stored);
-                written
-            }
+            Ok(written) => written,
             Err(error) => {
                 tracing::warn!(%error, "the automatic backup failed");
                 let reason = match &error {
@@ -200,6 +196,8 @@ impl AutoBackups {
                 return;
             }
         };
+        stored.last_success = Some(unix_ms(now));
+        self.save(&stored);
         // Read again: the owner may have changed what is kept while this one was written, or
         // turned the backups off, and then nothing is deleted.
         match read_backups(&self.dirs.config_dir) {

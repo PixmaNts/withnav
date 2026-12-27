@@ -38,19 +38,9 @@ pub fn restore(backup_dir: &Path, home: &Path) -> anyhow::Result<RestoreReport> 
     AssistantDirs::under(&std::path::absolute(home)?)?.check_apart_from_withnav()?;
     let manifest = read_manifest(backup_dir)?;
     ensure_home(home, home_existed)?;
-    // Marked first: a home that holds restored data is never without its mark.
-    let restored = crate::restored::mark(&home.join("data"), &manifest.created_at).and_then(|()| {
-        let mut files = 0;
-        for tree in ["config", "data", "personas"] {
-            files += copy_tree(&backup_dir.join(tree), &home.join(tree))?;
-        }
-        drop_folder_overrides(&home.join("config").join(crate::dirs::SETTINGS_FILE))?;
-        crate::restored::sign_browsers_out(&home.join("data/browser.db"))?;
-        move_conversations(home, &manifest)?;
-        Ok((files, rewrite_project_rules(home, &manifest)?))
-    });
-    let (files, (rewritten_rules, unchanged_project_rules)) = match restored {
-        Ok(restored) => restored,
+    let filled = fill(backup_dir, home, &manifest);
+    let (files, (rewritten_rules, unchanged_project_rules)) = match filled {
+        Ok(filled) => filled,
         Err(error) => {
             let _ = fs::remove_dir_all(home);
             if home_existed {
@@ -67,6 +57,25 @@ pub fn restore(backup_dir: &Path, home: &Path) -> anyhow::Result<RestoreReport> 
         unchanged_project_rules,
         unfinished_runs: unfinished_runs(home),
     })
+}
+
+/// Fills the new home from the backup: how many files it copied, and how many permission rules
+/// followed their folder or did not.
+fn fill(
+    backup_dir: &Path,
+    home: &Path,
+    manifest: &Manifest,
+) -> anyhow::Result<(usize, (usize, usize))> {
+    // Marked first: a home that holds restored data is never without its mark.
+    crate::restored::mark(&home.join("data"), &manifest.created_at)?;
+    let mut files = 0;
+    for tree in ["config", "data", "personas"] {
+        files += copy_tree(&backup_dir.join(tree), &home.join(tree))?;
+    }
+    drop_folder_overrides(&home.join("config").join(crate::dirs::SETTINGS_FILE))?;
+    crate::restored::sign_browsers_out(&home.join("data/browser.db"))?;
+    move_conversations(home, manifest)?;
+    Ok((files, rewrite_project_rules(home, manifest)?))
 }
 
 /// The manifest of a complete backup this binary reads.

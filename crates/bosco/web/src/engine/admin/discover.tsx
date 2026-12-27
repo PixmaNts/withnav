@@ -9,7 +9,7 @@ import { Loading, Pill, plural } from "../../ui"
 import { EngineError } from "../api"
 import { discoverModels, type AdminDiscoveredModel, type AdminDiscovery, type AdminGoneModel, type AdminState, type ModelDraft, type ProviderDraft } from "../admin-api"
 import { Banner, ConsumerLinks, EmptyState, SELECT, type Notify } from "./parts"
-import { lacksKey, API_LABEL, MAX_MODELS, aliasFor, consumerOf, declareDiscovered, explain, prefixOf, providerName, thousands } from "./shared"
+import { lacksKey, API_LABEL, MAX_MODELS, aliasFor, consumerOf, declareDiscovered, explain, prefixOf, providerName, thousands, tooManyModels, usedAs, usedBy } from "./shared"
 
 /** A group shows this many ids, then the rest on request: a catalogue of hundreds stays readable. */
 export const GROUP_LIMIT = 20
@@ -144,7 +144,7 @@ export function Discover(props: DiscoverProps) {
     if (at < 0) return next
     const users = usersOf(row.id)
     if (users.length > 0) {
-      notify({ tone: "bad", text: `${aliasFor(pid, row.id)} est utilisé par ${users.join(", ")} : réattribuez ces usages avant de le retirer.` })
+      notify({ tone: "bad", text: usedBy(aliasFor(pid, row.id), users, "le retirer") })
       return null
     }
     return next.filter((_, index) => index !== at)
@@ -155,7 +155,7 @@ export function Discover(props: DiscoverProps) {
     // A refused row (still used) keeps its tick and has told the owner why; the other rows of a bulk change still apply.
     for (const row of targets) next = select(row, on, next) ?? next
     if (next.length > MAX_MODELS && next.length > models.length) {
-      notify({ tone: "bad", text: `Cet ajout dépasserait la limite de ${MAX_MODELS} modèles (${models.length} déclarés, ${next.length - models.length} sélectionnés) : désélectionnez-en ou retirez des modèles. Rien n’a été ajouté.` })
+      notify({ tone: "bad", text: tooManyModels(models.length, next.length - models.length) })
       return
     }
     if (next !== models) replace(next)
@@ -165,7 +165,7 @@ export function Discover(props: DiscoverProps) {
   const setApi = (at: number, api: ModelDraft["api"]) => {
     const users = usersOf(models[at].model.trim())
     if (users.length > 0) {
-      notify({ tone: "bad", text: `Utilisé comme ${API_LABEL[models[at].api]} par ${users.join(", ")} : changez d’abord ces rôles.` })
+      notify({ tone: "bad", text: usedAs(models[at].api, users) })
       return
     }
     replace(models.map((model, index) => (index === at ? { ...model, api } : model)))

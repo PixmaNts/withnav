@@ -6,17 +6,17 @@ use assistant_api::web::ProposalItem;
 use super::{Engine, EngineError, fresh_id};
 
 impl Engine {
-    /// Keeps `proposal` under a new id, which it returns, in place of the open one of the same
-    /// target and of `replaces`.
+    /// Keeps `proposal` under a new id, in place of the open one of the same target and of
+    /// `replaces`. Returns that id and what the replaced ones held.
     pub async fn propose(
         &self,
         mut proposal: ProposalItem,
         replaces: Option<String>,
-    ) -> Result<String, EngineError> {
+    ) -> Result<(String, Vec<String>), EngineError> {
         proposal.id = fresh_id("proposal", self.clock.now());
         let id = proposal.id.clone();
-        self.store.put_proposal(proposal, replaces).await?;
-        Ok(id)
+        let former = self.store.put_proposal(proposal, replaces).await?;
+        Ok((id, former))
     }
 
     pub fn proposal(&self, id: &str) -> Result<Option<ProposalItem>, EngineError> {
@@ -28,11 +28,12 @@ impl Engine {
         Ok(self.store.open_proposals()?)
     }
 
-    /// Settles an open proposal as `accepted` or `refused`; one already settled is left as it is.
+    /// Replaces what an open proposal holds.
     pub async fn rewrite_proposal(&self, id: &str, content: String) -> Result<(), EngineError> {
         Ok(self.store.rewrite_proposal(id, content).await?)
     }
 
+    /// Settles an open proposal as `accepted` or `refused`; one already settled is left as it is.
     pub async fn settle_proposal(&self, id: &str, state: &'static str) -> Result<(), EngineError> {
         Ok(self.store.settle_proposal(id, state).await?)
     }

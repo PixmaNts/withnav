@@ -7,8 +7,8 @@ import { reasonOf, storeProposalSecret, EngineError, type ProposalView } from ".
 import { nameOf, usePersonaIds } from "./persona-names"
 import { SecretField } from "./secret-field"
 
-/** Why a server cannot be reached or connected, by the server's code. */
-export const MCP_PROBLEMS: Record<string, string> = {
+/** Why a server cannot be reached, by the server's code. */
+const PROBLEMS: Record<string, string> = {
   token_refused: "Jeton refusé par le serveur (401 ou 403). Vérifiez-le, ou créez-en un autre chez ce service.",
   oauth: "Ce serveur demande une connexion OAuth, que Bosco ne sait pas faire. S’il donne aussi des jetons d’accès, vérifiez celui que vous avez saisi.",
   unreachable: "Pas de réponse à cette adresse.",
@@ -36,7 +36,7 @@ export function McpConnect({ view, reread, pick }: { view: ProposalView; reread:
   const [busy, setBusy] = useState(false)
   useEffect(() => { pick(offered ? { persona, tools: ticked } : null) }, [offered, persona, ticked, pick])
   const stored = asked.token_header !== null && asked.token_header in asked.headers
-  const said = (code: string) => setNotice({ bad: true, text: MCP_PROBLEMS[code] ?? `Refusé : ${code}` })
+  const said = (code: string) => setNotice({ bad: true, text: PROBLEMS[code] ?? `Refusé : ${code}` })
 
   const keep = async (value: string) => {
     setNotice(null)

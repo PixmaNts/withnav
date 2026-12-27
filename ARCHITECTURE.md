@@ -1221,8 +1221,8 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
 
 - MCP servers from a conversation: the Coordinator's `mcp_propose` (`crates/assistant/src/connections.rs`,
   group `connections`) refuses anything that reads as a token; that file also holds what a token may
-  be, how its secret is named and the probe that lists a server's tools, which `web/mcp.rs`'s
-  `mcp-test` runs too. The proposal (`proposals/mcp_server.rs`) takes the token to the vault and
+  be and how its secret is named. `web/mcp.rs`'s `mcp-test` lists a server's tools; accepting does
+  not try the server again. The proposal (`proposals/mcp_server.rs`) takes the token to the vault and
   keeps its name, erases it when refused or replaced, and on acceptance withdraws the rights on a
   former server of the id, writes the declaration, then grants. Cut part way it stays open, and
   accepting again finishes. `persona-mcp.json` is written by `administration::write_servers` alone.

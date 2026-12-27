@@ -64,7 +64,7 @@ Never paste a password into a conversation.
 
 The value is never shown again. You then use it by its name, in the form `{secret:name}`, for example in an MCP server. Model keys are set separately, in **« Fournisseurs »** (providers).
 
-**When a persona asks for a secret.** The conversation shows **« Secret demandé »** (secret requested), with the reason and the name it will be kept under. Type the value and click **« Enregistrer dans le coffre »** (save to the vault), or **« Ignorer »** (ignore). The persona learns the name only. The request is answered on Bosco’s page alone: Telegram only says it waits there, and a message is never taken for the secret. The Coordinator may ask by default; for another persona, tick `request_secret` in its permissions.
+**When a persona asks for a secret.** The conversation shows **« Secret demandé »** (secret requested), with the reason and the name it will be kept under. Type the value and click **« Enregistrer dans le coffre »** (save to the vault), or **« Ignorer »** (ignore). The persona learns the name only. The request is answered on Bosco’s page alone: Telegram only says it waits there, with a link to the conversation when the page’s address is set, and a message is never taken for the secret. The Coordinator may ask by default; for another persona, tick `request_secret` in its permissions.
 
 ## Add tools with an MCP server
 

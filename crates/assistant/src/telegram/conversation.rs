@@ -71,14 +71,15 @@ fn no_longer_waits(why: &ServerError) -> bool {
     )
 }
 
-/// An `agent.yield` as Telegram says it: only a question or a secret request names the call that waits.
-fn yield_words(payload: &Value) -> String {
+/// An `agent.yield` as Telegram says it: only a question or a secret request names the call that
+/// waits. `secret_at` says where a secret is asked for.
+fn yield_words(payload: &Value, secret_at: impl FnOnce() -> String) -> String {
     if payload["question_call_id"].is_null() {
         return "Le tour s’est arrêté avant la fin. Écrivez pour qu’il continue.".into();
     }
     if payload["kind"] == "secret" {
-        return "Une demande de secret vous attend dans l’interface web : ne l’envoyez pas ici."
-            .into();
+        let at = secret_at();
+        return format!("Une demande de secret vous attend {at}\nNe l’envoyez pas ici.");
     }
     let mut said = payload["question"].as_str().unwrap_or_default().to_owned();
     let options = payload["choices"]["options"].as_array();
@@ -380,7 +381,16 @@ impl Inner {
                 let prefix = format!("{PREFIX}{}:", place.target.topic.unwrap_or(0));
                 Some(Line::Card(card.body(&prefix, &place.target)))
             }
-            "agent.yield" => Some(Line::Text(yield_words(payload))),
+            "agent.yield" => Some(Line::Text(yield_words(payload, || {
+                let persona = place.persona.id();
+                match &self.config.web_url {
+                    Some(base) => format!("ici : {base}/#conversation/{persona}/{session}"),
+                    None => format!(
+                        "dans la conversation de {}, dans l’interface web.",
+                        host.roster().shown_name(persona)
+                    ),
+                }
+            }))),
             "turn.end" => match payload["outcome"].as_str().unwrap_or("unknown") {
                 "done" | "yielded" => None,
                 outcome => Some(Line::Text(format!("(The turn ended: {outcome}.)"))),

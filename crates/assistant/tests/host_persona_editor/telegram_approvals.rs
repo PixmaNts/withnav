@@ -520,6 +520,30 @@ async fn a_question_is_shown_with_its_options_and_answered_by_writing() {
     host.personas.close().await;
 }
 
+// Given a persona that may ask for a secret, talked to from Telegram, and the page's address
+// When its turn asks for one
+// Then Telegram links the conversation the request waits in
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_secret_request_on_telegram_links_its_conversation() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    let mut file = forum_file();
+    file["web_url"] = json!("https://private.example/");
+    host.telegram_file(&file);
+    host.channel(&bot).poll_once().await.unwrap();
+    let mut edit = edit_of(&host.definition_of("budget").await);
+    set_group(&mut edit, "agentic", false, &["request_secret"]);
+    host.save("budget", &edit).await;
+    let call = r#"call request_secret {"name": "BANK_KEY", "label": "Clé", "reason": "lire"}"#;
+    say(&bot, &host.channel(&bot), budget(10, call)).await;
+    let told = bot.deliveries().await.pop().unwrap().2;
+    assert!(
+        told.contains("ici : https://private.example/#conversation/budget/"),
+        "{told}"
+    );
+    host.personas.close().await;
+}
+
 // Given a persona that may ask for a secret, talked to from Telegram
 // When its turn asks for one, and the owner then writes in Telegram
 // Then Telegram only says the request waits in the web interface, and what was written there is
@@ -534,7 +558,7 @@ async fn a_secret_request_is_only_announced_on_telegram() {
     say(&bot, &host.channel(&bot), budget(10, call)).await;
     assert_eq!(
         bot.deliveries().await.pop().unwrap().2,
-        "Une demande de secret vous attend dans l’interface web : ne l’envoyez pas ici."
+        "Une demande de secret vous attend dans la conversation de Budget, dans l’interface web.\nNe l’envoyez pas ici."
     );
     assert!(cards(&bot).await.is_empty());
     say(

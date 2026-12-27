@@ -7,13 +7,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use assistant_api::web::{ProposalItem, WorkflowRightKind};
+use assistant_api::web::WorkflowRightKind;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
-use super::{Change as Accepted, Choice, Content, Line, Prepared, Refused, Sheet, name_of};
+use super::{Change as Accepted, Choice, Content, Line, Prepared, Refused, Sheet};
 use crate::administration::{Administration, NotWritten, write_servers};
-use crate::connections::{self, Unreached, looks_like_token, named_secret, reference};
+use crate::connections::{self, looks_like_token, named_secret, reference};
 use crate::persona_editor::{DefinitionEdit, PersonaEditor, ServerEdit};
 use crate::persona_host::HostCore;
 use crate::personas::Persona;
@@ -46,58 +46,29 @@ struct Picked {
     tools: Vec<String>,
 }
 
-/// No refusal repeats what was sent.
-pub(crate) fn prepare(host: &HostCore, args: &Value) -> Result<Prepared, Refused> {
-    let invalid = |message: &str| ("invalid_arguments", message.to_owned());
-    let token = || ("token_in_arguments", TYPE_IT.to_owned());
-    let Some(args) = args.as_object() else {
-        return Err(invalid("mcp_propose takes one object"));
-    };
-    let known = ["id", "url", "token_header", "headers", "tools", "persona"];
-    if ["command", "args", "env"]
-        .iter()
-        .any(|k| args.contains_key(*k))
-    {
-        return Err(("local_command", LOCAL.to_owned()));
-    }
-    if args.keys().any(|key| !known.contains(&key.as_str())) {
-        return Err(token());
-    }
-    let text = |key: &str| match args.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(s)) if looks_like_token(s) => Err(token()),
-        Some(Value::String(s)) => Ok(Some(s.trim().to_owned())),
-        Some(_) => Err(invalid("id, url, token_header and persona are texts")),
-    };
-    let id = match args.get("id") {
-        Some(Value::String(s)) if looks_like_token(s) => return Err(token()),
-        Some(Value::String(s))
-            if (1..=24).contains(&s.len())
-                && !s.contains("__")
-                && s.bytes().all(|c| {
-                    c.is_ascii_lowercase() || c.is_ascii_digit() || b"_-".contains(&c)
-                }) =>
-        {
-            s.clone()
-        }
-        _ => return Err(invalid("id matches [a-z0-9_-]{1,24} and contains no __")),
-    };
-    let Some(Value::String(url)) = args.get("url") else {
-        return Err(invalid("url is the server's http(s) address"));
-    };
-    let Ok(parsed) = reqwest::Url::parse(url) else {
-        return Err(invalid("url is the server's http(s) address"));
-    };
-    if !matches!(parsed.scheme(), "http" | "https") {
-        return Err(("local_command", LOCAL.to_owned()));
-    }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Args {
+    id: String,
+    url: String,
+    token_header: Option<String>,
+    #[serde(default)]
+    headers: BTreeMap<String, String>,
+    #[serde(default)]
+    tools: Vec<String>,
+    persona: Option<String>,
+    replaces: Option<String>,
+}
+
+/// Whether the address holds what could be a credential.
+fn credential_in(url: &str, parsed: &reqwest::Url) -> bool {
     let secret_name = |name: &str| {
         let name = name.to_ascii_lowercase();
         ["key", "token", "secret", "auth", "password", "sig"]
             .iter()
             .any(|word| name.contains(word))
     };
-    if !parsed.username().is_empty()
+    !parsed.username().is_empty()
         || parsed.password().is_some()
         || parsed.fragment().is_some()
         || url.contains("{env:")
@@ -109,69 +80,74 @@ pub(crate) fn prepare(host: &HostCore, args: &Value) -> Result<Prepared, Refused
         || parsed
             .query_pairs()
             .any(|(name, value)| secret_name(&name) || looks_like_token(&value))
+}
+
+/// No refusal repeats what was sent.
+pub(crate) fn prepare(host: &HostCore, args: Value) -> Result<Prepared, Refused> {
+    let invalid = |message: &str| ("invalid_arguments", message.to_owned());
+    let token = || ("token_in_arguments", TYPE_IT.to_owned());
+    let local = || ("local_command", LOCAL.to_owned());
+    if ["command", "args", "env"]
+        .iter()
+        .any(|key| args.get(key).is_some())
     {
-        return Err(token());
+        return Err(local());
     }
-    let header_name = |name: &str| {
-        reqwest::header::HeaderName::from_bytes(name.as_bytes()).is_ok() && !looks_like_token(name)
-    };
-    let token_header = text("token_header")?.filter(|s| !s.is_empty());
-    if token_header
-        .as_deref()
-        .is_some_and(|name| !header_name(name))
-    {
-        return Err(token());
-    }
-    let mut headers = BTreeMap::new();
-    match args.get("headers") {
-        None | Some(Value::Null) => {}
-        Some(Value::Object(map)) => {
-            for (name, value) in map {
-                let Some(value) = value.as_str() else {
-                    return Err(token());
-                };
-                if !header_name(name) || named_secret(value).is_none_or(looks_like_token) {
-                    return Err(token());
-                }
-                if token_header
-                    .as_deref()
-                    .is_some_and(|t| t.eq_ignore_ascii_case(name))
-                {
-                    return Err(invalid("one header is either the token's or a reference"));
-                }
-                headers.insert(name.clone(), value.to_owned());
-            }
-        }
-        Some(_) => return Err(invalid("headers is an object of references")),
-    }
-    let tools: Vec<String> = match args.get("tools") {
-        None | Some(Value::Null) => Vec::new(),
-        Some(Value::Array(items)) => items
+    // The parser's words could repeat a token, so they are dropped.
+    let args: Args = serde_json::from_value(args).map_err(|_| invalid("mcp_propose takes id and url, and optionally token_header, headers (an object of {secret:name} references), tools (a list of names), persona and replaces. A token is never an argument: the owner types it in the proposal."))?;
+    let header = |name: &str| reqwest::header::HeaderName::from_bytes(name.as_bytes()).is_ok();
+    let token_header = args.token_header.filter(|name| !name.is_empty());
+    let persona = args.persona.unwrap_or_else(|| "coordinator".to_owned());
+    let words = [&args.id, &persona]
+        .into_iter()
+        .chain(&token_header)
+        .chain(args.headers.keys())
+        .chain(&args.tools);
+    if words.into_iter().any(|word| looks_like_token(word))
+        || token_header.as_deref().is_some_and(|name| !header(name))
+        || args
+            .headers
             .iter()
-            .map(|item| match item.as_str() {
-                Some(name) if !looks_like_token(name) && name.len() <= 128 => Ok(name.to_owned()),
-                _ => Err(token()),
-            })
-            .collect::<Result<_, _>>()?,
-        Some(_) => return Err(invalid("tools is a list of tool names")),
+            .any(|(name, value)| !header(name) || named_secret(value).is_none_or(looks_like_token))
+    {
+        return Err(token());
+    }
+    if !crate::acp_agents::valid_id(&args.id) || args.id.contains("__") {
+        return Err(invalid("id matches [a-z0-9_-]{1,24} and contains no __"));
+    }
+    if args.headers.keys().any(|name| {
+        token_header
+            .as_deref()
+            .is_some_and(|t| t.eq_ignore_ascii_case(name))
+    }) {
+        return Err(invalid("one header is either the token's or a reference"));
+    }
+    let Ok(parsed) = reqwest::Url::parse(&args.url) else {
+        return Err(invalid("url is the server's http(s) address"));
     };
-    let persona = text("persona")?.unwrap_or_else(|| "coordinator".to_owned());
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(local());
+    }
+    if credential_in(&args.url, &parsed) {
+        return Err(token());
+    }
     if host.live.current().persona(&persona).is_none() {
         return Err(invalid("no such persona; personas_list names them"));
     }
+    let summary = format!("Serveur MCP « {} »", args.id);
     let change = Change {
-        id: id.clone(),
-        url: url.clone(),
-        headers,
+        id: args.id,
+        url: args.url,
+        headers: args.headers,
         token_header,
         secret: None,
-        tools,
+        tools: args.tools,
         persona,
     };
     Ok(Prepared {
-        target: Some(id.clone()),
-        summary: format!("Serveur MCP « {id} »"),
-        replaces: None,
+        target: Some(change.id.clone()),
+        summary,
+        replaces: args.replaces,
         content: Content {
             sheet: change.sheet(host),
             change: Accepted::McpServer(change),
@@ -271,7 +247,10 @@ impl Change {
             false => self.tools.join(", "),
         };
         lines.push(Line::new("Outils demandés", tools));
-        lines.push(Line::new("Pour", name_of(host, &self.persona)));
+        lines.push(Line::new(
+            "Pour",
+            host.live.current().shown_name(&self.persona),
+        ));
         Sheet {
             lines,
             link: Some("#administration/mcp".to_owned()),
@@ -322,7 +301,8 @@ impl Change {
         };
         let holders = holders(host, &self.id);
         if !holders.is_empty() {
-            let names: Vec<String> = holders.iter().map(|p| name_of(host, p.id())).collect();
+            let live = host.live.current();
+            let names: Vec<String> = holders.iter().map(|p| live.shown_name(p.id())).collect();
             warnings.push(format!(
                 "Des droits existent déjà sur un serveur de ce nom ({}) : ils sont retirés, sauf les outils cochés.",
                 names.join(", ")
@@ -362,24 +342,17 @@ impl Change {
         Ok(self.sheet(host))
     }
 
-    /// Takes over the token of the waiting proposal this one corrects when it would go to the
-    /// same address in the same header, and erases it otherwise.
-    pub(super) fn succeed(&mut self, host: &HostCore, open: &[ProposalItem]) -> Option<Sheet> {
-        let former = open
-            .iter()
-            .find(|item| item.kind == "mcp_server" && item.target.as_ref() == Some(&self.id))?;
-        let Content {
-            change: Accepted::McpServer(former),
-            ..
-        } = serde_json::from_str(&former.content).ok()?
-        else {
-            return None;
-        };
-        if former.url == self.url && former.token_header == self.token_header {
-            self.secret = former.secret;
-        } else {
+    /// Takes over the token of `former`, which this one corrects, when it would go to the same
+    /// server in the same header, and erases it otherwise.
+    pub(super) fn succeed(&mut self, host: &HostCore, former: Change) -> Option<Sheet> {
+        let kept = self.secret.is_none()
+            && origin(&former.url) == origin(&self.url)
+            && former.token_header == self.token_header;
+        if !kept {
             former.discard(host);
+            return None;
         }
+        self.secret = former.secret;
         self.secret.is_some().then(|| self.sheet(host))
     }
 
@@ -410,23 +383,6 @@ impl Change {
         }
         let dir = &host.dirs.config_dir;
         let headers = self.declared_headers();
-        let offered = connections::connect(dir, &self.url, &headers)
-            .await
-            .map_err(|unreached| match unreached {
-                // The page words the code.
-                Unreached::Server(problem) => problem.to_owned(),
-                Unreached::Missing(secret) => {
-                    format!("Le secret « {secret} » n’est pas enregistré.")
-                }
-                Unreached::VaultLocked => "vault_locked".to_owned(),
-            })?;
-        if let Some(unknown) = self
-            .tools
-            .iter()
-            .find(|tool| !offered.iter().any(|offered| &offered.name == *tool))
-        {
-            return Err(format!("Le serveur ne propose pas l’outil « {unknown} »."));
-        }
         let Some(persona) = host.live.current().persona(&self.persona).cloned() else {
             return Err("Ce persona n’existe pas.".to_owned());
         };

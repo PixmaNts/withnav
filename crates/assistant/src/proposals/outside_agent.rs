@@ -38,13 +38,14 @@ struct Args {
     #[serde(default)]
     env: BTreeMap<String, String>,
     mode: Option<String>,
+    replaces: Option<String>,
 }
 
 pub(crate) fn prepare(config_dir: &Path, args: Value) -> Result<Prepared, Refused> {
     let invalid = |why: &str| ("invalid_arguments", why.to_owned());
     // No refusal repeats what was sent, so the parser's words are dropped.
     let args: Args = serde_json::from_value(args).map_err(|_| {
-        invalid("acp_agent_propose takes id, command (a list of arguments), folder, and optionally name, env and mode")
+        invalid("acp_agent_propose takes id, command (a list of arguments), folder, and optionally name, env, mode and replaces")
     })?;
     let token = || ("token_in_arguments", TYPE_IT.to_owned());
     if !valid_id(&args.id) {
@@ -116,7 +117,7 @@ pub(crate) fn prepare(config_dir: &Path, args: Value) -> Result<Prepared, Refuse
     Ok(Prepared {
         target: Some(args.id.clone()),
         summary: format!("Agent extérieur « {} »", args.id),
-        replaces: None,
+        replaces: args.replaces,
         content: Content {
             sheet,
             change: Accepted::OutsideAgent(Change { agent, former }),

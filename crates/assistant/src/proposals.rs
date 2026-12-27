@@ -81,14 +81,6 @@ impl Sheet {
     }
 }
 
-/// The persona's name as the owner reads it.
-fn name_of(host: &HostCore, persona: &str) -> String {
-    let live = host.live.current();
-    live.persona(persona)
-        .and_then(|persona| live.definition(persona)?.name.clone())
-        .unwrap_or_else(|| persona.to_owned())
-}
-
 /// What accepting a proposal of each kind does; never holds a secret.
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -111,15 +103,42 @@ impl Change {
         }
     }
 
-    /// Why it can no longer be accepted as it is, as things are now.
-    async fn blocked(&self, host: &Arc<HostCore>) -> Option<String> {
+    /// Adds to `sheet` what depends on how things are now, and says why it can no longer be
+    /// accepted as it is.
+    async fn show(&self, host: &Arc<HostCore>, sheet: &mut Sheet) -> Option<String> {
         match self {
             Self::Persona(change) => change.blocked(host).await,
             Self::ScheduledTask(change) => change.blocked(host),
             Self::Setting(change) => change.blocked(host),
             Self::OutsideAgent(change) => change.blocked(&host.dirs.config_dir),
-            // Nothing keeps it from being accepted: what it replaces is told and chosen.
-            Self::McpServer(_) => None,
+            // Nothing blocks it: what it replaces is told, and chosen.
+            Self::McpServer(change) => {
+                change.complete(host, sheet);
+                None
+            }
+        }
+    }
+
+    /// Lets go of what it stored: it will never be accepted.
+    fn discard(&self, host: &HostCore) {
+        match self {
+            Self::McpServer(change) => change.discard(host),
+            Self::Persona(_)
+            | Self::ScheduledTask(_)
+            | Self::Setting(_)
+            | Self::OutsideAgent(_) => {}
+        }
+    }
+
+    /// Takes over what it may keep of `former`, which it replaces, and discards the rest; the
+    /// sheet, when that changes it.
+    fn succeed(&mut self, host: &HostCore, former: Change) -> Option<Sheet> {
+        match (self, former) {
+            (Self::McpServer(change), Self::McpServer(former)) => change.succeed(host, former),
+            (_, former) => {
+                former.discard(host);
+                None
+            }
         }
     }
 
@@ -170,11 +189,6 @@ async fn keep(
     mut prepared: Prepared,
 ) -> Result<String, EngineError> {
     let _one = host.proposals.lock().await;
-    if let Change::McpServer(server) = &mut prepared.content.change
-        && let Some(sheet) = server.succeed(host, &host.engine.open_proposals()?)
-    {
-        prepared.content.sheet = sheet;
-    }
     let proposal = ProposalItem {
         id: String::new(),
         kind: prepared.content.change.kind().to_owned(),
@@ -185,7 +199,16 @@ async fn keep(
         conversation: Some(conversation),
         content: serde_json::to_string(&prepared.content).map_err(unreadable)?,
     };
-    host.engine.propose(proposal, prepared.replaces).await
+    let (id, former) = host.engine.propose(proposal, prepared.replaces).await?;
+    for former in former {
+        let former: Content = serde_json::from_str(&former).map_err(unreadable)?;
+        if let Some(sheet) = prepared.content.change.succeed(host, former.change) {
+            prepared.content.sheet = sheet;
+            let content = serde_json::to_string(&prepared.content).map_err(unreadable)?;
+            host.engine.rewrite_proposal(&id, content).await?;
+        }
+    }
+    Ok(id)
 }
 
 /// Keeps what the Coordinator prepared in `conversation` and tells its model that it waits.
@@ -235,10 +258,7 @@ pub(crate) async fn read(
     };
     let Content { mut sheet, change } = serde_json::from_str(&item.content).map_err(unreadable)?;
     let blocked = if item.state == "open" {
-        if let Change::McpServer(server) = &change {
-            server.complete(host, &mut sheet);
-        }
-        change.blocked(host).await
+        change.show(host, &mut sheet).await
     } else {
         None
     };
@@ -286,9 +306,7 @@ pub(crate) async fn answer(
         return Ok(Answered::Changed);
     }
     let state = if reply.choice == "refuse" {
-        if let Change::McpServer(server) = &change {
-            server.discard(host);
-        }
+        change.discard(host);
         "refused"
     } else {
         if !view.sheet.choices.iter().any(|c| c.id == reply.choice) {

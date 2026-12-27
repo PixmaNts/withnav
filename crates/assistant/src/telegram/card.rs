@@ -304,22 +304,6 @@ fn finish(id: String, card: Written, head: usize, refusal: Option<String>, alway
     }
 }
 
-fn persona_name(host: &PersonaHost, persona: &Persona) -> String {
-    let given = host
-        .roster()
-        .definition(persona)
-        .and_then(|definition| definition.name.clone());
-    given.unwrap_or_else(|| match persona.id() {
-        "coordinator" => "Coordinateur".to_owned(),
-        id => {
-            let mut letters = id.chars();
-            letters.next().map_or_else(String::new, |first| {
-                first.to_uppercase().chain(letters).collect()
-            })
-        }
-    })
-}
-
 /// A tool in words.
 fn tool_words(tool: &str) -> String {
     match tool {
@@ -479,7 +463,7 @@ pub(super) fn permission_card(
         masked.set(masked.get() || shown != text);
         shown
     };
-    let name = persona_name(host, persona);
+    let name = host.roster().shown_name(persona.id());
     let mut card = Written::default();
     card.push(
         &format!("Le persona {name} demande à {}.", tool_words(&ask.tool)),

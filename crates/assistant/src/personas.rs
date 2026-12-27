@@ -701,6 +701,22 @@ impl Roster {
         self.definitions.keys().find(|p| p.id() == id)
     }
 
+    /// The persona's name as the owner reads it.
+    pub(crate) fn shown_name(&self, id: &str) -> String {
+        let given = self
+            .persona(id)
+            .and_then(|persona| self.definition(persona)?.name.clone());
+        given.unwrap_or_else(|| match id {
+            "coordinator" => "Coordinateur".to_owned(),
+            id => {
+                let mut letters = id.chars();
+                letters.next().map_or_else(String::new, |first| {
+                    first.to_uppercase().chain(letters).collect()
+                })
+            }
+        })
+    }
+
     /// This roster with `definition` as `persona`'s.
     pub(crate) fn replace(&mut self, persona: &Persona, definition: Definition) {
         self.definitions.insert(persona.clone(), definition);

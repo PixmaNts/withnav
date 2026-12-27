@@ -126,7 +126,7 @@ async fn a_proposal_shows_the_server_and_writes_nothing() {
     for shown in [
         "https://camofox.example/mcp",
         support::SEARCH,
-        "coordinator",
+        "Coordinateur",
     ] {
         assert!(lines.contains(shown), "{shown}: {lines}");
     }
@@ -178,7 +178,10 @@ async fn a_token_in_the_arguments_is_refused_and_a_program_is_left_to_administra
         with(secret, json!(true)),
     ] {
         let (_, result) = draft(&host, &id, args.clone()).await;
-        assert!(result.contains("dans la proposition"), "{args}: {result}");
+        assert!(
+            result.contains("dans la proposition") || result.contains("in the proposal"),
+            "{args}: {result}"
+        );
         assert!(!result.contains(secret), "{args}: {result}");
     }
     for args in [
@@ -367,8 +370,9 @@ async fn the_token_goes_to_the_vault_and_to_the_server_and_nowhere_else() {
 }
 
 // Given proposals that were given their token
-// When one is corrected for the same address, then for another, and the last is refused
-// Then the correction keeps the token, the other address does not, and no secret stays
+// When one is corrected for the same server, under another id and path, then for another
+//   server, and the last is refused
+// Then the corrections keep the token, the other server does not, and no secret stays
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_refused_or_replaced_proposal_erases_the_token_it_stored() {
     let (host, id) = coordinator().await;
@@ -383,16 +387,27 @@ async fn a_refused_or_replaced_proposal_erases_the_token_it_stored() {
     assert_eq!(held, "Bearer {secret:mcp_camofox}", "{view}");
     assert_eq!(secret_names(&host), ["mcp_camofox"]);
 
+    asked["id"] = json!("navigateur");
+    asked["url"] = json!("https://camofox.example/sse");
+    asked["replaces"] = json!(corrected);
+    let renamed = proposed(&host, &id, &asked).await;
+    assert_eq!(host.proposal(&corrected).await["state"], "replaced");
+    let view = host.proposal(&renamed).await;
+    let held = &view["edit"]["headers"]["Authorization"];
+    assert_eq!(held, "Bearer {secret:mcp_camofox}", "{view}");
+
     asked["url"] = json!("https://other.example/mcp");
+    asked["replaces"] = json!(renamed);
     let moved = proposed(&host, &id, &asked).await;
     assert!(secret_names(&host).is_empty());
     let view = host.proposal(&moved).await;
     assert_eq!(view["edit"]["headers"], json!({}), "{view}");
     assert_eq!(
-        typed(&host, &corrected, "late").await.status(),
+        typed(&host, &renamed, "late").await.status(),
         StatusCode::CONFLICT
     );
 
+    asked.as_object_mut().unwrap().remove("replaces");
     typed(&host, &moved, TOKEN_TYPED).await;
     let view = host.proposal(&moved).await;
     let refused = host.answer(&moved, &view["shown"], "refuse").await;
@@ -403,8 +418,8 @@ async fn a_refused_or_replaced_proposal_erases_the_token_it_stored() {
     // A declaration names it, as after an acceptance cut short: refusing leaves it.
     let declared = proposed(&host, &id, &asked).await;
     typed(&host, &declared, TOKEN_TYPED).await;
-    let entry = json!({"camofox": {"withnav": {"type": "http", "url": "https://other.example/mcp",
-        "headers": {"Authorization": "Bearer {secret:mcp_camofox}"}}}});
+    let entry = json!({"navigateur": {"withnav": {"type": "http", "url": "https://other.example/mcp",
+        "headers": {"Authorization": "Bearer {secret:mcp_navigateur}"}}}});
     std::fs::write(
         host.dirs.config_dir.join("persona-mcp.json"),
         entry.to_string(),
@@ -412,7 +427,7 @@ async fn a_refused_or_replaced_proposal_erases_the_token_it_stored() {
     .unwrap();
     let view = host.proposal(&declared).await;
     host.answer(&declared, &view["shown"], "refuse").await;
-    assert_eq!(secret_names(&host), ["mcp_camofox"]);
+    assert_eq!(secret_names(&host), ["mcp_navigateur"]);
 }
 
 // Given a server and a secret of the proposal's name already there
@@ -446,31 +461,19 @@ async fn an_existing_server_or_secret_is_never_overwritten_in_silence() {
     );
 }
 
-// Given an acceptance that cannot be made: a persona that does not exist, a tool the server does
-//   not offer, a server that refuses the token
-// When the owner accepts
+// Given a proposal
+// When the owner accepts it for a persona that does not exist
 // Then nothing is written and the proposal stays open
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_acceptance_that_cannot_be_made_writes_nothing() {
     let (host, id) = coordinator().await;
-    let mcp = fixture(&[support::SEARCH, support::SIBLING]).await;
-    let refusing = answering(ResponseTemplate::new(401)).await;
     let file = coordinator_file(&host);
-    let proposal = proposed(&host, &id, &args(&format!("{}/mcp", mcp.uri()))).await;
+    let proposal = proposed(&host, &id, &args("http://127.0.0.1:1/mcp")).await;
     typed(&host, &proposal, TOKEN_TYPED).await;
-    for picked in [
-        json!({"persona": "nobody", "tools": [support::SEARCH]}),
-        json!({"persona": "coordinator", "tools": ["not_a_tool_of_it"]}),
-    ] {
-        let (status, body) = accept(&host, &proposal, picked.clone()).await;
-        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{picked}: {body}");
-    }
-    assert_eq!(host.proposal(&proposal).await["state"], "open");
-    let proposal = proposed(&host, &id, &args(&format!("{}/mcp", refusing.uri()))).await;
-    typed(&host, &proposal, TOKEN_TYPED).await;
-    let (status, body) = accept(&host, &proposal, Value::Null).await;
+    let picked = json!({"persona": "nobody", "tools": [support::SEARCH]});
+    let (status, body) = accept(&host, &proposal, picked).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
-    assert_eq!(body["errors"][0]["message"], "token_refused");
+    assert_eq!(host.proposal(&proposal).await["state"], "open");
     assert_eq!(declarations(&host), None);
     assert_eq!(coordinator_file(&host), file);
 }
@@ -614,7 +617,7 @@ async fn replacing_a_server_withdraws_the_former_grants() {
     let proposal = proposed(&host, &id, &args(&format!("{}/mcp", other.uri()))).await;
     typed(&host, &proposal, TOKEN_TYPED).await;
     let view = host.proposal(&proposal).await;
-    assert!(warnings(&view).contains("(budget)"), "{view}");
+    assert!(warnings(&view).contains("(Budget)"), "{view}");
     let (status, body) = accept(&host, &proposal, Value::Null).await;
     assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
     let budget = std::fs::read_to_string(host.dirs.personas_dir.join("budget.md")).unwrap();

@@ -98,10 +98,12 @@ describe("the cookie client's routes", () => {
     expectCookieOnly(last(), true)
   })
 
-  it("answers a question on the message route", async () => {
+  it("answers or ignores a choice on the question route", async () => {
     serve(json({ accepted: true }))
     await client.answerQuestion("c1", { question_call_id: "q1", selected: [0] })
-    expect([last().path, JSON.parse(last().body!)]).toEqual(["/api/v1/personas/coordinator/conversations/c1/messages", { mode: "next-turn", content: [], answer: { question_call_id: "q1", selected: [0] } }])
+    expect([last().path, JSON.parse(last().body!)]).toEqual(["/api/v1/personas/coordinator/conversations/c1/questions/q1", { kind: "choice", selected: [0] }])
+    await client.ignoreQuestion!("c1", "q1")
+    expect([last().path, JSON.parse(last().body!)]).toEqual(["/api/v1/personas/coordinator/conversations/c1/questions/q1", { kind: "ignore" }])
     expectCookieOnly(last(), true)
   })
 
@@ -126,7 +128,7 @@ describe("the cookie client's routes", () => {
   it("answers a permission bound to the call and turn shown", async () => {
     serve(json({ accepted: true, held: true }))
     expect(await client.answerPermission("c1", "r1", "hold", undefined, { callDigest: "d", turnId: "t" })).toEqual({ accepted: true, held: true })
-    expect([last().path, JSON.parse(last().body!)]).toEqual(["/api/v1/personas/coordinator/conversations/c1/permissions/r1", { decision: "hold", call_digest: "d", turn_id: "t" }])
+    expect([last().path, JSON.parse(last().body!)]).toEqual(["/api/v1/personas/coordinator/conversations/c1/questions/r1", { kind: "permission", decision: "hold", call_digest: "d", turn_id: "t" }])
     expectCookieOnly(last(), true)
   })
 

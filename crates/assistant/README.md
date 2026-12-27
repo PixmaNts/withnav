@@ -720,8 +720,9 @@ declare is granted but unavailable. The file is read at startup; remove the entr
 No resource, MCP App or prompt is opened by a connection. The harness still checks ordinary
 call permissions: in a conversation the owner answers a permission card, as in nav. Writing
 something else in the conversation instead ignores the card: the call does not run, and the model
-reads that it got no answer, not a refusal. A card still waits after Bosco restarts: answering it
-on the page resumes the conversation. If the file it would replace was changed in the meantime,
+reads that it got no answer, not a refusal. « Ignorer » on a permission or choice card says the
+same without writing anything, and the turn goes on. A card still waits after Bosco restarts:
+answering it on the page resumes the conversation. If the file it would replace was changed in the meantime,
 allowing the card asks again instead of writing over the change. Search terms are sent to the configured adapter.
 
 ## A daily cap

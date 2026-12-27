@@ -3973,14 +3973,14 @@ async fn foreign_and_child_conversations_do_not_exist_here() {
             host.say(&id, "hello").await,
             host.owner(
                 "POST",
-                &format!("/api/v1/personas/coordinator/conversations/{id}/messages"),
-                json!({"content": [], "answer": {"question_call_id": "q", "selected": [0]}}),
+                &format!("/api/v1/personas/coordinator/conversations/{id}/questions/q"),
+                json!({"kind": "choice", "selected": [0]}),
             )
             .await,
             host.owner(
                 "POST",
-                &format!("/api/v1/personas/coordinator/conversations/{id}/permissions/{request}"),
-                json!({"decision": "allow_once"}),
+                &format!("/api/v1/personas/coordinator/conversations/{id}/questions/{request}"),
+                json!({"kind": "permission", "decision": "allow_once"}),
             )
             .await,
             host.owner(
@@ -5127,8 +5127,8 @@ async fn stored_kinds(host: &Host, id: &str) -> Vec<String> {
 }
 
 // Given a live conversation
-// When a message carries an unknown field inside a content block or an ask answer, and stop or
-//   delete carries a body that is not empty
+// When a message carries an unknown field inside a content block, a question's answer carries
+//   one, and stop or delete carries a body that is not empty
 // Then each is a 400 malformed problem, nothing is sent, and the conversation is neither stopped
 //   nor deleted
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -5140,9 +5140,19 @@ async fn nested_unknown_fields_and_stray_bodies_are_refused_before_acting() {
     for body in [
         json!({"content": [{"type": "text", "text": "hi", "extra": true}]}),
         json!({"content": [{"type": "text", "text": "hi"}, {"type": "skill", "name": "workflow-authoring", "origin": "model"}]}),
-        json!({"content": [{"type": "text", "text": "hi"}], "answer": {"question_call_id": "q", "selected": [0], "extra": 1}}),
     ] {
         let response = host.owner("POST", &messages, body.clone()).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{body}");
+        assert_problem(response, StatusCode::BAD_REQUEST, "malformed").await;
+    }
+    let question = format!("/api/v1/personas/coordinator/conversations/{id}/questions/q");
+    for body in [
+        json!({"kind": "choice", "selected": [0], "extra": 1}),
+        json!({"kind": "ignore", "extra": 1}),
+        json!({"kind": "permission", "decision": "allow_once", "extra": 1}),
+        json!({"decision": "allow_once"}),
+    ] {
+        let response = host.owner("POST", &question, body.clone()).await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{body}");
         assert_problem(response, StatusCode::BAD_REQUEST, "malformed").await;
     }
@@ -5432,9 +5442,9 @@ async fn a_permission_answer_is_bound_to_the_call_shown() {
     let request = payload["request_id"].as_str().unwrap().to_owned();
     let digest = payload["call_digest"].as_str().unwrap().to_owned();
     let turn = payload["turn_id"].as_str().unwrap().to_owned();
-    let path = format!("/api/v1/personas/coordinator/conversations/{id}/permissions/{request}");
+    let path = format!("/api/v1/personas/coordinator/conversations/{id}/questions/{request}");
 
-    let foreign = json!({"decision": "allow_once", "call_digest": "0".repeat(64), "turn_id": turn});
+    let foreign = json!({"kind": "permission", "decision": "allow_once", "call_digest": "0".repeat(64), "turn_id": turn});
     assert_problem(
         host.owner("POST", &path, foreign).await,
         StatusCode::CONFLICT,
@@ -5446,7 +5456,7 @@ async fn a_permission_answer_is_bound_to_the_call_shown() {
         .owner(
             "POST",
             &path,
-            json!({"decision": "hold", "call_digest": digest, "turn_id": turn}),
+            json!({"kind": "permission", "decision": "hold", "call_digest": digest, "turn_id": turn}),
         )
         .await;
     assert_eq!(held.status(), StatusCode::OK);
@@ -5455,7 +5465,7 @@ async fn a_permission_answer_is_bound_to_the_call_shown() {
         json!({"accepted": true, "held": true})
     );
 
-    let bound = json!({"decision": "allow_once", "call_digest": digest, "turn_id": turn});
+    let bound = json!({"kind": "permission", "decision": "allow_once", "call_digest": digest, "turn_id": turn});
     let accepted = host.owner("POST", &path, bound.clone()).await;
     assert_eq!(accepted.status(), StatusCode::OK);
     assert_eq!(json_body(accepted).await, json!({"accepted": true}));
@@ -5762,8 +5772,8 @@ async fn a_conversation_exists_under_its_own_persona_only() {
                 .await,
                 host.owner(
                     "POST",
-                    &format!("{one}/permissions/{request}"),
-                    json!({"decision": "allow_once"}),
+                    &format!("{one}/questions/{request}"),
+                    json!({"kind": "permission", "decision": "allow_once"}),
                 )
                 .await,
                 host.owner(
@@ -5868,8 +5878,8 @@ async fn only_the_shopper_runs_its_granted_search() {
     let answered = host
         .owner(
             "POST",
-            &format!("/api/v1/personas/shopper/conversations/{shopper}/permissions/{request}"),
-            json!({"decision": "allow_once", "call_digest": asked[0]["call_digest"], "turn_id": asked[0]["turn_id"]}),
+            &format!("/api/v1/personas/shopper/conversations/{shopper}/questions/{request}"),
+            json!({"kind": "permission", "decision": "allow_once", "call_digest": asked[0]["call_digest"], "turn_id": asked[0]["turn_id"]}),
         )
         .await;
     assert_eq!(answered.status(), StatusCode::OK);
@@ -6070,8 +6080,8 @@ async fn exact_name_admission_holds_after_the_tool_list_changes() {
     let answered = host
         .owner(
             "POST",
-            &format!("/api/v1/personas/shopper/conversations/{shopper}/permissions/{request}"),
-            json!({"decision": "allow_once", "call_digest": asked[0]["call_digest"], "turn_id": asked[0]["turn_id"]}),
+            &format!("/api/v1/personas/shopper/conversations/{shopper}/questions/{request}"),
+            json!({"kind": "permission", "decision": "allow_once", "call_digest": asked[0]["call_digest"], "turn_id": asked[0]["turn_id"]}),
         )
         .await;
     assert_eq!(answered.status(), StatusCode::OK);
@@ -6531,6 +6541,51 @@ async fn a_message_written_past_a_permission_card_ignores_it() {
 }
 
 // Given a permission card waiting in a conversation
+// When the owner ignores it, then ignores it again
+// Then the card ends as ignored, nothing was created, the turn goes on with the model reading that
+//   it got no answer, and the second time is stale
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_ignored_permission_card_lets_the_turn_go_on() {
+    let host = engine_host(support::Judge {
+        requested: 0.0,
+        read_only: 0.0,
+    })
+    .await;
+    let id = host.create_for("coordinator").await;
+    let frames = host.turn("coordinator", &id, &create_edf()).await;
+    let request = payloads(&frames, "permission.requested")[0]["request_id"]
+        .as_str()
+        .unwrap();
+    let path = format!("/api/v1/personas/coordinator/conversations/{id}/questions/{request}");
+    let ignored = host.owner("POST", &path, json!({"kind": "ignore"})).await;
+    assert_eq!(ignored.status(), StatusCode::OK);
+    let after = host
+        .frames(&id, frames.last().unwrap().id, |f| {
+            f.kind() == Some("turn.end")
+                && f.data.as_ref().unwrap()["payload"]["outcome"] != "yielded"
+        })
+        .await;
+    let resolved = payloads(&after, "permission.resolved");
+    assert_eq!(resolved[0]["resolution"], "ignored", "{after:?}");
+    assert!(payloads(&after, "tool.post_call").is_empty(), "{after:?}");
+    assert_eq!(task_rows(&host).len(), 3);
+    let requests = host.provider.received_requests().await.unwrap();
+    let chat = requests
+        .iter()
+        .rev()
+        .find(|request| request.url.path().ends_with("/chat/completions"))
+        .unwrap();
+    assert!(String::from_utf8_lossy(&chat.body).contains("no answer"));
+    assert_problem(
+        host.owner("POST", &path, json!({"kind": "ignore"})).await,
+        StatusCode::CONFLICT,
+        "permission_stale",
+    )
+    .await;
+    host.personas.close().await;
+}
+
+// Given a permission card waiting in a conversation
 // When Bosco restarts, then the owner allows the call on the card shown before
 // Then the card still waits, the answer resumes the conversation and the call runs once
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -6551,8 +6606,8 @@ async fn a_permission_card_survives_a_restart() {
     let answered = host
         .owner(
             "POST",
-            &format!("/api/v1/personas/coordinator/conversations/{id}/permissions/{request}"),
-            json!({"decision": "allow_once", "call_digest": asked["call_digest"], "turn_id": asked["turn_id"]}),
+            &format!("/api/v1/personas/coordinator/conversations/{id}/questions/{request}"),
+            json!({"kind": "permission", "decision": "allow_once", "call_digest": asked["call_digest"], "turn_id": asked["turn_id"]}),
         )
         .await;
     assert_eq!(answered.status(), StatusCode::OK);
@@ -6598,8 +6653,8 @@ async fn a_task_creation_the_flow_does_not_allow_waits_for_the_owner() {
         let answered = host
             .owner(
                 "POST",
-                &format!("/api/v1/personas/coordinator/conversations/{id}/permissions/{request}"),
-                json!({"decision": decision, "call_digest": asked[0]["call_digest"], "turn_id": asked[0]["turn_id"]}),
+                &format!("/api/v1/personas/coordinator/conversations/{id}/questions/{request}"),
+                json!({"kind": "permission", "decision": decision, "call_digest": asked[0]["call_digest"], "turn_id": asked[0]["turn_id"]}),
             )
             .await;
         assert_eq!(answered.status(), StatusCode::OK);
@@ -6666,8 +6721,8 @@ impl Host {
         let request = asked["request_id"].as_str().unwrap();
         self.owner(
             "POST",
-            &format!("/api/v1/personas/coordinator/conversations/{id}/permissions/{request}"),
-            json!({"decision": decision, "call_digest": asked["call_digest"], "turn_id": asked["turn_id"]}),
+            &format!("/api/v1/personas/coordinator/conversations/{id}/questions/{request}"),
+            json!({"kind": "permission", "decision": decision, "call_digest": asked["call_digest"], "turn_id": asked["turn_id"]}),
         )
         .await
     }
@@ -7486,8 +7541,8 @@ async fn a_lasting_answer_to_an_unknown_request_is_once_only() {
     let unknown = ulid::Ulid::generate().to_string();
     for persona in ["coordinator", "shopper"] {
         let id = host.create_for(persona).await;
-        let path = format!("/api/v1/personas/{persona}/conversations/{id}/permissions/{unknown}");
-        let answer = json!({"decision": "allow_always", "call_digest": "0".repeat(64), "turn_id": ulid::Ulid::generate().to_string()});
+        let path = format!("/api/v1/personas/{persona}/conversations/{id}/questions/{unknown}");
+        let answer = json!({"kind": "permission", "decision": "allow_always", "call_digest": "0".repeat(64), "turn_id": ulid::Ulid::generate().to_string()});
         assert_problem(
             host.owner("POST", &path, answer).await,
             StatusCode::CONFLICT,
@@ -7789,8 +7844,8 @@ async fn the_tools_show_what_a_live_conversation_offers() {
     let answered = host
         .owner(
             "POST",
-            &format!("/api/v1/personas/shopper/conversations/{shopper}/permissions/{request}"),
-            json!({"decision": "allow_once", "call_digest": asked[0]["call_digest"], "turn_id": asked[0]["turn_id"]}),
+            &format!("/api/v1/personas/shopper/conversations/{shopper}/questions/{request}"),
+            json!({"kind": "permission", "decision": "allow_once", "call_digest": asked[0]["call_digest"], "turn_id": asked[0]["turn_id"]}),
         )
         .await;
     assert_eq!(answered.status(), StatusCode::OK);

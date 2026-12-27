@@ -330,6 +330,7 @@ const INTERRUPTED_RUNNING: &str = "interrupted while running; partial output:";
 fn is_interruption(content: &str) -> bool {
     content == crate::agent::run_loop::NOT_RUN
         || content == crate::agent::question::UNFINISHED
+        || content == crate::agent::question::NO_ANSWER
         || content.starts_with(INTERRUPTED_RUNNING)
 }
 

@@ -19,7 +19,7 @@ import { DeleteSessionDialog, type DeleteSessionRequest } from "./components/Ses
 import { SubagentView } from "./components/SubagentView";
 import { EmptySession, Transcript } from "./components/Transcript";
 import { SecretsMenu } from "./components/SecretCard";
-import { PermissionHoldContext } from "./components/PermissionCard";
+import { CardActionsContext } from "./components/PermissionCard";
 import { WaitingBadge, WaitingContext, useWaitingNotifications } from "./components/WaitingBadge";
 import { waitingSecret } from "./session/reducer";
 import { sessionTitle, type ClientCommand } from "./lib/compose";
@@ -135,7 +135,7 @@ function ChatPage({ route, navigate, theme, setTheme }: PageProps) {
   const sessions = useSessions(workspace);
   const commands = useCommands();
   // An answer is bound to the call and turn the card shows; "hold" stops the parallel review.
-  const { answerCard, holdCard } = chat;
+  const { answerCard, cardActions } = chat;
   const sessionRow = sessions.data?.find((s) => s.id === route.session);
   const sidebarList = useMemo(() => sidebarWorkspaces(workspaces.data ?? [], workspace), [workspaces.data, workspace]);
   // The open workspace as the server lists it; one opened by path but not listed yet has nothing to remove.
@@ -464,7 +464,7 @@ function ChatPage({ route, navigate, theme, setTheme }: PageProps) {
         </main>
       ) : (
         <main className="main">
-          <PermissionHoldContext.Provider value={holdCard}>
+          <CardActionsContext.Provider value={cardActions}>
           <Transcript
             view={chat.view}
             agent={chat.summary?.agent}
@@ -476,7 +476,7 @@ function ChatPage({ route, navigate, theme, setTheme }: PageProps) {
             secrets={chat.secrets}
             empty={<EmptyState workspace={workspace} sessionId={route.session} loading={chat.stream.status === "connecting"} agent={chat.agentId} />}
           />
-          </PermissionHoldContext.Provider>
+          </CardActionsContext.Provider>
           <Composer
             ref={composer}
             agent={chat.agentId}

@@ -711,7 +711,7 @@ async fn a_stop_cancels_the_pending_decision() {
         run(&mut actor).await,
         RunOutcome::PermissionRequired(_)
     ));
-    actor.interrupt_pending_permission();
+    actor.end_question(crate::agent::run_loop::NOT_RUN);
     // The cancel is written off the runtime thread.
     for _ in 0..200 {
         if decisions(&actor)[0].outcome == Outcome::Cancelled {
@@ -740,7 +740,7 @@ async fn the_same_call_three_times_in_a_turn_asks_and_a_new_turn_resets() {
         request.requires_captain,
         "bypass skips the loop check itself"
     );
-    actor.interrupt_pending_permission();
+    actor.end_question(crate::agent::run_loop::NOT_RUN);
     let RunOutcome::PermissionRequired(request) = run(&mut actor).await else {
         panic!("again only at the third call of the new turn");
     };

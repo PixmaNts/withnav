@@ -154,11 +154,15 @@ async fn answered_on_the_page(host: &Host, persona: &str) {
         .waiting_request()
         .expect("a waiting request");
     let path = format!(
-        "/api/v1/personas/{persona}/conversations/{thread}/permissions/{}",
+        "/api/v1/personas/{persona}/conversations/{thread}/questions/{}",
         waiting.request_id
     );
     let response = host
-        .owner("POST", &path, &json!({"decision": "reject"}))
+        .owner(
+            "POST",
+            &path,
+            &json!({"kind": "permission", "decision": "reject"}),
+        )
         .await;
     assert_eq!(response.status(), StatusCode::OK);
     // The refused turn ends by itself.

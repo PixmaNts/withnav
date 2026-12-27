@@ -171,7 +171,7 @@ impl Service {
             .iter()
             .any(|view| view.name == name);
         let view = self.store(owner, handle, &name, &submission)?;
-        if !replaced && !handle.status.pending_ask() && handle.permissions_waiting().is_none() {
+        if !replaced && !handle.status.pending_ask() {
             let text = format!("The Captain provided a secret: {}", stored_text(&view));
             let note = note(
                 (!request_id.is_empty()).then_some(request_id),
@@ -217,13 +217,6 @@ impl Service {
                 }
                 e => ServerError::MalformedBody(e.to_string()),
             })
-    }
-}
-
-impl SessionHandle {
-    /// The permission request this session waits on, if any.
-    fn permissions_waiting(&self) -> Option<Ulid> {
-        self.status.pending_permission()
     }
 }
 

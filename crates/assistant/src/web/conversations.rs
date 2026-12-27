@@ -23,11 +23,12 @@ use serde::{Deserialize, Serialize};
 use ulid::Ulid;
 use withnav_client_api::attachment::ImageRef;
 use withnav_harness::bus::ResumeOutcome;
-use withnav_harness::bus::command::ContentBlock;
+use withnav_harness::bus::command::{ContentBlock, DeliveryMode};
 use withnav_harness::bus::event::{EventEnvelope, ROOT_ACTOR_ID};
 use withnav_harness::error::ServerError;
 use withnav_harness::session::attachments::AttachmentError;
 use withnav_harness::session::{AnswerOutcome, Service, Subscription};
+use withnav_harness::tools::control::AskAnswer;
 use withnav_session_http::create::{SessionStart, create_session};
 use withnav_session_http::permission::{AnswerPermissionRequest, DecisionKind, captain_answer};
 use withnav_session_http::request::{
@@ -662,8 +663,6 @@ pub(super) async fn delete(
 #[serde(deny_unknown_fields)]
 struct OwnerMessage {
     #[serde(default)]
-    answer: Option<withnav_harness::tools::control::AskAnswer>,
-    #[serde(default)]
     mode: Option<String>,
     content: Vec<OwnerBlock>,
 }
@@ -716,12 +715,9 @@ pub(super) async fn send(
     let request: OwnerMessage = object(raw, NO_OWN_LIMIT)?;
     let id = chat.reachable(raw_id).await?;
     chat.service.routable_handle(id).await?;
-    // The answer to a question a running turn asked lets that turn go on: a pause cuts none.
-    if request.answer.is_none() {
-        not_paused(&state, &chat.persona).await?;
-    }
+    not_paused(&state, &chat.persona).await?;
     let mode = parse_mode(request.mode.as_deref())?;
-    let content = owner_content(request.content, request.answer.is_some())?;
+    let content = owner_content(request.content)?;
     known_images(&chat, id, &content).await?;
     let names_a_file = content.iter().any(|block| {
         matches!(block, ContentBlock::Text { text } if text.contains(crate::persona_files::FOLDER))
@@ -733,7 +729,7 @@ pub(super) async fn send(
     let command = build_command(
         id,
         PostMessageRequest {
-            answer: request.answer,
+            answer: None,
             target_actor_id: ROOT_ACTOR_ID.into(),
             mode: None,
             content,
@@ -769,7 +765,7 @@ async fn known_images(chat: &Chat, id: Ulid, content: &[ContentBlock]) -> Result
 /// The owner's blocks: each text passes through [`OwnerText`], the only form the owner's words
 /// take in this crate, and at most one skill is named. Anything else (tool blocks) is refused
 /// before the conversation sees it.
-fn owner_content(blocks: Vec<OwnerBlock>, answers: bool) -> Result<Vec<ContentBlock>, ServerError> {
+fn owner_content(blocks: Vec<OwnerBlock>) -> Result<Vec<ContentBlock>, ServerError> {
     let mut content = Vec::with_capacity(blocks.len());
     let mut skills = 0;
     for block in blocks {
@@ -801,10 +797,9 @@ fn owner_content(blocks: Vec<OwnerBlock>, answers: bool) -> Result<Vec<ContentBl
             }
         }
     }
-    if !answers
-        && !content
-            .iter()
-            .any(|b| matches!(b, ContentBlock::Text { .. } | ContentBlock::Image(_)))
+    if !content
+        .iter()
+        .any(|b| matches!(b, ContentBlock::Text { .. } | ContentBlock::Image(_)))
     {
         return Err(ServerError::MalformedBody(
             "a message needs text or an image".into(),
@@ -946,30 +941,82 @@ pub(super) async fn select_model(
     })
 }
 
-/// `POST /api/v1/personas/{persona}/conversations/{id}/permissions/{request_id}`: the owner's
-/// answer to a `permission.requested`, as `nav`'s, except that a write of the engine
-/// ([`WRITES`]) is allowed once only, and a native file write (`write`, `edit`) too unless its
-/// card offers Always (a file in the persona's root), which Always alone may then answer. Always would store an allow rule, and an allow rule skips
-/// the permission flow for every later call, so one card would become standing consent. For the
-/// folder and for the session's configuration are applied by the harness as one approval
-/// (`PermissionDecision::current`), but they name a wider scope than the one call the card
-/// allows, so they are refused too. Each is `409 permission_once_only`, and the card still
-/// waits.
-pub(super) async fn answer_permission(
+/// What the owner answers to the question a conversation waits on.
+#[derive(Debug, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum Reply {
+    Permission(AnswerPermissionRequest),
+    Choice(ChoiceReply),
+    Ignore(NoFields),
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChoiceReply {
+    selected: Vec<usize>,
+    #[serde(default)]
+    custom: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NoFields {}
+
+/// `POST /api/v1/personas/{persona}/conversations/{id}/questions/{question_id}`: the owner's
+/// answer to a question, named by a `permission.requested`'s `request_id` or an `agent.yield`'s
+/// `question_call_id`. It is taken from a paused persona too: a pause cuts no turn.
+pub(super) async fn answer_question(
     State(state): State<HostState>,
     Extension(caller): Extension<Caller>,
     raw_ids: Params<(String, String, String)>,
     raw: Result<Bytes, BytesRejection>,
 ) -> Result<Response, Refusal> {
     owner(caller)?;
-    let (persona, raw_id, request_id) = params(raw_ids)?;
+    let (persona, raw_id, question) = params(raw_ids)?;
     let chat = chat(&state, &persona)?;
     let id = chat.reachable(raw_id).await?;
+    Ok(match object(raw, NO_OWN_LIMIT)? {
+        Reply::Permission(answer) => decide(&chat, id, &question, answer).await?,
+        Reply::Choice(ChoiceReply { selected, custom }) => {
+            chat.service.answering_handle(id).await?;
+            let answer = PostMessageRequest {
+                answer: Some(AskAnswer {
+                    question_call_id: question,
+                    selected,
+                    custom,
+                }),
+                target_actor_id: ROOT_ACTOR_ID.into(),
+                mode: None,
+                content: Vec::new(),
+            };
+            let command = build_command(id, answer, DeliveryMode::NextTurn);
+            json(chat.service.send(command).await)
+        }
+        Reply::Ignore(NoFields {}) => match chat.service.ignore_question(id, &question).await {
+            Ok(()) => Json(serde_json::json!({ "accepted": true })).into_response(),
+            Err(error) => session_problem(error),
+        },
+    })
+}
+
+/// The owner's decision on a permission request, as `nav`'s, except that a write of the engine
+/// ([`WRITES`]) is allowed once only, and a native file write (`write`, `edit`) too unless its
+/// card offers Always (a file in the persona's root), which Always alone may then answer. Always
+/// would store an allow rule, and an allow rule skips the permission flow for every later call,
+/// so one card would become standing consent. For the folder and for the session's configuration
+/// are applied by the harness as one approval (`PermissionDecision::current`), but they name a
+/// wider scope than the one call the card allows, so they are refused too. Each is
+/// `409 permission_once_only`, and the card still waits.
+async fn decide(
+    chat: &Chat,
+    id: Ulid,
+    question: &str,
+    request: AnswerPermissionRequest,
+) -> Result<Response, Refusal> {
     let handle = chat.service.answering_handle(id).await?;
-    let Ok(request_id) = request_id.parse::<Ulid>() else {
+    let Ok(request_id) = question.parse::<Ulid>() else {
         return Err(ServerError::PermissionStale.into());
     };
-    let request: AnswerPermissionRequest = object(raw, NO_OWN_LIMIT)?;
     if lasting(request.decision) {
         let waiting = handle
             .status

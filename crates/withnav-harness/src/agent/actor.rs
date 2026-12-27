@@ -675,7 +675,7 @@ impl AgentActor {
             secrets.redact_in_place(&mut text);
         }
         if matches!(self.pending, Some(Question::Permission { .. })) {
-            self.close_unrun(crate::agent::run_loop::NOT_RUN);
+            self.end_question(crate::agent::run_loop::NOT_RUN);
         }
         match self.pending.take() {
             Some(Question::Ask { tool_call_id } | Question::Secret { tool_call_id }) => {

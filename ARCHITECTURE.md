@@ -441,6 +441,13 @@ written `deny` rules and the bound file again: a new rule or a moved file sends 
 through the decision, and a `write` whose file was changed since is asked again. A child
 session's request is never kept.
 
+Bosco's page answers every question of a conversation on
+`POST /api/v1/personas/{persona}/conversations/{id}/questions/{question_id}` (a permission, a
+choice, or `ignore`). `Service::ignore_question` ends one as ignored and the turn goes on. Every
+end without the call running (ignored, a stop, a replacement, a message past a card) goes through
+`AgentActor::end_question`. The service reads the waiting question from one copy the runtime
+publishes, `RuntimeStatus::show_question`: the actor itself is lent to the running turn.
+
 **Parallel review of a question** (`session/permission_review.rs`, ADR 0015 amendment 2026-11-25).
 `authorize` prepares a `ReviewTicket` (the reviewer's 16 KiB input from the consequence projection,
 secrets redacted, and the matching rule id) only for an ordinary question of the built-in

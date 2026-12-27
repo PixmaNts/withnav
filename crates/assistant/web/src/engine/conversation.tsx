@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider, useQueryClient } from "@tanstack/reac
 import { ArrowRightIcon, FlowArrowIcon, ListIcon, PlusIcon, PuzzlePieceIcon, ShieldWarningIcon, SidebarSimpleIcon, SparkleIcon, TrashIcon, XIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
 import {
-  ChatLabelsContext, CommandPalette, Composer, ConfirmDialog, EmptySession, HttpError, ImageProvider, keys, ModelPicker, PermissionFocusContext, PermissionHoldContext, SessionClientContext,
+  CardActionsContext, ChatLabelsContext, CommandPalette, Composer, ConfirmDialog, EmptySession, HttpError, ImageProvider, keys, ModelPicker, PermissionFocusContext, SessionClientContext,
   sessionTitle, Transcript, useSessionChat, useSessionsQuery,
   type ChatLabels, type ClientCommand, type ComposerHandle, type Envelope, type PalettePage, type SessionClient, type SessionListEntry, type SessionView, type ShownImage,
 } from "@withnav/chat"
@@ -411,7 +411,7 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
             {/* The page's own <main> holds this tab: one main landmark. */}
             <div className="main">
               <PermissionFocusContext.Provider value={focused}>
-              <PermissionHoldContext.Provider value={chat.holdCard}>
+              <CardActionsContext.Provider value={chat.cardActions}>
                 <ImageProvider sessionId={id} open={setImage}>
                 <Transcript
                   view={thread}
@@ -423,7 +423,7 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
                   empty={<Empty id={id} persona={persona} loading={chat.stream.status === "connecting"} />}
                 />
                 </ImageProvider>
-              </PermissionHoldContext.Provider>
+              </CardActionsContext.Provider>
               </PermissionFocusContext.Provider>
               <Composer
                 ref={composer}

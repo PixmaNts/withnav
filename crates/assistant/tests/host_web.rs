@@ -1384,7 +1384,7 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         ),
         (
             "POST",
-            "/api/v1/personas/{persona}/conversations/{id}/permissions/{request_id}",
+            "/api/v1/personas/{persona}/conversations/{id}/questions/{question_id}",
             Class::Owner,
         ),
         (

@@ -714,8 +714,8 @@ impl Host {
             let answered = self
                 .owner(
                     "POST",
-                    &format!("/api/v1/personas/{persona}/conversations/{id}/permissions/{request}"),
-                    &json!({"decision": decision, "call_digest": asked["call_digest"],
+                    &format!("/api/v1/personas/{persona}/conversations/{id}/questions/{request}"),
+                    &json!({"kind": "permission", "decision": decision, "call_digest": asked["call_digest"],
                             "turn_id": asked["turn_id"]}),
                 )
                 .await;
@@ -2688,11 +2688,11 @@ async fn a_granted_shell_runs_python_and_fetch_reads_a_page() {
         .map(|e| e["payload"].clone())
         .expect("without an Instinct layer the flow asks the owner");
     let path = format!(
-        "/api/v1/personas/budget/conversations/{id}/permissions/{}",
+        "/api/v1/personas/budget/conversations/{id}/questions/{}",
         asked["request_id"].as_str().unwrap()
     );
     let always = host
-        .owner("POST", &path, &json!({"decision": "allow_always", "call_digest": asked["call_digest"], "turn_id": asked["turn_id"]}))
+        .owner("POST", &path, &json!({"kind": "permission", "decision": "allow_always", "call_digest": asked["call_digest"], "turn_id": asked["turn_id"]}))
         .await;
     assert_eq!(always.status(), StatusCode::CONFLICT);
     assert_eq!(json_body(always).await["code"], "permission_once_only");
@@ -6960,4 +6960,79 @@ async fn withdrawing_an_mcp_server_says_when_the_personas_cannot_be_checked() {
         .await;
     assert_eq!(status, StatusCode::OK, "{answer}");
     host.personas.close().await;
+}
+
+// Given the Budget persona, granted `ask`, waiting on a choice its model asked for
+// When the owner ignores it, then, on a second one, Bosco restarts and the owner picks an option
+// Then the first card is closed as ignored and the model reads that it got no answer; the second
+//   resumes the conversation and the model reads the option picked
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_choice_is_ignored_or_answered_on_its_own_route_after_a_restart_too() {
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    let mut edit = edit_of(&host.definition().await);
+    set_group(&mut edit, "agentic", false, &["ask"]);
+    host.save("budget", &edit).await;
+    let id = host.create("budget").await;
+    let ask = format!(
+        "call ask {}",
+        json!({"question": "Quelle couleur ?", "options": [{"label": "Bleu"}, {"label": "Rouge"}]})
+    );
+    let asked = |events: &[Value]| {
+        events
+            .iter()
+            .find(|event| event["kind"] == "agent.yield")
+            .map(|event| {
+                event["payload"]["question_call_id"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            })
+            .unwrap_or_else(|| panic!("no question: {events:?}"))
+    };
+    let seq = async |host: &Host| {
+        let found = host.personas.roster().persona("budget").cloned().unwrap();
+        let service = host.personas.service(&found).unwrap();
+        let id = id.parse().unwrap();
+        service.session_summary(id).await.map(|s| s.current_seq)
+    };
+    let say = async |host: &Host| {
+        let cursor = seq(host).await.unwrap();
+        let path = format!("/api/v1/personas/budget/conversations/{id}/messages");
+        let body = json!({"content": [{"type": "text", "text": ask}]});
+        let sent = host.owner("POST", &path, &body).await;
+        assert_eq!(sent.status(), StatusCode::OK);
+        host.until_turn_end("budget", &id, cursor).await
+    };
+    let reply = async |host: &Host, question: &str, reply: Value| {
+        let path = format!("/api/v1/personas/budget/conversations/{id}/questions/{question}");
+        host.owner("POST", &path, &reply).await.status()
+    };
+    let last_request = async |host: &Host| {
+        let requests = host.provider.received_requests().await.unwrap();
+        String::from_utf8_lossy(&requests.last().unwrap().body).into_owned()
+    };
+
+    let question = asked(&say(&host).await);
+    let cursor = seq(&host).await.unwrap();
+    assert_eq!(
+        reply(&host, &question, json!({"kind": "ignore"})).await,
+        StatusCode::OK
+    );
+    let after = host.until_turn_end("budget", &id, cursor).await;
+    assert!(
+        after
+            .iter()
+            .any(|e| e["payload"]["data"]["ignored"] == question.as_str()),
+        "{after:?}"
+    );
+    assert!(last_request(&host).await.contains("no answer"));
+
+    let question = asked(&say(&host).await);
+    let cursor = seq(&host).await.unwrap();
+    let host = host.restart().await;
+    let choice = json!({"kind": "choice", "selected": [1]});
+    assert_eq!(reply(&host, &question, choice).await, StatusCode::OK);
+    host.until_turn_end("budget", &id, cursor).await;
+    let read = last_request(&host).await;
+    assert!(read.contains("Rouge"), "{read}");
 }

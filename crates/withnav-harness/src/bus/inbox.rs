@@ -286,7 +286,7 @@ impl ActorInbox {
             });
             // Where questions are kept, a written message approves nothing and is no secret.
             if actor.host.keeps_questions && !secret_answer {
-                actor.ignore_question();
+                actor.ignore_unless_ask();
             }
             if outcome.first_applied.is_none() {
                 actor.begin_skill_turn();

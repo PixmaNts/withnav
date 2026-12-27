@@ -231,7 +231,7 @@ pub struct AsideItem {
 pub struct Shown {
     pub label: String,
     pub view: String,
-    /// `real` (his real sources and the trial's data), `blank` (the real sources, nothing of his),
+    /// `real` (his real sources and the trial's data),
     /// `test` or `empty`.
     pub from: String,
     pub display: Display,
@@ -283,8 +283,8 @@ pub struct Evidence {
     /// Some of that data was typed by the model for a trial: it is not the owner's.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub made_up: bool,
-    /// The sites and tools that were not joined with his data, because he has not approved them
-    /// yet: his page was drawn without them, and a `blank` one with them.
+    /// The sites and tools the trials did not reach because he has not accepted them: his page was
+    /// drawn without them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub withheld: Vec<String>,
     /// The secrets it names that Bosco does not hold yet.

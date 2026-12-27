@@ -299,7 +299,7 @@ const DETAIL = {
 
 describe("the card of an extension", () => {
   it("says what came of running its rendez-vous once", async () => {
-    answers["/api/v1/cards/card-1/extension"] = () => ({ body: { ...DETAIL, evidence: { ...DETAIL.evidence, rehearsals: ["« Veille du matin » : 1 essai, 1 appel au modèle. Dernier essai, sans vos données : le modèle a répondu et le résultat a été publié dans les données d’essai."] } } })
+    answers["/api/v1/cards/card-1/extension"] = () => ({ body: { ...DETAIL, evidence: { ...DETAIL.evidence, rehearsals: ["« Veille du matin » : 1 essai, 1 appel au modèle. Dernier essai : le modèle a répondu et le résultat a été publié dans les données d’essai."] } } })
     render(<CardView card={card()} onAnswer={async () => {}} />)
     expect((await screen.findByRole("heading", { name: "L’essai des rendez-vous" })).parentElement!.textContent).toContain("1 essai, 1 appel au modèle")
   })
@@ -337,10 +337,10 @@ describe("the card of an extension", () => {
 
   it("says first that his data could leave, and what was not joined with it", async () => {
     const list = (image: string) => ({ title: "Cuisine", summary: "s", blocks: [{ type: "list", items: [{ title: "Four", image }] }] })
-    const evidence = { ...DETAIL.evidence, withheld: ["neuf.example"], shows: [{ label: "Vrai", view: "page", from: "real", display: list("media:withheld") }, { label: "Vrai", view: "page", from: "blank", display: list("media:withheld") }] }
+    const evidence = { ...DETAIL.evidence, withheld: ["neuf.example"], shows: [{ label: "Vrai", view: "page", from: "real", display: list("media:withheld") }] }
     answers["/api/v1/cards/card-1/extension"] = () => ({ body: { ...DETAIL, evidence } })
     render(<CardView card={card()} onAnswer={async () => {}} />)
-    const choice = await screen.findByRole<HTMLSelectElement>("combobox", { name: "Exemples" })
+    await screen.findByRole("heading", { name: "Cuisine" })
     const read = document.body.textContent!
     expect(read.indexOf("Elle reçoit vos fichiers")).toBeLessThan(read.indexOf("Ce que vous verrez"))
     expect(read.indexOf("Elle reçoit vos fichiers")).toBe(read.lastIndexOf("Elle reçoit vos fichiers"))
@@ -348,8 +348,6 @@ describe("the card of an extension", () => {
     // A word, and no request, where the site of a picture is not approved.
     expect(read).toContain("Image non chargée")
     expect(document.querySelector("img")).toBeNull()
-    fireEvent.change(choice, { target: { value: "1" } })
-    expect(document.body.textContent).toContain("sans aucune de vos données")
   })
 
   it("says what a new version does to his data before what he will see, with the rows that go", async () => {

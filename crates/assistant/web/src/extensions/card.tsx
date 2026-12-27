@@ -32,7 +32,7 @@ export function choiceFr(option: string, card: EngineCard) {
   return card.options.length > 1 ? "Approuver, sans les données déjà lues" : "Approuver"
 }
 
-const FROM_FR: Record<string, string> = { real: "Calculé à l’instant avec vos vraies sources", blank: "Calculé à l’instant avec les vraies sources, sans aucune de vos données", test: "Exemple sur des données inventées pour l’essai", empty: "Au premier jour, avant d’avoir rien lu" }
+const FROM_FR: Record<string, string> = { real: "Calculé à l’instant avec vos vraies sources", test: "Exemple sur des données inventées pour l’essai", empty: "Au premier jour, avant d’avoir rien lu" }
 const from = ({ from }: Shown, { tried, made_up, withheld }: ExtensionCard["evidence"]) => {
   if (from === "real" && withheld.length) return `Calculé à l’instant avec vos données, sans joindre ${withheld.join(", ")} : vous ne l’avez pas encore approuvé${made_up ? ". Une partie des données a été saisie par le Coordinateur, pas lue dans un fichier" : ""}`
   return from !== "real" || !tried ? FROM_FR[from] : made_up ? "Calculé à l’instant ; une partie des données a été saisie par le Coordinateur, pas lue dans un fichier" : "Calculé à l’instant avec vos vraies sources et les fichiers déjà lus"
@@ -110,13 +110,13 @@ const SHORT = 14
 /** What he will see: his real page first, then the stories of the tests, then the first day. */
 function Examples({ card }: { card: ExtensionCard }) {
   const [at, setAt] = useState(0)
-  const rank: Record<string, number> = { real: 0, blank: 1, test: 2, empty: 3 }
-  const shows = [...card.evidence.shows].sort((a, b) => (rank[a.from] ?? 3) - (rank[b.from] ?? 3))
+  const rank: Record<string, number> = { real: 0, test: 1, empty: 2 }
+  const shows = [...card.evidence.shows].sort((a, b) => (rank[a.from] ?? 2) - (rank[b.from] ?? 2))
   const shown = shows[at]
   if (!shown) return null
   const several = shows.filter((s) => s.from === "real").length > 1
   const twice = (s: Shown) => shows.filter((other) => other.label === s.label).length > 1
-  const label = (s: Shown) => (s.from === "blank" ? `Sans vos données : ${s.display.title}` : s.from === "real" ? (several ? s.display.title : "Votre page") : twice(s) ? `${s.label} : ${s.display.title}` : s.label)
+  const label = (s: Shown) => (s.from === "real" ? (several ? s.display.title : "Votre page") : twice(s) ? `${s.label} : ${s.display.title}` : s.label)
   const options = shows.map((s, i) => ({ value: String(i), label: label(s) }))
   return (
     <Part title="Ce que vous verrez">

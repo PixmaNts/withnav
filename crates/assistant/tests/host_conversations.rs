@@ -6776,7 +6776,8 @@ async fn a_draft_is_written_without_a_question_and_the_home_network_needs_one() 
         .await;
     let said = single_result(&written).to_string();
     assert!(said.contains("main.py has no function"), "{said}");
-    let home = json!({"id": "notes", "origin": "http://192.168.1.4"});
+    let question = "Les essais de l’extension « notes » peuvent-ils joindre http://192.168.1.4 avec vos données ?";
+    let home = json!({"id": "notes", "origin": "http://192.168.1.4", "question": question});
     let frames = host
         .turn("coordinator", &id, &format!("call extension_allow {home}"))
         .await;
@@ -6889,7 +6890,7 @@ async fn a_look_never_acts_and_a_file_is_the_owners() {
     let said = ask(&question).await;
     assert!(said.contains("He agreed"), "{said}");
     let kept: Value = serde_json::from_slice(&std::fs::read(&trial).unwrap()).unwrap();
-    assert_eq!(kept["acts"][&acts].as_str().unwrap().len(), 64);
+    assert_eq!(kept["tools"][&acts].as_str().unwrap().len(), 64);
     host.personas.close().await;
 }
 

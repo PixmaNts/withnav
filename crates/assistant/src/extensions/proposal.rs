@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use super::call::Call;
 use super::check::opened;
 use super::data::Data;
-use super::trial::{self, Tables};
+use super::trial;
 use super::{Draft, Extensions, Running, changes, drafts};
 
 /// A draft put before the owner.
@@ -44,7 +44,7 @@ impl Extensions {
                 format!("the tool {name} does not answer now, so the owner cannot approve it as it is: propose when it does")
             })?;
             let (read_only, declaration) = tool.declared();
-            let allowed = state.acts.get(name).is_some_and(|had| had == declaration)
+            let allowed = state.tools.get(name).is_some_and(|had| had == declaration)
                 || approved
                     .get(name)
                     .is_some_and(|pin| pin.acts && pin.declaration == declaration);
@@ -67,25 +67,14 @@ impl Extensions {
         Ok(out)
     }
 
-    /// The views of `draft` that have a place, on the real sources and the tables `on`; on blank
-    /// ones, `only` those that were kept from a source.
-    async fn drawn(
-        &self,
-        draft: &Running,
-        on: Tables,
-        only: Option<&[String]>,
-        held: &Draft,
-    ) -> Drawn {
+    /// The views of `draft` that have a place, on the real sources and the trials' data.
+    async fn drawn(&self, draft: &Running, held: &Draft) -> Drawn {
         let mut out = Drawn::default();
-        let asked = |name: &String| only.is_none_or(|only| only.contains(name));
         let views = draft.manifest.views.iter();
-        for view in views.filter(|view| view.place.is_some() && asked(&view.name)) {
+        for view in views.filter(|view| view.place.is_some()) {
             let call = Call::new(draft, &view.name, opened(view), self.now(), None);
-            let done = self.on_trial(call, on, Vec::new(), Arc::clone(held)).await;
-            let held = !done.withheld.is_empty();
-            if held {
-                out.held.push(view.name.clone());
-            }
+            let done = self.on_trial(call, Vec::new(), Arc::clone(held)).await;
+            let kept_from_a_source = !done.withheld.is_empty();
             for what in done.withheld {
                 if !out.withheld.contains(&what) {
                     out.withheld.push(what);
@@ -100,11 +89,11 @@ impl Extensions {
                 Ok(Some(display)) => out.shows.push(Shown {
                     label: "Avec vos vraies sources".to_owned(),
                     view: view.name.clone(),
-                    from: if only.is_some() { "blank" } else { "real" }.to_owned(),
+                    from: "real".to_owned(),
                     display,
                 }),
-                // It fails because Bosco kept it from its source: the blank page tells the rest.
-                Err(_) if held => {}
+                // It fails because Bosco kept it from a source he has not accepted.
+                Err(_) if kept_from_a_source => {}
                 Err(why) => out.faults.push(format!("{}: {why}", view.name)),
             }
         }
@@ -128,21 +117,14 @@ impl Extensions {
         if checked.passed.is_empty() {
             return Err("write at least one test in tests/ first: its result is what the owner sees on the card".to_owned());
         }
-        let path = self.tables(draft, Tables::Copy, false).await?;
+        let path = self.trial_data(draft, false).await?;
         let tried = self.left_something(draft, &path)?;
         let state = trial::record(&self.dirs, &draft.id);
         let Drawn {
             mut shows,
-            mut faults,
-            held: blocked,
+            faults,
             withheld,
-        } = self.drawn(draft, Tables::Copy, None, held).await;
-        if !blocked.is_empty() {
-            self.tables(draft, Tables::Blank, true).await?;
-            let more = self.drawn(draft, Tables::Blank, Some(&blocked), held).await;
-            shows.extend(more.shows);
-            faults.extend(more.faults);
-        }
+        } = self.drawn(draft, held).await;
         if !faults.is_empty() {
             return Err(format!(
                 "its views fail on the real sources, so the owner would approve a broken page:\n- {}",
@@ -370,7 +352,6 @@ fn rehearsed(title: &str, had: Option<&trial::Rehearsed>, files: &str) -> String
 struct Drawn {
     shows: Vec<Shown>,
     faults: Vec<String>,
-    /// The views that could not reach a source because of his data, and those sources.
-    held: Vec<String>,
+    /// The sites and tools its views were kept from.
     withheld: Vec<String>,
 }

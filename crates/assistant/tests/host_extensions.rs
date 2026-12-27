@@ -554,9 +554,10 @@ async fn an_mcp_tool_is_used_as_it_was_approved() {
     let card = bosco.get("/api/v1/cards?state=pending").await["items"][0].clone();
     let id = card["id"].as_str().unwrap();
     let shown = bosco.get(&format!("/api/v1/cards/{id}/extension")).await;
+    // Nobody asked him about that tool: a draft of his editor is shown without it.
     assert_eq!(
-        shown["evidence"]["shows"][0]["display"]["summary"],
-        "allumée"
+        shown["evidence"]["withheld"],
+        json!(["l’outil « etat » du serveur maison"])
     );
     assert!(
         shown["abilities"][0]["text"]
@@ -723,6 +724,16 @@ impl Talk {
             .first()
             .unwrap_or_else(|| panic!("{events:?}"))
             .to_string()
+    }
+
+    /// The owner's yes to the trials of `notes` using a tool that only reads.
+    async fn allow_reading(&mut self, tool: &str) {
+        let question = format!(
+            "Les essais de l’extension « notes » peuvent-ils utiliser l’outil « {tool} » du serveur searxng avec vos données et les fichiers que vous donnez ?"
+        );
+        let tool = format!("searxng__{tool}");
+        self.allow(json!({"id": "notes", "tool": tool, "question": question}))
+            .await;
     }
 
     /// [`Talk::call`] of `extension_allow`, which the owner accepts once.
@@ -1019,6 +1030,12 @@ async fn a_look_and_a_trial_read_only_what_the_coordinator_may() {
     talk.write(&manifest(&names, &[], ""), &program, "page", mocked.into())
         .await;
     let said = talk.try_it("page").await;
+    assert!(said.contains("NOT REACHED"), "{said}");
+    assert_eq!(calls().await, ["mine"], "nothing without his yes");
+    for name in names {
+        talk.allow_reading(name).await;
+    }
+    let said = talk.try_it("page").await;
     for name in &names[..3] {
         assert!(said.contains(&refusal(name)), "{said}");
     }
@@ -1089,36 +1106,16 @@ async fn a_tool_granted_while_bosco_runs_is_usable_at_once() {
 }
 
 const PRIVATE_THEN_PUBLIC: &str = r#"
-def private():
-    tool("searxng__mine", text="lamp")
-    return "privé lu"
-
-def public():
-    try:
-        return fetch("SITE/")
-    except (OSError, PermissionError) as e:
-        return str(e)
-
-def shown(parts):
-    return {"title": "Notes", "summary": " / ".join(parts), "blocks": []}
-
 def page():
-    a = private()
-    return shown([a, public()])
-
-def alone():
-    return shown([public()])
-
-def after():
-    a = public()
-    return shown([a, private()])
+    tool("searxng__mine", text="lamp")
+    return {"title": "Notes", "summary": "privé lu / " + fetch("SITE/"), "blocks": []}
 "#;
 
-// Given a draft that reads a private tool and an address the owner let its trials reach
-// When a trial reads the address alone, then before the tool, then after it
-// Then the address hears the first two and nothing of the third
+// Given a draft that reads a private tool and an address
+// When it is tried before the owner's word, then once he accepted the address, then the tool too
+// Then each is reached only after its yes
 #[tokio::test(flavor = "multi_thread")]
-async fn nothing_private_goes_on_to_a_new_address() {
+async fn a_tool_and_an_address_are_reached_only_once_he_accepted_them() {
     let mcp = support::mcp_server_changing(&["mine|a"], None).await;
     let site = wiremock::MockServer::start().await;
     wiremock::Mock::given(wiremock::matchers::any())
@@ -1127,23 +1124,27 @@ async fn nothing_private_goes_on_to_a_new_address() {
         .await;
     let origin = site.uri();
     let (_home, mut talk) = talking(&mcp, &["mine"]).await;
-    let views = "[views.alone]\n[views.after]\n";
-    let toml = manifest(&["mine"], &[&origin], views);
+    let toml = manifest(&["mine"], &[&origin], "");
     let program = PRIVATE_THEN_PUBLIC.replace("SITE", &origin);
     let mocked = json!({"searxng__mine": "ok"});
-    talk.write(&toml, &program, "after", mocked).await;
-    talk.allow(json!({"id": "notes", "origin": origin})).await;
+    talk.write(&toml, &program, "page", mocked).await;
     let hits = async || site.received_requests().await.unwrap_or_default().len();
 
-    let said = talk.try_it("alone").await;
-    assert!(said.contains("bonjour"), "{said}");
-    assert_eq!(hits().await, 1);
-    let said = talk.try_it("after").await;
-    assert!(said.contains("bonjour / privé lu"), "{said}");
-    assert_eq!(hits().await, 2);
     let said = talk.try_it("page").await;
-    assert!(said.contains("pas encore approuvé"), "{said}");
-    assert_eq!(hits().await, 2);
+    assert!(said.contains("NOT REACHED"), "{said}");
+    assert_eq!((hits().await, support::calls(&mcp).await.len()), (0, 0));
+    let question = format!(
+        "Les essais de l’extension « notes » peuvent-ils joindre {origin} avec vos données ?"
+    );
+    talk.allow(json!({"id": "notes", "origin": origin, "question": question}))
+        .await;
+    let said = talk.try_it("page").await;
+    assert_eq!((hits().await, support::calls(&mcp).await.len()), (0, 0));
+    assert!(said.contains("NOT REACHED"), "{said}");
+    talk.allow_reading("mine").await;
+    let said = talk.try_it("page").await;
+    assert!(said.contains("privé lu / bonjour"), "{said}");
+    assert_eq!((hits().await, support::calls(&mcp).await.len()), (1, 1));
 }
 
 /// A button that adds a note and says how many there are, after `uses` of a tool.
@@ -1176,6 +1177,7 @@ async fn a_replaced_draft_never_acts_and_new_results_raise_no_question() {
     let mocked = json!({"searxng__mine": "ok"});
     let toml = manifest(&["mine"], &[], RING);
     talk.write(&toml, &counting("mine"), "page", mocked).await;
+    talk.allow_reading("mine").await;
     talk.try_it("ring").await;
     assert_eq!(support::calls(&mcp).await, ["mine"]);
 

@@ -232,7 +232,7 @@ impl Extensions {
             press.now.clone(),
             Some(writes.clone()),
         );
-        let world = Real::new(self, &call, None).await.map(|mut world| {
+        let world = Real::new(self, &call, false).await.map(|mut world| {
             world.files = files.clone();
             if let Some(act) = act {
                 world.pressed(act);

@@ -42,13 +42,6 @@ pub(super) enum Door<'a> {
     Approved(&'a [String]),
     /// The public web, and the origins of the home network the owner agreed to beside it.
     Public(&'a [String]),
-    /// As `Public`, for a request that shows a secret: its answer is private, a `Location` included,
-    /// so a redirect goes only to `stay` (observed 2026-12-23: a redirect carried a private value
-    /// to a site the owner had not approved).
-    Secret {
-        home: &'a [String],
-        stay: &'a [String],
-    },
 }
 
 /// The site of an address, as the owner would say it.
@@ -107,7 +100,7 @@ pub(super) async fn get(
             .no_proxy()
             .timeout(PATIENCE)
             .user_agent(AGENT);
-        if let Door::Public(home) | Door::Secret { home, .. } = door
+        if let Door::Public(home) = door
             && !within(home, url.as_str())
         {
             let addresses = public_addresses(&url).await?;
@@ -136,7 +129,7 @@ pub(super) async fn get(
                 .and_then(|to| to.to_str().ok())
                 .and_then(|to| url.join(to).ok())
         {
-            if let Door::Approved(stay) | Door::Secret { stay, .. } = door
+            if let Door::Approved(stay) = door
                 && !within(stay, to.as_str())
             {
                 return Err(Failed::Elsewhere(to.to_string()));

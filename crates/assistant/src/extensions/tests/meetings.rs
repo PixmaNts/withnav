@@ -696,9 +696,7 @@ async fn a_trial_runs_it_once_and_the_card_says_what_came_of_it() {
     );
     home.draft(&files);
     // A feed on this machine: a trial reaches it once the owner allowed that address.
-    let mut allowed = trial::Record::default();
-    allowed.allowed.insert((feed.origin.clone(), None));
-    trial::keep(&home.dirs, "garden", &allowed).unwrap();
+    allow(&home, &[(&feed.origin, None)]);
     let said = crate::extensions::tools::attempted(
         &home.extensions,
         json!({"id": "garden", "call": "digest"}),
@@ -723,7 +721,7 @@ async fn a_trial_runs_it_once_and_the_card_says_what_came_of_it() {
     assert_eq!(
         card.evidence.rehearsals,
         [
-            "« Veille du matin » : 1 essai, 1 appel au modèle. Dernier essai, sans vos données : le modèle a répondu et le résultat a été publié dans les données d’essai."
+            "« Veille du matin » : 1 essai, 1 appel au modèle. Dernier essai : le modèle a répondu et le résultat a été publié dans les données d’essai."
         ]
     );
     let said: Vec<&str> = card.abilities.iter().map(|a| a.text.as_str()).collect();
@@ -770,7 +768,7 @@ fn allow(home: &Home, pairs: &[(&str, Option<&str>)]) {
     let mut state = trial::Record::default();
     for (origin, secret) in pairs {
         state
-            .allowed
+            .origins
             .insert(((*origin).to_owned(), secret.map(str::to_owned)));
     }
     trial::keep(&home.dirs, "garden", &state).unwrap();
@@ -786,22 +784,37 @@ async fn attempt(home: &Home, more: Value) -> String {
         .unwrap()
 }
 
-// Given a blank trial whose `before` reads a source shown a secret
-// When the run goes on to the model of a persona nobody approved, then to `after`
-// Then neither that model nor a new address receives anything
+// Given a rendez-vous read by the model of a persona nobody approved, whose `after` reads a new
+//   address
+// When it is tried, then once the owner accepted that model
+// Then neither receives anything before his yes, and the address he did not accept still hears
+//   nothing
 #[tokio::test]
-async fn a_private_read_in_a_blank_trial_holds_for_the_rest_of_the_run() {
+async fn a_trial_reaches_only_the_model_and_addresses_he_accepted() {
     let (home, model) = trial_home();
     let feed = Feed::new("alpha\n").await;
     let other = Feed::new("x\n").await;
     let _key = crate::vault::install_test_key(&home.dirs.config_dir);
     crate::secrets::set(&home.dirs.config_dir, "cle", "value").unwrap();
     home.draft(&keyed(&feed.origin, &other.origin));
-    allow(&home, &[(&feed.origin, Some("cle")), (&other.origin, None)]);
-    let said = attempt(&home, json!({"blank": true})).await;
+    allow(&home, &[(&feed.origin, Some("cle"))]);
+    let said = attempt(&home, json!({})).await;
     assert_eq!(feed.hits.load(Ordering::SeqCst), 1, "{said}");
     assert_eq!(model.calls(), 0, "{said}");
     assert_eq!(other.hits.load(Ordering::SeqCst), 0, "{said}");
+    assert!(said.contains("NOT REACHED"), "{said}");
+    let mut state = trial::record(&home.dirs, "garden");
+    state.personas.insert("budget".to_owned());
+    trial::keep(&home.dirs, "garden", &state).unwrap();
+    let said = attempt(&home, json!({"reset": true})).await;
+    assert_eq!(model.calls(), 1, "{said}");
+    assert_eq!(other.hits.load(Ordering::SeqCst), 0, "{said}");
+    let came = &trial::record(&home.dirs, "garden").rehearsed["digest"].came;
+    let site = other.origin.trim_start_matches("http://");
+    assert!(
+        came.starts_with("Dernier essai, sans joindre ") && came.contains(site),
+        "{came}"
+    );
 }
 
 // Given a draft tried eleven times, its trial data begun again each time
@@ -838,7 +851,7 @@ async fn trials_ask_a_model_ten_times_a_day_at_most_and_the_card_counts_them() {
     let card = home.extensions.card(&proposed.card_id).unwrap().unwrap();
     assert!(
         card.evidence.rehearsals[0]
-            .starts_with("« Veille du matin » : 11 essais, 10 appels au modèle. Dernier essai, sans vos données : "),
+            .starts_with("« Veille du matin » : 11 essais, 10 appels au modèle. Dernier essai : "),
         "{:?}",
         card.evidence.rehearsals
     );
@@ -1195,25 +1208,6 @@ async fn what_a_step_committed_is_shown_while_the_model_answers() {
     assert_eq!(summary().await, "2");
     go.notify_one();
     until(|| !rdv.item().running).await;
-}
-
-// Given a blank trial whose `before` reads a source shown a secret
-// When the card is made
-// Then it does not say that the trial was without his data
-#[tokio::test]
-async fn a_trial_that_read_something_private_is_not_said_without_his_data() {
-    let (home, _) = trial_home();
-    let feed = Feed::new("alpha\n").await;
-    let other = Feed::new("x\n").await;
-    let _key = crate::vault::install_test_key(&home.dirs.config_dir);
-    crate::secrets::set(&home.dirs.config_dir, "cle", "value").unwrap();
-    home.draft(&keyed(&feed.origin, &other.origin));
-    allow(&home, &[(&feed.origin, Some("cle")), (&other.origin, None)]);
-    attempt(&home, json!({"blank": true})).await;
-    let came = trial::record(&home.dirs, "garden").rehearsed["digest"]
-        .came
-        .clone();
-    assert!(came.starts_with("Dernier essai : "), "{came}");
 }
 
 // Given a run with little time, and the file of its extension held by someone else

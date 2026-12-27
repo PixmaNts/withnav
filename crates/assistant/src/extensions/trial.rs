@@ -1,8 +1,8 @@
-//! Trying a draft before its card: its files checked, the tables it is tried on, one call or one
-//! run there, and what the owner let the trials do.
+//! Trying a draft before its card: its files checked, the data it is tried on, one call or one
+//! run there, and what the owner let the trials reach.
 //!
-//! Tables that hold anything of the owner's reach only what he already approved, and no trial
-//! sends an acting call.
+//! A trial reaches what the version in service was approved for and what the owner accepted for the
+//! trials, nothing else, and sends no acting call.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -10,9 +10,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use assistant_api::display::Display;
-use assistant_core::extension::{
-    self as rules, Files, Kind, Manifest, Meeting, arguments, file_refusal,
-};
+use assistant_core::extension::{self as rules, Files, Kind, Meeting, arguments, file_refusal};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;
@@ -30,62 +28,32 @@ use crate::AssistantDirs;
 use crate::persona_host::PersonaHost;
 use withnav_harness::session::Consent;
 
-/// The tables a draft is tried on.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) enum Tables {
-    #[default]
-    /// Begun as a copy of the owner's data, and kept from one try to the next.
-    Copy,
-    /// Empty at first: the way to try what he has not approved yet.
-    Blank,
-}
-
-impl Tables {
-    pub(super) fn path(self, dirs: &AssistantDirs, id: &str) -> PathBuf {
-        drafts::dir(dirs, id).join(match self {
-            Self::Copy => "trial.sqlite",
-            Self::Blank => "blank.sqlite",
-        })
-    }
-}
-
-/// What Bosco knows of the trials of a draft. Without a record that can be read, everything counts
-/// as his (observed 2026-12-23: a lost record freed private rows).
+/// What Bosco knows of the trials of a draft. Without one, he has accepted nothing.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub(super) struct Record {
-    /// Nothing of his went into the copy: a trial on it may reach what he has not approved.
-    pub copy_free: bool,
-    pub blank_free: bool,
-    /// The copy keeps what a tool wrote of values the model typed: it is not all the owner's.
+    /// The data keeps what a tool wrote of values the model typed: it is not all the owner's.
     pub made_up: bool,
-    /// Where he let the trials go before any approval: an origin, and a secret shown there.
-    pub allowed: BTreeSet<(String, Option<String>)>,
-    /// The MCP tools that may act he let the trials use, with their declaration that day.
-    pub acts: BTreeMap<String, String>,
-    /// The tools he let the trials hand his files to, with their declaration that day.
-    pub files: BTreeMap<String, String>,
+    /// The addresses he accepted for the trials, and a secret shown there.
+    pub origins: BTreeSet<(String, Option<String>)>,
+    /// The MCP tools he accepted, with their declaration that day.
+    pub tools: BTreeMap<String, String>,
+    /// The personas whose model he accepted to read the trials.
+    pub personas: BTreeSet<String>,
     /// How each rendez-vous was tried.
     pub rehearsed: BTreeMap<String, Rehearsed>,
     /// A day, and the requests to a model the trials made that day.
     pub calls: (String, u32),
 }
 
-impl Record {
-    /// Whether a trial on `on` holds what is the owner's: it then reaches only what he approved.
-    pub(super) fn his(&self, on: Tables) -> bool {
-        !match on {
-            Tables::Copy => self.copy_free,
-            Tables::Blank => self.blank_free,
-        }
-    }
-
-    /// Something of his goes into the tables `on`: they stay his until begun again.
-    pub(super) fn set_his(&mut self, on: Tables) {
-        match on {
-            Tables::Copy => self.copy_free = false,
-            Tables::Blank => self.blank_free = false,
-        }
-    }
+/// One thing he is asked to let the trials reach with his data.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Ask<'a> {
+    Origin {
+        origin: &'a str,
+        secret: Option<&'a str>,
+    },
+    Tool(&'a str),
+    Persona(&'a str),
 }
 
 /// The trials of one rendez-vous of a draft.
@@ -111,17 +79,6 @@ pub(super) fn keep(dirs: &AssistantDirs, id: &str, record: &Record) -> Result<()
     let bytes = serde_json::to_vec(record).map_err(|error| error.to_string())?;
     crate::private_file::write_atomically(&dir.join("trial.json"), &bytes)
         .map_err(|error| error.to_string())
-}
-
-/// Notes that the tables `on` hold something of his, before a later call could send it to a new
-/// address.
-pub(super) fn mark(dirs: &AssistantDirs, id: &str, on: Tables) -> Result<(), String> {
-    let mut record = record(dirs, id);
-    if record.his(on) {
-        return Ok(());
-    }
-    record.set_his(on);
-    keep(dirs, id, &record)
 }
 
 /// The requests to a model the trials of one extension may make in a day.
@@ -157,20 +114,6 @@ pub(super) fn digest_of(files: &Files) -> String {
 fn spelled(text: &str) -> String {
     let kept = |c: &char| !c.is_whitespace() && !matches!(c, '\'' | '’');
     text.chars().filter(kept).collect()
-}
-
-/// The state of his machine is his too: a trial that reads it reaches nothing new.
-fn reads_a_machine(manifest: &Manifest) -> bool {
-    manifest.reach.machines().next().is_some()
-}
-
-pub(super) fn check_origin(origin: &str) -> Result<(), String> {
-    if rules::origin(origin) != Some(origin) || origin.contains('*') {
-        return Err(
-            "origin is written \"https://host\" or \"http://host:port\", without a path".to_owned(),
-        );
-    }
-    Ok(())
 }
 
 impl Extensions {
@@ -269,17 +212,13 @@ impl Extensions {
         .map_err(|_| "the check stopped".to_owned())?
     }
 
-    /// The tables `on` of the draft, on its schema; begun again when asked, or when they cannot
-    /// follow it, because a step nobody approved may still change. The caller holds the draft.
-    pub(super) async fn tables(
-        &self,
-        draft: &Running,
-        on: Tables,
-        reset: bool,
-    ) -> Result<PathBuf, String> {
+    /// The data the draft is tried on, kept from one try to the next: a copy of the owner's when
+    /// the app is in service. Begun again when asked, or when it cannot follow the draft's schema,
+    /// because a step nobody approved may still change. The caller holds the draft.
+    pub(super) async fn trial_data(&self, draft: &Running, reset: bool) -> Result<PathBuf, String> {
         let id = &draft.id;
         let _file = self.reading(id).await;
-        let path = on.path(&self.dirs, id);
+        let path = drafts::data(&self.dirs, id);
         let migrate = || {
             Data::open(&path)
                 .and_then(|mut data| data.migrate(draft.schema()))
@@ -288,55 +227,42 @@ impl Extensions {
         if !reset && path.exists() && migrate().is_ok() {
             return Ok(path);
         }
-        // Erased, then written down, then made: a stop or a failure between two of them must never
-        // leave his rows in tables that their record calls empty of him (found by reading on
-        // 2026-12-23).
         gone(&path).map_err(|error| {
             format!("what the last trial kept could not be erased, so nothing was tried: {error}")
         })?;
-        let served = self.running(id).is_ok();
         let mut record = record(&self.dirs, id);
-        match on {
-            Tables::Copy => {
-                record.made_up = false;
-                record.copy_free = !served && !reads_a_machine(&draft.manifest);
-            }
-            Tables::Blank => record.blank_free = true,
-        }
+        record.made_up = false;
         keep(&self.dirs, id, &record)?;
-        if on == Tables::Copy && served {
+        if self.running(id).is_ok() {
             copy(&self.data(id), &path)?;
         }
         migrate()?;
         Ok(path)
     }
 
-    /// One call of a draft, for real, on its tables `on`, with the files of its inputs.
-    pub(super) async fn on_trial(
-        &self,
-        call: Call,
-        on: Tables,
-        files: Vec<Held>,
-        held: Draft,
-    ) -> Done {
-        let path = on.path(&self.dirs, &call.app.id);
-        let world = Real::new(self, &call, Some(on)).await;
+    /// One call of a draft, for real, on its trial data, with the files of its inputs.
+    pub(super) async fn on_trial(&self, call: Call, files: Vec<Held>, held: Draft) -> Done {
+        let path = drafts::data(&self.dirs, &call.app.id);
+        let world = Real::new(self, &call, true).await;
         let world = world.map(|world| Real { files, ..world });
         self.run(call, path, world, held).await
     }
 
     /// What a trial's call returned, as the owner would see it. No picture of a site he has not
-    /// approved: his browser, or Bosco for him, would tell that site that he is there.
+    /// accepted: his browser, or Bosco for him, would tell that site that he is there.
     pub(super) fn displayed(
         &self,
         draft: &Running,
         value: Value,
     ) -> Result<Option<Display>, String> {
-        let approved = self
+        let mut sites = self
             .running(&draft.id)
             .map(|running| running.manifest.reach.fetch)
             .unwrap_or_default();
-        check::shown(&self.pictures(value, &approved), &draft.manifest)
+        let accepted = record(&self.dirs, &draft.id).origins.into_iter();
+        let accepted = accepted.map(|(origin, _)| origin);
+        sites.extend(accepted.filter(|origin| draft.manifest.reach.covers(origin)));
+        check::shown(&self.pictures(value, &sites), &draft.manifest)
     }
 
     /// Calls one view or tool of the draft. The caller holds the draft.
@@ -345,7 +271,6 @@ impl Extensions {
         draft: &Running,
         name: &str,
         args: &Map<String, Value>,
-        on: Tables,
         reset: bool,
         held: Draft,
     ) -> Result<Done, String> {
@@ -359,19 +284,13 @@ impl Extensions {
                 ));
             }
         };
-        self.tables(draft, on, reset).await?;
+        self.trial_data(draft, reset).await?;
         let files: Vec<&str> = inputs
             .iter()
             .filter(|input| input.kind == Kind::File)
             .map(|input| input.name.as_str())
             .filter(|name| args.get(*name).is_some_and(|value| !value.is_null()))
             .collect();
-        if on == Tables::Blank && !files.is_empty() {
-            return Err(
-                "a blank trial holds nothing of the owner's: give his files to a trial without blank"
-                    .to_owned(),
-            );
-        }
         let takes = !draft.manifest.reach.files.is_empty();
         let (with, given, _) = self.given_files(inputs, args, Giver::Conversation, takes)?;
         let with =
@@ -383,15 +302,11 @@ impl Extensions {
                 .into_iter()
                 .flatten()
                 .any(|(name, value)| !value.is_null() && !files.contains(&name.as_str()));
-        if !files.is_empty() {
-            // Before the call: what it reads of his file is in the tables from then on.
-            mark(&self.dirs, &draft.id, on)?;
-        }
         let writes = tool.then(|| Writes::new(format!("try:{}", super::token()), name, &with));
         let call = Call::new(draft, name, with, self.now(), writes);
-        let done = self.on_trial(call, on, given, Arc::clone(&held)).await;
-        // Noted once it is kept. A blank trial's card shows nothing of its data.
-        if typed && on == Tables::Copy && done.result.is_ok() {
+        let done = self.on_trial(call, given, Arc::clone(&held)).await;
+        // Noted once it is kept.
+        if typed && done.result.is_ok() {
             let mut record = record(&self.dirs, &draft.id);
             record.made_up = true;
             keep(&self.dirs, &draft.id, &record)?;
@@ -405,12 +320,11 @@ impl Extensions {
         self: &Arc<Self>,
         draft: Running,
         meeting: Meeting,
-        on: Tables,
         reset: bool,
         held: Draft,
     ) -> Result<(String, Seen), String> {
-        self.tables(&draft, on, reset).await?;
-        let run = self.trial_run(draft, meeting, on, held);
+        self.trial_data(&draft, reset).await?;
+        let run = self.trial_run(draft, meeting, held);
         let mut seen = Seen::default();
         let outcome = run.go(&mut seen).await;
         let came = match &outcome {
@@ -428,13 +342,12 @@ impl Extensions {
             Ok(Outcome::Trouble(why)) | Err(why) => why.clone(),
             Ok(Outcome::Superseded | Outcome::Paused) => "arrêté avant la fin.".to_owned(),
         };
-        // By what the tables hold now, whatever the trial was started with.
         let id = &run.app.id;
         let mut record = record(&self.dirs, id);
-        let without = if record.his(on) {
-            ""
-        } else {
-            ", sans vos données"
+        seen.withheld.dedup();
+        let without = match seen.withheld.as_slice() {
+            [] => String::new(),
+            all => format!(", sans joindre {}", all.join(", ")),
         };
         let had = record
             .rehearsed
@@ -449,73 +362,88 @@ impl Extensions {
         Ok((came, seen))
     }
 
-    /// Whether the tool `name` only reads and what its server declares of it, when `question`
-    /// is the one Bosco has the owner answer about it.
-    pub(super) async fn asked_tool(
+    /// Bosco's sentence about `ask`, which the owner answers, and for a tool what its server
+    /// declares of it now.
+    async fn sentence_of(&self, id: &str, ask: Ask<'_>) -> Result<(String, String), String> {
+        let trials = format!("Les essais de l’extension « {id} » peuvent-ils");
+        Ok(match ask {
+            Ask::Origin { origin, secret } => {
+                if rules::origin(origin) != Some(origin) || origin.contains('*') {
+                    return Err(
+                        "origin is written \"https://host\" or \"http://host:port\", without a path"
+                            .to_owned(),
+                    );
+                }
+                let shown = secret.map_or_else(String::new, |secret| {
+                    format!(", en lui présentant le secret « {secret} »")
+                });
+                (
+                    format!("{trials} joindre {origin} avec vos données{shown} ?"),
+                    String::new(),
+                )
+            }
+            Ask::Tool(name) => {
+                let tools = self.tools().await;
+                let tool = tools
+                    .get(name)
+                    .ok_or_else(|| format!("no tool \"{name}\" answers now"))?;
+                let (read_only, declaration) = tool.declared();
+                let sentence = if read_only {
+                    format!(
+                        "{trials} utiliser {} avec vos données et les fichiers que vous donnez ?",
+                        real::tool_words(name)
+                    )
+                } else {
+                    real::question(id, name)
+                };
+                (sentence, declaration.to_owned())
+            }
+            Ask::Persona(persona) => (
+                format!("{trials} faire lire vos données au modèle du persona « {persona} » ?"),
+                String::new(),
+            ),
+        })
+    }
+
+    /// Whether `question` is Bosco's about `ask`: he answers the words he read.
+    pub(super) async fn checked_question(
         &self,
         id: &str,
-        name: &str,
+        ask: Ask<'_>,
         question: Option<&str>,
-    ) -> Result<(bool, String), String> {
-        let tools = self.tools().await;
-        let tool = tools
-            .get(name)
-            .ok_or_else(|| format!("no tool \"{name}\" answers now"))?;
-        let (read_only, declaration) = tool.declared();
-        // He answered the words he read: they must be Bosco's.
-        let asked = if read_only {
-            // Nothing else is asked for a tool that only reads: this is about his files.
-            handover::question(id, name)
-        } else {
-            real::question(id, name)
-        };
-        if question.map(spelled) != Some(spelled(&asked)) {
-            return Err(if read_only {
-                format!(
-                    "nothing is allowed: {name} is read-only, so the only thing to ask him is whether his files are handed to it. Ask with question = \"{asked}\""
-                )
-            } else {
-                format!(
-                    "nothing is allowed: the question he read was not Bosco's. Ask again with question = \"{asked}\""
-                )
-            });
+    ) -> Result<String, String> {
+        let (sentence, declaration) = self.sentence_of(id, ask).await?;
+        if question.map(spelled) != Some(spelled(&sentence)) {
+            return Err(format!(
+                "nothing is allowed yet: he is asked in Bosco's words. Ask again with question = \"{sentence}\""
+            ));
         }
-        Ok((read_only, declaration.to_owned()))
+        Ok(declaration)
     }
 
-    /// The owner answered `question` about the MCP tool `name`: the trials of `id` may use it, or,
-    /// when it only reads, hand it his files. Returns whether it only reads.
-    pub(super) async fn allow_tool(
+    /// The owner answered yes to `question`: the trials of `id` may reach what it names, as it was
+    /// shown to him.
+    pub(super) async fn agree(
         &self,
         id: &str,
-        name: &str,
+        ask: Ask<'_>,
         question: Option<&str>,
-    ) -> Result<bool, String> {
-        let _draft = self.drafting(id).await;
-        let (read_only, declaration) = self.asked_tool(id, name, question).await?;
-        let mut record = record(&self.dirs, id);
-        let agreed = if read_only {
-            &mut record.files
-        } else {
-            &mut record.acts
-        };
-        agreed.insert(name.to_owned(), declaration);
-        keep(&self.dirs, id, &record)?;
-        Ok(read_only)
-    }
-
-    /// The owner agreed that the trials of `id` reach `origin`, showing it `secret` if one is named.
-    pub(super) async fn allow_origin(
-        &self,
-        id: &str,
-        origin: &str,
-        secret: Option<&str>,
     ) -> Result<(), String> {
-        check_origin(origin)?;
         let _draft = self.drafting(id).await;
+        let declaration = self.checked_question(id, ask, question).await?;
         let mut record = record(&self.dirs, id);
-        let pair = (origin.to_owned(), secret.map(str::to_owned));
-        record.allowed.insert(pair);
+        match ask {
+            Ask::Origin { origin, secret } => {
+                let pair = (origin.to_owned(), secret.map(str::to_owned));
+                record.origins.insert(pair);
+            }
+            Ask::Tool(name) => {
+                record.tools.insert(name.to_owned(), declaration);
+            }
+            Ask::Persona(persona) => {
+                record.personas.insert(persona.to_owned());
+            }
+        }
         keep(&self.dirs, id, &record)
     }
 
@@ -534,7 +462,7 @@ impl Extensions {
             .flatten()
         {
             let id = entry.file_name().to_string_lossy().into_owned();
-            let allowed = record(&self.dirs, &id).allowed;
+            let allowed = record(&self.dirs, &id).origins;
             home.extend(allowed.into_iter().map(|(origin, _)| origin));
         }
         home
@@ -561,7 +489,7 @@ impl Extensions {
         let had = record(&self.dirs, id);
         let running = self.running(id).ok();
         // No program runs here: only the right to hand the file over is asked.
-        let grants = real::Grants::new(id, "", running.as_ref(), Some((had, Tables::Copy)));
+        let grants = real::Grants::new(id, "", running.as_ref(), Some(had));
         let (read_only, declaration) = tool.declared();
         grants.file(name, read_only, declaration)?;
         let mut marks = 0;

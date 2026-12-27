@@ -1,4 +1,4 @@
-//! What is being written: `data/extension-drafts/<id>/` with `files/`, the tables of its trials and
+//! What is being written: `data/extension-drafts/<id>/` with `files/`, the data of its trials and
 //! their record ([`super::trial`]) and `proposed-<digest>.sqlite` (the trials' data as a card showed
 //! it). Nothing here is in service.
 
@@ -7,7 +7,6 @@ use std::path::{Path, PathBuf};
 
 use super::files::erase;
 use super::proposal::{InboxAnswer, InboxRequest};
-use super::trial::Tables;
 use crate::AssistantDirs;
 use assistant_core::extension::{Files, TESTS, file_refusal};
 
@@ -17,6 +16,11 @@ pub(super) fn root(dirs: &AssistantDirs) -> PathBuf {
 
 pub(super) fn dir(dirs: &AssistantDirs, id: &str) -> PathBuf {
     root(dirs).join(id)
+}
+
+/// The data a draft is tried on.
+pub(super) fn data(dirs: &AssistantDirs, id: &str) -> PathBuf {
+    dir(dirs, id).join("trial.sqlite")
 }
 
 /// The data of the trials frozen for a card, named by its digest, which the card carries.
@@ -95,7 +99,7 @@ pub(super) fn forget(dirs: &AssistantDirs, id: &str) {
 /// one is there ([`thaw`]).
 pub(super) fn freeze(dirs: &AssistantDirs, id: &str) -> Result<String, String> {
     let staged = dir(dirs, id).join("proposed.new");
-    super::files::copy(&Tables::Copy.path(dirs, id), &staged)?;
+    super::files::copy(&data(dirs, id), &staged)?;
     let digest = super::files::digest(&staged)?;
     let to = proposed(dirs, id, &digest);
     fs::rename(&staged, to).map_err(|error| error.to_string())?;

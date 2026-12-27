@@ -58,11 +58,7 @@ async fn a_cancelled_trial_holds_its_draft_until_it_ends() {
     let home = Home::new();
     home.draft(&garden());
     let draft = home.extensions.draft("garden").unwrap();
-    let data = home
-        .extensions
-        .tables(&draft, Tables::Copy, false)
-        .await
-        .unwrap();
+    let data = home.extensions.trial_data(&draft, false).await.unwrap();
     let held = stall(&data);
     let extensions = Arc::clone(&home.extensions);
     cut(tokio::spawn(async move {

@@ -66,15 +66,6 @@ pub(super) fn whole(args: &Map<String, Value>) -> bool {
     })
 }
 
-/// The question the owner answers before the trials of a draft hand his files to a tool: Bosco's
-/// sentence, that the Coordinator copies into its request and cannot reword.
-pub(super) fn question(id: &str, name: &str) -> String {
-    format!(
-        "Les fichiers que vous donnez, et les données que cette extension garde, pourront être confiés à {} pendant les essais de l’extension « {id} ».",
-        tool_words(name)
-    )
-}
-
 fn sentence(name: &str, rest: &str) -> String {
     // « L’outil … » at the start of a sentence.
     format!("{} {rest}", tool_words(name).replacen('l', "L", 1))

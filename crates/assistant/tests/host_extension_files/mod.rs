@@ -153,7 +153,7 @@ impl Talk {
 
     async fn hand_files(&mut self) {
         // As a model copies it: its own apostrophes and spaces.
-        let question = "Les fichiers que vous donnez, et les données que cette extension garde, pourront être confiés à l'outil «read» du serveur docs pendant les essais de l'extension « notes ».";
+        let question = "Les essais de l'extension «notes» peuvent-ils utiliser l'outil «read» du serveur docs avec vos données et les fichiers que vous donnez ?";
         self.allow(json!({"id": ID, "tool": READ, "question": question}))
             .await;
     }
@@ -199,10 +199,6 @@ async fn a_file_reaches_a_tool_only_as_the_owner_allowed() {
 
     for said in [talk.tried(&path).await, talk.looked(&path, "data").await] {
         assert!(said.contains("has not agreed"), "{said}");
-        assert!(
-            said.contains("pourront être confiés à l’outil « read »"),
-            "{said}"
-        );
     }
     assert_eq!(got.lock().unwrap().len(), 0);
 
@@ -634,10 +630,6 @@ async fn the_rows_go_with_the_file_only_with_his_word() {
     let path = talk.attach("releve.pdf", PDF).await;
     let said = talk.tried(&path).await;
     assert!(said.contains("has not agreed"), "{said}");
-    assert!(
-        said.contains("et les données que cette extension garde"),
-        "{said}"
-    );
     assert_eq!(got.lock().unwrap().len(), 0);
     talk.hand_files().await;
     talk.tried(&path).await;

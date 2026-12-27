@@ -146,12 +146,9 @@ async fn only_a_run_in_service_writes_and_nothing_new_writes_nothing() {
     let draft = rdv.home.extensions.draft("garden").unwrap();
     let meeting = draft.manifest.meeting("digest").unwrap().clone();
     let extensions = &rdv.home.extensions;
-    extensions.tables(&draft, Tables::Copy, true).await.unwrap();
+    extensions.trial_data(&draft, true).await.unwrap();
     let held = rdv.home.extensions.drafting("garden").await;
-    let run = rdv
-        .home
-        .extensions
-        .trial_run(draft, meeting, Tables::Copy, held);
+    let run = rdv.home.extensions.trial_run(draft, meeting, held);
     let mut seen = crate::extensions::meetings::Seen::default();
     let outcome = run.go(&mut seen).await;
     assert_eq!(outcome, Ok(Outcome::Published));

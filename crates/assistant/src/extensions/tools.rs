@@ -23,7 +23,7 @@ use super::check::{SHOWN, as_text, cut, page_data};
 use super::given::Giver;
 use super::meetings::Seen;
 use super::reach::{self, Door, Failed};
-use super::trial::Tables;
+use super::trial::Ask;
 use super::{Extensions, Pressed, Running, real};
 use crate::persona_host::PersonaHost;
 use crate::personas::Persona;
@@ -39,8 +39,8 @@ pub(crate) const ALLOW: &str = "extension_allow";
 
 /// The Coordinator's, in the owner's conversations only.
 pub(crate) const TOOLS: [&str; 8] = [SOURCES, LOOK, READ, WRITE, TRY, PROPOSE, USE, ALLOW];
-/// The one that needs the owner's answer each time: it lets a trial reach his home network or
-/// carry a secret before any card. The others only read, or write a draft nobody runs.
+/// The one that needs the owner's answer each time: it lets the trials of a draft reach further,
+/// with his data. The others only read, or write a draft nobody runs.
 pub const OWNER_ASKED: [&str; 1] = [ALLOW];
 
 /// Lets Bosco look outside, write, try and propose the drafts of extensions and use the ones in
@@ -156,10 +156,9 @@ impl Tool for ExtensionTool {
                 json!(["id"]),
             ),
             TRY => (
-                "Run one view, tool or rendez-vous of the draft for real (a rendez-vous: before, the model once, after): real addresses, real files, on trial data kept from one try to the next (it starts as a copy of the owner's). Returns what the owner would see. Try the tools, then the page, before proposing. Trying again with the same arguments is normal. Once the trial data holds his rows, read his file or a tool of it read something private, it reaches only what he already approved: try a new address with `blank`.",
+                "Run one view, tool or rendez-vous of the draft for real (a rendez-vous: before, the model once, after): real addresses, real files, on trial data kept from one try to the next (it starts as a copy of the owner's). Returns what the owner would see. Try the tools, then the page, before proposing. Trying again with the same arguments is normal. It reaches only what he approved or allowed with extension_allow: ask him before trying a new address or tool.",
                 json!({"id": id, "call": {"type": "string"}, "args": args,
-                    "reset": {"type": "boolean", "description": "Start the trial data again from the owner's."},
-                    "blank": {"type": "boolean", "description": "Run on other tables, empty at first, without anything of his: the way to try an address or an MCP tool he has not approved yet. No file of his goes there. Once a tool tried there read something private, they count as his: add reset: true."}}),
+                    "reset": {"type": "boolean", "description": "Start the trial data again from the owner's."}}),
                 json!(["id", "call"]),
             ),
             PROPOSE => (
@@ -179,13 +178,14 @@ impl Tool for ExtensionTool {
                 json!(["id", "call"]),
             ),
             _ => (
-                "Ask the owner to let trials reach one address of his home network or present a secret to one address, to let a proposed version include one MCP tool that may act, or to let trials hand his files, and the data the extension keeps, to one read-only MCP tool. No trial sends an acting call. Give `origin`, with `secret` or not; or `tool` with `question`.",
+                "Ask the owner what the trials of a draft may reach with his data: one address (presenting a secret or not), one MCP tool, or the model of one persona. A tool that may act is allowed here to be part of the version: no trial calls it. Give `origin` (with `secret` or not), `tool` or `persona`, and `question`.",
                 json!({
                     "id": id,
                     "origin": {"type": "string", "description": "https://host or http://host:port, without a path."},
-                    "secret": {"type": "string", "description": "The name of the secret to present there; leave it out for an address of the home network alone."},
-                    "tool": {"type": "string", "description": "server__tool: one that extension_sources lists under may_act, or a read-only one that is to receive his files."},
-                    "question": {"type": "string", "description": "Bosco's own sentence for that tool, copied letter for letter. For a tool that may act: « L’outil « TOOL » du serveur SERVER peut agir ou modifier à l’extérieur. Si vous approuvez l’extension « ID », elle ne pourra s’en servir que lorsque vous presserez un de ses boutons. » For a read-only tool that receives his files: « Les fichiers que vous donnez, et les données que cette extension garde, pourront être confiés à l’outil « TOOL » du serveur SERVER pendant les essais de l’extension « ID ». »"}
+                    "secret": {"type": "string", "description": "The name of the secret to present there."},
+                    "tool": {"type": "string", "description": "server__tool, as extension_sources lists it."},
+                    "persona": {"type": "string", "description": "The persona of a rendez-vous' model step."},
+                    "question": {"type": "string", "description": "Bosco's own sentence: call once without it, the refusal gives it; then copy it letter for letter."}
                 }),
                 json!(["id"]),
             ),
@@ -264,6 +264,20 @@ fn listing(value: &Value) -> String {
     )
 }
 
+/// What `extension_allow` is about.
+fn ask_of(args: &Value) -> Result<Ask<'_>, String> {
+    let text = |name: &str| args[name].as_str().filter(|text| !text.is_empty());
+    match (text("origin"), text("tool"), text("persona")) {
+        (Some(origin), None, None) => Ok(Ask::Origin {
+            origin,
+            secret: text("secret"),
+        }),
+        (None, Some(name), None) if text("secret").is_none() => Ok(Ask::Tool(name)),
+        (None, None, Some(persona)) if text("secret").is_none() => Ok(Ask::Persona(persona)),
+        _ => Err("one thing at a time: an origin, a tool or a persona".to_owned()),
+    }
+}
+
 fn given_args(args: &Value) -> Map<String, Value> {
     args["args"].as_object().cloned().unwrap_or_default()
 }
@@ -271,7 +285,7 @@ fn given_args(args: &Value) -> Map<String, Value> {
 /// What a trial could not reach, and what to do then.
 fn not_reached(withheld: &[String]) -> String {
     format!(
-        "\nNOT REACHED: {}. This trial holds the owner's data, or this call had just read a tool or an address shown a secret, and he has not approved that yet: nothing new receives it before he does. Try it with blank: true, which has nothing of his, without such a read first in the same call, adding reset: true if an earlier blank call kept one; on the card he sees both. Once approved, it works with his data.",
+        "\nNOT REACHED: {}. He has not allowed it: ask him with extension_allow, then try again. Without his yes, propose as it is: the card says what was not reached.",
         withheld.join(" | ")
     )
 }
@@ -348,7 +362,7 @@ impl ExtensionTool {
         Ok(json!({
             "set_aside": aside,
             "now": extensions.now(),
-            "web": "Any public address; name its origin in the manifest, the owner approves it on the card. Look at it first with extension_look. An address of his home network needs his word before a trial: extension_allow.",
+            "web": "Any public address; name its origin in the manifest, the owner approves it on the card. Look at it first with extension_look. A trial reaches it only if the version in service has it or he allowed it: extension_allow.",
             "mcp_servers": servers,
             "may_act": may_act,
             "about_may_act": "These tools are not declared read-only by their server: never called from a view nor by extension_look, and only once the owner allowed each by name with extension_allow.",
@@ -458,43 +472,21 @@ impl ExtensionTool {
 
     /// What `extension_allow` asks him, checked: what could not be allowed is not asked.
     async fn asked(&self, args: &Value) -> Result<(), String> {
-        let id = id_of(args)?;
-        let text = |name: &str| args[name].as_str().filter(|text| !text.is_empty());
-        match (text("tool"), text("origin"), text("secret")) {
-            (Some(name), None, None) => {
-                let asked = self.extensions.asked_tool(id, name, text("question"));
-                asked.await.map(drop)
-            }
-            (Some(_), ..) => Err("one thing at a time: a tool, or an origin".to_owned()),
-            (None, origin, _) => super::trial::check_origin(origin.unwrap_or_default()),
-        }
+        let question = args["question"].as_str();
+        let asked = self
+            .extensions
+            .checked_question(id_of(args)?, ask_of(args)?, question);
+        asked.await.map(drop)
     }
 
     async fn allow(&self, args: &Value) -> Said {
-        self.asked(args).await?;
         let id = id_of(args)?;
-        let extensions = &self.extensions;
-        let text = |name: &str| args[name].as_str().filter(|text| !text.is_empty());
-        if let Some(name) = text("tool") {
-            let only_reads = extensions.allow_tool(id, name, text("question")).await?;
-            return Ok(if only_reads {
-                format!(
-                    "He agreed: the trials of \"{id}\" may hand his files and its data to {name}, as its server declares it today."
-                )
-            } else {
-                format!(
-                    "He agreed: a tool of \"{id}\" may use {name}, as its server declares it today. Never a view."
-                )
-            });
-        }
-        let (origin, secret) = (text("origin").unwrap_or_default(), text("secret"));
-        extensions.allow_origin(id, origin, secret).await?;
-        Ok(match secret {
-            Some(secret) => format!(
-                "He agreed: the trials of \"{id}\" present the secret \"{secret}\" to {origin}."
-            ),
-            None => format!("He agreed: the trials of \"{id}\" may read {origin}."),
-        })
+        let question = args["question"].as_str();
+        self.extensions.agree(id, ask_of(args)?, question).await?;
+        Ok(format!(
+            "He agreed to what he read, for \"{id}\": {}",
+            question.unwrap_or_default()
+        ))
     }
 
     fn read(&self, args: &Value) -> Said {
@@ -629,20 +621,15 @@ impl ExtensionTool {
         let held = extensions.drafting(id).await;
         let draft = extensions.draft(id)?;
         let name = args["call"].as_str().unwrap_or_default();
-        let on = if args["blank"] == true {
-            Tables::Blank
-        } else {
-            Tables::Copy
-        };
         let reset = args["reset"] == true;
         if let Some(meeting) = draft.manifest.meeting(name).cloned() {
             let writes = meeting.writes;
-            let (came, seen) = extensions.rehearse(draft, meeting, on, reset, held).await?;
+            let (came, seen) = extensions.rehearse(draft, meeting, reset, held).await?;
             return Ok(self.ran(writes, &came, seen));
         }
         let started = std::time::Instant::now();
         let done = extensions
-            .try_call(&draft, name, &given_args(args), on, reset, held)
+            .try_call(&draft, name, &given_args(args), reset, held)
             .await?;
         self.called(&draft, name, done, started.elapsed())
     }
@@ -907,10 +894,10 @@ mod tests {
     }
 
     // Given a draft with a tool that reads a file and takes a place beside it
-    // When it is tried with the file alone, then with a place the model typed, then with a value
-    //   that makes the call fail, then begun again
-    // Then his data marks the trial from the file on, one typed value marks it as such even beside
-    //   his file, a failed call adds no mark, and only a fresh start takes the marks away
+    // When it is tried with a value that makes the call fail, with the file alone, then with a
+    //   place the model typed, then begun again
+    // Then one typed value marks the trial data, even beside his file, a failed call adds no
+    //   mark, and only a fresh start takes it away
     #[tokio::test]
     async fn what_the_model_typed_stays_told_beside_a_real_file() {
         let home = Home::new();
@@ -928,34 +915,25 @@ mod tests {
         files.insert("main.py".into(), program);
         home.draft(&files);
         let path = home.attach("liste.csv", "nom;jours\nThym;4\n");
-        let attempt = async |more: Value| {
-            let mut args =
-                json!({"id": "garden", "call": "import_list", "args": {"file": {"path": path}}});
-            for (name, value) in more.as_object().unwrap() {
-                if name == "place" {
-                    args["args"][name] = value.clone();
-                } else {
-                    args[name] = value.clone();
-                }
+        let attempt = async |place: Option<&str>, reset: bool| {
+            let mut args = json!({"id": "garden", "call": "import_list", "reset": reset,
+                "args": {"file": {"path": path}}});
+            if let Some(place) = place {
+                args["args"]["place"] = json!(place);
             }
             tool(&home, TRY).attempt(&args).await
         };
-        let marks = || {
-            let record = trial::record(&home.dirs, "garden");
-            (record.his(Tables::Copy), record.made_up)
-        };
-        assert!(attempt(json!({"place": "cave"})).await.is_err());
-        assert_eq!(marks(), (true, false));
-        assert!(attempt(json!({})).await.unwrap().contains("1 de plus"));
-        assert_eq!(marks(), (true, false));
-        attempt(json!({"place": "balcon"})).await.unwrap();
-        assert_eq!(marks(), (true, true));
-        attempt(json!({})).await.unwrap();
-        assert_eq!(marks(), (true, true));
-        let blank = attempt(json!({"blank": true})).await.unwrap_err();
-        assert!(blank.contains("nothing of the owner's"), "{blank}");
-        attempt(json!({"reset": true})).await.unwrap();
-        assert_eq!(marks(), (true, false));
+        let made_up = || trial::record(&home.dirs, "garden").made_up;
+        assert!(attempt(Some("cave"), false).await.is_err());
+        assert!(!made_up());
+        assert!(attempt(None, false).await.unwrap().contains("1 de plus"));
+        assert!(!made_up());
+        attempt(Some("balcon"), false).await.unwrap();
+        assert!(made_up());
+        attempt(None, false).await.unwrap();
+        assert!(made_up());
+        attempt(None, true).await.unwrap();
+        assert!(!made_up());
     }
 
     // Given a draft that may use a tool the owner allowed to act
@@ -984,7 +962,7 @@ mod tests {
         home.draft(&files);
         assert!(says(TRY, run("add")), "nothing is allowed to act yet");
         let mut record = trial::Record::default();
-        record.acts.insert("maison__lampe".into(), "l1".into());
+        record.tools.insert("maison__lampe".into(), "l1".into());
         trial::keep(&home.dirs, "garden", &record).unwrap();
         assert!(says(TRY, run("add")));
         assert!(says(TRY, run("page")), "a view never acts");

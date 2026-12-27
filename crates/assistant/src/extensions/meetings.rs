@@ -19,7 +19,7 @@ use tokio::runtime::Handle;
 use super::call::{Call, Done, PATIENCE, Then, Writes};
 use super::data::Data;
 use super::real::Real;
-use super::trial::{self, Tables};
+use super::trial;
 use super::{Draft, Extensions, Locked, Running, blocking};
 use crate::delegation::TURN_TIMEOUT;
 
@@ -47,8 +47,8 @@ enum Start {
     Clock,
     /// « Lancer maintenant »: a pause lets it pass.
     Owner,
-    /// A trial of the draft on those tables, held until its programs have ended.
-    Trial(Draft, Tables),
+    /// A trial of the draft, held until its programs have ended.
+    Trial(Draft),
 }
 
 /// Why a run goes no further.
@@ -231,15 +231,7 @@ impl Run {
 
     fn draft(&self) -> Option<&Draft> {
         match &self.start {
-            Start::Trial(draft, _) => Some(draft),
-            Start::Clock | Start::Owner => None,
-        }
-    }
-
-    /// The tables of a trial.
-    fn tables(&self) -> Option<Tables> {
-        match self.start {
-            Start::Trial(_, on) => Some(on),
+            Start::Trial(draft) => Some(draft),
             Start::Clock | Start::Owner => None,
         }
     }
@@ -303,7 +295,7 @@ impl Run {
             self.apps.serving(id)?;
         }
         let call = Call::new(&self.app, function, args, self.apps.now(), Some(writes));
-        let world = Real::new(&self.apps, &call, self.tables())
+        let world = Real::new(&self.apps, &call, self.draft().is_some())
             .await
             .map(|world| Real { tell, ..world });
         let mut done = self.apps.run(call, self.path.clone(), world, held).await;
@@ -389,12 +381,13 @@ impl Run {
         if !agents.serves(persona) {
             return Err(format!("Le persona « {persona} » n’existe pas ici."));
         }
-        // Before the card, what a trial holds of the owner reaches no model he has not approved:
-        // the Coordinator's already reads every trial.
-        if self
-            .tables()
-            .is_some_and(|on| trial::record(&apps.dirs, &self.app.id).his(on))
+        // Before the card, what a trial holds reaches no model he has not accepted: the
+        // Coordinator's already reads every trial.
+        if self.draft().is_some()
             && persona != "coordinator"
+            && !trial::record(&apps.dirs, &self.app.id)
+                .personas
+                .contains(persona)
             && !apps.running(&self.app.id).is_ok_and(|had| {
                 had.manifest
                     .meetings
@@ -404,7 +397,7 @@ impl Run {
             })
         {
             return Err(format!(
-                "Le modèle du persona « {persona} » n’est pas encore approuvé : il ne lit pas un essai qui contient vos données."
+                "Le modèle du persona « {persona} » n’est pas encore approuvé : il ne lit pas un essai."
             ));
         }
         Ok(agents)
@@ -493,16 +486,15 @@ impl Extensions {
         Ok(Run::new(self, app, meeting, self.data(id), start))
     }
 
-    /// The run of a trial of `draft`, held in `held`, on its tables `on`.
+    /// The run of a trial of `draft`, held in `held`.
     pub(super) fn trial_run(
         self: &Arc<Self>,
         draft: Running,
         meeting: Meeting,
-        on: Tables,
         held: Draft,
     ) -> Run {
-        let path = on.path(&self.dirs, &draft.id);
-        Run::new(self, draft, meeting, path, Start::Trial(held, on))
+        let path = super::drafts::data(&self.dirs, &draft.id);
+        Run::new(self, draft, meeting, path, Start::Trial(held))
     }
 
     /// The owner's « Lancer maintenant »: starts a run and returns; the page shows how it goes.

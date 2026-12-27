@@ -827,12 +827,11 @@ bosco ext propose <folder> --sentence "…"        # the same check, then a card
   the last 2,000 calls, a digest of what each was given and, as it is, what it returned, which may hold
   text of an imported file. A backup
   holds every extension still while it copies the engine's database and their files, or fails saying so.
-- **Trials** run on their own data in `data/extension-drafts/<id>/`. Without
-  anything of the owner's they read the public web. Once they hold a copy of his data or read a file he
-  gave, or once a tool of the draft read something private (an MCP tool, an address shown a secret, a
-  machine), blank tables included and until they are begun again, they reach only the addresses and tools of the version in service; `blank` tries the others on
-  empty tables. An address of the home network, a secret, or an MCP tool that may act needs the owner's
-  answer to `extension_allow` each time.
+- **Trials** run on their own data in `data/extension-drafts/<id>/`, begun as a copy of his. They
+  reach only the addresses and tools of the version in service and those he accepted with
+  `extension_allow`, one question for each: an address (with the secret shown there), an MCP tool, or
+  the model of a persona, with his data and his files. Without his yes the trial runs without it, and
+  the card says so. No trial sends an acting call.
 - **MCP tools**: one its server declares read-only (`readOnlyHint: true`) may be called anywhere; any other
   only from a tool of the extension, never from a view or by `extension_look`, and only when the owner
   allowed it by name. The approval binds the server and its declaration of the tool: when one changes, the

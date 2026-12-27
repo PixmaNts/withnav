@@ -85,15 +85,7 @@ pub struct BoscoDirs {
 }
 
 /// Automatic task bounds read from the optional `auto_tasks` object of `bosco.json`,
-/// defaulting each key when absent; any other key or value refuses the start.
-fn auto_task_settings(
-    value: Option<serde_json::Value>,
-    invalid: &impl Fn(String) -> DirsError,
-) -> Result<AutoTaskSettings, DirsError> {
-    parse_auto_tasks(value).map_err(invalid)
-}
-
-/// [`auto_task_settings`] without the file's error type, for the settings route.
+/// defaulting each key when absent; any other key or value is refused.
 pub(crate) fn parse_auto_tasks(
     value: Option<serde_json::Value>,
 ) -> Result<AutoTaskSettings, String> {
@@ -221,7 +213,7 @@ impl BoscoDirs {
             return Err(invalid("the file must be a JSON object".to_owned()));
         }
         let settings: Settings = serde_json::from_str(&text).map_err(|e| invalid(e.to_string()))?;
-        self.auto_tasks = auto_task_settings(settings.auto_tasks, &invalid)?;
+        self.auto_tasks = parse_auto_tasks(settings.auto_tasks).map_err(invalid)?;
         // Checked here so a hand edit is refused at start; the server reads the value itself.
         crate::settings::time_zone_of(settings.timezone.as_ref()).map_err(invalid)?;
         crate::settings::backups_of(settings.backups.as_ref()).map_err(invalid)?;
@@ -277,18 +269,9 @@ impl BoscoDirs {
     /// containing the configuration, data or definitions folder, one of `withnav`'s directories
     /// or one of `others` (the other personas' roots), or it lies, as written or resolved,
     /// under a folder holding a `.git` entry, where the harness's discovery would climb into
-    /// the checkout's own files. Compared as written and resolved.
-    pub fn root_refusal(
-        &self,
-        root: &Path,
-        others: &[&Path],
-        withnav: &[PathBuf],
-    ) -> Result<Option<String>, DirsError> {
-        self.root_refusal_below(root, others, withnav, None)
-    }
-
-    /// [`Self::root_refusal`] looking for a `.git` entry only in folders inside `boundary`, when
-    /// given: a test's temporary folder may itself lie in a checkout it does not control.
+    /// the checkout's own files. Compared as written and resolved. A `.git` entry counts only in
+    /// folders inside `boundary`, when given: a test's temporary folder may itself lie in a
+    /// checkout it does not control.
     pub(crate) fn root_refusal_below(
         &self,
         root: &Path,

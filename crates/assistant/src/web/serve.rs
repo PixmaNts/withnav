@@ -74,13 +74,17 @@ pub async fn serve(
     // serves the owner's own conversations.
     // engine.db holds the model catalogue and the assignments: the files the sessions read are
     // written again from it, which completes a save cut off before them.
-    engine.write_admin_files(&crate::admin::HostAdmin::new(
+    // A file that cannot be written does not stop the start: the screen says it is out of date.
+    let files = crate::admin::HostAdmin::new(
         dirs.config_dir.clone(),
         dirs.models_path(),
         dirs.personas_dir.clone(),
         crate::personas::Roster::builtin(),
         Default::default(),
-    ))?;
+    );
+    if let Err(error) = engine.write_admin_files(&files) {
+        tracing::error!(%error, "writing the model files from the database failed");
+    }
     // The personas the owner deleted since the last start: their databases are open in no service
     // now, so what they hold is erased before any other persona is served.
     for line in crate::persona_lifecycle::finish_deletions(&dirs, &engine).await {

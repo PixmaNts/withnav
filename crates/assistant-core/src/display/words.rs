@@ -246,7 +246,7 @@ pub(super) fn field_name(field: &str) -> Option<&'static str> {
         "steps_truncated" => "étapes coupées",
         "subject" => "sujet",
         "subscriptions" => "événements suivis",
-        "surface" => "répondu depuis",
+        "client" => "répondu depuis",
         "target" => "cible",
         "target_id" => "cible",
         "target_kind" => "type de cible",

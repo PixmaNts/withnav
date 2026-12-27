@@ -146,7 +146,7 @@ export type EngineCard = {
   id: string
   state: string
   answer?: string
-  surface?: string
+  client?: string
   withdrawal?: string
   subject: { kind: string; run_id?: string; node_id?: string; iteration?: number }
   request: unknown
@@ -608,7 +608,7 @@ export function cardOf(v: unknown): EngineCard | null {
   return {
     id: v.id, state: v.state, subject, request: v.request, options: strings(v.options),
     binding: str(v.binding) ?? "", created_at: str(v.created_at) ?? "", expires_at: v.expires_at, display: displayOf(v.display),
-    answer: str(v.answer), surface: str(v.surface), withdrawal: str(v.withdrawal),
+    answer: str(v.answer), client: str(v.client), withdrawal: str(v.withdrawal),
   }
 }
 

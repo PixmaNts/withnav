@@ -6,7 +6,7 @@ use assistant_api::web::{
     AgentAsk, CardQuery, CardSubject, Question, QuestionDetail, Questions, Reply,
 };
 use assistant_core::display::visible;
-use assistant_engine::cards::{Answer, Answering, Surface};
+use assistant_engine::cards::{Answer, Answering, Client};
 use assistant_engine::{CardAnswered, Engine, EngineError};
 use axum::Json;
 use axum::body::Bytes;
@@ -208,7 +208,7 @@ async fn run(state: &HostState, card: String, reply: Reply) -> Result<Response, 
         card_id: card.id,
         binding: card.binding,
         answer,
-        surface: Surface::Web,
+        client: Client::Web,
     };
     let outcome = state.engine.record_answer(answering).await;
     Ok(match outcome {

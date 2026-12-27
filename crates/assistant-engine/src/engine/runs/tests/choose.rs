@@ -110,28 +110,28 @@ async fn the_owner_takes_one_item_and_later_steps_read_the_frozen_one() {
 
     assert!(matches!(
         engine
-            .answer_card(&card.id, &card.binding, "4", Surface::Web)
+            .answer_card(&card.id, &card.binding, "4", Client::Web)
             .await
             .unwrap(),
         CardAnswered::UnknownOption
     ));
     assert!(!matches!(
         engine
-            .answer_card(&card.id, &"0".repeat(64), "2", Surface::Web)
+            .answer_card(&card.id, &"0".repeat(64), "2", Client::Web)
             .await
             .unwrap(),
         CardAnswered::Answered(_)
     ));
     assert!(matches!(
         engine
-            .answer_card(&card.id, &card.binding, "2", Surface::Web)
+            .answer_card(&card.id, &card.binding, "2", Client::Web)
             .await
             .unwrap(),
         CardAnswered::Answered(_)
     ));
     assert!(!matches!(
         engine
-            .answer_card(&card.id, &card.binding, "3", Surface::Web)
+            .answer_card(&card.id, &card.binding, "3", Client::Web)
             .await
             .unwrap(),
         CardAnswered::Answered(_)
@@ -154,14 +154,14 @@ async fn none_and_an_expiry_take_the_none_arm() {
                     card_id: card.id.clone(),
                     binding: card.binding.clone(),
                     answer: crate::cards::Answer::Ignore,
-                    surface: Surface::Web,
+                    client: Client::Web,
                 };
                 let answered = engine.record_answer(ignoring).await.unwrap();
                 assert!(matches!(answered, CardAnswered::Answered(c) if c.state == "ignored"));
             }
             _ => {
                 engine
-                    .answer_card(&card.id, &card.binding, "refuse", Surface::Web)
+                    .answer_card(&card.id, &card.binding, "refuse", Client::Web)
                     .await
                     .unwrap();
             }
@@ -233,7 +233,7 @@ async fn the_list_waits_over_a_restart_and_goes_with_a_cancelled_run() {
     engine.set_transform_runner(transforms.clone());
     assert_eq!(pending_card(&engine, &run).await.request, card.request);
     engine
-        .answer_card(&card.id, &card.binding, "1", Surface::Web)
+        .answer_card(&card.id, &card.binding, "1", Client::Web)
         .await
         .unwrap();
     engine.drain_runs().await.unwrap();
@@ -267,7 +267,7 @@ async fn a_loop_asks_each_list_in_turn() {
     for number in ["2", "1"] {
         let card = pending_card(&engine, &run.run_id).await;
         engine
-            .answer_card(&card.id, &card.binding, number, Surface::Web)
+            .answer_card(&card.id, &card.binding, number, Client::Web)
             .await
             .unwrap();
         engine.drain_runs().await.unwrap();

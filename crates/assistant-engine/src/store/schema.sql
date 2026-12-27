@@ -327,9 +327,9 @@ CREATE TABLE card (
     expires_at INTEGER NOT NULL CHECK (expires_at > created_at),
     answered_at INTEGER,
     answer TEXT,
-    surface TEXT CHECK (surface IN ('telegram', 'web')),
+    client TEXT CHECK (client IN ('telegram', 'web')),
     CHECK ((state IN ('approved', 'refused', 'ignored')) = (answered_at IS NOT NULL)),
-    CHECK ((answered_at IS NULL) = (surface IS NULL)),
+    CHECK ((answered_at IS NULL) = (client IS NULL)),
     CHECK ((state = 'approved') = (answer IS NOT NULL)),
     CHECK (answered_at IS NULL OR answered_at < expires_at)
 ) STRICT;

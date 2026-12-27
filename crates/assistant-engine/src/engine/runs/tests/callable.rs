@@ -479,7 +479,7 @@ async fn nested_call_releases_worker_and_returns_the_child_output_after_restart(
     let engine = &reopened;
     assert_eq!(engine.drive_call_runs().await.unwrap(), 0);
     engine
-        .answer_card(&card.id, &card.binding, "keep", Surface::Web)
+        .answer_card(&card.id, &card.binding, "keep", Client::Web)
         .await
         .unwrap();
     assert_eq!(engine.drive_call_runs().await.unwrap(), 2);

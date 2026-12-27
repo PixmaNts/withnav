@@ -239,7 +239,7 @@ async fn a_waiting_run_ends_at_once_with_its_card_withdrawn_and_its_task_kept() 
     assert_eq!(ended.finished_at.as_deref(), Some("2026-12-09T09:00:00Z"));
     assert!(!ended.cancel_requested);
     let answer = engine
-        .answer_card(&card.id, &card.binding, "keep", Surface::Web)
+        .answer_card(&card.id, &card.binding, "keep", Client::Web)
         .await
         .unwrap();
     assert!(!matches!(answer, CardAnswered::Answered(_)), "{answer:?}");
@@ -287,7 +287,7 @@ async fn a_run_answered_just_before_is_still_cancelled() {
     let run = note(&engine, "choix", "R-1").await;
     let card = pending_card(&engine, &run).await;
     engine
-        .answer_card(&card.id, &card.binding, "keep", Surface::Web)
+        .answer_card(&card.id, &card.binding, "keep", Client::Web)
         .await
         .unwrap();
     assert_eq!(

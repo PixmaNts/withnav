@@ -549,7 +549,7 @@ pub struct CardItem {
     pub answer: Option<String>,
     /// `telegram` or `web`, for an answered card.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub surface: Option<String>,
+    pub client: Option<String>,
     /// For a withdrawn card, why: `run_cancelled`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub withdrawal: Option<String>,

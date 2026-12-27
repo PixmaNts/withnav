@@ -1,6 +1,6 @@
 use super::*;
 use crate::Proposal;
-use crate::cards::Surface;
+use crate::cards::Client;
 use crate::test_support::clock::ControlledClock;
 use crate::test_support::sample::{self, INVOICE_LABEL as LABEL, SampleInvoice, Submitted};
 use assistant_api::web::{Provenance, RunQuery, TaskItem, TaskQuery};

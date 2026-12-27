@@ -3291,7 +3291,7 @@ async fn the_owner_creates_and_edits_a_task() {
     .await;
 }
 
-/// Card `id`'s state, answer and surface, read with its own connection.
+/// Card `id`'s state, answer and client, read with its own connection.
 fn card_row(host: &Host, id: &str) -> (String, Option<String>, Option<String>) {
     let db = rusqlite::Connection::open_with_flags(
         host.dir.path().join("engine.db"),
@@ -3299,7 +3299,7 @@ fn card_row(host: &Host, id: &str) -> (String, Option<String>, Option<String>) {
     )
     .unwrap();
     db.query_row(
-        "SELECT state, answer, surface FROM card WHERE id=?1",
+        "SELECT state, answer, client FROM card WHERE id=?1",
         [id],
         |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     )
@@ -3358,7 +3358,7 @@ async fn the_owner_activates_a_workflow_from_its_proposal() {
     let no_csrf = vec![("cookie", cookie.as_str()), ("origin", ORIGIN)];
     let no_origin = vec![("cookie", cookie.as_str()), ("x-assistant-request", "1")];
     let unknown_field =
-        json!({"shown": shown, "choice": "accept", "surface": "telegram"}).to_string();
+        json!({"shown": shown, "choice": "accept", "client": "telegram"}).to_string();
     let duplicate = format!(r#"{{"choice":"refuse","choice":"accept","shown":"{shown}"}}"#);
     let other_choice = json!({"shown": shown, "choice": "Activer"}).to_string();
     let other_version = json!({"shown": "0".repeat(64), "choice": "accept"}).to_string();
@@ -4292,7 +4292,7 @@ async fn preview_refuses_non_owners_bad_bodies_and_unpreviewable_proposals() {
     ];
     let no_csrf = vec![("cookie", cookie.as_str()), ("origin", ORIGIN)];
     let no_origin = vec![("cookie", cookie.as_str()), ("x-assistant-request", "1")];
-    let unknown = json!({"surface": "web"}).to_string();
+    let unknown = json!({"client": "web"}).to_string();
     let duplicate = r#"{"limit":1,"limit":2}"#;
     let huge = json!({"pad": "x".repeat(2000)}).to_string();
     type Refusal<'a> = (Vec<(&'a str, &'a str)>, &'a str, StatusCode, &'a str);

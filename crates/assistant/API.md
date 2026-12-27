@@ -424,7 +424,7 @@ running task holds a delegation lock. So `GET /api/v1/tasks` exposes `started_by
 
 A card item: `id`, `state`, `subject` (`{"kind": "change", "change_id"}` or `{"kind": "step",
 "run_id", "node_id", "iteration"}`), `request` (exactly what it shows), `options`,
-`binding`, `created_at`, `expires_at`, and once answered `answered_at`, `answer`, `surface`. A
+`binding`, `created_at`, `expires_at`, and once answered `answered_at`, `answer`, `client`. A
 withdrawn card names `replaced_by` when a newer proposal replaced it, and `withdrawal`: `replaced`,
 `stale_base`, `invalidated` or `run_cancelled`, absent for a card withdrawn before the engine
 recorded why.

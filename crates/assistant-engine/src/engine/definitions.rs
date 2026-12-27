@@ -12,7 +12,7 @@ use serde_json::Value;
 
 use super::query::{cursor, diagnostic, limit};
 use super::{Engine, EngineError, workflows};
-use crate::cards::{Answer, AnswerOutcome, Answering, REFUSE, Surface};
+use crate::cards::{Answer, AnswerOutcome, Answering, Client, REFUSE};
 use crate::store::cards::AnswerResult;
 use crate::store::definitions::{Author, OfferedDefinition, Proposed, RolledBack, callable};
 use crate::store::views::CardFilter;
@@ -418,13 +418,13 @@ impl Engine {
     }
 
     /// Answer card `card_id` with `option` (one of its options, or `refuse`), naming the binding
-    /// the owner was shown, from `surface`. The caller authenticated the owner.
+    /// the owner was shown, from `client`. The caller authenticated the owner.
     pub async fn answer_card(
         &self,
         card_id: &str,
         binding: &str,
         option: &str,
-        surface: Surface,
+        client: Client,
     ) -> Result<CardAnswered, EngineError> {
         let answer = if option == REFUSE {
             Answer::Refuse
@@ -435,7 +435,7 @@ impl Engine {
             card_id: card_id.to_owned(),
             binding: binding.to_owned(),
             answer,
-            surface,
+            client,
         })
         .await
     }

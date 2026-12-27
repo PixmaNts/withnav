@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 
 use super::*;
-use crate::cards::Surface;
+use crate::cards::Client;
 use crate::ports::agents::{AgentFuture, AgentRequest, PersonaAgents};
 use crate::test_support::clock::ControlledClock;
 use crate::workers::drive::BeforeStep;
@@ -32,7 +32,7 @@ fn open(path: &Path, clock: &ControlledClock) -> Engine {
 
 async fn answer(engine: &Engine, id: &str, binding: &str, option: &str) {
     let answered = engine
-        .answer_card(id, binding, option, Surface::Web)
+        .answer_card(id, binding, option, Client::Web)
         .await
         .unwrap();
     assert!(

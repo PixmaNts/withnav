@@ -4,7 +4,7 @@
 use assistant_api::web::{CardItem, CardQuery, CardSubject};
 use assistant_core::display;
 use assistant_core::time::zone::{Zone, to_local};
-use assistant_engine::cards::Surface;
+use assistant_engine::cards::Client;
 use assistant_engine::{CardAnswered, Engine};
 use serde_json::{Value, json};
 use time::OffsetDateTime;
@@ -84,7 +84,7 @@ impl Inner {
             return Ok(());
         }
         let outcome = engine
-            .answer_card(&card.id, &card.binding, &option, Surface::Telegram)
+            .answer_card(&card.id, &card.binding, &option, Client::Telegram)
             .await
             .map_err(|error| ChannelError::Engine(error.to_string()))?;
         match outcome {

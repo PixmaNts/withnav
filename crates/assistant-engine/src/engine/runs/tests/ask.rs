@@ -120,7 +120,7 @@ async fn an_ask_step_waits_then_answers_and_finishes() {
     );
 
     let CardAnswered::Answered(answered) = engine
-        .answer_card(&card.id, &card.binding, "keep", Surface::Web)
+        .answer_card(&card.id, &card.binding, "keep", Client::Web)
         .await
         .unwrap()
     else {
@@ -177,7 +177,7 @@ async fn a_refused_or_dropped_ask_takes_its_branch() {
         };
         let card = pending_card(&engine, &first.run_id).await;
         engine
-            .answer_card(&card.id, &card.binding, option, Surface::Web)
+            .answer_card(&card.id, &card.binding, option, Client::Web)
             .await
             .unwrap();
         assert_eq!(engine.drain_runs().await.unwrap(), 1);
@@ -235,7 +235,7 @@ async fn an_answer_after_expiry_requeues_the_waiting_run_for_on_refused() {
     let card = pending_card(&engine, &first.run_id).await;
     clock.advance(crate::cards::CARD_LIFETIME + Duration::from_secs(1));
     let answered = engine
-        .answer_card(&card.id, &card.binding, "keep", Surface::Web)
+        .answer_card(&card.id, &card.binding, "keep", Client::Web)
         .await
         .unwrap();
     assert!(
@@ -282,7 +282,7 @@ async fn an_answered_ask_survives_a_reopen_without_a_second_card() {
 
     let reopened = open(&path, &clock);
     let CardAnswered::Answered(answered) = reopened
-        .answer_card(&card_id, &binding, "keep", Surface::Web)
+        .answer_card(&card_id, &binding, "keep", Client::Web)
         .await
         .unwrap()
     else {
@@ -335,14 +335,14 @@ async fn an_answer_given_just_before_a_restart_stays_answered() {
     };
     let card = pending_card(&engine, &first.run_id).await;
     engine
-        .answer_card(&card.id, &card.binding, "keep", Surface::Web)
+        .answer_card(&card.id, &card.binding, "keep", Client::Web)
         .await
         .unwrap();
     engine.close();
 
     let engine = open(&path, &clock);
     let again = engine
-        .answer_card(&card.id, &card.binding, "drop", Surface::Telegram)
+        .answer_card(&card.id, &card.binding, "drop", Client::Telegram)
         .await
         .unwrap();
     assert!(matches!(again, CardAnswered::NotPending(_)), "{again:?}");
@@ -380,7 +380,7 @@ async fn an_ask_nested_in_a_branch_is_answered_normally() {
     assert_eq!(first.state.as_deref(), Some("waiting"));
     let card = pending_card(&engine, &first.run_id).await;
     engine
-        .answer_card(&card.id, &card.binding, "keep", Surface::Web)
+        .answer_card(&card.id, &card.binding, "keep", Client::Web)
         .await
         .unwrap();
     assert_eq!(engine.drain_runs().await.unwrap(), 1);

@@ -1,6 +1,6 @@
 use super::WaitReason;
 use crate::cards::{
-    self, Answer, AnswerOutcome, Answering, CardState, CreateOutcome, NewCard, Subject, Surface,
+    self, Answer, AnswerOutcome, Answering, CardState, Client, CreateOutcome, NewCard, Subject,
 };
 use crate::store::{Store, open_writer};
 use crate::test_support::clock::ControlledClock;
@@ -84,32 +84,32 @@ async fn card_answer_is_bound_timed_and_single() {
         }
     );
 
-    let answering = |binding: &str, answer: Answer, surface| Answering {
+    let answering = |binding: &str, answer: Answer, client| Answering {
         card_id: "c1".into(),
         binding: binding.into(),
         answer,
-        surface,
+        client,
     };
     let answer = |a| answered(&store, &clock, a);
     let wrong = "0".repeat(64);
     assert_eq!(
-        answer(answering(&wrong, Answer::Refuse, Surface::Web)).await,
+        answer(answering(&wrong, Answer::Refuse, Client::Web)).await,
         AnswerOutcome::Changed
     );
-    let unknown = answering(&binding, Answer::Option("now".into()), Surface::Web);
+    let unknown = answering(&binding, Answer::Option("now".into()), Client::Web);
     assert_eq!(answer(unknown).await, AnswerOutcome::UnknownOption);
-    let web = answering(&binding, Answer::Option("pay".into()), Surface::Web);
+    let web = answering(&binding, Answer::Option("pay".into()), Client::Web);
     assert_eq!(
         answer(web).await,
         AnswerOutcome::Accepted(CardState::Approved)
     );
-    let telegram = answering(&binding, Answer::Refuse, Surface::Telegram);
+    let telegram = answering(&binding, Answer::Refuse, Client::Telegram);
     assert_eq!(
         answer(telegram).await,
         AnswerOutcome::AlreadyAnswered {
             state: CardState::Approved,
             answer: Some("pay".into()),
-            surface: Some(Surface::Web)
+            client: Some(Client::Web)
         }
     );
     // An answer processed at the deadline is too late, and the card is expired by it.
@@ -124,7 +124,7 @@ async fn card_answer_is_bound_timed_and_single() {
         card_id: "c4".into(),
         binding,
         answer: Answer::Option("pay".into()),
-        surface: Surface::Web,
+        client: Client::Web,
     };
     // Late is late whatever binding the answer carries.
     let stale = Answering {
@@ -165,7 +165,7 @@ async fn card_deadline_is_a_day_and_withdrawal_is_final() {
         card_id: "c2".into(),
         binding,
         answer: Answer::Option("pay".into()),
-        surface: Surface::Telegram,
+        client: Client::Telegram,
     };
     assert_eq!(
         answered(&store, &clock, answering).await,

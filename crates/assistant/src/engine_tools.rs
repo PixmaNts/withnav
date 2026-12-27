@@ -1210,7 +1210,7 @@ fn drop_reading(card: &mut Value) {
 }
 
 /// A card without what makes it large: an extension's definition (the owner sees it whole in
-/// Aujourd'hui) and an oversized request. Its decision (id, state, answer, surface, withdrawal,
+/// Aujourd'hui) and an oversized request. Its decision (id, state, answer, client, withdrawal,
 /// replacement and version) stays whole.
 fn compact_card(card: &mut Value) {
     if let Some(change) = card.get_mut("change").and_then(Value::as_object_mut) {

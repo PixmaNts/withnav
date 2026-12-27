@@ -43,7 +43,7 @@ pub struct NewCard {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum Surface {
+pub enum Client {
     Telegram,
     Web,
 }
@@ -58,13 +58,13 @@ pub enum Answer {
     Ignore,
 }
 
-/// An answer as submitted, with the binding the answering surface showed.
+/// An answer as submitted, with the binding the answering client showed.
 #[derive(Clone, Debug)]
 pub struct Answering {
     pub card_id: String,
     pub binding: String,
     pub answer: Answer,
-    pub surface: Surface,
+    pub client: Client,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -98,11 +98,11 @@ pub enum CreateOutcome {
 pub enum AnswerOutcome {
     /// This answer is the card's answer.
     Accepted(CardState),
-    /// Another answer came first (or this one, retried): its state, chosen option and surface.
+    /// Another answer came first (or this one, retried): its state, chosen option and client.
     AlreadyAnswered {
         state: CardState,
         answer: Option<String>,
-        surface: Option<Surface>,
+        client: Option<Client>,
     },
     /// The submitted binding is not the card's: the owner saw another version.
     Changed,
@@ -205,17 +205,17 @@ pub(crate) fn parse_state(text: &str) -> Option<CardState> {
     })
 }
 
-pub(crate) fn surface_name(surface: Surface) -> &'static str {
-    match surface {
-        Surface::Telegram => "telegram",
-        Surface::Web => "web",
+pub(crate) fn client_name(client: Client) -> &'static str {
+    match client {
+        Client::Telegram => "telegram",
+        Client::Web => "web",
     }
 }
 
-pub(crate) fn parse_surface(text: &str) -> Option<Surface> {
+pub(crate) fn parse_client(text: &str) -> Option<Client> {
     match text {
-        "telegram" => Some(Surface::Telegram),
-        "web" => Some(Surface::Web),
+        "telegram" => Some(Client::Telegram),
+        "web" => Some(Client::Web),
         _ => None,
     }
 }

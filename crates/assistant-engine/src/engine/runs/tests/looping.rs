@@ -1025,7 +1025,7 @@ async fn an_ask_in_a_loop_body_waits_on_each_iteration_card_in_order() {
         );
         assert_eq!(card.request["context"], expected_title);
         let answered = engine
-            .answer_card(&card.id, &card.binding, option, Surface::Web)
+            .answer_card(&card.id, &card.binding, option, Client::Web)
             .await
             .unwrap();
         assert!(
@@ -1080,7 +1080,7 @@ async fn a_loop_ask_waiting_on_an_iteration_card_survives_a_reopen() {
     );
     let card0 = super::ask::pending_card(&engine, &run.run_id).await;
     engine
-        .answer_card(&card0.id, &card0.binding, "keep", Surface::Web)
+        .answer_card(&card0.id, &card0.binding, "keep", Client::Web)
         .await
         .unwrap();
     assert_eq!(engine.drain_runs().await.unwrap(), 0);
@@ -1105,7 +1105,7 @@ async fn a_loop_ask_waiting_on_an_iteration_card_survives_a_reopen() {
     assert_eq!(step_task(&engine, &run.run_id, "kept", 0).title, "one");
 
     engine
-        .answer_card(&same.id, &same.binding, "drop", Surface::Web)
+        .answer_card(&same.id, &same.binding, "drop", Client::Web)
         .await
         .unwrap();
     assert_eq!(engine.drain_runs().await.unwrap(), 0);
@@ -1120,7 +1120,7 @@ async fn a_loop_ask_waiting_on_an_iteration_card_survives_a_reopen() {
     );
     assert_eq!(step_task(&engine, &run.run_id, "dropped", 1).title, "two");
     engine
-        .answer_card(&card2.id, &card2.binding, "keep", Surface::Web)
+        .answer_card(&card2.id, &card2.binding, "keep", Client::Web)
         .await
         .unwrap();
     assert_eq!(engine.drain_runs().await.unwrap(), 1);
@@ -1153,7 +1153,7 @@ async fn an_answer_to_an_older_card_never_answers_the_next_iteration() {
     );
     let card0 = super::ask::pending_card(&engine, &run.run_id).await;
     engine
-        .answer_card(&card0.id, &card0.binding, "keep", Surface::Web)
+        .answer_card(&card0.id, &card0.binding, "keep", Client::Web)
         .await
         .unwrap();
     assert_eq!(engine.drain_runs().await.unwrap(), 0);
@@ -1167,7 +1167,7 @@ async fn an_answer_to_an_older_card_never_answers_the_next_iteration() {
         }
     );
     let stale = engine
-        .answer_card(&card0.id, &card0.binding, "drop", Surface::Web)
+        .answer_card(&card0.id, &card0.binding, "drop", Client::Web)
         .await
         .unwrap();
     assert!(
@@ -1185,13 +1185,13 @@ async fn an_answer_to_an_older_card_never_answers_the_next_iteration() {
     assert_eq!(super::ask::run_state(&engine, &run.run_id), "waiting");
 
     engine
-        .answer_card(&card1.id, &card1.binding, "drop", Surface::Web)
+        .answer_card(&card1.id, &card1.binding, "drop", Client::Web)
         .await
         .unwrap();
     assert_eq!(engine.drain_runs().await.unwrap(), 0);
     let card2 = super::ask::pending_card(&engine, &run.run_id).await;
     engine
-        .answer_card(&card2.id, &card2.binding, "keep", Surface::Web)
+        .answer_card(&card2.id, &card2.binding, "keep", Client::Web)
         .await
         .unwrap();
     assert_eq!(engine.drain_runs().await.unwrap(), 1);
@@ -1226,13 +1226,13 @@ async fn refusing_a_loop_iterations_card_takes_on_refused_and_continues_the_loop
     );
     let card0 = super::ask::pending_card(&engine, &run.run_id).await;
     engine
-        .answer_card(&card0.id, &card0.binding, "keep", Surface::Web)
+        .answer_card(&card0.id, &card0.binding, "keep", Client::Web)
         .await
         .unwrap();
     assert_eq!(engine.drain_runs().await.unwrap(), 0);
     let card1 = super::ask::pending_card(&engine, &run.run_id).await;
     let refused = engine
-        .answer_card(&card1.id, &card1.binding, "refuse", Surface::Web)
+        .answer_card(&card1.id, &card1.binding, "refuse", Client::Web)
         .await
         .unwrap();
     assert!(
@@ -1253,7 +1253,7 @@ async fn refusing_a_loop_iterations_card_takes_on_refused_and_continues_the_loop
     assert_eq!(step_task(&engine, &run.run_id, "kept", 0).title, "one");
     assert_eq!(step_task(&engine, &run.run_id, "refused", 1).title, "two");
     engine
-        .answer_card(&card2.id, &card2.binding, "keep", Surface::Web)
+        .answer_card(&card2.id, &card2.binding, "keep", Client::Web)
         .await
         .unwrap();
     assert_eq!(engine.drain_runs().await.unwrap(), 1);
@@ -1286,7 +1286,7 @@ async fn an_expired_loop_iterations_card_takes_on_refused_and_continues_the_loop
     );
     let card0 = super::ask::pending_card(&engine, &run.run_id).await;
     engine
-        .answer_card(&card0.id, &card0.binding, "keep", Surface::Web)
+        .answer_card(&card0.id, &card0.binding, "keep", Client::Web)
         .await
         .unwrap();
     assert_eq!(engine.drain_runs().await.unwrap(), 0);
@@ -1308,7 +1308,7 @@ async fn an_expired_loop_iterations_card_takes_on_refused_and_continues_the_loop
     assert_eq!(step_task(&engine, &run.run_id, "kept", 0).title, "one");
     assert_eq!(step_task(&engine, &run.run_id, "refused", 1).title, "two");
     engine
-        .answer_card(&card2.id, &card2.binding, "keep", Surface::Web)
+        .answer_card(&card2.id, &card2.binding, "keep", Client::Web)
         .await
         .unwrap();
     assert_eq!(engine.drain_runs().await.unwrap(), 1);
@@ -1353,7 +1353,7 @@ async fn an_ask_inside_an_if_branch_of_a_loop_body_is_reached_only_for_matching_
     );
     assert_eq!(super::ask::step_cards(&engine), 1);
     engine
-        .answer_card(&card.id, &card.binding, "keep", Surface::Web)
+        .answer_card(&card.id, &card.binding, "keep", Client::Web)
         .await
         .unwrap();
     assert_eq!(engine.drain_runs().await.unwrap(), 1);

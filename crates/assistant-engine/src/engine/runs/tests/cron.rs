@@ -817,7 +817,7 @@ async fn an_answered_cron_run_resumes_while_its_driver_sleeps() {
     .unwrap();
     let card = super::ask::pending_card(&engine, &run).await;
     engine
-        .answer_card(&card.id, &card.binding, "keep", Surface::Telegram)
+        .answer_card(&card.id, &card.binding, "keep", Client::Telegram)
         .await
         .unwrap();
     let ended = tokio::time::timeout(Duration::from_secs(5), async {

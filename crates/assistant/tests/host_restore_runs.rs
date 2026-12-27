@@ -15,7 +15,7 @@ use assistant::AssistantDirs;
 use assistant::persona_host::PersonaHost;
 use assistant::restored;
 use assistant_api::web::{CardQuery, RunQuery, TaskItem, TaskQuery};
-use assistant_engine::cards::Surface;
+use assistant_engine::cards::Client;
 use assistant_engine::ports::actuator::{Actuator, ActuatorFuture, EffectOutcome};
 use assistant_engine::ports::clock::Clock;
 use assistant_engine::ports::tools::{
@@ -146,7 +146,7 @@ async fn answer(engine: &Engine) {
         .items;
     assert_eq!(cards.len(), 1);
     engine
-        .answer_card(&cards[0].id, &cards[0].binding, "yes", Surface::Web)
+        .answer_card(&cards[0].id, &cards[0].binding, "yes", Client::Web)
         .await
         .unwrap();
 }

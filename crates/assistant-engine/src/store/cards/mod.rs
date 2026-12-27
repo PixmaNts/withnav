@@ -1,5 +1,5 @@
 //! Card persistence. Every decision is taken inside one writer transaction, so a card's answer and
-//! its application are compare-and-swaps on committed state, across surfaces and restarts.
+//! its application are compare-and-swaps on committed state, across clients and restarts.
 #![allow(clippy::disallowed_macros)]
 
 use super::views::card_by_id;
@@ -343,7 +343,7 @@ pub(in crate::store) fn create(
     })
 }
 
-/// state, binding, options, expires_at, answer, surface
+/// state, binding, options, expires_at, answer, client
 type CardRow = (String, String, String, i64, Option<String>, Option<String>);
 
 /// Whether `answering` can be recorded at `now_ms`: `None` when it can, else the outcome to
@@ -356,7 +356,7 @@ pub(in crate::store) fn check(
 ) -> rusqlite::Result<Option<AnswerOutcome>> {
     let row: Option<CardRow> = tx
         .query_row(
-            "SELECT state, binding, options, expires_at, answer, surface
+            "SELECT state, binding, options, expires_at, answer, client
              FROM card WHERE id=?1",
             [&answering.card_id],
             |row| {
@@ -371,11 +371,11 @@ pub(in crate::store) fn check(
             },
         )
         .optional()?;
-    let Some((state, binding, options, expires_at, chosen, surface)) = row else {
+    let Some((state, binding, options, expires_at, chosen, client)) = row else {
         return Ok(Some(AnswerOutcome::Missing));
     };
     let state = cards::parse_state(&state).ok_or(rusqlite::Error::InvalidQuery)?;
-    let surface = surface.as_deref().and_then(cards::parse_surface);
+    let client = client.as_deref().and_then(cards::parse_client);
     match state {
         CardState::Pending => {}
         CardState::Withdrawn => return Ok(Some(AnswerOutcome::Withdrawn)),
@@ -384,7 +384,7 @@ pub(in crate::store) fn check(
             return Ok(Some(AnswerOutcome::AlreadyAnswered {
                 state,
                 answer: chosen,
-                surface,
+                client,
             }));
         }
     }
@@ -422,13 +422,13 @@ pub(in crate::store) fn record(
     };
     // The compare-and-swap: only a pending card takes an answer.
     let changed = tx.execute(
-        "UPDATE card SET state=?2, answer=?3, surface=?4, answered_at=?5
+        "UPDATE card SET state=?2, answer=?3, client=?4, answered_at=?5
          WHERE id=?1 AND state='pending' AND binding=?6",
         params![
             answering.card_id,
             cards::state_name(&state),
             chosen,
-            cards::surface_name(answering.surface),
+            cards::client_name(answering.client),
             now_ms,
             answering.binding
         ],

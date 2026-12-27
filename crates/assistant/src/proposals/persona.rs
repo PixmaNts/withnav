@@ -268,6 +268,7 @@ pub(crate) async fn prepare(host: &Arc<HostCore>, args: Value) -> Result<Prepare
         ..Sheet::accepted_by(accept)
     };
     Ok(Prepared {
+        kind: "persona",
         target: Some(id.clone()),
         summary,
         replaces: args.replaces,

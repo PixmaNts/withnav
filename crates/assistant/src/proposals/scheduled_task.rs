@@ -80,6 +80,7 @@ pub(crate) fn prepare(host: &Arc<HostCore>, mut args: Value) -> Result<Prepared,
         ..Sheet::accepted_by("Programmer")
     };
     Ok(Prepared {
+        kind: "scheduled_task",
         target: None,
         summary: format!("Tâche programmée « {} »", checked.title),
         replaces,

@@ -100,18 +100,6 @@ pub(crate) enum Change {
 }
 
 impl Change {
-    fn kind(&self) -> &'static str {
-        match self {
-            Self::Persona(_) => "persona",
-            Self::ScheduledTask(_) => "scheduled_task",
-            Self::Setting(_) => "setting",
-            Self::OutsideAgent(_) => "outside_agent",
-            Self::McpServer(_) => "mcp_server",
-            // The engine writes these proposals itself, under their own kinds.
-            Self::Definition(_) => "workflow",
-        }
-    }
-
     /// Adds to `sheet` what depends on how things are now, and says why it can no longer be
     /// accepted as it is.
     async fn show(&self, host: &Arc<HostCore>, sheet: &mut Sheet) -> Option<String> {
@@ -181,6 +169,7 @@ struct Content {
 
 /// A proposal as its kind prepared it.
 pub(crate) struct Prepared {
+    kind: &'static str,
     /// What accepting creates or changes; none when each acceptance makes a new thing.
     target: Option<String>,
     summary: String,
@@ -204,7 +193,7 @@ async fn keep(
     let _one = host.proposals.lock().await;
     let proposal = ProposalItem {
         id: String::new(),
-        kind: prepared.content.change.kind().to_owned(),
+        kind: prepared.kind.to_owned(),
         target: prepared.target,
         state: "open".to_owned(),
         summary: prepared.summary,

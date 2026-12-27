@@ -115,6 +115,7 @@ pub(crate) fn prepare(config_dir: &Path, args: Value) -> Result<Prepared, Refuse
         ..Sheet::default()
     };
     Ok(Prepared {
+        kind: "outside_agent",
         target: Some(args.id.clone()),
         summary: format!("Agent extérieur « {} »", args.id),
         replaces: args.replaces,

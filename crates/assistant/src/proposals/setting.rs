@@ -120,6 +120,7 @@ pub(crate) fn prepare(host: &Arc<HostCore>, args: Value) -> Result<Prepared, Ref
         ..Sheet::accepted_by("Enregistrer")
     };
     Ok(Prepared {
+        kind: "setting",
         target: Some(document.id.to_owned()),
         summary: format!("Réglages : {}", document.title),
         replaces: None,

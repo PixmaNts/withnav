@@ -145,6 +145,7 @@ pub(crate) fn prepare(host: &HostCore, args: Value) -> Result<Prepared, Refused>
         persona,
     };
     Ok(Prepared {
+        kind: "mcp_server",
         target: Some(change.id.clone()),
         summary,
         replaces: args.replaces,

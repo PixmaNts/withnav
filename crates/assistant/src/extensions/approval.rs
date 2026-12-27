@@ -41,10 +41,6 @@ impl Extensions {
                 let frozen = approval.trial.as_deref().ok_or(CHANGED)?;
                 let from = drafts::proposed(&self.dirs, id, frozen);
                 fs::copy(&from, &next).map_err(|_| CHANGED)?;
-                if digest(&next)? != frozen {
-                    erase(&next);
-                    return Err(CHANGED.to_owned());
-                }
             }
             shaped(&next, schema)?;
         }

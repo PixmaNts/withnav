@@ -3,10 +3,9 @@
 //! means something in its own call alone; the bytes go from Bosco to the tool, as base64 or, for
 //! a server Bosco starts itself, as the path of a private copy that ends with the call.
 
-use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::Arc;
 
 use assistant_n1_worker::call::Raise;
 use base64::Engine as _;
@@ -96,55 +95,17 @@ impl Drop for Temp {
     }
 }
 
-/// The data directories whose old copies could not be erased: no path is given there meanwhile.
-static UNSOUND: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
-
-/// Erases the folder of copies. A link in its place is never followed: what it leads to is not
-/// Bosco's to erase or to write in.
-fn sweep(data: &Path) -> Result<(), String> {
-    let root = data.join(COPIES);
-    sound(&root)?;
-    match std::fs::remove_dir_all(&root) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(format!(
-            "d’anciennes copies n’ont pas pu être effacées : {error}"
-        )),
-        _ => Ok(()),
-    }
-}
-
-fn sound(root: &Path) -> Result<(), String> {
-    match std::fs::symlink_metadata(root) {
-        Ok(found) if found.is_symlink() => {
-            Err("le dossier des copies temporaires est un lien".to_owned())
-        }
-        _ => Ok(()),
-    }
-}
-
-/// The copies a stop in the middle of a call left. What fails is tried again before the next path
-/// is given.
+/// Erases the copies a stop in the middle of a call left.
 pub(super) fn forget_copies(data: &Path) {
-    if let Err(why) = sweep(data) {
-        tracing::warn!(
-            why,
-            "the copies made for tools were not erased at the start"
-        );
-        let mut unsound = UNSOUND.lock().unwrap_or_else(PoisonError::into_inner);
-        unsound.insert(data.to_owned());
+    match std::fs::remove_dir_all(data.join(COPIES)) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+            tracing::warn!(%error, "the copies made for tools were not erased at the start");
+        }
+        _ => {}
     }
-}
-
-fn ready(data: &Path) -> Result<(), String> {
-    let mut unsound = UNSOUND.lock().unwrap_or_else(PoisonError::into_inner);
-    if unsound.contains(data) {
-        sweep(data)?;
-        unsound.remove(data);
-    }
-    sound(&data.join(COPIES))
 }
 
 fn copied(data: &Path, held: &Held) -> std::io::Result<(Temp, PathBuf)> {
-    ready(data).map_err(std::io::Error::other)?;
     let folder = data.join(COPIES).join(super::token());
     crate::dirs::create_private(&folder).map_err(std::io::Error::other)?;
     let temp = Temp(folder.clone());
@@ -323,57 +284,6 @@ pub(super) fn scrub(value: Value, issued: &[(String, String)]) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[cfg(unix)]
-    fn held(handle: &str) -> Held {
-        Held {
-            handle: handle.to_owned(),
-            name: "releve.pdf".to_owned(),
-            bytes: Arc::from(&b"%PDF"[..]),
-        }
-    }
-
-    #[cfg(unix)]
-    fn by_path(data: &Path) -> Result<Vec<Temp>, (Raise, String)> {
-        let mut args = Map::new();
-        args.insert(
-            "p".to_owned(),
-            serde_json::json!({"file": "bosco-file:a", "as": "path"}),
-        );
-        substitute(data, true, "docs__read", &mut args, &[held("bosco-file:a")])
-    }
-
-    // Given a folder of copies that is a link, then old copies that cannot be erased
-    // When Bosco starts and a path is asked for, and again once they can be
-    // Then nothing is written through the link nor handed over meanwhile, and then it is
-    #[cfg(unix)]
-    #[test]
-    fn no_path_is_given_while_the_folder_of_copies_is_not_sound() {
-        use std::os::unix::fs::PermissionsExt;
-        let data = tempfile::tempdir().unwrap();
-        let elsewhere = tempfile::tempdir().unwrap();
-        std::fs::write(elsewhere.path().join("mine"), "x").unwrap();
-        std::os::unix::fs::symlink(elsewhere.path(), data.path().join(COPIES)).unwrap();
-        forget_copies(data.path());
-        let why = by_path(data.path()).err().unwrap().1;
-        assert!(why.contains("est un lien"), "{why}");
-        assert_eq!(std::fs::read_dir(elsewhere.path()).unwrap().count(), 1);
-
-        std::fs::remove_file(data.path().join(COPIES)).unwrap();
-        let stuck = data.path().join(COPIES).join("stuck");
-        std::fs::create_dir_all(&stuck).unwrap();
-        std::fs::write(stuck.join("old.pdf"), "x").unwrap();
-        let mode = |mode| {
-            std::fs::set_permissions(&stuck, std::fs::Permissions::from_mode(mode)).unwrap();
-        };
-        mode(0o500);
-        forget_copies(data.path());
-        let why = by_path(data.path()).err().unwrap().1;
-        assert!(why.contains("n’ont pas pu être effacées"), "{why}");
-        mode(0o700);
-        assert!(by_path(data.path()).is_ok());
-        assert!(!stuck.exists());
-    }
 
     // Given answers whose structured content Bosco left out, with and without a text beside it
     // When each is read

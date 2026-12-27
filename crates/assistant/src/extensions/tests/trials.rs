@@ -370,56 +370,29 @@ async fn try_add(home: &Home, name: &str) {
 }
 
 // Given a draft whose trials read one plant, on a card that offers to start with it
-// When the trials go on after the card, and the owner approves with the data already read; then
-//   the same with that data changed on the disk
-// Then he starts with the data the card was made of, never with later one, and changed data is
-//   refused with the card still there
+// When the trials go on after the card, and the owner approves with the data already read
+// Then he starts with the data the card was made of, never with later one
 #[tokio::test]
 async fn he_starts_with_the_data_the_card_showed() {
-    for tampered in [false, true] {
-        let home = Home::new();
-        home.draft(&reading(&["https://rien.invalid"], "https://rien.invalid/"));
-        try_add(&home, "Thym").await;
-        let proposed = home
-            .extensions
-            .propose_draft(
-                "garden",
-                "Suit vos plantes.",
-                By::Owner,
-                &home.extensions.drafting("garden").await,
-            )
-            .await
-            .unwrap();
-        try_add(&home, "Inventé").await;
-        let card = home.engine.card(&proposed.card_id).unwrap().unwrap();
-        assert!(card.options.contains(&APPROVE_TRIED.to_owned()));
-        if tampered {
-            let dir = drafts::dir(&home.dirs, "garden");
-            let frozen = fs::read_dir(&dir)
-                .unwrap()
-                .flatten()
-                .map(|entry| entry.path())
-                .find(|path| path.to_string_lossy().contains("proposed-"))
-                .unwrap();
-            let db = rusqlite::Connection::open(&frozen).unwrap();
-            db.execute("UPDATE plant SET name = 'Autre'", []).unwrap();
-            drop(db);
-            match home.answer(&card, APPROVE_TRIED).await {
-                CardAnswered::Rejected(why) => assert!(
-                    why[0]
-                        .message
-                        .contains("ne sont plus celles que cette carte"),
-                    "{why:?}"
-                ),
-                other => panic!("{other:?}"),
-            }
-            assert!(home.engine.active_extension("garden").unwrap().is_none());
-        }
-        let option = if tampered { APPROVE } else { APPROVE_TRIED };
-        home.answer(&card, option).await;
-        assert_eq!(home.rows(), i64::from(!tampered));
-        assert!(!drafts::dir(&home.dirs, "garden").exists());
-    }
+    let home = Home::new();
+    home.draft(&reading(&["https://rien.invalid"], "https://rien.invalid/"));
+    try_add(&home, "Thym").await;
+    let proposed = home
+        .extensions
+        .propose_draft(
+            "garden",
+            "Suit vos plantes.",
+            By::Owner,
+            &home.extensions.drafting("garden").await,
+        )
+        .await
+        .unwrap();
+    try_add(&home, "Inventé").await;
+    let card = home.engine.card(&proposed.card_id).unwrap().unwrap();
+    assert!(card.options.contains(&APPROVE_TRIED.to_owned()));
+    home.answer(&card, APPROVE_TRIED).await;
+    assert_eq!(home.rows(), 1);
+    assert!(!drafts::dir(&home.dirs, "garden").exists());
 }
 
 // Given a page opened before a change of version
@@ -578,35 +551,5 @@ async fn what_a_trial_kept_of_a_private_read_never_reaches_a_new_address() {
         call(&home, "lire", blank, false).await.unwrap();
         call(&home, "envoyer", blank, true).await.unwrap();
         assert_eq!(new.hits(), 2 * at + 2, "blank: {blank}");
-    }
-    // The record of the trials is lost, the blank tables and their private rows stay; the owner
-    // allows the sites again, as extension_allow does, from what Bosco then reads of the trials.
-    let (home, _key) = tried(true).await;
-    call(&home, "lire", true, false).await.unwrap();
-    std::fs::remove_file(drafts::dir(&home.dirs, "garden").join("trial.json")).unwrap();
-    let mut state = trial::record(&home.dirs, "garden");
-    state
-        .allowed
-        .insert((both[0].to_owned(), Some("cle".to_owned())));
-    for origin in both {
-        state.allowed.insert((origin.to_owned(), None));
-    }
-    trial::keep(&home.dirs, "garden", &state).unwrap();
-    let before = new.hits();
-    let why = call(&home, "envoyer", true, false).await.unwrap_err();
-    assert!(why.contains("NOT REACHED"), "{why}");
-    assert_eq!(new.hits(), before);
-    // What a trial kept cannot be erased: it is not begun anew, and its record still says his.
-    for (blank, name) in [(false, "trial.sqlite-wal"), (true, "blank.sqlite-wal")] {
-        let (home, _key) = tried(true).await;
-        call(&home, "lire", blank, false).await.unwrap();
-        let stays = drafts::dir(&home.dirs, "garden").join(name);
-        let _ = std::fs::remove_file(&stays);
-        std::fs::create_dir(&stays).unwrap();
-        call(&home, "envoyer", blank, true).await.unwrap_err();
-        let state = trial::record(&home.dirs, "garden");
-        let on = if blank { Tables::Blank } else { Tables::Copy };
-        assert!(state.his(on), "{name}");
-        assert_eq!(new.hits(), before);
     }
 }

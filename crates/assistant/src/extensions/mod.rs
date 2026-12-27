@@ -66,7 +66,7 @@ pub(crate) use approval::Port;
 use call::{Call, Done, World};
 use data::Data;
 pub(crate) use files::copy as copy_data;
-use files::{copy, digest, erase, replace};
+use files::{copy, erase, replace};
 pub use folder::{check_folder, propose_folder};
 pub(crate) use given::received;
 pub(crate) use handover::COPIES as HANDOVER;

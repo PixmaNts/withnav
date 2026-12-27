@@ -333,8 +333,8 @@ impl ActorInbox {
                 && matches!(
                     actor.pending,
                     Some(
-                        crate::agent::question::Question::Ask { .. }
-                            | crate::agent::question::Question::Secret { .. }
+                        crate::agent::question::Question::Ask(_)
+                            | crate::agent::question::Question::Secret(_)
                     )
                 )
             {
@@ -383,9 +383,7 @@ mod tests {
         role.tools.insert("skill".into(), false);
         actor.role = Some(std::sync::Arc::new(role));
         actor.captain_task = Some("original task".into());
-        actor.pending = Some(Question::Ask {
-            tool_call_id: "question".into(),
-        });
+        actor.pending = Some(Question::ask("question"));
         let before = serde_json::to_string(&actor.transcript).unwrap();
         let (_, mut inbox) = ActorInbox::channel();
         let mut denied = text_command(DeliveryMode::NextTurn, "denied answer");
@@ -397,7 +395,7 @@ mod tests {
         let result = inbox.apply_batch_to_actor(&mut actor);
         assert_eq!(result.refused.len(), 1);
         assert_eq!(result.applied, 0);
-        assert!(matches!(actor.pending, Some(Question::Ask { .. })));
+        assert!(matches!(actor.pending, Some(Question::Ask(_))));
         assert_eq!(actor.captain_task.as_deref(), Some("original task"));
         assert_eq!(serde_json::to_string(&actor.transcript).unwrap(), before);
     }
@@ -410,9 +408,7 @@ mod tests {
     fn a_queued_mcp_prompt_never_answers_a_pending_interaction() {
         let mut actor = test_actor();
         actor.captain_task = Some("original task".into());
-        actor.pending = Some(Question::Ask {
-            tool_call_id: "question".into(),
-        });
+        actor.pending = Some(Question::ask("question"));
         let before = serde_json::to_string(&actor.transcript).unwrap();
         let (_, mut inbox) = ActorInbox::channel();
         inbox.commands.push(text_command(
@@ -426,7 +422,7 @@ mod tests {
         let result = inbox.apply_batch_to_actor(&mut actor);
         assert_eq!(result.refused.len(), 1);
         assert_eq!(result.applied, 0);
-        assert!(matches!(actor.pending, Some(Question::Ask { .. })));
+        assert!(matches!(actor.pending, Some(Question::Ask(_))));
         assert_eq!(actor.captain_task.as_deref(), Some("original task"));
         assert_eq!(serde_json::to_string(&actor.transcript).unwrap(), before);
 
@@ -450,9 +446,7 @@ mod tests {
     #[test]
     fn allowed_selection_answering_ask_keeps_instructions_in_captain_message() {
         let mut actor = test_actor();
-        actor.pending = Some(Question::Ask {
-            tool_call_id: "question".into(),
-        });
+        actor.pending = Some(Question::ask("question"));
         let (_, mut inbox) = ActorInbox::channel();
         let mut selected = text_command(DeliveryMode::NextTurn, "my answer");
         selected.content.push(ContentBlock::LoadedSkill {
@@ -697,9 +691,7 @@ mod tests {
     async fn images_sent_with_an_ask_answer_follow_it_in_a_captain_message() {
         let (tx, mut inbox) = ActorInbox::channel();
         let mut actor = test_actor();
-        actor.pending = Some(Question::Ask {
-            tool_call_id: "ask_1".into(),
-        });
+        actor.pending = Some(Question::ask("ask_1"));
         send(&tx, image_command("this one"));
         inbox.drain_transport();
         inbox.apply_batch_to_actor(&mut actor);
@@ -777,9 +769,7 @@ mod tests {
 
         let mut actor = test_actor();
         actor.state = AgentState::Yielded;
-        actor.pending = Some(Question::Ask {
-            tool_call_id: "call_ask".into(),
-        });
+        actor.pending = Some(Question::ask("call_ask"));
 
         inbox.drain_transport();
         inbox.apply_batch_to_actor(&mut actor);
@@ -955,9 +945,7 @@ mod tests {
         for mut actor in [pending_permission_actor(), {
             let mut a = test_actor();
             a.state = AgentState::Yielded;
-            a.pending = Some(Question::Ask {
-                tool_call_id: "call_ask".into(),
-            });
+            a.pending = Some(Question::ask("call_ask"));
             a
         }] {
             let (tx, mut inbox) = ActorInbox::channel();
@@ -1007,9 +995,7 @@ mod tests {
             vec!["build the parser", "drift: look at the lexer"]
         );
 
-        actor.pending = Some(Question::Ask {
-            tool_call_id: "call_ask".into(),
-        });
+        actor.pending = Some(Question::ask("call_ask"));
         send(&tx, command_from("user:cli", "use the local scope"));
         inbox.drain_transport();
         inbox.apply_batch_to_actor(&mut actor);

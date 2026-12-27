@@ -776,9 +776,7 @@ mod tests {
             std::sync::Arc::new(crate::provider::openai::ClientCache::new()),
         );
         actor.transcript.push(ask.clone());
-        actor.pending = Some(crate::agent::question::Question::Ask {
-            tool_call_id: "a1".into(),
-        });
+        actor.pending = Some(crate::agent::question::Question::ask("a1"));
         actor.push_user_in_current_turn(format!("this one\n{injected}"), UserProvenance::Captain);
         let resumed: Vec<ChatMessage> =
             serde_json::from_str(&serde_json::to_string(&actor.transcript).unwrap()).unwrap();

@@ -637,7 +637,7 @@ async fn run_steps_inner(
                         append_interrupted(actor, id);
                     }
                 }
-                actor.pending = Some(Question::about(&request));
+                actor.pending = Some(Question::about(request.clone()));
                 actor.state = AgentState::Yielded;
                 return Ok(RunOutcome::Yielded(request));
             }
@@ -3604,9 +3604,7 @@ mod tests {
         .await;
         assert!(matches!(idle, Err(ResolveError::Rejected(_))));
 
-        actor.pending = Some(Question::Ask {
-            tool_call_id: "ask_1".into(),
-        });
+        actor.pending = Some(Question::ask("ask_1"));
         let asked = resolve_permission(
             &mut actor,
             ulid::Ulid::generate(),
@@ -3615,7 +3613,7 @@ mod tests {
         )
         .await;
         assert!(matches!(asked, Err(ResolveError::Rejected(_))));
-        assert!(matches!(actor.pending, Some(Question::Ask { .. })));
+        assert!(matches!(actor.pending, Some(Question::Ask(_))));
     }
 
     #[tokio::test]

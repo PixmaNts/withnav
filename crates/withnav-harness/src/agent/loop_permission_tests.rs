@@ -2453,9 +2453,7 @@ async fn a_turn_begun_after_an_interrupted_one_is_its_own_request() {
     actor.review = crate::settings::ReviewMode::Shadow;
     actor.push_user("deploy the app");
     actor.transcript.push(assistant_calling("q1", "ask"));
-    actor.pending = Some(crate::agent::question::Question::Ask {
-        tool_call_id: "q1".into(),
-    });
+    actor.pending = Some(crate::agent::question::Question::ask("q1"));
     actor.push_user("staging");
     assert_eq!(actor.request_start, Some(0));
     let ctx = review_context_of(&mut actor).await;

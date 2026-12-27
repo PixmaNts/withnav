@@ -423,12 +423,7 @@ impl AgentActor {
         self.skill_turn_generation = self.skill_turn_generation.wrapping_add(1);
         self.skill_turn_start = self.transcript.len();
         self.skill_turn_open = true;
-        if !turn_running
-            && !matches!(
-                self.pending,
-                Some(Question::Ask { .. } | Question::Secret { .. })
-            )
-        {
+        if !turn_running && !matches!(self.pending, Some(Question::Ask(_) | Question::Secret(_))) {
             let start = self.transcript.len();
             self.request_start = Some(start);
             self.request_anchor = start
@@ -678,9 +673,9 @@ impl AgentActor {
             self.end_question(crate::agent::run_loop::NOT_RUN);
         }
         match self.pending.take() {
-            Some(Question::Ask { tool_call_id } | Question::Secret { tool_call_id }) => {
+            Some(Question::Ask(request) | Question::Secret(request)) => {
                 self.transcript.push(ChatMessage::Tool {
-                    tool_call_id,
+                    tool_call_id: request.tool_call_id,
                     content: text,
                     answered_by: Some(provenance.clone()),
                     images: Vec::new(),

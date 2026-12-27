@@ -403,28 +403,9 @@ impl RuntimeStatus {
         let mut shown = self.shown();
         *shown = match &actor.pending {
             None => None,
-            Some(Question::Ask { tool_call_id } | Question::Secret { tool_call_id }) => actor
-                .transcript
-                .iter()
-                .rev()
-                .find_map(|message| {
-                    let crate::provider::openai::ChatMessage::Assistant { tool_calls, .. } =
-                        message
-                    else {
-                        return None;
-                    };
-                    let call = tool_calls.iter().find(|call| &call.id == tool_call_id)?;
-                    Some(crate::agent::response::human_request_from(
-                        &crate::provider::ToolCall {
-                            id: call.id.clone(),
-                            name: call.function.name.clone(),
-                            args: serde_json::from_str(&call.function.arguments)
-                                .unwrap_or_default(),
-                            args_valid: true,
-                        },
-                    ))
-                })
-                .map(|request| Shown::Human(Box::new(request))),
+            Some(Question::Ask(request) | Question::Secret(request)) => {
+                Some(Shown::Human(request.clone()))
+            }
             Some(Question::Permission { request, .. }) => match shown.take() {
                 Some(Shown::Card(card)) if card.waiting.request_id == request.id => {
                     Some(Shown::Card(card))
@@ -4236,9 +4217,7 @@ mod tests {
             let mut host = (*actor.host).clone();
             host.keeps_questions = kept;
             actor.host = Arc::new(host);
-            actor.pending = Some(crate::agent::question::Question::Ask {
-                tool_call_id: "q".into(),
-            });
+            actor.pending = Some(crate::agent::question::Question::ask("q"));
             let sequencer =
                 Sequencer::spawn(Ulid::generate(), crate::bus::SessionBus::default(), 0);
             close_question(

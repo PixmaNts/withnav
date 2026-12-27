@@ -424,8 +424,16 @@ impl assistant_engine::ports::admin::PersonaEditBatch for ModelBatch {
     fn files(&self) -> &assistant_engine::ports::admin::PersonaEdits {
         &self.files
     }
-    fn publish(self: Box<Self>) {
+    fn publish(self: Box<Self>) -> Result<(), String> {
+        for persona in &self.changed {
+            if let Some((_, after)) = self.files.get(persona.id()) {
+                let file = self.editor.file(persona);
+                crate::private_file::write_atomically(&file, after)
+                    .map_err(|error| format!("{} cannot be written: {error}", file.display()))?;
+            }
+        }
         self.editor.publish_roster(self.roster, self.changed.iter());
+        Ok(())
     }
 }
 

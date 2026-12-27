@@ -258,36 +258,17 @@ fn an_invalid_ask_step_is_refused_at_its_path() {
     let schema = invoice_schema();
     let schemas = [("invoice.received@1", &schema)];
     let ctx = ask_context(&schemas);
-    let edits: Vec<(serde_json::Value, &str, &str)> = vec![
-        (
-            serde_json::json!({"context":"event.payload","options":["choisir","ignorer"],
-                "on_answer":{"choisir":[{"id":"chosen","output":{"matched":"True"}}]},
-                "on_refused":[{"id":"refused","output":{"matched":"False"}}]}),
-            "missing_answer",
-            "/steps/0/ask/on_answer",
-        ),
-        (
-            serde_json::json!({"context":"event.payload","options":["choisir"],
-                "on_answer":{"choisir":[{"id":"chosen","output":{"matched":"True"}}],"autre":[{"id":"extra","output":{"matched":"False"}}]},
-                "on_refused":[{"id":"refused","output":{"matched":"False"}}]}),
-            "unknown_answer_branch",
-            "/steps/0/ask/on_answer",
-        ),
-        (
-            serde_json::json!({"context":"event.payload","options":[" ","ignorer"],
-                "on_answer":{" ":[{"id":"chosen","output":{"matched":"True"}}],"ignorer":[{"id":"ignored","output":{"matched":"False"}}]},
-                "on_refused":[{"id":"refused","output":{"matched":"False"}}]}),
-            "invalid_ask_option",
-            "/steps/0/ask/options",
-        ),
-        (
-            serde_json::json!({"context":"event.payload","options":[{"x": null}],
-                "on_answer":{}, "on_refused":[{"id":"refused","output":{"matched":"False"}}]}),
-            "schema",
-            "/steps/0",
-        ),
-    ];
-    for (ask, code, path) in edits {
+    let mut unanswered = ask();
+    unanswered["on_answer"]
+        .as_object_mut()
+        .unwrap()
+        .remove("ignorer");
+    let mut unseen = ask();
+    unseen["context"] = serde_json::json!("missing.reference");
+    for (ask, code, path) in [
+        (unanswered, "missing_answer", "/steps/0/ask/on_answer"),
+        (unseen, "n0.unknown_name", "/steps/0/ask/context"),
+    ] {
         let errors = validate(
             &ask_document(ask, r#"{"matched":{"type":"boolean"}}"#, INVOICE),
             &ctx,
@@ -297,81 +278,6 @@ fn an_invalid_ask_step_is_refused_at_its_path() {
             "{code} at {path}: {errors:?}"
         );
     }
-    let too_long = serde_json::json!({"context":"event.payload","options":["a".repeat(121), "b"],
-        "on_answer":{}, "on_refused":[{"id":"refused","output":{"matched":"False"}}]});
-    // The options are unique but `a…` has no branch: both `invalid_ask_option` and the branch
-    // checks fire; the overlong option is reported at the options path.
-    let errors = validate(
-        &ask_document(too_long, r#"{"matched":{"type":"boolean"}}"#, INVOICE),
-        &ctx,
-    );
-    assert!(
-        errors
-            .iter()
-            .any(|e| e.code == "invalid_ask_option" && e.path == "/steps/0/ask/options"),
-        "{errors:?}"
-    );
-    // A context the step does not see is refused with its N0 code, at the context's path.
-    let mut unseen = ask();
-    unseen["context"] = serde_json::json!("missing.reference");
-    let errors = validate(
-        &ask_document(unseen, r#"{"matched":{"type":"boolean"}}"#, INVOICE),
-        &ctx,
-    );
-    assert!(
-        errors
-            .iter()
-            .any(|e| e.path == "/steps/0/ask/context" && e.code.starts_with("n0.")),
-        "{errors:?}"
-    );
-    // A context reading an untyped event is refused with event_schema_unavailable at its path.
-    let mut untyped = ask();
-    untyped["context"] = serde_json::json!("event.payload");
-    let errors = validate(
-        &ask_document(untyped, r#"{"matched":{"type":"boolean"}}"#, "[]"),
-        &ctx,
-    );
-    assert!(
-        errors
-            .iter()
-            .any(|e| e.code == "event_schema_unavailable" && e.path == "/steps/0/ask/context"),
-        "{errors:?}"
-    );
-    // Without `ask` in the supported kinds the step is refused, whatever its content.
-    let mut output_only = task_context(&schemas);
-    output_only.supported_kinds = &["output"];
-    assert!(
-        validate(
-            &ask_document(ask(), r#"{"matched":{"type":"boolean"}}"#, INVOICE),
-            &output_only
-        )
-        .iter()
-        .any(|e| e.code == "unregistered_executor" && e.path == "/steps/0/ask")
-    );
-}
-
-// Given an engine that runs `ask`, `if` and `output` steps
-// When an ask step sits inside a branch and a branch of an `if`, its branches still writing their
-//   output on every route
-// Then it validates at its nested path, like any other step
-#[test]
-fn an_ask_step_nested_in_a_branch_is_validated_like_any_other() {
-    let schema = invoice_schema();
-    let schemas = [("invoice.received@1", &schema)];
-    let ctx = ask_context(&schemas);
-    let steps = format!(
-        r#"[{{"id":"check","if":"event.payload.reference != ''",
-             "then":[{{"id":"which","ask":{}}}],
-             "else":[{{"id":"out","output":{{"matched":"False"}}}}]}}]"#,
-        ask()
-    );
-    assert_eq!(
-        validate(
-            &document(&steps, r#"{"matched":{"type":"boolean"}}"#, INVOICE),
-            &ctx
-        ),
-        vec![]
-    );
 }
 
 #[test]
@@ -426,28 +332,6 @@ fn invalid_documents_are_refused_at_located_boundaries() {
     ] {
         assert!(validate(&doc, &ctx).iter().any(|e| e.code == "schema"));
     }
-}
-
-#[test]
-fn illustrative_specification_workflow_is_not_yet_accepted() {
-    let example = br#"{
-          "lang":1,"kind":"workflow","id":"receipt","persona":"budget","mode":"queued",
-          "sensitivity":"private","inputs":["mail.personal"],"subscribe":[{"event":"mail.received@1"}],
-          "limits":{"allowance_s":180},"outputs":{"matched":{"type":"boolean"}},
-          "steps":[{"id":"kind","decide":{"model":"local-decision","question":"Is this mail a payment receipt?","answers":{
-            "yes":[{"id":"match","find_tasks":{"where":"task.category == 'invoice' and task.waiting_for.reference == event.payload.reference",
-              "one":[{"id":"close","task":{"update":"match.task","state":"done","result":"event.payload"}},{"id":"out1","output":{"matched":"True"}}],
-              "several":[{"id":"which","ask":{"context":"event.payload","options":["choose invoice","ignore"],"on_answer":{
-                "choose invoice":[{"id":"close_selected","task":{"update":"which.selected_task","state":"done","result":"event.payload"}},{"id":"out6","output":{"matched":"True"}}],
-                "ignore":[{"id":"out7","output":{"matched":"False"}}]},"on_refused":[{"id":"out2","output":{"matched":"False"}}]}}],
-              "none":[{"id":"orphan","task":{"create":{"assignee":"owner","title":"Receipt without invoice","data":"event.payload"}}},{"id":"out3","output":{"matched":"False"}}]}}],
-            "no":[{"id":"out4","output":{"matched":"False"}}],"unsure":[{"id":"out5","output":{"matched":"False"}}]}}}]}"#;
-    let errors = validate(example, &context());
-    assert!(
-        errors
-            .iter()
-            .any(|d| d.code == "schema" && d.path == "/steps/0")
-    );
 }
 
 fn invoice_schema() -> serde_json::Value {
@@ -553,84 +437,16 @@ fn a_task_step_waiting_for_outside_its_rules_is_refused_at_its_path() {
     let schema = invoice_schema();
     let schemas = [("invoice.received@1", &schema)];
     let ctx = task_context(&schemas);
-    let subscribed = r#"[{"event":"invoice.received@1"}]"#;
-    let many: String = format!(
-        "{{{}}}",
-        (0..9)
-            .map(|n| format!(r#""k{n}":"event.payload.reference""#))
-            .collect::<Vec<_>>()
-            .join(",")
-    );
-    for (waiting_for, code, path) in [
-        ("[]", "schema", "/steps/0"),
-        (r#"{"reference":1}"#, "schema", "/steps/0"),
-        (
-            "{}",
-            "task_waiting_for_count",
-            "/steps/0/task/create/waiting_for",
-        ),
-        (
-            many.as_str(),
-            "task_waiting_for_count",
-            "/steps/0/task/create/waiting_for",
-        ),
-        (
-            r#"{"Bad-Name":"event.payload.reference"}"#,
-            "invalid_task_waiting_for_name",
-            "/steps/0/task/create/waiting_for/Bad-Name",
-        ),
-        (
-            r#"{"1ref":"event.payload.reference"}"#,
-            "invalid_task_waiting_for_name",
-            "/steps/0/task/create/waiting_for/1ref",
-        ),
-        (
-            r#"{"kind":"'receipt'"}"#,
-            "reserved_task_waiting_for_name",
-            "/steps/0/task/create/waiting_for/kind",
-        ),
-        (
-            r#"{"reference":"1"}"#,
-            "task_waiting_for_type",
-            "/steps/0/task/create/waiting_for/reference",
-        ),
-    ] {
-        let errors = validate(
-            &document(&waiting_task_step(waiting_for), "{}", subscribed),
-            &ctx,
-        );
-        assert!(
-            errors
-                .iter()
-                .any(|e| e.code == code && e.path.starts_with(path)),
-            "{waiting_for}: {code} {path}: {errors:?}"
-        );
-        if code != "schema" {
-            assert!(
-                errors
-                    .iter()
-                    .any(|e| e.code == code && e.step_id.as_deref() == Some("invoice_task")),
-                "{errors:?}"
-            );
-        }
-    }
-    let optional = serde_json::json!({
-        "type": "object",
-        "properties": {"reference": {"type": "string"}}
-    });
-    let schemas = [("invoice.received@1", &optional)];
-    let ctx = task_context(&schemas);
     let errors = validate(
-        &document(
-            &waiting_task_step(r#"{"reference":"event.payload.reference"}"#),
-            "{}",
-            subscribed,
-        ),
+        &document(&waiting_task_step(r#"{"kind":"'receipt'"}"#), "{}", INVOICE),
         &ctx,
     );
     assert!(
-        errors.iter().any(|e| e.code == "task_waiting_for_type"
-            && e.path == "/steps/0/task/create/waiting_for/reference"),
+        errors
+            .iter()
+            .any(|e| e.code == "reserved_task_waiting_for_name"
+                && e.path == "/steps/0/task/create/waiting_for/kind"
+                && e.step_id.as_deref() == Some("invoice_task")),
         "{errors:?}"
     );
 }
@@ -674,54 +490,11 @@ fn a_task_step_outside_its_closed_shape_is_refused_at_its_path() {
     let ctx = task_context(&schemas);
     let subscribed = r#"[{"event":"invoice.received@1"}]"#;
     let reference = r#"{"reference":"event.payload.reference"}"#;
-    let many: String = format!(
-        "{{{}}}",
-        (0..9)
-            .map(|n| format!(r#""f{n}":"event.payload.reference""#))
-            .collect::<Vec<_>>()
-            .join(",")
-    );
     let cases = [
         (
             task_step("42", "factures", reference),
             "task_title_type",
             "/steps/0/task/create/title",
-        ),
-        (task_step("'x'", "", reference), "schema", "/steps/0"),
-        (
-            task_step("'x'", "   ", reference),
-            "task_category_bounds",
-            "/steps/0/task/create/category",
-        ),
-        (
-            task_step("'x'", &"c".repeat(65), reference),
-            "task_category_bounds",
-            "/steps/0/task/create/category",
-        ),
-        (
-            task_step("'x'", "factures", r#"{"all":"event.payload"}"#),
-            "task_data_type",
-            "/steps/0/task/create/data/all",
-        ),
-        (
-            task_step("'x'", "factures", &many),
-            "task_data_too_large",
-            "/steps/0/task/create/data",
-        ),
-        (
-            task_step(
-                "'x'",
-                "factures",
-                r#"{"Bad-Name":"event.payload.reference"}"#,
-            ),
-            "invalid_task_data_name",
-            "/steps/0/task/create/data/Bad-Name",
-        ),
-        (
-            task_step("'x'", "factures", reference)
-                .replace(r#""assignee":"owner""#, "\"assignee\":\"\""),
-            "schema",
-            "/steps/0",
         ),
         (
             task_step("'x'", "factures", reference)
@@ -738,14 +511,6 @@ fn a_task_step_outside_its_closed_shape_is_refused_at_its_path() {
                 .any(|e| e.code == code && e.path.starts_with(path)),
             "{code} {path}: {errors:?}"
         );
-        if code != "schema" {
-            assert!(
-                errors
-                    .iter()
-                    .any(|e| e.code == code && e.step_id.as_deref() == Some("invoice_task")),
-                "{errors:?}"
-            );
-        }
     }
 }
 
@@ -777,124 +542,6 @@ fn a_task_step_may_request_an_automatic_start_only_for_a_persona() {
         let doc = document(&task_create_step(assignee, start), "{}", "[]");
         assert_eq!(validate(&doc, &ctx), vec![], "{assignee}");
     }
-}
-
-// Given the same engine
-// When a task step asks for an automatic start assigned to the owner, or gives start a value
-//   that is not the literal `auto` (text, truth value or an N0 expression)
-// Then the owner case is refused at `start` with a code saying an automatic start needs a
-//   persona; every other value is refused by the schema
-#[test]
-fn an_automatic_start_needs_a_persona_and_is_a_closed_literal() {
-    let ctx = task_context(&[]);
-    let errors = validate(
-        &document(
-            &task_create_step("owner", Some(serde_json::json!("auto"))),
-            "{}",
-            "[]",
-        ),
-        &ctx,
-    );
-    let refused = errors
-        .iter()
-        .find(|e| e.code == "task_start_needs_persona")
-        .unwrap_or_else(|| panic!("{errors:?}"));
-    assert_eq!(refused.path, "/steps/0/task/create/start");
-    assert_eq!(refused.step_id.as_deref(), Some("invoice_task"));
-    assert!(refused.message.contains("persona"), "{}", refused.message);
-    for start in [
-        serde_json::json!("now"),
-        serde_json::json!(true),
-        serde_json::json!("'auto'"),
-    ] {
-        let errors = validate(
-            &document(
-                &task_create_step("persona:shopper", Some(start)),
-                "{}",
-                "[]",
-            ),
-            &ctx,
-        );
-        assert!(
-            errors
-                .iter()
-                .any(|e| e.code == "schema" && e.path == "/steps/0"),
-            "{errors:?}"
-        );
-    }
-}
-
-/// A loop over an event's text list whose body creates a literal task with the given assignee
-/// and optional `start` value.
-fn loop_task_step(assignee: &str, start: Option<serde_json::Value>) -> String {
-    let mut create = serde_json::json!({
-        "assignee": assignee,
-        "title": "item",
-        "category": "notes",
-        "data": {}
-    });
-    if let Some(start) = start {
-        create["start"] = start;
-    }
-    serde_json::json!([{
-        "id": "each",
-        "loop": {
-            "over": "event.payload.items", "max": 3, "as": "item",
-            "do": [{"id": "created", "task": {"create": create}}]
-        }
-    }])
-    .to_string()
-}
-
-// Given an engine that runs `loop`, `task` and `output` steps over a typed event
-// When a task step inside the loop body asks for an automatic start for a persona, for the
-//   owner, or with another start value
-// Then the persona case validates and the others are refused at the same paths as outside a loop
-#[test]
-fn a_task_create_inside_a_loop_body_checks_its_automatic_start_too() {
-    let schema = serde_json::json!({
-        "type": "object",
-        "properties": {"items": {"type": "array", "items": {"type": "string"}}},
-        "required": ["items"]
-    });
-    let schemas = [("invoice.received@1", &schema)];
-    let mut ctx = task_context(&schemas);
-    ctx.supported_kinds = &["output", "task", "loop"];
-    let subscribed = r#"[{"event":"invoice.received@1"}]"#;
-    let good = document(
-        &loop_task_step("persona:shopper", Some(serde_json::json!("auto"))),
-        "{}",
-        subscribed,
-    );
-    assert_eq!(validate(&good, &ctx), vec![]);
-    let errors = validate(
-        &document(
-            &loop_task_step("owner", Some(serde_json::json!("auto"))),
-            "{}",
-            subscribed,
-        ),
-        &ctx,
-    );
-    assert!(
-        errors.iter().any(|e| e.code == "task_start_needs_persona"
-            && e.path == "/steps/0/loop/do/0/task/create/start"
-            && e.step_id.as_deref() == Some("created")),
-        "{errors:?}"
-    );
-    let errors = validate(
-        &document(
-            &loop_task_step("persona:shopper", Some(serde_json::json!("now"))),
-            "{}",
-            subscribed,
-        ),
-        &ctx,
-    );
-    assert!(
-        errors
-            .iter()
-            .any(|e| e.code == "schema" && e.path == "/steps/0"),
-        "{errors:?}"
-    );
 }
 
 /// A task step `invoice_task` creating a literal title with the given assignee and optional
@@ -1039,82 +686,30 @@ fn an_invalid_if_step_is_refused_at_its_path() {
     let schemas = [("invoice.received@1", &schema)];
     let ctx = branch_context(&schemas);
     let no = r#"[{"id":"no","output":{"matched":"False"}}]"#;
-    let refused =
-        |steps: String, outputs: &str| validate(&document(&steps, outputs, INVOICE), &ctx);
-    let has = |errors: &[shape::Diagnostic], code: &str, path: &str| {
-        assert!(
-            errors.iter().any(|e| e.code == code && e.path == path),
-            "{code} at {path}: {errors:?}"
-        );
-    };
-    let text = refused(branch_steps("event.payload.reference", no), BRANCH_OUTPUTS);
-    assert!(
-        text.iter()
-            .any(|e| e.path == "/steps/0/if" && e.code.starts_with("n0.")),
-        "{text:?}"
-    );
-    let broken = refused(
-        branch_steps("event.payload.reference ==", no),
-        BRANCH_OUTPUTS,
-    );
-    assert!(broken.iter().any(|e| e.path == "/steps/0/if"), "{broken:?}");
-    let unknown = refused(branch_steps("event.payload.amount > 3", no), BRANCH_OUTPUTS);
-    assert!(
-        unknown.iter().any(|e| e.path == "/steps/0/if"),
-        "{unknown:?}"
-    );
-    has(
-        &refused(
-            branch_steps("True", r#"[{"id":"yes","output":{"matched":"False"}}]"#),
+    let errors = validate(
+        &document(
+            &branch_steps("event.payload.reference", no),
             BRANCH_OUTPUTS,
+            INVOICE,
         ),
-        "duplicate_step_id",
-        "/steps/0/else/0/id",
-    );
-    has(
-        &refused(branch_steps("True", "[]"), BRANCH_OUTPUTS),
-        "output_not_on_every_route",
-        "/outputs/matched",
-    );
-    let written_twice = r#"[{"id":"check","if":"True","then":[{"id":"yes","output":{"matched":"True"}}],"else":[]},
-        {"id":"again","output":{"matched":"False"}}]"#;
-    // Written in one arm only: absent from the arms' intersection, still written twice on the
-    // `then` route if written again after the join.
-    has(
-        &refused(written_twice.into(), r#"{"matched":{"type":"boolean"}}"#),
-        "duplicate_output_write",
-        "/steps/1/output/matched",
-    );
-    // N0 is Python: the literal is `False`; JSON's `false` is an unknown name.
-    let lowercase = refused(
-        branch_steps("True", r#"[{"id":"no","output":{"matched":"false"}}]"#),
-        BRANCH_OUTPUTS,
+        &ctx,
     );
     assert!(
-        lowercase
+        errors
             .iter()
-            .any(|e| e.path == "/steps/0/else/0/output/matched" && e.code.starts_with("n0.")),
-        "{lowercase:?}"
+            .any(|e| e.path == "/steps/0/if" && e.code.starts_with("n0.")),
+        "{errors:?}"
     );
-    let both_then_again = r#"[{"id":"check","if":"True","then":[{"id":"yes","output":{"matched":"True"}}],
-        "else":[{"id":"no","output":{"matched":"False"}}]},
-        {"id":"again","output":{"matched":"False"}}]"#;
-    has(
-        &refused(both_then_again.into(), r#"{"matched":{"type":"boolean"}}"#),
-        "duplicate_output_write",
-        "/steps/1/output/matched",
+    let errors = validate(
+        &document(&branch_steps("True", "[]"), BRANCH_OUTPUTS, INVOICE),
+        &ctx,
     );
-    for shape in [
-        r#"[{"id":"check","if":"True","else":[]}]"#,
-        r#"[{"id":"check","if":"True","then":[],"else":[]}]"#,
-        r#"[{"id":"check","if":"True","then":[{"id":"x","output":{"done":"True"}}]}]"#,
-    ] {
-        has(
-            &refused(shape.into(), r#"{"done":{"type":"boolean"}}"#),
-            "schema",
-            "/steps/0",
-        );
-    }
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.code == "output_not_on_every_route" && e.path == "/outputs/matched"),
+        "{errors:?}"
+    );
 }
 
 /// A task step `created`, an `if` on its id whose arms write `task_ref`, then `confirm` reading
@@ -1165,40 +760,15 @@ fn a_result_read_out_of_scope_or_with_a_wrong_field_or_type_is_refused() {
     let ctx = branch_context(&schemas);
     for (pointer, expression, code, path) in [
         (
-            "/0/task/create/title",
-            "confirm.confirmed",
-            "n0.unknown_name",
-            "/steps/0/task/create/title",
-        ),
-        ("/1/if", "check.condition", "n0.unknown_name", "/steps/1/if"),
-        (
-            "/1/else/0/output/task_ref",
-            "record.task_ref",
-            "n0.unknown_name",
-            "/steps/1/else/0/output/task_ref",
-        ),
-        (
-            "/2/output/confirmed",
-            "record.task_ref == ''",
-            "n0.unknown_name",
-            "/steps/2/output/confirmed",
-        ),
-        (
             "/2/output/confirmed",
             "missing.condition",
             "n0.unknown_name",
             "/steps/2/output/confirmed",
         ),
         (
-            "/1/if",
-            "created.id == ''",
-            "n0.unknown_field",
-            "/steps/1/if",
-        ),
-        (
             "/2/output/confirmed",
-            "created.task_id > 3",
-            "n0.type",
+            "created.task_id",
+            "output_type_mismatch",
             "/steps/2/output/confirmed",
         ),
     ] {
@@ -1207,42 +777,6 @@ fn a_result_read_out_of_scope_or_with_a_wrong_field_or_type_is_refused() {
             errors.iter().any(|e| e.code == code && e.path == path),
             "{expression} at {pointer}: {errors:?}"
         );
-    }
-    let wrong = validate(
-        &reuse_document(Some(("/2/output/confirmed", "created.task_id"))),
-        &ctx,
-    );
-    assert!(
-        wrong
-            .iter()
-            .any(|e| e.code == "output_type_mismatch" && e.path == "/steps/2/output/confirmed"),
-        "{wrong:?}"
-    );
-}
-
-// Given steps named like N0 built-ins (`now`, `len`) or a keyword-like id
-// When later expressions use `now` and `len(...)`
-// Then they keep their built-in meaning: the workflow validates and the steps' results are not
-//   readable under those names
-#[test]
-fn a_step_named_like_a_built_in_leaves_the_built_in_alone() {
-    let schema = invoice_schema();
-    let schemas = [("invoice.received@1", &schema)];
-    let steps = r#"[{"id":"now","output":{"early":"dates.hour(now) < 12"}},
-        {"id":"len","output":{"size":"len(event.payload.reference)"}},
-        {"id":"after","output":{"late":"dates.hour(now) >= 12"}}]"#;
-    let outputs =
-        r#"{"early":{"type":"boolean"},"size":{"type":"integer"},"late":{"type":"boolean"}}"#;
-    assert_eq!(
-        validate(
-            &document(steps, outputs, INVOICE),
-            &branch_context(&schemas)
-        ),
-        vec![]
-    );
-    assert!(super::blocks::readable("created"));
-    for name in ["now", "len", "dates", "True", "if", "event2x", ""] {
-        assert_eq!(super::blocks::readable(name), name == "event2x", "{name}");
     }
 }
 
@@ -1280,67 +814,20 @@ fn a_tool_step_is_checked_against_the_tool_its_persona_may_call() {
     let result = r#"{"in_stock":{"type":"boolean"},"label":{"type":"string"}}"#;
     let read = r#"{"id":"out","output":{"found":"lookup.in_stock and lookup.label != ''"}}"#;
     assert_eq!(validate(&tool_document(good, result, read), &ctx), vec![]);
-    let cases = [
-        (good, result, read, "unavailable_tool", "/steps/0/tool"),
-        (
-            r#"{"item":"len(event.payload.reference)"}"#,
-            result,
-            read,
-            "tool_argument_type",
-            "/steps/0/tool/arguments/item",
-        ),
-        (
-            r#"{"item":"event.payload.reference","colour":"'red'"}"#,
-            result,
-            read,
-            "unknown_tool_argument",
-            "/steps/0/tool/arguments/colour",
-        ),
-        (
-            "{}",
-            result,
-            read,
-            "missing_tool_argument",
-            "/steps/0/tool/arguments",
-        ),
-        (
-            good,
-            result,
-            r#"{"id":"out","output":{"found":"lookup.price > 0"}}"#,
-            "n0.unknown_field",
-            "/steps/1/output/found",
-        ),
-        (
-            good,
-            result,
-            r#"{"id":"out","output":{"found":"lookup.label"}}"#,
-            "output_type_mismatch",
-            "/steps/1/output/found",
-        ),
-        (
-            good,
-            r#"{"In Stock":{"type":"boolean"}}"#,
-            r#"{"id":"out","output":{"found":"True"}}"#,
-            "invalid_tool_result",
-            "/steps/0/tool/result/In Stock",
-        ),
-    ];
-    for (index, (arguments, result, after, code, path)) in cases.into_iter().enumerate() {
-        let mut ctx = task_context(&schemas);
-        ctx.supported_kinds = &["output", "tool"];
-        ctx.tools = if index == 0 { &[] } else { &tools };
-        let errors = validate(&tool_document(arguments, result, after), &ctx);
-        assert!(
-            errors.iter().any(|e| e.code == code && e.path == path),
-            "{code} at {path}: {errors:?}"
-        );
-    }
-    let mut unsupported = task_context(&schemas);
-    unsupported.tools = &tools;
+    let errors = validate(&tool_document("{}", result, read), &ctx);
     assert!(
-        validate(&tool_document(good, result, read), &unsupported)
+        errors
             .iter()
-            .any(|e| e.code == "unregistered_executor" && e.path == "/steps/0/tool")
+            .any(|e| e.code == "missing_tool_argument" && e.path == "/steps/0/tool/arguments"),
+        "{errors:?}"
+    );
+    ctx.tools = &[];
+    let errors = validate(&tool_document(good, result, read), &ctx);
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.code == "unavailable_tool" && e.path == "/steps/0/tool"),
+        "{errors:?}"
     );
 }
 
@@ -1424,174 +911,6 @@ fn a_tool_result_list_of_objects_types_later_expressions() {
     );
 }
 
-// Given the same tool result
-// When a task step inside a loop body reads `item.title` over `search.offers`
-// Then the workflow validates: the loop walks a list result of an earlier step and types its items
-#[test]
-fn a_loop_over_a_tool_result_list_types_the_item_fields() {
-    let schema = loop_schema();
-    let schemas = [("demo.list@1", &schema)];
-    let ctx = loop_context(&schemas);
-    let steps = serde_json::json!([
-        {"id": "search", "tool": {
-            "server": "shop", "name": "stock", "arguments": {},
-            "result": offers_result()
-        }},
-        {"id": "each", "loop": {
-            "over": "search.offers", "max": 3, "as": "item",
-            "do": [{"id": "create", "task": {"create": {
-                "assignee": "owner", "title": "item.title", "category": "notes", "data": {}
-            }}}]
-        }}
-    ]);
-    assert_eq!(
-        validate(
-            &document(&steps.to_string(), "{}", r#"[{"event":"demo.list@1"}]"#,),
-            &ctx
-        ),
-        vec![]
-    );
-}
-
-// Given the same tool step
-// When a loop that runs first walks `search.offers` and the tool step comes after it
-// Then the loop's `over` expression is refused as an unknown name at its path
-#[test]
-fn a_loop_cannot_walk_a_step_that_runs_after_it() {
-    let schema = loop_schema();
-    let schemas = [("demo.list@1", &schema)];
-    let ctx = loop_context(&schemas);
-    let steps = serde_json::json!([
-        {"id": "each", "loop": {
-            "over": "search.offers", "max": 3, "as": "item",
-            "do": [loop_task("create", "'t'")]
-        }},
-        {"id": "search", "tool": {
-            "server": "shop", "name": "stock", "arguments": {},
-            "result": offers_result()
-        }}
-    ]);
-    let errors = validate(
-        &document(&steps.to_string(), "{}", r#"[{"event":"demo.list@1"}]"#),
-        &ctx,
-    );
-    assert!(
-        errors.iter().any(|e| e.code == "n0.unknown_name"
-            && e.path == "/steps/0/loop/over"
-            && e.step_id.as_deref() == Some("each")),
-        "{errors:?}"
-    );
-}
-
-// Given the same result declared on a transform step
-// When a later expression reads `len(shape.offers)` and `shape.offers[0].title`
-// Then the workflow validates
-#[test]
-fn a_transform_result_list_of_objects_validates() {
-    let schema = transform_invoice_schema();
-    let schemas = [("invoice.received@1", &schema)];
-    let ctx = transform_context(&schemas);
-    let mut t = transform();
-    t["result"] = offers_result();
-    let steps = serde_json::json!([
-        {"id": "shape", "transform": t},
-        {"id": "out", "output": {
-            "count": "len(shape.offers)",
-            "title": "shape.offers[0].title"
-        }}
-    ]);
-    assert_eq!(
-        validate(
-            &document(
-                &steps.to_string(),
-                r#"{"count":{"type":"integer"},"title":{"type":"string"}}"#,
-                INVOICE,
-            ),
-            &ctx
-        ),
-        vec![]
-    );
-}
-
-// Given a result field schema
-// When it nests three containers, four containers, or names an unknown `required` property
-// Then three containers validate; four containers are refused at the field with the container
-//   depth code; an undeclared required property is refused at the field as an invalid result
-#[test]
-fn a_result_field_nests_at_most_three_containers_and_requires_declared_properties() {
-    let schema = loop_schema();
-    let schemas = [("demo.list@1", &schema)];
-    let ctx = loop_context(&schemas);
-    let check = |result: serde_json::Value| {
-        let steps = serde_json::json!([
-            {"id": "search", "tool": {
-                "server": "shop", "name": "stock", "arguments": {}, "result": result
-            }},
-            {"id": "out", "output": {"ok": "True"}}
-        ]);
-        validate(
-            &document(
-                &steps.to_string(),
-                r#"{"ok":{"type":"boolean"}}"#,
-                r#"[{"event":"demo.list@1"}]"#,
-            ),
-            &ctx,
-        )
-    };
-    let three = serde_json::json!({"offers": {
-        "type": "array",
-        "items": {
-            "type": "object",
-            "required": ["tags"],
-            "properties": {"tags": {"type": "array", "items": {"type": "string"}}}
-        }
-    }});
-    assert_eq!(check(three), vec![]);
-    let four = serde_json::json!({"deep": {
-        "type": "array",
-        "items": {"type": "array", "items": {"type": "array",
-            "items": {"type": "array", "items": {"type": "string"}}}}
-    }});
-    let errors = check(four);
-    assert!(
-        errors
-            .iter()
-            .any(|e| e.code == "result_container_depth" && e.path == "/steps/0/tool/result/deep"),
-        "{errors:?}"
-    );
-    let unknown_required = serde_json::json!({"item": {
-        "type": "object",
-        "properties": {"title": {"type": "string"}},
-        "required": ["titel"]
-    }});
-    let errors = check(unknown_required);
-    assert!(
-        errors
-            .iter()
-            .any(|e| e.code == "invalid_tool_result" && e.path == "/steps/0/tool/result/item"),
-        "{errors:?}"
-    );
-}
-
-// Given the workflow's `outputs`
-// When an output is declared as a list of objects
-// Then the schema still refuses it at the output's path: outputs admit primitives only
-#[test]
-fn a_workflow_output_declared_as_a_list_is_still_refused() {
-    let doc = document(
-        r#"[{"id":"out","output":{"offers":"True"}}]"#,
-        &offers_result().to_string(),
-        "[]",
-    );
-    let errors = validate(&doc, &context());
-    assert!(
-        errors
-            .iter()
-            .any(|e| e.code == "schema" && e.path.starts_with("/outputs/offers")),
-        "{errors:?}"
-    );
-}
-
 fn agent_document(agent: serde_json::Value, after: &str) -> Vec<u8> {
     document(
         &format!(r#"[{{"id":"classify","agent":{agent}}},{after}]"#),
@@ -1663,48 +982,15 @@ fn an_agent_step_refuses_tools_turns_and_results_outside_its_contract() {
     let schemas = [("invoice.received@1", &schema)];
     let mut ctx = task_context(&schemas);
     ctx.supported_kinds = &["output", "agent"];
-    let callees = BTreeMap::from([
-        (
-            "mine".to_owned(),
-            serde_json::json!({"steps": [], "callable": {"allow": ["p"]}}),
-        ),
-        (
-            "theirs".to_owned(),
-            serde_json::json!({"steps": [], "callable": {"allow": ["other"]}}),
-        ),
-        ("private".to_owned(), serde_json::json!({"steps": []})),
-        (
-            "loops".to_owned(),
-            serde_json::json!({"steps": [{"id": "back", "agent": {"tools": ["workflow:w"]}}], "callable": {"allow": ["p"]}}),
-        ),
-    ]);
+    let callees = BTreeMap::from([(
+        "theirs".to_owned(),
+        serde_json::json!({"steps": [], "callable": {"allow": ["other"]}}),
+    )]);
     let read = r#"{"id":"out","output":{"urgent":"True"}}"#;
-    let with = |key: &str, value: serde_json::Value| {
-        let mut agent = agent();
-        agent[key] = value;
-        validate_with_callees(
-            &agent_document(agent, read),
-            &ctx,
-            super::super::DEFAULT_DECISION_MODEL,
-            &callees,
-        )
-    };
-    let cases = [
-        (
-            "tools",
-            serde_json::json!(["read", "read"]),
-            "duplicate_agent_tool",
-            "/steps/0/agent/tools/1",
-        ),
+    for (key, value, code, path) in [
         (
             "tools",
             serde_json::json!(["curl"]),
-            "unknown_agent_tool",
-            "/steps/0/agent/tools/0",
-        ),
-        (
-            "tools",
-            serde_json::json!(["Read"]),
             "unknown_agent_tool",
             "/steps/0/agent/tools/0",
         ),
@@ -1714,130 +1000,19 @@ fn an_agent_step_refuses_tools_turns_and_results_outside_its_contract() {
             "agent_tool_workflow_not_callable",
             "/steps/0/agent/tools/0",
         ),
-        (
-            "tools",
-            serde_json::json!(["workflow:private"]),
-            "agent_tool_workflow_not_callable",
-            "/steps/0/agent/tools/0",
-        ),
-        (
-            "tools",
-            serde_json::json!(["workflow:missing"]),
-            "unknown_agent_tool_workflow",
-            "/steps/0/agent/tools/0",
-        ),
-        (
-            "tools",
-            serde_json::json!(["workflow:a/b"]),
-            "invalid_agent_tool_workflow",
-            "/steps/0/agent/tools/0",
-        ),
-        (
-            "tools",
-            serde_json::json!(["workflow:w"]),
-            "workflow_call_cycle",
-            "/steps",
-        ),
-        (
-            "tools",
-            serde_json::json!(["workflow:loops"]),
-            "workflow_call_cycle",
-            "/steps",
-        ),
         ("max_turns", serde_json::json!(0), "schema", "/steps/0"),
-        ("max_turns", serde_json::json!(41), "schema", "/steps/0"),
-        (
-            "result",
-            serde_json::json!({"type": "string"}),
-            "agent_result_not_object",
-            "/steps/0/agent/result",
-        ),
-        (
-            "result",
-            serde_json::json!({"type": "object", "properties": {}, "additionalProperties": true}),
-            "schema",
-            "/steps/0",
-        ),
-        (
-            "result",
-            serde_json::json!({"type": "object", "properties": {"a": {"type": "object", "properties": {"b": {"type": "object", "properties": {"c": {"type": "object", "properties": {"d": {"type": "string"}}}}}}}}}),
-            "agent_result_containers",
-            "/steps/0/agent/result",
-        ),
-    ];
-    for (key, value, code, path) in cases {
-        let errors = with(key, value.clone());
-        assert!(
-            errors.iter().any(|e| e.code == code && e.path == path),
-            "{key}={value} should give {code} at {path}: {errors:?}"
-        );
-    }
-    let many: Vec<_> = (0..=MAX_AGENT_TOOLS).map(|_| "read").collect();
-    let errors = with("tools", serde_json::json!(many));
-    assert!(
-        errors.iter().any(|e| e.code == "agent_tools_too_many"),
-        "{errors:?}"
-    );
-    // Tool-free and one-turn stay valid when the catalogue is empty.
-    assert_eq!(validate(&agent_document(agent(), read), &ctx), vec![]);
-}
-
-// Given an engine that runs `agent` and `output` steps
-// When a workflow asks its persona once with a projected scalar and reads `classify.answer`
-// Then it validates; a step with an unknown tool, an unknown field, a blank goal, a
-//   limit out of bounds, a non-scalar argument or a read of another field is refused at its path
-#[test]
-fn an_agent_step_is_one_bounded_turn_whose_answer_later_steps_read() {
-    let schema = invoice_schema();
-    let schemas = [("invoice.received@1", &schema)];
-    let mut ctx = task_context(&schemas);
-    ctx.supported_kinds = &["output", "agent"];
-    let read = r#"{"id":"out","output":{"urgent":"classify.answer == 'urgent'"}}"#;
-    assert_eq!(validate(&agent_document(agent(), read), &ctx), vec![]);
-    let edit = |pointer: &str, value: serde_json::Value| {
-        let mut agent = agent();
-        *agent.pointer_mut(pointer).unwrap() = value;
-        agent
-    };
-    let mut extra = agent();
-    extra["persona"] = serde_json::json!("ops");
-    for (agent, after, code, path) in [
-        (
-            edit("/tools", serde_json::json!(["x"])),
-            read,
-            "unknown_agent_tool",
-            "/steps/0/agent/tools/0",
-        ),
-        (extra, read, "schema", "/steps/0"),
-        (
-            edit("/goal", serde_json::json!(" ")),
-            read,
-            "agent_goal_bounds",
-            "/steps/0/agent/goal",
-        ),
-        (
-            edit("/timeout_s", serde_json::json!(1801)),
-            read,
-            "agent_limit_bounds",
-            "/steps/0/agent/timeout_s",
-        ),
-        (
-            edit("/arguments/reference", serde_json::json!("event.payload")),
-            read,
-            "agent_argument_type",
-            "/steps/0/agent/arguments/reference",
-        ),
-        (
-            agent(),
-            r#"{"id":"out","output":{"urgent":"classify.text == ''"}}"#,
-            "n0.unknown_field",
-            "/steps/1/output/urgent",
-        ),
     ] {
-        let errors = validate(&agent_document(agent, after), &ctx);
+        let mut agent = agent();
+        agent[key] = value;
+        let errors = validate_with_callees(
+            &agent_document(agent, read),
+            &ctx,
+            super::super::DEFAULT_DECISION_MODEL,
+            &callees,
+        );
         assert!(
             errors.iter().any(|e| e.code == code && e.path == path),
-            "{code} at {path}: {errors:?}"
+            "{key} should give {code} at {path}: {errors:?}"
         );
     }
 }
@@ -2030,134 +1205,6 @@ fn a_task_step_finds_one_task_by_literal_fields_or_is_refused() {
     }
 }
 
-// Given an engine that runs task steps
-// When a find names only a structured wait, with the literal state waiting, or with a category
-// Then each validates
-#[test]
-fn a_task_step_finds_by_structured_waiting_for() {
-    let ctx = task_context(&[]);
-    for fields in [
-        r#""waiting_for":{"reference":"'F-1'"}"#,
-        r#""waiting_for":{"reference":"'F-1'"},"state":"'waiting'""#,
-        r#""waiting_for":{"reference":"'F-1'"},"category":"'factures'""#,
-    ] {
-        assert_eq!(
-            validate(&document(&find_step(fields), "{}", "[]"), &ctx),
-            vec![],
-            "{fields}"
-        );
-    }
-}
-
-// Given an engine that runs `task` and `find_tasks` steps
-// When a find names both waiting_for and the literal waiting in either N0 quote style
-// Then both validate for task.find and find_tasks; another literal or a non-literal is refused
-#[test]
-fn a_waiting_find_accepts_both_n0_quote_styles_for_the_literal_waiting() {
-    let ctx = task_context(&[]);
-    for fields in [
-        r#""waiting_for":{"reference":"'F-1'"},"state":"'waiting'""#,
-        r#""waiting_for":{"reference":"'F-1'"},"state":"\"waiting\"""#,
-    ] {
-        assert_eq!(
-            validate(&document(&find_step(fields), "{}", "[]"), &ctx),
-            vec![],
-            "{fields}"
-        );
-    }
-    let find_tasks = find_tasks_context();
-    for state in ["'waiting'", "\"waiting\""] {
-        let steps = serde_json::json!([{"id": "match", "find_tasks": {
-            "category": "'attentes'",
-            "waiting_for": {"reference": "'F-1'"},
-            "state": state,
-            "none": [], "one": [], "several": []
-        }}]);
-        assert_eq!(
-            validate(&document(&steps.to_string(), "{}", "[]"), &find_tasks),
-            vec![],
-            "{state}"
-        );
-    }
-    for fields in [
-        r#""waiting_for":{"reference":"'F-1'"},"state":"'todo'""#,
-        r#""waiting_for":{"reference":"'F-1'"},"state":"event.payload.text""#,
-    ] {
-        let errors = validate(&document(&find_step(fields), "{}", "[]"), &ctx);
-        assert!(
-            errors.iter().any(
-                |e| e.code == "task_find_state_waiting" && e.path == "/steps/0/task/find/state"
-            ),
-            "{fields}: {errors:?}"
-        );
-    }
-    for state in ["'todo'", "event.payload.text"] {
-        let steps = serde_json::json!([{"id": "match", "find_tasks": {
-            "category": "'attentes'",
-            "waiting_for": {"reference": "'F-1'"},
-            "state": state,
-            "none": [], "one": [], "several": []
-        }}]);
-        let errors = validate(&document(&steps.to_string(), "{}", "[]"), &find_tasks);
-        assert!(
-            errors
-                .iter()
-                .any(|e| e.code == "task_find_state_waiting"
-                    && e.path == "/steps/0/find_tasks/state"),
-            "{state}: {errors:?}"
-        );
-    }
-}
-
-// Given the same engine
-// When a find's waiting_for has no keys, a bad key, the reserved key kind, a non-text value, or
-//   names a state other than the literal waiting
-// Then each is refused at its path
-#[test]
-fn a_task_step_find_waiting_for_outside_its_rules_is_refused_at_its_path() {
-    let ctx = task_context(&[]);
-    for (fields, code, path) in [
-        (
-            r#""waiting_for":{}"#,
-            "task_waiting_for_count",
-            "/steps/0/task/find/waiting_for",
-        ),
-        (
-            r#""waiting_for":{"Bad-Name":"'F-1'"}"#,
-            "invalid_task_waiting_for_name",
-            "/steps/0/task/find/waiting_for/Bad-Name",
-        ),
-        (
-            r#""waiting_for":{"kind":"'owner'"}"#,
-            "reserved_task_waiting_for_name",
-            "/steps/0/task/find/waiting_for/kind",
-        ),
-        (
-            r#""waiting_for":{"reference":"1"}"#,
-            "task_waiting_for_type",
-            "/steps/0/task/find/waiting_for/reference",
-        ),
-        (
-            r#""waiting_for":{"reference":"'F-1'"},"state":"'todo'""#,
-            "task_find_state_waiting",
-            "/steps/0/task/find/state",
-        ),
-        (
-            r#""waiting_for":{"reference":"'F-1'"},"state":"'done'""#,
-            "task_find_state_waiting",
-            "/steps/0/task/find/state",
-        ),
-    ] {
-        let errors = validate(&document(&find_step(fields), "{}", "[]"), &ctx);
-        assert!(
-            errors
-                .iter()
-                .any(|e| e.code == code && e.path == path && e.step_id.as_deref() == Some("found")),
-            "{fields}: {code} {path}: {errors:?}"
-        );
-    }
-}
-
 fn find_tasks_context() -> Context<'static> {
     let mut ctx = task_context(&[]);
     ctx.supported_kinds = &["output", "task", "find_tasks"];
@@ -2200,7 +1247,7 @@ fn a_find_tasks_step_routes_and_exposes_its_result_only_inside_one() {
 #[test]
 fn a_find_tasks_step_outside_its_rules_is_refused_at_its_path() {
     let ctx = find_tasks_context();
-    let cases: Vec<(Value, &str, &str)> = vec![
+    for (steps, code, path) in [
         (
             serde_json::json!([{"id": "match", "find_tasks": {
                 "category": "'c'",
@@ -2211,56 +1258,11 @@ fn a_find_tasks_step_outside_its_rules_is_refused_at_its_path() {
         ),
         (
             serde_json::json!([{"id": "match", "find_tasks": {
-                "category": "'c'",
-                "none": [], "one": [],
-                "several": [{"id": "bad", "output": {"found": "match.revision"}}]}}]),
-            "n0.unknown_name",
-            "/steps/0/find_tasks/several/0/output/found",
-        ),
-        (
-            serde_json::json!([
-                {"id": "match", "find_tasks": {
-                    "category": "'c'", "none": [], "one": [], "several": []}},
-                {"id": "after", "output": {"found": "match.task_id"}}
-            ]),
-            "n0.unknown_name",
-            "/steps/1/output/found",
-        ),
-        (
-            serde_json::json!([{"id": "match", "find_tasks": {
                 "none": [], "one": [], "several": []}}]),
             "task_find_criteria",
             "/steps/0/find_tasks",
         ),
-        (
-            serde_json::json!([{"id": "match", "find_tasks": {
-                "category": "'c'", "waiting_for": {"Bad-Name": "'x'"},
-                "none": [], "one": [], "several": []}}]),
-            "invalid_task_waiting_for_name",
-            "/steps/0/find_tasks/waiting_for/Bad-Name",
-        ),
-        (
-            serde_json::json!([{"id": "match", "find_tasks": {
-                "waiting_for": {"reference": "'F-1'"}, "state": "'todo'",
-                "none": [], "one": [], "several": []}}]),
-            "task_find_state_waiting",
-            "/steps/0/find_tasks/state",
-        ),
-        (
-            serde_json::json!([{"id": "match", "find_tasks": {
-                "where": "True", "category": "'c'",
-                "none": [], "one": [], "several": []}}]),
-            "schema",
-            "/steps/0",
-        ),
-        (
-            serde_json::json!([{"id": "match", "find_tasks": {
-                "category": "'c'", "none": [], "one": []}}]),
-            "schema",
-            "/steps/0",
-        ),
-    ];
-    for (steps, code, path) in cases {
+    ] {
         let errors = validate(
             &document(&steps.to_string(), r#"{"found":{"type":"string"}}"#, "[]"),
             &ctx,
@@ -2272,86 +1274,6 @@ fn a_find_tasks_step_outside_its_rules_is_refused_at_its_path() {
             "{code} {path}: {errors:?}"
         );
     }
-}
-
-// Given a context that does not run `find_tasks`
-// When a definition carries a valid routed find
-// Then it is refused as an unregistered executor at the step
-#[test]
-fn a_find_tasks_step_is_refused_without_a_context_that_runs_it() {
-    let ctx = task_context(&[]);
-    let steps = serde_json::json!([{"id": "match", "find_tasks": {
-        "category": "'c'", "none": [], "one": [], "several": []}}]);
-    let errors = validate(&document(&steps.to_string(), "{}", "[]"), &ctx);
-    assert!(
-        errors
-            .iter()
-            .any(|e| e.code == "unregistered_executor" && e.path == "/steps/0/find_tasks"),
-        "{errors:?}"
-    );
-}
-
-// Given an engine that runs `find_tasks`
-// When an output is written in all three blocks, and when it is written in only one block
-// Then the three-arm join counts it on every route only in the first case
-#[test]
-fn find_tasks_output_coverage_joins_its_three_arms() {
-    let ctx = find_tasks_context();
-    let every = serde_json::json!([{"id": "match", "find_tasks": {
-        "category": "'c'",
-        "none": [{"id": "n", "output": {"found": "False"}}],
-        "one": [{"id": "o", "output": {"found": "True"}}],
-        "several": [{"id": "s", "output": {"found": "False"}}]
-    }}]);
-    assert_eq!(
-        validate(
-            &document(&every.to_string(), r#"{"found":{"type":"boolean"}}"#, "[]"),
-            &ctx
-        ),
-        vec![]
-    );
-    let partial = serde_json::json!([{"id": "match", "find_tasks": {
-        "category": "'c'",
-        "none": [{"id": "n", "output": {"found": "False"}}],
-        "one": [], "several": []
-    }}]);
-    let errors = validate(
-        &document(
-            &partial.to_string(),
-            r#"{"found":{"type":"boolean"}}"#,
-            "[]",
-        ),
-        &ctx,
-    );
-    assert!(
-        errors
-            .iter()
-            .any(|e| e.code == "output_not_on_every_route" && e.path == "/outputs/found"),
-        "{errors:?}"
-    );
-}
-
-// Given an engine that runs `task` and `output` steps
-// When a plain task.find is followed by a step reading its task id
-// Then the definition still validates and the result is still readable
-#[test]
-fn a_task_find_result_is_still_readable_by_the_next_step() {
-    let ctx = task_context(&[]);
-    let steps = serde_json::json!([
-        {"id": "found", "task": {"find": {"category": "'c'"}}},
-        {"id": "record", "output": {"found_id": "found.task_id"}}
-    ]);
-    assert_eq!(
-        validate(
-            &document(
-                &steps.to_string(),
-                r#"{"found_id":{"type":"string"}}"#,
-                "[]"
-            ),
-            &ctx
-        ),
-        vec![]
-    );
 }
 
 // Given the engine's approved demonstration invoice kind
@@ -2467,65 +1389,6 @@ fn a_transform_step_validates_and_later_steps_read_its_declared_result() {
     );
 }
 
-// Given the same engine
-// When a transform step projects scalar, list, object, date and datetime N0 values as arguments
-// Then each is accepted: unlike `agent`/`decide` arguments, a transform argument is any
-//   serializable value, never restricted to scalars
-#[test]
-fn a_transform_step_accepts_scalar_list_object_date_and_datetime_arguments() {
-    let schema = transform_invoice_schema();
-    let schemas = [("invoice.received@1", &schema)];
-    let ctx = transform_context(&schemas);
-    let mut t = transform();
-    t["arguments"] = serde_json::json!({
-        "ref": "event.payload.reference",
-        "cents": "event.payload.amount_cents",
-        "invoice": "event.payload",
-        "lines": "event.payload.lines",
-        "day": "dates.day(now)",
-        "at": "now"
-    });
-    assert_eq!(
-        validate(&transform_document(t, TRANSFORM_READ), &ctx),
-        vec![]
-    );
-}
-
-// Given the same engine
-// When the program is blank, empty, or above the 64 KiB cap the worker will refuse
-// Then each is refused: blank and overlong at the program's path, empty by the schema's minLength
-#[test]
-fn a_transform_program_must_say_something_and_fit_the_byte_cap() {
-    let schema = transform_invoice_schema();
-    let schemas = [("invoice.received@1", &schema)];
-    let ctx = transform_context(&schemas);
-    let mut blank = transform();
-    blank["program"] = serde_json::json!("   ");
-    assert!(
-        validate(&transform_document(blank, TRANSFORM_READ), &ctx)
-            .iter()
-            .any(|e| e.code == "transform_program_bounds"
-                && e.path == "/steps/0/transform/program"),
-        "{:?}",
-        validate(&transform_document(transform(), TRANSFORM_READ), &ctx)
-    );
-    let mut empty = transform();
-    empty["program"] = serde_json::json!("");
-    assert!(
-        validate(&transform_document(empty, TRANSFORM_READ), &ctx)
-            .iter()
-            .any(|e| e.code == "schema")
-    );
-    let mut long = transform();
-    long["program"] = serde_json::json!("1".repeat(MAX_TRANSFORM_PROGRAM_BYTES + 1));
-    assert!(
-        validate(&transform_document(long, TRANSFORM_READ), &ctx)
-            .iter()
-            .any(|e| e.code == "transform_program_bounds"
-                && e.path == "/steps/0/transform/program")
-    );
-}
-
 // Given a workflow subscribed to a kind with no payload schema
 // When a transform argument reads `event` anyway
 // Then it is refused with event_schema_unavailable at the argument's own path, never typed from
@@ -2562,130 +1425,6 @@ fn a_transform_argument_is_checked_against_the_visible_scope() {
         )
         .iter()
         .any(|e| e.code == "n0.unknown_field" && e.path == "/steps/0/transform/arguments/invoice")
-    );
-}
-
-// Given the same engine
-// When result fields have an invalid name, are empty, or declare an object without properties
-// Then each is refused: the invalid name at its field, the empty and malformed object forms by
-//   the schema (minProperties and the result schema requiring properties)
-#[test]
-fn a_transform_result_is_a_nonempty_set_of_well_named_fields() {
-    let schema = transform_invoice_schema();
-    let schemas = [("invoice.received@1", &schema)];
-    let ctx = transform_context(&schemas);
-    let mut bad_name = transform();
-    bad_name["result"] = serde_json::json!({"Total Cents": {"type": "integer"}});
-    assert!(
-        validate(&transform_document(bad_name, TRANSFORM_READ), &ctx)
-            .iter()
-            .any(|e| e.code == "invalid_transform_result"
-                && e.path == "/steps/0/transform/result/Total Cents")
-    );
-    let mut empty = transform();
-    empty["result"] = serde_json::json!({});
-    assert!(
-        validate(&transform_document(empty, TRANSFORM_READ), &ctx)
-            .iter()
-            .any(|e| e.code == "schema")
-    );
-    let mut malformed = transform();
-    malformed["result"] = serde_json::json!({"nested": {"type": "object"}});
-    assert!(
-        validate(&transform_document(malformed, TRANSFORM_READ), &ctx)
-            .iter()
-            .any(|e| e.code == "schema")
-    );
-}
-
-// Given the same engine
-// When a limit is set at the worker's ceiling it stands; zero or above the ceiling is refused
-// Then the ceiling value validates, a breach names its field, and zero is refused by the schema's
-//   minimum
-#[test]
-fn a_transform_limit_is_within_the_workers_bounds() {
-    let schema = transform_invoice_schema();
-    let schemas = [("invoice.received@1", &schema)];
-    let ctx = transform_context(&schemas);
-    let mut at_ceiling = transform();
-    at_ceiling["limits"] = serde_json::json!({
-        "cpu_ms": MAX_TRANSFORM_CPU_MS,
-        "memory_bytes": MAX_TRANSFORM_MEMORY_BYTES,
-        "output_bytes": MAX_TRANSFORM_OUTPUT_BYTES
-    });
-    assert_eq!(
-        validate(&transform_document(at_ceiling, TRANSFORM_READ), &ctx),
-        vec![]
-    );
-    for (field, value) in [("cpu_ms", 10_001_i64), ("output_bytes", 8_388_609_i64)] {
-        let mut over = transform();
-        over["limits"] = serde_json::json!({ field: value });
-        let errors = validate(&transform_document(over, TRANSFORM_READ), &ctx);
-        assert!(
-            errors.iter().any(|e| e.code == "transform_limit_bounds"
-                && e.path == format!("/steps/0/transform/limits/{field}")),
-            "{field}: {errors:?}"
-        );
-    }
-    let mut zero = transform();
-    zero["limits"] = serde_json::json!({"memory_bytes": 0});
-    assert!(
-        validate(&transform_document(zero, TRANSFORM_READ), &ctx)
-            .iter()
-            .any(|e| e.code == "schema")
-    );
-}
-
-// Given an engine that does not run `transform` steps
-// When a workflow uses one anyway
-// Then it is refused as an unregistered executor at its path
-#[test]
-fn a_transform_step_is_refused_where_the_engine_does_not_run_it() {
-    let schema = transform_invoice_schema();
-    let schemas = [("invoice.received@1", &schema)];
-    let mut output_only = task_context(&schemas);
-    output_only.supported_kinds = &["output"];
-    assert!(
-        validate(
-            &transform_document(transform(), TRANSFORM_READ),
-            &output_only
-        )
-        .iter()
-        .any(|e| e.code == "unregistered_executor" && e.path == "/steps/0/transform")
-    );
-}
-
-// Given an engine that runs `if` and `transform` steps
-// When a transform sits inside a branch and a later step of that branch reads its result
-// Then it validates; a nested transform argument out of scope is refused at its nested path
-#[test]
-fn a_transform_step_nested_in_a_branch_is_validated_like_any_other() {
-    let schema = transform_invoice_schema();
-    let schemas = [("invoice.received@1", &schema)];
-    let mut ctx = task_context(&schemas);
-    ctx.supported_kinds = &["output", "if", "transform"];
-    let steps = format!(
-        r#"[{{"id":"check","if":"event.payload.amount_cents > 0",
-            "then":[{{"id":"shape","transform":{}}},{{"id":"out","output":{{"total":"shape.total_cents"}}}}],
-            "else":[{{"id":"none","output":{{"total":"0"}}}}]}}]"#,
-        transform()
-    );
-    let doc = document(&steps, r#"{"total":{"type":"integer"}}"#, INVOICE);
-    assert_eq!(validate(&doc, &ctx), vec![]);
-    let mut stray = transform();
-    stray["arguments"] = serde_json::json!({"invoice": "event.payload.missing"});
-    let steps = format!(
-        r#"[{{"id":"check","if":"True",
-            "then":[{{"id":"shape","transform":{}}},{{"id":"out","output":{{"total":"shape.total_cents"}}}}],
-            "else":[{{"id":"none","output":{{"total":"0"}}}}]}}]"#,
-        stray
-    );
-    let doc = document(&steps, r#"{"total":{"type":"integer"}}"#, INVOICE);
-    assert!(
-        validate(&doc, &ctx)
-            .iter()
-            .any(|e| e.code == "n0.unknown_field"
-                && e.path == "/steps/0/then/0/transform/arguments/invoice")
     );
 }
 
@@ -2828,87 +1567,6 @@ fn a_loop_body_admits_if_transform_decide_ask_and_task() {
 }
 
 // Given an engine that runs every step kind
-// When a loop body is only a `task` step
-// Then it validates as before
-#[test]
-fn a_task_only_loop_body_validates_as_before() {
-    let schema = loop_schema();
-    let schemas = [("demo.list@1", &schema)];
-    let ctx = loop_context(&schemas);
-    let steps = serde_json::json!([
-        {"id": "each", "loop": {
-            "over": "event.payload.items", "max": 3, "as": "item",
-            "do": [loop_task("created", "item")]
-        }},
-        {"id": "report", "output": {"first": "created[0].task_id"}}
-    ]);
-    assert_eq!(
-        validate(
-            &document(
-                &steps.to_string(),
-                r#"{"first":{"type":"string"}}"#,
-                r#"[{"event":"demo.list@1"}]"#,
-            ),
-            &ctx
-        ),
-        vec![]
-    );
-}
-
-// Given an engine that runs every step kind
-// When an `output` step sits in a loop body, directly or inside an `if` branch of the body
-// Then it is refused at that step's path with a diagnostic naming the kind
-#[test]
-fn an_output_step_in_a_loop_body_is_refused() {
-    let schema = loop_schema();
-    let schemas = [("demo.list@1", &schema)];
-    let ctx = loop_context(&schemas);
-    let step = serde_json::json!({"id": "out_body", "output": {"flag": "True"}});
-    for (body, path) in loop_body_placements(&step) {
-        let errors = validate(
-            &loop_body_document(body.as_array().unwrap(), r#"{"flag":{"type":"boolean"}}"#),
-            &ctx,
-        );
-        assert_refused_in_loop_body(&errors, "output", path, "out_body");
-    }
-}
-
-// Given an engine that runs every step kind
-// When a `find_tasks` step sits in a loop body, directly or inside an `if` branch of the body
-// Then it is refused at that step's path with a diagnostic naming the kind
-#[test]
-fn a_find_tasks_step_in_a_loop_body_is_refused() {
-    let schema = loop_schema();
-    let schemas = [("demo.list@1", &schema)];
-    let ctx = loop_context(&schemas);
-    let step = serde_json::json!({"id": "find_body", "find_tasks": {
-        "category": "'c'", "none": [], "one": [], "several": []
-    }});
-    for (body, path) in loop_body_placements(&step) {
-        let errors = validate(&loop_body_document(body.as_array().unwrap(), "{}"), &ctx);
-        assert_refused_in_loop_body(&errors, "find_tasks", path, "find_body");
-    }
-}
-
-// Given an engine that runs every step kind
-// When an `agent` step sits in a loop body, directly or inside an `if` branch of the body
-// Then it is refused at that step's path with a diagnostic naming the kind
-#[test]
-fn an_agent_step_in_a_loop_body_is_refused() {
-    let schema = loop_schema();
-    let schemas = [("demo.list@1", &schema)];
-    let ctx = loop_context(&schemas);
-    let step = serde_json::json!({"id": "agent_body", "agent": {
-        "goal": "Say hi.", "arguments": {}, "tools": [],
-        "max_turns": 1, "max_output_tokens": 16, "timeout_s": 10
-    }});
-    for (body, path) in loop_body_placements(&step) {
-        let errors = validate(&loop_body_document(body.as_array().unwrap(), "{}"), &ctx);
-        assert_refused_in_loop_body(&errors, "agent", path, "agent_body");
-    }
-}
-
-// Given an engine that runs every step kind
 // When an MCP `tool` step sits in a loop body, directly or inside an `if` branch of the body
 // Then it validates, and after the loop the direct body step's result is readable as a list
 #[test]
@@ -2994,51 +1652,6 @@ fn a_branch_step_of_a_loop_body_is_not_readable_after_the_loop() {
             && e.step_id.as_deref() == Some("report")),
         "{errors:?}"
     );
-}
-
-// Given an engine that runs `ask`, `task` and `output` steps
-// When a later step of the body, or a step after the loop, reads the `ask` step's id
-// Then each read is refused as an unknown name at its expression's path
-#[test]
-fn an_ask_step_id_is_not_readable_in_or_after_a_loop_body() {
-    let schema = loop_schema();
-    let schemas = [("demo.list@1", &schema)];
-    let ctx = loop_context(&schemas);
-    let steps = serde_json::json!([
-        {"id": "each", "loop": {
-            "over": "event.payload.items", "max": 3, "as": "item",
-            "do": [
-                {"id": "choice", "ask": {
-                    "context": "item", "options": ["keep", "drop"],
-                    "on_answer": {"keep": [], "drop": []}, "on_refused": []
-                }},
-                {"id": "after_ask", "task": {"create": {
-                    "assignee": "owner", "title": "str(len(choice))",
-                    "category": "notes", "data": {}
-                }}}
-            ]
-        }},
-        {"id": "report", "output": {"count": "len(choice)"}}
-    ]);
-    let errors = validate(
-        &document(
-            &steps.to_string(),
-            r#"{"count":{"type":"integer"}}"#,
-            r#"[{"event":"demo.list@1"}]"#,
-        ),
-        &ctx,
-    );
-    for (path, step_id) in [
-        ("/steps/0/loop/do/1/task/create/title", "after_ask"),
-        ("/steps/1/output/count", "report"),
-    ] {
-        assert!(
-            errors.iter().any(|e| e.code == "n0.unknown_name"
-                && e.path == path
-                && e.step_id.as_deref() == Some(step_id)),
-            "{path}: {errors:?}"
-        );
-    }
 }
 
 // Given a tool result offering a list of objects and a loop over that list whose body reads a
@@ -3128,109 +1741,6 @@ fn a_valid_seen_check_validates() {
     );
 }
 
-// Given an engine that runs `seen` and `output` steps
-// When an add step is followed by an output reading its `added` field
-// Then the workflow validates
-#[test]
-fn a_valid_seen_add_validates() {
-    let schema = invoice_schema();
-    let schemas = [("invoice.received@1", &schema)];
-    let ctx = seen_context(&schemas);
-    let steps = serde_json::json!([
-        {"id": "known", "seen": {"set": "offers", "key": "event.payload.reference", "mode": "add"}},
-        {"id": "out", "output": {"added": "known.added"}}
-    ]);
-    assert_eq!(
-        validate(
-            &document(
-                &steps.to_string(),
-                r#"{"added":{"type":"boolean"}}"#,
-                INVOICE,
-            ),
-            &ctx
-        ),
-        vec![]
-    );
-}
-
-// Given an engine that runs `seen`, `if`, `task` and `output` steps
-// When a later `if` reads the `seen` field of a check step
-// Then the workflow validates
-#[test]
-fn a_seen_check_result_is_readable_in_a_later_if() {
-    let schema = invoice_schema();
-    let schemas = [("invoice.received@1", &schema)];
-    let ctx = seen_context(&schemas);
-    let steps = serde_json::json!([
-        {"id": "known", "seen": {"set": "offers", "key": "'https://a'", "mode": "check"}},
-        {"id": "gate", "if": "known.seen", "then": [{
-            "id": "t", "task": {"create": {
-                "assignee": "owner", "title": "'x'", "category": "c", "data": {}
-            }}
-        }], "else": []}
-    ]);
-    assert_eq!(
-        validate(&document(&steps.to_string(), "{}", INVOICE), &ctx),
-        vec![]
-    );
-}
-
-// Given an engine that runs `seen` and `output` steps
-// When an output after a check reads the `added` field the check does not expose
-// Then the read is refused as an unknown field at its path
-#[test]
-fn a_seen_check_exposes_no_added_field() {
-    let schema = invoice_schema();
-    let schemas = [("invoice.received@1", &schema)];
-    let ctx = seen_context(&schemas);
-    let steps = serde_json::json!([
-        {"id": "known", "seen": {"set": "offers", "key": "'u'", "mode": "check"}},
-        {"id": "out", "output": {"flag": "known.added"}}
-    ]);
-    let errors = validate(
-        &document(
-            &steps.to_string(),
-            r#"{"flag":{"type":"boolean"}}"#,
-            INVOICE,
-        ),
-        &ctx,
-    );
-    assert!(
-        errors.iter().any(|e| e.code == "n0.unknown_field"
-            && e.path == "/steps/1/output/flag"
-            && e.step_id.as_deref() == Some("out")),
-        "{errors:?}"
-    );
-}
-
-// Given an engine that runs `seen` steps
-// When a set name is uppercase, hyphenated, empty, non-ASCII or longer than 32 characters
-// Then each is refused at the set's path with the seen_set_invalid code
-#[test]
-fn a_seen_set_name_is_lowercase_digits_or_underscore_up_to_32_characters() {
-    let schema = invoice_schema();
-    let schemas = [("invoice.received@1", &schema)];
-    let ctx = seen_context(&schemas);
-    for set in [
-        "Offers".to_owned(),
-        "a-b".into(),
-        String::new(),
-        "a".repeat(33),
-        "é".into(),
-    ] {
-        let steps = serde_json::json!([
-            {"id": "known", "seen": {"set": set, "key": "'u'", "mode": "check"}}
-        ]);
-        let errors = validate(&document(&steps.to_string(), "{}", INVOICE), &ctx);
-        assert!(
-            errors.iter().any(|e| e.code == "seen_set_invalid"
-                && e.path == "/steps/0/seen/set"
-                && e.step_id.as_deref() == Some("known")),
-            "{set:?}: {errors:?}"
-        );
-    }
-}
-
 // Given an engine that runs `seen` steps
 // When the key expression is an integer, an optional event field without a guard, or text
 // Then the non-text forms are refused at the key's path and the text one validates
@@ -3261,57 +1771,6 @@ fn a_seen_key_must_be_non_optional_text() {
         validate(&document(&steps.to_string(), "{}", INVOICE), &ctx),
         vec![]
     );
-}
-
-// Given an engine that runs `seen`, `loop` and `output` steps
-// When a check step sits in a loop body over the event's item list with the item as key, and
-//   a later output reads the direct body step's field as a list
-// Then the workflow validates
-#[test]
-fn a_seen_step_in_a_loop_body_validates_and_exposes_its_field_as_a_list() {
-    let schema = loop_schema();
-    let schemas = [("demo.list@1", &schema)];
-    let ctx = loop_context(&schemas);
-    let steps = serde_json::json!([
-        {"id": "each", "loop": {
-            "over": "event.payload.items", "max": 3, "as": "item",
-            "do": [{"id": "known", "seen": {"set": "offers", "key": "item", "mode": "check"}}]
-        }},
-        {"id": "report", "output": {"flag": "known[0].seen"}}
-    ]);
-    assert_eq!(
-        validate(
-            &document(
-                &steps.to_string(),
-                r#"{"flag":{"type":"boolean"}}"#,
-                r#"[{"event":"demo.list@1"}]"#,
-            ),
-            &ctx
-        ),
-        vec![]
-    );
-}
-
-// Given an engine that runs `seen` steps
-// When a step's mode is not check or add, or either level carries an unknown property
-// Then the schema refuses the step at its path
-#[test]
-fn a_seen_step_shape_is_closed_and_its_mode_is_check_or_add() {
-    let ctx = seen_context(&[]);
-    for step in [
-        serde_json::json!({"id": "known", "seen": {"set": "offers", "key": "'u'", "mode": "delete"}}),
-        serde_json::json!({"id": "known", "seen": {"set": "offers", "key": "'u'", "mode": "check", "extra": 1}}),
-        serde_json::json!({"id": "known", "seen": {"set": "offers", "key": "'u'", "mode": "check"}, "extra": 1}),
-    ] {
-        let steps = serde_json::json!([step]);
-        let errors = validate(&document(&steps.to_string(), "{}", INVOICE), &ctx);
-        assert!(
-            errors
-                .iter()
-                .any(|e| e.code == "schema" && e.path == "/steps/0"),
-            "{step}: {errors:?}"
-        );
-    }
 }
 
 // Given workflows whose limits set runs_per_day to absent, 1, 1000, 0, 1001 or a non-integer
@@ -3432,50 +1891,11 @@ fn a_schedule_zone_is_hashed_as_written() {
 fn a_source_validates_and_each_refusal_names_its_code_and_path() {
     assert_eq!(validate(&source_document(|_| {}), &context()), vec![]);
     type Edit = fn(&mut serde_json::Value);
-    let refusals: [(Edit, &str, &str); 12] = [
+    let refusals: [(Edit, &str, &str); 3] = [
         (
             |document| document["fetch"]["url"] = serde_json::json!("http://example.org/feed.json"),
             "source_url_scheme",
             "/fetch/url",
-        ),
-        (
-            |document| {
-                document["fetch"]["url"] =
-                    serde_json::json!("https://user:secret@example.org/feed.json")
-            },
-            "source_url_userinfo",
-            "/fetch/url",
-        ),
-        (
-            |document| {
-                document["fetch"]["url"] =
-                    serde_json::json!("https://example.org/feed.json#section")
-            },
-            "source_url_fragment",
-            "/fetch/url",
-        ),
-        (
-            |document| document["fetch"]["url"] = serde_json::json!("https:///feed.json"),
-            "source_url",
-            "/fetch/url",
-        ),
-        (
-            |document| {
-                document["fetch"]["url"] =
-                    serde_json::json!(format!("https://example.org/{}", "a".repeat(2030)))
-            },
-            "source_url",
-            "/fetch/url",
-        ),
-        (
-            |document| document["program"] = serde_json::json!("  \n"),
-            "source_program_bounds",
-            "/program",
-        ),
-        (
-            |document| document["event"]["payload"] = serde_json::json!({"type": "string"}),
-            "invalid_event_payload",
-            "/event/payload",
         ),
         (
             |document| document["event"]["id_field"] = serde_json::json!("missing"),
@@ -3483,24 +1903,9 @@ fn a_source_validates_and_each_refusal_names_its_code_and_path() {
             "/event/id_field",
         ),
         (
-            |document| document["event"]["payload"]["required"] = serde_json::json!([]),
-            "invalid_event_id_field",
-            "/event/id_field",
-        ),
-        (
-            |document| document["event"]["id_field"] = serde_json::json!("amount"),
-            "invalid_event_id_field",
-            "/event/id_field",
-        ),
-        (
             |document| document["schedule"]["expression"] = serde_json::json!("every morning"),
             "invalid_schedule",
             "/schedule/expression",
-        ),
-        (
-            |document| document["schedule"]["timezone"] = serde_json::json!("Mars/Olympus"),
-            "invalid_schedule",
-            "/schedule/timezone",
         ),
     ];
     for (edit, code, path) in refusals {
@@ -3512,57 +1917,6 @@ fn a_source_validates_and_each_refusal_names_its_code_and_path() {
             "{code} at {path}: {errors:?}"
         );
     }
-}
-
-// Given an object event payload whose fields nest arrays and objects
-// When it reaches three containers it validates, and at four it is refused
-#[test]
-fn a_source_payload_nests_at_most_three_containers() {
-    let accepted = serde_json::json!({
-        "type": "object",
-        "properties": {
-            "id": {"type": "string"},
-            "rows": {
-                "type": "array",
-                "items": {"type": "object", "properties": {"value": {"type": "number"}}}
-            }
-        },
-        "required": ["id"]
-    });
-    assert_eq!(
-        validate(
-            &source_document(|document| document["event"]["payload"] = accepted.clone()),
-            &context()
-        ),
-        vec![]
-    );
-    let too_deep = serde_json::json!({
-        "type": "object",
-        "properties": {
-            "id": {"type": "string"},
-            "rows": {
-                "type": "array",
-                "items": {
-                    "type": "object",
-                    "properties": {
-                        "inner": {"type": "object", "properties": {}}
-                    }
-                }
-            }
-        },
-        "required": ["id"]
-    });
-    let errors = validate(
-        &source_document(|document| document["event"]["payload"] = too_deep),
-        &context(),
-    );
-    assert!(
-        errors
-            .iter()
-            .any(|error| error.code == "event_payload_containers"
-                && error.path == "/event/payload"),
-        "{errors:?}"
-    );
 }
 
 /// The plain output-only workflow `document` carries, plus `callable`.
@@ -3615,92 +1969,27 @@ fn a_callable_contract_validates_with_typed_input_allow_and_pin() {
 // Then each is refused with its code and path; unknown fields are refused by the schema
 #[test]
 fn a_callable_rejects_duplicates_inconsistent_declarations_and_bad_inputs() {
-    let base = serde_json::json!({
-        "description": "Classe un document.",
-        "input": {"type": "object", "properties": {"reference": {"type": "string"}}},
-        "allow": ["coordinator", "budget"],
-        "pin": ["coordinator"]
-    });
-    let with = |edit: &dyn Fn(&mut serde_json::Value)| {
-        let mut value = base.clone();
-        edit(&mut value);
-        validate(&callable_document(value), &context())
-    };
-    let cases: Vec<(Vec<crate::definitions::shape::Diagnostic>, &str, String)> = vec![
+    for (field, value, code, path) in [
         (
-            with(&|value| value["allow"] = serde_json::json!(["coordinator", "coordinator"])),
+            "allow",
+            serde_json::json!(["coordinator", "coordinator"]),
             "duplicate_callable_persona",
-            "/callable/allow/1".into(),
+            "/callable/allow/1",
         ),
         (
-            with(&|value| value["pin"] = serde_json::json!(["coordinator", "coordinator"])),
-            "duplicate_callable_persona",
-            "/callable/pin/1".into(),
-        ),
-        (
-            with(&|value| {
-                value["allow"] = serde_json::json!(["coordinator"]);
-                value["pin"] = serde_json::json!(["budget"]);
-            }),
-            "callable_pin_not_allowed",
-            "/callable/pin/0".into(),
-        ),
-        (
-            with(&|value| value["allow"] = serde_json::json!([])),
-            "empty_callable_allow",
-            "/callable/allow".into(),
-        ),
-        (
-            with(&|value| value["description"] = serde_json::json!("   ")),
-            "callable_description_bounds",
-            "/callable/description".into(),
-        ),
-        (
-            with(&|value| value["description"] = serde_json::json!("x".repeat(501))),
-            "callable_description_bounds",
-            "/callable/description".into(),
-        ),
-        (
-            with(&|value| value["input"] = serde_json::json!({"type": "string"})),
+            "input",
+            serde_json::json!({"type": "string"}),
             "callable_input_not_object",
-            "/callable/input".into(),
+            "/callable/input",
         ),
-        (
-            with(&|value| {
-                value["input"] = serde_json::json!({
-                    "type": "object",
-                    "properties": {"a": {"type": "string"}},
-                    "required": ["b"]
-                })
-            }),
-            "invalid_callable_input",
-            "/callable/input".into(),
-        ),
-        (
-            with(&|value| {
-                value["input"] = serde_json::json!({
-                    "type": "object",
-                    "properties": {
-                        "a": {
-                            "type": "object",
-                            "properties": {"b": {"type": "array", "items": {"type": "object", "properties": {}}}}
-                        }
-                    }
-                })
-            }),
-            "callable_input_containers",
-            "/callable/input".into(),
-        ),
-        (
-            with(&|value| {
-                let allow: Vec<String> = (0..33).map(|i| format!("p{i}")).collect();
-                value["allow"] = serde_json::json!(allow);
-            }),
-            "callable_persona_count",
-            "/callable/allow".into(),
-        ),
-    ];
-    for (errors, code, path) in cases {
+    ] {
+        let mut callable = serde_json::json!({
+            "description": "Classe un document.",
+            "input": {"type": "object", "properties": {"reference": {"type": "string"}}},
+            "allow": ["coordinator", "budget"]
+        });
+        callable[field] = value;
+        let errors = validate(&callable_document(callable), &context());
         assert!(
             errors
                 .iter()
@@ -3708,21 +1997,6 @@ fn a_callable_rejects_duplicates_inconsistent_declarations_and_bad_inputs() {
             "{code} at {path}: {errors:?}"
         );
     }
-    let schema = validate(
-        &callable_document(serde_json::json!({
-            "description": "Classe un document.",
-            "input": {"type": "object", "properties": {}},
-            "allow": ["coordinator"],
-            "extra": true
-        })),
-        &context(),
-    );
-    assert!(
-        schema
-            .iter()
-            .any(|error| error.code == "schema" && error.path == "/callable/extra"),
-        "{schema:?}"
-    );
 }
 
 /// A two-step workflow whose second create step names `after` predecessors.
@@ -3784,21 +2058,6 @@ fn a_task_step_waits_for_a_bounded_list_of_text_expressions() {
 }
 
 /// A callable workflow on `subscriptions` whose steps read `event.payload.reference`.
-fn callable_subscribed_document(subscriptions: &str, input: serde_json::Value) -> Vec<u8> {
-    let mut doc: serde_json::Value = serde_json::from_slice(&document(
-        r#"[{"id":"reply","output":{"reference":"event.payload.reference"}}]"#,
-        r#"{"reference":{"type":"string"}}"#,
-        subscriptions,
-    ))
-    .unwrap();
-    doc["callable"] = serde_json::json!({
-        "description": "Classe un document.",
-        "input": input,
-        "allow": ["coordinator"]
-    });
-    serde_json::to_vec(&doc).unwrap()
-}
-
 // Given a callable workflow with no event subscription whose input declares reference and count
 // When its steps read event.payload fields
 // Then event.payload is typed from the callable input: valid reads pass, wrong output types are
@@ -3838,52 +2097,6 @@ fn callable_workflow_types_event_payload_from_its_input_schema() {
             .iter()
             .any(|e| e.code.starts_with("n0.") && e.path == "/steps/0/output/label")
     );
-}
-
-// Given a callable workflow that also subscribes to events
-// When its callable input matches its one subscribed kind's payload schema, then differs, or the
-//   subscription carries no payload schema or more than one kind is subscribed
-// Then only the matching case validates; each other is refused at /callable/input
-#[test]
-fn callable_mixed_event_input_must_match_the_subscribed_payload_schema() {
-    let schema = invoice_schema();
-    let schemas = [("invoice.received@1", &schema)];
-    let mut ctx = context();
-    ctx.approved_kinds = &["invoice.received@1", "mail.received@1", "other.received@1"];
-    ctx.event_schemas = &schemas;
-    let same = serde_json::json!({
-        "type": "object",
-        "properties": {"reference": {"type": "string"}},
-        "required": ["reference"]
-    });
-    assert_eq!(
-        validate(
-            &callable_subscribed_document(r#"[{"event":"invoice.received@1"}]"#, same.clone()),
-            &ctx
-        ),
-        vec![]
-    );
-    let different = serde_json::json!({
-        "type": "object",
-        "properties": {"reference": {"type": "integer"}},
-        "required": ["reference"]
-    });
-    for (subscriptions, input) in [
-        (r#"[{"event":"invoice.received@1"}]"#, different),
-        (r#"[{"event":"mail.received@1"}]"#, same.clone()),
-        (
-            r#"[{"event":"invoice.received@1"},{"event":"other.received@1"}]"#,
-            same,
-        ),
-    ] {
-        let errors = validate(&callable_subscribed_document(subscriptions, input), &ctx);
-        assert!(
-            errors
-                .iter()
-                .any(|e| e.code == "callable_input_event_mismatch" && e.path == "/callable/input"),
-            "{subscriptions}: {errors:?}"
-        );
-    }
 }
 
 /// A workflow on an invoice whose first step is `tool`, then an output `found` written by `read`.

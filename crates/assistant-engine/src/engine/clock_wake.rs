@@ -11,17 +11,11 @@
 //! admitted: the same instant of the same version is admitted once that changes, never another
 //! version's.
 
-use assistant_core::time::instant;
-use std::time::Duration;
-
 use assistant_api::input::Admission;
 use assistant_core::input::instant_ms;
 
 use super::{Engine, EngineError};
 use crate::workers::drive;
-
-/// The longest the worker sleeps between two readings of the instants waiting.
-const MAX_SLEEP: Duration = Duration::from_secs(60);
 
 impl Engine {
     /// Installs the clock sources and the `clock.once@1` and `clock.cron@1` kinds if absent.
@@ -113,23 +107,13 @@ impl Engine {
                     None
                 }
             };
-            let now = self.clock.now();
-            let next = match cutoff.map(|cutoff| self.next_clock(cutoff)) {
-                Some(Ok(ms)) => ms
-                    .and_then(instant::to_system_time)
-                    .unwrap_or(now + MAX_SLEEP),
-                None => now + MAX_SLEEP,
-                Some(Err(error)) => {
+            let next = cutoff.and_then(|cutoff| {
+                self.next_clock(cutoff).unwrap_or_else(|error| {
                     tracing::error!(%error, "reading the next clock instant failed");
-                    now + MAX_SLEEP
-                }
-            };
-            let wake = next.min(now + MAX_SLEEP);
-            let changed = self.clocks.notified();
-            tokio::select! {
-                () = self.clock.wait_until(wake) => {}
-                () = changed => {}
-            }
+                    None
+                })
+            });
+            self.sleep_until_due(next, self.clocks.notified()).await;
         }
     }
 }

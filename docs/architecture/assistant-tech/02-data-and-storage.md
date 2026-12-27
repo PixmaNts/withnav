@@ -51,7 +51,7 @@ text, readable with `sqlite3`; the fields that are searched are columns.
 | Kanban | `task`, `waiting_task_key`, `task_dependency`, `task_auto_start`, `task_result_request`, `task_external_text`, `delegation_attempt`, `delegation_attempt_call`, `dispatcher_usage` |
 | Reminders and missions | `timer`, `timer_notice`, `mission` |
 | Settings | `setting`, `settings_revision`, `settings_audit`, `admin_discovery`, `kv_entry` (the engine's own small values) |
-| Retention | `run_erasure`, `run_end_seen`, `retention_clock`, `retention_pass` |
+| Retention | `run_erasure`, `run_end_seen`, `retention_pass` |
 | Journal of changes | `change_log` |
 
 `mail_*` and `dispatcher_reservation` are empty tables that nothing uses. A cron schedule has no row: its next occurrence is computed from the definition and the last

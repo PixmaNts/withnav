@@ -26,7 +26,6 @@ export function explain(e: unknown, placed: ReadonlySet<string> = new Set()): Re
   if (e.unknown) return { text: "Réponse perdue : on ne sait pas si l’enregistrement a abouti. Relisez l’état avant de réessayer ; rien n’a été renvoyé.", fields: [] }
   if (e.status === 409 && e.code === "settings_changed") return { text: "Les réglages ont changé depuis votre lecture : lisez-les à nouveau avant d’enregistrer. Rien n’a été écrit.", fields: [] }
   if (e.code === "redirect_unconfirmed") return { text: "Une clé utilisable (enregistrée ou dans une variable d’environnement) ou un en-tête enregistré serait envoyé à une nouvelle adresse ou par une nouvelle variable : cochez la confirmation avant d’enregistrer.", fields: [] }
-  if (e.code === "import_unconfirmed") return { text: "Les fichiers existants du service n’ont pas pu être importés et cet enregistrement les remplacerait : cochez la confirmation de remplacement des fichiers avant d’enregistrer.", fields: [] }
   if ((e.status === 422 || e.status === 400) && e.fields.length > 0) {
     const rest = e.fields.filter((field) => !placed.has(field.path))
     const inPlace = e.fields.length - rest.length

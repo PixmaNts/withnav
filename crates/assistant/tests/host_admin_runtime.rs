@@ -11,7 +11,10 @@ use assistant::AssistantDirs;
 use assistant::admin::HostAdmin;
 use assistant::personas::Roster;
 use assistant_engine::ports::admin::AdminEnvironment;
-use assistant_engine::{AdminWrite, CatalogueConsent, Engine, ImportOutcome};
+use assistant_engine::{AdminWrite, CatalogueConsent, Engine};
+
+#[path = "support/documents.rs"]
+mod documents;
 use serde_json::{Value, json};
 
 struct Home {
@@ -115,10 +118,7 @@ fn refusal(outcome: AdminWrite) -> String {
 #[tokio::test]
 async fn an_assignment_the_session_runtime_would_refuse_is_never_saved() {
     let home = home(runtime_models(), runtime_config());
-    assert!(matches!(
-        home.engine.import_admin_documents().await.unwrap(),
-        ImportOutcome::Imported(_)
-    ));
+    documents::save_files(&home.engine, &home.dirs.config_dir).await;
     let before = std::fs::read(home.dirs.config_dir.join("config.json")).unwrap();
 
     let (revision, decision) = assignments_with(&home, |document| {
@@ -169,7 +169,7 @@ async fn an_assignment_the_session_runtime_would_refuse_is_never_saved() {
 #[tokio::test]
 async fn a_config_file_that_cannot_be_edited_leaves_the_catalogue_file_intact() {
     let home = home(runtime_models(), runtime_config());
-    home.engine.import_admin_documents().await.unwrap();
+    documents::save_files(&home.engine, &home.dirs.config_dir).await;
     let state = home.engine.admin_state().unwrap();
     let models_before = std::fs::read(home.dirs.models_path()).unwrap();
     std::fs::write(home.dirs.config_dir.join("config.json"), b"[1, 2]").unwrap();
@@ -195,160 +195,34 @@ async fn a_config_file_that_cannot_be_edited_leaves_the_catalogue_file_intact() 
         std::fs::read(home.dirs.models_path()).unwrap(),
         models_before
     );
-    assert_eq!(home.engine.admin_state().unwrap().revision, state.revision);
+    assert!(!home.engine.admin_state().unwrap().files_in_sync);
 }
 
-// Given a save that installed its files and then stopped before the database commit
-// When the host starts again
-// Then the files are rewritten from what the database holds and the journal is gone
+// Given files that no longer hold what the database holds, as a save cut off between the two
+//   leaves them
+// When they are written again at start
+// Then they hold the database's documents, and another client's keys of config.json are kept
 #[tokio::test]
-async fn a_save_interrupted_after_the_files_is_repaired_at_the_next_start() {
+async fn the_files_are_written_again_from_the_database_at_start() {
     let home = home(runtime_models(), runtime_config());
-    home.engine.import_admin_documents().await.unwrap();
-    let committed = std::fs::read(home.dirs.models_path()).unwrap();
-
-    // Install a catalogue the database never receives, as a crash right after the files would.
+    documents::save_files(&home.engine, &home.dirs.config_dir).await;
     let mut models = runtime_models();
     models["providers"]["local"]["base_url"] = json!("http://127.0.0.1:10/v1");
     let config =
         json!({"default_agent": "assistant", "agents": {"assistant": {"model": "local/chat"}}});
     home.admin.install_documents(&models, &config).unwrap();
-    assert_ne!(std::fs::read(home.dirs.models_path()).unwrap(), committed);
-    assert!(home.admin.interrupted_save().is_some());
 
-    assert_eq!(
-        home.engine.import_admin_documents().await.unwrap(),
-        ImportOutcome::AlreadyHeld
-    );
-    let repaired: Value =
+    home.engine.write_admin_files(&*home.admin).unwrap();
+
+    let written: Value =
         serde_json::from_slice(&std::fs::read(home.dirs.models_path()).unwrap()).unwrap();
     assert_eq!(
-        repaired["providers"]["local"]["base_url"],
+        written["providers"]["local"]["base_url"],
         "http://127.0.0.1:9/v1"
     );
-    assert!(home.admin.interrupted_save().is_none());
     assert!(home.engine.admin_state().unwrap().files_in_sync);
-    // The other client's keys of config.json survived the repair.
     let settings: Value =
         serde_json::from_slice(&std::fs::read(home.dirs.config_dir.join("config.json")).unwrap())
             .unwrap();
     assert_eq!(settings["tui"]["theme"], "dark");
-}
-
-// Given runtime files the provider crate refuses (a zero message budget) but the admin document
-//   would read
-// When the first import runs
-// Then nothing is adopted, the reason is reported, and the files keep their bytes
-#[tokio::test]
-async fn files_the_runtime_refuses_are_reported_and_never_adopted() {
-    let mut models = runtime_models();
-    models["models"]["local/chat"]["max_message_tokens"] = json!(0);
-    let home = home(models, runtime_config());
-    let before = std::fs::read(home.dirs.models_path()).unwrap();
-    let ImportOutcome::NotImportable(problem) = home.engine.import_admin_documents().await.unwrap()
-    else {
-        panic!("adopted files the runtime refuses");
-    };
-    assert!(problem.contains("runtime would refuse"), "{problem}");
-    let state = home.engine.admin_state().unwrap();
-    assert_eq!(state.revision, 0);
-    assert_eq!(state.import_problem.as_deref(), Some(problem.as_str()));
-    assert_eq!(std::fs::read(home.dirs.models_path()).unwrap(), before);
-}
-
-// Given a save interrupted after its files, and a configuration directory the repair cannot write
-// When the host starts
-// Then the repair fails loudly and the journal still holds the bytes from before the interrupted
-//   save, so a later start can still repair; nothing deletes or overwrites it on the way
-#[cfg(unix)]
-#[tokio::test]
-async fn a_repair_that_cannot_write_keeps_the_journal() {
-    use std::os::unix::fs::PermissionsExt;
-    let home = home(runtime_models(), runtime_config());
-    home.engine.import_admin_documents().await.unwrap();
-    let committed = std::fs::read(home.dirs.models_path()).unwrap();
-    let mut models = runtime_models();
-    models["providers"]["local"]["base_url"] = json!("http://127.0.0.1:10/v1");
-    let config =
-        json!({"default_agent": "assistant", "agents": {"assistant": {"model": "local/chat"}}});
-    home.admin.install_documents(&models, &config).unwrap();
-    let journal = home.admin.interrupted_save().unwrap();
-    assert_eq!(journal.catalogue.as_deref(), Some(committed.as_slice()));
-
-    let dir = home.dirs.config_dir.clone();
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
-    let repaired = home.engine.import_admin_documents().await;
-    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
-    assert!(repaired.is_err(), "{repaired:?}");
-    assert_eq!(home.admin.interrupted_save(), Some(journal));
-
-    // Writable again: the next start repairs from the database and settles the journal.
-    home.engine.import_admin_documents().await.unwrap();
-    let repaired: Value =
-        serde_json::from_slice(&std::fs::read(home.dirs.models_path()).unwrap()).unwrap();
-    assert_eq!(
-        repaired["providers"]["local"]["base_url"],
-        "http://127.0.0.1:9/v1"
-    );
-    assert!(home.engine.admin_state().unwrap().files_in_sync);
-    assert!(home.admin.interrupted_save().is_none());
-}
-
-// Given a save journal that exists but cannot be read
-// When the owner saves
-// Then the save is refused and the journal keeps its bytes: it may be the only copy of the files
-//   from before an interrupted save
-#[tokio::test]
-async fn an_unreadable_journal_blocks_saves_and_is_kept() {
-    let home = home(runtime_models(), runtime_config());
-    home.engine.import_admin_documents().await.unwrap();
-    let journal = home.dirs.config_dir.join(".admin-save.json");
-    std::fs::write(&journal, b"{").unwrap();
-    let models_before = std::fs::read(home.dirs.models_path()).unwrap();
-    let (revision, document) = assignments_with(&home, |document| {
-        document["agents"]["coordinator"] = json!({"model": "local/chat"});
-    });
-    let message = refusal(
-        home.engine
-            .write_assignments(revision, document)
-            .await
-            .unwrap(),
-    );
-    assert!(message.contains("cannot be read"), "{message}");
-    assert_eq!(std::fs::read(&journal).unwrap(), b"{");
-    assert_eq!(
-        std::fs::read(home.dirs.models_path()).unwrap(),
-        models_before
-    );
-}
-
-// Given a save journal that exists but cannot be read, and files that agree with the database
-// When the host starts (the journal is repaired before the personas read their files)
-// Then the start goes on and the journal keeps its bytes for the owner, as it always did; neither
-//   runtime file is touched
-#[tokio::test]
-async fn an_unreadable_journal_never_stops_the_start_and_is_kept() {
-    let home = home(runtime_models(), runtime_config());
-    home.engine.import_admin_documents().await.unwrap();
-    let journal = home.dirs.config_dir.join(".admin-save.json");
-    std::fs::write(&journal, b"{").unwrap();
-    let files = [
-        home.dirs.models_path(),
-        home.dirs.config_dir.join("config.json"),
-    ];
-    let bytes = files.each_ref().map(|file| std::fs::read(file).unwrap());
-
-    home.engine
-        .recover_admin_files(&*home.admin)
-        .expect("an unreadable journal stopped the start");
-    home.engine
-        .import_admin_documents()
-        .await
-        .expect("an unreadable journal stopped the import");
-
-    assert_eq!(std::fs::read(&journal).unwrap(), b"{");
-    assert_eq!(
-        files.each_ref().map(|file| std::fs::read(file).unwrap()),
-        bytes
-    );
 }

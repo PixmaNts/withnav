@@ -1,9 +1,9 @@
 //! The host's side of administration: the two files the session runtime reads, the credential
 //! store, and the persona conversations a model change touches.
 //!
-//! Nothing here decides anything: the engine validated the document before calling in, and this
-//! module only puts it where the runtime looks. Two rules still belong to the host, because they
-//! are about the machine rather than the document:
+//! Nothing here decides anything: the engine validated and stored the document, and this module
+//! only puts it where the runtime looks. Two rules belong to the host, because they are about the
+//! machine rather than the document:
 //!
 //! - a catalogue is parsed by the provider crate's own parser before it is written, so a document
 //!   the runtime would refuse is never installed, and the error text is a diagnostic the operator
@@ -18,9 +18,7 @@ use std::time::Duration;
 
 use assistant_api::admin::{AdminConnectionTest, CredentialState};
 use assistant_core::admin::{Assignments, CatalogFormat, Catalogue, Provider};
-use assistant_engine::ports::admin::{
-    AdminEnvironment, AnnouncedModel, PersonaModel, StoredDocuments,
-};
+use assistant_engine::ports::admin::{AdminEnvironment, AnnouncedModel, PersonaModel};
 use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;
 use withnav_harness::provider::auth;
@@ -280,45 +278,12 @@ impl HostAdmin {
         withnav_harness::settings::lock(&self.config_dir).map_err(|error| error.to_string())
     }
 
-    /// The bytes that undo a save without undoing what another writer of `config.json` did
-    /// since: the file as it is now with the assistant's own keys as they were in `previous`.
-    /// `None` when putting `previous` back whole loses nothing, so it returns byte for byte.
-    fn settings_to_restore(&self, previous: Option<&[u8]>) -> Option<Vec<u8>> {
-        let object = |bytes: &[u8]| serde_json::from_slice::<Map<String, Value>>(bytes).ok();
-        let previous = previous.and_then(object);
-        let mut current = object(&std::fs::read(&self.settings_path).ok()?)?;
-        let others = |document: &Map<String, Value>| {
-            let mut others = document.clone();
-            others.retain(|key, _| !OWNED_KEYS.contains(&key.as_str()));
-            others
-        };
-        if others(&current) == previous.as_ref().map(others).unwrap_or_default() {
-            return None;
-        }
-        for key in OWNED_KEYS {
-            match previous.as_ref().and_then(|document| document.get(key)) {
-                Some(value) => {
-                    current.insert(key.to_owned(), value.clone());
-                }
-                None => {
-                    current.remove(key);
-                }
-            }
-        }
-        serde_json::to_vec_pretty(&Value::Object(current)).ok()
-    }
-
     /// The provider crate's view of a catalogue document: the exact bytes the runtime parses.
     fn resolved(&self, catalogue: &Value) -> Result<ModelsConfig, String> {
         let text = serde_json::to_string_pretty(catalogue)
             .map_err(|error| format!("the catalogue cannot be serialised: {error}"))?;
         ModelsConfig::parse(&text)
             .map_err(|error| format!("the runtime would refuse this catalogue: {error}"))
-    }
-
-    /// Where a save in progress records the files as they were before it.
-    fn journal_path(&self) -> PathBuf {
-        self.config_dir.join(".admin-save.json")
     }
 
     /// `config.json` with the assistant-owned keys replaced by `assignments` and every other key
@@ -450,41 +415,6 @@ impl HostAdmin {
     }
 }
 
-impl HostAdmin {
-    fn read_journal(&self) -> Result<Option<Journal>, String> {
-        match std::fs::read(self.journal_path()) {
-            Ok(bytes) => serde_json::from_slice(&bytes)
-                .map(Some)
-                .map_err(|error| error.to_string()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(error.to_string()),
-        }
-    }
-
-    fn write_persona_files(
-        &self,
-        edits: &assistant_engine::ports::admin::PersonaEdits,
-        committed: bool,
-    ) -> Result<(), String> {
-        for (id, (before, after)) in edits {
-            if id.is_empty()
-                || !id.bytes().all(|byte| {
-                    byte.is_ascii_lowercase()
-                        || byte.is_ascii_digit()
-                        || matches!(byte, b'-' | b'_')
-                })
-            {
-                return Err("invalid persona id in the administration journal".into());
-            }
-            write_if_changed(
-                &self.personas_dir.join(format!("{id}.md")),
-                if committed { after } else { before },
-            )?;
-        }
-        Ok(())
-    }
-}
-
 impl AdminEnvironment for HostAdmin {
     fn prepare_persona_edits<'a>(
         &'a self,
@@ -520,71 +450,6 @@ impl AdminEnvironment for HostAdmin {
         })
     }
 
-    fn install_replacement(
-        &self,
-        catalogue: &Value,
-        assignments: &Value,
-        revision: u64,
-        edits: &assistant_engine::ports::admin::PersonaEdits,
-    ) -> Result<StoredDocuments, String> {
-        if self.read_journal()?.is_some() {
-            return Err("an earlier administration save has not settled".into());
-        }
-        let previous = self.read_documents()?;
-        for (id, (before, _)) in edits {
-            if std::fs::read(self.personas_dir.join(format!("{id}.md")))
-                .as_ref()
-                .ok()
-                != Some(before)
-            {
-                return Err(format!("{id}: the persona file changed"));
-            }
-        }
-        write_journal(
-            &self.journal_path(),
-            &previous,
-            Some(revision),
-            edits.clone(),
-        )?;
-        if let Err(error) = self
-            .install_documents(catalogue, assignments)
-            .and_then(|_| self.write_persona_files(edits, true))
-        {
-            self.write_persona_files(edits, false)
-                .and_then(|()| self.restore_documents(&previous))
-                .map_err(|restore| format!("{error}; {restore}"))?;
-            self.settle_documents();
-            return Err(error);
-        }
-        Ok(previous)
-    }
-
-    fn replacement_journal_revision(&self) -> Result<Option<u64>, String> {
-        Ok(self
-            .read_journal()?
-            .and_then(|journal| journal.replacement_revision))
-    }
-
-    fn repair_persona_edits(&self, committed: bool) -> Result<(), String> {
-        if let Some(journal) = self.read_journal()? {
-            self.write_persona_files(&journal.personas, committed)?;
-        }
-        Ok(())
-    }
-    fn read_documents(&self) -> Result<StoredDocuments, String> {
-        let read = |path: &Path| -> Result<Option<Vec<u8>>, String> {
-            match std::fs::read(path) {
-                Ok(bytes) => Ok(Some(bytes)),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-                Err(error) => Err(format!("{} cannot be read: {error}", path.display())),
-            }
-        };
-        Ok(StoredDocuments {
-            catalogue: read(&self.models_path)?,
-            assignments: read(&self.settings_path)?,
-        })
-    }
-
     fn validate_documents(&self, catalogue: &Value, assignments: &Value) -> Result<(), String> {
         let config = self.resolved(catalogue)?;
         // Every persona that serves conversations, with the model its definition names, if any.
@@ -601,13 +466,9 @@ impl AdminEnvironment for HostAdmin {
         check_assignments(&config, assignments, &personas)
     }
 
-    fn install_documents(
-        &self,
-        catalogue: &Value,
-        assignments: &Value,
-    ) -> Result<StoredDocuments, String> {
-        // Parsed exactly as the runtime parses it, and both files prepared, before anything is
-        // written: a `config.json` that cannot be edited stops the save with `models.json` intact.
+    fn install_documents(&self, catalogue: &Value, assignments: &Value) -> Result<(), String> {
+        // Parsed exactly as the runtime parses it, and both files prepared, before either is
+        // written: a `config.json` that cannot be edited leaves `models.json` as it is.
         self.resolved(catalogue)?;
         // Held from the read of `config.json` to its write, so a setting saved meanwhile by
         // another writer of the file is never lost.
@@ -615,101 +476,15 @@ impl AdminEnvironment for HostAdmin {
         let catalogue_bytes = serde_json::to_vec_pretty(catalogue)
             .map_err(|error| format!("the catalogue cannot be serialised: {error}"))?;
         let settings_bytes = self.settings_bytes(assignments)?;
-        let previous = self.read_documents()?;
-        // A journal already here belongs to a save that was never repaired: it holds the only copy
-        // of the files from before it. It is kept as it is, never overwritten with the current
-        // (unaccepted) bytes, and never removed by this call's failure paths.
-        // A journal that exists but cannot be read is the same: it may be the only copy, so the
-        // save stops and the file is left for the operator.
-        if self.journal_path().exists() && self.interrupted_save().is_none() {
-            return Err(format!(
-                "{} cannot be read; it may hold the files from before an interrupted save: inspect \
-                 it, restore the files from it if needed, then remove it",
-                self.journal_path().display()
-            ));
-        }
-        let journaled_here = self.interrupted_save().is_none();
-        if journaled_here {
-            write_journal(&self.journal_path(), &previous, None, Default::default())?;
-        }
-        let settle_if_ours = || {
-            if journaled_here {
-                self.settle_documents();
-            }
-        };
-        if let Err(error) = write_if_changed(&self.models_path, &catalogue_bytes) {
-            settle_if_ours();
-            return Err(error);
-        }
-        if let Err(error) = write_if_changed(&self.settings_path, &settings_bytes) {
-            // The first file is put back before the error returns; when even that fails the
-            // journal stays, and the next start repairs both files from the database.
-            return match put_back(&self.models_path, previous.catalogue.as_deref()) {
-                Ok(()) => {
-                    settle_if_ours();
-                    Err(error)
-                }
-                Err(restore) => Err(format!("{error}; {restore}")),
-            };
-        }
-        Ok(previous)
-    }
-
-    fn restore_documents(&self, previous: &StoredDocuments) -> Result<(), String> {
-        put_back(&self.models_path, previous.catalogue.as_deref())?;
-        let _lock = self.lock_settings()?;
-        match self.settings_to_restore(previous.assignments.as_deref()) {
-            Some(bytes) => write_if_changed(&self.settings_path, &bytes),
-            None => put_back(&self.settings_path, previous.assignments.as_deref()),
-        }
-    }
-
-    fn settle_documents(&self) {
-        match std::fs::remove_file(self.journal_path()) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => {
-                tracing::warn!(%error, "the administration save journal could not be removed")
-            }
-        }
-    }
-
-    fn interrupted_save(&self) -> Option<StoredDocuments> {
-        let bytes = std::fs::read(self.journal_path()).ok()?;
-        let journal: Journal = match serde_json::from_slice(&bytes) {
-            Ok(journal) => journal,
-            Err(error) => {
-                // Left in place for the operator: it may be the only copy of the previous files.
-                tracing::error!(%error, path = %self.journal_path().display(), "the administration save journal cannot be read");
-                return None;
-            }
-        };
-        Some(StoredDocuments {
-            catalogue: journal.models,
-            assignments: journal.config,
-        })
+        write_if_changed(&self.models_path, &catalogue_bytes)?;
+        write_if_changed(&self.settings_path, &settings_bytes)
     }
 
     fn documents_match(&self, catalogue: &Value, assignments: &Value) -> bool {
-        // The database is the source of truth. A file that no longer says what the stored document
-        // materialises to reads as out of sync, so the screen says so instead of pretending, and the
-        // next accepted write overwrites that hand edit.
-        //
-        // Compared through the same conversion the import uses, so the same content spelled another
-        // way (compact, another key order, a default left implicit) is not a divergence, and the
-        // files are not rewritten for it.
-        let same_catalogue = read_runtime(&self.models_path)
-            .and_then(|held| Catalogue::from_runtime_file(held).accepted())
-            .zip(Catalogue::from_runtime_file(catalogue.clone()).accepted())
-            .is_some_and(|(held, wanted)| comparable(&held) == comparable(&wanted));
-        let same_settings = read_runtime(&self.settings_path)
-            .and_then(|held| Assignments::from_runtime_file(held).accepted())
-            .zip(
-                Assignments::from_runtime_file(with_owned_keys(&self.settings_path, assignments))
-                    .accepted(),
-            )
-            .is_some_and(|(held, wanted)| comparable(&held) == comparable(&wanted));
-        same_catalogue && same_settings
+        // Compared as JSON, so another layout of the same content is not a divergence.
+        read_runtime(&self.models_path).as_ref() == Some(catalogue)
+            && read_runtime(&self.settings_path)
+                == Some(with_owned_keys(&self.settings_path, assignments))
     }
 
     fn credential(&self, provider: &str, api_key_env: Option<&str>) -> CredentialState {
@@ -917,11 +692,6 @@ fn read_runtime(path: &Path) -> Option<Value> {
     serde_json::from_slice(&std::fs::read(path).ok()?).ok()
 }
 
-/// A document as comparable JSON: `None` when it cannot be serialised, which reads as "differs".
-fn comparable<T: serde::Serialize>(document: &T) -> Option<Value> {
-    serde_json::to_value(document).ok()
-}
-
 /// `assignments` merged into the keys of `config.json` this assistant owns, leaving every other
 /// key of that shared file where it is: the bytes a materialisation would produce.
 fn with_owned_keys(path: &Path, assignments: &Value) -> Value {
@@ -960,54 +730,15 @@ fn write_if_changed(path: &Path, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-/// Put `path` back to `previous`: its old bytes, or no file when there was none.
-fn put_back(path: &Path, previous: Option<&[u8]>) -> Result<(), String> {
-    match previous {
-        Some(bytes) => write_if_changed(path, bytes),
-        None => match std::fs::remove_file(path) {
-            Ok(()) => Ok(()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(error) => Err(format!("{} cannot be removed: {error}", path.display())),
-        },
-    }
-}
-
-/// The files as they were before a save, kept until the save is committed or rolled back. The
-/// bytes are kept exact (a file another client wrote is not necessarily what this host would
-/// write), in the private configuration directory, like the files themselves.
-#[derive(serde::Serialize, serde::Deserialize)]
-struct Journal {
-    models: Option<Vec<u8>>,
-    config: Option<Vec<u8>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    replacement_revision: Option<u64>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    personas: assistant_engine::ports::admin::PersonaEdits,
-}
-
 struct NoPersonaEdits;
 impl assistant_engine::ports::admin::PersonaEditBatch for NoPersonaEdits {
     fn files(&self) -> &assistant_engine::ports::admin::PersonaEdits {
         static EMPTY: assistant_engine::ports::admin::PersonaEdits = BTreeMap::new();
         &EMPTY
     }
-    fn publish(self: Box<Self>) {}
-}
-
-fn write_journal(
-    path: &Path,
-    previous: &StoredDocuments,
-    replacement_revision: Option<u64>,
-    personas: assistant_engine::ports::admin::PersonaEdits,
-) -> Result<(), String> {
-    let bytes = serde_json::to_vec(&Journal {
-        models: previous.catalogue.clone(),
-        config: previous.assignments.clone(),
-        replacement_revision,
-        personas,
-    })
-    .map_err(|error| format!("the save journal cannot be serialised: {error}"))?;
-    write_if_changed(path, &bytes)
+    fn publish(self: Box<Self>) -> Result<(), String> {
+        Ok(())
+    }
 }
 
 /// The assignments as the session runtime would resolve them, refused when it would not: every

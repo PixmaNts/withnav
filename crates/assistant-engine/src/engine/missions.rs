@@ -5,7 +5,6 @@
 //! rules are the timers' ([`super::timers::schedule`]); a mission is never set by a persona and
 //! never derived from a timer, a notice or a task already on the board.
 
-use assistant_core::time::instant;
 use std::time::Duration;
 
 use assistant_api::web::{Diagnostic, MissionItem};
@@ -19,9 +18,6 @@ use crate::store::missions::{NewMissionRow, Stopped};
 pub const MAX_ACTIVE_MISSIONS: i64 = 20;
 /// The longest title made of the goal when none is given, in characters.
 const TITLE_CHARS: usize = 80;
-/// The longest the mission worker sleeps between two checks.
-const MAX_SLEEP: Duration = Duration::from_secs(60);
-
 /// What the owner schedules: `persona`'s turn on `goal`, in `in_minutes` or `at`, then every
 /// `every_minutes` when given (alone: first one interval from now).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -256,22 +252,11 @@ impl Engine {
     /// Waits until the next mission is due, a mission is created or stopped, or a minute
     /// passed, whichever comes first.
     pub async fn wait_for_missions(&self) {
-        let now = self.clock.now();
-        let next = match self.store.next_mission_due() {
-            Ok(ms) => ms
-                .and_then(|ms| instant::to_system_time(ms.max(0)))
-                .unwrap_or(now + MAX_SLEEP),
-            Err(error) => {
-                tracing::error!(%error, "reading the next mission failed");
-                now + MAX_SLEEP
-            }
-        };
-        let wake = next.min(now + MAX_SLEEP);
-        let changed = self.missions.notified();
-        tokio::select! {
-            () = self.clock.wait_until(wake) => {}
-            () = changed => {}
-        }
+        let next = self.store.next_mission_due().unwrap_or_else(|error| {
+            tracing::error!(%error, "reading the next mission failed");
+            None
+        });
+        self.sleep_until_due(next, self.missions.notified()).await;
     }
 }
 

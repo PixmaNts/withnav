@@ -8,7 +8,7 @@
 //! occurrence, and a recurring one moves on to its next occurrence after now.
 
 use assistant_core::time::instant;
-use std::time::{Duration, SystemTime};
+use std::time::SystemTime;
 
 use assistant_api::web::{Diagnostic, NoticeItem, TimerItem};
 use time::OffsetDateTime;
@@ -23,9 +23,6 @@ pub const MAX_ACTIVE: i64 = 100;
 pub const MAX_MINUTES: u64 = 366 * 24 * 60;
 /// The longest label, in characters.
 pub const MAX_LABEL: usize = 200;
-/// The longest the worker sleeps between two checks, so a changed wall clock is noticed.
-const MAX_SLEEP: Duration = Duration::from_secs(60);
-
 /// Who sets a timer. The caller authenticated it; nothing in the request names it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum TimerCreator {
@@ -257,22 +254,11 @@ impl Engine {
             if let Err(error) = self.fire_due_timers().await {
                 tracing::error!(%error, "firing due timers failed");
             }
-            let now = self.clock.now();
-            let next = match self.store.next_timer_due() {
-                Ok(ms) => ms
-                    .and_then(|ms| instant::to_system_time(ms.max(0)))
-                    .unwrap_or(now + MAX_SLEEP),
-                Err(error) => {
-                    tracing::error!(%error, "reading the next timer failed");
-                    now + MAX_SLEEP
-                }
-            };
-            let wake = next.min(now + MAX_SLEEP);
-            let changed = self.timers.notified();
-            tokio::select! {
-                () = self.clock.wait_until(wake) => {}
-                () = changed => {}
-            }
+            let next = self.store.next_timer_due().unwrap_or_else(|error| {
+                tracing::error!(%error, "reading the next timer failed");
+                None
+            });
+            self.sleep_until_due(next, self.timers.notified()).await;
         }
     }
 }

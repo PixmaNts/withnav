@@ -71,8 +71,6 @@ export type AdminState = {
   workflow_decision: string | null
   /** What the built-in default is, so the screen can name it next to the empty choice. */
   workflow_decision_default: string
-  /** Why the first import of existing files did not succeed, when it did not: a write that replaces them needs confirmation. */
-  import_problem: string | null
   last_change?: { revision: number; at: string; actor: string }
   files_in_sync: boolean
   gone_models: AdminGoneModel[]
@@ -297,7 +295,6 @@ export function adminState(v: unknown): AdminState | null {
     default_agent: str(o.default_agent) ?? "assistant",
     workflow_decision: str(o.workflow_decision) || null,
     workflow_decision_default: str(o.workflow_decision_default) ?? "",
-    import_problem: str(o.import_problem) || null,
     last_change: change && typeof change.revision === "number" ? { revision: change.revision, at: str(change.at) ?? "", actor: str(change.actor) ?? "" } : undefined,
     files_in_sync: o.files_in_sync !== false,
     gone_models: (Array.isArray(o.gone_models) ? o.gone_models : []).map(goneModel).filter((g): g is AdminGoneModel => g !== null),
@@ -468,13 +465,11 @@ export async function getAdmin(signal?: AbortSignal): Promise<AdminState> {
  * Replace the catalogue document at `revision`. `confirmRedirect` is the owner's explicit consent
  * when the write moves a connection whose key is stored to another base URL: without it the engine
  * refuses that edit, because a stored secret must never be redirected by an edit alone.
- * `confirmImport` is the owner's consent to replace existing `models.json`/`config.json` files that
- * the first import could not read: without it the engine refuses, so those files are never lost silently.
  */
 export async function writeCatalogue(
-  revision: number, catalogue: CatalogueDocument, confirmRedirect = false, confirmImport = false,
+  revision: number, catalogue: CatalogueDocument, confirmRedirect = false,
 ): Promise<AdminState> {
-  return writeAdmin("/api/v1/admin/catalogue", { revision, catalogue, confirm_redirect: confirmRedirect, confirm_import: confirmImport })
+  return writeAdmin("/api/v1/admin/catalogue", { revision, catalogue, confirm_redirect: confirmRedirect })
 }
 
 /** Replace the assignments document at `revision`. */
@@ -838,8 +833,6 @@ export type AdminRetention = {
   days: number
   last_purge: { at: string; runs: number } | null
   erased_runs: number
-  /** Set while nothing is erased because the machine's date cannot be believed; `clock_at` is that date now. */
-  suspended: { since: string; trusted_at: string; clock_at: string } | null
 }
 
 /** The saved setting, or the number of runs it would erase at once and that the owner has not agreed to yet. */
@@ -849,12 +842,9 @@ function adminRetention(v: unknown): AdminRetention | null {
   const o = objectValue(v)
   if (!o || typeof o.revision !== "number" || typeof o.enabled !== "boolean" || typeof o.days !== "number" || typeof o.erased_runs !== "number") return null
   const last = objectValue(o.last_purge)
-  const suspended = objectValue(o.suspended)
   return {
     revision: o.revision, enabled: o.enabled, days: o.days, erased_runs: o.erased_runs,
     last_purge: last && typeof last.at === "string" && typeof last.runs === "number" ? { at: last.at, runs: last.runs } : null,
-    suspended: suspended && typeof suspended.since === "string" && typeof suspended.trusted_at === "string" && typeof suspended.clock_at === "string"
-      ? { since: suspended.since, trusted_at: suspended.trusted_at, clock_at: suspended.clock_at } : null,
   }
 }
 
@@ -890,15 +880,6 @@ export async function writeRetention(revision: number, enabled: boolean, days: n
     if (Number.isSafeInteger(runs) && runs > 0) return { unconfirmed: runs }
   }
   throw adminError(response.status, problem ? str(problem.code) : undefined, problem, body, false)
-}
-
-/** Confirm the machine's date the owner was shown: the purge resumes, or `clock_moved` when the clock has left it. */
-export async function resumeRetention(clockAt: string): Promise<AdminRetention> {
-  const retention = adminRetention(await writeRaw("/api/v1/admin/retention/resume", { clock_at: clockAt }))
-  if (retention) return retention
-  const unreadable = new EngineError(200, "réponse illisible")
-  unreadable.unknown = true
-  throw unreadable
 }
 
 async function writeRaw(path: string, payload?: unknown): Promise<unknown> {

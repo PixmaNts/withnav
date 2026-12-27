@@ -39,9 +39,6 @@ its own. And a key must never leave the machine in a response, a log, an audit r
   the runtime parses, written atomically with 0600. The database is the source of truth; the files
   are its projection, so a hand edit is detected (the materialised bytes no longer match) and
   reported instead of silently winning.
-- **First start imports the files.** When no administration document exists, the current
-  `models.json` and `config.json` are imported as the initial revision, so an existing home keeps
-  every customisation. Import never invents a provider or a model.
 - **The document is validated by the real parser.** The engine owns the shape (bounded, closed
   objects, stable diagnostics at a JSON pointer); the `assistant` host additionally runs
   `ModelsConfig::parse` on the materialised catalogue before committing, so a document the
@@ -66,10 +63,10 @@ its own. And a key must never leave the machine in a response, a log, an audit r
   database, fills the `decide` steps of new workflow proposals that name no model. A workflow keeps
   the decision model its approved version names, and a model something runs on cannot be removed,
   disabled or switched to another API.
-- **A save installs both files or neither.** Both are prepared before either is replaced, under one
-  lock, with the previous bytes journaled; they are put back when the database does not take the
-  save, and repaired from the database at the next start after an interruption. Files a home could
-  not import are reported, never silently replaced.
+- **The database first, then the files.** A save is stored, then the two files are written, each
+  atomically, and both are written again from the database at each start: that completes a save cut
+  off in between. A persona file a model replacement rewrites is not replayed: the persona then
+  still names the old model, which stays declared, and the owner replaces it again.
 - **Owner only, never the model.** The coordinator may read the administration state (providers,
   models, assignments, health) and never write it. No administrative write is reachable from a
   conversation, a workflow or a tool.

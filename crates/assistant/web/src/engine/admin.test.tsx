@@ -74,7 +74,7 @@ const saveCatalogue = () => fireEvent.click(screen.getByRole("button", { name: S
 const catalogueWrites = () => calls.filter((call) => call.method === "POST" && call.path === "/api/v1/admin/catalogue")
 const assignmentWrites = () => calls.filter((call) => call.method === "POST" && call.path === "/api/v1/admin/assignments")
 const toast = () => document.querySelector("[data-section=admin-toast]") as HTMLElement
-const catalogueBody = () => catalogueWrites()[0].body as { catalogue: { providers: Record<string, Record<string, unknown>>; models: Array<Record<string, unknown>> }; confirm_redirect: boolean; confirm_import: boolean }
+const catalogueBody = () => catalogueWrites()[0].body as { catalogue: { providers: Record<string, Record<string, unknown>>; models: Array<Record<string, unknown>> }; confirm_redirect: boolean }
 
 describe("the administration shell", () => {
   it("switches between the screens from the sub-navigation, and offers no other", async () => {
@@ -481,38 +481,6 @@ describe("Fournisseurs", () => {
       saveCatalogue()
       expect((await screen.findAllByText(/Identifiant déjà utilisé par une autre connexion/)).length).toBe(2)
       expect(catalogueWrites()).toHaveLength(0)
-    })
-  })
-
-  describe("a first import that did not succeed", () => {
-    const problem = "models.json : JSON illisible à la ligne 3"
-
-    it("shows the problem and sends the confirmation only once the owner gave it", async () => {
-      serve((call) => {
-        if (call.method === "POST" && call.path === "/api/v1/admin/catalogue") {
-          return (call.body as { confirm_import: boolean }).confirm_import
-            ? { status: 200, body: { ...STATE, revision: 8 } }
-            : { status: 409, problem: true, body: { code: "import_unconfirmed", errors: [] } }
-        }
-        return call.path === "/api/v1/admin" ? { status: 200, body: { ...STATE, import_problem: problem } } : undefined
-      })
-      render(<Admin onSignedOut={signedOut} />)
-      expect(await screen.findByText(problem)).toBeTruthy()
-      rename()
-      saveCatalogue()
-      await waitFor(() => expect(toast().textContent).toMatch(/cochez la confirmation de remplacement des fichiers/))
-      expect(catalogueWrites()[0].body).toMatchObject({ confirm_import: false })
-      fireEvent.click(await screen.findByRole("checkbox", { name: /Je confirme remplacer/ }))
-      saveCatalogue()
-      await waitFor(() => expect(catalogueWrites()).toHaveLength(2))
-      expect(catalogueWrites()[1].body).toMatchObject({ confirm_import: true })
-    })
-
-    it("shows no warning when the import went through", async () => {
-      serve(readState)
-      render(<Admin onSignedOut={signedOut} />)
-      await screen.findByText("OmniRoute du homelab")
-      expect(screen.queryByRole("checkbox", { name: /Je confirme remplacer/ })).toBeNull()
     })
   })
 

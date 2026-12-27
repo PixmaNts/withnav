@@ -7,15 +7,13 @@
 use std::time::Duration;
 
 use assistant::AssistantDirs;
-use assistant::admin::HostAdmin;
 use assistant::grants::Presence;
 use assistant::pairing::PairingStore;
 use assistant::persona_host::PersonaHost;
-use assistant::personas::{Persona, Roster, definition_file};
+use assistant::personas::{Persona, definition_file};
 use assistant::profile;
 use assistant::web::{Conversations, HostConfig, HostState, router};
 use assistant_engine::Engine;
-use assistant_engine::ports::admin::AdminEnvironment;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
@@ -45,7 +43,7 @@ async fn replacement_round_trip_restores_exact_persona_bytes() {
     .await;
     host.engine
         .set_admin_environment(host.personas.admin_environment());
-    host.engine.import_admin_documents().await.unwrap();
+    documents::save_files(&host.engine, &host.dirs.config_dir).await;
     let revision = host.engine.admin_state().unwrap().revision;
     let response = host
         .owner(
@@ -114,13 +112,12 @@ async fn administered(definitions: &[(&str, &str)]) -> Host {
     let host = Host::with_definitions(MockServer::start().await, None, definitions).await;
     host.engine
         .set_admin_environment(host.personas.admin_environment());
-    host.engine.import_admin_documents().await.unwrap();
+    documents::save_files(&host.engine, &host.dirs.config_dir).await;
     host
 }
 
 impl Host {
-    /// Every file an administration save may write, by name: the runtime files, the save journal
-    /// when one exists, and each persona definition.
+    /// Every file an administration save may write, by name.
     fn administered_files(&self) -> std::collections::BTreeMap<String, Vec<u8>> {
         let mut files = std::collections::BTreeMap::new();
         let mut read = |dir: &std::path::Path, names: Vec<String>| {
@@ -132,9 +129,7 @@ impl Host {
         };
         read(
             &self.dirs.config_dir,
-            ["models.json", "config.json", ".admin-save.json"]
-                .map(str::to_owned)
-                .to_vec(),
+            ["models.json", "config.json"].map(str::to_owned).to_vec(),
         );
         let personas = std::fs::read_dir(&self.dirs.personas_dir)
             .unwrap()
@@ -159,130 +154,6 @@ impl Host {
     fn json_file(&self, dir: &std::path::Path, name: &str) -> Value {
         serde_json::from_slice(&std::fs::read(dir.join(name)).unwrap()).unwrap()
     }
-}
-
-// Given a replacement whose journal and files were written, and a crash before the database took it
-// When the host starts again
-// Then the persona and runtime files are exactly what they were before, the journal is gone, and
-//   Budget still runs on its old model: nothing of the replacement is half applied
-#[tokio::test]
-async fn a_replacement_interrupted_before_the_database_commit_is_undone_at_start() {
-    let host = administered(&[("budget.md", BUDGET_AUTO)]).await;
-    let revision = host.engine.admin_state().unwrap().revision;
-    let before = host.administered_files();
-    let moved = BUDGET_AUTO
-        .replace("mock/mock-model", "mock/other-model")
-        .into_bytes();
-    let models = host.json_file(&host.dirs.config_dir, "models.json");
-    let mut config = host.json_file(&host.dirs.config_dir, "config.json");
-    config["agents"][profile::AGENT]["model"] = json!("mock/other-model");
-
-    // The crash: the journal and every file are written, then the process dies before the commit.
-    host.personas
-        .admin_environment()
-        .install_replacement(
-            &models,
-            &config,
-            revision,
-            &[(
-                "budget".to_owned(),
-                (BUDGET_AUTO.as_bytes().to_vec(), moved.clone()),
-            )]
-            .into(),
-        )
-        .unwrap();
-    let crashed = host.administered_files();
-    assert_eq!(crashed["budget.md"], moved);
-    assert!(crashed.contains_key(".admin-save.json"));
-    assert_ne!(crashed["config.json"], before["config.json"]);
-
-    // Repaired by the start itself, before the screen reads anything.
-    let host = host.restart_recovering().await;
-    assert_eq!(host.administered_files(), before);
-    host.engine
-        .set_admin_environment(host.personas.admin_environment());
-    host.engine.import_admin_documents().await.unwrap();
-
-    assert_eq!(host.administered_files(), before);
-    let state = host.engine.admin_state().unwrap();
-    assert_eq!(state.revision, revision);
-    assert!(state.files_in_sync);
-    assert_eq!(
-        host.definition().await["model"]["configured"],
-        "mock/mock-model"
-    );
-}
-
-// Given a replacement the database committed, and a crash before its files were all renamed
-// When the host starts again
-// Then the persona and runtime files all hold what the database says, and the journal is gone
-#[tokio::test]
-async fn a_replacement_interrupted_after_the_database_commit_is_completed_at_start() {
-    let host = administered(&[("budget.md", BUDGET_AUTO)]).await;
-    let revision = host.engine.admin_state().unwrap().revision;
-    let before = host.administered_files();
-    assert_eq!(
-        host.replace_mock_model("mock/other-model").await.status(),
-        StatusCode::OK
-    );
-    let committed = host.administered_files();
-    assert_ne!(committed["budget.md"], before["budget.md"]);
-    assert_ne!(committed["config.json"], before["config.json"]);
-
-    // The crash: the journal is as the replacement wrote it, but the files did not all land.
-    for name in ["models.json", "config.json"] {
-        std::fs::write(host.dirs.config_dir.join(name), &before[name]).unwrap();
-    }
-    std::fs::write(
-        host.dirs.personas_dir.join("budget.md"),
-        &before["budget.md"],
-    )
-    .unwrap();
-    let models = host.json_file(&host.dirs.config_dir, "models.json");
-    let mut config = host.json_file(&host.dirs.config_dir, "config.json");
-    config["agents"][profile::AGENT]["model"] = json!("mock/other-model");
-    host.personas
-        .admin_environment()
-        .install_replacement(
-            &models,
-            &config,
-            revision,
-            &[(
-                "budget".to_owned(),
-                (before["budget.md"].clone(), committed["budget.md"].clone()),
-            )]
-            .into(),
-        )
-        .unwrap();
-    std::fs::write(
-        host.dirs.personas_dir.join("budget.md"),
-        &before["budget.md"],
-    )
-    .unwrap();
-    std::fs::write(
-        host.dirs.config_dir.join("config.json"),
-        &before["config.json"],
-    )
-    .unwrap();
-    let crashed = host.administered_files();
-    assert!(crashed.contains_key(".admin-save.json"));
-    assert_eq!(crashed["budget.md"], before["budget.md"]);
-
-    // Repaired by the start itself, before the screen reads anything.
-    let host = host.restart_recovering().await;
-    assert_eq!(host.administered_files(), committed);
-    host.engine
-        .set_admin_environment(host.personas.admin_environment());
-    host.engine.import_admin_documents().await.unwrap();
-
-    assert_eq!(host.administered_files(), committed);
-    let state = host.engine.admin_state().unwrap();
-    assert_eq!(state.revision, revision + 1);
-    assert!(state.files_in_sync);
-    assert_eq!(
-        host.definition().await["model"]["configured"],
-        "mock/other-model"
-    );
 }
 
 // Given two personas on one model, and a destination model the runtime's own catalogue file does
@@ -401,6 +272,8 @@ struct Host {
 
 #[path = "support/clock.rs"]
 mod clock;
+#[path = "support/documents.rs"]
+mod documents;
 use clock::HandClock;
 use std::sync::Arc;
 
@@ -606,22 +479,16 @@ impl Host {
 
     /// The same home, provider and paired browser after a restart.
     async fn restart(self) -> Self {
-        self.restart_with(false, None).await
+        self.restart_with(None).await
     }
 
     /// [`Host::restart`] with services for `only` alone, as a host that opens one persona does;
     /// every definition is still in the roster.
     async fn restart_only(self, only: &[Persona]) -> Self {
-        self.restart_with(false, Some(only)).await
+        self.restart_with(Some(only)).await
     }
 
-    /// [`Host::restart`] as the server starts: an interrupted administration save is repaired
-    /// before the personas read their files.
-    async fn restart_recovering(self) -> Self {
-        self.restart_with(true, None).await
-    }
-
-    async fn restart_with(self, recover: bool, only: Option<&[Persona]>) -> Self {
+    async fn restart_with(self, only: Option<&[Persona]>) -> Self {
         self.personas.close().await;
         let Self {
             _root,
@@ -645,17 +512,6 @@ impl Host {
             engine = open();
         }
         let engine = engine.unwrap();
-        if recover {
-            engine
-                .recover_admin_files(&HostAdmin::new(
-                    dirs.config_dir.clone(),
-                    dirs.models_path(),
-                    dirs.personas_dir.clone(),
-                    Roster::builtin(),
-                    Default::default(),
-                ))
-                .unwrap();
-        }
         Self::serving(_root, dirs, engine, clock, provider, cookie, only)
     }
 

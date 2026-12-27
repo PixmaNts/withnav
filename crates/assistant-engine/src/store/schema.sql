@@ -369,7 +369,7 @@ CREATE TABLE run_erasure (
     erased_at INTEGER NOT NULL
 ) STRICT;
 
--- The end the purge counts from when the run's own is missing or was recorded under a wrong date.
+-- The end the purge counts from when the run recorded none.
 CREATE TABLE run_end_seen (
     run_id TEXT PRIMARY KEY NOT NULL REFERENCES run(id),
     seen_at INTEGER NOT NULL
@@ -381,18 +381,6 @@ CREATE TABLE retention_pass (
     finished_at INTEGER,
     runs INTEGER CHECK (runs >= 0),
     CHECK ((finished_at IS NULL) = (runs IS NULL))
-) STRICT;
-
--- The last date known to be right. While `suspended_at` is set, nothing is erased.
-CREATE TABLE retention_clock (
-    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
-    trusted_at INTEGER,
-    trusted_sequence INTEGER NOT NULL DEFAULT 0,
-    suspended_at INTEGER,
-    observed_at INTEGER,
-    steady_ms INTEGER NOT NULL DEFAULT 0 CHECK (steady_ms >= 0),
-    CHECK ((suspended_at IS NULL) = (observed_at IS NULL)),
-    CHECK (suspended_at IS NULL OR trusted_at IS NOT NULL)
 ) STRICT;
 
 -- Cards: authorization requests
@@ -815,4 +803,3 @@ CREATE TABLE kept_display (
 
 INSERT INTO settings_revision (singleton, revision) VALUES (1, 0);
 INSERT INTO retention_pass (singleton) VALUES (1);
-INSERT INTO retention_clock (singleton) VALUES (1);

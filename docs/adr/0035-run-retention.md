@@ -25,15 +25,9 @@ twice or sending something twice, so deleting them by age would break those guar
 - **Really gone.** `secure_delete` zeroes freed content and the write-ahead log is emptied after a
   purge. Freed pages are reused; the file is not shrunk. A plain `VACUUM` is excluded: it may
   renumber the row ids that lists are paged by.
-- **Only on a date that can be right.** A machine with a dead battery can boot a year ahead, and
-  every run would then look expired. The last date known to be right is kept in `retention_clock`
-  and advanced at each pass and every ten minutes. A date ahead of it by more than the running time
-  measured on the monotonic clock plus 3 days (a weekend off), or behind it by more than an hour,
-  suspends the purge: nothing is dated, nothing is erased, and every transaction checks again. It
-  resumes after 24 hours of running, added up across restarts, on a date that stayed consistent,
-  or at once when the owner confirms the date the page shows, refused if the clock moved since.
-  A new database believes the first date it reads. A run that ended while the date was wrong is dated again when
-  the date is believed (`run_end_seen`), so one that finished "in 2020" is not taken for an old one.
+- **On the machine's date.** An age is counted from the date the run ended. A machine with a wrong
+  date is not guarded against (owner, 2026-12: a dead battery and no NTP is not a case worth its
+  code).
 - **The setting** is a row of `setting` with a revision of its own: the shared one guards the model
   catalogue, whose open screens would otherwise be told their document changed. A setting that
   cannot be read erases nothing.
@@ -58,9 +52,6 @@ it ended (`run_end_seen`), so it is kept longer rather than less.
 
 ## Consequences
 
-- A home left off for more than 3 days keeps everything
-  for one more day of running, or until the owner confirms the date.
-- A wrong date that stays consistent for a day of running is believed: no other clock is asked.
 - The number the owner confirms for a shorter duration is a snapshot; the rule keeps applying, and
   a run that reaches the age before the purge starts is erased with the others.
 - Reading an erased run says so (`detail_erased_at`), to the page and to the Coordinator.
@@ -69,12 +60,3 @@ it ended (`run_end_seen`), so it is kept longer rather than less.
 - Copies are not reached: backups, and the copy an upgrade makes of the database before it.
 - Not covered: declared outputs and card texts have no age limit yet, a workflow cannot ask for a
   shorter duration, and an event that started no run keeps its content.
-
-## Accepted limit: small jumps
-
-Each absence of up to three days is believed, because a machine switched off for a weekend and a
-clock that jumped by a weekend look the same without an outside time source. A clock that ran ahead
-at many successive starts could therefore bring an erasure forward by the sum of those jumps, and
-with a duration shorter than three days a single one is enough. A budget on the cumulated drift
-would suspend the purge of any machine that is often switched off, so it was not added (review of
-2026-12-22). The failure this protection is for, one large jump at boot, is refused.

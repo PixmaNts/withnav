@@ -3,8 +3,8 @@
 //! (prices) never collides with an administrative one.
 #![allow(clippy::disallowed_macros)]
 
-use super::WriteResult;
 use super::{Store, StoreError};
+use assistant_core::admin::{ASSIGNMENTS_KEY, Assignments, CATALOGUE_KEY, Catalogue, Checked};
 use rusqlite::{OptionalExtension, params};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -22,13 +22,8 @@ pub(crate) struct DiscoverySnapshot {
 
 fn decode_snapshot(value: &str) -> serde_json::Result<DiscoverySnapshot> {
     let mut value: Value = serde_json::from_str(value)?;
-    // A row written before `lost` existed only knows what left between its last two listings.
-    let lost = match value["lost"].take() {
-        Value::Null => value["gone"].clone(),
-        lost => lost,
-    };
     Ok(DiscoverySnapshot {
-        lost: serde_json::from_value(lost)?,
+        lost: serde_json::from_value(value["lost"].take())?,
         ids: serde_json::from_value(value["ids"].take())?,
         new: serde_json::from_value(value["new"].take())?,
         gone: serde_json::from_value(value["gone"].take())?,
@@ -37,12 +32,11 @@ fn decode_snapshot(value: &str) -> serde_json::Result<DiscoverySnapshot> {
 }
 
 /// The stored documents and the revision they were written at.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default)]
 pub struct StoredAdmin {
     pub revision: u64,
-    /// Absent until the document has been written once (imported or edited).
-    pub catalogue: Option<Value>,
-    pub assignments: Option<Value>,
+    /// `None` before the first save; both documents are always written together.
+    pub documents: Option<(Catalogue, Assignments)>,
 }
 
 impl Store {
@@ -125,49 +119,28 @@ impl Store {
                 [],
                 |r| r.get(0),
             )?;
-            let mut statement = tx.prepare("SELECT key,value FROM setting")?;
-            let rows = statement
-                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
-            let mut catalogue = None;
-            let mut assignments = None;
-            for (key, value) in rows {
-                let slot = match key.as_str() {
-                    assistant_core::admin::CATALOGUE_KEY => &mut catalogue,
-                    assistant_core::admin::ASSIGNMENTS_KEY => &mut assignments,
-                    _ => continue,
-                };
-                let parsed: Value = serde_json::from_str(&value).map_err(|e| {
-                    rusqlite::Error::FromSqlConversionFailure(
-                        1,
-                        rusqlite::types::Type::Text,
-                        Box::new(e),
-                    )
-                })?;
-                *slot = Some(parsed);
-            }
+            let catalogue = document(tx, CATALOGUE_KEY, Catalogue::check)?;
+            let assignments = document(tx, ASSIGNMENTS_KEY, Assignments::check)?;
             Ok(StoredAdmin {
                 revision: u64::try_from(revision).map_err(|_| rusqlite::Error::InvalidQuery)?,
-                catalogue,
-                assignments,
+                documents: catalogue.zip(assignments),
             })
         })
     }
 
-    /// Write both documents at `expected`, audited, in one revision. `seed` refuses when the
-    /// catalogue document already exists, which is what makes the first import run at most once;
-    /// settings of another section (prices) never get in its way.
+    /// Write both documents at `expected`, audited, in one revision; `false`, and nothing
+    /// written, when the revision moved.
     pub(crate) async fn write_admin(
         &self,
         expected: u64,
-        documents: BTreeMap<&'static str, Value>,
-        actor: String,
+        catalogue: &Catalogue,
+        assignments: &Assignments,
         now: i64,
-        seed: bool,
-    ) -> Result<WriteResult, StoreError> {
-        if documents.is_empty() || actor.is_empty() {
-            return Ok(WriteResult::Invalid);
-        }
+    ) -> Result<bool, StoreError> {
+        let documents = [
+            (CATALOGUE_KEY, serde_json::json!(catalogue).to_string()),
+            (ASSIGNMENTS_KEY, serde_json::json!(assignments).to_string()),
+        ];
         self.write(move |tx| {
             let current: i64 = tx.query_row(
                 "SELECT revision FROM settings_revision WHERE singleton=1",
@@ -175,23 +148,13 @@ impl Store {
                 |r| r.get(0),
             )?;
             if u64::try_from(current).ok() != Some(expected) {
-                return Ok(WriteResult::Stale);
-            }
-            if seed
-                && tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM setting WHERE key=?1)",
-                    [assistant_core::admin::CATALOGUE_KEY],
-                    |r| r.get::<_, bool>(0),
-                )?
-            {
-                return Ok(WriteResult::Stale);
+                return Ok(false);
             }
             let revision = current.checked_add(1).ok_or(rusqlite::Error::InvalidQuery)?;
-            for (key, value) in &documents {
+            for (key, new) in &documents {
                 let old: Option<String> = tx
                     .query_row("SELECT value FROM setting WHERE key=?1", [key], |r| r.get(0))
                     .optional()?;
-                let new = value.to_string();
                 tx.execute(
                     "INSERT INTO setting(key,value,revision) VALUES(?1,?2,?3)
                      ON CONFLICT(key) DO UPDATE SET value=excluded.value,revision=excluded.revision",
@@ -199,8 +162,8 @@ impl Store {
                 )?;
                 tx.execute(
                     "INSERT INTO settings_audit(revision,key,changed_at,actor,old_value,new_value)
-                     VALUES(?1,?2,?3,?4,?5,?6)",
-                    params![revision, key, now, actor, old, new],
+                     VALUES(?1,?2,?3,'owner',?4,?5)",
+                    params![revision, key, now, old, new],
                 )?;
             }
             tx.execute(
@@ -211,12 +174,11 @@ impl Store {
                 "INSERT INTO change_log(entity_type,revision,projection) VALUES('settings',?1,?2)",
                 params![
                     revision,
-                    serde_json::json!({ "keys": documents.keys().collect::<Vec<_>>() }).to_string()
+                    serde_json::json!({ "keys": documents.each_ref().map(|(key, _)| key) })
+                        .to_string()
                 ],
             )?;
-            Ok(WriteResult::Applied(
-                u64::try_from(revision).map_err(|_| rusqlite::Error::InvalidQuery)?,
-            ))
+            Ok(true)
         })
         .await
     }
@@ -248,6 +210,29 @@ impl Store {
             })
         })
     }
+}
+
+fn document<T>(
+    tx: &rusqlite::Transaction<'_>,
+    key: &str,
+    check: fn(Value) -> Checked<T>,
+) -> rusqlite::Result<Option<T>> {
+    let text = tx
+        .query_row("SELECT value FROM setting WHERE key=?1", [key], |r| {
+            r.get::<_, String>(0)
+        })
+        .optional()?;
+    text.map(|text| {
+        serde_json::from_str(&text)
+            .ok()
+            .and_then(|document| check(document).accepted())
+            .ok_or(rusqlite::Error::InvalidColumnType(
+                0,
+                key.to_owned(),
+                rusqlite::types::Type::Text,
+            ))
+    })
+    .transpose()
 }
 
 /// One recorded administrative write.

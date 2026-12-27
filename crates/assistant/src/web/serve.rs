@@ -68,13 +68,19 @@ pub async fn serve(
     // Each persona with its own conversation database, composition and granted MCP servers;
     // the model `config.json` assigns to its agent unless a conversation picks one. This host
     // serves the owner's own conversations.
-    engine.recover_admin_files(&crate::admin::HostAdmin::new(
+    // engine.db holds the model catalogue and the assignments: the files the sessions read are
+    // written again from it, which completes a save cut off before them.
+    // A file that cannot be written does not stop the start: the screen says it is out of date.
+    let files = crate::admin::HostAdmin::new(
         dirs.config_dir.clone(),
         dirs.models_path(),
         dirs.personas_dir.clone(),
         crate::personas::Roster::builtin(),
         Default::default(),
-    ))?;
+    );
+    if let Err(error) = engine.write_admin_files(&files) {
+        tracing::error!(%error, "writing the model files from the database failed");
+    }
     // The personas the owner deleted since the last start: their databases are open in no service
     // now, so what they hold is erased before any other persona is served.
     for line in crate::persona_lifecycle::finish_deletions(&dirs, &engine).await {
@@ -83,20 +89,8 @@ pub async fn serve(
     let personas = PersonaHost::start(&dirs, None, &engine, Presence::Owner)?;
     // Administration: the host materialises the owner's catalogue and assignments into the two
     // files the personas' sessions already read, keeps their keys in the home's private store, and
-    // reports the personas' own model choices. A home whose documents exist only as files adopts
-    // them as the first revision, so nothing the owner customised is lost by opening the screen.
+    // reports the personas' own model choices.
     engine.set_admin_environment(personas.admin_environment());
-    match engine.import_admin_documents().await {
-        Ok(assistant_engine::ImportOutcome::Imported(revision)) => {
-            eprintln!(
-                "administration: imported the existing model catalogue (revision {revision})"
-            );
-        }
-        Ok(_) => {}
-        Err(error) => {
-            tracing::error!(%error, "importing the administration documents failed");
-        }
-    }
     // The owner's Telegram places, only when config/telegram.json opts in; the bot token comes
     // from the environment and is never printed. Checked now, polled only once the listener is
     // bound, so a host that fails to start never reads or answers a Telegram message.

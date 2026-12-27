@@ -33,6 +33,8 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 #[path = "support/clock.rs"]
 mod clock;
+#[path = "support/documents.rs"]
+mod documents;
 use clock::HandClock;
 
 #[path = "support/vault.rs"]
@@ -110,8 +112,7 @@ impl Home {
             Roster::load(&dirs.personas_dir).unwrap(),
             BTreeMap::new(),
         )));
-        let outcome = engine.import_admin_documents().await.unwrap();
-        eprintln!("import outcome: {outcome:?}");
+        documents::save_files(&engine, &dirs.config_dir).await;
         let config = HostConfig {
             listen: "127.0.0.1:8711".parse().unwrap(),
             public_origin: None,
@@ -2544,44 +2545,6 @@ fn the_administration_writes_config_json_under_the_settings_lock() {
     thread.join().unwrap();
 }
 
-// Given an administration save followed by a conversation setting
-// When the save is rolled back
-// Then the assignments return and the later setting is kept
-#[test]
-fn rolling_back_a_save_keeps_a_setting_written_after_it() {
-    use assistant_engine::ports::admin::AdminEnvironment;
-    let root = tempfile::tempdir().unwrap();
-    let dirs = AssistantDirs::under(root.path()).unwrap();
-    dirs.create().unwrap();
-    let path = dirs.config_dir.join("config.json");
-    std::fs::write(&path, r#"{"default_agent":"assistant","tui":{}}"#).unwrap();
-    let admin = HostAdmin::new(
-        dirs.config_dir.clone(),
-        dirs.models_path(),
-        dirs.personas_dir.clone(),
-        Roster::builtin(),
-        BTreeMap::new(),
-    );
-    let previous = admin
-        .install_documents(
-            &json!({"providers": {}, "models": {}}),
-            &json!({"default_agent": "coordinator"}),
-        )
-        .unwrap();
-    withnav_harness::settings::update::<_, withnav_harness::settings::SettingsError>(
-        &dirs.config_dir,
-        |settings, _| {
-            settings.set_dotted("permissions.review", json!("shadow"));
-            Ok(())
-        },
-    )
-    .unwrap();
-    admin.restore_documents(&previous).unwrap();
-    let file: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    assert_eq!(file["default_agent"], "assistant");
-    assert_eq!(file["permissions"]["review"], "shadow");
-}
-
 // Given a home that never saved the retention setting, with one run finished 31 days ago and one
 //   10 days ago
 // When the bearer asks, the owner reads it, saves out of bounds, malformed, shorter without and
@@ -2601,8 +2564,7 @@ async fn retention_is_read_and_saved_by_the_owner_with_a_confirmation_when_short
     let read = async || body(home.read(&cookie, path).await).await;
     assert_eq!(
         read().await,
-        json!({"revision": 0, "enabled": true, "days": 30, "last_purge": null, "erased_runs": 0,
-               "suspended": null})
+        json!({"revision": 0, "enabled": true, "days": 30, "last_purge": null, "erased_runs": 0,})
     );
     let Proposal::Proposed { card, .. } = home
         .engine
@@ -2697,32 +2659,6 @@ async fn retention_is_read_and_saved_by_the_owner_with_a_confirmation_when_short
         (StatusCode::CONFLICT, Some("settings_changed"))
     );
 
-    // The machine's date jumps a year ahead: suspended until the owner confirms the date shown.
-    let resume = async |document: Value| {
-        let response = home
-            .owner(&cookie, "POST", &format!("{path}/resume"), Some(document))
-            .await;
-        (response.status(), body(response).await)
-    };
-    home.clock.advance(365 * day);
-    assert_eq!(home.engine.purge_finished_runs().await.unwrap(), 0);
-    let state = read().await;
-    let shown = state["suspended"].clone();
-    for date in ["since", "trusted_at", "clock_at"] {
-        assert!(shown[date].is_string(), "{state}");
-    }
-    let (status, refused) = resume(json!({"clock_at": shown["trusted_at"]})).await;
-    assert_eq!(
-        (status, refused["code"].as_str()),
-        (StatusCode::CONFLICT, Some("clock_moved"))
-    );
-    for bad in [json!({"clock_at": "demain"}), json!({})] {
-        assert_eq!(resume(bad).await.0, StatusCode::BAD_REQUEST);
-    }
-    assert_eq!(read().await["erased_runs"], 1);
-    let (status, resumed) = resume(json!({"clock_at": shown["clock_at"]})).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(resumed["suspended"], json!(null));
     assert_eq!(home.engine.purge_finished_runs().await.unwrap(), 1);
 }
 

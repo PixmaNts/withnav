@@ -211,7 +211,7 @@ function ProviderStep({ state, onState, onSignedOut, connected, onTested, onNext
       throw error
     }
     try {
-      onState(await writeCatalogue(now.revision, catalogueOf(now.providers.filter((entry) => entry.id !== id).map(draftOf), now.models.map(modelDraftOf)), false, false))
+      onState(await writeCatalogue(now.revision, catalogueOf(now.providers.filter((entry) => entry.id !== id).map(draftOf), now.models.map(modelDraftOf))))
     } catch (error) {
       if (!(error instanceof EngineError && error.code === "settings_changed")) throw error
       // Edited elsewhere since it was read: the connection stays, and gets back the key just cleared.
@@ -234,7 +234,7 @@ function ProviderStep({ state, onState, onSignedOut, connected, onTested, onNext
       const unchanged = saved !== undefined && JSON.stringify(providerOf(draftOf(saved))) === JSON.stringify(providerOf(draft))
       if (!unchanged) {
         const providers = saved ? state.providers.map((entry) => (entry.id === id ? draft : draftOf(entry))) : [...state.providers.map(draftOf), draft]
-        current = await writeCatalogue(state.revision, catalogueOf(providers, state.models.map(modelDraftOf)), consent, false)
+        current = await writeCatalogue(state.revision, catalogueOf(providers, state.models.map(modelDraftOf)), consent)
         if (!saved) added = current
         onState(current)
       }
@@ -414,7 +414,7 @@ function ModelStep({ state, providerId, onState, onSignedOut, onBack, onNext }: 
         const entry = declared ? modelDraftOf(declared) : declareDiscovered(providerId, announced)
         const sized = entry.context_window === undefined ? withCapability(entry, "context_window", known ?? typed) : entry
         const kept = state.models.map((model) => (model === declared ? sized : modelDraftOf(model)))
-        current = await writeCatalogue(state.revision, catalogueOf(state.providers.map(draftOf), declared ? kept : [...kept, sized]), false, false)
+        current = await writeCatalogue(state.revision, catalogueOf(state.providers.map(draftOf), declared ? kept : [...kept, sized]))
         onState(current)
       }
       const alias = aliasFor(providerId, announced.id)

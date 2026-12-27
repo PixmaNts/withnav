@@ -23,6 +23,8 @@ use tower::ServiceExt;
 use wiremock::matchers::method;
 use wiremock::{Mock, MockServer};
 
+#[path = "support/documents.rs"]
+mod documents;
 #[path = "support/personas.rs"]
 mod support;
 
@@ -1182,7 +1184,7 @@ async fn a_deleted_persona_leaves_no_model_assignment() {
     let host = Host::new().await;
     host.engine
         .set_admin_environment(host.personas.admin_environment());
-    host.engine.import_admin_documents().await.unwrap();
+    documents::save_files(&host.engine, &host.dirs.config_dir).await;
     let state = host.engine.admin_state().unwrap();
     let model = json!({"model": "mock/mock-model"});
     let (status, body) = host

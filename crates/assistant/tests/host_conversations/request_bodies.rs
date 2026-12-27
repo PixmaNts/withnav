@@ -155,13 +155,6 @@ pub(super) fn object_only() -> Vec<Case> {
         )
         .within(64 * 1024),
         case(
-            "POST",
-            "/api/v1/admin/retention/resume",
-            json!({"clock_at": "2026-01-01T00:00:00Z"}),
-            json!(["2026-01-01T00:00:00Z"]),
-        )
-        .within(64 * 1024),
-        case(
             "PUT",
             "/api/v1/admin/telegram",
             json!({"revision": "r", "enabled": false, "owner_user_id": 1, "chat_id": null,

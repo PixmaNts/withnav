@@ -45,7 +45,7 @@ const documents = () => ({
   "/api/v1/admin/settings": { revision: revision.settings, applies: "now", telegram: { web_url: "https://bosco.example" }, auto_tasks: { per_persona: 2, total: 4, per_hour: 6 } },
   "/api/v1/admin/timezone": { revision: revision.timezone, timezone: "Europe/Paris", zones: [], differing: [] },
   "/api/v1/admin/conversations": { revision: revision.conversations, review: "off", compaction_writer: "metacognition", chunk_tokens: 24000, chunk_tokens_min: 20000, defaults: {}, set: ["review"], problems: [] },
-  "/api/v1/admin/retention": { revision: revision.retention, enabled: true, days: 90, erased_runs: 0, last_purge: null, suspended: null },
+  "/api/v1/admin/retention": { revision: revision.retention, enabled: true, days: 90, erased_runs: 0, last_purge: null },
   "/api/v1/admin/backups": { directory: "/b", backups: [], not_included: [], automatic: { revision: revision.backups, enabled: true, at: "03:00", keep: 7 } },
 }) as Record<string, unknown>
 

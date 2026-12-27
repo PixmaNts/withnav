@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use assistant_api::admin::{AdminConnectionTest, CredentialState};
 use assistant_core::admin::Provider;
 
-use crate::ports::admin::{AdminEnvironment, AnnouncedModel, PersonaModel, StoredDocuments};
+use crate::ports::admin::{AdminEnvironment, AnnouncedModel, PersonaModel};
 
 /// What one document write did to the fake's memory: the runtime's shapes, as the host was given
 /// them.
@@ -24,8 +24,6 @@ pub struct Writes {
 /// In-memory administration state, with what the host would hold on disk.
 #[derive(Default)]
 pub struct ScriptedAdmin {
-    /// The bytes a home already has on disk, as `read_documents` reports them.
-    documents: Mutex<StoredDocuments>,
     /// What was last written, and how many writes happened.
     writes: Mutex<Writes>,
     /// The connections whose key is stored.
@@ -38,35 +36,16 @@ pub struct ScriptedAdmin {
     announced: Mutex<BTreeMap<String, Vec<AnnouncedModel>>>,
     /// The connections whose probe fails, with the message the operator would read.
     failing: Mutex<BTreeMap<String, String>>,
-    /// Write failures, so a test can prove nothing is stored when the files cannot be written.
+    /// Write failures, so a test can see what a file that cannot be written leaves.
     refuse_write: Mutex<Option<String>>,
     conversations: Mutex<BTreeMap<String, u64>>,
     /// What the runtime's own checks would say, when a test wants them to refuse.
     refuse_validation: Mutex<Option<String>>,
-    /// The journal of a save between its file installation and its settlement.
-    journal: Mutex<Option<StoredDocuments>>,
-    /// How many times the files were put back after a save the database did not take.
-    restores: Mutex<usize>,
-    /// Run once the files are installed, before the database commit: a concurrent writer.
-    on_install: Mutex<Option<Box<dyn Fn() + Send + Sync>>>,
 }
 
 impl ScriptedAdmin {
     pub fn new() -> Arc<Self> {
         Arc::default()
-    }
-
-    /// The files a home already has, as bytes.
-    pub fn with_documents(
-        self: &Arc<Self>,
-        catalogue: Option<Vec<u8>>,
-        assignments: Option<Vec<u8>>,
-    ) -> Arc<Self> {
-        *self.documents.lock().unwrap() = StoredDocuments {
-            catalogue,
-            assignments,
-        };
-        Arc::clone(self)
     }
 
     pub fn with_key(self: &Arc<Self>, provider: &str, key: &str) -> Arc<Self> {
@@ -122,34 +101,9 @@ impl ScriptedAdmin {
         Arc::clone(self)
     }
 
-    /// Run `hook` between the file installation and the database commit of the next saves.
-    pub fn on_install(self: &Arc<Self>, hook: impl Fn() + Send + Sync + 'static) -> Arc<Self> {
-        *self.on_install.lock().unwrap() = Some(Box::new(hook));
-        Arc::clone(self)
-    }
-
     pub fn refusing_validation(self: &Arc<Self>, message: &str) -> Arc<Self> {
         *self.refuse_validation.lock().unwrap() = Some(message.to_owned());
         Arc::clone(self)
-    }
-
-    /// A save was interrupted after installing the files: the journal holds what they were.
-    pub fn with_interrupted_save(self: &Arc<Self>, previous: StoredDocuments) -> Arc<Self> {
-        *self.journal.lock().unwrap() = Some(previous);
-        Arc::clone(self)
-    }
-
-    /// The files as they are now.
-    pub fn documents(&self) -> StoredDocuments {
-        self.documents.lock().unwrap().clone()
-    }
-
-    pub fn journal(&self) -> Option<StoredDocuments> {
-        self.journal.lock().unwrap().clone()
-    }
-
-    pub fn restores(&self) -> usize {
-        *self.restores.lock().unwrap()
     }
 
     pub fn writes(&self) -> Writes {
@@ -162,10 +116,6 @@ impl ScriptedAdmin {
 }
 
 impl AdminEnvironment for ScriptedAdmin {
-    fn read_documents(&self) -> Result<StoredDocuments, String> {
-        Ok(self.documents.lock().unwrap().clone())
-    }
-
     fn validate_documents(
         &self,
         _catalogue: &serde_json::Value,
@@ -181,7 +131,7 @@ impl AdminEnvironment for ScriptedAdmin {
         &self,
         catalogue: &serde_json::Value,
         assignments: &serde_json::Value,
-    ) -> Result<StoredDocuments, String> {
+    ) -> Result<(), String> {
         if let Some(message) = self.refuse_write.lock().unwrap().clone() {
             return Err(message);
         }
@@ -189,37 +139,7 @@ impl AdminEnvironment for ScriptedAdmin {
         writes.catalogue = Some(catalogue.clone());
         writes.assignments = Some(assignments.clone());
         writes.count += 1;
-        drop(writes);
-        let mut documents = self.documents.lock().unwrap();
-        let previous = documents.clone();
-        // As the host: a journal already present is never overwritten.
-        self.journal
-            .lock()
-            .unwrap()
-            .get_or_insert_with(|| previous.clone());
-        *documents = StoredDocuments {
-            catalogue: Some(catalogue.to_string().into_bytes()),
-            assignments: Some(assignments.to_string().into_bytes()),
-        };
-        drop(documents);
-        if let Some(hook) = self.on_install.lock().unwrap().as_ref() {
-            hook();
-        }
-        Ok(previous)
-    }
-
-    fn restore_documents(&self, previous: &StoredDocuments) -> Result<(), String> {
-        *self.documents.lock().unwrap() = previous.clone();
-        *self.restores.lock().unwrap() += 1;
         Ok(())
-    }
-
-    fn settle_documents(&self) {
-        *self.journal.lock().unwrap() = None;
-    }
-
-    fn interrupted_save(&self) -> Option<StoredDocuments> {
-        self.journal.lock().unwrap().clone()
     }
 
     fn documents_match(
@@ -227,13 +147,9 @@ impl AdminEnvironment for ScriptedAdmin {
         catalogue: &serde_json::Value,
         assignments: &serde_json::Value,
     ) -> bool {
-        let documents = self.documents.lock().unwrap();
-        let same = |stored: &Option<Vec<u8>>, wanted: &serde_json::Value| match stored {
-            None => false,
-            Some(bytes) => serde_json::from_slice::<serde_json::Value>(bytes)
-                .is_ok_and(|value| value == *wanted),
-        };
-        same(&documents.catalogue, catalogue) && same(&documents.assignments, assignments)
+        let writes = self.writes.lock().unwrap();
+        writes.catalogue.as_ref() == Some(catalogue)
+            && writes.assignments.as_ref() == Some(assignments)
     }
 
     fn credential(&self, provider: &str, _api_key_env: Option<&str>) -> CredentialState {

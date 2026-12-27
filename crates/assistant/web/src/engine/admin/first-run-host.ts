@@ -75,7 +75,7 @@ export function fakeHome(options: Options = {}) {
     revision: home.revision,
     providers: home.providers.map((p) => ({ ...p, models: home.models.filter((m) => m.provider === p.id).length })),
     models: home.models, agents: home.agents, layers: home.layers, default_agent: home.default_agent,
-    workflow_decision: home.workflow_decision, workflow_decision_default: "", import_problem: null, files_in_sync: true, gone_models: [],
+    workflow_decision: home.workflow_decision, workflow_decision_default: "", files_in_sync: true, gone_models: [],
   })
   const stale = (body: Raw) => (body.revision !== home.revision ? json(409, { code: "settings_changed", state: view() }) : null)
 

@@ -65,7 +65,6 @@ const STATE = {
   default_agent: "assistant",
   workflow_decision: null,
   workflow_decision_default: "systemone/built-in",
-  import_problem: null,
   gone_models: [{ alias: TERRA, provider: "omniroute", model: "cx/gpt-5.6-terra-high", used_by: ["agents.coordinator", "workflow classer-factures"] }],
   last_change: { revision: 7, at: "2026-12-16T09:00:00Z", actor: "owner" },
   files_in_sync: true,

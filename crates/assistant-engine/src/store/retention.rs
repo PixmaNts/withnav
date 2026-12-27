@@ -8,7 +8,6 @@
 #![allow(clippy::disallowed_macros)]
 
 use crate::ids::{sql_agent_call_recovery, sql_step_task_of, sql_workflow_failure};
-use std::sync::Arc;
 
 use assistant_core::definitions::blocks;
 use rusqlite::{OptionalExtension, Transaction, params};
@@ -16,9 +15,6 @@ use serde_json::{Value, json};
 
 use super::{Store, StoreError};
 use crate::settings::Retention;
-
-mod watch;
-pub(crate) use watch::{ClockWatch, Suspension};
 
 /// The key of the setting, beside the other page-editable settings.
 const KEY: &str = "retention";
@@ -42,8 +38,6 @@ pub(crate) struct RetentionRecord {
     /// When the last purge completed (Unix milliseconds) and how many runs it erased.
     pub(crate) last: Option<(i64, u64)>,
     pub(crate) erased_runs: u64,
-    /// Set while the machine's date is not believed and nothing is erased.
-    pub(crate) suspension: Option<Suspension>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -55,8 +49,8 @@ pub(crate) enum RetentionWrite {
 }
 
 /// Run `r` ended before ?1 and nothing still needs its detail:
-/// - its state is final and it was not erased already; its end is the one the purge saw when its
-///   own is missing or was recorded with a wrong date;
+/// - its state is final and it was not erased already; a run that recorded no end counts from
+///   the purge that first saw it;
 /// - none of its effects is being sent, or has an unknown outcome the owner has not settled by
 ///   closing its incident (a missing incident counts as open); the same for an agent step's tool
 ///   calls, whose one incident per step and iteration is named after the first call in doubt;
@@ -66,8 +60,8 @@ pub(crate) enum RetentionWrite {
 ///
 /// The purge and the count the owner confirms both read this one condition.
 const ELIGIBLE: &str = concat!(
-    "COALESCE((SELECT s.seen_at FROM run_end_seen s WHERE s.run_id=r.id),
-        r.finished_at) < ?1
+    "COALESCE(r.finished_at,
+        (SELECT s.seen_at FROM run_end_seen s WHERE s.run_id=r.id)) < ?1
     AND r.state IN (",
     sql_finished_run_states!(),
     ")
@@ -274,7 +268,6 @@ impl Store {
                 erased_runs: count(
                     tx.query_row("SELECT count(*) FROM run_erasure", [], |r| r.get(0))?,
                 )?,
-                suspension: watch::suspension(tx)?,
             })
         })
     }
@@ -291,13 +284,12 @@ impl Store {
         retention: Retention,
         confirmed: u64,
         actor: String,
-        watch: Arc<ClockWatch>,
+        now: i64,
     ) -> Result<RetentionWrite, StoreError> {
         if !retention.is_valid() || actor.is_empty() {
             return Err(StoreError::Input("invalid retention"));
         }
         self.write(move |tx| {
-            let now = watch.now()?;
             let current = stored(tx)?;
             if current.revision != expected {
                 return Ok(RetentionWrite::Stale);
@@ -338,16 +330,9 @@ impl Store {
         .await
     }
 
-    /// Read the clock, date the ended runs that recorded no end, once each, and return the date
-    /// a purge may count from: `None` while the machine's date is not believed.
-    pub(crate) async fn date_ended_runs(
-        &self,
-        watch: Arc<ClockWatch>,
-    ) -> Result<Option<i64>, StoreError> {
+    /// Date the ended runs that recorded no end, once each.
+    pub(crate) async fn date_ended_runs(&self, now: i64) -> Result<(), StoreError> {
         self.write(move |tx| {
-            let Some(now) = watch.observe(tx)? else {
-                return Ok(None);
-            };
             if stored(tx)?.retention.enabled {
                 tx.execute(
                     concat!(
@@ -362,34 +347,19 @@ impl Store {
                     [now],
                 )?;
             }
-            Ok(Some(now))
+            Ok(())
         })
         .await
     }
 
-    /// Record that the machine's clock was read; whether its date is believed.
-    pub(crate) async fn observe_clock(&self, watch: Arc<ClockWatch>) -> Result<bool, StoreError> {
-        self.write(move |tx| Ok(watch.observe(tx)?.is_some())).await
-    }
-
-    /// The owner confirms the date `seen` he was shown; `false`, and nothing changed, when the
-    /// clock is no longer there.
-    pub(crate) async fn confirm_clock(
-        &self,
-        seen: i64,
-        watch: Arc<ClockWatch>,
-    ) -> Result<bool, StoreError> {
-        self.write(move |tx| watch.confirm(tx, seen)).await
-    }
-
-    /// The next runs to erase at `now` in id order, after run `after`. Read outside the writer,
-    /// so going through every run never holds a claim renewal back; [`Store::erase_runs`] checks
-    /// each again.
     /// How many runs `retention` would erase at `now`, as its save counts them.
     pub(crate) fn would_erase(&self, retention: Retention, now: i64) -> Result<u64, StoreError> {
         self.read(|tx| cutoff(retention, now).map_or(Ok(0), |cutoff| eligible_count(tx, cutoff)))
     }
 
+    /// The next runs to erase at `now` in id order, after run `after`. Read outside the writer,
+    /// so going through every run never holds a claim renewal back; [`Store::erase_runs`] checks
+    /// each again.
     pub(crate) fn erasable_runs(
         &self,
         now: i64,
@@ -411,19 +381,11 @@ impl Store {
     }
 
     /// Erase the runs of `batch` that are still eligible under the setting as it is now, in one
-    /// transaction with the count of the purge under way. Returns how many were erased, `None`
-    /// when the machine's date stopped being believed since the batch was chosen.
-    pub(crate) async fn erase_runs(
-        &self,
-        batch: Vec<String>,
-        watch: Arc<ClockWatch>,
-    ) -> Result<Option<u64>, StoreError> {
+    /// transaction with the count of the purge under way. Returns how many were erased.
+    pub(crate) async fn erase_runs(&self, batch: Vec<String>, now: i64) -> Result<u64, StoreError> {
         self.write(move |tx| {
-            let Some(now) = watch.observe(tx)? else {
-                return Ok(None);
-            };
             let Some(cutoff) = cutoff(stored(tx)?.retention, now) else {
-                return Ok(Some(0));
+                return Ok(0);
             };
             let mut erased = 0;
             for id in batch.iter().take(BATCH_RUNS) {
@@ -433,21 +395,15 @@ impl Store {
                 "UPDATE retention_pass SET running_runs=running_runs+?1",
                 [i64::try_from(erased).map_err(|_| rusqlite::Error::InvalidQuery)?],
             )?;
-            Ok(Some(erased))
+            Ok(erased)
         })
         .await
     }
 
     /// Record that a purge looked at every run: its date and count, those of a purge interrupted
-    /// before it included. Nothing is recorded while the purge is off or suspended.
-    pub(crate) async fn finish_retention_pass(
-        &self,
-        watch: Arc<ClockWatch>,
-    ) -> Result<(), StoreError> {
+    /// before it included. Nothing is recorded while the purge is off.
+    pub(crate) async fn finish_retention_pass(&self, now: i64) -> Result<(), StoreError> {
         self.write(move |tx| {
-            let Some(now) = watch.observe(tx)? else {
-                return Ok(());
-            };
             if stored(tx)?.retention.enabled {
                 tx.execute(
                     "UPDATE retention_pass SET finished_at=?1,runs=running_runs,running_runs=0",
@@ -458,32 +414,6 @@ impl Store {
         })
         .await
     }
-}
-
-/// An engine.db whose date was last believed at `trusted_at`, with one finished run per
-/// `(id, end)`.
-#[cfg(test)]
-pub(crate) fn home_with_ended_runs_for_test(
-    path: &std::path::Path,
-    trusted_at: i64,
-    runs: &[(&str, i64)],
-) {
-    let db = super::open_writer(path).unwrap();
-    db.execute_batch("INSERT INTO workflow(id,mode,state) VALUES ('w','parallel','enabled');")
-        .unwrap();
-    for (sequence, (id, end)) in runs.iter().enumerate() {
-        db.execute(
-            "INSERT INTO run(id,workflow_id,state,admission_sequence,finished_at,finished_sequence)
-             VALUES (?1,'w','cancelled',?2,?3,?2)",
-            params![id, sequence as i64 + 1, end],
-        )
-        .unwrap();
-    }
-    db.execute(
-        "UPDATE retention_clock SET trusted_at=?1,trusted_sequence=?2",
-        params![trusted_at, runs.len() as i64],
-    )
-    .unwrap();
 }
 
 #[cfg(test)]

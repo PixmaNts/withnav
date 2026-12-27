@@ -7,13 +7,13 @@
 //! in `engine.db` with a revision of its own and applied at once.
 
 use assistant_api::admin::{
-    AdminAutomaticBackupsWrite, AdminClockConfirmation, AdminConversationWrite, AdminPublicAccess,
-    AdminPublicAccessValues, AdminPublicAccessWrite, AdminRetentionWrite, AdminSettingsWrite,
-    AdminTimeZone, AdminTimeZoneWrite, AdminZone, AdminZoneWorkflow,
+    AdminAutomaticBackupsWrite, AdminConversationWrite, AdminPublicAccess, AdminPublicAccessValues,
+    AdminPublicAccessWrite, AdminRetentionWrite, AdminSettingsWrite, AdminTimeZone,
+    AdminTimeZoneWrite, AdminZone, AdminZoneWorkflow,
 };
 use assistant_api::web::{Diagnostic, WorkflowQuery};
 use assistant_core::time::zone;
-use assistant_engine::{ClockConfirmed, Engine, RetentionSaved};
+use assistant_engine::{Engine, RetentionSaved};
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::State;
@@ -415,28 +415,6 @@ pub(super) async fn put_retention(
         }
         Err(error) => {
             tracing::error!(%error, "saving the retention setting failed");
-            problem::internal()
-        }
-    })
-}
-
-/// `POST /api/v1/admin/retention/resume`: the owner confirms the machine's date he was shown, and
-/// the suspended purge goes on at once. `409 clock_moved` when the clock left that date since.
-pub(super) async fn resume_retention(
-    State(state): State<HostState>,
-    body: Result<Bytes, BytesRejection>,
-) -> Result<Response, Refusal> {
-    let request: AdminClockConfirmation = object(body, MAX_SETTINGS_BODY_BYTES)?;
-    Ok(match state.engine.confirm_clock(&request.clock_at).await {
-        Ok(ClockConfirmed::Resumed(retention)) => Json(retention).into_response(),
-        Ok(ClockConfirmed::Moved) => conflict(
-            "clock_moved",
-            "/clock_at",
-            "the machine's date changed since it was shown; read it again".to_owned(),
-        ),
-        Ok(ClockConfirmed::Unreadable) => problem::malformed(),
-        Err(error) => {
-            tracing::error!(%error, "confirming the machine's date failed");
             problem::internal()
         }
     })

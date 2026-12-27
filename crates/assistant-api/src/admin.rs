@@ -138,10 +138,6 @@ pub struct AdminState {
     /// The built-in decision model used while `workflow_decision` is unset.
     #[serde(default)]
     pub workflow_decision_default: String,
-    /// Why the runtime files of a home that holds no document yet could not be imported. Those
-    /// files are left as they are, and a catalogue save replacing them needs `confirm_import`.
-    #[serde(default)]
-    pub import_problem: Option<String>,
 }
 
 /// A declared model missing from the last successful discovery, with its consumers.
@@ -259,11 +255,6 @@ pub struct AdminCatalogueRequest {
     /// it, such a change is refused: a stored secret is never redirected by an edit alone.
     #[serde(default)]
     pub confirm_redirect: bool,
-    /// Confirms that the runtime files a home could not import (`AdminState::import_problem`) may
-    /// be replaced by this document. Without it such a save is refused, so a configuration the
-    /// screen could not read is never overwritten by an edit made without seeing it.
-    #[serde(default)]
-    pub confirm_import: bool,
 }
 
 /// A write of the assignments document.
@@ -830,27 +821,6 @@ pub struct AdminRetention {
     pub last_purge: Option<AdminRetentionPurge>,
     /// How many runs have had their detail erased since the home exists.
     pub erased_runs: u64,
-    /// Present while nothing is erased because the machine's date cannot be believed.
-    pub suspended: Option<AdminRetentionSuspension>,
-}
-
-/// Why the purge is suspended, as RFC 3339 instants in UTC.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AdminRetentionSuspension {
-    /// The date the machine gave when the purge was suspended.
-    pub since: String,
-    /// The last date known to be right.
-    pub trusted_at: String,
-    /// The machine's date now: what the owner confirms.
-    pub clock_at: String,
-}
-
-/// The owner's confirmation that the machine's date is right.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AdminClockConfirmation {
-    /// `suspended.clock_at` as the owner saw it.
-    pub clock_at: String,
 }
 
 /// One completed purge: when it ended (RFC 3339, UTC) and how many runs it erased.

@@ -733,7 +733,6 @@ async fn a_restored_home_stops_nested_runs_and_settles_their_calls() {
     let home = crate::RestoredHome {
         id: "r1".into(),
         backup_ms: 0,
-        position: crate::restored_position(engine.database_path()).unwrap(),
     };
     for expected in [
         crate::RestoreSettled::Stopped(4),

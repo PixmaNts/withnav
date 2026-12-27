@@ -34,10 +34,9 @@ The source home may have gone on after the backup, so its copy must not do anyth
 done. A test showed that a queued run finished since by the source home was run again by the copy
 and sent its external call a second time (2026-12-22).
 
-- **The mark.** `restore` writes `data/restored.mark`, holding the restore's id, the backup's date and
-  counters of its `engine.db`, before any other file. The first `serve` settles the home before it starts anything and only then removes it. A file
-  rather than a row: a backup may hold a database of an older schema, or none, and an older release
-  ignores it. Backups leave it out.
+- **The mark.** `restore` writes `data/restored.mark`, holding the restore's id and the backup's
+  date, before any other file. The first `serve` settles the home before it starts anything and only
+  then removes it. Backups leave it out.
 - **One transaction** (`store/restored.rs`) stops every unfinished run through the code that ends a
   cancelled one, skips the schedules, HTTP sources and missions due since, blocks the tasks an
   automatic persona would take, and writes the summary incident. The incident's id is the
@@ -56,11 +55,6 @@ and sent its external call a second time (2026-12-22).
   error names the mark and what removing it means.
 - **A clock earlier than the backup** refuses the start too. The skips count up to the present: with
   a clock a day behind, a probe saw three missed occurrences run once the clock was right.
-- **A home already in use** is left alone. An older release ignores the mark; settling weeks later
-  would stop runs the owner relies on. The counters move with every event, run, task, card, mission
-  and schedule, and not with what an offline command or a start writes before its workers. When they
-  moved, the mark is removed and one incident says that nothing was stopped. Their formula is part of
-  the mark's format: another release must compute the same.
 
 ## Consequences
 
@@ -72,5 +66,3 @@ and sent its external call a second time (2026-12-22).
 - A restored home knows nothing of what arrived after its backup. A workflow or an HTTP source that
   reads a mailbox or a feed again treats it as new at its next occurrence, even if the source home
   handled it. No local rule can tell; the incident and the README say so.
-- An older release does not read the mark: a home restored by this release and first served by an
-  older one goes on with its unfinished runs, as before. The next start on this release says so.

@@ -41,7 +41,7 @@ pub use engine::{
     Rhythm, RunCancelOutcome, StopMission, TaskEdit, TestCasesOutcome, TimerCreator,
     UNKNOWN_VERSION, WebhookEvent, WebhookProvisioned, WebhookStop, WorkflowCall,
     WorkflowCallState, WorkflowPauseAction, WorkflowPauseOutcome, WorkflowRetirementAction,
-    WorkflowRetirementOutcome, local_today, restored_position,
+    WorkflowRetirementOutcome, local_today,
 };
 pub use guard::Permit;
 pub use refusal::{NoteReason, Refusal};

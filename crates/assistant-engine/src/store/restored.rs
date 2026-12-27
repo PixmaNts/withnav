@@ -4,17 +4,12 @@
 //! automatic persona would start wait for the owner, and one incident tells him. All of it is one
 //! transaction: a start cut off has written nothing, and the incident, whose id comes from the
 //! restore, tells a second pass that the first one committed.
-//!
-//! It is only for a home nobody has used since the restore. An older release does not know about
-//! any of this: when it served the home first, its workers went on with everything, and stopping
-//! runs weeks later would cut work the owner relies on. [`position`] tells the two apart.
 #![allow(clippy::disallowed_macros)]
 
-use std::path::Path;
 use std::sync::Arc;
 
 use assistant_core::execution::EffectClass;
-use rusqlite::{Connection, OpenFlags, Transaction, params};
+use rusqlite::{Transaction, params};
 
 use super::effects::class_name;
 use super::{Store, StoreError};
@@ -29,70 +24,6 @@ const CATEGORY: &str = "home_restored";
 const NAMED: usize = 10;
 const NAME_CHARS: usize = 120;
 const BLOCKED: &str = "Bosco a été restauré depuis une sauvegarde : ce persona a peut-être déjà fait cette tâche. Remettez-la à faire pour qu’il la prenne.";
-
-/// What was used of an engine database, as counters every worker or owner's action moves: compared
-/// between the backup and the first start. It leaves out what a start or an offline command writes
-/// before any worker (the owner's zone, a provisioned webhook), and a missing table (no database
-/// yet) counts as empty. The text is stored in the home's mark, which
-/// another release may compare: a changed formula would read an unused home as a used one, and its
-/// runs would go on. Never change it.
-pub(super) fn position(connection: &Connection) -> rusqlite::Result<String> {
-    const TABLES: [(&str, &str); 12] = [
-        ("event", "max(admission_id)"),
-        ("run", "count(*)+sum(claim_generation)"),
-        (
-            "run",
-            concat!("sum(state IN (", sql_unfinished_run_states!(), "))"),
-        ),
-        ("effect", "count(*)"),
-        ("card", "count(*)+sum(state<>'pending')"),
-        ("task", "count(*)+sum(revision)"),
-        ("change_log", "max(sequence)"),
-        ("mission", "count(*)+sum(coalesce(next_due,0))"),
-        ("timer", "count(*)+sum(coalesce(next_due,0))"),
-        (
-            "source",
-            "sum(coalesce(last_success,0)+coalesce(unixepoch(cursor),0))",
-        ),
-        (
-            "kv_entry",
-            "sum(CASE WHEN owner_kind='cron.skip' THEN CAST(value AS INTEGER) ELSE 0 END)",
-        ),
-        ("retention_pass", "max(finished_at)"),
-    ];
-    let mut out = "1".to_owned();
-    for (table, counter) in TABLES {
-        let exists: bool = connection.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name=?1)",
-            [table],
-            |r| r.get(0),
-        )?;
-        let value: i64 = if exists {
-            connection.query_row(
-                &format!("SELECT coalesce({counter},0) FROM {table}"),
-                [],
-                |r| r.get(0),
-            )?
-        } else {
-            0
-        };
-        out.push_str(&format!(":{value}"));
-    }
-    Ok(out)
-}
-
-/// [`position`] of the database file at `path`, as an unused one when there is none.
-pub(crate) fn position_of(path: &Path) -> Result<String, StoreError> {
-    let connection = if path.is_file() {
-        Connection::open_with_flags(
-            path,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )?
-    } else {
-        Connection::open_in_memory()?
-    };
-    Ok(position(&connection)?)
-}
 
 /// Records what a run's calls without an outcome came to. One that may have acted keeps the
 /// incident a crash would have opened; a read is simply over.
@@ -242,21 +173,6 @@ impl Store {
             let incident = format!("home-restored:{}", home.id);
             if written(&incident)? {
                 return Ok(RestoreSettled::Already);
-            }
-            let in_use = format!("home-restored-in-use:{}", home.id);
-            if written(&in_use)? {
-                return Ok(RestoreSettled::InUse);
-            }
-            if position(tx)? != home.position {
-                let text = "Bosco a été restauré depuis une sauvegarde, et il a déjà servi depuis, avec une version plus ancienne qui n’arrête rien au premier démarrage. Cette version n’a donc rien arrêté, rien sauté et rien bloqué.\n\nCe qui était en cours dans la sauvegarde a pu continuer dès ce premier démarrage, et refaire ce que le Bosco d’origine avait déjà fait. Vérifiez-le si le Bosco d’origine a fonctionné après la sauvegarde.";
-                super::kanban::insert_owner_incident(
-                    tx,
-                    &in_use,
-                    CATEGORY,
-                    "Bosco restauré : rien n’a été arrêté",
-                    text,
-                )?;
-                return Ok(RestoreSettled::InUse);
             }
             let now =
                 crate::run::clock_ms(clock.as_ref()).map_err(|_| rusqlite::Error::InvalidQuery)?;

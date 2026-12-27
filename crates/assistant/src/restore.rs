@@ -1,16 +1,14 @@
 //! `bosco restore <dir> --home <new home>`: restore a backup into a fresh home.
 //!
-//! The manifest is checked before anything is written: every listed file must match its
-//! recorded size and SHA-256, and an engine schema newer than this binary can migrate is
-//! refused. `bosco.json`'s `personas_dir` and `persona_roots` overrides are dropped from
-//! the restored file because the backup already holds those trees at the new home's default
-//! `config/personas` and `personas` locations. Directories are created 0700, and files 0600, or 0700
-//! for those their owner may run. No browser stays signed in.
+//! The trees of the backup are copied, directories 0700 and files 0600, or 0700 for those their
+//! owner may run. A backup of another database schema is refused. `bosco.json`'s `personas_dir`
+//! and `persona_roots` overrides are dropped, the backup holding those trees at the new home's
+//! default places. Permission rules and conversations follow their folders. No browser stays
+//! signed in, and the first start repeats nothing ([`crate::restored`]).
 
-use std::collections::BTreeSet;
-use std::fs::{self, File, OpenOptions};
-use std::io::{self, Write};
-use std::path::{Component, Path, PathBuf};
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
 use assistant_engine::unfinished_run_states;
@@ -20,7 +18,7 @@ use withnav_harness::permission::store::PermissionStore;
 use withnav_harness::session::store::HistoryStore;
 use withnav_harness::tools::path_key;
 
-use crate::backup::{MANIFEST_FILE, Manifest, digest_file, set_dir_mode, set_file_mode};
+use crate::backup::{MANIFEST_FILE, Manifest, copy_file, set_dir_mode};
 use crate::dirs::{AssistantDirs, create_private};
 
 /// What `bosco restore <dir> --home <new home>` restored.
@@ -34,56 +32,25 @@ pub struct RestoreReport {
     pub unfinished_runs: u64,
 }
 
-struct VerifiedFile {
-    relative: String,
-    relative_path: PathBuf,
-    backup_path: PathBuf,
-    mode: u32,
-    replacement: Option<Vec<u8>>,
-}
-
 /// Restores the backup at `backup_dir` into `home`, which must be absent or an empty directory.
 pub fn restore(backup_dir: &Path, home: &Path) -> anyhow::Result<RestoreReport> {
     let home_existed = check_home(home)?;
-    let backup_absolute = std::path::absolute(backup_dir)?;
-    let home_absolute = std::path::absolute(home)?;
-    if home_absolute.starts_with(&backup_absolute) {
-        bail!(
-            "home {} must be outside the backup directory {}",
-            home.display(),
-            backup_dir.display()
-        );
-    }
-    AssistantDirs::under(&home_absolute)?.check_apart_from_withnav()?;
-    check_backup_tree(backup_dir)?;
-
-    let manifest_path = backup_dir.join(MANIFEST_FILE);
-    let manifest_bytes = fs::read(&manifest_path)
-        .with_context(|| format!("read backup manifest {}", manifest_path.display()))?;
-    let manifest: Manifest = serde_json::from_slice(&manifest_bytes)
-        .with_context(|| format!("parse backup manifest {}", manifest_path.display()))?;
-    let read = assistant_engine::SCHEMA_VERSION;
-    if let Some(version) = manifest.engine_schema_version
-        && version != read
-    {
-        bail!(
-            "backup manifest engine schema version {version} is not this binary's {read}; restore \
-             it with Bosco {}, which wrote it",
-            manifest.assistant_version
-        );
-    }
-
-    let files = verify_files(backup_dir, &manifest)?;
-    let count = files.len();
+    AssistantDirs::under(&std::path::absolute(home)?)?.check_apart_from_withnav()?;
+    let manifest = read_manifest(backup_dir)?;
     ensure_home(home, home_existed)?;
     // Marked first: a home that holds restored data is never without its mark.
-    let rules = crate::restored::mark(&home.join("data"), backup_dir, &manifest.created_at)
-        .and_then(|()| write_files(home, files))
-        .and_then(|()| crate::restored::sign_browsers_out(&home.join("data/browser.db")))
-        .and_then(|()| move_conversations(home, &manifest))
-        .and_then(|()| rewrite_project_rules(home, &manifest));
-    let (rewritten_rules, unchanged_project_rules) = match rules {
-        Ok(rules) => rules,
+    let restored = crate::restored::mark(&home.join("data"), &manifest.created_at).and_then(|()| {
+        let mut files = 0;
+        for tree in ["config", "data", "personas"] {
+            files += copy_tree(&backup_dir.join(tree), &home.join(tree))?;
+        }
+        drop_folder_overrides(&home.join("config").join(crate::dirs::SETTINGS_FILE))?;
+        crate::restored::sign_browsers_out(&home.join("data/browser.db"))?;
+        move_conversations(home, &manifest)?;
+        Ok((files, rewrite_project_rules(home, &manifest)?))
+    });
+    let (files, (rewritten_rules, unchanged_project_rules)) = match restored {
+        Ok(restored) => restored,
         Err(error) => {
             let _ = fs::remove_dir_all(home);
             if home_existed {
@@ -95,11 +62,55 @@ pub fn restore(backup_dir: &Path, home: &Path) -> anyhow::Result<RestoreReport> 
     };
     Ok(RestoreReport {
         home: home.to_path_buf(),
-        files: count,
+        files,
         rewritten_rules,
         unchanged_project_rules,
         unfinished_runs: unfinished_runs(home),
     })
+}
+
+/// The manifest of a complete backup this binary reads.
+fn read_manifest(backup_dir: &Path) -> anyhow::Result<Manifest> {
+    let path = backup_dir.join(MANIFEST_FILE);
+    let bytes =
+        fs::read(&path).with_context(|| format!("read backup manifest {}", path.display()))?;
+    let manifest: Manifest = serde_json::from_slice(&bytes)
+        .with_context(|| format!("parse backup manifest {}", path.display()))?;
+    let read = assistant_engine::SCHEMA_VERSION;
+    if let Some(version) = manifest.engine_schema_version
+        && version != read
+    {
+        bail!(
+            "backup manifest engine schema version {version} is not this binary's {read}; restore \
+             it with Bosco {}, which wrote it",
+            manifest.assistant_version
+        );
+    }
+    Ok(manifest)
+}
+
+/// Copies the files of the tree `source`, when there is one, and returns how many; a link put in
+/// the backup by hand is not followed.
+fn copy_tree(source: &Path, destination: &Path) -> anyhow::Result<usize> {
+    let read = || format!("read backup directory {}", source.display());
+    let entries = match fs::read_dir(source) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(0),
+        Err(error) => return Err(error).with_context(read),
+    };
+    let mut files = 0;
+    for entry in entries {
+        let entry = entry.with_context(read)?;
+        let destination = destination.join(entry.file_name());
+        let kind = entry.file_type().with_context(read)?;
+        if kind.is_dir() {
+            files += copy_tree(&entry.path(), &destination)?;
+        } else if kind.is_file() {
+            copy_file(&entry.path(), &destination)?;
+            files += 1;
+        }
+    }
+    Ok(files)
 }
 
 /// The unfinished runs of the restored home; 0 without an engine database or its run table.
@@ -155,21 +166,14 @@ fn move_conversations(home: &Path, manifest: &Manifest) -> anyhow::Result<()> {
 fn moved_into(home: &Path, manifest: &Manifest) -> impl Fn(&Path) -> Option<PathBuf> {
     let new_home = fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
     let source_home = manifest.source_home.as_deref().map(PathBuf::from);
-    let persona_roots = manifest.persona_roots.as_deref().map(PathBuf::from);
-    move |value| {
-        map_project_path(
-            value,
-            source_home.as_deref(),
-            persona_roots.as_deref(),
-            &new_home,
-        )
-    }
+    let persona_roots = PathBuf::from(&manifest.persona_roots);
+    move |value| map_project_path(value, source_home.as_deref(), &persona_roots, &new_home)
 }
 
 fn map_project_path(
     value: &Path,
     source_home: Option<&Path>,
-    persona_roots: Option<&Path>,
+    persona_roots: &Path,
     new_home: &Path,
 ) -> Option<PathBuf> {
     // A rule may hold the folder as its path key, which Windows writes unlike the manifest.
@@ -179,83 +183,12 @@ fn map_project_path(
             .or_else(|_| value.strip_prefix(path_key(base)))
             .ok()
     };
-    if let Some(relative) = persona_roots.and_then(under) {
+    if let Some(relative) = under(persona_roots) {
         return Some(new_home.join("personas").join(relative));
     }
     source_home
         .and_then(under)
         .map(|relative| new_home.join(relative))
-}
-
-/// Refuses a backup tree that is a symlink or holds a symlink anywhere, before reading any
-/// file or writing anything.
-fn check_backup_tree(root: &Path) -> anyhow::Result<()> {
-    let metadata = fs::symlink_metadata(root)
-        .with_context(|| format!("inspect backup directory {}", root.display()))?;
-    if metadata.file_type().is_symlink() {
-        bail!("backup directory {} is a symlink", root.display());
-    }
-    if !metadata.is_dir() {
-        bail!("backup {} is not a directory", root.display());
-    }
-    check_tree_entries(root)
-}
-
-fn check_tree_entries(directory: &Path) -> anyhow::Result<()> {
-    let entries = fs::read_dir(directory)
-        .with_context(|| format!("read backup directory {}", directory.display()))?;
-    for entry in entries {
-        let entry =
-            entry.with_context(|| format!("read backup directory {}", directory.display()))?;
-        let path = entry.path();
-        let metadata = fs::symlink_metadata(&path)
-            .with_context(|| format!("inspect backup entry {}", path.display()))?;
-        if metadata.file_type().is_symlink() {
-            bail!("backup contains a symlink: {}", path.display());
-        }
-        if metadata.is_dir() {
-            check_tree_entries(&path)?;
-        } else if !metadata.is_file() {
-            bail!("backup entry {} is not a regular file", path.display());
-        }
-    }
-    Ok(())
-}
-
-/// Walks every component of `relative` under `backup_dir` with `symlink_metadata`, refusing a
-/// symlink anywhere and requiring directories along the way and a regular file at the end.
-fn checked_backup_file(
-    backup_dir: &Path,
-    relative: &Path,
-    display: &str,
-) -> anyhow::Result<PathBuf> {
-    let mut current = backup_dir.to_path_buf();
-    let components: Vec<_> = relative.components().collect();
-    for (index, component) in components.iter().enumerate() {
-        let Component::Normal(name) = component else {
-            bail!("backup manifest lists an unsafe path: {display}");
-        };
-        current.push(name);
-        let metadata = fs::symlink_metadata(&current)
-            .with_context(|| format!("backup file {display} is missing"))?;
-        if metadata.file_type().is_symlink() {
-            bail!(
-                "backup path {display} contains a symlink: {}",
-                current.display()
-            );
-        }
-        if index + 1 == components.len() {
-            if !metadata.is_file() {
-                bail!("backup file {display} is not a regular file");
-            }
-        } else if !metadata.is_dir() {
-            bail!(
-                "backup path {display} is not a directory: {}",
-                current.display()
-            );
-        }
-    }
-    Ok(current)
 }
 
 /// Returns whether `home` already existed as an empty directory.
@@ -293,129 +226,25 @@ fn ensure_home(home: &Path, existed: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn verify_files(backup_dir: &Path, manifest: &Manifest) -> anyhow::Result<Vec<VerifiedFile>> {
-    let mut seen = BTreeSet::new();
-    let mut verified = Vec::with_capacity(manifest.files.len());
-    for entry in &manifest.files {
-        let relative_path = validate_relative(&entry.path)?;
-        if !seen.insert(entry.path.clone()) {
-            bail!("backup manifest lists {} more than once", entry.path);
-        }
-        let backup_path = checked_backup_file(backup_dir, &relative_path, &entry.path)?;
-        let (size, sha256) = digest_file(&backup_path)
-            .with_context(|| format!("read backup file {}", entry.path))?;
-        if size != entry.size || sha256 != entry.sha256 {
-            bail!(
-                "sha256 mismatch for {} in backup; the file changed after the backup was taken",
-                entry.path
-            );
-        }
-        let replacement = if entry.path == "config/bosco.json" {
-            settings_without_overrides(&backup_path)?
-        } else {
-            None
-        };
-        let mode = backup_mode(&backup_path)?;
-        // Another home's mark, left there by a release that copied it.
-        if entry.path == crate::restored::MARK_IN_BACKUP {
-            continue;
-        }
-        verified.push(VerifiedFile {
-            relative: entry.path.clone(),
-            relative_path,
-            backup_path,
-            mode,
-            replacement,
-        });
-    }
-    Ok(verified)
-}
-
-fn validate_relative(text: &str) -> anyhow::Result<PathBuf> {
-    if text.is_empty() {
-        bail!("backup manifest lists an empty path");
-    }
-    let path = Path::new(text);
-    if path.is_absolute() {
-        bail!("backup manifest lists an absolute path: {text}");
-    }
-    let mut relative = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::Normal(name) => relative.push(name),
-            _ => bail!("backup manifest lists an unsafe path: {text}"),
-        }
-    }
-    if relative.as_os_str().is_empty() {
-        bail!("backup manifest lists an empty path");
-    }
-    Ok(relative)
-}
-
-fn settings_without_overrides(backup_path: &Path) -> anyhow::Result<Option<Vec<u8>>> {
-    let bytes = fs::read(backup_path).context("read config/bosco.json in backup")?;
+fn drop_folder_overrides(settings: &Path) -> anyhow::Result<()> {
+    let bytes = match fs::read(settings) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error).context("read config/bosco.json in backup"),
+    };
     let mut value: serde_json::Value =
         serde_json::from_slice(&bytes).context("parse config/bosco.json in backup")?;
     let Some(object) = value.as_object_mut() else {
-        return Ok(None);
+        return Ok(());
     };
     let moved = object.remove("personas_dir").is_some();
     let rooted = object.remove("persona_roots").is_some();
-    if !moved && !rooted {
-        return Ok(None);
-    }
-    let mut rewritten = serde_json::to_vec_pretty(&value)?;
-    rewritten.push(b'\n');
-    Ok(Some(rewritten))
-}
-
-fn write_files(home: &Path, files: Vec<VerifiedFile>) -> anyhow::Result<()> {
-    for file in files {
-        let destination = home.join(&file.relative_path);
-        if !destination.starts_with(home) {
-            bail!("restored path {} escapes the new home", file.relative);
-        }
-        if let Some(parent) = destination.parent().filter(|p| !p.as_os_str().is_empty()) {
-            create_private(parent)?;
-        }
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            options.mode(0o600);
-        }
-        let mut output = options
-            .open(&destination)
-            .with_context(|| format!("create {}", destination.display()))?;
-        match &file.replacement {
-            Some(bytes) => output.write_all(bytes)?,
-            None => {
-                let mut input = File::open(&file.backup_path)
-                    .with_context(|| format!("open backup file {}", file.relative))?;
-                io::copy(&mut input, &mut output)
-                    .with_context(|| format!("restore {}", file.relative))?;
-            }
-        }
-        output.sync_all()?;
-        drop(output);
-        set_file_mode(&destination, file.mode)?;
+    if moved || rooted {
+        let mut rewritten = serde_json::to_vec_pretty(&value)?;
+        rewritten.push(b'\n');
+        crate::private_file::write_private(settings, &rewritten).map_err(anyhow::Error::msg)?;
     }
     Ok(())
-}
-
-#[cfg(unix)]
-fn backup_mode(path: &Path) -> anyhow::Result<u32> {
-    use std::os::unix::fs::PermissionsExt;
-    let metadata = fs::metadata(path).with_context(|| format!("inspect {}", path.display()))?;
-    // Whatever a disk or an archive made of the backup's modes, a restored file is its owner's
-    // alone and Bosco can write it.
-    Ok(0o600 | (metadata.permissions().mode() & 0o100))
-}
-
-#[cfg(not(unix))]
-fn backup_mode(_path: &Path) -> anyhow::Result<u32> {
-    Ok(0)
 }
 
 #[cfg(test)]

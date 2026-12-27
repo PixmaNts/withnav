@@ -1,8 +1,7 @@
 //! `bosco restore <dir> --home <new home>` and a restored home that starts without
-//! repeating work: refused destinations and manifests, checksum verification, modes, and the
+//! repeating work: refused destinations and manifests, modes, and the
 //! engine/host behaviour after a backup is restored into a fresh home.
 
-use std::collections::BTreeMap;
 use std::path::Path;
 use std::process::{Command, Output};
 use std::sync::{Arc, Mutex};
@@ -22,7 +21,6 @@ use axum::http::{Request, StatusCode, header};
 use axum::response::Response;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use tower::ServiceExt;
 use wiremock::matchers::method;
 use wiremock::{Mock, MockServer, ResponseTemplate};
@@ -111,27 +109,23 @@ fn read_rows(path: &Path, table: &str) -> Vec<String> {
         .unwrap()
 }
 
-fn sha256_hex(bytes: &[u8]) -> String {
-    hex::encode(Sha256::digest(bytes))
-}
-
-fn manifest_files(backup_dir: &Path) -> BTreeMap<String, (u64, String)> {
-    let manifest: Value =
-        serde_json::from_slice(&std::fs::read(backup_dir.join("manifest.json")).unwrap()).unwrap();
-    manifest["files"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|entry| {
-            (
-                entry["path"].as_str().unwrap().to_owned(),
-                (
-                    entry["size"].as_u64().unwrap(),
-                    entry["sha256"].as_str().unwrap().to_owned(),
-                ),
-            )
-        })
-        .collect()
+/// The files of a backup, by their path in it, the manifest left out.
+fn manifest_files(backup_dir: &Path) -> std::collections::BTreeSet<String> {
+    let mut found = std::collections::BTreeSet::new();
+    let mut pending = vec![backup_dir.to_path_buf()];
+    while let Some(folder) = pending.pop() {
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                pending.push(path);
+            } else {
+                let relative = path.strip_prefix(backup_dir).unwrap();
+                found.insert(relative.to_str().unwrap().to_owned());
+            }
+        }
+    }
+    found.remove("manifest.json");
+    found
 }
 
 fn instant(utc: &str) -> SystemTime {
@@ -212,43 +206,6 @@ fn restore_refuses_a_non_empty_home_and_accepts_an_empty_one() {
         std::fs::read(empty.join("config/models.json")).unwrap(),
         b"{}"
     );
-}
-
-#[test]
-fn restore_refuses_a_tampered_file_naming_it_before_writing() {
-    let root = tempfile::tempdir().unwrap();
-    let source = root.path().join("source");
-    let original = b"{\"models\":[]}";
-    write_file(&source.join("config/models.json"), original, 0o644);
-    let backup_dir = root.path().join("backup");
-    let output = backup(&source, &backup_dir);
-    assert!(output.status.success());
-
-    // Same size as the manifest entry: only the SHA-256 catches the change.
-    let tampered = root.path().join("tampered.json");
-    write_file(
-        &source.join("config/models.json"),
-        b"{\"nodels\":[]}",
-        0o644,
-    );
-    let output = backup(&source, &tampered);
-    assert!(output.status.success());
-    std::fs::rename(
-        tampered.join("config/models.json"),
-        backup_dir.join("config/models.json"),
-    )
-    .unwrap();
-
-    let home = root.path().join("fresh-home");
-    let output = restore(&backup_dir, &home);
-    assert!(!output.status.success());
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("config/models.json"), "{stderr}");
-    assert!(
-        stderr.contains("sha256") || stderr.contains("checksum"),
-        "{stderr}"
-    );
-    assert!(!home.exists(), "nothing is written before verification");
 }
 
 #[test]
@@ -350,8 +307,7 @@ fn a_write_protected_backup_is_restored() {
     PermissionStore::open(source.join("data")).unwrap();
     let backup_dir = root.path().join("backup");
     assert!(backup(&source, &backup_dir).status.success());
-    let mut files: Vec<String> = manifest_files(&backup_dir).into_keys().collect();
-    files.sort();
+    let files = manifest_files(&backup_dir);
     let mode = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o777;
     for file in &files {
         let path = backup_dir.join(file);
@@ -432,13 +388,7 @@ fn restore_copies_the_home_with_private_modes_and_prints_the_next_steps() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    // The backup directory holds exactly what its manifest names besides manifest.json.
     let files = manifest_files(&backup_dir);
-    for (relative, (size, sha256)) in &files {
-        let bytes = std::fs::read(backup_dir.join(relative)).unwrap();
-        assert_eq!(bytes.len() as u64, *size);
-        assert_eq!(sha256_hex(&bytes), *sha256);
-    }
 
     let home = root.path().join("restored");
     let output = restore(&backup_dir, &home);
@@ -460,7 +410,7 @@ fn restore_copies_the_home_with_private_modes_and_prints_the_next_steps() {
         "{stdout}"
     );
 
-    for relative in files.keys() {
+    for relative in &files {
         assert!(home.join(relative).is_file(), "{relative} was not restored");
     }
     assert_eq!(
@@ -607,8 +557,8 @@ fn restore_drops_moved_persona_folder_overrides_so_the_new_home_uses_defaults() 
         String::from_utf8_lossy(&output.stderr)
     );
     let files = manifest_files(&backup_dir);
-    assert!(files.contains_key("personas/budget/notes.md"));
-    assert!(files.contains_key("config/personas/budget.md"));
+    assert!(files.contains("personas/budget/notes.md"));
+    assert!(files.contains("config/personas/budget.md"));
 
     let home = root.path().join("restored");
     let output = restore(&backup_dir, &home);

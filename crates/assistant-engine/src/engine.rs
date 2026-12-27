@@ -75,7 +75,7 @@ pub use displays::{ChangeKept, KeepDisplay, MAX_KEPT, Rhythm};
 pub use hand_start::HandStart;
 pub use missions::{CheckedMission, ClaimedMission, MAX_ACTIVE_MISSIONS, NewMission, StopMission};
 pub use persona::{NamedUse, PersonaResumed, PersonaRetired, PersonaUse};
-pub use restored::{RestoreSettled, RestoredHome, restored_position};
+pub use restored::{RestoreSettled, RestoredHome};
 pub use retention::RetentionSaved;
 pub use retire::{WorkflowRetirementAction, WorkflowRetirementOutcome};
 pub use runs::{NoteRun, NoteSubmitted};

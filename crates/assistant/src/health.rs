@@ -6,7 +6,6 @@ use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use assistant_engine::SCHEMA_VERSION;
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use rusqlite::{Connection, OpenFlags, params};
 use serde::Serialize;
@@ -36,7 +35,6 @@ pub struct HealthDetail {
     /// The release this binary was built for, or `dev` ([`crate::update::RELEASE`]).
     pub release: &'static str,
     pub engine_schema: i64,
-    pub latest_schema: i64,
     pub quick_check: String,
     pub pending_cards: u64,
     pub unresolved_incidents: u64,
@@ -207,7 +205,6 @@ pub fn detail(engine_db: &Path, config_dir: &Path, data_dir: &Path, now_ms: i64)
                 version: env!("CARGO_PKG_VERSION"),
                 release: crate::update::RELEASE,
                 engine_schema,
-                latest_schema: SCHEMA_VERSION,
                 quick_check,
                 pending_cards,
                 unresolved_incidents,
@@ -228,7 +225,6 @@ pub fn detail(engine_db: &Path, config_dir: &Path, data_dir: &Path, now_ms: i64)
             version: env!("CARGO_PKG_VERSION"),
             release: crate::update::RELEASE,
             engine_schema: 0,
-            latest_schema: SCHEMA_VERSION,
             quick_check: safe_quick_check(error.to_string()),
             pending_cards: 0,
             unresolved_incidents: 0,

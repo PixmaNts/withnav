@@ -6,7 +6,6 @@
 //! database. Everything else is copied as a file, skipping locks. The destination is a new
 //! directory; an existing path is refused.
 
-use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -16,7 +15,6 @@ use anyhow::{Context, bail};
 use assistant_api::admin::NotIncluded;
 use rusqlite::{Connection, OpenFlags};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
@@ -24,8 +22,6 @@ use crate::dirs::{AssistantDirs, create_private};
 use crate::personas::Persona;
 
 pub(crate) const MANIFEST_FILE: &str = "manifest.json";
-const LIVE_NOTE: &str =
-    "a backup taken while the host runs may miss the last seconds of a JSON state file";
 const READ_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// What `bosco backup <dir>` prints.
@@ -42,24 +38,14 @@ pub(crate) struct Manifest {
     pub(crate) assistant_version: String,
     pub(crate) engine_schema_version: Option<i64>,
     pub(crate) created_at: String,
-    pub(crate) live: bool,
-    pub(crate) note: String,
     /// The source home's absolute path when the backup covers a `--home` layout.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) source_home: Option<String>,
     /// The source persona working-folder parent, absolute as resolved at backup time.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) persona_roots: Option<String>,
-    #[serde(default)]
+    pub(crate) persona_roots: String,
     pub(crate) not_included: Vec<NotIncluded>,
-    pub(crate) files: Vec<ManifestFile>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub(crate) struct ManifestFile {
-    pub(crate) path: String,
-    pub(crate) size: u64,
-    pub(crate) sha256: String,
+    /// The bytes of the copied files.
+    bytes: u64,
 }
 
 /// Writes a backup of `dirs` into `target`, which must not exist yet.
@@ -152,9 +138,7 @@ fn page_entry(directory: PathBuf, name: String) -> io::Result<PageBackup> {
         .and_then(|bytes| serde_json::from_slice::<Manifest>(&bytes).ok());
     Ok(PageBackup {
         automatic: name.starts_with(AUTO_PREFIX),
-        size_bytes: manifest.as_ref().map_or(0, |manifest| {
-            manifest.files.iter().map(|file| file.size).sum()
-        }),
+        size_bytes: manifest.as_ref().map_or(0, |manifest| manifest.bytes),
         complete: manifest.is_some(),
         not_included: manifest
             .as_ref()
@@ -357,11 +341,12 @@ fn left_out(kind: &str, path: &Path) -> NotIncluded {
     }
 }
 
-/// The persona folders the owner pointed outside `persona_roots`: they may be whole projects, so
-/// they are named, not copied. A definition that cannot be read is named too, since its folder is
+/// What a backup of `dirs` written now would leave out, the links it meets apart: those are named
+/// once it is written. These are the persona folders the owner pointed outside `persona_roots`,
+/// which may be whole projects. A definition that cannot be read is named too, since its folder is
 /// unknown. Read without [`crate::personas::Roster::load`], which writes the built-in definitions
 /// that are absent.
-fn outside_roots(dirs: &AssistantDirs) -> Vec<NotIncluded> {
+pub fn not_included(dirs: &AssistantDirs) -> Vec<NotIncluded> {
     let entries = match fs::read_dir(&dirs.personas_dir) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Vec::new(),
@@ -396,44 +381,6 @@ fn outside_roots(dirs: &AssistantDirs) -> Vec<NotIncluded> {
     out
 }
 
-/// The links under `path`, which a backup does not follow; the same names are passed over as
-/// in the copy. A folder that cannot be read is left to the copy to report.
-fn links_under(path: &Path, copies: &Path, out: &mut Vec<NotIncluded>) {
-    let Ok(entries) = fs::read_dir(path) else {
-        return;
-    };
-    let mut entries: Vec<_> = entries.filter_map(Result::ok).collect();
-    entries.sort_by_key(|entry| entry.file_name());
-    for entry in entries {
-        let name = entry.file_name();
-        let name = name.to_string_lossy();
-        let Ok(file_type) = entry.file_type() else {
-            continue;
-        };
-        if is_skipped(&name) || entry.path() == copies {
-            continue;
-        }
-        if file_type.is_symlink() {
-            out.push(left_out("link", &entry.path()));
-        } else if file_type.is_dir() && !name.ends_with(".instances") {
-            links_under(&entry.path(), copies, out);
-        }
-    }
-}
-
-/// What a backup of `dirs` written now would leave out.
-pub fn not_included(dirs: &AssistantDirs) -> Vec<NotIncluded> {
-    let mut out = outside_roots(dirs);
-    for (source, _) in copied_trees(dirs) {
-        links_under(
-            source,
-            &dirs.data_dir.join(crate::extensions::HANDOVER),
-            &mut out,
-        );
-    }
-    out
-}
-
 /// What the backup in `directory` left out, as its manifest records it.
 pub fn recorded_not_included(directory: &Path) -> Vec<NotIncluded> {
     fs::read(directory.join(MANIFEST_FILE))
@@ -449,7 +396,8 @@ fn write_backup(
     now: OffsetDateTime,
 ) -> anyhow::Result<BackupReport> {
     let mut writer = Writer {
-        files: BTreeMap::new(),
+        files: 0,
+        bytes: 0,
         databases: 0,
         links: Vec::new(),
         key_file: crate::vault::key_file_path(&dirs.config_dir),
@@ -458,7 +406,7 @@ fn write_backup(
     for (source, place) in copied_trees(dirs) {
         writer.copy_tree(source, &target.join(place), place)?;
     }
-    let mut not_included = outside_roots(dirs);
+    let mut not_included = not_included(dirs);
     not_included.append(&mut writer.links);
 
     let engine_copy = target.join("data/engine.db");
@@ -473,23 +421,20 @@ fn write_backup(
         None
     };
 
-    let files: Vec<ManifestFile> = writer.files.into_values().collect();
     let report = BackupReport {
         directory: target.to_path_buf(),
         databases: writer.databases,
-        files: files.len(),
+        files: writer.files,
         not_included: not_included.clone(),
     };
     let manifest = Manifest {
         assistant_version: env!("CARGO_PKG_VERSION").to_owned(),
         engine_schema_version,
         created_at: now.format(&Rfc3339)?,
-        live: true,
-        note: LIVE_NOTE.to_owned(),
         source_home: recorded_source_home(dirs),
-        persona_roots: Some(recorded_path(&dirs.persona_roots)),
+        persona_roots: recorded_path(&dirs.persona_roots),
         not_included,
-        files,
+        bytes: writer.bytes,
     };
     let manifest_text = serde_json::to_vec_pretty(&manifest)?;
     write_private_file(&target.join(MANIFEST_FILE), &manifest_text)?;
@@ -497,7 +442,8 @@ fn write_backup(
 }
 
 struct Writer {
-    files: BTreeMap<String, ManifestFile>,
+    files: usize,
+    bytes: u64,
     databases: usize,
     /// The links met and not followed.
     links: Vec<NotIncluded>,
@@ -596,22 +542,10 @@ impl Writer {
             } else {
                 copy_file(&entry.path(), destination)?;
             }
-            self.record(destination, relative)?;
+            self.files += 1;
+            self.bytes += fs::metadata(destination)?.len();
         }
         // Sockets, pipes and devices are never copied.
-        Ok(())
-    }
-
-    fn record(&mut self, copied: &Path, relative: String) -> anyhow::Result<()> {
-        let (size, sha256) = digest_file(copied)?;
-        let entry = ManifestFile {
-            path: relative.clone(),
-            size,
-            sha256,
-        };
-        if self.files.insert(relative.clone(), entry).is_some() {
-            bail!("two files would be backed up as {relative}");
-        }
         Ok(())
     }
 }
@@ -646,9 +580,9 @@ fn has_sqlite_header(path: &Path) -> anyhow::Result<bool> {
     }
 }
 
-/// The copy is private, and keeps only the owner's right to run it: a restore gives a file the
-/// mode of its copy, and a persona's scripts must still run.
-fn copy_file(source: &Path, destination: &Path) -> anyhow::Result<()> {
+/// The copy is private, and keeps only the owner's right to run it: a persona's scripts must
+/// still run once restored.
+pub(crate) fn copy_file(source: &Path, destination: &Path) -> anyhow::Result<()> {
     ensure_parent(destination)?;
     let mut input = File::open(source).with_context(|| format!("open {}", source.display()))?;
     let mut options = OpenOptions::new();
@@ -730,24 +664,6 @@ fn write_private_file(path: &Path, bytes: &[u8]) -> anyhow::Result<()> {
     file.sync_all()?;
     set_file_mode(path, 0o600)?;
     Ok(())
-}
-
-pub(crate) fn digest_file(path: &Path) -> anyhow::Result<(u64, String)> {
-    let mut file = File::open(path).with_context(|| format!("open {}", path.display()))?;
-    let mut hasher = Sha256::new();
-    let mut buffer = [0_u8; 64 * 1024];
-    let mut size = 0_u64;
-    loop {
-        let read = file.read(&mut buffer)?;
-        if read == 0 {
-            break;
-        }
-        hasher.update(&buffer[..read]);
-        size = size
-            .checked_add(read as u64)
-            .ok_or_else(|| anyhow::anyhow!("file size overflow for {}", path.display()))?;
-    }
-    Ok((size, hex::encode(hasher.finalize())))
 }
 
 #[cfg(unix)]

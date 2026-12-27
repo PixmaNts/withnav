@@ -7,7 +7,7 @@ use std::time::{Instant, SystemTime};
 use time::OffsetDateTime;
 
 use assistant_api::display::Display;
-use assistant_api::extension::MeetingItem;
+use assistant_api::extension::TriggerItem;
 use assistant_core::extension::ModelNow;
 use assistant_engine::ports::agents::{AgentFailure, AgentFuture, AgentRequest, PersonaAgents};
 use assistant_engine::ports::clock::{Clock, Wait};
@@ -15,7 +15,7 @@ use time::format_description::well_known::Rfc3339;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::super::call::Outside;
-use super::super::meetings::Outcome;
+use super::super::triggers::Outcome;
 use super::*;
 
 struct FakeClock(Mutex<SystemTime>);
@@ -147,7 +147,7 @@ impl Feed {
 /// The digest: new lines of the feed, the model picks, each publication is one line of the page.
 fn veille(origin: &str, mark: &str, model: bool) -> Files {
     let ask = if model {
-        "[meetings.digest.model]\ninstruction = \"Pick the lines that matter.\"\nanswer = { picked = [\"string\"] }\n"
+        "[triggers.digest.model]\ninstruction = \"Pick the lines that matter.\"\nanswer = { picked = [\"string\"] }\n"
     } else {
         ""
     };
@@ -155,7 +155,7 @@ fn veille(origin: &str, mark: &str, model: bool) -> Files {
         (
             "extension.toml".to_owned(),
             format!(
-                "id = \"garden\"\ntitle = \"Veille\"\napi = 1\n[reach]\nfetch = [\"{origin}\"]\n[views.page]\nplace = \"bar\"\n[meetings.digest]\ntitle = \"Veille du matin\"\nat = \"07:30\"\nbefore = \"gather\"\nafter = \"publish\"\n{ask}"
+                "id = \"garden\"\ntitle = \"Veille\"\napi = 1\n[reach]\nfetch = [\"{origin}\"]\n[views.page]\nplace = \"bar\"\n[triggers.digest]\ntitle = \"Veille du matin\"\nat = \"07:30\"\nbefore = \"gather\"\nafter = \"publish\"\n{ask}"
             ),
         ),
         (
@@ -251,9 +251,9 @@ impl Rdv {
             .unwrap()
     }
 
-    fn item(&self) -> MeetingItem {
+    fn item(&self) -> TriggerItem {
         let items = self.home.extensions.list().unwrap();
-        items[0].meetings[0].clone()
+        items[0].triggers[0].clone()
     }
 
     /// Bosco starts again on the same files, with the same model.
@@ -337,7 +337,7 @@ async fn a_run_without_a_model_step_publishes_what_it_collected() {
 // When the other asks its model again meanwhile
 // Then it waits its turn to write, longer than SQLite would have, and both end well
 #[tokio::test(flavor = "multi_thread")]
-async fn a_slow_rendez_vous_does_not_fail_the_other_of_the_same_app() {
+async fn a_slow_trigger_does_not_fail_the_other_of_the_same_app() {
     let rdv = Rdv::new(true).await;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let slow = format!("http://{}", listener.local_addr().unwrap());
@@ -357,7 +357,7 @@ async fn a_slow_rendez_vous_does_not_fail_the_other_of_the_same_app() {
         &format!("fetch = [\"{origin}\"]"),
         &format!("fetch = [\"{origin}\", \"{slow}\"]"),
     );
-    let other = "[meetings.other]\ntitle = \"Autre\"\nat = \"07:30\"\nbefore = \"wait\"\nafter = \"publish\"\n";
+    let other = "[triggers.other]\ntitle = \"Autre\"\nat = \"07:30\"\nbefore = \"wait\"\nafter = \"publish\"\n";
     files.insert("extension.toml".into(), toml + other);
     let program = format!("{}\ndef wait():\n    fetch(\"{slow}/x\")\n", files[PROGRAM]);
     files.insert(PROGRAM.into(), program);
@@ -517,7 +517,7 @@ async fn hours_missed_asleep_make_one_run() {
     rdv.at("2026-03-05T08:00:00Z");
     let claimed = rdv.claimed().await.unwrap();
     assert_eq!(
-        claimed.meeting,
+        claimed.trigger,
         Some(("garden".to_owned(), "digest".to_owned()))
     );
     assert!(rdv.claimed().await.is_none());
@@ -573,7 +573,7 @@ async fn a_launch_refused_at_the_start_is_told_on_the_page_and_leaves_the_data()
     let stored = || {
         Data::existing(&rdv.home.extensions.data("garden"))
             .unwrap()
-            .meeting("digest")
+            .trigger("digest")
             .unwrap()
     };
     rdv.home.extensions.launch("garden", "digest").unwrap();
@@ -610,7 +610,7 @@ async fn a_new_installation_is_not_told_of_a_run_launched_before_it() {
     until(|| {
         rdv.home
             .extensions
-            .running_meetings
+            .running_triggers
             .lock()
             .unwrap()
             .is_empty()
@@ -674,7 +674,7 @@ async fn a_run_of_a_removed_installation_writes_nothing() {
 // When its hour passes and it is resumed
 // Then nothing was due, and nothing missed is run: it starts at its next hour
 #[tokio::test]
-async fn a_paused_rendez_vous_runs_nothing_until_it_is_resumed() {
+async fn a_paused_trigger_runs_nothing_until_it_is_resumed() {
     let rdv = Rdv::new(true).await;
     rdv.home
         .extensions
@@ -700,7 +700,7 @@ async fn a_paused_rendez_vous_runs_nothing_until_it_is_resumed() {
 // When its hour comes
 // Then nothing is due and nothing can be launched
 #[tokio::test]
-async fn a_removed_extension_has_no_rendez_vous_left() {
+async fn a_removed_extension_has_no_trigger_left() {
     let rdv = Rdv::new(true).await;
     let id = rdv.home.extensions.propose_removal("garden").await.unwrap();
     let proposal = rdv.home.proposal(&id).await;
@@ -1059,7 +1059,7 @@ async fn what_is_collected_drops_the_kept_views() {
 // When a new version changes its program only, then renames its rendez-vous
 // Then the proposal says the first, and shows the second as removed and added
 #[tokio::test]
-async fn the_proposal_says_a_changed_program_and_a_renamed_rendez_vous() {
+async fn the_proposal_says_a_changed_program_and_a_renamed_trigger() {
     const CHANGED: &str = "Le programme que ce rendez-vous lance seul a changé.";
     let rdv = Rdv::new(true).await;
     let proposal = rdv
@@ -1075,7 +1075,7 @@ async fn the_proposal_says_a_changed_program_and_a_renamed_rendez_vous() {
 
     // Renamed and nothing else: one sentence, and no right said to come or go.
     let mut renamed = veille(&rdv.feed.origin, "v2", true);
-    let toml = renamed["extension.toml"].replace("meetings.digest", "meetings.matin");
+    let toml = renamed["extension.toml"].replace("triggers.digest", "triggers.matin");
     renamed.insert("extension.toml".into(), toml.clone());
     let proposal = rdv.home.propose(Some(renamed.clone()), &[APPROVE]).await;
     let seen = &proposal.app;

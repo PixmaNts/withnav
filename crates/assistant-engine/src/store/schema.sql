@@ -621,7 +621,7 @@ CREATE TABLE extension_message (
     key TEXT NOT NULL UNIQUE,
     extension_id TEXT NOT NULL,
     extension_title TEXT NOT NULL,
-    meeting TEXT NOT NULL,
+    trigger_name TEXT NOT NULL,
     -- The version whose rendez-vous wrote it: once another serves, it is not sent.
     version INTEGER NOT NULL,
     title TEXT NOT NULL,
@@ -633,7 +633,7 @@ CREATE TABLE extension_message (
         ('waiting', 'sending', 'sent', 'failed', 'dropped', 'restored'))
 ) STRICT;
 
-CREATE UNIQUE INDEX extension_message_unread ON extension_message(extension_id, meeting)
+CREATE UNIQUE INDEX extension_message_unread ON extension_message(extension_id, trigger_name)
     WHERE acknowledged_at IS NULL;
 
 CREATE TABLE extension_silenced (

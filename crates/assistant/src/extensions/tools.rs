@@ -19,9 +19,9 @@ use withnav_harness::tools::{Approval, Tool, ToolContext, ToolResult};
 use super::call::Done;
 use super::check::{SHOWN, as_text, cut, page_data};
 use super::given::Giver;
-use super::meetings::Seen;
 use super::reach::{self, Door, Failed};
 use super::trial::Ask;
+use super::triggers::Seen;
 use super::{Extensions, Pressed, Running, real};
 use crate::persona_host::PersonaHost;
 use crate::personas::Persona;
@@ -371,7 +371,7 @@ impl ExtensionTool {
             "files_given": extensions.attached(),
             "extensions": known,
             "owner_reached_by": reached(extensions),
-            "rendez_vous": "An extension may declare [meetings.<name>] that run by themselves at an hour; see the extension-meetings skill.",
+            "trigger": "An extension may declare [triggers.<name>] that run by themselves at an hour; see the extension-triggers skill.",
             "files": "A file that is no text (a PDF, a spreadsheet) reaches a program as its name, size, type and a reference, at most 10 MB; Bosco reads no format itself. A tool of an MCP server that reads it, listed under files in [reach], is handed it.",
             "not_available": "Writing to anyone but him (a message from a rendez-vous reaches him alone), a mail, the owner's notes, a shell, other machines; a workflow or another persona that would use an extension. Say so rather than imitate them.",
         })
@@ -622,9 +622,9 @@ impl ExtensionTool {
         let draft = extensions.draft(id)?;
         let name = args["call"].as_str().unwrap_or_default();
         let reset = args["reset"] == true;
-        if let Some(meeting) = draft.manifest.meeting(name).cloned() {
-            let writes = meeting.writes;
-            let (came, seen) = extensions.rehearse(draft, meeting, reset, held).await?;
+        if let Some(trigger) = draft.manifest.trigger(name).cloned() {
+            let writes = trigger.writes;
+            let (came, seen) = extensions.rehearse(draft, trigger, reset, held).await?;
             return Ok(self.ran(writes, &came, seen));
         }
         let started = std::time::Instant::now();

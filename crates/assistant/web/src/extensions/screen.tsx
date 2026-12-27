@@ -8,7 +8,7 @@ import { typo, visible } from "../display/values"
 import { Callout, Loading, plural } from "../ui"
 import { why } from "./ask"
 import { Abilities } from "./proposed"
-import { askBack, askMeeting, askRemoval, askSilence, lookAgain, readDetail, refreshExtensions, useExtensions, type Detail, type ExtensionItem } from "./client"
+import { askBack, askTrigger, askRemoval, askSilence, lookAgain, readDetail, refreshExtensions, useExtensions, type Detail, type ExtensionItem } from "./client"
 import { Guard, ViewBox } from "./view"
 import { Reason, whenFr } from "./words"
 
@@ -33,7 +33,7 @@ export function ExtensionScreen() {
       {of.state === "suspended"
         ? <Callout tone="warn" title={`L’extension « ${of.title} » est suspendue`}><p className="m-0 [overflow-wrap:anywhere]">{of.reason}</p><p className="m-0">Ses données sont intactes. Regardez-la de nouveau, revenez à une version d’avant, ou demandez au Coordinateur de la réparer.</p></Callout>
         : at && <Guard key={`${id}/${at}/${JSON.stringify(given)}`}><ViewBox of={of} view={at} given={given} page /></Guard>}
-      {of.state === "active" && !!of.meetings?.length && <Meetings of={of} />}
+      {of.state === "active" && !!of.triggers?.length && <Triggers of={of} />}
       <Button variant="outline" size="sm" className="self-start" data-action="extension-discuss" onClick={() => discuss({ id: of.id, title: of.title })}>
         <ChatsCircleIcon aria-hidden />Modifier avec le Coordinateur
       </Button>
@@ -47,23 +47,23 @@ const WATCH_MS = 2_000
 
 /** What runs by itself: when it last did and will, what went wrong, and his buttons. A failure is said; an old result
  * shows its date. */
-function Meetings({ of }: { of: ExtensionItem }) {
+function Triggers({ of }: { of: ExtensionItem }) {
   const [error, setError] = useState<string | null>(null)
-  const running = of.meetings?.some((m) => m.running)
+  const running = of.triggers?.some((m) => m.running)
   useEffect(() => {
     if (!running) return
     const timer = setInterval(() => void refreshExtensions(), WATCH_MS)
     return () => clearInterval(timer)
   }, [running])
   const ask = async (name: string, action: "run" | "pause" | "resume") => {
-    try { await askMeeting(of.id, name, action); setError(null) } catch (e) { setError(why(e)) }
+    try { await askTrigger(of.id, name, action); setError(null) } catch (e) { setError(why(e)) }
     await refreshExtensions()
   }
   return (
     <section aria-label="Rendez-vous" className="flex max-w-prose flex-col gap-2">
       <h2 className="m-0 font-medium">Rendez-vous</h2>
       {error && <div role="alert" className="text-destructive"><Reason text={error} /></div>}
-      <ul className="m-0 flex list-none flex-col divide-y rounded-xl border bg-card p-0">{of.meetings!.map((m) => (
+      <ul className="m-0 flex list-none flex-col divide-y rounded-xl border bg-card p-0">{of.triggers!.map((m) => (
         <li key={m.name} className="flex flex-col gap-1.5 px-3.5 py-3">
           <p className="m-0 [overflow-wrap:anywhere]"><b className="font-medium">{visible(m.title)}</b> <span className="text-muted-foreground">{m.when}</span></p>
           <p className="m-0 text-meta text-muted-foreground">{typo([

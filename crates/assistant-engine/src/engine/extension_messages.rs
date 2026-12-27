@@ -36,8 +36,8 @@ impl Engine {
     }
 
     /// Whether the last message of this rendez-vous may not have reached Telegram.
-    pub fn message_not_sent(&self, id: &str, meeting: &str) -> Result<bool, EngineError> {
-        Ok(self.store.message_not_sent(id, meeting)?)
+    pub fn message_not_sent(&self, id: &str, trigger: &str) -> Result<bool, EngineError> {
+        Ok(self.store.message_not_sent(id, trigger)?)
     }
 
     pub(super) fn message_firings(

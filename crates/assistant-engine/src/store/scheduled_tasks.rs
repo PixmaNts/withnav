@@ -46,7 +46,7 @@ pub(crate) struct DisplayClock {
 
 /// A rendez-vous as the engine holds it: its name, whether the owner paused it, and when it is
 /// next due.
-pub(crate) type MeetingRow = (String, bool, Option<i64>);
+pub(crate) type TriggerRow = (String, bool, Option<i64>);
 
 /// The zone a rendez-vous follows: the owner's, as it is now.
 fn zone_now(tx: &Transaction<'_>) -> rusqlite::Result<String> {
@@ -56,7 +56,7 @@ fn zone_now(tx: &Transaction<'_>) -> rusqlite::Result<String> {
 
 /// Moves the deadlines of the rendez-vous to the hour they name in `zone`, the owner's new one.
 /// One already due is left: it runs once.
-pub(super) fn rezone_meetings(tx: &Transaction<'_>, zone: &str, now: i64) -> rusqlite::Result<()> {
+pub(super) fn rezone_triggers(tx: &Transaction<'_>, zone: &str, now: i64) -> rusqlite::Result<()> {
     let all: Vec<(String, String)> = tx
         .prepare(
             "SELECT mm.scheduled_task_id, mm.cron FROM app_trigger mm JOIN scheduled_task m ON m.id=mm.scheduled_task_id
@@ -77,7 +77,7 @@ pub(super) fn rezone_meetings(tx: &Transaction<'_>, zone: &str, now: i64) -> rus
 /// Brings the scheduled tasks of extension `id` to what `manifest` declares, in the transaction that
 /// records the approval; `None` for a removal. A rendez-vous left as it was keeps its hour, so
 /// that an approval never makes a missed one run; a new hour counts from now.
-pub(super) fn follow_meetings(
+pub(super) fn follow_triggers(
     tx: &Transaction<'_>,
     id: &str,
     manifest: Option<&Manifest>,
@@ -93,34 +93,34 @@ pub(super) fn follow_meetings(
             Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
         })?
         .collect::<rusqlite::Result<_>>()?;
-    let declared = manifest.map_or(&[][..], |manifest| &manifest.meetings);
+    let declared = manifest.map_or(&[][..], |manifest| &manifest.triggers);
     for (scheduled_task, name, ..) in &had {
-        if !declared.iter().any(|meeting| meeting.name == *name) {
+        if !declared.iter().any(|trigger| trigger.name == *name) {
             tx.execute(
                 "UPDATE scheduled_task SET state='stopped', next_due=NULL WHERE id=?1",
                 [scheduled_task],
             )?;
         }
     }
-    for meeting in declared {
-        let cron = meeting.when.cron();
+    for trigger in declared {
+        let cron = trigger.when.cron();
         let next = next_occurrence(&cron, &zone, now).ok_or(rusqlite::Error::InvalidQuery)?;
         // The task of a firing is the Coordinator's, who wrote the extension: the persona named for
         // the model step may not exist here, and a task for nobody would stop every scheduled task's claim.
         let persona = "coordinator";
-        let goal = format!("Rendez-vous « {} » de l’extension « {id} »", meeting.title);
-        match had.iter().find(|(_, name, ..)| *name == meeting.name) {
+        let goal = format!("Rendez-vous « {} » de l’extension « {id} »", trigger.title);
+        match had.iter().find(|(_, name, ..)| *name == trigger.name) {
             None => {
-                let scheduled_task = format!("app-trigger-{id}-{}", meeting.name);
+                let scheduled_task = format!("app-trigger-{id}-{}", trigger.name);
                 tx.execute(
                     "INSERT INTO scheduled_task(id,persona,title,goal,interval_ms,next_due,state,created_at)
                      VALUES (?1,?2,?3,?4,?5,?6,'active',?7)",
-                    params![scheduled_task, persona, meeting.title, goal, meeting.when.period_ms(), next, now],
+                    params![scheduled_task, persona, trigger.title, goal, trigger.when.period_ms(), next, now],
                 )?;
                 tx.execute(
                     "INSERT INTO app_trigger(scheduled_task_id,extension_id,name,cron,paused)
                      VALUES (?1,?2,?3,?4,0)",
-                    params![scheduled_task, id, meeting.name, cron],
+                    params![scheduled_task, id, trigger.name, cron],
                 )?;
             }
             Some((scheduled_task, _, was, paused, state)) => {
@@ -129,9 +129,9 @@ pub(super) fn follow_meetings(
                     params![
                         scheduled_task,
                         persona,
-                        meeting.title,
+                        trigger.title,
                         goal,
-                        meeting.when.period_ms()
+                        trigger.when.period_ms()
                     ],
                 )?;
                 if !paused && (*was != cron || state != "active") {
@@ -164,7 +164,7 @@ pub(crate) fn next_occurrence(cron: &str, zone: &str, now: i64) -> Option<i64> {
 pub(crate) struct ClaimedRow {
     pub scheduled_task: ScheduledTaskItem,
     /// The extension and the rendez-vous this firing is for.
-    pub meeting: Option<(String, String)>,
+    pub trigger: Option<(String, String)>,
     pub task_id: String,
     pub generation: u64,
 }
@@ -302,10 +302,10 @@ impl Store {
                 return Ok((Stopped::Missing, None));
             };
             // A rendez-vous is paused and resumed on its extension's page, never stopped here.
-            let meeting = tx
+            let trigger = tx
                 .prepare("SELECT 1 FROM app_trigger WHERE scheduled_task_id=?1")?
                 .exists([&id])?;
-            if meeting || scheduled_task.state != "active" {
+            if trigger || scheduled_task.state != "active" {
                 return Ok((Stopped::Refused, Some(scheduled_task)));
             }
             tx.execute(
@@ -448,7 +448,7 @@ impl Store {
                     scheduled_task_by_id(tx, &id)?.ok_or(rusqlite::Error::InvalidQuery)?;
                 return Ok(Some(ClaimedRow {
                     scheduled_task,
-                    meeting: extension.zip(name),
+                    trigger: extension.zip(name),
                     task_id,
                     generation,
                 }));
@@ -470,7 +470,7 @@ impl Store {
     }
 
     /// The rendez-vous of extension `id`, those a version no longer declares included.
-    pub(crate) fn meetings_of(&self, id: String) -> Result<Vec<MeetingRow>, StoreError> {
+    pub(crate) fn triggers_of(&self, id: String) -> Result<Vec<TriggerRow>, StoreError> {
         self.read(|tx| {
             tx.prepare(
                 "SELECT mm.name, mm.paused, m.next_due FROM app_trigger mm
@@ -482,7 +482,7 @@ impl Store {
     }
 
     /// The owner's pause and resume. Resuming counts from now: what was due meanwhile is not run.
-    pub(crate) async fn pause_meeting(
+    pub(crate) async fn pause_trigger(
         &self,
         id: String,
         name: String,

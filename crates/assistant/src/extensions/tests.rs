@@ -29,7 +29,7 @@ async fn trial_call(
 fn block(file: &str) -> String {
     let guide = concat!(
         include_str!("../../assets/skills/extension-authoring/SKILL.md"),
-        include_str!("../../assets/skills/extension-meetings/SKILL.md"),
+        include_str!("../../assets/skills/extension-triggers/SKILL.md"),
         include_str!("../../assets/skills/extension-pages/SKILL.md")
     );
     let (_, after) = guide.split_once(&format!("\n`{file}`")).expect(file);
@@ -833,11 +833,11 @@ async fn a_press_refused_for_its_arguments_keeps_the_dropped_file() {
 mod aside;
 mod changes;
 mod guards;
-mod meetings;
 mod news;
 mod refusals;
 mod stops;
 mod trials;
+mod triggers;
 
 // Given the statements of the other tests, as UTF-8 and as French banks write them, then bytes
 //   that are no text past the first kilobytes, without a zero, and ones with a control character

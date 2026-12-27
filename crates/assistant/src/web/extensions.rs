@@ -236,20 +236,20 @@ pub(super) async fn messages(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct OfMeeting {
+struct OfTrigger {
     name: String,
     action: Ask,
 }
 
-/// `POST /api/v1/extensions/{id}/meeting`: starts a rendez-vous now, pauses or resumes it. A run
+/// `POST /api/v1/extensions/{id}/trigger`: starts a rendez-vous now, pauses or resumes it. A run
 /// goes on after the answer; the list says when it ends.
-pub(super) async fn meeting(
+pub(super) async fn trigger(
     State(state): State<HostState>,
     Path(id): Path<String>,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Response, Refusal> {
     let extensions = extensions(&state)?;
-    let asked: OfMeeting = object(body, NO_OWN_LIMIT)?;
+    let asked: OfTrigger = object(body, NO_OWN_LIMIT)?;
     let done = match asked.action {
         Ask::Run => extensions.launch(&id, &asked.name),
         Ask::Pause => extensions.pause(&id, &asked.name, true).await,

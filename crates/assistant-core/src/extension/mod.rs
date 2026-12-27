@@ -9,10 +9,10 @@ mod act;
 mod input;
 pub mod look;
 mod manifest;
-mod meeting;
 mod page;
 mod rights;
 mod schema;
+mod trigger;
 mod workflow;
 #[cfg(test)]
 mod workflow_tests;
@@ -24,11 +24,11 @@ use serde::{Deserialize, Serialize};
 pub use act::Sends;
 pub use input::{Input, Kind, arguments};
 pub use manifest::{Header, Manifest, Place, Reach, Tool, View, origin, within};
-pub use meeting::{
-    Form, MAX_MEETINGS, MESSAGE_TEXT, MESSAGE_TITLE, Meeting, ModelStep, When, message,
-};
-pub use rights::{abilities, changed_meetings, changed_program, reader, renamed_meetings, rights};
+pub use rights::{abilities, changed_program, changed_triggers, reader, renamed_triggers, rights};
 pub use schema::steps;
+pub use trigger::{
+    Form, MAX_TRIGGERS, MESSAGE_TEXT, MESSAGE_TITLE, ModelStep, Trigger, When, message,
+};
 pub use workflow::{
     Access, SERVER as WORKFLOW_SERVER, fit, reaches_outside, schema as workflow_schema,
 };

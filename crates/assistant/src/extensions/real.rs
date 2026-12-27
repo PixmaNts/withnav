@@ -17,9 +17,9 @@ use withnav_harness::session::{Consent, UnattendedRefusal};
 use super::acting::{self, Act, Record};
 use super::call::{Call, Done, Outgoing, Outside, World};
 use super::handover::{self, Held};
-use super::meetings::Tell;
 use super::reach::{self, Door, Failed, site};
 use super::trial;
+use super::triggers::Tell;
 use super::veil::Veil;
 use super::{Extensions, Running};
 use crate::off_conversation::GrantedMcpTool;
@@ -711,7 +711,7 @@ mod tests {
             title: String::new(),
             views: Vec::new(),
             tools: Vec::new(),
-            meetings: Vec::new(),
+            triggers: Vec::new(),
             keeps: Default::default(),
             icon: None,
             color: None,

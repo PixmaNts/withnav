@@ -144,12 +144,12 @@ async fn only_a_run_in_service_writes_and_nothing_new_writes_nothing() {
     rdv.home.draft(&draft);
     rdv.feed.set(Some("delta\n"));
     let draft = rdv.home.extensions.draft("garden").unwrap();
-    let meeting = draft.manifest.meeting("digest").unwrap().clone();
+    let trigger = draft.manifest.trigger("digest").unwrap().clone();
     let extensions = &rdv.home.extensions;
     extensions.trial_data(&draft, true).await.unwrap();
     let held = rdv.home.extensions.drafting("garden").await;
-    let run = rdv.home.extensions.trial_run(draft, meeting, held);
-    let mut seen = crate::extensions::meetings::Seen::default();
+    let run = rdv.home.extensions.trial_run(draft, trigger, held);
+    let mut seen = crate::extensions::triggers::Seen::default();
     let outcome = run.go(&mut seen).await;
     assert_eq!(outcome, Ok(Outcome::Published));
     assert!(seen.published.unwrap()["message"]["title"] == "Essai");
@@ -165,7 +165,7 @@ async fn a_stop_while_publishing_keeps_the_message() {
     let mut files = writes(&rdv.feed.origin, "v2", "Humeur");
     let toml = files.get_mut("extension.toml").unwrap();
     toml.push_str(
-        "[meetings.digest.model]\ninstruction = \"Pick.\"\nanswer = { picked = [\"string\"] }\n",
+        "[triggers.digest.model]\ninstruction = \"Pick.\"\nanswer = { picked = [\"string\"] }\n",
     );
     rdv.home.approve(files).await;
     let go = Arc::new(tokio::sync::Notify::new());
@@ -454,7 +454,7 @@ async fn a_message_published_without_telegram_stays_on_the_page() {
 async fn two_waiting(rdv: &Rdv) {
     let mut files = writes(&rdv.feed.origin, "v3", "Humeur");
     files.get_mut("extension.toml").unwrap().push_str(
-        "[meetings.soir]\ntitle = \"Soir\"\nat = \"19:00\"\nbefore = \"gather\"\nafter = \"publish\"\nmessage = true\n",
+        "[triggers.soir]\ntitle = \"Soir\"\nat = \"19:00\"\nbefore = \"gather\"\nafter = \"publish\"\nmessage = true\n",
     );
     rdv.home.approve(files).await;
     rdv.tell("2026-03-02T20:58:00Z", "a\n").await;
@@ -474,7 +474,7 @@ async fn a_message_read_while_another_leaves_does_not_leave() {
     let (server, send) = bot_with(&rdv, 200, move || {
         let db = rusqlite::Connection::open(&db).unwrap();
         db.execute(
-            "UPDATE extension_message SET acknowledged_at = 1 WHERE meeting = 'soir'",
+            "UPDATE extension_message SET acknowledged_at = 1 WHERE trigger_name = 'soir'",
             [],
         )
         .unwrap();

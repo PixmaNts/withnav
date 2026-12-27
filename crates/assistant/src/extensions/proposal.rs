@@ -151,10 +151,10 @@ impl Extensions {
             data,
             rehearsals: {
                 let files = trial::digest_of(&draft.files);
-                let meetings = draft.manifest.meetings.iter();
-                meetings
-                    .map(|meeting| {
-                        rehearsed(&meeting.title, state.rehearsed.get(&meeting.name), &files)
+                let triggers = draft.manifest.triggers.iter();
+                triggers
+                    .map(|trigger| {
+                        rehearsed(&trigger.title, state.rehearsed.get(&trigger.name), &files)
                     })
                     .collect()
             },

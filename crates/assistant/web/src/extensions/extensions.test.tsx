@@ -212,12 +212,12 @@ describe("a page of an extension", () => {
 })
 
 describe("the rendez-vous of an extension", () => {
-  const MEETING = { name: "digest", title: "Veille du matin", when: "chaque jour à 07:30", paused: false, running: false, next_at: "2027-01-02T07:30:00+01:00", last_at: "2026-03-04T07:30:00+01:00", published_at: "2026-03-03T07:30:00+01:00", trouble: "Le modèle n’a pas répondu.", model: "Lu par le modèle du Coordinateur, aujourd’hui claude-4 (chez maison)." }
-  const list = (meeting: object) => () => ({ body: { items: [{ ...BUDGET, meetings: [{ ...MEETING, ...meeting }] }] } })
+  const TRIGGER = { name: "digest", title: "Veille du matin", when: "chaque jour à 07:30", paused: false, running: false, next_at: "2027-01-02T07:30:00+01:00", last_at: "2026-03-04T07:30:00+01:00", published_at: "2026-03-03T07:30:00+01:00", trouble: "Le modèle n’a pas répondu.", model: "Lu par le modèle du Coordinateur, aujourd’hui claude-4 (chez maison)." }
+  const list = (trigger: object) => () => ({ body: { items: [{ ...BUDGET, triggers: [{ ...TRIGGER, ...trigger }] }] } })
 
   it("says when it runs, what went wrong, and lets him start it or pause it", async () => {
     answers["/api/v1/extensions"] = list({})
-    answers["/api/v1/extensions/budget/meeting"] = () => ({ status: 204 })
+    answers["/api/v1/extensions/budget/trigger"] = () => ({ status: 204 })
     await open()
     const section = await screen.findByRole("region", { name: "Rendez-vous" })
     const said = section.textContent!.replaceAll("\u00a0", " ").replaceAll("\u202f", " ")
@@ -230,23 +230,23 @@ describe("the rendez-vous of an extension", () => {
     expect(said).toContain("Lu par le modèle du Coordinateur, aujourd’hui claude-4 (chez maison).")
     await act(async () => { fireEvent.click(within(section).getByRole("button", { name: "Lancer maintenant" })) })
     await act(async () => { fireEvent.click(within(section).getByRole("button", { name: "Mettre en pause" })) })
-    expect(sent.filter((s) => s.path.endsWith("/meeting")).map((s) => s.body)).toEqual([{ name: "digest", action: "run" }, { name: "digest", action: "pause" }])
+    expect(sent.filter((s) => s.path.endsWith("/trigger")).map((s) => s.body)).toEqual([{ name: "digest", action: "run" }, { name: "digest", action: "pause" }])
   })
 
   it("reads its views again once a run has ended", async () => {
-    let meeting: object = { running: true }
-    answers["/api/v1/extensions"] = () => list(meeting)()
+    let trigger: object = { running: true }
+    answers["/api/v1/extensions"] = () => list(trigger)()
     const views = () => sent.filter((s) => s.path.endsWith("/view")).length
     await act(async () => { render(<TodayViews />) })
     await screen.findByRole("region", { name: "Budget" })
     const before = views()
-    meeting = { running: false, last_at: "2026-03-05T07:30:00+01:00" }
+    trigger = { running: false, last_at: "2026-03-05T07:30:00+01:00" }
     await act(async () => { await refreshExtensions() })
     await waitFor(() => expect(views()).toBeGreaterThan(before))
   })
 
   it("says that a run is under way, and that a paused one waits for him", async () => {
-    answers["/api/v1/extensions"] = () => ({ body: { items: [{ ...BUDGET, meetings: [{ ...MEETING, running: true }, { ...MEETING, name: "weekly", title: "Bilan", paused: true, next_at: undefined, last_at: undefined, published_at: undefined, trouble: undefined }] }] } })
+    answers["/api/v1/extensions"] = () => ({ body: { items: [{ ...BUDGET, triggers: [{ ...TRIGGER, running: true }, { ...TRIGGER, name: "weekly", title: "Bilan", paused: true, next_at: undefined, last_at: undefined, published_at: undefined, trouble: undefined }] }] } })
     await open()
     const section = await screen.findByRole("region", { name: "Rendez-vous" })
     const said = section.textContent!.replaceAll("\u00a0", " ").replaceAll("\u202f", " ")
@@ -261,7 +261,7 @@ describe("the rendez-vous of an extension", () => {
 describe("the messages of an extension", () => {
   it("says on a rendez-vous that it may write, and lets him silence it", async () => {
     let silenced = false
-    answers["/api/v1/extensions"] = () => ({ body: { items: [{ ...BUDGET, meetings: [{ name: "soir", title: "Humeur", when: "chaque jour à 18:00", paused: false, running: false, writes: true }] }] } })
+    answers["/api/v1/extensions"] = () => ({ body: { items: [{ ...BUDGET, triggers: [{ name: "soir", title: "Humeur", when: "chaque jour à 18:00", paused: false, running: false, writes: true }] }] } })
     answers["/api/v1/extensions/budget"] = () => ({ body: { item: BUDGET, abilities: [], tables: [], versions: [], copies: [], silenced } })
     answers["/api/v1/extensions/budget/messages"] = () => { silenced = true; return { status: 204 } }
     await open()
@@ -404,8 +404,8 @@ describe("readings that cross", () => {
       if (!path.endsWith("/view")) return reply(404, { code: "not_found" })
       return reply(200, await new Promise((resolve) => waiting.push(resolve)))
     })
-    const meeting = (last_at: string) => [{ name: "morning", label: "Matin", when: "07:30", running: false, last_at }]
-    const of = (at: string) => ({ ...BUDGET, meetings: meeting(at) }) as never
+    const trigger = (last_at: string) => [{ name: "morning", label: "Matin", when: "07:30", running: false, last_at }]
+    const of = (at: string) => ({ ...BUDGET, triggers: trigger(at) }) as never
     const answer = (summary: string) => ({ version: 1, display: { title: "Budget", summary, blocks: [] } })
     const { rerender } = render(<ViewBox of={of("1")} view="page" given={{}} page />)
     await act(async () => { rerender(<ViewBox of={of("2")} view="page" given={{}} page />) })
@@ -678,7 +678,7 @@ describe("a view that reaches outside, once a workflow wrote", () => {
 describe("a view that waits for his press", () => {
   it("is not read by a rendez-vous that ends, nor by a change of version", async () => {
     let written = 1, version = 1, last_at = "2026-12-24T07:30:00Z", views = 0
-    const items = () => [{ ...BUDGET, written, version, meetings: [{ name: "digest", title: "Veille", when: "07:30", paused: false, running: false, last_at }], views: BUDGET.views.map((v) => ({ ...v, held: true })) }]
+    const items = () => [{ ...BUDGET, written, version, triggers: [{ name: "digest", title: "Veille", when: "07:30", paused: false, running: false, last_at }], views: BUDGET.views.map((v) => ({ ...v, held: true })) }]
     answers["/api/v1/extensions"] = () => ({ body: { items: items() } })
     answers["/api/v1/extensions/budget/view"] = () => ({ body: { version, display: { ...PAGE, summary: `lecture ${++views}` } } })
     await open()

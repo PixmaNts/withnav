@@ -6,7 +6,7 @@ use assistant_api::extension::Ability;
 use super::act::Sends;
 use super::input::Kind;
 use super::manifest::{Header, Manifest, Place, origin};
-use super::meeting::Meeting;
+use super::trigger::Trigger;
 use super::workflow::Access;
 use super::{Files, ModelNow, PROGRAM, Tools};
 use crate::display::exact;
@@ -77,41 +77,41 @@ fn thinker(persona: &str) -> String {
     }
 }
 
-fn runs(meeting: &Meeting) -> String {
+fn runs(trigger: &Trigger) -> String {
     format!(
         "lancer seule « {} » {}",
-        meeting.title,
-        meeting.when.words()
+        trigger.title,
+        trigger.when.words()
     )
 }
 
-fn reads_for(meeting: &Meeting) -> Option<String> {
-    let model = meeting.model.as_ref()?;
+fn reads_for(trigger: &Trigger) -> Option<String> {
+    let model = trigger.model.as_ref()?;
     Some(format!(
         "faire lire ce que « {} » collecte par {}, au plus {} appels par jour",
-        meeting.title,
+        trigger.title,
         thinker(&model.persona),
-        meeting.calls_a_day()
+        trigger.calls_a_day()
     ))
 }
 
-fn writes_to_him(meeting: &Meeting) -> Option<String> {
-    meeting
+fn writes_to_him(trigger: &Trigger) -> Option<String> {
+    trigger
         .writes
-        .then(|| format!("vous écrire quand « {} » passe", meeting.title))
+        .then(|| format!("vous écrire quand « {} » passe", trigger.title))
 }
 
 /// The rendez-vous that changed their name and kept their words: each old one with the one new one
-/// of which the question would say the same. What they do may differ ([`changed_meetings`]).
-fn renamed_alone<'a>(old: &'a Manifest, new: &'a Manifest) -> Vec<(&'a Meeting, &'a Meeting)> {
-    let mut left: Vec<&Meeting> = new
-        .meetings
+/// of which the question would say the same. What they do may differ ([`changed_triggers`]).
+fn renamed_alone<'a>(old: &'a Manifest, new: &'a Manifest) -> Vec<(&'a Trigger, &'a Trigger)> {
+    let mut left: Vec<&Trigger> = new
+        .triggers
         .iter()
-        .filter(|meeting| old.meeting(&meeting.name).is_none())
+        .filter(|trigger| old.trigger(&trigger.name).is_none())
         .collect();
-    old.meetings
+    old.triggers
         .iter()
-        .filter(|meeting| new.meeting(&meeting.name).is_none())
+        .filter(|trigger| new.trigger(&trigger.name).is_none())
         .filter_map(|had| {
             let at = left.iter().position(|now| {
                 runs(now) == runs(had)
@@ -125,11 +125,11 @@ fn renamed_alone<'a>(old: &'a Manifest, new: &'a Manifest) -> Vec<(&'a Meeting, 
 
 /// What the question says of a rendez-vous that only changed its name: no right comes or goes, but its
 /// clock is a new one. Unsaid, a rendez-vous the owner had paused ran again (found on 2026-12-23).
-pub fn renamed_meetings(old: &Manifest, new: &Manifest) -> Vec<Ability> {
+pub fn renamed_triggers(old: &Manifest, new: &Manifest) -> Vec<Ability> {
     renamed_alone(old, new)
         .into_iter()
         .map(|(had, now)| Ability {
-            about: "meeting".to_owned(),
+            about: "trigger".to_owned(),
             text: format!(
                 "Le rendez-vous « {} » s’appelle maintenant « {} ». Il repart de zéro : une pause ou une collecte en attente ne suit pas.",
                 had.name, now.name
@@ -142,12 +142,12 @@ pub fn renamed_meetings(old: &Manifest, new: &Manifest) -> Vec<Ability> {
 /// What [`rights`] cannot tell of the rendez-vous, compared as whole versions: the rights added and
 /// dropped beside theirs. One renamed reads as the old one dropped and the new one added; one that
 /// keeps its words and does something else is said to change.
-pub fn changed_meetings(old: &Manifest, new: &Manifest) -> (Vec<String>, Vec<String>) {
-    let said = |meeting: &Meeting| {
+pub fn changed_triggers(old: &Manifest, new: &Manifest) -> (Vec<String>, Vec<String>) {
+    let said = |trigger: &Trigger| {
         [
-            Some(runs(meeting)),
-            reads_for(meeting),
-            writes_to_him(meeting),
+            Some(runs(trigger)),
+            reads_for(trigger),
+            writes_to_him(trigger),
         ]
     };
     let alone: Vec<&str> = renamed_alone(old, new)
@@ -156,11 +156,11 @@ pub fn changed_meetings(old: &Manifest, new: &Manifest) -> (Vec<String>, Vec<Str
         .collect();
     // Those of another name whose words the other version had too: comparing words misses them.
     let renamed = |from: &Manifest, other: &Manifest| -> Vec<String> {
-        let had: Vec<String> = other.meetings.iter().flat_map(said).flatten().collect();
-        from.meetings
+        let had: Vec<String> = other.triggers.iter().flat_map(said).flatten().collect();
+        from.triggers
             .iter()
-            .filter(|meeting| other.meeting(&meeting.name).is_none())
-            .filter(|meeting| !alone.contains(&meeting.name.as_str()))
+            .filter(|trigger| other.trigger(&trigger.name).is_none())
+            .filter(|trigger| !alone.contains(&trigger.name.as_str()))
             .flat_map(said)
             .flatten()
             .filter(|right| had.contains(right))
@@ -168,13 +168,13 @@ pub fn changed_meetings(old: &Manifest, new: &Manifest) -> (Vec<String>, Vec<Str
     };
     let mut added = renamed(new, old);
     added.extend(
-        new.meetings
+        new.triggers
             .iter()
-            .filter(|meeting| {
-                old.meeting(&meeting.name)
-                    .is_some_and(|had| had != *meeting && said(had) == said(meeting))
+            .filter(|trigger| {
+                old.trigger(&trigger.name)
+                    .is_some_and(|had| had != *trigger && said(had) == said(trigger))
             })
-            .map(|meeting| format!("changer ce que fait le rendez-vous « {} »", meeting.title)),
+            .map(|trigger| format!("changer ce que fait le rendez-vous « {} »", trigger.title)),
     );
     added.extend(
         renamed_alone(old, new)
@@ -195,11 +195,11 @@ pub fn changed_program(old: (&Manifest, &Files), new: (&Manifest, &Files)) -> Op
     let stays = !renamed_alone(old.0, new.0).is_empty()
         || new
             .0
-            .meetings
+            .triggers
             .iter()
-            .any(|meeting| old.0.meeting(&meeting.name).is_some());
+            .any(|trigger| old.0.trigger(&trigger.name).is_some());
     (stays && old.1.get(PROGRAM) != new.1.get(PROGRAM)).then(|| Ability {
-        about: "meeting".to_owned(),
+        about: "trigger".to_owned(),
         text: "Le programme que ce rendez-vous lance seul a changé.".to_owned(),
         warn: true,
     })
@@ -275,10 +275,10 @@ pub fn rights(manifest: &Manifest, tools: &Tools) -> Vec<String> {
             ));
         }
     }
-    for meeting in &manifest.meetings {
-        out.push(runs(meeting));
-        out.extend(reads_for(meeting));
-        out.extend(writes_to_him(meeting));
+    for trigger in &manifest.triggers {
+        out.push(runs(trigger));
+        out.extend(reads_for(trigger));
+        out.extend(writes_to_him(trigger));
     }
     if takes_files(manifest) {
         out.push("lire les fichiers que vous lui donnez".to_owned());
@@ -333,7 +333,7 @@ pub fn abilities(
     .collect();
     // A message leaves for Telegram's servers, though the program itself reaches nothing.
     let mut ways = outside.clone();
-    if manifest.meetings.iter().any(|meeting| meeting.writes) {
+    if manifest.triggers.iter().any(|trigger| trigger.writes) {
         ways.push("Telegram".to_owned());
     }
     if !ways.is_empty() && !private.is_empty() {
@@ -368,28 +368,28 @@ pub fn abilities(
             None => {}
         }
     }
-    for meeting in &manifest.meetings {
+    for trigger in &manifest.triggers {
         say(
-            "meeting",
+            "trigger",
             format!(
                 "Se lance seule {} (« {} »), sans que vous la demandiez.",
-                meeting.when.words(),
-                meeting.title
+                trigger.when.words(),
+                trigger.title
             ),
             false,
         );
-        if meeting.writes {
+        if trigger.writes {
             say(
                 "message",
                 format!(
                     "Peut vous écrire quand « {} » passe ({}), un message par passage au plus, sur Aujourd’hui. Si Telegram est configuré, le texte part aussi vers ses serveurs.",
-                    meeting.title,
-                    meeting.when.words()
+                    trigger.title,
+                    trigger.when.words()
                 ),
                 false,
             );
         }
-        if let Some(model) = &meeting.model {
+        if let Some(model) = &trigger.model {
             let now = models(&model.persona);
             let mut lead = reader(&model.persona, now.as_ref());
             lead = lead[..1].to_uppercase() + &lead[1..];
@@ -404,7 +404,7 @@ pub fn abilities(
                 "model",
                 format!(
                     "{lead} lit alors ce qu’elle a collecté, sans aucun outil : ce texte part chez {to}. Au plus {} appels par jour.",
-                    meeting.calls_a_day()
+                    trigger.calls_a_day()
                 ),
                 false,
             );

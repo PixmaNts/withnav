@@ -5,7 +5,7 @@ use toml::{Table, Value};
 
 use super::act::Sends;
 use super::input::{Input, Kind};
-use super::meeting::{self, Form, MAX_MEETINGS, Meeting, ModelStep};
+use super::trigger::{self, Form, MAX_TRIGGERS, ModelStep, Trigger};
 use super::workflow::{Access, reaches_outside};
 
 #[derive(Clone, Debug, PartialEq)]
@@ -15,7 +15,7 @@ pub struct Manifest {
     pub reach: Reach,
     pub views: Vec<View>,
     pub tools: Vec<Tool>,
-    pub meetings: Vec<Meeting>,
+    pub triggers: Vec<Trigger>,
     /// Its `schema.sql` makes tables: it keeps what it is given.
     pub keeps: bool,
     /// How it proposes its pages look in the owner's bar; his own choice wins.
@@ -168,8 +168,8 @@ impl Manifest {
         self.tools.iter().find(|tool| tool.name == name)
     }
 
-    pub fn meeting(&self, name: &str) -> Option<&Meeting> {
-        self.meetings.iter().find(|meeting| meeting.name == name)
+    pub fn trigger(&self, name: &str) -> Option<&Trigger> {
+        self.triggers.iter().find(|trigger| trigger.name == name)
     }
 
     /// The names a call may give, for the message that refuses another.
@@ -178,7 +178,7 @@ impl Manifest {
             .iter()
             .map(|view| view.name.as_str())
             .chain(self.tools.iter().map(|tool| tool.name.as_str()))
-            .chain(self.meetings.iter().map(|meeting| meeting.name.as_str()))
+            .chain(self.triggers.iter().map(|trigger| trigger.name.as_str()))
             .collect::<Vec<_>>()
             .join(", ")
     }
@@ -286,7 +286,7 @@ impl Faults {
             top,
             &known,
             &["id", "title", "api"],
-            &["reach", "views", "tools", "meetings", "icon", "color"],
+            &["reach", "views", "tools", "triggers", "icon", "color"],
         );
         let icon = self.one_of(table, "icon", "icons", &super::look::ICONS);
         let color = self.one_of(table, "color", "colours", &super::look::COLORS);
@@ -328,17 +328,17 @@ impl Faults {
                 self.tool(&name, &tool)
             })
             .collect();
-        let meetings: Vec<Meeting> = self
-            .section(table, "meetings")
+        let triggers: Vec<Trigger> = self
+            .section(table, "triggers")
             .into_iter()
-            .filter_map(|(name, meeting)| {
+            .filter_map(|(name, trigger)| {
                 names.push(name.clone());
-                self.meeting(&name, &meeting)
+                self.trigger(&name, &trigger)
             })
             .collect();
-        if meetings.len() > MAX_MEETINGS {
+        if triggers.len() > MAX_TRIGGERS {
             self.say(format!(
-                "an extension has at most {MAX_MEETINGS} rendez-vous"
+                "an extension has at most {MAX_TRIGGERS} rendez-vous"
             ));
         }
         if !views.iter().any(|view| view.place.is_some()) {
@@ -356,7 +356,7 @@ impl Faults {
             .iter()
             .map(|view| &view.name)
             .chain(tools.iter().map(|tool| &tool.name))
-            .chain(meetings.iter().flat_map(|m| [&m.before, &m.after]));
+            .chain(triggers.iter().flat_map(|m| [&m.before, &m.after]));
         for name in functions {
             let defined = program.lines().any(|line| {
                 line.strip_prefix("def ")
@@ -367,7 +367,7 @@ impl Faults {
                 self.say(format!("main.py has no function \"{name}\""));
             }
         }
-        for name in meetings.iter().flat_map(|m| [&m.before, &m.after]) {
+        for name in triggers.iter().flat_map(|m| [&m.before, &m.after]) {
             if names.contains(name) {
                 self.say(format!(
                     "\"{name}\" is a step of a rendez-vous: it cannot also be a view or a tool"
@@ -388,7 +388,7 @@ impl Faults {
             reach,
             views,
             tools,
-            meetings,
+            triggers,
             keeps: false,
             icon,
             color,
@@ -579,8 +579,8 @@ impl Faults {
         }
     }
 
-    fn meeting(&mut self, name: &str, table: &Table) -> Option<Meeting> {
-        let at = format!("[meetings.{name}]");
+    fn trigger(&mut self, name: &str, table: &Table) -> Option<Trigger> {
+        let at = format!("[triggers.{name}]");
         self.keys(
             &at,
             table,
@@ -597,7 +597,7 @@ impl Faults {
             text.map(str::to_owned)
         };
         let (before, after) = (function("before"), function("after"));
-        let when = meeting::when(table)
+        let when = trigger::when(table)
             .map_err(|why| self.say(format!("{at}: {why}")))
             .ok();
         let model = match table.get("model") {
@@ -616,7 +616,7 @@ impl Faults {
                 false
             }
         };
-        Some(Meeting {
+        Some(Trigger {
             writes,
             name: name.to_owned(),
             title,

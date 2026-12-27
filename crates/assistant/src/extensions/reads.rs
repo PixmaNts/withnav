@@ -22,9 +22,9 @@ impl Extensions {
                     _ => "active",
                 };
                 let running = known.version.and_then(|_| self.running(&known.id).ok());
-                let meetings = running
+                let triggers = running
                     .as_ref()
-                    .map_or_else(Vec::new, |running| self.meetings(running));
+                    .map_or_else(Vec::new, |running| self.triggers(running));
                 let source = running
                     .as_ref()
                     .and_then(|running| running.files.get(PROGRAM).cloned());
@@ -40,7 +40,7 @@ impl Extensions {
                     .and_then(|data| u64::try_from(data.written_by_workflows()).ok());
                 ExtensionItem {
                     written,
-                    meetings,
+                    triggers,
                     id: known.id,
                     state: state.to_owned(),
                     version: known.version.and_then(|v| u64::try_from(v).ok()),
@@ -99,9 +99,9 @@ impl Extensions {
         let writes = self.running(id).is_ok_and(|running| {
             running
                 .manifest
-                .meetings
+                .triggers
                 .iter()
-                .any(|meeting| meeting.writes)
+                .any(|trigger| trigger.writes)
         });
         if !writes {
             return Ok(None);
@@ -198,7 +198,7 @@ impl Extensions {
                 .map(|manifest| {
                     let mut all = rules::abilities(manifest, &proposed.tools, &models);
                     if let Some(old) = &old {
-                        all.splice(0..0, rules::renamed_meetings(old, manifest));
+                        all.splice(0..0, rules::renamed_triggers(old, manifest));
                     }
                     if let Some(old) = &old
                         && let Some(warning) =
@@ -225,7 +225,7 @@ impl Extensions {
                 }),
             added: if let (Some(old), Some(new)) = (&old, &new) {
                 let mut added = apart(&has, &had);
-                added.extend(rules::changed_meetings(old, new).0);
+                added.extend(rules::changed_triggers(old, new).0);
                 added
             } else if old.is_some() {
                 apart(&has, &had)
@@ -234,7 +234,7 @@ impl Extensions {
             },
             dropped: if let (Some(old), Some(new)) = (&old, &new) {
                 let mut dropped = apart(&had, &has);
-                dropped.extend(rules::changed_meetings(old, new).1);
+                dropped.extend(rules::changed_triggers(old, new).1);
                 dropped
             } else if new.is_some() {
                 apart(&had, &has)

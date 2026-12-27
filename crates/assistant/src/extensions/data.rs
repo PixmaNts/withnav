@@ -124,7 +124,7 @@ impl Data {
                  CREATE TABLE IF NOT EXISTS _bosco_call(
                    n INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, what TEXT NOT NULL,
                    result TEXT NOT NULL, at TEXT NOT NULL);
-                 CREATE TABLE IF NOT EXISTS _bosco_meeting(
+                 CREATE TABLE IF NOT EXISTS _bosco_trigger(
                    name TEXT PRIMARY KEY, trouble TEXT, last TEXT, published TEXT);
                  CREATE TABLE IF NOT EXISTS _bosco_model_call(
                    name TEXT NOT NULL, day TEXT NOT NULL, calls INTEGER NOT NULL,
@@ -399,7 +399,7 @@ impl Data {
                     )?;
                 }
                 self.db.execute(
-                    "INSERT OR IGNORE INTO _bosco_meeting(name) VALUES (?1)",
+                    "INSERT OR IGNORE INTO _bosco_trigger(name) VALUES (?1)",
                     [name],
                 )?;
             }
@@ -409,7 +409,7 @@ impl Data {
                 self.db
                     .execute("DELETE FROM _bosco_retry WHERE name = ?1", [name])?;
                 self.db.execute(
-                    "UPDATE _bosco_meeting SET published = ?2 WHERE name = ?1",
+                    "UPDATE _bosco_trigger SET published = ?2 WHERE name = ?1",
                     (name, now),
                 )?;
             }
@@ -418,16 +418,16 @@ impl Data {
     }
 
     /// Where the rendez-vous `name` stands; a new one stands at the start.
-    pub(super) fn meeting(&mut self, name: &str) -> Result<MeetingState, String> {
+    pub(super) fn trigger(&mut self, name: &str) -> Result<TriggerState, String> {
         let words = |error: rusqlite::Error| format!("the rendez-vous cannot be read: {error}");
         self.guarded(None).map_err(words)?;
         let row = self
             .db
             .query_row(
-                "SELECT trouble, last, published FROM _bosco_meeting WHERE name = ?1",
+                "SELECT trouble, last, published FROM _bosco_trigger WHERE name = ?1",
                 [name],
                 |row| {
-                    Ok(MeetingState {
+                    Ok(TriggerState {
                         trouble: row.get(0)?,
                         last: row.get(1)?,
                         published: row.get(2)?,
@@ -511,7 +511,7 @@ impl Data {
                 .map_err(words)?;
         }
         tx.execute(
-            "INSERT INTO _bosco_meeting(name, last, trouble) VALUES (?1, ?2, ?3)
+            "INSERT INTO _bosco_trigger(name, last, trouble) VALUES (?1, ?2, ?3)
                  ON CONFLICT(name) DO UPDATE SET last = excluded.last, trouble = excluded.trouble",
             (name, now, trouble),
         )
@@ -708,7 +708,7 @@ impl Data {
 
 /// Where one rendez-vous stands, as the extension's own file keeps it.
 #[derive(Debug, Default)]
-pub(super) struct MeetingState {
+pub(super) struct TriggerState {
     pub trouble: Option<String>,
     pub last: Option<String>,
     pub published: Option<String>,

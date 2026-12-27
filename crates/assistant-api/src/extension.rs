@@ -88,7 +88,7 @@ pub struct ExtensionItem {
     pub views: Vec<ViewItem>,
     /// Its rendez-vous, in the order of the manifest.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub meetings: Vec<MeetingItem>,
+    pub triggers: Vec<TriggerItem>,
     /// The tools that take a file: a drop on its page offers them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub drops: Vec<ToolItem>,
@@ -96,7 +96,7 @@ pub struct ExtensionItem {
 
 /// One rendez-vous of an extension in service, as its page shows it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct MeetingItem {
+pub struct TriggerItem {
     pub name: String,
     pub title: String,
     /// « chaque jour à 07:30 ».

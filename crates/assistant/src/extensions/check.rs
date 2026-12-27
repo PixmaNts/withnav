@@ -7,7 +7,7 @@ use std::time::Instant;
 use assistant_api::display::Display;
 use assistant_api::extension::Shown;
 use assistant_core::display::{self, read_view};
-use assistant_core::extension::{Files, Kind, Manifest, Meeting, SCHEMA, TESTS, View, arguments};
+use assistant_core::extension::{Files, Kind, Manifest, SCHEMA, TESTS, Trigger, View, arguments};
 use assistant_core::time::zone::{DEFAULT_ZONE, Zone, named_zone};
 use assistant_n1_worker::call::Raise;
 use serde_json::{Map, Value, json};
@@ -282,9 +282,9 @@ impl Version<'_> {
 
     /// A rendez-vous in a story: `before`, then `after` with the simulated answer, unless
     /// the collection is empty or the step simulates a model failure.
-    fn meeting_step(
+    fn trigger_step(
         &self,
-        meeting: &Meeting,
+        trigger: &Trigger,
         step: &Value,
         expect: &Value,
         at: usize,
@@ -303,10 +303,10 @@ impl Version<'_> {
             trace.extend(done.trace);
             (done.result, done.refused)
         };
-        let mut result = run(&meeting.before, json!({}), "before");
+        let mut result = run(&trigger.before, json!({}), "before");
         let collected = result.0.clone().ok().filter(|value| !value.is_null());
         if let Some(collected) = collected {
-            let answer = match (&meeting.model, step.get("answer")) {
+            let answer = match (&trigger.model, step.get("answer")) {
                 (Some(model), Some(answer)) => {
                     Some(model.answer.check("answer", answer).map_err(|why| {
                         one(format!("the step's answer is not of the form, {why}"))
@@ -325,12 +325,12 @@ impl Version<'_> {
                 }
                 (_, None) => None,
             };
-            if meeting.model.is_some() && answer.is_none() {
+            if trigger.model.is_some() && answer.is_none() {
                 result.0 = Ok(Value::Null);
             } else {
                 let trouble = step.get("trouble").cloned().unwrap_or(Value::Null);
                 let args = json!({"seen": [collected], "answer": answer, "trouble": trouble});
-                result = run(&meeting.after, args, "after");
+                result = run(&trigger.after, args, "after");
             }
         }
         let missing: Vec<String> = result.1.into_iter().chain(world.missing).collect();
@@ -374,8 +374,8 @@ impl Version<'_> {
         let expect = step.get("expect").cloned().unwrap_or_else(|| json!({}));
         let name = step["call"].as_str().unwrap_or_default();
         let manifest = &self.app.manifest;
-        if let Some(meeting) = manifest.meeting(name) {
-            return self.meeting_step(meeting, step, &expect, at, path);
+        if let Some(trigger) = manifest.trigger(name) {
+            return self.trigger_step(trigger, step, &expect, at, path);
         }
         if step.get("answer").is_some() || step.get("trouble").is_some() {
             return Err(one(

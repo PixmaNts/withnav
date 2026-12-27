@@ -13,7 +13,7 @@ pub struct Posted {
     pub key: String,
     pub extension: String,
     pub extension_title: String,
-    pub meeting: String,
+    pub trigger: String,
     pub title: String,
     pub text: String,
     /// When the rendez-vous published it, in milliseconds, and in which version.
@@ -54,7 +54,7 @@ const MAY_LEAVE: &str = "m.acknowledged_at IS NULL
     AND EXISTS(SELECT 1 FROM extension e WHERE e.id=m.extension_id AND e.state='enabled'
       AND e.active_version=m.version)
     AND NOT EXISTS(SELECT 1 FROM app_trigger mm WHERE mm.extension_id=m.extension_id
-      AND mm.name=m.meeting AND mm.paused=1)";
+      AND mm.name=m.trigger_name AND mm.paused=1)";
 
 fn firing(row: &Row<'_>) -> rusqlite::Result<ReminderFiring> {
     let extension = FiringExtension {
@@ -100,8 +100,8 @@ impl Store {
             let unread: Option<(i64, i64)> = tx
                 .query_row(
                     "SELECT id, occurrences FROM extension_message
-                     WHERE extension_id=?1 AND meeting=?2 AND acknowledged_at IS NULL",
-                    [&message.extension, &message.meeting],
+                     WHERE extension_id=?1 AND trigger_name=?2 AND acknowledged_at IS NULL",
+                    [&message.extension, &message.trigger],
                     |row| Ok((row.get(0)?, row.get(1)?)),
                 )
                 .optional()?;
@@ -114,7 +114,7 @@ impl Store {
                 )?;
             }
             tx.execute(
-                "INSERT INTO extension_message(key, extension_id, extension_title, meeting, title,
+                "INSERT INTO extension_message(key, extension_id, extension_title, trigger_name, title,
                    body, created_at, occurrences, version, telegram)
                  VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9, CASE WHEN ?10 AND EXISTS(
                    SELECT 1 FROM extension WHERE id=?2 AND active_version=?9)
@@ -123,7 +123,7 @@ impl Store {
                     message.key,
                     message.extension,
                     message.extension_title,
-                    message.meeting,
+                    message.trigger,
                     message.title,
                     message.text,
                     message.published,
@@ -269,12 +269,12 @@ impl Store {
     }
 
     /// Whether the last message of this rendez-vous may not have reached Telegram.
-    pub(crate) fn message_not_sent(&self, id: &str, meeting: &str) -> Result<bool, StoreError> {
+    pub(crate) fn message_not_sent(&self, id: &str, trigger: &str) -> Result<bool, StoreError> {
         self.read(|tx| {
             tx.query_row(
                 "SELECT coalesce((SELECT telegram IN ('sending','failed') FROM extension_message
-                   WHERE extension_id=?1 AND meeting=?2 ORDER BY id DESC LIMIT 1), 0)",
-                [id, meeting],
+                   WHERE extension_id=?1 AND trigger_name=?2 ORDER BY id DESC LIMIT 1), 0)",
+                [id, trigger],
                 |row| row.get(0),
             )
         })

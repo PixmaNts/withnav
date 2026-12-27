@@ -45,7 +45,7 @@ pub enum StopScheduledTask {
 #[derive(Clone, Debug, PartialEq)]
 pub struct ClaimedScheduledTask {
     /// The extension and the rendez-vous this firing is for.
-    pub meeting: Option<(String, String)>,
+    pub trigger: Option<(String, String)>,
     /// The scheduled task as the claim left it (advanced, its last task this one).
     pub scheduled_task: ScheduledTaskItem,
     pub task_id: String,
@@ -207,12 +207,12 @@ impl Engine {
     }
 
     /// The rendez-vous of extension `id`: name, paused, next due in milliseconds.
-    pub fn meetings_of(&self, id: &str) -> Result<Vec<(String, bool, Option<i64>)>, EngineError> {
-        Ok(self.store.meetings_of(id.to_owned())?)
+    pub fn triggers_of(&self, id: &str) -> Result<Vec<(String, bool, Option<i64>)>, EngineError> {
+        Ok(self.store.triggers_of(id.to_owned())?)
     }
 
     /// Pauses or resumes a rendez-vous; `false` when there is none of that name.
-    pub async fn pause_meeting(
+    pub async fn pause_trigger(
         &self,
         id: &str,
         name: &str,
@@ -221,7 +221,7 @@ impl Engine {
         let now = millis(self.clock.now());
         let found = self
             .store
-            .pause_meeting(id.to_owned(), name.to_owned(), paused, now)
+            .pause_trigger(id.to_owned(), name.to_owned(), paused, now)
             .await?;
         self.scheduled_tasks.notify_one();
         Ok(found)
@@ -276,7 +276,7 @@ impl Engine {
             claimed => claimed?,
         };
         Ok(claimed.map(|row| ClaimedScheduledTask {
-            meeting: row.meeting,
+            trigger: row.trigger,
             scheduled_task: row.scheduled_task,
             task_id: row.task_id,
             lock,

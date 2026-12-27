@@ -1449,12 +1449,12 @@ async fn what_is_kept_of_the_bar_is_bounded_and_unambiguous() {
 // When it is tried in a conversation, approved and launched by the owner
 // Then the tool is never called
 #[tokio::test(flavor = "multi_thread")]
-async fn a_rendez_vous_never_calls_a_tool_that_acts() {
+async fn a_trigger_never_calls_a_tool_that_acts() {
     let acting = support::SEARCH;
     let mcp = support::mcp_server_changing(&[acting], None).await;
     let (_home, mut talk) = talking(&mcp, &[acting]).await;
-    let meeting = "[meetings.digest]\ntitle = \"Veille\"\nat = \"07:30\"\nbefore = \"gather\"\nafter = \"publish\"\n";
-    let toml = manifest(&[acting], &[], &format!("{RING}{meeting}"));
+    let trigger = "[triggers.digest]\ntitle = \"Veille\"\nat = \"07:30\"\nbefore = \"gather\"\nafter = \"publish\"\n";
+    let toml = manifest(&[acting], &[], &format!("{RING}{trigger}"));
     let program = format!(
         "{ACTING}\ndef gather():\n    return said()\n\ndef publish(seen, answer, trouble):\n    said()\n"
     );
@@ -1472,15 +1472,15 @@ async fn a_rendez_vous_never_calls_a_tool_that_acts() {
     let (status, answered) = talk
         .bosco
         .post(
-            "/api/v1/extensions/notes/meeting",
+            "/api/v1/extensions/notes/trigger",
             json!({"name": "digest", "action": "run"}).to_string(),
         )
         .await;
     assert_eq!(status, 204, "{answered}");
     for _ in 0..300 {
         let list = talk.bosco.get("/api/v1/extensions").await;
-        let meeting = &list["items"][0]["meetings"][0];
-        if meeting["running"] == false && meeting["published_at"].is_string() {
+        let trigger = &list["items"][0]["triggers"][0];
+        if trigger["running"] == false && trigger["published_at"].is_string() {
             assert_eq!(support::calls(&mcp).await.len(), 0);
             return;
         }

@@ -8,8 +8,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
 
-use assistant_api::extension::MeetingItem;
-use assistant_core::extension::{Meeting, ModelStep, reader};
+use assistant_api::extension::TriggerItem;
+use assistant_core::extension::{ModelStep, Trigger, reader};
 use assistant_engine::ports::agents::{AgentFailure, AgentRequest, PersonaAgents};
 use assistant_engine::{Engine, Posted};
 use serde_json::{Value, json};
@@ -83,7 +83,7 @@ pub(super) struct Tell {
     engine: Engine,
     extension: String,
     title: String,
-    meeting: String,
+    trigger: String,
     version: i64,
     send: bool,
 }
@@ -98,7 +98,7 @@ impl Tell {
             key: super::token(),
             extension: self.extension,
             extension_title: self.title,
-            meeting: self.meeting,
+            trigger: self.trigger,
             title,
             text,
             published: self.engine.current_time_ms(),
@@ -128,7 +128,7 @@ pub(super) struct Seen {
 pub(super) struct Run {
     apps: Arc<Extensions>,
     pub app: Running,
-    pub meeting: Meeting,
+    pub trigger: Trigger,
     path: PathBuf,
     start: Start,
     /// Every wait of the run ends by then, and each program leaves its own time before it.
@@ -140,7 +140,7 @@ impl Run {
     fn new(
         apps: &Arc<Extensions>,
         app: Running,
-        meeting: Meeting,
+        trigger: Trigger,
         path: PathBuf,
         start: Start,
     ) -> Self {
@@ -148,7 +148,7 @@ impl Run {
         Self {
             apps: Arc::clone(apps),
             app,
-            meeting,
+            trigger,
             path,
             start,
             deadline: Instant::now() + lease,
@@ -171,7 +171,7 @@ impl Run {
 
     /// Collect, ask, publish, tell.
     async fn scenario(&self, seen: &mut Seen) -> Result<Outcome, Stop> {
-        let name = &self.meeting.name;
+        let name = &self.trigger.name;
         let of = name.clone();
         let manual = !matches!(self.start, Start::Clock);
         let retry = self
@@ -182,7 +182,7 @@ impl Run {
         } else {
             let collect = Then::Collect { name: name.clone() };
             Some(
-                self.step(&self.meeting.before, json!({}), collect, None, seen)
+                self.step(&self.trigger.before, json!({}), collect, None, seen)
                     .await?,
             )
         };
@@ -194,7 +194,7 @@ impl Run {
         if seen.collected.is_empty() {
             return self.end(Outcome::Nothing, trouble, false).await;
         }
-        let answer = match &self.meeting.model {
+        let answer = match &self.trigger.model {
             None => None,
             Some(model) => {
                 let collected = std::mem::take(&mut seen.collected);
@@ -215,14 +215,14 @@ impl Run {
         let args = json!({"seen": seen.collected, "answer": answer, "trouble": source});
         let publish = Then::Publish {
             name: name.clone(),
-            message: self.meeting.writes,
+            message: self.trigger.writes,
         };
         // A trial sends nothing, and a paused one « Lancer maintenant » runs writes him nothing.
         let writes =
-            self.meeting.writes && self.draft().is_none() && !self.apps.paused(&self.app.id, name);
+            self.trigger.writes && self.draft().is_none() && !self.apps.paused(&self.app.id, name);
         let tell = writes.then(|| self.tell());
         let after = self
-            .step(&self.meeting.after, args, publish, tell, seen)
+            .step(&self.trigger.after, args, publish, tell, seen)
             .await?;
         seen.published = after.result.as_ref().ok().cloned();
         let trouble = both(trouble, trouble_of("La publication", &after));
@@ -242,7 +242,7 @@ impl Run {
 
     /// What the page reads of the last run.
     async fn ran(&self, trouble: Option<String>, retry: bool) -> Result<(), Stop> {
-        let (name, now) = (self.meeting.name.clone(), self.apps.now());
+        let (name, now) = (self.trigger.name.clone(), self.apps.now());
         self.kept(move |data| data.ran(&name, &now, trouble.as_deref(), retry))
             .await
     }
@@ -299,7 +299,7 @@ impl Run {
         seen: &mut Seen,
     ) -> Result<Done, Stop> {
         let id = self.app.id.as_str();
-        let call = format!("meeting:{}:{}", self.meeting.name, super::token());
+        let call = format!("trigger:{}:{}", self.trigger.name, super::token());
         let mut writes = Writes::new(call, function, &args);
         writes.then = Some(then);
         // Waited for no longer than leaves the program its time within the run's.
@@ -353,7 +353,7 @@ impl Run {
         let until = (Instant::now() + model).min(self.deadline - self.program);
         for _ in 0..2 {
             if matches!(self.start, Start::Clock)
-                && self.apps.paused(&self.app.id, &self.meeting.name)
+                && self.apps.paused(&self.app.id, &self.trigger.name)
             {
                 return Err(Stop::Paused);
             }
@@ -408,9 +408,9 @@ impl Run {
                 .contains(persona)
             && !apps.running(&self.app.id).is_ok_and(|had| {
                 had.manifest
-                    .meetings
+                    .triggers
                     .iter()
-                    .filter_map(|meeting| meeting.model.as_ref())
+                    .filter_map(|trigger| trigger.model.as_ref())
                     .any(|model| model.persona == persona)
             })
         {
@@ -436,7 +436,7 @@ impl Run {
                 },
             );
         }
-        let (name, most) = (self.meeting.name.clone(), self.meeting.calls_a_day());
+        let (name, most) = (self.trigger.name.clone(), self.trigger.calls_a_day());
         let counted = self.kept(move |data| data.count_call(&name, &day, most));
         Ok((!counted.await?).then(|| {
             format!("La limite de {most} appels au modèle est atteinte pour aujourd’hui.")
@@ -449,7 +449,7 @@ impl Run {
             engine: self.apps.engine.clone(),
             extension: self.app.id.clone(),
             title: self.app.manifest.title.clone(),
-            meeting: self.meeting.name.clone(),
+            trigger: self.trigger.name.clone(),
             version: self.app.version,
             send: crate::telegram::reaches_him(&self.apps.dirs.config_dir),
         }
@@ -477,7 +477,7 @@ impl Extensions {
     }
 
     fn busy(&self) -> std::sync::MutexGuard<'_, std::collections::HashSet<(String, String)>> {
-        self.running_meetings
+        self.running_triggers
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
     }
@@ -496,23 +496,23 @@ impl Extensions {
     /// A run of a rendez-vous of the version in service, on the owner's data.
     fn run_of(self: &Arc<Self>, id: &str, name: &str, start: Start) -> Result<Run, String> {
         let app = self.serving(id)?;
-        let meeting = app
+        let trigger = app
             .manifest
-            .meeting(name)
+            .trigger(name)
             .ok_or_else(|| format!("elle n’a pas de rendez-vous « {name} »"))?
             .clone();
-        Ok(Run::new(self, app, meeting, self.data(id), start))
+        Ok(Run::new(self, app, trigger, self.data(id), start))
     }
 
     /// The run of a trial of `draft`, held in `held`.
     pub(super) fn trial_run(
         self: &Arc<Self>,
         draft: Running,
-        meeting: Meeting,
+        trigger: Trigger,
         held: Draft,
     ) -> Run {
         let path = super::drafts::data(&self.dirs, &draft.id);
-        Run::new(self, draft, meeting, path, Start::Trial(held))
+        Run::new(self, draft, trigger, path, Start::Trial(held))
     }
 
     /// The owner's « Lancer maintenant »: starts a run and returns; the page shows how it goes.
@@ -524,7 +524,7 @@ impl Extensions {
             if let Err(why) = run.go(&mut Seen::default()).await {
                 tracing::warn!(
                     id = run.app.id,
-                    name = run.meeting.name,
+                    name = run.trigger.name,
                     why,
                     "a rendez-vous did not run"
                 );
@@ -574,7 +574,7 @@ impl Extensions {
 
     /// The owner's pause and resume.
     pub async fn pause(self: &Arc<Self>, id: &str, name: &str, paused: bool) -> Result<(), String> {
-        let found = self.engine.pause_meeting(id, name, paused).await;
+        let found = self.engine.pause_trigger(id, name, paused).await;
         match found.map_err(|error| error.to_string())? {
             true => Ok(()),
             false => Err(format!("elle n’a pas de rendez-vous « {name} »")),
@@ -583,44 +583,44 @@ impl Extensions {
 
     fn paused(&self, id: &str, name: &str) -> bool {
         self.engine
-            .meetings_of(id)
+            .triggers_of(id)
             .is_ok_and(|all| all.iter().any(|(of, paused, _)| of == name && *paused))
     }
 
     /// The rendez-vous of `version` as its page shows them.
-    pub(super) fn meetings(&self, version: &Running) -> Vec<MeetingItem> {
-        if version.manifest.meetings.is_empty() {
+    pub(super) fn triggers(&self, version: &Running) -> Vec<TriggerItem> {
+        if version.manifest.triggers.is_empty() {
             return Vec::new();
         }
         let id = version.id.as_str();
         // Before what is stored: asked after, a run that ended in between would pass its old
         // result for the last, and the page would stop asking.
         let busy = self.busy().clone();
-        let clocks = self.engine.meetings_of(id).unwrap_or_default();
+        let clocks = self.engine.triggers_of(id).unwrap_or_default();
         let mut data = Data::existing(&self.data(id)).ok();
         version
             .manifest
-            .meetings
+            .triggers
             .iter()
-            .map(|meeting| {
-                let clock = clocks.iter().find(|(name, ..)| *name == meeting.name);
+            .map(|trigger| {
+                let clock = clocks.iter().find(|(name, ..)| *name == trigger.name);
                 let state = data
                     .as_mut()
-                    .and_then(|data| data.meeting(&meeting.name).ok())
+                    .and_then(|data| data.trigger(&trigger.name).ok())
                     .unwrap_or_default();
-                let running = busy.contains(&(id.to_owned(), meeting.name.clone()));
-                let unsent = meeting.writes
+                let running = busy.contains(&(id.to_owned(), trigger.name.clone()));
+                let unsent = trigger.writes
                     && self
                         .engine
-                        .message_not_sent(id, &meeting.name)
+                        .message_not_sent(id, &trigger.name)
                         .unwrap_or(false);
                 let unsent = unsent.then(|| "Son dernier message n’est pas parti sur Telegram, ou Bosco n’en a pas eu la confirmation : il reste sur Aujourd’hui.".to_owned());
-                MeetingItem {
-                    writes: meeting.writes,
-                    name: meeting.name.clone(),
-                    title: meeting.title.clone(),
-                    when: meeting.when.words(),
-                    model: meeting.model.as_ref().map(|model| {
+                TriggerItem {
+                    writes: trigger.writes,
+                    name: trigger.name.clone(),
+                    title: trigger.title.clone(),
+                    when: trigger.when.words(),
+                    model: trigger.model.as_ref().map(|model| {
                         let now = self.engine.persona_model(&model.persona);
                         format!("Lu par {}.", reader(&model.persona, now.as_ref()))
                     }),

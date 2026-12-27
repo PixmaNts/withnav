@@ -76,7 +76,7 @@ export function ViewBox({ of, view, given, page = false }: { of: ExtensionItem; 
     return () => document.removeEventListener("visibilitychange", see)
   }, [news, version, of.id, view])
   // A rendez-vous or a workflow that ran changed its data: what is shown is read again.
-  const ran = of.meetings?.map((m) => `${m.running} ${m.last_at} ${m.published_at}`).join()
+  const ran = of.triggers?.map((m) => `${m.running} ${m.last_at} ${m.published_at}`).join()
   // What a workflow wrote may leave in an address this view asks: such a view waits for his press.
   const held = of.views.some((v) => v.name === view && v.held)
   const [seen, setSeen] = useState(of.written)

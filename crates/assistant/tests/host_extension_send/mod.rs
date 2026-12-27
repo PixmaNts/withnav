@@ -24,7 +24,7 @@ label = "Sonner"
 description = "Envoie."
 input = { url = "string", method = "string", kind = "string" }
 labels = { url = "Adresse", method = "Méthode", kind = "Façon" }
-[meetings.digest]
+[triggers.digest]
 title = "Veille"
 at = "07:30"
 before = "gather"
@@ -553,7 +553,7 @@ async fn a_file_or_too_much_never_leaves() {
     let (status, said) = s
         .talk
         .bosco
-        .post("/api/v1/extensions/notes/meeting", run)
+        .post("/api/v1/extensions/notes/trigger", run)
         .await;
     assert_eq!(status, 204, "{said}");
     let mut published = false;

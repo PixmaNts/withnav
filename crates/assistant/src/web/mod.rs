@@ -225,7 +225,7 @@ const EXTENSION: &str = "/api/v1/extensions/{id}";
 const EXTENSION_VIEW: &str = "/api/v1/extensions/{id}/view";
 const EXTENSION_PRESS: &str = "/api/v1/extensions/{id}/press";
 const EXTENSION_RETRY: &str = "/api/v1/extensions/{id}/retry";
-const EXTENSION_MEETING: &str = "/api/v1/extensions/{id}/meeting";
+const EXTENSION_TRIGGER: &str = "/api/v1/extensions/{id}/trigger";
 const EXTENSION_MESSAGES: &str = "/api/v1/extensions/{id}/messages";
 const EXTENSION_BACK: &str = "/api/v1/extensions/{id}/back";
 const EXTENSION_REMOVAL: &str = "/api/v1/extensions/{id}/removal";
@@ -388,7 +388,7 @@ pub const ROUTES: &[Route] = &[
     route("POST", EXTENSION_VIEW, Class::Owner),
     route("POST", EXTENSION_PRESS, Class::Owner),
     route("POST", EXTENSION_RETRY, Class::Owner),
-    route("POST", EXTENSION_MEETING, Class::Owner),
+    route("POST", EXTENSION_TRIGGER, Class::Owner),
     route("POST", EXTENSION_MESSAGES, Class::Owner),
     route("POST", EXTENSION_BACK, Class::Owner),
     route("POST", EXTENSION_REMOVAL, Class::Owner),
@@ -893,7 +893,7 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("POST", EXTENSION_VIEW) => post(extensions::view),
         ("POST", EXTENSION_PRESS) => post(extensions::press),
         ("POST", EXTENSION_RETRY) => post(extensions::retry),
-        ("POST", EXTENSION_MEETING) => post(extensions::meeting),
+        ("POST", EXTENSION_TRIGGER) => post(extensions::trigger),
         ("POST", EXTENSION_MESSAGES) => post(extensions::messages),
         ("POST", EXTENSION_BACK) => post(extensions::back),
         ("POST", EXTENSION_REMOVAL) => post(extensions::removal),

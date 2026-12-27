@@ -18,8 +18,8 @@ pub const COORDINATOR_SKILLS: [(&str, &str); 9] = [
         include_str!("../assets/skills/extension-authoring/SKILL.md"),
     ),
     (
-        "extension-meetings",
-        include_str!("../assets/skills/extension-meetings/SKILL.md"),
+        "extension-triggers",
+        include_str!("../assets/skills/extension-triggers/SKILL.md"),
     ),
     (
         "extension-pages",
@@ -298,8 +298,8 @@ pub(crate) mod tests {
                     [
                         "display-authoring",
                         "extension-authoring",
-                        "extension-meetings",
                         "extension-pages",
+                        "extension-triggers",
                         "persona-authoring",
                         "workflow-authoring",
                         "workflow-steps",
@@ -361,8 +361,8 @@ pub(crate) mod tests {
             [
                 "display-authoring",
                 "extension-authoring",
-                "extension-meetings",
                 "extension-pages",
+                "extension-triggers",
                 "persona-authoring",
                 "workflow-authoring",
                 "workflow-steps",

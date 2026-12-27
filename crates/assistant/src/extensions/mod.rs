@@ -21,7 +21,6 @@ mod files;
 mod folder;
 mod given;
 mod handover;
-mod meetings;
 mod page;
 mod press;
 mod proposal;
@@ -33,6 +32,7 @@ mod shown;
 mod story;
 mod tools;
 mod trial;
+mod triggers;
 mod veil;
 mod workflows;
 
@@ -139,7 +139,7 @@ pub struct Extensions {
     /// The one bounded request to a persona's model a rendez-vous makes.
     agents: OnceLock<Arc<dyn PersonaAgents>>,
     /// The rendez-vous under way, by extension and name: two runs of one never overlap.
-    running_meetings: Mutex<HashSet<(String, String)>>,
+    running_triggers: Mutex<HashSet<(String, String)>>,
     #[cfg(test)]
     budget: Mutex<Option<(Duration, Duration)>>,
 }
@@ -199,7 +199,7 @@ impl Extensions {
             given: Mutex::default(),
             folder: OnceLock::new(),
             agents: OnceLock::new(),
-            running_meetings: Mutex::default(),
+            running_triggers: Mutex::default(),
             #[cfg(test)]
             budget: Mutex::default(),
         }

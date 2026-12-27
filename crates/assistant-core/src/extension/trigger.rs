@@ -6,7 +6,7 @@ use serde_json::{Map, Value};
 use toml::{Table, Value as Toml};
 
 /// The rendez-vous one extension may declare.
-pub const MAX_MEETINGS: usize = 4;
+pub const MAX_TRIGGERS: usize = 4;
 /// The hours "every" may hold: the ones that cut a day in equal parts, so that the sentence the
 /// owner reads ("toutes les 6 heures") stays true across midnight.
 const EVERY: [u8; 7] = [1, 2, 3, 4, 6, 8, 12];
@@ -21,7 +21,7 @@ const DAYS: [(&str, &str); 7] = [
 ];
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct Meeting {
+pub struct Trigger {
     pub name: String,
     pub title: String,
     pub when: When,
@@ -132,7 +132,7 @@ impl When {
     }
 }
 
-impl Meeting {
+impl Trigger {
     /// The most requests to a model in one day: each run of the clock and two the owner asks for,
     /// each with its one retry.
     pub fn calls_a_day(&self) -> u32 {
@@ -268,7 +268,7 @@ fn clock(text: &str) -> Option<(u8, u8)> {
     (hour < 24 && minute < 60).then_some((hour, minute))
 }
 
-/// When a `[meetings.<name>]` runs, or what is wrong with it.
+/// When a `[triggers.<name>]` runs, or what is wrong with it.
 pub(super) fn when(table: &Table) -> Result<When, &'static str> {
     const SHAPE: &str = "write at = \"07:30\" (each day), with on = \"monday\" for each week, or every = \"6h\" (1h, 2h, 3h, 4h, 6h, 8h or 12h)";
     match (table.get("at"), table.get("on"), table.get("every")) {

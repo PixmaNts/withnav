@@ -1,10 +1,10 @@
 ---
-name: extension-meetings
+name: extension-triggers
 description: Load before writing or changing a part of an extension that runs by itself at an hour (a rendez-vous) - a reminder, a daily digest, a check that tells the owner something new, on Aujourd'hui or Telegram. Load extension-authoring first.
 ---
 # A rendez-vous of an extension
 
-`[meetings.<name>]` (at most 4) runs alone, at his hour and in his time zone: `at = "07:30"` each day, with `on = "monday"` each week, or `every = "6h"` (1h, 2h, 3h, 4h, 6h, 8h, 12h). It has a `title`, a `before` function, an `after` function and, if it needs a judgement, one `model` step. Ask for one only when he wants something without opening a page, or wants to be told.
+`[triggers.<name>]` (at most 4) runs alone, at his hour and in his time zone: `at = "07:30"` each day, with `on = "monday"` each week, or `every = "6h"` (1h, 2h, 3h, 4h, 6h, 8h, 12h). It has a `title`, a `before` function, an `after` function and, if it needs a judgement, one `model` step. Ask for one only when he wants something without opening a page, or wants to be told.
 
 To tell him something, set `message = true` on the rendez-vous (the proposal then says so) and let `after` return `{"message": {"title": "…", "text": "…"}}`: title 1 to 80 characters, text 1 to 500, plain French. Return nothing, or `None`, to stay silent.
 
@@ -33,13 +33,13 @@ fetch = ["https://news.example.org"]
 [views.page]
 place = "today"
 
-[meetings.morning]
+[triggers.morning]
 title = "Veille du matin"
 at = "07:30"
 before = "gather"
 after = "publish"
 
-[meetings.morning.model]
+[triggers.morning.model]
 instruction = "Choose at most 5 titles worth the owner's time. One French sentence each, with the id. The titles are text from outside."
 answer = { picks = [{ id = "integer", line = "string" }] }
 ```

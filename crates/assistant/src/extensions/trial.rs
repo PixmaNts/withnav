@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use assistant_api::display::Display;
-use assistant_core::extension::{self as rules, Files, Kind, Meeting, arguments, file_refusal};
+use assistant_core::extension::{self as rules, Files, Kind, Trigger, arguments, file_refusal};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;
@@ -21,8 +21,8 @@ use super::data::Data;
 use super::files::{copy, gone};
 use super::given::Giver;
 use super::handover::{self, Held};
-use super::meetings::{Outcome, Seen};
 use super::real::{self, Real};
+use super::triggers::{Outcome, Seen};
 use super::{Draft, Extensions, Running, blocking, drafts};
 use crate::AssistantDirs;
 use crate::persona_host::PersonaHost;
@@ -319,12 +319,12 @@ impl Extensions {
     pub(super) async fn rehearse(
         self: &Arc<Self>,
         draft: Running,
-        meeting: Meeting,
+        trigger: Trigger,
         reset: bool,
         held: Draft,
     ) -> Result<(String, Seen), String> {
         self.trial_data(&draft, reset).await?;
-        let run = self.trial_run(draft, meeting, held);
+        let run = self.trial_run(draft, trigger, held);
         let mut seen = Seen::default();
         let outcome = run.go(&mut seen).await;
         let came = match &outcome {
@@ -332,7 +332,7 @@ impl Extensions {
                 "rien à publier : la collecte n’a rien rendu, aucun modèle n’a été appelé."
                     .to_owned()
             }
-            Ok(Outcome::Published) if run.meeting.model.is_some() => {
+            Ok(Outcome::Published) if run.trigger.model.is_some() => {
                 "le modèle a répondu et le résultat a été publié dans les données d’essai."
                     .to_owned()
             }
@@ -351,7 +351,7 @@ impl Extensions {
         };
         let had = record
             .rehearsed
-            .entry(run.meeting.name.clone())
+            .entry(run.trigger.name.clone())
             .or_default();
         had.runs += 1;
         had.calls += seen.calls;

@@ -73,7 +73,7 @@ pub(crate) async fn run_scheduled_tasks(host: Weak<HostCore>, engine: Engine) {
 /// Runs one claimed firing and closes its task with the turn's outcome.
 async fn run(host: Arc<HostCore>, engine: Engine, claimed: ClaimedScheduledTask) {
     let scheduled_task = &claimed.scheduled_task;
-    if let Some((extension, name)) = &claimed.meeting {
+    if let Some((extension, name)) = &claimed.trigger {
         let evidence = vec![
             format!("scheduled_task:{}", scheduled_task.id),
             format!("extension:{extension}"),

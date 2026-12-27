@@ -459,19 +459,19 @@ fn a_manifest_proposes_an_icon_and_a_colour_of_boscos_own() {
 
 const STEPS_PY: &str = "def gather():\n    pass\ndef publish(seen, answer, trouble):\n    pass\n";
 
-fn with_meeting(meeting: &str) -> Files {
-    let mut files = files(&format!("{TOML}{meeting}"));
+fn with_trigger(trigger: &str) -> Files {
+    let mut files = files(&format!("{TOML}{trigger}"));
     files.insert(PROGRAM.to_owned(), format!("{PY}{STEPS_PY}"));
     files
 }
 
-const DIGEST: &str = "[meetings.digest]\ntitle = \"Veille\"\nat = \"07:30\"\nbefore = \"gather\"\nafter = \"publish\"\n[meetings.digest.model]\ninstruction = \"Choose.\"\nanswer = { items = [{ id = \"integer\", kind = [\"a\", \"b\"], note = \"string?\" }] }\n";
+const DIGEST: &str = "[triggers.digest]\ntitle = \"Veille\"\nat = \"07:30\"\nbefore = \"gather\"\nafter = \"publish\"\n[triggers.digest.model]\ninstruction = \"Choose.\"\nanswer = { items = [{ id = \"integer\", kind = [\"a\", \"b\"], note = \"string?\" }] }\n";
 
 // Given a rendez-vous written each way it can be
 // When it is read
 // Then its hour is a cron line and French words, and its model is the Coordinator unless it says
 #[test]
-fn a_rendez_vous_says_when_it_runs_in_cron_and_in_french() {
+fn a_trigger_says_when_it_runs_in_cron_and_in_french() {
     for (written, cron, words) in [
         ("at = \"07:30\"", "30 7 * * *", "chaque jour à 07:30"),
         (
@@ -487,13 +487,13 @@ fn a_rendez_vous_says_when_it_runs_in_cron_and_in_french() {
         ),
     ] {
         let text = DIGEST.replace("at = \"07:30\"", written);
-        let manifest = super::read("garden", &with_meeting(&text)).unwrap();
-        let meeting = &manifest.meetings[0];
+        let manifest = super::read("garden", &with_trigger(&text)).unwrap();
+        let trigger = &manifest.triggers[0];
         assert_eq!(
-            (meeting.when.cron(), meeting.when.words()),
+            (trigger.when.cron(), trigger.when.words()),
             (cron.to_owned(), words.to_owned())
         );
-        assert_eq!(meeting.model.as_ref().unwrap().persona, "coordinator");
+        assert_eq!(trigger.model.as_ref().unwrap().persona, "coordinator");
     }
     for wrong in [
         "every = \"5h\"",
@@ -502,14 +502,14 @@ fn a_rendez_vous_says_when_it_runs_in_cron_and_in_french() {
         "on = \"monday\"",
     ] {
         let text = DIGEST.replace("at = \"07:30\"", wrong);
-        let said = super::read("garden", &with_meeting(&text))
+        let said = super::read("garden", &with_trigger(&text))
             .unwrap_err()
             .join("\n");
         assert!(said.contains("every = \"6h\""), "{wrong}: {said}");
     }
     let said = super::read(
         "garden",
-        &with_meeting(&DIGEST.replace("after = \"publish\"", "after = \"add\"")),
+        &with_trigger(&DIGEST.replace("after = \"publish\"", "after = \"add\"")),
     )
     .unwrap_err()
     .join("\n");
@@ -521,8 +521,8 @@ fn a_rendez_vous_says_when_it_runs_in_cron_and_in_french() {
 // Then only what it names passes, with every optional key present
 #[test]
 fn an_answer_is_held_to_the_form_of_the_manifest() {
-    let manifest = super::read("garden", &with_meeting(DIGEST)).unwrap();
-    let form = &manifest.meetings[0].model.as_ref().unwrap().answer;
+    let manifest = super::read("garden", &with_trigger(DIGEST)).unwrap();
+    let form = &manifest.triggers[0].model.as_ref().unwrap().answer;
     let good = json!({"items": [{"id": 1, "kind": "a"}]});
     assert_eq!(
         form.check("answer", &good).unwrap(),
@@ -545,8 +545,8 @@ fn an_answer_is_held_to_the_form_of_the_manifest() {
 // When the next one moves its hour, adds a model, or only changes its instruction
 // Then each shows as a right the owner had not given
 #[test]
-fn a_new_or_changed_rendez_vous_is_an_added_right() {
-    let read = |text: &str| super::read("garden", &with_meeting(text)).unwrap();
+fn a_new_or_changed_trigger_is_an_added_right() {
+    let read = |text: &str| super::read("garden", &with_trigger(text)).unwrap();
     let old = read(DIGEST);
     let had = rights(&old, &Tools::new());
     let added = |new: &Manifest| -> Vec<String> {
@@ -554,7 +554,7 @@ fn a_new_or_changed_rendez_vous_is_an_added_right() {
             .into_iter()
             .filter(|right| !had.contains(right))
             .collect();
-        added.extend(changed_meetings(&old, new).0);
+        added.extend(changed_triggers(&old, new).0);
         added
     };
     assert_eq!(added(&old), Vec::<String>::new());
@@ -567,7 +567,7 @@ fn a_new_or_changed_rendez_vous_is_an_added_right() {
         ["changer ce que fait le rendez-vous « Veille »"]
     );
     let without = DIGEST
-        .split("[meetings.digest.model]")
+        .split("[triggers.digest.model]")
         .next()
         .unwrap()
         .to_owned();

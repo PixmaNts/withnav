@@ -1388,9 +1388,11 @@ go on. A stopped conversation stays in the web app's conversation list of its pe
 can be resumed and continued, never again from Telegram. The active ones are listed there too. A
 topic pointed at another persona later starts a new conversation.
 
-A turn runs beside the polling, so a long one never stops other messages from being read. While
-the place's earlier turn still runs, or its persona is paused or gone, a message is not delivered
-and the chat says why.
+Telegram waits for no turn: it shows what the place's conversation says, in order, as it comes,
+whether the turn was asked from Telegram, continued from the web app or let through by the
+automatic review, and after a restart from the last thing shown. What you write on the web page is
+not copied; its answer is. A message written while a turn runs waits for its turn in the
+conversation. While its persona is paused or gone, a message is not delivered and the chat says why.
 
 What a turn waits for shows in the chat, and the conversation keeps it, so it is answered after a
 restart too:
@@ -1399,18 +1401,17 @@ restart too:
   (when the rule can be said whole) and « Refuser ». Only a button answers it. A call that cannot
   be read whole there can only be refused from Telegram. A button that finds nothing waiting says
   so and runs nothing;
-- a question of the persona (`ask`): the question and its options, numbered. The next message is
-  the answer;
+- a question of the persona (`ask`): the question and its options. The next message is the
+  answer;
 - a turn stopped on its step limit: it says so, and a message goes on.
 
 A message written while a permission request waits is delivered and sets the request aside: the
 call does not run.
 
-A turn not done within 5 minutes is said to be still working, its answer then in the web app. Long
-answers come in parts of at most 4000 characters. When the Bot API answers 429 to an answer, it is
-sent again after the wait the API names, and when no connection can be made, after 5 seconds; three
-attempts at most. A wait over 30 seconds, the third failure, or a connection cut once the request
-left drops the answer (logged, without its text) and never runs the turn again.
+Long answers come in parts of at most 4000 characters. When the Bot API answers 429 to an answer,
+it is sent again after the wait the API names, and when no connection can be made, after 5
+seconds. An answer that never left is kept and tried again later; one whose connection was cut once
+the request left may have arrived and is not sent again. The turn is never run again.
 
 Besides its answers, Bosco writes to the private chat only what the owner asked for, each message
 alone and at once: a question waiting for him, the message of an extension he allowed to write,

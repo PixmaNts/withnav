@@ -16,11 +16,10 @@ use withnav_harness::session::attachments::{
 };
 use withnav_harness::session::{Service, SessionId};
 
-use super::conversation::Blocked;
+use super::conversation::NOT_STARTED;
 use super::place::{Place, Target};
-use super::{ChannelError, Inner, TURN, clip};
-use crate::host::HostError;
-use crate::persona_host::{OwnerText, PersonaHost};
+use super::{ChannelError, Inner, clip};
+use crate::persona_host::{OwnerText, PersonaHost, say};
 use crate::personas::Persona;
 
 /// How long an album is waited for after its last item: Telegram sends each as its own update.
@@ -278,8 +277,7 @@ fn is_raster(bytes: &[u8]) -> bool {
 }
 
 impl Inner {
-    /// Takes one non-text message: gathers an album, claims the place and starts its job, or says
-    /// at once that the place is not free.
+    /// Takes one non-text message: gathers an album and starts its job, or refuses it.
     pub(super) fn dispatch_media(
         self: &Arc<Self>,
         place: Place,
@@ -313,25 +311,13 @@ impl Inner {
                 return;
             }
         }
-        // What is only refused needs no turn, so no free place.
+        // What is only refused needs no job of its own.
         if album.is_none()
             && let Content::Unread(why) = &item.content
         {
             self.say(jobs, place.target, why.sentence(), update);
             return;
         }
-        let Some(claim) = self.claim(&place.key) else {
-            if let Some(key) = album {
-                albums.finish(key, true);
-            }
-            self.say(
-                jobs,
-                place.target,
-                Blocked::Running.said().to_owned(),
-                update,
-            );
-            return;
-        };
         let mut open = Open {
             items: vec![item],
             updates: vec![update],
@@ -345,7 +331,6 @@ impl Inner {
         drop(albums);
         let this = Arc::clone(self);
         jobs.spawn(async move {
-            let _claim = claim;
             let open = match album {
                 Some(key) => this.gather(&key).await,
                 None => open,
@@ -478,20 +463,14 @@ impl Inner {
             self.received(&updates);
             return Ok(());
         };
-        let host = PersonaHost::from_core(self.host.upgrade().ok_or(ChannelError::Stopped)?);
         if let Some(hook) = &self.before_submit {
             hook();
         }
-        let reply = host
-            .say_in(&ready.service, ready.session, ready.content, TURN, || {
-                self.received(&updates);
-            })
-            .await;
-        let not_started = matches!(reply, Err(HostError::NotStarted(_)));
-        self.show(place, reply).await?;
-        if not_started {
-            self.received(&updates);
+        if let Err(error) = say(&ready.service, ready.session, ready.content).await {
+            tracing::warn!(%error, "a Telegram message was not delivered");
+            self.refuse(&place.target, NOT_STARTED).await;
         }
+        self.received(&updates);
         Ok(())
     }
 
@@ -535,10 +514,8 @@ impl Inner {
             self.not_read(place, album, &refused).await;
             return Ok(None);
         }
-        let core = self.host.upgrade().ok_or(ChannelError::Stopped)?;
-        let host = PersonaHost::from_core(core);
-        let persona = &place.persona;
-        if let Err(blocked) = self.free(&host, place).await? {
+        let host = self.persona_host()?;
+        if let Err(blocked) = self.free(&host, place) {
             self.refuse(&place.target, blocked.said()).await;
             return Ok(None);
         }
@@ -561,9 +538,9 @@ impl Inner {
             self.not_read(place, album, &refused).await;
             return Ok(None);
         }
-        // Asked again: a pause or a turn may have come while the files arrived.
-        let (service, thread) = match self.free(&host, place).await? {
-            Ok(free) => free,
+        // Asked again: a pause may have come while the files arrived.
+        let service = match self.free(&host, place) {
+            Ok(service) => service,
             Err(blocked) => {
                 self.refuse(&place.target, blocked.said()).await;
                 return Ok(None);
@@ -589,23 +566,19 @@ impl Inner {
         let Some(store) = service.attachments() else {
             return Err(ChannelError::Request("no attachment store".into()));
         };
-        if thread.is_none()
-            && let Some(model) = new_model(&host, persona)
+        if self.thread_of(place)?.is_none()
+            && let Some(model) = new_model(&host, &place.persona)
             && self.refused_blind(&host, place, &service, &model).await
         {
             return Ok(None);
         }
-        let session = match host.open_conversation(persona, thread).await {
-            Ok(session) => session,
-            Err(error) => {
-                tracing::warn!(%error, "a Telegram message was not delivered");
-                self.refuse(
-                    &place.target,
-                    "Pas reçu : Bosco n’a pas pu ouvrir la conversation.",
-                )
-                .await;
-                return Ok(None);
-            }
+        let Some(session) = self.conversation(&host, place).await? else {
+            self.refuse(
+                &place.target,
+                "Pas reçu : Bosco n’a pas pu ouvrir la conversation.",
+            )
+            .await;
+            return Ok(None);
         };
         if let Ok(summary) = service.session_summary(session).await
             && self

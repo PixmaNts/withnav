@@ -15,6 +15,9 @@ use withnav_harness::permission::decisions::{DecisionFilter, Outcome};
 use withnav_harness::permission::store::PermissionStore;
 
 use super::*;
+use crate::host::{HostError, TurnEnd, wait_turn};
+use withnav_client_api::command::ContentBlock;
+use withnav_harness::session::{Service, SessionId};
 
 #[path = "../tests/support/personas.rs"]
 mod support;
@@ -24,6 +27,53 @@ use support::Judge;
 const TIMEOUT: Duration = Duration::from_secs(30);
 const HOST_POLICY: &str = "refused by this session's host policy";
 const FILE_TOOLS: &str = "  read: true\n  grep: true\n  glob: true\n  write: true\n  edit: true\n";
+
+/// A turn of the owner and how it ended.
+#[derive(Debug)]
+struct PersonaReply {
+    session_id: SessionId,
+    end: TurnEnd,
+}
+
+/// Continues `persona`'s conversation `session` (a new one when `None`), sends `text` as the
+/// owner's and waits for the turn to end.
+async fn converse(
+    host: &PersonaHost,
+    persona: impl std::borrow::Borrow<Persona>,
+    session: Option<SessionId>,
+    text: &OwnerText,
+) -> Result<PersonaReply, HostError> {
+    let persona = persona.borrow();
+    let id = host.open_conversation(persona, session).await?;
+    let service = host.service(persona).unwrap();
+    let mut events = service.subscribe(id, None).await?;
+    let content = vec![ContentBlock::Text {
+        text: text.as_str().to_owned(),
+    }];
+    say(&service, id, content).await?;
+    let end = wait_turn(events.live.take().unwrap(), TIMEOUT, false).await?;
+    Ok(PersonaReply {
+        session_id: id,
+        end,
+    })
+}
+
+/// Answers the permission request `request` of `id` and waits for the resumed turn to end.
+async fn answer_and_wait(
+    service: &Service,
+    id: SessionId,
+    request: &str,
+    decision: PermissionDecision,
+) -> Result<TurnEnd, HostError> {
+    service.answering_handle(id).await?;
+    let mut events = service.subscribe(id, None).await?;
+    let answer = withnav_harness::session::CaptainAnswer::Decide(decision);
+    let request = request.parse().unwrap();
+    service
+        .answer_permission_bound(id, request, answer, None, None)
+        .await?;
+    wait_turn(events.live.take().unwrap(), TIMEOUT, false).await
+}
 
 struct Home {
     _dir: tempfile::TempDir,
@@ -182,10 +232,7 @@ impl Home {
             other => other.to_string(),
         };
         let text = OwnerText::authenticated(format!("call {tool} {args}"));
-        self.host
-            .converse(persona, session, &text, TIMEOUT)
-            .await
-            .unwrap()
+        converse(&self.host, persona, session, &text).await.unwrap()
     }
 
     async fn events(&self, persona: Persona, id: SessionId, kind: &str) -> Vec<Value> {
@@ -516,22 +563,17 @@ async fn answer(
     session: SessionId,
     ask: &crate::host::PermissionAsk,
     allow: bool,
-) -> Result<PersonaReply, crate::host::HostError> {
+) -> Result<PersonaReply, HostError> {
     let decision = match allow {
         true => PermissionDecision::AllowOnce,
         false => PermissionDecision::Reject { message: None },
     };
-    let unheard = tokio::sync::oneshot::channel().0;
-    home.host
-        .decide(
-            &Persona::Budget,
-            session,
-            &ask.request_id,
-            decision,
-            TIMEOUT,
-            unheard,
-        )
-        .await
+    let service = home.host.service(Persona::Budget).unwrap();
+    let end = answer_and_wait(&service, session, &ask.request_id, decision).await?;
+    Ok(PersonaReply {
+        session_id: session,
+        end,
+    })
 }
 
 /// Writes `path` in Budget's owner conversation `session` (continued when it exists), which
@@ -589,13 +631,11 @@ async fn outside_the_root_the_owner_decides_once() {
         let ask = reply.end.permission.clone().unwrap();
         let rules = home.rules();
         // Refused as stale (the card keeps waiting) or run once: either way no rule.
-        let _ = crate::host::answer_and_wait(
+        let _ = answer_and_wait(
             &home.host.service(Persona::Budget).unwrap(),
             reply.session_id,
             &ask.request_id,
             PermissionDecision::AllowAlways,
-            TIMEOUT,
-            tokio::sync::oneshot::channel().0,
         )
         .await;
         assert_eq!(home.rules(), rules, "an Always write stores no rule");
@@ -765,16 +805,14 @@ async fn a_task_conversation_is_not_offered_the_engine_writes() {
         .files(&Persona::Coordinator)
         .unwrap()
         .mark_unattended(&task_id.to_string());
-    let reply = home
-        .host
-        .converse(
-            Persona::Coordinator,
-            Some(task_id),
-            &OwnerText::authenticated("hello"),
-            TIMEOUT,
-        )
-        .await
-        .unwrap();
+    let reply = converse(
+        &home.host,
+        Persona::Coordinator,
+        Some(task_id),
+        &OwnerText::authenticated("hello"),
+    )
+    .await
+    .unwrap();
     assert_eq!(reply.session_id, task_id);
     let writes = [
         crate::engine_tools::TASK_CREATE,
@@ -820,16 +858,14 @@ async fn a_task_conversation_is_not_offered_the_engine_writes() {
     )
     .await;
 
-    let owner = home
-        .host
-        .converse(
-            Persona::Coordinator,
-            None,
-            &OwnerText::authenticated("hello"),
-            TIMEOUT,
-        )
-        .await
-        .unwrap();
+    let owner = converse(
+        &home.host,
+        Persona::Coordinator,
+        None,
+        &OwnerText::authenticated("hello"),
+    )
+    .await
+    .unwrap();
     let advertised = service.advertised_tools(owner.session_id).unwrap();
     for write in writes {
         assert!(
@@ -1005,10 +1041,7 @@ async fn a_conversation_from_a_moved_root_is_not_resumed() {
         .unwrap()
         .len();
     let text = OwnerText::authenticated("hello");
-    let resumed = home
-        .host
-        .converse(Persona::Budget, Some(first.session_id), &text, TIMEOUT)
-        .await;
+    let resumed = converse(&home.host, Persona::Budget, Some(first.session_id), &text).await;
     assert!(resumed.is_err(), "{resumed:?}");
     assert_eq!(
         service
@@ -1036,13 +1069,11 @@ async fn an_always_rule_stays_with_its_persona_and_root() {
     let write = json!({"path": note, "content": "one"});
     let reply = home.call(Persona::Budget, None, "write", &write).await;
     let ask = reply.end.permission.clone().expect("the judge asks");
-    crate::host::answer_and_wait(
+    answer_and_wait(
         &home.host.service(Persona::Budget).unwrap(),
         reply.session_id,
         &ask.request_id,
         PermissionDecision::AllowAlways,
-        TIMEOUT,
-        tokio::sync::oneshot::channel().0,
     )
     .await
     .unwrap();

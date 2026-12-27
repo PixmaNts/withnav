@@ -84,6 +84,19 @@ impl Service {
         }
     }
 
+    /// The stored events after `after`, oldest first: each is stored before it is published, so
+    /// a client that reads again misses none, whether the session runs or not.
+    pub async fn events_after(
+        &self,
+        id: SessionId,
+        after: Option<u64>,
+    ) -> Result<Vec<EventEnvelope>, ServerError> {
+        self.history()
+            .replay(id, after, u64::MAX)
+            .await
+            .map_err(ServerError::History)
+    }
+
     /// A conversation that only the store holds: its stored history through
     /// `last_seq` with the live-session cursor rules (absent = everything,
     /// `k <= last_seq` = after `k`, `k > last_seq` = invalid), then the

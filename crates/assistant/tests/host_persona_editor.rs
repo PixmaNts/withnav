@@ -4493,14 +4493,14 @@ impl Host {
 
     /// The private chat's active thread.
     fn thread(&self) -> Option<String> {
-        self.state()["threads"]["private"]["session"]
+        self.state()["followed"]["private"]["session"]
             .as_str()
             .map(str::to_owned)
     }
 
     /// The active thread of each place, by key: the persona and the session.
     fn threads(&self) -> std::collections::BTreeMap<String, (String, String)> {
-        self.state()["threads"]
+        self.state()["followed"]
             .as_object()
             .into_iter()
             .flatten()
@@ -4661,8 +4661,8 @@ async fn a_bot_api_override_off_loopback_refuses_to_start() {
 
 // Given a paired owner on Telegram
 // When the Coordinator draws its answer
-// Then he reads who composed it, the drawing as text and who gave its figures, then what the
-//   Coordinator says
+// Then he reads who composed it, the drawing as text and who gave its figures, then, in a
+//   message of its own, what the Coordinator says
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_drawn_answer_is_read_as_text_on_telegram() {
     let bot = FakeBot::start().await;
@@ -4678,12 +4678,13 @@ async fn a_drawn_answer_is_read_as_text_on_telegram() {
     bot.queue(vec![owners(1, &format!("call display {drawing}"))]);
     assert_eq!(host.channel(&bot).poll_once().await.unwrap(), 1);
     let sent = bot.sent().await;
-    assert_eq!(sent.len(), 1, "{sent:?}");
+    assert_eq!(sent.len(), 2, "{sent:?}");
     let text = sent[0].replace(['\u{a0}', '\u{202f}'], " ");
     assert_eq!(
         text,
-        "Réponse composée par Coordinateur, mock/mock-model\n\nCourses\nStables.\n\n• octobre : 412,30 €\n• novembre : 398 €\n(donné par le modèle, non vérifié par Bosco)\n\ndone"
+        "Réponse composée par Coordinateur, mock/mock-model\n\nCourses\nStables.\n\n• octobre : 412,30 €\n• novembre : 398 €\n(donné par le modèle, non vérifié par Bosco)"
     );
+    assert_eq!(sent[1], "done");
     host.personas.close().await;
 }
 
@@ -4992,9 +4993,8 @@ async fn each_forum_topic_talks_to_its_persona_in_a_thread_of_its_own() {
 // When the owner writes in topic 3, and while that turn runs writes in topic 3 again and in
 //   topic 5
 // Then the channel reads on while the turn runs (it is not stuck behind it); the second message
-//   of topic 3 is told it is not delivered because the previous one is still being worked on,
-//   and never reaches the model; topic 5 is served at once; both turns are answered in their
-//   topics
+//   of topic 3 waits its turn in the conversation, as on the page; every answer comes, in its
+//   topic
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_running_turn_never_leaves_the_channel_deaf() {
     let provider = MockServer::start().await;
@@ -5021,12 +5021,8 @@ async fn a_running_turn_never_leaves_the_channel_deaf() {
         forum_update(12, OWNER_ID, Some(5), "Autre topic"),
     ]);
     assert_eq!(channel.poll_detached(&mut jobs).await.unwrap(), 2);
-    eventually::within(
-        Duration::from_secs(10),
-        "the detached telegram polls to finish",
-        async { while jobs.join_next().await.is_some() {} },
-    )
-    .await;
+    assert!(bot.deliveries().await.is_empty(), "no turn has ended");
+    channel.poll_once().await.unwrap();
 
     let delivered = bot.deliveries().await;
     let in_topic = |topic: i64| -> Vec<&str> {
@@ -5037,12 +5033,9 @@ async fn a_running_turn_never_leaves_the_channel_deaf() {
             .collect()
     };
     let three = in_topic(3);
-    assert_eq!(three.len(), 2, "{three:?}");
-    assert!(three[0].starts_with("Pas reçu") && three[0].contains("encore en cours"));
-    assert_eq!(three[1], "Noté.");
+    assert_eq!(three, ["Noté.", "Noté."]);
     assert_eq!(in_topic(5), ["Noté."]);
-    assert_eq!(host.asked("Long deux").await, 0);
-    assert_eq!(host.asked("Long un").await, 1);
+    assert_eq!(host.asked("Long deux").await, 1);
     assert_eq!(host.asked("Autre topic").await, 1);
     host.personas.close().await;
 }
@@ -5050,11 +5043,11 @@ async fn a_running_turn_never_leaves_the_channel_deaf() {
 // Given the owner's private chat and a fake Bot API that refuses sendMessage with 429
 // When one answer is refused twice and then accepted; one is refused three times; one is
 //   accepted at once; and one is refused with a wait of an hour
-// Then the first is delivered after two retries, the second is dropped after three attempts and
-//   its turn is not run again, the third needs one attempt, and the last is not retried or
-//   waited for; the channel stays in step: every message was read once and answered at most once
+// Then the first is delivered after two retries, the second is kept after three attempts and
+//   leaves before the third, its turn not run again, and the last is not retried at once or
+//   waited for; the channel stays in step: every message was read once and answered once
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_throttled_answer_is_retried_a_few_times_and_then_dropped() {
+async fn a_throttled_answer_is_retried_a_few_times_and_then_kept() {
     let bot = FakeBot::start().await;
     let host = Host::with_provider(support::scripted_model().await, None).await;
     host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID}));
@@ -5068,12 +5061,12 @@ async fn a_throttled_answer_is_retried_a_few_times_and_then_dropped() {
     bot.throttle(&[0, 0, 0]);
     bot.queue(vec![owners(11, "Deux")]);
     assert_eq!(host.channel(&bot).poll_once().await.unwrap(), 1);
-    assert_eq!(bot.sent().await.len(), 6, "three attempts, then dropped");
+    assert_eq!(bot.sent().await.len(), 6, "three attempts, then kept");
     assert_eq!(host.asked("Deux").await, 1, "the turn ran once");
 
     bot.queue(vec![owners(12, "Trois")]);
     assert_eq!(host.channel(&bot).poll_once().await.unwrap(), 1);
-    assert_eq!(bot.sent().await.len(), 7);
+    assert_eq!(bot.sent().await.len(), 8, "the kept answer, then this one");
 
     bot.throttle(&[3600]);
     bot.queue(vec![owners(13, "Quatre")]);
@@ -5081,7 +5074,7 @@ async fn a_throttled_answer_is_retried_a_few_times_and_then_dropped() {
         .await
         .expect("a long wait is not waited for");
     assert_eq!(polled.unwrap(), 1);
-    assert_eq!(bot.sent().await.len(), 8, "one attempt");
+    assert_eq!(bot.sent().await.len(), 9, "one attempt");
 
     for text in ["Un", "Deux", "Trois", "Quatre"] {
         assert_eq!(host.asked(text).await, 1, "{text}");

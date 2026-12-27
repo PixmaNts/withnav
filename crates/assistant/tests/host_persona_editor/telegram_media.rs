@@ -627,10 +627,11 @@ async fn a_model_not_declared_as_seeing_is_said_so() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_photo_while_the_previous_one_is_received_is_refused() {
+async fn a_photo_while_the_previous_one_is_received_is_taken_too() {
     let (bot, host) = opened(true).await;
     bot.file("a", png());
-    bot.slows("a", Duration::from_secs(2));
+    bot.file("b", png());
+    bot.slows("a", Duration::from_secs(1));
     let channel = host.channel(&bot);
     let mut jobs = tokio::task::JoinSet::new();
     bot.queue(vec![media(1, photo("a"))]);
@@ -643,15 +644,9 @@ async fn a_photo_while_the_previous_one_is_received_is_refused() {
         async { while jobs.join_next().await.is_some() {} },
     )
     .await;
-    assert_eq!(
-        bot.texts().await,
-        [
-            "Pas reçu : le message précédent est encore en cours. Renvoyez quand sa réponse sera \
-             arrivée.",
-            "done"
-        ]
-    );
-    assert_eq!(bot.fetched().await, ["a"]);
+    channel.poll_once().await.unwrap();
+    assert_eq!(bot.texts().await, ["done", "done"]);
+    assert_eq!(host.conversation_count("coordinator").await, 1);
     host.personas.close().await;
 }
 

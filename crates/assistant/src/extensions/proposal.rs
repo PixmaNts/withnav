@@ -6,18 +6,16 @@ use std::path::Path;
 use std::sync::Arc;
 
 use assistant_api::extension::{Evidence, Shown};
-use assistant_core::extension::{self as rules, Kind, Manifest, ToolPin, Tools as Pins};
-use assistant_core::time::zone::Zone;
+use assistant_core::extension::{self as rules, ToolPin, Tools as Pins};
 use assistant_engine::cards::APPROVE;
 use assistant_engine::extensions::{APPROVE_TRIED, NewExtension};
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 use super::call::Call;
 use super::check::opened;
 use super::data::Data;
 use super::trial::{self, Tables};
-use super::{Draft, Extensions, Running, changes, drafts, total};
+use super::{Draft, Extensions, Running, changes, drafts};
 
 /// A draft put before the owner.
 #[derive(Debug)]
@@ -26,12 +24,6 @@ pub(super) struct Proposed {
     pub version: i64,
     /// What the card offers him, for whoever proposed it.
     pub note: String,
-}
-
-/// Who proposes: a figure he can check is asked of the model, not of the owner.
-pub(super) enum By<'a> {
-    Conversation { id: &'a str, known_total: &'a Value },
-    Owner,
 }
 
 impl Extensions {
@@ -124,7 +116,6 @@ impl Extensions {
     async fn evidence(
         self: &Arc<Self>,
         draft: &Running,
-        by: &By<'_>,
         held: &Draft,
     ) -> Result<(Evidence, bool), String> {
         let checked = self.checked(&draft.id, &draft.files).await?;
@@ -134,7 +125,7 @@ impl Extensions {
                 checked.faults.join("\n- ")
             ));
         }
-        if checked.passed.is_empty() && checked.unproven.is_empty() {
+        if checked.passed.is_empty() {
             return Err("write at least one test in tests/ first: its result is what the owner sees on the card".to_owned());
         }
         let path = self.tables(draft, Tables::Copy, false).await?;
@@ -146,8 +137,6 @@ impl Extensions {
             held: blocked,
             withheld,
         } = self.drawn(draft, Tables::Copy, None, held).await;
-        // The figure he can check is one of his own page, not of an empty one.
-        let real = shows.clone();
         if !blocked.is_empty() {
             self.tables(draft, Tables::Blank, true).await?;
             let more = self.drawn(draft, Tables::Blank, Some(&blocked), held).await;
@@ -160,13 +149,6 @@ impl Extensions {
                 faults.join("\n- ")
             ));
         }
-        let totals = match by {
-            By::Conversation { known_total, .. } => {
-                let zone = self.engine.owner_zone().1;
-                known(&draft.manifest, &real, known_total, tried, zone)?
-            }
-            By::Owner => Vec::new(),
-        };
         shows.extend(checked.shows);
         let held: Vec<String> = crate::secrets::list(&self.dirs.config_dir)
             .map(|all| all.into_iter().map(|secret| secret.name).collect())
@@ -185,9 +167,7 @@ impl Extensions {
         let evidence = Evidence {
             shows,
             tests: checked.passed,
-            unproven: checked.unproven,
             data,
-            totals,
             rehearsals: {
                 let files = trial::digest_of(&draft.files);
                 let meetings = draft.manifest.meetings.iter();
@@ -223,12 +203,13 @@ impl Extensions {
         Ok(!changes::compare(&own, path, zone)?.nothing())
     }
 
-    /// Puts the draft of `id` on a card. The caller holds the draft.
+    /// Puts the draft of `id` on a card, asked in `conversation` or from the owner's editor. The
+    /// caller holds the draft.
     pub(super) async fn propose_draft(
         self: &Arc<Self>,
         id: &str,
         sentence: &str,
-        by: By<'_>,
+        conversation: Option<&str>,
         held: &Draft,
     ) -> Result<Proposed, String> {
         let draft = self.draft(id)?;
@@ -239,7 +220,7 @@ impl Extensions {
             );
         }
         let tools = self.pins(&draft, &trial::record(&self.dirs, id)).await?;
-        let (evidence, tried) = self.evidence(&draft, &by, held).await?;
+        let (evidence, tried) = self.evidence(&draft, held).await?;
         let first = !self.approved(id)?;
         // Frozen before the card is there: he approves the data it was made of, by its digest.
         let trial = (first && tried)
@@ -289,10 +270,7 @@ impl Extensions {
             options: options.iter().map(|option| (*option).to_owned()).collect(),
             aside: None,
             prepared_on: None,
-            conversation: match by {
-                By::Conversation { id, .. } => Some(id.to_owned()),
-                By::Owner => None,
-            },
+            conversation: conversation.map(str::to_owned),
         };
         let (card_id, version) = self.send(new).await?;
         drafts::thaw(&self.dirs, id, trial.as_deref());
@@ -349,7 +327,7 @@ impl Extensions {
         let dir = drafts::dir(&self.dirs, &request.id);
         crate::dirs::create_private(&dir).map_err(|error| error.to_string())?;
         drafts::write(&dir.join("files"), &files)?;
-        let proposed = self.propose_draft(&request.id, &request.sentence, By::Owner, &held);
+        let proposed = self.propose_draft(&request.id, &request.sentence, None, &held);
         Ok(proposed.await?.card_id)
     }
 }
@@ -395,26 +373,4 @@ struct Drawn {
     /// The views that could not reach a source because of his data, and those sources.
     held: Vec<String>,
     withheld: Vec<String>,
-}
-
-/// The figure the owner can compare with what he already knows; needed when the page shows figures
-/// read in his files.
-fn known(
-    manifest: &Manifest,
-    shows: &[Shown],
-    said: &Value,
-    tried: bool,
-    zone: &dyn Zone,
-) -> Result<Vec<String>, String> {
-    let reads_files = manifest
-        .tools
-        .iter()
-        .any(|tool| tool.input.iter().any(|input| input.kind == Kind::File));
-    if !said.is_null() {
-        return Ok(vec![total::sentence(shows, said, zone)?]);
-    }
-    if reads_files && tried && total::checkable(shows) {
-        return Err("known_total is missing: name one figure of its page that he can compare with what he already knows, such as the total of one month on one account".to_owned());
-    }
-    Ok(Vec::new())
 }

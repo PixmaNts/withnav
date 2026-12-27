@@ -355,7 +355,8 @@ def load(file):
     let toml =
         manifest(true, true).replace("[reach]\n", &format!("[reach]\nfetch = [\"{origin}\"]\n"));
     let (_home, mut talk) = talking_to(json!({"docs": http(&server)}), &[("docs", "read")]).await;
-    let test = json!({"title": "Une page", "steps": [{"call": "page"}]});
+    let test =
+        json!({"title": "Une page", "steps": [{"call": "page", "expect": {"hides": "Traceback"}}]});
     talk.call(
         "extension_write",
         json!({"id": ID, "files": {"extension.toml": toml,
@@ -737,7 +738,8 @@ def load(file):
     );
     let (_home, mut talk) = talking_to(json!({"docs": http(&server)}), &[("docs", "read")]).await;
     let test = json!({"title": "Un relevé", "steps": [
-        {"call": "load", "args": {"file": {"name": "a.pdf"}}, "tool": {READ: "lu"}, "fetch": {"*": "ok"}}]});
+        {"call": "load", "args": {"file": {"name": "a.pdf"}}, "tool": {READ: "lu"}, "fetch": {"*": "ok"},
+         "expect": {"hides": "Traceback"}}]});
     let said = talk
         .call(
             "extension_write",

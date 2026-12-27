@@ -88,20 +88,19 @@ async fn sqlite_gives_no_date_of_its_own() {
     assert_eq!(said, "");
 }
 
-// Given tests that are well written and assert nothing, one that does, and one of each that fails
+// Given tests that are well written and assert nothing, one that does, and one that fails
 // When they are checked
-// Then a weak one stops nothing but is told apart from those that passed, and a call that fails is
-//   a fault whatever the test asserts
+// Then a weak one is a fault of the draft, and a call that fails is a fault whatever the test
+//   asserts
 #[tokio::test]
-async fn a_test_that_proves_nothing_is_never_a_success() {
+async fn a_test_that_proves_nothing_is_a_fault() {
     let home = Home::new();
     let bench = home.extensions.bench().unwrap();
     let played = |steps: &str| {
         let test = format!(r#"{{"title": "Une page", "steps": {steps}}}"#);
         let checked = check::check(&bench, "jardin", &files(TOML, PAGE, TABLE, &test), None);
-        (checked.faults.join("\n"), checked.passed, checked.unproven)
+        (checked.faults.join("\n"), checked.passed)
     };
-    let one = || vec!["Une page".to_owned()];
     for weak in [
         r#"[{"call": "page"}]"#,
         r#"[{"call": "page", "expect": {}}]"#,
@@ -110,10 +109,12 @@ async fn a_test_that_proves_nothing_is_never_a_success() {
         r#"[{"call": "page", "expect": {"hides": " "}}]"#,
         r#"[{"call": "page", "expect": {"none": false}}]"#,
     ] {
-        assert_eq!(played(weak), (String::new(), vec![], one()), "{weak}");
+        let (said, passed) = played(weak);
+        assert!(said.contains("asserts nothing"), "{weak}: {said}");
+        assert_eq!(passed, Vec::<String>::new());
     }
     let good = r#"[{"call": "page"}, {"call": "page", "expect": {"shows": "Solde"}}]"#;
-    assert_eq!(played(good), (String::new(), one(), vec![]));
+    assert_eq!(played(good), (String::new(), vec!["Une page".to_owned()]));
     let raises = PAGE.replace("    return {", "    raise ValueError('non')\n    return {");
     let weak = r#"{"steps": [{"call": "add"}]}"#;
     assert!(faults(&files(TOML, &raises, TABLE, weak)).contains("non"));

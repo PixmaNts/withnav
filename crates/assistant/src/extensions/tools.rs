@@ -22,7 +22,6 @@ use super::call::Done;
 use super::check::{SHOWN, as_text, cut, page_data};
 use super::given::Giver;
 use super::meetings::Seen;
-use super::proposal::By;
 use super::reach::{self, Door, Failed};
 use super::trial::Tables;
 use super::{Extensions, Pressed, Running, real};
@@ -168,15 +167,6 @@ impl Tool for ExtensionTool {
                 json!({
                     "id": id,
                     "sentence": {"type": "string", "description": "In French, one sentence: what it does for him, or what this version changes."},
-                    "known_total": {"type": "object", "description": "One figure of its page that he can compare with what he already knows, such as the balance on his bank's own statement. Required when it reads his files and shows figures. Bosco looks for exactly this line and this value on the page as it opens, and writes the sentence of the card.",
-                        "properties": {
-                            "view": {"type": "string"},
-                            "item": {"type": "string", "description": "The title of the line, row or bar, as the page shows it."},
-                            "value": {"type": "number", "description": "As the program gave it, with its sign."},
-                            "unit": {"type": "string"},
-                            "block": {"type": "string", "description": "The label of its list, table or chart, when several lines have this title."},
-                            "series": {"type": "string", "description": "The column or the series, likewise."}
-                        }, "required": ["view", "item", "value"]},
                     "remove": {"type": "boolean", "description": "He wants this extension gone."},
                     "back_to": {"type": "integer", "description": "The number of the version he wants back."},
                     "restore": {"type": "string", "description": "The `folder` of the set-aside data he wants back."}
@@ -627,16 +617,8 @@ impl ExtensionTool {
             "Checks and tests pass. Next: extension_try on the real sources, then extension_propose."
         };
         Ok(format!(
-            "{next}\nTests that pass: {}{}\n{}",
+            "{next}\nTests that pass: {}\n{}",
             checked.passed.join(" ; "),
-            if checked.unproven.is_empty() {
-                String::new()
-            } else {
-                format!(
-                    "\nTests that assert nothing, which the card tells apart: {}",
-                    checked.unproven.join(" ; ")
-                )
-            },
             shows.join("\n")
         ))
     }
@@ -809,14 +791,10 @@ impl ExtensionTool {
                 .await?;
             return Ok(put(&card, version, CARD.to_owned()));
         }
-        let by = By::Conversation {
-            id: &self.conversation,
-            known_total: &args["known_total"],
-        };
         let draft = self.extensions.drafting(id).await;
         let proposed = self
             .extensions
-            .propose_draft(id, sentence, by, &draft)
+            .propose_draft(id, sentence, Some(&self.conversation), &draft)
             .await?;
         let note = format!("{CARD}{}", proposed.note);
         Ok(put(&proposed.card_id, proposed.version, note))
@@ -1106,7 +1084,7 @@ mod tests {
     }
 
     // Given an owner in Tokyo and an extension whose page and button show an instant
-    // When the Coordinator writes it, tries it, puts it on a card with its figure, then uses it
+    // When the Coordinator writes it, tries it, puts it on a card, then uses it
     // Then each tells the hour of his zone
     #[tokio::test]
     async fn an_instant_is_told_in_the_owners_zone_wherever_it_is_read() {
@@ -1128,24 +1106,16 @@ mod tests {
             .await
             .unwrap();
         assert!(tried.contains(HIS), "{tried}");
-        let known_total = json!({"view": "page", "item": INSTANT, "value": 42});
-        let by = By::Conversation {
-            id: "c1",
-            known_total: &known_total,
-        };
         let proposed = home
             .extensions
             .propose_draft(
                 "garden",
                 "Vos relevés.",
-                by,
+                Some("c1"),
                 &home.extensions.drafting("garden").await,
             )
             .await
             .unwrap();
-        let card = home.extensions.card(&proposed.card_id).unwrap().unwrap();
-        let totals = card.evidence.totals.join("\n");
-        assert!(totals.contains(HIS), "{totals}");
         let card = home.engine.card(&proposed.card_id).unwrap().unwrap();
         home.answer(&card, APPROVE).await;
         let used = tool(&home, "extension_use");

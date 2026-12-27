@@ -16,7 +16,7 @@ export type ViewShown = { version: number; display?: DisplayData; at?: string; e
 export type Shown = { label: string; view: string; from: string; display: DisplayData }
 /** What an answer does to the data, in Bosco’s sentences; `rows` are the owner’s own. */
 export type DataEffect = { title: string; changes: { text: string; rows: string[]; warn: boolean }[] }
-export type Evidence = { shows: Shown[]; tests: string[]; rehearsals: string[]; totals: string[]; tried: boolean; made_up: boolean; withheld: string[]; missing_secrets: string[]; unproven: string[]; data?: DataEffect }
+export type Evidence = { shows: Shown[]; tests: string[]; rehearsals: string[]; tried: boolean; made_up: boolean; withheld: string[]; missing_secrets: string[]; data?: DataEffect }
 export type FileChange = { name: string; text?: string; old?: string }
 export type Aside = { folder: string; id: string; title: string; at: string; size: number; version?: number; tables: [string, number][]; state: string; reason?: string; back?: number }
 export type ExtensionCard = {
@@ -166,7 +166,7 @@ export async function readCard(cardId: string): Promise<ExtensionCard> {
     abilities: list(o.abilities, ability), added: strings(o.added), dropped: strings(o.dropped),
     evidence: {
       shows: list(e.shows, (s) => ({ label: text(s.label), view: text(s.view), from: text(s.from), display: displayOf(s.display) })).filter((s): s is Shown => !!s.display),
-      tests: strings(e.tests), rehearsals: strings(e.rehearsals), totals: strings(e.totals), tried: e.tried === true, made_up: e.made_up === true, withheld: strings(e.withheld), missing_secrets: strings(e.missing_secrets), unproven: strings(e.unproven),
+      tests: strings(e.tests), rehearsals: strings(e.rehearsals), tried: e.tried === true, made_up: e.made_up === true, withheld: strings(e.withheld), missing_secrets: strings(e.missing_secrets),
       data: isObject(e.data) ? { title: text(e.data.title), changes: list(e.data.changes, (c) => ({ text: text(c.text), rows: strings(c.rows), warn: c.warn === true })) } : undefined,
     },
     files: list(o.files, (f) => ({ name: text(f.name), text: str(f.text), old: str(f.old) })),

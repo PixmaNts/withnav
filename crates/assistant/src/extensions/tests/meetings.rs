@@ -705,7 +705,7 @@ async fn a_trial_runs_it_once_and_the_card_says_what_came_of_it() {
         .propose_draft(
             "garden",
             "Une veille.",
-            crate::extensions::proposal::By::Owner,
+            None,
             &home.extensions.drafting("garden").await,
         )
         .await
@@ -823,7 +823,7 @@ async fn trials_ask_a_model_ten_times_a_day_at_most_and_the_card_counts_them() {
         .propose_draft(
             "garden",
             "Une veille.",
-            crate::extensions::proposal::By::Owner,
+            None,
             &home.extensions.drafting("garden").await,
         )
         .await

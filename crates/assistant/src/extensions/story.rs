@@ -1,6 +1,5 @@
-//! What a test may say, and whether it proves anything. The owner reads « essais réussis » on the
-//! card: one that asserts nothing, or that finds « 42 » in « -42 € », would lie to him (review of
-//! 2026-12-23). A weak test is the author's business and stops nothing; it is only never counted.
+//! What a test may say. The owner reads « essais réussis » on the card: one that asserts nothing,
+//! or that finds « 42 » in « -42 € », would lie to him (review of 2026-12-23).
 
 use serde_json::{Map, Value};
 
@@ -140,9 +139,9 @@ fn step(step: &Value) -> Result<bool, String> {
     }
 }
 
-/// Whether the test `file` asserts something, or everything wrong with its shape, each with its
-/// step.
-pub(super) fn read(file: &str, test: &Value) -> Result<bool, Vec<String>> {
+/// Everything wrong with the test `file`, each with its step. One that asserts nothing is wrong
+/// too.
+pub(super) fn read(file: &str, test: &Value) -> Result<(), Vec<String>> {
     let mut out = Vec::new();
     let Some(entries) = test.as_object() else {
         return Err(vec![format!("{file}: a test is an object with \"steps\"")]);
@@ -164,11 +163,12 @@ pub(super) fn read(file: &str, test: &Value) -> Result<bool, Vec<String>> {
             Err(why) => out.push(format!("{file}, step {}: {why}", at + 1)),
         }
     }
-    if out.is_empty() {
-        Ok(asserts)
-    } else {
-        Err(out)
+    if out.is_empty() && !asserts {
+        out.push(format!(
+            "{file}: it asserts nothing: say under \"expect\" what must come out"
+        ));
     }
+    if out.is_empty() { Ok(()) } else { Err(out) }
 }
 
 /// Where `word` ends in `text`, from the byte `from` on: a figure is found whole, with its sign,

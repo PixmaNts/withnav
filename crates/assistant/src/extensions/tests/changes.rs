@@ -4,7 +4,6 @@
 
 use assistant_api::extension::{DataEffect, ExtensionCard};
 
-use super::super::proposal::By;
 use super::*;
 
 /// The garden with `step` added to its schema.
@@ -32,7 +31,7 @@ async fn proposed(home: &Home, files: &Files) -> (ExtensionCard, CardItem) {
         .propose_draft(
             "garden",
             "Range vos plantes.",
-            By::Owner,
+            None,
             &home.extensions.drafting("garden").await,
         )
         .await
@@ -366,7 +365,7 @@ async fn starting_without_trial_data_is_not_called_empty_when_rows_come_with_the
         .propose_draft(
             "garden",
             "Range vos plantes.",
-            By::Owner,
+            None,
             &home.extensions.drafting("garden").await,
         )
         .await

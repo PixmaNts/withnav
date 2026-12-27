@@ -25,9 +25,7 @@ pub fn check_folder(dirs: &AssistantDirs, folder: &Path) -> Result<Vec<String>, 
             check::as_text(&show.display, bench.zone)
         )
     });
-    let weak = checked.unproven.iter();
-    let weak = weak.map(|title| format!("--- {title}: this test asserts nothing"));
-    Ok(shows.chain(weak).collect())
+    Ok(shows.collect())
 }
 
 /// Hands the extension in `folder` to the Bosco that serves this home, and waits for its card.

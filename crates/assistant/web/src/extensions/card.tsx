@@ -39,7 +39,7 @@ const from = ({ from }: Shown, { tried, made_up, withheld }: ExtensionCard["evid
 }
 
 /**
- * The card of an extension: what he will see, the figure he can check, what it may do, then its code, folded. The
+ * The card of an extension: what he will see, what it may do, then its code, folded. The
  * buttons come once all of it is there: he never approves what the page could not show.
  */
 export function ExtensionRequest({ card, sending, onAnswer }: { card: EngineCard; sending: boolean; onAnswer: (choice: CardChoice) => void }) {
@@ -66,12 +66,6 @@ export function ExtensionRequest({ card, sending, onAnswer }: { card: EngineCard
       {evidence.data && <Effect data={evidence.data} />}
       <Examples card={read} />
       {evidence.rehearsals.length > 0 && <Part title="L’essai des rendez-vous">{evidence.rehearsals.map((came) => <p key={came} className="m-0 [overflow-wrap:anywhere]">{typo(visible(came))}</p>)}</Part>}
-      {evidence.totals.map((total) => (
-        <Part key={total} title="À comparer avec ce que vous savez">
-          <p className="m-0 text-lead font-semibold [overflow-wrap:anywhere]">{typo(visible(total))}</p>
-          <p className="m-0 text-meta text-muted-foreground">Le Coordinateur a choisi cette ligne ; Bosco l’a trouvée sur la page, à ce montant exact.</p>
-        </Part>
-      ))}
       {!same && <Part title="Ce qu’elle peut faire">
         {read.base_version !== undefined && <p className="m-0 font-medium">
           {read.added.length ? <span className="text-warn">Ce changement lui permet en plus de : {read.added.join(" ; ")}.</span> : "Aucun droit ajouté par ce changement."}
@@ -81,7 +75,7 @@ export function ExtensionRequest({ card, sending, onAnswer }: { card: EngineCard
         {evidence.missing_secrets.length > 0 && <Callout tone="warn">Il lui faudra le secret « {evidence.missing_secrets.join(" », « ")} », à écrire dans Administration › Secrets.</Callout>}
         <p className="m-0 text-meta text-muted-foreground">Phrases écrites par Bosco d’après ce que l’extension déclare ; tout le reste lui est refusé.</p>
       </Part>}
-      {!same && <Code files={read.files} change={read.base_version !== undefined} tests={evidence.tests} unproven={evidence.unproven} />}
+      {!same && <Code files={read.files} change={read.base_version !== undefined} tests={evidence.tests} />}
       {card.state === "pending" && (
         <div className="flex flex-wrap items-center gap-2">
           {card.options.map((option, i) => (
@@ -137,12 +131,11 @@ function Examples({ card }: { card: ExtensionCard }) {
   )
 }
 
-function Code({ files, change, tests, unproven }: { files: FileChange[]; change: boolean; tests: string[]; unproven: string[] }) {
+function Code({ files, change, tests }: { files: FileChange[]; change: boolean; tests: string[] }) {
   const count = change ? plural(files.length, "fichier changé", "fichiers changés") : plural(files.length, "fichier")
   return (
-    <More label={`Le code : ${[count, tests.length && plural(tests.length, "essai réussi", "essais réussis"), unproven.length && plural(unproven.length, "essai qui ne vérifie rien", "essais qui ne vérifient rien")].filter(Boolean).join(", ")}`} className="max-w-none">
+    <More label={`Le code : ${[count, tests.length && plural(tests.length, "essai réussi", "essais réussis")].filter(Boolean).join(", ")}`} className="max-w-none">
       {tests.length > 0 && <p className="m-0">Essais réussis : {tests.map(visible).join(" ; ")}.</p>}
-      {unproven.length > 0 && <p className="m-0">Joués sans rien vérifier : {unproven.map(visible).join(" ; ")}.</p>}
       {files.map((file) => <div key={file.name} className="min-w-0"><p className="m-0 mb-1 font-mono">{file.name}{file.text === undefined ? " (retiré)" : change && file.old === undefined ? " (nouveau)" : ""}</p><Diff text={file.text ?? ""} old={file.old} />
         {file.text !== undefined && file.old !== undefined && <More label="Voir le fichier entier" className="max-w-none"><Diff text={file.text} /></More>}
         {file.old !== undefined && <More label="Voir le fichier d’avant" className="max-w-none"><Diff text={file.old} /></More>}</div>)}

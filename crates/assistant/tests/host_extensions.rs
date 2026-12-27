@@ -746,7 +746,8 @@ impl Talk {
     }
 
     async fn write(&mut self, toml: &str, program: &str, call: &str, tool: Value) {
-        let test = json!({"title": "Une page", "steps": [{"call": call, "tool": tool}]});
+        let step = json!({"call": call, "tool": tool, "expect": {"hides": "Traceback"}});
+        let test = json!({"title": "Une page", "steps": [step]});
         let files = json!({"id": "notes", "files": {
             "extension.toml": toml, "main.py": program, "schema.sql": SCHEMA,
             "tests/page.json": test.to_string()}});

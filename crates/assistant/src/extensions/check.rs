@@ -31,8 +31,6 @@ pub(super) struct Checked {
     pub shows: Vec<Shown>,
     /// The titles of the tests that passed.
     pub passed: Vec<String>,
-    /// The titles of the tests that ran and assert nothing.
-    pub unproven: Vec<String>,
     /// The rows each table has before anything was read: the program's own.
     pub seeds: Vec<(String, i64)>,
 }
@@ -236,13 +234,10 @@ impl Version<'_> {
                     continue;
                 }
             };
-            let asserts = match story::read(file, &test) {
-                Ok(asserts) => asserts,
-                Err(wrong) => {
-                    out.faults.extend(wrong);
-                    continue;
-                }
-            };
+            if let Err(wrong) = story::read(file, &test) {
+                out.faults.extend(wrong);
+                continue;
+            }
             let steps = test["steps"].as_array().cloned().unwrap_or_default();
             let title = test["title"].as_str().unwrap_or(file).trim().to_owned();
             let path = self.bench.dir.join("test.sqlite");
@@ -274,11 +269,7 @@ impl Version<'_> {
                 }
             }
             if good {
-                if asserts {
-                    out.passed.push(title.clone());
-                } else {
-                    out.unproven.push(title.clone());
-                }
+                out.passed.push(title.clone());
                 out.shows.extend(last.map(|(view, display)| Shown {
                     label: title,
                     view: view.as_str().unwrap_or_default().to_owned(),
@@ -523,7 +514,7 @@ fn as_word(wanted: &Value) -> String {
 }
 
 /// Without the capitals and the kinds of space a number is written with.
-pub(super) fn folded(text: &str) -> String {
+fn folded(text: &str) -> String {
     text.to_lowercase()
         .replace(['\u{a0}', '\u{202f}', '\u{2009}'], " ")
 }

@@ -273,9 +273,6 @@ pub struct Evidence {
     pub shows: Vec<Shown>,
     /// The titles of the tests that passed.
     pub tests: Vec<String>,
-    /// The titles of the tests that ran and assert nothing: never counted as passed.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub unproven: Vec<String>,
     /// The rows a first version brings by itself, what a new version or a return changes in the
     /// data he has, or what a removal does with it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -283,9 +280,6 @@ pub struct Evidence {
     /// What came of running each rendez-vous once in the trial, one sentence each.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rehearsals: Vec<String>,
-    /// The totals an owner can check, as the views gave them.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub totals: Vec<String>,
     /// The trials left data in its tables: the card offers to start with it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub tried: bool,

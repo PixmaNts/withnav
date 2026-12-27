@@ -5,7 +5,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::super::call::Outside;
-use super::super::proposal::By;
 use super::*;
 
 /// A site on this machine that counts who comes. `/to?<address>` sends there, `/image` is a
@@ -234,7 +233,7 @@ async fn the_card_shows_his_page_and_a_blank_one_apart() {
         .propose_draft(
             "garden",
             "Lit un site de plus.",
-            By::Owner,
+            None,
             &home.extensions.drafting("garden").await,
         )
         .await
@@ -382,7 +381,7 @@ async fn he_starts_with_the_data_the_card_showed() {
         .propose_draft(
             "garden",
             "Suit vos plantes.",
-            By::Owner,
+            None,
             &home.extensions.drafting("garden").await,
         )
         .await

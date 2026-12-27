@@ -32,7 +32,6 @@ mod sending;
 mod shown;
 mod story;
 mod tools;
-mod total;
 mod trial;
 mod veil;
 mod workflows;

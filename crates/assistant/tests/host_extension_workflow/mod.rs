@@ -516,7 +516,8 @@ def keep(title, why, source):
 async fn the_example_of_the_guide_is_accepted() {
     let mut s = Shelf::new().await;
     let toml = GARDEN.to_owned();
-    let test = json!({"title": "Une page", "steps": [{"call": "page"}]});
+    let test =
+        json!({"title": "Une page", "steps": [{"call": "page", "expect": {"hides": "Traceback"}}]});
     let files = json!({"id": "jardin", "files": {"extension.toml": toml, "main.py": GARDENER,
         "schema.sql": SCHEMA, "tests/page.json": test.to_string()}});
     let said = s.talk.call("extension_write", files).await;

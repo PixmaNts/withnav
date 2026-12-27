@@ -294,7 +294,7 @@ const DETAIL = {
   card_id: "card-1", id: "budget", title: "Budget", version: 2, base_version: 1, sentence: "Range les restaurants à part.",
   abilities: [{ about: "risk", text: "Elle reçoit vos fichiers et peut aussi joindre l’extérieur.", warn: true }, { about: "web", text: "Lit taux.example." }],
   added: ["lire taux.example"], dropped: [],
-  evidence: { shows: [{ label: "Au début", view: "page", from: "empty", display: { ...PAGE, title: "Vide" } }, { label: "Vrai", view: "page", from: "real", display: PAGE }], tests: ["Deux relevés"], totals: ["Novembre : 12,50 €"], tried: true },
+  evidence: { shows: [{ label: "Au début", view: "page", from: "empty", display: { ...PAGE, title: "Vide" } }, { label: "Vrai", view: "page", from: "real", display: PAGE }], tests: ["Deux relevés"], tried: true },
   files: [{ name: "main.py", text: "a\nc\n", old: "a\nb\n" }],
 }
 
@@ -305,7 +305,7 @@ describe("the card of an extension", () => {
     expect((await screen.findByRole("heading", { name: "L’essai des rendez-vous" })).parentElement!.textContent).toContain("1 essai, 1 appel au modèle")
   })
 
-  it("shows what he will see, the figure he can check, what it may do, then each way to approve", async () => {
+  it("shows what he will see, what it may do, then each way to approve", async () => {
     answers["/api/v1/cards/card-1/extension"] = () => ({ body: DETAIL })
     const chosen: string[] = []
     render(<CardView card={card()} onAnswer={async (_, choice) => { chosen.push(choice) }} />)
@@ -317,7 +317,6 @@ describe("the card of an extension", () => {
     expect(read).toContain("Ce changement lui permet en plus de : lire taux.example.")
     expect(read).toContain("Elle reçoit vos fichiers")
     expect(read).toContain("Calculé à l’instant avec vos vraies sources et les fichiers déjà lus")
-    expect(screen.getByRole("heading", { name: "À comparer avec ce que vous savez" }).parentElement!.textContent!.replace(/\u00a0/g, " ")).toContain("Novembre : 12,50")
     // The page as he will see it, and none of its buttons can be pressed from here.
     expect(screen.getByRole("heading", { name: "Budget" })).toBeTruthy()
     expect(screen.queryByRole("button", { name: "Ajouter une dépense" })).toBeNull()
@@ -375,14 +374,6 @@ describe("the card of an extension", () => {
     const read = document.body.textContent!.replace(/\u00a0/g, " ")
     expect(read).toContain("« rayon » : 12 lignes, écrites par le programme")
     expect(read).not.toMatch(/sans aucune donnée|avant toute donnée/)
-  })
-
-  it("never counts among the tests that passed one that proves nothing", async () => {
-    answers["/api/v1/cards/card-1/extension"] = () => ({ body: { ...DETAIL, evidence: { ...DETAIL.evidence, unproven: ["Ouvre la page"] } } })
-    render(<CardView card={card()} onAnswer={async () => {}} />)
-    expect(await screen.findByText("Le code : 1 fichier changé, 1 essai réussi, 1 essai qui ne vérifie rien")).toBeTruthy()
-    expect(screen.getByText("Essais réussis : Deux relevés.")).toBeTruthy()
-    expect(screen.getByText("Joués sans rien vérifier : Ouvre la page.")).toBeTruthy()
   })
 
   it("offers nothing but a refusal when it could not be read", async () => {

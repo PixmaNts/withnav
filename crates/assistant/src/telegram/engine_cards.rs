@@ -271,12 +271,6 @@ pub(super) fn format_extension(
     for came in &evidence.rehearsals {
         text.push_str(&format!("\n\n{}", visible(came)));
     }
-    for total in &evidence.totals {
-        text.push_str(&format!(
-            "\n\nÀ comparer avec ce que vous savez : {}",
-            visible(total)
-        ));
-    }
     let deadline = deadline_text(&card.expires_at, zone);
     let there = if proposed.aside.is_some() {
         "La carte est aussi dans Bosco."
@@ -580,10 +574,7 @@ mod tests {
             tools: Default::default(),
             trial: None,
             sentence: "Suit vos dépenses par mois.".into(),
-            evidence: assistant_api::extension::Evidence {
-                totals: vec!["Novembre : 12,50 €".into()],
-                ..Default::default()
-            },
+            evidence: Default::default(),
             options: vec![
                 APPROVE_TRIED.into(),
                 assistant_engine::cards::APPROVE.into(),
@@ -604,7 +595,6 @@ mod tests {
             "Nouvelle extension « Budget »",
             "⚠️ Elle reçoit vos fichiers",
             "Lit taux.example.",
-            "Novembre : 12,50 €",
         ] {
             assert!(message.text.contains(part), "{part}: {}", message.text);
         }

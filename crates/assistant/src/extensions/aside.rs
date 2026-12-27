@@ -149,7 +149,7 @@ impl Extensions {
     /// The data set aside in `folder` as one SQLite file.
     pub async fn aside_export(self: &Arc<Self>, folder: &str) -> Result<Vec<u8>, String> {
         let (at, id) = self.set_aside(folder)?;
-        let file = self.locks(&id).file.read_owned().await;
+        let file = self.reading(&id).await;
         let bench = self.bench()?;
         blocking(file, move || {
             let to = bench.path("export.sqlite");
@@ -167,7 +167,7 @@ impl Extensions {
         table: &str,
     ) -> Result<String, String> {
         let (at, id) = self.set_aside(folder)?;
-        let file = self.locks(&id).file.read_owned().await;
+        let file = self.reading(&id).await;
         let table = table.to_owned();
         let work = move || Data::read(&at.join(DATA))?.csv(&table);
         blocking(file, work)
@@ -178,7 +178,7 @@ impl Extensions {
     /// Erases it for good: the owner's press alone, never a model's.
     pub async fn aside_erase(self: &Arc<Self>, folder: &str) -> Result<(), String> {
         let (_, id) = self.set_aside(folder)?;
-        let file = self.locks(&id).file.write_owned().await;
+        let file = self.alone(&id).await;
         let (this, folder) = (Arc::clone(self), folder.to_owned());
         blocking(file, move || {
             let (at, _) = this.set_aside(&folder)?;
@@ -305,7 +305,7 @@ impl Extensions {
         conversation: Option<String>,
     ) -> Result<assistant_engine::extensions::NewExtension, String> {
         let (_, id) = self.set_aside(folder)?;
-        let file = self.locks(&id).file.read_owned().await;
+        let file = self.reading(&id).await;
         let known = self.engine.active_extension(&id);
         if known.map_err(|error| error.to_string())?.is_none() {
             return Err("L’extension n’est pas en service : demandez au Coordinateur de la réécrire, ou revenez à une version d’avant, puis redemandez ses données.".to_owned());

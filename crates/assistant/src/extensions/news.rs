@@ -50,7 +50,7 @@ impl Extensions {
         if !rules::valid_id(id) {
             return Ok(true);
         }
-        let _file = self.locks(id).file.read_owned().await;
+        let _file = self.reading(id).await;
         let install = Data::existing(&self.data(id)).and_then(|mut data| data.install());
         if install.ok().as_ref() != Some(&opened.install) {
             return Ok(true);

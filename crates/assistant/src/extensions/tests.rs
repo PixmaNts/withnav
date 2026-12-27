@@ -8,7 +8,24 @@ use assistant_engine::cards::{APPROVE, REFUSE, Surface};
 use assistant_engine::extensions::NewExtension;
 use assistant_engine::{CardAnswered, Proposal};
 
+use super::call::Writes;
+use super::given::From;
 use super::*;
+
+/// One function of `draft` on the trial's tables at `path`, on the real outside.
+async fn trial_call(
+    home: &Home,
+    draft: &Running,
+    function: &str,
+    args: Value,
+    writes: Option<Writes>,
+    path: PathBuf,
+) -> Done {
+    let apps = &home.extensions;
+    let call = Call::new(draft, function, args, apps.now(), writes);
+    let world = Real::new(apps, &call, &path, true).await;
+    apps.run(call, path, world, ()).await
+}
 
 /// The fenced block that follows the line naming `file` in the author's guides.
 fn block(file: &str) -> String {
@@ -661,19 +678,12 @@ async fn the_first_draft_of_a_home_can_be_tried() {
     home.draft(&garden());
     let draft = home.extensions.draft("garden").unwrap();
     let path = home.extensions.trial(&draft, false).await.unwrap();
-    let state = drafts::Trial::default();
     let args = json!({"name": "Thym", "every": 4, "place": "balcon"});
     let call = Some(Writes::new("try:1".to_owned(), "add", &args));
-    let done = home
-        .extensions
-        .real(&draft, "add", args, call, path.clone(), Some(&state), ())
-        .await;
+    let done = trial_call(&home, &draft, "add", args, call, path.clone()).await;
     assert_eq!(done.result, Ok(json!("Thym est suivie.")));
     let args = json!({"plant": null});
-    let done = home
-        .extensions
-        .real(&draft, "page", args, None, path, Some(&state), ())
-        .await;
+    let done = trial_call(&home, &draft, "page", args, None, path).await;
     let page = done.result.unwrap();
     assert!(
         page["summary"]

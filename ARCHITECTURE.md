@@ -989,7 +989,10 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   left. A new function
   for programs goes in `call.rs` and in `assistant-n1-worker`'s `call.rs`; a new thing in the manifest
   goes in `manifest.rs` with its sentence in `rights.rs`; both go in the authoring skill, whose example is
-  a test. What writes an extension's data takes its locks, keeps them in the blocking work it starts
+  a test. A program is launched one way: a `Call`, an outside (`World`; the real one is built only by
+  `Real::new`, which says what it may reach) and `Extensions::run`, under `reading` or `writing`. Only
+  the checks run `Call::run` directly, on data of their own. What writes an extension's data takes its
+  locks (`mod.rs`: `drafting`, `writing`, `alone`), keeps them in the blocking work it starts
   (`blocking`) and commits through `Data::commit`.
 - A page of its own (`html = "page.html"`, a view of the bar): checked in `assistant-core`
   `extension/page.rs` (nothing loaded from outside, with the line), served once per address under its

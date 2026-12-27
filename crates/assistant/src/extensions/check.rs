@@ -7,15 +7,13 @@ use std::time::Instant;
 use assistant_api::display::Display;
 use assistant_api::extension::Shown;
 use assistant_core::display::{self, read_view};
-use assistant_core::extension::{
-    Files, Kind, Manifest, Meeting, PROGRAM, SCHEMA, TESTS, View, arguments,
-};
+use assistant_core::extension::{Files, Kind, Manifest, Meeting, SCHEMA, TESTS, View, arguments};
 use assistant_core::time::zone::{DEFAULT_ZONE, Zone, named_zone};
 use assistant_n1_worker::call::Raise;
 use serde_json::{Map, Value, json};
 
-use super::call::Writes;
-use super::call::{Call, Done, Outgoing, Outside, Silence, World, run};
+use super::Running;
+use super::call::{Call, Done, Outgoing, Outside, Silence, World, Writes};
 use super::data::{Data, Mode};
 use super::files::{copy, erase};
 use super::reach;
@@ -159,13 +157,12 @@ pub(super) fn opened(view: &View) -> Value {
 
 struct Version<'a> {
     bench: &'a Bench,
-    files: &'a Files,
-    manifest: &'a Manifest,
+    app: Running,
 }
 
 impl Version<'_> {
     fn text(&self, name: &str) -> &str {
-        self.files.get(name).map_or("", String::as_str)
+        self.app.files.get(name).map_or("", String::as_str)
     }
 
     fn call(
@@ -173,26 +170,18 @@ impl Version<'_> {
         function: &str,
         args: Value,
         now: &str,
-        write: Option<&Writes>,
+        writes: Option<Writes>,
         path: &Path,
         world: &mut dyn World,
     ) -> Done {
-        let call = Call {
-            worker: &self.bench.worker,
-            manifest: self.manifest,
-            source: self.text(PROGRAM),
-            function,
-            args,
-            now,
-            writes: write,
-            until: std::time::Instant::now() + super::call::PATIENCE,
-        };
-        run(&call, path, world)
+        let call = Call::new(&self.app, function, args, now.to_owned(), writes);
+        call.run(&self.bench.worker, path, world)
     }
 
     /// Every view with a place, on the data at `path`, when nobody outside answers.
     fn views(&self, path: &Path, on: &str, out: &mut Checked) {
         for view in self
+            .app
             .manifest
             .views
             .iter()
@@ -203,7 +192,7 @@ impl Version<'_> {
             let name = &view.name;
             let drawn = done.result.and_then(|mut value| {
                 page_data(&mut value, Some(view))?;
-                shown(&value, self.manifest)
+                shown(&value, &self.app.manifest)
             });
             match drawn {
                 // A view that reads outside may fail when nobody answers: Bosco says so there.
@@ -234,6 +223,7 @@ impl Version<'_> {
 
     fn tests(&self, out: &mut Checked) {
         let stories = self
+            .app
             .files
             .iter()
             .filter(|(name, _)| name.starts_with(TESTS));
@@ -317,7 +307,7 @@ impl Version<'_> {
         let mut trace = Vec::new();
         let mut run = |function: &str, args: Value, side: &str| {
             let writes = Writes::new(format!("step-{at}-{side}"), function, &args);
-            let done = self.call(function, args, now, Some(&writes), path, &mut world);
+            let done = self.call(function, args, now, Some(writes), path, &mut world);
             trace.extend(done.trace);
             (done.result, done.refused)
         };
@@ -386,7 +376,8 @@ impl Version<'_> {
         }
         let expect = step.get("expect").cloned().unwrap_or_else(|| json!({}));
         let name = step["call"].as_str().unwrap_or_default();
-        if let Some(meeting) = self.manifest.meeting(name) {
+        let manifest = &self.app.manifest;
+        if let Some(meeting) = manifest.meeting(name) {
             return self.meeting_step(meeting, step, &expect, at, path);
         }
         if step.get("answer").is_some() || step.get("trouble").is_some() {
@@ -394,13 +385,13 @@ impl Version<'_> {
                 "answer and trouble stand for the model: only a step that runs a rendez-vous has them".to_owned(),
             ));
         }
-        let (inputs, tool) = match (self.manifest.view(name), self.manifest.tool(name)) {
+        let (inputs, tool) = match (manifest.view(name), manifest.tool(name)) {
             (Some(view), _) => (&view.input, false),
             (_, Some(tool)) => (&tool.input, true),
             _ => {
                 return Err(one(format!(
                     "\"call\" names a view or a tool of the manifest ({}), not \"{name}\"",
-                    self.manifest.callables()
+                    manifest.callables()
                 )));
             }
         };
@@ -433,7 +424,7 @@ impl Version<'_> {
             missing: Vec::new(),
         };
         let writes = tool.then(|| Writes::new(format!("step-{at}"), name, &args));
-        let done = self.call(name, args, now, writes.as_ref(), path, &mut world);
+        let done = self.call(name, args, now, writes, path, &mut world);
         let missing: Vec<String> = done.refused.iter().cloned().chain(world.missing).collect();
         if !missing.is_empty() {
             return Err(missing);
@@ -456,9 +447,9 @@ impl Version<'_> {
         };
         // What a page receives is not what he is shown: `expect` is about the display.
         let mut value = value;
-        page_data(&mut value, self.manifest.view(name)).map_err(one)?;
+        page_data(&mut value, manifest.view(name)).map_err(one)?;
         let display = match (&value, tool) {
-            (Value::Object(_), _) => shown(&value, self.manifest).map_err(one)?,
+            (Value::Object(_), _) => shown(&value, manifest).map_err(one)?,
             (Value::Null, _) | (_, true) => None,
             _ => {
                 return Err(one(format!(
@@ -730,8 +721,7 @@ pub(super) fn check(bench: &Bench, id: &str, files: &Files, live: Option<&Path>)
     };
     let version = Version {
         bench,
-        files,
-        manifest: &manifest,
+        app: Running::unapproved(id, files.clone(), manifest),
     };
     let schema = version.text(SCHEMA);
     let empty = bench.dir.join("empty.sqlite");

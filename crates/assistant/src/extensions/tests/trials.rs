@@ -73,7 +73,7 @@ fn reading(origins: &[&str], url: &str) -> Files {
     files
 }
 
-async fn page(home: &Home, state: &drafts::Trial, blank: bool) -> Done {
+async fn page(home: &Home, blank: bool) -> Done {
     let draft = home.extensions.draft("garden").unwrap();
     let path = if blank {
         home.extensions.blank(&draft, false).unwrap()
@@ -81,9 +81,7 @@ async fn page(home: &Home, state: &drafts::Trial, blank: bool) -> Done {
         home.extensions.trial(&draft, false).await.unwrap()
     };
     let args = json!({"plant": null});
-    home.extensions
-        .real(&draft, "page", args, None, path, Some(state), ())
-        .await
+    trial_call(home, &draft, "page", args, None, path).await
 }
 
 fn summary(done: &Done) -> &str {
@@ -130,24 +128,25 @@ async fn a_secret_read_is_never_followed_by_a_new_address() {
     for origin in both {
         state.allowed.add(origin, None);
     }
+    drafts::keep_trial(&home.dirs, "garden", &state).unwrap();
     let keyed = Some(known.origin.as_str());
 
     let redirect = format!("{old}to?{fresh}");
     let error = format!("{old}no");
     for urls in [[&old, &fresh], [&old, &redirect], [&error, &fresh]] {
         home.draft(&chained(&both, keyed, &[urls[0], urls[1]]));
-        let done = page(&home, &state, true).await;
+        let done = page(&home, true).await;
         assert!(summary(&done).contains("pas encore approuvé"), "{done:?}");
         assert_eq!(new.hits(), 0, "{urls:?}");
     }
     // The keyed request's own redirect, with no read before it in the call.
     home.draft(&chained(&both, keyed, &[&redirect]));
-    let done = page(&home, &state, true).await;
+    let done = page(&home, true).await;
     assert!(summary(&done).contains("pas encore approuvé"), "{done:?}");
     assert_eq!(new.hits(), 0, "{redirect}");
     for (keyed, urls) in [(None, [&old, &fresh]), (keyed, [&fresh, &old])] {
         home.draft(&chained(&both, keyed, &[urls[0], urls[1]]));
-        let done = page(&home, &state, true).await;
+        let done = page(&home, true).await;
         assert_eq!(summary(&done), "bonjour", "{done:?}");
     }
     assert_eq!(new.hits(), 2);
@@ -165,8 +164,7 @@ async fn unreadable_trial_provenance_keeps_private_data_off_new_addresses() {
     let record = drafts::dir(&home.dirs, "garden").join("trial.json");
     for contents in ["{", "{}"] {
         std::fs::write(&record, contents).unwrap();
-        let state = drafts::trial(&home.dirs, "garden");
-        let done = page(&home, &state, false).await;
+        let done = page(&home, false).await;
         assert_eq!(new.hits(), 0);
         assert!(summary(&done).contains("pas encore approuvé"), "{done:?}");
     }
@@ -191,22 +189,23 @@ async fn a_new_address_is_never_tried_with_his_data() {
     home.extensions.trial(&draft, true).await.unwrap();
     let state = drafts::trial(&home.dirs, "garden");
     assert!(state.his);
-    assert_eq!(summary(&page(&home, &state, false).await), "bonjour");
+    assert_eq!(summary(&page(&home, false).await), "bonjour");
 
     for url in [
         format!("{}/", new.origin),
         format!("{}/to?{}/", known.origin, new.origin),
     ] {
         home.draft(&reading(&both, &url));
-        let done = page(&home, &state, false).await;
+        let done = page(&home, false).await;
         assert!(summary(&done).contains("pas encore approuvé"), "{done:?}");
         assert_eq!(done.withheld, [new.origin.trim_start_matches("http://")]);
         assert_eq!(new.hits(), 0, "{url}");
     }
 
-    let mut blank = drafts::Trial::default();
-    blank.allowed.add(&new.origin, None);
-    let done = page(&home, &blank, true).await;
+    let mut allowed = drafts::Trial::default();
+    allowed.allowed.add(&new.origin, None);
+    drafts::keep_trial(&home.dirs, "garden", &allowed).unwrap();
+    let done = page(&home, true).await;
     assert_eq!(summary(&done), "bonjour", "{done:?}");
     assert_eq!(done.result.unwrap()["blocks"][0]["items"][0]["value"], 0);
 }
@@ -355,11 +354,8 @@ async fn try_add(home: &Home, name: &str) {
     let path = home.extensions.trial(&draft, false).await.unwrap();
     let args = json!({"name": name, "every": 4, "place": "balcon"});
     let call = Some(Writes::new(format!("try:{name}"), "add", &args));
-    let state = drafts::trial(&home.dirs, "garden");
-    let done = home
-        .extensions
-        .real(&draft, "add", args, call, path, Some(&state), ());
-    done.await.result.unwrap();
+    let done = trial_call(home, &draft, "add", args, call, path).await;
+    done.result.unwrap();
 }
 
 // Given a draft whose trials read one plant, on a card that offers to start with it
@@ -470,6 +466,7 @@ fn a_fixed_number_of_programs_run_at_once() {
     let root = home.dirs.data_dir.clone();
     let path = root.join("many.sqlite");
     Data::open(&path).unwrap().migrate(&files[SCHEMA]).unwrap();
+    let app = Running::unapproved("garden", files, manifest);
     let most = AtomicUsize::new(0);
     let over = std::sync::atomic::AtomicBool::new(false);
     std::thread::scope(|scope| {
@@ -482,17 +479,9 @@ fn a_fixed_number_of_programs_run_at_once() {
         let calls: Vec<_> = (0..10)
             .map(|_| {
                 scope.spawn(|| {
-                    let call = Call {
-                        worker: &worker,
-                        manifest: &manifest,
-                        source: &files[PROGRAM],
-                        function: "page",
-                        args: json!({"plant": null}),
-                        now: "2026-12-23T07:30:00+01:00",
-                        writes: None,
-                        until: std::time::Instant::now() + super::super::call::PATIENCE,
-                    };
-                    run(&call, &path, &mut Nobody).result.unwrap();
+                    let now = "2026-12-23T07:30:00+01:00".to_owned();
+                    let call = Call::new(&app, "page", json!({"plant": null}), now, None);
+                    call.run(&worker, &path, &mut Nobody).result.unwrap();
                 })
             })
             .collect();

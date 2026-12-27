@@ -13,7 +13,7 @@ use assistant_engine::ports::clock::{Clock, Wait};
 use time::format_description::well_known::Rfc3339;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use super::super::call::{Call, Outside, World, run};
+use super::super::call::Outside;
 use super::*;
 
 struct FakeClock(Mutex<SystemTime>);
@@ -1131,17 +1131,10 @@ async fn a_success_takes_off_only_the_failure_of_the_same_request() {
     let path = home.dirs.data_dir.join("one.sqlite");
     drop(Data::open(&path).unwrap());
     let worker = crate::n1::test_worker().worker().unwrap();
-    let call = Call {
-        worker: &worker,
-        manifest: &manifest,
-        source: &files[PROGRAM],
-        function: "page",
-        args: json!({}),
-        now: "2026-12-23T07:30:00+01:00",
-        writes: None,
-        until: Instant::now() + super::super::call::PATIENCE,
-    };
-    let done = run(&call, &path, &mut Half);
+    let app = Running::unapproved("garden", files, manifest);
+    let now = "2026-12-23T07:30:00+01:00".to_owned();
+    let mut call = Call::new(&app, "page", json!({}), now, None);
+    let done = call.run(&worker, &path, &mut Half);
     assert_eq!(
         done.silent,
         ["l’outil « find » du serveur demo"],
@@ -1149,11 +1142,8 @@ async fn a_success_takes_off_only_the_failure_of_the_same_request() {
         done.result
     );
     // The time spent before it, waiting for its tools, is not given back.
-    let late = Call {
-        until: Instant::now(),
-        ..call
-    };
-    assert!(run(&late, &path, &mut Half).result.is_err());
+    call.until = Instant::now();
+    assert!(call.run(&worker, &path, &mut Half).result.is_err());
 }
 
 // Given a source that only `after` reads, and that is silent

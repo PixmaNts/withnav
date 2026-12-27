@@ -88,7 +88,7 @@ impl Extensions {
         self: &Arc<Self>,
         version: &Running,
     ) -> Result<Option<DataEffect>, String> {
-        let file = self.locks(&version.id).file.read_owned().await;
+        let file = self.reading(&version.id).await;
         let live = self.data(&version.id);
         let (this, version) = (Arc::clone(self), version.clone());
         blocking(file, move || {
@@ -303,10 +303,8 @@ impl ExtensionHost for Port {
     fn prepare(&self, approval: Approval) -> PreparedFuture<'_> {
         Box::pin(async move {
             let extensions = self.0.upgrade().ok_or("Bosco s’arrête")?;
-            let locks = extensions.locks(&approval.id);
-            let draft = locks.draft.lock_owned().await;
-            let write = locks.write.lock_owned().await;
-            let file = locks.file.write_owned().await;
+            let draft = extensions.drafting(&approval.id).await;
+            let (write, file) = extensions.alone(&approval.id).await;
             // The guards go with the work and come back with what it made: see `blocking`.
             let made = blocking((), move || {
                 extensions.make(&approval)?;

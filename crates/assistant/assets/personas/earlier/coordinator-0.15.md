@@ -22,7 +22,7 @@ tools:
   personas_list: true
   models_list: true
   mcp_servers: true
-  persona_draft: true
+  persona_propose: true
   extension_sources: true
   extension_look: true
   extension_read: true

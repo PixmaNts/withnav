@@ -3,12 +3,10 @@ import { describe, expect, it } from "vitest"
 import { acpDraftsIn } from "./acp-drafts"
 import { mcpDraftsIn } from "./mcp-drafts"
 import { missionDraftsIn } from "./mission-drafts"
-import { draftsIn } from "./persona-drafts"
 import { settingsDraftsIn } from "./settings-drafts"
 
 /** A draft of each kind, as its tool returns it. */
 const KINDS: [string, (view: SessionView) => { call: string }[], object][] = [
-  ["persona_draft", draftsIn, { kind: "edit", persona: "p", base_revision: "r", save: { method: "PUT", body: { revision: "r", role: "", tools: [] } } }],
   ["mcp_draft", mcpDraftsIn, { id: "s", url: "u", origin: "o", persona: "p", base_revision: "r", headers: {} }],
   ["acp_agent_draft", acpDraftsIn, { id: "a", name: "n", folder: "f", mode: "m", base_revision: "r", env: {}, command: [] }],
   ["settings_draft", settingsDraftsIn, { document: "backups", title: "t", base_revision: "r", changes: {}, lines: [] }],

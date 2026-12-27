@@ -557,6 +557,41 @@ impl Host {
         .await
     }
 
+    async fn grant_introspection(&self) {
+        let mut coordinator = edit_of(&self.definition_of("coordinator").await);
+        set_group(&mut coordinator, "introspection", true, &[]);
+        self.save("coordinator", &coordinator).await;
+    }
+
+    /// The id of the proposal the scripted model's call leaves.
+    async fn propose(&self, conversation: &str, call: &str) -> String {
+        let requests = self.turn_all("coordinator", conversation, call).await;
+        let result = tool_json(requests.last().unwrap());
+        result["proposal"].as_str().expect("a proposal").to_owned()
+    }
+
+    async fn proposals(&self) -> Vec<Value> {
+        let body = json_body(self.read("/api/v1/proposals").await).await;
+        body["proposals"].as_array().unwrap().clone()
+    }
+
+    async fn proposal(&self, id: &str) -> Value {
+        let response = self.read(&format!("/api/v1/proposals/{id}")).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        json_body(response).await
+    }
+
+    async fn answer(&self, id: &str, shown: &Value, accept: bool) -> Response {
+        let body = json!({"shown": shown, "accept": accept});
+        self.owner("POST", &format!("/api/v1/proposals/{id}/answer"), &body)
+            .await
+    }
+
+    async fn personas_listed(&self) -> usize {
+        let body = json_body(self.read("/api/v1/personas").await).await;
+        body["personas"].as_array().unwrap().len()
+    }
+
     async fn definition(&self) -> Value {
         self.definition_of("budget").await
     }
@@ -724,6 +759,15 @@ impl Host {
         }
         panic!("the cards never stopped");
     }
+}
+
+/// The value of the line `label` of a proposal.
+fn line<'a>(proposal: &'a Value, label: &str) -> &'a str {
+    let lines = proposal["lines"].as_array().unwrap();
+    let found = lines.iter().find(|l| l["label"] == label);
+    found
+        .and_then(|l| l["value"].as_str())
+        .unwrap_or_else(|| panic!("no line {label:?}: {proposal}"))
 }
 
 async fn json_body(response: Response) -> Value {
@@ -2351,23 +2395,15 @@ fn dirs_have_history(dirs: &AssistantDirs, id: &str) -> bool {
     dirs.data_dir.join(format!("personas/{id}.db")).is_file()
 }
 
-// Given the Coordinator granted introspection, its persona-authoring skill, a declared search
-//   server, and Budget with a granted task tool
-// When the Coordinator loads the skill and drafts a new persona and a change to Budget, and the
-//   owner saves each draft through the definition route, then the Budget draft again, then the
-//   new persona's draft again, and the host restarts
-// Then drafting writes nothing (no file, no persona, no task); each draft is the exact save body
-//   on its base revision keeping every unrequested setting; the owner's save applies it, a stale
-//   draft is refused, a new persona is created once and served after the restart; a nav-reserved
-//   id is refused with its reason
+// Given the Coordinator granted introspection
+// When it proposes a new persona and a change to one, and Bosco restarts
+// Then both wait, nothing is written; the owner alone accepts, each once, on the version shown
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_coordinator_drafts_personas_and_only_the_owner_saves_them() {
+async fn the_coordinator_proposes_personas_and_only_the_owner_accepts_them() {
     let mcp = fixture(&[support::SEARCH, support::SIBLING]).await;
     let model = support::scripted_model().await;
     let host = Host::with_provider(model, Some(support::declaration(&mcp))).await;
-    let mut coordinator = edit_of(&host.definition_of("coordinator").await);
-    set_group(&mut coordinator, "introspection", true, &[]);
-    host.save("coordinator", &coordinator).await;
+    host.grant_introspection().await;
     let mut budget = edit_of(&host.definition().await);
     set_group(&mut budget, "tasks", false, &["tasks_read"]);
     host.save("budget", &budget).await;
@@ -2381,7 +2417,7 @@ async fn the_coordinator_drafts_personas_and_only_the_owner_saves_them() {
         .await;
     let loaded = tool_result(skill.last().unwrap());
     assert!(
-        loaded.contains("persona_draft") && loaded.contains("bibliothecaire"),
+        loaded.contains("persona_propose") && loaded.contains("bibliothecaire"),
         "{loaded}"
     );
 
@@ -2389,82 +2425,64 @@ async fn the_coordinator_drafts_personas_and_only_the_owner_saves_them() {
         .turn_all(
             "coordinator",
             &id,
-            r#"call persona_draft {"persona": "librarian", "create": true, "description": "x", "role": "y"}"#,
+            r#"call persona_propose {"persona": "librarian", "create": true, "description": "x", "role": "y"}"#,
         )
         .await;
     assert!(tool_result(reserved.last().unwrap()).contains("vigie"));
+    assert_eq!(host.proposals().await, Vec::<Value>::new());
 
-    let create = r#"call persona_draft {"persona": "bibliothecaire", "create": true, "description": "Keeps reading notes", "role": "File and find the owner's reading notes.", "add_tools": ["read", "grep"], "mcp": [{"server": "searxng", "tools": ["searxng_web_search"]}]}"#;
-    let new = tool_json(
-        host.turn_all("coordinator", &id, create)
-            .await
-            .last()
-            .unwrap(),
-    );
-    let draft = &new["draft"];
-    assert_eq!(
-        (draft["kind"].as_str(), draft["base_revision"].as_str()),
-        (Some("create"), Some("new")),
-        "{new}"
-    );
-    assert_eq!(new["saved"], false);
-    assert_eq!(
-        draft["save"]["path"],
-        "/api/v1/personas/bibliothecaire/definition"
-    );
-    assert_eq!(draft["applies"], "at once");
-    let new_body = draft["save"]["body"].clone();
-    assert!(!host.dirs.personas_dir.join("bibliothecaire.md").exists());
-
-    let change = r#"call persona_draft {"persona": "budget", "description": "Household budget", "role_replace": {"old": "éléments fournis", "new": "chiffres du propriétaire"}, "remove_tools": ["write"]}"#;
-    let edit = tool_json(
-        host.turn_all("coordinator", &id, change)
-            .await
-            .last()
-            .unwrap(),
-    );
-    let draft = &edit["draft"];
-    assert_eq!(draft["kind"], "edit");
-    assert_eq!(draft["base_revision"], host.definition().await["revision"]);
-    let body = draft["save"]["body"].clone();
-    assert!(
-        body["role"]
-            .as_str()
-            .unwrap()
-            .contains("chiffres du propriétaire")
-    );
-    let group = |body: &Value, id: &str| {
-        body["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|g| g["group"] == id)
-            .unwrap()
-            .clone()
-    };
-    assert_eq!(
-        group(&body, "files")["granted"],
-        json!(["read", "grep", "glob", "edit"])
-    );
-    assert_eq!(group(&body, "tasks")["granted"], json!(["tasks_read"]));
+    let create = r#"call persona_propose {"persona": "bibliothecaire", "create": true, "description": "Keeps reading notes", "role": "File and find the owner's reading notes.", "add_tools": ["read", "grep"], "mcp": [{"server": "searxng", "tools": ["searxng_web_search"]}]}"#;
+    let create = host.propose(&id, create).await;
+    let change = r#"call persona_propose {"persona": "budget", "description": "Household budget", "role_replace": {"old": "éléments fournis", "new": "chiffres du propriétaire"}, "remove_tools": ["write"]}"#;
+    let change = host.propose(&id, change).await;
     // Nothing changed yet: no file, no persona, no task, Budget's bytes as they were.
     assert_eq!(std::fs::read(&budget_file).unwrap(), budget_bytes);
-    assert_eq!(
-        json_body(host.read("/api/v1/personas").await).await["personas"]
-            .as_array()
-            .unwrap()
-            .len(),
-        4
-    );
-    assert_eq!(host.board().await.len(), tasks_before);
+    assert!(!host.dirs.personas_dir.join("bibliothecaire.md").exists());
+    assert_eq!(host.personas_listed().await, 4);
 
-    // Only the owner's save applies a draft, and once.
+    let host = host.restart().await;
+    let waiting = host.proposals().await;
+    assert_eq!(
+        waiting.iter().map(|p| &p["id"]).collect::<Vec<_>>(),
+        [&create, &change]
+    );
+    assert_eq!(waiting[0]["conversation"], id.as_str());
+    let new = host.proposal(&create).await;
+    assert_eq!(
+        (new["state"].as_str(), new["accept"].as_str()),
+        (Some("open"), Some("Créer ce persona")),
+        "{new}"
+    );
+    assert_eq!(new["blocked"], Value::Null);
+    assert_eq!(
+        new["text"]["markdown"],
+        "File and find the owner's reading notes."
+    );
+    for (label, value) in [
+        ("Modèle", "le modèle par défaut"),
+        ("Accès", "complet"),
+        ("Outils ajoutés", "read, grep"),
+        ("MCP searxng", "searxng_web_search"),
+        ("S’applique", "aussitôt"),
+    ] {
+        assert_eq!(line(&new, label), value, "{new}");
+    }
+    let edit = host.proposal(&change).await;
+    assert_eq!(edit["accept"], "Enregistrer");
+    assert_eq!(edit["text"], Value::Null);
+    assert_eq!(line(&edit, "Outils retirés"), "write");
+    assert_eq!(
+        line(&edit, "Rôle, passage remplacé"),
+        "« éléments fournis » → « chiffres du propriétaire »"
+    );
+
+    // Only the owner answers, on the version he was shown.
     let bearer = format!("Bearer {TOKEN}");
     let refused = host
         .send(
-            "PUT",
-            BUDGET,
-            &body.to_string(),
+            "POST",
+            &format!("/api/v1/proposals/{change}/answer"),
+            &json!({"shown": edit["shown"], "accept": true}).to_string(),
             &[
                 ("authorization", &bearer),
                 ("x-assistant-request", "1"),
@@ -2473,40 +2491,39 @@ async fn the_coordinator_drafts_personas_and_only_the_owner_saves_them() {
         )
         .await;
     assert_eq!(refused.status(), StatusCode::FORBIDDEN);
-    let saved = host.save("budget", &body).await;
-    assert_eq!(saved["description"], "Household budget");
+    let other = host.answer(&change, &new["shown"], true).await;
+    assert_eq!(other.status(), StatusCode::CONFLICT);
+    assert_eq!(json_body(other).await["code"], "proposal_changed");
+    assert_eq!(std::fs::read(&budget_file).unwrap(), budget_bytes);
+
+    let accepted = host.answer(&change, &edit["shown"], true).await;
+    assert_eq!(accepted.status(), StatusCode::NO_CONTENT);
     let text = std::fs::read_to_string(&budget_file).unwrap();
     assert!(
-        text.contains("\"tasks_read\": true") && !text.contains("\"write\": true"),
+        text.contains("Household budget")
+            && text.contains("chiffres du propriétaire")
+            && text.contains("\"tasks_read\": true")
+            && !text.contains("\"write\": true"),
         "{text}"
     );
-    let stale = host.owner("PUT", BUDGET, &body).await;
-    assert_eq!(stale.status(), StatusCode::CONFLICT);
-    assert_eq!(json_body(stale).await["code"], "definition_changed");
-
-    let path = "/api/v1/personas/bibliothecaire/definition";
-    let created = host.owner("PUT", path, &new_body).await;
-    assert_eq!(created.status(), StatusCode::CREATED);
-    let created = json_body(created).await;
-    assert_eq!(created["created"], true);
-    assert!(host.dirs.personas_dir.join("bibliothecaire.md").is_file());
-    let again = host.owner("PUT", path, &new_body).await;
+    let again = host.answer(&change, &edit["shown"], true).await;
     assert_eq!(again.status(), StatusCode::CONFLICT);
-    assert_eq!(json_body(again).await["code"], "definition_exists");
-    let existing = host
-        .owner("PUT", "/api/v1/personas/ops/definition", &new_body)
-        .await;
-    assert_eq!(json_body(existing).await["code"], "definition_exists");
-    assert_eq!(host.board().await.len(), tasks_before);
-
-    let host = host.restart().await;
+    let settled = host.proposal(&change).await;
     assert_eq!(
-        json_body(host.read("/api/v1/personas").await).await["personas"]
-            .as_array()
-            .unwrap()
-            .len(),
-        5
+        (settled["state"].as_str(), &settled["blocked"]),
+        (Some("accepted"), &Value::Null)
     );
+
+    // Two devices press at once: applied once.
+    let (one, two) = tokio::join!(
+        host.answer(&create, &new["shown"], true),
+        host.answer(&create, &new["shown"], true)
+    );
+    let mut statuses = [one.status(), two.status()];
+    statuses.sort();
+    assert_eq!(statuses, [StatusCode::NO_CONTENT, StatusCode::CONFLICT]);
+    assert!(host.proposals().await.is_empty());
+    assert_eq!(host.personas_listed().await, 5);
     let view = host.definition_of("bibliothecaire").await;
     assert_eq!(view["description"], "Keeps reading notes");
     let mut names = granted_names(&view);
@@ -2516,46 +2533,119 @@ async fn the_coordinator_drafts_personas_and_only_the_owner_saves_them() {
         view["mcp"]["servers"][0]["granted"],
         json!([support::SEARCH])
     );
+    assert_eq!(host.board().await.len(), tasks_before);
+    host.personas.close().await;
+}
+
+// Given a new persona proposed and not accepted yet
+// When the owner asks to change it, its id included
+// Then one proposal waits, holding all he asked, and accepting it makes that persona alone
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_correction_takes_the_place_of_the_proposal_it_corrects() {
+    let model = support::scripted_model().await;
+    let host = Host::with_provider(model, None).await;
+    host.grant_introspection().await;
+    let id = host.create("coordinator").await;
+    let first = host
+        .propose(&id, r#"call persona_propose {"persona": "bibliothecaire", "create": true, "description": "Keeps reading notes", "role": "File the notes."}"#)
+        .await;
+    let corrected = format!(
+        r#"call persona_propose {{"persona": "biblio", "create": true, "description": "Keeps reading notes", "role": "File the notes.", "add_tools": ["read"], "replaces": "{first}"}}"#
+    );
+    let second = host.propose(&id, &corrected).await;
+    let waiting = host.proposals().await;
+    assert_eq!(waiting.len(), 1, "{waiting:?}");
+    assert_eq!(waiting[0]["id"], second.as_str());
+    assert_eq!(host.proposal(&first).await["state"], "replaced");
+    let shown = host.proposal(&second).await;
+    assert_eq!(line(&shown, "Description"), "Keeps reading notes");
+    assert_eq!(line(&shown, "Outils ajoutés"), "read");
+    let accepted = host.answer(&second, &shown["shown"], true).await;
+    assert_eq!(accepted.status(), StatusCode::NO_CONTENT);
+    assert!(host.dirs.personas_dir.join("biblio.md").is_file());
+    assert!(!host.dirs.personas_dir.join("bibliothecaire.md").exists());
+    assert_eq!(granted_names(&host.definition_of("biblio").await), ["read"]);
+    host.personas.close().await;
+}
+
+// Given proposals waiting
+// When the same persona is proposed again, its file is changed elsewhere, or the owner refuses
+// Then the newer one replaces the older, the outdated one cannot be accepted and says why, and a
+//   refusal writes nothing
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_proposal_is_replaced_outdated_or_refused_without_a_write() {
+    let model = support::scripted_model().await;
+    let host = Host::with_provider(model, None).await;
+    host.grant_introspection().await;
+    let id = host.create("coordinator").await;
+    let call = |description: &str| {
+        format!(
+            r#"call persona_propose {{"persona": "budget", "description": "{description}", "only_model": false}}"#
+        )
+    };
+    let first = host.propose(&id, &call("Household")).await;
+    let second = host.propose(&id, &call("Household budget")).await;
+    assert_eq!(host.proposal(&first).await["state"], "replaced");
+    assert_eq!(host.proposals().await.len(), 1);
+    let shown = host.proposal(&second).await;
+    assert_eq!(
+        line(&shown, "N’utiliser que ce modèle"),
+        "désactivé : d’autres modèles liront ce qu’il lit"
+    );
+
+    let mut elsewhere = edit_of(&host.definition().await);
+    elsewhere["description"] = json!("Changed from Personas");
+    host.save("budget", &elsewhere).await;
+    let budget_file = definition_file(&host.dirs.personas_dir, Persona::Budget);
+    let bytes = std::fs::read(&budget_file).unwrap();
+    let stale = host.answer(&second, &shown["shown"], true).await;
+    assert_eq!(json_body(stale).await["code"], "proposal_changed");
+    let outdated = host.proposal(&second).await;
+    assert!(
+        outdated["blocked"].as_str().unwrap().contains("a changé"),
+        "{outdated}"
+    );
+    let refused = host.answer(&second, &outdated["shown"], true).await;
+    assert_eq!(refused.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(json_body(refused).await["code"], "proposal_invalid");
+    let dismissed = host.answer(&second, &outdated["shown"], false).await;
+    assert_eq!(dismissed.status(), StatusCode::NO_CONTENT);
+    assert_eq!(host.proposal(&second).await["state"], "refused");
+    assert!(host.proposals().await.is_empty());
+    assert_eq!(std::fs::read(&budget_file).unwrap(), bytes);
     host.personas.close().await;
 }
 
 // Given the Coordinator granted introspection
-// When it drafts a new persona with an unknown model, then with a valid chat model, and the
-//   owner saves the valid draft and the host restarts
+// When it proposes a new persona with an unknown model, then with a valid chat model, and the
+//   owner accepts the proposal and the host restarts
 // Then the unknown model is refused naming the model, nothing is written and the conversation
-//   goes on; the valid draft is saved once, and after the restart the new persona's
+//   goes on; the valid proposal is applied, and after the restart the new persona's
 //   conversation runs on that model
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_drafted_persona_keeps_an_explicit_model() {
+async fn a_proposed_persona_keeps_an_explicit_model() {
     let model = support::scripted_model().await;
     let host = Host::with_provider(model, None).await;
-    let mut coordinator = edit_of(&host.definition_of("coordinator").await);
-    set_group(&mut coordinator, "introspection", true, &[]);
-    host.save("coordinator", &coordinator).await;
+    host.grant_introspection().await;
     let id = host.create("coordinator").await;
-    let draft = |model: &str| {
+    let call = |model: &str| {
         format!(
-            r#"call persona_draft {{"access": "full", "add_tools": ["read", "grep"], "create": true, "description": "Classe les notes de lecture", "model": "{model}", "persona": "bibliothecaire", "role": "Tu classes les notes de lecture et cites tes sources."}}"#
+            r#"call persona_propose {{"access": "full", "add_tools": ["read", "grep"], "create": true, "description": "Classe les notes de lecture", "model": "{model}", "persona": "bibliothecaire", "role": "Tu classes les notes de lecture et cites tes sources."}}"#
         )
     };
-    let refused = host.turn_all("coordinator", &id, &draft("mock/nope")).await;
+    let refused = host.turn_all("coordinator", &id, &call("mock/nope")).await;
     let refused = tool_result(refused.last().unwrap());
     assert!(refused.contains("model:"), "{refused}");
     assert!(!host.dirs.personas_dir.join("bibliothecaire.md").exists());
     assert!(!host.dirs.persona_roots.join("bibliothecaire").exists());
 
-    let drafted = host
-        .turn_all("coordinator", &id, &draft("mock/other-model"))
-        .await;
-    let drafted = tool_json(drafted.last().unwrap());
-    let save = &drafted["draft"]["save"];
-    assert_eq!(save["body"]["model"], "mock/other-model", "{drafted}");
+    let proposed = host.propose(&id, &call("mock/other-model")).await;
+    let shown = host.proposal(&proposed).await;
+    assert_eq!(line(&shown, "Modèle"), "mock/other-model", "{shown}");
     assert!(!host.dirs.personas_dir.join("bibliothecaire.md").exists());
     assert!(!host.dirs.persona_roots.join("bibliothecaire").exists());
-    let created = host
-        .owner("PUT", save["path"].as_str().unwrap(), &save["body"])
-        .await;
-    assert_eq!(created.status(), StatusCode::CREATED);
+    let accepted = host.answer(&proposed, &shown["shown"], true).await;
+    assert_eq!(accepted.status(), StatusCode::NO_CONTENT);
 
     let host = host.restart().await;
     assert_eq!(

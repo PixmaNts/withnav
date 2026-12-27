@@ -472,15 +472,12 @@ An interrupted step is started again, and billed again, only if none of its tool
 otherwise the run stops with an incident. The output token limit is not a cap on total cost. See the
 [persona step example](assets/skills/workflow-steps/SKILL.md#ask-the-workflows-persona-for-one-answer).
 
-The `introspection` group (`personas_list`, `models_list`, `mcp_servers`, `persona_draft`) may be
-granted to the Coordinator alone, and no built-in definition grants it. `persona_draft`, guided by
-the shipped `persona-authoring` skill, drafts a new persona or a change to one: it applies only the
+The `introspection` group (`personas_list`, `models_list`, `mcp_servers`, `persona_propose`) may be
+granted to the Coordinator alone, and no built-in definition grants it. `persona_propose`, guided by
+the shipped `persona-authoring` skill, proposes a new persona or a change to one: it applies only the
 changes asked (description, role or one passage of it, model, access, native tools, MCP grants)
-to the definition as it is, checks the result as the owner's save does, and returns it without
-writing anything: `{"draft": {"kind": "edit"|"create", "persona", "base_revision", "changes",
-"applies", "save": {"method": "PUT", "path", "body"}}, "saved": false}`. The owner reviews it and
-saves `save.body` with `PUT save.path` (a stale base revision is `409 definition_changed`; a new
-persona is created once, from the next start). Read-only, it answers from what runs:
+to the definition as it is, checks the result as the owner's save does, and keeps it as a
+[proposal](#proposals). No persona is written. The other three tools answer from what runs:
 each persona's description, access, grants in effect, default model (and where that comes from)
 and the fields saved in its file that wait for a restart; this conversation's model apart from
 the Coordinator's default, each persona's default and the catalogue's models; each MCP server
@@ -723,6 +720,15 @@ something else in the conversation instead ignores the card: the call does not r
 reads that it got no answer, not a refusal. A card still waits after Bosco restarts: answering it
 on the page resumes the conversation. If the file it would replace was changed in the meantime,
 allowing the card asks again instead of writing over the change. Search terms are sent to the configured adapter.
+
+## Proposals
+
+What Bosco proposes is kept in `engine.db` and shown under the message that prepared it and in
+Aujourd'hui, until the owner accepts or refuses it: it survives a restart, and nothing exists before
+he accepts. `GET /api/v1/proposals` lists those waiting, `GET /api/v1/proposals/{id}` shows one as it
+is now (its lines, why it can no longer be accepted, and the version `shown`), and
+`POST /api/v1/proposals/{id}/answer` `{"shown", "accept"}` answers that version, once (`409
+proposal_changed` otherwise). Owner routes. A second proposal for the same thing, or one that names it (`replaces`), replaces the first.
 
 ## A daily cap
 

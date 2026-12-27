@@ -447,7 +447,7 @@ pub struct Created {
 }
 
 impl DefinitionView {
-    /// This definition as an edit on its revision that changes nothing: what a draft changes
+    /// This definition as an edit on its revision that changes nothing: what a proposal changes
     /// starting from, every setting the owner did not ask to change kept as it is.
     pub fn as_edit(&self) -> DefinitionEdit {
         DefinitionEdit {
@@ -1009,7 +1009,7 @@ impl PersonaEditor {
     }
 
     /// Checks `edit` as [`Self::save`] (for `persona`) or [`Self::create`] (`new` id) would,
-    /// writing nothing: what a draft is shown with before the owner saves it.
+    /// writing nothing: what a proposal is checked with before the owner accepts it.
     pub(crate) async fn check(
         &self,
         persona: &str,
@@ -1021,7 +1021,9 @@ impl PersonaEditor {
                 self.prepare(existing, edit, &offers).map(drop)
             }
             Some(_) => Err(EditError::Exists),
-            None => self.prepare_new(persona, edit, &offers).map(drop),
+            None if edit.revision == NEW => self.prepare_new(persona, edit, &offers).map(drop),
+            // Removed since the edit was made.
+            None => Err(EditError::Changed),
         }
     }
 

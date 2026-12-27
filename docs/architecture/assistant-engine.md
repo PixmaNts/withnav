@@ -447,13 +447,13 @@ Status: **in service in part**. Planned: the incident tools of the Coordinator (
   owner's request**. It never takes initiative. A proposal does nothing until the owner approves its
   card (6.3).
 - The owner may also grant it tools that no built-in definition holds: hand a goal to another persona
-  now, run a workflow on a note, draft a persona or a mission (which the owner then saves), and list
-  what the host is made of.
+  now, run a workflow on a note, propose a persona (which the owner accepts) or draft a mission (which
+  he saves), and list what the host is made of.
 - **Dispatcher**: **deterministic code, not a model**. It starts the board's automatic tasks (6.2). It
   holds no rights of its own and cannot be prompted.
 - **Budget, Ops and Shopper** ship as example personas. The owner can change or delete them.
 
-The owner creates the other personas from the page, or from a draft of the Coordinator.
+The owner creates the other personas from the page, or from a proposal of the Coordinator.
 
 ### 5.2 A persona
 

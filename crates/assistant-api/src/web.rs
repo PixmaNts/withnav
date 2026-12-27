@@ -1849,6 +1849,23 @@ pub struct PasswordSignIn {
     pub password: String,
 }
 
+/// What Bosco prepared and the owner settles.
+#[derive(Clone, Debug, Serialize)]
+pub struct ProposalItem {
+    pub id: String,
+    pub kind: String,
+    /// What accepting creates or changes; none when each acceptance makes a new thing.
+    pub target: Option<String>,
+    /// `open`, `accepted`, `refused` or `replaced`.
+    pub state: String,
+    pub summary: String,
+    pub persona: Option<String>,
+    pub conversation: Option<String>,
+    /// What the host shows and applies; its own.
+    #[serde(skip)]
+    pub content: String,
+}
+
 /// One validation failure inside a `422 invalid` problem.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Diagnostic {

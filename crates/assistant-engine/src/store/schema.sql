@@ -370,6 +370,20 @@ CREATE TABLE retention_pass (
     CHECK ((finished_at IS NULL) = (runs IS NULL))
 ) STRICT;
 
+-- What Bosco prepared for the owner (proposals.rs): the thing exists only once he accepts it.
+CREATE TABLE proposal (
+  id TEXT PRIMARY KEY NOT NULL,
+  kind TEXT NOT NULL CHECK (kind IN ('persona','workflow','app','source','mcp_server',
+                                     'outside_agent','scheduled_task','setting')),
+  target TEXT,
+  persona TEXT,
+  conversation TEXT,
+  summary TEXT NOT NULL,
+  content TEXT NOT NULL,
+  state TEXT NOT NULL CHECK (state IN ('open','accepted','refused','replaced'))
+) STRICT;
+CREATE UNIQUE INDEX proposal_open ON proposal(kind, target) WHERE state='open';
+
 -- Cards: authorization requests
 
 -- About a structural change or one step iteration; answered once, applied once.

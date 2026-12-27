@@ -408,7 +408,7 @@ async fn a_tool_the_persona_does_not_hold_is_refused_with_what_to_do() {
             .call("workflow_propose", json!({"definition": definition}))
             .await;
         assert!(
-            said.contains("unavailable_tool") && said.contains("persona_draft"),
+            said.contains("unavailable_tool") && said.contains("persona_propose"),
             "{tool}: {said}"
         );
     }

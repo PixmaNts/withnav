@@ -47,6 +47,7 @@ function host(opts: { personas?: Listed[]; changes?: unknown[]; override?: (c: C
     const r = opts.override?.(c)
     if (r) return json(r.status, r.body)
     if (c.path === "/api/v1/session") return json(200, { via: "cookie", expires_at: "2027-01-08T09:00:00Z" })
+    if (c.path === "/api/v1/proposals") return json(200, { proposals: [] })
     if (c.path === "/api/v1/tasks" || c.path === "/api/v1/cards") return json(200, { items: [], watermark: 0 })
     if (c.path === "/api/v1/agent-asks") return json(200, { asks: [], decided: [] })
     if (c.path === "/api/v1/personas") return json(200, { personas: state.personas })
@@ -105,6 +106,24 @@ const sent = (method: string, path: RegExp) => calls.filter((c) => c.method === 
 
 beforeEach(() => { location.hash = ""; Element.prototype.getAnimations ??= () => [] })
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
+
+describe("Un cinquième persona", () => {
+  it("is listed in Personas, the conversation picker and task assignment", async () => {
+    host({ personas: ["coordinator", "budget", "ops", "shopper", "bibliothecaire"].map((id) => ({ id })) })
+    await open("personas/bibliothecaire")
+    const roster = await screen.findByRole("navigation", { name: "Personas" })
+    await waitFor(() => expect(within(roster).getAllByRole("link").map((a) => a.getAttribute("href"))).toContain("#personas/bibliothecaire"))
+    expect(within(roster).getByText("Bibliothecaire")).toBeTruthy()
+    const go = async (hash: string) => { await act(async () => { location.hash = hash; window.dispatchEvent(new HashChangeEvent("hashchange")) }); await settle() }
+    await go("conversation/bibliothecaire")
+    const picker = await screen.findByRole("group", { name: "Persona" })
+    await waitFor(() => expect(within(picker).getByRole("button", { name: "Bibliothecaire" }).getAttribute("aria-pressed")).toBe("true"))
+    await go("taches")
+    fireEvent.click(await screen.findByRole("button", { name: "Ajouter une tâche" }))
+    const dialog = await waitFor(() => { const d = document.querySelector<HTMLElement>('[role="dialog"]'); expect(d).toBeTruthy(); return d! })
+    await waitFor(() => expect([...within(dialog).getByLabelText("Pour").querySelectorAll("option")].map((o) => o.getAttribute("value"))).toContain("persona:bibliothecaire"))
+  })
+})
 
 describe("Créer un persona", () => {
   it("creates one from the blank template with every group listed and nothing granted, then says it is created", async () => {

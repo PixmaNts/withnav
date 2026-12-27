@@ -9,6 +9,7 @@ import type { KeepPlace, KeptDisplay, Rhythm } from "./api"
 import { KeepSheet, type Wishes } from "./keep-sheet"
 import { typo } from "../display/values"
 import { useKept } from "./kept"
+import { Proposal } from "./proposal"
 import { pageHref } from "./pages"
 import { nameOf } from "./persona"
 
@@ -41,12 +42,20 @@ function preparedIn(view: SessionView): Prepared[] {
   })
 }
 
+/** The calls that left a proposal, each with its id. */
+export function proposedIn(view: SessionView): { call: string; id: string }[] {
+  return Object.values(view.tools).flatMap((call) => {
+    const id = call.status === "ok" ? call.metadata?.proposal : undefined
+    return typeof id === "string" ? [{ call: call.id, id }] : []
+  })
+}
+
 /**
  * `view` for nav's transcript, in which the row of each call shown here names the call instead of its arguments: a row
  * carries the first text of its arguments as its title, and nothing else in it tells one call from another.
  */
 export function placed(view: SessionView): SessionView {
-  const shown = [...drawnIn(view), ...preparedIn(view)]
+  const shown = [...drawnIn(view), ...preparedIn(view), ...proposedIn(view)]
   if (!shown.length) return view
   const tools = { ...view.tools }
   for (const { call } of shown) tools[call] = { ...tools[call], args: { call } }
@@ -60,10 +69,10 @@ const slotOf = (call: string) => `drawn-${call}`
  * belongs to this page, so it stays outside, as a child of the host, and a slot put in the call's row shows it there
  * with this page's own styles.
  */
-export function Drawings({ view, host, persona, conversation }: { view: SessionView; host: RefObject<HTMLDivElement | null>; persona: string; conversation: string }) {
-  const drawn = drawnIn(view), prepared = preparedIn(view)
+export function Drawings({ view, host, persona, conversation, pending }: { view: SessionView; host: RefObject<HTMLDivElement | null>; persona: string; conversation: string; pending?: string }) {
+  const drawn = drawnIn(view), prepared = preparedIn(view), proposed = proposedIn(view)
   const wanted = useRef(new Set<string>())
-  wanted.current = new Set([...drawn, ...prepared].map((d) => d.call))
+  wanted.current = new Set([...drawn, ...prepared, ...proposed].map((d) => d.call))
   const any = wanted.current.size > 0
   useLayoutEffect(() => {
     const element = host.current
@@ -123,6 +132,9 @@ export function Drawings({ view, host, persona, conversation }: { view: SessionV
           </div>
         )
       })}
+      {proposed.map(({ call, id }) => (
+        <div key={call} slot={slotOf(call)} className="my-1 min-w-0 text-body text-foreground"><Proposal id={id} pending={pending} /></div>
+      ))}
       {/* Not among the host's children, which show only where the thread has a slot for them. */}
       {keeping && createPortal(<KeepSheet key={`${conversation}:${keeping.call}`} source={{ persona, conversation, call: keeping.call }} wishes={keeping.wishes} onClose={() => setKeeping(null)} />, document.body)}
     </>

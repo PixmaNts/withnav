@@ -52,6 +52,7 @@ mod pause;
 mod persona_definition;
 mod persona_lifecycle;
 mod problem;
+mod proposals;
 mod request;
 mod restart;
 mod retire;
@@ -212,6 +213,9 @@ const DISPLAYS: &str = "/api/v1/displays";
 const DISPLAY_OFFER: &str = "/api/v1/displays/offer";
 const DISPLAY: &str = "/api/v1/displays/{id}";
 const DISPLAY_REFRESH: &str = "/api/v1/displays/{id}/refresh";
+const PROPOSALS: &str = "/api/v1/proposals";
+const PROPOSAL: &str = "/api/v1/proposals/{id}";
+const PROPOSAL_ANSWER: &str = "/api/v1/proposals/{id}/answer";
 const CARD_PREVIEW: &str = "/api/v1/cards/{id}/preview";
 const CARD_TEST_CASES: &str = "/api/v1/cards/{id}/test-cases";
 const APPS: &str = "/api/v1/apps";
@@ -282,6 +286,9 @@ pub const ROUTES: &[Route] = &[
     route("PATCH", DISPLAY, Class::Owner),
     route("DELETE", DISPLAY, Class::Owner),
     route("POST", DISPLAY_REFRESH, Class::Owner),
+    route("GET", PROPOSALS, Class::Owner),
+    route("GET", PROPOSAL, Class::Owner),
+    route("POST", PROPOSAL_ANSWER, Class::Owner),
     route("GET", "/api/v1/workflows", Class::Read),
     route("GET", "/api/v1/workflows/{id}", Class::Read),
     route("GET", "/api/v1/workflows/{id}/definition", Class::Owner),
@@ -774,6 +781,9 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("PATCH", DISPLAY) => patch(displays::change),
         ("DELETE", DISPLAY) => delete(displays::remove),
         ("POST", DISPLAY_REFRESH) => post(displays::refresh),
+        ("GET", PROPOSALS) => get(proposals::list),
+        ("GET", PROPOSAL) => get(proposals::one),
+        ("POST", PROPOSAL_ANSWER) => post(proposals::answer),
         ("GET", "/api/v1/workflows") => get(handlers::workflows),
         ("GET", "/api/v1/workflows/{id}") => get(handlers::workflow),
         ("GET", "/api/v1/workflows/{id}/definition") => get(handlers::workflow_definition),

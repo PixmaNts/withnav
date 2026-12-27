@@ -2018,7 +2018,7 @@ fn agent_tools(
                     &tool_path,
                     Some(id),
                     &format!(
-                        "the workflow's persona has no tool {name:?} now: write it \"mcp:<server>/<tool>\" with the exact names mcp_servers lists, and if the persona is not granted it, prepare that grant with persona_draft, wait until the owner has saved it, then propose again"
+                        "the workflow's persona has no tool {name:?} now: write it \"mcp:<server>/<tool>\" with the exact names mcp_servers lists, and if the persona is not granted it, propose that grant with persona_propose, wait until the owner has accepted it, then propose again"
                     ),
                 ));
             }

@@ -45,6 +45,7 @@ mod hand_start;
 mod missions;
 mod owner_done_wake;
 mod persona;
+mod proposals;
 pub(crate) mod reading;
 mod restored;
 mod retention;

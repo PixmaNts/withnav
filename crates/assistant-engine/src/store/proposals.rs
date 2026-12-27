@@ -1,0 +1,93 @@
+//! What Bosco prepared and the owner settles: one open proposal per kind and target, settled
+//! once. What it says is the host's.
+#![allow(clippy::disallowed_macros)]
+
+use assistant_api::web::ProposalItem;
+use rusqlite::{OptionalExtension, Row, params};
+
+use super::{Store, StoreError};
+
+const COLUMNS: &str = "id,kind,target,state,summary,persona,conversation,content";
+
+fn item(row: &Row<'_>) -> rusqlite::Result<ProposalItem> {
+    Ok(ProposalItem {
+        id: row.get(0)?,
+        kind: row.get(1)?,
+        target: row.get(2)?,
+        state: row.get(3)?,
+        summary: row.get(4)?,
+        persona: row.get(5)?,
+        conversation: row.get(6)?,
+        content: row.get(7)?,
+    })
+}
+
+impl Store {
+    /// Keeps `new` as open, in place of the open one of the same target and of `replaces`.
+    pub(crate) async fn put_proposal(
+        &self,
+        new: ProposalItem,
+        replaces: Option<String>,
+    ) -> Result<(), StoreError> {
+        self.write(move |tx| {
+            tx.execute(
+                "UPDATE proposal SET state='replaced'
+                 WHERE state='open' AND kind=?1 AND (target=?2 OR id=?3)",
+                params![new.kind, new.target, replaces],
+            )?;
+            tx.execute(
+                "INSERT INTO proposal(id,kind,target,persona,conversation,summary,content,state)
+                 VALUES (?1,?2,?3,?4,?5,?6,?7,'open')",
+                params![
+                    new.id,
+                    new.kind,
+                    new.target,
+                    new.persona,
+                    new.conversation,
+                    new.summary,
+                    new.content
+                ],
+            )
+            .map(drop)
+        })
+        .await
+    }
+
+    pub(crate) fn proposal(&self, id: &str) -> Result<Option<ProposalItem>, StoreError> {
+        self.read(|tx| {
+            tx.query_row(
+                &format!("SELECT {COLUMNS} FROM proposal WHERE id=?1"),
+                [id],
+                item,
+            )
+            .optional()
+        })
+    }
+
+    /// The proposals waiting for the owner, oldest first.
+    pub(crate) fn open_proposals(&self) -> Result<Vec<ProposalItem>, StoreError> {
+        self.read(|tx| {
+            tx.prepare(&format!(
+                "SELECT {COLUMNS} FROM proposal WHERE state='open' ORDER BY rowid"
+            ))?
+            .query_map([], item)?
+            .collect()
+        })
+    }
+
+    pub(crate) async fn settle_proposal(
+        &self,
+        id: &str,
+        state: &'static str,
+    ) -> Result<(), StoreError> {
+        let id = id.to_owned();
+        self.write(move |tx| {
+            tx.execute(
+                "UPDATE proposal SET state=?2 WHERE id=?1 AND state='open'",
+                params![id, state],
+            )
+            .map(drop)
+        })
+        .await
+    }
+}

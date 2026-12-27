@@ -1,8 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { assistantSessionClient } from "./conversation-client"
-import { changeLines, type PersonaDraft } from "./persona-drafts"
 
-const draft = (only_model: boolean) => ({ kind: "edit", changes: { only_model } }) as unknown as PersonaDraft
 const words = "Ce persona n’utilise que a/one. Avec b/two, cet autre modèle lira la conversation."
 const answer = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } })
 const refused = () => answer(409, { code: "other_reader", status: 409, title: "Conflict", errors: [{ code: "other_reader", path: "/model", message: words }] })
@@ -10,11 +8,6 @@ const refused = () => answer(409, { code: "other_reader", status: 409, title: "C
 afterEach(() => vi.unstubAllGlobals())
 
 describe("« N’utiliser que ce modèle »", () => {
-  it("is never switched off by a draft without being written", () => {
-    expect(changeLines(draft(false))).toEqual([{ label: "N’utiliser que ce modèle", value: "désactivé : d’autres modèles liront ce qu’il lit" }])
-    expect(changeLines(draft(true))).toEqual([{ label: "N’utiliser que ce modèle", value: "activé" }])
-  })
-
   it("sends another model only once he confirmed it", async () => {
     for (const yes of [false, true]) {
       const sent: string[] = []
@@ -33,7 +26,3 @@ describe("« N’utiliser que ce modèle »", () => {
   })
 })
 
-it("names the outside agents a draft removes", () => {
-  const lines = changeLines({ kind: "edit", changes: { add_agents: ["other"], remove_agents: ["helper"] } } as unknown as PersonaDraft)
-  expect(lines).toEqual([{ label: "Agents extérieurs ajoutés", value: "other" }, { label: "Agents extérieurs retirés", value: "helper" }])
-})

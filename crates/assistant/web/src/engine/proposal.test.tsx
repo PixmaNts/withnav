@@ -1,0 +1,194 @@
+// @vitest-environment jsdom
+import { createPortal } from "react-dom"
+import { useLayoutEffect, useMemo, useRef, useState } from "react"
+import { act, cleanup, configure, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { ChatLabelsContext, NAV_LABELS, Transcript, emptyView, reduce, type Envelope, type SessionView } from "@withnav/chat"
+import { Drawings, placed } from "./drawn"
+import { DEFINITION_SAVED, PROPOSAL_ANSWERED, Proposal } from "./proposal"
+
+// jsdom has no top layer and no layout.
+configure({ defaultHidden: true })
+
+const VIEW = {
+  id: "proposal-1", kind: "persona", target: "budget", state: "open", summary: "Modifier le persona « budget »", persona: "coordinator", conversation: "c1",
+  lines: [{ label: "Description", value: "Household budget" }], text: { title: "Nouveau rôle", markdown: "Tenez le budget." },
+  accept: "Enregistrer", link: "#personas/budget", blocked: null as string | null, shown: "v1",
+}
+let view: typeof VIEW
+let answer: { status: number; body?: unknown }
+let posted: unknown[]
+beforeEach(() => {
+  view = VIEW
+  answer = { status: 204 }
+  posted = []
+  vi.stubGlobal("ResizeObserver", class { observe() {} unobserve() {} disconnect() {} })
+  vi.stubGlobal("fetch", async (path: string, init: RequestInit = {}) => {
+    if (path === "/api/v1/proposals/proposal-1/answer") {
+      const sent = JSON.parse(String(init.body)) as { accept: boolean }
+      posted.push(sent)
+      if (answer.status === 204) view = { ...view, state: sent.accept ? "accepted" : "refused" }
+      return new Response(answer.status === 204 ? null : JSON.stringify(answer.body), { status: answer.status })
+    }
+    if (path === "/api/v1/proposals/proposal-1") return new Response(JSON.stringify(view), { status: 200 })
+    const body = answers(path.split("?")[0])
+    if (typeof body === "string") return new Response(body, { status: 200, headers: { "content-type": "text/event-stream" } })
+    return new Response(JSON.stringify(body ?? {}), { status: body ? 200 : 404 })
+  })
+})
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); location.hash = "" })
+
+const frame = (seq: number, kind: string, payload: unknown) => `id: ${seq}\ndata: ${JSON.stringify({ seq, kind, ts: "2026-12-11T08:00:00Z", payload })}\n\n`
+/** The rest of the host, for the whole app: one proposal waiting, made in the Coordinator's conversation. */
+function answers(path: string): unknown {
+  const open = view.state === "open" ? [view] : []
+  return ({
+    "/api/v1/session": { via: "cookie" },
+    "/api/v1/tasks": { items: [], watermark: 0 },
+    "/api/v1/cards": { items: [], watermark: 0 },
+    "/api/v1/agent-asks": { asks: [], decided: [] },
+    "/api/v1/timers": { timers: [] },
+    "/api/v1/notices": { notices: [] },
+    "/api/v1/proposals": { proposals: open },
+    "/api/v1/personas": { personas: [{ id: "coordinator" }, { id: "budget" }] },
+    "/api/v1/personas/coordinator/conversations": { sessions: [{ id: "c1", title: "Personas", live: false }] },
+    "/api/v1/personas/coordinator/conversations/c1": { session_id: "c1", actor_state: "stopped", agent: "coordinator", model: "mock/a", current_seq: 4, read_only: false },
+    "/api/v1/personas/coordinator/conversations/c1/events": frame(0, "session.start", { agent: "coordinator", model: "mock/a" })
+      + frame(1, "turn.start", { turn_id: "t" })
+      + frame(2, "tool.pre_call", { turn_id: "t", tool_call_id: "p", name: "persona_propose", args: {} })
+      + frame(3, "tool.post_call", { turn_id: "t", tool_call_id: "p", name: "persona_propose", status: "ok", output: "{}", metadata: { proposal: "proposal-1" } })
+      + frame(4, "turn.end", { turn_id: "t", outcome: "done" }),
+  } as Record<string, unknown>)[path]
+}
+
+const settle = () => act(async () => { for (let i = 0; i < 10; i++) await new Promise((r) => setTimeout(r, 0)) })
+async function app(hash: string) {
+  location.hash = hash
+  vi.resetModules()
+  const { App } = await import("../app")
+  render(<App />)
+  await settle()
+}
+
+const proposal = () => screen.findByRole("article", { name: VIEW.summary })
+
+describe("a proposal", () => {
+  it("shows what is proposed and accepts the version shown, once", async () => {
+    const saved: unknown[] = [], answered = vi.fn()
+    const listen = (e: Event) => saved.push((e as CustomEvent).detail)
+    window.addEventListener(DEFINITION_SAVED, listen)
+    const onAnswered = vi.fn()
+    window.addEventListener(PROPOSAL_ANSWERED, answered)
+    render(<Proposal id="proposal-1" away onAnswered={onAnswered} />)
+    const card = within(await proposal())
+    expect(card.getByText("Household budget")).toBeTruthy()
+    expect(card.getByText("Tenez le budget.")).toBeTruthy()
+    expect(card.getByRole("link", { name: /Sa conversation/ }).getAttribute("href")).toBe("#conversation/coordinator/c1")
+    expect(posted).toEqual([])
+    fireEvent.click(card.getByRole("button", { name: "Enregistrer" }))
+    await waitFor(() => expect(card.getByRole("status").textContent).toBe("Acceptée."))
+    expect(posted).toEqual([{ shown: "v1", accept: true }])
+    expect(card.queryByRole("button")).toBeNull()
+    expect(card.getByRole("link", { name: /Ouvrir/ }).getAttribute("href")).toBe("#personas/budget")
+    expect(saved).toEqual(["budget"])
+    expect(answered).toHaveBeenCalledOnce()
+    expect(onAnswered).toHaveBeenCalledWith({ text: "Modifier le persona « budget » : acceptée.", bad: false })
+    window.removeEventListener(DEFINITION_SAVED, listen)
+    window.removeEventListener(PROPOSAL_ANSWERED, answered)
+  })
+
+  it("is refused without a write elsewhere", async () => {
+    render(<Proposal id="proposal-1" />)
+    fireEvent.click(await screen.findByRole("button", { name: "Écarter" }))
+    await waitFor(() => expect(within(screen.getByRole("article")).getByRole("status").textContent).toBe("Écartée : rien n’a été écrit."))
+    expect(posted).toEqual([{ shown: "v1", accept: false }])
+  })
+
+  it("says why it can no longer be accepted", async () => {
+    view = { ...VIEW, blocked: "Ce persona a changé depuis cette proposition." }
+    render(<Proposal id="proposal-1" />)
+    const card = within(await proposal())
+    expect(card.getByRole("alert").textContent).toBe("Ce persona a changé depuis cette proposition.")
+    expect((card.getByRole("button", { name: "Enregistrer" }) as HTMLButtonElement).disabled).toBe(true)
+    expect((card.getByRole("button", { name: "Écarter" }) as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it.each([
+    [{ status: 409, body: { code: "proposal_changed", errors: [] } }, /a changé depuis son affichage/],
+    [{ status: 422, body: { code: "proposal_invalid", errors: [{ code: "proposal_invalid", path: "", message: "the disk is full" }] } }, /^Refusé : the disk is full$/],
+    [{ status: 502 }, /^Réponse non confirmée/],
+  ])("reads what Bosco says after %o, and sends the answer once", async (refusal, text) => {
+    answer = refusal
+    render(<Proposal id="proposal-1" />)
+    fireEvent.click(await screen.findByRole("button", { name: "Enregistrer" }))
+    await waitFor(() => expect(screen.getByRole("status").textContent).toMatch(text))
+    expect(posted).toHaveLength(1)
+    expect(screen.getByRole("button", { name: "Enregistrer" })).toBeTruthy()
+  })
+})
+
+function conversation(metadata: object, status = "ok"): SessionView {
+  let seq = 0
+  const event = (kind: string, payload: object) => ({ kind, seq: ++seq, payload, schema_version: 1, event_id: `e${seq}`, session_id: "c1", actor_id: "agent:main", occurred_at: "2026-12-23T10:00:00Z" }) as unknown as Envelope
+  return [event("message.received", { source: "user:http", content: "un budget", message_id: "m" }), event("turn.start", { turn_id: "t" }),
+    event("tool.pre_call", { tool_call_id: "p", name: "persona_propose", args: { persona: "budget" }, turn_id: "t" }),
+    event("tool.post_call", { tool_call_id: "p", status, output: "{}", metadata, turn_id: "t" })].reduce(reduce, emptyView())
+}
+
+function Thread({ view }: { view: SessionView }) {
+  const host = useRef<HTMLDivElement>(null)
+  const [root, setRoot] = useState<ShadowRoot | null>(null)
+  useLayoutEffect(() => setRoot(host.current!.shadowRoot ?? host.current!.attachShadow({ mode: "open" })), [])
+  const shown = useMemo(() => placed(view), [view])
+  return (
+    <div ref={host} data-testid="host">
+      <Drawings view={view} host={host} persona="coordinator" conversation="c1" />
+      {root && createPortal(<ChatLabelsContext.Provider value={NAV_LABELS}><Transcript view={shown} onAnswer={async () => {}} /></ChatLabelsContext.Provider>, root)}
+    </div>
+  )
+}
+
+describe("a proposal in its conversation", () => {
+  it("stands in the place of the call that prepared it", async () => {
+    render(<Thread view={conversation({ proposal: "proposal-1" })} />)
+    const article = await proposal()
+    const slot = screen.getByTestId("host").shadowRoot!.querySelector("slot")!
+    expect(slot.name).toBe(article.closest("[slot]")!.getAttribute("slot"))
+  })
+
+  it("is not shown for a call that was refused", () => {
+    render(<Thread view={conversation({ proposal: "proposal-1" }, "error")} />)
+    expect(screen.getByTestId("host").shadowRoot!.querySelector("slot")).toBeNull()
+  })
+})
+
+describe("a proposal waiting", () => {
+  it("is counted and answered in Aujourd'hui, which says what became of it", async () => {
+    await app("aujourdhui")
+    expect(await screen.findByRole("heading", { name: "1 chose vous attend." })).toBeTruthy()
+    fireEvent.click(within(await proposal()).getByRole("button", { name: "Enregistrer" }))
+    expect(await screen.findByRole("heading", { name: "Rien ne vous attend." })).toBeTruthy()
+    expect(screen.queryByRole("article", { name: VIEW.summary })).toBeNull()
+    expect(screen.getByText("Modifier le persona « budget » : acceptée.")).toBeTruthy()
+  })
+
+  it("loses its buttons in its conversation once corrected or answered elsewhere", async () => {
+    await app("conversation/coordinator/c1")
+    const card = within(await proposal())
+    expect(card.getByRole("button", { name: "Enregistrer" })).toBeTruthy()
+    view = { ...view, state: "replaced" }
+    // Any new read of the waiting list; here the one the page makes after an answer.
+    await act(async () => { window.dispatchEvent(new Event(PROPOSAL_ANSWERED)) })
+    await waitFor(() => expect(card.getByRole("status").textContent).toBe("Remplacée par une proposition plus récente."))
+    expect(card.queryByRole("button")).toBeNull()
+  })
+
+  it("is counted in its conversation until it is answered there", async () => {
+    await app("conversation/coordinator/c1")
+    const context = () => screen.getByRole("complementary", { name: "Contexte de la conversation" })
+    await waitFor(() => expect(context().querySelector('[data-proposal-waiting="proposal-1"]')).toBeTruthy())
+    fireEvent.click(within(await proposal()).getByRole("button", { name: "Écarter" }))
+    await waitFor(() => expect(context().querySelector("[data-proposal-waiting]")).toBeNull())
+    expect(within(await proposal()).getByRole("status").textContent).toBe("Écartée : rien n’a été écrit.")
+  })
+})

@@ -6123,7 +6123,7 @@ const COORDINATOR_OFFERED: [&str; 33] = [
     "mcp_draft",
     "mcp_servers",
     "models_list",
-    "persona_draft",
+    "persona_propose",
     "personas_list",
     "read",
     "runs_read",

@@ -1275,7 +1275,7 @@ mod tests {
                     "personas_list",
                     "models_list",
                     "mcp_servers",
-                    "persona_draft",
+                    "persona_propose",
                     "display",
                     "display_keep",
                 ]

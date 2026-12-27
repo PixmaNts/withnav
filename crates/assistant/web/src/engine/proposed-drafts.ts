@@ -58,7 +58,7 @@ export function keptPerDraft<T>(storageKey: string, restore: (stored: unknown) =
 /** What became of a draft in this browser: saved, created, dismissed, or sent with no readable answer. */
 export type DraftOutcome = "saved" | "created" | "dismissed" | "unknown"
 
-// One memory for the persona, settings, MCP and agent drafts; only ids and outcomes are stored, never a definition.
+// One memory for the settings, MCP and agent drafts; only ids and outcomes are stored, never a document.
 // The key is named after the first kind that used it and stays, or decided drafts would be offered again.
 const outcomes = keptPerDraft<DraftOutcome>("assistant.persona-drafts", (stored) => stored as Record<string, DraftOutcome>)
 export const useDraftOutcomes = outcomes.useAll

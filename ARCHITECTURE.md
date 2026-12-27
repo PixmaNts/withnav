@@ -995,10 +995,10 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   a conversation has a new event (`HostCore::news`); `Inner::line` alone says which events reach
   Telegram. The
   channel keeps no question of a conversation: a button names the request and the place names the
-  conversation, which is resumed and decides. `telegram/card.rs` writes a permission request.
+  conversation, which is resumed and decides. `telegram/phone_question.rs` writes a permission request.
   Whether a card offers Always is the persona's gate's (`grants.rs::once_only`), for every client.
-  The cards of workflows are `telegram/engine_cards.rs`; an outside agent's are
-  `telegram/agent_cards.rs`, which keeps no copy of the question.
+  The questions of workflows are `telegram/run_questions.rs`; an outside agent's are
+  `telegram/agent_questions.rs`, which keeps no copy of the question.
 
 - A setting of Bosco the owner edits from the page is read and written by the code that
   reads it at start, never by a second parser: `settings.rs` (`config/telegram.json`,
@@ -1087,14 +1087,14 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   only the files that are no text of its press stay in memory. An approval of a version and a restored
   home forget the standing words and end the questions. A new way of acting outside passes through `Act::leave`. A request of the extension’s own (`send`) is declared in `assistant-core` `extension/act.rs`, checked in `call.rs` and sent by `reach::send`, which follows no redirection and tries nothing again. What a server answers a request that carried a secret passes through `veil.rs` before a program sees it: a new way of reading with secrets passes through it too. The record of a press that left is never pruned; its content is.
 
-- Rendez-vous of an extension: `[meetings.<name>]` (`assistant-core::extension::meeting`: hour, the two
-  functions, the model step and its closed form). The clock is the missions': the transaction that records
-  an approval writes one mission per rendez-vous (`mission_meeting`), so claim, coalescing of
+- Triggers of an app: `[triggers.<name>]` (`assistant-core::extension::trigger`: hour, the two
+  functions, the model step and its closed form). The clock is the scheduled tasks': the transaction that records
+  an approval writes one scheduled task per trigger (`app_trigger`), so claim, coalescing of
   missed hours, pause and the task of each firing are not written twice. A run is
-  `extensions/meetings.rs`: `before`, at most one model step through the engine's `PersonaAgents` port (the
+  `extensions/triggers.rs`: `before`, at most one model step through the engine's `PersonaAgents` port (the
   same tool-free turn as a workflow's `agent` step, asked once more when the answer is malformed),
   `after`. What a run collected and how the last one went are
-  in the extension's own file (`_bosco_meeting`, `_bosco_collected`), written in the transaction of the
+  in the extension's own file (`_bosco_trigger`, `_bosco_collected`), written in the transaction of the
   program's rows; a collection leaves once `after` has run on it, with the model's answer or with why
   there is none, so only a stop or a new version in between leaves one for the next run. A run is
   tied to the version it began with: another one in service, or a removal, ends it
@@ -1156,7 +1156,7 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   `displays/refresh.rs` reads or asks again. Figures taken from a read go through
   `assistant-core`'s `display/from.rs`, which computes nothing. The kept ones are `assistant-engine`'s
   (`engine/displays.rs`, `store/displays.rs`). Whether an MCP tool only reads, and its fingerprint,
-  come from the harness's `AdmittedMcpTool`. One asked again on a rhythm is a mission, never a
+  come from the harness's `AdmittedMcpTool`. One asked again on a rhythm is a scheduled task, never a
   scheduler of its own. Who gave a block is written by `origin`, in `words.rs` and in the page's
   `values.ts`, on the same cases of `values.json`. On the page, `display/display.tsx`'s `AnswerView`
   signs an answer,
@@ -1165,8 +1165,8 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   adds a page joins `useOwnPages`.
 
 - A card's sentences come from `assistant-engine`'s `engine/workflows.rs` and `engine/reading.rs`
-  (what a definition does, without an expression) and from the page's `engine/card-abilities.tsx`
-  (what it may do). A card folds the exact definition and its long explanations. A new kind of step gets its line in both, which `card-reading.test.tsx` and `workflows.rs` check in every place a step can stand; what the page cannot read is the `alert` part of each request in `engine/cards.tsx`.
+  (what a definition does, without an expression) and from the page's `engine/proposal-abilities.tsx`
+  (what it may do). A card folds the exact definition and its long explanations. A new kind of step gets its line in both, which `proposal-reading.test.tsx` and `workflows.rs` check in every place a step can stand; what the page cannot read is the `alert` part of each request in `engine/cards.tsx`.
   The page parses a proposed definition (`engine/definition.ts`) once for what it checks and once for what it
   draws, where hidden characters are written out; after an approval it parses it again to say what starts it.
   A step's branches are listed in one place, `armsOf` in `engine/workflow-graph.ts`.
@@ -1214,31 +1214,31 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   the lock while it lives (`renew_task_lock`) and ends with `close_agent_task`. The store never
   starts or reopens a task that has a `task_agent` row. An agent's permission questions live in
   memory with the run (`agent_asks.rs`) and take one answer, from `web/questions.rs` or from the
-  card of `telegram/agent_cards.rs`, both showing the call as `shown_call` writes it.
+  message of `telegram/agent_questions.rs`, both showing the call as `shown_call` writes it.
 
 - What waits for the owner is one list and one answer route (`web/questions.rs`): it reads each
-  work's own questions (pending step cards, `extensions.questions()`, `agent_asks`) and passes the
+  work's own questions (pending step questions, `extensions.questions()`, `agent_asks`) and passes the
   reply back to that work, which alone settles it. A new work that asks is a new `QuestionDetail`
   there and a new arm of its `answer`; the page reads all of them in `engine/question.tsx`.
 
-- Passive timers live in `assistant-engine`: `store/timers.rs` (one transaction per creation,
-  cancellation, firing and acknowledgement), `engine/timers.rs`
-  (`Engine::create_timer`, `fire_due_timers`, and `run_timers`, the worker `web/serve.rs` spawns
-  on the engine's clock). Owner routes are `crates/assistant/src/web/timers.rs`; the persona tools
-  are engine tools (`timers_read`, `timer_create`, `timer_cancel`) whose creator and conversation
+- Reminders live in `assistant-engine`: `store/reminders.rs` (one transaction per creation,
+  cancellation, firing and acknowledgement), `engine/reminders.rs`
+  (`Engine::create_reminder`, `fire_due_reminders`, and `run_reminders`, the worker `web/serve.rs` spawns
+  on the engine's clock). Owner routes are `crates/assistant/src/web/reminders.rs`; the persona tools
+  are engine tools (`reminders_read`, `reminder_create`, `reminder_cancel`) whose creator and conversation
   come from the session's hook. A firing writes a notice only: no command, no model call, no event
   in a conversation.
 
-- Scheduled missions: `assistant-engine` stores them (`store/missions.rs`, `engine/missions.rs`; timing shared with timers through
-  `engine::timers::schedule`). `Engine::claim_due_mission` advances a due mission and creates its
-  task (the owner's, category `mission`) already running under a `mission:<task>` delegation
-  lock, in one transaction; `crates/assistant/src/missions.rs` runs the turn with the delegation's
+- Scheduled tasks: `assistant-engine` stores them (`store/scheduled_tasks.rs`, `engine/scheduled_tasks.rs`; timing shared with reminders through
+  `engine::reminders::schedule`). `Engine::claim_due_scheduled_task` advances a due scheduled task and creates its
+  task (the owner's, category `scheduled_task`) already running under a `scheduled_task:<task>` delegation
+  lock, in one transaction; `crates/assistant/src/scheduled_tasks.rs` runs the turn with the delegation's
   `open_turn`/`run_turn` and closes the task with `close_delegated_task`. Its loop
-  (`PersonaHost::run_missions`) is spawned by `web/serve.rs` after the interrupted delegations are
-  failed, waiting on the engine's clock (`Engine::wait_for_missions`). The Coordinator's
-  `scheduled_task_propose` and `missions_read` (`crates/assistant/src/mission_tools.rs`, group
-  `missions`) create none: the owner's route does, or his acceptance of a proposal
-  (`Engine::accept_mission`, which settles it in the same transaction).
+  (`PersonaHost::run_scheduled_tasks`) is spawned by `web/serve.rs` after the interrupted delegations are
+  failed, waiting on the engine's clock (`Engine::wait_for_scheduled_tasks`). The Coordinator's
+  `scheduled_task_propose` and `scheduled_tasks_read` (`crates/assistant/src/scheduled_task_tools.rs`, group
+  `scheduled_tasks`) create none: the owner's route does, or his acceptance of a proposal
+  (`Engine::accept_scheduled_task`, which settles it in the same transaction).
 
 - Settings from a conversation: the Coordinator's `settings_read` and `settings_propose`
   (`crates/assistant/src/settings_tools.rs`, group `settings`, the owner's own conversations only)

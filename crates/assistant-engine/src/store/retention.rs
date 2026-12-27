@@ -171,10 +171,7 @@ fn erase_run(tx: &Transaction<'_>, id: &str, cutoff: i64, now: i64) -> rusqlite:
     )?;
     // The declared outputs keep their values: they are the workflow's journal, kept as long as it
     // declares and not as long as its traces, and what a repeated call of the same request reads.
-    tx.execute(
-        "UPDATE effect SET arguments=NULL,outcome=NULL WHERE run_id=?1",
-        [id],
-    )?;
+    tx.execute("UPDATE effect SET outcome=NULL WHERE run_id=?1", [id])?;
     tx.execute(
         "INSERT INTO run_erasure(run_id,erased_at) VALUES (?1,?2)",
         params![id, now],

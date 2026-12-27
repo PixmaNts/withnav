@@ -1,14 +1,14 @@
 //! Definition envelope normalization, not workflow or expression validation.
 
 pub mod blocks;
-pub mod declarations;
-pub mod expressions;
+pub(crate) mod declarations;
+pub(crate) mod expressions;
 pub mod origin;
 pub mod references;
 pub mod rights;
-pub mod schema_validation;
-pub mod scope;
-pub mod shape;
+pub(crate) mod schema_validation;
+pub(crate) mod scope;
+pub(crate) mod shape;
 pub mod source;
 pub mod validator;
 

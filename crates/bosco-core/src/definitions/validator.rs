@@ -9,7 +9,7 @@ use crate::n0::{schema, syntax};
 use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
 
-mod callable;
+pub(crate) mod callable;
 
 pub struct Context<'a> {
     pub reserved_ids: &'a [&'a str],
@@ -62,20 +62,20 @@ pub const CHECKED_EXECUTORS: [&str; 13] = [
 ];
 
 /// The longest goal an `agent` step gives its persona, in characters.
-pub const MAX_AGENT_GOAL: usize = 2_000;
+pub(crate) const MAX_AGENT_GOAL: usize = 2_000;
 /// The most arguments an `agent` step projects.
-pub const MAX_AGENT_ARGUMENTS: usize = 8;
+pub(crate) const MAX_AGENT_ARGUMENTS: usize = 8;
 /// The highest output limit an `agent` step may set, in tokens.
-pub const MAX_AGENT_OUTPUT_TOKENS: i64 = 16_384;
+pub(crate) const MAX_AGENT_OUTPUT_TOKENS: i64 = 16_384;
 /// The longest timeout an `agent` step may set, in seconds.
-pub const MAX_AGENT_TIMEOUT_S: i64 = 1_800;
+pub(crate) const MAX_AGENT_TIMEOUT_S: i64 = 1_800;
 /// The most tools one `agent` step may list: the approval question names each one, so the list has to
 /// stay readable at a glance.
-pub const MAX_AGENT_TOOLS: usize = 16;
+pub(crate) const MAX_AGENT_TOOLS: usize = 16;
 /// The native tools an `agent` step may list by name. Closed: a tool the host adds later is
 /// granted by a new entry here, reviewed with its approval wording, never by a free-form name.
 pub const AGENT_READ_ONLY_TOOLS: [&str; 3] = ["read", "grep", "glob"];
-pub const AGENT_NATIVE_TOOLS: [&str; 7] = {
+pub(crate) const AGENT_NATIVE_TOOLS: [&str; 7] = {
     let ([read, grep, glob], [fetch, write, edit, bash]) =
         (AGENT_READ_ONLY_TOOLS, AGENT_OUTSIDE_NATIVE_TOOLS);
     [read, grep, glob, fetch, write, edit, bash]
@@ -83,7 +83,7 @@ pub const AGENT_NATIVE_TOOLS: [&str; 7] = {
 /// The native tools that can change something outside the run or reach beyond the machine, so the
 /// approval question says so. Workflow tools are in the same class: the callee's own steps decide what
 /// it touches.
-pub const AGENT_OUTSIDE_NATIVE_TOOLS: [&str; 4] = ["fetch", "write", "edit", "bash"];
+pub(crate) const AGENT_OUTSIDE_NATIVE_TOOLS: [&str; 4] = ["fetch", "write", "edit", "bash"];
 /// The native tools a `tool` step may call: those that only read, on the machine or on the web.
 /// Closed: the step runs with nobody watching and no model judging, so a tool that writes or runs
 /// commands is refused when the version is proposed.
@@ -94,7 +94,7 @@ pub const STEP_NATIVE_TOOLS: [&str; 4] = {
 /// The most bytes of a tool's text a `tool` step may keep. The step's stored result is limited to
 /// 64 KiB of JSON, where a line break or a quote takes two bytes, so half of it holds any ordinary
 /// text; one made of control characters can still exceed it, and then fails the step.
-pub const MAX_TOOL_TEXT_BYTES: i64 = 32_000;
+pub(crate) const MAX_TOOL_TEXT_BYTES: i64 = 32_000;
 /// What an `agent` step's tool entry starts with to name a callable workflow instead of a native
 /// tool.
 pub const AGENT_WORKFLOW_TOOL_PREFIX: &str = "workflow:";
@@ -104,35 +104,35 @@ pub const AGENT_MCP_TOOL_PREFIX: &str = "mcp:";
 
 /// The longest an `ask` step's option label may be, in characters: an option is a short choice
 /// the owner reads at a glance, never a sentence.
-pub const MAX_ASK_OPTION: usize = 120;
+pub(crate) const MAX_ASK_OPTION: usize = 120;
 
 /// The most runs a workflow may admit in one Paris day.
-pub const MAX_RUNS_PER_DAY: i64 = 1000;
+pub(crate) const MAX_RUNS_PER_DAY: i64 = 1000;
 
 /// The most fields a task step projects into its task's data.
-pub const MAX_TASK_DATA_FIELDS: usize = 8;
+pub(crate) const MAX_TASK_DATA_FIELDS: usize = 8;
 /// The longest name of a projected field.
 const MAX_TASK_DATA_NAME: usize = 32;
 /// The most containers (arrays or objects) a tool or transform result field may nest.
-pub(super) const MAX_RESULT_CONTAINERS: usize = 3;
+pub(crate) const MAX_RESULT_CONTAINERS: usize = 3;
 
 /// The longest `transform` program text accepted, in bytes. Matches the N1 worker's
 /// `MAX_PROGRAM_BYTES` (`crates/bosco-n1-worker/src/protocol.rs`): its parse and compile run
 /// outside Monty's checkpoint budget, so only a small source cap keeps that window bounded.
 /// `bosco-core` never parses the program; the worker does, at execution.
-pub const MAX_TRANSFORM_PROGRAM_BYTES: usize = 64 * 1024;
+pub(crate) const MAX_TRANSFORM_PROGRAM_BYTES: usize = 64 * 1024;
 /// The most N0 arguments a `transform` step projects into the worker's `source`.
-pub const MAX_TRANSFORM_ARGUMENTS: usize = 8;
+pub(crate) const MAX_TRANSFORM_ARGUMENTS: usize = 8;
 /// The highest computation budget a `transform` step may set, in milliseconds. Matches the
 /// worker's `MAX_CPU_MS`: the deployment promise is one second, so a larger request is refused,
 /// never silently granted.
-pub const MAX_TRANSFORM_CPU_MS: i64 = 10_000;
+pub(crate) const MAX_TRANSFORM_CPU_MS: i64 = 10_000;
 /// The highest address space a `transform` step may set, in bytes. Matches the worker's
 /// `MAX_MEMORY_BYTES` (256 MiB).
-pub const MAX_TRANSFORM_MEMORY_BYTES: i64 = 256 * 1024 * 1024;
+pub(crate) const MAX_TRANSFORM_MEMORY_BYTES: i64 = 256 * 1024 * 1024;
 /// The highest reply ceiling a `transform` step may set, in bytes. Matches the worker's
 /// `MAX_OUTPUT_BYTES` (8 MiB).
-pub const MAX_TRANSFORM_OUTPUT_BYTES: i64 = 8 * 1024 * 1024;
+pub(crate) const MAX_TRANSFORM_OUTPUT_BYTES: i64 = 8 * 1024 * 1024;
 /// The computation budget a `transform` step gets when it sets none. Matches the worker's
 /// `DEFAULT_CPU_MS` (one second of Monty execution).
 pub const DEFAULT_TRANSFORM_CPU_MS: i64 = 1_000;
@@ -143,7 +143,7 @@ pub const DEFAULT_TRANSFORM_MEMORY_BYTES: i64 = 64 * 1024 * 1024;
 /// `DEFAULT_OUTPUT_BYTES` (1 MiB).
 pub const DEFAULT_TRANSFORM_OUTPUT_BYTES: i64 = 1024 * 1024;
 
-pub(super) fn diag(
+pub(crate) fn diag(
     code: &'static str,
     path: &str,
     step: Option<&str>,
@@ -170,7 +170,7 @@ pub fn validate(bytes: &[u8], context: &Context<'_>) -> Vec<shape::Diagnostic> {
 
 /// [`validate`] for a definition parsed with `decision_model` as its `decide` steps' default, as
 /// the proposal is ([`super::parse_deciding_on`]): the model checked is the one the version stores.
-pub fn validate_deciding_on(
+pub(crate) fn validate_deciding_on(
     bytes: &[u8],
     context: &Context<'_>,
     decision_model: &str,
@@ -434,7 +434,7 @@ fn event_scope(
     };
     if let Some(payload) = payload {
         let event = schema::Type::Object(BTreeMap::from([("payload".to_owned(), payload)]));
-        visible.insert("event".into(), scope::Type::N0(event));
+        visible.insert("event".into(), event);
     }
     visible
 }
@@ -586,7 +586,7 @@ fn expose(
     if let Some(result) = blocks::result_type(step, output_schemas)
         && !visible.contains_key(id)
     {
-        visible.insert(id.to_owned(), scope::Type::N0(result));
+        visible.insert(id.to_owned(), result);
     }
 }
 
@@ -626,7 +626,7 @@ fn narrow_condition(visible: &mut scope::Scope, condition: &str) {
         return;
     }
     let Some(parts) = path(left) else { return };
-    if let Some(scope::Type::N0(ty)) = parts.first().and_then(|name| visible.get_mut(name)) {
+    if let Some(ty) = parts.first().and_then(|name| visible.get_mut(name)) {
         narrow(ty, &parts[1..]);
     }
 }
@@ -910,7 +910,7 @@ fn walk(
                 ));
             }
             if let Some(item) = item {
-                body_scope.insert(binding.to_owned(), scope::Type::N0(item));
+                body_scope.insert(binding.to_owned(), item);
             }
             let body_walker = Walker {
                 context,
@@ -1098,7 +1098,7 @@ fn walk(
                     let item = BTreeMap::from([("item".to_owned(), item.clone())]);
                     branch_scope
                         .entry(id.to_owned())
-                        .or_insert(scope::Type::N0(schema::Type::Object(item)));
+                        .or_insert(schema::Type::Object(item));
                 }
                 let branch_walker = Walker {
                     context,
@@ -1183,10 +1183,7 @@ fn walk(
                 if let Some(ty) = blocks::result_type(body_step, output_schemas)
                     && let Some(name) = body_step["id"].as_str()
                 {
-                    visible.insert(
-                        name.into(),
-                        scope::Type::N0(schema::Type::List(Box::new(ty))),
-                    );
+                    visible.insert(name.into(), schema::Type::List(Box::new(ty)));
                 }
             }
         }
@@ -1206,18 +1203,15 @@ fn walk(
                     })
                     .collect();
                 visible.entry(id.to_owned()).or_insert_with(|| {
-                    scope::Type::N0(schema::Type::Object(BTreeMap::from([(
+                    schema::Type::Object(BTreeMap::from([(
                         "outputs".into(),
                         schema::Type::Object(fields),
-                    )])))
+                    )]))
                 });
             }
         }
     }
 }
-
-#[cfg(test)]
-mod tests;
 
 /// A value a task's data may hold: text, a number, a truth value, or None.
 fn scalar(value: &schema::Type) -> bool {
@@ -1617,7 +1611,7 @@ fn task_update(
 
 /// Count the containers (arrays and objects) along a result field's deepest path. Primitives and
 /// optional wrappers add none.
-pub(super) fn result_containers(ty: &schema::Type) -> usize {
+pub(crate) fn result_containers(ty: &schema::Type) -> usize {
     match ty {
         schema::Type::List(item) => 1 + result_containers(item),
         schema::Type::Object(fields) => {
@@ -2295,7 +2289,7 @@ fn seen_step(
 }
 
 /// The event kind a subscription names an instant for: one wake of the workflow at `at`.
-pub const CLOCK_ONCE: &str = "clock.once@1";
+pub(crate) const CLOCK_ONCE: &str = "clock.once@1";
 
 /// The instant of `definition`'s `clock.once@1` subscription, as written and in Unix
 /// milliseconds rounded up ([`crate::input::instant_ms`], as its event is admitted), when it
@@ -2364,7 +2358,7 @@ fn clock_subscription(document: &Value) -> Vec<shape::Diagnostic> {
 
 /// The event kind a subscription names a recurring schedule for: a wake of the workflow at each
 /// occurrence of a five-field cron expression, in a named zone.
-pub const CLOCK_CRON: &str = "clock.cron@1";
+pub(crate) const CLOCK_CRON: &str = "clock.cron@1";
 
 /// The schedule of `definition`'s `clock.cron@1` subscription, when it has exactly that one
 /// subscription and the expression, zone and catch-up policy are ones this build accepts.
@@ -2468,7 +2462,7 @@ fn cron_subscription(document: &Value) -> Vec<shape::Diagnostic> {
 
 /// The event kind a subscription names one task for: one wake of the workflow when the owner
 /// finishes that task, to do at the revision named, by marking it done.
-pub const KANBAN_OWNER_DONE: &str = "kanban.owner_done@1";
+pub(crate) const KANBAN_OWNER_DONE: &str = "kanban.owner_done@1";
 
 /// The task and the revision it has before the owner finishes it, of `definition`'s
 /// `kanban.owner_done@1` subscription, when it has exactly that one subscription with both.
@@ -2551,10 +2545,10 @@ fn owner_done_subscription(document: &Value) -> Vec<shape::Diagnostic> {
 
 /// The event kind a subscription names one provisioned webhook source for: a wake of the
 /// workflow, possibly many times, each time that source signals an event, with no data.
-pub const WEBHOOK_WAKE: &str = "webhook.wake@1";
+pub(crate) const WEBHOOK_WAKE: &str = "webhook.wake@1";
 
 /// The longest source id a `webhook.wake@1` subscription names.
-pub const MAX_SOURCE_ID: usize = 64;
+pub(crate) const MAX_SOURCE_ID: usize = 64;
 
 /// The source and credential generation of `definition`'s `webhook.wake@1` subscription, when it
 /// has exactly that one subscription with both.

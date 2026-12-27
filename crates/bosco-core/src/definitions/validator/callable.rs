@@ -9,14 +9,14 @@ use serde_json::Value;
 use std::collections::BTreeSet;
 
 /// The longest description a callable tool shows a persona searching the catalogue.
-pub const MAX_CALLABLE_DESCRIPTION: usize = 500;
+pub(crate) const MAX_CALLABLE_DESCRIPTION: usize = 500;
 /// The most personas one callable contract may list as allowed or pinned.
-pub const MAX_CALLABLE_PERSONAS: usize = 32;
+pub(crate) const MAX_CALLABLE_PERSONAS: usize = 32;
 
 /// What a closed object schema is called in its diagnostics, and the code of each way it can be
 /// refused: a callable input and an agent step's result share one rule, one wording of it, and
 /// distinct codes so an author sees which contract was refused.
-pub(super) struct ObjectSchemaCodes {
+pub(crate) struct ObjectSchemaCodes {
     pub what: &'static str,
     pub containers: &'static str,
     pub not_object: &'static str,
@@ -26,7 +26,7 @@ pub(super) struct ObjectSchemaCodes {
 /// Check that `schema` is a closed object result schema of primitive, array or object fields
 /// nested within [`MAX_RESULT_CONTAINERS`], pushing a diagnostic at `path` for each way it is
 /// not, and return its type when it is one.
-pub(super) fn object_schema(
+pub(crate) fn object_schema(
     schema: &Value,
     path: &str,
     step: Option<&str>,
@@ -70,7 +70,7 @@ pub(super) fn object_schema(
 }
 
 /// Check the optional `callable` object the schema already shaped. An absent contract passes.
-pub(super) fn validate(document: &Value, context: &super::Context<'_>) -> Vec<Diagnostic> {
+pub fn validate(document: &Value, context: &super::Context<'_>) -> Vec<Diagnostic> {
     let Some(callable) = document.get("callable") else {
         return Vec::new();
     };

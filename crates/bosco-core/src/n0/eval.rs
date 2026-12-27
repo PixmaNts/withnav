@@ -59,11 +59,6 @@ impl Env {
             zone: Arc::new(PARIS),
         }
     }
-
-    pub fn with_zone(mut self, zone: Arc<dyn Zone>) -> Self {
-        self.zone = zone;
-        self
-    }
 }
 
 /// Evaluate a checked expression. A failure is a run-time error of the step.
@@ -722,10 +717,15 @@ fn compare(left: &Value, op: CmpOp, right: &Value, span: Span) -> Result<bool, D
 
 #[cfg(test)]
 mod tests {
-    use super::super::check::{Scope, check};
-    use super::super::schema::from_schema;
-    use super::super::syntax::{Limits as SyntaxLimits, parse};
     use super::*;
+    use crate::n0::diagnostics::{Code, Diagnostic};
+    use crate::n0::value::Value;
+    use std::collections::BTreeMap;
+    use time::OffsetDateTime;
+
+    use crate::n0::check::{Scope, check};
+    use crate::n0::schema::from_schema;
+    use crate::n0::syntax::{Limits as SyntaxLimits, parse};
     use serde_json::{Value as Json, json};
 
     fn now() -> OffsetDateTime {
@@ -913,7 +913,7 @@ mod tests {
                 "properties": {"v": {"type": ["integer", "null"]}}}},
         }});
         let input = json!({"items": "data", "keys": 3, "get": true,
-            "list": [{"v": 1}, {"v": null}, {"v": 7}]});
+        "list": [{"v": 1}, {"v": null}, {"v": 7}]});
         let ok = |text: &str| run(text, schema.clone(), input.clone(), &Limits::default());
         for text in [
             "fields.items == 'data' and fields['keys'] == 3 and fields.get",
@@ -925,7 +925,7 @@ mod tests {
             "fields.list[fields.keys - 2].v is None and fields.list[fields.keys - 1].v is not None",
             "(fields.list[1] if fields.get else fields.list[0]).v is None",
             "any(any(t.v is None for t in fields.list) and t.v is not None and t.v == 7 \
-                for t in fields.list)",
+            for t in fields.list)",
         ] {
             assert_eq!(ok(text).unwrap(), Value::Bool(true), "{text}");
         }
@@ -988,11 +988,11 @@ mod tests {
 
         // Nested generators over a large list stop at the ceiling, even when asked for more.
         let schema = json!({"type": "object", "required": ["tasks"], "properties": {"tasks": {
-            "type": "array", "items": {"type": "object", "required": ["late"],
-                "properties": {"late": {"type": "boolean"}}}}}});
+        "type": "array", "items": {"type": "object", "required": ["late"],
+            "properties": {"late": {"type": "boolean"}}}}}});
         let tasks: Vec<Json> = (0..300).map(|_| json!({"late": false})).collect();
         let nested = "any(any(any(a.late and b.late and c.late for c in fields.tasks) \
-            for b in fields.tasks) for a in fields.tasks)";
+        for b in fields.tasks) for a in fields.tasks)";
         let raised = Limits {
             steps: usize::MAX,
             string_bytes: usize::MAX,
@@ -1003,8 +1003,8 @@ mod tests {
         // String operations are paid by size: 1,000 uppercasings of a 64 KiB input run out of
         // steps instead of taking seconds.
         let large = json!({"type": "object", "required": ["s", "tasks"], "properties": {
-            "s": {"type": "string"},
-            "tasks": {"type": "array", "items": {"type": "boolean"}}}});
+        "s": {"type": "string"},
+        "tasks": {"type": "array", "items": {"type": "boolean"}}}});
         let input = json!({"s": "a".repeat(1 << 16), "tasks": vec![true; 1000]});
         let text = "all(len(fields.s.upper()) > 0 for t in fields.tasks)";
         let diagnostic = run(text, large, input, &CEILING).unwrap_err();

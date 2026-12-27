@@ -43,7 +43,7 @@ pub struct Input {
 
 impl Input {
     /// The type written in the manifest: `"date?"` or `["balcon", "salon"]`.
-    pub(super) fn read(name: &str, value: &toml::Value, label: Option<&str>) -> Option<Self> {
+    pub(crate) fn read(name: &str, value: &toml::Value, label: Option<&str>) -> Option<Self> {
         let (kind, optional) = match value {
             toml::Value::String(word) => {
                 let bare = word.trim_end_matches('?');
@@ -67,7 +67,7 @@ impl Input {
         })
     }
 
-    pub(super) fn types() -> String {
+    pub(crate) fn types() -> String {
         TYPES.map(|(name, _)| name).join(", ")
     }
 

@@ -153,15 +153,15 @@ mod tests {
     #[test]
     fn rejects_duplicate_keys_malformed_and_unknown_fields() {
         for input in [
-            br#"{"kind":"x.y@1","id":"a","id":"b","occurred":"2026-12-03T13:02:00Z","payload":{}}"#.as_slice(),
-            br#"{"kind":"x.y@1","id":"a","occurred":"2026-12-03T13:02:00Z","payload":{"a":1,"a":2}}"#,
-            br#"{"kind":"x.y@1","id":"a","occurred":"not-a-date","payload":{}}"#,
-            br#"{"kind":"x.y@1","id":"a","occurred":"2026-12-03X13:02:00Z","payload":{}}"#,
-            br#"{"kind":"x.y@1","id":"a","occurred":"2026-12-03T13:02:00Z","payload":{"a":1,"\u0061":2}}"#,
-            br#"{"kind":"x.y","id":"a","occurred":"2026-12-03T13:02:00Z","payload":{}}"#,
-            br#"{"kind":"x.y@1","id":"a","occurred":"2026-12-03T13:02:00Z","payload":{},"trust":"owner"}"#,
-            br#"{"kind":"x.y@1","id":"a","occurred":"2026-12-03T13:02:00Z","payload":{},"evidence":1}"#,
-            br#"{"kind":"x.y@1","id":"a","occurred":"2026-12-03T13:02:00Z","payload":{}} true"#,
-        ] { assert!(parse(input).is_err(), "{}", String::from_utf8_lossy(input)); }
+        br#"{"kind":"x.y@1","id":"a","id":"b","occurred":"2026-12-03T13:02:00Z","payload":{}}"#.as_slice(),
+        br#"{"kind":"x.y@1","id":"a","occurred":"2026-12-03T13:02:00Z","payload":{"a":1,"a":2}}"#,
+        br#"{"kind":"x.y@1","id":"a","occurred":"not-a-date","payload":{}}"#,
+        br#"{"kind":"x.y@1","id":"a","occurred":"2026-12-03X13:02:00Z","payload":{}}"#,
+        br#"{"kind":"x.y@1","id":"a","occurred":"2026-12-03T13:02:00Z","payload":{"a":1,"\u0061":2}}"#,
+        br#"{"kind":"x.y","id":"a","occurred":"2026-12-03T13:02:00Z","payload":{}}"#,
+        br#"{"kind":"x.y@1","id":"a","occurred":"2026-12-03T13:02:00Z","payload":{},"trust":"owner"}"#,
+        br#"{"kind":"x.y@1","id":"a","occurred":"2026-12-03T13:02:00Z","payload":{},"evidence":1}"#,
+        br#"{"kind":"x.y@1","id":"a","occurred":"2026-12-03T13:02:00Z","payload":{}} true"#,
+    ] { assert!(parse(input).is_err(), "{}", String::from_utf8_lossy(input)); }
     }
 }

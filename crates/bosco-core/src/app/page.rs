@@ -18,7 +18,7 @@ const LOADS: [&str; 7] = [
 const NAMESPACE: &str = "http://www.w3.org/";
 
 /// What is wrong with `html`, one line of the file each.
-pub(super) fn faults(html: &str) -> Vec<String> {
+pub(crate) fn faults(html: &str) -> Vec<String> {
     let mut out: Vec<(usize, String)> = Vec::new();
     let line_of = |at: usize| html[..at].bytes().filter(|byte| *byte == b'\n').count() + 1;
     let mut say = |at: usize, what: &str| {

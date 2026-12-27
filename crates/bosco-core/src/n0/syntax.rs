@@ -453,7 +453,7 @@ struct Parser<'a> {
 
 type Parsed = Result<Expr, Diagnostic>;
 
-fn node(kind: Kind, span: Span) -> Expr {
+pub(crate) fn node(kind: Kind, span: Span) -> Expr {
     Expr { kind, span }
 }
 
@@ -947,6 +947,8 @@ impl Parser<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::n0::diagnostics::{Code, Diagnostic, Span};
+    use crate::n0::syntax::node;
 
     fn ok(text: &str) -> Expr {
         parse(text, &Limits::default()).unwrap_or_else(|d| panic!("{text}: {d}"))
@@ -1195,8 +1197,9 @@ mod tests {
 
     #[test]
     fn n0_diagnostic_carries_location() {
-        let diagnostic =
-            refused("a == 1 or x = 1", &Limits::default()).at("steps[2].when", Some("check"));
+        let mut diagnostic = refused("a == 1 or x = 1", &Limits::default());
+        diagnostic.path = "steps[2].when".into();
+        diagnostic.step_id = Some("check".into());
         assert_eq!(diagnostic.code.as_str(), "n0.assignment");
         assert_eq!(diagnostic.span, Span::new(12, 13));
         assert_eq!(diagnostic.step_id.as_deref(), Some("check"));

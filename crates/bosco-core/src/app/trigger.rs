@@ -124,7 +124,7 @@ impl When {
         }
     }
 
-    pub fn runs_a_day(&self) -> u32 {
+    pub(crate) fn runs_a_day(&self) -> u32 {
         match *self {
             Self::Every { hours } => 24 / u32::from(hours.max(1)),
             _ => 1,
@@ -181,7 +181,7 @@ impl Form {
         })
     }
 
-    pub(super) fn object(value: &Toml) -> Option<Self> {
+    pub(crate) fn object(value: &Toml) -> Option<Self> {
         match Self::read(value)? {
             (form @ Self::Object(_), _) => Some(form),
             _ => None,
@@ -269,7 +269,7 @@ fn clock(text: &str) -> Option<(u8, u8)> {
 }
 
 /// When a `[triggers.<name>]` runs, or what is wrong with it.
-pub(super) fn when(table: &Table) -> Result<When, &'static str> {
+pub(crate) fn when(table: &Table) -> Result<When, &'static str> {
     const SHAPE: &str = "write at = \"07:30\" (each day), with on = \"monday\" for each week, or every = \"6h\" (1h, 2h, 3h, 4h, 6h, 8h or 12h)";
     match (table.get("at"), table.get("on"), table.get("every")) {
         (None, None, Some(every)) => every

@@ -11,7 +11,7 @@ use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 
 /// Nesting bound for schemas, so a hostile definition cannot drive unbounded recursion.
-pub const MAX_SCHEMA_DEPTH: usize = 32;
+pub(crate) const MAX_SCHEMA_DEPTH: usize = 32;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Type {
@@ -35,7 +35,7 @@ pub enum Type {
 }
 
 impl Type {
-    pub fn optional(self) -> Type {
+    pub(crate) fn optional(self) -> Type {
         match self {
             Type::Optional(_) | Type::None => self,
             other => Type::Optional(Box::new(other)),
@@ -43,7 +43,7 @@ impl Type {
     }
 
     /// Short name for diagnostics.
-    pub fn describe(&self) -> String {
+    pub(crate) fn describe(&self) -> String {
         match self {
             Type::None => "None".into(),
             Type::Bool => "bool".into(),
@@ -229,6 +229,9 @@ fn enumeration(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::n0::diagnostics::Code;
+    use std::collections::BTreeMap;
+
     use serde_json::json;
 
     #[test]

@@ -17,11 +17,11 @@ use url::Url;
 const PROBLEMS: usize = 20;
 
 /// The words an author may write, in the order the messages and the schema give them.
-pub(super) const BLOCKS: [&str; 5] = ["text", "list", "table", "chart", "drawing"];
-pub(super) const TONES: [(&str, Tone); 1] = [("warning", Tone::Warning)];
-pub(super) const KINDS: [(&str, ChartKind); 2] =
+pub(crate) const BLOCKS: [&str; 5] = ["text", "list", "table", "chart", "drawing"];
+pub(crate) const TONES: [(&str, Tone); 1] = [("warning", Tone::Warning)];
+pub(crate) const KINDS: [(&str, ChartKind); 2] =
     [("bar", ChartKind::Bar), ("line", ChartKind::Line)];
-pub(super) const STATES: [(&str, State); 5] = [
+pub(crate) const STATES: [(&str, State); 5] = [
     ("ok", State::Ok),
     ("warn", State::Warn),
     ("bad", State::Bad),
@@ -34,7 +34,7 @@ const BUTTONS: usize = 6;
 /// hundred, and the page folds what follows the first ones.
 const LONGER: usize = 5;
 /// How a picture Bosco holds is named.
-pub(super) const MEDIA: &str = "media:";
+pub(crate) const MEDIA: &str = "media:";
 
 /// Read a display an author wrote, or every problem found in it.
 pub fn read(value: &Value) -> Result<Display, Vec<Diagnostic>> {
@@ -76,7 +76,7 @@ struct Fields<'a> {
 impl<'a> Fields<'a> {
     /// The field `name`; one written as `null` is absent. Of sixty displays written by three
     /// models on 2026-12-23, four gave a missing value that way.
-    fn get(&self, name: &str) -> Option<&'a Value> {
+    pub fn get(&self, name: &str) -> Option<&'a Value> {
         self.map.get(name).filter(|value| !value.is_null())
     }
 
@@ -89,7 +89,7 @@ impl<'a> Fields<'a> {
     }
 }
 
-fn names<T>(words: &[(&str, T)]) -> String {
+pub fn names<T>(words: &[(&str, T)]) -> String {
     words
         .iter()
         .map(|(name, _)| *name)

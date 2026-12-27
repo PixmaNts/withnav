@@ -25,7 +25,7 @@ use std::collections::BTreeSet;
 use url::Url;
 
 /// What starts the right to call one MCP tool.
-pub const TOOL_RIGHT: &str = "mcp:";
+pub(crate) const TOOL_RIGHT: &str = "mcp:";
 
 /// What starts the right to call one of the host's native tools: `native:<name>`.
 pub const NATIVE_RIGHT: &str = "native:";
@@ -35,7 +35,7 @@ pub const NATIVE_RIGHT: &str = "native:";
 pub const NATIVE_SERVER: &str = "";
 
 /// What starts the right to fetch one source origin: `net:<scheme>://<host>[:<port>]`.
-pub const NET_RIGHT: &str = "net:";
+pub(crate) const NET_RIGHT: &str = "net:";
 
 /// Rights the proposed version holds and the base does not (`added`), and the reverse
 /// (`removed`): its declared inputs and the tools it calls. `base` is `None` for a new
@@ -47,10 +47,6 @@ pub struct RightsDelta {
 }
 
 impl RightsDelta {
-    pub fn is_empty(&self) -> bool {
-        self.added.is_empty() && self.removed.is_empty()
-    }
-
     /// The JSON the binding hashes and the question shows: `{"added":[..],"removed":[..]}`.
     pub fn to_value(&self) -> Value {
         json!({"added": self.added, "removed": self.removed})
@@ -58,7 +54,7 @@ impl RightsDelta {
 }
 
 /// The right to call `tool` of `server`: `mcp:<server>/<tool>`.
-pub fn tool_right(server: &str, tool: &str) -> String {
+pub(crate) fn tool_right(server: &str, tool: &str) -> String {
     format!("{TOOL_RIGHT}{server}/{tool}")
 }
 
@@ -97,7 +93,7 @@ pub fn fetched_sites(steps: &Value) -> Vec<Option<String>> {
 
 /// The site of a url expression: of a literal, or of the literal a concatenation starts with
 /// when what is added after it cannot change its host.
-fn written_site(expression: &str) -> Option<String> {
+pub(crate) fn written_site(expression: &str) -> Option<String> {
     let parsed = syntax::parse(expression, &syntax::Limits::default()).ok()?;
     let mut first = &parsed;
     let mut followed = false;
@@ -188,12 +184,16 @@ pub fn delta(base: Option<&Value>, proposed: &Value) -> RightsDelta {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::definitions::rights::written_site;
+    use serde_json::json;
+    use std::collections::BTreeSet;
+    use url::Url;
 
     #[test]
     fn rights_delta_lists_added_and_removed_inputs_sorted_once() {
         let new = json!({"inputs": ["mail", "bank", "mail"]});
         let empty = delta(None, &json!({"inputs": []}));
-        assert!(empty.is_empty());
+        assert!(empty.added.is_empty() && empty.removed.is_empty());
         assert_eq!(empty.to_value(), json!({"added": [], "removed": []}));
         assert_eq!(
             delta(None, &new).to_value(),

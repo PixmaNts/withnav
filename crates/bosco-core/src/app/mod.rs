@@ -5,33 +5,31 @@
 //! The format is `api = 1` and only grows: a version approved today must still be read by a later
 //! Bosco, because its owner has data in it.
 
-mod act;
-mod input;
+pub(crate) mod act;
+pub(crate) mod input;
 pub mod look;
-mod manifest;
-mod page;
-mod rights;
-mod schema;
-mod trigger;
-mod workflow;
-#[cfg(test)]
-mod workflow_tests;
-
+pub(crate) mod manifest;
+pub(crate) mod page;
+pub(crate) mod rights;
+pub(crate) mod schema;
+pub(crate) mod trigger;
+pub(crate) mod workflow;
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
 pub use act::Sends;
-pub use input::{Input, Kind, arguments};
-pub use manifest::{Header, Manifest, Place, Reach, Tool, View, origin, within};
-pub use rights::{abilities, changed_program, changed_triggers, reader, renamed_triggers, rights};
+pub use input::Input;
+pub use input::{Kind, arguments};
+pub use manifest::Tool;
+pub use manifest::{Header, Manifest, Place, Reach, View, origin, within};
+pub use rights::{abilities, reader, rights};
+pub use rights::{changed_program, changed_triggers, renamed_triggers};
 pub use schema::steps;
-pub use trigger::{
-    Form, MAX_TRIGGERS, MESSAGE_TEXT, MESSAGE_TITLE, ModelStep, Trigger, When, message,
-};
-pub use workflow::{
-    Access, SERVER as WORKFLOW_SERVER, fit, reaches_outside, schema as workflow_schema,
-};
+pub use trigger::{Form, MAX_TRIGGERS, MESSAGE_TEXT, MESSAGE_TITLE, When};
+pub use trigger::{ModelStep, Trigger, message};
+pub use workflow::reaches_outside;
+pub use workflow::{Access, SERVER as WORKFLOW_SERVER, fit, schema as workflow_schema};
 
 /// The model a persona answers with now, as the owner reads it.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -154,6 +152,3 @@ pub fn read(id: &str, files: &Files) -> Result<Manifest, Vec<String>> {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

@@ -10,20 +10,23 @@
 //! holds and where its values are in it, and Bosco takes them itself, so a figure the model could
 //! have mistyped and one it could not are told apart.
 
-mod data;
-mod drawing;
-mod from;
-mod read;
-mod schema;
-mod text;
-mod words;
+pub(crate) mod data;
+pub(crate) mod drawing;
+pub(crate) mod from;
+pub(crate) mod read;
+pub(crate) mod schema;
+pub(crate) mod text;
+pub(crate) mod words;
 
-pub use bosco_api::display::{Answer, Display};
+pub use bosco_api::display::Answer;
+pub use bosco_api::display::Display;
 pub use data::of_data;
-pub use from::{Filled, Held, Read, fill, values_only};
+pub use from::{Filled, fill};
+pub use from::{Held, Read, values_only};
 pub use read::{read, read_view};
 pub use schema::{schema, schema_with_reads};
-pub use text::{answer_text, literal_text, text};
+pub use text::text;
+pub use text::{answer_text, literal_text};
 pub use words::{
     OWN_READS, dated, exact, instant, invisible, number, origin, tool_name, visible, words,
 };
@@ -53,6 +56,3 @@ pub mod limits {
     /// The largest number either way: past it a double no longer holds every integer.
     pub const NUMBER: f64 = 1e15;
 }
-
-#[cfg(test)]
-mod tests;

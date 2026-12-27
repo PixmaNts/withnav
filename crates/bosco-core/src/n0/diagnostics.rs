@@ -24,7 +24,7 @@ impl Span {
     }
 
     /// From the start of `self` to the end of `other`.
-    pub fn to(self, other: Span) -> Span {
+    pub(crate) fn to(self, other: Span) -> Span {
         Span::new(self.start, other.end)
     }
 }
@@ -135,13 +135,6 @@ impl Diagnostic {
             path: String::new(),
             step_id: None,
         }
-    }
-
-    /// Attach the definition location; the stages only know the expression text.
-    pub fn at(mut self, path: impl Into<String>, step_id: Option<&str>) -> Self {
-        self.path = path.into();
-        self.step_id = step_id.map(str::to_owned);
-        self
     }
 }
 

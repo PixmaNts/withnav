@@ -1,4 +1,8 @@
-use super::*;
+use crate::definitions::DEFAULT_DECISION_MODEL;
+use crate::definitions::rights::NATIVE_SERVER;
+use crate::definitions::shape;
+use crate::definitions::validator::*;
+use std::collections::BTreeMap;
 
 fn context() -> Context<'static> {
     Context {
@@ -91,7 +95,7 @@ fn workflow_call_checks_the_approved_callee_contract() {
         validate_with_callees(
             &document(&steps, r#"{"matched":{"type":"boolean"}}"#, "[]"),
             &ctx,
-            super::super::DEFAULT_DECISION_MODEL,
+            DEFAULT_DECISION_MODEL,
             &callees,
         )
     };
@@ -942,7 +946,7 @@ fn an_agent_step_may_grant_tools_take_turns_and_declare_a_typed_result() {
         validate_with_callees(
             &agent_document(agent, after),
             &ctx,
-            super::super::DEFAULT_DECISION_MODEL,
+            DEFAULT_DECISION_MODEL,
             &callees,
         )
     };
@@ -1007,7 +1011,7 @@ fn an_agent_step_refuses_tools_turns_and_results_outside_its_contract() {
         let errors = validate_with_callees(
             &agent_document(agent, read),
             &ctx,
-            super::super::DEFAULT_DECISION_MODEL,
+            DEFAULT_DECISION_MODEL,
             &callees,
         );
         assert!(

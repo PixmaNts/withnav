@@ -4,8 +4,8 @@
 use serde_json::json;
 use std::collections::BTreeMap;
 
-use super::assignments::{Assignments, DEFAULT_AGENT, LAYERS};
-use super::{Api, CatalogFormat, Catalogue, Checked, Model, Provider};
+use crate::admin::assignments::{Assignments, DEFAULT_AGENT, LAYERS};
+use crate::admin::{Api, CatalogFormat, Catalogue, Checked, Model, Provider};
 
 fn proxy_catalogue() -> serde_json::Value {
     json!({
@@ -68,10 +68,14 @@ fn a_proxy_catalogue_is_accepted_and_materialises_the_runtimes_shape() {
         .map(str::to_owned)
         .into()
     );
-    assert_eq!(
-        catalogue.aliases_with_api(Api::SystemOne),
-        ["omniroute/openrouter/typesafe/jev-1.14".to_owned()].into()
-    );
+    let system_one: Vec<&str> = catalogue
+        .models
+        .iter()
+        .filter(|model| model.api == Api::SystemOne)
+        .map(|model| model.alias())
+        .map(|alias| Box::leak(alias.into_boxed_str()) as &str)
+        .collect();
+    assert_eq!(system_one, ["omniroute/openrouter/typesafe/jev-1.14"]);
     let materialised = catalogue.materialised();
     assert_eq!(
         materialised["providers"]["omniroute"]["catalog_format"],

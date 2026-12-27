@@ -1,4 +1,6 @@
-use super::*;
+use crate::display::from::*;
+use serde_json::Value;
+
 use crate::time::zone::named_zone;
 use bosco_api::display::{Answer, Block, Display, Scalar};
 use serde_json::json;
@@ -579,7 +581,7 @@ fn boscos_own_fields_are_named_in_french() {
 // types the reads serialize, so that a new one cannot be forgotten.
 #[test]
 fn every_field_of_boscos_reads_has_a_french_name() {
-    let source = include_str!("../../../../bosco-api/src/web.rs");
+    let source = include_str!("../../../bosco-api/src/web.rs");
     let types = "TaskItem TaskDetail Party TaskDependencyItem TaskInterruption UncertainCall \
         WorkflowItem WorkflowDetail KindRef ClockTrigger CronTrigger OwnerDoneTrigger Graph GraphNode \
         GraphEdge OutputDeclaration SeenSet RunItem RunDetail PathStep ModelUsage RunOutput \
@@ -625,7 +627,7 @@ fn answer(display: Display, reads: Vec<Option<String>>, author: &str) -> String 
         model: "relais/opus".into(),
         at: "2026-12-23T10:00:00Z".into(),
     };
-    super::super::answer_text(&answer, named_zone("Europe/Paris").unwrap().1, 4000)
+    crate::display::answer_text(&answer, named_zone("Europe/Paris").unwrap().1, 4000)
 }
 
 #[test]
@@ -685,7 +687,7 @@ fn a_telegram_answer_says_who_gave_each_part() {
 
 #[test]
 fn the_schema_offers_a_read_instead_of_values() {
-    let schema = super::super::schema_with_reads();
+    let schema = crate::display::schema_with_reads();
     let blocks = schema["properties"]["blocks"]["items"]["oneOf"]
         .as_array()
         .unwrap();

@@ -32,7 +32,7 @@ pub const MAX_CATCH_UP: usize = 24;
 
 /// An occurrence this close behind the scan that finds it is on time, not missed: the worker
 /// wakes at each instant, and a scan may be a few seconds behind it.
-pub const ON_TIME: Duration = Duration::minutes(2);
+pub(crate) const ON_TIME: Duration = Duration::minutes(2);
 
 /// Days walked before a schedule is taken to never fire: past the longest gap between two
 /// matches of any usual expression, which is 29 February between 2096 and 2104. A step that leaves
@@ -81,16 +81,6 @@ impl fmt::Display for CronError {
 }
 
 impl std::error::Error for CronError {}
-
-/// A zone that never changes offset.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct Utc;
-
-impl Zone for Utc {
-    fn offset_at(&self, _: OffsetDateTime) -> Option<::time::UtcOffset> {
-        Some(::time::UtcOffset::UTC)
-    }
-}
 
 /// The rules of zone `name`, if this build has them.
 #[must_use]
@@ -315,7 +305,7 @@ impl Cron {
     ///
     /// # Errors
     /// [`ZoneError`] when the zone has no rule for the dates walked.
-    pub fn last_at_or_before(
+    pub(crate) fn last_at_or_before(
         &self,
         at: OffsetDateTime,
         zone: &dyn Zone,
@@ -508,6 +498,21 @@ pub fn occurrence_text(at: OffsetDateTime) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A zone that never changes offset, so a test reads the expression alone.
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    struct Utc;
+
+    impl Zone for Utc {
+        fn offset_at(&self, _: OffsetDateTime) -> Option<::time::UtcOffset> {
+            Some(::time::UtcOffset::UTC)
+        }
+    }
+
+    use crate::time::schedule::CatchUp;
+    use crate::time::zone::Zone;
+    use ::time::{Duration, OffsetDateTime};
+
     use crate::time::zone::PARIS;
     use ::time::format_description::well_known::Rfc3339;
 

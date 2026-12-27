@@ -43,7 +43,7 @@ const REPEATED: [&str; 3] = ["pattern", "marker", "clipPath"];
 
 /// The colours of the theme, by the names the page writes into the drawing's root.
 #[rustfmt::skip]
-pub(super) const COLOUR_NAMES: [&str; 15] = [
+pub(crate) const COLOUR_NAMES: [&str; 15] = [
     "foreground", "muted-foreground", "background", "card", "muted", "border", "chart-1",
     "chart-2", "chart-3", "chart-4", "chart-5", "ok", "warn", "bad", "info",
 ];
@@ -51,7 +51,7 @@ pub(super) const COLOUR_NAMES: [&str; 15] = [
 /// The width of a phone, which every drawing is brought to.
 const PHONE: f64 = 360.0;
 /// The smallest text, in units, once the drawing is brought to the width of a phone.
-pub(super) const SMALLEST_TEXT: f64 = 10.0;
+pub(crate) const SMALLEST_TEXT: f64 = 10.0;
 /// The most a drawing may be higher than wide.
 const TALLEST: f64 = 4.0;
 const MOST_NODES: u32 = 4000;
@@ -71,7 +71,7 @@ const STEEPEST: f64 = 60.0;
 const FAINTEST: f64 = 0.4;
 
 /// Why `svg` is refused, each problem once; nothing when it can be shown.
-pub(super) fn problems(svg: &str) -> Vec<String> {
+pub(crate) fn problems(svg: &str) -> Vec<String> {
     if svg.len() > SVG_BYTES {
         return vec![format!("is {} bytes long; at most {SVG_BYTES}", svg.len())];
     }

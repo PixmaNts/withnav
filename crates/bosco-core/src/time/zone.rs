@@ -116,13 +116,13 @@ impl Zone for OwnerZone {
 /// before 1996 are refused: Europe/Paris followed other rules then (summer time ended in
 /// September until 1995), and only the tz database records them.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct EuSummerTime {
+pub(crate) struct EuSummerTime {
     pub standard: UtcOffset,
     pub summer: UtcOffset,
 }
 
 /// Europe/Paris, the default configured zone: UTC+1, UTC+2 in summer.
-pub const PARIS: EuSummerTime = EuSummerTime {
+pub(crate) const PARIS: EuSummerTime = EuSummerTime {
     standard: hours(1),
     summer: hours(2),
 };
@@ -253,6 +253,7 @@ pub fn resolve(local: PrimitiveDateTime, zone: &dyn Zone) -> Result<Resolved, Zo
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ::time::{OffsetDateTime, UtcOffset};
 
     // Every handle of the owner's zone follows a change; a name no lookup accepts changes nothing.
     #[test]

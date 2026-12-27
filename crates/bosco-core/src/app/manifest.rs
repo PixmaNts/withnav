@@ -145,14 +145,14 @@ impl Reach {
         self.act.iter().find(|sends| sends.covers(method, url))
     }
 
-    pub fn web(&self) -> impl Iterator<Item = &str> {
+    pub(crate) fn web(&self) -> impl Iterator<Item = &str> {
         self.fetch
             .iter()
             .filter(|origin| !origin.starts_with("machine://"))
             .map(String::as_str)
     }
 
-    pub fn machines(&self) -> impl Iterator<Item = &str> {
+    pub(crate) fn machines(&self) -> impl Iterator<Item = &str> {
         self.fetch
             .iter()
             .filter_map(|origin| origin.strip_prefix("machine://"))
@@ -184,7 +184,7 @@ impl Manifest {
     }
 
     /// Reads `text` as the manifest of `id`, whose program is `program`.
-    pub(super) fn read(id: &str, text: &str, program: &str) -> Result<Self, Vec<String>> {
+    pub(crate) fn read(id: &str, text: &str, program: &str) -> Result<Self, Vec<String>> {
         let table: Table = text
             .parse()
             .map_err(|error: toml::de::Error| vec![format!("app.toml: {error}")])?;
@@ -437,7 +437,7 @@ impl Faults {
     }
 
     /// `input` and `labels`. A label is needed where Bosco may have to ask the owner.
-    fn inputs(&mut self, at: &str, table: &Table, asks: bool) -> Vec<Input> {
+    pub fn inputs(&mut self, at: &str, table: &Table, asks: bool) -> Vec<Input> {
         let labels = table.get("labels").and_then(Value::as_table);
         let declared = match table.get("input") {
             None => return Vec::new(),
@@ -477,7 +477,7 @@ impl Faults {
         out
     }
 
-    fn view(&mut self, name: &str, table: &Table) -> View {
+    pub fn view(&mut self, name: &str, table: &Table) -> View {
         let at = format!("[views.{name}]");
         self.keys(
             &at,
@@ -545,7 +545,7 @@ impl Faults {
         }
     }
 
-    fn tool(&mut self, name: &str, table: &Table) -> Tool {
+    pub fn tool(&mut self, name: &str, table: &Table) -> Tool {
         let at = format!("[tools.{name}]");
         self.keys(
             &at,
@@ -577,7 +577,7 @@ impl Faults {
         }
     }
 
-    fn trigger(&mut self, name: &str, table: &Table) -> Option<Trigger> {
+    pub fn trigger(&mut self, name: &str, table: &Table) -> Option<Trigger> {
         let at = format!("[triggers.{name}]");
         self.keys(
             &at,

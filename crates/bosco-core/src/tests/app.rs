@@ -1,4 +1,5 @@
-use super::*;
+use crate::app::*;
+
 use serde_json::{Value, json};
 
 const TOML: &str = r#"
@@ -30,7 +31,9 @@ fn files(toml: &str) -> Files {
 }
 
 fn faults(toml: &str) -> String {
-    super::read("garden", &files(toml)).unwrap_err().join("\n")
+    crate::app::read("garden", &files(toml))
+        .unwrap_err()
+        .join("\n")
 }
 
 // Given a whole manifest
@@ -39,7 +42,7 @@ fn faults(toml: &str) -> String {
 //   owner reads them
 #[test]
 fn a_manifest_keeps_the_order_of_its_author() {
-    let manifest = super::read("garden", &files(TOML)).unwrap();
+    let manifest = crate::app::read("garden", &files(TOML)).unwrap();
     let names: Vec<_> = manifest.views.iter().map(|v| v.name.as_str()).collect();
     assert_eq!(names, ["page", "today"]);
     assert_eq!(manifest.views[1].every, Some(21_600));
@@ -135,7 +138,7 @@ fn an_origin_covers_its_host_alone() {
 //   refused, and money is whole cents
 #[test]
 fn arguments_are_checked_against_the_declared_inputs() {
-    let manifest = super::read("garden", &files(TOML)).unwrap();
+    let manifest = crate::app::read("garden", &files(TOML)).unwrap();
     let inputs = &manifest.tools[0].input;
     let read = |given: Value| arguments(inputs, given.as_object().unwrap());
     assert_eq!(
@@ -186,7 +189,7 @@ fn a_schema_is_numbered_steps() {
 fn a_site_taken_away_is_no_new_right() {
     let of = |sites: &str| {
         rights(
-            &super::read(
+            &crate::app::read(
                 "garden",
                 &files(&TOML.replace("\"https://api.example.org\"", sites)),
             )
@@ -221,7 +224,7 @@ fn every_right_is_listed() {
         SCHEMA.to_owned(),
         "-- step 1\nCREATE TABLE a(x);\n".to_owned(),
     );
-    let manifest = super::read("garden", &files).unwrap();
+    let manifest = crate::app::read("garden", &files).unwrap();
     let pin = |acts| ToolPin {
         declaration: "d".into(),
         acts,
@@ -274,7 +277,7 @@ fn a_view_takes_no_file() {
 fn private_files_beside_the_outside_come_first() {
     let toml = TOML.replace("input = { name = \"string\",", "input = { name = \"file\",");
     let said = abilities(
-        &super::read("garden", &files(&toml)).unwrap(),
+        &crate::app::read("garden", &files(&toml)).unwrap(),
         &Tools::new(),
         &|_| None,
     );
@@ -284,7 +287,7 @@ fn private_files_beside_the_outside_come_first() {
     );
     let alone = toml.replace("[reach]\nfetch = [\"https://api.example.org\"]\n", "");
     let said = abilities(
-        &super::read("garden", &files(&alone)).unwrap(),
+        &crate::app::read("garden", &files(&alone)).unwrap(),
         &Tools::new(),
         &|_| None,
     );
@@ -293,7 +296,7 @@ fn private_files_beside_the_outside_come_first() {
 }
 
 fn view(value: Value) -> Result<bosco_api::display::Display, String> {
-    let manifest = super::read("garden", &files(TOML)).unwrap();
+    let manifest = crate::app::read("garden", &files(TOML)).unwrap();
     crate::display::read_view(&value, &manifest).map_err(|problems| {
         problems
             .iter()
@@ -435,12 +438,12 @@ fn a_manifest_proposes_an_icon_and_a_colour_of_boscos_own() {
         "api = 1\n",
         "api = 1\nicon = \"money\"\ncolor = \"green\"\n",
     );
-    let manifest = super::read("garden", &files(&proposed)).unwrap();
+    let manifest = crate::app::read("garden", &files(&proposed)).unwrap();
     assert_eq!(
         (manifest.icon.as_deref(), manifest.color.as_deref()),
         (Some("money"), Some("green"))
     );
-    let bare = super::read("garden", &files(TOML)).unwrap();
+    let bare = crate::app::read("garden", &files(TOML)).unwrap();
     assert_eq!((bare.icon, bare.color), (None, None));
 
     let said = faults(&TOML.replace(
@@ -487,7 +490,7 @@ fn a_trigger_says_when_it_runs_in_cron_and_in_french() {
         ),
     ] {
         let text = DIGEST.replace("at = \"07:30\"", written);
-        let manifest = super::read("garden", &with_trigger(&text)).unwrap();
+        let manifest = crate::app::read("garden", &with_trigger(&text)).unwrap();
         let trigger = &manifest.triggers[0];
         assert_eq!(
             (trigger.when.cron(), trigger.when.words()),
@@ -502,12 +505,12 @@ fn a_trigger_says_when_it_runs_in_cron_and_in_french() {
         "on = \"monday\"",
     ] {
         let text = DIGEST.replace("at = \"07:30\"", wrong);
-        let said = super::read("garden", &with_trigger(&text))
+        let said = crate::app::read("garden", &with_trigger(&text))
             .unwrap_err()
             .join("\n");
         assert!(said.contains("every = \"6h\""), "{wrong}: {said}");
     }
-    let said = super::read(
+    let said = crate::app::read(
         "garden",
         &with_trigger(&DIGEST.replace("after = \"publish\"", "after = \"add\"")),
     )
@@ -521,7 +524,7 @@ fn a_trigger_says_when_it_runs_in_cron_and_in_french() {
 // Then only what it names passes, with every optional key present
 #[test]
 fn an_answer_is_held_to_the_form_of_the_manifest() {
-    let manifest = super::read("garden", &with_trigger(DIGEST)).unwrap();
+    let manifest = crate::app::read("garden", &with_trigger(DIGEST)).unwrap();
     let form = &manifest.triggers[0].model.as_ref().unwrap().answer;
     let good = json!({"items": [{"id": 1, "kind": "a"}]});
     assert_eq!(
@@ -546,7 +549,7 @@ fn an_answer_is_held_to_the_form_of_the_manifest() {
 // Then each shows as a right the owner had not given
 #[test]
 fn a_new_or_changed_trigger_is_an_added_right() {
-    let read = |text: &str| super::read("garden", &with_trigger(text)).unwrap();
+    let read = |text: &str| crate::app::read("garden", &with_trigger(text)).unwrap();
     let old = read(DIGEST);
     let had = rights(&old, &Tools::new());
     let added = |new: &Manifest| -> Vec<String> {
@@ -598,7 +601,7 @@ fn handing_files_is_declared_and_said() {
             (PROGRAM.to_owned(), "def page():\n    pass\n".to_owned()),
         ])
     };
-    let read = super::read("docs", &manifest("a__read")).unwrap();
+    let read = crate::app::read("docs", &manifest("a__read")).unwrap();
     let tools = Tools::new();
     assert!(rights(&read, &tools).contains(
         &"confier les fichiers que vous lui donnez à l’outil « read » du serveur a".to_owned()
@@ -606,7 +609,7 @@ fn handing_files_is_declared_and_said() {
     assert!(abilities(&read, &tools, &|_| None).iter().any(|ability| {
         ability.text == "Confie les fichiers que vous lui donnez à l’outil « read » du serveur a."
     }));
-    let faults = super::read("docs", &manifest("a__other")).unwrap_err();
+    let faults = crate::app::read("docs", &manifest("a__other")).unwrap_err();
     assert!(faults[0].contains("is not in read"), "{faults:?}");
 }
 
@@ -620,8 +623,8 @@ fn a_request_to_send_is_a_right_more() {
         "[reach]\nact = [\"POST https://api.example.org/items/*/close\"]\n",
     );
     let rights = |text: &str| {
-        let manifest = super::read("garden", &files(text)).unwrap();
-        super::rights(&manifest, &Tools::new())
+        let manifest = crate::app::read("garden", &files(text)).unwrap();
+        crate::app::rights(&manifest, &Tools::new())
     };
     let added: Vec<String> = rights(&act)
         .into_iter()
@@ -680,8 +683,8 @@ fn a_header_that_reroutes_a_request_is_refused() {
 #[test]
 fn the_question_says_what_is_left_free_and_what_goes_with_a_secret() {
     let text = sending("Authorization = \"Bearer {secret:x}\"");
-    let manifest = super::read("garden", &files(&text)).unwrap();
-    let said: Vec<String> = super::abilities(&manifest, &Tools::new(), &|_| None)
+    let manifest = crate::app::read("garden", &files(&text)).unwrap();
+    let said: Vec<String> = crate::app::abilities(&manifest, &Tools::new(), &|_| None)
         .into_iter()
         .map(|ability| ability.text)
         .collect();
@@ -713,14 +716,14 @@ fn page_toml() -> String {
 }
 
 fn page_faults(toml: &str, html: &str) -> String {
-    super::read("garden", &with_page(toml, html))
+    crate::app::read("garden", &with_page(toml, html))
         .unwrap_err()
         .join("\n")
 }
 
 #[test]
 fn a_view_of_the_bar_may_name_a_page_of_the_app() {
-    let manifest = super::read("garden", &with_page(&page_toml(), PAGE)).unwrap();
+    let manifest = crate::app::read("garden", &with_page(&page_toml(), PAGE)).unwrap();
     assert_eq!(manifest.views[0].html.as_deref(), Some("page.html"));
     assert_eq!(manifest.views[1].html, None);
 }
@@ -766,7 +769,7 @@ fn a_page_that_loads_from_outside_is_a_fault_that_names_the_line() {
     let inside = "<svg xmlns=\"http://www.w3.org/2000/svg\"><use href=\"#a\"/></svg>\n\
         <img src=\"data:image/png;base64,AA==\"><style>a { fill: url(#g) }</style>\n\
         <script>if (image.src == 'x') image.src = address; const data_src = 1</script>";
-    super::read("garden", &with_page(&page_toml(), inside)).unwrap();
+    crate::app::read("garden", &with_page(&page_toml(), inside)).unwrap();
 }
 
 // The sentences the owner approves: what the page receives and could send, and no « n'a aucun
@@ -774,7 +777,7 @@ fn a_page_that_loads_from_outside_is_a_fault_that_names_the_line() {
 #[test]
 fn the_question_says_what_the_page_receives_and_keeps_the_no_access_to_the_program() {
     let toml = page_toml().replace("fetch = [\"https://api.example.org\"]", "fetch = []");
-    let manifest = super::read("garden", &with_page(&toml, PAGE)).unwrap();
+    let manifest = crate::app::read("garden", &with_page(&toml, PAGE)).unwrap();
     let all = abilities(&manifest, &Tools::new(), &|_| None);
     let risk = all
         .iter()

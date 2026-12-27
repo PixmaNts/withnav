@@ -93,7 +93,7 @@ pub const OWN_READS: [&str; 6] = [
 
 /// The fields of those reads under which the names are no longer Bosco's: what a task, a step or
 /// a definition carries.
-pub(super) const CARRIED: [&str; 9] = [
+pub(crate) const CARRIED: [&str; 9] = [
     "data",
     "result",
     "waiting_for",
@@ -106,7 +106,7 @@ pub(super) const CARRIED: [&str; 9] = [
 ];
 
 /// A field of Bosco's own reads, for the owner; `None` keeps the name as it is.
-pub(super) fn field_name(field: &str) -> Option<&'static str> {
+pub(crate) fn field_name(field: &str) -> Option<&'static str> {
     Some(match field {
         "acknowledged_at" => "lu le",
         "active_version" => "version active",
@@ -420,7 +420,7 @@ pub fn dated(text: &str) -> String {
 }
 
 /// Whether `text` is a month, a day or an instant and nothing else.
-pub(super) fn is_date(text: &str) -> bool {
+pub(crate) fn is_date(text: &str) -> bool {
     calendar_day(text).is_some()
         || calendar_month(text).is_some()
         || OffsetDateTime::parse(text, &Rfc3339).is_ok()
@@ -444,7 +444,7 @@ fn calendar_day(text: &str) -> Option<Date> {
 }
 
 /// A character that shows nothing, or changes how its neighbours read.
-pub(super) fn hidden(c: char) -> bool {
+pub(crate) fn hidden(c: char) -> bool {
     c.is_control()
         || matches!(c, '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}' | '\u{feff}')
 }
@@ -499,7 +499,7 @@ pub fn visible(text: &str) -> String {
 }
 
 /// `value` with every digit it holds: two offers must never read alike.
-pub(super) fn exact_number(value: f64) -> String {
+pub(crate) fn exact_number(value: f64) -> String {
     let text = format!("{}", value.abs());
     let (whole, rest) = text.split_once('.').unwrap_or((&text, ""));
     let mut out = String::from(if value < 0.0 { "-" } else { "" });
@@ -519,7 +519,7 @@ pub(super) fn exact_number(value: f64) -> String {
 
 /// [`words`], an instant keeping its seconds and their fraction, and its offset in the hour a
 /// clock goes through twice.
-pub(super) fn exact_words(text: &str, zone: &dyn Zone) -> String {
+pub(crate) fn exact_words(text: &str, zone: &dyn Zone) -> String {
     let said = words(text, zone);
     let Some(at) = (text.len() >= 20 && said != text)
         .then(|| OffsetDateTime::parse(text, &Rfc3339).ok())

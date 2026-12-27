@@ -21,7 +21,7 @@ pub fn branch(condition: bool) -> &'static str {
 /// arms are its `on_answer` branches (one per option) followed by `on_refused`: each is a block
 /// the engine walks like an `if`/`decide` arm, so scope and output coverage treat a refusal as one
 /// more route.
-pub fn arms(step: &Value) -> Vec<(&str, &Value)> {
+pub(crate) fn arms(step: &Value) -> Vec<(&str, &Value)> {
     if step.get("if").is_some() {
         vec![("then", &step["then"]), ("else", &step["else"])]
     } else if step.get("loop").is_some() {
@@ -207,6 +207,8 @@ fn locate_in<'a>(block: &'a Value, id: &str, after: Option<&'a str>) -> Option<L
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::n0::schema;
+
     use serde_json::json;
 
     #[test]
@@ -276,7 +278,7 @@ mod tests {
     #[test]
     fn a_find_tasks_step_result_exposes_its_task_id_and_revision() {
         let step = json!({"id": "match", "find_tasks": {
-            "category": "'c'", "none": [], "one": [], "several": []}});
+        "category": "'c'", "none": [], "one": [], "several": []}});
         let schema::Type::Object(fields) =
             result_type(&step, &serde_json::Map::new()).expect("find_tasks result is an object")
         else {
@@ -310,7 +312,7 @@ mod tests {
     #[test]
     fn a_transform_steps_result_exposes_its_declared_fields_typed() {
         let step = json!({"id": "shape_invoice", "transform": {
-            "result": {"total_cents": {"type": "integer"}, "label": {"type": "string"}}}});
+        "result": {"total_cents": {"type": "integer"}, "label": {"type": "string"}}}});
         let schema::Type::Object(fields) =
             result_type(&step, &serde_json::Map::new()).expect("a transform result is an object")
         else {

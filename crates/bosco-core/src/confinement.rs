@@ -8,7 +8,7 @@ use std::path::{Component, Path, PathBuf};
 
 /// Folder names the agent harness reads skills and agent instructions from: a write into one
 /// would hand the persona's next session instructions nobody vetted.
-pub const DISCOVERY_FOLDERS: [&str; 4] = [".agents", ".claude", ".opencode", ".skills"];
+pub(crate) const DISCOVERY_FOLDERS: [&str; 4] = [".agents", ".claude", ".opencode", ".skills"];
 
 /// Whether `path` is `dir` or lies below it.
 pub fn within(path: &Path, dir: &Path) -> bool {
@@ -78,6 +78,7 @@ pub fn pattern_escapes(pattern: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::{Path, PathBuf};
 
     #[test]
     fn containment_is_by_whole_components() {

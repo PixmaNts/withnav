@@ -17,7 +17,7 @@ use super::{
 
 /// The request-owning keys a variant may never set: the runtime skips them, and a document that
 /// declared one would silently do nothing.
-pub const RESERVED_VARIANT_KEYS: &[&str] = &[
+pub(crate) const RESERVED_VARIANT_KEYS: &[&str] = &[
     "model",
     "messages",
     "tools",
@@ -157,9 +157,9 @@ impl Provider {
 }
 
 /// The connect timeout the runtime applies when a connection states none.
-pub const DEFAULT_CONNECT_TIMEOUT_MS: u64 = 5_000;
+pub(crate) const DEFAULT_CONNECT_TIMEOUT_MS: u64 = 5_000;
 /// The request timeout the runtime applies when a connection states none.
-pub const DEFAULT_REQUEST_TIMEOUT_MS: u64 = 600_000;
+pub(crate) const DEFAULT_REQUEST_TIMEOUT_MS: u64 = 600_000;
 
 fn default_connect_timeout() -> u64 {
     DEFAULT_CONNECT_TIMEOUT_MS
@@ -325,7 +325,7 @@ fn has_control(text: &str) -> bool {
 }
 
 /// Whether `name` can be a gateway segment: nonempty, no slash, no whitespace or control.
-pub fn valid_gateway(name: &str) -> bool {
+pub(crate) fn valid_gateway(name: &str) -> bool {
     !name.is_empty()
         && !name.contains('/')
         && !name.chars().any(|c| c.is_whitespace() || c.is_control())
@@ -333,7 +333,7 @@ pub fn valid_gateway(name: &str) -> bool {
 
 /// Whether `id` can be an upstream model id: nonempty, no whitespace or control. Slashes are
 /// ordinary, because a proxy's ids have them.
-pub fn valid_upstream_id(id: &str) -> bool {
+pub(crate) fn valid_upstream_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= MAX_MODEL_ID
         && !id.chars().any(char::is_whitespace)
@@ -359,7 +359,7 @@ fn valid_header_name(name: &str) -> bool {
 
 /// Whether `url` is an absolute http(s) URL with a host and no embedded credentials: a key travels
 /// in a header, never in the URL, so userinfo there is refused rather than silently sent.
-pub fn valid_base_url(url: &str) -> bool {
+pub(crate) fn valid_base_url(url: &str) -> bool {
     if url.len() > MAX_BASE_URL || url.trim() != url || has_control(url) || url.contains(' ') {
         return false;
     }
@@ -648,7 +648,7 @@ impl Catalogue {
     }
 
     /// The enabled aliases, for the assignment checks.
-    pub fn enabled_aliases(&self) -> BTreeSet<String> {
+    pub(crate) fn enabled_aliases(&self) -> BTreeSet<String> {
         self.models
             .iter()
             .filter(|model| {
@@ -676,14 +676,6 @@ impl Catalogue {
     }
 
     /// The aliases declared with the given wire API.
-    pub fn aliases_with_api(&self, api: Api) -> BTreeSet<String> {
-        self.models
-            .iter()
-            .filter(|model| model.api == api)
-            .map(Model::alias)
-            .collect()
-    }
-
     /// The document as `config/models.json` reads it: enabled connections and models only, without
     /// the display labels and enable flags this host keeps for itself.
     pub fn materialised(&self) -> Value {

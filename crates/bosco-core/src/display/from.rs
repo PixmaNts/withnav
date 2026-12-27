@@ -877,6 +877,3 @@ fn quotation(words: &str, most: usize) -> String {
 fn inner(words: &str) -> String {
     words.replace('«', "‹").replace('»', "›")
 }
-
-#[cfg(test)]
-mod tests;

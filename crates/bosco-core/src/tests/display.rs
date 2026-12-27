@@ -1,4 +1,5 @@
-use super::*;
+use crate::display::*;
+
 use crate::time::zone::named_zone;
 use bosco_api::display::{Block, Scalar};
 use serde_json::{Value, json};

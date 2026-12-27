@@ -82,7 +82,7 @@ impl Value {
 
     /// CPython's `==` for the values N0 compares: ints and floats compare exactly, NaN equals
     /// nothing, and values of different kinds are never equal.
-    pub fn py_eq(&self, other: &Value) -> bool {
+    pub(crate) fn py_eq(&self, other: &Value) -> bool {
         match (self, other) {
             (Value::Int(_) | Value::Float(_), Value::Int(_) | Value::Float(_)) => {
                 numeric_cmp(self, other) == Some(Ordering::Equal)
@@ -93,7 +93,7 @@ impl Value {
 
     /// CPython's ordering for comparable values; `None` when CPython's `<` is false both ways
     /// (NaN) or would raise (different kinds).
-    pub fn py_cmp(&self, other: &Value) -> Option<Ordering> {
+    pub(crate) fn py_cmp(&self, other: &Value) -> Option<Ordering> {
         match (self, other) {
             (Value::Int(_) | Value::Float(_), Value::Int(_) | Value::Float(_)) => {
                 numeric_cmp(self, other)
@@ -214,8 +214,12 @@ fn decode(json: &Json, ty: &Type, pointer: String, origin: Origin) -> Result<Val
 
 #[cfg(test)]
 mod tests {
-    use super::super::schema::from_schema;
     use super::*;
+    use crate::n0::diagnostics::Code;
+    use serde_json::Value as Json;
+    use std::cmp::Ordering;
+
+    use crate::n0::schema::from_schema;
     use serde_json::json;
 
     // Given a computed float of magnitude 2^63 or more and an exact int beyond 2^53, written by

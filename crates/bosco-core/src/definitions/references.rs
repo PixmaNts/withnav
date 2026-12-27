@@ -21,7 +21,7 @@ pub struct Call<'a> {
 /// Reject queued recursion and paths deeper than five calls. The graph must include all affected
 /// callers and callees, including the candidate, with concurrent versions conservatively projected.
 /// It cannot verify completeness or validate expressions; duplicate IDs are an input-contract error.
-pub fn check_calls(workflows: &[Workflow<'_>]) -> Vec<Diagnostic> {
+pub(crate) fn check_calls(workflows: &[Workflow<'_>]) -> Vec<Diagnostic> {
     let mut graph = HashMap::new();
     let mut errors = Vec::new();
     for workflow in workflows {

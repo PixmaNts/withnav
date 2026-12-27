@@ -85,6 +85,9 @@ impl Daily {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::time::zone::ZoneError;
+    use ::time::{OffsetDateTime, Time};
+
     use crate::time::zone::PARIS;
     use ::time::format_description::well_known::Rfc3339;
 

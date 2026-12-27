@@ -13,7 +13,7 @@ pub const MAX_DEPENDENCIES: usize = 8;
 
 /// Whether `id` is a usable predecessor task id: non-empty, no surrounding whitespace and no
 /// control characters.
-pub fn valid_dependency_id(id: &str) -> bool {
+pub(crate) fn valid_dependency_id(id: &str) -> bool {
     !id.is_empty() && id.trim() == id && !id.chars().any(char::is_control)
 }
 
@@ -38,7 +38,7 @@ pub fn valid_dependencies(after: &[String]) -> Result<(), &'static str> {
 /// The most keys a workflow task's `waiting_for` may name, the longest key, and the longest value
 /// a pair may hold, in characters.
 pub const MAX_WAITING_FOR_KEYS: usize = 8;
-pub const MAX_WAITING_FOR_KEY: usize = 40;
+pub(crate) const MAX_WAITING_FOR_KEY: usize = 40;
 pub const MAX_WAITING_FOR_VALUE: usize = 200;
 
 /// Whether `text`, trimmed, is a title, description or category of 1 to `max` characters.
@@ -49,7 +49,7 @@ pub fn fits(text: &str, max: usize) -> bool {
 
 /// Whether `name` is a structured wait key: a lowercase letter, then lowercase letters, digits or
 /// underscores, at most [`MAX_WAITING_FOR_KEY`] characters.
-pub fn valid_waiting_for_key(name: &str) -> bool {
+pub(crate) fn valid_waiting_for_key(name: &str) -> bool {
     let mut bytes = name.bytes();
     bytes.next().is_some_and(|b| b.is_ascii_lowercase())
         && name.len() <= MAX_WAITING_FOR_KEY

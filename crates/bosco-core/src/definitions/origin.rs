@@ -106,6 +106,8 @@ pub fn reads_outside(expression: &Value, outside: &BTreeSet<String>) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::Value;
+
     use serde_json::json;
 
     /// Whether the step `it` after `steps` is outside.
@@ -176,9 +178,9 @@ mod tests {
         ])));
         let looped = |over: &str| {
             json!([search, shape("own", "'a b'"), {"id": "each", "loop": {"over": over, "max": 3, "as": "item", "do": [
-                shape("cleaned", "item"),
-                {"id": "check", "if": "True", "then": [shape("deep", "cleaned.a")], "else": []}
-            ]}}, shape("it", "cleaned[0].a")])
+            shape("cleaned", "item"),
+            {"id": "check", "if": "True", "then": [shape("deep", "cleaned.a")], "else": []}
+        ]}}, shape("it", "cleaned[0].a")])
         };
         assert!(outside(looped("search.offers")));
         assert!(!outside(looped("own.list")));

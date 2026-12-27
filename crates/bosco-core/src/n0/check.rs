@@ -19,7 +19,7 @@ use super::syntax::{CmpOp, Expr, Function, KEYWORDS, Kind, Logic};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Names unavailable as bindings for expressions and workflow loop variables.
-pub const RESERVED: &[&str] = &[
+pub(crate) const RESERVED: &[&str] = &[
     "len", "abs", "round", "str", "int", "any", "all", "dates", "now", "is_set",
 ];
 
@@ -59,7 +59,7 @@ pub fn check(expr: &Expr, scope: &Scope) -> Result<Type, Diagnostic> {
 }
 
 /// Check an expression used as a condition: it must be a boolean, never `None`.
-pub fn check_condition(expr: &Expr, scope: &Scope) -> Result<(), Diagnostic> {
+pub(crate) fn check_condition(expr: &Expr, scope: &Scope) -> Result<(), Diagnostic> {
     let checker = Checker {
         names: scope.names.clone(),
     };
@@ -342,7 +342,7 @@ impl Checker {
         }
     }
 
-    fn field(
+    pub fn field(
         &self,
         base: &Expr,
         field: &str,
@@ -546,9 +546,13 @@ fn join(a: Type, b: Type) -> Option<Type> {
 
 #[cfg(test)]
 mod tests {
-    use super::super::schema::from_schema;
-    use super::super::syntax::{Limits, parse};
     use super::*;
+    use crate::n0::diagnostics::{Code, Diagnostic, Span};
+    use crate::n0::schema::Type;
+    use std::collections::BTreeMap;
+
+    use crate::n0::schema::from_schema;
+    use crate::n0::syntax::{Limits, parse};
     use serde_json::json;
 
     fn scope() -> Scope {
@@ -573,7 +577,7 @@ mod tests {
             }
         });
         let tasks = json!({"type": "array", "items": {"type": "object", "required": ["late"],
-            "properties": {"late": {"type": "boolean"}, "title": {"type": "string"}}}});
+        "properties": {"late": {"type": "boolean"}, "title": {"type": "string"}}}});
         let names = BTreeMap::from([
             ("fields".to_owned(), from_schema(&fields).unwrap()),
             ("tasks".to_owned(), from_schema(&tasks).unwrap()),
@@ -593,7 +597,7 @@ mod tests {
             "fields.supplier is None or fields.supplier.startswith('EDF')",
             "not fields.supplier is None and len(fields.supplier) > 0",
             "fields.event is not None and fields.event.start is not None \
-                and dates.day(fields.event.start) == dates.day(now)",
+            and dates.day(fields.event.start) == dates.day(now)",
             "fields.amount_cents > 0 if fields.amount_cents is not None else False",
             "False if fields.amount_cents is None else fields.amount_cents > 0",
             "(fields.ratio is not None and fields.paid is not None) and fields.ratio > 1 and fields.paid",
@@ -636,12 +640,12 @@ mod tests {
             ),
             (
                 "(fields.amount_cents is not None or fields.paid is not None) \
-                    and fields.amount_cents > 0",
+                and fields.amount_cents > 0",
                 65..84,
             ),
             (
                 "not (fields.amount_cents is not None and fields.paid is not None) \
-                    and fields.amount_cents > 0",
+                and fields.amount_cents > 0",
                 70..89,
             ),
             (
@@ -772,9 +776,9 @@ mod tests {
             let diagnostic = run(text).unwrap_err();
             assert_eq!(diagnostic.span, Span::new(span.start, span.end), "{text}");
         }
-        let positioned = run("fields.paid is not None and fields.amount > 1")
-            .unwrap_err()
-            .at("steps[2].when", Some("check"));
+        let mut positioned = run("fields.paid is not None and fields.amount > 1").unwrap_err();
+        positioned.path = "steps[2].when".into();
+        positioned.step_id = Some("check".into());
         assert_eq!(positioned.span, Span::new(28, 41));
         assert_eq!(positioned.path, "steps[2].when");
         for text in [

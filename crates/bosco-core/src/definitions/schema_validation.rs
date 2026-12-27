@@ -233,6 +233,7 @@ fn check(
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn schema_rejects_unknown_and_missing_fields() {
         let value = serde_json::json!({"lang":1,"kind":"workflow","id":"w","extra":true});

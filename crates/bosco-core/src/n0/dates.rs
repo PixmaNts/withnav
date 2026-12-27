@@ -155,7 +155,7 @@ fn day(value: &Value, zone: &dyn Zone, span: Span) -> Result<Date, Diagnostic> {
 }
 
 /// Run one `dates.*` function on evaluated arguments.
-pub fn call(
+pub(crate) fn call(
     function: Function,
     args: &[Value],
     zone: &dyn Zone,
@@ -186,6 +186,11 @@ pub fn call(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::n0::diagnostics::{Code, Diagnostic, Span};
+    use crate::n0::syntax::Function;
+    use crate::n0::value::Value;
+    use time::{Date, Month};
+
     use crate::time::zone::PARIS;
 
     fn run(function: Function, args: &[&str]) -> Result<Value, Diagnostic> {

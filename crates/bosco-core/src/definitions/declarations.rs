@@ -2,27 +2,27 @@
 
 use super::shape::Diagnostic;
 
-pub struct Location<'a> {
+pub(crate) struct Location<'a> {
     pub path: &'a str,
     pub step_id: Option<&'a str>,
 }
 
-pub struct Actuator<'a> {
+pub(crate) struct Actuator<'a> {
     pub tool: &'a str,
     pub location: Location<'a>,
 }
 
-pub struct Subscription<'a> {
+pub(crate) struct Subscription<'a> {
     /// Exact versioned kind, checked against the supplied approved catalogue.
     pub kind: &'a str,
     pub location: Location<'a>,
 }
 
-pub struct LoopLimit<'a> {
+pub(crate) struct LoopLimit<'a> {
     pub maximum: Option<u64>,
     pub location: Location<'a>,
 }
-pub struct ModelLimit<'a> {
+pub(crate) struct ModelLimit<'a> {
     pub budget: Option<u64>,
     pub model: &'a str,
     pub location: Location<'a>,

@@ -14,10 +14,10 @@ use crate::n0::schema;
 use serde_json::Value;
 
 /// The definition kind stored with `target_kind` for a source.
-pub const KIND: &str = "source";
+pub(crate) const KIND: &str = "source";
 
 /// The longest fetch URL a source may name, in characters.
-pub const MAX_SOURCE_URL: usize = 2048;
+pub(crate) const MAX_SOURCE_URL: usize = 2048;
 
 /// Why a source fetch URL is refused. The scheme, userinfo and fragment keep their own refusals
 /// so a question can name the faulting part; every other malformation is an invalid URL.
@@ -64,7 +64,7 @@ pub fn origin(url: &str) -> Result<String, UrlProblem> {
 }
 
 /// The canonical origin of `definition`'s fetch URL, when it is a valid source fetch URL.
-pub fn fetch_origin(definition: &Value) -> Option<String> {
+pub(crate) fn fetch_origin(definition: &Value) -> Option<String> {
     origin(definition["fetch"]["url"].as_str()?).ok()
 }
 

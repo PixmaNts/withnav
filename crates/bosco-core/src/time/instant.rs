@@ -51,6 +51,8 @@ pub fn to_system_time(ms: i64) -> Option<SystemTime> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{Duration, UNIX_EPOCH};
+    use time::OffsetDateTime;
 
     // Given instants on a millisecond, between two, before 1970 and out of range
     // When they are converted

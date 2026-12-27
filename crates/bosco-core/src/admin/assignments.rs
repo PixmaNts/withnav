@@ -15,14 +15,14 @@ use super::catalogue::{Api, Catalogue};
 use super::{Checked, VERSION};
 
 /// The layers the runtime knows, with the wire API each one requires.
-pub const LAYERS: [(&str, Api); 3] = [
+pub(crate) const LAYERS: [(&str, Api); 3] = [
     ("reflex", Api::Fim),
     ("instinct", Api::SystemOne),
     ("metacognition", Api::Chat),
 ];
 
 /// The role every session falls back to when nothing else names one.
-pub const DEFAULT_AGENT: &str = "bosco";
+pub(crate) const DEFAULT_AGENT: &str = "bosco";
 
 /// One agent role's model, and the effort variant it runs with.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -272,16 +272,6 @@ impl Assignments {
             root.insert("layers".into(), Value::Object(layers));
         }
         Value::Object(root)
-    }
-
-    /// The aliases this document runs something on, for the removal impact.
-    pub fn used_aliases(&self) -> std::collections::BTreeSet<String> {
-        self.agents
-            .values()
-            .chain(self.layers.values())
-            .map(|assignment| assignment.model.clone())
-            .chain(self.workflow_decision.clone())
-            .collect()
     }
 }
 

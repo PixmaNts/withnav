@@ -51,8 +51,10 @@ pub fn next_revision(current: u64, expected: u64) -> Result<u64, RevisionError> 
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Actor, may_create, may_transition};
     use super::*;
+    use crate::kanban::{Assignee, Creator, TaskKind, TaskState};
+
+    use crate::kanban::{Actor, may_create, may_transition};
 
     #[test]
     fn task_transition_actor_matrix() {

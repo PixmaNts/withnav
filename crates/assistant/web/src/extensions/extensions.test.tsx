@@ -55,6 +55,18 @@ const open = async (hash = "#page/budget/page") => {
 }
 
 describe("a page of an extension", () => {
+  it("offers to return to an accepted earlier version", async () => {
+    answers["/api/v1/extensions/budget"] = () => ({ body: { item: BUDGET, abilities: [], tables: [], copies: [], versions: [
+      { version: 2, state: "accepted", active: true, sentence: "Actuelle.", at: "2026-12-23T06:30:00Z" },
+      { version: 1, state: "accepted", active: false, sentence: "Avant.", at: "2026-12-22T06:30:00Z" },
+    ] } })
+    answers["/api/v1/extensions/budget/back"] = () => ({ body: { proposal: "p1" } })
+    await open()
+    fireEvent.click(await screen.findByText("Gérer cette extension"))
+    fireEvent.click(await screen.findByRole("button", { name: "Y revenir" }))
+    await waitFor(() => expect(sent.find((s) => s.path.endsWith("/back"))?.body).toEqual({ version: 1 }))
+  })
+
   it("shows its view, and a touch opens its detail at an address of its own", async () => {
     await open()
     expect(await screen.findByRole("heading", { level: 1, name: "Budget" })).toBeTruthy()

@@ -108,7 +108,7 @@ export function Proposal({ id, away = false, pending, onAnswered }: { id: string
           {view.kind === "mcp_server" && <McpConnect view={view} reread={read} pick={setPicked} />}
           {correcting && <Correction view={view} answer={(edited) => answer(view.choices[0].id, edited)} />}
           <div className="flex flex-wrap gap-2">
-            {!correcting && view.choices.map((c) => <Button key={c.id} data-action={`proposal-${c.id}`} disabled={busy || !!view.blocked || (view.kind === "mcp_server" && !picked)} onClick={() => void answer(c.id, picked ?? undefined)}><CheckIcon aria-hidden />{c.label}</Button>)}
+            {!correcting && view.choices.map((c, i) => <Button key={c.id} variant={i === 0 ? "default" : "outline"} data-action={`proposal-${c.id}`} disabled={busy || !!view.blocked || (view.kind === "mcp_server" && !picked)} onClick={() => void answer(c.id, picked ?? undefined)}>{i === 0 && <CheckIcon aria-hidden />}{c.label}</Button>)}
             {!!view.edit && view.kind !== "mcp_server" && <Button variant="outline" data-action="proposal-correct" aria-expanded={correcting} disabled={busy} onClick={() => setCorrecting(!correcting)}>{correcting ? "Ne pas corriger" : "Corriger"}</Button>}
             <Button variant="outline" data-action="proposal-refuse" disabled={busy} onClick={() => void answer("refuse")}>Écarter</Button>
           </div>

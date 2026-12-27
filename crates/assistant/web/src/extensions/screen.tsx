@@ -85,7 +85,7 @@ function Meetings({ of }: { of: ExtensionItem }) {
   )
 }
 
-const STATE_FR: Record<string, string> = { approved: "approuvée", refused: "refusée", expired: "sans réponse", withdrawn: "remplacée", pending: "attend votre réponse" }
+const STATE_FR: Record<string, string> = { accepted: "acceptée", refused: "refusée", open: "attend votre réponse", withdrawn: "retirée" }
 
 /** What he may do with an extension. Going back and removing go through a card, like every change. */
 function Manage({ of, open }: { of: ExtensionItem; open: boolean }) {
@@ -99,7 +99,7 @@ function Manage({ of, open }: { of: ExtensionItem; open: boolean }) {
     setBusy(true)
     try { await work; setError(null); await refreshExtensions(); if (then) location.hash = then } catch (e) { setError(why(e)) } finally { setBusy(false) }
   }
-  const versions = detail?.versions.filter((v) => v.state !== "withdrawn") ?? []
+  const versions = detail?.versions.filter((v) => v.state !== "replaced") ?? []
   return (
     <details open={open} className="more border-t pt-3" data-section="extension-manage" onToggle={(e) => setShown(e.currentTarget.open)}>
       <summary className="inline-flex min-h-7 items-center gap-1 rounded text-meta text-accent-text underline-offset-4 hover:underline pointer-coarse:min-h-11"><PuzzlePieceIcon aria-hidden className="size-4" />Gérer cette extension</summary>
@@ -130,7 +130,7 @@ function Manage({ of, open }: { of: ExtensionItem; open: boolean }) {
             <ul className="m-0 flex list-none flex-col divide-y rounded-xl border bg-card p-0">{versions.map((v) => (
               <li key={v.version} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3.5 py-2">
                 <span className="min-w-0 flex-1 basis-60 [overflow-wrap:anywhere]"><b className="font-medium">Version {v.version}</b> <span className="text-muted-foreground">{v.active ? "en service" : STATE_FR[v.state] ?? v.state}, {whenFr(v.at)}</span><br />{visible(v.sentence)}</span>
-                {!v.active && v.state === "approved" && <Button size="sm" variant="outline" disabled={busy} onClick={() => void ask(askBack(of.id, v.version), "aujourdhui")}>Y revenir</Button>}
+                {!v.active && v.state === "accepted" && <Button size="sm" variant="outline" disabled={busy} onClick={() => void ask(askBack(of.id, v.version), "aujourdhui")}>Y revenir</Button>}
               </li>
             ))}</ul>
           </section>

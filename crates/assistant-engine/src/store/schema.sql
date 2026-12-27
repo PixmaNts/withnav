@@ -725,8 +725,7 @@ CREATE TABLE extension_message (
     occurrences INTEGER NOT NULL DEFAULT 1,
     acknowledged_at INTEGER,
     telegram TEXT NOT NULL DEFAULT 'waiting' CHECK (telegram IN
-        ('waiting', 'sending', 'sent', 'failed', 'dropped', 'restored')),
-    attempts INTEGER NOT NULL DEFAULT 0
+        ('waiting', 'sending', 'sent', 'failed', 'dropped', 'restored'))
 ) STRICT;
 
 CREATE UNIQUE INDEX extension_message_unread ON extension_message(extension_id, meeting)

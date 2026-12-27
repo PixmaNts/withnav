@@ -37,15 +37,14 @@
 //! An automatic notice that never left is kept for the next sweep; one whose outcome is unknown
 //! is not repeated.
 //!
-//! A task whose creation asked for its result on Telegram has its answer sent to the private chat
-//! as it ends; pending questions are asked there, and an extension's messages sent. Each leaves at
-//! once and at most once.
+//! What Bosco sends on its own is `telegram/outbound.rs`.
 
 mod admin;
 mod approvals;
 pub(crate) use approvals::{shown_call, shown_line};
 mod media;
 mod messages;
+mod outbound;
 
 pub(crate) use messages::reaches_him;
 #[cfg(test)]
@@ -172,15 +171,9 @@ const RESULT_SUFFIX: &str = "… (suite dans l'application)";
 /// The longest `web_url` the opt-in file may name, in characters.
 const WEB_URL_MAX: usize = 200;
 /// The key of the private chat's thread in the state.
-/// The ended tasks looked at for a result to send, and the sent ones remembered.
-const RESULT_SCAN: u32 = 50;
-const RESULTS_KEPT: usize = 500;
 const PRIVATE: &str = "private";
 /// The key of the forum's General topic's thread in the state.
 const GENERAL: &str = "forum:general";
-/// The most ask cards sent in one sweep; a run rarely asks for more than one at a time, and the
-/// cap stops a burst of cards from spamming the owner in one go.
-const ASK_BATCH: usize = 8;
 /// The most characters a card's context takes in its Telegram message, leaving room for the step,
 /// the deadline and the buttons.
 const ASK_CONTEXT_BUDGET: usize = 3500;
@@ -400,10 +393,6 @@ struct State {
     /// bot's own, so another bot starts as a first start does.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     bot: Option<String>,
-    /// The Coordinator's active thread in the private chat, as the first version stored it
-    /// (before places had threads of their own); moved into `threads` when read.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    thread: Option<String>,
     /// The active thread of each place, by key (`private`, `forum:general`, `forum:topic:<id>`).
     #[serde(default)]
     threads: BTreeMap<String, Thread>,
@@ -810,7 +799,7 @@ impl TelegramChannel {
                 return;
             };
             loop {
-                inner.send_agent_asks().await;
+                inner.send_agent_questions().await;
                 tokio::select! {
                     biased;
                     _ = stopping.wait_for(|stop| *stop) => return,
@@ -827,8 +816,8 @@ impl TelegramChannel {
                 _ = stop.wait_for(|stop| *stop) => break,
                 read = self.inner.read_batch(&mut jobs) => read,
             };
-            // With Telegram out of reach nothing is announced: what is marked as said would be
-            // lost. A refusal of the read alone (another reader of the bot) does not hold it.
+            // With Telegram out of reach nothing is sent: a send whose outcome is unknown is not
+            // made again. A refusal of the read alone (another reader of the bot) does not hold it.
             let unreachable = matches!(
                 read,
                 Err(ChannelError::Request(_) | ChannelError::Unreachable(_))
@@ -852,9 +841,7 @@ impl TelegramChannel {
             if unreachable {
                 continue;
             }
-            self.inner.send_results().await;
-            self.inner.announce_asks().await;
-            self.inner.send_messages().await;
+            self.inner.send_due().await;
         }
         jobs.detach_all();
     }
@@ -868,10 +855,8 @@ impl TelegramChannel {
         let mut jobs = JoinSet::new();
         let handled = self.inner.read_batch(&mut jobs).await?;
         while jobs.join_next().await.is_some() {}
-        self.inner.send_agent_asks().await;
-        self.inner.send_results().await;
-        self.inner.announce_asks().await;
-        self.inner.send_messages().await;
+        self.inner.send_agent_questions().await;
+        self.inner.send_due().await;
         Ok(handled)
     }
 
@@ -1278,135 +1263,6 @@ impl Inner {
         Ok(request)
     }
 
-    /// Sends the results the owner asked for, each once, as soon as its task ends. A failure is
-    /// logged: the channel goes on answering.
-    async fn send_results(&self) {
-        if let Err(error) = self.send_results_once().await {
-            tracing::warn!(%error, "Telegram task result");
-        }
-    }
-
-    async fn send_results_once(&self) -> Result<(), ChannelError> {
-        let Some(chat_id) = self.config.private_chat else {
-            return Ok(());
-        };
-        let Some(engine) = self.engine.get().cloned() else {
-            return Ok(());
-        };
-        let web_url = self.config.web_url.clone();
-        let results =
-            tokio::task::spawn_blocking(move || asked_results(&engine, web_url.as_deref()))
-                .await
-                .map_err(|_| ChannelError::Stopped)??;
-        let due = self.update_state(|state| {
-            let visible: HashSet<&str> = results.iter().map(|r| r.key.as_str()).collect();
-            let Some(sent) = state.results_sent.as_mut() else {
-                // What ended before is in the app: no burst of old answers.
-                state.results_sent = Some(results.iter().map(|r| r.key.clone()).collect());
-                return Vec::new();
-            };
-            let due: Vec<&TaskResult> = results.iter().filter(|r| !sent.contains(&r.key)).collect();
-            // Marked before it is sent: a result is sent at most once.
-            sent.extend(due.iter().map(|r| r.key.clone()));
-            // One still looked at is never forgotten, or it would be sent again.
-            let mut excess = sent.len().saturating_sub(RESULTS_KEPT);
-            sent.retain(|key| {
-                let forgotten = excess > 0 && !visible.contains(key.as_str());
-                excess -= usize::from(forgotten);
-                !forgotten
-            });
-            due
-        })?;
-        let target = Target {
-            chat_id,
-            topic: None,
-        };
-        for result in due {
-            // Each is marked already: a failure must not take the next ones with it.
-            if let Err(error) = self.send(&target, &result.message).await {
-                tracing::warn!(%error, "a task result was not sent to Telegram");
-                // Nothing reached him: it is sent at a later poll.
-                if matches!(
-                    error,
-                    ChannelError::Unreachable(_) | ChannelError::RateLimited(_)
-                ) {
-                    self.update_state(|state| {
-                        if let Some(sent) = &mut state.results_sent {
-                            sent.retain(|key| *key != result.key);
-                        }
-                    })?;
-                }
-            }
-        }
-        Ok(())
-    }
-
-    /// Sends the ask cards waiting on the owner, each at most once. A card answered (or expired)
-    /// since its message was sent is never sent again, and a failure here is logged: the channel
-    /// goes on answering.
-    async fn announce_asks(&self) {
-        if let Err(error) = self.announce_asks_once().await {
-            tracing::warn!(%error, "Telegram ask card");
-        }
-    }
-
-    /// One ask-card sweep: read the pending step cards, send the ones not sent yet (bounded), and
-    /// drop from the sent set every card that is no longer pending.
-    async fn announce_asks_once(&self) -> Result<(), ChannelError> {
-        let Some(target) = self.ask_target() else {
-            return Ok(());
-        };
-        let Some(engine) = self.engine.get().cloned() else {
-            return Ok(());
-        };
-        let cards = tokio::task::spawn_blocking(move || pending_asks(&engine))
-            .await
-            .map_err(|_| ChannelError::Stopped)??;
-        let pending: BTreeSet<String> = cards.iter().map(|card| card.id.clone()).collect();
-        let to_send = self.update_state(|state| {
-            let fresh: Vec<CardItem> = cards
-                .iter()
-                .filter(|card| !state.asks_sent.contains(&card.id))
-                .take(ASK_BATCH)
-                .cloned()
-                .collect();
-            for card in &fresh {
-                state.asks_sent.insert(card.id.clone());
-            }
-            state.asks_sent.retain(|id| pending.contains(id));
-            fresh
-        })?;
-        for card in to_send {
-            let formatted = match self.engine.get() {
-                Some(engine) if of_extension(&card) => format_extension(engine, &card, self.zone()),
-                _ => Ok(format_ask(&card, self.zone())),
-            };
-            // Unread, it is not sent and the next sweep reads it again.
-            let message = match formatted {
-                Ok(message) => message,
-                Err(error) => {
-                    tracing::warn!(%error, "an ask card was not sent to Telegram");
-                    self.update_state(|state| {
-                        state.asks_sent.remove(&card.id);
-                    })?;
-                    continue;
-                }
-            };
-            let body = ask_body(&card, &message, &target);
-            if let Err(error) = self.send_ask(&body).await {
-                tracing::warn!(%error, "an ask card was not sent to Telegram");
-                // A failed send must be retried on the next sweep, not remembered as sent; a
-                // refusal would repeat at every sweep, and the card waits on the page.
-                if !matches!(error, ChannelError::Api(_)) {
-                    self.update_state(|state| {
-                        state.asks_sent.remove(&card.id);
-                    })?;
-                }
-            }
-        }
-        Ok(())
-    }
-
     /// Where an ask card goes: the owner's private chat, or the forum's General topic when no
     /// private chat is configured.
     fn ask_target(&self) -> Option<Target> {
@@ -1452,9 +1308,8 @@ impl Inner {
 
     /// One `sendMessage`, tried again when nothing left: [`SEND_ATTEMPTS`] times at most, after
     /// the wait the Bot API names when it answers 429 (the bot sends too fast), and not at all
-    /// when that wait is longer than [`MAX_RETRY_WAIT`], where the message is dropped instead of
-    /// held, or after [`RETRY`] when no connection could be made.
-    async fn send_ask(&self, body: &Value) -> Result<Value, ChannelError> {
+    /// when that wait is longer than [`MAX_RETRY_WAIT`], where the try ends, or after [`RETRY`] when no connection could be made.
+    async fn send_message(&self, body: &Value) -> Result<Value, ChannelError> {
         let mut attempt = 1;
         loop {
             match self.call("sendMessage", body).await {
@@ -1656,13 +1511,13 @@ impl Inner {
         Ok(())
     }
 
-    /// One part of a text, sent like any message ([`Self::send_ask`]).
+    /// One part of a text, sent like any message ([`Self::send_message`]).
     async fn send_part(&self, target: &Target, part: &str) -> Result<(), ChannelError> {
         let mut body = json!({"chat_id": target.chat_id, "text": part});
         if let Some(topic) = target.topic {
             body["message_thread_id"] = json!(topic);
         }
-        self.send_ask(&body).await.map(|_| ())
+        self.send_message(&body).await.map(|_| ())
     }
 
     /// One Bot API call; its errors never hold the URL, which holds the token.
@@ -1690,18 +1545,11 @@ impl Inner {
     /// The state `bytes` holds, or a first start's when there is no file. An empty file is a damaged
     /// one: read as a first start, it would drop the messages waiting at Telegram.
     fn decode(&self, bytes: Option<&[u8]>) -> Result<State, ChannelError> {
-        let mut state: State = match bytes {
+        match bytes {
             Some(bytes) => serde_json::from_slice(bytes)
-                .map_err(|e| ChannelError::State(self.state.clone(), e.to_string()))?,
-            None => State::default(),
-        };
-        if let Some(session) = state.thread.take() {
-            state.threads.entry(PRIVATE.to_owned()).or_insert(Thread {
-                persona: Persona::Coordinator.id().to_owned(),
-                session,
-            });
+                .map_err(|e| ChannelError::State(self.state.clone(), e.to_string())),
+            None => Ok(State::default()),
         }
-        Ok(state)
     }
 
     /// A read-only snapshot of the state, under the same lock as [`Inner::update_state`].
@@ -1768,45 +1616,6 @@ pub(crate) fn skip_replayed(dirs: &crate::AssistantDirs) -> Result<(), String> {
     state.offset = None;
     let bytes = serde_json::to_vec(&state).map_err(|error| error.to_string())?;
     crate::private_file::write_atomically(&path, &bytes).map_err(|error| error.to_string())
-}
-
-/// One ended task's message, under the key that has it sent once.
-struct TaskResult {
-    key: String,
-    message: String,
-}
-
-/// The messages of the ended tasks whose creation asked for their result, oldest first: the answer
-/// of one done with a text, else the state it ended in.
-fn asked_results(engine: &Engine, web_url: Option<&str>) -> Result<Vec<TaskResult>, ChannelError> {
-    let failed = |error: assistant_engine::EngineError| ChannelError::Engine(error.to_string());
-    let mut results = Vec::new();
-    let tasks = engine.asked_results(RESULT_SCAN).map_err(failed)?;
-    for (task, generation) in tasks.into_iter().rev() {
-        let persona = task
-            .assignee
-            .id
-            .as_deref()
-            .unwrap_or(task.assignee.kind.as_str());
-        let answer = if task.state == "done" {
-            engine
-                .task(&task.id)
-                .map_err(failed)?
-                .and_then(|detail| detail.result)
-                .and_then(|result| Some(result.get("answer")?.as_str()?.to_owned()))
-                .filter(|answer| !answer.trim().is_empty())
-        } else {
-            None
-        };
-        results.push(TaskResult {
-            key: format!("{}:{generation}", task.id),
-            message: match answer {
-                Some(answer) => result_message(persona, &task.title, &answer, &task.id, web_url),
-                None => task_end_line(persona, &task.title, &task.state, &task.id, web_url),
-            },
-        });
-    }
-    Ok(results)
 }
 
 fn task_link(base: &str, id: &str) -> String {
@@ -2381,50 +2190,6 @@ mod tests {
             let error = written(bad).unwrap_err();
             assert!(!error.contains("secret"), "{bad}: {error}");
         }
-    }
-
-    #[test]
-    fn a_state_of_the_first_version_moves_its_thread_to_the_private_chat() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join(STATE_FILE);
-        std::fs::write(&path, r#"{"offset": 4, "thread": "ses_old"}"#).unwrap();
-        let inner = Inner {
-            config: TelegramConfig {
-                enabled: true,
-                owner_user_id: 7,
-                private_chat: Some(7),
-                forum: None,
-                web_url: None,
-            },
-            topics: BTreeMap::new(),
-            token: "t".into(),
-            api: String::new(),
-            poll: Duration::ZERO,
-            client: reqwest::Client::new(),
-            state: path,
-            host: Weak::new(),
-            engine: OnceLock::new(),
-            io: Arc::default(),
-            busy: Arc::default(),
-            now: Arc::new(SystemTime::now),
-            retry: RETRY,
-            download_timeout: Duration::from_secs(30),
-            keep_free: crate::web::KEEP_FREE,
-            before_submit: None,
-            albums: Arc::default(),
-            cards: Default::default(),
-            ours: Arc::default(),
-        };
-        let state = inner.load().unwrap();
-        assert_eq!(state.offset, Some(4));
-        let thread = &state.threads[PRIVATE];
-        assert_eq!(
-            (thread.persona.as_str(), thread.session.as_str()),
-            ("coordinator", "ses_old")
-        );
-        inner.update_state(|_| ()).unwrap();
-        let after = std::fs::read_to_string(&inner.state).unwrap();
-        assert!(!after.contains("\"thread\":\"ses_old\""), "{after}");
     }
 
     #[test]
@@ -3088,7 +2853,8 @@ mod tests {
         let mut inner = test_inner(dir.path().join(STATE_FILE));
         inner.api = server.uri();
         assert!(inner.engine.set(engine).is_ok());
-        inner.announce_asks().await;
+        let inner = Arc::new(inner);
+        inner.send_due().await;
         assert_eq!(server.received_requests().await.unwrap().len(), 1);
         assert_eq!(inner.load().unwrap().asks_sent.len(), 1);
     }

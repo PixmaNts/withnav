@@ -26,7 +26,7 @@ use serde_json::{Value, json};
 use super::effects::ToolTarget;
 use super::grants;
 use super::source::schema_conflict;
-use super::{Store, StoreError};
+use super::{Store, StoreError, abort};
 use crate::ports::agents::PersonaAgents;
 use crate::ports::clock::Clock;
 use crate::ports::tools::PersonaTools;
@@ -54,6 +54,19 @@ impl StoredDefinition {
             text: String::from_utf8(canonical.bytes).map_err(|e| e.to_string())?,
         })
     }
+}
+
+/// An event kind that carries nothing: a label only, so no expression reads its event. The
+/// clock, the recurring clock, a webhook signal and the owner's completion all admit one.
+pub(crate) fn payload_less_kind(
+    id: &str,
+    version: i64,
+    label: &str,
+) -> Result<StoredDefinition, String> {
+    let value = json!({
+        "lang": 1, "kind": "event_kind", "id": id, "version": version, "label": label
+    });
+    StoredDefinition::of(id, &value)
 }
 
 /// The step executors a proposed workflow may use: those the engine runs today.
@@ -892,11 +905,6 @@ fn checked(
         target_kind,
         target_id,
     }))
-}
-
-/// Never reached in a committed state: aborts the transaction so nothing of it is kept.
-fn abort(reason: &'static str) -> rusqlite::Error {
-    rusqlite::Error::ToSqlConversionFailure(reason.into())
 }
 
 impl Store {

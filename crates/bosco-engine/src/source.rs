@@ -163,7 +163,7 @@ impl SourceState {
         }
     }
 
-    fn parse(text: &str) -> Option<Self> {
+    pub(crate) fn parse(text: &str) -> Option<Self> {
         match text {
             "active" => Some(Self::Active),
             "stopped" => Some(Self::Stopped),

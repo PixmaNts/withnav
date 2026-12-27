@@ -881,9 +881,3 @@ pub struct ReplacementExclusion {
     pub workflow: String,
     pub reason: &'static str,
 }
-
-/// A refused administration write: one diagnostic per problem, at its pointer.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct AdminRefused {
-    pub diagnostics: Vec<crate::web::Diagnostic>,
-}

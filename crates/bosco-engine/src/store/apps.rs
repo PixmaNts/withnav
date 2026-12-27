@@ -17,15 +17,11 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::definitions::intact;
-use super::{Store, StoreError, proposals};
+use super::{Store, StoreError, abort, proposals};
 use crate::apps::{APPROVE_ERASE, ActiveApp, KIND, KnownApp, NewApp, PROPOSAL, ProposedApp};
 use crate::ports::apps::Approval;
 use crate::ports::clock::Clock;
 use crate::run_questions::now_ms;
-
-fn abort(reason: &'static str) -> rusqlite::Error {
-    rusqlite::Error::ToSqlConversionFailure(reason.into())
-}
 
 fn sha256(text: &str) -> String {
     hex::encode(Sha256::digest(text.as_bytes()))

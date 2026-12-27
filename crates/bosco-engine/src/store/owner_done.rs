@@ -18,7 +18,7 @@ use rusqlite::{Transaction, params};
 
 use super::admission::{Policy, SourceProof, admit_within};
 use super::definitions::StoredDefinition;
-use super::{Store, StoreError};
+use super::{Store, StoreError, abort};
 use crate::admission::ParsedEvent;
 use crate::owner_done::{KIND, KIND_VERSION, SOURCE};
 use crate::ports::clock::Clock;
@@ -53,11 +53,6 @@ impl Policy for OwnerDonePolicy {
     fn routes(&self, workflow: &str) -> bool {
         self.workflows.iter().any(|w| w == workflow)
     }
-}
-
-/// Aborts the task write: nothing of it, the task's new revision included, is kept.
-fn abort(reason: String) -> rusqlite::Error {
-    rusqlite::Error::ToSqlConversionFailure(reason.into())
 }
 
 /// The workflows the owner's finishing of `task`, to do at `before`, wakes now: enabled at an
@@ -124,17 +119,17 @@ pub(super) fn wake_on_owner_done(
         return Ok(false);
     }
     let before_stored =
-        i64::try_from(before).map_err(|_| abort("a task revision is out of range".into()))?;
+        i64::try_from(before).map_err(|_| abort("a task revision is out of range"))?;
     let now = crate::run::clock_ms(wake.clock.as_ref())
         .map_err(|error| abort(format!("the clock is out of range: {error:?}")))?;
     let workflows = eligible(tx, task, before_stored, now)?;
     if workflows.is_empty() {
         return Ok(false);
     }
-    let occurred = instant::text(now).ok_or_else(|| abort("the clock is out of range".into()))?;
+    let occurred = instant::text(now).ok_or_else(|| abort("the clock is out of range"))?;
     let bytes = crate::owner_done::event(task, after, &occurred);
-    let event = ParsedEvent::parse(&bytes)
-        .map_err(|_| abort("an owner completion did not parse".into()))?;
+    let event =
+        ParsedEvent::parse(&bytes).map_err(|_| abort("an owner completion did not parse"))?;
     tx.execute(
         "INSERT INTO source(id,kind) VALUES (?1,'kanban') ON CONFLICT(id) DO NOTHING",
         [SOURCE],

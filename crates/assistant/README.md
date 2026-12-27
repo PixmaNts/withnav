@@ -25,8 +25,8 @@ copy the configuration whole, so the key is beside it and never in it.
 | `config/personas/<persona>.md` | One definition per conversational persona (`coordinator`, `budget`, `ops`, `shopper`); see Personas. Written from the built-ins when absent, never overwritten. |
 | `config/personas/<persona>/.agents/skills/` | The persona's shipped skills (the Coordinator's five; `python` and `remote-machine` with `bash`), rewritten at each start. |
 | `personas/<persona>/` (`~/.bosco/<persona>/` by default) | The persona's working root, its sessions' workspace. Created `0700` when missing; an existing folder keeps its permissions. |
-| `config/telegram.json` | Optional: opts the owner's Telegram places in (private chat with the Coordinator, forum topics with their personas) and the failure notifications (see Telegram). |
-| `data/telegram-state.json` | The Telegram channel's next update, active thread of each place and announced failures; never the bot token. |
+| `config/telegram.json` | Optional: opts the owner's Telegram places in (private chat with the Coordinator, forum topics with their personas; see Telegram). |
+| `data/telegram-state.json` | The Telegram channel's next update, active thread of each place and what it sent; never the bot token. |
 | `config/acp-agents.json` | Optional: the outside ACP agents the owner declares (command, folder, variables by reference), written from Administration › Agents extérieurs. |
 | `config/acp-failed-tries.json` | The latest failed tries of those agents, redacted, for their cards. Only a record: it may be removed. |
 | `config/persona-mcp.json` | Optional, owner-managed connections to the MCP servers personas are granted: plain HTTP, or opted into WithNav's stdio and authenticated HTTP transports. |
@@ -859,7 +859,7 @@ check, no redirect is followed, no proxy, cookie or credential is used, a 2xx JS
 dropped); its `id_field` value is the event's id, and an id already admitted is not admitted again.
 Health (`checked`, or `could_not_check` with `fetch:<code>`, `program_failed`, `payload_invalid` or
 `request_too_large`) shows in the Workflows page and `GET /api/v1/sources`; three failed checks in a
-row show on Aujourd'hui and are told once on Telegram. The owner stops a source
+row show on Aujourd'hui. The owner stops a source
 there (`POST /api/v1/sources/{id}/stop` with its generation): it never fetches again, across
 restarts, and a fetch in flight is not admitted; only a new approved version starts it again. Runs
 its events already started go on without it: after an answer, a called workflow's end or a restart.
@@ -1404,8 +1404,8 @@ answer (control characters removed except line breaks, clipped to 1 500 characte
 (suite dans l'application) »), and the task's link or « voir la fiche dans l'application (<task
 id>) »; a task that ends without an answer sends `<persona> finished: <title> (<state>)` with the
 same link. Failures, outages and backups that fail are read on the page. Delivery is best effort
-and at most once: a result is marked sent before it leaves, and unmarked only when it never left
-(no connection, or a 429). What had ended before the channel first looked is not sent. These
+and at most once: each is marked sent just before it leaves, and unmarked only when nothing left
+(no connection, or a 429); a refusal or a lost reply is not tried again. What had ended before the channel first looked is not sent. These
 messages need `chat_id`; a forum-only file sends none.
 
 Each update is marked read in `data/telegram-state.json` before it is handled, so none is

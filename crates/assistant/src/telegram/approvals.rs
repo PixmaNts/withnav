@@ -171,7 +171,7 @@ impl Inner {
         };
         // Known before it is shown: a press may come before the send returns.
         open(&mut self.cards.lock().unwrap_or_else(|e| e.into_inner()));
-        let sent = self.send_ask(&body).await;
+        let sent = self.send_message(&body).await;
         let mut cards = self.cards.lock().unwrap_or_else(|e| e.into_inner());
         match sent {
             Ok(sent) => {
@@ -387,64 +387,42 @@ impl Inner {
         }
     }
 
-    /// Puts before him the agents' questions not sent yet. Without a private chat they wait on
-    /// the page alone, and a failure here changes nothing for the work.
-    pub(super) async fn send_agent_asks(self: &Arc<Self>) {
+    /// Puts an agent's question before him, then follows his press.
+    pub(super) async fn ask_agent_question(
+        self: &Arc<Self>,
+        untold: Untold,
+    ) -> Result<(), ChannelError> {
         let (Some(chat), Some(host)) = (self.config.private_chat, self.host.upgrade()) else {
-            return;
+            return Ok(());
         };
-        let zone = self.zone();
-        for untold in host.agent_runs.asks.take_untold() {
-            let place = Place {
-                key: format!("{AGENT_KEY}{}", untold.ask.id),
-                persona: Persona::Coordinator,
-                target: Target {
-                    chat_id: chat,
-                    topic: None,
-                },
-            };
-            let card = agent_card(&untold, &deadline_text(&untold.ask.expires_at, zone));
-            let (text, blocks) = (card.text.clone(), card.blocks.clone());
-            let id = card.id.clone();
-            match self.ask_owner(&place, card).await {
-                Ok(pressed) => {
-                    let sent = self
-                        .cards
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .get(&id)
-                        .and_then(|open| open.message);
-                    let message = sent.map(|sent| {
-                        let entities: Vec<Value> = blocks
-                            .iter()
-                            .map(|(offset, length)| json!({"type": "pre", "offset": offset, "length": length}))
-                            .collect();
-                        json!({"message_id": sent, "chat": {"id": chat}, "text": text,
-                               "entities": entities})
-                    });
-                    let asks = Arc::clone(&host.agent_runs.asks);
-                    tokio::spawn(Arc::clone(self).follow_agent_ask(asks, untold, pressed, message));
-                }
-                Err(error) => {
-                    tracing::warn!(%error, "an agent's question was not sent to Telegram");
-                    let asks = Arc::clone(&host.agent_runs.asks);
-                    // A refusal would repeat. What never left is tried again; a card that may
-                    // have arrived, a few times only.
-                    let pause = match error {
-                        ChannelError::Unreachable(_) => Some(self.retry),
-                        ChannelError::RateLimited(wait) => Some(wait.max(self.retry)),
-                        ChannelError::Request(_) => asks.lost(&id).then_some(self.retry),
-                        _ => None,
-                    };
-                    if let Some(pause) = pause {
-                        tokio::spawn(async move {
-                            tokio::time::sleep(pause).await;
-                            asks.send_again(&id);
-                        });
-                    }
-                }
-            }
-        }
+        let place = Place {
+            key: format!("{AGENT_KEY}{}", untold.ask.id),
+            persona: Persona::Coordinator,
+            target: Target {
+                chat_id: chat,
+                topic: None,
+            },
+        };
+        let card = agent_card(&untold, &deadline_text(&untold.ask.expires_at, self.zone()));
+        let (text, blocks) = (card.text.clone(), card.blocks.clone());
+        let id = card.id.clone();
+        let pressed = self.ask_owner(&place, card).await?;
+        let sent = self
+            .cards
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&id)
+            .and_then(|open| open.message);
+        let message = sent.map(|sent| {
+            let entities: Vec<Value> = blocks
+                .iter()
+                .map(|(offset, length)| json!({"type": "pre", "offset": offset, "length": length}))
+                .collect();
+            json!({"message_id": sent, "chat": {"id": chat}, "text": text, "entities": entities})
+        });
+        let asks = Arc::clone(&host.agent_runs.asks);
+        tokio::spawn(Arc::clone(self).follow_agent_ask(asks, untold, pressed, message));
+        Ok(())
     }
 
     /// Takes his press on an agent's card, or rewrites the card once the question is settled

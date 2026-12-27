@@ -736,12 +736,15 @@ impl Engine {
         })?)
     }
 
-    /// What does not answer now: the enabled workflows whose last finished run met an outside
-    /// service that did not answer, and [`Engine::source_outages`].
+    /// What does not work now: the enabled workflows whose last finished run met an outside
+    /// service that did not answer or that reached their runs of the day, and
+    /// [`Engine::source_outages`]. The backups are the host's to add.
     pub fn outages(&self) -> Result<Outages, EngineError> {
         Ok(Outages {
             workflows: self.store.workflow_outages()?,
             sources: self.source_outages()?,
+            capped: self.store.capped_workflows(self.now_ms())?,
+            backup: None,
         })
     }
 

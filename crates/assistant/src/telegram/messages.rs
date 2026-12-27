@@ -1,22 +1,17 @@
-//! What rendez-vous of extensions tell the owner, sent to his private chat: by the channel's own
-//! loop, as soon as they wait, and at most once.
+//! How a message of an extension reads on Telegram, and « Ne plus recevoir » under it.
 
-use assistant_core::time::instant;
 use std::path::Path;
-use std::time::Duration;
 #[cfg(test)]
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use assistant_core::display;
-use assistant_engine::{Outgoing, Sending};
+use assistant_engine::Outgoing;
 use serde_json::{Value, json};
 
-use super::{ChannelError, Inner, MAX_RETRY_WAIT, SEND_ATTEMPTS, TOKEN_SECRET};
+use super::{ChannelError, Inner, TOKEN_SECRET};
 
 /// The start of the `callback_data` of « Ne plus recevoir ».
 pub(super) const SILENCE: &str = "mute:";
-/// Past this a message is left to the page: a Telegram set up later would deliver old news.
-const STALE: Duration = Duration::from_secs(24 * 3600 + 3600);
 
 /// Whether a message of an extension reaches Telegram from the home of `config_dir`, and nothing
 /// else of its settings.
@@ -52,7 +47,7 @@ fn named(title: &str) -> String {
 
 /// Bosco's words, then the extension's in a block where Telegram makes no address, command or
 /// mention pressable: nothing of it can pass for a sentence, a card or a button of Bosco.
-fn body(message: &Outgoing, chat_id: i64) -> Value {
+pub(super) fn body(message: &Outgoing, chat_id: i64) -> Value {
     let from = named(&message.extension_title);
     let opening = "Message de l’extension « ";
     let head = format!("{opening}{from} » :\n");
@@ -114,7 +109,7 @@ pub(crate) async fn test_channel(
     });
     Box::new(move || {
         let inner = std::sync::Arc::clone(&inner);
-        Box::pin(async move { inner.send_messages().await })
+        Box::pin(async move { inner.send_due().await })
     })
 }
 
@@ -156,83 +151,6 @@ pub(crate) async fn test_press_silence(engine: &assistant_engine::Engine, extens
 }
 
 impl Inner {
-    /// Sends the messages that wait; a failure is logged and the channel goes on answering.
-    pub(super) async fn send_messages(&self) {
-        if let Err(error) = self.send_messages_once().await {
-            tracing::warn!(%error, "Telegram message of an extension");
-        }
-    }
-
-    async fn send_messages_once(&self) -> Result<(), ChannelError> {
-        let Some(chat_id) = self.config.private_chat else {
-            return Ok(());
-        };
-        let Some(engine) = self.engine.get().cloned() else {
-            return Ok(());
-        };
-        let failed = |error: assistant_engine::EngineError| ChannelError::Engine(error.to_string());
-        let ms = |at: Duration| i64::try_from(at.as_millis()).unwrap_or(i64::MAX);
-        for message in engine.waiting_messages().map_err(failed)? {
-            let clock = instant::since_epoch_ms((self.now)()).unwrap_or(0);
-            if clock.saturating_sub(message.created_ms) > ms(STALE) {
-                let dropped = engine.message_came_to(message.id, Sending::Dropped);
-                dropped.await.map_err(failed)?;
-                continue;
-            }
-            // Written down before it leaves: a stop in between never sends it twice.
-            if !engine.claim_message(message.id).await.map_err(failed)? {
-                continue;
-            }
-            let still = || engine.may_still_leave(message.id).map_err(failed);
-            let sent = self.send_message(&body(&message, chat_id), still).await;
-            let came = match &sent {
-                Ok(true) => Sending::Sent,
-                Ok(false) => Sending::Dropped,
-                Err(
-                    ChannelError::Api(_)
-                    | ChannelError::Unreachable(_)
-                    | ChannelError::RateLimited(_),
-                ) => Sending::Again,
-                Err(_) => Sending::Unknown,
-            };
-            let refused = matches!(came, Sending::Again | Sending::Dropped);
-            engine
-                .message_came_to(message.id, came)
-                .await
-                .map_err(failed)?;
-            if refused {
-                tracing::warn!("a message of an extension did not leave");
-                continue;
-            }
-            sent.map(|_| ())?;
-        }
-        Ok(())
-    }
-
-    /// One `sendMessage`, tried again after the wait Telegram names; `false` when after that wait
-    /// the message may no longer leave.
-    async fn send_message(
-        &self,
-        body: &Value,
-        still: impl Fn() -> Result<bool, ChannelError>,
-    ) -> Result<bool, ChannelError> {
-        let mut attempt = 1;
-        loop {
-            match self.call("sendMessage", body).await {
-                Err(ChannelError::RateLimited(wait))
-                    if attempt < SEND_ATTEMPTS && wait <= MAX_RETRY_WAIT =>
-                {
-                    attempt += 1;
-                    tokio::time::sleep(wait).await;
-                    if !still()? {
-                        return Ok(false);
-                    }
-                }
-                other => return other.map(|_| true),
-            }
-        }
-    }
-
     /// « Ne plus recevoir »: the rendez-vous goes on, its messages stop.
     pub(super) async fn silence(
         &self,

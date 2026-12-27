@@ -139,6 +139,15 @@ pub(crate) fn parse_auto_tasks(
 }
 
 impl AssistantDirs {
+    /// What a database of another version asks for: nothing is carried over from either folder.
+    pub(crate) fn a_new_bosco(&self) -> String {
+        format!(
+            "a new data directory in place of {} and a new configuration directory in place of {}",
+            self.data_dir.display(),
+            self.config_dir.display()
+        )
+    }
+
     /// Everything under one folder: `<home>/config` (its definitions in `config/personas`),
     /// `<home>/data` and the personas' working folders in `<home>/personas`.
     pub fn under(home: &Path) -> Result<Self, DirsError> {

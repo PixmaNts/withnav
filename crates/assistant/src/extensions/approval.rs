@@ -110,7 +110,6 @@ impl Extensions {
             return self.put_in_place(id, approval.version);
         }
         crate::apps::forget(&self.dirs.data_dir, id)?;
-        self.troubles().retain(|(of, _), _| of != id);
         let dir = self.dir(id);
         if dir.exists() {
             let gone = if approval.option == APPROVE_ERASE {
@@ -279,7 +278,7 @@ fn shaped(at: &Path, schema: &str) -> Result<(), String> {
 struct Ready {
     extensions: Arc<Extensions>,
     approval: Approval,
-    _draft: OwnedMutexGuard<()>,
+    _draft: Draft,
     _write: OwnedMutexGuard<()>,
     _file: OwnedRwLockWriteGuard<()>,
 }

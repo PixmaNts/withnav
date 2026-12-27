@@ -405,6 +405,6 @@ fn a_database_of_another_number_is_refused_and_left_as_it_is() {
         matches!(error, StoreError::Version { found: 7, .. }),
         "{error}"
     );
-    assert!(error.to_string().contains("new data directory"), "{error}");
+    assert!(error.to_string().contains("start a new Bosco"), "{error}");
     assert_eq!(std::fs::read(&path).unwrap(), before);
 }

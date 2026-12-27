@@ -3,7 +3,7 @@
 
 use std::net::SocketAddr;
 
-use assistant_engine::Engine;
+use assistant_engine::{Engine, EngineError};
 
 use super::{Conversations, HostConfig, HostState, router};
 use crate::AssistantDirs;
@@ -47,7 +47,12 @@ pub async fn serve(
     }
     // Before the engine opens: its file is what tells a used home from a new one.
     crate::persona_lifecycle::begin_new_home(&dirs).map_err(anyhow::Error::msg)?;
-    let engine = Engine::open(dirs.engine_db())?;
+    let engine = Engine::open(dirs.engine_db()).map_err(|error| match error {
+        EngineError::OtherVersion(why) => {
+            anyhow::anyhow!("{why}, with {}", dirs.a_new_bosco())
+        }
+        other => other.into(),
+    })?;
     // bosco.json is what the owner chose; engine.db follows it before anything reads a day.
     let (zone, _) =
         crate::settings::read_time_zone(&dirs.config_dir).map_err(anyhow::Error::msg)?;

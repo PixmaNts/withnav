@@ -5208,7 +5208,7 @@ async fn a_result_ready_while_telegram_is_unreachable_arrives_later() {
 
 // Given three task results ready at once
 // When the connection drops under the first
-// Then the two others still leave
+// Then the two others still leave, and the first, which may have reached him, is not sent again
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn one_lost_message_does_not_hold_back_the_others() {
     let bot = FakeBot::start().await;
@@ -5226,6 +5226,8 @@ async fn one_lost_message_does_not_hold_back_the_others() {
     assert_eq!(sent.len(), 3, "{sent:?}");
     assert!(sent[1].contains("REPONSE-2"), "{sent:?}");
     assert!(sent[2].contains("REPONSE-3"), "{sent:?}");
+    host.notifying_channel(&bot).poll_once().await.unwrap();
+    assert_eq!(bot.sent().await.len(), 3);
     host.personas.close().await;
 }
 
@@ -5257,23 +5259,29 @@ async fn a_result_that_never_left_is_sent_later() {
 }
 
 // Given a card waiting on the owner
-// When Telegram refuses it for good
-// Then it is not sent again at each sweep
+// When Telegram refuses it, or the connection drops under it
+// Then it is not sent again: it would be refused again, or it may have reached him
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_refused_ask_card_is_not_sent_again() {
-    let bot = FakeBot::start().await;
-    let host = Host::with_provider(support::scripted_model().await, None).await;
-    host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID}));
-    host.activate(&ask_workflow("choix")).await;
-    let (run_id, state) = host.note_state("choix", "R-1", "que faire ?").await;
-    assert_eq!(state, "waiting", "{run_id}");
-    bot.refuses_send("que faire").await;
-    let channel = host.notifying_channel(&bot);
-    channel.poll_once().await.unwrap();
-    assert_eq!(bot.send_bodies().await.len(), 1, "it was tried");
-    channel.poll_once().await.unwrap();
-    assert_eq!(bot.send_bodies().await.len(), 1);
-    host.personas.close().await;
+async fn a_refused_or_cut_ask_card_is_not_sent_again() {
+    for cut in [false, true] {
+        let bot = FakeBot::start().await;
+        let host = Host::with_provider(support::scripted_model().await, None).await;
+        host.telegram_file(&json!({"owner_user_id": OWNER_ID, "chat_id": OWNER_ID}));
+        host.activate(&ask_workflow("choix")).await;
+        let (run_id, state) = host.note_state("choix", "R-1", "que faire ?").await;
+        assert_eq!(state, "waiting", "{run_id}");
+        if cut {
+            bot.cuts_send("que faire").await;
+        } else {
+            bot.refuses_send("que faire").await;
+        }
+        let channel = host.notifying_channel(&bot);
+        channel.poll_once().await.unwrap();
+        assert_eq!(bot.send_bodies().await.len(), 1, "it was tried");
+        channel.poll_once().await.unwrap();
+        assert_eq!(bot.send_bodies().await.len(), 1, "cut: {cut}");
+        host.personas.close().await;
+    }
 }
 
 impl Host {
@@ -5391,10 +5399,10 @@ async fn a_result_the_state_no_longer_keeps_is_not_sent_again() {
         host.ended_board_tasks(50).await;
         host.notifying_channel(&bot).poll_once().await.unwrap();
     }
-    assert_eq!(host.state()["results_sent"].as_array().unwrap().len(), 500);
     for _ in 0..2 {
         host.notifying_channel(&bot).poll_once().await.unwrap();
     }
+    assert_eq!(host.state()["results_sent"].as_array().unwrap().len(), 500);
     let sent = bot.sent().await;
     assert_eq!(sent.len(), 550, "{:?}", sent.last());
     host.personas.close().await;

@@ -3702,7 +3702,10 @@ async fn the_outages_are_read_through_the_web_api() {
     let cookie = host.pair().await;
     let headers = [("cookie", cookie.as_str())];
     let read = async || json_body(host.get("/api/v1/outages", &headers).await).await;
-    assert_eq!(read().await, json!({"workflows": [], "sources": []}));
+    assert_eq!(
+        read().await,
+        json!({"workflows": [], "sources": [], "capped": []})
+    );
     host.engine.set_agents(std::sync::Arc::new(Unreachable));
     let agent = json!({"id": "demander", "agent": {"goal": "Classer.", "arguments": {},
         "tools": [], "max_turns": 1, "max_output_tokens": 64, "timeout_s": 15}});

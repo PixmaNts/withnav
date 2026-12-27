@@ -36,8 +36,9 @@ pub(crate) const KIND_VERSION: i64 = 1;
 const MAX_IDENTITY: usize = 200;
 /// The largest canonical arguments text stored with a call.
 const MAX_ARGUMENTS_BYTES: usize = 64 * 1024;
-/// A paused callee must not hold its caller forever; the owner can relaunch the failed run.
-pub(crate) const NESTED_WAIT_MS: i64 = 24 * 60 * 60 * 1000;
+/// How long a workflow waits for one it calls: far longer than the question the other may ask,
+/// so that its refusal branch is what runs when the owner does not answer.
+pub(crate) const NESTED_WAIT_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum CallOutcome {

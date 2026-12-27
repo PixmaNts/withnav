@@ -228,7 +228,12 @@ async fn the_card_shows_his_page_and_a_blank_one_apart() {
     drafts::keep_trial(&home.dirs, "garden", &state).unwrap();
     let proposed = home
         .extensions
-        .propose_draft("garden", "Lit un site de plus.", By::Owner)
+        .propose_draft(
+            "garden",
+            "Lit un site de plus.",
+            By::Owner,
+            &home.extensions.drafting("garden").await,
+        )
         .await
         .unwrap();
     let card = home.extensions.card(&proposed.card_id).unwrap().unwrap();
@@ -371,7 +376,12 @@ async fn he_starts_with_the_data_the_card_showed() {
         try_add(&home, "Thym").await;
         let proposed = home
             .extensions
-            .propose_draft("garden", "Suit vos plantes.", By::Owner)
+            .propose_draft(
+                "garden",
+                "Suit vos plantes.",
+                By::Owner,
+                &home.extensions.drafting("garden").await,
+            )
             .await
             .unwrap();
         try_add(&home, "Inventé").await;

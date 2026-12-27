@@ -151,7 +151,7 @@ An `agent` step runs the workflow's own persona for a bounded job, never a full 
   call.
 - **A workflow calling a workflow** always waits, and releases its worker meanwhile. Creating the child and
   parking the parent are one transaction. The child has its own allowance. A sixth level and a circle are
-  refused. After 24 hours the wait expires, and the child is asked to stop.
+  refused. After 7 days the wait expires, and the child is asked to stop.
 
 ## 8. Limits, failures, cancellation
 

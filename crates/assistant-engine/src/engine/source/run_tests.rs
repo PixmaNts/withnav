@@ -430,7 +430,8 @@ async fn an_answer_resumes_its_run_while_the_event_worker_is_in_a_slow_step() {
 // Given two workflows on one HTTP source, one capped at one run a day, and a retired capped one
 // When the source brings three events the same day, one of them again the next day, then a new one
 // Then the capped workflow runs for the first and the last only, its limit reported once for the
-//   day; the other runs for each event; the source stays healthy; the retired one reports nothing
+//   day; the other runs for each event; the source stays healthy; the retired one reports nothing;
+//   the capped one shows among the outages until the day is over
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_daily_cap_holds_one_workflow_of_an_http_source_and_not_the_others() {
     let (_dir, clock, engine) = home().await;
@@ -457,8 +458,16 @@ async fn a_daily_cap_holds_one_workflow_of_an_http_source_and_not_the_others() {
     assert_eq!(states(&engine, "free").len(), 3);
     assert!(states(&engine, "retired").is_empty());
     assert_eq!(engine.sources().unwrap()[0].health, "checked");
+    let capped = |engine: &Engine| {
+        let capped = engine.outages().unwrap().capped.into_iter();
+        capped
+            .map(|c| (c.workflow_id, c.runs_per_day))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(capped(&engine), [("capped".to_owned(), 1)]);
 
     clock.advance(Duration::from_secs(24 * 3600));
+    assert!(capped(&engine).is_empty());
     let again = admit(&engine, "b").await;
     assert!(
         matches!(again, SourceAdmission::Duplicate { .. }),

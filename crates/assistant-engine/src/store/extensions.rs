@@ -24,7 +24,7 @@ use crate::ports::clock::Clock;
 use crate::ports::extensions::Approval;
 
 /// How long the owner has to answer. A page he asked for in the evening is read the next days:
-/// the hour a workflow's card lasts would have thrown the work away.
+/// the day a workflow's card lasts would have thrown the work away.
 const DEADLINE_MS: i64 = 7 * 24 * 60 * 60 * 1000;
 
 fn abort(reason: &'static str) -> rusqlite::Error {

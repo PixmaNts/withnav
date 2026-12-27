@@ -368,9 +368,6 @@ impl Course<'_> {
         {
             return Ok(Turn::Break((at, Stop::Left(Driven::Stopped))));
         }
-        if self.allowance_spent_before_step(started, &at) {
-            return Ok(Turn::Break((at, Stop::Finish(FinishOutcome::TimedOut))));
-        }
         if let Some(stop) = self.enter_iteration(&at).await? {
             return Ok(Turn::Break((at, stop)));
         }

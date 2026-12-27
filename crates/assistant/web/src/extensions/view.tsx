@@ -65,18 +65,18 @@ export function ViewBox({ of, view, given, page = false }: { of: ExtensionItem; 
   // The page of the bar opened on itself: what it calls new is seen once it is drawn under his eyes. An answer that
   // arrives after he left draws nothing.
   const news = page && bar && key === "{}" && shown?.display ? shown.new : undefined
-  const install = shown?.install
+  const version = shown?.version
   useEffect(() => {
-    if (!news || !install) return
+    if (!news || !version) return
     const see = () => {
       if (document.visibilityState !== "visible") return
       document.removeEventListener("visibilitychange", see)
-      void markSeen(`${of.id}/${view}`, news, install)
+      void markSeen(`${of.id}/${view}`, news, version)
     }
     document.addEventListener("visibilitychange", see)
     see()
     return () => document.removeEventListener("visibilitychange", see)
-  }, [news, install, of.id, view])
+  }, [news, version, of.id, view])
   // A rendez-vous or a workflow that ran changed its data: what is shown is read again.
   const ran = of.meetings?.map((m) => `${m.running} ${m.last_at} ${m.published_at} ${m.waiting}`).join()
   // What a workflow wrote may leave in an address this view asks: such a view waits for his press.
@@ -209,7 +209,7 @@ export function ViewBox({ of, view, given, page = false }: { of: ExtensionItem; 
       </header>
       {said}
       {own && display && shown
-        ? <OwnPage key={`${shown.install} ${shown.version}`} id={of.id} title={of.title} view={view} version={shown.version} data={shown.data} native={boxed} />
+        ? <OwnPage key={shown.version} id={of.id} title={of.title} view={view} version={shown.version} data={shown.data} native={boxed} />
         : boxed}
       {dialog}
     </div>

@@ -257,38 +257,33 @@ fn replace_away(from: &Path, to: &Path) {
 
 // Given set-aside data holding a collection waiting, and a present data that ran later
 // When it is brought back
-// Then nothing of the past waits to be published, the runs go on from the highest number, the
-//   day's model calls stay counted, and it is the same installation, so his pages keep what he saw
+// Then nothing of the past waits to be published, the last run is the present's, the day's model
+//   calls stay counted, and it is the same installation, so his pages keep what he saw
 #[tokio::test]
 async fn nothing_of_the_past_waits_to_be_told() {
     let home = Home::new();
     home.approve(garden()).await;
-    let mut old = Data::existing(&home.extensions.data("garden")).unwrap();
-    old.reserve("morning").unwrap();
     let db = rusqlite::Connection::open(home.extensions.data("garden")).unwrap();
     db.execute_batch(
         "INSERT INTO _bosco_collected(name, seen, at) VALUES ('morning', '1', '2026-01-01')",
     )
     .unwrap();
-    drop((old, db));
+    drop(db);
     let aside = remove(&home).await;
     home.approve(garden()).await;
     let mut present = Data::existing(&home.extensions.data("garden")).unwrap();
-    for _ in 0..3 {
-        present.reserve("morning").unwrap();
-    }
+    present.ran("morning", "2026-12-24T07:30:00", None).unwrap();
     assert!(present.count_call("morning", "2026-12-24", 2).unwrap());
-    let install = present.install().unwrap();
     drop(present);
     let card = restore_card(&home, &aside).await;
     assert!(said(&home, &card).contains("ne sera pas publiée"));
     home.answer(&card, APPROVE).await;
     let mut data = Data::existing(&home.extensions.data("garden")).unwrap();
     assert_eq!(data.meeting("morning").unwrap().waiting, 0);
-    assert_eq!(data.reserve("morning").unwrap(), 4);
+    let last = data.meeting("morning").unwrap().last;
+    assert_eq!(last.as_deref(), Some("2026-12-24T07:30:00"));
     assert!(data.count_call("morning", "2026-12-24", 2).unwrap());
     assert!(!data.count_call("morning", "2026-12-24", 2).unwrap());
-    assert_eq!(data.install().unwrap(), install);
 }
 
 // Given a return prepared, and a new version of the program approved before its card is made

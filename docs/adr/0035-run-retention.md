@@ -37,8 +37,7 @@ twice or sending something twice, so deleting them by age would break those guar
 | `event` | `payload`, once every run it started is erased | source and id, `content_hash`: a repeated event is a duplicate, or a conflict when changed, never a new run; the ids of clock and cron occurrences, which say what was already admitted (0017, 0032); `evidence`, the reference the product keeps |
 | `event_conflict` | both contents | both digests: the conflict stays on record |
 | `node_result` | `result`, `masked_input` | the path, durations and token counts (a decision's are copied out first) |
-| `effect` | `arguments`, `outcome` | key, state, `message_id`, sending account, incident: an effect is never sent a second time |
-| `effect_checkpoint` | the row, when one is left | nothing: it only serves a send in progress |
+| `effect` | `outcome` | key, state, incident: an effect is never sent a second time |
 | `run` | nothing | state, dates, version, cause, `finished_sequence` for notifications |
 | `output` | nothing | a workflow's journal, kept as long as the workflow declares and not as long as its traces; a repeated call of one request returns the same answer (0034) |
 | `workflow_call`, `nested_call` | nothing | request ids and argument digests: a call is admitted once (0034) |

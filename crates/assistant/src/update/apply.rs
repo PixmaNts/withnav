@@ -12,7 +12,7 @@
 //! 5. **health**: for up to 60 s, the host must answer its health route from the new binary.
 //!
 //! A release that reads another database schema than this one is refused after the install: it
-//! could not open the home, so it needs a new data directory. A failure after the pointer
+//! could not open the home, so it needs new data and configuration directories. A failure after the pointer
 //! switched rolls back: the pointer is put back and the unit restarted. Every previous release
 //! folder is kept.
 
@@ -57,6 +57,8 @@ pub struct Layout {
     pub bin_dir: PathBuf,
     /// The status file the host serves.
     pub status_path: PathBuf,
+    /// The home's folders, named when a release cannot open them.
+    pub dirs: crate::AssistantDirs,
 }
 
 impl Layout {
@@ -69,6 +71,7 @@ impl Layout {
         Ok(Self {
             bin_dir: home.join("bin"),
             status_path: status::path(&dirs.data_dir),
+            dirs,
         })
     }
 }
@@ -178,7 +181,7 @@ async fn steps(
     if let Err(reason) = install(&archive, plan, &layout.bin_dir, &release_dir) {
         return fail(Step::Install, reason, Restored::default());
     }
-    if let Err(reason) = same_schema(ops, &release_dir) {
+    if let Err(reason) = same_schema(ops, &release_dir, &layout.dirs) {
         set_aside(layout, &plan.version);
         return fail(Step::Install, reason, Restored::default());
     }
@@ -236,12 +239,17 @@ fn set_aside(layout: &Layout, version: &str) {
     }
 }
 
-fn same_schema(ops: &mut impl Operations, release_dir: &Path) -> Result<(), String> {
+fn same_schema(
+    ops: &mut impl Operations,
+    release_dir: &Path,
+    dirs: &crate::AssistantDirs,
+) -> Result<(), String> {
     match ops.schema_version(release_dir)? {
         SCHEMA_VERSION => Ok(()),
         found => Err(format!(
             "this release keeps its data in another format (schema {found}, this one \
-             {SCHEMA_VERSION}): it needs a new data directory, so install it by hand"
+             {SCHEMA_VERSION}): it needs a new Bosco, with {}, so install it by hand",
+            dirs.a_new_bosco()
         )),
     }
 }

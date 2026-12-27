@@ -146,9 +146,10 @@ async fn only_a_run_in_service_writes_and_nothing_new_writes_nothing() {
     let draft = rdv.home.extensions.draft("garden").unwrap();
     let meeting = draft.manifest.meeting("digest").unwrap().clone();
     let path = rdv.home.extensions.trial(&draft, true).await.unwrap();
-    let run = rdv.home.extensions.trial_run(draft, meeting, path, None);
+    let held = rdv.home.extensions.drafting("garden").await;
+    let run = rdv.home.extensions.trial_run(draft, meeting, path, held);
     let mut seen = crate::extensions::meetings::Seen::default();
-    let outcome = rdv.home.extensions.run_meeting(&run, &mut seen).await;
+    let outcome = run.go(&mut seen).await;
     assert_eq!(outcome, Ok(Outcome::Published));
     assert!(seen.published.unwrap()["message"]["title"] == "Essai");
     assert_eq!(rdv.messages(), [first]);
@@ -230,16 +231,16 @@ async fn telegram_gets_it_at_once_and_once_as_a_quotation() {
 
 // Given a Bot API that refuses
 // When the channel polls again and again
-// Then it tries five times, the page says it did not leave, and the notice stays
+// Then it is tried once, the page says it did not leave, and the notice stays
 #[tokio::test]
-async fn a_message_telegram_refuses_is_tried_a_few_times_and_said_on_the_page() {
+async fn a_message_telegram_refuses_is_tried_once_and_said_on_the_page() {
     let rdv = Rdv::writing().await;
     let (server, send) = bot(&rdv, 400).await;
     rdv.tell("2026-03-02T09:00:00Z", "a\n").await;
-    for _ in 0..8 {
+    for _ in 0..3 {
         send().await;
     }
-    assert_eq!(received(&server).await.len(), 5);
+    assert_eq!(received(&server).await.len(), 1);
     let trouble = rdv.item().trouble.unwrap_or_default();
     assert!(
         trouble.contains("n’est pas parti sur Telegram"),
@@ -378,10 +379,6 @@ fn telegram_set_up(rdv: &Rdv) {
     crate::secrets::set(config, "telegram_bot_token", "1:x").unwrap();
 }
 
-fn waiting(rdv: &Rdv) -> usize {
-    rdv.home.engine.waiting_messages().unwrap().len()
-}
-
 async fn read(rdv: &Rdv) {
     for notice in rdv.home.engine.notices(true, None).unwrap() {
         let id = notice.id.trim_start_matches('m').parse().unwrap();
@@ -486,23 +483,6 @@ async fn a_message_read_since_it_was_listed_does_not_leave() {
     let listed = rdv.home.engine.waiting_messages().unwrap()[0].id;
     read(&rdv).await;
     assert!(!rdv.home.engine.claim_message(listed).await.unwrap());
-}
-
-// Given a message on its way
-// When he silences the extension and Telegram then refuses it
-// Then it does not wait to be tried again
-#[tokio::test]
-async fn a_refused_message_of_a_silenced_extension_is_not_tried_again() {
-    let rdv = Rdv::writing().await;
-    telegram_set_up(&rdv);
-    rdv.run().await.unwrap();
-    let engine = &rdv.home.engine;
-    let id = engine.waiting_messages().unwrap()[0].id;
-    assert!(engine.claim_message(id).await.unwrap());
-    engine.silence_extension("garden", true).await.unwrap();
-    let refused = assistant_engine::Sending::Again;
-    engine.message_came_to(id, refused).await.unwrap();
-    assert_eq!(waiting(&rdv), 0);
 }
 
 // Given a home without Telegram
@@ -611,28 +591,4 @@ async fn a_title_cannot_forge_bosco_and_nothing_of_it_can_be_pressed() {
             {"type": "pre", "offset": units(&head), "length": units(quoted)},
         ])
     );
-}
-
-// Given a request Telegram delays
-// When meanwhile the message is silenced, read, paused or its version replaced
-// Then it is not tried again
-#[tokio::test]
-async fn a_delayed_retry_checks_again_that_the_message_may_leave() {
-    for change in [
-        "INSERT INTO extension_silenced VALUES ('garden')",
-        "UPDATE extension_message SET acknowledged_at = 1",
-        "UPDATE mission_meeting SET paused = 1",
-        "UPDATE extension_message SET version = version + 1",
-    ] {
-        let rdv = Rdv::writing().await;
-        let db = rdv.home.dirs.engine_db();
-        let (server, send) = bot_with(&rdv, 429, move || {
-            let db = rusqlite::Connection::open(&db).unwrap();
-            db.execute_batch(change).unwrap();
-        })
-        .await;
-        rdv.tell("2026-03-02T09:00:00Z", "a\n").await;
-        send().await;
-        assert_eq!(received(&server).await.len(), 1, "{change}");
-    }
 }

@@ -12,7 +12,7 @@ requests land in `develop`.
   ticks the old name is refused: write the new one in its `tools`.
 - Bosco: this version no longer upgrades its data. A release whose database format differs is not
   installed by the update page and refuses the old data, which it leaves untouched: it needs a new
-  data directory. `bosco vault init` no longer imports `config/secrets.json`.
+  data directory and a new configuration directory. `bosco vault init` no longer imports `config/secrets.json`.
 - Bosco: events and workflow calls are no longer refused ahead of time when the disk is nearly
   full. A full disk now shows as the error of the write that met it.
 - Bosco: `models.json` and `config.json` written by hand are no longer imported: set up the models

@@ -967,11 +967,31 @@ pub struct Sources {
     pub sources: Vec<SourceItem>,
 }
 
-/// `GET /api/v1/outages`: what does not answer now.
+/// `GET /api/v1/outages`: what does not work now.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Outages {
     pub workflows: Vec<WorkflowOutage>,
     pub sources: Vec<SourceOutage>,
+    /// The enabled workflows that reached their runs of the day.
+    pub capped: Vec<CappedWorkflow>,
+    /// The last nightly backup, when it failed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup: Option<BackupOutage>,
+}
+
+/// A workflow whose starts are skipped until midnight.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct CappedWorkflow {
+    pub workflow_id: String,
+    pub runs_per_day: u64,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct BackupOutage {
+    /// When it failed, RFC 3339 in UTC.
+    pub at: String,
+    /// A short fixed reason, without any path.
+    pub reason: String,
 }
 
 /// An enabled workflow whose last finished run ended because an outside service did not answer.

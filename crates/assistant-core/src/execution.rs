@@ -51,27 +51,3 @@ pub struct Claim {
     pub generation: u64,
     pub expires_at: i64,
 }
-
-impl Claim {
-    pub fn permits(&self, owner: &str, generation: u64, now: i64) -> bool {
-        self.owner == owner && self.generation == generation && now < self.expires_at
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn expired_or_superseded_claim_does_not_permit_writes() {
-        let claim = Claim {
-            owner: "worker".into(),
-            generation: 4,
-            expires_at: 100,
-        };
-        assert!(claim.permits("worker", 4, 99));
-        assert!(!claim.permits("worker", 4, 100));
-        assert!(!claim.permits("worker", 3, 99));
-        assert!(!claim.permits("other", 4, 99));
-    }
-}

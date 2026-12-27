@@ -184,11 +184,16 @@ fn status_of(
     }
 }
 
-/// `GET /api/v1/outages`: the workflows whose last run met an outside service that did not
-/// answer and the sources that failed three checks in a row.
+/// `GET /api/v1/outages`: what does not work now, a failed nightly backup included.
 pub(super) async fn outages(State(state): State<HostState>) -> Response {
+    let backups = state.automatic_backups();
     super::handlers::json(
-        super::handlers::engine_read(state.engine, |engine| engine.outages()).await,
+        super::handlers::engine_read(state.engine, move |engine| {
+            let mut outages = engine.outages()?;
+            outages.backup = backups.and_then(|backups| backups.failing());
+            Ok(outages)
+        })
+        .await,
     )
 }
 

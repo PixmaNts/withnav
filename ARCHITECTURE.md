@@ -956,6 +956,9 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   conversation's attachment store with the page's limits, albums are gathered into one message, the
   rest is answered with what is not read. A download address holds the bot token: none of its
   errors is logged or shown.
+- What Bosco sends on Telegram without being asked (a task's result, a question, an app's message)
+  leaves through `telegram/outbound.rs` alone: marked just before it leaves, and sent again only
+  when nothing left.
 - A permission request answered by buttons on Telegram is `telegram/approvals.rs`: `ask_owner`
   takes a card and a place and yields the owner's press, once; a request from another source goes
   through it. The cards live in memory. Whether Always may answer is
@@ -1061,7 +1064,7 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
 - A message of a rendez-vous (`message = true`; `after` returns `{"message": {title, text}}`): given to
   `engine.db` (`extension_message`) once the publication is kept, under a key made of its
   words and the collections it was published from, so the same ones are never said twice. The page reads it with
-  the reminders' notices; `telegram/messages.rs` sends it at once, marked before it leaves; the claim
+  the reminders' notices; `telegram/outbound.rs` sends it at once, marked before it leaves; the claim
   checks again that it is unread, not silenced, of the version in service and not paused. `extension_silenced` outlives versions.
 - A new home starts with the Coordinator: `persona_lifecycle::begin_new_home`, called by `serve`
   before the engine opens, sets the other built-ins apart with the marker a deletion leaves. A test
@@ -1070,8 +1073,8 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
 - A page of the owner's own beside Bosco's screens (an extension's, or another kind later) is an entry
   of `useOwnPages` (`crates/assistant/web/src/engine/pages.tsx`), the one list the bar of applications
   reads. That bar (`web/src/apps/`: `model.ts` arranges, `client.ts` talks to the host) is kept by the host
-  in `data/apps.json` and `data/apps-seen.json` (`crates/assistant/src/apps.rs`); its badges are
-  `extensions/news.rs`. The icons and colours are closed sets (`assistant-core` `extension/look.rs`,
+  in `data/apps.json` and `data/apps-seen.json` (`crates/assistant/src/apps.rs`); what a view shows
+  and its badges are `extensions/shown.rs`, which alone says when a view is read again. The icons and colours are closed sets (`assistant-core` `extension/look.rs`,
   drawn by `web/src/apps/looks.tsx`).
 
 - What the engine erases: `store/retention.rs`, the detail of finished runs only. A table that

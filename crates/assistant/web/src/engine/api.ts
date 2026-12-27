@@ -287,22 +287,29 @@ export async function listSources(): Promise<EngineSource[]> {
   })
 }
 
-/** The workflows whose last run met an outside service that did not answer, and the sources whose last three checks failed. */
+/** What does not work now: services and sources that do not answer, workflows at their runs of the day, a failed backup. */
 export type EngineOutages = {
   workflows: { workflow_id: string; step?: string; since?: string }[]
   sources: { source_id: string; reason: string; since?: string }[]
+  capped: { workflow_id: string; runs_per_day: number }[]
+  backup?: { at: string; reason: string }
 }
 
-/** What does not answer now, from `GET /api/v1/outages`. */
+/** What does not work now, from `GET /api/v1/outages`. */
 export async function listOutages(): Promise<EngineOutages> {
   const body = await getOne("/api/v1/outages")
   if (!body) throw new EngineError(404, "not_found")
-  if (!Array.isArray(body.workflows) || !Array.isArray(body.sources)) throw new EngineError(200, "réponse illisible")
+  if (!Array.isArray(body.workflows) || !Array.isArray(body.sources) || !Array.isArray(body.capped)) throw new EngineError(200, "réponse illisible")
+  const backup = isObject(body.backup) && typeof body.backup.at === "string" && typeof body.backup.reason === "string"
+    ? { at: body.backup.at, reason: body.backup.reason } : undefined
   return {
     workflows: body.workflows.flatMap((raw) => isObject(raw) && typeof raw.workflow_id === "string"
       ? [{ workflow_id: raw.workflow_id, step: str(raw.step), since: str(raw.since) }] : []),
     sources: body.sources.flatMap((raw) => isObject(raw) && typeof raw.source_id === "string" && typeof raw.reason === "string"
       ? [{ source_id: raw.source_id, reason: raw.reason, since: str(raw.since) }] : []),
+    capped: body.capped.flatMap((raw) => isObject(raw) && typeof raw.workflow_id === "string" && typeof raw.runs_per_day === "number"
+      ? [{ workflow_id: raw.workflow_id, runs_per_day: raw.runs_per_day }] : []),
+    backup,
   }
 }
 

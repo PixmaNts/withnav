@@ -154,10 +154,9 @@ throwaway home, except what needs Telegram.
   « Activer », let the question arrive and do not answer. « Exécutions » › the run › « Annuler cette
   exécution… » › « Confirmer l’annulation ». PASS when the run reads « annulée par vous », the card
   is gone, and tapping the old Telegram button changes nothing.
-- **F8 A run that fails ($, and T when notifications are on).** Ask for `wnst-<run id>-echec`: once
+- **F8 A run that fails ($).** Ask for `wnst-<run id>-echec`: once
   in 3 minutes, a transformation that divides by zero. « Activer » and wait. PASS when the run
-  reads « Échouée » with its failed step named, and, with notifications on, one Telegram line names
-  the workflow.
+  reads « Échouée » with its failed step named.
 - **F9 A task given to a persona ($).** « Travail » › « Ajouter une tâche »: title
   `wnst-<run id> : réponds « fait »`, « Pour » a persona whose « Tâches automatiques activées » is off
   (on, it would start by itself), « Ajouter ». Open it, « Lancer », and « Lancer » again in the dialog.
@@ -169,10 +168,9 @@ throwaway home, except what needs Telegram.
 - **F11 Automatic tasks ($).** On the test persona only: tick « Tâches automatiques activées »,
   « Enregistrer », then add a task `wnst-<run id> auto` for it. PASS when it starts without
   « Lancer » and ends « Terminée » (`GET /api/v1/auto-tasks` counts it). Untick and save.
-- **F12 Quiet hours ($ T).** Record « Début des heures calmes (HH:MM, votre fuseau) » and « Fin des
-  heures calmes (HH:MM, votre fuseau) », set them around now, « Enregistrer les réglages ». Ask for
-  one more one-off question `wnst-<run id>-calme` as in A8. PASS when the owner sees it arrive
-  without sound. Answer it, restore both values and save. SKIP without Telegram.
+- **F12 A task result on the phone ($ T).** Ask the Coordinator for a task `wnst-<run id>-resultat`
+  for a persona whose « Tâches automatiques activées » is on, whose result you want on Telegram.
+  PASS when the owner receives the answer as the task ends, with a sound. SKIP without Telegram.
 - **F13 Decision model « Tester » ($).** Administration › Rôles › « Tester » on the decision model.
   PASS on « Réponse correcte en <n> ms. »; record any other message. SKIP when none is configured.
 - **F14 Delete the test persona.** It cannot be undone. « Voir ce qui serait effacé », and check

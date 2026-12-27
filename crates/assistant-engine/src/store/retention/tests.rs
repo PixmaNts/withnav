@@ -56,8 +56,8 @@ impl Home {
                VALUES ('{id}','step',0,'\"{SECRET}\"','{SECRET}',12);
              INSERT INTO output(run_id,workflow_id,name,triggering_time,admission_sequence,schema_version,value)
                VALUES ('{id}','w','out',1,{n},1,'\"journal\"');
-             INSERT INTO effect(id,run_id,node_id,iteration,attempt,effect_class,state,arguments,outcome)
-               VALUES ('effect-{id}','{id}','send',0,0,'non_idempotent','sent','{SECRET}','{SECRET}');"
+             INSERT INTO effect(id,run_id,node_id,iteration,attempt,effect_class,state,outcome)
+               VALUES ('effect-{id}','{id}','send',0,0,'non_idempotent','sent','{SECRET}');"
         ))
         .await;
     }
@@ -123,7 +123,6 @@ fn holding(home: &Home, id: &str) -> Vec<String> {
         format!("SELECT 'conflict' FROM event_conflict WHERE {event} (original_content IS NOT NULL OR conflicting_content IS NOT NULL)"),
         format!("SELECT 'result' FROM node_result WHERE run_id='{id}' AND result IS NOT NULL"),
         format!("SELECT 'input' FROM node_result WHERE run_id='{id}' AND masked_input IS NOT NULL"),
-        format!("SELECT 'arguments' FROM effect WHERE run_id='{id}' AND arguments IS NOT NULL"),
         format!("SELECT 'outcome' FROM effect WHERE run_id='{id}' AND outcome IS NOT NULL"),
     ]
     .iter()
@@ -158,8 +157,8 @@ async fn only_final_runs_ended_more_than_thirty_days_ago_are_erased_by_default()
     assert_eq!(home.purge().await, 5);
     old.sort();
     assert_eq!(home.erased(), old);
-    assert_eq!(holding(&home, "failed-edge").len(), 6);
-    assert_eq!(holding(&home, "live-waiting").len(), 6);
+    assert_eq!(holding(&home, "failed-edge").len(), 5);
+    assert_eq!(holding(&home, "live-waiting").len(), 5);
 }
 
 // Given an old finished run with content in every column
@@ -248,7 +247,7 @@ async fn a_run_something_still_needs_is_kept_until_it_is_settled() {
     assert_eq!(home.purge().await, 0, "{:?}", home.erased());
     assert_eq!(home.erased(), Vec::<String>::new());
     for id in ids {
-        assert_eq!(holding(&home, id).len(), 6, "{id}");
+        assert_eq!(holding(&home, id).len(), 5, "{id}");
     }
 
     home.sql(

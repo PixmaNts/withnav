@@ -4,6 +4,8 @@ import { ArrowRightIcon, CheckCircleIcon, CheckIcon } from "@phosphor-icons/reac
 import { cn } from "cn"
 import { Button } from "@/components/ui/button"
 import { H2, Observed, Pill, plural } from "../ui"
+import { BACKUP_FAILED } from "./admin/backups"
+import { partHref } from "./admin/settings-parts"
 import { EngineError, finishTask, finishable, listOutages, reasonOf, type AgentQuestion, type CardChoice, type EngineCard, type EngineOutages, type EngineTask, type ProposalItem } from "./api"
 import { CardView, OutcomeLine, answerAndDescribe, type Outcome } from "./cards"
 import type { Data } from "./app"
@@ -48,7 +50,7 @@ const sourceFailure = (reason: string) => {
 
 /** The outages of now, read again with each reading of the page (`at`); a failed read keeps the last good one. */
 function useOutages(at: Date, onSignedOut: () => void) {
-  const [state, setState] = useState<{ outages: EngineOutages; error: string | null }>({ outages: { workflows: [], sources: [] }, error: null })
+  const [state, setState] = useState<{ outages: EngineOutages; error: string | null }>({ outages: { workflows: [], sources: [], capped: [] }, error: null })
   useEffect(() => {
     let live = true
     listOutages().then(
@@ -85,10 +87,15 @@ export function EngineToday({ data, reread, onSignedOut }: { data: Data; reread:
   // An extension's card may well ask for something: « Rien ne vous attend » stood above a list of cars to see (2026-12-23).
   const kept = (useExtensions() ?? []).some((e) => e.state === "suspended" || e.views.some((v) => v.place === "today"))
   const { outages, error: outagesError } = useOutages(data.at, onSignedOut)
+  const { backup } = outages
   const down = [
-    ...outages.workflows.map((w) => ({ id: w.workflow_id, href: `#workflows/${encodeURIComponent(w.workflow_id)}`,
+    ...outages.workflows.map((w) => ({ key: `down:${w.workflow_id}`, id: w.workflow_id, href: `#workflows/${encodeURIComponent(w.workflow_id)}`,
       text: `Service extérieur indisponible depuis le ${dateTimeFr(w.since)}${w.step ? ` (étape ${w.step})` : ""}` })),
-    ...outages.sources.map((s) => ({ id: s.source_id, href: "#workflows", text: `Lecture impossible depuis le ${dateTimeFr(s.since)} : ${sourceFailure(s.reason)}` })),
+    ...outages.sources.map((s) => ({ key: `source:${s.source_id}`, id: s.source_id, href: "#workflows", text: `Lecture impossible depuis le ${dateTimeFr(s.since)} : ${sourceFailure(s.reason)}` })),
+    ...outages.capped.map((c) => ({ key: `capped:${c.workflow_id}`, id: c.workflow_id, href: `#workflows/${encodeURIComponent(c.workflow_id)}`,
+      text: `Plafond du jour atteint (${c.runs_per_day} par jour) : les départs suivants sont ignorés jusqu’à minuit` })),
+    ...(backup ? [{ key: "backup", id: "Sauvegarde automatique", href: partHref("sauvegardes"),
+      text: `La dernière a échoué le ${dateTimeFr(backup.at)} : ${BACKUP_FAILED[backup.reason] ?? "erreur pendant la copie"}` }] : []),
   ]
   const [notice, setNotice] = useState<Notice>(null)
   const answer = async (card: EngineCard, choice: CardChoice) => {
@@ -153,10 +160,10 @@ export function EngineToday({ data, reread, onSignedOut }: { data: Data; reread:
         {(down.length > 0 || outagesError) && (
           <Tile><section aria-labelledby="e-down" data-section="outages" className="flex flex-col gap-2">
             {down.length > 0 && <>
-              <H2 id="e-down" count={down.length} aside="Bosco réessaie à chaque départ">En panne</H2>
+              <H2 id="e-down" count={down.length}>En panne</H2>
               <ul className="m-0 flex list-none flex-col divide-y rounded-xl border bg-card p-0">
                 {down.map((line) => (
-                  <li key={line.id}>
+                  <li key={line.key}>
                     <a href={line.href} className="flex flex-col gap-0.5 px-3.5 py-2.5 text-foreground no-underline hover:bg-foreground/4">
                       <span className="font-medium [overflow-wrap:anywhere]">{line.id}</span>
                       <span className="text-meta text-muted-foreground [overflow-wrap:anywhere]">{line.text}</span>

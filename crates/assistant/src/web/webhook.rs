@@ -53,7 +53,7 @@ pub(super) async fn create(
             Ok(Some(source)) if Some(source.generation) == request.generation => {}
             Ok(Some(_)) => return Err(conflict("generation_changed").into()),
             Ok(None) => return Err(problem::not_found().into()),
-            Err(error) => return Ok(failed(error)),
+            Err(error) => return Err(failed(error).into()),
         }
     }
     let refused = |refused: WebhookProvisioned| match refused {
@@ -67,7 +67,7 @@ pub(super) async fn create(
     {
         Ok(None) => {}
         Ok(Some(reason)) => return Err(refused(reason).into()),
-        Err(error) => return Ok(failed(error)),
+        Err(error) => return Err(failed(error).into()),
     }
     let Ok((token, verifier)) = mint() else {
         tracing::error!("no randomness for a webhook token");

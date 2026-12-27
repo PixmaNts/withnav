@@ -23,7 +23,7 @@ use serde::Deserialize;
 use super::problem::Refusal;
 use super::request::is_digest;
 use super::request::params;
-use super::request::{ROUTER_LIMIT, object_or_array};
+use super::request::{NO_OWN_LIMIT, object};
 use super::{HostState, problem};
 use crate::webhook::verifier;
 
@@ -259,7 +259,7 @@ pub(super) async fn stop_source(
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Response, Refusal> {
     let id = params(id)?;
-    let StopBody { generation } = object_or_array::<StopBody>(body, ROUTER_LIMIT)?;
+    let StopBody { generation } = object::<StopBody>(body, NO_OWN_LIMIT)?;
     Ok(match state.engine.stop_source(&id, generation).await {
         Ok(SourceStop::Stopped(source)) => Json(source).into_response(),
         Ok(SourceStop::GenerationChanged(_)) => {
@@ -288,7 +288,7 @@ pub(super) async fn stop(
     State(state): State<HostState>,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Response, Refusal> {
-    let StopBody { generation } = object_or_array::<StopBody>(body, ROUTER_LIMIT)?;
+    let StopBody { generation } = object::<StopBody>(body, NO_OWN_LIMIT)?;
     Ok(match state.engine.stop_webhook(generation).await {
         Ok(WebhookStop::Stopped(source)) => {
             Json(status_of(&state, Some(source), false)).into_response()

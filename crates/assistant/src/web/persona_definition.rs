@@ -11,8 +11,8 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 
 use super::conversations::{owner_only, served};
+use super::request::{NO_OWN_LIMIT, object, object_told_why};
 use super::request::{Params, params};
-use super::request::{ROUTER_LIMIT, object_or_array, object_or_array_told_why};
 use super::{
     Caller, HostState,
     problem::{self, Refusal},
@@ -84,7 +84,7 @@ pub(super) async fn put(
 ) -> Result<Response, Refusal> {
     owner_only(caller)?;
     let id = params(raw)?;
-    let edit: DefinitionEdit = object_or_array_told_why(body)?;
+    let edit: DefinitionEdit = object_told_why(body)?;
     Ok(match served(&state, &id) {
         Ok((persona, editor)) if edit.revision != NEW => match editor.save(&persona, edit).await {
             Ok(view) => Json(view).into_response(),
@@ -129,7 +129,7 @@ pub(super) async fn answer_update(
 ) -> Result<Response, Refusal> {
     owner_only(caller)?;
     let (persona, editor) = params(raw).and_then(|persona| served(&state, &persona))?;
-    let answer: UpdateAnswer = object_or_array(body, ROUTER_LIMIT)?;
+    let answer: UpdateAnswer = object(body, NO_OWN_LIMIT)?;
     match editor.answer_update(&persona, answer).await {
         Ok(()) => updates(State(state), Extension(caller)).await,
         Err(error) => Ok(edit_problem(error)),

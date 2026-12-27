@@ -37,7 +37,9 @@ or specification).
 ## Working rules of the project
 
 - **Before 1.0 there is one user and nothing to migrate for others.** Breaking changes are fine. Delete
-  code that no longer serves, with its tests. The data formats of a released version still upgrade.
+  code that no longer serves, with its tests. Bosco has no migration
+  until 1.0.0: one schema, and data of another version is refused in one clear sentence, never converted
+  nor erased. nav's stored formats still upgrade.
 - **Trust the owner and the model by default** ([ADR 0015](docs/adr/0015-permission-rules-and-instinct-flow.md)).
   The risk worth designing for is untrusted input, such as a mail or a web page, that steers an agent
   holding tools. A finding that needs an attacker already on the owner's machine is a note, not a

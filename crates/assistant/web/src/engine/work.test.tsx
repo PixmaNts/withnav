@@ -58,6 +58,7 @@ function host(override?: (c: Call, tasks: Task[]) => Reply | undefined | Promise
     if (c.path === "/api/v1/proposals") return json({ status: 200, body: { proposals: [] } })
     if (c.path.startsWith("/api/v1/cards?")) return json({ status: 200, body: { items: [], watermark: 0 } })
     if (c.path === "/api/v1/agent-asks") return json({ status: 200, body: { asks: [], decided: [] } })
+    if (c.path === "/api/v1/extension-questions") return json({ status: 200, body: { items: [] } })
     if (c.path === "/api/v1/personas") return json({ status: 200, body: { personas: ["coordinator", "budget", "ops", "shopper"].map((id) => ({ id })) } })
     const withAfter = (b: Record<string, unknown>) => {
       if (!Array.isArray(b.after)) return b

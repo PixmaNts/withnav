@@ -445,9 +445,6 @@ struct Inner {
     /// The free space a received file leaves on the disk.
     keep_free: u64,
     before_submit: Option<Arc<dyn Fn() + Send + Sync>>,
-    /// The outside agents' cards whose buttons wait, by question id; shared with the channel
-    /// that replaces this one.
-    cards: agent_cards::Cards,
     /// Shared with the channel that replaces this one, which may read the rest of an album.
     albums: Arc<Mutex<media::Albums>>,
     /// The receipts this process wrote: any other was left by one that stopped.
@@ -611,7 +608,6 @@ impl PersonaHost {
                 keep_free: crate::web::KEEP_FREE,
                 before_submit: None,
                 albums: Arc::default(),
-                cards: Default::default(),
                 ours: Arc::default(),
             }),
         }))
@@ -701,8 +697,6 @@ impl TelegramChannel {
             inner.io = Arc::clone(&former.inner.io);
             inner.busy = Arc::clone(&former.inner.busy);
             inner.albums = Arc::clone(&former.inner.albums);
-            inner.cards = Arc::clone(&former.inner.cards);
-            inner.drop_moved_cards();
             inner.ours = Arc::clone(&former.inner.ours);
         }
     }
@@ -1517,7 +1511,6 @@ pub(crate) mod tests {
             keep_free: crate::web::KEEP_FREE,
             before_submit: None,
             albums: Arc::default(),
-            cards: Default::default(),
             ours: Arc::default(),
         }
     }

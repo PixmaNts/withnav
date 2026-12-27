@@ -224,6 +224,14 @@ fn given_args(args: &Value) -> Map<String, Value> {
     args["args"].as_object().cloned().unwrap_or_default()
 }
 
+/// What a trial could not reach, and what to do then.
+fn not_reached(withheld: &[String]) -> String {
+    format!(
+        "\nNOT REACHED: {}. This trial holds the owner's data, or this call had just read a tool or an address shown a secret, and he has not approved that yet: nothing new receives it before he does. Try it with blank: true, which has nothing of his, without such a read first in the same call, adding reset: true if an earlier blank call kept one; on the card he sees both. Once approved, it works with his data.",
+        withheld.join(" | ")
+    )
+}
+
 /// The passages of `text` around `find`, at most six.
 fn passages(text: &str, find: &str) -> String {
     let mut out = Vec::new();
@@ -599,10 +607,7 @@ impl ExtensionTool {
             log.push_str(&format!("\nREFUSED: {}", done.refused.join(" | ")));
         }
         if !done.withheld.is_empty() {
-            log.push_str(&format!(
-                "\nNOT REACHED: {}. This trial holds the owner's data, or this call had just read a tool or an address shown a secret, and he has not approved that yet: nothing new receives it before he does. Try it with blank: true, which has nothing of his, without such a read first in the same call, adding reset: true if an earlier blank call kept one; on the card he sees both. Once approved, it works with his data.",
-                done.withheld.join(" | ")
-            ));
+            log.push_str(&not_reached(&done.withheld));
         }
         let mut value = done.result.map_err(|why| format!("{why}\n{log}"))?;
         let view = draft.manifest.view(name);
@@ -660,10 +665,7 @@ impl ExtensionTool {
             ));
         }
         if !seen.withheld.is_empty() {
-            said.push_str(&format!(
-                "\nNOT REACHED: {}. This trial holds the owner's data and he has not approved that yet; try with blank: true.",
-                seen.withheld.join(" | ")
-            ));
+            said.push_str(&not_reached(&seen.withheld));
         }
         said
     }

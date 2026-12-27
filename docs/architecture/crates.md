@@ -78,22 +78,88 @@ Two shapes worth knowing:
 
 ## What each crate owns
 
+A short line per crate, then the files of those that need them. Where new code goes is in
+[ARCHITECTURE.md](../../ARCHITECTURE.md#where-new-code-goes).
+
 | Crate | Owns | Depends on (normal dependencies) |
 | --- | --- | --- |
-| `withnav-client-api` | the wire contract: the event envelope and every payload (`event.rs`), the HTTP request and response bodies (`protocol.rs`), the settings bodies (`settings.rs`), the session ledger and its bounds (`ledger.rs`), the session goal, its bounds, its two event payloads and `GoalLog`, the fold of its events (`goal.rs`), and the value types they refer to (`provider.rs`, `tools.rs`, `permissions.rs`, `command.rs`). Data only. | `serde`, `serde_json`, `ulid`, `time`, `thiserror`; no tokio, no reqwest, no ratatui |
-| `withnav-client` | the Rust HTTP client of the session server (`client.rs`) and the SSE subscription with reconnect and `Last-Event-ID` resume (`stream.rs`, which yields its own `StreamEvent` and ends the subscription on a frame past `MAX_FRAME_BYTES`, 4 MiB, counted since the last blank line) | `withnav-client-api`, `reqwest`, `tokio`, `sse-stream` |
-| `withnav-client-state` | what a client keeps of one conversation, rebuilt from the events: blocks, activity, the model selection, child agents, pending requests (`apply_envelope`, `SessionState`); no I/O, no terminal | `withnav-client-api`; no tokio, no reqwest, no ratatui |
-| `withnav-tui` | the ratatui client: input and editor, reducer, views, themes, the settings screen, the runtime loop and the effects | `withnav-client`, `withnav-client-state`, `withnav-client-api`, `ratatui`, `crossterm`; never `withnav` |
-| `withnav-provider` | the model access layer: the `models.json` catalogue and its model-list cache (`config.rs`, `catalog.rs`), canonical identities (`model_name.rs`), keys (`auth.rs`, with `auth/windows.rs` for the credential-file DACL), the config and data directories and their `WITHNAV_CONFIG_DIR` / `WITHNAV_DATA_DIR` overrides (`dirs.rs`), one `ModelClient` per endpoint (`client.rs`, `openai.rs`), the chat SSE adapter over `sse-stream` (`sse.rs`: delivers an unterminated last event, fails an event past `MAX_FRAME_BYTES`, 4 MiB) and the chat-completion accumulator (`lib.rs`), the FIM and System One wire clients (`fim.rs`, `systemone.rs`), the provider errors (`error.rs`). The `test-support` feature exposes `test_support` (scripted SSE bodies) to other crates' tests. | `withnav-client-api`, `instinct-flow`, `reqwest`, `sse-stream`, `tokio`, `serde_json`; no `withnav`, no axum, no rusqlite, no ratatui |
-| `withnav-harness` | the session harness, every module of the Modules table below except `app/`, `navigator/` and `server/`: the agent loop and its tools, the bus, the session service and its SQLite history, MCP, flows, permissions, memory, secrets, settings, the provider assignments. A host composes its sessions through `agent::host::HostComposition` and passes its own directories in `session::SessionConfig`. The `test-support` feature exposes the test points and the test-only service accessors to the hosts' tests. Its build script computes the same `WITHNAV_VERSION` as the root's. | `withnav-provider`, `withnav-client-api`, `withnav-client-state`, `instinct-flow`, `rmcp`, `rusqlite`, `reqwest`, `tokio`; no `withnav`, no axum, no tower-lsp |
-| `withnav-session-http` | the session operations over HTTP that every host of the harness serves the same way: request bodies, the server-assigned sender and a posted message's command (`request.rs`), create and resume validation (`create.rs`), the list body (`listing.rs`), the model catalogue body (`catalog.rs`), the permission answer mapping (`permission.rs`), and a subscription as SSE with `id:` = `seq`, `Last-Event-ID` resume, the `resync` frame and keep-alive (`sse.rs`). Plain functions returning `Result<Body, ServerError>`, no router: each host keeps its URLs, guards, session scope and error mapping. Its manifest is pinned by `tests/boundaries.rs`: no product crate, no feature `withnav` does not already enable. | `withnav-harness`, `withnav-client-api`, `axum`, `futures`; never `withnav` or a `bosco*` crate |
-| `bosco` | Bosco, the personal assistant: the `bosco` program. `serve` runs the engine and one session service per persona, and serves its web interface and its Telegram client. The header of each module says what it owns; `ARCHITECTURE.md` says where new code goes. | `withnav-harness`, `withnav-session-http`, `withnav-client-api`; never `withnav` |
+| [`withnav-client-api`](#withnav-client-api) | the wire contract, data only | no crate of this workspace |
+| [`withnav-client`](#withnav-client) | the Rust HTTP and SSE client of the session server | `withnav-client-api` |
+| [`withnav-client-state`](#withnav-client-state) | one conversation rebuilt from its events | `withnav-client-api` |
+| `withnav-tui` | the ratatui client: input and editor, reducer, views, themes, the settings screen, the runtime loop and the effects | `withnav-client`, `withnav-client-state`, `withnav-client-api`; never `withnav` |
+| [`withnav-provider`](#withnav-provider) | the model access layer | `withnav-client-api`, `instinct-flow` |
+| [`withnav-harness`](#withnav-harness) | the session harness | `withnav-provider`, `withnav-client-api`, `withnav-client-state`, `instinct-flow` |
+| [`withnav-session-http`](#withnav-session-http) | the session operations over HTTP, the same for every host | `withnav-harness`, `withnav-client-api` |
 | `instinct-flow` | the flow engine alone: definitions, validation and evaluation; a flow proposes actions and never applies them | no crate of this workspace |
+| `bosco` | the `bosco` program: `serve` runs the engine and one session service per persona, and serves the web interface and Telegram. The header of each module says what it owns | `withnav-harness`, `withnav-session-http`, `withnav-client-api`, `instinct-flow`, `bosco-*`; never `withnav` |
 | `bosco-api` | the wire contracts shared by Bosco's processes | no crate of this workspace |
-| `bosco-core` | Bosco's pure rules: definitions, N0 expressions, kanban, displays, extensions; no I/O | `bosco-api` |
+| `bosco-core` | Bosco's pure rules: definitions, N0 expressions, kanban, displays, apps; no I/O | `bosco-api` |
 | `bosco-engine` | Bosco's runtime: its SQLite store, admission of events, workflow runs, the board, and the ports the host implements | `bosco-api`, `bosco-core` |
-| `bosco-n1-worker` | the process that runs one small program under limits (a workflow's transform, or one call of an extension), and the supervisor that starts and stops it | `bosco-api` |
-| `withnav` (root) | the editor host (`navigator/`), the HTTP server (`server/`), the `nav` commands (`app/`) and `nav tui` (`src/app/tui.rs`), which connects to the owner and calls `withnav_tui::run`; `src/lib.rs` re-exports the harness modules so every `withnav::<module>` path still resolves | all of the above but `bosco` |
+| `bosco-n1-worker` | the process that runs one small program under limits (a workflow's transform, or one call of an app), and the supervisor that starts and stops it | `bosco-api` |
+| `withnav` (root) | the editor host (`navigator/`), the HTTP server (`server/`), the `nav` commands (`app/`) and `nav tui` (`src/app/tui.rs`, which connects to the owner and calls `withnav_tui::run`); `src/lib.rs` re-exports the harness modules so every `withnav::<module>` path still resolves | all of the above but `bosco*` |
+
+### `withnav-client-api`
+
+Data only: no tokio, no reqwest, no ratatui (`serde`, `serde_json`, `ulid`, `time`, `thiserror`).
+
+- `event.rs`: the event envelope and every payload.
+- `protocol.rs`, `settings.rs`: the HTTP request and response bodies.
+- `ledger.rs`: the session ledger and its bounds.
+- `goal.rs`: the session goal, its bounds, its two event payloads and `GoalLog`, the fold of its events.
+- `provider.rs`, `tools.rs`, `permissions.rs`, `command.rs`: the value types they refer to.
+
+### `withnav-client`
+
+- `client.rs`: the HTTP client.
+- `stream.rs`: the SSE subscription with reconnect and `Last-Event-ID` resume. It yields its own
+  `StreamEvent` and ends on a frame past `MAX_FRAME_BYTES` (4 MiB, counted since the last blank line).
+
+### `withnav-client-state`
+
+Blocks, activity, the model selection, child agents and pending requests (`apply_envelope`,
+`SessionState`). No I/O and no terminal: no tokio, no reqwest, no ratatui.
+
+### `withnav-provider`
+
+No `withnav`, no axum, no rusqlite, no ratatui.
+
+- `config.rs`, `catalog.rs`: the `models.json` catalogue and its model-list cache.
+- `model_name.rs`: canonical identities.
+- `auth.rs`, `auth/windows.rs`: keys, and the credential-file DACL.
+- `dirs.rs`: the config and data directories and their `WITHNAV_CONFIG_DIR` / `WITHNAV_DATA_DIR` overrides.
+- `client.rs`, `openai.rs`: one `ModelClient` per endpoint.
+- `sse.rs`: the chat SSE adapter over `sse-stream`. It delivers an unterminated last event and fails
+  an event past `MAX_FRAME_BYTES` (4 MiB). `lib.rs` accumulates the chat completion.
+- `fim.rs`, `systemone.rs`: the FIM and System One wire clients. `error.rs`: the provider errors.
+- The `test-support` feature exposes `test_support` (scripted SSE bodies) to other crates' tests.
+
+### `withnav-harness`
+
+Every module of the [Modules table](../../ARCHITECTURE.md#modules) except `app/`, `navigator/` and `server/`: the agent
+loop and its tools, the bus, the session service and its SQLite history, MCP, flows, permissions,
+memory, secrets, settings, the provider assignments.
+
+- A host composes its sessions through `agent::host::HostComposition` and passes its own
+  directories in `session::SessionConfig`.
+- The `test-support` feature exposes the test points and the test-only service accessors to the
+  hosts' tests.
+- Its build script computes the same `WITHNAV_VERSION` as the root's.
+- No `withnav`, no axum, no tower-lsp.
+
+### `withnav-session-http`
+
+Plain functions returning `Result<Body, ServerError>`, no router: each host keeps its URLs, guards,
+session scope and error mapping.
+
+- `request.rs`: request bodies, the server-assigned sender and a posted message's command.
+- `create.rs`: create and resume validation.
+- `listing.rs`, `catalog.rs`: the list body and the model catalogue body.
+- `permission.rs`: the permission answer mapping.
+- `sse.rs`: a subscription as SSE with `id:` = `seq`, `Last-Event-ID` resume, the `resync` frame and
+  keep-alive.
+
+Its manifest is pinned by `tests/boundaries.rs`: no product crate, no feature `withnav` does not
+already enable.
 
 The root re-exports the moved wire types at their old paths (`bus::event`, `provider`,
 `tools::ToolStatus`, `agent::permissions`). The server and the root keep their own copies of the

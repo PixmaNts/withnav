@@ -6,15 +6,15 @@
 //! 1. **download**: the archive and its `.minisig`, each bounded in size and time;
 //! 2. **signature**: verified against the embedded release key before anything is extracted, and
 //!    the signed trusted comment must name this version, this target and this archive;
-//! 3. **install**: the two binaries are extracted into `<home>/bin/<version>/` (refused if that
-//!    folder exists, never overwritten), then `<home>/bin/current` is switched to it atomically;
+//! 3. **install**: the two binaries are extracted into `<home>/bin/<version>/`, then
+//!    `<home>/bin/current` is switched to it atomically;
 //! 4. **restart**: `systemctl --user restart` of the assistant's unit;
 //! 5. **health**: for up to 60 s, the host must answer its health route from the new binary.
 //!
-//! A release that reads another database schema than this one is refused after the install: it
-//! could not open the home, so it needs new data and configuration directories. A failure after the pointer
-//! switched rolls back: the pointer is put back and the unit restarted. Every previous release
-//! folder is kept.
+//! A release that reads another database schema than this one is refused before the switch: it
+//! could not open the home, so it needs new data and configuration directories. A failure after the
+//! pointer switched rolls back: the pointer is put back and the unit restarted. Every previous
+//! release folder is kept.
 
 use assistant_engine::SCHEMA_VERSION;
 use std::collections::BTreeSet;
@@ -23,9 +23,9 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use super::archive_name;
 use super::signature::PublicKey;
 use super::status::{self, Restored, Step, UpdateStatus};
-use super::{archive_name, stable_version};
 
 /// The largest release archive downloaded: the two static binaries compress to a few tens of MB.
 pub const MAX_ARCHIVE_BYTES: u64 = 256 * 1024 * 1024;
@@ -93,16 +93,13 @@ pub(crate) trait Operations {
 
 /// Applies `plan` and returns the final status, written to the status file at every step.
 /// Its end is one line of the journal, whatever it was.
-/// `own_release` is the helper's own [`super::RELEASE`]: it installs only a strictly newer stable
-/// release, whatever the host asked, so a stale or forged request can never downgrade.
 pub(crate) async fn apply(
     plan: &Plan,
     layout: &Layout,
     key: &PublicKey,
-    own_release: &str,
     ops: &mut impl Operations,
 ) -> UpdateStatus {
-    let status = steps(plan, layout, key, own_release, ops).await;
+    let status = steps(plan, layout, key, ops).await;
     ops.say(&ending(&status));
     status
 }
@@ -111,12 +108,10 @@ async fn steps(
     plan: &Plan,
     layout: &Layout,
     key: &PublicKey,
-    own_release: &str,
     ops: &mut impl Operations,
 ) -> UpdateStatus {
     let report = |step: Step| {
-        let status = UpdateStatus::at(step, &plan.version, &plan.from);
-        record(layout, &status);
+        record(layout, &UpdateStatus::at(step, &plan.version, &plan.from));
     };
     let fail = |step: Step, reason: String, restored: Restored| {
         let mut status = UpdateStatus::at(Step::Failed, &plan.version, &plan.from);
@@ -130,70 +125,13 @@ async fn steps(
         status
     };
 
-    report(Step::Download);
-    let Some(wanted) = stable_version(&plan.version) else {
-        return fail(
-            Step::Download,
-            format!("{} is not a stable release version", plan.version),
-            Restored::default(),
-        );
+    let previous = match switch_to(plan, layout, key, ops).await {
+        Ok(previous) => previous,
+        Err((step, reason)) => return fail(step, reason, Restored::default()),
     };
-    if stable_version(own_release).is_none_or(|own| wanted <= own) {
-        return fail(
-            Step::Download,
-            format!(
-                "{} is not newer than the running release {own_release}: refused",
-                plan.version
-            ),
-            Restored::default(),
-        );
-    }
-    let archive = match ops.download(&plan.archive_url, MAX_ARCHIVE_BYTES).await {
-        Ok(bytes) => bytes,
-        Err(error) => return fail(Step::Download, error, Restored::default()),
-    };
-    let signature = match ops.download(&plan.signature_url, MAX_SIGNATURE_BYTES).await {
-        Ok(bytes) => bytes,
-        Err(error) => return fail(Step::Download, error, Restored::default()),
-    };
-
-    report(Step::Signature);
-    if let Err(reason) = verify(plan, key, &archive, &signature) {
-        return fail(Step::Signature, reason, Restored::default());
-    }
-
-    report(Step::Install);
-    let release_dir = layout.bin_dir.join(&plan.version);
-    let pointer = layout.bin_dir.join("current");
-    let previous = match fs::read_link(&pointer) {
-        Ok(target) => target,
-        Err(error) => {
-            return fail(
-                Step::Install,
-                format!(
-                    "{} is not the launch pointer ({error}); reinstall the service",
-                    pointer.display()
-                ),
-                Restored::default(),
-            );
-        }
-    };
-    if let Err(reason) = install(&archive, plan, &layout.bin_dir, &release_dir) {
-        return fail(Step::Install, reason, Restored::default());
-    }
-    if let Err(reason) = same_schema(ops, &release_dir, &layout.dirs) {
-        set_aside(layout, &plan.version);
-        return fail(Step::Install, reason, Restored::default());
-    }
-    if let Err(error) = switch_pointer(&layout.bin_dir, Path::new(&plan.version)) {
-        return fail(
-            Step::Install,
-            format!("switching {} failed: {error}", pointer.display()),
-            Restored::default(),
-        );
-    }
 
     report(Step::Restart);
+    let release_dir = layout.bin_dir.join(&plan.version);
     let failure = match ops.restart() {
         Err(error) => Some((
             Step::Restart,
@@ -201,17 +139,12 @@ async fn steps(
         )),
         Ok(()) => {
             report(Step::Health);
-            if ops.healthy(&release_dir).await {
-                None
-            } else {
-                Some((
-                    Step::Health,
-                    format!(
-                        "the new release did not answer its health check within {} s",
-                        HEALTH_DEADLINE.as_secs()
-                    ),
-                ))
-            }
+            (!ops.healthy(&release_dir).await).then(|| {
+                let seconds = HEALTH_DEADLINE.as_secs();
+                let reason =
+                    format!("the new release did not answer its health check within {seconds} s");
+                (Step::Health, reason)
+            })
         }
     };
     let Some((step, reason)) = failure else {
@@ -220,23 +153,45 @@ async fn steps(
         return done;
     };
     let restored = roll_back(layout, &previous, ops).await;
-    // Only once the pointer no longer names it, or the unit would start a missing folder.
-    if restored.pointer {
-        set_aside(layout, &plan.version);
-    }
     fail(step, reason, restored)
 }
 
-/// Keeps a release that will not run for inspection, out of the way: the same version can be
-/// installed again later.
-fn set_aside(layout: &Layout, version: &str) {
-    let stamp = time::OffsetDateTime::now_utc().unix_timestamp();
-    let failed_dir = layout.bin_dir.join(format!("{version}.failed-{stamp}"));
-    if let Err(error) = fs::rename(layout.bin_dir.join(version), &failed_dir)
-        .and_then(|()| sync_dir(&layout.bin_dir))
-    {
-        tracing::warn!(%error, "moving the failed release folder aside failed");
-    }
+/// Downloads, verifies and installs the release beside the running one, then points
+/// `bin/current` at it and returns what the pointer named before. A failure says at which step,
+/// and leaves what runs as it was.
+async fn switch_to(
+    plan: &Plan,
+    layout: &Layout,
+    key: &PublicKey,
+    ops: &mut impl Operations,
+) -> Result<PathBuf, (Step, String)> {
+    let report = |step: Step| {
+        record(layout, &UpdateStatus::at(step, &plan.version, &plan.from));
+    };
+    report(Step::Download);
+    let downloading = |reason| (Step::Download, reason);
+    let archive = ops.download(&plan.archive_url, MAX_ARCHIVE_BYTES).await;
+    let archive = archive.map_err(downloading)?;
+    let signature = ops.download(&plan.signature_url, MAX_SIGNATURE_BYTES).await;
+    let signature = signature.map_err(downloading)?;
+
+    report(Step::Signature);
+    verify(plan, key, &archive, &signature).map_err(|reason| (Step::Signature, reason))?;
+
+    report(Step::Install);
+    let installing = |reason| (Step::Install, reason);
+    let pointer = layout.bin_dir.join("current");
+    let previous = fs::read_link(&pointer).map_err(|error| {
+        installing(format!(
+            "{} is not the launch pointer ({error}); reinstall the service",
+            pointer.display()
+        ))
+    })?;
+    install(&archive, plan, &layout.bin_dir).map_err(installing)?;
+    same_schema(ops, &layout.bin_dir.join(&plan.version), &layout.dirs).map_err(installing)?;
+    switch_pointer(&layout.bin_dir, Path::new(&plan.version))
+        .map_err(|error| installing(format!("switching {} failed: {error}", pointer.display())))?;
+    Ok(previous)
 }
 
 fn same_schema(
@@ -373,26 +328,23 @@ fn verify(plan: &Plan, key: &PublicKey, archive: &[u8], signature: &[u8]) -> Res
     Ok(())
 }
 
-/// Extracts the two binaries into a staging folder, then renames it to `release_dir`.
-fn install(archive: &[u8], plan: &Plan, bin_dir: &Path, release_dir: &Path) -> Result<(), String> {
-    if fs::symlink_metadata(release_dir).is_ok() {
-        return Err(format!(
-            "{} already exists and is never overwritten; move it aside to install this release again",
-            release_dir.display()
-        ));
+/// Extracts the two binaries into a staging folder, then puts it at `<bin_dir>/<version>`, in
+/// place of what an update cut off or rolled back left there. Never over the running release.
+fn install(archive: &[u8], plan: &Plan, bin_dir: &Path) -> Result<(), String> {
+    let release_dir = bin_dir.join(&plan.version);
+    if fs::read_link(bin_dir.join("current"))
+        .is_ok_and(|running| running == Path::new(&plan.version))
+    {
+        return Err(format!("{} is the running release", plan.version));
     }
-    let staging = bin_dir.join(format!(".staging-{}-{}", plan.version, std::process::id()));
+    let staging = bin_dir.join(".staging");
+    let _ = fs::remove_dir_all(&staging);
     fs::create_dir(&staging)
         .map_err(|error| format!("creating {} failed: {error}", staging.display()))?;
     let prefix = format!("bosco-{}-{}", plan.version, plan.target);
     let moved = extract(archive, &prefix, &staging).and_then(|()| {
-        if fs::symlink_metadata(release_dir).is_ok() {
-            return Err(format!(
-                "{} appeared during the install",
-                release_dir.display()
-            ));
-        }
-        fs::rename(&staging, release_dir)
+        let _ = fs::remove_dir_all(&release_dir);
+        fs::rename(&staging, &release_dir)
             .and_then(|()| sync_dir(bin_dir))
             .map_err(|error| {
                 format!(
@@ -401,12 +353,7 @@ fn install(archive: &[u8], plan: &Plan, bin_dir: &Path, release_dir: &Path) -> R
                 )
             })
     });
-    if moved.is_err() && fs::symlink_metadata(&staging).is_ok() {
-        // The helper's own half-extracted folder: nothing else ever lives under this name.
-        if let Err(error) = fs::remove_dir_all(&staging) {
-            tracing::warn!(%error, "removing the staging folder failed");
-        }
-    }
+    let _ = fs::remove_dir_all(&staging);
     moved
 }
 
@@ -668,7 +615,7 @@ pub async fn run(home: &Path, plan: Plan, health_url: String) -> anyhow::Result<
         }
     };
     let mut ops = SystemOperations::new(health_url);
-    let status = apply(&plan, &layout, &key, super::RELEASE, &mut ops).await;
+    let status = apply(&plan, &layout, &key, &mut ops).await;
     Ok(status.step == Step::Done)
 }
 

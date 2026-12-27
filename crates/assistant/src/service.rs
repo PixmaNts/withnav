@@ -187,21 +187,6 @@ pub fn unit_path() -> anyhow::Result<PathBuf> {
     Ok(config_home()?.join("systemd").join("user").join(UNIT_NAME))
 }
 
-/// Whether `unit` (the unit file's text) starts this home's `serve` through its launch pointer,
-/// and the pointer exists. A unit written before the pointer existed starts a fixed binary path:
-/// switching the pointer would not change what it runs, so an update would restart the old
-/// release and report it unhealthy.
-pub fn unit_uses_pointer(home: &Path, unit: &str) -> bool {
-    let expected = format!(
-        "ExecStart={} --home {} serve ",
-        systemd_argument(&pointer_binary(home).to_string_lossy(), true),
-        systemd_argument(&home.to_string_lossy(), true)
-    );
-    let pointer_is_link = fs::symlink_metadata(launch_pointer(home))
-        .is_ok_and(|metadata| metadata.file_type().is_symlink());
-    pointer_is_link && unit.lines().any(|line| line.starts_with(&expected))
-}
-
 /// Creates `<home>/bin/current` pointing at the folder of the running binary, unless a pointer
 /// already exists: the updater owns it from then on, and replacing it here would silently move the
 /// service back to whatever binary ran `install-service`.

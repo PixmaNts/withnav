@@ -77,12 +77,11 @@ const STEPS: { step: string; label: string }[] = [
 const stepLabel = (step: string | undefined) => STEPS.find((entry) => entry.step === step)?.label.toLowerCase() ?? step ?? "inconnue"
 /** A step still moving: an in-progress step whose helper is gone (`stale`) never will. */
 const running = (status: UpdateStatus | null) => status !== null && !status.stale && ["download", "signature", "install", "restart", "health"].includes(status.step)
-const INTERRUPTED = "interrupted:"
 
 /** Why this host never updates itself, in the owner's words. */
 function Disabled({ view }: { view: UpdateView }) {
   if (view.channel.state !== "disabled") return null
-  const { reason, command } = view.channel
+  const { reason } = view.channel
   if (reason === "dev_build") return (
     <Callout title="Version de développement">
       <span data-update-disabled="dev_build">Cette installation a été compilée hors du flux de publication : elle ne se met jamais à jour toute seule,
@@ -104,13 +103,6 @@ function Disabled({ view }: { view: UpdateView }) {
     <Callout title="Redémarrez à la main">
       <span data-update-disabled="not_under_service">Bosco ne tourne pas sous son service systemd (il a été lancé depuis un terminal ou tmux) :
         installez la nouvelle version vous-même puis redémarrez-le à la main.</span>
-    </Callout>
-  )
-  if (reason === "service_outdated") return (
-    <Callout tone="warn" title="Service à réinstaller">
-      <span data-update-disabled="service_outdated">Le service démarre un chemin fixe au lieu du lien <code className="font-mono">bin/current</code> :
-        une mise à jour ne changerait pas ce qu’il lance. Réinstallez-le une fois, sur la machine de Bosco :</span>
-      {command && <pre className="mt-2 mb-0 overflow-x-auto rounded-md bg-muted px-3 py-2 font-mono text-meta"><code data-update-command>{command}</code></pre>}
     </Callout>
   )
   return <Callout title="Mises à jour désactivées"><span data-update-disabled={reason}>{view.channel.detail}</span></Callout>
@@ -146,14 +138,6 @@ function Failure({ status }: { status: UpdateStatus }) {
   const restored = status.restored
   const lines: string[] = []
   if (restored?.pointer) lines.push(`le lien bin/current pointe de nouveau sur ${status.pointer ?? status.from ?? "la version précédente"}`)
-  if (status.reason?.startsWith(INTERRUPTED)) return (
-    <Banner tone="bad" data-section="update-failed"
-      title={`La mise à jour vers ${status.version ?? "la nouvelle version"} a été interrompue à l’étape « ${stepLabel(status.failed_step)} ».`}>
-      Le programme d’installation s’est arrêté avant la fin (redémarrage de la machine, processus tué) et rien n’a été remis en place automatiquement.
-      {status.pointer ? <> Aujourd’hui, <code className="font-mono">bin/current</code> pointe sur <code className="font-mono">{status.pointer}</code>.</> : null}
-      {" "}Vous pouvez relancer l’installation.
-    </Banner>
-  )
   const touched = status.failed_step === "restart" || status.failed_step === "health"
   return (
     <Banner tone="bad" data-section="update-failed"

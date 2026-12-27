@@ -1,9 +1,8 @@
 //! Whether this host may update itself, and which release it is offered.
 //!
 //! Updates are offered only to a release build ([`super::RELEASE`] not `dev`) that embeds the
-//! owner's release key, runs under the systemd user unit, and whose unit starts it through the
-//! home's launch pointer. Anything else is reported as one disabled reason the screen explains;
-//! nothing is fetched then.
+//! owner's release key and runs under the systemd user unit. Anything else is reported as one
+//! disabled reason the screen explains; nothing is fetched then.
 //!
 //! The offer comes from the GitHub Releases API: stable releases only (neither a draft nor a
 //! pre-release, a plain `X.Y.Z` tag), strictly newer than the running release, with an archive and
@@ -44,8 +43,6 @@ pub enum DisabledReason {
     NoReleaseKey,
     /// Not running under the systemd user unit (a terminal, tmux): restart by hand.
     NotUnderService,
-    /// The unit starts a fixed binary path instead of the launch pointer: reinstall it once.
-    ServiceOutdated,
 }
 
 /// Whether this host may update itself.
@@ -56,45 +53,7 @@ pub enum Channel {
     Disabled {
         reason: DisabledReason,
         detail: String,
-        /// For `service_outdated`: the commands that rewrite the unit around the pointer.
-        #[serde(skip_serializing_if = "Option::is_none")]
-        command: Option<String>,
     },
-}
-
-/// What the host knows about the service it runs under.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct ServiceProbe {
-    /// This process belongs to [`crate::service::UNIT_NAME`]'s cgroup.
-    pub under_unit: bool,
-    /// The unit file starts this home through `bin/current`, which exists.
-    pub unit_uses_pointer: bool,
-    /// The commands that reinstall the unit for this home and listen address.
-    pub reinstall_command: String,
-}
-
-impl ServiceProbe {
-    /// Reads `/proc/self/cgroup` and the unit file. A host without a home (`serve` on the user's
-    /// directories) is never under the unit: `install-service` always names a home.
-    pub fn detect(home: Option<&Path>, listen: SocketAddr) -> Self {
-        let cgroup = std::fs::read_to_string("/proc/self/cgroup").unwrap_or_default();
-        let unit = crate::service::unit_path()
-            .ok()
-            .and_then(|path| std::fs::read_to_string(path).ok());
-        let binary = std::env::current_exe()
-            .map(|path| path.display().to_string())
-            .unwrap_or_else(|_| "bosco".to_owned());
-        Self {
-            under_unit: home.is_some() && under_unit(&cgroup),
-            unit_uses_pointer: match (home, unit) {
-                (Some(home), Some(unit)) => crate::service::unit_uses_pointer(home, &unit),
-                _ => false,
-            },
-            reinstall_command: home
-                .map(|home| reinstall_command(&binary, home, listen))
-                .unwrap_or_default(),
-        }
-    }
 }
 
 /// Whether one line of `/proc/self/cgroup` puts this process in the unit's cgroup
@@ -109,60 +68,28 @@ pub fn under_unit(cgroup: &str) -> bool {
     })
 }
 
-/// The commands that rewrite the unit through the launch pointer, keeping the listen address.
-pub fn reinstall_command(binary: &str, home: &Path, listen: SocketAddr) -> String {
-    format!(
-        "{} --home {} install-service --force --listen {listen} && systemctl --user daemon-reload && systemctl --user restart bosco",
-        shell_word(binary),
-        shell_word(&home.display().to_string())
-    )
-}
-
-fn shell_word(text: &str) -> String {
-    if !text.is_empty()
-        && text
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '.' | '_' | '-' | '+'))
-    {
-        text.to_owned()
-    } else {
-        format!("'{}'", text.replace('\'', "'\\''"))
-    }
-}
-
-/// The channel for a build of `current`, with or without a release key, under `service`.
-pub fn channel(current: &str, key_present: bool, service: &ServiceProbe) -> Channel {
-    let disabled = |reason, detail: &str, command: Option<String>| Channel::Disabled {
+/// The channel for a build of `current`, with or without a release key.
+pub fn channel(current: &str, key_present: bool, under_service: bool) -> Channel {
+    let disabled = |reason, detail: &str| Channel::Disabled {
         reason,
         detail: detail.to_owned(),
-        command,
     };
     if stable_version(current).is_none() {
         return disabled(
             DisabledReason::DevBuild,
             "a build made outside the release workflow is never updated",
-            None,
         );
     }
     if !key_present {
         return disabled(
             DisabledReason::NoReleaseKey,
             "no release key configured: no download could be verified",
-            None,
         );
     }
-    if !service.under_unit {
+    if !under_service {
         return disabled(
             DisabledReason::NotUnderService,
             "not running under the systemd user unit: install a release and restart by hand",
-            None,
-        );
-    }
-    if !service.unit_uses_pointer {
-        return disabled(
-            DisabledReason::ServiceOutdated,
-            "the unit does not start Bosco through bin/current: reinstall it once",
-            Some(service.reinstall_command.clone()),
         );
     }
     Channel::Enabled
@@ -315,7 +242,8 @@ pub struct UpdaterConfig {
     pub package: Option<String>,
     pub target: String,
     pub key_present: bool,
-    pub service: ServiceProbe,
+    /// This process belongs to the cgroup of [`crate::service::UNIT_NAME`].
+    pub under_service: bool,
     pub releases_url: String,
     pub home: Option<PathBuf>,
     pub status_path: Option<PathBuf>,
@@ -335,7 +263,7 @@ pub struct Updater {
 
 impl Updater {
     pub fn new(mut config: UpdaterConfig) -> Self {
-        let mut channel = channel(&config.current, config.key_present, &config.service);
+        let mut channel = channel(&config.current, config.key_present, config.under_service);
         // The owner reads the package's version instead of « dev »; the channel stays disabled.
         if config.current == super::DEV_RELEASE
             && let Some(version) = config.package.clone()
@@ -344,7 +272,6 @@ impl Updater {
             channel = Channel::Disabled {
                 reason: DisabledReason::NixPackage,
                 detail: "installed by a Nix package: NixOS updates it".to_owned(),
-                command: None,
             };
         }
         let client = reqwest::Client::builder()
@@ -370,7 +297,7 @@ impl Updater {
             package: option_env!("BOSCO_PACKAGE_VERSION").map(str::to_owned),
             target: super::TARGET.to_owned(),
             key_present: super::signature::release_key().is_ok(),
-            service: ServiceProbe::default(),
+            under_service: false,
             releases_url: super::RELEASES_URL.to_owned(),
             home: None,
             status_path: None,
@@ -395,7 +322,10 @@ impl Updater {
             package: option_env!("BOSCO_PACKAGE_VERSION").map(str::to_owned),
             target: super::TARGET.to_owned(),
             key_present: super::signature::release_key().is_ok(),
-            service: ServiceProbe::detect(home, listen),
+            // A host without a home (`serve` on the user's directories) is never under the
+            // unit: `install-service` always names a home.
+            under_service: home.is_some()
+                && under_unit(&std::fs::read_to_string("/proc/self/cgroup").unwrap_or_default()),
             releases_url: super::RELEASES_URL.to_owned(),
             home: home.map(Path::to_path_buf),
             status_path: Some(status::path(data_dir)),
@@ -516,36 +446,6 @@ impl Updater {
         status
     }
 
-    /// At start: an update still in progress whose helper no longer runs was interrupted (the
-    /// machine rebooted, the helper was killed). It is recorded as failed at the step it reached,
-    /// with where `bin/current` really points, so the screen stops showing a step that will never
-    /// move and offers the install again.
-    pub fn recover_interrupted(&self) {
-        let (Some(status_path), Some(home)) = (
-            self.config.status_path.as_deref(),
-            self.config.home.as_deref(),
-        ) else {
-            return;
-        };
-        let current = self.status();
-        if !current.stale {
-            return;
-        }
-        let mut failed = UpdateStatus::at(
-            Step::Failed,
-            current.version.as_deref().unwrap_or_default(),
-            current.from.as_deref().unwrap_or_default(),
-        );
-        failed.failed_step = Some(current.step);
-        failed.reason = Some("interrupted: the update helper stopped before finishing".to_owned());
-        failed.pointer = std::fs::read_link(crate::service::launch_pointer(home))
-            .ok()
-            .map(|target| target.display().to_string());
-        if let Err(error) = status::write(status_path, &failed) {
-            tracing::warn!(%error, "recording the interrupted update failed");
-        }
-    }
-
     /// Starts installing `version`: only the release currently offered, while no other update
     /// runs. Returns the first status the helper continues from.
     ///
@@ -579,11 +479,6 @@ impl Updater {
             health_url: self.config.health_url.clone(),
         };
         if let Err(error) = self.config.launcher.launch(&request) {
-            // A helper of another host process (or one started by hand) holds the unit name: its
-            // status is the one to keep, never overwritten by this refusal.
-            if self.config.launcher.helper_active() {
-                return Err(InstallRefusal::Running);
-            }
             let mut failed = UpdateStatus::at(Step::Failed, &offer.version, &self.config.current);
             failed.failed_step = Some(Step::Download);
             failed.reason = Some(format!("the update helper could not start: {error}"));

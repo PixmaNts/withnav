@@ -107,20 +107,16 @@ erDiagram
     task ||--o{ task : "parent"
     task ||--o{ delegation_attempt : ""
     delegation_attempt ||--o{ delegation_attempt_call : ""
-    task ||--o| dispatcher_reservation : ""
     task ||--o{ task_dependency : ""
     task ||--o{ waiting_task_key : ""
-    task ||--o{ task_receipt : ""
     task ||--o{ mission : "last task"
     timer ||--o{ timer_notice : ""
-    source ||--o| mail_intake : ""
-    source ||--o{ mail_intake_message : ""
 ```
 
 Also: `workflow_call` and `nested_call` (a run calling another), `seen_key`, `kept_display`,
 `proposal`, `setting` and `change_log`, the extension tables (`extension`, `extension_file`,
 `extension_proposal`, `extension_question`, `extension_action`, `extension_waiver`,
-`extension_message`), mail screening and extraction, and run retention.
+`extension_message`), and run retention.
 
 ## Central types
 

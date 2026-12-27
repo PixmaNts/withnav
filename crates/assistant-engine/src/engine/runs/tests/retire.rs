@@ -295,6 +295,12 @@ async fn a_retired_workflow_is_neither_offered_to_a_persona_nor_callable_nor_cal
     assert!(states(&engine, "child").is_empty());
 }
 
+/// Whether `workflow` still keeps its persona from being retired.
+fn depends_on_budget(engine: &Engine, workflow: &str) -> bool {
+    let used = engine.persona_use("budget").unwrap();
+    used.workflows.iter().any(|found| found == workflow)
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn runs_admitted_before_retiring_finish_and_count_as_a_dependency_until_then() {
     let (_dir, clock, engine) = fresh();
@@ -320,7 +326,7 @@ async fn runs_admitted_before_retiring_finish_and_count_as_a_dependency_until_th
     engine.drain_runs().await.unwrap();
     let queued = call("r2").await;
     retire(&engine, "file").await;
-    assert!(engine.workflow_is_dependency("file").unwrap());
+    assert!(depends_on_budget(&engine, "file"));
     engine.drain_runs().await.unwrap();
     clock.advance(Duration::from_secs(120));
     engine.drain_runs().await.unwrap();
@@ -328,10 +334,9 @@ async fn runs_admitted_before_retiring_finish_and_count_as_a_dependency_until_th
     for run in [waiting, queued] {
         assert_eq!(engine.run(&run).unwrap().unwrap().item.state, "succeeded");
     }
-    assert!(!engine.workflow_is_dependency("file").unwrap());
-    assert!(!engine.workflow_is_dependency("inconnu").unwrap());
+    assert!(!depends_on_budget(&engine, "file"));
     restore(&engine, "file").await;
-    assert!(engine.workflow_is_dependency("file").unwrap());
+    assert!(depends_on_budget(&engine, "file"));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

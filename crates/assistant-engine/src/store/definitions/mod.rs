@@ -512,11 +512,12 @@ pub(crate) fn other_reader_words(persona: &str, only: &str, model: &str) -> Stri
     )
 }
 
-/// The checks the validator cannot make: the linked persona is one the host runs, a task's
-/// literal assignee names the owner or a persona this host serves, an agent or transform step
-/// has a runnable host port. The longest a workflow may wait for its clock instant: a year.
+/// The longest a workflow may wait for its clock instant: a year.
 const MAX_CLOCK_WAIT_MS: i64 = 366 * 24 * 60 * 60 * 1_000;
 
+/// The checks the validator cannot make: the linked persona is one the host runs, a task's
+/// literal assignee names the owner or a persona this host serves, an agent or transform step
+/// has a runnable host port.
 fn engine_checks(
     value: &Value,
     catalogue: &Catalogue,

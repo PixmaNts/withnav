@@ -585,7 +585,7 @@ pub struct DefinitionChange {
     pub proposed_hash: String,
     /// `{"added": [..], "removed": [..]}`: the rights an approval grants or takes away: declared
     /// inputs, `mcp:<server>/<tool>` for each MCP tool the version calls (a server id never holds
-    /// `/`), `native:<tool>` for each native one, and `execute:<persona>` for each persona a callable contract allows to execute it.
+    /// `/`), `native:<tool>` for each native one, `net:<origin>` for each site a `fetch` step writes, and `execute:<persona>` for each persona a callable contract allows to execute it.
     pub rights_delta: Value,
     /// For a pending workflow change, the rights it asks for that the owner had withdrawn, as
     /// they stand when the card is read: approving gives them back to this version.
@@ -636,15 +636,6 @@ pub struct DefinitionChange {
 pub struct CardAnswer {
     pub option: String,
     pub binding: String,
-}
-
-/// `POST /api/v1/proposals/{id}/preview` body: how many of its workflow's most recent retained
-/// events to replay (default 10, 1 to 50).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ProposalPreviewRequest {
-    #[serde(default)]
-    pub limit: Option<u32>,
 }
 
 /// What asking for an offline preview found: the bound candidate and, per replayed event, only
@@ -1249,26 +1240,6 @@ pub struct WorkflowDefinition {
     pub persona: String,
     /// The active version, from 1.
     pub version: u64,
-}
-
-/// The callable contract of a workflow's active version, as declared and as it stands: who may
-/// execute the workflow, which of them see it pinned (a context choice, never a right), and which
-/// allowed personas still hold an unrevoked execute grant. `persona` is the linked persona the
-/// workflow runs as, never an execute right by itself.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct WorkflowCallable {
-    pub description: String,
-    /// The typed object input schema the active definition declares.
-    pub input: Value,
-    /// Personas the active definition allows to execute the workflow.
-    pub allow: Vec<String>,
-    /// Allowed personas the active definition pins into their context.
-    pub pin: Vec<String>,
-    /// Allowed personas that still hold an unrevoked, unexpired execute grant at the active
-    /// version.
-    pub effective: Vec<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub persona: Option<String>,
 }
 
 /// One callable workflow as an authorized persona reads it for discovery: its callable surface

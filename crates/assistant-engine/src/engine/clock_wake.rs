@@ -1,5 +1,5 @@
 //! The clock worker: it admits each approved workflow's instant once it has come, then drives
-//! the runs it started. The host runs [`Engine::run_clock`] for as long as it serves; it sleeps
+//! the runs it started. [`Engine::run_workers`] starts it; it sleeps
 //! until the next instant waiting, a card is answered, or a minute has passed, so a changed
 //! wall clock is noticed. It drives only the clock's runs: an owner's note or a demonstration
 //! invoice is never run here, and the timers and missions have workers of their own.
@@ -27,16 +27,8 @@ impl Engine {
         self.install_cron().await
     }
 
-    /// Admits every instant that has come, for the workflows that take it now, then drives the
-    /// clock's runs, those left queued or claimed by a stopped process included; returns how
-    /// many runs finished.
-    pub async fn wake_due_clocks(&self) -> Result<u64, EngineError> {
-        let now = self.clock_now_ms()?;
-        self.wake_due(now).await
-    }
-
     /// [`Engine::wake_due_clocks`] for the instants due at `cutoff`, the time its scan began.
-    async fn wake_due(&self, cutoff: i64) -> Result<u64, EngineError> {
+    pub(crate) async fn wake_due(&self, cutoff: i64) -> Result<u64, EngineError> {
         self.install_clock().await?;
         for pending in self.store.pending_clock()? {
             let Some(due) = instant_ms(&pending.at).filter(|due| *due <= cutoff) else {
@@ -70,12 +62,6 @@ impl Engine {
         .await
     }
 
-    /// The engine clock's time in Unix milliseconds.
-    pub(super) fn clock_now_ms(&self) -> Result<i64, EngineError> {
-        crate::run::clock_ms(self.clock.as_ref())
-            .map_err(|error| EngineError::Store(format!("run: {error:?}")))
-    }
-
     /// The first instant waiting that was still ahead at `cutoff`, if one waits. One already
     /// due at `cutoff` was tried in that scan; it is left to the next reading, a minute later at
     /// most, so a workflow paused, disabled or whose admission failed is not retried in a loop.
@@ -91,7 +77,7 @@ impl Engine {
     }
 
     /// Wakes every approved workflow at its instant, for as long as the host serves.
-    pub async fn run_clock(self) {
+    pub(crate) async fn run_clock(self) {
         loop {
             // The scan's start is its cutoff: an instant reached while it drives a slow run is
             // not counted as seen.

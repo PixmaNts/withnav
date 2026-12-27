@@ -3,7 +3,7 @@ use crate::ports::actuator::{Actuator, ActuatorFuture, EffectOutcome};
 use crate::ports::agents::{AgentFailure, AgentFuture, AgentRequest, PersonaAgents};
 use crate::ports::tools::{PersonaTools, ToolAnswer, ToolDescription, ToolFailure, ToolRequest};
 use crate::store::simulation::{
-    MAX_REPLAY_INPUTS, ReplayInputSnapshot, ReplayInputUnavailable, ReplaySnapshotOutcome,
+    ReplayInputSnapshot, ReplayInputUnavailable, ReplaySnapshotOutcome,
 };
 use crate::test_support::clock::ControlledClock;
 use crate::test_support::ports::{ScriptedModels, ScriptedTransforms};
@@ -184,13 +184,13 @@ impl Home {
         self.accept(&made).unwrap();
     }
 
-    fn snapshot(&self, made: &Made, limit: u32) -> ReplaySnapshotOutcome {
-        self.engine.replay_input_snapshot(&made.id, limit).unwrap()
+    fn snapshot(&self, made: &Made) -> ReplaySnapshotOutcome {
+        self.engine.replay_input_snapshot(&made.id).unwrap()
     }
 
-    fn replay(&self, made: &Made, limit: u32) -> ReplayOutcome {
+    fn replay(&self, made: &Made) -> ReplayOutcome {
         self.rt
-            .block_on(self.engine.replay_pending_modification(&made.id, limit))
+            .block_on(self.engine.replay_pending_modification(&made.id))
             .unwrap()
     }
 
@@ -372,7 +372,7 @@ fn ready(outcome: ReplaySnapshotOutcome) -> ReplayInputSnapshot {
 }
 
 // Given a pending workflow modification, four recent events routed to that workflow
-// When the owner asks for a snapshot with a smaller limit, then a larger one
+// When the owner asks for a snapshot, then again once more events than it replays were admitted
 // Then the snapshot names the exact base, proposed version and hash, keeps the snapshot time,
 //   returns the most recent inputs in ascending admission order with exact event times and stored
 //   payloads, says when history was truncated, and leaves the card and runs unchanged
@@ -416,22 +416,21 @@ fn simulation_snapshot_loads_recent_routed_inputs_in_admission_order() {
     );
     let runs_before = home.runs("matin");
 
-    let recent = ready(home.snapshot(&card, 2));
-    assert_eq!(recent.workflow_id, "matin");
-    assert_eq!(recent.base_version, 1);
+    let all = ready(home.snapshot(&card));
+    assert_eq!(all.workflow_id, "matin");
+    assert_eq!(all.base_version, 1);
     assert_eq!(
-        (recent.proposed_version, recent.proposed_hash.as_str()),
+        (all.proposed_version, all.proposed_hash.as_str()),
         (2, change.proposed_hash.as_str())
     );
     assert_eq!(
-        recent.definition["steps"][0]["output"]["morning"],
+        all.definition["steps"][0]["output"]["morning"],
         json!("dates.hour(now) < 11")
     );
-    assert_eq!(recent.snapshot_ms, MORNING_MS);
-    assert!(recent.truncated);
+    assert_eq!(all.snapshot_ms, MORNING_MS);
+    assert!(!all.truncated);
     assert_eq!(
-        recent
-            .inputs
+        all.inputs
             .iter()
             .map(|input| (
                 input.admission_id,
@@ -440,13 +439,14 @@ fn simulation_snapshot_loads_recent_routed_inputs_in_admission_order() {
             ))
             .collect::<Vec<_>>(),
         [
+            (first, first, "2026-12-09T09:00:00+01:00"),
+            (second, second, "2026-12-09T08:10:00Z"),
             (third, third, "2026-12-09T09:20:00.250+01:00"),
             (fourth, fourth, "2026-12-09T09:30:59+01:00"),
         ]
     );
     assert_eq!(
-        recent
-            .inputs
+        all.inputs[2..]
             .iter()
             .map(|input| (
                 &input.source_id,
@@ -474,26 +474,25 @@ fn simulation_snapshot_loads_recent_routed_inputs_in_admission_order() {
         ]
     );
 
-    let all = ready(home.snapshot(&card, 10));
-    assert!(!all.truncated);
-    assert_eq!(
-        all.inputs
-            .iter()
-            .map(|input| (input.admission_id, input.occurred.as_str()))
-            .collect::<Vec<_>>(),
-        [
-            (first, "2026-12-09T09:00:00+01:00"),
-            (second, "2026-12-09T08:10:00Z"),
-            (third, "2026-12-09T09:20:00.250+01:00"),
-            (fourth, "2026-12-09T09:30:59+01:00"),
-        ]
-    );
     assert_eq!(all.inputs[1].payload, json!({"kwh": 2}));
     assert_eq!(
         home.engine.proposal(&card.id).unwrap().unwrap(),
         card_before
     );
     assert_eq!(home.runs("matin"), runs_before);
+    for n in 5..=11 {
+        home.admit(
+            &format!("e{n}"),
+            "demo.reading@1",
+            "2026-12-09T09:40:00+01:00",
+            &json!({"kwh": n}),
+            &routed,
+        );
+    }
+    let recent = ready(home.snapshot(&card));
+    assert!(recent.truncated);
+    assert_eq!(recent.inputs.len(), 10);
+    assert_eq!(recent.inputs[0].admission_id, second);
 }
 
 // Given two workflows subscribed to the same event kind, and a pending modification of one that
@@ -554,7 +553,7 @@ fn simulation_snapshot_filters_by_workflow_and_candidate_subscriptions() {
         &[],
     );
 
-    let matin = ready(home.snapshot(&matin_card, 10));
+    let matin = ready(home.snapshot(&matin_card));
     assert_eq!(
         matin
             .inputs
@@ -563,7 +562,7 @@ fn simulation_snapshot_filters_by_workflow_and_candidate_subscriptions() {
             .collect::<Vec<_>>(),
         [new_matin, shared]
     );
-    let soir = ready(home.snapshot(&soir_card, 10));
+    let soir = ready(home.snapshot(&soir_card));
     assert_eq!(
         soir.inputs
             .iter()
@@ -571,7 +570,7 @@ fn simulation_snapshot_filters_by_workflow_and_candidate_subscriptions() {
             .collect::<Vec<_>>(),
         [old_soir]
     );
-    let aube = ready(home.snapshot(&aube_card, 10));
+    let aube = ready(home.snapshot(&aube_card));
     assert_eq!(aube.workflow_id, "aube");
     assert!(aube.inputs.is_empty());
     assert!(!aube.truncated);
@@ -601,7 +600,7 @@ fn simulation_snapshot_refuses_a_moved_base_without_changing_proposals_or_runs()
     );
     let before = home.live("matin");
 
-    let ReplaySnapshotOutcome::Blocked(why) = home.snapshot(&card, 10) else {
+    let ReplaySnapshotOutcome::Blocked(why) = home.snapshot(&card) else {
         panic!("not stale");
     };
     assert_eq!(codes(&why), ["stale_base"]);
@@ -650,7 +649,7 @@ fn simulation_snapshot_reports_changed_or_missing_inputs() {
         let runs_before = home.runs("matin");
 
         assert_eq!(
-            home.snapshot(&card, 10),
+            home.snapshot(&card),
             ReplaySnapshotOutcome::InputUnavailable {
                 admission_id,
                 reason,
@@ -678,37 +677,18 @@ fn simulation_snapshot_refuses_creation_source_and_settled_proposals() {
         "prices",
         "https://example.invalid/prices",
     ));
-    let missing = home.engine.replay_input_snapshot("missing", 10).unwrap();
+    let missing = home.engine.replay_input_snapshot("missing").unwrap();
     assert_eq!(missing, ReplaySnapshotOutcome::Missing);
     assert_eq!(
-        home.snapshot(&creation, 10),
+        home.snapshot(&creation),
         ReplaySnapshotOutcome::NotModification
     );
-    assert_eq!(
-        home.snapshot(&source, 10),
-        ReplaySnapshotOutcome::NotWorkflow
-    );
+    assert_eq!(home.snapshot(&source), ReplaySnapshotOutcome::NotWorkflow);
     home.refuse(&card);
-    assert_eq!(home.snapshot(&card, 10), ReplaySnapshotOutcome::Missing);
+    assert_eq!(home.snapshot(&card), ReplaySnapshotOutcome::Missing);
     assert_eq!(home.state(&card), "refused");
     assert_eq!(home.state(&creation), "open");
     assert_eq!(home.state(&source), "open");
-}
-
-// Given a limit outside the supported bound
-// When a snapshot is requested
-// Then it is refused as an invalid query naming the limit, before reading anything
-#[test]
-fn simulation_snapshot_rejects_an_unbounded_or_zero_limit() {
-    let home = home();
-    for limit in [0, MAX_REPLAY_INPUTS + 1] {
-        let error = home.engine.replay_input_snapshot("any", limit).unwrap_err();
-        let EngineError::Invalid(diagnostics) = error else {
-            panic!("not invalid: {error:?}");
-        };
-        assert_eq!(diagnostics.len(), 1);
-        assert_eq!(diagnostics[0].path, "limit");
-    }
 }
 
 // --- Private replay execution -------------------------------------------------------------
@@ -801,7 +781,7 @@ fn simulation_replay_two_events_see_sequential_private_writes() {
     let card = home.proposed(&note_close_workflow("matin"));
     let before = home.live("matin");
 
-    let report = preview(home.replay(&card, 10));
+    let report = preview(home.replay(&card));
     assert_eq!(report.proposal, card.id);
     assert_eq!(report.workflow, "matin");
     assert_eq!((report.base_version, report.proposed_version), (1, 2));
@@ -861,11 +841,6 @@ fn simulation_replay_two_events_see_sequential_private_writes() {
             .any(|output| { output.name == "route" && output.value == Some(json!("closed")) })
     );
     assert!(!format!("{report:?}").contains("invoice-1"));
-    let recent = preview(home.replay(&card, 1));
-    assert_eq!(recent.events.len(), 1);
-    assert_eq!(recent.events[0].occurred, "2026-12-09T09:01:00Z");
-    assert!(recent.history_truncated);
-    assert!(!recent.truncated);
     assert_eq!(home.live("matin"), before);
 }
 
@@ -926,7 +901,7 @@ fn simulation_replay_uses_isolated_pre_existing_state() {
     let card = home.proposed(&closing);
     let before = home.live("target");
 
-    let report = preview(home.replay(&card, 10));
+    let report = preview(home.replay(&card));
     assert_eq!(report.events.len(), 1);
     let event = &report.events[0];
     assert_eq!(event.outcome, ProposalPreviewOutcome::Completed);
@@ -1214,7 +1189,7 @@ fn simulation_replay_marks_partial_and_would_ask_without_calling_ports() {
         let candidate = note_workflow("matin", outputs, steps);
         let card = home.proposed(&candidate);
         let before = home.live("matin");
-        let report = preview(home.replay(&card, 10));
+        let report = preview(home.replay(&card));
         assert_eq!(report.events.len(), 1, "{label}");
         check(&report, secret);
         assert_eq!(home.live("matin"), before, "{label}");
@@ -1242,7 +1217,7 @@ fn simulation_preview_leaves_real_execution_unchanged() {
         }}}]),
     );
     let card = home.proposed(&ticket);
-    let report = preview(home.replay(&card, 10));
+    let report = preview(home.replay(&card));
     assert_eq!(report.events.len(), 1);
     assert_eq!(report.events[0].outcome, ProposalPreviewOutcome::Completed);
     assert_eq!(report.events[0].tasks.len(), 1);
@@ -1280,7 +1255,7 @@ fn simulation_replay_distinguishes_no_history_and_missing_data() {
     empty.activate(&note_echo("matin"));
     let card = empty.proposed(&note_close_workflow("matin"));
 
-    let nothing = preview(empty.replay(&card, 10));
+    let nothing = preview(empty.replay(&card));
     assert_eq!(
         (
             nothing.workflow.as_str(),
@@ -1309,7 +1284,7 @@ fn simulation_replay_distinguishes_no_history_and_missing_data() {
         home.execute(format!("{mutation}{}{}", live.admission_id, ";"));
         let before = home.live("matin");
         assert_eq!(
-            home.replay(&card, 10),
+            home.replay(&card),
             ReplayOutcome::InputUnavailable {
                 admission_id: live.admission_id,
                 reason,
@@ -1345,7 +1320,7 @@ fn simulation_replay_preserves_event_time_for_clock_triggers() {
     home.clock.advance(2 * HOUR);
     let card = home.proposed(&clock_workflow("batch", "2026-12-09T14:00:00+01:00"));
     let before = home.live("batch");
-    let report = preview(home.replay(&card, 10));
+    let report = preview(home.replay(&card));
     assert_eq!(report.events.len(), 1);
     let event = &report.events[0];
     assert_eq!(
@@ -1389,7 +1364,7 @@ fn simulation_replay_records_a_deterministic_failure_by_its_closed_code() {
     );
     let card = home.proposed(&failing);
     let before = home.live("matin");
-    let report = preview(home.replay(&card, 10));
+    let report = preview(home.replay(&card));
     assert_eq!(report.events.len(), 1);
     let event = &report.events[0];
     assert_eq!(
@@ -1426,7 +1401,7 @@ fn simulation_replay_attributes_failure_to_the_failing_step_not_an_output_error_
         ]),
     );
     let card = home.proposed(&failing);
-    let report = preview(home.replay(&card, 1));
+    let report = preview(home.replay(&card));
     assert_eq!(report.events.len(), 1);
     assert_eq!(
         report.events[0].outcome,
@@ -1474,7 +1449,7 @@ fn simulation_replay_validation_calls_no_host_port_metadata() {
     );
     let card = home.proposed(&candidate);
     recorder.0.store(0, Ordering::SeqCst);
-    let report = preview(home.replay(&card, 1));
+    let report = preview(home.replay(&card));
     assert!(report.partial);
     assert_eq!(
         report.events[0].outcome,
@@ -1497,10 +1472,9 @@ fn webhook_clock_workflow() -> Value {
 }
 
 // Given a webhook workflow whose two retained events include an accepted pre-epoch timestamp
-// When the latest event alone is previewed, then both events are requested
-// Then the latest previews at its own historical time, and including the pre-epoch event is
-//   refused as InputUnavailable InvalidEventTime for that admission before any run, with live
-//   execution and state unchanged
+// When a modification is previewed over them
+// Then the pre-epoch event is refused as InputUnavailable InvalidEventTime for that admission
+//   before any run, with live execution and state unchanged
 #[test]
 fn simulation_replay_rejects_pre_epoch_trigger_time_as_input_unavailable() {
     let home = home();
@@ -1546,19 +1520,13 @@ fn simulation_replay_rejects_pre_epoch_trigger_time_as_input_unavailable() {
     candidate["steps"][0]["id"] = json!("when_new");
     let card = home.proposed(&candidate);
     let before = home.live("archive");
-    let recent = preview(home.replay(&card, 1));
-    assert_eq!(recent.events.len(), 1);
-    assert_eq!(recent.events[0].outputs[0].value, Some(json!(6)));
-    assert!(recent.history_truncated && !recent.truncated);
     assert_eq!(
-        home.replay(&card, 2),
+        home.replay(&card),
         ReplayOutcome::InputUnavailable {
             admission_id: early.unwrap(),
             reason: ReplayInputUnavailable::InvalidEventTime,
         }
     );
-    // Refusing the older input leaves the recent preview reproducibly intact.
-    assert_eq!(preview(home.replay(&card, 1)), recent);
     assert_eq!(home.live("archive"), before);
 }
 
@@ -1586,13 +1554,13 @@ fn simulation_replay_owner_done_matches_exact_task_revision_binding() {
         .unwrap();
     assert_eq!(home.rt.block_on(home.engine.drive_owner_done()).unwrap(), 1);
     let card = home.proposed(&definition(&b));
-    let before = home.replay(&card, 10);
+    let before = home.replay(&card);
     assert!(empty_preview(&before), "{before:?}");
     home.rt
         .block_on(home.engine.finish_task_as_owner(&b, 0))
         .unwrap();
     assert_eq!(home.rt.block_on(home.engine.drive_owner_done()).unwrap(), 0);
-    let ReplayOutcome::Blocked(why) = home.replay(&card, 10) else {
+    let ReplayOutcome::Blocked(why) = home.replay(&card) else {
         panic!("not blocked");
     };
     assert_eq!(codes(&why), ["task_not_todo"]);
@@ -1622,7 +1590,7 @@ fn simulation_replay_effect_bound_marks_only_omitted_effects() {
         json!({"ok": {"type": "boolean"}}),
         json!(steps),
     ));
-    let report = preview(summary.replay(&card, 1));
+    let report = preview(summary.replay(&card));
     let event = &report.events[0];
     assert_eq!(event.outcome, ProposalPreviewOutcome::Completed);
     assert_eq!((event.seen.len(), event.outputs.len()), (31, 1));
@@ -1651,7 +1619,7 @@ fn simulation_replay_effect_bound_marks_only_omitted_effects() {
         ]),
     );
     let card = loop_home.proposed(&candidate);
-    let report = preview(loop_home.replay(&card, 1));
+    let report = preview(loop_home.replay(&card));
     let event = &report.events[0];
     assert_eq!(event.outcome, ProposalPreviewOutcome::Completed);
     assert_eq!(
@@ -1662,8 +1630,8 @@ fn simulation_replay_effect_bound_marks_only_omitted_effects() {
 
     let items17 = (0..17).map(|i| format!("line{i}")).collect();
     loop_home.run_note_items("loopcap", "r17", "order", Some(items17));
-    let report = preview(loop_home.replay(&card, 1));
-    let event = &report.events[0];
+    let report = preview(loop_home.replay(&card));
+    let event = &report.events[1];
     assert_eq!(event.outcome, ProposalPreviewOutcome::Completed);
     assert_eq!(
         event.tasks.len() + event.seen.len() + event.outputs.len(),
@@ -1688,7 +1656,7 @@ fn simulation_snapshot_skips_unused_current_state() {
         json!({"text": {"type": "string"}}),
         json!([{"id": "emit", "output": {"text": "event.payload.text"}}]),
     ));
-    let snapshot = ready(output_home.snapshot(&output_only, 10));
+    let snapshot = ready(output_home.snapshot(&output_only));
     assert!(snapshot.tasks.is_empty());
     assert!(snapshot.waiting_keys.is_empty());
     assert!(snapshot.seen_keys.is_empty());
@@ -1698,7 +1666,7 @@ fn simulation_snapshot_skips_unused_current_state() {
     empty.owner_task("unrelated");
     empty.activate(&note_echo("inbox"));
     let card = empty.proposed(&note_close_workflow("inbox"));
-    let snapshot = ready(empty.snapshot(&card, 10));
+    let snapshot = ready(empty.snapshot(&card));
     assert!(snapshot.inputs.is_empty());
     assert!(snapshot.tasks.is_empty());
     assert!(snapshot.waiting_keys.is_empty());
@@ -1737,7 +1705,7 @@ fn simulation_replay_truncates_each_event_independently() {
             {"id": "out", "output": {"ok": "True"}}
         ]),
     ));
-    let report = preview(home.replay(&card, 3));
+    let report = preview(home.replay(&card));
     assert!(report.truncated);
     assert_eq!(report.events.len(), 3);
     for (event, (effects, truncated)) in
@@ -1788,25 +1756,25 @@ fn simulation_snapshot_state_row_bound_is_exact_and_unused_tasks_are_skipped() {
          SELECT 'memo:'||i,'Other','Description','task','memo','todo','owner','owner','[]','[]' FROM n;",
         max - 1
     ));
-    let exact = ready(home.snapshot(&read, 1));
+    let exact = ready(home.snapshot(&read));
     assert_eq!(
         (exact.tasks.len(), exact.kind_definitions.len()),
         (max - 1, 1)
     );
     drop(exact);
     home.owner_task("over the limit");
-    assert_eq!(home.replay(&read, 1), ReplayOutcome::StateTooLarge);
+    assert_eq!(home.replay(&read), ReplayOutcome::StateTooLarge);
     for card in [&empty, &echo] {
-        let snapshot = ready(home.snapshot(card, 1));
+        let snapshot = ready(home.snapshot(card));
         assert!(
             snapshot.tasks.is_empty()
                 && snapshot.waiting_keys.is_empty()
                 && snapshot.seen_keys.is_empty()
         );
     }
-    assert!(empty_preview(&home.replay(&empty, 1)));
+    assert!(empty_preview(&home.replay(&empty)));
     assert_eq!(
-        preview(home.replay(&echo, 1)).events[0].outputs[0].value,
+        preview(home.replay(&echo)).events[0].outputs[0].value,
         Some(json!("invoice"))
     );
 }
@@ -1947,7 +1915,7 @@ fn simulation_replay_skips_port_capability_checks_only_while_previewing() {
         let card = home.proposed(&candidate);
         gate.enabled.store(false, Ordering::SeqCst);
         assert!(gate.calls.swap(0, Ordering::SeqCst) > 0);
-        let report = preview(home.replay(&card, 1));
+        let report = preview(home.replay(&card));
         assert_eq!(
             report.events[0].outcome,
             ProposalPreviewOutcome::Partial {
@@ -1988,7 +1956,7 @@ fn simulation_snapshot_refuses_oversized_current_state_explicitly() {
     ));
     let card = home.proposed(&note_close_workflow("big"));
     let before = home.live("big");
-    assert_eq!(home.replay(&card, 10), ReplayOutcome::StateTooLarge);
+    assert_eq!(home.replay(&card), ReplayOutcome::StateTooLarge);
     assert_eq!(home.live("big"), before);
 }
 
@@ -2571,12 +2539,12 @@ fn simulation_passes_over_the_events_the_retention_purge_erased() {
         ));
     };
     erase(old);
-    let shown = preview(home.replay(&card, 10));
+    let shown = preview(home.replay(&card));
     assert_eq!(shown.events.len(), 1);
     assert_eq!(shown.events[0].admission_sequence, recent);
     assert!(shown.history_truncated);
     erase(recent);
-    assert!(empty_preview(&home.replay(&card, 10)));
+    assert!(empty_preview(&home.replay(&card)));
 }
 
 // Given a modification that offers the tasks a loop over the note's items just made
@@ -2604,7 +2572,7 @@ fn simulation_replay_of_a_list_to_choose_from_asks_only_when_it_has_items() {
                 "else": [{"id": "no_items", "output": {"ok": "False"}}]}]),
         );
         let card = home.proposed(&candidate);
-        let report = preview(home.replay(&card, 10));
+        let report = preview(home.replay(&card));
         let expected = if asked {
             ProposalPreviewOutcome::WouldAsk {
                 step: "which".into(),

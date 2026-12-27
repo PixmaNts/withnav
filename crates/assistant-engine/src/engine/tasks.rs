@@ -2,20 +2,23 @@
 //! picks the id, the kind and the first state; the host names the creator from the caller it
 //! authenticated, never from the request.
 
+use crate::ids::fresh_id;
 use assistant_core::time::instant;
 use std::time::SystemTime;
 
-use assistant_api::web::{Diagnostic, TaskDetail};
+use assistant_api::web::{Diagnostic, Page, TaskDetail, TaskItem, TaskQuery};
 use assistant_core::kanban::{Assignee, Creator, TaskKind, TaskState, task::Task};
 use assistant_core::time::zone::{self, Resolved, Zone};
 use time::format_description::well_known::Rfc3339;
 use time::{Date, Month, OffsetDateTime, Time};
 
+use super::query::{cursor, diagnostic, limit};
 use super::{Engine, EngineError};
 use crate::kanban::{
     CreateResult, CreateTask, DependencyRefusal, EditTaskOutcome, MAX_OWNER_WAIT_REASON,
     TaskFields, UpdateResult, owner_wait_reason, valid_owner_wait_reason,
 };
+use crate::store::views::TaskFilter;
 use assistant_core::kanban::Actor;
 
 /// The persona that receives the engine's incidents; only checked for incident tasks.
@@ -92,7 +95,62 @@ impl NewTaskFields {
     }
 }
 
+const TASK_STATES: &[&str] = &[
+    "todo",
+    "running",
+    "waiting",
+    "blocked",
+    "done",
+    "failure",
+    "cancelled",
+];
+
 impl Engine {
+    /// Tasks, newest first, filtered by equality on state, assignee and category.
+    pub fn tasks(&self, query: &TaskQuery) -> Result<Page<TaskItem>, EngineError> {
+        let mut errors = Vec::new();
+        let state = query.state.clone();
+        if let Some(state) = &state
+            && !TASK_STATES.contains(&state.as_str())
+        {
+            errors.push(diagnostic("state", "unknown task state"));
+        }
+        let assignee = match query.assignee.as_deref() {
+            None => None,
+            Some("owner") => Some(("owner".to_owned(), None)),
+            Some("unassigned") => Some(("unassigned".to_owned(), None)),
+            Some(other) => match other.strip_prefix("persona:") {
+                Some(id) if !id.is_empty() => Some(("persona".to_owned(), Some(id.to_owned()))),
+                _ => {
+                    errors.push(diagnostic(
+                        "assignee",
+                        "expected owner, unassigned or persona:<id>",
+                    ));
+                    None
+                }
+            },
+        };
+        if query.category.as_deref() == Some("") {
+            errors.push(diagnostic("category", "empty category"));
+        }
+        let after = cursor(query.cursor.as_deref(), &mut errors);
+        let limit = limit(query.limit, &mut errors);
+        if !errors.is_empty() {
+            return Err(EngineError::Invalid(errors));
+        }
+        Ok(self.store.task_page(TaskFilter {
+            state,
+            assignee,
+            category: query.category.clone(),
+            after,
+            limit,
+        })?)
+    }
+
+    pub fn task(&self, id: &str) -> Result<Option<TaskDetail>, EngineError> {
+        Ok(self.store.task_detail(id.to_owned())?)
+    }
+
     /// Refuses an empty creating persona with the diagnostic every creation path gives.
     pub(super) fn check_creator(creator: &str) -> Result<(), EngineError> {
         if creator.is_empty() {
@@ -105,22 +163,13 @@ impl Engine {
     }
 
     /// Create `task` as persona `creator`, in state `todo`, and return it as the API shows it.
-    /// The caller authenticated `creator`; nothing in `task` can change who created it.
+    /// The caller authenticated `creator`; nothing in `task` can change who created it. `after`
+    /// names the predecessor tasks the new task waits for: each must exist, none may be the new
+    /// task itself, and together they may not form a cycle, checked inside the write transaction
+    /// that inserts the task.
     ///
     /// # Errors
     /// [`EngineError::Invalid`] with one diagnostic per refused field, nothing written.
-    pub async fn create_task(
-        &self,
-        creator: &str,
-        task: NewTask,
-        now: SystemTime,
-    ) -> Result<TaskDetail, EngineError> {
-        self.create_task_after(creator, task, Vec::new(), now).await
-    }
-
-    /// [`Engine::create_task`] with `after`: the predecessor tasks the new task waits for. Each
-    /// must exist, none may be the new task itself, and together they may not form a cycle;
-    /// those checks run inside the write transaction that inserts the task.
     pub async fn create_task_after(
         &self,
         creator: &str,
@@ -155,19 +204,11 @@ impl Engine {
         Ok(())
     }
 
-    /// Create `task` as the owner, in state `todo`. The caller authenticated the owner.
+    /// Create `task` as the owner, in state `todo`, waiting for the tasks `after` names. The
+    /// caller authenticated the owner.
     ///
     /// # Errors
     /// [`EngineError::Invalid`] with one diagnostic per refused field, nothing written.
-    pub async fn create_owner_task(
-        &self,
-        task: NewTask,
-        now: SystemTime,
-    ) -> Result<TaskDetail, EngineError> {
-        self.create_owner_task_after(task, Vec::new(), now).await
-    }
-
-    /// [`Engine::create_owner_task`] with `after`: the predecessor tasks the new task waits for.
     pub async fn create_owner_task_after(
         &self,
         task: NewTask,
@@ -734,7 +775,7 @@ fn due_instant(text: &str, now: SystemTime, zone: &dyn Zone) -> Result<i64, &'st
 }
 
 pub(super) fn task_id(now: SystemTime) -> String {
-    super::fresh_id("task", now)
+    fresh_id("task", now)
 }
 
 #[cfg(test)]

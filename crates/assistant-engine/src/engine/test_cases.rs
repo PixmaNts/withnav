@@ -7,7 +7,9 @@ use assistant_api::web::{
 };
 use assistant_core::time::instant;
 
-use super::{Engine, EngineError, RUN_STATES, diagnostic};
+use super::query::diagnostic;
+use super::{Engine, EngineError};
+use crate::store::RUN_STATES;
 use crate::store::simulation::ReplaySnapshotOutcome;
 use assistant_api::web::Diagnostic;
 
@@ -51,8 +53,8 @@ impl Engine {
     }
 
     /// Hold the single test slot as a run in progress does, so the host's tests can meet a busy
-    /// engine without racing a real run (its tests do not build the engine's `test-support`).
-    #[doc(hidden)]
+    /// engine without racing a real run.
+    #[cfg(any(test, all(feature = "test-support", assistant_test_support)))]
     pub fn hold_test_slot(&self) -> tokio::sync::OwnedSemaphorePermit {
         std::sync::Arc::clone(&self.test_runs)
             .try_acquire_owned()

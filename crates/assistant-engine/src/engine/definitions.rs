@@ -2,18 +2,20 @@
 //! stores it as one numbered version with its proposal, and accepting that proposal activates
 //! exactly that version or nothing. Here too, what an extension's card and a question show.
 
+use crate::ids::fresh_id;
 use assistant_api::web::{
-    CallableWorkflowItem, CardItem, CardSubject, DefinitionChange, Diagnostic, KindRef, SourceItem,
-    WithdrawnRight, WorkflowCallable, WorkflowVersionItem,
+    CallableWorkflowItem, CardItem, CardQuery, CardSubject, DefinitionChange, Diagnostic, KindRef,
+    Page, SourceItem, WithdrawnRight, WorkflowVersionItem,
 };
 use assistant_core::{definitions, display};
 use serde_json::Value;
 
-use super::{Engine, EngineError, fresh_id, workflows};
+use super::query::{cursor, diagnostic, limit};
+use super::{Engine, EngineError, workflows};
 use crate::cards::{Answer, AnswerOutcome, Answering, REFUSE, Surface};
 use crate::store::cards::{AnswerResult, Answered};
 use crate::store::definitions::{Author, OfferedDefinition, Proposed, RolledBack, callable};
-use crate::store::views::{CardRecord, StoredChange};
+use crate::store::views::{CardFilter, CardRecord, StoredChange};
 
 /// The most bytes a proposed definition may take. The supported subset fits in a few kilobytes;
 /// the bound keeps a runaway model output out of the writer.
@@ -73,7 +75,45 @@ pub enum CardAnswered {
     Missing,
 }
 
+const CARD_STATES: &[&str] = &[
+    "pending",
+    "approved",
+    "refused",
+    "ignored",
+    "expired",
+    "withdrawn",
+];
+
 impl Engine {
+    /// Cards, newest first, filtered by state.
+    pub fn cards(&self, query: &CardQuery) -> Result<Page<CardItem>, EngineError> {
+        let mut errors = Vec::new();
+        if let Some(state) = &query.state
+            && !CARD_STATES.contains(&state.as_str())
+        {
+            errors.push(diagnostic("state", "unknown card state"));
+        }
+        let after = cursor(query.cursor.as_deref(), &mut errors);
+        let limit = limit(query.limit, &mut errors);
+        if !errors.is_empty() {
+            return Err(EngineError::Invalid(errors));
+        }
+        let page = self.store.card_page(CardFilter {
+            state: query.state.clone(),
+            after,
+            limit,
+        })?;
+        Ok(Page {
+            items: page.items.into_iter().map(render).collect(),
+            next_cursor: page.next_cursor,
+            watermark: page.watermark,
+        })
+    }
+
+    pub fn card(&self, id: &str) -> Result<Option<CardItem>, EngineError> {
+        Ok(self.store.card_detail(id.to_owned())?.map(render))
+    }
+
     /// The MCP tools the agent steps of `definition` list that the host knows to only read.
     fn reading_tools(&self, definition: &Value) -> Vec<String> {
         use assistant_core::definitions::{blocks, validator::AGENT_MCP_TOOL_PREFIX};
@@ -99,23 +139,11 @@ impl Engine {
         reading
     }
 
-    /// Propose `bytes`, the JSON text of a lang 1 workflow definition, as a new workflow or as a
-    /// new version of the existing workflow its id names. The bytes go to the strict parser as
-    /// they are: duplicate keys and fractional numbers are refused there, never folded by an
-    /// earlier decoding.
-    pub async fn propose_workflow(&self, bytes: Vec<u8>) -> Result<Proposal, EngineError> {
-        self.propose_definition(false, bytes, None, None).await
-    }
-
-    /// Propose `bytes`, the JSON text of a lang 1 source definition: one fixed https fetch, a
-    /// cron schedule, an N1 program and the event payload schema. Accepting it installs the event
-    /// kind `source.<id>@1` and the source row.
-    pub async fn propose_source(&self, bytes: Vec<u8>) -> Result<Proposal, EngineError> {
-        self.propose_definition(true, bytes, None, None).await
-    }
-
-    /// [`Engine::propose_workflow`], or [`Engine::propose_source`] when `source`, by `persona`
-    /// in `conversation`.
+    /// Propose `bytes`, the JSON text of a lang 1 definition, by `persona` in `conversation`: a
+    /// workflow, new or a new version of the one its id names, or when `source` one fixed https
+    /// fetch on a cron schedule, whose acceptance installs the event kind `source.<id>@1`. The
+    /// bytes go to the strict parser as they are: duplicate keys and fractional numbers are
+    /// refused there, never folded by an earlier decoding.
     pub async fn propose_in(
         &self,
         source: bool,
@@ -138,7 +166,7 @@ impl Engine {
             .await
     }
 
-    async fn propose_definition(
+    pub(crate) async fn propose_definition(
         &self,
         source: bool,
         bytes: Vec<u8>,
@@ -381,13 +409,6 @@ impl Engine {
                 })
                 .collect(),
         ))
-    }
-
-    /// The callable contract of workflow `id`'s active version, as declared and as its execute
-    /// grants stand now (an owner revocation narrows `effective`); `None` when the workflow is
-    /// unknown, has no active version or its active version declares no callable contract.
-    pub fn workflow_callable(&self, id: &str) -> Result<Option<WorkflowCallable>, EngineError> {
-        Ok(self.store.workflow_callable(id.to_owned(), self.now_ms())?)
     }
 
     /// The callable workflows persona `persona` may use now, ordered by id: enabled workflows

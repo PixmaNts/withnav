@@ -17,7 +17,7 @@
 //! one call: the owner's route refuses an answer that would leave a standing rule for a write
 //! (`web/conversations.rs`), and it is never consent to a structural change.
 //!
-//! The engine is the only writer: `task_create` calls [`Engine::create_task`] with the creator
+//! The engine is the only writer: `task_create` calls [`Engine::create_task_after`] with the creator
 //! the persona whose service installed it, never taken from the model's arguments. `workflow_propose` only proposes: the
 //! engine stores the version and its proposal, and nothing is active until the owner accepts it
 //! ([`crate::proposals`]). Allowing the tool call is never approval of the workflow.
@@ -31,6 +31,7 @@ use assistant_api::web::{
     CardQuery, DEFAULT_LIMIT, Diagnostic, MAX_LIMIT, ProposalItem, RunQuery, TaskQuery,
     WorkflowQuery,
 };
+use assistant_core::definitions::rights::fetched_sites;
 use assistant_engine::HandStart;
 use assistant_engine::{
     CancelTimer, Engine, EngineError, NewTask, NewTimer, Proposal, TestCasesOutcome, TimerCreator,
@@ -783,6 +784,15 @@ impl EngineTool {
                     .map(|change| change.withdrawn_rights.as_slice())
                     .unwrap_or_default();
                 let mut next = "the owner reviews and activates it, under this message or in Aujourd'hui; it is not active yet".to_owned();
+                let computed = offered.as_ref().is_some_and(|change| {
+                    serde_json::from_str::<Value>(&change.definition)
+                        .is_ok_and(|definition| fetched_sites(&definition["steps"]).contains(&None))
+                });
+                if computed {
+                    next.push_str(
+                        ". A fetch step takes its site from data: activating does not let it read, so it will fail. Write the scheme and host in its url ('https://example.org/' + …) and propose again",
+                    );
+                }
                 if !withdrawn.is_empty() {
                     next.push_str(
                         ". The owner withdrew the rights in withdrawn_rights from this workflow and activating this version would give them back: tell the owner, and do not ask for them again unless they want them",

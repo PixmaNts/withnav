@@ -214,7 +214,7 @@ impl Engine {
             }
         }
         let now = self.now_ms();
-        let token = crate::engine::fresh_id("replace", self.clock.now());
+        let token = crate::ids::fresh_id("replace", self.clock.now());
         undos.retain(|_, undo| undo.expires > now);
         let body = serde_json::json!({"revision": state.revision, "changed": preview.usage, "proposals": made, "not_changed": not_changed, "undo_token": token});
         undos.insert(

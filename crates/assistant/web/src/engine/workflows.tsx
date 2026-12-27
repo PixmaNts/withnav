@@ -12,7 +12,7 @@ import { kindOf, nodeDescription, neededRule, nodeRunStatus, nodeTitle, PersonaM
 import { textCall } from "./workflow-tool-text"
 import { RUN_STATE, unfinished } from "./run-states"
 import { RunNow } from "./run-now"
-import { AgentAskFacts, CLOCK_LIMITS, CRON_CATCH_UP, CRON_LIMITS, McpCallFacts, OWNER_DONE_LIMITS, FETCH_LIMITS, FETCH_RULES, NATIVE_LIMITS, OwnerDoneTask, EXTENSION_LIMITS, TOOL_LIMITS, TextCallFacts, TRANSFORM_LIMITS, TransformAskFacts, agentLimits } from "./cards"
+import { AGENT_FETCH, AgentAskFacts, CLOCK_LIMITS, CRON_CATCH_UP, CRON_LIMITS, McpCallFacts, OWNER_DONE_LIMITS, FETCH_LIMITS, FETCH_RULES, NATIVE_LIMITS, OwnerDoneTask, EXTENSION_LIMITS, TOOL_LIMITS, TextCallFacts, TRANSFORM_LIMITS, TransformAskFacts, agentLimits } from "./cards"
 import { loopLimits } from "./loop-words"
 import { CreationFacts, FIND_TASKS_ROUTES, FindFacts, SettingJson } from "./task-step-facts"
 import { RunCancel, RunEnd } from "./run-cancel"
@@ -656,7 +656,7 @@ function Inspector({ workflow: w, definition, steps, places, persona, selected, 
                 {persona && <p className="m-0 flex flex-wrap items-center gap-1.5">Persona du workflow : <PersonaMark persona={persona} /></p>}
                 <AgentAskFacts ask={ask} />
                  <p className="m-0 text-muted-foreground">{agentLimits([ask])}</p>
-                 {ask.tools.includes("fetch") && <p className="m-0 text-muted-foreground">{FETCH_RULES}</p>}
+                 {ask.tools.includes("fetch") && <p className="m-0 text-muted-foreground">{AGENT_FETCH}</p>}
                </div>
                : transform ? <div data-section="transform-settings" className="flex flex-col gap-2"><TransformAskFacts ask={transform} /><p className="m-0 text-muted-foreground">{TRANSFORM_LIMITS}</p></div>
                : seen ? <div data-section="seen-settings" className="flex flex-col gap-2">

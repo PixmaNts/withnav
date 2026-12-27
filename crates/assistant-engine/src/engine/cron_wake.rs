@@ -1,6 +1,6 @@
 //! The recurring clock worker: it admits each approved cron workflow's occurrences as they come
-//! due, and a driver of its own runs what was admitted. The host runs [`Engine::run_cron`] for
-//! as long as it serves; it sleeps until the next occurrence of any schedule, a card is
+//! due, and a driver of its own runs what was admitted. [`Engine::run_workers`] starts the loop,
+//! which sleeps until the next occurrence of any schedule, a card is
 //! answered, or a minute has passed, so a changed wall clock is noticed. It drives only these
 //! runs: an owner's note, a one-shot instant, a reminder or a mission is never run here.
 //!
@@ -58,7 +58,7 @@ impl Engine {
 
     /// Admits every occurrence due at `cutoff` for the workflows that take them now; returns
     /// whether a run was admitted.
-    async fn admit_due_crons(&self, cutoff: i64) -> Result<bool, EngineError> {
+    pub(crate) async fn admit_due_crons(&self, cutoff: i64) -> Result<bool, EngineError> {
         self.install_clock().await?;
         if instant::from_ms(cutoff).is_none() {
             return Err(EngineError::Store("the clock is out of range".into()));
@@ -166,7 +166,7 @@ impl Engine {
 
     /// Drives the recurring clock's runs, those left queued or claimed by a stopped process
     /// included; returns how many finished.
-    async fn drive_crons(&self) -> Result<u64, EngineError> {
+    pub(crate) async fn drive_crons(&self) -> Result<u64, EngineError> {
         drive::drain(
             &self.store,
             self.clock.clone(),
@@ -176,14 +176,6 @@ impl Engine {
             None,
         )
         .await
-    }
-
-    /// Admits every occurrence that has come, for the workflows that take them now, then drives
-    /// the recurring clock's runs; returns how many runs finished.
-    pub async fn wake_due_crons(&self) -> Result<u64, EngineError> {
-        let cutoff = self.clock_now_ms()?;
-        self.admit_due_crons(cutoff).await?;
-        self.drive_crons().await
     }
 
     /// The first occurrence after `cutoff` of any schedule waiting, in Unix milliseconds.
@@ -209,7 +201,7 @@ impl Engine {
 
     /// Wakes every approved cron workflow at each occurrence of its schedule, for as long as
     /// the host serves.
-    pub async fn run_cron(self) {
+    pub(crate) async fn run_cron(self) {
         // A slow run never delays the next admission, or a reminder: the runs are driven by a
         // task of their own, woken by each admission and at least once a minute (a run whose
         // claim expired is resumed).

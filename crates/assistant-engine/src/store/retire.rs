@@ -487,22 +487,6 @@ impl Store {
         })
     }
 
-    pub(crate) fn workflow_is_dependency(&self, workflow: String) -> Result<bool, StoreError> {
-        self.read(move |tx| {
-            let state: Option<String> = tx
-                .query_row("SELECT state FROM workflow WHERE id=?1", [&workflow], |r| {
-                    r.get(0)
-                })
-                .optional()?;
-            Ok(match state.as_deref() {
-                None => false,
-                // A held run is never released, so it is not one still to finish.
-                Some("disabled") => count(tx, &workflow, "'queued','running','waiting'")? > 0,
-                Some(_) => true,
-            })
-        })
-    }
-
     pub(crate) async fn apply_workflow_retirement(
         &self,
         workflow: String,

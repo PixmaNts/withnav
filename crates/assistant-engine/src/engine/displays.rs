@@ -2,6 +2,7 @@
 //! the ones he wants asked again, through a mission of its own ([`super::missions`]); reading
 //! again and asking the model are the host's.
 
+use crate::ids::fresh_id;
 use assistant_api::display::Answer;
 use assistant_api::web::{AnswerRef, Diagnostic, KeptDisplay};
 use assistant_core::time::instant;
@@ -121,7 +122,7 @@ impl Engine {
         if read_at.is_none() {
             errors.push(invalid("answer.at", "an instant, as RFC 3339 writes it"));
         }
-        let id = super::fresh_id("display", self.clock.now());
+        let id = fresh_id("display", self.clock.now());
         let question = keep.question.trim().to_owned();
         if keep.mode == "asked"
             && !assistant_core::kanban::fits(&question, assistant_core::kanban::MAX_DESCRIPTION)
@@ -148,7 +149,7 @@ impl Engine {
                     errors.push(invalid("rhythm", "no such hour or day"));
                 }
                 clock.map(|(first_due, cron, every)| NewMissionRow {
-                    id: super::fresh_id("mission", self.clock.now()),
+                    id: fresh_id("mission", self.clock.now()),
                     persona: keep.source.persona.clone(),
                     title: name.clone(),
                     goal: question,

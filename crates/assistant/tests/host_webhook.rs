@@ -453,7 +453,7 @@ async fn bounded_strict_bodies_and_idempotent_acknowledgements() {
     let refused = body(refused).await;
     assert_eq!(refused["code"], "invalid_event");
     assert!(!refused.to_string().contains("secret"));
-    let worker = tokio::spawn(host.engine.clone().run_webhook());
+    let workers = host.engine.run_workers();
     let first = host.post_event(SOURCE_TOKEN, &good).await;
     assert_eq!(first.status(), StatusCode::ACCEPTED);
     let first = body(first).await;
@@ -480,7 +480,7 @@ async fn bounded_strict_bodies_and_idempotent_acknowledgements() {
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    worker.abort();
+    drop(workers);
     assert_eq!(states.len(), 2, "{states:?}");
     assert!(
         states.iter().all(|(_, state)| state == "succeeded"),

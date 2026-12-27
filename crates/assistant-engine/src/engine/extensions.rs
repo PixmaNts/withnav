@@ -2,12 +2,13 @@
 //! answer to it (page or Telegram, [`Engine::answer_card`]) puts exactly that version in service,
 //! and the host's data follows in the same answer.
 
+use crate::ids::fresh_id;
 use std::sync::Arc;
 
 use assistant_api::extension::ExtensionVersion;
 
 use super::definitions::render;
-use super::{Engine, EngineError, fresh_id};
+use super::{Engine, EngineError};
 use crate::extensions::{ActiveExtension, KnownExtension, NewExtension, ProposedExtension};
 use crate::ports::extensions::{ExtensionHost, Prepared};
 use crate::store::extensions::ProposalIds;
@@ -52,12 +53,6 @@ impl Engine {
 
     pub fn active_extension(&self, id: &str) -> Result<Option<ActiveExtension>, EngineError> {
         Ok(self.store.active_extension(id.to_owned())?)
-    }
-
-    /// The version of `id` the owner last approved, a removal included; `None` when he never
-    /// approved one.
-    pub fn approved_extension(&self, id: &str) -> Result<Option<i64>, EngineError> {
-        Ok(self.store.approved_extension(id.to_owned())?)
     }
 
     /// The tool calls begun whose result is not recorded: what a host keeps to answer them once.

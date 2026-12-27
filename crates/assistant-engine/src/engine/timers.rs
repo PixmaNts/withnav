@@ -7,6 +7,7 @@
 //! due while the host was off fires once when it comes back, its notice counting every missed
 //! occurrence, and a recurring one moves on to its next occurrence after now.
 
+use crate::ids::fresh_id;
 use assistant_core::time::instant;
 use std::time::SystemTime;
 
@@ -168,7 +169,7 @@ impl Engine {
             .store
             .create_timer(
                 NewTimerRow {
-                    id: super::fresh_id("timer", self.clock.now()),
+                    id: fresh_id("timer", self.clock.now()),
                     label: label.to_owned(),
                     persona,
                     conversation,

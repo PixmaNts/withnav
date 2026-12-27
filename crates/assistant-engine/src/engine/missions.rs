@@ -5,6 +5,7 @@
 //! rules are the timers' ([`super::timers::schedule`]); a mission is never set by a persona and
 //! never derived from a timer, a notice or a task already on the board.
 
+use crate::ids::fresh_id;
 use std::time::Duration;
 
 use assistant_api::web::{Diagnostic, MissionItem, NewMission};
@@ -161,7 +162,7 @@ impl Engine {
             .store
             .create_mission(
                 NewMissionRow {
-                    id: super::fresh_id("mission", self.clock.now()),
+                    id: fresh_id("mission", self.clock.now()),
                     persona: checked.persona,
                     title: checked.title,
                     goal: checked.goal,
@@ -233,7 +234,7 @@ impl Engine {
         lease: Duration,
     ) -> Result<Option<ClaimedMission>, EngineError> {
         let now = self.clock.now();
-        let task_id = super::fresh_id("task", now);
+        let task_id = fresh_id("task", now);
         let lock = format!("{MISSION_LOCK}{task_id}");
         let lease_ms = i64::try_from(lease.as_millis()).unwrap_or(i64::MAX);
         self.store.put_off_paused_missions(millis(now)).await?;

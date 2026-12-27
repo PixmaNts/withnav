@@ -1,34 +1,17 @@
-//! The engine as a host sees it: open `engine.db`, then read tasks, cards, workflows and runs as
-//! the web API's bodies, create a task for a persona the host authenticated ([`tasks`]), propose
-//! a new workflow and answer its card ([`definitions`]). Nothing here starts an effect or hands
-//! out a permit.
+//! The engine as a host opens it: `engine.db` behind one writer, the ports the host gives to run
+//! steps with, and the clock. What the engine reads and writes is in the file of its domain, each
+//! with its own `impl Engine`.
 
-use crate::store::definitions::{hands, other_reader, other_reader_words};
-use crate::store::{RUN_STATES, run_state};
-use assistant_core::time::instant;
 use std::collections::VecDeque;
-use std::collections::hash_map::RandomState;
-use std::hash::{BuildHasher, Hasher};
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
-use assistant_api::web::{
-    CardItem, CardQuery, ClockWake, CronWake, DEFAULT_LIMIT, Diagnostic, KindRef, MAX_LIMIT,
-    Outages, OwnerDoneWake, Page, PathStep, RunDetail, RunItem, RunQuery, SeenSet, SourceOutage,
-    TaskDetail, TaskItem, TaskQuery, WorkflowDefinition, WorkflowDetail, WorkflowItem,
-    WorkflowQuery,
-};
+use assistant_api::web::Diagnostic;
 use assistant_core::time::zone::{OwnerZone, Zone};
 
-use crate::history::projection;
 use crate::ports::clock::{Clock, SystemClock};
-use crate::store::{
-    Store,
-    views::{CardFilter, TaskFilter},
-    workflow_views::{RunFilter, WorkflowFilter, WorkflowRow},
-};
+use crate::store::Store;
 
 mod admin;
 mod calls;
@@ -47,12 +30,14 @@ mod owner_done_wake;
 mod pause;
 mod persona;
 mod proposals;
+mod query;
 pub(crate) mod reading;
 mod restored;
 mod retention;
 mod retire;
 mod rights;
 mod runs;
+mod serving;
 pub(crate) mod simulation;
 mod source;
 mod tasks;
@@ -90,29 +75,6 @@ pub use timers::{
     TimerCreator,
 };
 pub use webhook::{WebhookEvent, WebhookProvisioned, WebhookStop};
-
-/// The most nodes a run detail lists; a longer path is marked truncated.
-const PATH_LIMIT: usize = 200;
-/// How long a running run's expired claim must stay untaken before it is reported as stalled.
-const STALLED_CLAIM_MS: i64 = 5 * 60 * 1000;
-
-const TASK_STATES: &[&str] = &[
-    "todo",
-    "running",
-    "waiting",
-    "blocked",
-    "done",
-    "failure",
-    "cancelled",
-];
-const CARD_STATES: &[&str] = &[
-    "pending",
-    "approved",
-    "refused",
-    "ignored",
-    "expired",
-    "withdrawn",
-];
 
 #[derive(Debug, thiserror::Error)]
 pub enum EngineError {
@@ -217,8 +179,8 @@ pub struct Engine {
 }
 
 impl Engine {
-    /// Open `path`, creating it or upgrading it to the latest schema first (with a backup of the
-    /// previous version). A database from a newer engine is refused.
+    /// Open `path`, creating it when absent. A database of another version of Bosco is refused,
+    /// never converted.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, EngineError> {
         Self::open_with_clock(path, Arc::new(SystemClock))
     }
@@ -271,16 +233,6 @@ impl Engine {
     #[must_use]
     pub fn owner_zone(&self) -> (&'static str, &'static dyn Zone) {
         self.owner_zone.get()
-    }
-
-    /// The model `persona` answers with now; `None` when the host cannot tell.
-    pub fn persona_model(&self, persona: &str) -> Option<assistant_core::extension::ModelNow> {
-        let agents = self
-            .agents
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        agents?.model(persona)
     }
 
     /// Change the owner's zone, at once for every clone. It is also kept in `engine.db`, where
@@ -376,7 +328,6 @@ impl Engine {
         }
     }
 
-    /// What a definition is checked against of the host now.
     /// The `engine.db` path this handle opened.
     pub fn database_path(&self) -> &std::path::Path {
         self.store.path()
@@ -392,6 +343,13 @@ impl Engine {
         crate::run::clock_ms(self.clock.as_ref()).unwrap_or(0)
     }
 
+    /// The engine clock's time in Unix milliseconds.
+    pub(crate) fn clock_now_ms(&self) -> Result<i64, EngineError> {
+        crate::run::clock_ms(self.clock.as_ref())
+            .map_err(|error| EngineError::Store(format!("run: {error:?}")))
+    }
+
+    /// What a definition is checked against of the host now.
     pub(crate) fn host(&self) -> crate::store::definitions::Host {
         crate::store::definitions::Host {
             personas: self.personas(),
@@ -416,20 +374,6 @@ impl Engine {
         self.store.close();
     }
 
-    /// Wakes the host's automatic-task loop after a board write that may have made a task
-    /// eligible or freed a bound. One permit is kept while nobody waits, so a change made
-    /// during a pass is not lost.
-    pub fn notify_board_changed(&self) {
-        self.board_changed.notify_one();
-    }
-
-    /// Waits until a board write may have made a task eligible or freed a bound, or a minute
-    /// passed, whichever comes first.
-    pub async fn wait_for_board_change(&self) {
-        self.sleep_until_due(None, self.board_changed.notified())
-            .await;
-    }
-
     /// The sleep of every worker loop: until `due` (Unix milliseconds) or `changed`, a minute at
     /// most, so a changed wall clock and an expired claim are noticed.
     pub(crate) async fn sleep_until_due(
@@ -444,518 +388,6 @@ impl Engine {
         tokio::select! {
             () = self.clock.wait_until(wake) => {}
             () = changed => {}
-        }
-    }
-
-    /// Tasks, newest first, filtered by equality on state, assignee and category.
-    pub fn tasks(&self, query: &TaskQuery) -> Result<Page<TaskItem>, EngineError> {
-        let mut errors = Vec::new();
-        let state = query.state.clone();
-        if let Some(state) = &state
-            && !TASK_STATES.contains(&state.as_str())
-        {
-            errors.push(diagnostic("state", "unknown task state"));
-        }
-        let assignee = match query.assignee.as_deref() {
-            None => None,
-            Some("owner") => Some(("owner".to_owned(), None)),
-            Some("unassigned") => Some(("unassigned".to_owned(), None)),
-            Some(other) => match other.strip_prefix("persona:") {
-                Some(id) if !id.is_empty() => Some(("persona".to_owned(), Some(id.to_owned()))),
-                _ => {
-                    errors.push(diagnostic(
-                        "assignee",
-                        "expected owner, unassigned or persona:<id>",
-                    ));
-                    None
-                }
-            },
-        };
-        if query.category.as_deref() == Some("") {
-            errors.push(diagnostic("category", "empty category"));
-        }
-        let after = cursor(query.cursor.as_deref(), &mut errors);
-        let limit = limit(query.limit, &mut errors);
-        if !errors.is_empty() {
-            return Err(EngineError::Invalid(errors));
-        }
-        Ok(self.store.task_page(TaskFilter {
-            state,
-            assignee,
-            category: query.category.clone(),
-            after,
-            limit,
-        })?)
-    }
-
-    pub fn task(&self, id: &str) -> Result<Option<TaskDetail>, EngineError> {
-        Ok(self.store.task_detail(id.to_owned())?)
-    }
-
-    /// Cards, newest first, filtered by state.
-    pub fn cards(&self, query: &CardQuery) -> Result<Page<CardItem>, EngineError> {
-        let mut errors = Vec::new();
-        if let Some(state) = &query.state
-            && !CARD_STATES.contains(&state.as_str())
-        {
-            errors.push(diagnostic("state", "unknown card state"));
-        }
-        let after = cursor(query.cursor.as_deref(), &mut errors);
-        let limit = limit(query.limit, &mut errors);
-        if !errors.is_empty() {
-            return Err(EngineError::Invalid(errors));
-        }
-        let page = self.store.card_page(CardFilter {
-            state: query.state.clone(),
-            after,
-            limit,
-        })?;
-        Ok(Page {
-            items: page.items.into_iter().map(definitions::render).collect(),
-            next_cursor: page.next_cursor,
-            watermark: page.watermark,
-        })
-    }
-
-    pub fn card(&self, id: &str) -> Result<Option<CardItem>, EngineError> {
-        Ok(self
-            .store
-            .card_detail(id.to_owned())?
-            .map(definitions::render))
-    }
-
-    /// Workflows, newest first, each with the sentence of its active version.
-    pub fn workflows(&self, query: &WorkflowQuery) -> Result<Page<WorkflowItem>, EngineError> {
-        let mut errors = Vec::new();
-        let after = cursor(query.cursor.as_deref(), &mut errors);
-        let limit = limit(query.limit, &mut errors);
-        if !errors.is_empty() {
-            return Err(EngineError::Invalid(errors));
-        }
-        let page = self.store.workflow_page(WorkflowFilter { after, limit })?;
-        let now_ms = self.now_ms();
-        Ok(Page {
-            items: page
-                .items
-                .into_iter()
-                .map(|row| workflow(row, now_ms).item)
-                .collect(),
-            next_cursor: page.next_cursor,
-            watermark: page.watermark,
-        })
-    }
-
-    /// The models that read `persona`'s data in the workflows in service it owns or may call:
-    /// each workflow and the model, `decide` steps and other personas' steps.
-    pub fn workflow_readers(&self, persona: &str) -> Result<Vec<(String, String)>, EngineError> {
-        let (workflows, agents) = (self.workflows_by_id()?, self.agents());
-        let model_of = |persona: &str| agents.as_ref()?.model_name(persona);
-        let mut found = std::collections::BTreeSet::new();
-        for (id, definition) in &workflows {
-            let callable = definition["callable"]["allow"]
-                .as_array()
-                .is_some_and(|allowed| allowed.iter().any(|caller| caller == persona));
-            if definition["persona"] != persona && !callable {
-                continue;
-            }
-            for (_, _, model) in hands(definition, persona, &workflows, &model_of) {
-                found.insert((id.clone(), model));
-            }
-        }
-        Ok(found.into_iter().collect())
-    }
-
-    /// Why `caller`, restricted to its model, cannot hand its data to the workflow `id`.
-    pub fn refused_reader(&self, caller: &str, id: &str) -> Result<Option<String>, EngineError> {
-        let Some(agents) = self.agents() else {
-            return Ok(None);
-        };
-        let Some(only) = agents.only_model(caller) else {
-            return Ok(None);
-        };
-        let workflows = self.workflows_by_id()?;
-        Ok(workflows.get(id).and_then(|definition| {
-            other_reader(definition, caller, &only, &workflows, &|persona| {
-                agents.kept_to(persona)
-            })
-            .map(|(_, model)| other_reader_words(caller, &only, &model))
-        }))
-    }
-
-    /// Why `from`, restricted to its model, cannot hand its own text to the persona `to`.
-    pub fn refused_handover(&self, from: &str, to: &str) -> Option<String> {
-        let agents = self.agents()?;
-        let only = agents.only_model(from)?;
-        if agents.only_model(to).as_deref() == Some(only.as_str()) {
-            return None;
-        }
-        let why = match agents.model_name(to) {
-            Some(theirs) if theirs == only => format!(
-                "« {to} » peut confier ce qu’il lit à d’autres modèles : activez « N’utiliser \
-                 que ce modèle » sur sa page"
-            ),
-            theirs => format!(
-                "« {to} » lit avec {}",
-                theirs.as_deref().unwrap_or("un autre modèle")
-            ),
-        };
-        Some(format!(
-            "« {from} » n’est lu que par son modèle ({only}) : {why}. Rien ne lui est envoyé ; le \
-             propriétaire peut lui confier ce travail lui-même depuis la page."
-        ))
-    }
-
-    pub(crate) fn workflows_by_id(
-        &self,
-    ) -> Result<std::collections::BTreeMap<String, serde_json::Value>, EngineError> {
-        Ok(self
-            .store
-            .active_workflows()?
-            .into_iter()
-            .filter_map(|found| Some((found["id"].as_str()?.to_owned(), found)))
-            .collect())
-    }
-
-    /// Why the version in service of the workflow `id` cannot run now: the first of its steps
-    /// whose extension no longer offers the tool it was written for.
-    fn unfit_of(&self, id: &str) -> Result<Option<String>, EngineError> {
-        let tools = self.tools.read().unwrap_or_else(|e| e.into_inner()).clone();
-        let Some(tools) = tools else {
-            return Ok(None);
-        };
-        let Some(definition) = self.store.active_workflow(id.to_owned())? else {
-            return Ok(None);
-        };
-        Ok(
-            assistant_core::definitions::blocks::all(&definition["steps"])
-                .into_iter()
-                .filter_map(|step| step.get("tool"))
-                .find_map(|tool| tools.unfit(tool)),
-        )
-    }
-
-    /// One workflow with the graph and declared outputs of its active version and its cross-run
-    /// memory summary.
-    pub fn workflow(&self, id: &str) -> Result<Option<WorkflowDetail>, EngineError> {
-        let now_ms = self.now_ms();
-        let Some(mut detail) = self
-            .store
-            .workflow_detail(id.to_owned())?
-            .map(|row| workflow(row, now_ms))
-        else {
-            return Ok(None);
-        };
-        detail.problem = self.unfit_of(id)?;
-        detail.seen = self
-            .store
-            .seen_summary(id.to_owned())?
-            .into_iter()
-            .map(|entry| SeenSet {
-                set: entry.set,
-                count: entry.count,
-                last_key: entry.last_key,
-            })
-            .collect();
-        Ok(Some(detail))
-    }
-
-    /// One workflow's active version as stored, with its persona: `None` when the workflow is
-    /// unknown, has no active version, or its stored record does not read back as the canonical
-    /// JSON object its hash names (a malformed or legacy record), so nothing partial is shown.
-    pub fn workflow_definition(&self, id: &str) -> Result<Option<WorkflowDefinition>, EngineError> {
-        let Some(row) = self.store.workflow_detail(id.to_owned())? else {
-            return Ok(None);
-        };
-        let (Some(version), Some((hash, text))) = (row.active_version, row.definition) else {
-            return Ok(None);
-        };
-        let Ok(definition @ serde_json::Value::Object(_)) =
-            serde_json::from_str::<serde_json::Value>(&text)
-        else {
-            return Ok(None);
-        };
-        let canonical = crate::store::definitions::StoredDefinition::of(&row.id, &definition).ok();
-        if version == 0 || canonical.is_none_or(|stored| stored.hash != hash || stored.text != text)
-        {
-            return Ok(None);
-        }
-        let Some(persona) = row
-            .persona
-            .or_else(|| definition["persona"].as_str().map(str::to_owned))
-        else {
-            return Ok(None);
-        };
-        Ok(Some(WorkflowDefinition {
-            definition,
-            persona,
-            version,
-        }))
-    }
-
-    /// Runs, newest first, filtered by equality on workflow and state.
-    pub fn runs(&self, query: &RunQuery) -> Result<Page<RunItem>, EngineError> {
-        let mut errors = Vec::new();
-        if query.workflow.as_deref() == Some("") {
-            errors.push(diagnostic("workflow", "empty workflow id"));
-        }
-        if let Some(state) = &query.state
-            && !RUN_STATES.iter().any(|(name, _)| name == state)
-        {
-            errors.push(diagnostic("state", "unknown run state"));
-        }
-        let after = cursor(query.cursor.as_deref(), &mut errors);
-        let limit = limit(query.limit, &mut errors);
-        if !errors.is_empty() {
-            return Err(EngineError::Invalid(errors));
-        }
-        Ok(self.store.run_page(RunFilter {
-            workflow: query.workflow.clone(),
-            state: query.state.clone(),
-            after,
-            limit,
-            stalled_before: self.now_ms() - STALLED_CLAIM_MS,
-        })?)
-    }
-
-    /// What does not work now: the enabled workflows whose last finished run met an outside
-    /// service that did not answer or that reached their runs of the day, and
-    /// [`Engine::source_outages`]. The backups are the host's to add.
-    pub fn outages(&self) -> Result<Outages, EngineError> {
-        Ok(Outages {
-            workflows: self.store.workflow_outages()?,
-            sources: self.source_outages()?,
-            capped: self.store.capped_workflows(self.now_ms())?,
-            backup: None,
-        })
-    }
-
-    /// The HTTP input sources in service that failed their last three checks or more, by id.
-    pub fn source_outages(&self) -> Result<Vec<SourceOutage>, EngineError> {
-        Ok(self.store.source_outages()?)
-    }
-
-    /// One run: its path and numeric usage in commit order, its outputs and its effects.
-    pub fn run(&self, id: &str) -> Result<Option<RunDetail>, EngineError> {
-        // One node past the bound, so the projection can say the path was cut.
-        let Some(record) = self.store.run_detail(
-            id.to_owned(),
-            PATH_LIMIT + 1,
-            self.now_ms() - STALLED_CLAIM_MS,
-        )?
-        else {
-            return Ok(None);
-        };
-        let state = run_state(&record.item.state)
-            .ok_or_else(|| EngineError::Store("a run has an unknown state".into()))?;
-        let history = projection::project(state, record.nodes, PATH_LIMIT);
-        let right_withdrawn = self.store.run_withdrawn_right(id.to_owned())?;
-        Ok(Some(RunDetail {
-            right_withdrawn,
-            item: record.item,
-            path: history
-                .nodes
-                .into_iter()
-                .map(|node| PathStep {
-                    node_id: node.node_id,
-                    iteration: node.iteration,
-                    duration_ms: node.duration_ms,
-                    usage: node.usage,
-                    decision: node.decision,
-                    failure: node.failure,
-                    nothing_found: node.nothing_found,
-                    unanswered: node.unanswered,
-                })
-                .collect(),
-            truncated: history.truncated,
-            outputs: record.outputs,
-            effects: record.effects,
-        }))
-    }
-}
-
-/// A workflow row as the API shows it, at `now_ms`; a definition that does not parse shows no
-/// sentence or graph.
-fn workflow(row: WorkflowRow, now_ms: i64) -> WorkflowDetail {
-    let parsed = row.definition.as_ref().and_then(|(hash, text)| {
-        serde_json::from_str::<serde_json::Value>(text)
-            .ok()
-            .map(|definition| (hash.clone(), definition))
-    });
-    let cron = parsed
-        .as_ref()
-        .and_then(|(_, definition)| cron_wake(&row, definition, now_ms));
-    let subscriptions: Vec<KindRef> = row
-        .subscriptions
-        .into_iter()
-        .map(|(kind, version)| KindRef { kind, version })
-        .collect();
-    let retired = row.state == "disabled";
-    WorkflowDetail {
-        problem: None,
-        item: WorkflowItem {
-            id: row.id,
-            state: row.state,
-            mode: row.mode,
-            active_version: row.active_version,
-            sentence: parsed
-                .as_ref()
-                .map(|(_, definition)| workflows::sentence(definition, &subscriptions)),
-            subscriptions: subscriptions.clone(),
-            failure_streak: row.failure_streak,
-            persona: row.persona,
-            clock: parsed
-                .as_ref()
-                .and_then(|(_, definition)| {
-                    assistant_core::definitions::validator::clock_instant(definition)
-                })
-                .map(|(at, at_ms)| {
-                    let (run_id, run_state) = row.clock_run.clone().unzip();
-                    // A passed instant never runs once skipped, nor on a retired workflow's
-                    // return.
-                    let skipped = row.clock_skipped || retired;
-                    let state = match (&run_id, at_ms <= now_ms) {
-                        (Some(_), _) => "started",
-                        (None, true) if skipped => "skipped",
-                        (None, true) => "due",
-                        (None, false) => "scheduled",
-                    };
-                    ClockWake {
-                        at,
-                        state: state.into(),
-                        run_id,
-                        run_state,
-                    }
-                }),
-            cron,
-            owner_done: parsed
-                .as_ref()
-                .and_then(|(_, definition)| {
-                    assistant_core::definitions::validator::owner_done_binding(definition)
-                })
-                .map(|(task_id, revision)| {
-                    let (run_id, run_state) = row.owner_done_run.clone().unzip();
-                    let state = match (&run_id, row.owner_done_pending) {
-                        (Some(_), _) => "started",
-                        (None, Some(true)) => "pending",
-                        (None, _) => "stale",
-                    };
-                    OwnerDoneWake {
-                        task_id,
-                        revision,
-                        state: state.into(),
-                        run_id,
-                        run_state,
-                    }
-                }),
-        },
-        definition_hash: parsed.as_ref().map(|(hash, _)| hash.clone()),
-        graph: parsed
-            .as_ref()
-            .map(|(_, definition)| workflows::graph(definition, &subscriptions)),
-        outputs: parsed
-            .as_ref()
-            .map(|(_, definition)| workflows::outputs(definition))
-            .unwrap_or_default(),
-        seen: Vec::new(),
-    }
-}
-
-/// The recurring schedule of `row`'s active version and where it stands at `now_ms`. Occurrences
-/// wait only while the workflow is disabled or its persona paused; an enabled workflow's are
-/// taken by the worker within a minute, so they are never reported as waiting.
-fn cron_wake(row: &WorkflowRow, definition: &serde_json::Value, now_ms: i64) -> Option<CronWake> {
-    use assistant_core::time::cron::{MAX_CATCH_UP, occurrence_text, policy_name};
-    let schedule = assistant_core::definitions::validator::cron_schedule(definition)?;
-    let version = i64::try_from(row.active_version?).ok()?;
-    let now = instant::from_ms(now_ms)?;
-    let last = row
-        .cron_last_event
-        .as_deref()
-        .and_then(|id| crate::cron::occurrence_of(id, &row.id, version));
-    let since_ms = [
-        row.cron_activated_ms,
-        last.and_then(instant::to_ms),
-        row.cron_skipped_through_ms,
-    ]
-    .into_iter()
-    .flatten()
-    .max();
-    // Nothing waits for a retired workflow: what passes meanwhile is never caught up.
-    let retired = row.state == "disabled";
-    let held = !retired && (row.state != "enabled" || row.persona_paused);
-    let waiting = match since_ms.and_then(instant::from_ms) {
-        Some(since) if held => schedule
-            .cron
-            .firings_after(since, schedule.zone)
-            .map_while(Result::ok)
-            .take_while(|occurrence| *occurrence <= now)
-            .take(MAX_CATCH_UP + 1)
-            .count() as u64,
-        _ => 0,
-    };
-    let (last_run_id, last_run_state) = row.cron_last_run.clone().unzip();
-    Some(CronWake {
-        expression: schedule.cron.text(),
-        timezone: schedule.timezone.into(),
-        catch_up: policy_name(schedule.catch_up).into(),
-        schedule: crate::cron::describe(&schedule.cron),
-        next: schedule
-            .cron
-            .next_after(now, schedule.zone)
-            .ok()
-            .flatten()
-            .filter(|_| !retired)
-            .map(occurrence_text),
-        state: if waiting > 0 { "due" } else { "scheduled" }.into(),
-        waiting,
-        last: last.map(occurrence_text),
-        last_run_id,
-        last_run_state,
-    })
-}
-
-/// `<prefix>-` and 16 hex digits drawn from the process's random hash keys, the clock and a
-/// counter, so two ids drawn in the same instant still differ.
-pub(crate) fn fresh_id(prefix: &str, now: SystemTime) -> String {
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-    let mut hasher = RandomState::new().build_hasher();
-    hasher.write_u128(
-        now.duration_since(SystemTime::UNIX_EPOCH)
-            .map(|d| d.as_nanos())
-            .unwrap_or_default(),
-    );
-    hasher.write_u64(COUNTER.fetch_add(1, Ordering::Relaxed));
-    format!("{prefix}-{:016x}", hasher.finish())
-}
-
-fn diagnostic(path: &str, message: &str) -> Diagnostic {
-    Diagnostic {
-        code: "invalid_query".into(),
-        path: path.into(),
-        step_id: None,
-        message: message.into(),
-    }
-}
-
-/// A cursor is the `next_cursor` of an earlier page; clients never build one.
-fn cursor(text: Option<&str>, errors: &mut Vec<Diagnostic>) -> Option<i64> {
-    let text = text?;
-    match text.parse::<i64>() {
-        Ok(sequence) if sequence > 0 && text == sequence.to_string() => Some(sequence),
-        _ => {
-            errors.push(diagnostic("cursor", "not a cursor this server returned"));
-            None
-        }
-    }
-}
-
-fn limit(limit: Option<u32>, errors: &mut Vec<Diagnostic>) -> u32 {
-    match limit {
-        None => DEFAULT_LIMIT,
-        Some(limit) if (1..=MAX_LIMIT).contains(&limit) => limit,
-        Some(_) => {
-            errors.push(diagnostic("limit", "between 1 and 200"));
-            DEFAULT_LIMIT
         }
     }
 }

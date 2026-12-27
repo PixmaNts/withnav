@@ -133,7 +133,7 @@ async fn drive_ask(step: &Step<'_, '_>, ask: &Value) -> Result<AskStep, EngineEr
     }
     let iteration = u64::try_from(at.iteration).unwrap_or_default();
     let card = NewCard {
-        id: crate::engine::fresh_id("card", clock.now()),
+        id: crate::ids::fresh_id("card", clock.now()),
         request_id: format!("ask:{}:{}:{iteration}", token.run_id(), at.next_node),
         subject: Subject::Step {
             run_id: token.run_id().to_owned(),

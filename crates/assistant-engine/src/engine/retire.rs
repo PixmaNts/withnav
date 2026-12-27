@@ -73,11 +73,4 @@ impl Engine {
         }
         Ok(outcome)
     }
-
-    /// Whether `workflow` still counts as a dependency of what it names (its persona above all):
-    /// it does unless it is retired and has no run queued, running or waiting. An unknown
-    /// workflow does not. A blocking read.
-    pub fn workflow_is_dependency(&self, workflow: &str) -> Result<bool, EngineError> {
-        Ok(self.store.workflow_is_dependency(workflow.to_owned())?)
-    }
 }

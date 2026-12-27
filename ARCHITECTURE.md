@@ -957,9 +957,10 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   [Bosco README](crates/assistant/README.md). SQL stays in `assistant-engine`'s `store/`: a
   new web read is a store projection (`store/views.rs` for tasks and cards,
   `store/workflow_views.rs` for workflows and runs) behind an `Engine` method returning an
-  `assistant-api` body, then one row in the host's route table (`crates/assistant/src/web/mod.rs`).
-  A write is a public `Engine` method too (`Engine::create_task`, `Engine::finish_task_as_owner`
-  in `engine/tasks.rs`; `Engine::propose_workflow`, `Engine::accept_definition` in
+  `assistant-api` body, in the file of its domain under `engine/` (`engine.rs` keeps the struct,
+  the opening, the ports and the clock), then one row in the host's route table (`crates/assistant/src/web/mod.rs`).
+  A write is a public `Engine` method too (`Engine::create_task_after`, `Engine::finish_task_as_owner`
+  in `engine/tasks.rs`; `Engine::propose_in`, `Engine::accept_definition` in
   `engine/definitions.rs`, over `store/definitions/`), whose caller names the authenticated actor; a model reaches one only
   through a tool of `crates/assistant/src/engine_tools.rs`, granted by exact name to its persona
   (the task board's two tools to any persona, the others to the Coordinator alone; each persona
@@ -967,6 +968,8 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   A workflow or a source is installed only by the owner accepting its proposal, which the engine
   writes with the numbered version and which activates that version in the transaction that records
   the answer.
+  The loops that act while a host serves are started and stopped together by
+  `Engine::run_workers` (`engine/serving.rs`), the reminders apart.
   Runs are
   executed by `workers/drive/`: `mod.rs` claims and holds the course of one run, `step.rs` picks
   the step's kind, `ending.rs` is where the driver ends a run (the store itself stops one whose

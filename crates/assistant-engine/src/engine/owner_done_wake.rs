@@ -1,7 +1,6 @@
 //! The owner-completion worker: it drives the runs the owner's finishing of a task started.
 //! Those runs are stored by the task write itself ([`crate::owner_done`]); nothing here admits
-//! or decides who is woken. The host runs [`Engine::run_owner_done`] for as long as it serves:
-//! it drives at start (runs left queued, or claimed by a stopped process once their lease
+//! or decides who is woken. [`Engine::run_workers`] starts it: it drives at start (runs left queued, or claimed by a stopped process once their lease
 //! expired), after each owner task write that commits, and at least once a minute, so a run
 //! whose claim expires is resumed. It drives only these runs, in its own task: a slow step never
 //! delays a task write, a reminder, a mission or another source's runs, and a task write never
@@ -32,7 +31,7 @@ impl Engine {
     }
 
     /// Drives the runs of owner completions, for as long as the host serves.
-    pub async fn run_owner_done(self) {
+    pub(crate) async fn run_owner_done(self) {
         loop {
             // Taken before the drain: a write committed while it drives is driven next.
             let changed = self.owner_done.notified();

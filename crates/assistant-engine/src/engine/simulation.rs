@@ -1,13 +1,13 @@
 //! Read-only replay inputs and the inert private preview of a pending workflow modification. The
-//! engine validates the limit, snapshots the candidate and the retained inputs, then hands them to
+//! engine snapshots the candidate and the retained inputs, then hands them to
 //! the private worker once the read transaction is released; the owner-only host route consumes
 //! the report here. Nothing is activated, persisted or executed outside the private copy.
 
 use assistant_api::web::ProposalPreview;
 
-use super::{Engine, EngineError, diagnostic};
+use super::{Engine, EngineError};
 pub use crate::store::simulation::ReplayInputUnavailable;
-use crate::store::simulation::{MAX_REPLAY_INPUTS, ReplaySnapshotOutcome};
+use crate::store::simulation::ReplaySnapshotOutcome;
 
 /// What asking for an offline preview found.
 #[derive(Clone, Debug, PartialEq)]
@@ -31,19 +31,12 @@ pub enum ReplayOutcome {
 
 impl Engine {
     /// The recent retained inputs a simulation would replay for the open workflow modification
-    /// `proposal`, at most `limit` (1 to `MAX_REPLAY_INPUTS`) in ascending
-    /// admission order. Read-only; nothing is activated, expired or dispatched.
+    /// `proposal`, in ascending admission order. Read-only; nothing is activated, expired or
+    /// dispatched.
     pub(crate) fn replay_input_snapshot(
         &self,
         proposal: &str,
-        limit: u32,
     ) -> Result<ReplaySnapshotOutcome, EngineError> {
-        if !(1..=MAX_REPLAY_INPUTS).contains(&limit) {
-            return Err(EngineError::Invalid(vec![diagnostic(
-                "limit",
-                "between 1 and 50",
-            )]));
-        }
         // An inert host carries no live port handles: replay validation never probes tool,
         // persona, model or transform capability. Stored canonical definitions already carry
         // their filled decision model, so the parse default is not a capability claim.
@@ -57,7 +50,7 @@ impl Engine {
         };
         Ok(self
             .store
-            .replay_input_snapshot(proposal.to_owned(), limit, host, self.now_ms())?)
+            .replay_input_snapshot(proposal.to_owned(), host, self.now_ms())?)
     }
 
     /// Replay the workflow modification `proposal` offers over its recent
@@ -67,9 +60,8 @@ impl Engine {
     pub async fn replay_pending_modification(
         &self,
         proposal: &str,
-        limit: u32,
     ) -> Result<ReplayOutcome, EngineError> {
-        match self.replay_input_snapshot(proposal, limit)? {
+        match self.replay_input_snapshot(proposal)? {
             ReplaySnapshotOutcome::Ready(snapshot) => {
                 let report = crate::workers::simulation::replay(*snapshot).await?;
                 Ok(ReplayOutcome::Preview(Box::new(report)))

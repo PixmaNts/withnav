@@ -61,7 +61,7 @@ function abilities(reading: Reading): Ability[] {
     const id = String(step.id ?? "")
     const tool = objectValue(step.tool), task = objectValue(step.task), ask = objectValue(step.ask), seen = objectValue(step.seen)
     if (tool && typeof tool.native === "string") {
-      if (tool.native === "fetch") add("fetch", BookOpenIcon, "Lit des pages web, aux seules adresses qu’une règle écrite autorise.")
+      if (tool.native === "fetch") add("fetch", BookOpenIcon, "Lit des pages web, sur les seuls sites écrits dans sa définition.")
       else add("files", BookOpenIcon, `Lit des fichiers du dossier de travail de ${persona}.`)
     } else if (tool && extensionOf(String(tool.server))) {
       const writes = tool.access === "write"

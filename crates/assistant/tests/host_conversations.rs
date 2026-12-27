@@ -8529,8 +8529,64 @@ async fn a_workflow_fetches_only_what_a_written_rule_allows() {
     host.personas.close().await;
 }
 
-/// A host whose Budget holds `fetch`, under one written rule on `pattern`.
-async fn fetching_host(pattern: &str) -> Host {
+// Given Budget holding `fetch`, no written rule, and a workflow reading a page on a site its
+//   definition writes, the path coming from its note
+// When it is proposed, accepted and run, the page then redirects to the site's `www.` and to
+//   another site, and a workflow whose whole address comes from its note asks for that one
+// Then the proposal shows the site as a right, the page is read and the next step writes it; the
+//   `www.` is followed; the other site is never asked for
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_accepted_workflow_reads_the_sites_it_showed() {
+    use withnav_harness::tools::fetch::destination::stand_in;
+    let pages = MockServer::start().await;
+    let port = pages.address().port();
+    for host in ["prix.test", "www.prix.test", "autre.test"] {
+        stand_in(host, *pages.address());
+    }
+    for (path, to) in [("/vieux", "www.prix.test"), ("/parti", "autre.test")] {
+        Mock::given(wiremock::matchers::path(path))
+            .respond_with(
+                ResponseTemplate::new(302)
+                    .insert_header("location", format!("http://{to}:{port}/prix")),
+            )
+            .mount(&pages)
+            .await;
+    }
+    Mock::given(wiremock::matchers::path("/prix"))
+        .respond_with(ResponseTemplate::new(200).set_body_raw("12 euros", "text/plain"))
+        .mount(&pages)
+        .await;
+    let host = host_holding_fetch().await;
+    let mut workflow = native_workflow("prix", "fetch", "url");
+    workflow["steps"][0]["tool"]["arguments"]["url"] =
+        json!(format!("'http://prix.test:{port}/' + event.payload.text"));
+    let shown = host.proposed(&workflow).await;
+    let added = shown["definition"]["rights_delta"]["added"].clone();
+    assert_eq!(
+        added,
+        json!(["native:fetch", format!("net:http://prix.test:{port}")])
+    );
+    assert_eq!(host.accept(&shown).await.status(), StatusCode::NO_CONTENT);
+
+    assert_eq!(host.note("prix", "prix").await, Ok("12 euros".into()));
+    assert_eq!(host.note("prix", "vieux").await, Ok("12 euros".into()));
+    assert_eq!(host.note("prix", "parti").await.unwrap_err().1, "sent/read");
+    let asked = async || pages.received_requests().await.unwrap().len();
+    assert_eq!(asked().await, 4, "the other site was not followed");
+
+    let computed = native_workflow("ailleurs", "fetch", "url");
+    assert_eq!(host.activate(&computed).await, Vec::<String>::new());
+    assert_eq!(
+        host.note("ailleurs", &format!("http://autre.test:{port}/prix"))
+            .await,
+        Err(("revoked".into(), "refused/read".into()))
+    );
+    assert_eq!(asked().await, 4);
+    host.personas.close().await;
+}
+
+/// A host whose Budget holds `fetch`, with no written rule.
+async fn host_holding_fetch() -> Host {
     let model = support::scripted_model().await;
     let base = model.uri();
     let personas = [Persona::Coordinator, Persona::Budget];
@@ -8540,7 +8596,12 @@ async fn fetching_host(pattern: &str) -> Host {
         .unwrap()
         .replace("  edit: true\n", "  edit: true\n  fetch: true\n");
     std::fs::write(&definition, granted).unwrap();
-    let host = host.restart(&personas).await;
+    host.restart(&personas).await
+}
+
+/// [`host_holding_fetch`] under one written rule on `pattern`.
+async fn fetching_host(pattern: &str) -> Host {
+    let host = host_holding_fetch().await;
     host.allow_fetch(pattern);
     host
 }
@@ -9129,8 +9190,8 @@ fn callable_workflow(id: &str, allow: &[&str], pin: &[&str]) -> Value {
 }
 
 /// A host serving Budget, Ops and Shopper over a scripted model, whose engine's call runs are
-/// driven by the host's own event-run loop, as `bosco serve` does.
-async fn workflow_host(provider: MockServer) -> (Host, tokio::task::JoinHandle<()>) {
+/// driven by the engine's own loops, as `bosco serve` does.
+async fn workflow_host(provider: MockServer) -> (Host, tokio::task::JoinSet<()>) {
     let base = provider.uri();
     let host = Host::serving(
         provider,
@@ -9141,7 +9202,7 @@ async fn workflow_host(provider: MockServer) -> (Host, tokio::task::JoinHandle<(
         false,
     )
     .await;
-    let worker = tokio::spawn(host.engine.clone().run_event_runs());
+    let worker = host.engine.run_workers();
     (host, worker)
 }
 
@@ -9318,7 +9379,7 @@ async fn a_workflow_is_pinned_for_one_persona_found_by_another_and_absent_for_a_
         (2, 2),
         "the refusals wrote nothing"
     );
-    worker.abort();
+    drop(worker);
 }
 
 // Given a persona's call that ran, and the host restarted on the same home
@@ -9344,11 +9405,11 @@ async fn a_replayed_workflow_call_returns_its_first_run_after_a_restart() {
     assert_eq!(run.len(), 1);
     assert!(first.contains(&run[0].id), "{first}");
 
-    worker.abort();
+    drop(worker);
     let host = host
         .restart(&[Persona::Budget, Persona::Ops, Persona::Shopper])
         .await;
-    let worker = tokio::spawn(host.engine.clone().run_event_runs());
+    let worker = host.engine.run_workers();
     let resumed = host
         .owner(
             "POST",
@@ -9360,7 +9421,7 @@ async fn a_replayed_workflow_call_returns_its_first_run_after_a_restart() {
     let again = single_result(&host.turn("budget", &budget, &said).await).to_string();
     assert!(again.contains(&run[0].id), "{again}");
     assert_eq!(host.call_rows("classeur"), (1, 1), "no second run");
-    worker.abort();
+    drop(worker);
 }
 
 // Given a persona that may call one workflow, and another workflow it may not call
@@ -9401,7 +9462,7 @@ async fn a_persona_cannot_tell_another_personas_workflow_from_a_missing_one() {
     }
     assert_eq!(answers[0], answers[1]);
     assert_eq!(host.call_rows("classeur"), (0, 0));
-    worker.abort();
+    drop(worker);
 }
 
 // Given an engine with no callable workflow at all
@@ -9419,7 +9480,7 @@ async fn a_persona_with_no_callable_workflow_gets_no_workflow_search() {
         &["read"],
         &["workflow_search", "workflow_call", CLASSEUR_TOOL],
     );
-    worker.abort();
+    drop(worker);
 }
 
 /// `GET .../workflow-tools` with the paired browser's cookie.
@@ -9495,7 +9556,7 @@ async fn the_owner_reads_the_workflow_tools_a_persona_is_offered() {
         assert_eq!(status, StatusCode::NOT_FOUND, "{persona}");
     }
     assert!(support::model_requests(&host.provider).await.is_empty());
-    worker.abort();
+    drop(worker);
 }
 
 // Given a callable workflow allowed and pinned for Budget, with the owner's allow rule on its
@@ -9565,7 +9626,7 @@ async fn a_delegated_persona_turn_calls_its_authorized_workflow() {
         result.contains("succeeded") && result.contains("D-9"),
         "{result}"
     );
-    worker.abort();
+    drop(worker);
 }
 
 #[path = "support/clock.rs"]
@@ -9699,7 +9760,7 @@ async fn an_owner_deny_rule_blocks_both_ways_of_calling_a_workflow() {
         assert_eq!(result["status"], "ok", "{said}: {result}");
     }
     assert_eq!(host.call_rows("classeur"), (2, 2));
-    worker.abort();
+    drop(worker);
 }
 
 // Given a callable workflow pinned and allowed for Budget, and a model that asks for the pinned
@@ -9736,7 +9797,7 @@ async fn two_workflow_calls_in_one_turn_make_two_runs_under_two_request_ids() {
         host.call_request_ids(),
         [format!("{budget}:c1"), format!("{budget}:c2")]
     );
-    worker.abort();
+    drop(worker);
 }
 
 // Given Budget's live conversation in which a pinned workflow already ran once
@@ -9782,7 +9843,7 @@ async fn a_grant_revoked_in_a_live_session_refuses_the_next_call() {
         (1, 1),
         "the refusals wrote nothing"
     );
-    worker.abort();
+    drop(worker);
 }
 
 // Given a workflow with a sixty second allowance, an engine on a hand clock, and no loop
@@ -9875,7 +9936,7 @@ async fn an_unregistered_pinned_tool_name_is_refused_and_writes_nothing() {
         );
     }
     assert_eq!(host.call_rows("classeur"), (0, 0));
-    worker.abort();
+    drop(worker);
 }
 
 const RIGHTS: &str = "/api/v1/admin/rights";
@@ -10276,7 +10337,7 @@ async fn a_withdrawn_execute_right_refuses_the_next_call_and_survives_a_restart(
     assert_eq!(result["status"], "error", "{result}");
     assert_eq!(host.call_rows("classeur"), (1, 1), "no second run");
 
-    worker.abort();
+    drop(worker);
     let host = host
         .restart(&[Persona::Budget, Persona::Ops, Persona::Shopper])
         .await;
@@ -10328,7 +10389,7 @@ async fn a_right_withdrawn_after_a_proposal_was_read_is_only_restored_by_a_fresh
     );
     assert_eq!(host.accept(&next).await.status(), StatusCode::NO_CONTENT);
     assert_eq!(host.engine.callable_workflows("budget").unwrap().len(), 1);
-    worker.abort();
+    drop(worker);
     host.personas.close().await;
 }
 
@@ -10390,7 +10451,7 @@ fn nested_step() -> Value {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_withdrawn_execute_right_names_and_refuses_the_workflows_that_call_it() {
     let (host, worker) = workflow_host(support::scripted_model().await).await;
-    worker.abort();
+    drop(worker);
     host.approve_workflow(&callable_workflow("classeur", &["budget"], &[]))
         .await;
     host.approve_workflow(&caller_workflow("appelant", nested_step()))

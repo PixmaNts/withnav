@@ -147,60 +147,6 @@ CREATE TABLE event_conflict (
 
 CREATE INDEX event_conflict_by_admission ON event_conflict(admission_id);
 
--- One read-only mailbox folder: `floor` is the instant before which mail is never taken in,
--- `baseline` the reader's last enumeration (JSON).
-CREATE TABLE mail_intake (
-    source_id TEXT PRIMARY KEY NOT NULL REFERENCES source(id),
-    floor INTEGER NOT NULL,
-    baseline TEXT,
-    last_poll INTEGER,
-    failures INTEGER NOT NULL DEFAULT 0 CHECK (failures >= 0)
-) STRICT;
-
--- A digest of each message, never its content. The same id read with another content keeps the
--- first and counts in `conflicts`.
-CREATE TABLE mail_intake_message (
-    source_id TEXT NOT NULL REFERENCES source(id),
-    message_id TEXT NOT NULL,
-    position TEXT NOT NULL,
-    received_at INTEGER NOT NULL,
-    digest TEXT NOT NULL,
-    state TEXT NOT NULL CHECK (state IN ('awaiting_filter', 'passed', 'set_aside')),
-    first_seen INTEGER NOT NULL,
-    conflicts INTEGER NOT NULL DEFAULT 0 CHECK (conflicts >= 0),
-    PRIMARY KEY (source_id, message_id)
-) STRICT;
-
-CREATE INDEX mail_intake_position ON mail_intake_message(source_id, position);
-
--- Why a message was set aside (a fixed text of the filter, never mail content).
-CREATE TABLE mail_screening (
-    source_id TEXT NOT NULL,
-    message_id TEXT NOT NULL,
-    screened_at INTEGER NOT NULL,
-    reason TEXT,
-    review_ref TEXT,
-    dismissed_at INTEGER,
-    PRIMARY KEY (source_id, message_id),
-    FOREIGN KEY (source_id, message_id) REFERENCES mail_intake_message(source_id, message_id),
-    CHECK ((reason IS NULL) = (review_ref IS NULL)),
-    CHECK (dismissed_at IS NULL OR review_ref IS NOT NULL)
-) STRICT;
-
-CREATE UNIQUE INDEX mail_screening_review_ref ON mail_screening(source_id, review_ref) WHERE review_ref IS NOT NULL;
-
--- A message with a row here is finished: an invoice event, or explicitly none.
-CREATE TABLE mail_extraction (
-    source_id TEXT NOT NULL,
-    message_id TEXT NOT NULL,
-    extracted_at INTEGER NOT NULL,
-    outcome TEXT NOT NULL CHECK (outcome IN ('invoice', 'not_invoice')),
-    admission_id INTEGER REFERENCES event(admission_id),
-    PRIMARY KEY (source_id, message_id),
-    FOREIGN KEY (source_id, message_id) REFERENCES mail_intake_message(source_id, message_id),
-    CHECK ((outcome = 'invoice') = (admission_id IS NOT NULL))
-) STRICT;
-
 -- Runs and their calls
 
 -- `finished_sequence` is the place in finish order: the purge and the outages read it.
@@ -475,12 +421,6 @@ CREATE TRIGGER task_monotonic_fields BEFORE UPDATE ON task
 WHEN NEW.ever_terminal < OLD.ever_terminal OR NEW.last_lock_generation < OLD.last_lock_generation OR NEW.revision < OLD.revision
 BEGIN SELECT RAISE(ABORT, 'task monotonic fields cannot decrease'); END;
 
-CREATE TABLE task_receipt (
-    task_id TEXT NOT NULL REFERENCES task(id),
-    evidence TEXT NOT NULL CHECK (length(evidence) > 0),
-    PRIMARY KEY (task_id, evidence)
-) STRICT;
-
 -- Held until each `depends_on` task is done.
 CREATE TABLE task_dependency (
     task_id TEXT NOT NULL REFERENCES task(id) ON DELETE CASCADE,
@@ -549,15 +489,6 @@ CREATE TABLE delegation_attempt_call (
     outcome TEXT CHECK (outcome IN ('ok', 'error', 'interrupted', 'not_started')),
     PRIMARY KEY (task_id, generation, seq),
     FOREIGN KEY (task_id, generation) REFERENCES delegation_attempt(task_id, generation) ON DELETE CASCADE
-) STRICT;
-
-CREATE TABLE dispatcher_reservation (
-    task_id TEXT PRIMARY KEY REFERENCES task(id),
-    generation INTEGER NOT NULL CHECK (generation > 0),
-    session_id TEXT NOT NULL UNIQUE,
-    persona_id TEXT NOT NULL,
-    usage_bucket TEXT NOT NULL,
-    started INTEGER NOT NULL DEFAULT 0 CHECK (started IN (0,1))
 ) STRICT;
 
 CREATE TABLE dispatcher_usage (

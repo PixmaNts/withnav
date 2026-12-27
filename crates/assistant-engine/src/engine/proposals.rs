@@ -1,9 +1,10 @@
 //! What the host proposes to the owner: kept, listed and settled. Preparing, showing and applying
 //! a proposal are the host's.
 
+use crate::ids::fresh_id;
 use assistant_api::web::ProposalItem;
 
-use super::{Engine, EngineError, fresh_id};
+use super::{Engine, EngineError};
 
 impl Engine {
     /// Keeps `proposal` under a new id, in place of the open one of the same target and of

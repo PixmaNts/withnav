@@ -2099,9 +2099,8 @@ async fn the_owner_reads_and_activates_a_callable_workflow_contract() {
     assert_eq!(budget.len(), 1);
     assert!(!budget[0].pinned);
     assert!(host.engine.callable_workflows("ops").unwrap().is_empty());
-    let view = host.engine.workflow_callable("classeur").unwrap().unwrap();
-    assert_eq!(view.effective, ["coordinator", "budget"]);
-    assert_eq!(view.persona.as_deref(), Some("budget"));
+    let workflow = host.engine.workflow("classeur").unwrap().unwrap();
+    assert_eq!(workflow.item.persona.as_deref(), Some("budget"));
     let runs = json_body(host.get("/api/v1/runs?workflow=classeur", &with).await).await;
     assert!(runs["items"].as_array().unwrap().is_empty());
 }
@@ -4039,11 +4038,11 @@ async fn activate_engine_workflow(host: &Host, definition: &Value) {
 }
 
 // Given a pending workflow modification and two retained owner notes for its active version
-// When the paired owner asks for a preview, then repeats it, then limits it to one event
+// When the paired owner asks for a preview, then repeats it
 // Then 200 lists the workflow, base and proposed versions, the snapshot time,
 //   one entry per event in admission order with its outputs, task effects and seen effects, and
-//   no event payload text or task title or data; live state is unchanged, the repeat answers the
-//   same report, and the limited preview keeps only the latest event and flags truncated history
+//   no event payload text or task title or data; live state is unchanged and the repeat answers
+//   the same report
 #[tokio::test]
 async fn the_owner_previews_a_pending_modification_without_raw_payloads() {
     let host = Host::new().await;
@@ -4157,18 +4156,6 @@ async fn the_owner_previews_a_pending_modification_without_raw_payloads() {
     first.as_object_mut().unwrap().remove("snapshot_at");
     repeat.as_object_mut().unwrap().remove("snapshot_at");
     assert_eq!(repeat, first);
-    let limited = host
-        .send("POST", &path, &json!({"limit": 1}).to_string(), &owner)
-        .await;
-    assert_eq!(limited.status(), StatusCode::OK);
-    let limited = json_body(limited).await;
-    assert_eq!(limited["events"].as_array().unwrap().len(), 1);
-    assert_eq!(
-        limited["events"][0]["admission_sequence"],
-        events[1]["admission_sequence"]
-    );
-    assert_eq!(limited["history_truncated"], true);
-    assert_eq!(limited["truncated"], false);
 }
 
 // Given an active note workflow and a pending modification whose task step creates a task from
@@ -4289,7 +4276,7 @@ async fn preview_hides_planted_private_text_and_leaves_live_state_until_accepted
 
 // Given a waiting workflow modification, a waiting creation and a refused proposal
 // When the paired owner previews them with wrong credentials, a missing CSRF header or Origin,
-//   a malformed body, an unknown or duplicate field, an out-of-bounds limit or an unknown
+//   a malformed body, a body with a field or an unknown
 //   proposal
 // Then each refusal has its status and stable code, the owner-only checks hold, and every
 //   proposal stays as it was
@@ -4329,15 +4316,12 @@ async fn preview_refuses_non_owners_bad_bodies_and_unpreviewable_proposals() {
     let unknown = json!({"surface": "web"}).to_string();
     let duplicate = r#"{"limit":1,"limit":2}"#;
     let huge = json!({"pad": "x".repeat(2000)}).to_string();
-    let negative = json!({"limit": -1}).to_string();
-    let fractional = json!({"limit": 1.5}).to_string();
     type Refusal<'a> = (Vec<(&'a str, &'a str)>, &'a str, StatusCode, &'a str);
     let refusals: Vec<Refusal> = vec![
         (vec![], &body, StatusCode::UNAUTHORIZED, "unauthenticated"),
         (with_bearer, &body, StatusCode::FORBIDDEN, "owner_only"),
         (no_csrf, &body, StatusCode::FORBIDDEN, "csrf"),
         (no_origin, &body, StatusCode::FORBIDDEN, "origin"),
-        (owner.clone(), "", StatusCode::BAD_REQUEST, "malformed"),
         (owner.clone(), "{", StatusCode::BAD_REQUEST, "malformed"),
         (
             owner.clone(),
@@ -4353,18 +4337,6 @@ async fn preview_refuses_non_owners_bad_bodies_and_unpreviewable_proposals() {
         ),
         (owner.clone(), "[10]", StatusCode::BAD_REQUEST, "malformed"),
         (owner.clone(), &huge, StatusCode::BAD_REQUEST, "malformed"),
-        (
-            owner.clone(),
-            &negative,
-            StatusCode::BAD_REQUEST,
-            "malformed",
-        ),
-        (
-            owner.clone(),
-            &fractional,
-            StatusCode::BAD_REQUEST,
-            "malformed",
-        ),
     ];
     for (headers, payload, status, code) in refusals {
         assert_problem(
@@ -4374,16 +4346,6 @@ async fn preview_refuses_non_owners_bad_bodies_and_unpreviewable_proposals() {
         )
         .await;
         assert_eq!(host.proposal_state(&card), "open", "{code}");
-    }
-    for limit in [0, 51] {
-        let invalid = assert_problem(
-            host.send("POST", &path, &json!({"limit": limit}).to_string(), &owner)
-                .await,
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "invalid",
-        )
-        .await;
-        assert_eq!(invalid["errors"][0]["path"], "limit");
     }
     assert_problem(
         host.send("POST", "/api/v1/proposals/missing/preview", &body, &owner)
@@ -4698,7 +4660,7 @@ async fn a_second_concurrent_preview_is_refused() {
     );
     let card = propose_engine_workflow(&host, &candidate).await;
     let path = format!("/api/v1/proposals/{card}/preview");
-    let body = json!({"limit": 50}).to_string();
+    let body = json!({}).to_string();
     let owner = [
         ("cookie", cookie.as_str()),
         ("x-assistant-request", "1"),

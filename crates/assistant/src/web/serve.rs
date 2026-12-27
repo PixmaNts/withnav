@@ -4,13 +4,14 @@
 use std::net::SocketAddr;
 
 use assistant_engine::{Engine, EngineError};
+use tokio::task::JoinSet;
 
 use super::{Conversations, HostConfig, HostState, router};
 use crate::AssistantDirs;
 use crate::persona_host::PersonaHost;
 use crate::public_access::{self, PublicAccess};
 
-/// Open engine.db (creating or upgrading it), start one session service per conversational
+/// Open engine.db (creating it in a new home), start one session service per conversational
 /// persona, and serve the web app and API on `listen`. The read-only bearer token comes from the
 /// systemd credential `host-token` or, when it is absent, `BOSCO_TOKEN`. On a signal, the
 /// personas' sessions are closed first (each ends its event stream), then the listener drains.
@@ -69,9 +70,6 @@ pub async fn serve(
             tracing::error!(%error, "failing interrupted delegations at start failed; serving anyway");
         }
     }
-    // Each persona with its own conversation database, composition and granted MCP servers;
-    // the model `config.json` assigns to its agent unless a conversation picks one. This host
-    // serves the owner's own conversations.
     // engine.db holds the model catalogue and the assignments: the files the sessions read are
     // written again from it, which completes a save cut off before them.
     // A file that cannot be written does not stop the start: the screen says it is out of date.
@@ -90,26 +88,19 @@ pub async fn serve(
     for line in crate::persona_lifecycle::finish_deletions(&dirs, &engine).await {
         eprintln!("personas: {line}");
     }
+    // Each persona with its own conversation database, composition and granted MCP servers, and
+    // the model `config.json` assigns to it unless a conversation picks one.
     let personas = PersonaHost::start(&dirs, None, &engine)?;
     // Administration: the host materialises the owner's catalogue and assignments into the two
     // files the personas' sessions already read, keeps their keys in the home's private store, and
     // reports the personas' own model choices.
     engine.set_admin_environment(personas.admin_environment());
-    // The owner's Telegram places, only when config/telegram.json opts in; the bot token comes
-    // from the environment and is never printed. Checked now, polled only once the listener is
-    // bound, so a host that fails to start never reads or answers a Telegram message.
-    // The engine is given to it only to read failures from, when the file turns notifications on.
-    // A channel that names a secret refuses only its own start (for example a locked vault);
+    // The bot token comes from the environment and is never printed. A channel that names a secret refuses only its own start (for example a locked vault);
     // the host keeps serving so the owner can diagnose it from the screen and health.
     let outer = crate::telegram::outer_token();
     let api = std::env::var_os(crate::telegram::API_ENV);
     let telegram_runtime =
         std::sync::Arc::new(crate::telegram::TelegramRuntime::new(outer, api, false));
-    // Earlier releases polled a mailbox described here. The file is left where it is, so an owner
-    // who upgrades is told why that mail stopped arriving.
-    if dirs.config_dir.join("mail-intake.json").exists() {
-        eprintln!("config/mail-intake.json is ignored; mail now goes through workflows");
-    }
     let conversations = Conversations::from_host(&personas);
     let listener = tokio::net::TcpListener::bind(listen).await?;
     // The bound address, so `--listen 127.0.0.1:0` derives the origin of the real port.
@@ -155,85 +146,40 @@ pub async fn serve(
             .without_authentication(&config)
             .map_err(anyhow::Error::msg)?;
     }
-    // A failed startup must not consume an update or start a billable persona turn.
-    let timers = tokio::spawn(engine.clone().run_timers());
-    // No scheduler: runs a previous server left queued, or whose claim it left to expire, are
-    // run in the background once the listener is bound, so the web app is served meanwhile; a
-    // tool step waits there, within its own time, for its persona's MCP server to be ready.
-    // The same pass runs again once the claims a stopped server left have expired. A run is
-    // claimed by one drain at a time, whichever starts it.
-    let startup_drain = tokio::spawn({
-        let engine = engine.clone();
-        async move {
-            match engine.drain_at_startup().await {
-                Ok(0) => {}
-                Ok(finished) => eprintln!("finished {finished} queued workflow runs"),
-                Err(error) => {
-                    tracing::error!(%error, "draining queued runs at start failed");
-                    eprintln!("queued workflow runs could not be drained ({error})");
-                }
-            }
-        }
-    });
-    let stop_drain = startup_drain.abort_handle();
-    // Erases the detail of runs finished longer ago than the owner keeps it, once the runs a
-    // previous server left were recovered, then once a day and when the setting is saved.
-    let retention = tokio::spawn({
-        let engine = engine.clone();
-        async move {
-            let _ = startup_drain.await;
-            engine.run_retention().await;
-        }
-    });
-    let stop_retention = retention.abort_handle();
-    // The clock's workflows, each woken once at its approved instant, caught up from engine.db
-    // after a stop; its own task, so a slow run never delays a reminder or a mission.
-    let clock = tokio::spawn(engine.clone().run_clock());
-    // The recurring workflows, woken at each occurrence of their schedule and caught up from
-    // engine.db after a stop; its own task, so a slow run never delays an occurrence.
-    let cron = tokio::spawn(engine.clone().run_cron());
+    // A failed startup must not consume an update or start a billable persona turn: nothing
+    // runs before this point.
+    //
+    // What acts is stopped before the personas close, their tools going with them. No
+    // scheduler: it starts once the listener is bound, so the web app is served while the runs
+    // a previous server left are run; a tool step waits there, within its own time, for its
+    // persona's MCP server to be ready.
+    let mut acting = engine.run_workers();
     // The installed HTTP input sources: due occurrences claimed and fetched in their own tasks,
     // bounded so one slow fetch never blocks the others.
-    let source_schedule = tokio::spawn(crate::source_schedule::run_source_schedule(engine.clone()));
-    // The runs the owner's completion of a task started, stored by the task write itself:
-    // driven after each such write commits and at start, in a task of their own, so a task write
-    // never waits on a step.
-    let owner_done = tokio::spawn(engine.clone().run_owner_done());
-    // The runs the webhook source's events started, stored by their admission: driven after each
-    // admission commits and at start, never inside the request that sent the event.
-    let webhook = tokio::spawn(engine.clone().run_webhook());
-    // The runs of notes, demonstration events and persona calls, and every run that waited,
-    // whatever started it: resumed as soon as its question is answered or the workflow it called
-    // ends. Overdue questions expire on the same tick.
-    let events = tokio::spawn(engine.clone().run_event_runs());
+    acting.spawn(crate::source_schedule::run_source_schedule(engine.clone()));
+    // The automatic-task loop: starts the eligible tasks assigned to personas whose switch is on
+    // under the host's bounds, after failing any task lock that expired past its margin.
+    acting.spawn(state.clone().run_auto_tasks());
+    // The rest goes on until the listener has drained.
+    let mut lingering = JoinSet::new();
+    lingering.spawn(engine.clone().run_timers());
     // A broken extension is suspended there, after the start: it never holds Bosco up.
     let extensions = std::sync::Arc::clone(&personas.core().extensions);
-    let extensions = tokio::spawn(async move {
+    lingering.spawn(async move {
         std::sync::Arc::clone(&extensions).start().await;
         extensions.watch_inbox().await;
     });
-    let missions = tokio::spawn(personas.run_missions(engine.clone()));
-    // The automatic-task loop: starts the eligible tasks assigned to personas whose switch is on
-    // under the host's bounds, after failing any task lock that expired past its margin.
-    let auto_tasks = tokio::spawn(state.clone().run_auto_tasks());
+    lingering.spawn(personas.run_missions(engine.clone()));
     // The nightly backup, written off the runtime when one is due.
-    let automatic_backups = state.automatic_backups();
-    let backups = automatic_backups
-        .clone()
-        .map(|backups| tokio::spawn(backups.run()));
+    if let Some(backups) = state.automatic_backups() {
+        lingering.spawn(backups.run());
+    }
     // Once a day, only when this host may update itself; a failed check is logged, never fatal.
-    let update_check = tokio::spawn(updates.run_daily());
-    let stop_clock = clock.abort_handle();
-    let stop_cron = cron.abort_handle();
-    let stop_source_schedule = source_schedule.abort_handle();
-    let stop_owner_done = owner_done.abort_handle();
-    let stop_webhook = webhook.abort_handle();
-    let stop_events = events.abort_handle();
-    let stop_auto_tasks = auto_tasks.abort_handle();
+    lingering.spawn(updates.run_daily());
     // The owner's Telegram places, only when config/telegram.json opts in; the bot token is
     // never printed. Polled only once the listener is bound, so a host that fails to start never
     // reads or answers a Telegram message.
-    let telegram = tokio::spawn(telegram_runtime.supervise(&personas, engine.clone()));
+    lingering.spawn(telegram_runtime.supervise(&personas, engine.clone()));
     let shutdown_state = state.clone();
     let url = config
         .public_origin
@@ -255,17 +201,9 @@ pub async fn serve(
             () = shutdown() => {}
             () = restart.requested() => eprintln!("restarting, as asked from the page"),
         }
-        // Before the personas close: a drain still running would otherwise find their tools
-        // gone. A call it leaves recorded as dispatching is recovered at the next start.
-        stop_retention.abort();
-        stop_drain.abort();
-        stop_clock.abort();
-        stop_cron.abort();
-        stop_source_schedule.abort();
-        stop_owner_done.abort();
-        stop_webhook.abort();
-        stop_events.abort();
-        stop_auto_tasks.abort();
+        // A run cut off here is taken up at the next start, and a call recorded as sent is not
+        // sent again.
+        drop(acting);
         shutdown_state.stop_auto_tasks().await;
         personas.stop_agent_works().await;
         // An open event stream ends only with its session: closing them first lets the
@@ -273,14 +211,7 @@ pub async fn serve(
         personas.close().await;
     })
     .await?;
-    timers.abort();
-    missions.abort();
-    extensions.abort();
-    update_check.abort();
-    if let Some(backups) = backups {
-        backups.abort();
-    }
-    telegram.abort();
+    drop(lingering);
     Ok(restarter.was_requested())
 }
 

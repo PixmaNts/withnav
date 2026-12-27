@@ -8,6 +8,11 @@
 //! (`store/restored.rs`), and the request ids of cards (`ask:` in `workers/drive/waits.rs`;
 //! `<kind>:<id>:<version>` in `store/definitions` and `store/extensions.rs`).
 
+use std::collections::hash_map::RandomState;
+use std::hash::{BuildHasher, Hasher};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::SystemTime;
+
 /// The run of `workflow` for the event admitted as `admission`.
 pub(crate) fn event_run(admission: i64, workflow: &str) -> String {
     format!("event:{admission}:{workflow}")
@@ -168,6 +173,20 @@ pub(crate) use {
     sql_agent_call_recovery, sql_cron_occurrence, sql_hand_marker, sql_once_event,
     sql_owner_done_event, sql_step_task_of, sql_tool_effect, sql_workflow_failure,
 };
+
+/// `<prefix>-` and 16 hex digits drawn from the process's random hash keys, the clock and a
+/// counter, so two ids drawn in the same instant still differ.
+pub(crate) fn fresh_id(prefix: &str, now: SystemTime) -> String {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let mut hasher = RandomState::new().build_hasher();
+    hasher.write_u128(
+        now.duration_since(SystemTime::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or_default(),
+    );
+    hasher.write_u64(COUNTER.fetch_add(1, Ordering::Relaxed));
+    format!("{prefix}-{:016x}", hasher.finish())
+}
 
 #[cfg(test)]
 #[allow(clippy::disallowed_types)]

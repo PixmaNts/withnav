@@ -208,14 +208,6 @@ async fn card_deadline_is_a_day_and_withdrawal_is_final() {
     // A cancelled run withdraws its card, with no replacement.
     assert!(store.withdraw_card("c3".into()).await.unwrap());
     assert!(!store.withdraw_card("c3".into()).await.unwrap());
-    // The sweep expires due pending cards only.
-    let due = 1_796_940_000_000;
-    assert!(store.expire_cards(due - 1).await.unwrap().is_empty());
-    assert_eq!(
-        store.expire_cards(due).await.unwrap(),
-        vec!["c1".to_owned()]
-    );
-
     // Integers beyond 2^53 cannot be bound exactly, so such a request is refused.
     let mut huge = step_card("c7", "r7");
     huge.request = serde_json::json!({"invoice": 9_007_199_254_740_993u64});

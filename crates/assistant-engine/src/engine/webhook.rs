@@ -197,7 +197,7 @@ impl Engine {
     }
 
     /// Drives the runs of webhook events, for as long as the host serves.
-    pub async fn run_webhook(self) {
+    pub(crate) async fn run_webhook(self) {
         loop {
             // Taken before the drain: an event admitted while it drives is driven next.
             let admitted = self.webhook.notified();

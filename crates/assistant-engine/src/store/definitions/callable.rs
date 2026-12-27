@@ -14,10 +14,10 @@
 use std::collections::BTreeSet;
 
 use assistant_api::web::{
-    CallableWorkflowItem, OutputDeclaration, WithdrawnRight, WorkflowCallable, WorkflowRightKind,
+    CallableWorkflowItem, OutputDeclaration, WithdrawnRight, WorkflowRightKind,
 };
 use assistant_core::definitions::rights::{self, RightsDelta};
-use rusqlite::{OptionalExtension, Transaction, params};
+use rusqlite::{Transaction, params};
 use serde_json::Value;
 
 use super::super::{Store, StoreError, grants};
@@ -146,72 +146,7 @@ fn outputs(definition: &Value) -> Vec<OutputDeclaration> {
         .collect()
 }
 
-fn effective_allowed(
-    tx: &Transaction<'_>,
-    workflow_id: &str,
-    version: i64,
-    allow: &[String],
-    now_ms: i64,
-) -> rusqlite::Result<Vec<String>> {
-    let mut effective = Vec::new();
-    for persona in allow {
-        let granted: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM grant_right
-             WHERE holder_kind='persona' AND holder_id=?1 AND target_kind='workflow'
-               AND target_id=?2 AND right_name='execute' AND provenance='definition'
-               AND definition_kind='workflow' AND definition_id=?2 AND definition_version=?3
-               AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?4))",
-            params![persona, workflow_id, version, now_ms],
-            |row| row.get(0),
-        )?;
-        if granted {
-            effective.push(persona.clone());
-        }
-    }
-    Ok(effective)
-}
-
 impl Store {
-    /// The active version's callable contract of workflow `id`, with the allowed personas that
-    /// still hold an unrevoked execute grant at that version; `None` when the workflow is
-    /// unknown, has no active version or declares no callable contract.
-    pub(crate) fn workflow_callable(
-        &self,
-        id: String,
-        now_ms: i64,
-    ) -> Result<Option<WorkflowCallable>, StoreError> {
-        self.read(move |tx| {
-            let row: Option<(Option<i64>, Option<String>, Option<String>)> = tx
-                .query_row(
-                    "SELECT w.active_version, v.definition, w.persona_id FROM workflow w
-                     LEFT JOIN definition_version v ON v.target_kind='workflow'
-                       AND v.target_id=w.id AND v.version=w.active_version
-                     WHERE w.id=?1",
-                    [&id],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-                )
-                .optional()?;
-            let Some((Some(version), Some(text), persona)) = row else {
-                return Ok(None);
-            };
-            let Ok(definition) = serde_json::from_str::<Value>(&text) else {
-                return Ok(None);
-            };
-            let Some(contract) = contract(&definition) else {
-                return Ok(None);
-            };
-            let effective = effective_allowed(tx, &id, version, &contract.allow, now_ms)?;
-            Ok(Some(WorkflowCallable {
-                description: contract.description,
-                input: contract.input,
-                allow: contract.allow,
-                pin: contract.pin,
-                effective,
-                persona: persona.or_else(|| definition["persona"].as_str().map(str::to_owned)),
-            }))
-        })
-    }
-
     /// The callable workflows persona `persona` may use now, ordered by id: enabled workflows
     /// whose active version declares a callable contract and whose unrevoked execute grant at
     /// that version belongs to it. Each carries whether that persona is pinned (primary) or only

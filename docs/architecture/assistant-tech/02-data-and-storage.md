@@ -81,5 +81,5 @@ holds a run's content must be added there. A shorter duration for one workflow i
 
 ## 7. Disk space
 
-A full disk surfaces as the SQLite error of the write that met it, and nothing is half written. The host
-names the disk in that case (`crates/assistant/src/disk.rs`).
+A full disk surfaces as the SQLite error of the write that met it, and nothing is half written.
+

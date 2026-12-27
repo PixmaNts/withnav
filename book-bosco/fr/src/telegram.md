@@ -22,7 +22,8 @@ Bosco vous écrit dans la conversation privée, tout de suite, un message à la 
 
 - la question d’un workflow ou d’un persona qui attend votre réponse ;
 - le résultat d’une tâche, si vous l’avez demandé à sa création ;
-- le message d’une extension à qui vous avez permis de vous écrire.
+- le message d’une extension à qui vous avez permis de vous écrire ;
+- l’annonce d’une extension proposée, avec le lien pour l’accepter ou la refuser sur la page.
 
 D’une conversation, Telegram ne montre que ce qui vous concerne : les questions, les autorisations encore ouvertes, les réponses dessinées et le dernier texte du tour. Les commentaires écrits pendant que le persona travaille restent sur la page.
 

@@ -83,7 +83,6 @@ a database of another number is refused. The main relations follow; `workflow`, 
 ```mermaid
 erDiagram
     definition_version ||--o{ grant_right : ""
-    definition_version ||--o{ definition_change : ""
     definition_version ||--o| workflow : "active"
     definition_version ||--o| persona : "active"
     persona ||--o{ workflow : ""
@@ -98,7 +97,6 @@ erDiagram
     run ||--o| run_schedule : "parked until due_ms"
     run ||--o{ output : ""
     run ||--o{ card : "a step asks"
-    definition_change ||--o{ card : "a change asks"
     card ||--o| card_withdrawal : ""
 ```
 
@@ -115,7 +113,7 @@ erDiagram
 
 Also: `workflow_call` and `nested_call` (a run calling another), `seen_key`, `kept_display`,
 `proposal`, `setting` and `change_log`, the extension tables (`extension`, `extension_file`,
-`extension_proposal`, `extension_question`, `extension_action`, `extension_waiver`,
+`extension_question`, `extension_action`, `extension_waiver`,
 `extension_message`), and run retention.
 
 ## Central types

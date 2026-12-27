@@ -6,7 +6,7 @@ description: Load before writing or changing a part of an extension that runs by
 
 `[meetings.<name>]` (at most 4) runs alone, at his hour and in his time zone: `at = "07:30"` each day, with `on = "monday"` each week, or `every = "6h"` (1h, 2h, 3h, 4h, 6h, 8h, 12h). It has a `title`, a `before` function, an `after` function and, if it needs a judgement, one `model` step. Ask for one only when he wants something without opening a page, or wants to be told.
 
-To tell him something, set `message = true` on the rendez-vous (the card then says so) and let `after` return `{"message": {"title": "…", "text": "…"}}`: title 1 to 80 characters, text 1 to 500, plain French. Return nothing, or `None`, to stay silent.
+To tell him something, set `message = true` on the rendez-vous (the proposal then says so) and let `after` return `{"message": {"title": "…", "text": "…"}}`: title 1 to 80 characters, text 1 to 500, plain French. Return nothing, or `None`, to stay silent.
 
 - Write only what is worth interrupting him: a reminder he asked for, something that changed and calls for him. A digest or a count belongs on the page. When nothing is new, send nothing. A daily reminder returns the same thing from `before` each time and is sent every day.
 - At most one per run; an unread one is replaced by the next. A paused rendez-vous, a trial, a view and a button send nothing. He can silence the extension.

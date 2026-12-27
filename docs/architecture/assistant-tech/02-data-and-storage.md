@@ -41,7 +41,7 @@ text, readable with `sqlite3`; the fields that are searched are columns.
 
 | Subject | Tables |
 | --- | --- |
-| Definitions | `definition_version`, `definition_change`, `subscription`, `workflow` |
+| Definitions | `definition_version`, `subscription`, `workflow` |
 | Rights | `grant_right`, `persona` (enabled or paused only: a persona's definition is a file) |
 | Events | `source`, `event`, `event_conflict` |
 | Runs | `run`, `node_result`, `output`, `run_schedule`, `seen_key` |

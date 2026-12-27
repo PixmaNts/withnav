@@ -11,6 +11,10 @@ requests land in `develop`.
 - Bosco: a workflow or a source to accept is a proposal, under the message that prepared it, in
   Aujourd'hui and under the versions of a workflow. It does not expire: one that can no longer be
   accepted says why. Those waiting as cards before the update are lost with the older data.
+- Bosco: installing, updating, removing an app and going back to an earlier version are proposals too,
+  accepted on the web page only; Telegram announces each once, with a link. They do not expire. The data
+  of an app in service can no longer be swapped for data set aside: it is taken back when the app is
+  installed again, or the app starts from zero.
 - Bosco: the per-user folders of its former names (`assistant`, `withnav-assistant`,
   `withnav-assistant-poc`) are no longer closed to the personas' file tools: delete those left on
   your machine.

@@ -85,11 +85,11 @@ stateDiagram-v2
     pending --> approved : an option is chosen
     pending --> refused : the owner refuses
     pending --> expired : deadline passed
-    pending --> withdrawn : replaced, stale base, invalidated, run cancelled
+    pending --> withdrawn : run cancelled
 ```
 
 A card takes one answer, only with the `binding` the surface showed (`Changed` otherwise), from
-`telegram` or `web`. An approval is applied at most once.
+`telegram` or `web`.
 
 ## Proposal — `store/proposals.rs`, `assistant/src/proposals.rs`
 
@@ -142,7 +142,7 @@ stateDiagram-v2
 
 ```mermaid
 stateDiagram-v2
-    [*] --> enabled : owner approves the card
+    [*] --> enabled : owner accepts the proposal
     enabled --> suspended : taken out of service, with a reason
     suspended --> enabled : check passes, or new approval
     enabled --> removed : removal approved

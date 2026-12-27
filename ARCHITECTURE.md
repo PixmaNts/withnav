@@ -997,7 +997,7 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   channel keeps no question of a conversation: a button names the request and the place names the
   conversation, which is resumed and decides. `telegram/card.rs` writes a permission request.
   Whether a card offers Always is the persona's gate's (`grants.rs::once_only`), for every client.
-  The cards of workflows and apps are `telegram/engine_cards.rs`; an outside agent's are
+  The cards of workflows are `telegram/engine_cards.rs`; an outside agent's are
   `telegram/agent_cards.rs`, which keeps no copy of the question.
 
 - A setting of Bosco the owner edits from the page is read and written by the code that
@@ -1031,16 +1031,18 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   there too, or a restore repeats what the source home already did.
 
 - Extensions: the format is `assistant-core::extension` (manifest, inputs, rights in words, schema steps)
-  and only grows; versions, cards and approvals are the engine's (`store/extensions.rs`,
+  and only grows; versions, proposals and approvals are the engine's (`store/extensions.rs`,
   `engine/extensions.rs`), their data and calls the host's (`crates/assistant/src/extensions/`: `data.rs`
   one SQLite file, `files.rs` its copies, `call.rs` one call, `real.rs` what a call or a trial may reach and
   `reach.rs` the requests, `given.rs` the owner's files, `handover.rs` a file that is no text handed to an MCP tool (Bosco reads no format), `check.rs` and `story.rs` the checks and the tests,
-  `drafts.rs` a draft's folder, `trial.rs` everything done to it before a card (writing, checking, its trial data, a try,
-  what the owner accepted that the trials reach: nothing else but what the version in service has), `proposal.rs` its card, `changes.rs` what an answer does to the data, read by
-  comparing two files, `approval.rs` what follows an answer, `aside.rs` the data set aside and its return, `tools.rs` the
-  Coordinator's tools). An approval crosses the two through
-  `ports/extensions.rs`: the host prepares the next data file on a copy, the engine records the answer,
-  the host puts the file in place; the file is named by its version, so the start finishes what a stop
+  `drafts.rs` a draft's folder, `trial.rs` everything done to it before a proposal (writing, checking, its trial data, a try,
+  what the owner accepted that the trials reach: nothing else but what the version in service has), `proposal.rs` what its proposal holds, `changes.rs` what an answer does to the data, read by
+  comparing two files, `approval.rs` what follows an answer, `aside.rs` the data set aside and how an app installed again takes it back, `tools.rs` the
+  Coordinator's tools). Installing, updating, removing and going back are one
+  proposal of kind `app` (`proposals/app.rs`), answered with the others; what it shows is read again each
+  time. An acceptance crosses the two through
+  `ports/extensions.rs`: the host prepares the next data file on a copy, the engine activates the version
+  and settles the proposal in one transaction, the host puts the file in place; the file is named by its version, so the start finishes what a stop
   left. A new function
   for programs goes in `call.rs` and in `assistant-n1-worker`'s `call.rs`; a new thing in the manifest
   goes in `manifest.rs` with its sentence in `rights.rs`; both go in the authoring skill, whose example is

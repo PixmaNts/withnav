@@ -22,7 +22,8 @@ Bosco writes to you in the private chat, at once, one message at a time:
 
 - the question of a workflow or a persona that waits for your answer;
 - the result of a task, if you asked for it when it was created;
-- the message of an extension you allowed to write to you.
+- the message of an extension you allowed to write to you;
+- the announcement of a proposed extension, with the link to accept or refuse it on the page.
 
 Of a conversation, Telegram shows only what concerns you: questions, permissions still open, drawn answers and the last text of the turn. Comments written while the persona works stay on the page.
 

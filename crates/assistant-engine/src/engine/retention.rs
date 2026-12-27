@@ -136,7 +136,7 @@ impl Engine {
 
     /// Purges at once, then once a day and whenever the setting is saved, until the task running
     /// it is dropped. A failed purge is logged and tried again within the hour.
-    pub async fn run_retention(self) {
+    pub(crate) async fn run_retention(self) {
         loop {
             let saved = self.retention.notified();
             let wait = match self.purge_finished_runs().await {

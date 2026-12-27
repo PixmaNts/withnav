@@ -37,6 +37,7 @@ mod retention;
 mod retire;
 mod rights;
 mod runs;
+mod serving;
 pub(crate) mod simulation;
 mod source;
 mod tasks;

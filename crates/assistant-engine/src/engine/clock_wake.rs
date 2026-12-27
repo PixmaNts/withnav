@@ -1,5 +1,5 @@
 //! The clock worker: it admits each approved workflow's instant once it has come, then drives
-//! the runs it started. The host runs [`Engine::run_clock`] for as long as it serves; it sleeps
+//! the runs it started. [`Engine::run_workers`] starts it; it sleeps
 //! until the next instant waiting, a card is answered, or a minute has passed, so a changed
 //! wall clock is noticed. It drives only the clock's runs: an owner's note or a demonstration
 //! invoice is never run here, and the timers and missions have workers of their own.
@@ -77,7 +77,7 @@ impl Engine {
     }
 
     /// Wakes every approved workflow at its instant, for as long as the host serves.
-    pub async fn run_clock(self) {
+    pub(crate) async fn run_clock(self) {
         loop {
             // The scan's start is its cutoff: an instant reached while it drives a slow run is
             // not counted as seen.

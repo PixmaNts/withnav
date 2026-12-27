@@ -1,6 +1,6 @@
 //! The recurring clock worker: it admits each approved cron workflow's occurrences as they come
-//! due, and a driver of its own runs what was admitted. The host runs [`Engine::run_cron`] for
-//! as long as it serves; it sleeps until the next occurrence of any schedule, a card is
+//! due, and a driver of its own runs what was admitted. [`Engine::run_workers`] starts the loop,
+//! which sleeps until the next occurrence of any schedule, a card is
 //! answered, or a minute has passed, so a changed wall clock is noticed. It drives only these
 //! runs: an owner's note, a one-shot instant, a reminder or a mission is never run here.
 //!
@@ -201,7 +201,7 @@ impl Engine {
 
     /// Wakes every approved cron workflow at each occurrence of its schedule, for as long as
     /// the host serves.
-    pub async fn run_cron(self) {
+    pub(crate) async fn run_cron(self) {
         // A slow run never delays the next admission, or a reminder: the runs are driven by a
         // task of their own, woken by each admission and at least once a minute (a run whose
         // claim expired is resumed).

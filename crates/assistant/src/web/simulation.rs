@@ -13,8 +13,8 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 
 use super::problem::Refusal;
-use super::request::{empty_body, object};
 use super::request::params;
+use super::request::{empty_body, object};
 use super::{Caller, HostState, problem};
 
 /// `POST /api/v1/proposals/{id}/preview`: `200` with the bounded offline report (or no events),

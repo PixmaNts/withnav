@@ -176,7 +176,7 @@ impl Engine {
     ///
     /// Each drive is a task of its own, so a slow step delays no answer; they end with this
     /// future. Several may look at one source: a run is claimed by one of them at a time.
-    pub async fn run_event_runs(self) {
+    pub(crate) async fn run_event_runs(self) {
         let mut drives = tokio::task::JoinSet::new();
         loop {
             // Taken before the drives start: an answer or a call committed since is driven next.

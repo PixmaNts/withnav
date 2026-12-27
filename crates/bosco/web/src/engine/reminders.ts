@@ -85,12 +85,3 @@ export function useRemindersPolling(onSignedOut: () => void) {
 }
 
 export const useReminders = () => useSyncExternalStore(subscribe, () => state, () => state)
-
-/** Forgets every read, for a new page load (tests). */
-export function resetReminders() {
-  state = { reminders: [], firings: [], at: null, error: null }
-  if (timer) clearTimeout(timer)
-  timer = null
-  inflight = null
-  running = 0
-}

@@ -11,7 +11,6 @@ import { ownerZone, weekdayFr } from "./owner-zone"
 
 /** The engine's seven task states, in the board's order. */
 export const STATES = ["todo", "running", "waiting", "blocked", "failure", "done", "cancelled"] as const
-export type TaskState = (typeof STATES)[number]
 
 export const STATE_FR: Record<string, string> = {
   todo: "À faire", running: "En cours", waiting: "En attente", blocked: "Bloquée", failure: "Échouée", done: "Terminée", cancelled: "Annulée",

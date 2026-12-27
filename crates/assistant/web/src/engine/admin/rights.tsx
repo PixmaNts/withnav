@@ -38,7 +38,7 @@ const free = (target: string) =>
     : target.includes("*") ? " Chaque * désigne n’importe quel élément à cette place ; les paramètres après « ? » sont libres." : " Les paramètres après « ? » sont libres."
 
 /** How a withdrawn workflow right comes back: only by the owner's approval of a card naming it. */
-const GIVE_BACK = "Pour redonner ce droit : demandez au Coordinateur une nouvelle version du workflow (ou revenez à une ancienne sur sa page), puis approuvez une carte qui nomme ce droit. Rien d’autre ne le rend."
+const GIVE_BACK = "Pour redonner ce droit : demandez au Coordinateur une nouvelle version du workflow (ou revenez à une ancienne sur sa page), puis acceptez la proposition qui nomme ce droit. Rien d’autre ne le rend."
 
 /** What stops working once a workflow's right is withdrawn. */
 function consequence(right: WorkflowRight): ReactNode {
@@ -189,7 +189,7 @@ export function RightsScreen({ onSignedOut, notify }: { onSignedOut: () => void;
   )
 
   const given = (item: WorkflowRight) =>
-    `${item.approved_at === undefined ? "Accordé" : `Accordé le ${when(item.approved_at)}`} par votre accord sur une carte du workflow (version ${item.version} active).`
+    `${item.approved_at === undefined ? "Accordé" : `Accordé le ${when(item.approved_at)}`} par votre accord sur une proposition du workflow (version ${item.version} active).`
 
   const workflowRight = (item: WorkflowRight) => (
     <Right key={rightKey(item)} {...controls(rightKey(item))} confirm={() => void run(() => withdrawWorkflowRight(item), "Droit retiré : le refus vaut dès le prochain appel.")}

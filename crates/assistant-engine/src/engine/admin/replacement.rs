@@ -190,7 +190,6 @@ impl Engine {
         let AdminWrite::Applied(state) = outcome else {
             return Ok(ReplacementWrite::Admin(outcome));
         };
-        let mut offered = Vec::new();
         let mut made = Vec::new();
         let mut not_changed = preview.not_changed;
         for (id, version, bytes) in proposals {
@@ -198,14 +197,7 @@ impl Engine {
                 .propose_workflow_replacement(bytes, id.clone(), version)
                 .await
             {
-                Ok(crate::engine::Proposal::Proposed {
-                    proposal, reused, ..
-                }) => {
-                    if !reused {
-                        made.push(proposal.clone());
-                    }
-                    offered.push(proposal);
-                }
+                Ok(crate::engine::Proposal::Proposed { proposal, .. }) => made.push(proposal),
                 other => {
                     tracing::warn!(
                         workflow = id,
@@ -224,6 +216,7 @@ impl Engine {
         let now = self.now_ms();
         let token = crate::engine::fresh_id("replace", self.clock.now());
         undos.retain(|_, undo| undo.expires > now);
+        let body = serde_json::json!({"revision": state.revision, "changed": preview.usage, "proposals": made, "not_changed": not_changed, "undo_token": token});
         undos.insert(
             token.clone(),
             ReplacementUndo {
@@ -234,9 +227,7 @@ impl Engine {
                 proposals: made,
             },
         );
-        Ok(ReplacementWrite::Done(
-            serde_json::json!({"revision": state.revision, "changed": preview.usage, "proposals": offered, "not_changed": not_changed, "undo_token": token}),
-        ))
+        Ok(ReplacementWrite::Done(body))
     }
 
     pub async fn undo_model_replacement(

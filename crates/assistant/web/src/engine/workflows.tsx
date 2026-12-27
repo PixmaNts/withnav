@@ -106,7 +106,7 @@ export function EngineWorkflows({ onSignedOut, proposals }: { onSignedOut: () =>
               : load.status === "error" ? <Failed error={load.error} retry={() => void retry()} />
                 : <Empty className="border bg-card">
                   <EmptyHeader><EmptyMedia variant="icon"><FlowArrowIcon /></EmptyMedia><EmptyTitle>Aucun workflow</EmptyTitle>
-                    <EmptyDescription>Demandez-en un au Coordinateur : il vous le proposera comme une carte à approuver.</EmptyDescription>
+                    <EmptyDescription>Demandez-en un au Coordinateur : il vous le proposera, et rien ne tourne avant que vous l’ayez accepté.</EmptyDescription>
                   </EmptyHeader>
                 </Empty>}
           </section>

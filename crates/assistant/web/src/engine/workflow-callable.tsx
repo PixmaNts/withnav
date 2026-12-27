@@ -42,7 +42,7 @@ export function CallableRequest({ reading, part }: { reading: Reading; part: "al
     const why = check.kind === "mismatch" ? check.why : "la définition affichée est illisible"
     return part === "detail" ? null : (
       <p role="alert" data-callable-check="mismatch" className="m-0 text-meta text-destructive [overflow-wrap:anywhere]">
-        Contrat d’outil non vérifié : {why}. Cette page ne peut pas activer cette carte.
+        Contrat d’outil non vérifié : {why}. Cette page ne peut pas activer cette proposition.
       </p>
     )
   }

@@ -33,7 +33,7 @@ const FIXED = Object.entries({
 const shorten = (line: string, element: Element) => {
   const state = Object.entries((element as HTMLElement).dataset).find(([key]) => key.endsWith("Check"))?.[1]
   if (state === "unreadable") return line.replace(/ : .*/s, " : …")
-  if (state === "mismatch") return line.replace(/ Cette page ne peut pas activer cette carte\.$/, "")
+  if (state === "mismatch") return line.replace(/ Cette page ne peut pas activer cette proposition\.$/, "")
   return FIXED.reduce((short, [name, text]) => short.replaceAll(text, `‹${name}›`), line)
 }
 

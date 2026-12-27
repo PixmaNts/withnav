@@ -64,7 +64,8 @@ export function replacementRefusal(error: unknown, phase: Phase): string {
 /** Why a workflow keeps its model, in the owner's words. */
 export function exclusionText({ reason }: ReplacementExclusion): string {
   if (reason === "one_shot_past") return "exécution unique déjà passée : il n’a plus rien à exécuter, il garde son modèle."
-  if (reason === "proposal_refused") return "proposition refusée : aucune carte n’a pu être créée, il garde son modèle. Modifiez-le à la main si besoin."
+  if (reason === "proposal_refused") return "proposition refusée : aucune nouvelle version n’a pu être préparée, il garde son modèle. Modifiez-le à la main si besoin."
+  if (reason === "proposal_waiting") return "une proposition attend déjà : réglez-la d’abord. Il garde son modèle."
   return `gardé tel quel (${reason || "raison inconnue"}).`
 }
 
@@ -190,7 +191,7 @@ function Preview({ from, to, variant, data }: { from: string; to: string; varian
   const changes = [
     ...data.roles.map((role) => ({ label: roleLabel(role), note: "" })),
     ...data.personas.map((persona) => ({ label: `Persona ${persona}`, note: "" })),
-    ...data.workflows.map((workflow) => ({ label: `Workflow ${workflow}`, note: "une carte d’approbation sera créée" })),
+    ...data.workflows.map((workflow) => ({ label: `Workflow ${workflow}`, note: "une proposition sera créée" })),
   ]
   return (
     <div className="flex flex-col gap-3" data-section="replace-preview">

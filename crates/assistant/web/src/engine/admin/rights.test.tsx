@@ -98,7 +98,7 @@ describe("Droits", () => {
     expect(warning).toMatch(/search.*échoueront/s)
     expect(warning).toMatch(/1 exécution non terminée/)
     expect(warning).not.toMatch(/définitif/)
-    expect(warning).toMatch(/approuvez une carte qui nomme ce droit/)
+    expect(warning).toMatch(/acceptez la proposition qui nomme ce droit/)
     fireEvent.click(screen.getByRole("button", { name: "Annuler" }))
     expect(calls.filter((call) => call.method !== "GET")).toEqual([])
 

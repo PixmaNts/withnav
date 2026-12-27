@@ -499,6 +499,19 @@ impl Engine {
                 }
             }
         }
+        // A version of the replacement would take the place of what waits, and lose it unsaid.
+        for waiting in self.store.open_proposals()? {
+            if waiting.kind == "workflow"
+                && let Some(workflow) = waiting.target
+                && usage.workflows.contains(&workflow)
+            {
+                usage.workflows.retain(|id| id != &workflow);
+                not_changed.push(ReplacementExclusion {
+                    workflow,
+                    reason: "proposal_waiting",
+                });
+            }
+        }
         usage.workflows.dedup();
         Ok(ReplacementPreview { usage, not_changed })
     }

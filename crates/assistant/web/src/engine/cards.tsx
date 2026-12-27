@@ -236,7 +236,7 @@ function SeenRequest({ reading: { change, proposed }, part }: RequestProps) {
 
 function TransformRequest({ reading: { change, proposed }, part }: RequestProps) {
   const read = transformAsks(proposed)
-  if (!read) return part === "alert" ? <p role="alert" data-transform-check="unreadable" className="m-0 text-meta text-destructive">Transformation N1 illisible : cette page ne peut pas montrer son programme, ses données, sa sortie ou ses limites. Cette carte ne peut pas être activée.</p> : null
+  if (!read) return part === "alert" ? <p role="alert" data-transform-check="unreadable" className="m-0 text-meta text-destructive">Transformation N1 illisible : cette page ne peut pas montrer son programme, ses données, sa sortie ou ses limites. Cette proposition ne peut pas être activée.</p> : null
   if (!read.asks.length) return null
   if (part === "alert") return null
   return <section data-section="card-transform-steps" aria-label="Transformations N1" className="flex flex-col gap-2 rounded-lg border bg-background p-3">
@@ -284,7 +284,7 @@ export const DECIDE_LIMITS = "« unsure » est un choix explicite du modèle, pa
 function DecisionRequest({ reading: { change, proposed }, part }: RequestProps) {
   const parsed = decisions(proposed)
   if (!proposed?.steps.some((item) => isObject(item) && "decide" in item)) return null
-  if (!parsed) return part === "alert" ? <p role="alert" data-decision-check="unreadable" className="m-0 text-meta text-destructive">Décision illisible : cette page ne peut pas vérifier son modèle, sa question, ses données ou ses branches. Cette carte ne peut pas être activée.</p> : null
+  if (!parsed) return part === "alert" ? <p role="alert" data-decision-check="unreadable" className="m-0 text-meta text-destructive">Décision illisible : cette page ne peut pas vérifier son modèle, sa question, ses données ou ses branches. Cette proposition ne peut pas être activée.</p> : null
   if (!parsed.length) return null
   if (part === "alert") return null
   return <section data-section="card-decision" aria-label="Décision du modèle" className="flex flex-col gap-2 rounded-lg border bg-background p-3">
@@ -318,7 +318,7 @@ export const WEBHOOK_LIMITS = "Le signal ne contient aucune donnée métier et a
 function WebhookRequest({ reading: { change, proposed }, part }: RequestProps) {
   const binding = webhookBinding(proposed)
   if (binding === undefined) return null
-  if (!binding) return part === "alert" ? <p data-webhook-check="unreadable" className="m-0 text-meta text-destructive">Association de la source illisible : cette page ne peut pas vérifier ce que ce workflow recevrait, ni activer cette carte.</p> : null
+  if (!binding) return part === "alert" ? <p data-webhook-check="unreadable" className="m-0 text-meta text-destructive">Association de la source illisible : cette page ne peut pas vérifier ce que ce workflow recevrait, ni activer cette proposition.</p> : null
   if (part === "alert") return null
   return <section data-section="card-webhook" aria-label="Départ sur événement webhook" className="flex flex-col gap-1 rounded-lg border bg-background p-3">
     <p className="m-0 font-medium">Départ sur événement webhook</p>
@@ -331,7 +331,7 @@ function WebhookRequest({ reading: { change, proposed }, part }: RequestProps) {
 function ClockRequest({ reading: { change, proposed }, part }: RequestProps) {
   const at = clockAt(proposed)
   if (at === undefined) return null
-  if (at === null) return part === "alert" ? <p data-clock-check="unreadable" className="m-0 text-meta text-destructive">Instant de départ illisible : cette page ne peut pas dire quand ce workflow partirait, ni activer cette carte.</p> : null
+  if (at === null) return part === "alert" ? <p data-clock-check="unreadable" className="m-0 text-meta text-destructive">Instant de départ illisible : cette page ne peut pas dire quand ce workflow partirait, ni activer cette proposition.</p> : null
   if (part === "alert") return null
   return (
     <section data-section="card-clock" aria-label="Départ à heure fixe" className="flex flex-col gap-1 rounded-lg border bg-background p-3">
@@ -346,7 +346,7 @@ function ClockRequest({ reading: { change, proposed }, part }: RequestProps) {
 function CronRequest({ reading: { change, proposed }, part }: RequestProps) {
   const schedule = cronSchedule(proposed)
   if (schedule === undefined) return null
-  if (schedule === null) return part === "alert" ? <p data-cron-check="unreadable" className="m-0 text-meta text-destructive">Planification illisible : cette page ne peut pas dire quand ce workflow partirait, ni activer cette carte.</p> : null
+  if (schedule === null) return part === "alert" ? <p data-cron-check="unreadable" className="m-0 text-meta text-destructive">Planification illisible : cette page ne peut pas dire quand ce workflow partirait, ni activer cette proposition.</p> : null
   if (part === "alert") return null
   return (
     <section data-section="card-cron" aria-label="Départ récurrent" className="flex flex-col gap-1 rounded-lg border bg-background p-3">
@@ -369,11 +369,11 @@ function LoopRequest({ reading: { change, proposed }, part }: RequestProps) {
     if (isObject(loop)) loops.push({ id: String(raw.id ?? ""), loop })
   }
   if (!loops.length) return null
-  if (loops.length !== 1) return part === "alert" ? <p data-loop-check="unreadable" className="m-0 text-meta text-destructive">Boucle illisible : cette page ne peut pas vérifier les limites de chaque boucle, ni activer cette carte.</p> : null
+  if (loops.length !== 1) return part === "alert" ? <p data-loop-check="unreadable" className="m-0 text-meta text-destructive">Boucle illisible : cette page ne peut pas vérifier les limites de chaque boucle, ni activer cette proposition.</p> : null
   const { id, loop } = loops[0]
   const body = Array.isArray(loop.do) ? loop.do : null
   if (typeof loop.over !== "string" || !Number.isSafeInteger(loop.max) || typeof loop.as !== "string" || !body?.length) {
-    return part === "alert" ? <p data-loop-check="unreadable" className="m-0 text-meta text-destructive">Boucle illisible : cette page ne peut pas vérifier ses limites, ni activer cette carte.</p> : null
+    return part === "alert" ? <p data-loop-check="unreadable" className="m-0 text-meta text-destructive">Boucle illisible : cette page ne peut pas vérifier ses limites, ni activer cette proposition.</p> : null
   }
   if (part === "alert") return null
   return <section data-section="card-loop" aria-label="Boucle sur une liste" className="flex flex-col gap-1 rounded-lg border bg-background p-3">
@@ -401,7 +401,7 @@ export function OwnerDoneTask({ task, revision }: { task: string; revision: numb
 function OwnerDoneRequest({ reading: { change, proposed }, part }: RequestProps) {
   const binding = ownerDoneBinding(proposed)
   if (binding === undefined) return null
-  if (binding === null) return part === "alert" ? <p data-owner-done-check="unreadable" className="m-0 text-meta text-destructive">Tâche attendue illisible : cette page ne peut pas dire quelle tâche lancerait ce workflow, ni activer cette carte.</p> : null
+  if (binding === null) return part === "alert" ? <p data-owner-done-check="unreadable" className="m-0 text-meta text-destructive">Tâche attendue illisible : cette page ne peut pas dire quelle tâche lancerait ce workflow, ni activer cette proposition.</p> : null
   if (part === "alert") return null
   return (
     <section data-section="card-owner-done" aria-label="Départ quand vous terminez une tâche" className="flex flex-col gap-1 rounded-lg border bg-background p-3">
@@ -417,7 +417,7 @@ function AgentRequest({ reading: { change, proposed }, part }: RequestProps) {
   const read = agentAsks(proposed)
   if (read?.asks.length === 0) return null
   if (!read || !read.persona) {
-    return part === "alert" ? <p data-agent-check="unreadable" className="m-0 text-meta text-destructive [overflow-wrap:anywhere]">Étape persona illisible : cette page ne peut pas montrer ce qu’elle demanderait, ni activer cette carte.</p> : null
+    return part === "alert" ? <p data-agent-check="unreadable" className="m-0 text-meta text-destructive [overflow-wrap:anywhere]">Étape persona illisible : cette page ne peut pas montrer ce qu’elle demanderait, ni activer cette proposition.</p> : null
   }
   if (part === "alert") return null
   return (
@@ -436,7 +436,7 @@ function AgentRequest({ reading: { change, proposed }, part }: RequestProps) {
 /** What waits and task searches a change card would activate, or why the page cannot show them. */
 function WaitsRequest({ reading: { change, proposed }, part }: RequestProps) {
   const read = taskWaits(proposed)
-  if (!read) return part === "alert" ? <p role="alert" data-waits-check="unreadable" className="m-0 text-meta text-destructive">Attentes et recherches de tâches illisibles : cette page ne peut pas dire ce que ce workflow attendrait. Cette carte ne peut pas être activée.</p> : null
+  if (!read) return part === "alert" ? <p role="alert" data-waits-check="unreadable" className="m-0 text-meta text-destructive">Attentes et recherches de tâches illisibles : cette page ne peut pas dire ce que ce workflow attendrait. Cette proposition ne peut pas être activée.</p> : null
   if (!read.creations.length && !read.finds.length && !read.autoStarts.length && !read.resultRequests.length) return null
   const hasWaitsOrFinds = read.creations.length > 0 || read.finds.length > 0
   if (part === "alert") return null
@@ -484,7 +484,7 @@ function AskStepsRequest({ reading: { change, proposed }, part }: RequestProps) 
   const read = askSteps(proposed)
   if (read?.asks.length === 0) return null
   if (!read) {
-    return part === "alert" ? <p role="alert" data-ask-steps-check="unreadable" className="m-0 text-meta text-destructive">Étape « demander » illisible : cette page ne peut pas montrer sa question, ses options ou ce qui suit votre réponse. Cette carte ne peut pas être activée.</p> : null
+    return part === "alert" ? <p role="alert" data-ask-steps-check="unreadable" className="m-0 text-meta text-destructive">Étape « demander » illisible : cette page ne peut pas montrer sa question, ses options ou ce qui suit votre réponse. Cette proposition ne peut pas être activée.</p> : null
   }
   if (part === "alert") return <p data-ask-telegram className="m-0 font-medium">{proposed?.root.ask_on_telegram === true ? "Ses questions vous sont aussi envoyées sur Telegram."
     : "Ses questions attendent dans Aujourd’hui : rien ne vous est envoyé sur Telegram."}</p>
@@ -512,10 +512,10 @@ function SourceRequest({ reading, part }: RequestProps) {
   if (reading.change.target_kind !== "source") return null
   const source = sourceCard(reading)
   if (!source) {
-    return part === "alert" ? <p role="alert" data-source-check="unreadable" className="m-0 text-meta text-destructive">Définition de source illisible : cette page ne peut pas montrer son accès réseau, sa planification, son programme ou ses champs. Cette carte ne peut pas être activée.</p> : null
+    return part === "alert" ? <p role="alert" data-source-check="unreadable" className="m-0 text-meta text-destructive">Définition de source illisible : cette page ne peut pas montrer son accès réseau, sa planification, son programme ou ses champs. Cette proposition ne peut pas être activée.</p> : null
   }
   const rights = sourceRightsCheck(reading)
-  if (part === "alert") return rights.kind === "mismatch" ? <p data-source-rights-check="mismatch" className="m-0 text-meta text-destructive [overflow-wrap:anywhere]">Droits non vérifiés : {rights.why}. Cette page ne peut pas activer cette carte.</p> : null
+  if (part === "alert") return rights.kind === "mismatch" ? <p data-source-rights-check="mismatch" className="m-0 text-meta text-destructive [overflow-wrap:anywhere]">Droits non vérifiés : {rights.why}. Cette page ne peut pas activer cette proposition.</p> : null
   return (
     <section data-section="card-source" aria-label="Source HTTP" className="flex flex-col gap-2 rounded-lg border bg-background p-3">
       <p className="m-0 font-medium">Source HTTP</p>
@@ -546,7 +546,7 @@ function RightsAlert({ reading }: { reading: Reading }) {
   const check = change.target_kind === "workflow" ? rightsCheck(reading) : null
   return <>
     {change.rights_delta.added.length > 0 && <p data-rights-added className="m-0 [overflow-wrap:anywhere]">Ajoute : {change.rights_delta.added.map(rightFr).join(", ")}</p>}
-    {check?.kind === "mismatch" && <p data-rights-check="mismatch" className="m-0 text-meta text-destructive [overflow-wrap:anywhere]">Droits non vérifiés : {check.why}. Cette page ne peut pas activer cette carte.</p>}
+    {check?.kind === "mismatch" && <p data-rights-check="mismatch" className="m-0 text-meta text-destructive [overflow-wrap:anywhere]">Droits non vérifiés : {check.why}. Cette page ne peut pas activer cette proposition.</p>}
     {change.rights_delta.removed.length > 0 && <p data-rights-removed className="m-0 text-destructive [overflow-wrap:anywhere]">Retire : {change.rights_delta.removed.map(rightFr).join(", ")}</p>}
   </>
 }

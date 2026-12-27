@@ -75,7 +75,7 @@ const PREVIEW = {
   not_changed: [{ workflow: "relance-unique-2026-11", reason: "one_shot_past" }],
 }
 const APPLIED = {
-  revision: 8, changed: PREVIEW, proposals: ["card-41"], not_changed: [{ workflow: "relance-unique-2026-11", reason: "one_shot_past" }, { workflow: "bilan", reason: "proposal_refused" }],
+  revision: 8, changed: PREVIEW, proposals: ["proposal-41"], not_changed: [{ workflow: "relance-unique-2026-11", reason: "one_shot_past" }, { workflow: "bilan", reason: "proposal_refused" }],
   undo_token: "tok-1",
 }
 const UNDONE = { revision: 9 }
@@ -191,7 +191,7 @@ describe("Remplacer par…", () => {
     expect(within(changes).getByText(/Coordinateur/)).toBeTruthy()
     expect(within(changes).getByText(/comptable/)).toBeTruthy()
     const workflow = within(changes).getByText(/classer-factures/).closest("li") as HTMLElement
-    expect(workflow.textContent).toContain("une carte d’approbation sera créée")
+    expect(workflow.textContent).toContain("une proposition sera créée")
     const kept = inside().getByRole("list", { name: "Ce qui ne change pas" })
     expect(kept.textContent).toContain("relance-unique-2026-11")
     expect(kept.textContent).toContain("exécution unique déjà passée")

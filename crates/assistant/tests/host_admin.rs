@@ -1248,6 +1248,44 @@ async fn replacing_a_model_proposes_each_affected_workflow_and_activates_none() 
     assert_eq!(home.active_version(&cookie, "tri-b").await, json!(1));
 }
 
+// Given two approved workflows that decide on one model, a change to one of them waiting
+// When the owner replaces that model
+// Then the waiting change stays as it was and its workflow is listed apart as
+//   `proposal_waiting` in both answers, while the other is proposed
+#[tokio::test]
+async fn replacing_a_model_leaves_a_waiting_change_and_says_so() {
+    let home = Home::deciding("http://127.0.0.1:9/v1").await;
+    let cookie = home.cookie().await;
+    for id in ["tri-a", "tri-b"] {
+        home.approve_workflow(&decision_workflow(id, DECISION, None))
+            .await;
+    }
+    let mut change = decision_workflow("tri-a", DECISION, None);
+    change["limits"]["allowance_s"] = json!(90);
+    let bytes = serde_json::to_vec(&change).unwrap();
+    home.engine.propose_workflow(bytes).await.unwrap();
+    let waiting = home.waiting();
+    let excluded = json!([{"workflow": "tri-a", "reason": "proposal_waiting"}]);
+
+    let preview_path = format!("{}-preview", replace_path(DECISION));
+    let preview = home
+        .owner(
+            &cookie,
+            "POST",
+            &preview_path,
+            Some(json!({"to": OTHER_DECISION})),
+        )
+        .await;
+    assert_eq!(body(preview).await["not_changed"], excluded);
+    let result = home.replace_decision(&cookie).await;
+
+    assert_eq!(result["not_changed"], excluded);
+    assert_eq!(result["changed"]["workflows"], json!(["tri-b"]));
+    let after = home.waiting();
+    assert_eq!(after.len(), 2, "{after:?}");
+    assert_eq!(after[0], waiting[0]);
+}
+
 // Given an approved one-shot workflow whose instant has passed, and an ordinary approved workflow,
 //   both deciding on one model
 // When the owner previews and applies the replacement of that model

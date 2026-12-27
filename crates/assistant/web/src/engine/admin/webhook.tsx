@@ -127,7 +127,7 @@ export function WebhookSetup({ onSignedOut }: { onSignedOut: () => void }) {
                 <code className="font-mono [overflow-wrap:anywhere] select-all">{created.token}</code>
                 <p className="m-0 text-meta">
                   Ensuite, demandez au Coordinateur : « Propose le workflow {created.workflow}, abonné à webhook.wake@1 de la source webhook,
-                  génération {created.generation} », puis approuvez la carte.
+                  génération {created.generation} », puis acceptez la proposition.
                 </p>
                 <div><Button size="sm" variant="outline" onClick={() => setCreated(null)}>J’ai copié le jeton</Button></div>
               </div>

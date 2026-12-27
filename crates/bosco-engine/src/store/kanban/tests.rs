@@ -24,7 +24,7 @@ fn fixture(id: &str, creator: Creator, assignee: Assignee, kind: TaskKind) -> Ta
         evidence: vec!["ref".into()],
         waiting_for: None,
         block_reason: None,
-        wake_reason: None,
+        trigger_reason: None,
         lock: None,
         last_lock_generation: 0,
         ever_terminal: false,
@@ -165,7 +165,7 @@ async fn task_create_load_round_trip_and_incident_identity() {
         CreateResult::Invalid
     );
     let mut wake = build("invalid-wake");
-    wake.task.wake_reason = Some("fabricated".into());
+    wake.task.trigger_reason = Some("fabricated".into());
     assert_eq!(
         store.create_task(wake).await.unwrap(),
         CreateResult::Invalid
@@ -578,7 +578,7 @@ async fn create_waiting_task_populates_index_in_same_transaction() {
         evidence: vec![],
         waiting_for: Some(serde_json::json!({"reference":"F1"})),
         block_reason: None,
-        wake_reason: None,
+        trigger_reason: None,
         lock: None,
         last_lock_generation: 0,
         ever_terminal: false,
@@ -623,7 +623,7 @@ fn delegated_input(id: &str) -> CreateTask {
             evidence: vec![],
             waiting_for: None,
             block_reason: None,
-            wake_reason: None,
+            trigger_reason: None,
             lock: None,
             last_lock_generation: 0,
             ever_terminal: false,

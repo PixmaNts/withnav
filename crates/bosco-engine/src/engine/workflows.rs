@@ -4,8 +4,9 @@
 
 use crate::workers::choose::MAX_ITEMS;
 use bosco_api::web::{
-    ClockWake, CronWake, Graph, GraphEdge, GraphNode, KindRef, Outages, OutputDeclaration,
-    OwnerDoneWake, Page, SeenSet, WorkflowDefinition, WorkflowDetail, WorkflowItem, WorkflowQuery,
+    ClockTrigger, CronTrigger, Graph, GraphEdge, GraphNode, KindRef, Outages, OutputDeclaration,
+    OwnerDoneTrigger, Page, SeenSet, WorkflowDefinition, WorkflowDetail, WorkflowItem,
+    WorkflowQuery,
 };
 use bosco_core::app::WORKFLOW_SERVER;
 use bosco_core::display;
@@ -173,7 +174,7 @@ fn workflow(row: WorkflowRow, now_ms: i64) -> WorkflowDetail {
                         (None, true) => "due",
                         (None, false) => "scheduled",
                     };
-                    ClockWake {
+                    ClockTrigger {
                         at,
                         state: state.into(),
                         run_id,
@@ -193,7 +194,7 @@ fn workflow(row: WorkflowRow, now_ms: i64) -> WorkflowDetail {
                         (None, Some(true)) => "pending",
                         (None, _) => "stale",
                     };
-                    OwnerDoneWake {
+                    OwnerDoneTrigger {
                         task_id,
                         revision,
                         state: state.into(),
@@ -217,7 +218,11 @@ fn workflow(row: WorkflowRow, now_ms: i64) -> WorkflowDetail {
 /// The recurring schedule of `row`'s active version and where it stands at `now_ms`. Occurrences
 /// wait only while the workflow is disabled or its persona paused; an enabled workflow's are
 /// taken by the worker within a minute, so they are never reported as waiting.
-fn cron_wake(row: &WorkflowRow, definition: &serde_json::Value, now_ms: i64) -> Option<CronWake> {
+fn cron_wake(
+    row: &WorkflowRow,
+    definition: &serde_json::Value,
+    now_ms: i64,
+) -> Option<CronTrigger> {
     use bosco_core::time::cron::{MAX_CATCH_UP, occurrence_text, policy_name};
     let schedule = bosco_core::definitions::validator::cron_schedule(definition)?;
     let version = i64::try_from(row.active_version?).ok()?;
@@ -248,7 +253,7 @@ fn cron_wake(row: &WorkflowRow, definition: &serde_json::Value, now_ms: i64) -> 
         _ => 0,
     };
     let (last_run_id, last_run_state) = row.cron_last_run.clone().unzip();
-    Some(CronWake {
+    Some(CronTrigger {
         expression: schedule.cron.text(),
         timezone: schedule.timezone.into(),
         catch_up: policy_name(schedule.catch_up).into(),

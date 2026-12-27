@@ -66,7 +66,7 @@ pub(crate) struct ReplayTaskRow {
     pub(crate) evidence: String,
     pub(crate) waiting_for: Option<String>,
     pub(crate) block_reason: Option<String>,
-    pub(crate) wake_reason: Option<String>,
+    pub(crate) trigger_reason: Option<String>,
     pub(crate) lock_owner: Option<String>,
     pub(crate) lock_expiry: Option<i64>,
     pub(crate) last_lock_generation: i64,
@@ -572,7 +572,7 @@ fn load_tasks(tx: &Transaction<'_>) -> rusqlite::Result<Vec<ReplayTaskRow>> {
     tx.prepare(
         "SELECT id,title,description,kind,category,state,assignee_kind,assignee_id,
                 creator_kind,creator_id,parent_id,required_rights,due_at,expires_at,data,
-                source_label,result,evidence,waiting_for,block_reason,wake_reason,lock_owner,
+                source_label,result,evidence,waiting_for,block_reason,trigger_reason,lock_owner,
                 lock_expiry,last_lock_generation,ever_terminal,revision,interrupted_task_id,
                 interrupted_generation
          FROM task ORDER BY id",
@@ -599,7 +599,7 @@ fn load_tasks(tx: &Transaction<'_>) -> rusqlite::Result<Vec<ReplayTaskRow>> {
             evidence: row.get(17)?,
             waiting_for: row.get(18)?,
             block_reason: row.get(19)?,
-            wake_reason: row.get(20)?,
+            trigger_reason: row.get(20)?,
             lock_owner: row.get(21)?,
             lock_expiry: row.get(22)?,
             last_lock_generation: row.get(23)?,

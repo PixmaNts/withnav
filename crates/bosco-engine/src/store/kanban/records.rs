@@ -87,7 +87,7 @@ pub(in crate::store) fn check_task(
         || task.lock.is_some()
         || task.result.is_some()
         || task.block_reason.is_some()
-        || task.wake_reason.is_some()
+        || task.trigger_reason.is_some()
         || (task.state != TaskState::Waiting && task.waiting_for.is_some())
         || matches!(&task.assignee, Assignee::Persona(id) if id.is_empty())
         || matches!(&input.creator, Creator::Persona(id) if id.is_empty())
@@ -217,8 +217,8 @@ pub(in crate::store) fn insert_task(
     if let Some(refusal) = dependency::check_dependencies(tx, &task.id, after)? {
         return Ok(CreateResult::Dependency(refusal));
     }
-    tx.execute("INSERT INTO task(id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,creator_id,parent_id,required_rights,due_at,expires_at,data,source_label,result,evidence,waiting_for,block_reason,wake_reason,interrupted_task_id,interrupted_generation) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23)",
-        params![task.id, task.title, task.description, kind_name(task.kind), task.category, state_name(task.state), assignee_kind, assignee_id, creator_kind, creator_id, task.parent, string_list(&task.required_rights), task.due_at_ms, task.expires_at_ms, task.data.as_ref().map(json), task.source_label, task.result.as_ref().map(json), string_list(&task.evidence), task.waiting_for.as_ref().map(json), task.block_reason, task.wake_reason, incident_id, incident_generation])?;
+    tx.execute("INSERT INTO task(id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,creator_id,parent_id,required_rights,due_at,expires_at,data,source_label,result,evidence,waiting_for,block_reason,trigger_reason,interrupted_task_id,interrupted_generation) VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,?22,?23)",
+        params![task.id, task.title, task.description, kind_name(task.kind), task.category, state_name(task.state), assignee_kind, assignee_id, creator_kind, creator_id, task.parent, string_list(&task.required_rights), task.due_at_ms, task.expires_at_ms, task.data.as_ref().map(json), task.source_label, task.result.as_ref().map(json), string_list(&task.evidence), task.waiting_for.as_ref().map(json), task.block_reason, task.trigger_reason, incident_id, incident_generation])?;
     dependency::replace_dependencies(tx, &task.id, after)?;
     if *external_text {
         tx.execute(
@@ -261,7 +261,7 @@ impl Store {
     }
 
     pub(crate) async fn load_task(&self, id: String) -> Result<Option<Task>, StoreError> {
-        self.write(move |tx| tx.query_row("SELECT id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,creator_id,parent_id,required_rights,due_at,expires_at,data,source_label,result,evidence,waiting_for,block_reason,wake_reason,lock_owner,lock_expiry,last_lock_generation,ever_terminal,revision FROM task WHERE id=?1", [&id], |row| {
+        self.write(move |tx| tx.query_row("SELECT id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,creator_id,parent_id,required_rights,due_at,expires_at,data,source_label,result,evidence,waiting_for,block_reason,trigger_reason,lock_owner,lock_expiry,last_lock_generation,ever_terminal,revision FROM task WHERE id=?1", [&id], |row| {
             let invalid = || rusqlite::Error::InvalidQuery;
             let kind = match row.get::<_, String>(3)?.as_str() { "task" => TaskKind::Task, "suggestion" => TaskKind::Suggestion, "incident" => TaskKind::Incident, _ => return Err(invalid()) };
             let state = parse_state(&row.get::<_, String>(5)?).ok_or_else(invalid)?;
@@ -273,7 +273,7 @@ impl Store {
             let lock_owner: Option<String> = row.get(21)?;
             let lock_expiry: Option<i64> = row.get(22)?;
             let lock = match (lock_owner, lock_expiry) { (Some(owner), Some(expiry)) => Some(Claim { owner, generation, expires_at: expiry }), (None, None) => None, _ => return Err(invalid()) };
-            Ok(Task { id: row.get(0)?, title: row.get(1)?, description: row.get(2)?, kind, category: row.get(4)?, state, assignee, creator, parent: row.get(10)?, required_rights: decode_list(row.get(11)?)?, due_at_ms: row.get(12)?, expires_at_ms: row.get(13)?, data: row.get::<_, Option<String>>(14)?.map(decode_value).transpose()?, source_label: row.get(15)?, result: row.get::<_, Option<String>>(16)?.map(decode_value).transpose()?, evidence: decode_list(row.get(17)?)?, waiting_for: row.get::<_, Option<String>>(18)?.map(decode_value).transpose()?, block_reason: row.get(19)?, wake_reason: row.get(20)?, lock, last_lock_generation: generation, ever_terminal: row.get::<_, i64>(24)? != 0, revision: u64::try_from(row.get::<_, i64>(25)?).map_err(|_| invalid())? })
+            Ok(Task { id: row.get(0)?, title: row.get(1)?, description: row.get(2)?, kind, category: row.get(4)?, state, assignee, creator, parent: row.get(10)?, required_rights: decode_list(row.get(11)?)?, due_at_ms: row.get(12)?, expires_at_ms: row.get(13)?, data: row.get::<_, Option<String>>(14)?.map(decode_value).transpose()?, source_label: row.get(15)?, result: row.get::<_, Option<String>>(16)?.map(decode_value).transpose()?, evidence: decode_list(row.get(17)?)?, waiting_for: row.get::<_, Option<String>>(18)?.map(decode_value).transpose()?, block_reason: row.get(19)?, trigger_reason: row.get(20)?, lock, last_lock_generation: generation, ever_terminal: row.get::<_, i64>(24)? != 0, revision: u64::try_from(row.get::<_, i64>(25)?).map_err(|_| invalid())? })
         }).optional()).await
     }
 }

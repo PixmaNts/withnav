@@ -419,7 +419,7 @@ impl Store {
                             evidence: vec![],
                             waiting_for: None,
                             block_reason: None,
-                            wake_reason: None,
+                            trigger_reason: None,
                             lock: None,
                             last_lock_generation: 0,
                             ever_terminal: false,

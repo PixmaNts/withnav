@@ -485,7 +485,7 @@ pub struct TaskDetail {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub block_reason: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub wake_reason: Option<String>,
+    pub trigger_reason: Option<String>,
     /// How the task's latest persona attempt was interrupted; absent when it never was, or is
     /// running again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -903,7 +903,7 @@ pub struct KindRef {
 
 /// When a workflow woken by the clock runs, as its approved version says, and where that stands.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct ClockWake {
+pub struct ClockTrigger {
     /// The instant as the approved version writes it: RFC 3339 with its own offset (or `Z`),
     /// to be shown as written.
     pub at: String,
@@ -1119,7 +1119,7 @@ pub struct WorkflowRetirementApplied {
 /// The recurring schedule that wakes a workflow, as its approved version names it, and where
 /// it stands.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct CronWake {
+pub struct CronTrigger {
     /// The five-field cron expression as written.
     pub expression: String,
     /// The IANA zone the expression is read in, or `UTC`.
@@ -1162,7 +1162,7 @@ fn is_zero(value: &u64) -> bool {
 /// The one task whose completion by the owner wakes a workflow, as its approved version names
 /// it, and where that stands.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct OwnerDoneWake {
+pub struct OwnerDoneTrigger {
     /// The task, by id.
     pub task_id: String,
     /// The revision the task has before the owner finishes it; only that transition, from to do
@@ -1204,13 +1204,13 @@ pub struct WorkflowItem {
     pub persona: Option<String>,
     /// Its one clock instant, for a workflow subscribed to `clock.once@1`; absent otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub clock: Option<ClockWake>,
+    pub clock: Option<ClockTrigger>,
     /// Its recurring schedule, for a workflow subscribed to `clock.cron@1`; absent otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cron: Option<CronWake>,
+    pub cron: Option<CronTrigger>,
     /// Its one task, for a workflow subscribed to `kanban.owner_done@1`; absent otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub owner_done: Option<OwnerDoneWake>,
+    pub owner_done: Option<OwnerDoneTrigger>,
 }
 
 /// A workflow's active version as stored: the owner's read of its definition.
@@ -1798,7 +1798,7 @@ mod tests {
             result: None,
             waiting_for: None,
             block_reason: None,
-            wake_reason: None,
+            trigger_reason: None,
             interruption: None,
         };
         assert_eq!(

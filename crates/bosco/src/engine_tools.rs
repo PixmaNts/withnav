@@ -1131,7 +1131,7 @@ fn quoted(value: &mut Value) {
 
 /// A task whose text came from outside (an invoice, a mail) carries every field that may hold that
 /// text quoted, whoever created the task: title, description, data, result, waiting_for,
-/// block_reason, wake_reason and evidence. A sentence written into an invoice reaches the model as
+/// block_reason, trigger_reason and evidence. A sentence written into an invoice reaches the model as
 /// data to report, never in the place of a task's own words.
 fn quote_task(task: &mut Value) {
     if task.get("provenance").and_then(Value::as_str) != Some("external") {
@@ -1144,7 +1144,7 @@ fn quote_task(task: &mut Value) {
         "result",
         "waiting_for",
         "block_reason",
-        "wake_reason",
+        "trigger_reason",
         "evidence",
         // The mode and version the agent told of itself.
         "agent",

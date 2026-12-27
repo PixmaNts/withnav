@@ -28,7 +28,7 @@ fn text(engine: &Engine, sql: &'static str) -> String {
     engine.store.text_for_test(sql).unwrap_or_default()
 }
 
-fn clock_of(engine: &Engine, id: &str) -> bosco_api::web::ClockWake {
+fn clock_of(engine: &Engine, id: &str) -> bosco_api::web::ClockTrigger {
     engine.workflow(id).unwrap().unwrap().item.clock.unwrap()
 }
 

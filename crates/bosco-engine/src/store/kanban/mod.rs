@@ -1,7 +1,7 @@
 //! Task persistence primitives. Caller authority and task fencing are not wired.
 #![allow(clippy::disallowed_macros)]
 
-use super::owner_done::{OwnerDoneWake, wake_on_owner_done};
+use super::owner_done::{OwnerDoneTrigger, wake_on_owner_done};
 use super::{Store, StoreError};
 use crate::kanban::{
     EditTaskOutcome, StateUpdate, TaskFields, TaskFind, UpdateResult, owner_wait_reason,
@@ -150,7 +150,7 @@ impl Store {
         &self,
         task_id: String,
         expected_revision: u64,
-        wake: OwnerDoneWake,
+        wake: OwnerDoneTrigger,
     ) -> Result<UpdateResult, StoreError> {
         self.write(move |tx| {
             let before: Option<(String, String)> = tx
@@ -195,7 +195,7 @@ impl Store {
     pub(crate) async fn edit_task(
         &self,
         edit: TaskFields,
-        wake: OwnerDoneWake,
+        wake: OwnerDoneTrigger,
     ) -> Result<EditTaskOutcome, StoreError> {
         self.write(move |tx| {
             let row = tx

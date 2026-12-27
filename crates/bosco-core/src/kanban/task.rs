@@ -25,7 +25,7 @@ pub struct Task {
     pub evidence: Vec<String>,
     pub waiting_for: Option<Value>,
     pub block_reason: Option<String>,
-    pub wake_reason: Option<String>,
+    pub trigger_reason: Option<String>,
     pub lock: Option<Claim>,
     /// The last issued generation remains after the current lock is released.
     pub last_lock_generation: u64,

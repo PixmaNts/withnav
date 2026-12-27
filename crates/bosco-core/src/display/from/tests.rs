@@ -575,13 +575,13 @@ fn boscos_own_fields_are_named_in_french() {
     );
 }
 
-// `parent_id` or `wake_reason` stayed in English beside French names: the fields are read from the
+// `parent_id` or `trigger_reason` stayed in English beside French names: the fields are read from the
 // types the reads serialize, so that a new one cannot be forgotten.
 #[test]
 fn every_field_of_boscos_reads_has_a_french_name() {
     let source = include_str!("../../../../bosco-api/src/web.rs");
     let types = "TaskItem TaskDetail Party TaskDependencyItem TaskInterruption UncertainCall \
-        WorkflowItem WorkflowDetail KindRef ClockWake CronWake OwnerDoneWake Graph GraphNode \
+        WorkflowItem WorkflowDetail KindRef ClockTrigger CronTrigger OwnerDoneTrigger Graph GraphNode \
         GraphEdge OutputDeclaration SeenSet RunItem RunDetail PathStep ModelUsage RunOutput \
         RunEffect RunQuestion DefinitionChange ProposalItem WithdrawnRight TestCasesReport TestCaseReport TestMismatch \
         TestPartial ReminderItem ReminderFiring ScheduledTaskItem ScheduledTaskTask";

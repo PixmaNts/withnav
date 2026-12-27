@@ -274,7 +274,7 @@ pub(super) fn field_name(field: &str) -> Option<&'static str> {
         "waiting" => "en attente",
         "waiting_for" => "ce qui est attendu",
         "waiting_pairs" => "réponses attendues",
-        "wake_reason" => "raison du réveil",
+        "trigger_reason" => "raison du réveil",
         "warnings" => "avertissements",
         "withdrawal" => "retrait",
         "withdrawn_at" => "retiré le",

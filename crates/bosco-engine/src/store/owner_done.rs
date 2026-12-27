@@ -26,7 +26,7 @@ use crate::ports::clock::Clock;
 /// What an owner's task write needs to admit its transition: the engine's clock, read inside the
 /// write's transaction.
 #[derive(Clone)]
-pub(crate) struct OwnerDoneWake {
+pub(crate) struct OwnerDoneTrigger {
     clock: Arc<dyn Clock>,
 }
 
@@ -112,7 +112,7 @@ fn eligible(
 #[allow(clippy::too_many_arguments)]
 pub(super) fn wake_on_owner_done(
     tx: &Transaction<'_>,
-    wake: &OwnerDoneWake,
+    wake: &OwnerDoneTrigger,
     task: &str,
     kind: &str,
     from: &str,
@@ -173,7 +173,7 @@ impl Store {
     }
 
     /// What the owner's task writes admit their transition with, at `clock`'s time.
-    pub(crate) fn owner_done_wake(&self, clock: Arc<dyn Clock>) -> OwnerDoneWake {
-        OwnerDoneWake { clock }
+    pub(crate) fn owner_done_wake(&self, clock: Arc<dyn Clock>) -> OwnerDoneTrigger {
+        OwnerDoneTrigger { clock }
     }
 }

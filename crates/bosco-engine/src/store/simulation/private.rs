@@ -287,7 +287,7 @@ fn seed_task(tx: &Transaction<'_>, task: &ReplayTaskRow) -> rusqlite::Result<()>
     tx.execute(
         "INSERT INTO task(id,title,description,kind,category,state,assignee_kind,assignee_id,
                           creator_kind,creator_id,parent_id,required_rights,due_at,expires_at,
-                          data,source_label,result,evidence,waiting_for,block_reason,wake_reason,
+                          data,source_label,result,evidence,waiting_for,block_reason,trigger_reason,
                           lock_owner,lock_expiry,last_lock_generation,ever_terminal,revision,
                           interrupted_task_id,interrupted_generation)
          VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15,?16,?17,?18,?19,?20,?21,
@@ -313,7 +313,7 @@ fn seed_task(tx: &Transaction<'_>, task: &ReplayTaskRow) -> rusqlite::Result<()>
             task.evidence,
             task.waiting_for,
             task.block_reason,
-            task.wake_reason,
+            task.trigger_reason,
             task.lock_owner,
             task.lock_expiry,
             task.last_lock_generation,

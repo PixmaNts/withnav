@@ -53,7 +53,7 @@ export type EngineTaskDetail = EngineTask & {
   result?: unknown
   waiting_for?: unknown
   block_reason?: string
-  wake_reason?: string
+  trigger_reason?: string
   /** How the latest persona attempt was cut short; absent when it never was or runs again. */
   interruption?: EngineInterruption
 }
@@ -1212,25 +1212,25 @@ export type WorkflowItem = {
   sentence?: string
   failure_streak: number
   /** Its one clock instant, for a workflow subscribed to `clock.once@1`. */
-  clock?: ClockWake
+  clock?: ClockTrigger
   /** Its recurring schedule, for a workflow subscribed to `clock.cron@1`. */
-  cron?: CronWake
+  cron?: CronTrigger
   /** Its one task, for a workflow subscribed to `kanban.owner_done@1`. */
-  owner_done?: OwnerDoneWake
+  owner_done?: OwnerDoneTrigger
 }
 /**
  * The task whose completion by the owner starts a workflow once, at the revision it had before. `pending`: still an
  * ordinary task to do at that revision. `stale`: it changed without starting the workflow, which never will.
  * `started`: its one run exists.
  */
-export type OwnerDoneWake = { task_id: string; revision: number; state: string; run_id?: string; run_state?: string }
+export type OwnerDoneTrigger = { task_id: string; revision: number; state: string; run_id?: string; run_state?: string }
 export const OWNER_DONE_KIND = "kanban.owner_done@1"
 /**
  * When a clock workflow runs and where that stands. `at` is the instant as the approved version writes it, offset
  * included. `due`: the instant has passed and no run exists yet (the host catches up, or the workflow or its persona
  * is paused or disabled and it waits). `started`: its one run exists.
  */
-export type ClockWake = { at: string; state: string; run_id?: string; run_state?: string }
+export type ClockTrigger = { at: string; state: string; run_id?: string; run_state?: string }
 export const CLOCK_KIND = "clock.once@1"
 /**
  * A recurring schedule and where it stands. `expression` is the five fields as the server reads them, `schedule` its
@@ -1238,7 +1238,7 @@ export const CLOCK_KIND = "clock.once@1"
  * occurrences wait (`waiting`) because the workflow is disabled or its persona paused; `scheduled`: none does.
  * `catch_up` is `once`, `all` or `skip`.
  */
-export type CronWake = {
+export type CronTrigger = {
   expression: string; timezone: string; catch_up: string; schedule: string; next?: string; state: string; waiting: number
   last?: string; last_run_id?: string; last_run_state?: string
 }
@@ -1472,7 +1472,7 @@ function taskDetail(v: unknown, readStop = false): EngineTaskDetail | null {
   if (!t || !isObject(v)) return null
   return {
     ...t, required_rights: strings(v.required_rights), evidence: strings(v.evidence), data: v.data, result: v.result,
-    waiting_for: v.waiting_for, block_reason: str(v.block_reason), wake_reason: str(v.wake_reason), auto_hold: str(v.auto_hold), interruption: interruptionOf(v.interruption),
+    waiting_for: v.waiting_for, block_reason: str(v.block_reason), trigger_reason: str(v.trigger_reason), auto_hold: str(v.auto_hold), interruption: interruptionOf(v.interruption),
     ...(readStop && v.stoppable === true && Number.isSafeInteger(v.revision) && t.revision >= 0 ? { stoppable: true } : {}),
   }
 }

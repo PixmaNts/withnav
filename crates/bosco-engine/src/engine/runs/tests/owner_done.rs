@@ -56,7 +56,7 @@ fn kanban_events(engine: &Engine) -> i64 {
     )
 }
 
-fn wake_of(engine: &Engine, id: &str) -> bosco_api::web::OwnerDoneWake {
+fn wake_of(engine: &Engine, id: &str) -> bosco_api::web::OwnerDoneTrigger {
     engine
         .workflow(id)
         .unwrap()

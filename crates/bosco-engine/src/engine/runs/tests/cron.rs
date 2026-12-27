@@ -60,7 +60,7 @@ fn occurrences(engine: &Engine, workflow: &str) -> Vec<String> {
         .collect()
 }
 
-fn cron_of(engine: &Engine, id: &str) -> bosco_api::web::CronWake {
+fn cron_of(engine: &Engine, id: &str) -> bosco_api::web::CronTrigger {
     engine.workflow(id).unwrap().unwrap().item.cron.unwrap()
 }
 

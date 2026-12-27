@@ -898,7 +898,7 @@ mod tests {
             result: None,
             waiting_for: None,
             block_reason: None,
-            wake_reason: None,
+            trigger_reason: None,
             interruption: None,
         }
     }

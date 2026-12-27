@@ -105,11 +105,6 @@ pub async fn serve(
     let api = std::env::var_os(crate::telegram::API_ENV);
     let telegram_runtime =
         std::sync::Arc::new(crate::telegram::TelegramRuntime::new(outer, api, false));
-    // Earlier releases polled a mailbox described here. The file is left where it is, so an owner
-    // who upgrades is told why that mail stopped arriving.
-    if dirs.config_dir.join("mail-intake.json").exists() {
-        eprintln!("config/mail-intake.json is ignored; mail now goes through workflows");
-    }
     let conversations = Conversations::from_host(&personas);
     let listener = tokio::net::TcpListener::bind(listen).await?;
     // The bound address, so `--listen 127.0.0.1:0` derives the origin of the real port.

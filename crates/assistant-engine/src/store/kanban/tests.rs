@@ -479,23 +479,10 @@ async fn two_concurrent_closes_of_a_waiting_task_apply_once() {
         target: TaskState::Done,
         actor: Actor::Workflow,
     };
-    // The workflow's close: the shared transition write, then the receipt in the same
-    // transaction, so the loser of the race writes neither.
-    let close = |update: StateUpdate, receipt: &'static str| {
-        store.write(move |tx| {
-            let applied = apply_state_update(tx, update)?;
-            if matches!(applied, UpdateResult::Applied { .. }) {
-                tx.execute(
-                    "INSERT INTO task_receipt(task_id,evidence) VALUES (?1,?2)",
-                    rusqlite::params!["invoice", receipt],
-                )?;
-            }
-            Ok(applied)
-        })
-    };
+    let close = |update: StateUpdate| store.write(move |tx| apply_state_update(tx, update));
     let (a, b) = tokio::join!(
-        close(update.clone(), "receipt-1"),
-        close(update, "receipt-2")
+        close(update.clone()),
+        close(update)
     );
     let outcomes = [a.unwrap(), b.unwrap()];
     assert_eq!(
@@ -523,24 +510,13 @@ async fn two_concurrent_closes_of_a_waiting_task_apply_once() {
         .await
         .unwrap();
     assert_eq!(remaining, 0);
-    let receipts = store
-        .write(|tx| {
-            tx.query_row(
-                "SELECT count(*) FROM task_receipt WHERE task_id='invoice'",
-                [],
-                |r| r.get::<_, i64>(0),
-            )
-        })
-        .await
-        .unwrap();
-    assert_eq!(receipts, 1);
 }
 
 #[tokio::test]
-async fn receipt_insert_failure_rolls_back_close_and_index() {
+async fn an_index_write_failure_rolls_back_the_close() {
     let dir = tempfile::tempdir().unwrap();
     let db = open_writer(&dir.path().join("engine.db")).unwrap();
-    db.execute_batch("INSERT INTO task(id,title,description,kind,category,state,assignee_kind,creator_kind,required_rights,evidence,waiting_for) VALUES ('t','t','d','task','invoice','waiting','owner','owner','[]','[]','{\"reference\":\"F1\"}'); INSERT INTO waiting_task_key VALUES ('t','reference','F1'); CREATE TRIGGER reject_receipt BEFORE INSERT ON task_receipt BEGIN SELECT RAISE(ABORT,'injected failure'); END;").unwrap();
+    db.execute_batch("INSERT INTO task(id,title,description,kind,category,state,assignee_kind,creator_kind,required_rights,evidence,waiting_for) VALUES ('t','t','d','task','invoice','waiting','owner','owner','[]','[]','{\"reference\":\"F1\"}'); INSERT INTO waiting_task_key VALUES ('t','reference','F1'); CREATE TRIGGER reject_index BEFORE DELETE ON waiting_task_key BEGIN SELECT RAISE(ABORT,'injected failure'); END;").unwrap();
     let store = Store::start_writer(dir.path().join("engine.db"), db, 4).unwrap();
     // A workflow may not move a task to waiting: the shared write owns that matrix.
     assert_eq!(
@@ -570,21 +546,12 @@ async fn receipt_insert_failure_rolls_back_close_and_index() {
     };
     assert!(
         store
-            .write(move |tx| {
-                let applied = apply_state_update(tx, update)?;
-                if matches!(applied, UpdateResult::Applied { .. }) {
-                    tx.execute(
-                        "INSERT INTO task_receipt(task_id,evidence) VALUES (?1,?2)",
-                        rusqlite::params!["t", "receipt"],
-                    )?;
-                }
-                Ok(applied)
-            })
+            .write(move |tx| apply_state_update(tx, update))
             .await
             .is_err()
     );
-    let state = store.write(|tx| tx.query_row("SELECT state,revision,(SELECT count(*) FROM waiting_task_key WHERE task_id='t'),(SELECT count(*) FROM task_receipt WHERE task_id='t') FROM task WHERE id='t'", [], |r| Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,i64>(2)?,r.get::<_,i64>(3)?)))).await.unwrap();
-    assert_eq!(state, ("waiting".into(), 0, 1, 0));
+    let state = store.write(|tx| tx.query_row("SELECT state,revision,(SELECT count(*) FROM waiting_task_key WHERE task_id='t') FROM task WHERE id='t'", [], |r| Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,i64>(2)?)))).await.unwrap();
+    assert_eq!(state, ("waiting".into(), 0, 1));
 }
 
 #[tokio::test]

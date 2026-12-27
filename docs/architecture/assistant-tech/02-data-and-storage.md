@@ -54,7 +54,7 @@ text, readable with `sqlite3`; the fields that are searched are columns.
 | Retention | `run_erasure`, `run_end_seen`, `retention_pass` |
 | Journal of changes | `change_log` |
 
-`mail_*` and `dispatcher_reservation` are empty tables that nothing uses. A cron schedule has no row: its next occurrence is computed from the definition and the last
+A cron schedule has no row: its next occurrence is computed from the definition and the last
 admission.
 
 ## 4. Writer

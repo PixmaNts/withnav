@@ -19,8 +19,7 @@ use crate::personas::Persona;
 #[serde(rename_all = "snake_case")]
 pub(crate) enum TurnState {
     Working,
-    /// Stopped on a question or a permission card: it goes on once answered, and is abandoned by
-    /// a restart.
+    /// Stopped on a permission card: it goes on once answered, after a restart too.
     WaitingForYou,
 }
 

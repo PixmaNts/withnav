@@ -402,7 +402,8 @@ export function reduce(view: SessionView, envelope: Envelope): SessionView {
           childSessionId: typeof p.child_session_id === "string" ? p.child_session_id : undefined,
           callDigest: typeof p.call_digest === "string" ? p.call_digest : undefined,
           turnId: typeof p.turn_id === "string" ? p.turn_id : undefined,
-          kept: p.resume ? true : undefined,
+          // A subagent's request ends with the server, whatever its copy here says.
+          kept: p.resume && !p.child_session_id ? true : undefined,
         },
       };
       // Shown where it happened: inside the running turn, else on its own.

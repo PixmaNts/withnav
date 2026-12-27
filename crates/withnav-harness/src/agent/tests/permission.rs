@@ -8,22 +8,24 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use serde_json::json;
 use tokio_util::sync::CancellationToken;
 
-use super::tests::{
-    MockServer, calls_chunk, make_actor, registry_gated, spawn_mock, text_chunk, tool_result_of,
-};
-use super::*;
+use crate::agent::actor::AgentActor;
 use crate::agent::flow_hook::{
     FlowAction, FlowVerdict, PermissionCallContext, PermissionVerdict, ProtectedCheck, RuleResult,
     ToolCallFlows,
 };
 use crate::agent::permissions::PermissionOrigin;
+use crate::agent::permissions::{PermissionDecision, PermissionError};
+use crate::agent::run_loop::tests::{
+    MockServer, calls_chunk, make_actor, registry_gated, spawn_mock, text_chunk, tool_result_of,
+};
+use crate::agent::run_loop::*;
 use crate::permission::decisions::{DecisionFilter, Outcome};
 use crate::permission::rules::{Effect, RuleFilter, RuleOrigin, RuleScope};
 use crate::provider::test_support::{http_sse, sse_body};
 
 /// Scripted permission flows that count what they are asked.
 #[derive(Debug)]
-pub(super) struct FakeFlows {
+pub(crate) struct FakeFlows {
     mode: &'static str,
     check: ProtectedCheck,
     asked: AtomicUsize,
@@ -31,7 +33,7 @@ pub(super) struct FakeFlows {
 }
 
 impl FakeFlows {
-    pub(super) fn new(mode: &'static str) -> Self {
+    pub(crate) fn new(mode: &'static str) -> Self {
         Self::with_check(mode, ProtectedCheck::Unavailable)
     }
 
@@ -44,7 +46,7 @@ impl FakeFlows {
         }
     }
 
-    pub(super) fn asked(&self) -> usize {
+    pub(crate) fn asked(&self) -> usize {
         self.asked.load(Ordering::SeqCst)
     }
 

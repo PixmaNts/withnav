@@ -8,9 +8,12 @@ use futures::future::BoxFuture;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
-use super::tests::{make_actor, registry_all, spawn_mock, text_chunk};
-use super::*;
+use crate::agent::actor::AgentActor;
 use crate::agent::images::AttachmentLoader;
+use crate::agent::question::Question;
+use crate::agent::run_loop::tests::{make_actor, registry_all, spawn_mock, text_chunk};
+use crate::agent::run_loop::*;
+use crate::provider::openai::ChatMessage;
 use crate::provider::openai::{ImagePayload, ImageRef, UserProvenance};
 use crate::provider::test_support::{http_sse, sse_body};
 

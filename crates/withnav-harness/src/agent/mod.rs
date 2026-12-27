@@ -18,4 +18,6 @@ pub mod selection;
 pub mod skills;
 
 #[cfg(test)]
+#[cfg(test)]
+#[path = "tests/mod.rs"]
 pub(crate) mod tests;

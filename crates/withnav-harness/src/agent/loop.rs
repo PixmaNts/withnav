@@ -2241,7 +2241,7 @@ pub(crate) fn append_tool_result(actor: &mut AgentActor, tool_call_id: &str, res
 }
 
 /// Settles a call that never started.
-fn append_interrupted(actor: &mut AgentActor, tool_call_id: &str) {
+pub(crate) fn append_interrupted(actor: &mut AgentActor, tool_call_id: &str) {
     append_tool_result(actor, tool_call_id, &ToolResult::not_started());
 }
 
@@ -2254,15 +2254,7 @@ fn stop_calls<'a>(actor: &mut AgentActor, calls: impl IntoIterator<Item = &'a To
 }
 
 #[cfg(test)]
-#[path = "loop_permission_tests.rs"]
-mod permission_tests;
-
-#[cfg(test)]
-#[path = "loop_image_tests.rs"]
-mod image_tests;
-
-#[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::agent::actor::AgentActor;
     #[cfg(unix)]
@@ -2408,12 +2400,12 @@ mod tests {
         String::from_utf8_lossy(&buf).into_owned()
     }
 
-    pub(super) struct MockServer {
-        pub(super) url: String,
-        pub(super) requests: Arc<Mutex<Vec<String>>>,
+    pub(crate) struct MockServer {
+        pub(crate) url: String,
+        pub(crate) requests: Arc<Mutex<Vec<String>>>,
     }
 
-    pub(super) async fn spawn_mock(responses: Vec<Vec<u8>>) -> MockServer {
+    pub(crate) async fn spawn_mock(responses: Vec<Vec<u8>>) -> MockServer {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let requests = Arc::new(Mutex::new(Vec::new()));
@@ -2436,22 +2428,22 @@ mod tests {
         }
     }
 
-    pub(super) struct KeepAliveMockServer {
-        pub(super) url: String,
-        pub(super) requests: Arc<Mutex<Vec<String>>>,
-        pub(super) accept_count: Arc<std::sync::atomic::AtomicUsize>,
+    pub(crate) struct KeepAliveMockServer {
+        pub(crate) url: String,
+        pub(crate) requests: Arc<Mutex<Vec<String>>>,
+        pub(crate) accept_count: Arc<std::sync::atomic::AtomicUsize>,
         shutdown: CancellationToken,
         server_handle: tokio::task::JoinHandle<()>,
     }
 
     impl KeepAliveMockServer {
-        pub(super) async fn stop(self) {
+        pub(crate) async fn stop(self) {
             self.shutdown.cancel();
             let _ = self.server_handle.await;
         }
     }
 
-    pub(super) async fn spawn_keep_alive_mock(responses: Vec<String>) -> KeepAliveMockServer {
+    pub(crate) async fn spawn_keep_alive_mock(responses: Vec<String>) -> KeepAliveMockServer {
         use std::collections::VecDeque;
         use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -2622,7 +2614,7 @@ mod tests {
         server.stop().await;
     }
 
-    pub(super) fn make_actor(
+    pub(crate) fn make_actor(
         base_url: String,
         registry: Registry,
         cancel: CancellationToken,
@@ -2661,7 +2653,7 @@ mod tests {
     }
 
     /// Loop tests that are not about permissions run under one rule that allows everything.
-    pub(super) fn allow_everything(actor: &AgentActor) {
+    pub(crate) fn allow_everything(actor: &AgentActor) {
         actor
             .permission_store
             .as_ref()
@@ -2676,7 +2668,7 @@ mod tests {
             .unwrap();
     }
 
-    pub(super) fn registry_all() -> Registry {
+    pub(crate) fn registry_all() -> Registry {
         let mut r = Registry::new();
         r.register(Box::new(ReadTool));
         r.register(Box::new(BashTool));
@@ -3315,7 +3307,7 @@ mod tests {
     }
 
     /// One assistant message holding the given `(id, tool, arguments)` calls.
-    pub(super) fn calls_chunk(calls: &[(&str, &str, serde_json::Value)]) -> String {
+    pub(crate) fn calls_chunk(calls: &[(&str, &str, serde_json::Value)]) -> String {
         let calls: Vec<serde_json::Value> = calls
             .iter()
             .enumerate()
@@ -3335,7 +3327,7 @@ mod tests {
         .to_string()
     }
 
-    pub(super) fn text_chunk(text: &str) -> String {
+    pub(crate) fn text_chunk(text: &str) -> String {
         serde_json::json!({"choices": [{
             "index": 0,
             "delta": {"content": text},
@@ -3344,14 +3336,14 @@ mod tests {
         .to_string()
     }
 
-    pub(super) fn registry_gated() -> Registry {
+    pub(crate) fn registry_gated() -> Registry {
         let mut r = registry_all();
         r.register(Box::new(WriteTool));
         r.register(Box::new(GrepTool));
         r
     }
 
-    pub(super) fn as_build(actor: &mut AgentActor) {
+    pub(crate) fn as_build(actor: &mut AgentActor) {
         actor.role = Some(
             crate::agent::definitions::Agents::builtin()
                 .get("build")
@@ -3360,7 +3352,7 @@ mod tests {
         );
     }
 
-    pub(super) fn tool_result_of(actor: &AgentActor, id: &str) -> Option<String> {
+    pub(crate) fn tool_result_of(actor: &AgentActor, id: &str) -> Option<String> {
         actor.transcript.iter().find_map(|m| match m {
             ChatMessage::Tool {
                 tool_call_id,
@@ -3477,7 +3469,7 @@ mod tests {
     /// A build actor with a scripted provider, yielded on a pending `write`
     /// of `a.txt` followed by a second `write` of `b.txt` in the same message.
     /// Returns the two targets and the mock server.
-    pub(super) async fn yielded_on_two_writes(
+    pub(crate) async fn yielded_on_two_writes(
         then: Vec<Vec<u8>>,
     ) -> (
         AgentActor,
@@ -3515,7 +3507,7 @@ mod tests {
         (actor, a, b, server)
     }
 
-    pub(super) fn pending_id(actor: &AgentActor) -> ulid::Ulid {
+    pub(crate) fn pending_id(actor: &AgentActor) -> ulid::Ulid {
         actor.pending_permission().unwrap().id
     }
 
@@ -4055,7 +4047,7 @@ mod tests {
                 args: serde_json::json!({"path":path}),
                 args_valid: true,
             };
-            let flows = Arc::new(super::permission_tests::FakeFlows::new(mode));
+            let flows = Arc::new(crate::agent::tests::permission::FakeFlows::new(mode));
             actor.tool_flows = Some(flows.clone());
             let mut approved = Vec::new();
             let one = run_decided(

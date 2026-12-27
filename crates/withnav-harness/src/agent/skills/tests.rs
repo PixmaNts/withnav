@@ -1,5 +1,5 @@
 use super::*;
-use crate::agent::tests::WorkspaceFixture as Fixture;
+use crate::agent::tests::workspace::WorkspaceFixture as Fixture;
 use crate::tools::{Registry, ToolContext, ToolStatus};
 use serde_json::json;
 use std::fs;

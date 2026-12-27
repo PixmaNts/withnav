@@ -728,7 +728,7 @@ Aujourd'hui, until the owner accepts or refuses it: it survives a restart, and n
 he accepts. `GET /api/v1/proposals` lists those waiting, `GET /api/v1/proposals/{id}` shows one as it
 is now (its lines, why it can no longer be accepted, and the version `shown`), and
 `POST /api/v1/proposals/{id}/answer` `{"shown", "accept"}` answers that version, once (`409
-proposal_changed` otherwise). Owner routes. A second proposal for the same thing replaces the first.
+proposal_changed` otherwise). Owner routes. A second proposal for the same thing, or one that names it (`replaces`), replaces the first.
 
 ## A daily cap
 

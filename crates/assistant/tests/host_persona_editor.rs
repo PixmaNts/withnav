@@ -2537,6 +2537,37 @@ async fn the_coordinator_proposes_personas_and_only_the_owner_accepts_them() {
     host.personas.close().await;
 }
 
+// Given a new persona proposed and not accepted yet
+// When the owner asks to change it, its id included
+// Then one proposal waits, holding all he asked, and accepting it makes that persona alone
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_correction_takes_the_place_of_the_proposal_it_corrects() {
+    let model = support::scripted_model().await;
+    let host = Host::with_provider(model, None).await;
+    host.grant_introspection().await;
+    let id = host.create("coordinator").await;
+    let first = host
+        .propose(&id, r#"call persona_propose {"persona": "bibliothecaire", "create": true, "description": "Keeps reading notes", "role": "File the notes."}"#)
+        .await;
+    let corrected = format!(
+        r#"call persona_propose {{"persona": "biblio", "create": true, "description": "Keeps reading notes", "role": "File the notes.", "add_tools": ["read"], "replaces": "{first}"}}"#
+    );
+    let second = host.propose(&id, &corrected).await;
+    let waiting = host.proposals().await;
+    assert_eq!(waiting.len(), 1, "{waiting:?}");
+    assert_eq!(waiting[0]["id"], second.as_str());
+    assert_eq!(host.proposal(&first).await["state"], "replaced");
+    let shown = host.proposal(&second).await;
+    assert_eq!(line(&shown, "Description"), "Keeps reading notes");
+    assert_eq!(line(&shown, "Outils ajoutés"), "read");
+    let accepted = host.answer(&second, &shown["shown"], true).await;
+    assert_eq!(accepted.status(), StatusCode::NO_CONTENT);
+    assert!(host.dirs.personas_dir.join("biblio.md").is_file());
+    assert!(!host.dirs.personas_dir.join("bibliothecaire.md").exists());
+    assert_eq!(granted_names(&host.definition_of("biblio").await), ["read"]);
+    host.personas.close().await;
+}
+
 // Given proposals waiting
 // When the same persona is proposed again, its file is changed elsewhere, or the owner refuses
 // Then the newer one replaces the older, the outdated one cannot be accepted and says why, and a
@@ -2555,7 +2586,6 @@ async fn a_proposal_is_replaced_outdated_or_refused_without_a_write() {
     let first = host.propose(&id, &call("Household")).await;
     let second = host.propose(&id, &call("Household budget")).await;
     assert_eq!(host.proposal(&first).await["state"], "replaced");
-    assert_eq!(host.propose(&id, &call("Household budget")).await, second);
     assert_eq!(host.proposals().await.len(), 1);
     let shown = host.proposal(&second).await;
     assert_eq!(

@@ -1850,26 +1850,20 @@ pub struct PasswordSignIn {
 }
 
 /// What Bosco prepared and the owner settles.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize)]
 pub struct ProposalItem {
     pub id: String,
     pub kind: String,
     /// What accepting creates or changes; none when each acceptance makes a new thing.
     pub target: Option<String>,
-    pub state: ProposalState,
+    /// `open`, `accepted`, `refused` or `replaced`.
+    pub state: String,
     pub summary: String,
     pub persona: Option<String>,
     pub conversation: Option<String>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
-pub enum ProposalState {
-    Open,
-    Accepted,
-    Refused,
-    /// A newer proposal for the same target took its place.
-    Replaced,
+    /// What the host shows and applies; its own.
+    #[serde(skip)]
+    pub content: String,
 }
 
 /// One validation failure inside a `422 invalid` problem.

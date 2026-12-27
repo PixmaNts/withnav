@@ -32,13 +32,9 @@ pub(super) async fn one(
 ) -> Result<Response, Refusal> {
     let id = params(id)?;
     let host = host(&state)?;
-    let judged = match proposals::read(&host, &id).await {
-        Ok(Some(judged)) => judged,
-        Ok(None) => return Ok(problem::not_found()),
-        Err(error) => return Ok(problem::engine_failure(error, WHAT)),
-    };
-    Ok(match judged.view() {
-        Ok(view) => Json(view).into_response(),
+    Ok(match proposals::read(&host, &id).await {
+        Ok(Some((view, _))) => Json(view).into_response(),
+        Ok(None) => problem::not_found(),
         Err(error) => problem::engine_failure(error, WHAT),
     })
 }

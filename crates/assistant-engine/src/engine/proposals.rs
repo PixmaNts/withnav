@@ -1,30 +1,35 @@
 //! What the host proposes to the owner: kept, listed and settled. Preparing, showing and applying
 //! a proposal are the host's.
 
-use assistant_api::web::{ProposalItem, ProposalState};
+use assistant_api::web::ProposalItem;
 
 use super::{Engine, EngineError, fresh_id};
-use crate::store::proposals::{NewProposal, StoredProposal};
 
 impl Engine {
-    /// Keeps `proposal` in place of the open one of the same target, and returns its id.
-    pub async fn propose(&self, proposal: NewProposal) -> Result<String, EngineError> {
-        let id = fresh_id("proposal", self.clock.now());
-        Ok(self.store.put_proposal(id, proposal, self.now_ms()).await?)
+    /// Keeps `proposal` under a new id, which it returns, in place of the open one of the same
+    /// target and of `replaces`.
+    pub async fn propose(
+        &self,
+        mut proposal: ProposalItem,
+        replaces: Option<String>,
+    ) -> Result<String, EngineError> {
+        proposal.id = fresh_id("proposal", self.clock.now());
+        let id = proposal.id.clone();
+        self.store.put_proposal(proposal, replaces).await?;
+        Ok(id)
     }
 
-    pub fn proposal(&self, id: &str) -> Result<Option<StoredProposal>, EngineError> {
+    pub fn proposal(&self, id: &str) -> Result<Option<ProposalItem>, EngineError> {
         Ok(self.store.proposal(id)?)
     }
 
     /// The proposals waiting for the owner, oldest first.
     pub fn open_proposals(&self) -> Result<Vec<ProposalItem>, EngineError> {
-        let open = self.store.open_proposals()?;
-        Ok(open.into_iter().map(|proposal| proposal.item).collect())
+        Ok(self.store.open_proposals()?)
     }
 
-    /// Settles an open proposal; one already settled is left as it is.
-    pub async fn settle_proposal(&self, id: &str, state: ProposalState) -> Result<(), EngineError> {
-        Ok(self.store.settle_proposal(id, state, self.now_ms()).await?)
+    /// Settles an open proposal as `accepted` or `refused`; one already settled is left as it is.
+    pub async fn settle_proposal(&self, id: &str, state: &'static str) -> Result<(), EngineError> {
+        Ok(self.store.settle_proposal(id, state).await?)
     }
 }

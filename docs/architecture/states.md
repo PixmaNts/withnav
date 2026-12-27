@@ -98,7 +98,7 @@ stateDiagram-v2
     [*] --> open
     open --> accepted : the owner accepts and it is applied
     open --> refused : the owner refuses
-    open --> replaced : a newer proposal for the same thing
+    open --> replaced : a newer proposal for the same thing, or one that names it
 ```
 
 An answer names the version shown (`409 proposal_changed` otherwise), and is applied once.

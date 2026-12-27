@@ -36,7 +36,7 @@ Call `persona_propose` with only what the owner asked to change. Everything else
 - `fetch` and `bash` work in the owner's conversations and also on the persona's own in a delegated turn or a task, through the same permission flow as the other tools. With nobody there, a call that would be asked is refused with its reason. This needs the « Décision » role set (Administration > Rôles) or a written rule.
 - The workflow tools and the introspection tools stay the Coordinator's.
 
-A refused call names the field and why: fix it and call again. A second proposal for the same persona replaces the first.
+A refused call names the field and why: fix it and call again. A second proposal for the same persona replaces the one waiting: give again every change still wanted. When the correction changes the id of a new persona, pass `replaces` with the id of the proposal it corrects.
 
 For work on a schedule that needs judgement, the persona is one part of three: see « Something recurrent that needs judgement » in `workflow-authoring`.
 

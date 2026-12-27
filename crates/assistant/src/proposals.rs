@@ -1,25 +1,18 @@
-//! What Bosco prepared for the owner: kept by the engine, shown and answered here. Each kind says
-//! what it shows, why it can no longer be accepted, and how it is applied. The thing exists only
-//! once the owner accepts, and his answer names the version he was shown.
+//! What Bosco prepared for the owner: kept by the engine, shown and answered here. What he reads
+//! is fixed when it is prepared, his answer names the version he was shown, and the thing exists
+//! only once he accepts.
 
 pub(crate) mod persona;
 
 use std::sync::Arc;
 
-use assistant_api::web::{ProposalItem, ProposalState};
-use assistant_engine::{EngineError, NewProposal};
+use assistant_api::web::ProposalItem;
+use assistant_engine::EngineError;
 use serde::{Deserialize, Serialize};
 
 use crate::persona_editor::digest;
 use crate::persona_host::HostCore;
 use crate::personas::Persona;
-
-/// What a proposal of each kind keeps to be shown and applied; never a secret.
-#[derive(Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum Change {
-    Persona(persona::Change),
-}
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Line {
@@ -35,42 +28,24 @@ pub(crate) struct Text {
 }
 
 /// What the owner reads of a proposal.
-#[derive(Serialize)]
-pub(crate) struct Sheet<'a> {
-    lines: &'a [Line],
-    text: Option<&'a Text>,
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Sheet {
+    lines: Vec<Line>,
+    text: Option<Text>,
     /// What the accepting button says.
-    accept: &'static str,
+    accept: String,
     /// Where the thing is once accepted.
-    link: String,
+    link: Option<String>,
+}
+
+/// What accepting a proposal of each kind does; never holds a secret.
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Change {
+    Persona(persona::Change),
 }
 
 impl Change {
-    fn kind(&self) -> &'static str {
-        match self {
-            Self::Persona(_) => "persona",
-        }
-    }
-
-    /// What accepting creates or changes.
-    fn target(&self) -> Option<String> {
-        match self {
-            Self::Persona(change) => Some(change.persona.clone()),
-        }
-    }
-
-    pub(crate) fn summary(&self) -> String {
-        match self {
-            Self::Persona(change) => change.summary(),
-        }
-    }
-
-    pub(crate) fn sheet(&self) -> Sheet<'_> {
-        match self {
-            Self::Persona(change) => change.sheet(),
-        }
-    }
-
     /// Why it can no longer be accepted, as things are now.
     async fn blocked(&self, host: &Arc<HostCore>) -> Option<String> {
         match self {
@@ -85,77 +60,82 @@ impl Change {
     }
 }
 
-/// Keeps `change`, prepared by `persona` in `conversation`, and returns its id.
-pub(crate) async fn put(
-    host: &Arc<HostCore>,
-    persona: &Persona,
-    conversation: String,
-    change: &Change,
-) -> Result<String, EngineError> {
-    let _one = host.proposals.lock().await;
-    host.engine
-        .propose(NewProposal {
-            kind: change.kind().to_owned(),
-            target: change.target(),
-            persona: Some(persona.id().to_owned()),
-            conversation: Some(conversation),
-            summary: change.summary(),
-            content: serde_json::to_string(change).map_err(unreadable)?,
-        })
-        .await
+#[derive(Serialize, Deserialize)]
+pub(crate) struct Content {
+    pub(crate) sheet: Sheet,
+    change: Change,
+}
+
+/// A proposal as its kind prepared it.
+pub(crate) struct Prepared {
+    kind: &'static str,
+    /// What accepting creates or changes; none when each acceptance makes a new thing.
+    target: Option<String>,
+    pub(crate) summary: String,
+    pub(crate) content: Content,
+    /// The proposal this one corrects, whatever its target.
+    replaces: Option<String>,
 }
 
 fn unreadable(error: serde_json::Error) -> EngineError {
     EngineError::Store(format!("proposal: {error}"))
 }
 
+/// Keeps what `persona` prepared in `conversation`, and returns its id.
+pub(crate) async fn put(
+    host: &Arc<HostCore>,
+    persona: &Persona,
+    conversation: String,
+    prepared: Prepared,
+) -> Result<String, EngineError> {
+    let _one = host.proposals.lock().await;
+    let proposal = ProposalItem {
+        id: String::new(),
+        kind: prepared.kind.to_owned(),
+        target: prepared.target,
+        state: "open".to_owned(),
+        summary: prepared.summary,
+        persona: Some(persona.id().to_owned()),
+        conversation: Some(conversation),
+        content: serde_json::to_string(&prepared.content).map_err(unreadable)?,
+    };
+    host.engine.propose(proposal, prepared.replaces).await
+}
+
 /// A proposal as the owner sees it now.
 #[derive(Serialize)]
-pub(crate) struct View<'a> {
+pub(crate) struct View {
     #[serde(flatten)]
-    item: &'a ProposalItem,
+    item: ProposalItem,
     #[serde(flatten)]
-    sheet: Sheet<'a>,
+    sheet: Sheet,
     /// Why an open proposal can no longer be accepted.
-    blocked: Option<&'a str>,
-    /// The digest of all of the above.
+    blocked: Option<String>,
+    /// The digest of all of the above: the version an answer is given on.
     shown: String,
 }
 
-/// A proposal read and judged as things are now.
-pub(crate) struct Judged {
-    item: ProposalItem,
-    change: Change,
-    blocked: Option<String>,
-}
-
-impl Judged {
-    pub(crate) fn view(&self) -> Result<View<'_>, EngineError> {
-        let mut view = View {
-            item: &self.item,
-            sheet: self.change.sheet(),
-            blocked: self.blocked.as_deref(),
-            shown: String::new(),
-        };
-        view.shown = digest(&serde_json::to_vec(&view).map_err(unreadable)?);
-        Ok(view)
-    }
-}
-
-pub(crate) async fn read(host: &Arc<HostCore>, id: &str) -> Result<Option<Judged>, EngineError> {
-    let Some(stored) = host.engine.proposal(id)? else {
+pub(crate) async fn read(
+    host: &Arc<HostCore>,
+    id: &str,
+) -> Result<Option<(View, Change)>, EngineError> {
+    let Some(item) = host.engine.proposal(id)? else {
         return Ok(None);
     };
-    let change: Change = serde_json::from_str(&stored.content).map_err(unreadable)?;
-    let blocked = match stored.item.state {
-        ProposalState::Open => change.blocked(host).await,
-        ProposalState::Accepted | ProposalState::Refused | ProposalState::Replaced => None,
+    let Content { sheet, change } = serde_json::from_str(&item.content).map_err(unreadable)?;
+    let blocked = if item.state == "open" {
+        change.blocked(host).await
+    } else {
+        None
     };
-    Ok(Some(Judged {
-        item: stored.item,
-        change,
+    let mut view = View {
+        item,
+        sheet,
         blocked,
-    }))
+        shown: String::new(),
+    };
+    view.shown = digest(&serde_json::to_vec(&view).map_err(unreadable)?);
+    Ok(Some((view, change)))
 }
 
 pub(crate) enum Answered {
@@ -176,22 +156,22 @@ pub(crate) async fn answer(
     accept: bool,
 ) -> Result<Answered, EngineError> {
     let _one = host.proposals.lock().await;
-    let Some(judged) = read(host, id).await? else {
+    let Some((view, change)) = read(host, id).await? else {
         return Ok(Answered::Missing);
     };
-    if judged.item.state != ProposalState::Open || judged.view()?.shown != shown {
+    if view.item.state != "open" || view.shown != shown {
         return Ok(Answered::Changed);
     }
     let state = if accept {
-        if let Some(why) = judged.blocked {
+        if let Some(why) = view.blocked {
             return Ok(Answered::Invalid(why));
         }
-        if let Err(why) = judged.change.apply(host).await {
+        if let Err(why) = change.apply(host).await {
             return Ok(Answered::Invalid(why));
         }
-        ProposalState::Accepted
+        "accepted"
     } else {
-        ProposalState::Refused
+        "refused"
     };
     host.engine.settle_proposal(id, state).await?;
     Ok(Answered::Done)

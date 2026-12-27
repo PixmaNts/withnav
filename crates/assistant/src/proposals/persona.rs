@@ -6,7 +6,7 @@ use std::sync::Arc;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{Line, Sheet, Text};
+use super::{Change as Accepted, Content, Line, Prepared, Sheet, Text};
 use crate::persona_editor::{
     DefinitionEdit, EditError, NEW, PersonaEditor, ServerEdit, blank_edit,
 };
@@ -15,21 +15,20 @@ use crate::personas::{Persona, ToolGroup};
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Change {
-    pub(super) persona: String,
+    persona: String,
     /// The whole definition to save, on the revision it was prepared on.
     edit: DefinitionEdit,
-    lines: Vec<Line>,
-    text: Option<Text>,
 }
 
 pub(crate) fn schema() -> Value {
     let names = json!({"type": "array", "items": {"type": "string"}});
     json!({
-        "description": "Propose a change to a persona, or a new persona, for the owner to accept. Nothing is saved: the proposal is the exact change, checked as the owner's save checks it, which he reads and accepts under this message or in Aujourd'hui. Give only what the owner asked to change; every other setting (memory, folder, other grants, model) stays as it is. For a new persona give create: true, an id (lowercase letters, digits, - and _), a description and a role. Never say a persona was created or changed: say a proposal waits for the owner. Once accepted it is in effect at once: no restart and no new conversation is needed.",
+        "description": "Propose a change to a persona, or a new persona, for the owner to accept. Nothing is saved: the proposal is the exact change, checked as the owner's save checks it, which he reads and accepts under this message or in Aujourd'hui. Give only what the owner asked to change; every other setting (memory, folder, other grants, model) stays as it is. It replaces the proposal still waiting for this persona: give again every change of it that is still wanted. For a new persona give create: true, an id (lowercase letters, digits, - and _), a description and a role. Never say a persona was created or changed: say a proposal waits for the owner. Once accepted it is in effect at once: no restart and no new conversation is needed.",
         "parameters": {
             "type": "object",
             "properties": {
                 "persona": {"type": "string", "description": "the persona's id, existing or new"},
+                "replaces": {"type": "string", "description": "the id of the waiting proposal this one corrects, when the persona's id changes"},
                 "create": {"type": "boolean", "description": "true to propose a new persona"},
                 "description": {"type": "string", "description": "one line"},
                 "role": {"type": "string", "description": "the whole new role (the persona's contract, markdown)"},
@@ -56,6 +55,7 @@ pub(crate) fn schema() -> Value {
 #[serde(deny_unknown_fields)]
 struct Args {
     persona: String,
+    replaces: Option<String>,
     #[serde(default)]
     create: bool,
     description: Option<String>,
@@ -84,7 +84,7 @@ struct RoleReplace {
 type Refused = (&'static str, String);
 
 /// The edit the owner would save for `args`, checked as the save checks it.
-pub(crate) async fn prepare(host: &Arc<HostCore>, args: Value) -> Result<Change, Refused> {
+pub(crate) async fn prepare(host: &Arc<HostCore>, args: Value) -> Result<Prepared, Refused> {
     let invalid = |message: String| ("invalid_arguments", message);
     let args: Args =
         serde_json::from_value(args).map_err(|e| invalid(format!("persona_propose: {e}")))?;
@@ -207,23 +207,22 @@ pub(crate) async fn prepare(host: &Arc<HostCore>, args: Value) -> Result<Change,
         .chain(args.remove_tools.iter().map(|n| (n, false)))
     {
         let group = ToolGroup::of(name);
-        let Some(entry) = edit.tools.iter_mut().find(|g| g.group == group.id) else {
-            continue;
-        };
-        if entry.whole {
-            if add {
-                continue;
+        for entry in edit.tools.iter_mut().filter(|g| g.group == group.id) {
+            if entry.whole {
+                if add {
+                    continue;
+                }
+                entry.whole = false;
+                entry.granted = group
+                    .tools()
+                    .into_iter()
+                    .filter(|t| crate::personas::refusal(&persona, t).is_none())
+                    .collect();
             }
-            entry.whole = false;
-            entry.granted = group
-                .tools()
-                .into_iter()
-                .filter(|t| crate::personas::refusal(&persona, t).is_none())
-                .collect();
-        }
-        entry.granted.retain(|t| t != name);
-        if add {
-            entry.granted.push(name.clone());
+            entry.granted.retain(|t| t != name);
+            if add {
+                entry.granted.push(name.clone());
+            }
         }
     }
     if !args.add_tools.is_empty() {
@@ -265,39 +264,32 @@ pub(crate) async fn prepare(host: &Arc<HostCore>, args: Value) -> Result<Change,
         };
         ("invalid_definition", message)
     })?;
-    Ok(Change {
-        persona: id,
-        edit,
+    let (summary, accept) = if create {
+        (format!("Nouveau persona « {id} »"), "Créer ce persona")
+    } else {
+        (format!("Modifier le persona « {id} »"), "Enregistrer")
+    };
+    let sheet = Sheet {
         lines,
         text,
+        accept: accept.to_owned(),
+        link: Some(format!("#personas/{id}")),
+    };
+    Ok(Prepared {
+        kind: "persona",
+        target: Some(id.clone()),
+        summary,
+        replaces: args.replaces,
+        content: Content {
+            sheet,
+            change: Accepted::Persona(Change { persona: id, edit }),
+        },
     })
 }
 
 impl Change {
     fn creates(&self) -> bool {
         self.edit.revision == NEW
-    }
-
-    pub(super) fn summary(&self) -> String {
-        let id = &self.persona;
-        if self.creates() {
-            format!("Nouveau persona « {id} »")
-        } else {
-            format!("Modifier le persona « {id} »")
-        }
-    }
-
-    pub(super) fn sheet(&self) -> Sheet<'_> {
-        Sheet {
-            lines: &self.lines,
-            text: self.text.as_ref(),
-            accept: if self.creates() {
-                "Créer ce persona"
-            } else {
-                "Enregistrer"
-            },
-            link: format!("#personas/{}", self.persona),
-        }
     }
 
     pub(super) async fn blocked(&self, host: &Arc<HostCore>) -> Option<String> {

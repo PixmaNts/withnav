@@ -60,7 +60,6 @@ mod timers;
 mod webhook;
 mod workflows;
 
-pub use crate::store::proposals::{NewProposal, StoredProposal};
 pub use admin::{AdminKeyOutcome, AdminWrite, CatalogueConsent, ReplacementWrite};
 pub use calls::{WorkflowCall, WorkflowCallState};
 pub use cancel::RunCancelOutcome;

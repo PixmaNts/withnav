@@ -133,12 +133,7 @@ pub(super) struct Writes {
 #[derive(Clone, Debug)]
 pub(super) enum Then {
     /// What `before` returned is kept, unless it is nothing.
-    Collect {
-        name: String,
-        run: i64,
-        /// The sources Bosco saw fail, whatever the program made of it.
-        trouble: Option<String>,
-    },
+    Collect { name: String },
     /// `after` published: what was given to it is done with, unless the model had failed.
     Publish {
         name: String,
@@ -198,11 +193,6 @@ pub(super) struct Done {
     pub silent: Vec<String>,
     /// What the press wants to send and the owner has not agreed to yet.
     pub asked: Option<Record>,
-}
-
-/// What the owner reads when a source did not answer.
-pub(super) fn silence(silent: &[String]) -> Option<String> {
-    (!silent.is_empty()).then(|| format!("Pas de réponse de {}.", silent.join(", ")))
 }
 
 impl Done {
@@ -600,17 +590,11 @@ impl Call {
         let result = result
             .map(|value| handover::scrub(value, &issued))
             .map_err(named);
-        let mut writes = call.writes.clone();
-        if let Some(Then::Collect { trouble, .. }) =
-            writes.as_mut().and_then(|writes| writes.then.as_mut())
-        {
-            *trouble = silence(&silent);
-        }
         let result = match result {
             Ok(_) if world.missed() => Err("Rien n’a été envoyé ni enregistré : le bouton n’a pas pu envoyer ce que vous aviez lu. Regardez la page, puis recommencez.".to_owned()),
             result => result,
         };
-        let result = match (result, writes.as_ref()) {
+        let result = match (result, call.writes.as_ref()) {
             (Ok(value), Some(writes)) => data.commit(writes, &value, &call.now).map(|()| {
                 world.kept(&value);
                 value

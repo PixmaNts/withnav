@@ -14,6 +14,7 @@ use time::format_description::well_known::Rfc3339;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use super::super::call::Outside;
+use super::super::meetings::Outcome;
 use super::*;
 
 struct FakeClock(Mutex<SystemTime>);
@@ -455,21 +456,6 @@ async fn two_runs_never_overlap() {
     assert_eq!(rdv.editions().await.len(), 2);
 }
 
-// Given a rendez-vous whose data file does not open
-// When the owner launches it
-// Then the page says why nothing ran
-#[tokio::test]
-async fn a_launch_that_cannot_start_is_told_on_the_page() {
-    let rdv = Rdv::new(true).await;
-    let data = rdv.home.extensions.data("garden");
-    std::fs::remove_file(&data).unwrap();
-    std::fs::create_dir(&data).unwrap();
-    rdv.home.extensions.launch("garden", "digest").unwrap();
-    until(|| !rdv.item().running).await;
-    let trouble = rdv.item().trouble.expect("the page is told");
-    assert!(trouble.contains("données"), "{trouble}");
-}
-
 // Given a collection a stop left unpublished
 // When the owner launches it and the extension is suspended before it starts, then it serves again
 // Then the page says why, and the clock's next run publishes as if nothing had happened
@@ -491,12 +477,11 @@ async fn a_launch_refused_at_the_start_is_told_on_the_page_and_leaves_the_data()
         .await
         .unwrap();
     until(|| !rdv.item().running).await;
-    assert!(rdv.item().trouble.is_some());
     let after = stored();
-    assert_eq!(
-        (after.waiting, after.trouble),
-        (before.waiting, before.trouble)
-    );
+    assert_eq!(after.waiting, before.waiting);
+    // Kept in the app's file, so a restart does not lose why.
+    let why = after.trouble.unwrap_or_default();
+    assert!(why.contains("suspendue"), "{why}");
     rdv.home.extensions.retry("garden").await.unwrap();
     let said = rdv.home.extensions.fired("garden", "digest").await;
     assert_eq!(said.as_deref(), Ok("Publié."));
@@ -525,23 +510,6 @@ async fn a_new_installation_is_not_told_of_a_run_launched_before_it() {
             .is_empty()
     })
     .await;
-    rdv.home.approve(veille(&rdv.feed.origin, "v1", true)).await;
-    assert_eq!(rdv.item().trouble, None);
-}
-
-// Given a rendez-vous that told why it could not start
-// When the extension is removed and installed again
-// Then the new installation is told nothing of it
-#[tokio::test]
-async fn a_removal_forgets_why_a_launch_did_not_run() {
-    let rdv = Rdv::new(true).await;
-    let data = rdv.home.extensions.data("garden");
-    std::fs::remove_file(&data).unwrap();
-    std::fs::create_dir(&data).unwrap();
-    rdv.home.extensions.launch("garden", "digest").unwrap();
-    until(|| !rdv.item().running).await;
-    std::fs::remove_dir(&data).unwrap();
-    remove(&rdv).await;
     rdv.home.approve(veille(&rdv.feed.origin, "v1", true)).await;
     assert_eq!(rdv.item().trouble, None);
 }
@@ -878,25 +846,6 @@ async fn a_clock_set_back_gives_no_more_requests() {
     line(7);
     let _ = rdv.run().await.unwrap();
     assert_eq!(rdv.model.calls(), 7);
-}
-
-// Given a collection waiting for the model
-// When the next collection fails, and the one after succeeds
-// Then each run publishes under a number of its own
-#[tokio::test]
-async fn a_failed_collection_takes_its_own_number() {
-    let rdv = Rdv::new(true).await;
-    rdv.model.then(Reply::Fails);
-    let _ = rdv.run().await.unwrap();
-    rdv.feed.set(None);
-    rdv.model.then(Reply::Fails);
-    let _ = rdv.run().await.unwrap();
-    rdv.feed.set(Some("gamma\n"));
-    assert_eq!(rdv.run().await, Ok(Outcome::Published));
-    assert_eq!(
-        rdv.editions().await.last().unwrap(),
-        "v1 seen=alpha,beta,gamma picked=alpha trouble=no"
-    );
 }
 
 // Given a collection the model never answered

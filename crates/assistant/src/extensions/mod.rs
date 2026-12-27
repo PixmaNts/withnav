@@ -69,7 +69,6 @@ use files::{copy, digest, erase, replace};
 pub use folder::{check_folder, propose_folder};
 pub(crate) use given::received;
 pub(crate) use handover::COPIES as HANDOVER;
-pub use meetings::Outcome;
 pub(crate) use page::POLICY as PAGE_POLICY;
 pub use press::{Agree, Pressed};
 use real::{Real, Tools};
@@ -142,8 +141,6 @@ pub struct Extensions {
     agents: OnceLock<Arc<dyn PersonaAgents>>,
     /// The rendez-vous under way, by extension and name: two runs of one never overlap.
     running_meetings: Mutex<HashSet<(String, String)>>,
-    /// Why a launched run stopped, for the page: until the next run, a removal or a restart.
-    launch_troubles: Mutex<HashMap<(String, String), String>>,
     #[cfg(test)]
     budget: Mutex<Option<(Duration, Duration)>>,
 }
@@ -204,7 +201,6 @@ impl Extensions {
             folder: OnceLock::new(),
             agents: OnceLock::new(),
             running_meetings: Mutex::default(),
-            launch_troubles: Mutex::default(),
             #[cfg(test)]
             budget: Mutex::default(),
         }
@@ -262,17 +258,22 @@ impl Extensions {
         all.entry(id.to_owned()).or_default().clone()
     }
 
-    /// The present instant in the owner's zone, as `now()` gives it.
-    fn now(&self) -> String {
+    /// The instant `ms` in the owner's zone, to the second.
+    fn instant(&self, ms: i64) -> String {
         let (_, zone) = self.engine.owner_zone();
-        let Some(now) = instant::from_ms(self.engine.current_time_ms()) else {
+        let Some(at) = instant::from_ms(ms) else {
             return String::new();
         };
-        let now = now.replace_nanosecond(0).unwrap_or(now);
-        assistant_core::time::zone::to_local(now, zone)
-            .unwrap_or(now)
+        let at = at.replace_nanosecond(0).unwrap_or(at);
+        assistant_core::time::zone::to_local(at, zone)
+            .unwrap_or(at)
             .format(&Rfc3339)
             .unwrap_or_default()
+    }
+
+    /// The present instant, as `now()` gives it to a program.
+    fn now(&self) -> String {
+        self.instant(self.engine.current_time_ms())
     }
 
     // ---- what is in service

@@ -832,11 +832,9 @@ impl ExtensionTool {
         } else {
             extensions.trial(&draft, reset).await?
         };
-        let id = draft.id.clone();
-        let run_writes = meeting.writes;
-        let run = extensions.trial_run(draft, meeting, path, Some(lock));
+        let run = extensions.trial_run(draft, meeting, path.clone(), lock);
         let mut seen = Seen::default();
-        let outcome = extensions.run_meeting(&run, &mut seen).await;
+        let outcome = run.go(&mut seen).await;
         let came = match &outcome {
             Ok(Outcome::Nothing) => {
                 "rien à publier : la collecte n’a rien rendu, aucun modèle n’a été appelé."
@@ -853,15 +851,16 @@ impl ExtensionTool {
             Ok(Outcome::Superseded | Outcome::Paused) => "arrêté avant la fin.".to_owned(),
         };
         // By what the tables hold now, whatever the trial was started with.
-        let his = drafts::trial_on(&extensions.dirs, &id, &run.path).his;
-        let mut kept = drafts::trial(&extensions.dirs, &id);
+        let id = &run.app.id;
+        let his = drafts::trial_on(&extensions.dirs, id, &path).his;
+        let mut kept = drafts::trial(&extensions.dirs, id);
         let on = if his { "" } else { ", sans vos données" };
         let had = kept.rehearsed.entry(run.meeting.name.clone()).or_default();
         had.runs += 1;
         had.calls += seen.calls;
-        had.of = drafts::digest_of(&run.version.files);
+        had.of = drafts::digest_of(&run.app.files);
         had.came = format!("Dernier essai{on} : {came}");
-        drafts::keep_trial(&extensions.dirs, &id, &kept)?;
+        drafts::keep_trial(&extensions.dirs, id, &kept)?;
         outcome?;
         let mut said = format!("{}\n{came}", cut(&seen.trace.join("\n"), 4_000));
         if !seen.collected.is_empty() {
@@ -870,7 +869,7 @@ impl ExtensionTool {
                 cut(&Value::Array(seen.collected).to_string(), 3_000)
             ));
         }
-        if run_writes {
+        if run.meeting.writes {
             let written = seen
                 .published
                 .as_ref()

@@ -1,69 +1,95 @@
-# Solve a problem
+# Troubleshooting and limits
+
+Finding why Bosco does not do what you expect, and what it cannot do yet.
 
 ## Start here
-
-See whether Bosco is running and what it says:
 
 ```sh
 systemctl --user status bosco
 journalctl --user -u bosco -n 50
-```
-
-Then ask it for its state:
-
-```sh
 ~/bosco-home/bin/current/bosco --home ~/bosco-home health
 ```
 
-`"status": "ok"` means its database is healthy. Also look for `pending_cards` (cards to decide), `disabled_workflows` (stopped after three failures) and `last_automatic_backup`.
+`"status": "ok"` means Bosco is well. Also look at `pending_questions` (questions waiting), `disabled_workflows` (stopped after three failures) and `last_automatic_backup`.
 
 ## In the terminal
 
-| Message | Cause and fix |
+| Message | What to do |
 |---|---|
-| `BOSCO_TOKEN must be set before serving` | The server token is missing: [step 5](install.md#5-create-the-server-token). |
-| `must contain at least 32 visible ASCII characters` | The token is too short. Create one with the same step, and delete the old line. |
-| `run serve first` | `--home ~/bosco-home` is missing, or Bosco has never started. |
-| `is in use by another process` | Bosco is already running on this folder. Stop it first. |
-| `secrets vault: locked:key_missing` | The vault does not exist yet or its key is missing: [step 6](install.md#6-create-the-secrets-vault). The rest works. |
-| `already exists; pass --force` | The service is already written. Add `--force` to replace it. |
+| `BOSCO_TOKEN must be set before serving` | Create the token: [step 5](install.md#5-create-the-server-token) |
+| `must contain at least 32 visible ASCII characters` | Token too short: do the same step again and delete the old line |
+| `run serve first` | Add `--home ~/bosco-home`, or start Bosco once |
+| `is in use by another process` | Bosco already runs on this folder: stop it |
+| `secrets vault: locked:key_missing` | [Create the vault](install.md#6-create-the-secrets-vault) or put its key back |
+| `already exists; pass --force` | The service is already written: add `--force` |
 
 ## In the page
 
-| What you see | Cause and fix |
+| You see | What to do |
 |---|---|
-| **« Appairer ce navigateur »** (pair this browser) | The connection expired or was removed. [Ask for a link](devices.md#the-first-browser). |
-| **« E-mail ou mot de passe incorrect. »** (wrong e-mail or password) | Try again, or [replace the password](sign-in.md#forgotten-password). |
-| **« Lecture échouée »** (read failed), or a red box with **« Réessayer »** (retry) | Bosco does not answer. See whether it is running. |
-| The first-start screen comes back | The default model can no longer be used. Check **« Fournisseurs »** (providers), then **« Rôles »** (roles). |
-| **« Coffre verrouillé : clé absente. »** (vault locked: key missing) | Put `~/.config/bosco/vault.key` back, or create the vault. |
-| A sentence starts with **« Quota du fournisseur épuisé. »** (provider quota used up) | Change the model, or wait for your quota to renew. |
-| A sentence starts with **« Authentification refusée par le fournisseur. »** (the provider refused the authentication) | Replace the key in **« Fournisseurs »**. |
-| **« La taille du contexte de … est inconnue »** (the size of the context is unknown) or **« trop petite »** (too small) | Click **« Indiquer cette taille »** (give this size) and fill in the **« Contexte »** (context) field. [Where to find it](first-start.md#2--choisissez-un-modèle-). |
-| **« Réponse interrompue avant la fin. »** (reply cut before its end) | You stopped it, or Bosco stopped. What was received is kept. Send another message to go on. |
+| « Appairer ce navigateur » (pair this browser) | [Ask for a link](first-start.md#1-open-the-page) |
+| « E-mail ou mot de passe incorrect. » (wrong e-mail or password) | [Replace the password](sign-in.md#forgotten-password) |
+| « Lecture échouée » (read failed) | Bosco does not answer: see whether it is running |
+| The first-start screen comes back | Check « Fournisseurs », then « Rôles » |
+| « Coffre verrouillé : clé absente. » (vault locked: key missing) | Put `~/.config/bosco/vault.key` back |
+| « Quota du fournisseur épuisé. » (provider quota used up) | Change the model, or wait |
+| « Authentification refusée par le fournisseur. » (authentication refused by the provider) | Replace the key in « Fournisseurs » |
+| « La taille du contexte de … est inconnue » (the size of the context is unknown) or « trop petite » (too small) | « Indiquer cette taille » (give this size), « Contexte » field |
+| « Réponse interrompue avant la fin. » (reply cut before its end) | Send another message: what was received is kept |
 
 ## A workflow did not start
 
-1. Open its page in **« Workflows »** (workflows).
-2. Check that it is **« Actif »** (active), and neither paused nor **« Retiré »** (retired).
+1. Open « Aujourd’hui »: its proposal may still be waiting.
+2. On its page, check that it is « Actif » (active), and neither paused nor « Retiré » (retired).
 3. Check that its persona is not paused.
-4. Click the first step of the drawing and read the next occurrence and its time zone.
-5. If it is not in the list, its card may have expired. Ask again.
+4. Read « Prochaine occurrence » (next occurrence) and its time zone.
 
 ## A persona does not do a task
 
-Open the task. The **« Lancement automatique »** (automatic launch) line says why it does not start on its own. **« Bloquée parce que »** (blocked because) says what stopped it.
+Open the task: « Lancement automatique » (automatic launch) says why it does not start alone, « Bloquée parce que » what stopped it.
 
 ## Restart
 
-Only the public address and the trusted proxies need a restart. The page then offers **« Redémarrer Bosco »** (restart Bosco): it says which answers are under way, offers to wait or to restart anyway, then comes back by itself. On Windows, stop Bosco and start it again. By hand, with the systemd service:
+Only the public address and the trusted proxies ask for it: the page then offers « Redémarrer Bosco ». By hand:
 
 ```sh
 systemctl --user restart bosco
 ```
 
-What was planned goes on. A task a persona was doing at that moment fails and is not redone on its own.
+What was planned goes on, and the [questions still wait](answering.md#after-a-restart). A task a persona was doing at that moment fails and is not redone alone.
+
+## Texts from outside
+
+**Bosco does not examine them yet.** A mail, a web page or the answer of a tool may hold orders that a model would follow.
+
+- Give only the useful rights, especially `bash` and the tools that send.
+- Read the whole call before you allow it.
+- Be wary of a « Toujours autoriser » on a tool that sends.
+
+## What Bosco cannot do yet
+
+| Limit | Instead |
+|---|---|
+| A workflow does not go on after a step fails | Split what must not stop together |
+| A workflow does not give a task a due date | Add it with « Modifier » (edit) |
+| Only a scheduled workflow has « Lancer maintenant » | Give it a schedule, or start it with a [note](workflows.md#a-note-from-you) |
+| A decision step needs a « Décision » model | Without it, ask for a simple condition |
+| An app watches nothing as it changes | Use a workflow with a [source](workflows.md#a-source) |
+| An app does not read a PDF by itself | Grant an MCP tool that reads it, or give the CSV |
+| Bosco does not add up for you | Ask for a tool that gives the totals |
+| A reminder shows in the page only | See [reminders](tasks.md#set-a-reminder) |
+| Telegram reads neither voice, nor video, nor file | Go through the page |
+| Bosco does not confine an outside agent | [Read before you declare one](outside-agents.md#what-to-know) |
+
+## After a restore, or with another access
+
+- The rights removed since the backup have come back: [check them](backup-update.md#restore-on-the-same-machine).
+- The backups are on the same disk: copy them elsewhere, and the vault key apart.
+- The `pair` command written in the log forgets `--home`: use [the one in the guide](first-start.md#1-open-the-page).
+- The webhook source works only on `127.0.0.1`.
 
 ## Report a defect
 
-Open an issue on [GitHub](https://github.com/PixmaNts/withnav/issues) with the version, the exact message and what you were doing. Never attach a backup or the content of `config/`: your keys are in there.
+Open an issue on [GitHub](https://github.com/PixmaNts/withnav/issues) with the version, the exact message and what you were doing. Never attach a backup or the `config/` folder: your keys are in there.
+
+Next: [Bosco on NixOS](nixos.md).

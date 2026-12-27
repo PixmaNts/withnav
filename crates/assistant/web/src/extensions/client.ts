@@ -83,7 +83,7 @@ async function once(path: string, body: object): Promise<Pressed> {
     // A refusal in Bosco's own words is given after he looked at what this press had sent. Anything else leaves open
     // that a sending was done: a first one that was lost, or a reply that says nothing readable.
     const refused = e instanceof Error && e.constructor === Error
-    const answered = e instanceof EngineError && (e.code === "disk_full" || (e.status !== null && e.status >= 400 && e.status < 500))
+    const answered = e instanceof EngineError && e.status !== null && e.status >= 400 && e.status < 500
     if (!refused && (lost || !answered)) throw new Unknown("La réponse de Bosco s’est perdue : on ne sait pas si c’est fait. Regardez avant de recommencer.")
     throw e
   }

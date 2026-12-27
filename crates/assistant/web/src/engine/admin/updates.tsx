@@ -239,7 +239,7 @@ export function UpdatesScreen({ onSignedOut, notify, reload = () => location.rel
       {head}
       <Disabled view={view} />
       {status?.step === "failed" && <Failure status={status} />}
-      {status?.stale && (
+      {status?.stale && status.version !== view.current && (
         <Callout tone="warn" title="Installation arrêtée">
           <span data-section="update-stale">L’installation de {status.version} s’est arrêtée à l’étape « {stepLabel(status.step)} » : son programme d’installation ne tourne plus.
             {" "}Vous pouvez la relancer.</span>

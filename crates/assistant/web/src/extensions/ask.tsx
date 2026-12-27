@@ -18,7 +18,6 @@ export type Question = { tool: string; label: string; about?: string; /** The li
 /** Why it did not work, always a sentence: « malformed » alone was all the owner read (2026-12-23). */
 export function why(e: unknown): string {
   if (!(e instanceof EngineError)) return e instanceof Error && e.name === "Error" ? e.message : `Bosco n’a pas répondu (${reasonOf(e)}).`
-  if (e.code === "disk_full") return `Rien n’a été enregistré : ${reasonOf(e)}.`
   const said = e.fields.map((f) => f.message).filter(Boolean).join(" ; ")
   if (e.status !== null && e.status >= 400 && e.status < 500) return `Bosco a refusé cette demande (${said || reasonOf(e)}). Rien n’a été fait.`
   return `Bosco n’a pas donné de réponse lisible (${reasonOf(e)}). Regardez ce qu’il en est avant de recommencer.`
@@ -80,7 +79,7 @@ export function Ask({ question, close, send }: { question: Question; close: () =
 function notAdded(e: unknown): string {
   if (!(e instanceof EngineError) || e.unknown || e.status === null) return "Bosco n’a pas répondu : regardez dans Travail si la tâche y est avant de recommencer."
   const past = e.fields.some((f) => f.path.endsWith("due_at") && f.message.startsWith("in the past"))
-  return `La tâche n’a pas été ajoutée : ${past ? "son échéance est déjà passée" : e.code === "disk_full" ? reasonOf(e) : `Bosco a refusé la demande (${reasonOf(e)})`}.`
+  return `La tâche n’a pas été ajoutée : ${past ? "son échéance est déjà passée" : `Bosco a refusé la demande (${reasonOf(e)})`}.`
 }
 
 /** What « Ajouter à mes tâches » is about to write, shown before it is: the extension chose the words, he decides. */

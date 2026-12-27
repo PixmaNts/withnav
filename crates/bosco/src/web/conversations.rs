@@ -203,7 +203,7 @@ pub(super) fn host(
 /// for it either.
 async fn not_paused(state: &HostState, persona: &Persona) -> Result<(), Refusal> {
     let id = persona.id().to_owned();
-    let paused = super::handlers::engine_read(state.engine.clone(), move |engine| {
+    let paused = super::request::engine_read(state.engine.clone(), move |engine| {
         Ok(engine.paused_personas()?.contains(&id))
     })
     .await?;
@@ -337,7 +337,7 @@ pub(super) async fn personas(State(state): State<HostState>) -> Result<Response,
         paused: bool,
     }
     let paused =
-        super::handlers::engine_read(state.engine.clone(), |engine| engine.paused_personas())
+        super::request::engine_read(state.engine.clone(), |engine| engine.paused_personas())
             .await?;
     let live = chats.host.live.current();
     let served = chats.chats();

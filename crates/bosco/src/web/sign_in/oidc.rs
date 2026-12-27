@@ -24,8 +24,9 @@ use openidconnect::{CsrfToken, Nonce, PkceCodeVerifier};
 use subtle::ConstantTimeEq;
 use tokio::time::Instant;
 
-use super::super::handlers::{cookie, now_ms};
 use super::super::no_authentication::no_session;
+use super::super::now_ms;
+use super::super::session::cookie;
 use super::super::{
     HostState, SIGN_IN_OIDC_CALLBACK, browser, client_address, origin_allowed, problem,
 };

@@ -9,6 +9,11 @@
 //! SHA-256 only; it is never logged, stored, or echoed, and the request body is never logged.
 //! A `202` says the event is stored with its run, never that the run has finished: the run is
 //! driven by the engine's webhook worker, outside the request.
+//!
+//! The webhook source from the owner's page: `POST /api/v1/sources/webhook` creates it or
+//! replaces its token. The token is in that one answer and nowhere else: the engine keeps its
+//! SHA-256 alone, and nothing here logs it or puts it in an error. The same source can also be
+//! provisioned offline with `bosco webhook provision`, which writes the token to a file.
 
 use axum::Json;
 use axum::body::Bytes;
@@ -16,16 +21,18 @@ use axum::extract::rejection::{BytesRejection, PathRejection};
 use axum::extract::{Path, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use bosco_api::web::{Diagnostic, EventAccepted, Sources, WebhookStatus};
-use bosco_engine::{EngineError, SourceStop, WebhookEvent, WebhookStop};
+use bosco_api::web::{
+    Diagnostic, EventAccepted, Sources, WebhookCreate, WebhookCreated, WebhookStatus,
+};
+use bosco_engine::{EngineError, SourceStop, WebhookEvent, WebhookProvisioned, WebhookStop};
 use serde::Deserialize;
 
-use super::problem::Refusal;
-use super::request::is_digest;
-use super::request::params;
-use super::request::{NO_OWN_LIMIT, object};
-use super::{HostState, problem};
-use crate::webhook::verifier;
+use super::request::{NO_OWN_LIMIT, engine_read, is_digest, json, object, params};
+use super::{
+    HostState,
+    problem::{self, Refusal},
+};
+use crate::webhook::{mint, verifier};
 
 /// The largest body the endpoint reads: a data-free wake is far smaller.
 pub const MAX_EVENT_BODY: usize = 1024;
@@ -187,8 +194,8 @@ fn status_of(
 /// `GET /api/v1/outages`: what does not work now, a failed nightly backup included.
 pub(super) async fn outages(State(state): State<HostState>) -> Response {
     let backups = state.automatic_backups();
-    super::handlers::json(
-        super::handlers::engine_read(state.engine, move |engine| {
+    json(
+        engine_read(state.engine, move |engine| {
             let mut outages = engine.outages()?;
             outages.backup = backups.and_then(|backups| backups.failing());
             Ok(outages)
@@ -200,8 +207,8 @@ pub(super) async fn outages(State(state): State<HostState>) -> Response {
 /// `GET /api/v1/sources`: the home's approved HTTP input sources, ordered by id, with their
 /// active version, generation, state and health.
 pub(super) async fn sources(State(state): State<HostState>) -> Response {
-    super::handlers::json(
-        super::handlers::engine_read(state.engine, |engine| {
+    json(
+        engine_read(state.engine, |engine| {
             engine.sources().map(|sources| Sources { sources })
         })
         .await,
@@ -287,5 +294,81 @@ pub(super) async fn stop(
             tracing::error!(%error, "stopping the webhook source failed");
             problem::internal()
         }
+    })
+}
+
+/// A workflow id and two small fields; anything larger is not this body.
+const MAX_BODY_BYTES: usize = 1024;
+
+fn conflict(code: &str) -> Response {
+    problem::problem(StatusCode::CONFLICT, code, vec![])
+}
+
+fn failed(error: EngineError) -> Response {
+    match error {
+        EngineError::Invalid(errors) => {
+            problem::problem(StatusCode::BAD_REQUEST, "invalid", errors)
+        }
+        error => {
+            tracing::error!(%error, "creating the webhook source failed");
+            problem::internal()
+        }
+    }
+}
+
+/// `201` with the token. `409 webhook_exists` without `replace` on a provisioned source, `409
+/// workflow_exists` for a workflow that already exists (the engine never rebinds one, so a new
+/// token needs a new workflow and a new approval), `409 generation_changed` when `replace` names
+/// another generation than the current one, `404` when there is nothing to replace, `400
+/// invalid` for a workflow id the engine refuses.
+pub(super) async fn create_webhook(
+    State(state): State<HostState>,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Response, Refusal> {
+    let request: WebhookCreate = object(body, MAX_BODY_BYTES)?;
+    // Two creations never read one generation.
+    let _guard = state.settings_lock.lock().await;
+    if request.replace {
+        match state.engine.webhook_source() {
+            Ok(Some(source)) if Some(source.generation) == request.generation => {}
+            Ok(Some(_)) => return Err(conflict("generation_changed").into()),
+            Ok(None) => return Err(problem::not_found().into()),
+            Err(error) => return Err(failed(error).into()),
+        }
+    }
+    let refused = |refused: WebhookProvisioned| match refused {
+        WebhookProvisioned::Exists => conflict("webhook_exists"),
+        WebhookProvisioned::WorkflowExists => conflict("workflow_exists"),
+        WebhookProvisioned::Provisioned { .. } => problem::internal(),
+    };
+    match state
+        .engine
+        .webhook_provision_refusal(&request.workflow, request.replace)
+    {
+        Ok(None) => {}
+        Ok(Some(reason)) => return Err(refused(reason).into()),
+        Err(error) => return Err(failed(error).into()),
+    }
+    let Ok((token, verifier)) = mint() else {
+        tracing::error!("no randomness for a webhook token");
+        return Err(problem::internal().into());
+    };
+    let outcome = state
+        .engine
+        .provision_webhook(&request.workflow, &verifier, request.replace)
+        .await;
+    Ok(match outcome {
+        Ok(WebhookProvisioned::Provisioned { generation }) => (
+            StatusCode::CREATED,
+            Json(WebhookCreated {
+                token,
+                generation,
+                workflow: request.workflow,
+                path: "/api/v1/events".to_owned(),
+            }),
+        )
+            .into_response(),
+        Ok(reason) => refused(reason),
+        Err(error) => failed(error),
     })
 }

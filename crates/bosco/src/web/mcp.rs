@@ -471,7 +471,7 @@ async fn users(state: &HostState, id: &str) -> Result<Vec<Diagnostic>, Refusal> 
         }
     }
     let server = id.to_owned();
-    let workflows = super::handlers::engine_read(state.engine.clone(), move |engine| {
+    let workflows = super::request::engine_read(state.engine.clone(), move |engine| {
         let mut found = Vec::new();
         let mut query = bosco_api::web::WorkflowQuery {
             cursor: None,

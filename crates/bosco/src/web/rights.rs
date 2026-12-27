@@ -24,8 +24,8 @@ use withnav_harness::permission::rules::{Grant, RuleOrigin, RuleScope, Withdrawa
 use withnav_harness::session::Service;
 use withnav_harness::tools::{canonical_path, path_key};
 
-use super::handlers::engine_read;
 use super::problem::Refusal;
+use super::request::engine_read;
 use super::request::params;
 use super::request::{NO_OWN_LIMIT, object};
 use super::{HostState, problem};

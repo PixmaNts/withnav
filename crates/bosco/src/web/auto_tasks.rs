@@ -20,7 +20,7 @@ use crate::delegation::{LEASE_MARGIN, TURN_TIMEOUT, TaskStart};
 pub(super) async fn status(State(state): State<HostState>) -> Result<Response, Refusal> {
     let conversations = conversations(&state)?;
     let counts =
-        super::handlers::engine_read(state.engine.clone(), |engine| engine.auto_task_counts())
+        super::request::engine_read(state.engine.clone(), |engine| engine.auto_task_counts())
             .await?;
     let host = &conversations.host;
     let roster = host.live.current();

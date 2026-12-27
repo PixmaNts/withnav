@@ -2,10 +2,14 @@
 //! and a JSON body. A refused body says nothing more, as a parser's error may quote a secret;
 //! [`object_told_why`] is for the one that carries none.
 
+use axum::Json;
 use axum::body::Bytes;
 use axum::extract::Path;
 use axum::extract::rejection::{BytesRejection, PathRejection};
 use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use bosco_engine::{Engine, EngineError};
+use serde::Serialize;
 use serde::de::DeserializeOwned;
 
 use super::problem::{self, Refusal};
@@ -97,4 +101,32 @@ pub(super) fn if_match(headers: &HeaderMap) -> Result<u64, Refusal> {
 /// The form of a question's binding and of a webhook token: 64 lowercase hex digits.
 pub(super) fn is_digest(text: &str) -> bool {
     text.len() == 64 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
+}
+
+pub(super) async fn engine_read<T: Send + 'static>(
+    engine: Engine,
+    read: impl FnOnce(&Engine) -> Result<T, EngineError> + Send + 'static,
+) -> Result<T, Refusal> {
+    let failure = |response: Response| Err(response.into());
+    match tokio::task::spawn_blocking(move || read(&engine)).await {
+        Ok(Ok(value)) => Ok(value),
+        Ok(Err(error)) => failure(problem::engine_failure(error, "engine read failed")),
+        Err(_) => failure(problem::internal()),
+    }
+}
+
+pub(super) fn json<T: Serialize>(result: Result<T, Refusal>) -> Response {
+    match result {
+        Ok(value) => Json(value).into_response(),
+        Err(refused) => refused.into_response(),
+    }
+}
+
+/// A read of one resource: its body, or `404 not_found` when it does not exist.
+pub(super) fn found<T: Serialize>(result: Result<Option<T>, Refusal>) -> Response {
+    match result {
+        Ok(Some(value)) => Json(value).into_response(),
+        Ok(None) => problem::not_found(),
+        Err(refused) => refused.into_response(),
+    }
 }

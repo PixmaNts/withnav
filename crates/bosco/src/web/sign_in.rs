@@ -27,10 +27,11 @@ use tokio::time::Instant;
 use zeroize::Zeroizing;
 
 use super::devices::{as_owner, newcomer};
-use super::handlers::{cookie, now_ms};
 use super::limit::Slowdown;
 use super::no_authentication::no_session;
+use super::now_ms;
 use super::request::{NO_OWN_LIMIT, object};
+use super::session::cookie;
 use super::{
     HostState, browser, client_address, origin_allowed,
     problem::{self, Refusal},

@@ -1,168 +1,26 @@
-//! Route handlers. Engine reads are short blocking snapshots, run off the async threads.
+//! The owner's tasks: reading them, creating and editing them, and starting or stopping the turn of
+//! a persona on one.
 
-use bosco_core::time::instant;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
+use axum::Json;
 use axum::body::Bytes;
 use axum::extract::rejection::{BytesRejection, PathRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::{Extension, Json};
-use bosco_api::web::{PairExchange, RunQuery, Session, TaskQuery, WorkflowQuery};
-use bosco_engine::{AutoTaskCounts, Edit, Engine, EngineError, Finish};
+use bosco_api::web::TaskQuery;
+use bosco_engine::{AutoTaskCounts, Edit, Finish};
 use serde::Serialize;
 use tokio_util::sync::CancellationToken;
 
-use super::no_authentication::no_session;
-use super::request::if_match;
-use super::request::params;
-use super::request::{NO_OWN_LIMIT, empty_body, object};
+use super::request::{empty_body, engine_read, found, if_match, json, object, params};
 use super::{
-    Caller, HostState, browser, foreign_origin,
+    HostState,
     problem::{self, Refusal},
 };
-use crate::auth;
-use crate::pairing::SESSION_TTL;
 use crate::persona_host::HostCore;
-use crate::public_access::Client;
-
-pub(crate) fn now_ms() -> i64 {
-    instant::to_ms(time::OffsetDateTime::now_utc()).unwrap_or(i64::MAX)
-}
-
-pub(super) async fn health() -> Response {
-    Json(serde_json::json!({"status": "ok"})).into_response()
-}
-
-pub(super) async fn health_detail(State(state): State<HostState>) -> Response {
-    let engine = state.engine.clone();
-    let (Some(config_dir), Some(data_dir)) = (state.config_dir.clone(), state.data_dir.clone())
-    else {
-        return problem::internal();
-    };
-    let health_now = engine.current_time_ms();
-    // What this host does, whatever the file says since it started.
-    let authentication = crate::health::authentication(state.open_as.is_some());
-    match tokio::task::spawn_blocking(move || crate::health::HealthDetail {
-        authentication,
-        ..crate::health::detail(engine.database_path(), &config_dir, &data_dir, health_now)
-    })
-    .await
-    {
-        Ok(detail) => Json(detail).into_response(),
-        Err(_) => problem::internal(),
-    }
-}
-
-pub(super) async fn exchange(
-    State(state): State<HostState>,
-    Extension(client): Extension<Client>,
-    headers: HeaderMap,
-    body: Result<Bytes, BytesRejection>,
-) -> Result<Response, Refusal> {
-    if foreign_origin(&headers, &state.origins) {
-        return Err(problem::origin(&headers).into());
-    }
-    if state.open_as.is_some() {
-        return Err(no_session().into());
-    }
-    // A body over the limit or cut short is malformed input, like bad JSON.
-    let PairExchange { code } = object::<PairExchange>(body, NO_OWN_LIMIT)?;
-    let newcomer = super::devices::newcomer(&headers, client.address);
-    let revocations = state.revocations.clone();
-    let outcome = browser::browser_operation(state.browser_db.clone(), move |store| {
-        let paired = store.exchange_for(&code, &newcomer, now_ms())?;
-        // A new browser may have taken the place of the oldest one.
-        revocations.send_replace(());
-        Ok(paired)
-    })
-    .await;
-    Ok(match outcome {
-        Ok(Some((secret, _))) => cookie(
-            &secret,
-            SESSION_TTL / 1000,
-            state.secure_cookies || client.https,
-        ),
-        Ok(None) => problem::unauthenticated(),
-        Err(_) => problem::internal(),
-    })
-}
-
-/// `204` setting the session cookie; an empty secret with age 0 clears it.
-pub(super) fn cookie(secret: &str, max_age: i64, secure: bool) -> Response {
-    let mut response = StatusCode::NO_CONTENT.into_response();
-    let mut value = HeaderValue::from_str(&format!(
-        "{}={secret}; Path=/; HttpOnly; SameSite=Strict; Max-Age={max_age}{}",
-        auth::SESSION_COOKIE,
-        if secure { "; Secure" } else { "" },
-    ))
-    .expect("a session secret is hex");
-    value.set_sensitive(true);
-    response.headers_mut().insert(header::SET_COOKIE, value);
-    response
-}
-
-pub(super) async fn session(
-    State(state): State<HostState>,
-    Extension(caller): Extension<Caller>,
-) -> Response {
-    Json(match caller {
-        Caller::Bearer => Session::Bearer,
-        Caller::Anyone => Session::NoAuthentication {
-            timezone: state.engine.owner_zone().0.to_owned(),
-        },
-        Caller::Cookie { expires_at } => Session::Cookie {
-            expires_at: instant::text_or_empty(expires_at),
-            timezone: state.engine.owner_zone().0.to_owned(),
-        },
-    })
-    .into_response()
-}
-
-pub(super) async fn logout(
-    State(state): State<HostState>,
-    Extension(client): Extension<Client>,
-    headers: HeaderMap,
-) -> Response {
-    if state.open_as.is_some() {
-        return no_session();
-    }
-    let Some(secret) = auth::session_cookie(&headers).map(str::to_owned) else {
-        return problem::unauthenticated();
-    };
-    let revocations = state.revocations.clone();
-    match browser::browser_operation(state.browser_db.clone(), move |store| {
-        store.revoke(&secret)?;
-        revocations.send_replace(());
-        Ok(())
-    })
-    .await
-    {
-        Ok(()) => cookie("", 0, state.secure_cookies || client.https),
-        Err(_) => problem::internal(),
-    }
-}
-
-pub(super) async fn engine_read<T: Send + 'static>(
-    engine: Engine,
-    read: impl FnOnce(&Engine) -> Result<T, EngineError> + Send + 'static,
-) -> Result<T, Refusal> {
-    let failure = |response: Response| Err(response.into());
-    match tokio::task::spawn_blocking(move || read(&engine)).await {
-        Ok(Ok(value)) => Ok(value),
-        Ok(Err(error)) => failure(problem::engine_failure(error, "engine read failed")),
-        Err(_) => failure(problem::internal()),
-    }
-}
-
-pub(super) fn json<T: Serialize>(result: Result<T, Refusal>) -> Response {
-    match result {
-        Ok(value) => Json(value).into_response(),
-        Err(refused) => refused.into_response(),
-    }
-}
 
 pub(super) async fn tasks(
     State(state): State<HostState>,
@@ -723,64 +581,4 @@ pub(super) async fn finish_task(
             problem::internal()
         }
     })
-}
-
-pub(super) async fn workflows(
-    State(state): State<HostState>,
-    query: Result<Query<WorkflowQuery>, QueryRejection>,
-) -> Response {
-    let Ok(Query(query)) = query else {
-        return problem::malformed();
-    };
-    json(engine_read(state.engine, move |engine| engine.workflows(&query)).await)
-}
-
-pub(super) async fn workflow(
-    State(state): State<HostState>,
-    id: Result<Path<String>, PathRejection>,
-) -> Result<Response, Refusal> {
-    let id = params(id)?;
-    Ok(found(
-        engine_read(state.engine, move |engine| engine.workflow(&id)).await,
-    ))
-}
-
-/// `GET /api/v1/workflows/{id}/definition` (Owner): the active version as stored.
-pub(super) async fn workflow_definition(
-    State(state): State<HostState>,
-    id: Result<Path<String>, PathRejection>,
-) -> Response {
-    let Ok(Path(id)) = id else {
-        return problem::not_found();
-    };
-    found(engine_read(state.engine, move |engine| engine.workflow_definition(&id)).await)
-}
-
-pub(super) async fn runs(
-    State(state): State<HostState>,
-    query: Result<Query<RunQuery>, QueryRejection>,
-) -> Response {
-    let Ok(Query(query)) = query else {
-        return problem::malformed();
-    };
-    json(engine_read(state.engine, move |engine| engine.runs(&query)).await)
-}
-
-pub(super) async fn run(
-    State(state): State<HostState>,
-    id: Result<Path<String>, PathRejection>,
-) -> Result<Response, Refusal> {
-    let id = params(id)?;
-    Ok(found(
-        engine_read(state.engine, move |engine| engine.run(&id)).await,
-    ))
-}
-
-/// A read of one resource: its body, or `404 not_found` when it does not exist.
-pub(super) fn found<T: Serialize>(result: Result<Option<T>, Refusal>) -> Response {
-    match result {
-        Ok(Some(value)) => Json(value).into_response(),
-        Ok(None) => problem::not_found(),
-        Err(refused) => refused.into_response(),
-    }
 }

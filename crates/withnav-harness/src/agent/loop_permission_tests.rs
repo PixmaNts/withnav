@@ -3156,8 +3156,8 @@ async fn restored_write(actor: &mut AgentActor, path: &str) -> ulid::Ulid {
     };
     let asked = crate::bus::runtime::permission_asked(actor, &request, ulid::Ulid::generate());
     actor.pending = None;
-    let stored = crate::agent::question::StoredRequest::read(&asked);
-    assert!(!actor.restore_question(stored).await);
+    let kept = serde_json::from_value(asked["resume"].clone()).unwrap();
+    assert!(!actor.restore_question(Some(kept)).await);
     assert_eq!(actor.settle_unanswered_calls(), 0);
     // The model answers once the held call is settled.
     std::mem::forget(_server);
@@ -3187,22 +3187,21 @@ async fn a_restored_request_runs_its_call_and_saves_its_rules() {
     assert_eq!(decisions(&actor)[0].outcome, Outcome::Allowed);
 }
 
-// Given such a request, answered once after what it showed has changed
-// When the written rules now deny the call, or its path now names another file
-// Then nothing is written: the model reads the rule, or the Captain is asked again
-#[cfg(unix)]
+// Given such a request, answered once after what it was about has changed
+// When the written rules now deny the call, or the file it writes was changed by hand
+// Then the file is left as it is: the model reads the rule, or the Captain is asked again
 #[tokio::test]
 async fn a_late_answer_reads_the_rules_and_the_file_again() {
-    for moved in [false, true] {
+    for edited in [false, true] {
         let mut actor = actor_with(Some(Arc::new(FakeFlows::new("ask"))));
-        let ws = actor.tool_context.workspace.clone();
-        std::fs::create_dir_all(ws.join("one")).unwrap();
-        std::fs::create_dir_all(ws.join("two")).unwrap();
-        std::os::unix::fs::symlink(ws.join("one"), ws.join("out")).unwrap();
-        let request = restored_write(&mut actor, "out/a.txt").await;
-        if moved {
-            std::fs::remove_file(ws.join("out")).unwrap();
-            std::os::unix::fs::symlink(ws.join("two"), ws.join("out")).unwrap();
+        let file = actor.tool_context.workspace.join("a.txt");
+        std::fs::write(&file, "old").unwrap();
+        let request = restored_write(&mut actor, "a.txt").await;
+        if edited {
+            std::fs::write(&file, "by hand").unwrap();
+            let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+            let written = std::fs::File::options().write(true).open(&file).unwrap();
+            written.set_modified(later).unwrap();
         } else {
             add_rule(&actor, "write", "*", Effect::Deny);
         }
@@ -3215,13 +3214,16 @@ async fn a_late_answer_reads_the_rules_and_the_file_again() {
         .await
         .unwrap();
         match outcome {
-            RunOutcome::PermissionRequired(again) if moved => assert_ne!(again.id, request),
-            RunOutcome::Done(_) if !moved => {
+            RunOutcome::PermissionRequired(again) if edited => assert_ne!(again.id, request),
+            RunOutcome::Done(_) if !edited => {
                 let read = tool_result_of(&actor, "w1").unwrap();
                 assert!(read.contains("denied by the permission rule"), "{read}");
             }
-            other => panic!("moved={moved}: {other:?}"),
+            other => panic!("edited={edited}: {other:?}"),
         }
-        assert!(!ws.join("one/a.txt").exists() && !ws.join("two/a.txt").exists());
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            if edited { "by hand" } else { "old" }
+        );
     }
 }

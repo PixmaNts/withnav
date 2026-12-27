@@ -865,39 +865,32 @@ pub async fn resolve_permission_with_origin(
         actor.state = AgentState::Idle;
         return Ok(RunOutcome::Interrupted);
     }
-    let allows = matches!(
-        decision,
-        PermissionDecision::AllowOnce | PermissionDecision::AllowAlways
-    );
-    // A kept question may be answered long after it was asked, in another process: what it
-    // showed and the written rules are read again.
-    let moved =
-        allows && actor.host.keeps_questions && rebind(actor, &call, destination.clone()).is_err();
-    let denied = if allows && !moved && actor.host.keeps_questions {
-        authorize::written_deny(actor, &call, destination.as_deref()).await
-    } else {
-        None
-    };
+    // A kept request may be answered days later: what it was about is read again.
+    let late = actor.host.keeps_questions
+        && matches!(
+            decision,
+            PermissionDecision::AllowOnce | PermissionDecision::AllowAlways
+        );
+    // `write` replaces the whole file: an approval given before the owner changed it would
+    // erase that change, whatever the gate says of the call now.
+    let overwrites = late
+        && call.name == "write"
+        && destination
+            .as_deref()
+            .is_some_and(|file| written_since(file, request.id));
+    let changed = late
+        && !overwrites
+        && (rebind(actor, &call, destination.clone()).is_err()
+            || authorize::denied_now(actor, &call, destination.as_deref()).await);
     let one = match decision {
-        _ if moved => {
-            if let Some(id) = request.decision_id {
-                authorize::update(actor, id, Outcome::Cancelled, answer.as_ref(), None);
-            }
-            run_decided(actor, &call, observe, request.repeats, None).await
+        _ if overwrites => {
+            request.id = ulid::Ulid::generate();
+            request.reason = FILE_CHANGED.into();
+            request.always_saved = None;
+            One::Ask(request, destination)
         }
-        _ if denied.is_some() => {
-            if let Some(id) = request.decision_id {
-                authorize::update(actor, id, Outcome::Denied, answer.as_ref(), None);
-            }
-            let message = denied.unwrap_or_default();
-            deny_call(
-                actor,
-                &call,
-                message,
-                serde_json::json!({"denied_by":"rule"}),
-                observe,
-            );
-            One::Settled
+        _ if changed => {
+            run_decided(actor, &call, observe, request.repeats, request.decision_id).await
         }
         // Bypass decides the call again under its own control level, so a
         // deny rule written since the question still stops it.
@@ -1005,6 +998,17 @@ pub async fn resolve_permission_with_origin(
         Calls::Permission(request) => return Ok(RunOutcome::PermissionRequired(*request)),
     }
     Ok(run_steps(actor, observe, steps_left).await?)
+}
+
+/// Why a request is asked again for a file written since it was first asked.
+const FILE_CHANGED: &str =
+    "the file was changed after this was asked: allowing it now replaces what it holds";
+
+/// Whether `file` was written after the request `asked` was raised: its id carries that time.
+fn written_since(file: &Path, asked: ulid::Ulid) -> bool {
+    std::fs::metadata(file)
+        .and_then(|metadata| metadata.modified())
+        .is_ok_and(|written| written > asked.datetime())
 }
 
 /// Rejects the held call and every call held behind it with the Captain's words.

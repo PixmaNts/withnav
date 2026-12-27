@@ -737,8 +737,8 @@ No resource, MCP App or prompt is opened by a connection. The harness still chec
 call permissions: in a conversation the owner answers a permission card, as in nav. Writing
 something else in the conversation instead ignores the card: the call does not run, and the model
 reads that it got no answer, not a refusal. A card still waits after Bosco restarts: answering it
-on the page resumes the conversation, and if the file the call would write has moved, the call is
-decided again. Search terms are sent to the configured adapter.
+on the page resumes the conversation. If the file it would replace was changed in the meantime,
+allowing the card asks again instead of writing over the change. Search terms are sent to the configured adapter.
 
 ## A daily cap
 

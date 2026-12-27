@@ -776,29 +776,15 @@ pub(super) async fn review_still_holds(
         .is_some_and(|lookup| lookup.unchanged_since_question(rule_id))
 }
 
-/// The rules an "Always" answer about `call` would save now.
-pub(super) async fn proposals(
+/// Whether a written `deny` rule stops `call` now.
+pub(super) async fn denied_now(
     actor: &AgentActor,
     call: &ToolCall,
     bound: Option<&std::path::Path>,
-) -> Vec<RuleProposal> {
+) -> bool {
     lookup_again(actor, call, 1, bound)
         .await
-        .map_or_else(Vec::new, decide::Lookup::into_proposals)
-}
-
-/// What the model reads when a written `deny` rule stops `call` now.
-pub(super) async fn written_deny(
-    actor: &AgentActor,
-    call: &ToolCall,
-    bound: Option<&std::path::Path>,
-) -> Option<String> {
-    let lookup = lookup_again(actor, call, 1, bound).await?;
-    let rule = lookup.denied()?;
-    Some(format!(
-        "denied by the permission rule {} {}",
-        rule.action, rule.resource
-    ))
+        .is_some_and(|lookup| lookup.denied())
 }
 
 /// Bypass answers what a rule `ask` or the permission flow raised, never the

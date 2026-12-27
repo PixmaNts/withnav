@@ -138,24 +138,19 @@ pub struct PermissionRequest {
     #[serde(default)]
     pub reusable_approval: bool,
     /// The rules an "Always" answer saves; empty when it is not offered.
-    #[serde(skip)]
     pub always: Vec<crate::permission::decide::RuleProposal>,
     /// The pending row of the decision table this request settles.
-    #[serde(skip)]
     pub decision_id: Option<i64>,
     /// Identical consecutive calls of the turn when the call was decided.
-    #[serde(skip)]
     pub repeats: usize,
     /// A permission rule asks about a skill whose content is already
     /// validated: an ordinary question, not a validation.
-    #[serde(skip)]
     pub skill_rule: bool,
     /// The outcome of saving the "Always" rules when it happened before the
     /// answer was published: the saved rule ids, or why they were not saved.
     #[serde(skip)]
     pub always_saved: Option<Result<Vec<i64>, String>>,
     /// [`call_digest`] of the held call.
-    #[serde(skip)]
     pub call_digest: String,
     /// The parallel review's input, when the review may answer this request.
     #[serde(skip)]

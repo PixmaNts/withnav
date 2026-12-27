@@ -434,10 +434,12 @@ A host that keeps its questions (`HostComposition::keeps_questions`: Bosco, not 
 three ways. A chat message ends a permission or secret request as `ignored`: the call does not run
 and the model reads that it got no answer. A request outlives a stop of the process (`session.end`
 of reason `shutdown`): a resume finds it again from the calls without a result and from its
-`permission.requested`, which then also carries `resume` (the bound file, the steps left), and
-holds it again (`agent/question.rs`; the parallel review is not restarted). An approval reads the
-written `deny` rules and the bound file again: a rule refuses the call, a moved file is decided
-anew. A child session's request is never kept.
+`permission.requested`, which then also carries `resume` (the request as it is, the bound file,
+the steps left), and holds it again (`agent/question.rs`; the parallel review is not restarted).
+`Service::answering_handle` resumes a stopped conversation for its answer. An approval reads the
+written `deny` rules and the bound file again: a new rule or a moved file sends the call back
+through the decision, and a `write` whose file was changed since is asked again. A child
+session's request is never kept.
 
 **Parallel review of a question** (`session/permission_review.rs`, ADR 0015 amendment 2026-11-25).
 `authorize` prepares a `ReviewTicket` (the reviewer's 16 KiB input from the consequence projection,

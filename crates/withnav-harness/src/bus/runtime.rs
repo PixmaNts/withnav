@@ -2876,9 +2876,17 @@ pub(crate) fn permission_asked(
     payload["call_digest"] = serde_json::json!(request.call_digest);
     payload["turn_id"] = serde_json::json!(turn_id);
     if actor.host.keeps_questions
-        && let Some(note) = actor.pending.as_ref().and_then(|q| q.resume_note())
+        && let Some(crate::agent::question::Question::Permission {
+            destination,
+            steps_left,
+            ..
+        }) = &actor.pending
     {
-        payload["resume"] = note;
+        payload["resume"] = serde_json::json!(crate::agent::question::KeptRequest {
+            request: request.clone(),
+            destination: destination.clone(),
+            steps_left: *steps_left,
+        });
     }
     payload
 }

@@ -51,7 +51,7 @@ use crate::agent::actor::AgentActor;
 use crate::agent::context::{ContextLimits, ContextSnapshot, ContextTracker};
 use crate::agent::definitions::{AgentDefinition, AgentId, AgentRoots, Agents};
 use crate::agent::instructions::Instructions;
-use crate::agent::question::StoredRequest;
+use crate::agent::question::KeptRequest;
 use crate::agent::selection::AgentSelection;
 use crate::agent::skills::Skills;
 use crate::bus::SessionBus;
@@ -1548,6 +1548,21 @@ impl Service {
         })
     }
 
+    /// The session an answer to a permission request goes to. Where questions are kept, a
+    /// request waits in a conversation that no longer runs too: it is resumed first.
+    pub async fn answering_handle(&self, id: SessionId) -> Result<SessionHandle, ServerError> {
+        match self.routable_handle(id).await {
+            Err(ServerError::ResumeRequired) if self.host().keeps_questions => {
+                let meta = self.history.meta(id).await.map_err(ServerError::History)?;
+                let meta = meta.ok_or_else(|| ServerError::SessionNotFound(id.to_string()))?;
+                self.create_or_resume_session(Path::new(&meta.workspace), None, false, Some(id))
+                    .await?;
+                self.routable_handle(id).await
+            }
+            handle => handle,
+        }
+    }
+
     /// Refuses an archived conversation with [`ServerError::SessionArchived`]. Shared by
     /// the message route and the attachment-upload route, so both shape the refusal
     /// identically; a stopped conversation is not archived and passes.
@@ -1881,7 +1896,7 @@ impl Service {
                 .validate_message()
                 .map_err(|message| ServerError::MalformedBody(message.into()))?;
         }
-        let handle = self.routable_handle(session_id).await?;
+        let handle = self.answering_handle(session_id).await?;
         if handle.parent_session_id.is_some() {
             return Err(ServerError::ChildReadOnly);
         }
@@ -3273,16 +3288,13 @@ impl Service {
         let expired = match &resumed {
             Some(_) => {
                 let mut open = self.unresolved_permissions(session_id).await?;
-                let stored = open
-                    .last()
-                    .filter(|_| actor.host.keeps_questions)
-                    .and_then(|(_, _, payload)| StoredRequest::read(payload));
-                asked_turn = stored.as_ref().map(|stored| stored.turn_id);
-                if actor.host.keeps_questions {
-                    // The agent the rules are read for, until a turn installs its own.
-                    actor.role = Some(role.clone());
-                }
-                let refused = actor.restore_question(stored).await;
+                let kept = open.last().filter(|_| actor.host.keeps_questions).and_then(
+                    |(_, _, payload)| {
+                        asked_turn = payload["turn_id"].as_str()?.parse().ok();
+                        serde_json::from_value::<KeptRequest>(payload["resume"].clone()).ok()
+                    },
+                );
+                let refused = actor.restore_question(kept).await;
                 actor.settle_unanswered_calls();
                 // A question the host refused at this resume is settled for good: stored now,
                 // so a later resume never finds it waiting again.

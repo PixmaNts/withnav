@@ -7,12 +7,10 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use ulid::Ulid;
 
 use super::actor::AgentActor;
 use super::permissions::PermissionRequest;
 use super::response::HumanRequest;
-use crate::bus::event::PermissionRequested;
 use crate::provider::ToolCall;
 use crate::provider::openai::ChatMessage;
 
@@ -66,72 +64,15 @@ impl Question {
             } => call.id == id || remaining_calls.iter().any(|call| call.id == id),
         }
     }
-
-    /// What `permission.requested` must also say for the request to be asked again after a
-    /// restart; the history holds the calls.
-    pub(crate) fn resume_note(&self) -> Option<Value> {
-        let Self::Permission {
-            request,
-            destination,
-            steps_left,
-            ..
-        } = self
-        else {
-            return None;
-        };
-        serde_json::to_value(ResumeNote {
-            destination: destination.clone(),
-            steps_left: *steps_left,
-            skill_rule: request.skill_rule,
-            decision_id: request.decision_id,
-        })
-        .ok()
-    }
 }
 
+/// A held request, as a host that keeps questions writes it in its `permission.requested`; the
+/// history holds the calls.
 #[derive(Serialize, Deserialize)]
-struct ResumeNote {
-    destination: Option<PathBuf>,
-    steps_left: usize,
-    skill_rule: bool,
-    decision_id: Option<i64>,
-}
-
-/// A permission request nothing resolved, read from its stored `permission.requested`.
-pub(crate) struct StoredRequest {
-    request: PermissionRequest,
-    destination: Option<PathBuf>,
-    steps_left: usize,
-    /// The turn an answer names.
-    pub turn_id: Ulid,
-}
-
-impl StoredRequest {
-    pub(crate) fn read(payload: &Value) -> Option<Self> {
-        let note: ResumeNote = serde_json::from_value(payload["resume"].clone()).ok()?;
-        let asked: PermissionRequested = serde_json::from_value(payload.clone()).ok()?;
-        let held = ToolCall {
-            id: asked.tool_call_id,
-            name: asked.tool,
-            args: Value::Null,
-            args_valid: true,
-        };
-        let mut request = PermissionRequest::new(&held, asked.scope, &asked.agent);
-        request.id = asked.request_id;
-        request.arguments = asked.arguments;
-        request.reason = asked.reason;
-        request.always_label = asked.always_label;
-        request.requires_captain = payload["requires_captain"] == true;
-        request.call_digest = payload["call_digest"].as_str()?.to_owned();
-        request.skill_rule = note.skill_rule;
-        request.decision_id = note.decision_id;
-        Some(Self {
-            request,
-            destination: note.destination,
-            steps_left: note.steps_left,
-            turn_id: payload["turn_id"].as_str()?.parse().ok()?,
-        })
-    }
+pub(crate) struct KeptRequest {
+    pub request: PermissionRequest,
+    pub destination: Option<PathBuf>,
+    pub steps_left: usize,
 }
 
 impl AgentActor {
@@ -231,7 +172,7 @@ impl AgentActor {
             .collect()
     }
 
-    /// Finds again what a restored conversation waits on: the call `stored` holds, else the
+    /// Finds again what a restored conversation waits on: the call `kept` holds, else the
     /// human call of the last assistant message without a result. The history is used rather
     /// than the `agent.yield` event, which lacks the call id, and a dangling `ask` needs its
     /// result whatever the events say. A malformed `request_secret` is not a human call:
@@ -239,17 +180,27 @@ impl AgentActor {
     ///
     /// Returns whether a waiting question was settled with the host's refusal instead: the
     /// transcript then changed, and the caller stores it.
-    pub(crate) async fn restore_question(&mut self, stored: Option<StoredRequest>) -> bool {
+    pub(crate) async fn restore_question(&mut self, kept: Option<KeptRequest>) -> bool {
         self.pending = None;
         let mut waiting = self.calls_without_result();
-        if let Some(stored) = stored
+        if let Some(kept) = kept
             && let Some(at) = waiting
                 .iter()
-                .position(|call| call.id == stored.request.tool_call_id)
+                .position(|call| call.id == kept.request.tool_call_id)
         {
             let remaining_calls = waiting.split_off(at + 1);
-            let call = waiting.swap_remove(at);
-            self.reopen(call, remaining_calls, stored).await;
+            let mut call = waiting.swap_remove(at);
+            if call.name == "skill" {
+                // Without its content, the answer says that the skill is gone.
+                let _ = super::run_loop::snapshot_skill(self, &mut call).await;
+            }
+            self.pending = Some(Question::Permission {
+                request: Box::new(kept.request),
+                call,
+                remaining_calls,
+                destination: kept.destination,
+                steps_left: kept.steps_left,
+            });
             return false;
         }
         let Some(waiting) = waiting
@@ -282,42 +233,6 @@ impl AgentActor {
             &crate::agent::response::human_request_from(&waiting),
         ));
         false
-    }
-
-    /// Holds `call` again, with what this process must rebuild to answer the request: a skill's
-    /// content, and the rules an "Always" would save, offered only if they are the ones shown.
-    async fn reopen(
-        &mut self,
-        mut call: ToolCall,
-        remaining_calls: Vec<ToolCall>,
-        stored: StoredRequest,
-    ) {
-        let StoredRequest {
-            mut request,
-            destination,
-            steps_left,
-            ..
-        } = stored;
-        if call.name == "skill" {
-            // Without its content, the answer says that the skill is gone.
-            let _ = super::run_loop::snapshot_skill(self, &mut call).await;
-        }
-        if call.name == "skill" && !request.skill_rule {
-            request.reusable_approval = self.permission_store.is_some();
-        } else if request.always_label.is_some() {
-            let always = super::authorize::proposals(self, &call, destination.as_deref()).await;
-            if super::authorize::always_label(&always) == request.always_label {
-                request.reusable_approval = !always.is_empty();
-                request.always = always;
-            }
-        }
-        self.pending = Some(Question::Permission {
-            request: Box::new(request),
-            call,
-            remaining_calls,
-            destination,
-            steps_left,
-        });
     }
 
     /// For a restored transcript: settles, as interrupted, every call of the last assistant

@@ -13,6 +13,7 @@ const SOURCE: Record<string, string> = {
 /** The questions asked most, with what each answer does. Any other reason stays as the runtime says it. */
 export function permissionReasonFr(reason: string): string {
   if (reason === "no permission rule covers this call") return "Aucune règle ne dit si cet appel est permis : à vous de décider."
+  if (reason.startsWith("the file was changed after this was asked")) return "Le fichier a été modifié depuis la demande : autoriser maintenant remplacera son contenu."
   const again = /^(\S+) was called (\d+) times in a row with the same arguments$/.exec(reason)
   if (!again) return reason
   return `« ${again[1]} » est appelé pour la ${again[2]}e fois de suite avec les mêmes paramètres : la réponse tourne peut-être en rond. « Une fois » laisse passer cet appel. « Refuser » l’arrête, avec ceux prévus juste après lui.`

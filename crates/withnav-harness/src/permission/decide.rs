@@ -140,7 +140,7 @@ impl ApprovedBy {
 }
 
 /// The rule an "Always" answer would save.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct RuleProposal {
     pub action: String,
     pub resource: String,
@@ -287,14 +287,9 @@ impl Lookup {
         self.rules.deny.as_ref().or(self.rules.rule.as_ref())
     }
 
-    /// The written `deny` rule that stops the call, when one does.
-    pub fn denied(&self) -> Option<&Rule> {
-        self.rules.deny.as_ref()
-    }
-
-    /// The rules an "Always" answer would save.
-    pub fn into_proposals(self) -> Vec<RuleProposal> {
-        self.rules.proposals
+    /// Whether a written `deny` rule stops the call.
+    pub fn denied(&self) -> bool {
+        self.rules.deny.is_some()
     }
 
     /// Whether a call the parallel review allowed may still run as the question left it: no

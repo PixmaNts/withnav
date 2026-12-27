@@ -973,7 +973,9 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
 - Talking to a persona on Telegram is `telegram/place.rs` (whose message or press, and where) then
   `telegram/conversation.rs` (deliver, follow, answer a permission button). No turn is waited
   for: one follower reads each conversation's stored events (`Service::events_after`) after the
-  last one shown, whoever asked for the turn, and marks each just before it leaves. The
+  last one shown, whoever asked for the turn, and marks each just before it leaves. It wakes when
+  a conversation has a new event (`HostCore::news`); `Inner::line` alone says which events reach
+  Telegram. The
   channel keeps no question of a conversation: a button names the request and the place names the
   conversation, which is resumed and decides. `telegram/card.rs` writes a permission request.
   Whether a card offers Always is the persona's gate's (`grants.rs::once_only`), for every client.

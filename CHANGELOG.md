@@ -34,7 +34,10 @@ requests land in `develop`.
   while the persona is paused (nothing starts before the persona resumes).
 - Bosco, Telegram: the chat follows the conversation. The rest of a turn arrives whether you
   answered on the page, the automatic review allowed the call or the work took long, and after a
-  restart too. Each thing the persona says is a message of its own. A message written while a
+  restart too. Telegram only says what calls for you: questions, permissions still open,
+  displays and the last text of the turn; comments made while the persona works stay on the
+  page, and a call the automatic review allows does not ring. A card settled elsewhere loses its
+  buttons. A message written while a
   turn runs is no longer refused: it waits its turn. After updating, your next message in each
   place starts a new conversation.
 - Bosco, Telegram: a permission button answers after a restart too; a message written while a

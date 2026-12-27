@@ -57,6 +57,8 @@ struct Start {
     keyed: Option<String>,
     outer: OuterToken,
     api: Option<String>,
+    /// The base address of a model the personas answer from.
+    model: Option<String>,
     running: bool,
     file: Option<String>,
     failure: Option<String>,
@@ -68,6 +70,7 @@ impl Default for Start {
             keyed: None,
             outer: Ok(None),
             api: None,
+            model: None,
             running: false,
             file: None,
             failure: None,
@@ -83,6 +86,20 @@ impl Host {
         vault_support::install_key(&dirs.config_dir, &dir.path().join("keys/vault.key"), 0x33);
         if let Some(file) = &start.file {
             std::fs::write(dirs.config_dir.join("telegram.json"), file).unwrap();
+        }
+        if let Some(base) = &start.model {
+            let models = json!({
+                "providers": {"mock": {"base_url": format!("{base}/v1"),
+                    "api_key_env": "BOSCO_TEST_KEY_NEVER_SET", "headers": {}}},
+                "models": {"mock/model": {"provider": "mock", "model": "model",
+                    "context_window": 128000, "supports_tools": true}}
+            });
+            let agent = assistant::profile::AGENT;
+            let config = json!({"default_agent": agent,
+                "agents": {agent: {"model": "mock/model"}}});
+            std::fs::write(dirs.models_path(), models.to_string()).unwrap();
+            std::fs::write(dirs.config_dir.join("config.json"), config.to_string()).unwrap();
+            withnav_harness::provider::auth::set_key(&dirs.config_dir, "mock", "test-key").unwrap();
         }
         if let Some(declared) = &start.keyed {
             std::fs::write(dirs.config_dir.join("persona-mcp.json"), declared).unwrap();
@@ -936,6 +953,98 @@ async fn a_replaced_channel_neither_repeats_nor_loses_a_message() {
     until(2).await;
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     assert_eq!(answers().await, 2);
+    supervisor.abort();
+}
+
+// Given a channel whose sends to Telegram never come back
+// When the owner turns it off while one is under way
+// Then the save answers at once
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn saving_never_waits_for_what_is_being_sent() {
+    let bot = MockServer::start().await;
+    let queue: std::sync::Arc<std::sync::Mutex<Vec<Value>>> = Default::default();
+    let listed = queue.clone();
+    Mock::given(method("POST"))
+        .respond_with(move |request: &wiremock::Request| {
+            if request.url.path().ends_with("/sendMessage") {
+                return ResponseTemplate::new(200).set_delay(std::time::Duration::from_secs(60));
+            }
+            if request.url.path().ends_with("/chat/completions") {
+                let chunk = json!({"choices": [{"index": 0, "finish_reason": "stop",
+                    "delta": {"content": "Noté."}}]});
+                return ResponseTemplate::new(200).set_body_raw(
+                    format!("data: {chunk}\n\ndata: [DONE]\n\n"),
+                    "text/event-stream",
+                );
+            }
+            let body: Value = serde_json::from_slice(&request.body).unwrap_or_default();
+            let from = body["offset"].as_i64().unwrap_or(0);
+            let result = if request.url.path().ends_with("/getUpdates") {
+                let waiting = listed.lock().unwrap();
+                let fresh = waiting
+                    .iter()
+                    .filter(|u| u["update_id"].as_i64().unwrap() >= from);
+                Value::Array(fresh.cloned().collect())
+            } else {
+                json!({})
+            };
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"ok": true, "result": result}))
+                .set_delay(std::time::Duration::from_millis(30))
+        })
+        .mount(&bot)
+        .await;
+    let host = Host::new(Start {
+        api: Some(bot.uri()),
+        model: Some(bot.uri()),
+        ..Start::default()
+    })
+    .await;
+    let supervisor = tokio::spawn(
+        host.runtime
+            .clone()
+            .supervise(&host._personas, host.engine.clone()),
+    );
+    host.send(
+        "PUT",
+        TOKEN_PATH,
+        Some(json!({"token": "111:a-never-shown"})),
+    )
+    .await;
+    host.save(channel()).await;
+    until_polled(&bot, "111:a-never-shown", 1).await;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    queue
+        .lock()
+        .unwrap()
+        .push(json!({"update_id": 10, "message": {"message_id": 10,
+        "date": now, "text": "Bonjour", "chat": {"id": 4242, "type": "private"},
+        "from": {"id": 4242, "is_bot": false}}}));
+    let sending = async {
+        loop {
+            let requests = bot.received_requests().await.unwrap();
+            // The persona's answer, which the follower sends.
+            if requests.iter().any(|r| {
+                r.url.path().ends_with("/sendMessage")
+                    && String::from_utf8_lossy(&r.body).contains("Noté.")
+            }) {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        }
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(10), sending)
+        .await
+        .expect("something is being sent");
+    let mut off = channel();
+    off["enabled"] = json!(false);
+    let (_, off) = tokio::time::timeout(std::time::Duration::from_secs(5), host.save(off))
+        .await
+        .expect("the save does not wait for the send");
+    assert_eq!(off["channel_running"], false, "{off}");
     supervisor.abort();
 }
 

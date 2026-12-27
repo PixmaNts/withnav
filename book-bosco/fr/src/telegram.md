@@ -24,6 +24,8 @@ Bosco vous écrit dans la conversation privée, tout de suite, un message à la 
 - le résultat d’une tâche, si vous l’avez demandé à sa création ;
 - le message d’une extension à qui vous avez permis de vous écrire.
 
+D’une conversation, Telegram ne montre que ce qui vous concerne : les questions, les autorisations encore ouvertes, les réponses dessinées et le dernier texte du tour. Les commentaires écrits pendant que le persona travaille restent sur la page.
+
 Le reste se lit dans la page : les échecs, les pannes et les sauvegardes ratées sont dans « Aujourd’hui ».
 
 Pour que vos messages finissent par un lien vers la page, donnez son adresse dans « Réglages », « Lien dans Telegram ».

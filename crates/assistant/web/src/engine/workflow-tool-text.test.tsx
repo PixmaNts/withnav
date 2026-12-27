@@ -3,8 +3,8 @@ import { toolWords } from "./workflow-tool-text"
 import { cleanup, render, screen, within } from "@testing-library/react"
 import { afterEach, describe, expect, it } from "vitest"
 import { activatable, rightsCheck, type EngineCard, type RunDetail, type WorkflowDetail } from "./api"
-import { cardDefinitions } from "./definition"
-import { CardView } from "./cards"
+import { readDefinitions } from "./definition"
+import { ProposedDefinition } from "./cards"
 import { kindOf, nodeDescription, nodeRunStatus } from "./workflow-canvas"
 import { runTrace, type WorkflowGraph } from "./workflow-graph"
 import { textCall } from "./workflow-tool-text"
@@ -34,7 +34,7 @@ describe("a tool step that keeps a text", () => {
   })
 
   it("is shown on the card with its exact tool, what it sends and what a longer text does", () => {
-    render(<CardView card={cardOf(["mcp:docs/get", "native:read"])} onAnswer={async () => {}} />)
+    render(<ProposedDefinition offered={cardOf(["mcp:docs/get", "native:read"])} answer={async () => {}} />)
     const section = screen.getByRole("region", { name: "Textes lus par des outils" })
     expect([...section.querySelectorAll("[data-text-call]")].map((item) => item.getAttribute("data-text-call"))).toEqual(["native:read", "mcp:docs/get"])
     expect(section.textContent).toContain("read (outil natif, lecture seule)")
@@ -46,17 +46,17 @@ describe("a tool step that keeps a text", () => {
 
   it("is approvable only with exactly the rights of its text calls", () => {
     const card = cardOf(["mcp:docs/get", "native:read"])
-    expect(rightsCheck(cardDefinitions(card)).kind).toBe("tools")
-    expect(activatable(cardDefinitions(card))).toBe(true)
+    expect(rightsCheck(readDefinitions(card)).kind).toBe("tools")
+    expect(activatable(readDefinitions(card))).toBe(true)
     for (const added of [[], ["native:read"], ["mcp:docs/get"], ["mcp:docs/get", "native:glob"], ["native:read", "mcp:docs/get"], ["mcp:docs/get", "native:bash"]])
-      expect(activatable(cardDefinitions(cardOf(added)))).toBe(false)
+      expect(activatable(readDefinitions(cardOf(added)))).toBe(false)
     const wrong = cardOf(["mcp:docs/get", "native:read"])
     wrong.change!.definition = wrong.change!.definition.replace('"truncate"', '"ask"')
-    expect(activatable(cardDefinitions(wrong))).toBe(false)
+    expect(activatable(readDefinitions(wrong))).toBe(false)
   })
 
   it("offers Activer and names the persona, without an empty MCP list", () => {
-    render(<CardView card={cardOf(["mcp:docs/get", "native:read"])} onAnswer={async () => {}} />)
+    render(<ProposedDefinition offered={cardOf(["mcp:docs/get", "native:read"])} answer={async () => {}} />)
     expect(screen.getByRole("button", { name: "Activer lire version 1" })).toBeTruthy()
     expect(screen.queryByRole("region", { name: "Appels d’outils MCP demandés" })).toBeNull()
     expect(within(screen.getByRole("region", { name: "Textes lus par des outils" })).getByTitle("Budget")).toBeTruthy()
@@ -70,15 +70,15 @@ describe("a tool step that keeps a text", () => {
     change.definition = JSON.stringify({ lang: 1, kind: "workflow", id: "lire", persona: "budget", steps: [] })
     change.rights_delta = { added: [], removed: ["mcp:docs/get", "native:read"] }
     card.request = { rights_delta: change.rights_delta }
-    expect(activatable(cardDefinitions(card))).toBe(true)
-    render(<CardView card={card} onAnswer={async () => {}} />)
+    expect(activatable(readDefinitions(card))).toBe(true)
+    render(<ProposedDefinition offered={card} answer={async () => {}} />)
     expect(document.querySelector("[data-rights-removed]")?.textContent).toBe("Retire : docs/get, l’outil natif read")
   })
 
   it("says what fetch makes of an HTML page", () => {
     const card = cardOf(["native:fetch"])
     card.change!.definition = JSON.stringify({ persona: "budget", steps: [{ ...read, tool: { ...read.tool, native: "fetch", arguments: { url: "'https://example.org'" } } }] })
-    render(<CardView card={card} onAnswer={async () => {}} />)
+    render(<ProposedDefinition offered={card} answer={async () => {}} />)
     expect(screen.getByRole("region", { name: "Textes lus par des outils" }).textContent).toContain("Une page HTML arrive en Markdown, ou en texte simple après une note")
   })
 
@@ -89,7 +89,7 @@ describe("a tool step that keeps a text", () => {
     const agent = { id: "a", agent: { goal: "g", arguments: {}, tools: ["fetch"], max_turns: 2, max_output_tokens: 10, timeout_s: 5 } }
     for (const [steps, name] of [[[fetching], "Textes lus par des outils"], [[agent], "Questions posées au persona"]] as const) {
       card.change!.definition = JSON.stringify({ persona: "budget", steps })
-      render(<CardView card={card} onAnswer={async () => {}} />)
+      render(<ProposedDefinition offered={card} answer={async () => {}} />)
       expect(screen.getByRole("region", { name }).textContent).toContain(words)
       cleanup()
     }

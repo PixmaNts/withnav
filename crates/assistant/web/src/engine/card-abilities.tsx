@@ -2,7 +2,7 @@ import type { ReactNode } from "react"
 import { BookOpenIcon, CalculatorIcon, CheckSquareIcon, GaugeIcon, HandPointingIcon, HourglassIcon, LightningIcon, PlugIcon, ProhibitIcon, RepeatIcon, RobotIcon, SparkleIcon, TextAlignLeftIcon, type Icon } from "@phosphor-icons/react"
 import { extensionOf, agentAsks, agentToolActsOutside, agentToolWords, callableContract, decisions, sourceCard, taskWaits, type AgentAsk } from "./api"
 import { typo, words } from "../display/values"
-import type { CardReading } from "./definition"
+import type { Reading } from "./definition"
 import { loopTotals } from "./loop-words"
 import { nameOf } from "./persona-names"
 import { objectValue, type ObjectValue } from "./workflow-graph"
@@ -36,8 +36,8 @@ function wait(schedule: ObjectValue): string {
 const ceilings = (ask: AgentAsk) =>
   `${ask.maxTurns === 1 ? "un seul tour" : `${ask.maxTurns} tours au plus`}, ${count(ask.maxOutputTokens, "jeton")} de réponse, ${ask.timeoutS} s${ask.result ? ", réponse redemandée deux fois au plus" : ""}`
 
-function abilities(reading: CardReading): Ability[] {
-  const change = reading.card.change!, definition = reading.proposed
+function abilities(reading: Reading): Ability[] {
+  const change = reading.change, definition = reading.proposed
   if (change.target_kind === "source") {
     const source = sourceCard(reading)
     return source ? [
@@ -113,10 +113,10 @@ function abilities(reading: CardReading): Ability[] {
   return [...found.values()]
 }
 
-export function CardAbilities({ reading }: { reading: CardReading }) {
+export function CardAbilities({ reading }: { reading: Reading }) {
   const found = abilities(reading)
   if (!found.length) return null
-  const title = reading.card.change!.target_kind === "source" ? "Ce qu’elle peut faire" : "Ce qu’il peut faire"
+  const title = reading.change.target_kind === "source" ? "Ce qu’elle peut faire" : "Ce qu’il peut faire"
   return (
     <section aria-label={title} className="flex flex-col gap-1.5">
       <p className="m-0 font-medium">{title}</p>

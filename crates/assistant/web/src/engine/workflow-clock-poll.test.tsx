@@ -49,14 +49,14 @@ const state = () => document.querySelector(".wf-head [data-clock-state]")?.getAt
 
 describe("an open clock workflow while the app keeps re-rendering it", () => {
   it("shows its start within one re-read even when the parent re-renders more often than 30 s", async () => {
-    const view = render(<EngineWorkflows onSignedOut={signedOut} cards={[]} />)
+    const view = render(<EngineWorkflows onSignedOut={signedOut} proposals={[]} />)
     await flush()
     expect(state()).toBe("scheduled")
     started = true
     // The parent re-renders every 10 s with a fresh cards array, as the app's own poll does.
     for (let s = 0; s < 40; s += 10) {
       await act(async () => { await vi.advanceTimersByTimeAsync(10_000) })
-      view.rerender(<EngineWorkflows onSignedOut={signedOut} cards={[] as EngineCard[]} />)
+      view.rerender(<EngineWorkflows onSignedOut={signedOut} proposals={[]} />)
       await flush()
     }
     expect(state()).toBe("started")
@@ -65,7 +65,7 @@ describe("an open clock workflow while the app keeps re-rendering it", () => {
 
   it("stops re-reading once its one run has ended", async () => {
     started = true
-    render(<EngineWorkflows onSignedOut={signedOut} cards={[]} />)
+    render(<EngineWorkflows onSignedOut={signedOut} proposals={[]} />)
     await flush()
     expect(state()).toBe("started")
     const before = reads.length

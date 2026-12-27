@@ -453,7 +453,7 @@ function Screen({ screen, load, retry, onSignedOut }: { screen: EngineScreen; lo
   if (screen === "apps") return <AppsGrid />
   if (screen === "personas") return <EnginePersonas onUnauthorized={onSignedOut} />
   if (screen === "administration") return <Admin onSignedOut={onSignedOut} />
-  if (screen === "workflows") return <EngineWorkflows onSignedOut={onSignedOut} cards={load.status === "ready" ? load.data.cards : []} />
+  if (screen === "workflows") return <EngineWorkflows onSignedOut={onSignedOut} proposals={load.status === "ready" ? load.data.proposals ?? [] : []} />
   if (load.status === "loading") return <Page><Loading rows={4} label="Lecture du moteur" /></Page>
   if (load.status === "error") return (
     <Page>

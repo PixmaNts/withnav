@@ -7,7 +7,7 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { useHashArg } from "../app"
 import { Facts, Loading, Observed, Pill } from "../ui"
-import { EngineError, extensionOf, getRun, getWorkflow, getWorkflowDefinition, getWebhookStatus, stopWebhook, listWorkflows, listSources, stopSource, recentRuns, toolCall, agentAsk, transformAsk, seenStep, stepFailureWords, failureDetail, reasonOf, type EngineCard, type EngineSource, type GraphNode, type RunDetail, type RunItem, type WebhookStatus, type WorkflowDefinition, type WorkflowDetail, type WorkflowItem } from "./api"
+import { EngineError, extensionOf, getRun, getWorkflow, getWorkflowDefinition, getWebhookStatus, stopWebhook, listWorkflows, listSources, stopSource, recentRuns, toolCall, agentAsk, transformAsk, seenStep, stepFailureWords, failureDetail, reasonOf, type EngineSource, type ProposalItem, type GraphNode, type RunDetail, type RunItem, type WebhookStatus, type WorkflowDefinition, type WorkflowDetail, type WorkflowItem } from "./api"
 import { kindOf, nodeDescription, neededRule, nodeRunStatus, nodeTitle, PersonaMark, TOOL_EFFECT, WorkflowCanvas } from "./workflow-canvas"
 import { textCall } from "./workflow-tool-text"
 import { RUN_STATE, unfinished } from "./run-states"
@@ -67,7 +67,7 @@ function Failed({ error, retry }: { error: string; retry: () => void }) {
   )
 }
 
-export function EngineWorkflows({ onSignedOut, cards }: { onSignedOut: () => void; cards: EngineCard[] }) {
+export function EngineWorkflows({ onSignedOut, proposals }: { onSignedOut: () => void; proposals: ProposalItem[] }) {
   const id = useHashArg()
   const [load, retry] = useRead(listWorkflows, onSignedOut)
   usePersonaIds(onSignedOut) // the personas' displayed names
@@ -93,9 +93,9 @@ export function EngineWorkflows({ onSignedOut, cards }: { onSignedOut: () => voi
         <div className="wf-rail">
           <WebhookSourceStatus load={webhook} retry={() => void readWebhook()} onSignedOut={onSignedOut} />
           <HttpSources load={sources} retry={() => void readSources()} onSignedOut={onSignedOut} />
-          {wide ? <WorkflowList load={load} retry={retry} cards={cards} selected={selected} /> : <details className="wf-roster-narrow" open={!selected}>
+          {wide ? <WorkflowList load={load} retry={retry} proposals={proposals} selected={selected} /> : <details className="wf-roster-narrow" open={!selected}>
             <summary>Workflows{all.length > 0 && <span className="ml-2 num text-muted-foreground">{all.length}</span>}</summary>
-            <WorkflowList load={load} retry={retry} cards={cards} selected={selected} onNavigate={(e) => { e.currentTarget.closest("details")?.removeAttribute("open") }} />
+            <WorkflowList load={load} retry={retry} proposals={proposals} selected={selected} onNavigate={(e) => { e.currentTarget.closest("details")?.removeAttribute("open") }} />
           </details>}
         </div>
         {selected ? <WorkflowPage key={selected} id={selected} wide={wide} onSignedOut={onSignedOut}
@@ -216,11 +216,11 @@ const triggerFr = (w: WorkflowItem) => w.clock ? `Une fois, à ${w.clock.at}`
   : w.owner_done ? `Une fois, quand vous terminez la tâche ${w.owner_done.task_id} (révision ${w.owner_done.revision})` : w.subscriptions.length === 0 ? "Aucun événement abonné"
   : w.subscriptions.map((s) => `${s.kind}@${s.version}`).join(" · ")
 
-function WorkflowList({ load, retry, cards, selected, onNavigate }: {
-  load: Load<WorkflowItem[]>; retry: () => Promise<void>; cards: EngineCard[]; selected?: string
+function WorkflowList({ load, retry, proposals, selected, onNavigate }: {
+  load: Load<WorkflowItem[]>; retry: () => Promise<void>; proposals: ProposalItem[]; selected?: string
   onNavigate?: React.MouseEventHandler<HTMLAnchorElement>
 }) {
-  const proposals = cards.filter((c) => c.state === "pending" && c.change?.target_kind === "workflow")
+  const offered = proposals.filter((p) => p.kind === "workflow")
   const listed = load.status === "ready" ? load.data.filter((w) => w.state !== "disabled") : []
   const retired = load.status === "ready" ? load.data.filter((w) => w.state === "disabled") : []
   const row = (w: WorkflowItem) => <li key={w.id}>
@@ -249,12 +249,12 @@ function WorkflowList({ load, retry, cards, selected, onNavigate }: {
             </section>
           )
         })}
-      {proposals.length > 0 && <section>
-        <h2 className="wf-cap">À approuver<span className="ml-auto num">{proposals.length}</span></h2>
-        <ul className="m-0 list-none p-0">{proposals.map((c) => <li key={c.id}>
-          <a href="#aujourdhui" data-card-id={c.id} className="wf-row">
-            <span className="truncate font-medium" title={c.change!.target_id}>{c.change!.target_id}</span>
-            <span className="line-clamp-2 text-muted-foreground">{c.change!.sentence}</span><span className="text-xs text-info">Décider dans Aujourd’hui</span>
+      {offered.length > 0 && <section>
+        <h2 className="wf-cap">À approuver<span className="ml-auto num">{offered.length}</span></h2>
+        <ul className="m-0 list-none p-0">{offered.map((p) => <li key={p.id}>
+          <a href="#aujourdhui" data-proposal={p.id} className="wf-row">
+            <span className="truncate font-medium" title={p.target ?? undefined}>{p.target}</span>
+            <span className="line-clamp-2 text-muted-foreground">{p.summary}</span><span className="text-xs text-info">Décider dans Aujourd’hui</span>
           </a>
         </li>)}</ul>
       </section>}

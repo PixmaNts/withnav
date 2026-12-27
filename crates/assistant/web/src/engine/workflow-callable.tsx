@@ -1,5 +1,5 @@
 import { callableCheck, callableContract, type CallableContract } from "./api"
-import type { CardReading } from "./definition"
+import type { Reading } from "./definition"
 
 /** What activating a callable contract does for the model, and what it does not grant. */
 export const CALLABLE_LIMITS = "Activer enregistre ce contrat et les droits d’exécution des personas autorisés. Dès leur prochaine conversation, un persona épinglé reçoit ce workflow comme outil direct ; un autre persona autorisé le trouve à la demande avec workflow_search. Épingler ne donne aucun droit d’exécuter le workflow."
@@ -28,8 +28,8 @@ function changeParts(changes: PersonaChanges): string[] {
 
 /** The callable contract of a change card: the surface a persona would see, who may execute it,
  * who sees it pinned, and what changes against the active version. */
-export function CallableRequest({ reading, part }: { reading: CardReading; part: "alert" | "detail" }) {
-  const change = reading.card.change
+export function CallableRequest({ reading, part }: { reading: Reading; part: "alert" | "detail" }) {
+  const change = reading.change
   if (!change || change.target_kind !== "workflow") return null
   const proposed = callableContract(reading.proposed)
   const baseVersion = change.base_version !== undefined

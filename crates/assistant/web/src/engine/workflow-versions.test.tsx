@@ -10,17 +10,13 @@ const HASH = (c: string) => c.repeat(64)
 const VERSIONS = {
   active_version: 3,
   items: [
-    { version: 4, hash: HASH("d"), base_version: 3, active: false, sentence: "Quand demo.reading@1 arrive : écrit morning = x < 9.", state: "pending", card_id: "card-4", created_at: "2026-12-16T09:00:00Z" },
-    { version: 3, hash: HASH("c"), base_version: 2, active: true, sentence: "Quand demo.reading@1 arrive : écrit morning = x < 10.", state: "approved", card_id: "card-3" },
-    { version: 2, hash: HASH("b"), base_version: 1, active: false, sentence: "Quand demo.reading@1 arrive : écrit morning = x < 11.", state: "refused", card_id: "card-2" },
-    { version: 1, hash: HASH("a"), active: false, sentence: "Quand demo.reading@1 arrive : écrit morning = x < 12.", state: "approved", card_id: "card-1" },
+    { version: 4, hash: HASH("d"), base_version: 3, active: false, sentence: "Quand demo.reading@1 arrive : écrit morning = x < 9.", state: "open", created_at: "2026-12-16T09:00:00Z" },
+    { version: 3, hash: HASH("c"), base_version: 2, active: true, sentence: "Quand demo.reading@1 arrive : écrit morning = x < 10.", state: "accepted" },
+    { version: 2, hash: HASH("b"), base_version: 1, active: false, sentence: "Quand demo.reading@1 arrive : écrit morning = x < 11.", state: "refused" },
+    { version: 1, hash: HASH("a"), active: false, sentence: "Quand demo.reading@1 arrive : écrit morning = x < 12.", state: "accepted" },
   ],
 }
-const CARD = {
-  id: "card-5", state: "pending", subject: { kind: "change", change_id: "change-5" }, request: {}, options: ["approve"],
-  binding: HASH("e"), created_at: "2026-12-16T09:00:00Z", expires_at: "2026-12-16T10:00:00Z",
-  change: { target_kind: "workflow", target_id: "matin", version: 5, base_version: 3, proposed_hash: HASH("a"), affected_readers: [], sentence: "s", definition: "{}" },
-}
+const OFFERED = { proposal: "prop-5", version: 5 }
 
 type Reply = { status: number; body?: unknown; problem?: string; errors?: unknown[] }
 function serve(rollback: (c: Call) => Reply, versions: () => unknown = () => VERSIONS) {
@@ -31,7 +27,8 @@ function serve(rollback: (c: Call) => Reply, versions: () => unknown = () => VER
     new Headers(init?.headers).forEach((v, k) => { headers[k] = v })
     const call: Call = { method: init?.method ?? "GET", path: url.pathname, headers, body: typeof init?.body === "string" ? init.body : null }
     calls.push(call)
-    const reply: Reply = call.method === "POST" ? rollback(call) : { status: 200, body: versions() }
+    const reply: Reply = call.method === "POST" ? rollback(call)
+      : call.path.startsWith("/api/v1/proposals/") ? { status: 404, problem: "not_found" } : { status: 200, body: versions() }
     if (reply.problem) {
       return new Response(JSON.stringify({ status: reply.status, title: "x", code: reply.problem, ...(reply.errors ? { errors: reply.errors } : {}) }),
         { status: reply.status, headers: { "content-type": "application/problem+json" } })
@@ -63,7 +60,7 @@ describe("a workflow's version history", () => {
     expect(row(3).textContent).toContain("sur la v2")
     expect(row(3).textContent).toContain("x < 10")
     expect(row(4).textContent).toContain("Proposition en attente de votre réponse")
-    expect(row(2).textContent).toContain("Refusée")
+    expect(row(2).textContent).toContain("Écartée")
     expect(row(1).textContent).not.toContain("sur la v")
     expect(rollbackButton(3)).toBeNull()
     for (const version of [4, 2, 1]) expect(rollbackButton(version)!.textContent).toContain("Revenir à cette version")
@@ -71,7 +68,7 @@ describe("a workflow's version history", () => {
   })
 
   it("proposes the return with the CSRF header, says nothing is active yet and reads the list again", async () => {
-    serve(() => ({ status: 200, body: CARD }))
+    serve(() => ({ status: 200, body: OFFERED }))
     await shown()
     fireEvent.click(rollbackButton(1)!)
     await waitFor(() => expect(note()!.getAttribute("data-versions-note")).toBe("proposed"))
@@ -80,8 +77,9 @@ describe("a workflow's version history", () => {
     expect(JSON.parse(post.body!)).toEqual({ version: 1 })
     expect(post.headers["x-assistant-request"]).toBe("1")
     expect(note()!.textContent).toContain("Retour à la version 1 proposé comme version 5 : rien n’est activé")
-    expect(within(note()!).getByRole("link", { name: "Ouvrir Aujourd’hui" }).getAttribute("href")).toBe("#aujourdhui")
-    await waitFor(() => expect(calls.filter((c) => c.method === "GET").length).toBe(2))
+    // The proposal is shown under the versions, and the history is read again.
+    await waitFor(() => expect(calls.some((c) => c.path === "/api/v1/proposals/prop-5")).toBe(true))
+    await waitFor(() => expect(calls.filter((c) => c.path === "/api/v1/workflows/matin/versions").length).toBe(2))
   })
 
   it.each([

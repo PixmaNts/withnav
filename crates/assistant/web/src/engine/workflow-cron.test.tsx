@@ -2,8 +2,8 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { activatable, cronSchedule, listWorkflows, type EngineCard, type GraphNode, type WorkflowItem } from "./api"
-import { cardDefinitions, parseDefinition } from "./definition"
-import { answerAndDescribe, CardView } from "./cards"
+import { readDefinitions, parseDefinition } from "./definition"
+import { acceptedDefinition, ProposedDefinition } from "./cards"
 import { nodeDescription, nodeRunStatus } from "./workflow-canvas"
 import { CronStatus, inZone } from "./workflows"
 
@@ -43,28 +43,28 @@ describe("a recurring workflow, before activation", () => {
   it("shows the schedule, the zone and the catch-up on the card, and activates it", () => {
     const answer = vi.fn(async () => {})
     const card = cardOf(definition)
-    expect(activatable(cardDefinitions(card))).toBe(true)
-    render(<CardView card={card} onAnswer={answer} />)
+    expect(activatable(readDefinitions(card))).toBe(true)
+    render(<ProposedDefinition offered={card} answer={answer} />)
     const section = screen.getByRole("region", { name: "Départ récurrent" })
     expect(section.querySelector("[data-cron-expression]")!.textContent).toBe("0 14 * * *")
     expect(section.querySelector("[data-cron-timezone]")!.textContent).toBe("Europe/Paris")
     expect(section.querySelector("[data-cron-catch-up]")!.textContent).toContain("jusqu’à 24")
     expect(section.textContent).toContain("un redémarrage ne la rejoue pas")
     fireEvent.click(screen.getByRole("button", { name: "Activer daily version 1" }))
-    expect(answer).toHaveBeenCalledWith(expect.objectContaining({ id: "card-cron" }), "approve")
+    expect(answer).toHaveBeenCalledWith("accept")
   })
 
   it("never activates a schedule it cannot read", () => {
     const card = cardOf({ ...definition, subscribe: [{ event: "clock.cron@1", expression: "" }] })
-    expect(activatable(cardDefinitions(card))).toBe(false)
-    render(<CardView card={card} onAnswer={async () => {}} />)
+    expect(activatable(readDefinitions(card))).toBe(false)
+    render(<ProposedDefinition offered={card} answer={async () => {}} />)
     expect(document.querySelector('[data-cron-check="unreadable"]')).toBeTruthy()
     expect(screen.queryByRole("button", { name: /^Activer/ })).toBeNull()
   })
 
   it("says what the approved workflow will do instead of « aucune exécution automatique »", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(cardOf(definition, "approved")), { status: 200, headers: { "content-type": "application/json" } })))
-    const outcome = await answerAndDescribe(cardOf(definition), "approve", () => {})
+    const outcome = acceptedDefinition(cardOf(definition).change!)
     expect(outcome?.text).toBe("« daily » version 1 est activé : il tournera à chaque occurrence de « 0 14 * * * » (Europe/Paris).")
   })
 })

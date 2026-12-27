@@ -2,7 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { getCard } from "./api"
-import { CardView } from "./cards"
+import { ProposedDefinition } from "./cards"
 
 const definition = {
   lang: 1, kind: "workflow", id: "notes", persona: "coordinator", mode: "parallel", sensitivity: "private", inputs: [],
@@ -39,7 +39,7 @@ const report = {
 async function shown(card: unknown) {
   vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(card), { status: 200, headers: { "content-type": "application/json" } })))
   const read = await getCard("card-notes")
-  render(<CardView card={read!} onAnswer={async () => {}} />)
+  render(<ProposedDefinition offered={read!} answer={async () => {}} />)
 }
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals() })
@@ -71,12 +71,12 @@ describe("rapport des cas de test d’une proposition de workflow", () => {
     ))
     vi.stubGlobal("fetch", fetchMock)
     const read = await getCard("card-notes")
-    render(<CardView card={read!} onAnswer={async () => {}} />)
+    render(<ProposedDefinition offered={read!} answer={async () => {}} />)
     expect(document.body.textContent).toContain("1 réussi, 2 en échec, 1 partiel")
     fireEvent.click(screen.getByRole("button", { name: "Relancer les cas" }))
     await waitFor(() => expect(document.body.textContent).toContain("4 réussis, 0 en échec, 0 partiel"))
     const post = fetchMock.mock.calls.find(([, init]) => init?.method === "POST")!
-    expect(post[0]).toBe("/api/v1/cards/card-notes/test-cases")
+    expect(post[0]).toBe("/api/v1/proposals/card-notes/test-cases")
     expect(JSON.parse(String(post[1]?.body))).toEqual({ rerun: true })
     expect(new Headers(post[1]?.headers).get("x-assistant-request")).toBe("1")
   })
@@ -87,7 +87,7 @@ describe("rapport des cas de test d’une proposition de workflow", () => {
       ? new Response(JSON.stringify(problem), { status: 409, headers: { "content-type": "application/problem+json" } })
       : new Response(JSON.stringify(wireCard(report)), { status: 200, headers: { "content-type": "application/json" } })))
     const read = await getCard("card-notes")
-    render(<CardView card={read!} onAnswer={async () => {}} />)
+    render(<ProposedDefinition offered={read!} answer={async () => {}} />)
     fireEvent.click(screen.getByRole("button", { name: "Relancer les cas" }))
     await waitFor(() => expect(document.querySelector("[data-test-rerun-error]")?.textContent).toContain("redémarré"))
   })

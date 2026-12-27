@@ -3,8 +3,8 @@ import { createRef } from "react"
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { activatable, transformAsks, type EngineCard, type RunDetail, type WorkflowDetail } from "./api"
-import { cardDefinitions, parseDefinition } from "./definition"
-import { CardView } from "./cards"
+import { readDefinitions, parseDefinition } from "./definition"
+import { ProposedDefinition } from "./cards"
 import { WorkflowCanvas } from "./workflow-canvas"
 import { definitionSteps, layoutGraph, runTrace, type WorkflowGraph } from "./workflow-graph"
 import { EngineWorkflows } from "./workflows"
@@ -33,16 +33,16 @@ describe("transformations N1", () => {
   })
 
   it("montre le programme, les données, la sortie, les limites et bloque l’activation si nécessaire", () => {
-    expect(activatable(cardDefinitions(card()))).toBe(true)
-    render(<CardView card={card()} onAnswer={async () => {}} />)
+    expect(activatable(readDefinitions(card()))).toBe(true)
+    render(<ProposedDefinition offered={card()} answer={async () => {}} />)
     const section = document.querySelector<HTMLElement>('[data-section="card-transform-steps"]')!
     expect(section.textContent).toContain(transform.transform.program)
     expect(section.textContent).toContain("source = event.payload")
     expect(section.textContent).toContain("shape.total_cents (integer)")
     for (const words of ["sans fichier", "réseau", "horloge", "variable d’environnement"]) expect(section.textContent).toContain(words)
     const malformed = card({ ...definition, steps: [{ ...transform, transform: { ...transform.transform, program: "" } }] } as unknown as typeof definition)
-    expect(activatable(cardDefinitions(malformed))).toBe(false)
-    cleanup(); render(<CardView card={malformed} onAnswer={async () => {}} />)
+    expect(activatable(readDefinitions(malformed))).toBe(false)
+    cleanup(); render(<ProposedDefinition offered={malformed} answer={async () => {}} />)
     expect(document.querySelector('[data-transform-check="unreadable"]')).toBeTruthy()
     expect(screen.queryByRole("button", { name: /^Activer/ })).toBeNull()
   })
@@ -63,7 +63,7 @@ describe("transformations N1", () => {
       ["offers", "liste de : title (string), url (string), price (number), note (string, facultatif)"],
       ["meta", "objet : name (string), tags (liste de string), description (string, facultatif)"],
     ])
-    render(<CardView card={card(body)} onAnswer={async () => {}} />)
+    render(<ProposedDefinition offered={card(body)} answer={async () => {}} />)
     const section = document.querySelector<HTMLElement>('[data-section="card-transform-steps"]')!
     expect(section.textContent).toContain("shape.tags (liste de string)")
     expect(section.textContent).toContain("shape.offers (liste de : title (string), url (string), price (number), note (string, facultatif))")
@@ -78,8 +78,8 @@ describe("transformations N1", () => {
     const bad = { ...transform, transform: { ...transform.transform, result: { offers: field } } }
     expect(transformAsks(parseDefinition(JSON.stringify({ ...definition, steps: [bad] })))).toBeNull()
     const malformed = card({ ...definition, steps: [bad] } as unknown as typeof definition)
-    expect(activatable(cardDefinitions(malformed))).toBe(false)
-    render(<CardView card={malformed} onAnswer={async () => {}} />)
+    expect(activatable(readDefinitions(malformed))).toBe(false)
+    render(<ProposedDefinition offered={malformed} answer={async () => {}} />)
     expect(document.querySelector('[data-transform-check="unreadable"]')).toBeTruthy()
   })
 })
@@ -118,7 +118,7 @@ it("décrit une liste de textes dans l’inspecteur de la transformation", async
     if (path === "/api/v1/sources/webhook") return jsonReply({ status: "unprovisioned", configured: false, listener_eligible: false, accepting: false })
     return new Response(null, { status: 404 })
   }))
-  render(<EngineWorkflows onSignedOut={() => {}} cards={[]} />)
+  render(<EngineWorkflows onSignedOut={() => {}} proposals={[]} />)
   await settle()
   await waitFor(() => expect(document.querySelector('[data-step-id="shape"]')).toBeTruthy())
   fireEvent.click(screen.getByRole("tab", { name: "Étapes" }))

@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import type { CardChange, EngineCard } from "./api"
-import { AGENT_FETCH, AGENT_LIMITS, AGENT_TOOLS_LIMITS, answerAndDescribe, ASK_STEPS_LIMITS, CardView, CHOOSE_LIMITS, CLOCK_LIMITS, CRON_CATCH_UP, CRON_LIMITS, DECIDE_LIMITS, EXTENSION_LIMITS, FETCH_LIMITS, FETCH_RULES, NATIVE_LIMITS, OWNER_DONE_LIMITS, TOOL_LIMITS, TRANSFORM_LIMITS, WEBHOOK_LIMITS } from "./cards"
+import type { ProposedChange, EngineCard } from "./api"
+import { AGENT_FETCH, AGENT_LIMITS, AGENT_TOOLS_LIMITS, acceptedDefinition, ASK_STEPS_LIMITS, ProposedDefinition, CHOOSE_LIMITS, CLOCK_LIMITS, CRON_CATCH_UP, CRON_LIMITS, DECIDE_LIMITS, EXTENSION_LIMITS, FETCH_LIMITS, FETCH_RULES, NATIVE_LIMITS, OWNER_DONE_LIMITS, TOOL_LIMITS, TRANSFORM_LIMITS, WEBHOOK_LIMITS } from "./cards"
 import { LOOP_LIMITS } from "./loop-words"
 import { FIND_TASKS_ROUTES } from "./task-step-facts"
 import { CALLABLE_LIMITS } from "./workflow-callable"
@@ -38,12 +38,12 @@ const shorten = (line: string, element: Element) => {
 }
 
 /** The alerts shown, by the name of their check. */
-const alerts = () => Array.from(screen.getByRole("article", { name: "Carte à décider" }).querySelectorAll<HTMLElement>("*"))
+const alerts = () => Array.from(document.body.querySelectorAll<HTMLElement>("*"))
   .flatMap((element) => Object.entries(element.dataset).filter(([key, value]) => key.endsWith("Check") && (value === "unreadable" || value === "mismatch")).map(([key]) => key.slice(0, -"Check".length)))
 
 /** The card as lines: its data attributes and the text of each block. The proposed text itself is left out. */
 function shown(): string[] {
-  const article = screen.getByRole("article", { name: "Carte à décider" })
+  const article = document.body
   const lines: string[] = []
   for (const element of article.querySelectorAll("*")) {
     const data = Object.entries((element as HTMLElement).dataset).filter(([key]) => key !== "slot" && key !== "variant" && key !== "size" && key !== "diff").map(([key, value]) => `${key}=${value}`)
@@ -54,14 +54,14 @@ function shown(): string[] {
   return lines
 }
 
-type Extra = { rights?: string[]; removed?: string[]; change?: Partial<CardChange>; card?: Partial<EngineCard> }
+type Extra = { rights?: string[]; removed?: string[]; change?: Partial<ProposedChange>; card?: Partial<EngineCard> }
 
 function cardOf(definition: string, extra: Extra = {}): EngineCard {
   const delta = { added: extra.rights ?? [], removed: extra.removed ?? [] }
   return {
     id: "card-1", state: "pending", subject: { kind: "change", change_id: "c" }, request: { rights_delta: delta }, options: ["approve"],
     binding: "7c1e90ab".padEnd(64, "0"), created_at: "2026-12-23T07:00:00Z", expires_at: "2099-12-30T07:20:00Z",
-    change: { target_kind: "workflow", target_id: "jardin", version: 1, proposed_hash: "", rights_delta: delta, affected_readers: [], sentence: "Une phrase.", definition, ...extra.change },
+    change: { target_kind: "workflow", target_id: "jardin", version: 1, proposed_hash: "7c1e90ab".padEnd(64, "0"), rights_delta: delta, affected_readers: [], sentence: "Une phrase.", definition, ...extra.change },
     ...extra.card,
   }
 }
@@ -126,7 +126,7 @@ const source = {
   lang: 1, kind: "source", id: "prices", description: "Lit les prix", schedule: { expression: "*/5 * * * *", timezone: "UTC" }, fetch: { url: "https://example.org/feed.json" },
   program: "1", event: { payload: { type: "object", properties: { id: { type: "string" } }, required: ["id"] }, id_field: "id" },
 }
-const sourceCard = (definition: string, change: Partial<CardChange> = {}) => cardOf(definition, { rights: ["net:https://example.org"], change: { target_kind: "source", ...change } })
+const sourceCard = (definition: string, change: Partial<ProposedChange> = {}) => cardOf(definition, { rights: ["net:https://example.org"], change: { target_kind: "source", ...change } })
 
 const UNREADABLE: [string, string][] = [["not JSON", "{"], ["null", "null"], ["a list", "[]"], ["a string", "\"x\""], ["no steps", "{}"], ["steps not a list", workflow("x")]]
 
@@ -252,7 +252,7 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 
 describe("a change card, for every kind of definition", () => {
   it.each(CARDS)("%s", (name, card) => {
-    render(<CardView card={card} onAnswer={async () => {}} />)
+    render(<ProposedDefinition offered={card} answer={async () => {}} />)
     const activate = screen.queryByRole("button", { name: /^Activer / }) !== null
     expect([...(activate ? ["Activer"] : []), ...alerts()].join(" ")).toBe(VERDICT[name])
     expect(shown()).toMatchSnapshot()
@@ -261,7 +261,7 @@ describe("a change card, for every kind of definition", () => {
   it.each(STARTS)("says after approval when %s starts it", async (_, start) => {
     const card = cardOf(workflow([output], { subscribe: [start] }))
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ ...card, state: "approved" }), { status: 200, headers: { "content-type": "application/json" } })))
-    expect((await answerAndDescribe(card, "approve", () => {}))?.text).toMatchSnapshot()
+    expect((acceptedDefinition(card.change!))?.text).toMatchSnapshot()
   })
 
   it.each([
@@ -271,9 +271,9 @@ describe("a change card, for every kind of definition", () => {
     ["an unreadable base", workflow([output]), "{", true],
     ["no list of triggers", "{}", workflow([output]), false],
   ])("says the preview replays actions only for %s", async (_, definition, base, only) => {
-    const preview = { card_id: "card-1", binding: "b", workflow: "jardin", base_hash: "a", proposed_hash: "b", partial: false, base_version: 1, proposed_version: 2, snapshot_at: "2026-12-23T07:00:00Z", events: [], truncated: false, history_truncated: false }
+    const preview = { proposal: "card-1", workflow: "jardin", partial: false, base_version: 1, proposed_version: 2, snapshot_at: "2026-12-23T07:00:00Z", events: [], truncated: false, history_truncated: false }
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(preview), { status: 200, headers: { "content-type": "application/json" } })))
-    render(<CardView card={modified(definition as string, base as string)} onAnswer={async () => {}} />)
+    render(<ProposedDefinition offered={modified(definition as string, base as string)} answer={async () => {}} />)
     fireEvent.click(screen.getByRole("button", { name: "Prévisualiser sur les derniers événements" }))
     await waitFor(() => expect(document.querySelector("[data-preview-panel]")).not.toBeNull())
     expect(document.querySelector("[data-preview-actions-only]") !== null).toBe(only)

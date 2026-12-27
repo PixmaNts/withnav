@@ -3,8 +3,8 @@ import { createRef } from "react"
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { activatable, decisions, rightsCheck, toolCall, type EngineCard, type RunDetail, type WorkflowDetail } from "./api"
-import { cardDefinitions, parseDefinition } from "./definition"
-import { answerAndDescribe, CardView } from "./cards"
+import { readDefinitions, parseDefinition } from "./definition"
+import { acceptedDefinition, ProposedDefinition } from "./cards"
 import { nodeRunStatus, WorkflowCanvas } from "./workflow-canvas"
 import { definitionSteps, layoutGraph, runTrace, type WorkflowGraph } from "./workflow-graph"
 import { EngineWorkflows } from "./workflows"
@@ -52,12 +52,12 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); window.location.hash = "" })
 describe("a change card asking for MCP calls", () => {
   it("is approvable only with exactly the distinct calls of its tool steps, nested ones included", () => {
     const card = cardWith(RIGHTS)
-    const check = rightsCheck(cardDefinitions(card))
+    const check = rightsCheck(readDefinitions(card))
     expect(check.kind).toBe("tools")
     expect(check.kind === "tools" && [check.persona, check.calls.map((call) => `${call.step}:${call.server}/${call.name}`)])
       .toEqual(["coordinator", ["lookup:fixture/lookup", "notify:fixture/notify", "again:fixture/lookup"]])
-    expect(activatable(cardDefinitions(card))).toBe(true)
-    expect(activatable(cardDefinitions(cardWith([], { definition: { ...definition, steps: [definition.steps[2]] } })))).toBe(true)
+    expect(activatable(readDefinitions(card))).toBe(true)
+    expect(activatable(readDefinitions(cardWith([], { definition: { ...definition, steps: [definition.steps[2]] } })))).toBe(true)
   })
 
   it.each([
@@ -68,15 +68,14 @@ describe("a change card asking for MCP calls", () => {
     ["unsorted rights", cardWith([...RIGHTS].reverse()), "ne correspondent pas"],
     ["a duplicate right", cardWith([RIGHTS[0], ...RIGHTS]), "ne correspondent pas"],
     ["a removed right without a base modification", cardWith(RIGHTS, { removed: ["mcp:fixture/old"] }), "ne correspondent pas"],
-    ["a bound request asking otherwise", cardWith(RIGHTS, { request: ["mcp:fixture/lookup"] }), "demande liée"],
     ["a malformed tool step", cardWith(RIGHTS, { definition: { ...definition, steps: [{ id: "x", tool: { server: "Bad/Server", name: "lookup", result: {} } }] } }), "mal formé"],
     ["rights without a tool step", cardWith(["mcp:fixture/lookup"], { definition: { ...definition, steps: [] } }), "ne correspondent pas"],
     ["tool steps without rights", cardWith([]), "ne correspondent pas"],
   ])("refuses %s", (_, card, why) => {
-    const check = rightsCheck(cardDefinitions(card))
+    const check = rightsCheck(readDefinitions(card))
     expect(check.kind).toBe("mismatch")
     expect(check.kind === "mismatch" && check.why).toContain(why)
-    expect(activatable(cardDefinitions(card))).toBe(false)
+    expect(activatable(readDefinitions(card))).toBe(false)
   })
 
   it("counts a tool call inside a loop body among the rights the card asks for", () => {
@@ -87,22 +86,21 @@ describe("a change card asking for MCP calls", () => {
       { id: "reference", output: { reference: "event.payload.reference" } },
     ] }
     const card = cardWith(["mcp:fixture/lookup"], { definition: loopDefinition })
-    const check = rightsCheck(cardDefinitions(card))
+    const check = rightsCheck(readDefinitions(card))
     expect(check.kind).toBe("tools")
     expect(check.kind === "tools" && check.calls.map((call) => `${call.step}:${call.server}/${call.name}`))
       .toEqual(["loop_lookup:fixture/lookup"])
-    expect(activatable(cardDefinitions(card))).toBe(true)
+    expect(activatable(readDefinitions(card))).toBe(true)
   })
 
   it("never activates a modification without its base or a card without a full binding", () => {
     const card = cardWith(RIGHTS)
-    expect(activatable(cardDefinitions({ ...card, change: { ...card.change!, base_version: 1 } }))).toBe(false)
-    expect(activatable(cardDefinitions({ ...card, binding: "short" }))).toBe(false)
+    expect(activatable(readDefinitions({ ...card, change: { ...card.change!, base_version: 1 } }))).toBe(false)
   })
 
   it("shows the persona, each call, what it sends and keeps, and what activation does not grant", () => {
     const answer = vi.fn(async () => {})
-    render(<CardView card={cardWith(RIGHTS)} onAnswer={answer} />)
+    render(<ProposedDefinition offered={cardWith(RIGHTS)} answer={answer} />)
     const calls = screen.getByRole("region", { name: "Appels d’outils MCP demandés" })
     expect(calls.dataset.rightsCheck).toBe("tools")
     expect(within(calls).getByTitle("Coordinateur")).toBeTruthy()
@@ -113,7 +111,7 @@ describe("a change card asking for MCP calls", () => {
     expect(calls.textContent).toContain("ne donne pas l’outil au persona et ne crée aucune règle")
     expect(screen.getByText("Droits demandés : ajoute mcp:fixture/lookup, mcp:fixture/notify")).toBeTruthy()
     fireEvent.click(screen.getByRole("button", { name: "Activer fixture-note version 1" }))
-    expect(answer).toHaveBeenCalledWith(expect.objectContaining({ id: "card-mcp" }), "approve")
+    expect(answer).toHaveBeenCalledWith("accept")
   })
 
   it("describes list and object result shapes in French on the card and in the call reader", () => {
@@ -133,7 +131,7 @@ describe("a change card asking for MCP calls", () => {
       ["deep", "liste de : tags (liste de string)"],
     ])
     const body = { ...definition, steps: [shaped, { id: "reference", output: { reference: "event.payload.reference" } }] }
-    render(<CardView card={cardWith(["mcp:fixture/lookup"], { definition: body })} onAnswer={async () => {}} />)
+    render(<ProposedDefinition offered={cardWith(["mcp:fixture/lookup"], { definition: body })} answer={async () => {}} />)
     const section = screen.getByRole("region", { name: "Appels d’outils MCP demandés" })
     expect(section.textContent).toContain("lookup.offers (liste de : title (string), url (string), price (number), note (string, facultatif))")
     expect(section.textContent).toContain("lookup.meta (objet : name (string), tags (liste de string), description (string, facultatif))")
@@ -147,15 +145,15 @@ describe("a change card asking for MCP calls", () => {
     const bad = { ...lookup, tool: { ...lookup.tool, result: { offers: field } } }
     expect(toolCall(bad)).toBeNull()
     const badCard = cardWith(["mcp:fixture/lookup"], { definition: { ...definition, steps: [bad, definition.steps[2]] } })
-    expect(activatable(cardDefinitions(badCard))).toBe(false)
-    render(<CardView card={badCard} onAnswer={async () => {}} />)
+    expect(activatable(readDefinitions(badCard))).toBe(false)
+    render(<ProposedDefinition offered={badCard} answer={async () => {}} />)
     expect(screen.getByText(/illisible ou un appel d’outil est mal formé/)).toBeTruthy()
   })
 
   it("shows explicit and normalized default decision models, declared data, branches and cost limits", () => {
     const explicit = cardWith([], { definition: decideDefinition("vendor/other-model") })
     const answer = vi.fn(async () => {})
-    const { container, rerender } = render(<CardView card={explicit} onAnswer={answer} />)
+    const { container, rerender } = render(<ProposedDefinition offered={explicit} answer={answer} />)
     const section = container.querySelector<HTMLElement>('[data-section="card-decision"]')!
     expect(section.textContent).toContain("vendor/other-model")
     expect(section.textContent).toContain("text = event.payload.text")
@@ -163,10 +161,10 @@ describe("a change card asking for MCP calls", () => {
     expect(section.textContent).toContain("choix explicite du modèle")
     expect(section.textContent).toContain("prix, le coût réel et tout budget financier sont indisponibles")
     expect(section.querySelectorAll("[data-decision-step]")).toHaveLength(2)
-    expect(activatable(cardDefinitions(explicit))).toBe(true)
+    expect(activatable(readDefinitions(explicit))).toBe(true)
     expect(decisions(parseDefinition(JSON.stringify(decideDefinition(undefined))))?.[0]).toMatchObject({ model: "omniroute/openrouter/typesafe/jev-1.14", defaultModel: true })
     const normalizedDefault = decideDefinition("omniroute/openrouter/typesafe/jev-1.14")
-    rerender(<CardView card={cardWith([], { definition: normalizedDefault })} onAnswer={answer} />)
+    rerender(<ProposedDefinition offered={cardWith([], { definition: normalizedDefault })} answer={answer} />)
     expect(container.querySelector('[data-decision-model]')?.textContent).toContain("modèle par défaut")
   })
 
@@ -175,14 +173,14 @@ describe("a change card asking for MCP calls", () => {
     ["malformed branches", { ...decideDefinition("vendor/model"), steps: [{ id: "choose", model: "vendor/model", decide: { question: "Q?", arguments: {}, answers: { yes: [], no: [] } } }] }],
   ])("blocks approval for %s", (_, invalidDefinition) => {
     const card = cardWith([], { definition: invalidDefinition })
-    const { container } = render(<CardView card={card} onAnswer={async () => {}} />)
-    expect(activatable(cardDefinitions(card))).toBe(false)
+    const { container } = render(<ProposedDefinition offered={card} answer={async () => {}} />)
+    expect(activatable(readDefinitions(card))).toBe(false)
     expect(container.querySelector('[data-decision-check="unreadable"]')).toBeTruthy()
     expect(screen.queryByRole("button", { name: /^Activer/ })).toBeNull()
   })
 
   it("renders decision cards as a responsive single-column detail list", () => {
-    const { container } = render(<CardView card={cardWith([], { definition: decideDefinition("vendor/model") })} onAnswer={async () => {}} />)
+    const { container } = render(<ProposedDefinition offered={cardWith([], { definition: decideDefinition("vendor/model") })} answer={async () => {}} />)
     const section = container.querySelector('[data-section="card-decision"]')!
     expect(section.className).toContain("flex-col")
     expect(section.querySelector("dl")?.className).toContain("minmax(0,1fr)")
@@ -190,24 +188,24 @@ describe("a change card asking for MCP calls", () => {
 
   it("treats omitted arguments as no projected data and uses the normalized default model", () => {
     const card = cardWith([], { definition: { ...decideDefinition("omniroute/openrouter/typesafe/jev-1.14"), steps: [{ id: "choose", decide: { question: "Q?", answers: { yes: [], no: [], unsure: [] } } }] } })
-    const { container } = render(<CardView card={card} onAnswer={async () => {}} />)
+    const { container } = render(<ProposedDefinition offered={card} answer={async () => {}} />)
     const section = container.querySelector<HTMLElement>('[data-section="card-decision"]')!
     expect(section.textContent).toContain("aucun argument déclaré")
     expect(section.textContent).toContain("modèle par défaut")
-    expect(activatable(cardDefinitions(card))).toBe(true)
+    expect(activatable(readDefinitions(card))).toBe(true)
   })
 
   it("accepts empty arguments and long nonempty expressions without parsing N0 in the browser", () => {
     const empty = { ...decideDefinition("vendor/model"), steps: [{ id: "choose", model: "vendor/model", decide: { question: "Q?", arguments: {}, answers: { yes: [], no: [], unsure: [] } } }] }
     const emptyCard = cardWith([], { definition: empty })
-    const { container, rerender } = render(<CardView card={emptyCard} onAnswer={async () => {}} />)
-    expect(activatable(cardDefinitions(emptyCard))).toBe(true)
+    const { container, rerender } = render(<ProposedDefinition offered={emptyCard} answer={async () => {}} />)
+    expect(activatable(readDefinitions(emptyCard))).toBe(true)
     expect(container.querySelector('[data-decision-arguments]')?.textContent).toContain("aucun argument déclaré")
     const expression = `dates.hour(${"now.".repeat(1300)}now)`
     const long = { ...decideDefinition("vendor/model"), steps: [{ id: "choose", model: "vendor/model", decide: { question: "Q?", arguments: { derived: expression }, answers: { yes: [], no: [], unsure: [] } } }] }
     const longCard = cardWith([], { definition: long })
-    rerender(<CardView card={longCard} onAnswer={async () => {}} />)
-    expect(activatable(cardDefinitions(longCard))).toBe(true)
+    rerender(<ProposedDefinition offered={longCard} answer={async () => {}} />)
+    expect(activatable(readDefinitions(longCard))).toBe(true)
     expect(container.querySelector('[data-decision-arguments]')?.textContent).toContain(expression)
     expect(container.querySelector('[data-decision-arguments] script')).toBeNull()
   })
@@ -216,26 +214,21 @@ describe("a change card asking for MCP calls", () => {
     const expressive = { ...decideDefinition("vendor/model", { level: "'HIGH'", hour: "dates.hour(now)" }),
       steps: [{ id: "choose", model: "vendor/model", decide: { question: "Q?", arguments: { level: "'HIGH'", hour: "dates.hour(now)" }, answers: { yes: [], no: [], unsure: [] } } }] }
     const card = cardWith([], { definition: expressive })
-    const { container } = render(<CardView card={card} onAnswer={async () => {}} />)
+    const { container } = render(<ProposedDefinition offered={card} answer={async () => {}} />)
     const section = container.querySelector<HTMLElement>('[data-section="card-decision"]')!
     expect(section.textContent).toContain("level = 'HIGH'")
     expect(section.textContent).toContain("hour = dates.hour(now)")
     expect(section.querySelector("script")).toBeNull()
-    expect(activatable(cardDefinitions(card))).toBe(true)
+    expect(activatable(readDefinitions(card))).toBe(true)
   })
 
   it("says why a mismatched card cannot be approved and offers no Activer", () => {
-    render(<CardView card={cardWith(["mcp:fixture/lookup"])} onAnswer={async () => {}} />)
+    render(<ProposedDefinition offered={cardWith(["mcp:fixture/lookup"])} answer={async () => {}} />)
     expect(document.querySelector('[data-rights-check="mismatch"]')?.textContent).toContain("ne correspondent pas")
     expect(screen.queryByRole("button", { name: /^Activer/ })).toBeNull()
-    expect(screen.getByText("Cette carte ne se règle pas encore depuis cette page.")).toBeTruthy()
+    expect(screen.getByText("Cette proposition ne s’active pas depuis cette page.")).toBeTruthy()
   })
 
-  it("reports the engine's refusal at approval without calling it activated", async () => {
-    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ code: "change_invalid" }), { status: 409, headers: { "content-type": "application/problem+json" } })))
-    const outcome = await answerAndDescribe(cardWith(RIGHTS), "approve", () => {})
-    expect(outcome).toEqual({ text: "Réponse non prise en compte pour « fixture-note » version 1 : la version proposée n’est plus valide ; la carte est retirée et rien n’a été activé.", bad: true })
-  })
 })
 
 // GET /api/v1/workflows/fixture-note draws the workflow-mcp.py definition this way.
@@ -318,7 +311,7 @@ describe("the workflow inspector of a tool step", () => {
       if (path === "/api/v1/sources/webhook") return jsonReply({ status: "unprovisioned", configured: false, listener_eligible: false, accepting: false })
       return new Response(null, { status: 404 })
     }))
-    render(<EngineWorkflows onSignedOut={() => {}} cards={[]} />)
+    render(<EngineWorkflows onSignedOut={() => {}} proposals={[]} />)
     await settle()
     await waitFor(() => expect(document.querySelector('[data-step-id="lookup"]')).toBeTruthy())
     fireEvent.click(screen.getByRole("tab", { name: "Étapes" }))
@@ -335,9 +328,9 @@ describe("a step on an extension", () => {
   const card = cardWith(["mcp:extension:watch/add"], { definition: calls })
 
   it("can be approved, and says which extension, which action and that it writes", async () => {
-    expect(rightsCheck(cardDefinitions(card)).kind).toBe("tools")
-    expect(activatable(cardDefinitions(card))).toBe(true)
-    render(<CardView card={card} onAnswer={async () => {}} />)
+    expect(rightsCheck(readDefinitions(card)).kind).toBe("tools")
+    expect(activatable(readDefinitions(card))).toBe(true)
+    render(<ProposedDefinition offered={card} answer={async () => {}} />)
     await settle()
     const section = document.querySelector<HTMLElement>("[data-section=card-mcp-calls]")!
     expect(section.textContent).toContain("Extension")
@@ -350,7 +343,7 @@ describe("a step on an extension", () => {
 
   it("is not approvable when it claims an access that is no access", () => {
     const bad = { ...definition, steps: [{ id: "put", tool: { ...step.tool, access: "both" } }] }
-    expect(rightsCheck(cardDefinitions(cardWith(["mcp:extension:watch/add"], { definition: bad }))).kind).toBe("mismatch")
+    expect(rightsCheck(readDefinitions(cardWith(["mcp:extension:watch/add"], { definition: bad }))).kind).toBe("mismatch")
   })
 })
 
@@ -360,7 +353,7 @@ describe("a workflow whose extension no longer fits", () => {
       ? jsonReply({ ...workflow, problem: "L’action « add » de l’extension « Veille » demande maintenant « day »." })
       : path.startsWith("/api/v1/workflows") ? jsonReply({ items: [workflow] }) : jsonReply({ items: [] })))
     window.location.hash = "#workflows/fixture-note"
-    render(<EngineWorkflows onSignedOut={() => {}} cards={[]} />)
+    render(<EngineWorkflows onSignedOut={() => {}} proposals={[]} />)
     await settle()
     expect(document.querySelector("[data-workflow-problem]")?.textContent).toContain("demande maintenant « day »")
   })

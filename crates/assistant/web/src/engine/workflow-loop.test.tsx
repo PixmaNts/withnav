@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { askSteps, type EngineCard, type WorkflowDetail } from "./api"
 import { parseDefinition } from "./definition"
-import { CardView } from "./cards"
+import { ProposedDefinition } from "./cards"
 import { LOOP_LIMITS, loopLimits } from "./loop-words"
 import { WorkflowCanvas } from "./workflow-canvas"
 import { definitionPlaces, definitionSteps, layoutGraph, type WorkflowGraph } from "./workflow-graph"
@@ -87,7 +87,7 @@ describe("the approval card loop section", () => {
         { id: "each", loop: { over: "event.payload.items", max: 4, as: "item", do: [lookup, { id: "check", if: "lookup.matched", then: [], else: [] }] } },
       ], else: [] }],
     }
-    render(<CardView card={cardWith(definition, ["mcp:fixture/lookup"])} onAnswer={async () => {}} />)
+    render(<ProposedDefinition offered={cardWith(definition, ["mcp:fixture/lookup"])} answer={async () => {}} />)
     const section = document.querySelector<HTMLElement>('[data-section="card-loop"]')!
     expect(section).toBeTruthy()
     expect(section.textContent).toContain("each")
@@ -106,11 +106,11 @@ describe("the approval card loop section", () => {
         { id: "two", loop: { over: "items", max: 2, as: "b", do: [task] } },
       ],
     }
-    render(<CardView card={cardWith(twoLoops)} onAnswer={async () => {}} />)
+    render(<ProposedDefinition offered={cardWith(twoLoops)} answer={async () => {}} />)
     expect(document.querySelector('[data-loop-check="unreadable"]')?.textContent).toContain("Boucle illisible")
     cleanup()
     const malformed = { steps: [{ id: "each", loop: { over: "items", max: "2", as: "item", do: [task] } }] }
-    render(<CardView card={cardWith(malformed)} onAnswer={async () => {}} />)
+    render(<ProposedDefinition offered={cardWith(malformed)} answer={async () => {}} />)
     expect(document.querySelector('[data-loop-check="unreadable"]')).toBeTruthy()
     expect(screen.queryByRole("region", { name: "Boucle sur une liste" })).toBeNull()
   })
@@ -123,7 +123,7 @@ describe("the approval card loop section", () => {
     }
     const card = cardWith(definition, ["mcp:fixture/lookup"])
     expect(askSteps(parseDefinition(JSON.stringify(definition)))?.asks.map((ask) => ask.step)).toEqual(["question"])
-    render(<CardView card={card} onAnswer={async () => {}} />)
+    render(<ProposedDefinition offered={card} answer={async () => {}} />)
     expect(document.querySelector('[data-section="card-mcp-calls"] [data-mcp-call="mcp:fixture/lookup"]')).toBeTruthy()
     expect(document.querySelector('[data-section="card-decision"] [data-decision-step="pick"]')).toBeTruthy()
     expect(document.querySelector('[data-section="card-transform-steps"] [data-transform-step="shape"]')).toBeTruthy()
@@ -140,10 +140,10 @@ describe("the approval card loop section", () => {
       lang: 1, kind: "workflow", id: "loop-flow", persona: "budget", mode: "parallel", sensitivity: "private", inputs: [],
       subscribe: [{ event: "owner.note@1" }], limits: { allowance_s: 600 }, outputs: {}, steps: [question],
     }
-    render(<CardView card={cardWith(definition)} onAnswer={async () => {}} />)
+    render(<ProposedDefinition offered={cardWith(definition)} answer={async () => {}} />)
     expect(document.querySelector("[data-ask-telegram]")!.textContent).toBe("Ses questions attendent dans Aujourd’hui : rien ne vous est envoyé sur Telegram.")
     cleanup()
-    render(<CardView card={cardWith({ ...definition, ask_on_telegram: true })} onAnswer={async () => {}} />)
+    render(<ProposedDefinition offered={cardWith({ ...definition, ask_on_telegram: true })} answer={async () => {}} />)
     const said = document.querySelector("[data-ask-telegram]")!
     expect(said.textContent).toBe("Ses questions vous sont aussi envoyées sur Telegram.")
     expect(said.closest("details")).toBeNull()
@@ -210,7 +210,7 @@ describe("the graph and the inspector of a loop body", () => {
       if (path === "/api/v1/sources/webhook") return json({ status: "unprovisioned", configured: false, listener_eligible: false, accepting: false })
       return new Response(null, { status: 404 })
     }))
-    render(<EngineWorkflows onSignedOut={() => {}} cards={[]} />)
+    render(<EngineWorkflows onSignedOut={() => {}} proposals={[]} />)
     await settle()
     await waitFor(() => expect(document.querySelector('[data-step-id="each"]')).toBeTruthy())
     fireEvent.click(screen.getByRole("tab", { name: "Étapes" }))

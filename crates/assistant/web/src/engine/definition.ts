@@ -1,4 +1,4 @@
-import type { EngineCard } from "./api"
+import type { ProposedChange } from "./api"
 import { armsOf, objectValue, type ObjectValue } from "./workflow-graph"
 
 /** A parsed definition text. Every question a card asks of it starts from this; null is unreadable. */
@@ -29,8 +29,11 @@ export function allSteps(steps: unknown, found: unknown[] = []): unknown[] {
   return found
 }
 
-/** A card with its proposed definition and the one it replaces, each parsed. */
-export type CardReading = { card: EngineCard; proposed: Definition | null; base: Definition | null }
+/** A workflow or source to accept, under its proposal's id. */
+export type Offered = { id: string; change?: ProposedChange }
 
-export const cardDefinitions = (card: EngineCard): CardReading =>
-  ({ card, proposed: parseDefinition(card.change?.definition), base: parseDefinition(card.change?.base_definition) })
+/** What is offered with its definition and the one it replaces, each parsed. */
+export type Reading = { id: string; change: ProposedChange; proposed: Definition | null; base: Definition | null }
+
+export const readDefinitions = ({ id, change }: Offered): Reading =>
+  ({ id, change: change!, proposed: parseDefinition(change?.definition), base: parseDefinition(change?.base_definition) })

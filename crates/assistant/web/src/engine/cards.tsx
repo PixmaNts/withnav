@@ -10,8 +10,8 @@ import { DisplayView } from "../display/display"
 import { typo, visible } from "../display/values"
 import { Callout, More, Observed, Pill } from "../ui"
 import { CardAbilities } from "./card-abilities"
-import { cardDefinitions, parseDefinition, type CardReading, type Definition } from "./definition"
-import { EngineError, activatable, agentAsks, agentToolActsOutside, agentToolWords, askSteps, callableContract, decisions, clockAt, cronSchedule, ownerDoneBinding, answerCard, getCard, extensionOf, mcpCalls, mcpRight, rightsCheck, seenSteps, sourceCard, sourceRightsCheck, taskWaits, transformAsks, reasonOf, type AgentAsk, type CardChange, type CardChoice, type EngineCard, type McpCall, type TransformAsk } from "./api"
+import { readDefinitions, parseDefinition, type Definition, type Offered, type Reading } from "./definition"
+import { EngineError, activatable, agentAsks, agentToolActsOutside, agentToolWords, askSteps, callableContract, decisions, clockAt, cronSchedule, ownerDoneBinding, answerCard, getCard, extensionOf, mcpCalls, mcpRight, rightsCheck, seenSteps, sourceCard, sourceRightsCheck, taskWaits, transformAsks, reasonOf, type AgentAsk, type ProposedChange, type CardChoice, type EngineCard, type McpCall, type TransformAsk } from "./api"
 import { CallableRequest } from "./workflow-callable"
 import { PersonaMark } from "./workflow-canvas"
 import { loopLimits } from "./loop-words"
@@ -33,14 +33,14 @@ const ANSWER_REFUSED: Record<string, string> = {
   card_changed: "la carte a changé depuis la dernière lecture : relisez-la avant de répondre",
   card_withdrawn: "une proposition plus récente l’a remplacée",
   card_not_pending: "elle a déjà reçu une réponse ou son échéance est passée",
-  stale_base: "le workflow a changé depuis la proposition ; la carte est retirée et rien n’a été activé",
+  stale_base: "l’application a changé depuis la proposition ; la carte est retirée et rien n’a été activé",
   change_invalid: "la version proposée n’est plus valide ; la carte est retirée et rien n’a été activé",
 }
 
 const CARD_STATE_FR: Record<string, string> = { pending: "en attente", approved: "approuvée", refused: "refusée", ignored: "ignorée", expired: "expirée", withdrawn: "retirée" }
 const SURFACE_FR: Record<string, string> = { web: "depuis le web", telegram: "depuis Telegram" }
 const WITHDRAWAL_FR: Record<string, string> = {
-  replaced: "remplacée par une proposition plus récente", stale_base: "le workflow a changé depuis la proposition",
+  replaced: "remplacée par une proposition plus récente", stale_base: "l’application a changé depuis la proposition",
   invalidated: "la version proposée n’est plus valide", run_cancelled: "son exécution a été annulée",
 }
 
@@ -165,11 +165,11 @@ export const FETCH_LIMITS = "Une page HTML arrive en Markdown, ou en texte simpl
  * What a change card asks for, one component per kind of request. Each has two parts, drawn apart: what the page
  * cannot read or must not let pass stays in sight, and the exact facts stand under « Le détail exact ».
  */
-type RequestProps = { reading: CardReading; part: "alert" | "detail" }
+type RequestProps = { reading: Reading; part: "alert" | "detail" }
 
 /** The calls of a change card whose answer is kept as text. Whether the card can be activated is [rightsCheck]'s to say. */
-function TextRequest({ reading: { card, proposed }, part }: RequestProps) {
-  if (part === "alert" || !card.change || card.change.target_kind !== "workflow") return null
+function TextRequest({ reading: { change, proposed }, part }: RequestProps) {
+  if (part === "alert" || change.target_kind !== "workflow") return null
   const calls = textCalls(proposed?.root)
   if (!calls.length) return null
   const persona = mcpCalls(proposed)?.persona
@@ -208,8 +208,7 @@ export function TransformAskFacts({ ask }: { ask: TransformAsk }) {
 }
 
 /** The cross-run sets a change card's workflow reads or adds keys to, or why the page cannot show them. */
-function SeenRequest({ reading: { card, proposed }, part }: RequestProps) {
-  if (!card.change) return null
+function SeenRequest({ reading: { change, proposed }, part }: RequestProps) {
   const read = seenSteps(proposed)
   if (!read) return part === "alert" ? <p role="alert" data-seen-check="unreadable" className="m-0 text-meta text-destructive">Mémoire entre exécutions illisible : cette page ne peut pas montrer les ensembles de clés du workflow.</p> : null
   if (!read.steps.length) return null
@@ -235,8 +234,7 @@ function SeenRequest({ reading: { card, proposed }, part }: RequestProps) {
   )
 }
 
-function TransformRequest({ reading: { card, proposed }, part }: RequestProps) {
-  if (!card.change) return null
+function TransformRequest({ reading: { change, proposed }, part }: RequestProps) {
   const read = transformAsks(proposed)
   if (!read) return part === "alert" ? <p role="alert" data-transform-check="unreadable" className="m-0 text-meta text-destructive">Transformation N1 illisible : cette page ne peut pas montrer son programme, ses données, sa sortie ou ses limites. Cette carte ne peut pas être activée.</p> : null
   if (!read.asks.length) return null
@@ -283,8 +281,7 @@ export const agentLimits = (asks: AgentAsk[]) => asks.some((ask) => ask.tools.le
 
 export const DECIDE_LIMITS = "« unsure » est un choix explicite du modèle, pas un score de confiance ni un seuil automatique. L’appel au modèle peut être facturé. Le prix, le coût réel et tout budget financier sont indisponibles ici ; choisir le modèle ne fixe pas de budget."
 
-function DecisionRequest({ reading: { card, proposed }, part }: RequestProps) {
-  if (!card.change) return null
+function DecisionRequest({ reading: { change, proposed }, part }: RequestProps) {
   const parsed = decisions(proposed)
   if (!proposed?.steps.some((item) => isObject(item) && "decide" in item)) return null
   if (!parsed) return part === "alert" ? <p role="alert" data-decision-check="unreadable" className="m-0 text-meta text-destructive">Décision illisible : cette page ne peut pas vérifier son modèle, sa question, ses données ou ses branches. Cette carte ne peut pas être activée.</p> : null
@@ -318,22 +315,21 @@ export const CRON_CATCH_UP: Record<string, string> = {
 
 export const WEBHOOK_LIMITS = "Le signal ne contient aucune donnée métier et aucun contenu n’est transmis au workflow. Chaque événement admis réveille le workflow une fois. Arrêter la source empêche les admissions futures ; les exécutions déjà admises peuvent se terminer. Aucun minuteur système n’est créé."
 
-function WebhookRequest({ reading: { card, proposed }, part }: RequestProps) {
-  if (!card.change) return null
+function WebhookRequest({ reading: { change, proposed }, part }: RequestProps) {
   const binding = webhookBinding(proposed)
   if (binding === undefined) return null
   if (!binding) return part === "alert" ? <p data-webhook-check="unreadable" className="m-0 text-meta text-destructive">Association de la source illisible : cette page ne peut pas vérifier ce que ce workflow recevrait, ni activer cette carte.</p> : null
   if (part === "alert") return null
   return <section data-section="card-webhook" aria-label="Départ sur événement webhook" className="flex flex-col gap-1 rounded-lg border bg-background p-3">
     <p className="m-0 font-medium">Départ sur événement webhook</p>
-    <p className="m-0">Source <code className="font-mono">{binding.source}</code>, génération <code className="font-mono">{binding.generation}</code> · workflow <code className="font-mono">{card.change.target_id}</code>.</p>
+    <p className="m-0">Source <code className="font-mono">{binding.source}</code>, génération <code className="font-mono">{binding.generation}</code> · workflow <code className="font-mono">{change.target_id}</code>.</p>
     <p className="m-0 text-meta text-muted-foreground">{WEBHOOK_LIMITS}</p>
   </section>
 }
 
 /** When a clock workflow would start, as its definition writes it, or why the page cannot say. */
-function ClockRequest({ reading: { card, proposed }, part }: RequestProps) {
-  const at = card.change && clockAt(proposed)
+function ClockRequest({ reading: { change, proposed }, part }: RequestProps) {
+  const at = clockAt(proposed)
   if (at === undefined) return null
   if (at === null) return part === "alert" ? <p data-clock-check="unreadable" className="m-0 text-meta text-destructive">Instant de départ illisible : cette page ne peut pas dire quand ce workflow partirait, ni activer cette carte.</p> : null
   if (part === "alert") return null
@@ -347,8 +343,8 @@ function ClockRequest({ reading: { card, proposed }, part }: RequestProps) {
 }
 
 /** When a recurring workflow would start, as its definition writes it, or why the page cannot say. */
-function CronRequest({ reading: { card, proposed }, part }: RequestProps) {
-  const schedule = card.change && cronSchedule(proposed)
+function CronRequest({ reading: { change, proposed }, part }: RequestProps) {
+  const schedule = cronSchedule(proposed)
   if (schedule === undefined) return null
   if (schedule === null) return part === "alert" ? <p data-cron-check="unreadable" className="m-0 text-meta text-destructive">Planification illisible : cette page ne peut pas dire quand ce workflow partirait, ni activer cette carte.</p> : null
   if (part === "alert") return null
@@ -365,8 +361,7 @@ function CronRequest({ reading: { card, proposed }, part }: RequestProps) {
 /** What a start on the owner's completion of one task does and does not do; shown before activation and on the workflow. */
 export const OWNER_DONE_LIMITS = "Une seule exécution, quand vous faites passer cette tâche de « À faire » à « Fait », par le bouton Terminer ou en déplaçant sa carte, depuis cette révision. Toute modification de la tâche avant cela rend la règle caduque, et la rouvrir ne la réarme pas. Si le workflow est désactivé ou son persona en pause au moment où vous la terminez, l’occasion est perdue : elle n’est pas rattrapée. Il n’y a pas de commande pour annuler cette attente. Ce déclencheur ne transmet pas le contenu de la tâche et ne donne aucun droit de la lire."
 
-function LoopRequest({ reading: { card, proposed }, part }: RequestProps) {
-  if (!card.change) return null
+function LoopRequest({ reading: { change, proposed }, part }: RequestProps) {
   const loops: { id: string; loop: Record<string, unknown> }[] = []
   for (const raw of proposed?.steps ?? []) {
     if (!isObject(raw)) continue
@@ -403,8 +398,8 @@ export function OwnerDoneTask({ task, revision }: { task: string; revision: numb
 }
 
 /** Which task a workflow would wait for, as its definition writes it, or why the page cannot say. */
-function OwnerDoneRequest({ reading: { card, proposed }, part }: RequestProps) {
-  const binding = card.change && ownerDoneBinding(proposed)
+function OwnerDoneRequest({ reading: { change, proposed }, part }: RequestProps) {
+  const binding = ownerDoneBinding(proposed)
   if (binding === undefined) return null
   if (binding === null) return part === "alert" ? <p data-owner-done-check="unreadable" className="m-0 text-meta text-destructive">Tâche attendue illisible : cette page ne peut pas dire quelle tâche lancerait ce workflow, ni activer cette carte.</p> : null
   if (part === "alert") return null
@@ -418,8 +413,7 @@ function OwnerDoneRequest({ reading: { card, proposed }, part }: RequestProps) {
 }
 
 /** The persona steps a change card would activate, or why the page cannot show them. */
-function AgentRequest({ reading: { card, proposed }, part }: RequestProps) {
-  if (!card.change) return null
+function AgentRequest({ reading: { change, proposed }, part }: RequestProps) {
   const read = agentAsks(proposed)
   if (read?.asks.length === 0) return null
   if (!read || !read.persona) {
@@ -431,7 +425,7 @@ function AgentRequest({ reading: { card, proposed }, part }: RequestProps) {
       <p className="m-0 font-medium">Questions posées au persona</p>
       <p className="m-0 flex flex-wrap items-center gap-1.5 text-meta">Persona du workflow : <PersonaMark persona={read.persona} /></p>
       <ul className="m-0 flex list-none flex-col gap-2 p-0">
-        {read.asks.map((ask) => <li key={ask.step} data-agent-step={ask.step} className="border-t pt-2 first:border-t-0 first:pt-0"><AgentAskFacts ask={ask} reading={card.change?.reading_tools} /></li>)}
+        {read.asks.map((ask) => <li key={ask.step} data-agent-step={ask.step} className="border-t pt-2 first:border-t-0 first:pt-0"><AgentAskFacts ask={ask} reading={change.reading_tools} /></li>)}
       </ul>
       <p className="m-0 text-meta text-muted-foreground">{agentLimits(read.asks)}</p>
       {read.asks.some((ask) => ask.tools.includes("fetch")) && <p className="m-0 text-meta text-muted-foreground">{AGENT_FETCH}</p>}
@@ -440,8 +434,7 @@ function AgentRequest({ reading: { card, proposed }, part }: RequestProps) {
 }
 
 /** What waits and task searches a change card would activate, or why the page cannot show them. */
-function WaitsRequest({ reading: { card, proposed }, part }: RequestProps) {
-  if (!card.change) return null
+function WaitsRequest({ reading: { change, proposed }, part }: RequestProps) {
   const read = taskWaits(proposed)
   if (!read) return part === "alert" ? <p role="alert" data-waits-check="unreadable" className="m-0 text-meta text-destructive">Attentes et recherches de tâches illisibles : cette page ne peut pas dire ce que ce workflow attendrait. Cette carte ne peut pas être activée.</p> : null
   if (!read.creations.length && !read.finds.length && !read.autoStarts.length && !read.resultRequests.length) return null
@@ -487,8 +480,7 @@ export const CHOOSE_LIMITS = "Pour une liste : ce que vous choisissez est l’é
 /** What a workflow's `ask` steps wait for and how answers resume the run. */
 export const ASK_STEPS_LIMITS = "Quand l’exécution arrive à une étape « demander », elle s’arrête et attend votre réponse dans Aujourd’hui : une seule question en attente à la fois. Choisir une option reprend l’exécution dans la branche de cette option ; refuser, ignorer ou laisser la question expirer la reprend dans la branche de refus. Dans une boucle, chaque élément pose sa question l’un après l’autre, dans l’ordre."
 
-function AskStepsRequest({ reading: { card, proposed }, part }: RequestProps) {
-  if (!card.change) return null
+function AskStepsRequest({ reading: { change, proposed }, part }: RequestProps) {
   const read = askSteps(proposed)
   if (read?.asks.length === 0) return null
   if (!read) {
@@ -517,8 +509,7 @@ function AskStepsRequest({ reading: { card, proposed }, part }: RequestProps) {
 
 /** The source a change card would install: what it reads, its network access, schedule, program and event fields. */
 function SourceRequest({ reading, part }: RequestProps) {
-  const card = reading.card
-  if (!card.change || card.change.target_kind !== "source") return null
+  if (reading.change.target_kind !== "source") return null
   const source = sourceCard(reading)
   if (!source) {
     return part === "alert" ? <p role="alert" data-source-check="unreadable" className="m-0 text-meta text-destructive">Définition de source illisible : cette page ne peut pas montrer son accès réseau, sa planification, son programme ou ses champs. Cette carte ne peut pas être activée.</p> : null
@@ -549,9 +540,8 @@ function SourceRequest({ reading, part }: RequestProps) {
 const rightFr = (right: string) => right.startsWith("execute:") ? `être lancé par ${nameOf(right.slice(8))}` : right.startsWith("net:") ? `lire ${right.slice(4)}` : toolWords(right).replace(/^mcp:/, "")
 
 /** The rights this version loses, and why the page cannot vouch for the rights it asks for. */
-function RightsAlert({ reading }: { reading: CardReading }) {
-  const change = reading.card.change
-  if (!change) return null
+function RightsAlert({ reading }: { reading: Reading }) {
+  const { change } = reading
   if (!change.rights_delta) return <p className="m-0 text-meta text-destructive">Droits demandés : inconnus</p>
   const check = change.target_kind === "workflow" ? rightsCheck(reading) : null
   return <>
@@ -563,8 +553,7 @@ function RightsAlert({ reading }: { reading: CardReading }) {
 
 /** The MCP calls a change card asks for. The calls that keep a text are described by [TextRequest]. */
 function ToolRequest({ reading, part }: RequestProps) {
-  const card = reading.card
-  if (part === "alert" || !card.change?.rights_delta || card.change.target_kind !== "workflow") return null
+  if (part === "alert" || !reading.change.rights_delta || reading.change.target_kind !== "workflow") return null
   const check = rightsCheck(reading)
   if (check.kind !== "tools" || !check.calls.length) return null
   const title = check.calls.every((call) => extensionOf(call.server)) ? "Appels à vos extensions demandés" : "Appels d’outils MCP demandés"
@@ -584,13 +573,13 @@ function ToolRequest({ reading, part }: RequestProps) {
 const REQUESTS = [SourceRequest, ClockRequest, CronRequest, OwnerDoneRequest, WebhookRequest, LoopRequest, DecisionRequest, ToolRequest, TextRequest, CallableRequest, AgentRequest, TransformRequest, SeenRequest, WaitsRequest, AskStepsRequest]
 
 /** A proposal in the order the owner decides: what will happen, when, what it may do; the definition is folded. */
-function ChangeRequest({ reading, change: bound }: { reading: CardReading; change: CardChange }) {
-  const card = reading.card
-  // What is drawn writes out the characters that hide or reorder others; what is checked is the card itself.
+function ChangeRequest({ reading }: { reading: Reading }) {
+  const bound = reading.change
+  // What is drawn writes out the characters that hide or reorder others; what is checked is the definition itself.
   const change = { ...bound, definition: visible(bound.definition), base_definition: bound.base_definition && visible(bound.base_definition),
     sentence: visible(bound.sentence), does: bound.does && visible(bound.does), starts: bound.starts && visible(bound.starts), base_sentence: bound.base_sentence && visible(bound.base_sentence) }
   // Checked and drawn are two texts, so each is read.
-  const drawn = cardDefinitions({ ...card, change })
+  const drawn = readDefinitions({ id: reading.id, change })
   const again = startAgain(drawn.proposed)
   const cron = cronSchedule(drawn.proposed)
   const lines = change.base_definition === undefined ? null : definitionDiff(change.base_definition, change.definition)
@@ -600,11 +589,11 @@ function ChangeRequest({ reading, change: bound }: { reading: CardReading; chang
     <>
       <p className="m-0 text-lead font-semibold [overflow-wrap:anywhere]">{typo(change.does ?? change.sentence)}</p>
       {change.starts && <p data-card-starts className="m-0 flex items-start gap-1.5 [overflow-wrap:anywhere]"><ClockIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-muted-foreground" /><span>{typo(change.starts)}{cron && <span className="block text-meta text-muted-foreground">{CRON_CATCH_UP[cron.catch_up]}</span>}{again && <span className="block text-meta text-muted-foreground">{again}</span>}</span></p>}
-      {change.retired && <Callout tone="warn" className="p-3"><p className="m-0">Ce workflow est retiré : approuver cette version ne le remet pas en service.</p></Callout>}
+      {change.retired && <Callout tone="warn" className="p-3"><p className="m-0">Ce workflow est retiré : accepter cette version ne le remet pas en service.</p></Callout>}
       {change.base_sentence !== undefined && <p data-card-before className="m-0 text-muted-foreground [overflow-wrap:anywhere]">{change.base_sentence === plainSentence(change)
         ? "Dit en une phrase, rien ne change : les différences sont dans le détail exact." : typo(`Avant : ${change.base_sentence}`)}</p>}
       <RightsAlert reading={reading} />
-      <WithdrawnRequest card={card} />
+      <WithdrawnRequest change={change} />
       {REQUESTS.map((Request, i) => <Request key={i} reading={reading} part="alert" />)}
       <CardAbilities reading={drawn} />
       <p className="m-0 text-meta text-muted-foreground">Autres workflows affectés : {change.affected_readers === null ? "non vérifié" : change.affected_readers.length === 0 ? "aucun" : change.affected_readers.join(", ")}</p>
@@ -614,7 +603,7 @@ function ChangeRequest({ reading, change: bound }: { reading: CardReading; chang
           {lines ? <DefinitionDiff lines={lines} baseVersion={change.base_version} /> : <Additions text={change.definition} />}
           {change.rights_delta && <p className="m-0 [overflow-wrap:anywhere]">Droits demandés : {rightsFr(change)}</p>}
           {REQUESTS.map((Request, i) => <Request key={i} reading={drawn} part="detail" />)}
-          <p className="m-0 text-meta text-muted-foreground">Empreinte de la version : <code className="font-mono">{card.binding.slice(0, 8)}</code></p>
+          <p className="m-0 text-meta text-muted-foreground">Empreinte de la version : <code className="font-mono">{change.proposed_hash.slice(0, 8)}</code></p>
         </div>
       </details>
     </>
@@ -626,20 +615,20 @@ const startAgain = (definition: Definition | null) => clockAt(definition) ? "Si 
   : ownerDoneBinding(definition) ? "Si la tâche change avant, ce départ est perdu." : null
 
 /** The sentence of the proposed version alone, without the note on a retired workflow the engine adds to it. */
-const plainSentence = (change: CardChange) => change.sentence.replace(/ Ce workflow est retiré :.*$/, "")
+const plainSentence = (change: ProposedChange) => change.sentence.replace(/ Ce workflow est retiré :.*$/, "")
 
 /** The rights a change card asks for although the owner withdrew them from this workflow. */
-function WithdrawnRequest({ card }: { card: EngineCard }) {
-  const withdrawn = card.change?.withdrawn_rights
-  if (card.state !== "pending" || !withdrawn?.length) return null
+function WithdrawnRequest({ change }: { change: ProposedChange }) {
+  const withdrawn = change.withdrawn_rights
+  if (!withdrawn?.length) return null
   return (
     <section aria-label="Droits retirés redemandés" className="flex flex-col gap-1.5 rounded-lg border border-warn/50 bg-warn/6 p-3">
       <ul className="m-0 flex list-none flex-col gap-1.5 p-0">
         {withdrawn.map((right) => (
           <li key={`${right.kind}:${right.target}`} className="[overflow-wrap:anywhere]">
-            <span className="font-medium">{right.kind === "tool" ? `${card.change!.target_id} : appeler ${toolWords(right.target)}` : `${right.target} : lancer ${card.change!.target_id}`}</span>
+            <span className="font-medium">{right.kind === "tool" ? `${change.target_id} : appeler ${toolWords(right.target)}` : `${right.target} : lancer ${change.target_id}`}</span>
             <br />
-            Vous aviez retiré ce droit le {dateTimeFr(new Date(right.withdrawn_at).toISOString())} ; approuver cette version le redonne.
+            Vous aviez retiré ce droit le {dateTimeFr(new Date(right.withdrawn_at).toISOString())} ; accepter cette version le redonne.
           </li>
         ))}
       </ul>
@@ -653,8 +642,7 @@ const WRAP = "max-w-full shrink whitespace-normal [overflow-wrap:anywhere]"
 export function CardView({ card, onAnswer }: { card: EngineCard; onAnswer: (card: EngineCard, choice: CardChoice) => Promise<void> }) {
   const late = new Date(card.expires_at).getTime() < Date.now()
   const [sending, setSending] = useState(false)
-  const change = card.change
-  const reading = useMemo(() => cardDefinitions(card), [card])
+  const change = card.change?.target_kind === "extension" ? card.change : undefined
   const answer = async (choice: CardChoice) => {
     setSending(true)
     try { await onAnswer(card, choice) } finally { setSending(false) }
@@ -663,40 +651,45 @@ export function CardView({ card, onAnswer }: { card: EngineCard; onAnswer: (card
     <article aria-label="Carte à décider" data-card-id={card.id} className="flex flex-col gap-2 rounded-xl border border-foreground/15 bg-card p-4 shadow-xs">
       <div className="flex flex-wrap items-center gap-2 text-meta text-muted-foreground">
         <Pill tone="accent">Changement à approuver</Pill>
-        {change && (change.target_kind === "extension"
-          ? <Pill className={WRAP}>{change.base_version === undefined ? `nouvelle extension ${change.target_id}` : `extension ${change.target_id} · en service : version ${change.base_version}`} · version {change.version}</Pill>
-          : change.target_kind === "source"
-          ? (change.base_version !== undefined
-            ? <Pill className={WRAP}>modification de la source {change.target_id} · version {change.version} (remplace la version {change.base_version})</Pill>
-            : <Pill className={WRAP}>nouvelle source {change.target_id} · version {change.version}</Pill>)
-          : (change.base_version !== undefined
-            ? <Pill className={WRAP}>modification de {change.target_id} · version {change.version} (remplace la version {change.base_version})</Pill>
-            : <Pill className={WRAP}>nouveau workflow {change.target_id} · version {change.version}</Pill>))}
+        {change && <Pill className={WRAP}>{change.base_version === undefined ? `nouvelle extension ${change.target_id}` : `extension ${change.target_id} · en service : version ${change.base_version}`} · version {change.version}</Pill>}
       </div>
-      {change?.target_kind === "extension" ? (
-        <ExtensionRequest key={card.id} card={card} sending={sending} onAnswer={(choice) => void answer(choice)} />
-      ) : change ? (
-        <ChangeRequest reading={reading} change={change} />
-      ) : <UnreadCard card={card} />}
+      {change ? <ExtensionRequest key={card.id} card={card} sending={sending} onAnswer={(choice) => void answer(choice)} /> : <UnreadCard card={card} />}
       {card.state !== "pending" ? (
         // An answered, expired or withdrawn card is shown as it is now: no button, its outcome in words.
         <p className="m-0 font-medium [overflow-wrap:anywhere]" data-card-state={card.state}>{`État : ${cardStateFr(card)}.`}</p>
       ) : (
         <>
-        <p className="m-0 text-meta text-muted-foreground">{late ? `Échéance passée (${dateTimeFr(card.expires_at)}) : sans réponse, la carte compte comme refusée.` : `Réponse attendue avant ${dateTimeFr(card.expires_at)}.`}</p>
-        {change?.target_kind === "extension" ? null : activatable(reading) ? (
-          <div className="flex flex-wrap gap-2">
-            <Button size="sm" data-action="card-approve" disabled={sending} aria-label={`Activer ${change!.target_id} version ${change!.version}`} onClick={() => void answer("approve")}><CheckIcon aria-hidden />Activer</Button>
-            <Button size="sm" variant="outline" data-action="card-refuse" disabled={sending} aria-label={`Refuser ${change!.target_id} version ${change!.version}`} onClick={() => void answer("refuse")}>Refuser</Button>
-          </div>
-        ) : <p className="m-0 text-meta text-muted-foreground">Cette carte ne se règle pas encore depuis cette page.</p>}
-        {change && change.target_kind === "workflow" && change.base_version !== undefined && (
-          <WorkflowPreview key={`${card.id}:${card.binding}`} reading={reading} />
-        )}
-        {change && change.target_kind === "workflow" && change.test_report && <WorkflowTestReport key={change.test_report.ran_at} card={card} report={change.test_report} />}
+          <p className="m-0 text-meta text-muted-foreground">{late ? `Échéance passée (${dateTimeFr(card.expires_at)}) : sans réponse, la carte compte comme refusée.` : `Réponse attendue avant ${dateTimeFr(card.expires_at)}.`}</p>
+          {!change && <p className="m-0 text-meta text-muted-foreground">Cette carte ne se règle pas encore depuis cette page.</p>}
         </>
       )}
     </article>
+  )
+}
+
+/** A workflow or source to accept: what it will do, what it may do, its tries, and the buttons when `answer` is given. */
+export function ProposedDefinition({ offered, busy = false, blocked = false, answer }: { offered: Offered; busy?: boolean; blocked?: boolean; answer?: (choice: "accept" | "refuse") => void }) {
+  const reading = useMemo(() => readDefinitions(offered), [offered])
+  const { change } = reading
+  const source = change.target_kind === "source"
+  const named = `${change.target_id} version ${change.version}`
+  return (
+    <>
+      <p className="m-0"><Pill className={WRAP}>{change.base_version !== undefined
+        ? `modification de ${source ? "la source " : ""}${change.target_id} · version ${change.version} (remplace la version ${change.base_version})`
+        : `${source ? "nouvelle source" : "nouveau workflow"} ${change.target_id} · version ${change.version}`}</Pill></p>
+      <ChangeRequest reading={reading} />
+      {answer && (
+        <div className="flex flex-wrap gap-2">
+          {activatable(reading)
+            ? <Button size="sm" data-action="proposal-accept" disabled={busy || blocked} aria-label={`Activer ${named}`} onClick={() => answer("accept")}><CheckIcon aria-hidden />Activer</Button>
+            : <p className="m-0 w-full text-meta text-muted-foreground">Cette proposition ne s’active pas depuis cette page.</p>}
+          <Button size="sm" variant="outline" data-action="proposal-refuse" disabled={busy} aria-label={`Écarter ${named}`} onClick={() => answer("refuse")}>Écarter</Button>
+        </div>
+      )}
+      {!blocked && change.target_kind === "workflow" && change.base_version !== undefined && <WorkflowPreview key={offered.id} reading={reading} />}
+      {change.test_report && <WorkflowTestReport key={change.test_report.ran_at} proposal={offered.id} report={change.test_report} />}
+    </>
   )
 }
 
@@ -719,57 +712,52 @@ function isObject(value: unknown): value is Record<string, unknown> {
 /** What an answer did, in words; `workflow` names the workflow an approval activated, to open it. */
 export type Outcome = { text: string; bad: boolean; workflow?: string; page?: string }
 
-/** Answers `card` with `choice` and says what happened; null when this browser is no longer paired. */
+/** Answers an app's `card` with `choice` and says what happened; null when this browser is no longer paired. */
 export async function answerAndDescribe(card: EngineCard, choice: CardChoice, onSignedOut: () => void): Promise<Outcome | null> {
   const name = card.change ? `« ${card.change.target_id} » version ${card.change.version}` : "la carte"
   try {
     const answered = await answerCard(card, choice)
-    if (card.change?.target_kind === "extension") {
-      void refreshExtensions()
-      const done = answered.state === "approved"
-      const gone = card.options.includes("approve_erase")
-      return { text: !done ? (answered.state === "refused" ? "Refusée : rien n’a changé." : `La carte : ${cardStateFr(answered)}.`) : gone ? "L’extension est retirée." : `${name} est en service.`, bad: false, page: done && !gone ? card.change.target_id : undefined }
-    }
-    if (answered.state === "approved" && card.change) {
-      if (card.change.target_kind === "source") {
-        return { text: `${name} est activée : la source sera interrogée à chaque occurrence de sa planification.`, bad: false }
-      }
-      // A retired workflow's new version starts nothing.
-      if (card.change.retired) {
-        return { text: `${name} est enregistrée. Le workflow reste retiré : il ne tournera pas tant que vous ne le remettez pas en service.`, bad: false, workflow: card.change.target_id }
-      }
-      const definition = parseDefinition(card.change.definition)
-      const at = clockAt(definition)
-      const done = ownerDoneBinding(definition)
-      const cron = cronSchedule(definition)
-      const webhook = webhookBinding(definition)
-      return { text: at ? `${name} est activé : il tournera une fois, à ${at}.`
-        : cron ? `${name} est activé : il tournera à chaque occurrence de « ${cron.expression} » (${cron.timezone}).`
-        : done ? `${name} est activé : il tournera une fois, quand vous terminerez la tâche ${done.task_id} (révision ${done.revision}).` : webhook
-        ? `${name} est activé : il tournera à chaque événement admis de la source webhook.` : callableContract(definition) !== undefined
-        ? `${name} est activé : contrat d’outil enregistré, les personas autorisés le reçoivent comme outil dès leur prochaine conversation ; aucune exécution automatique pour l’instant.`
-        : `${name} est activé, aucune exécution automatique pour l’instant.`, bad: false, workflow: card.change.target_id }
-    }
-    return answered.state === "refused" ? { text: `${name} est refusé : rien n’a été activé.`, bad: false } : { text: `${name} : ${cardStateFr(answered)}.`, bad: false }
+    void refreshExtensions()
+    const done = answered.state === "approved"
+    const gone = card.options.includes("approve_erase")
+    return { text: !done ? (answered.state === "refused" ? "Refusée : rien n’a changé." : `La carte : ${cardStateFr(answered)}.`) : gone ? "L’extension est retirée." : `${name} est en service.`, bad: false, page: done && !gone ? card.change?.target_id : undefined }
   } catch (e) {
     if (e instanceof EngineError && e.status === 401) { onSignedOut(); return null }
     if (e instanceof EngineError && e.unknown) {
       // The answer may have been recorded: never call it refused. Read the card again by its id.
       let now: string
-      let workflow: string | undefined
       try {
         const read = await getCard(card.id)
         now = read ? `relue : ${cardStateFr(read)}` : "la carte n’existe plus"
-        if (read?.state === "approved" && card.change) workflow = card.change.target_id
       } catch { now = "la carte n’a pas pu être relue ; actualisez pour voir son état" }
       const sent = e.status === null ? "réponse envoyée sans retour du serveur" : `réponse envoyée, retour illisible (HTTP ${e.status})`
-      return { text: `Résultat inconnu pour ${name} : ${sent} ; ${now}.`, bad: true, workflow }
+      return { text: `Résultat inconnu pour ${name} : ${sent} ; ${now}.`, bad: true }
     }
     const why = e instanceof EngineError && e.code ? ANSWER_REFUSED[e.code] : undefined
     const told = e instanceof EngineError ? e.told : undefined
     const now = e instanceof EngineError && e.card ? ` La carte est maintenant ${cardStateFr(e.card)}.` : ""
     return { text: `Réponse non prise en compte pour ${name} : ${told ?? `${why ?? describe(e)}.`}${now}`, bad: true }
   }
+}
+
+/** What accepting a workflow or a source just did, in words. */
+export function acceptedDefinition(change: ProposedChange): Outcome {
+  const name = `« ${change.target_id} » version ${change.version}`
+  const workflow = change.target_id
+  if (change.target_kind === "source") return { text: `${name} est activée : la source sera interrogée à chaque occurrence de sa planification.`, bad: false }
+  // A retired workflow's new version starts nothing.
+  if (change.retired) return { text: `${name} est enregistrée. Le workflow reste retiré : il ne tournera pas tant que vous ne le remettez pas en service.`, bad: false, workflow }
+  const definition = parseDefinition(change.definition)
+  const at = clockAt(definition)
+  const done = ownerDoneBinding(definition)
+  const cron = cronSchedule(definition)
+  const webhook = webhookBinding(definition)
+  return { text: at ? `${name} est activé : il tournera une fois, à ${at}.`
+    : cron ? `${name} est activé : il tournera à chaque occurrence de « ${cron.expression} » (${cron.timezone}).`
+    : done ? `${name} est activé : il tournera une fois, quand vous terminerez la tâche ${done.task_id} (révision ${done.revision}).` : webhook
+    ? `${name} est activé : il tournera à chaque événement admis de la source webhook.` : callableContract(definition) !== undefined
+    ? `${name} est activé : contrat d’outil enregistré, les personas autorisés le reçoivent comme outil dès leur prochaine conversation ; aucune exécution automatique pour l’instant.`
+    : `${name} est activé, aucune exécution automatique pour l’instant.`, bad: false, workflow }
 }
 
 /** The webhook source a definition wakes on: undefined without one, null when it cannot be read or is not alone. */

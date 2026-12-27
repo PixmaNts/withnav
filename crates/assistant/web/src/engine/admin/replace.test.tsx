@@ -75,10 +75,10 @@ const PREVIEW = {
   not_changed: [{ workflow: "relance-unique-2026-11", reason: "one_shot_past" }],
 }
 const APPLIED = {
-  revision: 8, changed: PREVIEW, card_ids: ["card-41"], not_changed: [{ workflow: "relance-unique-2026-11", reason: "one_shot_past" }, { workflow: "bilan", reason: "proposal_refused" }],
+  revision: 8, changed: PREVIEW, proposals: ["card-41"], not_changed: [{ workflow: "relance-unique-2026-11", reason: "one_shot_past" }, { workflow: "bilan", reason: "proposal_refused" }],
   undo_token: "tok-1",
 }
-const UNDONE = { revision: 9, withdrawn_card_ids: ["card-41"], failed_card_ids: [] }
+const UNDONE = { revision: 9 }
 
 const SOURCE_PATH = `/api/v1/admin/models/${encodeURIComponent(TERRA)}`
 const AFTER = { ...STATE, revision: 8, agents: [{ role: "assistant", model: FLASH }, { role: "coordinator", model: SONNET }], gone_models: [] }
@@ -229,8 +229,8 @@ describe("Remplacer par…", () => {
     expect(within(toast()).getByText(/Remplacé : .*claude-sonnet-5-5/)).toBeTruthy()
     expect(within(toast()).getByRole("button", { name: "Annuler" })).toBeTruthy()
     const receipt = document.querySelector("[data-section=replacement-result]") as HTMLElement
-    expect(receipt.textContent).toContain("1 carte d’approbation à décider")
-    expect(within(receipt).getByRole("link", { name: /Voir les cartes/ }).getAttribute("href")).toBe("#aujourdhui")
+    expect(receipt.textContent).toContain("1 proposition à décider")
+    expect(within(receipt).getByRole("link", { name: /Voir les propositions/ }).getAttribute("href")).toBe("#aujourdhui")
     expect(receipt.textContent).toContain("relance-unique-2026-11")
     expect(receipt.textContent).toContain("exécution unique déjà passée")
     expect(receipt.textContent).toContain("bilan")
@@ -263,14 +263,11 @@ describe("Remplacer par…", () => {
     expect(calls.filter((call) => call.method === "GET" && call.path === "/api/v1/admin").length).toBeGreaterThanOrEqual(3)
   })
 
-  it("undoes from the banner too, and names the cards that could not be withdrawn", async () => {
-    await applied({ undo: { status: 200, body: { ...UNDONE, withdrawn_card_ids: [], failed_card_ids: ["card-41"] } } })
+  it("undoes from the banner too", async () => {
+    await applied()
     fireEvent.click(within(document.querySelector("[data-section=replacement-result]") as HTMLElement).getByRole("button", { name: "Annuler le remplacement" }))
     await screen.findByText(/Remplacement annulé/)
-    const left = document.querySelector("[data-section=replacement-result]") as HTMLElement
-    expect(left.textContent).toContain("1 carte n’a pas pu être retirée")
-    expect(left.textContent).toContain("card-41")
-    expect(within(left).getByRole("link", { name: /Voir les cartes/ }).getAttribute("href")).toBe("#aujourdhui")
+    expect(document.querySelector("[data-section=replacement-result]")).toBeNull()
   })
 
   it("explains a 409 replacement_changed: something moved since, nothing was restored", async () => {

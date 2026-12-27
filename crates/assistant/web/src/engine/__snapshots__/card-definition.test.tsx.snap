@@ -2,6 +2,7 @@
 
 exports[`a change card, for every kind of definition > bad agent in ask answer 1`] = `
 [
+  "nouveau workflow jardin · version 1",
   "Une phrase.",
   "[agentCheck=unreadable]",
   "Étape persona illisible : …",
@@ -26,13 +27,15 @@ exports[`a change card, for every kind of definition > bad agent in ask answer 1
   "garder · jeter",
   "‹ASK_STEPS_LIMITS›",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "Cette carte ne se règle pas encore depuis cette page.",
+  "Cette proposition ne s’active pas depuis cette page.",
+  "[action=proposal-refuse]",
+  "Écarter",
 ]
 `;
 
 exports[`a change card, for every kind of definition > bad agent in ask refused 1`] = `
 [
+  "nouveau workflow jardin · version 1",
   "Une phrase.",
   "[agentCheck=unreadable]",
   "Étape persona illisible : …",
@@ -57,13 +60,15 @@ exports[`a change card, for every kind of definition > bad agent in ask refused 
   "garder · jeter",
   "‹ASK_STEPS_LIMITS›",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "Cette carte ne se règle pas encore depuis cette page.",
+  "Cette proposition ne s’active pas depuis cette page.",
+  "[action=proposal-refuse]",
+  "Écarter",
 ]
 `;
 
 exports[`a change card, for every kind of definition > bad agent in decide answer 1`] = `
 [
+  "nouveau workflow jardin · version 1",
   "Une phrase.",
   "[agentCheck=unreadable]",
   "Étape persona illisible : …",
@@ -94,13 +99,15 @@ exports[`a change card, for every kind of definition > bad agent in decide answe
   "oui · unsure",
   "‹DECIDE_LIMITS›",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "Cette carte ne se règle pas encore depuis cette page.",
+  "Cette proposition ne s’active pas depuis cette page.",
+  "[action=proposal-refuse]",
+  "Écarter",
 ]
 `;
 
 exports[`a change card, for every kind of definition > bad agent in else 1`] = `
 [
+  "nouveau workflow jardin · version 1",
   "Une phrase.",
   "[agentCheck=unreadable]",
   "Étape persona illisible : …",
@@ -112,13 +119,15 @@ exports[`a change card, for every kind of definition > bad agent in else 1`] = `
   "Le détail exact",
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "Cette carte ne se règle pas encore depuis cette page.",
+  "Cette proposition ne s’active pas depuis cette page.",
+  "[action=proposal-refuse]",
+  "Écarter",
 ]
 `;
 
 exports[`a change card, for every kind of definition > bad agent in find none 1`] = `
 [
+  "nouveau workflow jardin · version 1",
   "Une phrase.",
   "[agentCheck=unreadable]",
   "Étape persona illisible : …",
@@ -139,13 +148,15 @@ exports[`a change card, for every kind of definition > bad agent in find none 1`
   "‹FIND_TASKS_ROUTES›",
   "‹WAITING_TASK›",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "Cette carte ne se règle pas encore depuis cette page.",
+  "Cette proposition ne s’active pas depuis cette page.",
+  "[action=proposal-refuse]",
+  "Écarter",
 ]
 `;
 
 exports[`a change card, for every kind of definition > bad agent in find one 1`] = `
 [
+  "nouveau workflow jardin · version 1",
   "Une phrase.",
   "[agentCheck=unreadable]",
   "Étape persona illisible : …",
@@ -166,13 +177,15 @@ exports[`a change card, for every kind of definition > bad agent in find one 1`]
   "‹FIND_TASKS_ROUTES›",
   "‹WAITING_TASK›",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "Cette carte ne se règle pas encore depuis cette page.",
+  "Cette proposition ne s’active pas depuis cette page.",
+  "[action=proposal-refuse]",
+  "Écarter",
 ]
 `;
 
 exports[`a change card, for every kind of definition > bad agent in find several 1`] = `
 [
+  "nouveau workflow jardin · version 1",
   "Une phrase.",
   "[agentCheck=unreadable]",
   "Étape persona illisible : …",
@@ -193,13 +206,15 @@ exports[`a change card, for every kind of definition > bad agent in find several
   "‹FIND_TASKS_ROUTES›",
   "‹WAITING_TASK›",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "Cette carte ne se règle pas encore depuis cette page.",
+  "Cette proposition ne s’active pas depuis cette page.",
+  "[action=proposal-refuse]",
+  "Écarter",
 ]
 `;
 
 exports[`a change card, for every kind of definition > bad agent in loop body 1`] = `
 [
+  "nouveau workflow jardin · version 1",
   "Une phrase.",
   "[agentCheck=unreadable]",
   "Étape persona illisible : …",
@@ -225,13 +240,15 @@ exports[`a change card, for every kind of definition > bad agent in loop body 1`
   "1 étape",
   "‹LOOP_LIMITS› Au plus 3 éléments.",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "Cette carte ne se règle pas encore depuis cette page.",
+  "Cette proposition ne s’active pas depuis cette page.",
+  "[action=proposal-refuse]",
+  "Écarter",
 ]
 `;
 
 exports[`a change card, for every kind of definition > bad agent in then 1`] = `
 [
+  "nouveau workflow jardin · version 1",
   "Une phrase.",
   "[agentCheck=unreadable]",
   "Étape persona illisible : …",
@@ -243,13 +260,15 @@ exports[`a change card, for every kind of definition > bad agent in then 1`] = `
   "Le détail exact",
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "Cette carte ne se règle pas encore depuis cette page.",
+  "Cette proposition ne s’active pas depuis cette page.",
+  "[action=proposal-refuse]",
+  "Écarter",
 ]
 `;
 
 exports[`a change card, for every kind of definition > bad agent in then without if 1`] = `
 [
+  "nouveau workflow jardin · version 1",
   "Une phrase.",
   "[agentCheck=unreadable]",
   "Étape persona illisible : …",
@@ -262,13 +281,15 @@ exports[`a change card, for every kind of definition > bad agent in then without
   "Le détail exact",
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "Cette carte ne se règle pas encore depuis cette page.",
+  "Cette proposition ne s’active pas depuis cette page.",
+  "[action=proposal-refuse]",
+  "Écarter",
 ]
 `;
 
 exports[`a change card, for every kind of definition > base a list 1`] = `
 [
+  "modification de jardin · version 2 (remplace la version 1)",
   "Une phrase.",
   "[cardBefore=true]",
   "Avant : Avant.",
@@ -286,8 +307,9 @@ exports[`a change card, for every kind of definition > base a list 1`] = `
   "Le détail exact (22 lignes ajoutées, 1 retirée)",
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "Cette carte ne se règle pas encore depuis cette page.",
+  "Cette proposition ne s’active pas depuis cette page.",
+  "[action=proposal-refuse]",
+  "Écarter",
   "[action=card-preview]",
   "Prévisualiser sur les derniers événements",
 ]
@@ -295,6 +317,7 @@ exports[`a change card, for every kind of definition > base a list 1`] = `
 
 exports[`a change card, for every kind of definition > base a string 1`] = `
 [
+  "modification de jardin · version 2 (remplace la version 1)",
   "Une phrase.",
   "[cardBefore=true]",
   "Avant : Avant.",
@@ -312,8 +335,9 @@ exports[`a change card, for every kind of definition > base a string 1`] = `
   "Le détail exact (22 lignes ajoutées, 1 retirée)",
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "Cette carte ne se règle pas encore depuis cette page.",
+  "Cette proposition ne s’active pas depuis cette page.",
+  "[action=proposal-refuse]",
+  "Écarter",
   "[action=card-preview]",
   "Prévisualiser sur les derniers événements",
 ]
@@ -321,6 +345,7 @@ exports[`a change card, for every kind of definition > base a string 1`] = `
 
 exports[`a change card, for every kind of definition > base missing 1`] = `
 [
+  "modification de jardin · version 2 (remplace la version 1)",
   "Une phrase.",
   "[cardBefore=true]",
   "Avant : Avant.",
@@ -336,8 +361,9 @@ exports[`a change card, for every kind of definition > base missing 1`] = `
   "Le détail exact",
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "Cette carte ne se règle pas encore depuis cette page.",
+  "Cette proposition ne s’active pas depuis cette page.",
+  "[action=proposal-refuse]",
+  "Écarter",
   "[action=card-preview]",
   "Prévisualiser sur les derniers événements",
 ]
@@ -345,6 +371,7 @@ exports[`a change card, for every kind of definition > base missing 1`] = `
 
 exports[`a change card, for every kind of definition > base no steps 1`] = `
 [
+  "modification de jardin · version 2 (remplace la version 1)",
   "Une phrase.",
   "[cardBefore=true]",
   "Avant : Avant.",
@@ -358,11 +385,10 @@ exports[`a change card, for every kind of definition > base no steps 1`] = `
   "Le détail exact (22 lignes ajoutées, 1 retirée)",
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "[action=card-approve]",
+  "[action=proposal-accept]",
   "Activer",
-  "[action=card-refuse]",
-  "Refuser",
+  "[action=proposal-refuse]",
+  "Écarter",
   "[action=card-preview]",
   "Prévisualiser sur les derniers événements",
 ]
@@ -370,6 +396,7 @@ exports[`a change card, for every kind of definition > base no steps 1`] = `
 
 exports[`a change card, for every kind of definition > base not JSON 1`] = `
 [
+  "modification de jardin · version 2 (remplace la version 1)",
   "Une phrase.",
   "[cardBefore=true]",
   "Avant : Avant.",
@@ -387,8 +414,9 @@ exports[`a change card, for every kind of definition > base not JSON 1`] = `
   "Le détail exact (21 lignes ajoutées, 0 retirée)",
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "Cette carte ne se règle pas encore depuis cette page.",
+  "Cette proposition ne s’active pas depuis cette page.",
+  "[action=proposal-refuse]",
+  "Écarter",
   "[action=card-preview]",
   "Prévisualiser sur les derniers événements",
 ]
@@ -396,6 +424,7 @@ exports[`a change card, for every kind of definition > base not JSON 1`] = `
 
 exports[`a change card, for every kind of definition > base null 1`] = `
 [
+  "modification de jardin · version 2 (remplace la version 1)",
   "Une phrase.",
   "[cardBefore=true]",
   "Avant : Avant.",
@@ -413,8 +442,9 @@ exports[`a change card, for every kind of definition > base null 1`] = `
   "Le détail exact (22 lignes ajoutées, 1 retirée)",
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "Cette carte ne se règle pas encore depuis cette page.",
+  "Cette proposition ne s’active pas depuis cette page.",
+  "[action=proposal-refuse]",
+  "Écarter",
   "[action=card-preview]",
   "Prévisualiser sur les derniers événements",
 ]
@@ -422,6 +452,7 @@ exports[`a change card, for every kind of definition > base null 1`] = `
 
 exports[`a change card, for every kind of definition > base steps not a list 1`] = `
 [
+  "modification de jardin · version 2 (remplace la version 1)",
   "Une phrase.",
   "[cardBefore=true]",
   "Avant : Avant.",
@@ -437,8 +468,9 @@ exports[`a change card, for every kind of definition > base steps not a list 1`]
   "Le détail exact (8 lignes ajoutées, 1 retirée)",
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "Cette carte ne se règle pas encore depuis cette page.",
+  "Cette proposition ne s’active pas depuis cette page.",
+  "[action=proposal-refuse]",
+  "Écarter",
   "[action=card-preview]",
   "Prévisualiser sur les derniers événements",
 ]
@@ -446,6 +478,7 @@ exports[`a change card, for every kind of definition > base steps not a list 1`]
 
 exports[`a change card, for every kind of definition > branch not a list 1`] = `
 [
+  "nouveau workflow jardin · version 1",
   "Une phrase.",
   "[rightsCheck=mismatch]",
   "Droits non vérifiés : la définition affichée est illisible ou un appel d’outil est mal formé.",
@@ -458,13 +491,15 @@ exports[`a change card, for every kind of definition > branch not a list 1`] = `
   "Le détail exact",
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "Cette carte ne se règle pas encore depuis cette page.",
+  "Cette proposition ne s’active pas depuis cette page.",
+  "[action=proposal-refuse]",
+  "Écarter",
 ]
 `;
 
 exports[`a change card, for every kind of definition > callable 1`] = `
 [
+  "nouveau workflow jardin · version 1",
   "Une phrase.",
   "[rightsAdded=true]",
   "Ajoute : être lancé par Shopper",
@@ -494,16 +529,16 @@ exports[`a change card, for every kind of definition > callable 1`] = `
   "[callableLimits=true]",
   "‹CALLABLE_LIMITS›",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "[action=card-approve]",
+  "[action=proposal-accept]",
   "Activer",
-  "[action=card-refuse]",
-  "Refuser",
+  "[action=proposal-refuse]",
+  "Écarter",
 ]
 `;
 
 exports[`a change card, for every kind of definition > callable removed 1`] = `
 [
+  "modification de jardin · version 2 (remplace la version 1)",
   "Une phrase.",
   "[cardBefore=true]",
   "Avant : Avant.",
@@ -528,11 +563,10 @@ exports[`a change card, for every kind of definition > callable removed 1`] = `
   "[callableLimits=true]",
   "‹CALLABLE_LIMITS›",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "[action=card-approve]",
+  "[action=proposal-accept]",
   "Activer",
-  "[action=card-refuse]",
-  "Refuser",
+  "[action=proposal-refuse]",
+  "Écarter",
   "[action=card-preview]",
   "Prévisualiser sur les derniers événements",
 ]
@@ -540,6 +574,7 @@ exports[`a change card, for every kind of definition > callable removed 1`] = `
 
 exports[`a change card, for every kind of definition > callable unreadable 1`] = `
 [
+  "nouveau workflow jardin · version 1",
   "Une phrase.",
   "[rightsCheck=mismatch]",
   "Droits non vérifiés : le contrat d’outil de la définition affichée est illisible.",
@@ -555,13 +590,15 @@ exports[`a change card, for every kind of definition > callable unreadable 1`] =
   "Le détail exact",
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "Cette carte ne se règle pas encore depuis cette page.",
+  "Cette proposition ne s’active pas depuis cette page.",
+  "[action=proposal-refuse]",
+  "Écarter",
 ]
 `;
 
 exports[`a change card, for every kind of definition > decide answers not an object 1`] = `
 [
+  "nouveau workflow jardin · version 1",
   "Une phrase.",
   "[decisionCheck=unreadable]",
   "Décision illisible : …",
@@ -573,13 +610,15 @@ exports[`a change card, for every kind of definition > decide answers not an obj
   "Le détail exact",
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "Cette carte ne se règle pas encore depuis cette page.",
+  "Cette proposition ne s’active pas depuis cette page.",
+  "[action=proposal-refuse]",
+  "Écarter",
 ]
 `;
 
 exports[`a change card, for every kind of definition > definition a list 1`] = `
 [
+  "nouveau workflow jardin · version 1",
   "Une phrase.",
   "[rightsCheck=mismatch]",
   "Droits non vérifiés : la définition affichée est illisible ou un appel d’outil est mal formé.",
@@ -600,13 +639,15 @@ exports[`a change card, for every kind of definition > definition a list 1`] = `
   "Le détail exact",
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "Cette carte ne se règle pas encore depuis cette page.",
+  "Cette proposition ne s’active pas depuis cette page.",
+  "[action=proposal-refuse]",
+  "Écarter",
 ]
 `;
 
 exports[`a change card, for every kind of definition > definition a string 1`] = `
 [
+  "nouveau workflow jardin · version 1",
   "Une phrase.",
   "[rightsCheck=mismatch]",
   "Droits non vérifiés : la définition affichée est illisible ou un appel d’outil est mal formé.",
@@ -627,13 +668,15 @@ exports[`a change card, for every kind of definition > definition a string 1`] =
   "Le détail exact",
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "Cette carte ne se règle pas encore depuis cette page.",
+  "Cette proposition ne s’active pas depuis cette page.",
+  "[action=proposal-refuse]",
+  "Écarter",
 ]
 `;
 
 exports[`a change card, for every kind of definition > definition no steps 1`] = `
 [
+  "nouveau workflow jardin · version 1",
   "Une phrase.",
   "[transformCheck=unreadable]",
   "Transformation N1 illisible : …",
@@ -648,13 +691,15 @@ exports[`a change card, for every kind of definition > definition no steps 1`] =
   "Le détail exact",
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "Cette carte ne se règle pas encore depuis cette page.",
+  "Cette proposition ne s’active pas depuis cette page.",
+  "[action=proposal-refuse]",
+  "Écarter",
 ]
 `;
 
 exports[`a change card, for every kind of definition > definition not JSON 1`] = `
 [
+  "nouveau workflow jardin · version 1",
   "Une phrase.",
   "[rightsCheck=mismatch]",
   "Droits non vérifiés : la définition affichée est illisible ou un appel d’outil est mal formé.",
@@ -675,13 +720,15 @@ exports[`a change card, for every kind of definition > definition not JSON 1`] =
   "Le détail exact",
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "Cette carte ne se règle pas encore depuis cette page.",
+  "Cette proposition ne s’active pas depuis cette page.",
+  "[action=proposal-refuse]",
+  "Écarter",
 ]
 `;
 
 exports[`a change card, for every kind of definition > definition null 1`] = `
 [
+  "nouveau workflow jardin · version 1",
   "Une phrase.",
   "[rightsCheck=mismatch]",
   "Droits non vérifiés : la définition affichée est illisible ou un appel d’outil est mal formé.",
@@ -702,13 +749,15 @@ exports[`a change card, for every kind of definition > definition null 1`] = `
   "Le détail exact",
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "Cette carte ne se règle pas encore depuis cette page.",
+  "Cette proposition ne s’active pas depuis cette page.",
+  "[action=proposal-refuse]",
+  "Écarter",
 ]
 `;
 
 exports[`a change card, for every kind of definition > definition steps not a list 1`] = `
 [
+  "nouveau workflow jardin · version 1",
   "Une phrase.",
   "[rightsCheck=mismatch]",
   "Droits non vérifiés : la définition affichée est illisible ou un appel d’outil est mal formé.",
@@ -728,13 +777,15 @@ exports[`a change card, for every kind of definition > definition steps not a li
   "Le détail exact",
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "Cette carte ne se règle pas encore depuis cette page.",
+  "Cette proposition ne s’active pas depuis cette page.",
+  "[action=proposal-refuse]",
+  "Écarter",
 ]
 `;
 
 exports[`a change card, for every kind of definition > hidden character in a tool 1`] = `
 [
+  "nouveau workflow jardin · version 1",
   "Une phrase.",
   "[rightsAdded=true]",
   "Ajoute : banque/a‮b",
@@ -748,16 +799,16 @@ exports[`a change card, for every kind of definition > hidden character in a too
   "Le détail exact",
   "Droits demandés : ajoute mcp:banque/a‮b",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "[action=card-approve]",
+  "[action=proposal-accept]",
   "Activer",
-  "[action=card-refuse]",
-  "Refuser",
+  "[action=proposal-refuse]",
+  "Écarter",
 ]
 `;
 
 exports[`a change card, for every kind of definition > malformed agent 1`] = `
 [
+  "nouveau workflow jardin · version 1",
   "Une phrase.",
   "[agentCheck=unreadable]",
   "Étape persona illisible : …",
@@ -769,13 +820,15 @@ exports[`a change card, for every kind of definition > malformed agent 1`] = `
   "Le détail exact",
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "Cette carte ne se règle pas encore depuis cette page.",
+  "Cette proposition ne s’active pas depuis cette page.",
+  "[action=proposal-refuse]",
+  "Écarter",
 ]
 `;
 
 exports[`a change card, for every kind of definition > malformed ask 1`] = `
 [
+  "nouveau workflow jardin · version 1",
   "Une phrase.",
   "[askStepsCheck=unreadable]",
   "Étape « demander » illisible : …",
@@ -789,13 +842,15 @@ exports[`a change card, for every kind of definition > malformed ask 1`] = `
   "Le détail exact",
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "Cette carte ne se règle pas encore depuis cette page.",
+  "Cette proposition ne s’active pas depuis cette page.",
+  "[action=proposal-refuse]",
+  "Écarter",
 ]
 `;
 
 exports[`a change card, for every kind of definition > malformed decide 1`] = `
 [
+  "nouveau workflow jardin · version 1",
   "Une phrase.",
   "[decisionCheck=unreadable]",
   "Décision illisible : …",
@@ -807,13 +862,15 @@ exports[`a change card, for every kind of definition > malformed decide 1`] = `
   "Le détail exact",
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "Cette carte ne se règle pas encore depuis cette page.",
+  "Cette proposition ne s’active pas depuis cette page.",
+  "[action=proposal-refuse]",
+  "Écarter",
 ]
 `;
 
 exports[`a change card, for every kind of definition > malformed loop 1`] = `
 [
+  "nouveau workflow jardin · version 1",
   "Une phrase.",
   "[loopCheck=unreadable]",
   "Boucle illisible : …",
@@ -827,16 +884,16 @@ exports[`a change card, for every kind of definition > malformed loop 1`] = `
   "Le détail exact",
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "[action=card-approve]",
+  "[action=proposal-accept]",
   "Activer",
-  "[action=card-refuse]",
-  "Refuser",
+  "[action=proposal-refuse]",
+  "Écarter",
 ]
 `;
 
 exports[`a change card, for every kind of definition > malformed seen 1`] = `
 [
+  "nouveau workflow jardin · version 1",
   "Une phrase.",
   "[seenCheck=unreadable]",
   "Mémoire entre exécutions illisible : …",
@@ -850,13 +907,15 @@ exports[`a change card, for every kind of definition > malformed seen 1`] = `
   "Le détail exact",
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "Cette carte ne se règle pas encore depuis cette page.",
+  "Cette proposition ne s’active pas depuis cette page.",
+  "[action=proposal-refuse]",
+  "Écarter",
 ]
 `;
 
 exports[`a change card, for every kind of definition > malformed step not an object 1`] = `
 [
+  "nouveau workflow jardin · version 1",
   "Une phrase.",
   "[rightsCheck=mismatch]",
   "Droits non vérifiés : la définition affichée est illisible ou un appel d’outil est mal formé.",
@@ -868,13 +927,15 @@ exports[`a change card, for every kind of definition > malformed step not an obj
   "Le détail exact",
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "Cette carte ne se règle pas encore depuis cette page.",
+  "Cette proposition ne s’active pas depuis cette page.",
+  "[action=proposal-refuse]",
+  "Écarter",
 ]
 `;
 
 exports[`a change card, for every kind of definition > malformed text call 1`] = `
 [
+  "nouveau workflow jardin · version 1",
   "Une phrase.",
   "[rightsCheck=mismatch]",
   "Droits non vérifiés : la définition affichée est illisible ou un appel d’outil est mal formé.",
@@ -888,13 +949,15 @@ exports[`a change card, for every kind of definition > malformed text call 1`] =
   "Le détail exact",
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "Cette carte ne se règle pas encore depuis cette page.",
+  "Cette proposition ne s’active pas depuis cette page.",
+  "[action=proposal-refuse]",
+  "Écarter",
 ]
 `;
 
 exports[`a change card, for every kind of definition > malformed tool 1`] = `
 [
+  "nouveau workflow jardin · version 1",
   "Une phrase.",
   "[rightsCheck=mismatch]",
   "Droits non vérifiés : la définition affichée est illisible ou un appel d’outil est mal formé.",
@@ -908,13 +971,15 @@ exports[`a change card, for every kind of definition > malformed tool 1`] = `
   "Le détail exact",
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "Cette carte ne se règle pas encore depuis cette page.",
+  "Cette proposition ne s’active pas depuis cette page.",
+  "[action=proposal-refuse]",
+  "Écarter",
 ]
 `;
 
 exports[`a change card, for every kind of definition > malformed transform 1`] = `
 [
+  "nouveau workflow jardin · version 1",
   "Une phrase.",
   "[transformCheck=unreadable]",
   "Transformation N1 illisible : …",
@@ -928,13 +993,15 @@ exports[`a change card, for every kind of definition > malformed transform 1`] =
   "Le détail exact",
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "Cette carte ne se règle pas encore depuis cette page.",
+  "Cette proposition ne s’active pas depuis cette page.",
+  "[action=proposal-refuse]",
+  "Écarter",
 ]
 `;
 
 exports[`a change card, for every kind of definition > malformed two loops 1`] = `
 [
+  "nouveau workflow jardin · version 1",
   "Une phrase.",
   "[rightsAdded=true]",
   "Ajoute : banque/transactions",
@@ -978,16 +1045,16 @@ exports[`a change card, for every kind of definition > malformed two loops 1`] =
   "read.rows (integer)",
   "‹TOOL_LIMITS›",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "[action=card-approve]",
+  "[action=proposal-accept]",
   "Activer",
-  "[action=card-refuse]",
-  "Refuser",
+  "[action=proposal-refuse]",
+  "Écarter",
 ]
 `;
 
 exports[`a change card, for every kind of definition > modification 1`] = `
 [
+  "modification de jardin · version 2 (remplace la version 1)",
   "Une phrase.",
   "[cardBefore=true]",
   "Avant : Avant.",
@@ -1018,11 +1085,10 @@ exports[`a change card, for every kind of definition > modification 1`] = `
   "read.rows (integer)",
   "‹TOOL_LIMITS›",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "[action=card-approve]",
+  "[action=proposal-accept]",
   "Activer",
-  "[action=card-refuse]",
-  "Refuser",
+  "[action=proposal-refuse]",
+  "Écarter",
   "[action=card-preview]",
   "Prévisualiser sur les derniers événements",
 ]
@@ -1030,6 +1096,7 @@ exports[`a change card, for every kind of definition > modification 1`] = `
 
 exports[`a change card, for every kind of definition > modification new trigger 1`] = `
 [
+  "modification de jardin · version 2 (remplace la version 1)",
   "Une phrase.",
   "[cardBefore=true]",
   "Avant : Avant.",
@@ -1048,11 +1115,10 @@ exports[`a change card, for every kind of definition > modification new trigger 
   "[clockAt=true]",
   "‹CLOCK_LIMITS›",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "[action=card-approve]",
+  "[action=proposal-accept]",
   "Activer",
-  "[action=card-refuse]",
-  "Refuser",
+  "[action=proposal-refuse]",
+  "Écarter",
   "[action=card-preview]",
   "Prévisualiser sur les derniers événements",
 ]
@@ -1060,6 +1126,7 @@ exports[`a change card, for every kind of definition > modification new trigger 
 
 exports[`a change card, for every kind of definition > rights the definition does not ask 1`] = `
 [
+  "nouveau workflow jardin · version 1",
   "Une phrase.",
   "[rightsCheck=mismatch]",
   "Droits non vérifiés : les droits (ajout aucun, retrait aucun) ne correspondent pas aux appels et aux personas autorisés de la définition (mcp:banque/transactions).",
@@ -1073,8 +1140,9 @@ exports[`a change card, for every kind of definition > rights the definition doe
   "Le détail exact",
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "Cette carte ne se règle pas encore depuis cette page.",
+  "Cette proposition ne s’active pas depuis cette page.",
+  "[action=proposal-refuse]",
+  "Écarter",
 ]
 `;
 
@@ -1098,6 +1166,7 @@ exports[`a change card, for every kind of definition > says after approval when 
 
 exports[`a change card, for every kind of definition > source 1`] = `
 [
+  "nouvelle source jardin · version 1",
   "Une phrase.",
   "[rightsAdded=true]",
   "Ajoute : lire https://example.org",
@@ -1136,16 +1205,16 @@ exports[`a change card, for every kind of definition > source 1`] = `
   "id (string)",
   "[sourceField=id]",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "[action=card-approve]",
+  "[action=proposal-accept]",
   "Activer",
-  "[action=card-refuse]",
-  "Refuser",
+  "[action=proposal-refuse]",
+  "Écarter",
 ]
 `;
 
 exports[`a change card, for every kind of definition > source base unreadable 1`] = `
 [
+  "modification de la source jardin · version 1 (remplace la version 1)",
   "Une phrase.",
   "[rightsAdded=true]",
   "Ajoute : lire https://example.org",
@@ -1186,13 +1255,15 @@ exports[`a change card, for every kind of definition > source base unreadable 1`
   "id (string)",
   "[sourceField=id]",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "Cette carte ne se règle pas encore depuis cette page.",
+  "Cette proposition ne s’active pas depuis cette page.",
+  "[action=proposal-refuse]",
+  "Écarter",
 ]
 `;
 
 exports[`a change card, for every kind of definition > source unreadable 1`] = `
 [
+  "nouvelle source jardin · version 1",
   "Une phrase.",
   "[rightsAdded=true]",
   "Ajoute : lire https://example.org",
@@ -1213,13 +1284,15 @@ exports[`a change card, for every kind of definition > source unreadable 1`] = `
   "Le détail exact",
   "Droits demandés : ajoute net:https://example.org",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "Cette carte ne se règle pas encore depuis cette page.",
+  "Cette proposition ne s’active pas depuis cette page.",
+  "[action=proposal-refuse]",
+  "Écarter",
 ]
 `;
 
 exports[`a change card, for every kind of definition > source without program 1`] = `
 [
+  "nouvelle source jardin · version 1",
   "Une phrase.",
   "[rightsAdded=true]",
   "Ajoute : lire https://example.org",
@@ -1238,13 +1311,15 @@ exports[`a change card, for every kind of definition > source without program 1`
   "Le détail exact",
   "Droits demandés : ajoute net:https://example.org",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "Cette carte ne se règle pas encore depuis cette page.",
+  "Cette proposition ne s’active pas depuis cette page.",
+  "[action=proposal-refuse]",
+  "Écarter",
 ]
 `;
 
 exports[`a change card, for every kind of definition > start clock 1`] = `
 [
+  "nouveau workflow jardin · version 1",
   "Une phrase.",
   "Ce qu’il peut faire",
   "- Garde comme résultat : x.",
@@ -1261,16 +1336,16 @@ exports[`a change card, for every kind of definition > start clock 1`] = `
   "[clockAt=true]",
   "‹CLOCK_LIMITS›",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "[action=card-approve]",
+  "[action=proposal-accept]",
   "Activer",
-  "[action=card-refuse]",
-  "Refuser",
+  "[action=proposal-refuse]",
+  "Écarter",
 ]
 `;
 
 exports[`a change card, for every kind of definition > start clock unreadable 1`] = `
 [
+  "nouveau workflow jardin · version 1",
   "Une phrase.",
   "[clockCheck=unreadable]",
   "Instant de départ illisible : …",
@@ -1284,13 +1359,15 @@ exports[`a change card, for every kind of definition > start clock unreadable 1`
   "Le détail exact",
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "Cette carte ne se règle pas encore depuis cette page.",
+  "Cette proposition ne s’active pas depuis cette page.",
+  "[action=proposal-refuse]",
+  "Écarter",
 ]
 `;
 
 exports[`a change card, for every kind of definition > start cron 1`] = `
 [
+  "nouveau workflow jardin · version 1",
   "Une phrase.",
   "Ce qu’il peut faire",
   "- Garde comme résultat : x.",
@@ -1310,16 +1387,16 @@ exports[`a change card, for every kind of definition > start cron 1`] = `
   "‹CRON_CATCH_UP_ONCE›",
   "‹CRON_LIMITS›",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "[action=card-approve]",
+  "[action=proposal-accept]",
   "Activer",
-  "[action=card-refuse]",
-  "Refuser",
+  "[action=proposal-refuse]",
+  "Écarter",
 ]
 `;
 
 exports[`a change card, for every kind of definition > start cron unreadable 1`] = `
 [
+  "nouveau workflow jardin · version 1",
   "Une phrase.",
   "[cronCheck=unreadable]",
   "Planification illisible : …",
@@ -1333,13 +1410,15 @@ exports[`a change card, for every kind of definition > start cron unreadable 1`]
   "Le détail exact",
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "Cette carte ne se règle pas encore depuis cette page.",
+  "Cette proposition ne s’active pas depuis cette page.",
+  "[action=proposal-refuse]",
+  "Écarter",
 ]
 `;
 
 exports[`a change card, for every kind of definition > start note 1`] = `
 [
+  "nouveau workflow jardin · version 1",
   "Une phrase.",
   "Ce qu’il peut faire",
   "- Garde comme résultat : x.",
@@ -1351,16 +1430,16 @@ exports[`a change card, for every kind of definition > start note 1`] = `
   "Le détail exact",
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "[action=card-approve]",
+  "[action=proposal-accept]",
   "Activer",
-  "[action=card-refuse]",
-  "Refuser",
+  "[action=proposal-refuse]",
+  "Écarter",
 ]
 `;
 
 exports[`a change card, for every kind of definition > start owner done 1`] = `
 [
+  "nouveau workflow jardin · version 1",
   "Une phrase.",
   "Ce qu’il peut faire",
   "- Garde comme résultat : x.",
@@ -1378,16 +1457,16 @@ exports[`a change card, for every kind of definition > start owner done 1`] = `
   "[ownerDoneRevision=true]",
   "‹OWNER_DONE_LIMITS›",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "[action=card-approve]",
+  "[action=proposal-accept]",
   "Activer",
-  "[action=card-refuse]",
-  "Refuser",
+  "[action=proposal-refuse]",
+  "Écarter",
 ]
 `;
 
 exports[`a change card, for every kind of definition > start owner done unreadable 1`] = `
 [
+  "nouveau workflow jardin · version 1",
   "Une phrase.",
   "[ownerDoneCheck=unreadable]",
   "Tâche attendue illisible : …",
@@ -1401,13 +1480,15 @@ exports[`a change card, for every kind of definition > start owner done unreadab
   "Le détail exact",
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "Cette carte ne se règle pas encore depuis cette page.",
+  "Cette proposition ne s’active pas depuis cette page.",
+  "[action=proposal-refuse]",
+  "Écarter",
 ]
 `;
 
 exports[`a change card, for every kind of definition > start webhook 1`] = `
 [
+  "nouveau workflow jardin · version 1",
   "Une phrase.",
   "Ce qu’il peut faire",
   "- Garde comme résultat : x.",
@@ -1423,16 +1504,16 @@ exports[`a change card, for every kind of definition > start webhook 1`] = `
   "Source s, génération 1 · workflow jardin.",
   "‹WEBHOOK_LIMITS›",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "[action=card-approve]",
+  "[action=proposal-accept]",
   "Activer",
-  "[action=card-refuse]",
-  "Refuser",
+  "[action=proposal-refuse]",
+  "Écarter",
 ]
 `;
 
 exports[`a change card, for every kind of definition > start webhook unreadable 1`] = `
 [
+  "nouveau workflow jardin · version 1",
   "Une phrase.",
   "[webhookCheck=unreadable]",
   "Association de la source illisible : …",
@@ -1446,16 +1527,16 @@ exports[`a change card, for every kind of definition > start webhook unreadable 
   "Le détail exact",
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "[action=card-approve]",
+  "[action=proposal-accept]",
   "Activer",
-  "[action=card-refuse]",
-  "Refuser",
+  "[action=proposal-refuse]",
+  "Écarter",
 ]
 `;
 
 exports[`a change card, for every kind of definition > step agent 1`] = `
 [
+  "nouveau workflow jardin · version 1",
   "Une phrase.",
   "Ce qu’il peut faire",
   "- Fait travailler Shopper avec les outils bash, read : 3 tours au plus, 64 jetons de réponse, 15 s. Avec bash, il peut agir à l’extérieur.",
@@ -1495,16 +1576,16 @@ exports[`a change card, for every kind of definition > step agent 1`] = `
   "sum.answer (texte)",
   "‹AGENT_TOOLS_LIMITS›",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "[action=card-approve]",
+  "[action=proposal-accept]",
   "Activer",
-  "[action=card-refuse]",
-  "Refuser",
+  "[action=proposal-refuse]",
+  "Écarter",
 ]
 `;
 
 exports[`a change card, for every kind of definition > step ask choose 1`] = `
 [
+  "nouveau workflow jardin · version 1",
   "Une phrase.",
   "[askTelegram=true]",
   "Ses questions attendent dans Aujourd’hui : rien ne vous est envoyé sur Telegram.",
@@ -1528,16 +1609,16 @@ exports[`a change card, for every kind of definition > step ask choose 1`] = `
   "un élément de tri.cars (20 au plus), ou aucun",
   "‹ASK_STEPS_LIMITS› ‹CHOOSE_LIMITS›",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "[action=card-approve]",
+  "[action=proposal-accept]",
   "Activer",
-  "[action=card-refuse]",
-  "Refuser",
+  "[action=proposal-refuse]",
+  "Écarter",
 ]
 `;
 
 exports[`a change card, for every kind of definition > step ask options 1`] = `
 [
+  "nouveau workflow jardin · version 1",
   "Une phrase.",
   "[askTelegram=true]",
   "Ses questions attendent dans Aujourd’hui : rien ne vous est envoyé sur Telegram.",
@@ -1561,16 +1642,16 @@ exports[`a change card, for every kind of definition > step ask options 1`] = `
   "garder · jeter",
   "‹ASK_STEPS_LIMITS›",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "[action=card-approve]",
+  "[action=proposal-accept]",
   "Activer",
-  "[action=card-refuse]",
-  "Refuser",
+  "[action=proposal-refuse]",
+  "Écarter",
 ]
 `;
 
 exports[`a change card, for every kind of definition > step call 1`] = `
 [
+  "nouveau workflow jardin · version 1",
   "Une phrase.",
   "Ce qu’il peut faire",
   "- Lance le workflow autre.",
@@ -1581,16 +1662,16 @@ exports[`a change card, for every kind of definition > step call 1`] = `
   "Le détail exact",
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "[action=card-approve]",
+  "[action=proposal-accept]",
   "Activer",
-  "[action=card-refuse]",
-  "Refuser",
+  "[action=proposal-refuse]",
+  "Écarter",
 ]
 `;
 
 exports[`a change card, for every kind of definition > step decide 1`] = `
 [
+  "nouveau workflow jardin · version 1",
   "Une phrase.",
   "Ce qu’il peut faire",
   "- Pose une question à un modèle (vendor/m).",
@@ -1619,16 +1700,16 @@ exports[`a change card, for every kind of definition > step decide 1`] = `
   "oui · unsure",
   "‹DECIDE_LIMITS›",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "[action=card-approve]",
+  "[action=proposal-accept]",
   "Activer",
-  "[action=card-refuse]",
-  "Refuser",
+  "[action=proposal-refuse]",
+  "Écarter",
 ]
 `;
 
 exports[`a change card, for every kind of definition > step extension 1`] = `
 [
+  "nouveau workflow jardin · version 1",
   "Une phrase.",
   "[rightsAdded=true]",
   "Ajoute : l’action add de l’extension watch",
@@ -1656,16 +1737,16 @@ exports[`a change card, for every kind of definition > step extension 1`] = `
   "note.ok (boolean)",
   "‹EXTENSION_LIMITS›",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "[action=card-approve]",
+  "[action=proposal-accept]",
   "Activer",
-  "[action=card-refuse]",
-  "Refuser",
+  "[action=proposal-refuse]",
+  "Écarter",
 ]
 `;
 
 exports[`a change card, for every kind of definition > step find tasks 1`] = `
 [
+  "nouveau workflow jardin · version 1",
   "Une phrase.",
   "Ce qu’il peut faire",
   "- Cherche parmi vos tâches.",
@@ -1685,16 +1766,16 @@ exports[`a change card, for every kind of definition > step find tasks 1`] = `
   "‹FIND_TASKS_ROUTES›",
   "‹WAITING_TASK›",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "[action=card-approve]",
+  "[action=proposal-accept]",
   "Activer",
-  "[action=card-refuse]",
-  "Refuser",
+  "[action=proposal-refuse]",
+  "Écarter",
 ]
 `;
 
 exports[`a change card, for every kind of definition > step if 1`] = `
 [
+  "nouveau workflow jardin · version 1",
   "Une phrase.",
   "Ce qu’il peut faire",
   "- N’appelle aucun outil et n’interroge aucun modèle.",
@@ -1705,16 +1786,16 @@ exports[`a change card, for every kind of definition > step if 1`] = `
   "Le détail exact",
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "[action=card-approve]",
+  "[action=proposal-accept]",
   "Activer",
-  "[action=card-refuse]",
-  "Refuser",
+  "[action=proposal-refuse]",
+  "Écarter",
 ]
 `;
 
 exports[`a change card, for every kind of definition > step loop 1`] = `
 [
+  "nouveau workflow jardin · version 1",
   "Une phrase.",
   "[rightsAdded=true]",
   "Ajoute : banque/transactions",
@@ -1757,16 +1838,16 @@ exports[`a change card, for every kind of definition > step loop 1`] = `
   "read.rows (integer)",
   "‹TOOL_LIMITS›",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "[action=card-approve]",
+  "[action=proposal-accept]",
   "Activer",
-  "[action=card-refuse]",
-  "Refuser",
+  "[action=proposal-refuse]",
+  "Écarter",
 ]
 `;
 
 exports[`a change card, for every kind of definition > step mcp text 1`] = `
 [
+  "nouveau workflow jardin · version 1",
   "Une phrase.",
   "[rightsAdded=true]",
   "Ajoute : docs/get",
@@ -1796,16 +1877,16 @@ exports[`a change card, for every kind of definition > step mcp text 1`] = `
   "‹TEXT_IS_DATA›",
   "‹TOOL_LIMITS›",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "[action=card-approve]",
+  "[action=proposal-accept]",
   "Activer",
-  "[action=card-refuse]",
-  "Refuser",
+  "[action=proposal-refuse]",
+  "Écarter",
 ]
 `;
 
 exports[`a change card, for every kind of definition > step native text 1`] = `
 [
+  "nouveau workflow jardin · version 1",
   "Une phrase.",
   "[rightsAdded=true]",
   "Ajoute : l’outil natif fetch",
@@ -1833,16 +1914,16 @@ exports[`a change card, for every kind of definition > step native text 1`] = `
   "‹NATIVE_LIMITS›",
   "‹FETCH_LIMITS› ‹FETCH_RULES›",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "[action=card-approve]",
+  "[action=proposal-accept]",
   "Activer",
-  "[action=card-refuse]",
-  "Refuser",
+  "[action=proposal-refuse]",
+  "Écarter",
 ]
 `;
 
 exports[`a change card, for every kind of definition > step output 1`] = `
 [
+  "nouveau workflow jardin · version 1",
   "Une phrase.",
   "Ce qu’il peut faire",
   "- Garde comme résultat : x.",
@@ -1854,16 +1935,16 @@ exports[`a change card, for every kind of definition > step output 1`] = `
   "Le détail exact",
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "[action=card-approve]",
+  "[action=proposal-accept]",
   "Activer",
-  "[action=card-refuse]",
-  "Refuser",
+  "[action=proposal-refuse]",
+  "Écarter",
 ]
 `;
 
 exports[`a change card, for every kind of definition > step schedule 1`] = `
 [
+  "nouveau workflow jardin · version 1",
   "Une phrase.",
   "Ce qu’il peut faire",
   "- Attend 1 heure et 30 minutes avant de continuer.",
@@ -1875,16 +1956,16 @@ exports[`a change card, for every kind of definition > step schedule 1`] = `
   "Le détail exact",
   "Droits demandés : aucun",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "[action=card-approve]",
+  "[action=proposal-accept]",
   "Activer",
-  "[action=card-refuse]",
-  "Refuser",
+  "[action=proposal-refuse]",
+  "Écarter",
 ]
 `;
 
 exports[`a change card, for every kind of definition > step seen 1`] = `
 [
+  "nouveau workflow jardin · version 1",
   "Une phrase.",
   "Ce qu’il peut faire",
   "- Se souvient de ce qu’il a déjà vu (offers).",
@@ -1900,16 +1981,16 @@ exports[`a change card, for every kind of definition > step seen 1`] = `
   "[seenSet=offers]",
   "Lit des clés dans « offers »",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "[action=card-approve]",
+  "[action=proposal-accept]",
   "Activer",
-  "[action=card-refuse]",
-  "Refuser",
+  "[action=proposal-refuse]",
+  "Écarter",
 ]
 `;
 
 exports[`a change card, for every kind of definition > step task create 1`] = `
 [
+  "nouveau workflow jardin · version 1",
   "Une phrase.",
   "Ce qu’il peut faire",
   "- Crée une tâche « En attente » pour Voyage, reconnue par ref : 42. Elle attend qu’un workflow la retrouve, ou que quelqu’un la termine.",
@@ -1947,16 +2028,16 @@ exports[`a change card, for every kind of definition > step task create 1`] = `
   "'42'",
   "‹WAITING_TASK›",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "[action=card-approve]",
+  "[action=proposal-accept]",
   "Activer",
-  "[action=card-refuse]",
-  "Refuser",
+  "[action=proposal-refuse]",
+  "Écarter",
 ]
 `;
 
 exports[`a change card, for every kind of definition > step task find 1`] = `
 [
+  "nouveau workflow jardin · version 1",
   "Une phrase.",
   "Ce qu’il peut faire",
   "- Cherche parmi vos tâches.",
@@ -1975,16 +2056,16 @@ exports[`a change card, for every kind of definition > step task find 1`] = `
   "'c'",
   "‹WAITING_TASK›",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "[action=card-approve]",
+  "[action=proposal-accept]",
   "Activer",
-  "[action=card-refuse]",
-  "Refuser",
+  "[action=proposal-refuse]",
+  "Écarter",
 ]
 `;
 
 exports[`a change card, for every kind of definition > step tool 1`] = `
 [
+  "nouveau workflow jardin · version 1",
   "Une phrase.",
   "[rightsAdded=true]",
   "Ajoute : banque/transactions",
@@ -2013,16 +2094,16 @@ exports[`a change card, for every kind of definition > step tool 1`] = `
   "read.rows (integer)",
   "‹TOOL_LIMITS›",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "[action=card-approve]",
+  "[action=proposal-accept]",
   "Activer",
-  "[action=card-refuse]",
-  "Refuser",
+  "[action=proposal-refuse]",
+  "Écarter",
 ]
 `;
 
 exports[`a change card, for every kind of definition > step transform 1`] = `
 [
+  "nouveau workflow jardin · version 1",
   "Une phrase.",
   "Ce qu’il peut faire",
   "- Fait un calcul, sans fichier ni réseau.",
@@ -2052,16 +2133,16 @@ exports[`a change card, for every kind of definition > step transform 1`] = `
   "1 s de calcul, 64 Mio de mémoire, 1 Mio de résultat",
   "‹TRANSFORM_LIMITS›",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "[action=card-approve]",
+  "[action=proposal-accept]",
   "Activer",
-  "[action=card-refuse]",
-  "Refuser",
+  "[action=proposal-refuse]",
+  "Écarter",
 ]
 `;
 
 exports[`a change card, for every kind of definition > tool in ask answer 1`] = `
 [
+  "nouveau workflow jardin · version 1",
   "Une phrase.",
   "[rightsAdded=true]",
   "Ajoute : banque/transactions",
@@ -2103,16 +2184,16 @@ exports[`a change card, for every kind of definition > tool in ask answer 1`] = 
   "garder · jeter",
   "‹ASK_STEPS_LIMITS›",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "[action=card-approve]",
+  "[action=proposal-accept]",
   "Activer",
-  "[action=card-refuse]",
-  "Refuser",
+  "[action=proposal-refuse]",
+  "Écarter",
 ]
 `;
 
 exports[`a change card, for every kind of definition > tool in ask refused 1`] = `
 [
+  "nouveau workflow jardin · version 1",
   "Une phrase.",
   "[rightsAdded=true]",
   "Ajoute : banque/transactions",
@@ -2154,16 +2235,16 @@ exports[`a change card, for every kind of definition > tool in ask refused 1`] =
   "garder · jeter",
   "‹ASK_STEPS_LIMITS›",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "[action=card-approve]",
+  "[action=proposal-accept]",
   "Activer",
-  "[action=card-refuse]",
-  "Refuser",
+  "[action=proposal-refuse]",
+  "Écarter",
 ]
 `;
 
 exports[`a change card, for every kind of definition > tool in decide answer 1`] = `
 [
+  "nouveau workflow jardin · version 1",
   "Une phrase.",
   "[rightsAdded=true]",
   "Ajoute : banque/transactions",
@@ -2211,16 +2292,16 @@ exports[`a change card, for every kind of definition > tool in decide answer 1`]
   "read.rows (integer)",
   "‹TOOL_LIMITS›",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "[action=card-approve]",
+  "[action=proposal-accept]",
   "Activer",
-  "[action=card-refuse]",
-  "Refuser",
+  "[action=proposal-refuse]",
+  "Écarter",
 ]
 `;
 
 exports[`a change card, for every kind of definition > tool in else 1`] = `
 [
+  "nouveau workflow jardin · version 1",
   "Une phrase.",
   "[rightsAdded=true]",
   "Ajoute : banque/transactions",
@@ -2249,16 +2330,16 @@ exports[`a change card, for every kind of definition > tool in else 1`] = `
   "read.rows (integer)",
   "‹TOOL_LIMITS›",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "[action=card-approve]",
+  "[action=proposal-accept]",
   "Activer",
-  "[action=card-refuse]",
-  "Refuser",
+  "[action=proposal-refuse]",
+  "Écarter",
 ]
 `;
 
 exports[`a change card, for every kind of definition > tool in find none 1`] = `
 [
+  "nouveau workflow jardin · version 1",
   "Une phrase.",
   "[rightsAdded=true]",
   "Ajoute : banque/transactions",
@@ -2296,16 +2377,16 @@ exports[`a change card, for every kind of definition > tool in find none 1`] = `
   "‹FIND_TASKS_ROUTES›",
   "‹WAITING_TASK›",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "[action=card-approve]",
+  "[action=proposal-accept]",
   "Activer",
-  "[action=card-refuse]",
-  "Refuser",
+  "[action=proposal-refuse]",
+  "Écarter",
 ]
 `;
 
 exports[`a change card, for every kind of definition > tool in find one 1`] = `
 [
+  "nouveau workflow jardin · version 1",
   "Une phrase.",
   "[rightsAdded=true]",
   "Ajoute : banque/transactions",
@@ -2343,16 +2424,16 @@ exports[`a change card, for every kind of definition > tool in find one 1`] = `
   "‹FIND_TASKS_ROUTES›",
   "‹WAITING_TASK›",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "[action=card-approve]",
+  "[action=proposal-accept]",
   "Activer",
-  "[action=card-refuse]",
-  "Refuser",
+  "[action=proposal-refuse]",
+  "Écarter",
 ]
 `;
 
 exports[`a change card, for every kind of definition > tool in find several 1`] = `
 [
+  "nouveau workflow jardin · version 1",
   "Une phrase.",
   "[rightsAdded=true]",
   "Ajoute : banque/transactions",
@@ -2390,16 +2471,16 @@ exports[`a change card, for every kind of definition > tool in find several 1`] 
   "‹FIND_TASKS_ROUTES›",
   "‹WAITING_TASK›",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "[action=card-approve]",
+  "[action=proposal-accept]",
   "Activer",
-  "[action=card-refuse]",
-  "Refuser",
+  "[action=proposal-refuse]",
+  "Écarter",
 ]
 `;
 
 exports[`a change card, for every kind of definition > tool in loop body 1`] = `
 [
+  "nouveau workflow jardin · version 1",
   "Une phrase.",
   "[rightsAdded=true]",
   "Ajoute : banque/transactions",
@@ -2442,16 +2523,16 @@ exports[`a change card, for every kind of definition > tool in loop body 1`] = `
   "read.rows (integer)",
   "‹TOOL_LIMITS›",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "[action=card-approve]",
+  "[action=proposal-accept]",
   "Activer",
-  "[action=card-refuse]",
-  "Refuser",
+  "[action=proposal-refuse]",
+  "Écarter",
 ]
 `;
 
 exports[`a change card, for every kind of definition > tool in then 1`] = `
 [
+  "nouveau workflow jardin · version 1",
   "Une phrase.",
   "[rightsAdded=true]",
   "Ajoute : banque/transactions",
@@ -2480,16 +2561,16 @@ exports[`a change card, for every kind of definition > tool in then 1`] = `
   "read.rows (integer)",
   "‹TOOL_LIMITS›",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "[action=card-approve]",
+  "[action=proposal-accept]",
   "Activer",
-  "[action=card-refuse]",
-  "Refuser",
+  "[action=proposal-refuse]",
+  "Écarter",
 ]
 `;
 
 exports[`a change card, for every kind of definition > tool in then without if 1`] = `
 [
+  "nouveau workflow jardin · version 1",
   "Une phrase.",
   "[rightsAdded=true]",
   "Ajoute : banque/transactions",
@@ -2519,10 +2600,9 @@ exports[`a change card, for every kind of definition > tool in then without if 1
   "read.rows (integer)",
   "‹TOOL_LIMITS›",
   "Empreinte de la version : 7c1e90ab",
-  "Réponse attendue avant 30 déc. 2099, 08:20.",
-  "[action=card-approve]",
+  "[action=proposal-accept]",
   "Activer",
-  "[action=card-refuse]",
-  "Refuser",
+  "[action=proposal-refuse]",
+  "Écarter",
 ]
 `;

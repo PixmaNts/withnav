@@ -804,7 +804,7 @@ function GroupCard({ persona, group, value, invalid, onChange, readOnly, skill, 
       )}
       {group.id === "missions" && total > 0 && (
         <p className="m-0 px-3 pb-2.5 text-meta text-muted-foreground" data-section="missions-group-note">
-          Chaque outil s’accorde à part. Avec <code className="font-mono">mission_draft</code>, {nameOf(persona)} prépare une mission (un persona, un but, quand) que vous relisez dans sa conversation : un brouillon ne programme jamais rien par lui-même, seul votre clic sur « Programmer la mission » le fait. Avec <code className="font-mono">missions_read</code>, il lit la liste de vos missions, sans pouvoir les arrêter ni les changer.
+          Chaque outil s’accorde à part. Avec <code className="font-mono">scheduled_task_propose</code>, {nameOf(persona)} propose une tâche programmée (un persona, un but, quand) : rien n’est programmé tant que vous n’avez pas accepté la proposition. Avec <code className="font-mono">missions_read</code>, il lit la liste de vos missions, sans pouvoir les arrêter ni les changer.
         </p>
       )}
       {group.id === "tasks" && total > 0 && <p className="m-0 px-3 pb-2.5 text-meta text-muted-foreground">Une tâche que {nameOf(persona)} crée porte son nom comme auteur. <code className="font-mono">task_create</code> ne lui est offert que dans vos conversations, et seulement avec l’accès Complet.</p>}

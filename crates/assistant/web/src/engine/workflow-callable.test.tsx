@@ -2,8 +2,8 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { activatable, callableCheck, callableContract, rightsCheck, type EngineCard } from "./api"
-import { cardDefinitions, parseDefinition } from "./definition"
-import { CardView } from "./cards"
+import { readDefinitions, parseDefinition } from "./definition"
+import { ProposedDefinition } from "./cards"
 import { CALLABLE_LIMITS } from "./workflow-callable"
 
 const callable = {
@@ -82,9 +82,9 @@ describe("a callable workflow contract", () => {
   it("shows the callable surface and personas before activation, with the pending-call limit", () => {
     const answer = vi.fn(async () => {})
     const subject = newCard()
-    expect(callableCheck(cardDefinitions(subject)).kind).toBe("ok")
-    expect(activatable(cardDefinitions(subject))).toBe(true)
-    render(<CardView card={subject} onAnswer={answer} />)
+    expect(callableCheck(readDefinitions(subject)).kind).toBe("ok")
+    expect(activatable(readDefinitions(subject))).toBe(true)
+    render(<ProposedDefinition offered={subject} answer={answer} />)
     expect(screen.getByText("Outil appelable")).toBeTruthy()
     expect(screen.getByText(CALLABLE_LIMITS)).toBeTruthy()
     expect(document.querySelector('[data-callable-description]')?.textContent).toContain("Classe un document")
@@ -99,15 +99,15 @@ describe("a callable workflow contract", () => {
     expect(limits).toContain("Épingler ne donne aucun droit d’exécuter")
     expect(limits).not.toContain("pas encore disponible")
     fireEvent.click(screen.getByRole("button", { name: "Activer classeur version 1" }))
-    expect(answer).toHaveBeenCalledWith(expect.objectContaining({ id: "card-callable" }), "approve")
+    expect(answer).toHaveBeenCalledWith("accept")
   })
 
   it("shows persona additions and removals against the base version and a removed contract", () => {
     const base = definition({ ...callable, allow: ["coordinator", "ops"], pin: ["ops"] })
     const modified = definition({ ...callable, allow: ["coordinator", "budget"], pin: ["coordinator"] })
     const modifiedCard = card(modified, base, { added: ["execute:budget"], removed: ["execute:ops"] })
-    expect(activatable(cardDefinitions(modifiedCard))).toBe(true)
-    render(<CardView card={modifiedCard} onAnswer={async () => {}} />)
+    expect(activatable(readDefinitions(modifiedCard))).toBe(true)
+    render(<ProposedDefinition offered={modifiedCard} answer={async () => {}} />)
     const changes = document.querySelector('[data-callable-changes]')?.textContent ?? ""
     expect(changes).toContain("ajoute l’exécution pour budget")
     expect(changes).toContain("retire l’exécution pour ops")
@@ -120,8 +120,8 @@ describe("a callable workflow contract", () => {
       definition(),
       { added: [], removed: ["execute:budget", "execute:coordinator"] },
     )
-    expect(activatable(cardDefinitions(removed))).toBe(true)
-    render(<CardView card={removed} onAnswer={async () => {}} />)
+    expect(activatable(readDefinitions(removed))).toBe(true)
+    render(<ProposedDefinition offered={removed} answer={async () => {}} />)
     expect(screen.getByText("Outil appelable retiré")).toBeTruthy()
     const removal = document.querySelector('[data-callable-changes]')?.textContent ?? ""
     expect(removal).toContain("retire l’exécution pour coordinator, budget")
@@ -129,9 +129,9 @@ describe("a callable workflow contract", () => {
 
   it("refuses activation when the callable rights or the declaration do not match", () => {
     const missing = card(definition(), undefined, { added: ["execute:coordinator"], removed: [] })
-    expect(callableCheck(cardDefinitions(missing)).kind).toBe("mismatch")
-    expect(activatable(cardDefinitions(missing))).toBe(false)
-    render(<CardView card={missing} onAnswer={async () => {}} />)
+    expect(callableCheck(readDefinitions(missing)).kind).toBe("mismatch")
+    expect(activatable(readDefinitions(missing))).toBe(false)
+    render(<ProposedDefinition offered={missing} answer={async () => {}} />)
     expect(document.querySelector('[data-callable-check="mismatch"]')).toBeTruthy()
 
     cleanup()
@@ -141,18 +141,9 @@ describe("a callable workflow contract", () => {
       { added: ["execute:coordinator"], removed: [] },
     )
     expect(callableContract(parseDefinition(inconsistent.change!.definition))).toBeNull()
-    expect(activatable(cardDefinitions(inconsistent))).toBe(false)
-    render(<CardView card={inconsistent} onAnswer={async () => {}} />)
+    expect(activatable(readDefinitions(inconsistent))).toBe(false)
+    render(<ProposedDefinition offered={inconsistent} answer={async () => {}} />)
     expect(document.querySelector('[data-callable-check="mismatch"]')).toBeTruthy()
-  })
-
-  it("refuses execution rights the bound request does not carry, when no tool right changes", () => {
-    const delta = { added: ["execute:budget", "execute:coordinator"], removed: [] }
-    const subject = { ...newCard(), request: { rights_delta: { ...delta, added: ["execute:coordinator"] } } }
-    expect(rightsCheck(cardDefinitions(subject)).kind).toBe("none")
-    render(<CardView card={subject} onAnswer={async () => {}} />)
-    expect(screen.queryByRole("button", { name: /^Activer / })).toBeNull()
-    expect(document.querySelector('[data-callable-check="mismatch"]')?.textContent).toContain("la demande liée à la carte ne porte pas les mêmes droits")
   })
 
   it("accepts callable execution rights beside MCP rights and verifies both", () => {
@@ -163,12 +154,12 @@ describe("a callable workflow contract", () => {
       added: ["execute:budget", "execute:coordinator", "mcp:fixture/lookup"],
       removed: [],
     })
-    const check = rightsCheck(cardDefinitions(subject))
+    const check = rightsCheck(readDefinitions(subject))
     expect(check.kind).toBe("tools")
     expect(check.kind === "tools" && [check.persona, check.calls.length, check.removed]).toEqual(["budget", 1, []])
-    expect(callableCheck(cardDefinitions(subject)).kind).toBe("ok")
-    expect(activatable(cardDefinitions(subject))).toBe(true)
-    render(<CardView card={subject} onAnswer={async () => {}} />)
+    expect(callableCheck(readDefinitions(subject)).kind).toBe("ok")
+    expect(activatable(readDefinitions(subject))).toBe(true)
+    render(<ProposedDefinition offered={subject} answer={async () => {}} />)
     expect(document.querySelector('[data-rights-check="tools"]')).toBeTruthy()
     expect(document.querySelector('[data-section="card-callable"]')).toBeTruthy()
     cleanup()
@@ -176,7 +167,7 @@ describe("a callable workflow contract", () => {
       added: ["mcp:fixture/lookup"],
       removed: [],
     })
-    expect(rightsCheck(cardDefinitions(wrong)).kind).toBe("mismatch")
-    expect(activatable(cardDefinitions(wrong))).toBe(false)
+    expect(rightsCheck(readDefinitions(wrong)).kind).toBe("mismatch")
+    expect(activatable(readDefinitions(wrong))).toBe(false)
   })
 })

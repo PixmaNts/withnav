@@ -40,7 +40,7 @@ function viewOf(persona: string, rev: number, over: Record<string, unknown> = {}
       // Delegation: the Coordinator's alone, by name, granted to none by default.
       { id: "delegation", whole: false, whole_allowed: false, tools: [coordinator ? tool("persona_delegate", false) : tool("persona_delegate", false, false, "persona_delegate delegates to a persona, granted to the Coordinator only")] },
       // Missions: the Coordinator's alone, each tool by name, none granted by default.
-      { id: "missions", whole: false, whole_allowed: false, tools: ["mission_draft", "missions_read"].map((n) => coordinator ? tool(n, false) : tool(n, false, false, `${n} prepares the owner's missions, granted to the Coordinator only`)) },
+      { id: "missions", whole: false, whole_allowed: false, tools: ["scheduled_task_propose", "missions_read"].map((n) => coordinator ? tool(n, false) : tool(n, false, false, `${n} prepares the owner's missions, granted to the Coordinator only`)) },
       { id: "workflows", whole: false, whole_allowed: coordinator, tools: coordinator ? [tool("workflows_read", true), tool("workflow_propose", false)] : [engineOnly("workflows_read")] },
       { id: "system", whole: false, whole_allowed: false, tools: [tool("todo", false), tool("request_secret", false, false, "request_secret is never granted to a persona")] },
     ],
@@ -571,22 +571,22 @@ describe("Personas", () => {
     expect(within(other).getAllByText(/délègue à un persona, réservé au Coordinateur/).length).toBeGreaterThan(0)
   })
 
-  it("grants the Coordinator mission_draft and missions_read one by one, never as a whole group, and keeps them from the others", async () => {
+  it("grants the Coordinator scheduled_task_propose and missions_read one by one, never as a whole group, and keeps them from the others", async () => {
     host()
     await open("personas/coordinator")
     const missions = await screen.findByRole("group", { name: "Missions" })
     expect(within(missions).getByText("Préparer vos missions programmées et les lire, sans rien programmer")).toBeTruthy()
-    expect(missions.querySelector('[data-section="missions-group-note"]')?.textContent).toMatch(/Chaque outil s’accorde à part\..*un brouillon ne programme jamais rien par lui-même, seul votre clic sur « Programmer la mission » le fait\..*sans pouvoir les arrêter ni les changer\./)
-    fireEvent.click(box(missions, "mission_draft"))
+    expect(missions.querySelector('[data-section="missions-group-note"]')?.textContent).toMatch(/Chaque outil s’accorde à part\..*rien n’est programmé tant que vous n’avez pas accepté la proposition\..*sans pouvoir les arrêter ni les changer\./)
+    fireEvent.click(box(missions, "scheduled_task_propose"))
     expect(within(missions).getByText("Par outil · 1 sur 2")).toBeTruthy()
     fireEvent.click(screen.getByRole("button", { name: "Enregistrer" }))
     await settle()
-    expect(lastEdit().tools.find((g: { group: string }) => g.group === "missions")).toEqual({ group: "missions", whole: false, granted: ["mission_draft"] })
+    expect(lastEdit().tools.find((g: { group: string }) => g.group === "missions")).toEqual({ group: "missions", whole: false, granted: ["scheduled_task_propose"] })
     fireEvent.click(box(missions, "missions_read"))
     expect(within(missions).getByText("Par outil · 2 sur 2")).toBeTruthy()
     fireEvent.click(screen.getByRole("button", { name: "Enregistrer" }))
     await settle()
-    expect(lastEdit().tools.find((g: { group: string }) => g.group === "missions")).toEqual({ group: "missions", whole: false, granted: ["mission_draft", "missions_read"] })
+    expect(lastEdit().tools.find((g: { group: string }) => g.group === "missions")).toEqual({ group: "missions", whole: false, granted: ["scheduled_task_propose", "missions_read"] })
     cleanup()
     await open("personas/shopper")
     const other = await screen.findByRole("group", { name: "Missions" })

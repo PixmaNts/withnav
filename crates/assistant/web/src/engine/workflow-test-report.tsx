@@ -1,6 +1,6 @@
 import { useState } from "react"
 import { Button } from "@/components/ui/button"
-import { EngineError, rerunTestCases, type EngineCard, type TestCaseResult, type TestMismatch, type TestReport } from "./api"
+import { EngineError, rerunTestCases, type TestCaseResult, type TestMismatch, type TestReport } from "./api"
 
 /** The last test-case report of a workflow proposal: what the cases expected and what the simulated run gave. */
 
@@ -18,10 +18,8 @@ function whatFr(m: TestMismatch): string {
 const RERUN_REFUSED: Record<string, string> = {
   no_kept_cases: "les cas ne sont plus gardés (le serveur a redémarré) : demandez au Coordinateur de les relancer.",
   preview_in_progress: "un autre test ou une prévisualisation est en cours : réessayez dans un instant.",
-  card_not_pending: "cette proposition n'est plus en attente.",
-  card_expired: "cette proposition a expiré.",
-  stale_base: "le workflow a changé depuis cette proposition.",
-  change_invalid: "cette proposition n'est plus valide.",
+  not_found: "cette proposition n'est plus en attente.",
+  change_invalid: "cette proposition ne peut plus être acceptée.",
 }
 
 function rerunErrorFr(error: unknown): string {
@@ -63,8 +61,8 @@ function CaseLine({ result }: { result: TestCaseResult }) {
   )
 }
 
-/** The report with its re-run; a card read that brings a newer report remounts it (keyed on `ran_at` by the caller). */
-export function WorkflowTestReport({ card, report: kept }: { card: EngineCard; report: TestReport }) {
+/** The report with its re-run; a read that brings a newer report remounts it (keyed on `ran_at` by the caller). */
+export function WorkflowTestReport({ proposal, report: kept }: { proposal: string; report: TestReport }) {
   const [fresh, setFresh] = useState<TestReport | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -74,7 +72,7 @@ export function WorkflowTestReport({ card, report: kept }: { card: EngineCard; r
     setBusy(true)
     setError(null)
     try {
-      setFresh(await rerunTestCases(card))
+      setFresh(await rerunTestCases(proposal))
     } catch (failure) {
       setError(rerunErrorFr(failure))
     } finally {

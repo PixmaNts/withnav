@@ -2,8 +2,8 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { activatable, clockAt, listWorkflows, type EngineCard, type GraphNode, type WorkflowItem } from "./api"
-import { cardDefinitions, parseDefinition } from "./definition"
-import { answerAndDescribe, CardView } from "./cards"
+import { readDefinitions, parseDefinition } from "./definition"
+import { acceptedDefinition, ProposedDefinition } from "./cards"
 import { nodeDescription, nodeRunStatus } from "./workflow-canvas"
 import { ClockStatus } from "./workflows"
 
@@ -38,8 +38,8 @@ describe("a workflow started once by the clock, before activation", () => {
   it("shows the instant and its limits on the card, and activates it", () => {
     const answer = vi.fn(async () => {})
     const card = cardOf(definition)
-    expect(activatable(cardDefinitions(card))).toBe(true)
-    render(<CardView card={card} onAnswer={answer} />)
+    expect(activatable(readDefinitions(card))).toBe(true)
+    render(<ProposedDefinition offered={card} answer={answer} />)
     const section = screen.getByRole("region", { name: "Départ à heure fixe" })
     expect(section.querySelector("[data-clock-at]")!.textContent).toBe(AT)
     expect(section.querySelector("[data-clock-at]")!.getAttribute("datetime")).toBe(AT)
@@ -47,26 +47,26 @@ describe("a workflow started once by the clock, before activation", () => {
       "reporte le départ", "366 prochains jours"]) expect(section.textContent).toContain(words)
     expect(section.textContent).not.toContain("l’exécution peut être annulée")
     fireEvent.click(screen.getByRole("button", { name: "Activer clock-out version 1" }))
-    expect(answer).toHaveBeenCalledWith(expect.objectContaining({ id: "card-clock" }), "approve")
+    expect(answer).toHaveBeenCalledWith("accept")
   })
 
   it("keeps a clock workflow calling an MCP tool on the exact right check", () => {
     const withTool = { ...definition, steps: [lookup, ...definition.steps] }
-    expect(activatable(cardDefinitions(cardOf(withTool, ["mcp:fixture/lookup"])))).toBe(true)
-    expect(activatable(cardDefinitions(cardOf(withTool)))).toBe(false)
+    expect(activatable(readDefinitions(cardOf(withTool, ["mcp:fixture/lookup"])))).toBe(true)
+    expect(activatable(readDefinitions(cardOf(withTool)))).toBe(false)
   })
 
   it("never activates a clock subscription without a readable instant", () => {
     const card = cardOf({ ...definition, subscribe: [{ event: "clock.once@1", at: "" }] })
-    expect(activatable(cardDefinitions(card))).toBe(false)
-    render(<CardView card={card} onAnswer={async () => {}} />)
+    expect(activatable(readDefinitions(card))).toBe(false)
+    render(<ProposedDefinition offered={card} answer={async () => {}} />)
     expect(document.querySelector('[data-clock-check="unreadable"]')).toBeTruthy()
     expect(screen.queryByRole("button", { name: /^Activer/ })).toBeNull()
   })
 
   it("says when the approved workflow will run instead of « aucune exécution automatique »", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(cardOf(definition, [], "approved")), { status: 200, headers: { "content-type": "application/json" } })))
-    const outcome = await answerAndDescribe(cardOf(definition), "approve", () => {})
+    const outcome = acceptedDefinition(cardOf(definition).change!)
     expect(outcome).toEqual({ text: `« clock-out » version 1 est activé : il tournera une fois, à ${AT}.`, bad: false, workflow: "clock-out" })
   })
 })
@@ -75,7 +75,7 @@ it("says that a new version of a retired workflow starts nothing", async () => {
   const retired = cardOf(definition)
   retired.change!.retired = true
   vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ ...retired, state: "approved" }), { status: 200, headers: { "content-type": "application/json" } })))
-  const outcome = await answerAndDescribe(retired, "approve", () => {})
+  const outcome = acceptedDefinition(retired.change!)
   expect(outcome).toMatchObject({ bad: false, workflow: "clock-out" })
   expect(outcome!.text).toContain("Le workflow reste retiré")
   expect(outcome!.text).not.toContain("est activé")
@@ -126,10 +126,10 @@ describe("a clock workflow after activation", () => {
 describe("a workflow's daily cap on the approval card", () => {
   it("shows the cap when the definition sets one and shows nothing new when absent", () => {
     const capped = { ...definition, limits: { ...definition.limits, runs_per_day: 3 } }
-    render(<CardView card={cardOf(capped)} onAnswer={async () => {}} />)
+    render(<ProposedDefinition offered={cardOf(capped)} answer={async () => {}} />)
     expect(document.querySelector("[data-run-cap]")!.textContent).toBe("Tourne au plus 3 exécutions par jour.")
     cleanup()
-    render(<CardView card={cardOf(definition)} onAnswer={async () => {}} />)
+    render(<ProposedDefinition offered={cardOf(definition)} answer={async () => {}} />)
     expect(document.querySelector("[data-run-cap]")).toBeNull()
   })
 })

@@ -2,8 +2,8 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { activatable, seenSteps, type EngineCard, type WorkflowDetail } from "./api"
-import { cardDefinitions, parseDefinition } from "./definition"
-import { CardView } from "./cards"
+import { readDefinitions, parseDefinition } from "./definition"
+import { ProposedDefinition } from "./cards"
 import { EngineWorkflows } from "./workflows"
 
 const json = (body: unknown) => new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } })
@@ -36,52 +36,52 @@ describe("mémoire entre exécutions sur la carte d’approbation", () => {
       { step: "known", set: "offers", key: "item.url", mode: "check" },
       { step: "remember", set: "offers", key: "item.url", mode: "add" },
     ])
-    expect(activatable(cardDefinitions(card(nested)))).toBe(true)
+    expect(activatable(readDefinitions(card(nested)))).toBe(true)
     for (const bad of [
       { ...seenStep("x", "offers", "'u'", "check"), seen: { set: "Offers", key: "'u'", mode: "check" } },
       { ...seenStep("x", "offers", "'u'", "check"), seen: { set: "offers", key: "'u'", mode: "delete" } },
       { ...seenStep("x", "offers", "'u'", "check"), seen: { set: "offers", key: "'u'", mode: "check", extra: 1 } },
     ]) {
       expect(seenSteps(parseDefinition(JSON.stringify(definition([bad]))))).toBeNull()
-      expect(activatable(cardDefinitions(card(definition([bad]))))).toBe(false)
+      expect(activatable(readDefinitions(card(definition([bad]))))).toBe(false)
     }
     expect(seenSteps(parseDefinition("not json"))).toBeNull()
     expect(seenSteps(parseDefinition(JSON.stringify(definition([{ id: "out", output: { x: "True" } }]))))).toEqual({ steps: [] })
   })
 
   it("montre les ensembles lus, ajoutés ou les deux, y compris dans une boucle", () => {
-    render(<CardView card={card(definition([seenStep("known", "offers", "'u'", "check")]))} onAnswer={async () => {}} />)
+    render(<ProposedDefinition offered={card(definition([seenStep("known", "offers", "'u'", "check")]))} answer={async () => {}} />)
     let section = document.querySelector<HTMLElement>('[data-section="card-seen"]')!
     expect(section.getAttribute("aria-label")).toBe("Mémoire entre exécutions")
     expect(section.textContent).toContain("Mémoire entre exécutions")
     expect(section.textContent).toContain("Lit des clés dans « offers »")
     cleanup()
 
-    render(<CardView card={card(definition([seenStep("remember", "offers", "'u'", "add")]))} onAnswer={async () => {}} />)
+    render(<ProposedDefinition offered={card(definition([seenStep("remember", "offers", "'u'", "add")]))} answer={async () => {}} />)
     section = document.querySelector<HTMLElement>('[data-section="card-seen"]')!
     expect(section.textContent).toContain("Ajoute des clés dans « offers »")
     cleanup()
 
-    render(<CardView card={card(definition([
+    render(<ProposedDefinition offered={card(definition([
       seenStep("known", "offers", "'u'", "check"),
       seenStep("remember", "offers", "'u'", "add"),
-    ]))} onAnswer={async () => {}} />)
+    ]))} answer={() => {}} />)
     section = document.querySelector<HTMLElement>('[data-section="card-seen"]')!
     expect(section.textContent).toContain("Lit et ajoute des clés dans « offers »")
     cleanup()
 
-    render(<CardView card={card(definition([{
+    render(<ProposedDefinition offered={card(definition([{
       id: "each", loop: { over: "event.payload.items", max: 2, as: "item", do: [
         seenStep("known", "offers", "item", "check"),
         seenStep("remember", "offers", "item", "add"),
       ] },
-    }]))} onAnswer={async () => {}} />)
+    }]))} answer={() => {}} />)
     section = document.querySelector<HTMLElement>('[data-section="card-seen"]')!
     expect(section.textContent).toContain("Lit et ajoute des clés dans « offers »")
   })
 
   it("n’affiche rien pour une définition sans étape seen", () => {
-    render(<CardView card={card(definition([{ id: "out", output: { x: "True" } }]))} onAnswer={async () => {}} />)
+    render(<ProposedDefinition offered={card(definition([{ id: "out", output: { x: "True" } }]))} answer={async () => {}} />)
     expect(document.querySelector('[data-section="card-seen"]')).toBeNull()
     expect(screen.queryByText("Mémoire entre exécutions")).toBeNull()
   })
@@ -120,7 +120,7 @@ describe("mémoire sur la page du workflow", () => {
   it("montre le compte et la dernière clé clippée à 80 caractères", async () => {
     window.location.hash = "#workflows/veille"
     serve(workflowDetail())
-    render(<EngineWorkflows onSignedOut={() => {}} cards={[]} />)
+    render(<EngineWorkflows onSignedOut={() => {}} proposals={[]} />)
     await settle()
     await waitFor(() => expect(document.querySelector('[data-seen-summary="offers"]')).toBeTruthy())
     const line = document.querySelector<HTMLElement>('[data-seen-summary="offers"]')!
@@ -132,7 +132,7 @@ describe("mémoire sur la page du workflow", () => {
   it("n’affiche aucune mémoire quand le workflow n’a aucune clé", async () => {
     window.location.hash = "#workflows/veille"
     serve(workflowDetail([]))
-    render(<EngineWorkflows onSignedOut={() => {}} cards={[]} />)
+    render(<EngineWorkflows onSignedOut={() => {}} proposals={[]} />)
     await settle()
     await waitFor(() => expect(document.querySelector('[data-step-id="known"]')).toBeTruthy())
     expect(document.querySelector("[data-seen-summary]")).toBeNull()
@@ -142,7 +142,7 @@ describe("mémoire sur la page du workflow", () => {
   it("montre l’ensemble, le mode et l’expression de la clé d’une étape seen dans l’inspecteur", async () => {
     window.location.hash = "#workflows/veille"
     serve(workflowDetail())
-    render(<EngineWorkflows onSignedOut={() => {}} cards={[]} />)
+    render(<EngineWorkflows onSignedOut={() => {}} proposals={[]} />)
     await settle()
     await waitFor(() => expect(document.querySelector('[data-step-id="known"]')).toBeTruthy())
     fireEvent.click(screen.getByRole("tab", { name: "Étapes" }))

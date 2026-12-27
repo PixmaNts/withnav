@@ -10,7 +10,7 @@ import { EngineError, answerProposal, getProposal, probe, reasonOf, type NewMiss
 import { McpConnect, type McpPicked } from "./mcp-connect"
 import { MissionForm, refreshMissions } from "./missions"
 import { usePersonaIds } from "./persona-names"
-import type { Outcome } from "./cards"
+import { acceptedDefinition, ProposedDefinition, type Outcome } from "./cards"
 
 /** Tells an open Personas editor that a persona's file changed, so it reads it again unless the owner has a draft. */
 export const DEFINITION_SAVED = "assistant:definition-saved"
@@ -56,7 +56,7 @@ export function Proposal({ id, away = false, pending, onAnswered }: { id: string
       if (view.kind === "scheduled_task") void refreshMissions()
       // The session names the owner's zone, which every time on the page is said in.
       if (view.target === "timezone") void probe()
-      onAnswered?.({ text: `${view.summary} : ${choice === "refuse" ? "écartée" : "acceptée"}.`, bad: false })
+      onAnswered?.(choice !== "refuse" && view.definition ? acceptedDefinition(view.definition) : { text: `${view.summary} : ${choice === "refuse" ? "écartée" : "acceptée"}.`, bad: false })
     } catch (e) {
       const why = e instanceof EngineError ? e : null
       setNotice(why?.code === "proposal_changed" ? "Elle a changé depuis son affichage : la voici telle qu’elle est."
@@ -73,6 +73,9 @@ export function Proposal({ id, away = false, pending, onAnswered }: { id: string
         <Badge variant="outline">Proposition</Badge>
         <span className="font-semibold [overflow-wrap:anywhere]">{typo(view.summary)}</span>
       </div>
+      {view.definition && view.state === "open" && (
+        <ProposedDefinition offered={{ id: view.id, change: view.definition }} busy={busy} blocked={!!view.blocked} answer={(choice) => void answer(choice)} />
+      )}
       <dl aria-label="Ce qui est proposé" className="m-0 grid grid-cols-[minmax(7rem,auto)_minmax(0,1fr)] gap-x-3 gap-y-1.5">
         {view.lines.map((l) => <div key={l.label} className="contents"><dt className="text-muted-foreground">{typo(l.label)}</dt><dd className="m-0 whitespace-pre-wrap [overflow-wrap:anywhere]">{l.value}</dd></div>)}
       </dl>
@@ -84,10 +87,10 @@ export function Proposal({ id, away = false, pending, onAnswered }: { id: string
       )}
       {view.kind === "outside_agent" && <p className="m-0 text-meta text-warn">{typo(LIMITS)}</p>}
       {view.warnings.map((w) => <p key={w} className="m-0 text-meta text-warn">{typo(w)}</p>)}
-      {view.blocked && <p role="alert" className="m-0 text-meta text-warn">{typo(view.blocked)}</p>}
+      {view.blocked && <p role="alert" className="m-0 text-meta text-warn">Ne peut plus être acceptée : {typo(view.blocked)}</p>}
       {notice && <p role="status" className="m-0 text-meta text-destructive [overflow-wrap:anywhere]">{typo(notice)}</p>}
       {unread && <p role="status" className="m-0 text-meta text-destructive">{unread}</p>}
-      {view.state === "open" ? (
+      {view.state !== "open" ? <p role="status" className="m-0 text-muted-foreground">{SETTLED_FR[view.state]}</p> : !view.definition && (
         <>
           <p className="m-0 text-meta text-muted-foreground">Rien n’est enregistré tant que vous n’avez pas accepté ; un message dans la conversation ne vaut pas accord.</p>
           {view.kind === "mcp_server" && <McpConnect view={view} reread={read} pick={setPicked} />}
@@ -98,7 +101,7 @@ export function Proposal({ id, away = false, pending, onAnswered }: { id: string
             <Button variant="outline" data-action="proposal-refuse" disabled={busy} onClick={() => void answer("refuse")}>Écarter</Button>
           </div>
         </>
-      ) : <p role="status" className="m-0 text-muted-foreground">{SETTLED_FR[view.state]}</p>}
+      )}
       <div className="flex flex-wrap gap-x-3 gap-y-1 text-meta">
         {view.state === "accepted" && view.link && <ProposalLink href={view.link}>Ouvrir</ProposalLink>}
         {away && view.persona && view.conversation && <ProposalLink href={`#conversation/${encodeURIComponent(view.persona)}/${encodeURIComponent(view.conversation)}`}>Sa conversation</ProposalLink>}

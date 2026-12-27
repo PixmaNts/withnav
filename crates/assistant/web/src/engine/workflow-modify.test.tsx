@@ -2,8 +2,8 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { activatable, rightsCheck, type EngineCard } from "./api"
-import { cardDefinitions } from "./definition"
-import { CardView, definitionDiff } from "./cards"
+import { readDefinitions } from "./definition"
+import { ProposedDefinition, definitionDiff } from "./cards"
 
 const lookup = { id: "lookup", tool: { server: "fixture", name: "lookup", arguments: { value: "event.payload.reference" }, result: { matched: { type: "boolean" } } } }
 const baseDefinition = {
@@ -33,23 +33,23 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals() })
 describe("a modification card", () => {
   it("verifies removed rights against the base definition and allows activation", () => {
     const card = modificationCard()
-    const check = rightsCheck(cardDefinitions(card))
+    const check = rightsCheck(readDefinitions(card))
     expect(check.kind).toBe("tools")
     expect(check.kind === "tools" && [check.persona, check.calls.length, check.removed]).toEqual(["coordinator", 0, ["mcp:fixture/lookup"]])
-    expect(activatable(cardDefinitions(card))).toBe(true)
-    expect(activatable(cardDefinitions(modificationCard(newDefinition, { added: [], removed: [] })))).toBe(false)
+    expect(activatable(readDefinitions(card))).toBe(true)
+    expect(activatable(readDefinitions(modificationCard(newDefinition, { added: [], removed: [] })))).toBe(false)
   })
 
   it("shows the base version, a line diff and the removed right before activation", () => {
     const answer = vi.fn(async () => {})
-    render(<CardView card={modificationCard()} onAnswer={answer} />)
+    render(<ProposedDefinition offered={modificationCard()} answer={answer} />)
     expect(screen.getByText("modification de fixture-note · version 2 (remplace la version 1)")).toBeTruthy()
     expect(document.querySelector('[data-diff="remove"]')).toBeTruthy()
     expect(document.querySelector('[data-diff="add"]')).toBeTruthy()
     expect(document.querySelector('[data-rights-removed]')?.textContent).toBe("Retire : fixture/lookup")
     expect(screen.getByText("Droits demandés : retire mcp:fixture/lookup")).toBeTruthy()
     fireEvent.click(screen.getByRole("button", { name: "Activer fixture-note version 2" }))
-    expect(answer).toHaveBeenCalledWith(expect.objectContaining({ id: "card-mod" }), "approve")
+    expect(answer).toHaveBeenCalledWith("accept")
   })
 
   it("keeps common lines as context in a diff", () => {

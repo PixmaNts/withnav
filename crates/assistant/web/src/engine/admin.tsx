@@ -232,8 +232,8 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
       // Drafts the owner is still editing keep their edits; a clean one follows the files the replacement just wrote.
       await read("none")
       window.clearTimeout(undoExpiry.current)
-      setReceipt({ kind: "applied", from, to, done, undoable: true })
-      undoExpiry.current = window.setTimeout(() => setReceipt((current) => (current?.kind === "applied" && current.done.undo_token === done.undo_token ? { ...current, undoable: false } : current)), UNDO_MS)
+      setReceipt({ from, to, done, undoable: true })
+      undoExpiry.current = window.setTimeout(() => setReceipt((current) => (current?.done.undo_token === done.undo_token ? { ...current, undoable: false } : current)), UNDO_MS)
       setReplacing(null)
       notify({
         tone: "ok", lifetime: UNDO_MS, text: `Remplacé : ${from} par ${to} dans ${plural(usagesOf(done.changed), "usage")}.`,
@@ -266,9 +266,9 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
     setBusy(true)
     notify(null)
     try {
-      const undone = await undoReplacement(token)
+      await undoReplacement(token)
       window.clearTimeout(undoExpiry.current)
-      setReceipt(undone.failed_card_ids.length > 0 ? { kind: "undone", from, failed: undone.failed_card_ids } : null)
+      setReceipt(null)
       await read("none")
       notify({ tone: "ok", text: `Remplacement annulé : ${from} reprend ses usages.` })
     } catch (error) {
@@ -276,7 +276,7 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
         onSignedOut()
         return
       }
-      if (error instanceof EngineError && error.status === 404) setReceipt((current) => (current?.kind === "applied" ? { ...current, undoable: false } : current))
+      if (error instanceof EngineError && error.status === 404) setReceipt((current) => (current ? { ...current, undoable: false } : current))
       if (error instanceof EngineError && error.unknown) void read("none")
       notify({ tone: "bad", text: replacementRefusal(error, "undo") })
     } finally {
@@ -530,7 +530,7 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
           )}
           {receipt && (
             <ReceiptBanner receipt={receipt} busy={busy} onClose={() => setReceipt(null)}
-              onUndo={() => { if (receipt.kind === "applied") void undoReplace(receipt.done.undo_token, receipt.from) }} />
+              onUndo={() => { void undoReplace(receipt.done.undo_token, receipt.from) }} />
           )}
 
           {panel("providers", (

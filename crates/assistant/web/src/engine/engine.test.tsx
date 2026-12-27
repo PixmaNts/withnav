@@ -53,17 +53,12 @@ const TASKS = [
 const SENTENCE = "Quand un événement demo.reading@1 arrive : écrit morning = dates.hour(now) < 12."
 const BINDING = "416ded6f" + "a".repeat(56)
 const CARDS = [{
-  id: "card-1", state: "pending", subject: { kind: "change", change_id: "change-1" },
-  request: { target: { kind: "workflow", id: "matin" }, base_hash: null, proposed_hash: "b".repeat(64), rights_delta: { added: [], removed: [] } },
+  id: "card-1", state: "pending", subject: { kind: "change", change_id: "change-1" }, request: {},
   options: ["approve"], binding: BINDING,
   created_at: "2026-12-09T09:00:00Z", expires_at: "2099-12-09T10:00:00Z",
   change: {
-    target_kind: "workflow", target_id: "matin", version: 2, proposed_hash: "b".repeat(64), rights_delta: { added: [], removed: [] },
-    affected_readers: [], sentence: SENTENCE, definition: JSON.stringify({
-      lang: 1, kind: "workflow", id: "matin", persona: "budget", mode: "parallel", sensitivity: "private", inputs: [],
-      subscribe: [{ event: "demo.reading@1" }], limits: { allowance_s: 60 }, outputs: { morning: { type: "boolean" } },
-      steps: [{ id: "morning_check", output: { morning: "dates.hour(now) < 12" } }],
-    }, null, 2),
+    target_kind: "extension", target_id: "notes", version: 2, base_version: 1, proposed_hash: "b".repeat(64),
+    rights_delta: { added: [], removed: [] }, affected_readers: [], sentence: SENTENCE, definition: "",
   },
 }]
 
@@ -112,6 +107,7 @@ function engineHost(opts: { paired?: boolean; codes?: string[] } = {}) {
     if (c.path === "/api/v1/session") return { status: 200, body: { via: "cookie", expires_at: "2027-01-08T09:00:00Z" } }
     if (c.path.startsWith("/api/v1/tasks?")) return { status: 200, body: { items: TASKS, watermark: 0 } }
     if (c.path.startsWith("/api/v1/cards?")) return { status: 200, body: { items: CARDS, watermark: 0 } }
+    if (c.path === "/api/v1/cards/card-1/extension") return { status: 200, body: { card_id: "card-1", id: "notes" } }
     if (c.path.startsWith("/api/v1/workflows?")) return { status: 200, body: { items: WORKFLOWS, watermark: 0 } }
     if (c.path === "/api/v1/workflows/demo-releve-matin/definition") return { status: 200, body: { definition: MORNING_DEFINITION, persona: "budget", version: 1 } }
     const workflow = c.path.match(/^\/api\/v1\/workflows\/([^/?]+)$/)
@@ -607,8 +603,8 @@ describe("engine host", () => {
       if (c.path === "/api/v1/personas/coordinator/conversations/c1/events") return { status: 200, sse: [
         ...EVENTS,
         frame(5, "turn.start", { turn_id: "t2" }),
-        frame(6, "tool.pre_call", { turn_id: "t2", tool_call_id: "k1", name: "workflow_propose", args: {} }),
-        frame(7, "tool.post_call", { turn_id: "t2", tool_call_id: "k1", name: "workflow_propose", status: "ok", output: JSON.stringify({ result: { card_id: "card-9", version: 1, sentence: "Le workflow du matin" } }) }),
+        frame(6, "tool.pre_call", { turn_id: "t2", tool_call_id: "k1", name: "extension_propose", args: {} }),
+        frame(7, "tool.post_call", { turn_id: "t2", tool_call_id: "k1", name: "extension_propose", status: "ok", output: JSON.stringify({ result: { card_id: "card-9", version: 1, sentence: "Le workflow du matin" } }) }),
       ].join("") }
       return host(c)
     })
@@ -655,8 +651,8 @@ describe("engine host", () => {
         if (c.path === "/api/v1/personas/coordinator/conversations/c1/events") return { status: 200, sse: [
           ...EVENTS,
           frame(5, "turn.start", { turn_id: "t2" }),
-          frame(6, "tool.pre_call", { turn_id: "t2", tool_call_id: "k1", name: "workflow_propose", args: {} }),
-          frame(7, "tool.post_call", { turn_id: "t2", tool_call_id: "k1", name: "workflow_propose", status: "ok", output: JSON.stringify({ result: { card_id: "card-1", version: 2, sentence: SENTENCE } }) }),
+          frame(6, "tool.pre_call", { turn_id: "t2", tool_call_id: "k1", name: "extension_propose", args: {} }),
+          frame(7, "tool.post_call", { turn_id: "t2", tool_call_id: "k1", name: "extension_propose", status: "ok", output: JSON.stringify({ result: { card_id: "card-1", version: 2, sentence: SENTENCE } }) }),
           frame(8, "turn.end", { turn_id: "t2", outcome: "done" }),
         ].join("") }
         if (c.method === "POST" && c.path === "/api/v1/cards/card-1/answer") {
@@ -684,49 +680,49 @@ describe("engine host", () => {
       return within(sheet()!)
     }
 
-    it("shows the real card and activates it, refreshing Aujourd’hui and linking the workflow", async () => {
+    it("shows the real card and approves it, refreshing Aujourd’hui and linking its page", async () => {
       serve(proposalHost())
       const card = await openCard()
       expect(card.getByText(SENTENCE)).toBeTruthy()
       const reads = () => calls.filter((c) => c.path.startsWith("/api/v1/cards?")).length
       const before = reads()
-      fireEvent.click(card.getByRole("button", { name: "Activer matin version 2", hidden: true }))
+      fireEvent.click(await card.findByRole("button", { name: "Approuver", hidden: true }))
       await settle()
       const posts = calls.filter((c) => c.method === "POST")
       expect(posts.map((c) => [c.path, JSON.parse(c.body!)])).toEqual([["/api/v1/cards/card-1/answer", { option: "approve", binding: BINDING }]])
-      expect(card.getByRole("status", { hidden: true }).textContent).toBe("« matin » version 2 est activé, aucune exécution automatique pour l’instant. Ouvrir le workflow")
-      expect(card.getByRole("link", { name: "Ouvrir le workflow", hidden: true }).getAttribute("href")).toBe("#workflows/matin")
+      expect(card.getByRole("status", { hidden: true }).textContent).toBe("« notes » version 2 est en service. Ouvrir sa page")
+      expect(card.getByRole("link", { name: "Ouvrir sa page", hidden: true }).getAttribute("href")).toBe("#page/notes")
       // Read again: the card says what it is now, with no button left.
       await waitFor(() => expect(sheet()!.querySelector('[data-card-state="approved"]')?.textContent).toBe("État : approuvée (approve, depuis le web)."))
-      expect(card.queryByRole("button", { name: /Activer|Refuser/, hidden: true })).toBeNull()
+      expect(card.queryByRole("button", { name: /Approuver|Refuser/, hidden: true })).toBeNull()
       await waitFor(() => expect(reads()).toBeGreaterThan(before))
       expect(posts).toHaveLength(1)
     })
 
-    it("refuses it and says nothing was activated", async () => {
+    it("refuses it and says nothing changed", async () => {
       serve(proposalHost())
       const card = await openCard()
-      fireEvent.click(card.getByRole("button", { name: "Refuser matin version 2", hidden: true }))
+      fireEvent.click(await card.findByRole("button", { name: "Refuser", hidden: true }))
       await settle()
-      expect(card.getByRole("status", { hidden: true }).textContent).toBe("« matin » version 2 est refusé : rien n’a été activé.")
-      expect(card.queryByRole("link", { name: "Ouvrir le workflow", hidden: true })).toBeNull()
+      expect((await card.findByRole("status", { hidden: true })).textContent).toBe("Refusée : rien n’a changé.")
+      expect(card.queryByRole("link", { name: "Ouvrir sa page", hidden: true })).toBeNull()
     })
 
     it("says who answered first when the card was no longer pending", async () => {
       serve(proposalHost(() => ({ status: 409, problem: "card_not_pending", card: { ...CARDS[0], state: "approved", answer: "approve", surface: "telegram" } })))
       const card = await openCard()
-      fireEvent.click(card.getByRole("button", { name: "Activer matin version 2", hidden: true }))
+      fireEvent.click(await card.findByRole("button", { name: "Approuver", hidden: true }))
       await settle()
-      expect(card.getByRole("status", { hidden: true }).textContent).toBe("Réponse non prise en compte pour « matin » version 2 : elle a déjà reçu une réponse ou son échéance est passée. La carte est maintenant approuvée (approve, depuis Telegram).")
+      expect(card.getByRole("status", { hidden: true }).textContent).toBe("Réponse non prise en compte pour « notes » version 2 : elle a déjà reçu une réponse ou son échéance est passée. La carte est maintenant approuvée (approve, depuis Telegram).")
     })
 
     it("says a lost answer's result is unknown and reads the card again by its id", async () => {
       const host = proposalHost(() => ({ status: 504, raw: "" }))
       serve(host)
       const card = await openCard()
-      fireEvent.click(card.getByRole("button", { name: "Activer matin version 2", hidden: true }))
+      fireEvent.click(await card.findByRole("button", { name: "Approuver", hidden: true }))
       await settle()
-      expect(card.getByRole("status", { hidden: true }).textContent).toMatch(/^Résultat inconnu pour « matin » version 2 : réponse envoyée, retour illisible \(HTTP 504\) ; relue : en attente\.$/)
+      expect(card.getByRole("status", { hidden: true }).textContent).toMatch(/^Résultat inconnu pour « notes » version 2 : réponse envoyée, retour illisible \(HTTP 504\) ; relue : en attente\.$/)
       expect(calls.filter((c) => c.method === "POST")).toHaveLength(1)
     })
 
@@ -943,24 +939,9 @@ describe("engine host", () => {
     expect(screen.getByRole("alert").textContent).toBe("Le moteur n’a pas de workflow « inconnu ».")
   })
 
-  it("shows a proposal card whole: sentence, definition as additions, no rights, eight binding digits", async () => {
-    serve(engineHost({ paired: true }))
-    await open("aujourdhui")
-    const card = await screen.findByRole("article", { name: "Carte à décider" })
-    expect(within(card).getByText(SENTENCE)).toBeTruthy()
-    expect(within(card).getByText("nouveau workflow matin · version 2")).toBeTruthy()
-    const lines = within(card).getByLabelText("Définition proposée (ajouts)").textContent
-    expect(lines).toBe(CARDS[0].change.definition.split("\n").map((line) => `+ ${line}`).join(""))
-    expect(within(card).getByText("Droits demandés : aucun")).toBeTruthy()
-    expect(within(card).getByText("416ded6f")).toBeTruthy()
-    expect(within(card).getByRole("button", { name: "Activer matin version 2" })).toBeTruthy()
-    expect(within(card).getByRole("button", { name: "Refuser matin version 2" })).toBeTruthy()
-    expect(within(card).queryByText(/pas encore branché/)).toBeNull()
-  })
-
   for (const [button, option, notice] of [
-    ["Activer", "approve", "« matin » version 2 est activé, aucune exécution automatique pour l’instant."],
-    ["Refuser", "refuse", "« matin » version 2 est refusé : rien n’a été activé."],
+    ["Approuver", "approve", "« notes » version 2 est en service."],
+    ["Refuser", "refuse", "Refusée : rien n’a changé."],
   ] as const) {
     it(`answers ${option} with the binding shown and the CSRF header, then reads the cards again`, async () => {
       const host = engineHost({ paired: true })
@@ -968,7 +949,7 @@ describe("engine host", () => {
       await open("aujourdhui")
       const reads = () => calls.filter((c) => c.path.startsWith("/api/v1/cards?")).length
       const before = reads()
-      fireEvent.click(await screen.findByRole("button", { name: `${button} matin version 2` }))
+      fireEvent.click(await screen.findByRole("button", { name: button }))
       expect(await screen.findByText(notice)).toBeTruthy()
       const posts = calls.filter((c) => c.method === "POST")
       expect(posts.map((c) => c.path)).toEqual(["/api/v1/cards/card-1/answer"])
@@ -977,18 +958,37 @@ describe("engine host", () => {
       expect(posts[0].headers["content-type"]).toBe("application/json")
       expect("authorization" in posts[0].headers).toBe(false)
       await waitFor(() => expect(reads()).toBeGreaterThan(before))
-      // Only an activation links the workflow it activated.
-      const link = screen.queryByRole("link", { name: "Ouvrir le workflow" })
-      expect(link?.getAttribute("href") ?? null).toBe(option === "approve" ? "#workflows/matin" : null)
+      // Only an approval links the page it put in service.
+      const link = screen.queryByRole("link", { name: "Ouvrir sa page" })
+      expect(link?.getAttribute("href") ?? null).toBe(option === "approve" ? "#page/notes" : null)
     })
   }
+
+  it("accepts a workflow proposed for Today with the version shown", async () => {
+    const view = {
+      id: "p1", kind: "workflow", summary: "Workflow matin", state: "open", shown: "s".repeat(64), lines: [], choices: [], warnings: [],
+      definition: { target_kind: "workflow", target_id: "matin", version: 1, proposed_hash: "b".repeat(64), rights_delta: { added: [], removed: [] }, affected_readers: [], sentence: SENTENCE, definition: JSON.stringify(MORNING_DEFINITION) },
+    }
+    const host = engineHost({ paired: true })
+    serve((c) => {
+      if (c.path === "/api/v1/proposals") return { status: 200, body: { proposals: [{ id: "p1", kind: "workflow", summary: "Workflow matin" }] } }
+      if (c.path === "/api/v1/proposals/p1/answer") return { status: 204 }
+      if (c.path === "/api/v1/proposals/p1") return { status: 200, body: view }
+      return host(c)
+    })
+    await open("aujourdhui")
+    fireEvent.click(await screen.findByRole("button", { name: "Activer matin version 1" }))
+    expect(await screen.findByText("« matin » version 1 est activé, aucune exécution automatique pour l’instant.")).toBeTruthy()
+    const posts = calls.filter((c) => c.method === "POST")
+    expect(posts.map((c) => [c.path, JSON.parse(c.body!)])).toEqual([["/api/v1/proposals/p1/answer", { shown: view.shown, choice: "accept" }]])
+  })
 
   it("says why an answer was refused and reads the cards again", async () => {
     const host = engineHost({ paired: true })
     serve((c) => (c.method === "POST" && c.path.endsWith("/answer") ? { status: 409, problem: "stale_base" } : host(c)))
     await open("aujourdhui")
-    fireEvent.click(await screen.findByRole("button", { name: "Activer matin version 2" }))
-    expect(await screen.findByText(/le workflow a changé depuis la proposition ; la carte est retirée et rien n’a été activé/)).toBeTruthy()
+    fireEvent.click(await screen.findByRole("button", { name: "Approuver" }))
+    expect(await screen.findByText(/l’application a changé depuis la proposition ; la carte est retirée et rien n’a été activé/)).toBeTruthy()
   })
 
   it("says a lost answer's result is unknown, then shows the card's actual state read again by its id", async () => {
@@ -1000,9 +1000,9 @@ describe("engine host", () => {
       return host(c)
     })
     await open("aujourdhui")
-    fireEvent.click(await screen.findByRole("button", { name: "Activer matin version 2" }))
+    fireEvent.click(await screen.findByRole("button", { name: "Approuver" }))
     expect(await screen.findByText(/réponse envoyée sans retour du serveur.*relue : approuvée \(approve, depuis le web\)/)).toBeTruthy()
-    expect(screen.queryByText(/refusé/)).toBeNull()
+    expect(screen.queryByText(/non prise en compte/)).toBeNull()
     expect(calls.some((c) => c.method === "GET" && c.path === "/api/v1/cards/card-1")).toBe(true)
   })
 
@@ -1020,7 +1020,7 @@ describe("engine host", () => {
         return host(c)
       })
       await open("aujourdhui")
-      fireEvent.click(await screen.findByRole("button", { name: "Activer matin version 2" }))
+      fireEvent.click(await screen.findByRole("button", { name: "Approuver" }))
       expect(await screen.findByText(/Résultat inconnu pour.*relue : approuvée \(approve, depuis le web\)/)).toBeTruthy()
       expect(screen.queryByText(/non prise en compte/)).toBeNull()
       expect(calls.filter((c) => c.method === "POST").length).toBe(1)
@@ -1033,27 +1033,8 @@ describe("engine host", () => {
       ? { status: 409, problem: "card_not_pending", card: { ...CARDS[0], state: "refused", surface: "telegram", answered_at: "2026-12-09T09:10:00Z" } }
       : host(c)))
     await open("aujourdhui")
-    fireEvent.click(await screen.findByRole("button", { name: "Activer matin version 2" }))
+    fireEvent.click(await screen.findByRole("button", { name: "Approuver" }))
     expect(await screen.findByText(/elle a déjà reçu une réponse ou son échéance est passée.*refusée \(depuis Telegram\)/)).toBeTruthy()
-  })
-
-  it("says the rights are unknown when the card does not say them, and offers no Activer", async () => {
-    const host = engineHost({ paired: true })
-    const unknown = { ...CARDS[0], change: { ...CARDS[0].change, rights_delta: undefined } }
-    serve((c) => (c.path.startsWith("/api/v1/cards?") ? { status: 200, body: { items: [unknown], watermark: 0 } } : host(c)))
-    await open("aujourdhui")
-    expect(await screen.findByText("Droits demandés : inconnus")).toBeTruthy()
-    expect(screen.queryByRole("button", { name: /^Activer/ })).toBeNull()
-  })
-
-  it("does not activate a card whose workflow definition is unreadable", async () => {
-    const host = engineHost({ paired: true })
-    const unreadable = { ...CARDS[0], change: { ...CARDS[0].change, definition: '{"id":"matin","kind":"workflow"}' } }
-    serve((c) => (c.path.startsWith("/api/v1/cards?") ? { status: 200, body: { items: [unreadable], watermark: 0 } } : host(c)))
-    await open("aujourdhui")
-    const card = await screen.findByRole("article", { name: "Carte à décider" })
-    expect(within(card).queryByRole("button", { name: /^Activer/ })).toBeNull()
-    expect(screen.getByText("Cette carte ne se règle pas encore depuis cette page.")).toBeTruthy()
   })
 
   it("reads only the pending cards for Today", async () => {
@@ -1065,15 +1046,13 @@ describe("engine host", () => {
     expect(reads.every((p) => p.includes("state=pending"))).toBe(true)
   })
 
-  it("offers no Activer on a card the page cannot settle: a change without its rendering, or rights asked", async () => {
+  it("offers no approval on a card the page has no words for", async () => {
     const host = engineHost({ paired: true })
     const bare = { ...CARDS[0], id: "b", change: undefined }
-    const rights = { ...CARDS[0], id: "r", change: { ...CARDS[0].change, target_id: "lecteur", rights_delta: { added: ["mail"], removed: [] } } }
-    serve((c) => (c.path.startsWith("/api/v1/cards?") ? { status: 200, body: { items: [bare, rights], watermark: 0 } } : host(c)))
+    serve((c) => (c.path.startsWith("/api/v1/cards?") ? { status: 200, body: { items: [bare], watermark: 0 } } : host(c)))
     await open("aujourdhui")
-    expect(await screen.findByText("Droits demandés : ajoute mail")).toBeTruthy()
-    expect(screen.queryByRole("button", { name: /^Activer/ })).toBeNull()
-    expect(screen.getAllByText("Cette carte ne se règle pas encore depuis cette page.")).toHaveLength(2)
+    expect(await screen.findByText("Cette carte ne se règle pas encore depuis cette page.")).toBeTruthy()
+    expect(screen.queryByRole("button", { name: /^(Activer|Approuver)/ })).toBeNull()
   })
 
   it("signs this browser out with the CSRF header, then shows how to pair", async () => {

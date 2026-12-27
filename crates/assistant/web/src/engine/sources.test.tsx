@@ -2,8 +2,8 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { activatable, sourceCard, sourceRightsCheck, type EngineCard, type EngineSource } from "./api"
-import { cardDefinitions } from "./definition"
-import { CardView } from "./cards"
+import { readDefinitions } from "./definition"
+import { ProposedDefinition } from "./cards"
 import { EngineWorkflows } from "./workflows"
 
 const definition = {
@@ -41,10 +41,10 @@ describe("a source change card", () => {
   it("shows its description, exact network access, schedule, program and event fields, and activates", () => {
     const answer = vi.fn(async () => {})
     const card = sourceCardOf()
-    expect(sourceCard(cardDefinitions(card))).toMatchObject({ eventKind: "source.prices@1", schedule: "toutes les 5 minutes (UTC)" })
-    expect(sourceRightsCheck(cardDefinitions(card)).kind).toBe("ok")
-    expect(activatable(cardDefinitions(card))).toBe(true)
-    render(<CardView card={card} onAnswer={answer} />)
+    expect(sourceCard(readDefinitions(card))).toMatchObject({ eventKind: "source.prices@1", schedule: "toutes les 5 minutes (UTC)" })
+    expect(sourceRightsCheck(readDefinitions(card)).kind).toBe("ok")
+    expect(activatable(readDefinitions(card))).toBe(true)
+    render(<ProposedDefinition offered={card} answer={answer} />)
     const section = screen.getByRole("region", { name: "Source HTTP" })
     expect(section.querySelector("[data-source-description]")!.textContent).toBe("Lit le flux des prix")
     expect(section.querySelector("[data-source-access]")!.textContent).toBe("Accès réseau : https://example.org/feed.json (lecture seule, GET)")
@@ -54,13 +54,13 @@ describe("a source change card", () => {
     expect(section.querySelector('[data-source-field="id"]')!.textContent).toBe("id (string)")
     expect(section.querySelector('[data-source-field="amount"]')!.textContent).toBe("amount (integer)")
     fireEvent.click(screen.getByRole("button", { name: "Activer source.prices version 1" }))
-    expect(answer).toHaveBeenCalledWith(expect.objectContaining({ id: "card-source" }), "approve")
+    expect(answer).toHaveBeenCalledWith("accept")
   })
 
   it("refuses activation when the net right does not match the URL or the definition is unreadable", () => {
-    expect(activatable(cardDefinitions(sourceCardOf(definition, ["net:https://other.example"])))).toBe(false)
-    expect(activatable(cardDefinitions(sourceCardOf({ ...definition, program: "" })))).toBe(false)
-    expect(sourceCard(cardDefinitions(sourceCardOf(definition)))?.fields).toEqual([
+    expect(activatable(readDefinitions(sourceCardOf(definition, ["net:https://other.example"])))).toBe(false)
+    expect(activatable(readDefinitions(sourceCardOf({ ...definition, program: "" })))).toBe(false)
+    expect(sourceCard(readDefinitions(sourceCardOf(definition)))?.fields).toEqual([
       { name: "id", text: "string", optional: false },
       { name: "amount", text: "integer", optional: false },
     ])
@@ -100,7 +100,7 @@ describe("the HTTP sources list", () => {
   it("shows health with its time and reason and stops an active source with its generation", async () => {
     const stopped = { value: false }
     const calls = stubPage(stopped)
-    render(<EngineWorkflows onSignedOut={() => {}} cards={[]} />)
+    render(<EngineWorkflows onSignedOut={() => {}} proposals={[]} />)
     const section = await waitFor(() => {
       const found = document.querySelector<HTMLElement>('[data-section="http-sources"]')
       expect(found?.textContent).toContain("source.prices")
@@ -129,7 +129,7 @@ describe("the HTTP sources list", () => {
   it("on a stale generation reloads the list and says so", async () => {
     const stopped = { value: false }
     const calls = stubPage(stopped, 409)
-    render(<EngineWorkflows onSignedOut={() => {}} cards={[]} />)
+    render(<EngineWorkflows onSignedOut={() => {}} proposals={[]} />)
     const prices = await waitFor(() => {
       const found = document.querySelector<HTMLElement>('[data-source-id="source.prices"]')
       expect(found).toBeTruthy()

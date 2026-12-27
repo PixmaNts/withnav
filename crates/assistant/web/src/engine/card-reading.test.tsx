@@ -1,25 +1,25 @@
 // @vitest-environment jsdom
 import { cleanup, render, screen, within } from "@testing-library/react"
 import { afterEach, describe, expect, it } from "vitest"
-import type { CardChange, EngineCard } from "./api"
-import { CardView } from "./cards"
+import type { ProposedChange, EngineCard } from "./api"
+import { CardView, ProposedDefinition } from "./cards"
 
 /** A pending proposal as the engine sends it, for a workflow with these steps. */
-function proposal(steps: unknown[], change: Partial<CardChange> = {}, more: object = {}): EngineCard {
+function proposal(steps: unknown[], change: Partial<ProposedChange> = {}, more: object = {}): EngineCard {
   const definition = JSON.stringify({ lang: 1, kind: "workflow", id: "jardin", persona: "shopper", mode: "parallel", sensitivity: "private",
     subscribe: [{ event: "clock.cron@1", expression: "0 7 * * *", timezone: "Europe/Paris", catch_up: "once" }], limits: { allowance_s: 60, runs_per_day: 2 }, steps, outputs: {}, ...more }, null, 2)
   return {
     id: "card-1", state: "pending", subject: { kind: "change", change_id: "c" }, request: {}, options: ["approve"],
     binding: "7c1e90ab".padEnd(64, "0"), created_at: "2026-12-23T07:00:00Z", expires_at: "2099-12-30T07:20:00Z",
-    change: { target_kind: "workflow", target_id: "jardin", version: 1, proposed_hash: "", rights_delta: { added: [], removed: [] }, withdrawn_rights: [], affected_readers: [],
+    change: { target_kind: "workflow", target_id: "jardin", version: 1, proposed_hash: "7c1e90ab".padEnd(64, "0"), rights_delta: { added: [], removed: [] }, withdrawn_rights: [], affected_readers: [],
       sentence: "Chaque jour à 07:00 (Europe/Paris) : vous crée la tâche « Arroser les plantes ».",
       starts: "Chaque jour à 07:00 (Europe/Paris)", does: "Vous crée la tâche « Arroser les plantes ».", definition, ...change },
   }
 }
 const water = { id: "eau", task: { create: { assignee: "owner", title: "'Arroser les plantes'", category: "maison", data: {} } } }
 const lookup = { id: "read", tool: { server: "banque", name: "transactions", arguments: { months: "6" }, result: { rows: { type: "integer" } } } }
-const show = (card: EngineCard) => render(<CardView card={card} onAnswer={async () => {}} />)
-const article = () => screen.getByRole("article", { name: "Carte à décider" })
+const show = (card: EngineCard) => render(<ProposedDefinition offered={card} answer={async () => {}} />)
+const article = () => document.body
 /** What is read without opening anything, one string per line of the card. */
 function open(): string {
   const copy = article().cloneNode(true) as HTMLElement
@@ -34,7 +34,7 @@ describe("an approval card", () => {
   it("says what will happen, then when, then what it may do, and folds the definition", () => {
     show(proposal([water]))
     const text = open()
-    const order = ["Vous crée la tâche « Arroser les plantes ».", "Chaque jour à 07:00 (Europe/Paris)", "Ce qu’il peut faire", "Autres workflows affectés : aucun", "Le détail exact", "Réponse attendue avant"].map((words) => text.indexOf(words))
+    const order = ["Vous crée la tâche « Arroser les plantes ».", "Chaque jour à 07:00 (Europe/Paris)", "Ce qu’il peut faire", "Autres workflows affectés : aucun", "Le détail exact"].map((words) => text.indexOf(words))
     expect(order).toEqual([...order].sort((a, b) => a - b))
     expect(order.every((i) => i >= 0)).toBe(true)
     expect(text).not.toContain("'Arroser")
@@ -174,8 +174,8 @@ describe("an approval card", () => {
       withdrawn_rights: [{ kind: "tool", target: "mcp:searxng/search", withdrawn_at: 1_766_000_000_000 }] })
     show(card)
     const text = open()
-    for (const words of ["Ce workflow est retiré : approuver cette version ne le remet pas en service.", "Retire : banque/transactions",
-      "Vous aviez retiré ce droit", "Autres workflows affectés : appelant", "Réponse attendue avant",
+    for (const words of ["Ce workflow est retiré : accepter cette version ne le remet pas en service.", "Retire : banque/transactions",
+      "Vous aviez retiré ce droit", "Autres workflows affectés : appelant",
       "Avant : Chaque lundi à 07:00 (Europe/Paris) : appelle l’outil transactions de banque."]) expect(text, words).toContain(words)
     expect(document.querySelector("[data-card-detail] > summary")!.textContent).toMatch(/^Le détail exact \(\d+ lignes ajoutées, \d+ retirées?\)$/)
   })
@@ -201,7 +201,7 @@ describe("an approval card", () => {
 
   it("never opens with raw data, even for a card it cannot read", () => {
     const { change: _, ...bare } = proposal([water])
-    show({ ...bare, request: { target: { kind: "workflow", id: "jardin" } } })
+    render(<CardView card={{ ...bare, request: { target: { kind: "workflow", id: "jardin" } } }} onAnswer={async () => {}} />)
     expect(open()).toContain("Cette page ne sait pas lire cette carte")
     expect(open()).not.toContain("{")
     expect(article().textContent).toContain('"jardin"')

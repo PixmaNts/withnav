@@ -1,17 +1,16 @@
 import { dateTimeFr } from "./owner-zone"
 import { useCallback, useEffect, useRef, useState } from "react"
-import { ArrowClockwiseIcon, ArrowRightIcon, ClockCounterClockwiseIcon } from "@phosphor-icons/react"
+import { ArrowClockwiseIcon, ClockCounterClockwiseIcon } from "@phosphor-icons/react"
 import { Button } from "@/components/ui/button"
 import { Loading, Pill } from "../ui"
 import { EngineError, getWorkflowVersions, proposeRollback, reasonOf, type WorkflowVersion } from "./api"
+import { Proposal } from "./proposal"
 
 type Read = { status: "loading" } | { status: "ready"; items: WorkflowVersion[] } | { status: "missing" } | { status: "error"; error: string }
-type Note = { bad: boolean; text: string; card?: boolean }
+type Note = { bad: boolean; text: string; proposal?: string }
 
-const CARD_STATE: Record<string, string> = {
-  pending: "Proposition en attente de votre réponse", approved: "Approuvée", refused: "Refusée", expired: "Expirée sans réponse", withdrawn: "Retirée",
-}
-const CARD_TONE: Record<string, "ok" | "bad" | "warn" | "muted"> = { pending: "warn", approved: "ok", refused: "bad", expired: "muted", withdrawn: "muted" }
+const STATE: Record<string, string> = { open: "Proposition en attente de votre réponse", accepted: "Acceptée", refused: "Écartée", replaced: "Remplacée" }
+const TONE: Record<string, "ok" | "bad" | "warn" | "muted"> = { open: "warn", accepted: "ok", refused: "bad", replaced: "muted" }
 
 const describe = (e: unknown) => reasonOf(e)
 
@@ -33,7 +32,7 @@ function refusal(e: unknown, version: number): string {
 
 /**
  * A workflow's stored versions, newest first, and the way back to an earlier one. Returning to a version only proposes
- * its content again as a new version: the owner answers that card in Aujourd’hui, and nothing changes before.
+ * its content again as a new version: the owner accepts that proposal, and nothing changes before.
  */
 export function WorkflowVersions({ id, activeVersion, onSignedOut }: { id: string; activeVersion?: number; onSignedOut: () => void }) {
   const [read, setRead] = useState<Read>({ status: "loading" })
@@ -65,8 +64,8 @@ export function WorkflowVersions({ id, activeVersion, onSignedOut }: { id: strin
     sending.current = true
     setBusy(version); setNote(null)
     try {
-      const card = await proposeRollback(id, version)
-      setNote({ bad: false, card: true, text: `Retour à la version ${version} proposé comme version ${card.change?.version ?? "suivante"} : rien n’est activé. Répondez à la carte dans Aujourd’hui pour l’approuver ou la refuser.` })
+      const offered = await proposeRollback(id, version)
+      setNote({ bad: false, proposal: offered.proposal, text: `Retour à la version ${version} proposé comme version ${offered.version} : rien n’est activé avant votre accord.` })
     } catch (e) {
       if (e instanceof EngineError && e.status === 401) { onSignedOut(); return }
       setNote({ bad: true, text: refusal(e, version) })
@@ -80,12 +79,12 @@ export function WorkflowVersions({ id, activeVersion, onSignedOut }: { id: strin
   return (
     <section aria-label={`Versions de ${id}`} data-section="workflow-versions" className="flex flex-col gap-2">
       <p className="m-0 text-meta text-muted-foreground">
-        Toutes les versions restent enregistrées. Revenir à une version la propose de nouveau comme nouvelle version : vous la relisez et l’approuvez comme une modification, et les exécutions déjà parties gardent la leur.
+        Toutes les versions restent enregistrées. Revenir à une version la propose de nouveau comme nouvelle version : vous la relisez et l’acceptez comme une modification, et les exécutions déjà parties gardent la leur.
       </p>
       <p role="status" data-versions-note={note ? (note.bad ? "refused" : "proposed") : undefined} className={note?.bad ? "m-0 text-meta text-destructive [overflow-wrap:anywhere]" : "m-0 text-meta [overflow-wrap:anywhere]"}>
         {note?.text}
-        {note?.card && <> <a href="#aujourdhui" className="inline-flex items-center gap-1 text-info no-underline hover:underline">Ouvrir Aujourd’hui<ArrowRightIcon aria-hidden className="size-3" /></a></>}
       </p>
+      {note?.proposal && <Proposal key={note.proposal} id={note.proposal} onAnswered={() => void load(true)} />}
       {read.status === "loading" ? <Loading rows={2} label="Lecture des versions" />
         : read.status === "error" ? <div role="alert" className="flex flex-col items-start gap-2 text-destructive">
           <p className="m-0">Lecture des versions échouée : {read.error}.</p>
@@ -99,7 +98,7 @@ export function WorkflowVersions({ id, activeVersion, onSignedOut }: { id: strin
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
                       <span className="font-mono font-semibold">v{v.version}</span>
                       {v.active && <Pill tone="ok">Version active</Pill>}
-                      {v.state && <Pill tone={CARD_TONE[v.state] ?? "muted"}>{CARD_STATE[v.state] ?? v.state}</Pill>}
+                      {v.state && <Pill tone={TONE[v.state] ?? "muted"}>{STATE[v.state] ?? v.state}</Pill>}
                       <code className="font-mono text-meta text-muted-foreground" title={v.hash}>{v.hash.slice(0, 8)}</code>
                       {v.base_version !== undefined && <span className="text-meta text-muted-foreground">sur la v{v.base_version}</span>}
                       {v.created_at && <time dateTime={v.created_at} className="text-meta text-muted-foreground">{dateTimeFr(v.created_at)}</time>}

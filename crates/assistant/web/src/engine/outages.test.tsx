@@ -2,7 +2,7 @@
 import { act, cleanup, render, screen, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { listPendingCards } from "./api"
-import { CardView } from "./cards"
+import { ProposedDefinition } from "./cards"
 import { EngineToday } from "./today"
 
 /** The services that do not answer (GET /api/v1/outages) on Aujourd'hui, and what a change card says it affects. */
@@ -60,7 +60,7 @@ describe("Aujourd’hui, services that do not answer", () => {
   })
 })
 
-describe("a change card's other workflows", () => {
+describe("a proposed version's other workflows", () => {
   const read = async (affected: object) => {
     vi.stubGlobal("fetch", vi.fn(async () => json({ watermark: 0, items: [{
       id: "card", state: "pending", subject: { kind: "change", change_id: "c" }, request: {}, options: ["approve"],
@@ -69,7 +69,7 @@ describe("a change card's other workflows", () => {
         rights_delta: { added: [], removed: [] }, sentence: "Un total.", definition: "{}", ...affected },
     }] })))
     const [card] = await listPendingCards()
-    render(<CardView card={card} onAnswer={async () => {}} />)
+    render(<ProposedDefinition offered={card} />)
     return screen.getByText(/^Autres workflows affectés/).textContent
   }
 

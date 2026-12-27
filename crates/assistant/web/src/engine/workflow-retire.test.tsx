@@ -54,7 +54,7 @@ const q = (selector: string) => document.querySelector<HTMLElement>(selector)
 const click = async (selector: string) => { fireEvent.click(q(selector)!); await settle() }
 async function mount(id = "") {
   location.hash = id ? `#workflows/${id}` : "#workflows"
-  render(<EngineWorkflows onSignedOut={() => {}} cards={[]} />)
+  render(<EngineWorkflows onSignedOut={() => {}} proposals={[]} />)
   await settle()
 }
 

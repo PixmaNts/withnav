@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
-import { cleanup, fireEvent, render, screen } from "@testing-library/react"
-import { afterEach, describe, expect, it, vi } from "vitest"
-import { answerCard, EngineError, type EngineCard } from "./api"
-import { CardView } from "./cards"
+import { cleanup, render, screen } from "@testing-library/react"
+import { afterEach, describe, expect, it } from "vitest"
+import type { EngineCard } from "./api"
+import { ProposedDefinition } from "./cards"
 
 const WITHDRAWN = [
   { kind: "tool" as const, target: "searxng/search", withdrawn_at: 1_796_806_800_000 },
@@ -19,53 +19,24 @@ const card = (withdrawn?: typeof WITHDRAWN): EngineCard => ({
   },
 })
 
-function serve(status: number, body: unknown) {
-  const fetch = vi.fn(async () => ({
-    ok: status < 300, status,
-    headers: new Headers({ "content-type": status < 300 ? "application/json" : "application/problem+json" }),
-    json: async () => body,
-  }) as Response)
-  vi.stubGlobal("fetch", fetch)
-  return () => JSON.parse(String((fetch.mock.calls[0] as unknown as [string, RequestInit])[1].body))
-}
+afterEach(cleanup)
 
-afterEach(() => {
-  cleanup()
-  vi.unstubAllGlobals()
-})
-
-describe("a card that asks again for a withdrawn right", () => {
-  it("names each right with the date of its withdrawal and says approving gives it back", () => {
-    render(<CardView card={card(WITHDRAWN)} onAnswer={async () => {}} />)
+describe("a proposal that asks again for a withdrawn right", () => {
+  it("names each right with the date of its withdrawal and says accepting gives it back", () => {
+    render(<ProposedDefinition offered={card(WITHDRAWN)} />)
     const warning = screen.getByRole("region", { name: "Droits retirés redemandés" })
     expect(warning.textContent).toMatch(/appeler searxng\/search/)
     expect(warning.textContent).toMatch(/budget.*lancer/)
-    expect(warning.textContent).toMatch(/Vous aviez retiré ce droit le .*2026.* ; approuver cette version le redonne/)
+    expect(warning.textContent).toMatch(/Vous aviez retiré ce droit le .*2026.* ; accepter cette version le redonne/)
   })
 
   it("names a withdrawn native tool", () => {
-    render(<CardView card={card([{ ...WITHDRAWN[0], target: "native:read" }] as typeof WITHDRAWN)} onAnswer={async () => {}} />)
+    render(<ProposedDefinition offered={card([{ ...WITHDRAWN[0], target: "native:read" }] as typeof WITHDRAWN)} />)
     expect(screen.getByRole("region", { name: "Droits retirés redemandés" }).textContent).toMatch(/recherche : appeler l’outil natif read/)
   })
 
-  it("says nothing on a card that asks for none", () => {
-    render(<CardView card={card()} onAnswer={async () => {}} />)
+  it("says nothing on a proposal that asks for none", () => {
+    render(<ProposedDefinition offered={card()} />)
     expect(screen.queryByRole("region", { name: "Droits retirés redemandés" })).toBeNull()
-  })
-
-  it("sends what was shown with an approval, never with a refusal", async () => {
-    const answered = { ...card(), state: "approved" }
-    let body = serve(200, answered)
-    await answerCard(card(WITHDRAWN), "approve")
-    expect(body()).toEqual({ option: "approve", binding: "a".repeat(64), restores: WITHDRAWN })
-    body = serve(200, answered)
-    await answerCard(card(WITHDRAWN), "refuse")
-    expect(body()).toEqual({ option: "refuse", binding: "a".repeat(64) })
-  })
-
-  it("reads the rights of the card a stale approval is answered with", async () => {
-    serve(409, { code: "card_changed", card: card(WITHDRAWN) })
-    const failure = await answerCard(card(), "approve").catch((error: unknown) => error)
-    expect((failure as EngineError).card?.change?.withdrawn_rights).toEqual(WITHDRAWN)
   })
 })

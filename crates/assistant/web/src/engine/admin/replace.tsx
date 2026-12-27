@@ -10,7 +10,7 @@ import { Banner, SELECT } from "./parts"
 import { API_LABEL, describe, roleLabel } from "./shared"
 
 /** The pending approval cards (a workflow proposal waits there) are decided from « Aujourd’hui », where every card is. */
-const CARDS_HREF = "#aujourdhui"
+const PROPOSALS_HREF = "#aujourdhui"
 
 type Phase = "preview" | "apply" | "undo"
 
@@ -223,37 +223,22 @@ function Preview({ from, to, variant, data }: { from: string; to: string; varian
   )
 }
 
-/** What the page remembers of a replacement, so its undo, its cards and what it left alone outlive the toast. */
-export type Receipt =
-  | { kind: "applied"; from: string; to: string; done: ReplacementDone; undoable: boolean }
-  | { kind: "undone"; from: string; failed: string[] }
+/** What the page remembers of a replacement, so its undo, its proposals and what it left alone outlive the toast. */
+export type Receipt = { from: string; to: string; done: ReplacementDone; undoable: boolean }
 
-/** The standing result of the last replacement (or of its undo): cards to decide, workflows left alone, and the undo. */
+/** The standing result of the last replacement: proposals to decide, workflows left alone, and the undo. */
 export function ReceiptBanner({ receipt, busy, onUndo, onClose }: { receipt: Receipt; busy: boolean; onUndo: () => void; onClose: () => void }) {
-  const cards = (
-    <a href={CARDS_HREF} className="inline-flex items-center text-info underline-offset-4 hover:underline pointer-coarse:min-h-11">Voir les cartes</a>
-  )
-  if (receipt.kind === "undone") {
-    const count = receipt.failed.length
-    return (
-      <Banner tone="warn" role="status" data-section="replacement-result"
-        title={`Annulation terminée : ${count === 1 ? "1 carte n’a pas pu être retirée" : `${count} cartes n’ont pas pu être retirées`}.`}
-        actions={<>{cards}<Button size="sm" variant="ghost" onClick={onClose}>Fermer</Button></>}>
-        {count === 1 ? "Elle" : "Elles"} reste{count === 1 ? "" : "nt"} à décider : refusez-{count === 1 ? "la" : "les"} depuis Aujourd’hui (<span className="font-mono">{receipt.failed.join(", ")}</span>).
-      </Banner>
-    )
-  }
   const { done } = receipt
   const used = usagesOf(done.changed)
   return (
     <Banner tone="ok" role="status" data-section="replacement-result"
       title={`Remplacement appliqué : ${plural(used, "usage")} de ${receipt.from} passent à ${receipt.to}.`}
       actions={<>
-        {done.card_ids.length > 0 && cards}
+        {done.proposals.length > 0 && <a href={PROPOSALS_HREF} className="inline-flex items-center text-info underline-offset-4 hover:underline pointer-coarse:min-h-11">Voir les propositions</a>}
         {receipt.undoable && <Button size="sm" variant="outline" disabled={busy} onClick={onUndo}>Annuler le remplacement</Button>}
         <Button size="sm" variant="ghost" onClick={onClose}>Fermer</Button>
       </>}>
-      {done.card_ids.length > 0 && `${plural(done.card_ids.length, "carte d’approbation", "cartes d’approbation")} à décider : un workflow ne change de modèle que lorsque vous approuvez sa carte. `}
+      {done.proposals.length > 0 && `${plural(done.proposals.length, "proposition", "propositions")} à décider : un workflow ne change de modèle que lorsque vous acceptez sa nouvelle version. `}
       {receipt.undoable ? "L’annulation reste possible dix minutes." : "Délai d’annulation écoulé."}
       {done.not_changed.length > 0 && (
         <ul aria-label="Workflows laissés tels quels" className="m-0 mt-1.5 flex list-none flex-col gap-0.5 p-0">

@@ -108,7 +108,7 @@ describe("a proposal", () => {
     view = { ...VIEW, blocked: "Ce persona a changé depuis cette proposition." }
     render(<Proposal id="proposal-1" />)
     const card = within(await proposal())
-    expect(card.getByRole("alert").textContent).toBe("Ce persona a changé depuis cette proposition.")
+    expect(card.getByRole("alert").textContent).toBe("Ne peut plus être acceptée : Ce persona a changé depuis cette proposition.")
     expect((card.getByRole("button", { name: "Enregistrer" }) as HTMLButtonElement).disabled).toBe(true)
     expect((card.getByRole("button", { name: "Écarter" }) as HTMLButtonElement).disabled).toBe(false)
   })

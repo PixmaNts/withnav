@@ -2,8 +2,8 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { activatable, listWorkflows, ownerDoneBinding, type EngineCard, type GraphNode, type WorkflowItem } from "./api"
-import { cardDefinitions, parseDefinition } from "./definition"
-import { answerAndDescribe, CardView } from "./cards"
+import { readDefinitions, parseDefinition } from "./definition"
+import { acceptedDefinition, ProposedDefinition } from "./cards"
 import { nodeDescription, nodeRunStatus } from "./workflow-canvas"
 import { EngineWorkflows, OwnerDoneStatus } from "./workflows"
 
@@ -44,8 +44,8 @@ describe("a workflow started when the owner finishes a task, before activation",
   it("shows the task, its revision and the limits on the card, asks for no right and activates it", () => {
     const answer = vi.fn(async () => {})
     const card = cardOf(definition)
-    expect(activatable(cardDefinitions(card))).toBe(true)
-    render(<CardView card={card} onAnswer={answer} />)
+    expect(activatable(readDefinitions(card))).toBe(true)
+    render(<ProposedDefinition offered={card} answer={answer} />)
     const section = screen.getByRole("region", { name: "Départ quand vous terminez une tâche" })
     const link = section.querySelector<HTMLAnchorElement>("[data-owner-done-task]")!
     expect([link.textContent, link.getAttribute("href"), section.querySelector("[data-owner-done-revision]")!.textContent]).toEqual([TASK, `#taches/${TASK}`, "2"])
@@ -55,28 +55,28 @@ describe("a workflow started when the owner finishes a task, before activation",
     }
     expect(screen.getByText("Droits demandés : aucun")).toBeTruthy()
     fireEvent.click(screen.getByRole("button", { name: "Activer after-task version 1" }))
-    expect(answer).toHaveBeenCalledWith(expect.objectContaining({ id: "card-done" }), "approve")
+    expect(answer).toHaveBeenCalledWith("accept")
   })
 
   it("keeps the exact MCP right check and the persona step check on this trigger", () => {
     const withTool = { ...definition, steps: [lookup, ...definition.steps] }
-    expect(activatable(cardDefinitions(cardOf(withTool, ["mcp:fixture/lookup"])))).toBe(true)
-    expect(activatable(cardDefinitions(cardOf(withTool)))).toBe(false)
-    expect(activatable(cardDefinitions(cardOf({ ...definition, steps: [ask, ...definition.steps] })))).toBe(true)
-    expect(activatable(cardDefinitions(cardOf({ ...definition, steps: [{ ...ask, agent: { ...ask.agent, tools: ["curl"] } }] })))).toBe(false)
+    expect(activatable(readDefinitions(cardOf(withTool, ["mcp:fixture/lookup"])))).toBe(true)
+    expect(activatable(readDefinitions(cardOf(withTool)))).toBe(false)
+    expect(activatable(readDefinitions(cardOf({ ...definition, steps: [ask, ...definition.steps] })))).toBe(true)
+    expect(activatable(readDefinitions(cardOf({ ...definition, steps: [{ ...ask, agent: { ...ask.agent, tools: ["curl"] } }] })))).toBe(false)
   })
 
   it("never activates a task subscription it cannot read", () => {
     const card = cardOf({ ...definition, subscribe: [{ event: "kanban.owner_done@1", task_id: TASK }] })
-    expect(activatable(cardDefinitions(card))).toBe(false)
-    render(<CardView card={card} onAnswer={async () => {}} />)
+    expect(activatable(readDefinitions(card))).toBe(false)
+    render(<ProposedDefinition offered={card} answer={async () => {}} />)
     expect(document.querySelector('[data-owner-done-check="unreadable"]')).toBeTruthy()
     expect(screen.queryByRole("button", { name: /^Activer/ })).toBeNull()
   })
 
   it("says what will start the approved workflow instead of « aucune exécution automatique »", async () => {
     vi.stubGlobal("fetch", vi.fn(async () => json(cardOf(definition, [], "approved"))))
-    const outcome = await answerAndDescribe(cardOf(definition), "approve", () => {})
+    const outcome = acceptedDefinition(cardOf(definition).change!)
     expect(outcome).toEqual({ text: `« after-task » version 1 est activé : il tournera une fois, quand vous terminerez la tâche ${TASK} (révision 2).`, bad: false, workflow: "after-task" })
   })
 })
@@ -145,13 +145,13 @@ describe("an open workflow waiting for a task while the app re-renders it", () =
 
   it("shows the start after the owner finishes the task, without a reload", async () => {
     wake = { task_id: TASK, revision: 2, state: "pending" }
-    const view = render(<EngineWorkflows onSignedOut={signedOut} cards={[]} />)
+    const view = render(<EngineWorkflows onSignedOut={signedOut} proposals={[]} />)
     await flush()
     expect(state()).toBe("pending")
     wake = { task_id: TASK, revision: 2, state: "started", run_id: "r1", run_state: "succeeded" }
     for (let s = 0; s < 40; s += 10) {
       await act(async () => { await vi.advanceTimersByTimeAsync(10_000) })
-      view.rerender(<EngineWorkflows onSignedOut={signedOut} cards={[] as EngineCard[]} />)
+      view.rerender(<EngineWorkflows onSignedOut={signedOut} proposals={[]} />)
       await flush()
     }
     expect(state()).toBe("started")
@@ -159,7 +159,7 @@ describe("an open workflow waiting for a task while the app re-renders it", () =
 
   it("stops re-reading a stale workflow", async () => {
     wake = { task_id: TASK, revision: 2, state: "stale" }
-    render(<EngineWorkflows onSignedOut={signedOut} cards={[]} />)
+    render(<EngineWorkflows onSignedOut={signedOut} proposals={[]} />)
     await flush()
     expect(state()).toBe("stale")
     const before = reads.length

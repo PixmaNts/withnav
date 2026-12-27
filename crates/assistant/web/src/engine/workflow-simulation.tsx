@@ -1,8 +1,8 @@
 import { dateTimeFr } from "./owner-zone"
 import { useState } from "react"
 import { Button } from "@/components/ui/button"
-import type { CardReading, Definition } from "./definition"
-import { EngineError, previewCard, reasonOf, type CardPreview, type PreviewEvent } from "./api"
+import type { Reading, Definition } from "./definition"
+import { EngineError, previewProposal, reasonOf, type ProposalPreview, type PreviewEvent } from "./api"
 
 /** What the offline preview shows for a pending workflow modification; it never blocks approval. */
 
@@ -21,7 +21,7 @@ const subscriptions = (definition: Definition | null): unknown[] | null =>
   definition && Array.isArray(definition.root.subscribe) ? definition.starts : null
 
 /** Whether the candidate starts on a clock, or on another trigger than the active version: the preview replays actions only. */
-export function previewsActionsOnly(reading: CardReading): boolean {
+export function previewsActionsOnly(reading: Reading): boolean {
   const proposed = subscriptions(reading.proposed)
   if (!proposed) return false
   const clock = proposed.some((entry) =>
@@ -60,12 +60,9 @@ function outputValue(value: unknown): string {
 
 const PREVIEW_REFUSED: Record<string, string> = {
   input_unavailable: "données indisponibles : un événement retenu ne peut pas être rejoué.",
-  card_changed: "la carte a changé depuis la dernière lecture : relisez-la avant de prévisualiser.",
-  card_not_pending: "cette carte n’attend plus de réponse.",
-  card_expired: "cette carte est expirée.",
-  stale_base: "le workflow a changé depuis la proposition ; rien n’a été simulé.",
-  change_invalid: "la version proposée n’est plus valide ; rien n’a été simulé.",
-  not_modification: "cette carte ne modifie pas un workflow existant.",
+  not_found: "cette proposition n’attend plus de réponse.",
+  change_invalid: "la version proposée ne peut plus être acceptée ; rien n’a été simulé.",
+  not_modification: "cette proposition ne modifie pas un workflow existant.",
   state_too_large: "l’état actuel est trop volumineux pour être simulé hors ligne.",
   preview_in_progress: "une autre prévisualisation est déjà en cours sur l’hôte.",
 }
@@ -109,17 +106,16 @@ function PreviewEventItem({ event }: { event: PreviewEvent }) {
   )
 }
 
-/** Previews a pending workflow modification offline; state is keyed on the card and its binding by its caller. */
-export function WorkflowPreview({ reading }: { reading: CardReading }) {
-  const card = reading.card
-  const [shown, setShown] = useState<{ preview: CardPreview } | { error: string } | null>(null)
+/** Previews a pending workflow modification offline; state is keyed on the proposal by its caller. */
+export function WorkflowPreview({ reading }: { reading: Reading }) {
+  const [shown, setShown] = useState<{ preview: ProposalPreview } | { error: string } | null>(null)
   const [busy, setBusy] = useState(false)
   const actionsOnly = previewsActionsOnly(reading)
   const run = async () => {
     if (busy) return
     setBusy(true)
     try {
-      setShown({ preview: await previewCard(card) })
+      setShown({ preview: await previewProposal(reading.id) })
     } catch (error) {
       setShown({ error: previewErrorFr(error) })
     } finally {

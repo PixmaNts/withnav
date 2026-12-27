@@ -574,11 +574,10 @@ export type ReplacementExclusion = { workflow: string; reason: string }
 /** What replacing a model would change, read without writing anything. */
 export type ReplacementPreview = AdminModelUsage & { not_changed: ReplacementExclusion[] }
 
-/** A replacement as it was written: what changed, the approval cards proposed for workflows, and the token that undoes it. */
-export type ReplacementDone = { revision: number; changed: AdminModelUsage; card_ids: string[]; not_changed: ReplacementExclusion[]; undo_token: string }
+/** A replacement as it was written: what changed, the workflow versions proposed, and the token that undoes it. */
+export type ReplacementDone = { revision: number; changed: AdminModelUsage; proposals: string[]; not_changed: ReplacementExclusion[]; undo_token: string }
 
-/** An undone replacement: the cards withdrawn, and those that could not be (still pending, the owner can refuse them). */
-export type ReplacementUndone = { revision: number; withdrawn_card_ids: string[]; failed_card_ids: string[] }
+export type ReplacementUndone = { revision: number }
 
 const exclusions = (v: unknown): ReplacementExclusion[] => (Array.isArray(v) ? v : []).flatMap((entry) => {
   const e = objectValue(entry)
@@ -594,13 +593,13 @@ function replacementDone(v: unknown): ReplacementDone | null {
   const o = objectValue(v)
   const changed = adminUsage(o?.changed)
   if (!o || !changed || typeof o.undo_token !== "string" || typeof o.revision !== "number") return null
-  return { revision: o.revision, changed, card_ids: strings(o.card_ids), not_changed: exclusions(o.not_changed), undo_token: o.undo_token }
+  return { revision: o.revision, changed, proposals: strings(o.proposals), not_changed: exclusions(o.not_changed), undo_token: o.undo_token }
 }
 
 function replacementUndone(v: unknown): ReplacementUndone | null {
   const o = objectValue(v)
   if (!o || typeof o.revision !== "number") return null
-  return { revision: o.revision, withdrawn_card_ids: strings(o.withdrawn_card_ids), failed_card_ids: strings(o.failed_card_ids) }
+  return { revision: o.revision }
 }
 
 /** What replacing `alias` by `to` would change. Writes nothing. */

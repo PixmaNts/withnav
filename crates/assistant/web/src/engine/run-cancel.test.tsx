@@ -49,7 +49,7 @@ const q = (selector: string) => document.querySelector<HTMLElement>(selector)
 const click = async (selector: string) => { fireEvent.click(q(selector)!); await settle() }
 /** The run shown beside the canvas. */
 async function mount() {
-  render(<EngineWorkflows onSignedOut={() => {}} cards={[]} />)
+  render(<EngineWorkflows onSignedOut={() => {}} proposals={[]} />)
   await settle()
   fireEvent.change(q("#wf-run-select")!, { target: { value: RUN } })
   await settle()
@@ -91,7 +91,7 @@ describe("cancelling a run", () => {
   })
 
   it("works from the history too", async () => {
-    render(<EngineWorkflows onSignedOut={() => {}} cards={[]} />)
+    render(<EngineWorkflows onSignedOut={() => {}} proposals={[]} />)
     await settle()
     await click('[data-action="runs-tab"]')
     await click('[data-action="run-open"]')

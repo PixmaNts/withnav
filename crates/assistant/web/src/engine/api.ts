@@ -7,7 +7,7 @@ import { noteRefusal } from "./origin-refused-store"
 // The engine host's /api/v1 contract (crates/assistant-api/src/web.rs), read with the paired browser cookie only:
 // the page never holds a bearer token. Every value is untrusted and rendered as text.
 
-import { allSteps, type CardReading, type Definition } from "./definition"
+import { allSteps, type Reading, type Definition } from "./definition"
 import { armsOf } from "./workflow-graph"
 import { isNativeRight, textCall, textRight, type TextCall } from "./workflow-tool-text"
 
@@ -96,8 +96,8 @@ export type AutoTasksStatus = {
     per_hour: number
   }[]
 }
-/** The structural change a change card binds, rendered by the server from the stored version an approval activates. */
-export type CardChange = {
+/** A workflow, source or app version to accept, rendered by the server from the stored version accepting activates. */
+export type ProposedChange = {
   /** The MCP tools its steps list that are known to only read; the others may act outside. */
   reading_tools?: string[]
   target_kind: string
@@ -154,7 +154,7 @@ export type EngineCard = {
   binding: string
   created_at: string
   expires_at: string
-  change?: CardChange
+  change?: ProposedChange
   /** For an `ask` step, its context laid out by the engine: data of the run, never words of Bosco. */
   display?: DisplayData
 }
@@ -177,15 +177,12 @@ export type PreviewEvent = {
   truncated: boolean
 }
 
-/** The offline report `POST /api/v1/cards/{id}/preview` answers for a pending workflow modification. */
-export type CardPreview = {
-  card_id: string
-  binding: string
+/** The offline report `POST /api/v1/proposals/{id}/preview` answers for a waiting workflow modification. */
+export type ProposalPreview = {
+  proposal: string
   workflow: string
   base_version: number
-  base_hash: string
   proposed_version: number
-  proposed_hash: string
   snapshot_at: string
   history_truncated: boolean
   partial: boolean
@@ -594,7 +591,7 @@ function withdrawnRights(v: unknown): WithdrawnRight[] | undefined {
     ? [{ kind: raw.kind, target: raw.target, withdrawn_at: raw.withdrawn_at }] : [])
 }
 
-function change(v: unknown): CardChange | undefined {
+export function proposedChange(v: unknown): ProposedChange | undefined {
   if (!isObject(v) || typeof v.target_id !== "string" || typeof v.version !== "number" || typeof v.definition !== "string") return undefined
   const delta = v.rights_delta
   const rights = isObject(delta) && Array.isArray(delta.added) && Array.isArray(delta.removed)
@@ -613,7 +610,7 @@ export function cardOf(v: unknown): EngineCard | null {
   const subject = isObject(v.subject) && typeof v.subject.kind === "string" ? (v.subject as EngineCard["subject"]) : { kind: "inconnu" }
   return {
     id: v.id, state: v.state, subject, request: v.request, options: strings(v.options),
-    binding: str(v.binding) ?? "", created_at: str(v.created_at) ?? "", expires_at: v.expires_at, change: change(v.change), display: displayOf(v.display),
+    binding: str(v.binding) ?? "", created_at: str(v.created_at) ?? "", expires_at: v.expires_at, change: proposedChange(v.change), display: displayOf(v.display),
     answer: str(v.answer), surface: str(v.surface), replaced_by: str(v.replaced_by), withdrawal: str(v.withdrawal),
   }
 }
@@ -654,8 +651,7 @@ export async function answerCard(card: EngineCard, choice: CardChoice): Promise<
       method: "POST",
       credentials: "same-origin",
       headers: { "content-type": "application/json", "x-assistant-request": "1" },
-      // An approval names the withdrawn rights this card showed: it gives back exactly those.
-      body: JSON.stringify({ option: choice, binding: card.binding, restores: choice === "refuse" ? undefined : card.change?.withdrawn_rights }),
+      body: JSON.stringify({ option: choice, binding: card.binding }),
     })
   } catch {
     const lost = new EngineError(null, null)
@@ -677,13 +673,15 @@ export async function answerCard(card: EngineCard, choice: CardChoice): Promise<
 
 /** What Bosco prepared and the owner settles. */
 export type ProposalItem = {
-  id: string; kind: "persona" | "scheduled_task" | "setting" | "outside_agent" | "mcp_server"; target: string | null; state: "open" | "accepted" | "refused" | "replaced"
+  id: string; kind: "persona" | "scheduled_task" | "setting" | "outside_agent" | "mcp_server" | "workflow" | "source"; target: string | null; state: "open" | "accepted" | "refused" | "replaced"
   summary: string; persona: string | null; conversation: string | null
 }
 /** One as it is now. `shown` names this version: an answer is given on it. */
 export type ProposalView = ProposalItem & {
   lines: { label: string; value: string }[]; text: { title: string; markdown: string } | null; warnings: string[]
   choices: { id: string; label: string }[]; link: string | null; edit: unknown; blocked: string | null; shown: string
+  /** For a workflow or a source, what accepting would activate. */
+  definition?: ProposedChange
 }
 
 /** The proposals waiting for the owner, oldest first. */
@@ -694,7 +692,8 @@ export async function listProposals(): Promise<ProposalItem[]> {
 }
 
 export async function getProposal(id: string): Promise<ProposalView | null> {
-  return (await getOne(`/api/v1/proposals/${encodeURIComponent(id)}`)) as ProposalView | null
+  const view = (await getOne(`/api/v1/proposals/${encodeURIComponent(id)}`)) as ProposalView | null
+  return view && { ...view, definition: proposedChange(view.definition) }
 }
 
 /** Answers the version `shown`: a choice of the proposal or `refuse`, with what was corrected. */
@@ -1199,8 +1198,8 @@ function sourceOrigin(raw: string): string | null {
 }
 
 /** The source a change card would install, or null when its definition is outside the source shape. */
-export function sourceCard({ card: { change }, proposed }: CardReading): SourceDefinition | null {
-  if (change?.target_kind !== "source") return null
+export function sourceCard({ change, proposed }: Reading): SourceDefinition | null {
+  if (change.target_kind !== "source") return null
   const parsed = proposed?.root
   if (!parsed || parsed.kind !== "source" || typeof parsed.id !== "string" || !parsed.id.trim()) return null
   if (typeof parsed.description !== "string" || !parsed.description.trim()) return null
@@ -1225,10 +1224,10 @@ export function sourceCard({ card: { change }, proposed }: CardReading): SourceD
 }
 
 /** Whether a source change card's rights ask for exactly the origin its fetch URL names (and drop the base's). */
-export function sourceRightsCheck(read: CardReading): { kind: "ok" } | { kind: "mismatch"; why: string } {
-  const c = read.card, change = c.change
+export function sourceRightsCheck(read: Reading): { kind: "ok" } | { kind: "mismatch"; why: string } {
+  const change = read.change
   const source = sourceCard(read)
-  if (!change || !source) return { kind: "mismatch", why: "la définition de la source est illisible" }
+  if (!source) return { kind: "mismatch", why: "la définition de la source est illisible" }
   const delta = change.rights_delta
   if (!delta) return { kind: "mismatch", why: "droits demandés inconnus" }
   const now = `net:${sourceOrigin(source.url)}`
@@ -1247,10 +1246,6 @@ export function sourceRightsCheck(read: CardReading): { kind: "ok" } | { kind: "
   if (!same(delta.added, expectedAdded) || !same(delta.removed, expectedRemoved)) {
     return { kind: "mismatch", why: `les droits (ajout ${delta.added.join(", ") || "aucun"}, retrait ${delta.removed.join(", ") || "aucun"}) ne correspondent pas à l’accès réseau de la source (${now})` }
   }
-  const bound = isObject(c.request) && isObject(c.request.rights_delta) ? c.request.rights_delta : undefined
-  if (!bound || JSON.stringify(bound.added) !== JSON.stringify(delta.added) || JSON.stringify(bound.removed) !== JSON.stringify(delta.removed)) {
-    return { kind: "mismatch", why: "la demande liée à la carte ne porte pas les mêmes droits" }
-  }
   return { kind: "ok" }
 }
 
@@ -1267,10 +1262,10 @@ const sortedRights = (read: { calls: McpCall[]; texts: TextCall[] }) => [...new 
 const sameList = (a: string[], b: string[]) => a.length === b.length && a.every((value, i) => value === b[i])
 const sortedExecute = (contract: CallableContract | undefined) => (contract?.allow ?? []).map(executeRight).sort()
 
-export function rightsCheck(reading: CardReading): RightsCheck {
-  const c = reading.card
-  const delta = c.change?.rights_delta
-  if (!c.change || !delta) return { kind: "mismatch", why: "droits demandés inconnus" }
+export function rightsCheck(reading: Reading): RightsCheck {
+  const { change } = reading
+  const delta = change.rights_delta
+  if (!delta) return { kind: "mismatch", why: "droits demandés inconnus" }
   const read = mcpCalls(reading.proposed)
   if (!read) return { kind: "mismatch", why: "la définition affichée est illisible ou un appel d’outil est mal formé" }
   const proposed = callableContract(reading.proposed)
@@ -1280,8 +1275,8 @@ export function rightsCheck(reading: CardReading): RightsCheck {
   const after = sortedRights(read)
   let before: string[] = []
   let baseContract: CallableContract | undefined
-  if (c.change.base_version !== undefined) {
-    if (!c.change.base_definition) return { kind: "mismatch", why: "la version précédente n’est pas fournie : les droits retirés ne peuvent pas être vérifiés" }
+  if (change.base_version !== undefined) {
+    if (!change.base_definition) return { kind: "mismatch", why: "la version précédente n’est pas fournie : les droits retirés ne peuvent pas être vérifiés" }
     const previous = mcpCalls(reading.base)
     if (!previous) return { kind: "mismatch", why: "la version précédente est illisible ou un appel d’outil y est mal formé" }
     before = sortedRights(previous)
@@ -1298,23 +1293,18 @@ export function rightsCheck(reading: CardReading): RightsCheck {
   const expectedAdded = [...mcpAdded, ...executeAdded].sort()
   const expectedRemoved = [...mcpRemoved, ...executeRemoved].sort()
   if (!sameList(delta.added, expectedAdded) || !sameList(delta.removed, expectedRemoved)) {
-    return { kind: "mismatch", why: `les droits (ajout ${delta.added.join(", ") || "aucun"}, retrait ${delta.removed.join(", ") || "aucun"}) ne correspondent pas aux appels et aux personas autorisés de la définition (${[...after, ...afterExecute].sort().join(", ") || "aucun"}${c.change.base_version !== undefined ? ` ; version précédente ${[...before, ...beforeExecute].sort().join(", ") || "aucun"}` : ""})` }
+    return { kind: "mismatch", why: `les droits (ajout ${delta.added.join(", ") || "aucun"}, retrait ${delta.removed.join(", ") || "aucun"}) ne correspondent pas aux appels et aux personas autorisés de la définition (${[...after, ...afterExecute].sort().join(", ") || "aucun"}${change.base_version !== undefined ? ` ; version précédente ${[...before, ...beforeExecute].sort().join(", ") || "aucun"}` : ""})` }
   }
   if (!mcpAdded.length && !mcpRemoved.length) return { kind: "none" }
-  // The binding hashes the request: it must ask for exactly what the card shows.
-  const bound = isObject(c.request) && isObject(c.request.rights_delta) ? c.request.rights_delta : undefined
-  if (!bound || JSON.stringify(bound.added) !== JSON.stringify(delta.added) || JSON.stringify(bound.removed) !== JSON.stringify(delta.removed)) {
-    return { kind: "mismatch", why: "la demande liée à la carte ne porte pas les mêmes droits" }
-  }
   if (!read.persona) return { kind: "mismatch", why: "le persona du workflow n’est pas indiqué" }
   return { kind: "tools", persona: read.persona, calls: read.calls, texts: read.texts, removed: mcpRemoved }
 }
 
 /** Whether a callable contract's execute rights on `c` match `allow` and its base version. */
 export type CallableCheck = { kind: "ok" } | { kind: "mismatch"; why: string }
-export function callableCheck(read: CardReading): CallableCheck {
-  const c = read.card, change = c.change
-  if (!change || change.target_kind !== "workflow") return { kind: "ok" }
+export function callableCheck(read: Reading): CallableCheck {
+  const { change } = read
+  if (change.target_kind !== "workflow") return { kind: "ok" }
   const delta = change.rights_delta
   if (!delta) return { kind: "mismatch", why: "droits demandés inconnus" }
   const proposed = callableContract(read.proposed)
@@ -1337,23 +1327,17 @@ export function callableCheck(read: CardReading): CallableCheck {
   if (!sameList(actualAdded, expectedAdded) || !sameList(actualRemoved, expectedRemoved)) {
     return { kind: "mismatch", why: `les droits d’exécution (ajout ${actualAdded.join(", ") || "aucun"}, retrait ${actualRemoved.join(", ") || "aucun"}) ne correspondent pas aux personas autorisés (${after.join(", ") || "aucun"}${base ? ` ; version précédente ${before.join(", ") || "aucun"}` : ""})` }
   }
-  const bound = isObject(c.request) && isObject(c.request.rights_delta) ? c.request.rights_delta : undefined
-  if (!bound || JSON.stringify(bound.added) !== JSON.stringify(delta.added) || JSON.stringify(bound.removed) !== JSON.stringify(delta.removed)) {
-    return { kind: "mismatch", why: "la demande liée à la carte ne porte pas les mêmes droits" }
-  }
   return { kind: "ok" }
 }
 
 /**
- * Whether the page may offer Activer on `c`: a pending change card for a new workflow, with the server's rendering of
- * the exact version, a 64-digit binding, the approve option, either no rights asked or exactly the calls its
- * tool steps declare ([rightsCheck]), and every agent step readable so the card shows what it asks ([agentsReadable]).
+ * Whether the page may offer Activer: the definition read, either no rights asked or exactly the calls its tool steps
+ * declare ([rightsCheck]), and every step it would activate readable so the owner sees what it asks.
  */
-export const activatable = (read: CardReading) => {
-  const c = read.card, definition = read.proposed
-  if (c.state !== "pending" || c.subject.kind !== "change" || c.change === undefined || !c.options.includes("approve") || !/^[0-9a-f]{64}$/.test(c.binding)) return false
-  if (c.change.target_kind === "source") return sourceCard(read) !== null && sourceRightsCheck(read).kind === "ok"
-  return c.change.target_kind === "workflow"
+export const activatable = (read: Reading) => {
+  const definition = read.proposed
+  if (read.change.target_kind === "source") return sourceCard(read) !== null && sourceRightsCheck(read).kind === "ok"
+  return read.change.target_kind === "workflow"
     && ["none", "tools"].includes(rightsCheck(read).kind) && callableCheck(read).kind === "ok" && agentsReadable(definition) && decisions(definition) !== null && transformAsks(definition) !== null && askSteps(definition) !== null && taskWaits(definition) !== null && seenSteps(definition) !== null && clockAt(definition) !== null && cronSchedule(definition) !== null && ownerDoneBinding(definition) !== null
 }
 
@@ -1545,9 +1529,8 @@ export type WorkflowVersion = {
   base_version?: number
   active: boolean
   sentence?: string
-  /** The state of the change card that proposed it: pending, approved, refused, expired or withdrawn. */
+  /** The state of the proposal that offered it: open, accepted, refused or replaced. */
   state?: string
-  card_id?: string
   created_at?: string
 }
 export type WorkflowVersions = { items: WorkflowVersion[]; active_version?: number }
@@ -1556,7 +1539,7 @@ function workflowVersion(v: unknown): WorkflowVersion | null {
   if (!isObject(v) || !Number.isSafeInteger(v.version) || typeof v.hash !== "string" || typeof v.active !== "boolean") return null
   return {
     version: v.version as number, hash: v.hash, base_version: num(v.base_version), active: v.active,
-    sentence: str(v.sentence), state: str(v.state), card_id: str(v.card_id), created_at: str(v.created_at),
+    sentence: str(v.sentence), state: str(v.state), created_at: str(v.created_at),
   }
 }
 
@@ -1571,11 +1554,11 @@ export async function getWorkflowVersions(id: string): Promise<WorkflowVersions 
 }
 
 /**
- * The owner proposes version `version` of workflow `id` again as a new version: the pending change card, which the
- * owner answers like any other. Nothing activates here. Refused with the problem's code (not_found, unknown_version,
+ * The owner proposes version `version` of workflow `id` again as a new version: the proposal the owner
+ * answers like any other. Nothing activates here. Refused with the problem's code (not_found, unknown_version,
  * already_active, invalid with each diagnostic in `fields`, malformed); a lost answer sets `unknown`.
  */
-export async function proposeRollback(id: string, version: number): Promise<EngineCard> {
+export async function proposeRollback(id: string, version: number): Promise<{ proposal: string; version: number }> {
   let response: Response
   try {
     response = await fetch(`/api/v1/workflows/${encodeURIComponent(id)}/rollback`, {
@@ -1584,8 +1567,7 @@ export async function proposeRollback(id: string, version: number): Promise<Engi
     })
   } catch { const lost = new EngineError(null, null); lost.unknown = true; throw lost }
   const body: unknown = await response.json().catch(() => null)
-  const card = response.ok ? cardOf(body) : null
-  if (card) return card
+  if (response.ok && isObject(body) && typeof body.proposal === "string" && typeof body.version === "number") return { proposal: body.proposal, version: body.version }
   const problem = !response.ok && (response.headers.get("content-type") ?? "").startsWith("application/problem+json") && isObject(body) ? body : null
   const error = new EngineError(response.status, problem && typeof problem.code === "string" ? problem.code : response.ok ? "réponse illisible" : null)
   if (problem && Array.isArray(problem.errors)) {
@@ -1942,29 +1924,23 @@ function previewEvent(v: unknown): PreviewEvent | null {
     truncated: v.truncated,
   }
 }
-function previewOf(v: unknown): CardPreview | null {
-  if (!isObject(v) || typeof v.card_id !== "string" || typeof v.binding !== "string" || typeof v.workflow !== "string"
-    || typeof v.base_version !== "number" || typeof v.base_hash !== "string" || typeof v.proposed_version !== "number"
-    || typeof v.proposed_hash !== "string" || typeof v.snapshot_at !== "string" || typeof v.history_truncated !== "boolean"
+function previewOf(v: unknown): ProposalPreview | null {
+  if (!isObject(v) || typeof v.proposal !== "string" || typeof v.workflow !== "string"
+    || typeof v.base_version !== "number" || typeof v.proposed_version !== "number" || typeof v.snapshot_at !== "string" || typeof v.history_truncated !== "boolean"
     || typeof v.partial !== "boolean" || typeof v.truncated !== "boolean" || !Array.isArray(v.events)) return null
   const events = v.events.map(previewEvent)
   if (events.some((e) => e === null)) return null
   return {
-    card_id: v.card_id, binding: v.binding, workflow: v.workflow, base_version: v.base_version, base_hash: v.base_hash,
-    proposed_version: v.proposed_version, proposed_hash: v.proposed_hash, snapshot_at: v.snapshot_at,
+    proposal: v.proposal, workflow: v.workflow, base_version: v.base_version, proposed_version: v.proposed_version, snapshot_at: v.snapshot_at,
     history_truncated: v.history_truncated, partial: v.partial, truncated: v.truncated, events: events as PreviewEvent[],
   }
 }
-/** Replays `card` on its most recent retained events offline; never activates or persists it. */
-export const previewCard = (card: EngineCard, limit?: number) => ownerPost(
-  `/api/v1/cards/${encodeURIComponent(card.id)}/preview`,
-  limit === undefined ? { binding: card.binding } : { binding: card.binding, limit },
-  previewOf,
-)
+/** Replays a proposal on its workflow's most recent retained events offline; never activates it. */
+export const previewProposal = (id: string) => ownerPost(`/api/v1/proposals/${encodeURIComponent(id)}/preview`, {}, previewOf)
 /** Marks a notice read; the timer itself is untouched. */
 /** Runs again the cases last run on a workflow proposal (the server kept them with the report). */
-export const rerunTestCases = (card: EngineCard) => ownerPost(
-  `/api/v1/cards/${encodeURIComponent(card.id)}/test-cases`,
+export const rerunTestCases = (id: string) => ownerPost(
+  `/api/v1/proposals/${encodeURIComponent(id)}/test-cases`,
   { rerun: true },
   (v) => testReport(v) ?? null,
 )

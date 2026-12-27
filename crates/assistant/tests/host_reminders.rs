@@ -1,4 +1,4 @@
-//! The owner's timers and notices through the web host's router, with the host's timer worker
+//! The owner's reminders and firings through the web host's router, with the host's reminder worker
 //! running on a wall clock the test moves, as `bosco serve` runs it. Every directory is
 //! temporary and no port is opened.
 
@@ -49,7 +49,7 @@ impl Host {
             engine = Engine::open_with_clock(&path, clock.clone());
         }
         let engine = engine.unwrap();
-        let worker = tokio::spawn(engine.clone().run_timers());
+        let worker = tokio::spawn(engine.clone().run_reminders());
         let config = HostConfig {
             listen: "127.0.0.1:8711".parse().unwrap(),
             public_origin: None,
@@ -139,11 +139,11 @@ impl Host {
         .await
     }
 
-    /// The unread notices once the worker has had time to see the clock.
-    async fn notices_after(&self, advance: Duration) -> Vec<Value> {
+    /// The unread firings once the worker has had time to see the clock.
+    async fn firings_after(&self, advance: Duration) -> Vec<Value> {
         self.clock.advance(advance);
         tokio::time::sleep(Duration::from_millis(150)).await;
-        self.read("/api/v1/notices").await["notices"]
+        self.read("/api/v1/reminder-firings").await["firings"]
             .as_array()
             .unwrap()
             .clone()
@@ -155,16 +155,16 @@ async fn json_body(response: Response) -> Value {
     serde_json::from_slice(&bytes).unwrap_or(Value::Null)
 }
 
-// Given a paired browser and the host's timer worker
-// When the owner sets a one-shot and a 15-minute timer, a bearer and a request without CSRF try
+// Given a paired browser and the host's reminder worker
+// When the owner sets a one-shot and a 15-minute reminder, a bearer and a request without CSRF try
 //   to set one, time passes, the host restarts after missed intervals, the owner acknowledges a
-//   notice and cancels the recurring timer
-// Then only the paired owner sets timers; the worker fires each at its deadline with no request
-//   made; the one-shot leaves one notice and is done; after the restart the missed intervals are
-//   one notice counting them; an acknowledged notice leaves the unread list while a cancelled
-//   timer's unread notice stays; nothing fires after the cancellation
+//   firing and cancels the recurring reminder
+// Then only the paired owner sets reminders; the worker fires each at its deadline with no request
+//   made; the one-shot leaves one firing and is done; after the restart the missed intervals are
+//   one firing counting them; an acknowledged firing leaves the unread list while a cancelled
+//   reminder's unread firing stays; nothing fires after the cancellation
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_worker_fires_the_owners_timers_across_a_restart() {
+async fn the_worker_fires_the_owners_reminders_across_a_restart() {
     let dir = tempfile::tempdir().unwrap();
     let clock = Arc::new(HandClock::new(morning()));
     let host = Host::new(dir, clock).await;
@@ -173,7 +173,7 @@ async fn the_worker_fires_the_owners_timers_across_a_restart() {
     let refused = host
         .send(
             "POST",
-            "/api/v1/timers",
+            "/api/v1/reminders",
             &once.to_string(),
             &[
                 ("authorization", &bearer),
@@ -186,7 +186,7 @@ async fn the_worker_fires_the_owners_timers_across_a_restart() {
     let refused = host
         .send(
             "POST",
-            "/api/v1/timers",
+            "/api/v1/reminders",
             &once.to_string(),
             &[("cookie", &host.cookie), ("origin", ORIGIN)],
         )
@@ -196,25 +196,25 @@ async fn the_worker_fires_the_owners_timers_across_a_restart() {
         json!({"label": "x"}),
         json!({"label": "x", "in_minutes": 0}),
     ] {
-        let response = host.owner("/api/v1/timers", &bad).await;
+        let response = host.owner("/api/v1/reminders", &bad).await;
         assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY, "{bad}");
     }
     let response = host
         .owner(
-            "/api/v1/timers",
+            "/api/v1/reminders",
             &json!({"label": "x", "in_minutes": 5, "persona": "budget"}),
         )
         .await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
 
-    let created = host.owner("/api/v1/timers", &once).await;
+    let created = host.owner("/api/v1/reminders", &once).await;
     assert_eq!(created.status(), StatusCode::CREATED);
     let once = json_body(created).await;
     assert_eq!(once["created_by"], json!({"kind": "owner"}));
     assert_eq!(once["next_due_at"], "2026-12-09T13:00:00Z");
     let every = json_body(
         host.owner(
-            "/api/v1/timers",
+            "/api/v1/reminders",
             &json!({"label": "Bouger", "every_minutes": 15}),
         )
         .await,
@@ -225,10 +225,15 @@ async fn the_worker_fires_the_owners_timers_across_a_restart() {
         (Some("every"), Some(15))
     );
     let bearer_list = host
-        .send("GET", "/api/v1/timers", "", &[("authorization", &bearer)])
+        .send(
+            "GET",
+            "/api/v1/reminders",
+            "",
+            &[("authorization", &bearer)],
+        )
         .await;
     assert_eq!(
-        json_body(bearer_list).await["timers"]
+        json_body(bearer_list).await["reminders"]
             .as_array()
             .unwrap()
             .len(),
@@ -236,42 +241,45 @@ async fn the_worker_fires_the_owners_timers_across_a_restart() {
     );
 
     assert!(
-        host.notices_after(Duration::from_secs(14 * 60))
+        host.firings_after(Duration::from_secs(14 * 60))
             .await
             .is_empty()
     );
-    let notices = host.notices_after(Duration::from_secs(60)).await;
-    assert_eq!(notices.len(), 1);
+    let firings = host.firings_after(Duration::from_secs(60)).await;
+    assert_eq!(firings.len(), 1);
     assert_eq!(
         (
-            notices[0]["label"].as_str(),
-            notices[0]["occurrences"].as_u64()
+            firings[0]["label"].as_str(),
+            firings[0]["occurrences"].as_u64()
         ),
         (Some("Bouger"), Some(1))
     );
 
-    // The host is off for an hour: the missed intervals come back as the same unread notice.
+    // The host is off for an hour: the missed intervals come back as the same unread firing.
     let host = host.restart(Duration::from_secs(60 * 60)).await;
     tokio::time::sleep(Duration::from_millis(150)).await;
-    let notices = host.read("/api/v1/notices").await["notices"]
+    let firings = host.read("/api/v1/reminder-firings").await["firings"]
         .as_array()
         .unwrap()
         .clone();
-    assert_eq!(notices.len(), 1, "{notices:?}");
-    assert_eq!(notices[0]["occurrences"].as_u64(), Some(5));
-    let ack = format!("/api/v1/notices/{}/ack", notices[0]["id"].as_str().unwrap());
+    assert_eq!(firings.len(), 1, "{firings:?}");
+    assert_eq!(firings[0]["occurrences"].as_u64(), Some(5));
+    let ack = format!(
+        "/api/v1/reminder-firings/{}/ack",
+        firings[0]["id"].as_str().unwrap()
+    );
     let read = host.owner(&ack, &json!({})).await;
     assert_eq!(read.status(), StatusCode::OK);
     assert!(json_body(read).await["acknowledged_at"].is_string());
     assert_eq!(host.owner(&ack, &json!({})).await.status(), StatusCode::OK);
     assert!(
-        host.read("/api/v1/notices").await["notices"]
+        host.read("/api/v1/reminder-firings").await["firings"]
             .as_array()
             .unwrap()
             .is_empty()
     );
     assert_eq!(
-        host.read("/api/v1/notices?state=all").await["notices"]
+        host.read("/api/v1/reminder-firings?state=all").await["firings"]
             .as_array()
             .unwrap()
             .len(),
@@ -279,20 +287,20 @@ async fn the_worker_fires_the_owners_timers_across_a_restart() {
     );
 
     // The one-shot fires at 13:00, the recurring one again; cancelling stops the recurring one.
-    let notices = host.notices_after(Duration::from_secs(165 * 60)).await;
-    let labels: Vec<&str> = notices
+    let firings = host.firings_after(Duration::from_secs(165 * 60)).await;
+    let labels: Vec<&str> = firings
         .iter()
         .map(|n| n["label"].as_str().unwrap())
         .collect();
-    assert_eq!(labels.len(), 2, "{notices:?}");
+    assert_eq!(labels.len(), 2, "{firings:?}");
     assert!(labels.contains(&"Sortir le linge") && labels.contains(&"Bouger"));
-    let active = host.read("/api/v1/timers").await["timers"]
+    let active = host.read("/api/v1/reminders").await["reminders"]
         .as_array()
         .unwrap()
         .clone();
     assert_eq!(active.len(), 1);
     assert_eq!(active[0]["id"], every["id"]);
-    let cancel = format!("/api/v1/timers/{}/cancel", every["id"].as_str().unwrap());
+    let cancel = format!("/api/v1/reminders/{}/cancel", every["id"].as_str().unwrap());
     let cancelled = host.owner(&cancel, &json!({})).await;
     assert_eq!(cancelled.status(), StatusCode::OK);
     assert_eq!(json_body(cancelled).await["state"], "cancelled");
@@ -301,21 +309,21 @@ async fn the_worker_fires_the_owners_timers_across_a_restart() {
         StatusCode::CONFLICT
     );
     assert_eq!(
-        host.owner("/api/v1/timers/timer-missing/cancel", &json!({}))
+        host.owner("/api/v1/reminders/reminder-missing/cancel", &json!({}))
             .await
             .status(),
         StatusCode::NOT_FOUND
     );
-    let after = host.notices_after(Duration::from_secs(3 * 3600)).await;
-    assert_eq!(after, notices, "nothing fires after the cancellation");
+    let after = host.firings_after(Duration::from_secs(3 * 3600)).await;
+    assert_eq!(after, firings, "nothing fires after the cancellation");
     assert!(
-        host.read("/api/v1/timers").await["timers"]
+        host.read("/api/v1/reminders").await["reminders"]
             .as_array()
             .unwrap()
             .is_empty()
     );
     assert_eq!(
-        host.read("/api/v1/timers?state=all").await["timers"]
+        host.read("/api/v1/reminders?state=all").await["reminders"]
             .as_array()
             .unwrap()
             .len(),
@@ -324,7 +332,7 @@ async fn the_worker_fires_the_owners_timers_across_a_restart() {
     assert_eq!(
         host.send(
             "GET",
-            "/api/v1/timers?state=bogus",
+            "/api/v1/reminders?state=bogus",
             "",
             &[("cookie", &host.cookie)]
         )

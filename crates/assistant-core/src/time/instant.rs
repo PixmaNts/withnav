@@ -4,7 +4,7 @@
 //! Two neighbours round differently. A workflow's clock trigger and its `schedule` step are
 //! rounded up ([`to_ms_up`]), so they are never reached early, and so is the machine date the
 //! owner confirms before a purge (the trigger and that date are read by `input::instant_ms`). The
-//! others drop the rest ([`to_ms`]), timers, missions and task deadlines read from text included:
+//! others drop the rest ([`to_ms`]), reminders, missions and task deadlines read from text included:
 //! those can be due less than a millisecond early.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};

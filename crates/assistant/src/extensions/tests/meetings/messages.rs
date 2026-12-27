@@ -29,8 +29,8 @@ impl Rdv {
     }
 
     fn messages(&self) -> Vec<(String, String)> {
-        let notices = self.home.engine.notices(true, None).unwrap();
-        notices
+        let firings = self.home.engine.firings(true, None).unwrap();
+        firings
             .into_iter()
             .map(|n| (n.label, n.text.unwrap_or_default()))
             .collect()
@@ -232,7 +232,7 @@ async fn telegram_gets_it_at_once_and_once_as_a_quotation() {
 
 // Given a Bot API that refuses
 // When the channel polls again and again
-// Then it is tried once, the page says it did not leave, and the notice stays
+// Then it is tried once, the page says it did not leave, and the firing stays
 #[tokio::test]
 async fn a_message_telegram_refuses_is_tried_once_and_said_on_the_page() {
     let rdv = Rdv::writing().await;
@@ -316,8 +316,8 @@ async fn messages_that_waited_for_the_channel_make_one() {
     let sent = received(&server).await;
     assert_eq!(sent.len(), 1);
     assert!(sent[0]["text"].as_str().unwrap().ends_with("Notez b"));
-    let notices = rdv.home.engine.notices(true, None).unwrap();
-    assert_eq!((notices.len(), notices[0].occurrences), (1, 2));
+    let firings = rdv.home.engine.firings(true, None).unwrap();
+    assert_eq!((firings.len(), firings[0].occurrences), (1, 2));
 }
 
 // Given a message still waiting for the channel
@@ -357,8 +357,8 @@ fn telegram_set_up(rdv: &Rdv) {
 }
 
 async fn read(rdv: &Rdv) {
-    for notice in rdv.home.engine.notices(true, None).unwrap() {
-        let id = notice.id.trim_start_matches('m').parse().unwrap();
+    for firing in rdv.home.engine.firings(true, None).unwrap() {
+        let id = firing.id.trim_start_matches('m').parse().unwrap();
         rdv.home.engine.acknowledge_message(id).await.unwrap();
     }
 }

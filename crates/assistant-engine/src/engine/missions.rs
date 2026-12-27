@@ -1,16 +1,16 @@
 //! Missions the owner schedules: "in four hours, have Shopper check my shortlist", or "every
-//! fifteen minutes, have Ops read the status report". Unlike a timer, each firing spends a
+//! fifteen minutes, have Ops read the status report". Unlike a reminder, each firing spends a
 //! model turn: the host claims it ([`Engine::claim_due_mission`]) and runs the persona's turn
 //! as a delegation, then closes its task with [`Engine::close_delegated_task`]. The timing
-//! rules are the timers' ([`super::timers::schedule`]); a mission is never set by a persona and
-//! never derived from a timer, a notice or a task already on the board.
+//! rules are the reminders' ([`super::reminders::schedule`]); a mission is never set by a persona and
+//! never derived from a reminder, a notice or a task already on the board.
 
 use crate::ids::fresh_id;
 use std::time::Duration;
 
 use assistant_api::web::{Diagnostic, MissionItem, NewMission};
 
-pub(super) use super::timers::millis;
+pub(super) use super::reminders::millis;
 use super::{Engine, EngineError};
 use crate::store::kanban::MISSION_LOCK;
 use crate::store::missions::{NewMissionRow, Stopped};
@@ -110,7 +110,7 @@ impl Engine {
             ));
         }
         let mut timing = Vec::new();
-        let (first, interval) = super::timers::schedule(
+        let (first, interval) = super::reminders::schedule(
             mission.in_minutes,
             mission.at.as_deref(),
             mission.every_minutes,

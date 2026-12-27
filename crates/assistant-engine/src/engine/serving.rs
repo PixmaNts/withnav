@@ -5,8 +5,8 @@ use tokio::task::JoinSet;
 use super::Engine;
 
 impl Engine {
-    /// Start every loop a serving host owes the engine but the reminders ([`Engine::run_timers`]),
-    /// which only write notices and may go on longer. Dropping the set stops them, which a host
+    /// Start every loop a serving host owes the engine but the reminders ([`Engine::run_reminders`]),
+    /// which only write firings and may go on longer. Dropping the set stops them, which a host
     /// does before it closes what they act through. What a stop cuts off stays in engine.db: the
     /// next start takes it up and sends no call twice.
     pub fn run_workers(&self) -> JoinSet<()> {

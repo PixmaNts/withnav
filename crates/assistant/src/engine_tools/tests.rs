@@ -69,15 +69,15 @@ fn another_persona_gets_the_shared_engine_tools_alone() {
         Arc::new(std::sync::RwLock::new(workspace.clone())),
         read,
     );
-    let reads = [TASKS_READ, TIMERS_READ];
+    let reads = [TASKS_READ, REMINDERS_READ];
     assert_eq!(
         hooks.granted(&session(&workspace, false)),
         [
             TASKS_READ,
-            TIMERS_READ,
+            REMINDERS_READ,
             TASK_CREATE,
-            TIMER_CREATE,
-            TIMER_CANCEL
+            REMINDER_CREATE,
+            REMINDER_CANCEL
         ]
     );
     assert_eq!(hooks.granted(&session(&workspace, true)), reads);

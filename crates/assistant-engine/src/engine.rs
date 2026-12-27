@@ -32,6 +32,7 @@ mod persona;
 mod proposals;
 mod query;
 pub(crate) mod reading;
+mod reminders;
 mod restored;
 mod retention;
 mod retire;
@@ -42,7 +43,6 @@ pub(crate) mod simulation;
 mod source;
 mod tasks;
 mod test_cases;
-mod timers;
 mod webhook;
 mod workflows;
 
@@ -63,6 +63,10 @@ pub use displays::{ChangeKept, KeepDisplay, MAX_KEPT, Rhythm};
 pub use hand_start::HandStart;
 pub use missions::{CheckedMission, ClaimedMission, MAX_ACTIVE_MISSIONS, StopMission};
 pub use persona::{NamedUse, PersonaResumed, PersonaRetired, PersonaUse};
+pub use reminders::{
+    CancelReminder, MAX_ACTIVE as MAX_ACTIVE_REMINDERS, MAX_MINUTES as MAX_REMINDER_MINUTES,
+    NewReminder, ReminderCreator,
+};
 pub use restored::{RestoreSettled, RestoredHome};
 pub use retention::RetentionSaved;
 pub use retire::{WorkflowRetirementAction, WorkflowRetirementOutcome};
@@ -70,10 +74,6 @@ pub use runs::{NoteRun, NoteSubmitted};
 pub use simulation::{ReplayInputUnavailable, ReplayOutcome};
 pub use tasks::{ASK_AGAIN, Edit, Finish, NewTask, TaskEdit, local_today};
 pub use test_cases::TestCasesOutcome;
-pub use timers::{
-    CancelTimer, MAX_ACTIVE as MAX_ACTIVE_TIMERS, MAX_MINUTES as MAX_TIMER_MINUTES, NewTimer,
-    TimerCreator,
-};
 pub use webhook::{WebhookEvent, WebhookProvisioned, WebhookStop};
 
 #[derive(Debug, thiserror::Error)]
@@ -118,8 +118,8 @@ pub struct Engine {
     owner_zone: OwnerZone,
     /// The personas the host runs, which a workflow may link to ([`Engine::set_personas`]).
     personas: Arc<RwLock<Vec<String>>>,
-    /// Woken when a timer is created or cancelled, so the timer worker waits for the right one.
-    timers: Arc<tokio::sync::Notify>,
+    /// Woken when a reminder is created or cancelled, so the reminder worker waits for the right one.
+    reminders: Arc<tokio::sync::Notify>,
     /// Woken when a mission is created or stopped, so the host's mission worker waits for the
     /// right one.
     missions: Arc<tokio::sync::Notify>,
@@ -201,7 +201,7 @@ impl Engine {
             clock,
             owner_zone,
             personas: Arc::new(RwLock::new(Vec::new())),
-            timers: Arc::new(tokio::sync::Notify::new()),
+            reminders: Arc::new(tokio::sync::Notify::new()),
             missions: Arc::new(tokio::sync::Notify::new()),
             tools: Arc::new(RwLock::new(None)),
             agents: Arc::new(RwLock::new(None)),

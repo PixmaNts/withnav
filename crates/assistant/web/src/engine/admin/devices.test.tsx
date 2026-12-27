@@ -83,7 +83,7 @@ describe("devices", () => {
     expect(writes()[0].headers["x-assistant-request"]).toBe("1")
     const qr = screen.getByRole("img", { name: /QR code/ })
     expect(qr.querySelector("path")!.getAttribute("d")!.length).toBeGreaterThan(500)
-    expect(screen.getByRole("timer").textContent).toMatch(/[45] min/)
+    expect(screen.getByRole("reminder").textContent).toMatch(/[45] min/)
     expect(document.body.textContent).toContain("accès complet")
     expect(document.body.textContent).not.toContain("que sur cette machine")
     // The link on screen is not offered a second time among the pending ones.

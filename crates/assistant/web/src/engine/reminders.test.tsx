@@ -1,30 +1,30 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
-import { nextDelay, onePerTimer } from "./reminders"
-import { durationFr, everyFr, timerRequest, toMinutes } from "./reminder-views"
+import { nextDelay, onePerReminder } from "./reminders"
+import { durationFr, everyFr, reminderRequest, toMinutes } from "./reminder-views"
 
 /**
- * Reminders on the engine host (crates/assistant/API.md): GET /api/v1/timers (active), GET /api/v1/notices (unread),
- * POST /api/v1/timers, POST /api/v1/timers/{id}/cancel, POST /api/v1/notices/{id}/ack. A fake host keeps both lists.
+ * Reminders on the engine host (crates/assistant/API.md): GET /api/v1/reminders (active), GET /api/v1/reminder-firings (unread),
+ * POST /api/v1/reminders, POST /api/v1/reminders/{id}/cancel, POST /api/v1/reminder-firings/{id}/ack. A fake host keeps both lists.
  */
 type Call = { method: string; path: string; headers: Record<string, string>; body: string | null }
 let calls: Call[] = []
 
 const soon = (ms: number) => new Date(Date.now() + ms).toISOString()
-type Timer = Record<string, unknown> & { id: string; state: string }
-type Notice = Record<string, unknown> & { id: string; timer_id: string }
+type Reminder = Record<string, unknown> & { id: string; state: string }
+type Firing = Record<string, unknown> & { id: string; reminder_id: string }
 function lists() {
-  const timers: Timer[] = [
+  const reminders: Reminder[] = [
     { id: "t-water", label: "Arroser les plantes", kind: "every", every_minutes: 15, next_due_at: soon(10 * 60_000), state: "active", created_by: { kind: "owner" }, created_at: soon(-60_000) },
     { id: "t-budget", label: "Vérifier le relevé", kind: "once", next_due_at: soon(4 * 3_600_000), state: "active", created_by: { kind: "persona", id: "budget" }, conversation: "c9", created_at: soon(-60_000) },
   ]
-  const notices: Notice[] = [
-    { id: "41", timer_id: "t-water", label: "Arroser les plantes", due_at: soon(-5 * 60_000), fired_at: soon(-5 * 60_000), occurrences: 3, created_by: { kind: "owner" } },
-    { id: "40", timer_id: "t-budget-old", label: "Payer la crèche", due_at: soon(-3_600_000), fired_at: soon(-3_600_000), occurrences: 1, created_by: { kind: "persona", id: "budget" }, conversation: "c9" },
-    { id: "39", timer_id: "t-shop", label: "Regarder le prix du vélo", due_at: soon(-3_600_000), fired_at: soon(-3_600_000), occurrences: 1, created_by: { kind: "persona", id: "shopper" }, conversation: "s1" },
+  const firings: Firing[] = [
+    { id: "41", reminder_id: "t-water", label: "Arroser les plantes", due_at: soon(-5 * 60_000), fired_at: soon(-5 * 60_000), occurrences: 3, created_by: { kind: "owner" } },
+    { id: "40", reminder_id: "t-budget-old", label: "Payer la crèche", due_at: soon(-3_600_000), fired_at: soon(-3_600_000), occurrences: 1, created_by: { kind: "persona", id: "budget" }, conversation: "c9" },
+    { id: "39", reminder_id: "t-shop", label: "Regarder le prix du vélo", due_at: soon(-3_600_000), fired_at: soon(-3_600_000), occurrences: 1, created_by: { kind: "persona", id: "shopper" }, conversation: "s1" },
   ]
-  return { timers, notices }
+  return { reminders, firings }
 }
 
 type Reply = { status: number; body?: unknown; sse?: string }
@@ -44,18 +44,18 @@ function host(override?: (c: Call, l: ReturnType<typeof lists>) => Reply | undef
     const p = url.pathname
     if (p === "/api/v1/session") return reply({ status: 200, body: { via: "cookie", expires_at: "2027-01-08T09:00:00Z" } })
     if (p === "/api/v1/tasks" || p === "/api/v1/cards") return reply({ status: 200, body: { items: [], watermark: 0 } })
-    if (p === "/api/v1/timers" && c.method === "GET") return reply({ status: 200, body: { timers: l.timers.filter((t) => t.state === "active") } })
-    if (p === "/api/v1/notices") return reply({ status: 200, body: { notices: l.notices.filter((n) => !n.acknowledged_at) } })
-    if (p === "/api/v1/timers" && c.method === "POST") {
+    if (p === "/api/v1/reminders" && c.method === "GET") return reply({ status: 200, body: { reminders: l.reminders.filter((t) => t.state === "active") } })
+    if (p === "/api/v1/reminder-firings") return reply({ status: 200, body: { firings: l.firings.filter((n) => !n.acknowledged_at) } })
+    if (p === "/api/v1/reminders" && c.method === "POST") {
       const b = JSON.parse(c.body!)
-      const t: Timer = { id: "t-new", label: b.label, kind: b.every_minutes ? "every" : "once", ...(b.every_minutes ? { every_minutes: b.every_minutes } : {}), next_due_at: b.at ?? soon((b.in_minutes ?? b.every_minutes) * 60_000), state: "active", created_by: { kind: "owner" }, created_at: soon(0) }
-      l.timers.unshift(t)
+      const t: Reminder = { id: "t-new", label: b.label, kind: b.every_minutes ? "every" : "once", ...(b.every_minutes ? { every_minutes: b.every_minutes } : {}), next_due_at: b.at ?? soon((b.in_minutes ?? b.every_minutes) * 60_000), state: "active", created_by: { kind: "owner" }, created_at: soon(0) }
+      l.reminders.unshift(t)
       return reply({ status: 201, body: t })
     }
-    const cancel = p.match(/^\/api\/v1\/timers\/([^/]+)\/cancel$/)
-    if (cancel) { const t = l.timers.find((x) => x.id === cancel[1])!; t.state = "cancelled"; delete t.next_due_at; return reply({ status: 200, body: t }) }
-    const ack = p.match(/^\/api\/v1\/notices\/([^/]+)\/ack$/)
-    if (ack) { const n = l.notices.find((x) => x.id === ack[1])!; n.acknowledged_at = soon(0); return reply({ status: 200, body: n }) }
+    const cancel = p.match(/^\/api\/v1\/reminders\/([^/]+)\/cancel$/)
+    if (cancel) { const t = l.reminders.find((x) => x.id === cancel[1])!; t.state = "cancelled"; delete t.next_due_at; return reply({ status: 200, body: t }) }
+    const ack = p.match(/^\/api\/v1\/reminder-firings\/([^/]+)\/ack$/)
+    if (ack) { const n = l.firings.find((x) => x.id === ack[1])!; n.acknowledged_at = soon(0); return reply({ status: 200, body: n }) }
     if (p === "/api/v1/personas") return reply({ status: 200, body: { personas: [{ id: "coordinator" }, { id: "budget" }, { id: "shopper" }] } })
     const conv = p.match(/^\/api\/v1\/personas\/(\w+)\/(.*)$/)
     if (conv) {
@@ -103,16 +103,16 @@ describe("reminder rules", () => {
   })
 
   it("builds one request per mode: once in, every, or at an instant", () => {
-    expect(timerRequest(" Relancer ", "in", "4", "h", "")).toEqual({ label: "Relancer", in_minutes: 240 })
-    expect(timerRequest("Eau", "every", "15", "min", "")).toEqual({ label: "Eau", every_minutes: 15 })
+    expect(reminderRequest(" Relancer ", "in", "4", "h", "")).toEqual({ label: "Relancer", in_minutes: 240 })
+    expect(reminderRequest("Eau", "every", "15", "min", "")).toEqual({ label: "Eau", every_minutes: 15 })
     const at = new Date(Date.now() + 86_400_000)
     const local = `${at.getFullYear()}-${String(at.getMonth() + 1).padStart(2, "0")}-${String(at.getDate()).padStart(2, "0")}T09:30`
-    expect(timerRequest("RDV", "at", "", "h", local)).toEqual({ label: "RDV", at: new Date(local).toISOString() })
-    expect(timerRequest("RDV", "at", "", "h", "2020-01-01T09:00")).toBe("Cette date est passée.")
-    expect(timerRequest("", "in", "4", "h", "")).toBe("Donnez un libellé au rappel.")
+    expect(reminderRequest("RDV", "at", "", "h", local)).toEqual({ label: "RDV", at: new Date(local).toISOString() })
+    expect(reminderRequest("RDV", "at", "", "h", "2020-01-01T09:00")).toBe("Cette date est passée.")
+    expect(reminderRequest("", "in", "4", "h", "")).toBe("Donnez un libellé au rappel.")
   })
 
-  it("reads again just after the earliest due timer, at most every minute", () => {
+  it("reads again just after the earliest due reminder, at most every minute", () => {
     const now = Date.parse("2026-12-12T10:00:00Z")
     const at = (s: number) => ({ next_due_at: new Date(now + s * 1000).toISOString() }) as never
     expect(nextDelay([at(10), at(300)], now)).toBe(12_000)
@@ -121,21 +121,21 @@ describe("reminder rules", () => {
     expect(nextDelay([at(-30)], now)).toBe(1_000)
   })
 
-  it("keeps one notice per timer", () => {
-    const n = (id: string, timer_id: string) => ({ id, timer_id }) as never
-    expect(onePerTimer([n("3", "a"), n("2", "a"), n("1", "b")]).map((x: { id: string }) => x.id)).toEqual(["3", "1"])
-    // A message of an extension has no timer: two of them are two notices.
-    expect(onePerTimer([n("m2", ""), n("m1", "")]).map((x: { id: string }) => x.id)).toEqual(["m2", "m1"])
+  it("keeps one firing per reminder", () => {
+    const n = (id: string, reminder_id: string) => ({ id, reminder_id }) as never
+    expect(onePerReminder([n("3", "a"), n("2", "a"), n("1", "b")]).map((x: { id: string }) => x.id)).toEqual(["3", "1"])
+    // A message of an extension has no reminder: two of them are two firings.
+    expect(onePerReminder([n("m2", ""), n("m1", "")]).map((x: { id: string }) => x.id)).toEqual(["m2", "m1"])
   })
 })
 
 describe("a message of an extension", () => {
-  const message = { id: "m7", timer_id: "", label: "<b>Humeur</b>", text: "Notez https://example.org", fired_at: soon(-60_000), due_at: soon(-60_000), occurrences: 1, created_by: { kind: "extension", id: "humeur" }, extension: { id: "humeur", title: "Humeur" } }
+  const message = { id: "m7", reminder_id: "", label: "<b>Humeur</b>", text: "Notez https://example.org", fired_at: soon(-60_000), due_at: soon(-60_000), occurrences: 1, created_by: { kind: "extension", id: "humeur" }, extension: { id: "humeur", title: "Humeur" } }
 
   it("names the extension in Bosco's words and quotes its text as text, then marks it read", async () => {
     let read = false
-    host((c) => c.path === "/api/v1/notices?state=unread" ? { status: 200, body: { notices: read ? [] : [message] } }
-      : c.path === "/api/v1/notices/m7/ack" ? (read = true, { status: 200, body: message }) : undefined)
+    host((c) => c.path === "/api/v1/reminder-firings?state=unread" ? { status: 200, body: { firings: read ? [] : [message] } }
+      : c.path === "/api/v1/reminder-firings/m7/ack" ? (read = true, { status: 200, body: message }) : undefined)
     await open("aujourdhui")
     const card = await screen.findByRole("article", { name: "Message de l’extension Humeur" })
     const quote = card.querySelector("blockquote")!
@@ -146,49 +146,49 @@ describe("a message of an extension", () => {
     expect(within(card).getByRole("link", { name: "ouvrir sa page" }).getAttribute("href")).toBe("#page/humeur/")
     await act(async () => { fireEvent.click(within(card).getByRole("button", { name: /Marquer comme lu/ })) })
     await settle()
-    expect(posts().map((c) => c.path)).toEqual(["/api/v1/notices/m7/ack"])
+    expect(posts().map((c) => c.path)).toEqual(["/api/v1/reminder-firings/m7/ack"])
   })
 })
 
 describe("Aujourd’hui", () => {
-  it("counts each unread notice once, never a timer still to come, and links a persona's to its conversation", async () => {
-    host((c, l) => (c.path === "/api/v1/notices?state=unread" ? { status: 200, body: { notices: [...l.notices, { ...l.notices[0], id: "38" }] } } : undefined))
+  it("counts each unread firing once, never a reminder still to come, and links a persona's to its conversation", async () => {
+    host((c, l) => (c.path === "/api/v1/reminder-firings?state=unread" ? { status: 200, body: { firings: [...l.firings, { ...l.firings[0], id: "38" }] } } : undefined))
     await open("aujourdhui")
     expect(await screen.findByRole("heading", { level: 1, name: "3 choses vous attendent." })).toBeTruthy()
     expect(within(screen.getByRole("navigation", { name: "Écrans" })).getByRole("link", { name: /Aujourd’hui/ }).textContent).toBe("Aujourd’hui3, 3 pour vous")
-    const notices = [...document.querySelectorAll("[data-notice-id]")].map((n) => n.getAttribute("data-notice-id"))
-    expect(notices).toEqual(["41", "40", "39"])
-    const water = document.querySelector<HTMLElement>('[data-notice-id="41"]')!
+    const firings = [...document.querySelectorAll("[data-firing-id]")].map((n) => n.getAttribute("data-firing-id"))
+    expect(firings).toEqual(["41", "40", "39"])
+    const water = document.querySelector<HTMLElement>('[data-firing-id="41"]')!
     expect(within(water).getByText("· revenu 3 fois sans être lu")).toBeTruthy()
     expect(within(water).getByText("Posé par vous")).toBeTruthy()
-    const creche = document.querySelector<HTMLElement>('[data-notice-id="40"]')!
+    const creche = document.querySelector<HTMLElement>('[data-firing-id="40"]')!
     expect(within(creche).getByRole("link", { name: "ouvrir la conversation" }).getAttribute("href")).toBe("#conversation/budget/c9")
     expect(screen.queryByText("Vérifier le relevé")).toBeNull()
     expect(posts()).toEqual([])
   })
 
-  it("marks a notice read without stopping its timer, and stops the timer without reading the notice", async () => {
+  it("marks a firing read without stopping its reminder, and stops the reminder without reading the firing", async () => {
     host()
     await open("aujourdhui")
-    const water = () => document.querySelector<HTMLElement>('[data-notice-id="41"]')
+    const water = () => document.querySelector<HTMLElement>('[data-firing-id="41"]')
     fireEvent.click(within(water()!).getByRole("button", { name: "Arrêter le rappel : Arroser les plantes" }))
     await settle()
-    expect(posts().map((c) => [c.path, c.headers["x-assistant-request"], c.body])).toEqual([["/api/v1/timers/t-water/cancel", "1", null]])
-    // The notice stays unread, its stop button gone with the timer.
+    expect(posts().map((c) => [c.path, c.headers["x-assistant-request"], c.body])).toEqual([["/api/v1/reminders/t-water/cancel", "1", null]])
+    // The firing stays unread, its stop button gone with the reminder.
     expect(water()).toBeTruthy()
     expect(within(water()!).queryByRole("button", { name: /Arrêter/ })).toBeNull()
     fireEvent.click(within(water()!).getByRole("button", { name: "Marquer comme lu : Arroser les plantes" }))
     await settle()
-    expect(posts().map((c) => c.path)).toEqual(["/api/v1/timers/t-water/cancel", "/api/v1/notices/41/ack"])
+    expect(posts().map((c) => c.path)).toEqual(["/api/v1/reminders/t-water/cancel", "/api/v1/reminder-firings/41/ack"])
     expect(water()).toBeNull()
     expect(screen.getByRole("heading", { level: 1, name: "2 choses vous attendent." })).toBeTruthy()
   })
 
-  it("shows a notice fired while the page is open, without reading the tasks again", async () => {
+  it("shows a firing fired while the page is open, without reading the tasks again", async () => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] })
     const l = host()
-    l.notices.length = 0
-    l.timers[0].next_due_at = soon(5_000)
+    l.firings.length = 0
+    l.reminders[0].next_due_at = soon(5_000)
     location.hash = "aujourdhui"
     vi.resetModules()
     const { App } = await import("../app")
@@ -199,15 +199,15 @@ describe("Aujourd’hui", () => {
     const reads = (path: string) => calls.filter((c) => c.path.startsWith(path)).length
     const tasks = reads("/api/v1/tasks")
     // The server fires it on its own clock; the page reads again shortly after its due time.
-    l.notices.push({ id: "50", timer_id: "t-water", label: "Arroser les plantes", due_at: soon(5_000), fired_at: soon(5_000), occurrences: 1, created_by: { kind: "owner" } })
+    l.firings.push({ id: "50", reminder_id: "t-water", label: "Arroser les plantes", due_at: soon(5_000), fired_at: soon(5_000), occurrences: 1, created_by: { kind: "owner" } })
     await tick(7_500)
     expect(screen.getByRole("heading", { level: 1, name: "1 chose vous attend." })).toBeTruthy()
-    expect(reads("/api/v1/notices")).toBe(2)
+    expect(reads("/api/v1/reminder-firings")).toBe(2)
     expect(reads("/api/v1/tasks")).toBe(tasks)
   })
 
   it("keeps the tasks and cards when the reminders cannot be read", async () => {
-    host((c) => (c.path.startsWith("/api/v1/timers") || c.path.startsWith("/api/v1/notices") ? { status: 500, body: { code: "internal" } } : undefined))
+    host((c) => (c.path.startsWith("/api/v1/reminders") || c.path.startsWith("/api/v1/reminder-firings") ? { status: 500, body: { code: "internal" } } : undefined))
     await open("aujourdhui")
     expect(await screen.findByRole("heading", { level: 1, name: "Rien ne vous attend." })).toBeTruthy()
     expect(screen.getByText(/Rappels non relus \(internal\)/)).toBeTruthy()
@@ -215,11 +215,11 @@ describe("Aujourd’hui", () => {
 })
 
 describe("Travail", () => {
-  it("lists the active timers and sets one from minutes or hours, once or repeating", async () => {
+  it("lists the active reminders and sets one from minutes or hours, once or repeating", async () => {
     host()
     await open("taches")
     const panel = await waitFor(() => document.querySelector<HTMLElement>('[data-section="reminders"]')!)
-    await waitFor(() => expect(within(panel).getAllByRole("listitem").map((li) => li.getAttribute("data-timer-id"))).toEqual(["t-water", "t-budget"]))
+    await waitFor(() => expect(within(panel).getAllByRole("listitem").map((li) => li.getAttribute("data-reminder-id"))).toEqual(["t-water", "t-budget"]))
     expect(within(panel).getByText(/Toutes les 15 min · dans 10 min/)).toBeTruthy()
     expect(within(panel).getByText(/Une fois · dans 4 h .* posé par Budget/)).toBeTruthy()
     fireEvent.click(within(panel).getByRole("button", { name: "Nouveau rappel" }))
@@ -248,13 +248,13 @@ describe("Travail", () => {
   })
 
   it("says why the server refused a reminder", async () => {
-    host((c) => (c.method === "POST" && c.path === "/api/v1/timers" ? { status: 422, body: { code: "invalid", errors: [{ code: "invalid", path: "active", message: "at most 100 active timers" }] } } : undefined))
+    host((c) => (c.method === "POST" && c.path === "/api/v1/reminders" ? { status: 422, body: { code: "invalid", errors: [{ code: "invalid", path: "active", message: "at most 100 active reminders" }] } } : undefined))
     await open("taches")
     fireEvent.click(await screen.findByRole("button", { name: "Nouveau rappel" }))
     fireEvent.change(screen.getByLabelText("Rappel"), { target: { value: "Encore un" } })
     fireEvent.click(screen.getByRole("button", { name: "Poser le rappel" }))
     await settle()
-    expect(screen.getByRole("alert").textContent).toBe("Refusé : at most 100 active timers.")
+    expect(screen.getByRole("alert").textContent).toBe("Refusé : at most 100 active reminders.")
   })
 })
 
@@ -263,15 +263,15 @@ describe("a conversation's context", () => {
     host()
     await open("conversation/budget/c9")
     const context = await screen.findByRole("complementary", { name: "Contexte de la conversation" })
-    await waitFor(() => expect([...context.querySelectorAll("[data-notice-id]")].map((n) => n.getAttribute("data-notice-id"))).toEqual(["40"]))
+    await waitFor(() => expect([...context.querySelectorAll("[data-firing-id]")].map((n) => n.getAttribute("data-firing-id"))).toEqual(["40"]))
     expect(within(context).getByRole("heading", { name: /En attente de vous/ }).textContent).toBe("En attente de vous1")
-    expect(within(within(context).getByRole("list", { name: "Rappels posés dans cette conversation" })).getAllByRole("listitem").map((li) => li.getAttribute("data-timer-id"))).toEqual(["t-budget"])
+    expect(within(within(context).getByRole("list", { name: "Rappels posés dans cette conversation" })).getAllByRole("listitem").map((li) => li.getAttribute("data-reminder-id"))).toEqual(["t-budget"])
     // No user message is made up from it: the transcript holds nothing.
     expect(screen.queryByText("Payer la crèche", { selector: ".msg-captain *" })).toBeNull()
     fireEvent.click(within(context).getByRole("button", { name: "Marquer comme lu : Payer la crèche" }))
     await settle()
-    expect(posts().map((c) => c.path)).toEqual(["/api/v1/notices/40/ack"])
-    expect(context.querySelector("[data-notice-id]")).toBeNull()
+    expect(posts().map((c) => c.path)).toEqual(["/api/v1/reminder-firings/40/ack"])
+    expect(context.querySelector("[data-firing-id]")).toBeNull()
   })
 
   it("shows nothing from another conversation of the same persona", async () => {
@@ -279,6 +279,6 @@ describe("a conversation's context", () => {
     await open("conversation/budget/c8")
     const context = await screen.findByRole("complementary", { name: "Contexte de la conversation" })
     await settle()
-    expect(context.querySelector("[data-notice-id], [data-timer-id]")).toBeNull()
+    expect(context.querySelector("[data-firing-id], [data-reminder-id]")).toBeNull()
   })
 })

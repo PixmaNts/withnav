@@ -162,7 +162,7 @@ pub async fn serve(
     acting.spawn(state.clone().run_auto_tasks());
     // The rest goes on until the listener has drained.
     let mut lingering = JoinSet::new();
-    lingering.spawn(engine.clone().run_timers());
+    lingering.spawn(engine.clone().run_reminders());
     // A broken extension is suspended there, after the start: it never holds Bosco up.
     let extensions = std::sync::Arc::clone(&personas.core().extensions);
     lingering.spawn(async move {

@@ -2,7 +2,7 @@
 
 #![allow(clippy::disallowed_macros)]
 
-use assistant_api::web::{NoticeExtension, NoticeItem, Party};
+use assistant_api::web::{FiringExtension, Party, ReminderFiring};
 use rusqlite::{OptionalExtension, Row, params};
 
 use super::{Store, StoreError};
@@ -56,16 +56,16 @@ const MAY_LEAVE: &str = "m.acknowledged_at IS NULL
     AND NOT EXISTS(SELECT 1 FROM mission_meeting mm WHERE mm.extension_id=m.extension_id
       AND mm.name=m.meeting AND mm.paused=1)";
 
-fn notice(row: &Row<'_>) -> rusqlite::Result<NoticeItem> {
-    let extension = NoticeExtension {
+fn firing(row: &Row<'_>) -> rusqlite::Result<ReminderFiring> {
+    let extension = FiringExtension {
         id: row.get(1)?,
         title: row.get(2)?,
     };
     let at = super::views::instant(row, 5)?.unwrap_or_default();
     let occurrences: i64 = row.get(6)?;
-    Ok(NoticeItem {
+    Ok(ReminderFiring {
         id: format!("m{}", row.get::<_, i64>(0)?),
-        timer_id: String::new(),
+        reminder_id: String::new(),
         label: row.get(3)?,
         due_at: at.clone(),
         fired_at: at,
@@ -137,13 +137,16 @@ impl Store {
         .await
     }
 
-    pub(crate) fn message_notices(&self, unread_only: bool) -> Result<Vec<NoticeItem>, StoreError> {
+    pub(crate) fn message_firings(
+        &self,
+        unread_only: bool,
+    ) -> Result<Vec<ReminderFiring>, StoreError> {
         self.read(|tx| {
             tx.prepare(&format!(
                 "{SELECT} WHERE ?1 = 0 OR acknowledged_at IS NULL
                  ORDER BY created_at DESC, id DESC LIMIT 200"
             ))?
-            .query_map([i64::from(unread_only)], notice)?
+            .query_map([i64::from(unread_only)], firing)?
             .collect()
         })
     }
@@ -152,14 +155,14 @@ impl Store {
         &self,
         id: i64,
         now: i64,
-    ) -> Result<Option<NoticeItem>, StoreError> {
+    ) -> Result<Option<ReminderFiring>, StoreError> {
         self.write(move |tx| {
             tx.execute(
                 "UPDATE extension_message SET acknowledged_at=?2
                  WHERE id=?1 AND acknowledged_at IS NULL",
                 params![id, now],
             )?;
-            tx.query_row(&format!("{SELECT} WHERE id=?1"), [id], notice)
+            tx.query_row(&format!("{SELECT} WHERE id=?1"), [id], firing)
                 .optional()
         })
         .await

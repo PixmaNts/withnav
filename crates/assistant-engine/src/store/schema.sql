@@ -480,7 +480,7 @@ CREATE TABLE dispatcher_usage (
 -- Reminders and missions
 
 -- A passive reminder: it runs nothing and wakes no model.
-CREATE TABLE timer (
+CREATE TABLE reminder (
     id TEXT PRIMARY KEY NOT NULL,
     label TEXT NOT NULL,
     creator_kind TEXT NOT NULL CHECK (creator_kind IN ('owner', 'persona')),
@@ -494,19 +494,19 @@ CREATE TABLE timer (
     CHECK ((state = 'active') = (next_due IS NOT NULL))
 ) STRICT;
 
-CREATE INDEX timer_due ON timer(next_due) WHERE state = 'active';
+CREATE INDEX reminder_due ON reminder(next_due) WHERE state = 'active';
 
--- A further firing of an unread notice counts in it.
-CREATE TABLE timer_notice (
+-- A further firing of an unread firing counts in it.
+CREATE TABLE reminder_firing (
     id INTEGER PRIMARY KEY,
-    timer_id TEXT NOT NULL REFERENCES timer(id),
+    reminder_id TEXT NOT NULL REFERENCES reminder(id),
     due_at INTEGER NOT NULL,
     fired_at INTEGER NOT NULL,
     occurrences INTEGER NOT NULL CHECK (occurrences >= 1),
     acknowledged_at INTEGER
 ) STRICT;
 
-CREATE UNIQUE INDEX timer_notice_unread ON timer_notice(timer_id) WHERE acknowledged_at IS NULL;
+CREATE UNIQUE INDEX reminder_firing_unread ON reminder_firing(reminder_id) WHERE acknowledged_at IS NULL;
 
 -- A firing due while `last_task_id` still runs is skipped; missed ones make one.
 CREATE TABLE mission (

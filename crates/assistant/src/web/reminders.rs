@@ -1,7 +1,7 @@
-//! The owner's timers and their notices: `GET /api/v1/timers` and `/api/v1/notices` (Read),
-//! `POST /api/v1/timers`, `POST /api/v1/timers/{id}/cancel` and `POST /api/v1/notices/{id}/ack`
-//! (Owner). A timer set here is the owner's; one a persona set names it and its conversation.
-//! The host's timer worker fires them; these routes only read and change what is stored.
+//! The owner's reminders and their firings: `GET /api/v1/reminders` and `/api/v1/reminder-firings` (Read),
+//! `POST /api/v1/reminders`, `POST /api/v1/reminders/{id}/cancel` and `POST /api/v1/reminder-firings/{id}/ack`
+//! (Owner). A reminder set here is the owner's; one a persona set names it and its conversation.
+//! The host's reminder worker fires them; these routes only read and change what is stored.
 
 use axum::Json;
 use axum::body::Bytes;
@@ -11,7 +11,7 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 
-use assistant_engine::{CancelTimer, EngineError, NewTimer, TimerCreator};
+use assistant_engine::{CancelReminder, EngineError, NewReminder, ReminderCreator};
 
 use super::request::params;
 use super::request::{NO_OWN_LIMIT, empty_body, object};
@@ -20,8 +20,8 @@ use super::{
     problem::{self, Refusal},
 };
 
-/// `?state=active` (the default) or `all` for timers; `unread` (the default) or `all` for
-/// notices.
+/// `?state=active` (the default) or `all` for reminders; `unread` (the default) or `all` for
+/// firings.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct StateQuery {
@@ -29,10 +29,10 @@ pub(super) struct StateQuery {
     state: Option<String>,
 }
 
-/// `POST /api/v1/timers` body: what to remind of and when; any other field is malformed.
+/// `POST /api/v1/reminders` body: what to remind of and when; any other field is malformed.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct OwnerTimer {
+struct OwnerReminder {
     label: String,
     #[serde(default)]
     in_minutes: Option<u64>,
@@ -64,7 +64,7 @@ fn only(query: Result<Query<StateQuery>, QueryRejection>, default: &str) -> Opti
     }
 }
 
-/// `GET /api/v1/timers[?state=active|all]`: `{"timers": [...]}`, newest first, at most 200.
+/// `GET /api/v1/reminders[?state=active|all]`: `{"reminders": [...]}`, newest first, at most 200.
 pub(super) async fn list(
     State(state): State<HostState>,
     query: Result<Query<StateQuery>, QueryRejection>,
@@ -72,48 +72,52 @@ pub(super) async fn list(
     let Some(active) = only(query, "active") else {
         return problem::malformed();
     };
-    match read(&state, move |e| e.timers(active, None)).await {
-        Ok(timers) => Json(serde_json::json!({ "timers": timers })).into_response(),
-        Err(error) => problem::engine_failure(error, "listing timers failed"),
+    match read(&state, move |e| e.reminders(active, None)).await {
+        Ok(reminders) => Json(serde_json::json!({ "reminders": reminders })).into_response(),
+        Err(error) => problem::engine_failure(error, "listing reminders failed"),
     }
 }
 
-/// `GET /api/v1/notices[?state=unread|all]`: `{"notices": [...]}`, newest first, at most 200.
-pub(super) async fn notices(
+/// `GET /api/v1/reminder-firings[?state=unread|all]`: `{"firings": [...]}`, newest first, at most 200.
+pub(super) async fn firings(
     State(state): State<HostState>,
     query: Result<Query<StateQuery>, QueryRejection>,
 ) -> Response {
     let Some(unread) = only(query, "unread") else {
         return problem::malformed();
     };
-    match read(&state, move |e| e.notices(unread, None)).await {
-        Ok(notices) => Json(serde_json::json!({ "notices": notices })).into_response(),
-        Err(error) => problem::engine_failure(error, "listing notices failed"),
+    match read(&state, move |e| e.firings(unread, None)).await {
+        Ok(firings) => Json(serde_json::json!({ "firings": firings })).into_response(),
+        Err(error) => problem::engine_failure(error, "listing firings failed"),
     }
 }
 
-/// `POST /api/v1/timers`: the owner's timer. `201` with it; `422 invalid` per refused field.
+/// `POST /api/v1/reminders`: the owner's reminder. `201` with it; `422 invalid` per refused field.
 pub(super) async fn create(
     State(state): State<HostState>,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Response, Refusal> {
-    let timer: OwnerTimer = object(body, NO_OWN_LIMIT)?;
-    let timer = NewTimer {
-        label: timer.label,
-        in_minutes: timer.in_minutes,
-        at: timer.at,
-        every_minutes: timer.every_minutes,
+    let reminder: OwnerReminder = object(body, NO_OWN_LIMIT)?;
+    let reminder = NewReminder {
+        label: reminder.label,
+        in_minutes: reminder.in_minutes,
+        at: reminder.at,
+        every_minutes: reminder.every_minutes,
     };
     Ok(
-        match state.engine.create_timer(TimerCreator::Owner, timer).await {
-            Ok(timer) => (StatusCode::CREATED, Json(timer)).into_response(),
-            Err(error) => problem::engine_failure(error, "setting a timer failed"),
+        match state
+            .engine
+            .create_reminder(ReminderCreator::Owner, reminder)
+            .await
+        {
+            Ok(reminder) => (StatusCode::CREATED, Json(reminder)).into_response(),
+            Err(error) => problem::engine_failure(error, "setting a reminder failed"),
         },
     )
 }
 
-/// `POST /api/v1/timers/{id}/cancel`, empty body: stops any timer, the owner's or a persona's.
-/// `200` with it; `409 timer_not_active` once it fired or was cancelled; `404`.
+/// `POST /api/v1/reminders/{id}/cancel`, empty body: stops any reminder, the owner's or a persona's.
+/// `200` with it; `409 reminder_not_active` once it fired or was cancelled; `404`.
 pub(super) async fn cancel(
     State(state): State<HostState>,
     id: Result<Path<String>, PathRejection>,
@@ -121,17 +125,17 @@ pub(super) async fn cancel(
 ) -> Result<Response, Refusal> {
     let id = params(id)?;
     empty_body(body)?;
-    Ok(match state.engine.cancel_timer(&id, None).await {
-        Ok(CancelTimer::Cancelled(timer)) => Json(timer).into_response(),
-        Ok(CancelTimer::NotActive(_)) => {
-            problem::problem(StatusCode::CONFLICT, "timer_not_active", vec![])
+    Ok(match state.engine.cancel_reminder(&id, None).await {
+        Ok(CancelReminder::Cancelled(reminder)) => Json(reminder).into_response(),
+        Ok(CancelReminder::NotActive(_)) => {
+            problem::problem(StatusCode::CONFLICT, "reminder_not_active", vec![])
         }
-        Ok(CancelTimer::Missing) => problem::not_found(),
-        Err(error) => problem::engine_failure(error, "cancelling a timer failed"),
+        Ok(CancelReminder::Missing) => problem::not_found(),
+        Err(error) => problem::engine_failure(error, "cancelling a reminder failed"),
     })
 }
 
-/// `POST /api/v1/notices/{id}/ack`, empty body: the owner read the notice. `200` with it,
+/// `POST /api/v1/reminder-firings/{id}/ack`, empty body: the owner read the firing. `200` with it,
 /// again with the same answer when already read; `404`.
 pub(super) async fn acknowledge(
     State(state): State<HostState>,
@@ -154,11 +158,11 @@ pub(super) async fn acknowledge(
     let read = if message {
         state.engine.acknowledge_message(id).await
     } else {
-        state.engine.acknowledge_notice(id).await
+        state.engine.acknowledge_firing(id).await
     };
     Ok(match read {
-        Ok(Some(notice)) => Json(notice).into_response(),
+        Ok(Some(firing)) => Json(firing).into_response(),
         Ok(None) => problem::not_found(),
-        Err(error) => problem::engine_failure(error, "acknowledging a notice failed"),
+        Err(error) => problem::engine_failure(error, "acknowledging a firing failed"),
     })
 }

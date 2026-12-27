@@ -30,7 +30,7 @@ import { modelHref } from "./admin/shared"
 import { taskHref } from "./task-words"
 import { askedIn, Drawings, placed, proposedIn, secretsIn } from "./drawn"
 import { useReminders } from "./reminders"
-import { NoticeCard, TimerLine } from "./reminder-views"
+import { FiringCard, ReminderLine } from "./reminder-views"
 import { turnFailureFr } from "./turn-failure"
 import { unsentIn, withUnsentImages, type UnsentReport } from "./unsent-images"
 import { toolsReports, withToolsChanged, type ToolsReport } from "./tools-changed"
@@ -306,7 +306,7 @@ function ConversationChat({ client, persona, personas, labels, onUnauthorized, w
     ...(question ? [{ key: "ask", title: question, hint: "Répondez dans la conversation." }] : []),
   ]
   const waitingCount = waiting.length + asks.length + proposals.length
-    + fromHere(reminders.notices, persona, id).length
+    + fromHere(reminders.firings, persona, id).length
   useEffect(() => { onWaitingChange?.(waitingCount) }, [waitingCount, onWaitingChange])
   useEffect(() => () => onWaitingChange?.(0), [onWaitingChange])
   const context = <Context delegations={delegations} tasks={work?.tasks ?? null} proposals={proposals} persona={persona} conversation={id} model={chat.selection.model ? modelLabel : null} waiting={waiting} asks={asks} linked={linked} tools={tools} onUnauthorized={onUnauthorized} />
@@ -576,9 +576,9 @@ function Context({ delegations, tasks, proposals, persona, conversation, model, 
   // Two chats can each show their context: the headings' ids are this one's.
   const uid = useId()
   const reminders = useReminders()
-  const notices = fromHere(reminders.notices, persona, conversation)
-  const timers = fromHere(reminders.timers, persona, conversation).filter((t) => t.state === "active")
-  const count = waiting.length + asks.length + notices.length + proposals.length
+  const firings = fromHere(reminders.firings, persona, conversation)
+  const active = fromHere(reminders.reminders, persona, conversation).filter((t) => t.state === "active")
+  const count = waiting.length + asks.length + firings.length + proposals.length
   return (
     <div className="flex flex-col gap-5 p-3.5 text-meta">
       <section aria-labelledby={`${uid}ctx-wait`} className="flex flex-col gap-1.5">
@@ -606,7 +606,7 @@ function Context({ delegations, tasks, proposals, persona, conversation, model, 
               <div className="text-muted-foreground">Proposition : répondez dans la conversation ou dans Aujourd’hui.</div></div>
           </div>
         ))}
-        {notices.map((n) => <NoticeCard key={n.id} notice={n} compact showOrigin={false} />)}
+        {firings.map((n) => <FiringCard key={n.id} firing={n} compact showOrigin={false} />)}
       </section>
       {delegations.length > 0 && (
         <section aria-labelledby={`${uid}ctx-delegated`} className="flex flex-col gap-1.5">
@@ -633,10 +633,10 @@ function Context({ delegations, tasks, proposals, persona, conversation, model, 
         )}
         <p className="m-0 text-muted-foreground">Lu dans le moteur : les tâches vivent dans Travail, jamais seulement dans une conversation.</p>
       </section>
-      {timers.length > 0 && (
-        <section aria-labelledby={`${uid}ctx-timers`} className="flex flex-col gap-1.5">
-          <h2 id={`${uid}ctx-timers`} className="m-0 text-[11px] font-medium tracking-wider text-muted-foreground uppercase">Rappels posés ici</h2>
-          <ul aria-label="Rappels posés dans cette conversation" className="m-0 list-none divide-y rounded-lg border bg-card p-0">{timers.map((t) => <TimerLine key={t.id} timer={t} showOrigin={false} />)}</ul>
+      {active.length > 0 && (
+        <section aria-labelledby={`${uid}ctx-reminders`} className="flex flex-col gap-1.5">
+          <h2 id={`${uid}ctx-reminders`} className="m-0 text-[11px] font-medium tracking-wider text-muted-foreground uppercase">Rappels posés ici</h2>
+          <ul aria-label="Rappels posés dans cette conversation" className="m-0 list-none divide-y rounded-lg border bg-card p-0">{active.map((t) => <ReminderLine key={t.id} reminder={t} showOrigin={false} />)}</ul>
           <p className="m-0 text-muted-foreground">Un rappel vous prévient ; il ne relance pas la conversation.</p>
         </section>
       )}

@@ -15,7 +15,7 @@ import { Textarea } from "@/components/ui/textarea"
 import { useHashArg } from "../app"
 import { Loading, Observed } from "../ui"
 import { EngineError, canStopTask, createTask, editTask, editable, finishTask, finishable, getTask, stopTask, reasonOf, type EngineTask, type EngineTaskDetail, type TaskPatch, type AgentQuestion } from "./api"
-import { TimersPanel } from "./reminder-views"
+import { RemindersPanel } from "./reminder-views"
 import { AgentAsksPanel } from "./agent-asks"
 import { evidenceOf, isDelegated } from "./linked-work"
 import { MissionsPanel, missionIdOf, refreshMissions, useMissions } from "./missions"
@@ -108,7 +108,7 @@ function WorkList({ tasks, asks, at, reread, onSignedOut }: Props) {
           {viewButton("list", "Liste", <ListBulletsIcon aria-hidden className="size-4" />)}
         </div>
         <span className="ml-auto text-meta text-muted-foreground">Lu à <time dateTime={at.toISOString()}>{hourFr(at)}</time></span>
-        <button type="button" data-action="work-timers" onClick={() => { const panels = document.getElementById("work-reminders-missions"); panels?.focus({ preventScroll: true }); panels?.scrollIntoView?.({ block: "start" }) }}
+        <button type="button" data-action="work-reminders" onClick={() => { const panels = document.getElementById("work-reminders-missions"); panels?.focus({ preventScroll: true }); panels?.scrollIntoView?.({ block: "start" }) }}
           className="ml-auto inline-flex min-h-8 items-center gap-1.5 rounded-md px-2 text-meta text-muted-foreground hover:bg-muted hover:text-foreground @max-[40rem]:min-h-10">
           <AlarmIcon aria-hidden className="size-4" />Rappels et missions
         </button>
@@ -157,7 +157,7 @@ function WorkList({ tasks, asks, at, reread, onSignedOut }: Props) {
       </>}
       {/* Reminders and missions stay one jump away, under the work, beside each other when there is room. */}
       <div id="work-reminders-missions" tabIndex={-1} className="grid items-start gap-4 rounded-xl @5xl:grid-cols-2">
-        <TimersPanel onSignedOut={onSignedOut} />
+        <RemindersPanel onSignedOut={onSignedOut} />
         <MissionsPanel personas={personas} onSignedOut={onSignedOut} />
       </div>
       <p className="m-0 text-meta text-muted-foreground">Les activités, comme une sauvegarde vérifiée ou un résumé envoyé, ne sont pas du travail : elles ne figurent pas ici.</p>

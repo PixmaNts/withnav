@@ -22,8 +22,8 @@ use assistant_engine::ports::tools::{
 };
 use assistant_engine::run_questions::Client;
 use assistant_engine::{
-    Edit, Engine, NewMission, NewTask, NewTimer, NoteSubmitted, Permit, Proposal, TaskEdit,
-    TimerCreator, WebhookEvent,
+    Edit, Engine, NewMission, NewReminder, NewTask, NoteSubmitted, Permit, Proposal,
+    ReminderCreator, TaskEdit, WebhookEvent,
 };
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
@@ -559,7 +559,7 @@ async fn occurrences_missed_since_the_backup_are_skipped_and_the_next_ones_run()
 // Given a one-time mission and a recurring one, both due after the backup, and one due later
 // When the copy first starts past their time
 // Then none fires; the one-time one is stopped and named, the recurring one keeps its rhythm and
-//   the later one is untouched; a reminder due meanwhile still leaves its notice
+//   the later one is untouched; a reminder due meanwhile still leaves its firing
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn missions_due_since_the_backup_do_not_fire_and_reminders_do() {
     let (home, source) = Quiet::new();
@@ -580,13 +580,13 @@ async fn missions_due_since_the_backup_do_not_fire_and_reminders_do() {
             .await
             .unwrap();
     }
-    let reminder = NewTimer {
+    let reminder = NewReminder {
         label: "Rappel".into(),
         in_minutes: Some(30),
-        ..NewTimer::default()
+        ..NewReminder::default()
     };
     source
-        .create_timer(TimerCreator::Owner, reminder)
+        .create_reminder(ReminderCreator::Owner, reminder)
         .await
         .unwrap();
     let copy = home.restored(source, "2026-12-09T12:30:00Z").await;
@@ -607,7 +607,7 @@ async fn missions_due_since_the_backup_do_not_fire_and_reminders_do() {
         "{text}"
     );
     assert!(!text.contains("Plus tard"), "{text}");
-    assert_eq!(copy.fire_due_timers().await.unwrap(), 1);
+    assert_eq!(copy.fire_due_reminders().await.unwrap(), 1);
     home.clock.set(at("2026-12-09T14:00:00Z"));
     let claimed = copy.claim_due_mission(lease).await.unwrap().unwrap();
     assert_eq!(claimed.mission.title, "Relever");

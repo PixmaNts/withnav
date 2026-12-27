@@ -137,10 +137,10 @@ export function EngineApp({ onSignedOut }: { onSignedOut: () => void }) {
     onSignedOut()
   }
   // What waits on the owner: proposals, questions and the owner's own tasks to do. The rest is the team's or merely expected.
-  // Each unread reminder is one thing to read; a timer still to come is not.
+  // Each unread reminder is one thing to read; a reminder still to come is not.
   useRemindersPolling(onSignedOut)
   const reminders = useReminders()
-  const open = (load.status === "ready" ? needsYou(load.data).length : 0) + reminders.notices.length
+  const open = (load.status === "ready" ? needsYou(load.data).length : 0) + reminders.firings.length
   const layout = useLayout()
   const canDock = useMedia("(min-width: 1024px)")
   const beside = canDock && layout.dock

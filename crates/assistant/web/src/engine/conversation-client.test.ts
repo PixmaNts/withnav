@@ -245,8 +245,8 @@ describe("the event stream", () => {
     expect(data.payload).toEqual({ request_id: "r-workflow_propose", tool: "workflow_propose" })
   })
 
-  it.each(["timer_create", "timer_cancel", "bash", "fetch", "workflow_run_note"])("keeps the Always the server sent on %s, as on timers_read", async (tool) => {
-    const frames = [card(tool), { ...card("timers_read"), seq: 5 }].map((e) => `id: ${e.seq}\ndata: ${JSON.stringify(e)}\n\n`).join("")
+  it.each(["reminder_create", "reminder_cancel", "bash", "fetch", "workflow_run_note"])("keeps the Always the server sent on %s, as on reminders_read", async (tool) => {
+    const frames = [card(tool), { ...card("reminders_read"), seq: 5 }].map((e) => `id: ${e.seq}\ndata: ${JSON.stringify(e)}\n\n`).join("")
     serve(() => new Response(frames, { status: 200, headers: { "content-type": "text/event-stream" } }))
     const text = await (await client.events("c1", null, new AbortController().signal)).text()
     const data = text.split("\n").filter((l) => l.startsWith("data: ")).map((l) => JSON.parse(l.slice(6)))

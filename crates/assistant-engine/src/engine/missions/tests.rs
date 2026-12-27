@@ -3,7 +3,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use super::*;
 use crate::test_support::clock::ControlledClock;
-use crate::{DelegationEnd, NewTask, NewTimer, TimerCreator};
+use crate::{DelegationEnd, NewReminder, NewTask, ReminderCreator};
 
 const LEASE: Duration = Duration::from_secs(660);
 
@@ -47,12 +47,12 @@ async fn claim(engine: &Engine) -> Option<ClaimedMission> {
     engine.claim_due_mission(LEASE).await.unwrap()
 }
 
-// Given a one-shot mission for Shopper in 4 hours, and a passive timer due at the same time
+// Given a one-shot mission for Shopper in 4 hours, and a passive reminder due at the same time
 // When the clock reaches 1 minute before, then the deadline, and the host claims twice
 // Then nothing is claimed early; one claim creates the owner's task assigned to Shopper,
 //   running under the firing's lock, linked to the mission; the mission is done; the second
-//   claim finds nothing; closing the task shows its outcome in the mission; the timer still
-//   fires as before, and the mission left no notice
+//   claim finds nothing; closing the task shows its outcome in the mission; the reminder still
+//   fires as before, and the mission left no firing
 #[tokio::test]
 async fn a_one_shot_mission_is_claimed_once() {
     let (_dir, engine, clock) = engine();
@@ -66,12 +66,12 @@ async fn a_one_shot_mission_is_claimed_once() {
     );
     assert_eq!(created.title, "Check the shortlist");
     engine
-        .create_timer(
-            TimerCreator::Owner,
-            NewTimer {
+        .create_reminder(
+            ReminderCreator::Owner,
+            NewReminder {
                 label: "Rappel".into(),
                 in_minutes: Some(240),
-                ..NewTimer::default()
+                ..NewReminder::default()
             },
         )
         .await
@@ -109,9 +109,9 @@ async fn a_one_shot_mission_is_claimed_once() {
     let listed = engine.missions(false).unwrap();
     assert_eq!(listed[0].last_task.as_ref().unwrap().state, "done");
     assert!(listed[0].last_fired_at.is_some());
-    assert!(engine.notices(true, None).unwrap().is_empty());
-    assert_eq!(engine.fire_due_timers().await.unwrap(), 1);
-    assert_eq!(engine.notices(true, None).unwrap().len(), 1);
+    assert!(engine.firings(true, None).unwrap().is_empty());
+    assert_eq!(engine.fire_due_reminders().await.unwrap(), 1);
+    assert_eq!(engine.firings(true, None).unwrap().len(), 1);
 }
 
 // Given a mission for Ops every 15 minutes

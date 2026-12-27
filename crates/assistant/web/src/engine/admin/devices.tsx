@@ -217,7 +217,7 @@ function Devices({ onSignedOut, origin = location.origin }: Props) {
               <div className="flex min-w-0 flex-[1_1_16rem] flex-col gap-2">
                 {!local && <p className="m-0">Sur un téléphone, scannez le QR code. Ailleurs, ouvrez le lien dans le navigateur à ajouter.</p>}
                 <Input ref={field} readOnly aria-label="Lien d’appairage" value={shown.url} className="font-mono" onFocus={(event: { target: HTMLInputElement }) => event.target.select()} />
-                <p role="timer" className="num m-0 text-meta text-muted-foreground">Expire dans {timeLeft(shown.until, now)}.</p>
+                <p role="reminder" className="num m-0 text-meta text-muted-foreground">Expire dans {timeLeft(shown.until, now)}.</p>
                 <div className="flex flex-wrap gap-2">
                   <Button size="sm" onClick={() => void copy()}><CopyIcon aria-hidden />Copier le lien</Button>
                   <Button size="sm" variant="outline" disabled={busy} onClick={() => void cancel(shown.id)}>Annuler ce lien</Button>

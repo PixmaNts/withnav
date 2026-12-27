@@ -52,6 +52,7 @@ mod persona_lifecycle;
 mod problem;
 mod proposals;
 mod questions;
+mod reminders;
 mod request;
 mod restart;
 mod retire;
@@ -62,7 +63,6 @@ mod settings;
 mod sign_in;
 mod simulation;
 mod telegram;
-mod timers;
 mod update;
 mod webhook;
 
@@ -265,11 +265,11 @@ pub const ROUTES: &[Route] = &[
     route("POST", "/api/v1/tasks/{id}/stop", Class::Owner),
     route("GET", "/api/v1/questions", Class::Owner),
     route("POST", "/api/v1/questions/{id}", Class::Owner),
-    route("GET", "/api/v1/timers", Class::Read),
-    route("POST", "/api/v1/timers", Class::Owner),
-    route("POST", "/api/v1/timers/{id}/cancel", Class::Owner),
-    route("GET", "/api/v1/notices", Class::Read),
-    route("POST", "/api/v1/notices/{id}/ack", Class::Owner),
+    route("GET", "/api/v1/reminders", Class::Read),
+    route("POST", "/api/v1/reminders", Class::Owner),
+    route("POST", "/api/v1/reminders/{id}/cancel", Class::Owner),
+    route("GET", "/api/v1/reminder-firings", Class::Read),
+    route("POST", "/api/v1/reminder-firings/{id}/ack", Class::Owner),
     route("GET", "/api/v1/missions", Class::Read),
     route("POST", "/api/v1/missions", Class::Owner),
     route("POST", "/api/v1/missions/{id}/stop", Class::Owner),
@@ -758,11 +758,11 @@ fn handler(route: &Route) -> MethodRouter<HostState> {
         ("POST", "/api/v1/tasks/{id}/stop") => post(handlers::stop_task),
         ("GET", "/api/v1/questions") => get(questions::list),
         ("POST", "/api/v1/questions/{id}") => post(questions::answer),
-        ("GET", "/api/v1/timers") => get(timers::list),
-        ("POST", "/api/v1/timers") => post(timers::create),
-        ("POST", "/api/v1/timers/{id}/cancel") => post(timers::cancel),
-        ("GET", "/api/v1/notices") => get(timers::notices),
-        ("POST", "/api/v1/notices/{id}/ack") => post(timers::acknowledge),
+        ("GET", "/api/v1/reminders") => get(reminders::list),
+        ("POST", "/api/v1/reminders") => post(reminders::create),
+        ("POST", "/api/v1/reminders/{id}/cancel") => post(reminders::cancel),
+        ("GET", "/api/v1/reminder-firings") => get(reminders::firings),
+        ("POST", "/api/v1/reminder-firings/{id}/ack") => post(reminders::acknowledge),
         ("GET", "/api/v1/missions") => get(missions::list),
         ("POST", "/api/v1/missions") => post(missions::create),
         ("POST", "/api/v1/missions/{id}/stop") => post(missions::stop),

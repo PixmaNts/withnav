@@ -1589,8 +1589,8 @@ export async function stopTask(task: EngineTaskDetail): Promise<void> {
 /** Whether the owner may edit `t` here: an ordinary task that is neither running nor waiting. */
 export const editable = (t: EngineTask) => t.kind === "task" && t.state !== "running" && t.state !== "waiting"
 
-/** A passive reminder: fires once or every `every_minutes`; each firing leaves a notice. Nothing runs, no model is called. */
-export type EngineTimer = {
+/** A passive reminder: fires once or every `every_minutes`; each firing leaves a firing. Nothing runs, no model is called. */
+export type EngineReminder = {
   id: string
   label: string
   kind: "once" | "every" | string
@@ -1601,10 +1601,10 @@ export type EngineTimer = {
   conversation?: string
   created_at: string
 }
-/** One unread firing of a timer; later firings while unread are counted in `occurrences`, not as new notices. */
-export type EngineNotice = {
+/** One unread firing of a reminder; later firings while unread are counted in `occurrences`, not as new firings. */
+export type EngineFiring = {
   id: string
-  timer_id: string
+  reminder_id: string
   label: string
   due_at: string
   fired_at: string
@@ -1617,17 +1617,17 @@ export type EngineNotice = {
   text?: string
 }
 
-function timerOf(v: unknown): EngineTimer | null {
+function reminderOf(v: unknown): EngineReminder | null {
   if (!isObject(v) || typeof v.id !== "string" || typeof v.label !== "string") return null
   return {
     id: v.id, label: v.label, kind: str(v.kind) ?? "once", every_minutes: num(v.every_minutes), next_due_at: str(v.next_due_at),
     state: str(v.state) ?? "active", created_by: party(v.created_by), conversation: str(v.conversation), created_at: str(v.created_at) ?? "",
   }
 }
-function noticeOf(v: unknown): EngineNotice | null {
-  if (!isObject(v) || typeof v.id !== "string" || typeof v.timer_id !== "string" || typeof v.label !== "string") return null
+function firingOf(v: unknown): EngineFiring | null {
+  if (!isObject(v) || typeof v.id !== "string" || typeof v.reminder_id !== "string" || typeof v.label !== "string") return null
   return {
-    id: v.id, timer_id: v.timer_id, label: v.label, due_at: str(v.due_at) ?? "", fired_at: str(v.fired_at) ?? "",
+    id: v.id, reminder_id: v.reminder_id, label: v.label, due_at: str(v.due_at) ?? "", fired_at: str(v.fired_at) ?? "",
     occurrences: Math.max(1, num(v.occurrences) ?? 1), created_by: party(v.created_by), conversation: str(v.conversation), acknowledged_at: str(v.acknowledged_at),
     extension: isObject(v.extension) ? { id: str(v.extension.id) ?? "", title: str(v.extension.title) ?? "" } : undefined,
     text: str(v.text),
@@ -1640,13 +1640,13 @@ async function getList(path: string, key: string): Promise<unknown[]> {
   return body[key] as unknown[]
 }
 
-/** The active timers, newest first. */
-export const listTimers = async () => (await getList("/api/v1/timers?state=active", "timers")).map(timerOf).filter((t): t is EngineTimer => t !== null)
-/** The unread notices, newest first. */
-export const listNotices = async () => (await getList("/api/v1/notices?state=unread", "notices")).map(noticeOf).filter((n): n is EngineNotice => n !== null)
+/** The active reminders, newest first. */
+export const listReminders = async () => (await getList("/api/v1/reminders?state=active", "reminders")).map(reminderOf).filter((t): t is EngineReminder => t !== null)
+/** The unread firings, newest first. */
+export const listFirings = async () => (await getList("/api/v1/reminder-firings?state=unread", "firings")).map(firingOf).filter((n): n is EngineFiring => n !== null)
 
 /** A reminder the owner sets: once in `in_minutes` or at `at` (RFC 3339), or every `every_minutes`. */
-export type NewTimer = { label: string; in_minutes?: number; at?: string; every_minutes?: number }
+export type NewReminder = { label: string; in_minutes?: number; at?: string; every_minutes?: number }
 
 async function ownerPost<T>(path: string, body: unknown, read: (v: unknown) => T | null, method: "POST" | "DELETE" | "PATCH" = "POST"): Promise<T> {
   const headers: Record<string, string> = { "x-assistant-request": "1" }
@@ -1724,9 +1724,9 @@ export async function personaChanges(): Promise<PersonaChange[]> {
 }
 
 /** Sets a reminder for the owner; 201 with it, 422 `invalid` with each refused field. */
-export const createTimer = (timer: NewTimer) => ownerPost("/api/v1/timers", timer, timerOf)
-/** Stops an active timer; its unread notice stays. 409 `timer_not_active` once it fired or was stopped. */
-export const cancelTimer = (id: string) => ownerPost(`/api/v1/timers/${encodeURIComponent(id)}/cancel`, undefined, timerOf)
+export const createReminder = (reminder: NewReminder) => ownerPost("/api/v1/reminders", reminder, reminderOf)
+/** Stops an active reminder; its unread firing stays. 409 `reminder_not_active` once it fired or was stopped. */
+export const cancelReminder = (id: string) => ownerPost(`/api/v1/reminders/${encodeURIComponent(id)}/cancel`, undefined, reminderOf)
 
 function previewOutcome(v: unknown): PreviewOutcome | null {
   if (!isObject(v) || typeof v.state !== "string") return null
@@ -1785,14 +1785,14 @@ function previewOf(v: unknown): ProposalPreview | null {
 }
 /** Replays a proposal on its workflow's most recent retained events offline; never activates it. */
 export const previewProposal = (id: string) => ownerPost(`/api/v1/proposals/${encodeURIComponent(id)}/preview`, {}, previewOf)
-/** Marks a notice read; the timer itself is untouched. */
+/** Marks a firing read; the reminder itself is untouched. */
 /** Runs again the cases last run on a workflow proposal (the server kept them with the report). */
 export const rerunTestCases = (id: string) => ownerPost(
   `/api/v1/proposals/${encodeURIComponent(id)}/test-cases`,
   { rerun: true },
   (v) => testReport(v) ?? null,
 )
-export const ackNotice = (id: string) => ownerPost(`/api/v1/notices/${encodeURIComponent(id)}/ack`, undefined, noticeOf)
+export const ackFiring = (id: string) => ownerPost(`/api/v1/reminder-firings/${encodeURIComponent(id)}/ack`, undefined, firingOf)
 
 /**
  * A mission the owner scheduled (crates/assistant/src/web/missions.rs): at each deadline, while the host serves, one

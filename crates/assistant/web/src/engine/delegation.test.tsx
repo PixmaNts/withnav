@@ -55,8 +55,8 @@ function host(opts: { board?: unknown[]; diagnostics?: { failure: string; answer
     if (p === "/api/v1/session") return reply({ status: 200, body: { via: "cookie" } })
     if (p === "/api/v1/tasks") return reply({ status: 200, body: { items: board, watermark: 0 } })
     if (p === "/api/v1/cards") return reply({ status: 200, body: { items: [], watermark: 0 } })
-    if (p === "/api/v1/timers") return reply({ status: 200, body: { timers: [] } })
-    if (p === "/api/v1/notices") return reply({ status: 200, body: { notices: [] } })
+    if (p === "/api/v1/reminders") return reply({ status: 200, body: { reminders: [] } })
+    if (p === "/api/v1/reminder-firings") return reply({ status: 200, body: { notices: [] } })
     if (p === "/api/v1/personas") return reply({ status: 200, body: { personas: ["coordinator", "budget", "shopper"].map((id) => ({ id })) } })
     const task = p.match(/^\/api\/v1\/tasks\/([^/]+)$/)
     if (task) {

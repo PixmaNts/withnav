@@ -36,7 +36,7 @@ const READ_ONLY: &[&str] = &[
     "workflows_read",
     "runs_read",
     "questions_read",
-    "timers_read",
+    "reminders_read",
     "workflow_search",
 ];
 

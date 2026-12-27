@@ -34,7 +34,8 @@ use assistant_api::web::{
 use assistant_core::definitions::rights::fetched_sites;
 use assistant_engine::HandStart;
 use assistant_engine::{
-    CancelTimer, Engine, EngineError, NewTask, NewTimer, Proposal, TestCasesOutcome, TimerCreator,
+    CancelReminder, Engine, EngineError, NewReminder, NewTask, Proposal, ReminderCreator,
+    TestCasesOutcome,
 };
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -56,9 +57,9 @@ pub const TASK_CREATE: &str = "task_create";
 pub const WORKFLOW_PROPOSE: &str = "workflow_propose";
 pub const WORKFLOW_TEST: &str = "workflow_test";
 pub const SOURCE_PROPOSE: &str = "source_propose";
-pub const TIMERS_READ: &str = "timers_read";
-pub const TIMER_CREATE: &str = "timer_create";
-pub const TIMER_CANCEL: &str = "timer_cancel";
+pub const REMINDERS_READ: &str = "reminders_read";
+pub const REMINDER_CREATE: &str = "reminder_create";
+pub const REMINDER_CANCEL: &str = "reminder_cancel";
 pub const WORKFLOW_START: &str = "workflow_start";
 
 /// The reads, offered to every session of a persona holding them.
@@ -67,7 +68,7 @@ pub const READS: [&str; 5] = [
     WORKFLOWS_READ,
     RUNS_READ,
     QUESTIONS_READ,
-    TIMERS_READ,
+    REMINDERS_READ,
 ];
 /// The tools offered to the owner's conversations only: the writes, and `workflow_test`, which
 /// changes nothing live (it runs in a private copy) but is held back with them because it
@@ -77,14 +78,14 @@ pub const WRITES: [&str; 7] = [
     WORKFLOW_PROPOSE,
     WORKFLOW_TEST,
     SOURCE_PROPOSE,
-    TIMER_CREATE,
-    TIMER_CANCEL,
+    REMINDER_CREATE,
+    REMINDER_CANCEL,
     WORKFLOW_START,
 ];
 /// The task board's tools.
 pub const BOARD: [&str; 2] = [TASKS_READ, TASK_CREATE];
-/// The reminders' tools: passive timers a persona sets for the owner.
-pub const REMINDERS: [&str; 3] = [TIMERS_READ, TIMER_CREATE, TIMER_CANCEL];
+/// The reminders' tools: passive reminders a persona sets for the owner.
+pub const REMINDERS: [&str; 3] = [REMINDERS_READ, REMINDER_CREATE, REMINDER_CANCEL];
 
 /// Why a start by hand was refused, in the owner's words.
 fn not_started(code: &str) -> &'static str {
@@ -120,9 +121,9 @@ enum Kind {
     WorkflowPropose,
     WorkflowTest,
     SourcePropose,
-    TimersRead,
-    TimerCreate,
-    TimerCancel,
+    RemindersRead,
+    ReminderCreate,
+    ReminderCancel,
     WorkflowStart,
 }
 
@@ -132,13 +133,13 @@ impl Kind {
         Self::WorkflowsRead,
         Self::RunsRead,
         Self::QuestionsRead,
-        Self::TimersRead,
+        Self::RemindersRead,
         Self::TaskCreate,
         Self::WorkflowPropose,
         Self::WorkflowTest,
         Self::SourcePropose,
-        Self::TimerCreate,
-        Self::TimerCancel,
+        Self::ReminderCreate,
+        Self::ReminderCancel,
         Self::WorkflowStart,
     ];
 
@@ -152,9 +153,9 @@ impl Kind {
             Self::WorkflowPropose => WORKFLOW_PROPOSE,
             Self::WorkflowTest => WORKFLOW_TEST,
             Self::SourcePropose => SOURCE_PROPOSE,
-            Self::TimersRead => TIMERS_READ,
-            Self::TimerCreate => TIMER_CREATE,
-            Self::TimerCancel => TIMER_CANCEL,
+            Self::RemindersRead => REMINDERS_READ,
+            Self::ReminderCreate => REMINDER_CREATE,
+            Self::ReminderCancel => REMINDER_CANCEL,
             Self::WorkflowStart => WORKFLOW_START,
         }
     }
@@ -283,26 +284,26 @@ impl Kind {
                     "additionalProperties": false
                 }),
             ),
-            Self::TimersRead => (
-                "Read the reminders you set that are still active, and the owner's unread reminder notices you set. Each timer gives its id, label, next due time and how often it repeats.",
+            Self::RemindersRead => (
+                "Read the reminders you set that are still active, and the owner's unread reminder firings you set. Each reminder gives its id, label, next due time and how often it repeats.",
                 json!({"type": "object", "properties": {}, "additionalProperties": false}),
             ),
-            Self::TimerCreate => (
-                "Set a passive reminder for the owner: once (in_minutes, or at an RFC 3339 instant) or repeating every every_minutes (alone: first one interval from now). When it is due the owner sees a notice in Aujourd'hui and in this conversation; nothing runs, no message is sent and you are not woken. Use it only when the owner asks for a reminder. For a clock time, read today's date with tasks_read or compute from the owner's words. Say it is set only when the result shows the timer.",
+            Self::ReminderCreate => (
+                "Set a passive reminder for the owner: once (in_minutes, or at an RFC 3339 instant) or repeating every every_minutes (alone: first one interval from now). When it is due the owner sees a firing in Aujourd'hui and in this conversation; nothing runs, no message is sent and you are not woken. Use it only when the owner asks for a reminder. For a clock time, read today's date with tasks_read or compute from the owner's words. Say it is set only when the result shows the reminder.",
                 json!({
                     "type": "object",
                     "properties": {
                         "label": {"type": "string", "description": "what to remind the owner of, at most 200 characters"},
-                        "in_minutes": {"type": "integer", "minimum": 1, "maximum": assistant_engine::MAX_TIMER_MINUTES, "description": "fire once this many minutes from now (4 hours = 240)"},
+                        "in_minutes": {"type": "integer", "minimum": 1, "maximum": assistant_engine::MAX_REMINDER_MINUTES, "description": "fire once this many minutes from now (4 hours = 240)"},
                         "at": {"type": "string", "description": "fire once at this RFC 3339 instant, with its offset (Paris is +01:00 in winter)"},
-                        "every_minutes": {"type": "integer", "minimum": 1, "maximum": assistant_engine::MAX_TIMER_MINUTES, "description": "repeat every this many minutes (15 for every quarter of an hour)"}
+                        "every_minutes": {"type": "integer", "minimum": 1, "maximum": assistant_engine::MAX_REMINDER_MINUTES, "description": "repeat every this many minutes (15 for every quarter of an hour)"}
                     },
                     "required": ["label"],
                     "additionalProperties": false
                 }),
             ),
-            Self::TimerCancel => (
-                "Stop one of your active reminders by its id (from timers_read or timer_create). The owner's unread notice of it stays.",
+            Self::ReminderCancel => (
+                "Stop one of your active reminders by its id (from reminders_read or reminder_create). The owner's unread firing of it stays.",
                 json!({
                     "type": "object",
                     "properties": {"id": {"type": "string"}},
@@ -326,8 +327,8 @@ impl Kind {
                 | Self::WorkflowPropose
                 | Self::WorkflowTest
                 | Self::SourcePropose
-                | Self::TimerCreate
-                | Self::TimerCancel
+                | Self::ReminderCreate
+                | Self::ReminderCancel
                 | Self::WorkflowStart
         ) {
             description.to_owned()
@@ -338,8 +339,8 @@ impl Kind {
     }
 }
 
-/// One engine tool. `creator` is the persona a created task or timer is recorded as created by;
-/// `conversation` the session it was installed in, a timer's origin.
+/// One engine tool. `creator` is the persona a created task or reminder is recorded as created by;
+/// `conversation` the session it was installed in, a reminder's origin.
 struct EngineTool {
     kind: Kind,
     engine: Engine,
@@ -354,13 +355,13 @@ impl Tool for EngineTool {
             | Kind::WorkflowsRead
             | Kind::RunsRead
             | Kind::QuestionsRead
-            | Kind::TimersRead
+            | Kind::RemindersRead
             | Kind::WorkflowPropose
             | Kind::SourcePropose => Approval::Unasked,
             Kind::TaskCreate
             | Kind::WorkflowTest
-            | Kind::TimerCreate
-            | Kind::TimerCancel
+            | Kind::ReminderCreate
+            | Kind::ReminderCancel
             | Kind::WorkflowStart => Approval::Decided,
         }
     }
@@ -452,9 +453,9 @@ impl EngineTool {
             Kind::WorkflowPropose => self.propose(args, false).await,
             Kind::WorkflowTest => self.test_cases(args).await,
             Kind::SourcePropose => self.propose(args, true).await,
-            Kind::TimersRead => self.read_timers(args),
-            Kind::TimerCreate => self.set_timer(args).await,
-            Kind::TimerCancel => self.cancel_timer(args).await,
+            Kind::RemindersRead => self.read_reminders(args),
+            Kind::ReminderCreate => self.set_reminder(args).await,
+            Kind::ReminderCancel => self.cancel_reminder(args).await,
             Kind::WorkflowStart => self.start(args).await,
         };
         match result {
@@ -842,32 +843,32 @@ impl EngineTool {
 }
 
 impl EngineTool {
-    fn read_timers(&self, args: Value) -> Result<Value, Refusal> {
+    fn read_reminders(&self, args: Value) -> Result<Value, Refusal> {
         if args.as_object().is_none_or(|a| !a.is_empty()) {
-            return Err(Refusal::invalid("timers_read takes no argument".into()));
+            return Err(Refusal::invalid("reminders_read takes no argument".into()));
         }
-        let timers = self
+        let reminders = self
             .engine
-            .timers(true, Some(self.creator.id()))
+            .reminders(true, Some(self.creator.id()))
             .map_err(failure)?;
-        let notices = self
+        let firings = self
             .engine
-            .notices(true, Some(self.creator.id()))
+            .firings(true, Some(self.creator.id()))
             .map_err(failure)?;
-        Ok(json!({"timers": timers, "unread_notices": notices}))
+        Ok(json!({"reminders": reminders, "unread_firings": firings}))
     }
 
-    async fn set_timer(&self, args: Value) -> Result<Value, Refusal> {
-        let args: TimerArgs = serde_json::from_value(args)
-            .map_err(|error| Refusal::invalid(format!("timer_create: {error}")))?;
-        let timer = self
+    async fn set_reminder(&self, args: Value) -> Result<Value, Refusal> {
+        let args: ReminderArgs = serde_json::from_value(args)
+            .map_err(|error| Refusal::invalid(format!("reminder_create: {error}")))?;
+        let reminder = self
             .engine
-            .create_timer(
-                TimerCreator::Persona {
+            .create_reminder(
+                ReminderCreator::Persona {
                     id: self.creator.id().to_owned(),
                     conversation: self.conversation.clone(),
                 },
-                NewTimer {
+                NewReminder {
                     label: args.label,
                     in_minutes: args.in_minutes,
                     at: args.at,
@@ -876,35 +877,37 @@ impl EngineTool {
             )
             .await
             .map_err(failure)?;
-        Ok(json!({"set": true, "timer": timer}))
+        Ok(json!({"set": true, "reminder": reminder}))
     }
 
-    async fn cancel_timer(&self, args: Value) -> Result<Value, Refusal> {
+    async fn cancel_reminder(&self, args: Value) -> Result<Value, Refusal> {
         let args: CancelArgs = serde_json::from_value(args)
-            .map_err(|error| Refusal::invalid(format!("timer_cancel: {error}")))?;
+            .map_err(|error| Refusal::invalid(format!("reminder_cancel: {error}")))?;
         match self
             .engine
-            .cancel_timer(&args.id, Some(self.creator.id()))
+            .cancel_reminder(&args.id, Some(self.creator.id()))
             .await
             .map_err(failure)?
         {
-            CancelTimer::Cancelled(timer) => Ok(json!({"cancelled": true, "timer": timer})),
-            CancelTimer::NotActive(timer) => Err(Refusal {
+            CancelReminder::Cancelled(reminder) => {
+                Ok(json!({"cancelled": true, "reminder": reminder}))
+            }
+            CancelReminder::NotActive(reminder) => Err(Refusal {
                 code: "not_active",
-                message: format!("{} is {}, not active", timer.id, timer.state),
+                message: format!("{} is {}, not active", reminder.id, reminder.state),
             }),
-            CancelTimer::Missing => Err(Refusal {
+            CancelReminder::Missing => Err(Refusal {
                 code: "not_found",
-                message: format!("you have no timer {}", args.id),
+                message: format!("you have no reminder {}", args.id),
             }),
         }
     }
 }
 
-/// `timer_create`'s arguments: exactly these fields; who sets it and where come from the host.
+/// `reminder_create`'s arguments: exactly these fields; who sets it and where come from the host.
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-struct TimerArgs {
+struct ReminderArgs {
     label: String,
     #[serde(default)]
     in_minutes: Option<u64>,

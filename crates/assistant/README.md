@@ -506,13 +506,13 @@ stopped before the delegated turn ended"}`), never run again. The tool's result 
 not running or self target is refused (`unknown_persona`, `not_served`, `self_delegation`) before
 anything starts.
 
-The reminders' tools, `timers_read`, `timer_create` and `timer_cancel` (the `reminders` group in
-Personas), may be granted to any persona; none holds them by default. `timer_create` sets a
+The reminders' tools, `reminders_read`, `reminder_create` and `reminder_cancel` (the `reminders` group in
+Personas), may be granted to any persona; none holds them by default. `reminder_create` sets a
 passive timer, once or repeating, recorded as set by the persona in the conversation it was
 called from; the writes reach only the owner's conversations of a persona with full access, and a
 persona reads and cancels only its own timers. `bosco serve` fires timers while it runs,
 whether or not a browser is open: each firing leaves a notice in `engine.db` that the web app
-reads (`GET /api/v1/notices`) and the owner acknowledges. Nothing runs, no message is sent and no
+reads (`GET /api/v1/reminder-firings`) and the owner acknowledges. Nothing runs, no message is sent and no
 model is called when a timer fires. A timer due while the host was off fires once when it starts
 again; a notice not yet read counts the further occurrences instead of adding new notices.
 

@@ -233,10 +233,10 @@ pub const TOOL_GROUPS: [ToolGroup; 16] = [
         whole: true,
         coordinator_only: false,
     },
-    // Passive reminders: a notice for the owner when due, nothing run.
+    // Passive reminders: a firing for the owner when due, nothing run.
     ToolGroup {
         id: "reminders",
-        members: &["timers_read", "timer_create", "timer_cancel"],
+        members: &["reminders_read", "reminder_create", "reminder_cancel"],
         whole: true,
         coordinator_only: false,
     },

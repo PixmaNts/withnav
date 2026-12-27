@@ -88,13 +88,13 @@ fn a_turn_holds_the_reads_of_one_request() {
 // Then only the last is a read Bosco vouches for, its words quoted; the others only repeat what the
 //   model sent, and are refused with what to do instead
 #[test]
-fn creating_a_timer_is_not_a_read() {
+fn creating_a_reminder_is_not_a_read() {
     let mut all = vec![(
         "message.received",
         json!({"source": "user:http", "content": "montre"}),
     )];
     for tool in [
-        "timer_create",
+        "reminder_create",
         "edit",
         "mcp__mail__send",
         "mcp__budget__totals",
@@ -115,7 +115,7 @@ fn creating_a_timer_is_not_a_read() {
             &reads,
         )
     };
-    for acts in ["timer_create", "edit", "mcp__mail__send"] {
+    for acts in ["reminder_create", "edit", "mcp__mail__send"] {
         let refused = from(acts).expect_err(acts);
         assert_eq!(refused[0].path, "blocks[0].from.read", "{acts}");
         assert!(

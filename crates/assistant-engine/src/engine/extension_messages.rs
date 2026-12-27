@@ -1,8 +1,8 @@
 //! What rendez-vous tell the owner, for the host that posts them and the channel that sends them.
 
-use assistant_api::web::NoticeItem;
+use assistant_api::web::ReminderFiring;
 
-use super::timers::millis;
+use super::reminders::millis;
 use super::{Engine, EngineError};
 use crate::store::{Outgoing, Posted, Sending};
 
@@ -40,15 +40,18 @@ impl Engine {
         Ok(self.store.message_not_sent(id, meeting)?)
     }
 
-    pub(super) fn message_notices(
+    pub(super) fn message_firings(
         &self,
         unread_only: bool,
-    ) -> Result<Vec<NoticeItem>, EngineError> {
-        Ok(self.store.message_notices(unread_only)?)
+    ) -> Result<Vec<ReminderFiring>, EngineError> {
+        Ok(self.store.message_firings(unread_only)?)
     }
 
-    /// Marks message `id` read, as a reminder's notice is.
-    pub async fn acknowledge_message(&self, id: i64) -> Result<Option<NoticeItem>, EngineError> {
+    /// Marks message `id` read, as a reminder's firing is.
+    pub async fn acknowledge_message(
+        &self,
+        id: i64,
+    ) -> Result<Option<ReminderFiring>, EngineError> {
         let now = millis(self.clock.now());
         Ok(self.store.acknowledge_message(id, now).await?)
     }

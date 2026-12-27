@@ -1,5 +1,5 @@
-//! A wall clock the test moves by hand, for the engine's timers. Waits poll it: a test advances
-//! it and the timer worker notices within a few milliseconds.
+//! A wall clock the test moves by hand, for the engine's reminders. Waits poll it: a test advances
+//! it and the reminder worker notices within a few milliseconds.
 
 #![allow(dead_code)]
 

@@ -1,20 +1,20 @@
-//! Timers and their notices: creation, cancellation, firing and acknowledgement, each one
-//! transaction. Firing advances a recurring timer past now and records one notice for every
+//! Reminders and their firings: creation, cancellation, firing and acknowledgement, each one
+//! transaction. Firing advances a recurring reminder past now and records one firing for every
 //! occurrence it missed, so a firing replayed after a crash or a restart finds nothing due.
 #![allow(clippy::disallowed_macros)]
 
-use assistant_api::web::{NoticeItem, Party, TimerItem};
+use assistant_api::web::{Party, ReminderFiring, ReminderItem};
 use rusqlite::{OptionalExtension, Row, Transaction, params};
 
 use super::views::{instant, invalid};
 use super::{Store, StoreError};
 
-/// The most timers a list returns, newest first.
+/// The most reminders a list returns, newest first.
 pub(crate) const LIST_LIMIT: usize = 200;
 
-/// A timer as it is stored when created.
+/// A reminder as it is stored when created.
 #[derive(Clone, Debug)]
-pub(crate) struct NewTimerRow {
+pub(crate) struct NewReminderRow {
     pub id: String,
     pub label: String,
     /// `None` for the owner.
@@ -34,16 +34,16 @@ pub(crate) enum Cancelled {
     Refused,
 }
 
-const TIMER_COLUMNS: &str =
+const REMINDER_COLUMNS: &str =
     "id,label,creator_kind,creator_id,conversation,interval_ms,next_due,state,created_at";
 
 fn party(kind: String, id: Option<String>) -> Party {
     Party { kind, id }
 }
 
-fn timer_item(row: &Row<'_>) -> rusqlite::Result<TimerItem> {
+fn reminder_item(row: &Row<'_>) -> rusqlite::Result<ReminderItem> {
     let interval: Option<i64> = row.get(5)?;
-    Ok(TimerItem {
+    Ok(ReminderItem {
         id: row.get(0)?,
         label: row.get(1)?,
         kind: if interval.is_some() { "every" } else { "once" }.into(),
@@ -56,11 +56,11 @@ fn timer_item(row: &Row<'_>) -> rusqlite::Result<TimerItem> {
     })
 }
 
-fn notice_item(row: &Row<'_>) -> rusqlite::Result<NoticeItem> {
+fn firing_item(row: &Row<'_>) -> rusqlite::Result<ReminderFiring> {
     let occurrences: i64 = row.get(5)?;
-    Ok(NoticeItem {
+    Ok(ReminderFiring {
         id: row.get::<_, i64>(0)?.to_string(),
-        timer_id: row.get(1)?,
+        reminder_id: row.get(1)?,
         label: row.get(2)?,
         due_at: instant(row, 3)?.ok_or_else(|| invalid(3, "no due time"))?,
         fired_at: instant(row, 4)?.ok_or_else(|| invalid(4, "no firing time"))?,
@@ -73,92 +73,92 @@ fn notice_item(row: &Row<'_>) -> rusqlite::Result<NoticeItem> {
     })
 }
 
-const NOTICE_SELECT: &str = "SELECT n.id, n.timer_id, t.label, n.due_at, n.fired_at, n.occurrences, \
+const FIRING_SELECT: &str = "SELECT n.id, n.reminder_id, t.label, n.due_at, n.fired_at, n.occurrences, \
      n.acknowledged_at, t.creator_kind, t.creator_id, t.conversation \
-     FROM timer_notice n JOIN timer t ON t.id = n.timer_id";
+     FROM reminder_firing n JOIN reminder t ON t.id = n.reminder_id";
 
-fn timer_by_id(tx: &Transaction<'_>, id: &str) -> rusqlite::Result<Option<TimerItem>> {
+fn reminder_by_id(tx: &Transaction<'_>, id: &str) -> rusqlite::Result<Option<ReminderItem>> {
     tx.query_row(
-        &format!("SELECT {TIMER_COLUMNS} FROM timer WHERE id=?1"),
+        &format!("SELECT {REMINDER_COLUMNS} FROM reminder WHERE id=?1"),
         [id],
-        timer_item,
+        reminder_item,
     )
     .optional()
 }
 
 impl Store {
-    /// Stores a new active timer, unless `max_active` timers are already active.
-    pub(crate) async fn create_timer(
+    /// Stores a new active reminder, unless `max_active` reminders are already active.
+    pub(crate) async fn create_reminder(
         &self,
-        timer: NewTimerRow,
+        reminder: NewReminderRow,
         max_active: i64,
-    ) -> Result<Option<TimerItem>, StoreError> {
+    ) -> Result<Option<ReminderItem>, StoreError> {
         self.write(move |tx| {
             let active: i64 =
-                tx.query_row("SELECT count(*) FROM timer WHERE state='active'", [], |r| {
+                tx.query_row("SELECT count(*) FROM reminder WHERE state='active'", [], |r| {
                     r.get(0)
                 })?;
             if active >= max_active {
                 return Ok(None);
             }
-            let kind = if timer.persona.is_some() { "persona" } else { "owner" };
+            let kind = if reminder.persona.is_some() { "persona" } else { "owner" };
             tx.execute(
-                "INSERT INTO timer(id,label,creator_kind,creator_id,conversation,interval_ms,next_due,state,created_at)
+                "INSERT INTO reminder(id,label,creator_kind,creator_id,conversation,interval_ms,next_due,state,created_at)
                  VALUES (?1,?2,?3,?4,?5,?6,?7,'active',?8)",
                 params![
-                    timer.id,
-                    timer.label,
+                    reminder.id,
+                    reminder.label,
                     kind,
-                    timer.persona,
-                    timer.conversation,
-                    timer.interval_ms,
-                    timer.first_due,
-                    timer.created_at
+                    reminder.persona,
+                    reminder.conversation,
+                    reminder.interval_ms,
+                    reminder.first_due,
+                    reminder.created_at
                 ],
             )?;
-            timer_by_id(tx, &timer.id)
+            reminder_by_id(tx, &reminder.id)
         })
         .await
     }
 
-    /// Cancels timer `id` if it is active and, when `persona` is given, set by that persona.
-    /// Its unread notice stays for the owner to acknowledge.
-    pub(crate) async fn cancel_timer(
+    /// Cancels reminder `id` if it is active and, when `persona` is given, set by that persona.
+    /// Its unread firing stays for the owner to acknowledge.
+    pub(crate) async fn cancel_reminder(
         &self,
         id: String,
         persona: Option<String>,
-    ) -> Result<(Cancelled, Option<TimerItem>), StoreError> {
+    ) -> Result<(Cancelled, Option<ReminderItem>), StoreError> {
         self.write(move |tx| {
-            let Some(timer) = timer_by_id(tx, &id)? else {
+            let Some(reminder) = reminder_by_id(tx, &id)? else {
                 return Ok((Cancelled::Missing, None));
             };
             let theirs = persona
                 .as_deref()
-                .is_none_or(|p| timer.created_by.id.as_deref() == Some(p));
+                .is_none_or(|p| reminder.created_by.id.as_deref() == Some(p));
             if !theirs {
-                // Another persona's timer is not its to see either.
+                // Another persona's reminder is not its to see either.
                 return Ok((Cancelled::Missing, None));
             }
-            if timer.state != "active" {
-                return Ok((Cancelled::Refused, Some(timer)));
+            if reminder.state != "active" {
+                return Ok((Cancelled::Refused, Some(reminder)));
             }
             tx.execute(
-                "UPDATE timer SET state='cancelled', next_due=NULL WHERE id=?1 AND state='active'",
+                "UPDATE reminder SET state='cancelled', next_due=NULL WHERE id=?1 AND state='active'",
                 [&id],
             )?;
-            Ok((Cancelled::Done, timer_by_id(tx, &id)?))
+            Ok((Cancelled::Done, reminder_by_id(tx, &id)?))
         })
         .await
     }
 
-    /// Fires every active timer due at `now`: one notice per timer (an unread one counts the new
+    /// Fires every active reminder due at `now`: one firing per reminder (an unread one counts the new
     /// occurrences), a one-shot done, a recurring one advanced past `now`. Returns how many
-    /// timers fired.
-    pub(crate) async fn fire_due_timers(&self, now: i64) -> Result<usize, StoreError> {
+    /// reminders fired.
+    pub(crate) async fn fire_due_reminders(&self, now: i64) -> Result<usize, StoreError> {
         self.write(move |tx| {
             let due: Vec<(String, Option<i64>, i64)> = tx
                 .prepare(
-                    "SELECT id, interval_ms, next_due FROM timer
+                    "SELECT id, interval_ms, next_due FROM reminder
                      WHERE state='active' AND next_due <= ?1 ORDER BY next_due",
                 )?
                 .query_map([now], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
@@ -173,24 +173,24 @@ impl Store {
                     None => (1, *next_due, None),
                 };
                 let counted = tx.execute(
-                    "UPDATE timer_notice SET due_at=?2, fired_at=?3, occurrences=occurrences+?4
-                     WHERE timer_id=?1 AND acknowledged_at IS NULL",
+                    "UPDATE reminder_firing SET due_at=?2, fired_at=?3, occurrences=occurrences+?4
+                     WHERE reminder_id=?1 AND acknowledged_at IS NULL",
                     params![id, last, now, occurrences],
                 )?;
                 if counted == 0 {
                     tx.execute(
-                        "INSERT INTO timer_notice(timer_id,due_at,fired_at,occurrences)
+                        "INSERT INTO reminder_firing(reminder_id,due_at,fired_at,occurrences)
                          VALUES (?1,?2,?3,?4)",
                         params![id, last, now, occurrences],
                     )?;
                 }
                 match following {
                     Some(next) => tx.execute(
-                        "UPDATE timer SET next_due=?2 WHERE id=?1",
+                        "UPDATE reminder SET next_due=?2 WHERE id=?1",
                         params![id, next],
                     )?,
                     None => tx.execute(
-                        "UPDATE timer SET state='done', next_due=NULL WHERE id=?1",
+                        "UPDATE reminder SET state='done', next_due=NULL WHERE id=?1",
                         [id],
                     )?,
                 };
@@ -200,71 +200,71 @@ impl Store {
         .await
     }
 
-    /// When the next active timer is due, in milliseconds since the epoch.
-    pub(crate) fn next_timer_due(&self) -> Result<Option<i64>, StoreError> {
+    /// When the next active reminder is due, in milliseconds since the epoch.
+    pub(crate) fn next_reminder_due(&self) -> Result<Option<i64>, StoreError> {
         self.read(|tx| {
             tx.query_row(
-                "SELECT min(next_due) FROM timer WHERE state='active'",
+                "SELECT min(next_due) FROM reminder WHERE state='active'",
                 [],
                 |r| r.get(0),
             )
         })
     }
 
-    /// Timers newest first: the active ones only, or all; a persona's own only when given.
-    pub(crate) fn timers(
+    /// Reminders newest first: the active ones only, or all; a persona's own only when given.
+    pub(crate) fn reminders(
         &self,
         active_only: bool,
         persona: Option<String>,
-    ) -> Result<Vec<TimerItem>, StoreError> {
+    ) -> Result<Vec<ReminderItem>, StoreError> {
         self.read(|tx| {
             tx.prepare(&format!(
-                "SELECT {TIMER_COLUMNS} FROM timer
+                "SELECT {REMINDER_COLUMNS} FROM reminder
                  WHERE (?1 = 0 OR state='active')
                    AND (?2 IS NULL OR (creator_kind='persona' AND creator_id=?2))
                  ORDER BY created_at DESC, id DESC LIMIT ?3"
             ))?
             .query_map(
                 params![i64::from(active_only), persona, LIST_LIMIT as i64],
-                timer_item,
+                reminder_item,
             )?
             .collect()
         })
     }
 
-    /// Notices newest first: the unread ones only, or all; a persona's own only when given.
-    pub(crate) fn notices(
+    /// Firings newest first: the unread ones only, or all; a persona's own only when given.
+    pub(crate) fn firings(
         &self,
         unread_only: bool,
         persona: Option<String>,
-    ) -> Result<Vec<NoticeItem>, StoreError> {
+    ) -> Result<Vec<ReminderFiring>, StoreError> {
         self.read(|tx| {
             tx.prepare(&format!(
-                "{NOTICE_SELECT}
+                "{FIRING_SELECT}
                  WHERE (?1 = 0 OR n.acknowledged_at IS NULL)
                    AND (?2 IS NULL OR (t.creator_kind='persona' AND t.creator_id=?2))
                  ORDER BY n.fired_at DESC, n.id DESC LIMIT ?3"
             ))?
             .query_map(
                 params![i64::from(unread_only), persona, LIST_LIMIT as i64],
-                notice_item,
+                firing_item,
             )?
             .collect()
         })
     }
 
-    /// Marks notice `id` read at `now`; a notice already read keeps its time.
-    pub(crate) async fn acknowledge_notice(
+    /// Marks firing `id` read at `now`; a firing already read keeps its time.
+    pub(crate) async fn acknowledge_firing(
         &self,
         id: i64,
         now: i64,
-    ) -> Result<Option<NoticeItem>, StoreError> {
+    ) -> Result<Option<ReminderFiring>, StoreError> {
         self.write(move |tx| {
             tx.execute(
-                "UPDATE timer_notice SET acknowledged_at=?2 WHERE id=?1 AND acknowledged_at IS NULL",
+                "UPDATE reminder_firing SET acknowledged_at=?2 WHERE id=?1 AND acknowledged_at IS NULL",
                 params![id, now],
             )?;
-            tx.query_row(&format!("{NOTICE_SELECT} WHERE n.id=?1"), [id], notice_item)
+            tx.query_row(&format!("{FIRING_SELECT} WHERE n.id=?1"), [id], firing_item)
                 .optional()
         })
         .await

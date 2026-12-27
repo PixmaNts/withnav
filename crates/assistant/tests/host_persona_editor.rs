@@ -1577,14 +1577,14 @@ async fn a_persona_granted_the_task_board_creates_and_reads_real_tasks() {
 // Given Shopper granted the reminders in Personas and a scripted model
 // When the owner asks Shopper in a conversation to set a reminder in 4 hours, and the host's
 //   clock reaches it
-// Then the timer names Shopper and that conversation (never from the model's arguments, which
-//   cannot name another); at the deadline one notice appears for that conversation, and the
+// Then the reminder names Shopper and that conversation (never from the model's arguments, which
+//   cannot name another); at the deadline one firing appears for that conversation, and the
 //   model is not called again; Budget, not granted, is never offered the tools
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_persona_sets_a_reminder_tied_to_its_conversation() {
     let model = support::scripted_model().await;
     let host = Host::with_provider(model, None).await;
-    let worker = tokio::spawn(host.engine.clone().run_timers());
+    let worker = tokio::spawn(host.engine.clone().run_reminders());
     let view = host.definition_of("shopper").await;
     let reminders = view["tools"]
         .as_array()
@@ -1606,51 +1606,51 @@ async fn a_persona_sets_a_reminder_tied_to_its_conversation() {
     host.save("shopper", &edit).await;
 
     let id = host.create("shopper").await;
-    let forged = r#"call timer_create {"label": "x", "in_minutes": 5, "conversation": "other"}"#;
+    let forged = r#"call reminder_create {"label": "x", "in_minutes": 5, "conversation": "other"}"#;
     let requests = host.turn_all("shopper", &id, forged).await;
     assert!(tool_result(requests.last().unwrap()).contains("unknown field"));
-    let ask = r#"call timer_create {"label": "Appeler le plombier", "in_minutes": 240}"#;
+    let ask = r#"call reminder_create {"label": "Appeler le plombier", "in_minutes": 240}"#;
     let requests = host.turn_all("shopper", &id, ask).await;
     let offered = support::offered(&requests[0]);
-    for tool in ["timers_read", "timer_create", "timer_cancel"] {
+    for tool in ["reminders_read", "reminder_create", "reminder_cancel"] {
         assert!(offered.iter().any(|name| name == tool), "{offered:?}");
     }
-    let timers = json_body(host.read("/api/v1/timers").await).await["timers"]
+    let reminders = json_body(host.read("/api/v1/reminders").await).await["reminders"]
         .as_array()
         .unwrap()
         .clone();
-    assert_eq!(timers.len(), 1, "{timers:?}");
+    assert_eq!(reminders.len(), 1, "{reminders:?}");
     assert_eq!(
-        timers[0]["created_by"],
+        reminders[0]["created_by"],
         json!({"kind": "persona", "id": "shopper"})
     );
-    assert_eq!(timers[0]["conversation"], json!(id));
-    assert_eq!(timers[0]["label"], "Appeler le plombier");
+    assert_eq!(reminders[0]["conversation"], json!(id));
+    assert_eq!(reminders[0]["label"], "Appeler le plombier");
 
     let calls = host.provider.received_requests().await.unwrap().len();
     host.clock.advance(Duration::from_secs(4 * 3600));
-    let mut notices = Vec::new();
+    let mut firings = Vec::new();
     for _ in 0..100 {
-        notices = json_body(host.read("/api/v1/notices").await).await["notices"]
+        firings = json_body(host.read("/api/v1/reminder-firings").await).await["firings"]
             .as_array()
             .unwrap()
             .clone();
-        if !notices.is_empty() {
+        if !firings.is_empty() {
             break;
         }
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
-    assert_eq!(notices.len(), 1);
-    assert_eq!(notices[0]["conversation"], json!(id));
+    assert_eq!(firings.len(), 1);
+    assert_eq!(firings[0]["conversation"], json!(id));
     assert_eq!(
-        notices[0]["created_by"],
+        firings[0]["created_by"],
         json!({"kind": "persona", "id": "shopper"})
     );
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(
         host.provider.received_requests().await.unwrap().len(),
         calls,
-        "a notice calls no model"
+        "a firing calls no model"
     );
 
     let budget = host.create("budget").await;
@@ -1658,10 +1658,10 @@ async fn a_persona_sets_a_reminder_tied_to_its_conversation() {
     assert!(
         !support::offered(&requests[0])
             .iter()
-            .any(|name| name.starts_with("timer"))
+            .any(|name| name.starts_with("reminder"))
     );
     assert_eq!(
-        json_body(host.read("/api/v1/timers?state=all").await).await["timers"]
+        json_body(host.read("/api/v1/reminders?state=all").await).await["reminders"]
             .as_array()
             .unwrap()
             .len(),
@@ -3622,13 +3622,13 @@ impl Host {
 
 // Given the host's mission worker running on a clock the test moves, an Instinct layer that
 //   finds every call requested and read-only, no browser, a task the owner had assigned to
-//   Shopper and a passive timer due with the first mission
+//   Shopper and a passive reminder due with the first mission
 // When the owner schedules Shopper, in 30 minutes, to write a unique line in its folder; then
 //   Budget every 15 minutes; stops Budget's; and the host restarts
 // Then nothing runs early; at the deadline Shopper's own turn writes the line in its own folder,
 //   from the owner's schedule, never a Coordinator conversation; the task is the owner's,
-//   assigned to Shopper, done, with the mission, conversation and tool as evidence; the timer
-//   leaves its notice and nothing else; Budget fires once per interval, and never after the
+//   assigned to Shopper, done, with the mission, conversation and tool as evidence; the reminder
+//   leaves its firing and nothing else; Budget fires once per interval, and never after the
 //   stop; after the restart nothing fires again and the earlier tasks are unchanged
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_owner_schedules_missions_that_run_without_a_browser() {
@@ -3655,14 +3655,14 @@ async fn the_owner_schedules_missions_that_run_without_a_browser() {
         )
         .await
         .unwrap();
-    let timer = host
+    let reminder = host
         .owner(
             "POST",
-            "/api/v1/timers",
+            "/api/v1/reminders",
             &json!({"label": "Rappel", "in_minutes": 30}),
         )
         .await;
-    assert_eq!(timer.status(), StatusCode::CREATED);
+    assert_eq!(reminder.status(), StatusCode::CREATED);
 
     let (status, refused) = host
         .schedule(&json!({"persona": "nobody", "goal": "x", "in_minutes": 30}))
@@ -3728,17 +3728,17 @@ async fn the_owner_schedules_missions_that_run_without_a_browser() {
         LINE
     );
     assert_eq!(host.conversation_count("coordinator").await, 0);
-    // The mission left no notice; the timer, fired as its own worker fires it, leaves one.
-    let notices = json_body(host.read("/api/v1/notices").await).await;
-    assert_eq!(notices["notices"], json!([]));
+    // The mission left no firing; the reminder, fired as its own worker fires it, leaves one.
+    let firings = json_body(host.read("/api/v1/reminder-firings").await).await;
+    assert_eq!(firings["firings"], json!([]));
     let model_calls = support::model_requests(&host.provider).await.len();
-    assert_eq!(host.engine.fire_due_timers().await.unwrap(), 1);
+    assert_eq!(host.engine.fire_due_reminders().await.unwrap(), 1);
     assert_eq!(
         support::model_requests(&host.provider).await.len(),
         model_calls
     );
-    let notices = json_body(host.read("/api/v1/notices").await).await;
-    assert_eq!(notices["notices"].as_array().unwrap().len(), 1, "{notices}");
+    let firings = json_body(host.read("/api/v1/reminder-firings").await).await;
+    assert_eq!(firings["firings"].as_array().unwrap().len(), 1, "{firings}");
     let requests = support::model_requests(&host.provider).await;
     let brief = requests
         .iter()

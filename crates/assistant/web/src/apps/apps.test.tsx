@@ -31,8 +31,8 @@ function host() {
     const p = url.pathname
     if (p === "/api/v1/session") return json(200, { via: "cookie" })
     if (p === "/api/v1/tasks" || p === "/api/v1/cards") return json(200, { items: [], watermark: 0 })
-    if (p === "/api/v1/timers") return json(200, { timers: [] })
-    if (p === "/api/v1/notices") return json(200, { notices: [] })
+    if (p === "/api/v1/reminders") return json(200, { reminders: [] })
+    if (p === "/api/v1/reminder-firings") return json(200, { notices: [] })
     if (p === "/api/v1/missions") return json(200, { missions: [] })
     if (p === "/api/v1/displays") return json(200, { displays: answers })
     if (p === "/api/v1/extensions") return json(200, { items: extensions })

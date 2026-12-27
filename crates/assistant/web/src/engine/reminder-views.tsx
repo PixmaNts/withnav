@@ -6,7 +6,7 @@ import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui
 import { Input } from "@/components/ui/input"
 import { NativeSelect, NativeSelectOption } from "@/components/ui/native-select"
 import { Pill } from "../ui"
-import { EngineError, ackNotice, cancelTimer, createTimer, reasonOf, type EngineNotice, type EngineTimer, type NewTimer, type Party } from "./api"
+import { EngineError, ackFiring, cancelReminder, createReminder, reasonOf, type EngineFiring, type EngineReminder, type NewReminder, type Party } from "./api"
 import { visible } from "../display/values"
 import { nameOf } from "./persona"
 import { refreshReminders, useReminders } from "./reminders"
@@ -57,45 +57,45 @@ export const originHref = (x: { created_by: Party; conversation?: string }) =>
 
 const say = (e: unknown) => reasonOf(e)
 
-/** Marks one notice read; the timer is left as it is. */
-async function ack(n: EngineNotice): Promise<string | null> {
-  try { await ackNotice(n.id); return null } catch (e) {
+/** Marks one firing read; the reminder is left as it is. */
+async function ack(n: EngineFiring): Promise<string | null> {
+  try { await ackFiring(n.id); return null } catch (e) {
     return e instanceof EngineError && e.status === 404 ? "Ce rappel n’existe plus." : `Non marqué comme lu : ${say(e)}.`
   } finally { void refreshReminders() }
 }
 
-/** Stops one timer; its notice, if any, stays unread. */
+/** Stops one reminder; its firing, if any, stays unread. */
 async function stop(t: { id: string }): Promise<string | null> {
-  try { await cancelTimer(t.id); return null } catch (e) {
-    return e instanceof EngineError && e.code === "timer_not_active" ? "Ce rappel était déjà terminé ou arrêté." : `Non arrêté : ${say(e)}.`
+  try { await cancelReminder(t.id); return null } catch (e) {
+    return e instanceof EngineError && e.code === "reminder_not_active" ? "Ce rappel était déjà terminé ou arrêté." : `Non arrêté : ${say(e)}.`
   } finally { void refreshReminders() }
 }
 
 /**
- * One unread notice: what was due and when, who set it and from which conversation, how many firings it stands for.
+ * One unread firing: what was due and when, who set it and from which conversation, how many firings it stands for.
  * « Lu » marks this notice read; « Arrêter » stops a repeating timer. They are separate: reading one firing never stops
- * the next, stopping the timer never hides what already fired.
+ * the next, stopping the reminder never hides what already fired.
  */
-export function NoticeCard(props: { notice: EngineNotice; compact?: boolean; showOrigin?: boolean }) {
-  return props.notice.extension ? <MessageCard notice={props.notice} from={props.notice.extension} /> : <TimerNotice {...props} />
+export function FiringCard(props: { firing: EngineFiring; compact?: boolean; showOrigin?: boolean }) {
+  return props.firing.extension ? <MessageCard firing={props.firing} from={props.firing.extension} /> : <FiredReminder {...props} />
 }
 
 /** What an extension tells him: Bosco says from where, the rest is the extension's own text, quoted and drawn as text. */
-function MessageCard({ notice, from }: { notice: EngineNotice; from: { id: string; title: string } }) {
+function MessageCard({ firing, from }: { firing: EngineFiring; from: { id: string; title: string } }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   return (
-    <article data-notice-id={notice.id} aria-label={`Message de l’extension ${visible(from.title)}`} className="flex flex-col gap-2 rounded-xl border border-warn/40 bg-card p-4">
+    <article data-firing-id={firing.id} aria-label={`Message de l’extension ${visible(from.title)}`} className="flex flex-col gap-2 rounded-xl border border-warn/40 bg-card p-4">
       <p className="m-0 text-meta text-muted-foreground [overflow-wrap:anywhere]">
-        Message de l’extension « {visible(from.title)} », {atFr(notice.fired_at)}
-        {notice.occurrences > 1 && <span className="font-medium text-warn"> · {notice.occurrences - 1} plus ancien{notice.occurrences > 2 ? "s" : ""} non lu{notice.occurrences > 2 ? "s" : ""}, remplacé{notice.occurrences > 2 ? "s" : ""}</span>}
+        Message de l’extension « {visible(from.title)} », {atFr(firing.fired_at)}
+        {firing.occurrences > 1 && <span className="font-medium text-warn"> · {firing.occurrences - 1} plus ancien{firing.occurrences > 2 ? "s" : ""} non lu{firing.occurrences > 2 ? "s" : ""}, remplacé{firing.occurrences > 2 ? "s" : ""}</span>}
       </p>
       <blockquote className="m-0 flex flex-col gap-1 border-l-2 pl-3 [overflow-wrap:anywhere]">
-        <b className="font-semibold">{visible(notice.label)}</b>
-        <span className="whitespace-pre-wrap">{visible(notice.text ?? "")}</span>
+        <b className="font-semibold">{visible(firing.label)}</b>
+        <span className="whitespace-pre-wrap">{visible(firing.text ?? "")}</span>
       </blockquote>
       <div className="flex flex-wrap items-center gap-3">
-        <Button size="sm" disabled={busy} data-action="notice-ack" aria-label={`Marquer comme lu : ${visible(notice.label)}`} onClick={() => { setBusy(true); void ack(notice).then((e) => { setError(e); setBusy(false) }) }}><CheckIcon aria-hidden />Lu</Button>
+        <Button size="sm" disabled={busy} data-action="firing-ack" aria-label={`Marquer comme lu : ${visible(firing.label)}`} onClick={() => { setBusy(true); void ack(firing).then((e) => { setError(e); setBusy(false) }) }}><CheckIcon aria-hidden />Lu</Button>
         <a href={`#page/${encodeURIComponent(from.id)}/`} className="text-meta text-info no-underline hover:underline">ouvrir sa page</a>
       </div>
       {error && <p role="alert" className="m-0 text-meta text-destructive">{error}</p>}
@@ -103,32 +103,32 @@ function MessageCard({ notice, from }: { notice: EngineNotice; from: { id: strin
   )
 }
 
-function TimerNotice({ notice, compact, showOrigin = true }: { notice: EngineNotice; compact?: boolean; showOrigin?: boolean }) {
-  const { timers } = useReminders()
-  const live = timers.find((t) => t.id === notice.timer_id && t.state === "active")
+function FiredReminder({ firing, compact, showOrigin = true }: { firing: EngineFiring; compact?: boolean; showOrigin?: boolean }) {
+  const { reminders } = useReminders()
+  const live = reminders.find((t) => t.id === firing.reminder_id && t.state === "active")
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const href = originHref(notice)
+  const href = originHref(firing)
   const run = (f: () => Promise<string | null>) => { setBusy(true); void f().then((e) => { setError(e); setBusy(false) }) }
   return (
-    <article data-notice-id={notice.id} aria-labelledby={`notice-${notice.id}`}
+    <article data-firing-id={firing.id} aria-labelledby={`firing-${firing.id}`}
       className={cn("flex flex-col gap-2 rounded-xl border border-warn/40 bg-card", compact ? "p-2.5 text-meta" : "p-4")}>
       <div className="flex flex-wrap items-center gap-2 text-meta text-muted-foreground">
         <Pill tone="warn" icon={<BellRingingIcon aria-hidden className="size-3.5" />}>Rappel</Pill>
-        <span>{notice.due_at ? `prévu ${atFr(notice.due_at)}` : ""}</span>
-        {notice.occurrences > 1 && <span className="font-medium text-warn">· revenu {notice.occurrences} fois sans être lu</span>}
+        <span>{firing.due_at ? `prévu ${atFr(firing.due_at)}` : ""}</span>
+        {firing.occurrences > 1 && <span className="font-medium text-warn">· revenu {firing.occurrences} fois sans être lu</span>}
       </div>
-      <h3 id={`notice-${notice.id}`} className={cn("m-0 font-semibold [overflow-wrap:anywhere]", !compact && "text-lead")}>{notice.label}</h3>
+      <h3 id={`firing-${firing.id}`} className={cn("m-0 font-semibold [overflow-wrap:anywhere]", !compact && "text-lead")}>{firing.label}</h3>
       {showOrigin && (
         <p className="m-0 text-meta text-muted-foreground">
-          Posé par {byFr(notice.created_by)}
-          {href && <> · <a href={href} data-action="notice-origin" className="inline-flex items-center gap-1 text-info no-underline hover:underline">ouvrir la conversation<ArrowRightIcon aria-hidden className="size-3" /></a></>}
+          Posé par {byFr(firing.created_by)}
+          {href && <> · <a href={href} data-action="firing-origin" className="inline-flex items-center gap-1 text-info no-underline hover:underline">ouvrir la conversation<ArrowRightIcon aria-hidden className="size-3" /></a></>}
         </p>
       )}
       <div className="flex flex-wrap items-center gap-2">
-        <Button size="sm" disabled={busy} data-action="notice-ack" aria-label={`Marquer comme lu : ${notice.label}`} onClick={() => run(() => ack(notice))}><CheckIcon aria-hidden />Lu</Button>
+        <Button size="sm" disabled={busy} data-action="firing-ack" aria-label={`Marquer comme lu : ${firing.label}`} onClick={() => run(() => ack(firing))}><CheckIcon aria-hidden />Lu</Button>
         {live && (
-          <Button size="sm" variant="ghost" disabled={busy} data-action="timer-cancel" data-timer-id={live.id} aria-label={`Arrêter le rappel : ${live.label}`} onClick={() => run(() => stop(live))}>
+          <Button size="sm" variant="ghost" disabled={busy} data-action="reminder-cancel" data-reminder-id={live.id} aria-label={`Arrêter le rappel : ${live.label}`} onClick={() => run(() => stop(live))}>
             <StopCircleIcon aria-hidden />Arrêter {live.kind === "every" ? "les prochains" : "le rappel"}
           </Button>
         )}
@@ -139,25 +139,25 @@ function TimerNotice({ notice, compact, showOrigin = true }: { notice: EngineNot
 }
 
 /** One active timer as a line: when it fires next, how often, who set it, and Arrêter. */
-export function TimerLine({ timer, showOrigin = true }: { timer: EngineTimer; showOrigin?: boolean }) {
+export function ReminderLine({ reminder, showOrigin = true }: { reminder: EngineReminder; showOrigin?: boolean }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const href = originHref(timer)
+  const href = originHref(reminder)
   return (
-    <li data-timer-id={timer.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2.5">
+    <li data-reminder-id={reminder.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 px-3 py-2.5">
       <AlarmIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
       <span className="flex min-w-0 flex-[1_1_14rem] flex-col gap-0.5">
-        <span className="font-medium [overflow-wrap:anywhere]">{timer.label}</span>
+        <span className="font-medium [overflow-wrap:anywhere]">{reminder.label}</span>
         <span className="text-meta text-muted-foreground">
-          {timer.kind === "every" && timer.every_minutes ? `${everyFr(timer.every_minutes)} · ` : "Une fois · "}
-          {timer.next_due_at ? `${inFr(timer.next_due_at)} (${atFr(timer.next_due_at)})` : "terminé"}
-          {showOrigin && <>{" · posé par "}{byFr(timer.created_by)}</>}
+          {reminder.kind === "every" && reminder.every_minutes ? `${everyFr(reminder.every_minutes)} · ` : "Une fois · "}
+          {reminder.next_due_at ? `${inFr(reminder.next_due_at)} (${atFr(reminder.next_due_at)})` : "terminé"}
+          {showOrigin && <>{" · posé par "}{byFr(reminder.created_by)}</>}
           {showOrigin && href && <> · <a href={href} className="text-info no-underline hover:underline">sa conversation</a></>}
         </span>
         {error && <span role="alert" className="text-meta text-destructive">{error}</span>}
       </span>
-      <Button size="sm" variant="ghost" disabled={busy} data-action="timer-cancel" data-timer-id={timer.id} aria-label={`Arrêter le rappel : ${timer.label}`}
-        onClick={() => { setBusy(true); void stop(timer).then((e) => { setError(e); setBusy(false) }) }}>
+      <Button size="sm" variant="ghost" disabled={busy} data-action="reminder-cancel" data-reminder-id={reminder.id} aria-label={`Arrêter le rappel : ${reminder.label}`}
+        onClick={() => { setBusy(true); void stop(reminder).then((e) => { setError(e); setBusy(false) }) }}>
         <StopCircleIcon aria-hidden />Arrêter
       </Button>
     </li>
@@ -194,7 +194,7 @@ export function timingOf(mode: Mode, amount: string, unit: Unit, at: string): Ti
 }
 
 /** The request for a form's values, or the French reason it cannot be sent. */
-export function timerRequest(label: string, mode: Mode, amount: string, unit: Unit, at: string): NewTimer | string {
+export function reminderRequest(label: string, mode: Mode, amount: string, unit: Unit, at: string): NewReminder | string {
   const text = label.trim()
   if (!text) return "Donnez un libellé au rappel."
   const timing = timingOf(mode, amount, unit, at)
@@ -331,7 +331,7 @@ function ExactInstant({ id, iso }: { id: string; iso: string }) {
 }
 
 /** Setting a reminder: a label, and once in some time, every some time, or at a date and time. */
-export function TimerForm({ onSignedOut }: { onSignedOut: () => void }) {
+export function ReminderForm({ onSignedOut }: { onSignedOut: () => void }) {
   const [label, setLabel] = useState("")
   const [timing, setTiming] = useState<TimingValue>({ mode: "in", amount: "4", unit: "h", at: "" })
   const { mode, amount, unit, at } = timing
@@ -341,12 +341,12 @@ export function TimerForm({ onSignedOut }: { onSignedOut: () => void }) {
   const submit = async (e: FormEvent) => {
     e.preventDefault()
     setDone(null)
-    const request = timerRequest(label, mode, amount, unit, at)
+    const request = reminderRequest(label, mode, amount, unit, at)
     if (typeof request === "string") { setError(request); return }
     setError(null)
     setBusy(true)
     try {
-      const created = await createTimer(request)
+      const created = await createReminder(request)
       setLabel("")
       setDone(`Rappel posé : « ${created.label} », ${created.kind === "every" && created.every_minutes ? `${everyFr(created.every_minutes).toLowerCase()}, ` : ""}prochain ${atFr(created.next_due_at)}.`)
     } catch (err) {
@@ -375,15 +375,15 @@ export function TimerForm({ onSignedOut }: { onSignedOut: () => void }) {
       </FieldDescription>
       {error && <FieldError role="alert">{error}</FieldError>}
       {done && <p role="status" className="m-0 text-meta text-accent-text">{done}</p>}
-      <Button type="submit" size="sm" className="self-start" disabled={busy} data-action="timer-create">{busy ? "Envoi…" : "Poser le rappel"}</Button>
+      <Button type="submit" size="sm" className="self-start" disabled={busy} data-action="reminder-create">{busy ? "Envoi…" : "Poser le rappel"}</Button>
     </form>
   )
 }
 
-/** Travail's reminders: every active timer and the form to set one. */
-export function TimersPanel({ onSignedOut }: { onSignedOut: () => void }) {
-  const { timers, error, at } = useReminders()
-  const active = timers.filter((t) => t.state === "active")
+/** Travail's reminders: every active reminder and the form to set one. */
+export function RemindersPanel({ onSignedOut }: { onSignedOut: () => void }) {
+  const { reminders, error, at } = useReminders()
+  const active = reminders.filter((t) => t.state === "active")
   const [open, setOpen] = useState(false)
   return (
     <section aria-labelledby="r-title" data-section="reminders" className="overflow-hidden rounded-xl border bg-card">
@@ -391,7 +391,7 @@ export function TimersPanel({ onSignedOut }: { onSignedOut: () => void }) {
         <AlarmIcon aria-hidden className="size-4 text-muted-foreground" />
         <h2 id="r-title" className="m-0 font-semibold">Rappels</h2>
         <span className="num text-meta text-muted-foreground">{active.length} actif{active.length > 1 ? "s" : ""}</span>
-        <Button size="sm" variant={open ? "ghost" : "outline"} className="ml-auto" aria-expanded={open} data-action="timer-add" onClick={() => setOpen((v) => !v)}>
+        <Button size="sm" variant={open ? "ghost" : "outline"} className="ml-auto" aria-expanded={open} data-action="reminder-add" onClick={() => setOpen((v) => !v)}>
           {open ? "Fermer" : "Nouveau rappel"}
         </Button>
       </div>
@@ -399,9 +399,9 @@ export function TimersPanel({ onSignedOut }: { onSignedOut: () => void }) {
       {active.length === 0 ? (
         !open && <p className="m-0 border-t px-3 py-2.5 text-meta text-muted-foreground">Aucun rappel en cours. Un rappel vous prévient dans Aujourd’hui au moment voulu, une fois ou à intervalle régulier.</p>
       ) : (
-        <ul aria-label="Rappels actifs" className="m-0 list-none divide-y border-t p-0">{active.map((t) => <TimerLine key={t.id} timer={t} />)}</ul>
+        <ul aria-label="Rappels actifs" className="m-0 list-none divide-y border-t p-0">{active.map((t) => <ReminderLine key={t.id} reminder={t} />)}</ul>
       )}
-      {open && <TimerForm onSignedOut={onSignedOut} />}
+      {open && <ReminderForm onSignedOut={onSignedOut} />}
     </section>
   )
 }

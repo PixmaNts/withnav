@@ -19,7 +19,7 @@ import { useReminders } from "./reminders"
 import { KeptToday } from "./kept-views"
 import { PersonaOffers } from "./persona-offers"
 import { Proposal } from "./proposal"
-import { NoticeCard } from "./reminder-views"
+import { FiringCard } from "./reminder-views"
 
 const describe = (e: unknown) => reasonOf(e)
 
@@ -80,11 +80,11 @@ export function EngineToday({ data, reread, onSignedOut }: { data: Data; reread:
   const waiting = data.tasks.filter((t) => t.state === "waiting")
   const team = data.tasks.filter((t) => t.kind === "task" && t.assignee.kind !== "owner" && (t.state === "todo" || t.state === "running"))
   const done = data.tasks.filter((t) => t.state === "done").slice(0, 5)
-  // Unread reminders are each one thing to read; timers still to come are not counted, they are listed in Travail.
-  const { notices, error: remindersError } = useReminders()
+  // Unread reminders are each one thing to read; reminders still to come are not counted, they are listed in Travail.
+  const { firings, error: remindersError } = useReminders()
   const proposals = data.proposals ?? []
   const questions = data.questions ?? []
-  const count = proposals.length + questions.length + mine.length + notices.length
+  const count = proposals.length + questions.length + mine.length + firings.length
   // An extension's own card on this page may ask for something: « Rien ne vous attend » stood above a list of cars to see (2026-12-23).
   const kept = (useExtensions() ?? []).some((e) => e.state === "suspended" || e.views.some((v) => v.place === "today"))
   const { outages, error: outagesError } = useOutages(data.at, onSignedOut)
@@ -131,7 +131,7 @@ export function EngineToday({ data, reread, onSignedOut }: { data: Data; reread:
         {/* The title above already says how many things wait: the name of this part is for a screen reader. */}
         <section aria-labelledby="e-cards" className="contents">
           <h2 id="e-cards" className="sr-only">Pour vous</h2>
-          {notices.map((n) => <Tile key={n.id}><NoticeCard notice={n} /></Tile>)}
+          {firings.map((n) => <Tile key={n.id}><FiringCard firing={n} /></Tile>)}
           {proposals.map((p) => <Tile key={p.id}><Proposal id={p.id} away pending={String(data.at.getTime())} onAnswered={setNotice} /></Tile>)}
           {questions.map((q) => <Tile key={q.id}><QuestionRow q={q} answered={setNotice} /></Tile>)}
           {mine.map((t) => <Tile key={t.id}><OwnerTask task={t} onFinish={finish} /></Tile>)}

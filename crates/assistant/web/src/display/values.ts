@@ -111,7 +111,7 @@ export function exactWords(text: string): string {
 
 const TOOLS: Record<string, string> = {
   tasks_read: "vos tâches", workflows_read: "vos workflows", runs_read: "les passages de vos workflows", questions_read: "vos questions et propositions",
-  timers_read: "vos rappels", missions_read: "vos missions", read: "vos fichiers", grep: "vos fichiers", glob: "vos fichiers", fetch: "le web",
+  reminders_read: "vos rappels", missions_read: "vos missions", read: "vos fichiers", grep: "vos fichiers", glob: "vos fichiers", fetch: "le web",
 }
 /** What a tool reads, for the owner; the tool `totals` of the server `budget` is « totals (budget) ». */
 export function toolName(tool: string): string {

@@ -34,7 +34,7 @@ function viewOf(persona: string, rev: number, over: Record<string, unknown> = {}
       // The task board may be granted to any persona, by command or whole; none holds it by default but the Coordinator.
       { id: "tasks", whole: coordinator, whole_allowed: true, tools: [tool("tasks_read", coordinator), tool("task_create", coordinator)] },
       // Reminders: grantable to any persona, held by none until the owner ticks them.
-      { id: "reminders", whole: false, whole_allowed: true, tools: [tool("timers_read", false), tool("timer_create", false), tool("timer_cancel", false)] },
+      { id: "reminders", whole: false, whole_allowed: true, tools: [tool("reminders_read", false), tool("reminder_create", false), tool("reminder_cancel", false)] },
       // Introspection: the Coordinator's alone, granted to none by default.
       { id: "introspection", whole: false, whole_allowed: coordinator, tools: ["personas_list", "models_list", "mcp_servers"].map((n) => coordinator ? tool(n, false) : tool(n, false, false, `${n} reads the host, granted to the Coordinator only`)) },
       // Delegation: the Coordinator's alone, by name, granted to none by default.
@@ -472,12 +472,12 @@ describe("Personas", () => {
     expect(within(reminders).getByText(/il ne réveille pas Shopper et ne lance rien/)).toBeTruthy()
     expect(within(reminders).getAllByRole("checkbox").map((b) => b.getAttribute("aria-checked"))).toEqual(["false", "false", "false", "false"])
     expect(screen.queryByRole("region", { name: "Modifications non enregistrées" })).toBeNull()
-    fireEvent.click(box(reminders, "timers_read"))
-    fireEvent.click(box(reminders, "timer_create"))
+    fireEvent.click(box(reminders, "reminders_read"))
+    fireEvent.click(box(reminders, "reminder_create"))
     expect(within(reminders).getByText("Sélection · 2 sur 3")).toBeTruthy()
     fireEvent.click(screen.getByRole("button", { name: "Enregistrer" }))
     await settle()
-    expect(lastEdit().tools.find((g: { group: string }) => g.group === "reminders")).toEqual({ group: "reminders", whole: false, granted: ["timers_read", "timer_create"] })
+    expect(lastEdit().tools.find((g: { group: string }) => g.group === "reminders")).toEqual({ group: "reminders", whole: false, granted: ["reminders_read", "reminder_create"] })
   })
 
   it("lets the Coordinator be granted Introspection, saving nothing itself, and keeps it from every other persona", async () => {

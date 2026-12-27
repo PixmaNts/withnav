@@ -114,10 +114,10 @@ pub async fn mcp_server_listing(
             };
             let answer = json!({"jsonrpc": "2.0", "id": id, "result": result});
             if changed {
-                let notice =
+                let firing =
                     json!({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"});
                 return ResponseTemplate::new(200).set_body_raw(
-                    format!("event: message\ndata: {notice}\n\nevent: message\ndata: {answer}\n\n"),
+                    format!("event: message\ndata: {firing}\n\nevent: message\ndata: {answer}\n\n"),
                     "text/event-stream",
                 );
             }

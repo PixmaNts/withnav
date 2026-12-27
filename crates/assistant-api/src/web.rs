@@ -252,9 +252,9 @@ pub struct PersonaAutoTasksStatus {
 }
 
 /// A passive reminder: it fires once or every `every_minutes`, and each firing leaves a
-/// [`NoticeItem`]; nothing runs and no model is called.
+/// [`ReminderFiring`]; nothing runs and no model is called.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct TimerItem {
+pub struct ReminderItem {
     pub id: String,
     pub label: String,
     /// `once` or `every`.
@@ -276,7 +276,7 @@ pub struct TimerItem {
 
 /// A mission the owner scheduled: at each deadline the host runs one turn of `persona` on
 /// `goal`, unattended, tracked by a task of category `mission` (the owner's, assigned to the
-/// persona). Unlike a timer, each firing spends a model turn.
+/// persona). Unlike a reminder, each firing spends a model turn.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MissionItem {
     pub id: String,
@@ -435,15 +435,15 @@ pub struct MissionTask {
     pub state: String,
 }
 
-/// A timer's firing the owner reads in Aujourd'hui or in the conversation it came from. A
-/// further firing of the same timer while this one is unread is counted here (`occurrences`)
-/// instead of a second notice.
+/// A reminder's firing the owner reads in Aujourd'hui or in the conversation it came from. A
+/// further firing of the same reminder while this one is unread is counted here (`occurrences`)
+/// instead of a second firing.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct NoticeItem {
+pub struct ReminderFiring {
     pub id: String,
-    pub timer_id: String,
+    pub reminder_id: String,
     pub label: String,
-    /// The latest occurrence this notice stands for.
+    /// The latest occurrence this firing stands for.
     pub due_at: String,
     pub fired_at: String,
     /// How many occurrences it stands for: more than one after missed intervals.
@@ -453,10 +453,10 @@ pub struct NoticeItem {
     pub conversation: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub acknowledged_at: Option<String>,
-    /// Set on a message of an extension, which has no timer (`timer_id` is empty): its title is
+    /// Set on a message of an extension, which has no reminder (`reminder_id` is empty): its title is
     /// `label`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub extension: Option<NoticeExtension>,
+    pub extension: Option<FiringExtension>,
     /// The text of that message: the extension's own words, never Bosco's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,
@@ -464,7 +464,7 @@ pub struct NoticeItem {
 
 /// The extension a message comes from.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct NoticeExtension {
+pub struct FiringExtension {
     pub id: String,
     pub title: String,
 }

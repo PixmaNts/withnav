@@ -430,9 +430,9 @@ fn a_unit_is_said_to_be_the_models_wherever_it_shows() {
 
 #[test]
 fn a_call_that_may_act_fills_no_figure() {
-    let block = json!([{"type": "list", "items": [{"title": "Rappel"}], "from": {"read": "timer_create", "values": ["result.minutes"]}}]);
+    let block = json!([{"type": "list", "items": [{"title": "Rappel"}], "from": {"read": "reminder_create", "values": ["result.minutes"]}}]);
     let reads = [Read {
-        name: "timer_create",
+        name: "reminder_create",
         held: Held::Unfit,
     }];
     let refused = fill(&shown(block), &reads).expect_err("refused");
@@ -586,10 +586,10 @@ fn every_field_of_boscos_reads_has_a_french_name() {
         WorkflowItem WorkflowDetail KindRef ClockWake CronWake OwnerDoneWake Graph GraphNode \
         GraphEdge OutputDeclaration SeenSet RunItem RunDetail PathStep ModelUsage RunOutput \
         RunEffect RunQuestion DefinitionChange ProposalItem WithdrawnRight TestCasesReport TestCaseReport TestMismatch \
-        TestPartial TimerItem NoticeItem MissionItem MissionTask";
+        TestPartial ReminderItem ReminderFiring MissionItem MissionTask";
     // What the tools put around those types, and the fields of a card's subject.
     let mut fields: Vec<&str> = "today timezone more detail_erased definition definition_version \
-        timers unread_notices missions change_id run_id node_id iteration"
+        reminders unread_firings missions change_id run_id node_id iteration"
         .split_whitespace()
         .collect();
     for name in types.split_whitespace() {

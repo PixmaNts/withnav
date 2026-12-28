@@ -1,3 +1,4 @@
+import { isObject } from "../json"
 import { dateTimeFr } from "./owner-zone"
 import { nameOf } from "./persona-names"
 import { useMemo } from "react"
@@ -630,9 +631,6 @@ export function ProposedDefinition({ offered, busy = false, blocked = false, ans
   )
 }
 
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-}
 
 /** What an answer did, in words; `workflow` names the workflow an approval activated, to open it. */
 export type Outcome = { text: string; bad: boolean; workflow?: string; page?: string }

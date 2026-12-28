@@ -1,5 +1,6 @@
 import type { SessionView } from "@withnav/chat"
 import type { EngineTask } from "./api"
+import { isObject } from "../json"
 
 /**
  * The tasks one conversation created in the engine, read from its own finished tool calls: `task_create` answers
@@ -7,8 +8,6 @@ import type { EngineTask } from "./api"
  * is never shown as linked.
  */
 export type Created = { id: string; title: string }
-
-const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v)
 
 function resultOf(output: string | undefined): Record<string, unknown> | null {
   if (!output) return null

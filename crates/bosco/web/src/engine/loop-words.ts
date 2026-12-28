@@ -1,6 +1,5 @@
 import { allSteps } from "./definition"
-
-const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v)
+import { isObject } from "../json"
 
 export const LOOP_LIMITS = "Une seule boucle par workflow, avec un corps exécuté une fois par élément, dans l’ordre, et au plus le maximum indiqué. Après la boucle, les résultats des étapes directes du corps sont disponibles sous forme de listes ordonnées."
 

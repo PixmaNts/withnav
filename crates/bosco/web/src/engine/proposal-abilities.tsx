@@ -5,7 +5,8 @@ import { typo, words } from "../display/values"
 import type { Reading } from "./definition"
 import { loopTotals } from "./loop-words"
 import { nameOf } from "./persona-names"
-import { objectValue, type ObjectValue } from "./workflow-graph"
+import { type ObjectValue } from "./workflow-graph"
+import { objectValue } from "../json"
 
 /**
  * What approving a version lets it do, in short sentences Bosco derives from the definition: never from what its

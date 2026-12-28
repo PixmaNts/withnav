@@ -1,4 +1,5 @@
-import { cardPosition, objectValue, type Point, type Positions } from "./workflow-graph"
+import { cardPosition, type Point, type Positions } from "./workflow-graph"
+import { objectValue } from "../json"
 
 export const positionKey = (id: string, version?: number, hash?: string) =>
   version === undefined && !hash ? null : `withnav:workflow-layout:${JSON.stringify([id, version, hash])}`

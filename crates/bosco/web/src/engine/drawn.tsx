@@ -3,6 +3,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "re
 import { BookmarkSimpleIcon } from "@phosphor-icons/react"
 import type { SessionView } from "@withnav/chat"
 import { Button } from "@/components/ui/button"
+import { isObject } from "../json"
 import { AnswerView } from "../display/display"
 import { answerOf, type Answer } from "../display/read"
 import type { KeepPlace, KeptDisplay, Rhythm } from "./api"
@@ -23,7 +24,6 @@ type Drawn = { call: string; answer: Answer }
 /** A box the persona prepared because the owner said « garde ça » (`display_keep`): what he said, and nothing kept. */
 type Prepared = { call: string; of: string; wishes: Wishes }
 
-const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v)
 const str = (v: unknown) => (typeof v === "string" ? v : undefined)
 
 export function drawnIn(view: SessionView): Drawn[] {

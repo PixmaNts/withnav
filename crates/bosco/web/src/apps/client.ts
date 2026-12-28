@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react"
+import { isObject, type Json } from "../json"
 import { WITHHELD } from "../display/display"
 import { displayOf, fieldOf, type DisplayData, type Field, type With } from "../display/read"
 import { runQuestionOf, EngineError, type AgentDecision, type AgentQuestion, type RunQuestion } from "../engine/api"
@@ -32,8 +33,6 @@ export type OwnerQuestion = { id: string; from: string; text: string; href?: str
   { kind: "run"; detail: RunQuestion } | { kind: "app"; detail: SendAsk } | { kind: "agent"; detail: AgentQuestion } | { kind: "conversation" })
 export type Reply = { reply: "option"; option: string } | { reply: "allow"; always?: boolean } | { reply: "refuse" } | { reply: "ignore" }
 
-type Json = Record<string, unknown>
-const isObject = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v)
 const str = (v: unknown) => (typeof v === "string" ? v : undefined)
 const text = (v: unknown) => str(v) ?? ""
 const num = (v: unknown) => (typeof v === "number" ? v : undefined)

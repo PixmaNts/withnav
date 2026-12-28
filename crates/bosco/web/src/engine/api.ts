@@ -1,4 +1,5 @@
 import { answerOf, type Answer } from "../display/read"
+import { isObject, objectValue } from "../json"
 import { displayOf, type DisplayData } from "../display/read"
 import { setAuthenticationOff } from "./no-authentication"
 import { setOwnerZone } from "./owner-zone"
@@ -371,8 +372,6 @@ const UNREAD_FR = "la conversation n’a pas pu être lue, réessayez dans un in
 export const reasonOf = (e: unknown): string =>
   e instanceof EngineError ? (e.code === "conversation_unread" ? UNREAD_FR : e.code ?? e.message) : String(e)
 
-const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v)
-const objectValue = (v: unknown): Record<string, unknown> | undefined => isObject(v) ? v : undefined
 const str = (v: unknown) => (typeof v === "string" ? v : undefined)
 
 async function problemCode(response: Response): Promise<string | null> {

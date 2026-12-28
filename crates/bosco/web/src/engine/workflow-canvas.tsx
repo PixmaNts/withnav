@@ -3,7 +3,8 @@ import { ArrowsSplitIcon, BellIcon, CheckIcon, CheckSquareIcon, ClockIcon, CodeI
 import { cn } from "cn"
 import { colorOf, nameOf } from "./persona"
 import { causeCode, failureDetail, stepFailureWords, type GraphNode, type RunDetail } from "./api"
-import { branchWords, CARD_WIDTH, cardPosition, layoutGraph, takenBranch, objectValue, type CanvasLayout, type ObjectValue, type Point, type Positions, type RunTrace, type WorkflowGraph } from "./workflow-graph"
+import { branchWords, CARD_WIDTH, cardPosition, layoutGraph, takenBranch, type CanvasLayout, type ObjectValue, type Point, type Positions, type RunTrace, type WorkflowGraph } from "./workflow-graph"
+import { objectValue } from "../json"
 import { callsNative } from "./workflow-tool-text"
 
 const KINDS = new Map([

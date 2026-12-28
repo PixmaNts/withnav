@@ -1,4 +1,5 @@
 import { HttpError, type SessionClient } from "@withnav/chat"
+import { isObject } from "../json"
 import { noteRefusal } from "./origin-refused-store"
 import { questionsChanged } from "../apps/client"
 
@@ -27,8 +28,6 @@ export type GrantedTool = { name: string; kind: "native" | "mcp" | "mcp_server" 
 export type ConversationOffer = { id: string; live: boolean; advertised: string[] | null }
 /** `root`: the folder the persona's file tools work in. */
 export type PersonaTools = { persona: string; root: string; tools: GrantedTool[]; conversation: ConversationOffer | null }
-
-const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v)
 
 /** The refusals the owner can put right, or must not take for a success, said as this page says things. */
 function ownWords(code: string | undefined, body: unknown): string | null {

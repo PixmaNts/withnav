@@ -197,36 +197,11 @@ fn own_fields(
             ("clock_not_alone", "the clock")
         }
         KANBAN_OWNER_DONE => {
-            if !s.task_id.as_deref().is_some_and(valid_task_id) {
-                refuse(
-                    "invalid_task_binding",
-                    "/task_id",
-                    "a kanban.owner_done@1 subscription names one task by its id, without control characters",
-                );
-            }
-            if !s.revision.is_some_and(|r| i64::try_from(r).is_ok()) {
-                refuse(
-                    "invalid_task_binding",
-                    "/revision",
-                    "a kanban.owner_done@1 subscription names the revision the task has before it is finished",
-                );
-            }
+            owner_done(s, refuse);
             ("task_binding_not_alone", "the owner finishing a task")
         }
         WEBHOOK_WAKE => {
-            if !s.source.as_deref().is_some_and(valid_source_id) {
-                let message = format!(
-                    "a webhook.wake@1 subscription names one provisioned source by its id, 1 to {MAX_SOURCE_ID} letters, digits, '-', '_' or '.'"
-                );
-                refuse("invalid_source_binding", "/source", &message);
-            }
-            if s.generation.is_none() {
-                refuse(
-                    "invalid_source_binding",
-                    "/generation",
-                    "a webhook.wake@1 subscription names the source's credential generation, from 1",
-                );
-            }
+            webhook(s, refuse);
             ("source_binding_not_alone", "a webhook source")
         }
         _ => return,
@@ -234,6 +209,42 @@ fn own_fields(
     if !alone {
         let message = format!("a workflow woken by {woken_by} has no other subscription");
         refuse(not_alone, "", &message);
+    }
+}
+
+fn owner_done(subscription: &Subscription, refuse: &mut impl FnMut(&'static str, &str, &str)) {
+    if !subscription.task_id.as_deref().is_some_and(valid_task_id) {
+        refuse(
+            "invalid_task_binding",
+            "/task_id",
+            "a kanban.owner_done@1 subscription names one task by its id, without control characters",
+        );
+    }
+    if !subscription
+        .revision
+        .is_some_and(|r| i64::try_from(r).is_ok())
+    {
+        refuse(
+            "invalid_task_binding",
+            "/revision",
+            "a kanban.owner_done@1 subscription names the revision the task has before it is finished",
+        );
+    }
+}
+
+fn webhook(subscription: &Subscription, refuse: &mut impl FnMut(&'static str, &str, &str)) {
+    if !subscription.source.as_deref().is_some_and(valid_source_id) {
+        let message = format!(
+            "a webhook.wake@1 subscription names one provisioned source by its id, 1 to {MAX_SOURCE_ID} letters, digits, '-', '_' or '.'"
+        );
+        refuse("invalid_source_binding", "/source", &message);
+    }
+    if subscription.generation.is_none() {
+        refuse(
+            "invalid_source_binding",
+            "/generation",
+            "a webhook.wake@1 subscription names the source's credential generation, from 1",
+        );
     }
 }
 

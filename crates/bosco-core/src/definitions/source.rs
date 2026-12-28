@@ -107,6 +107,30 @@ struct Event {
     id_field: String,
 }
 
+fn url_fault(problem: UrlProblem) -> (&'static str, String) {
+    let (code, message) = match problem {
+        UrlProblem::NotHttps => (
+            "source_url_scheme",
+            "a source fetches one absolute https URL",
+        ),
+        UrlProblem::Userinfo => (
+            "source_url_userinfo",
+            "a source URL carries no credentials in its userinfo",
+        ),
+        UrlProblem::Fragment => (
+            "source_url_fragment",
+            "a source URL carries no fragment: the host fetches the URL as written",
+        ),
+        UrlProblem::Invalid => {
+            let message = format!(
+                "a source fetch URL is an absolute https URL with a host, at most {MAX_SOURCE_URL} characters, without whitespace or control characters, with a port 1 to 65535 and no fragment"
+            );
+            return ("source_url", message);
+        }
+    };
+    (code, message.to_owned())
+}
+
 /// Validate a source document: its shape, then that the schedule parses as a five-field cron
 /// expression in a supported zone, the fetch URL is one https origin, the program is a non-empty
 /// N1 program within the worker's byte cap, and the event payload is one object result schema
@@ -135,26 +159,7 @@ pub fn validate(document: &Value) -> Vec<Diagnostic> {
         refuse("invalid_schedule", path, &error.to_string());
     }
     if let Err(problem) = origin(&source.fetch.url) {
-        let (code, message): (&'static str, String) = match problem {
-            UrlProblem::NotHttps => (
-                "source_url_scheme",
-                "a source fetches one absolute https URL".into(),
-            ),
-            UrlProblem::Userinfo => (
-                "source_url_userinfo",
-                "a source URL carries no credentials in its userinfo".into(),
-            ),
-            UrlProblem::Fragment => (
-                "source_url_fragment",
-                "a source URL carries no fragment: the host fetches the URL as written".into(),
-            ),
-            UrlProblem::Invalid => (
-                "source_url",
-                format!(
-                    "a source fetch URL is an absolute https URL with a host, at most {MAX_SOURCE_URL} characters, without whitespace or control characters, with a port 1 to 65535 and no fragment"
-                ),
-            ),
-        };
+        let (code, message) = url_fault(problem);
         refuse(code, "/fetch/url", &message);
     }
     if source.program.trim().is_empty() || source.program.len() > MAX_PROGRAM_BYTES {
@@ -168,6 +173,7 @@ pub fn validate(document: &Value) -> Vec<Diagnostic> {
     }
     match schema::from_schema(&source.event.payload) {
         Ok(schema::Type::Object(fields)) => {
+            // The payload itself is one container.
             if fields
                 .values()
                 .any(|field| result_containers(field) >= MAX_RESULT_CONTAINERS)

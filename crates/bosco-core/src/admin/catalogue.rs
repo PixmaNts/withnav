@@ -5,6 +5,7 @@
 //! Two additions exist only here and are never materialised: a display label and an `enabled`
 //! flag, so a connection or a model can be switched off without losing its configuration.
 
+use crate::canonical::pointer;
 use bosco_api::web::Diagnostic;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -371,10 +372,6 @@ pub(crate) fn valid_base_url(url: &str) -> bool {
     }
     let authority = rest.split('/').next().unwrap_or_default();
     !authority.is_empty() && !authority.contains('@')
-}
-
-fn pointer(base: &str, key: &str) -> String {
-    format!("{base}/{}", key.replace('~', "~0").replace('/', "~1"))
 }
 
 impl Catalogue {

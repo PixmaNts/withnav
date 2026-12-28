@@ -169,9 +169,14 @@ fn json_value(json: &Value) -> Option<value::Value> {
     })
 }
 
-/// Read `context`'s event: its time, and its payload decoded against the approved kind's payload
-/// schema when the kind has one. `None` when the event is not one this driver runs.
-pub(super) fn reading(context: &StepContext, zone: &'static dyn Zone) -> Option<Reading> {
+/// Read `context`'s event: its time, and its payload decoded against the schema the run's
+/// workflow takes it by: its callable input for a call, else its approved kind's payload schema
+/// when the kind has one. `None` when the event is not one this driver runs.
+pub(super) fn reading(
+    context: &StepContext,
+    workflow: &Workflow,
+    zone: &'static dyn Zone,
+) -> Option<Reading> {
     if !SOURCES.contains(&context.source_id.as_str())
         && !context.source_id.starts_with(crate::source::ID_PREFIX)
     {
@@ -183,23 +188,19 @@ pub(super) fn reading(context: &StepContext, zone: &'static dyn Zone) -> Option<
         .kind
         .as_deref()
         .and_then(|text| serde_json::from_str(text).ok());
-    let event = if context.source_id == crate::store::calls::SOURCE {
-        let definition: Value = serde_json::from_str(&context.definition).ok()?;
-        let payload_type = schema::from_schema(definition.pointer("/callable/input")?).ok()?;
-        let payload: Value = serde_json::from_str(context.payload.as_deref()?).ok()?;
-        let event_type =
-            schema::Type::Object(BTreeMap::from([("payload".to_owned(), payload_type)]));
-        Some(value::Value::from_json(&json!({"payload": payload}), &event_type).ok()?)
+    let payload_schema = if context.source_id == crate::store::calls::SOURCE {
+        Some(&*workflow.callable.as_ref()?.input)
     } else {
-        match kind.as_ref().and_then(|kind| kind.get("payload")) {
-            None => None,
-            Some(payload_schema) => {
-                let payload_type = schema::from_schema(payload_schema).ok()?;
-                let payload: Value = serde_json::from_str(context.payload.as_deref()?).ok()?;
-                let event_type =
-                    schema::Type::Object(BTreeMap::from([("payload".to_owned(), payload_type)]));
-                Some(value::Value::from_json(&json!({"payload": payload}), &event_type).ok()?)
-            }
+        kind.as_ref().and_then(|kind| kind.get("payload"))
+    };
+    let event = match payload_schema {
+        None => None,
+        Some(payload_schema) => {
+            let payload_type = schema::from_schema(payload_schema).ok()?;
+            let payload: Value = serde_json::from_str(context.payload.as_deref()?).ok()?;
+            let event_type =
+                schema::Type::Object(BTreeMap::from([("payload".to_owned(), payload_type)]));
+            Some(value::Value::from_json(&json!({"payload": payload}), &event_type).ok()?)
         }
     };
     Some(Reading {

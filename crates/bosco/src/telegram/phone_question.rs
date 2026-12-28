@@ -523,7 +523,7 @@ pub(super) fn permission_question(
                 if target != root.join(&asked) {
                     question.path("Fichier visé", &hide(&target.to_string_lossy()));
                 }
-                if !confinement::confined(&target, &root) {
+                if !confinement::within(&target, &root) {
                     question.text.push_str("\n⚠️ Hors du dossier du persona.");
                 }
             }

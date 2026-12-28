@@ -333,18 +333,17 @@ struct Planned {
 }
 
 fn plan(
-    definition: &Value,
+    workflow: &Workflow,
     snapshot: &ProposalSnapshot,
     event: &TestEvent,
     now_ms: i64,
 ) -> Result<Planned, String> {
-    let subscribed: Vec<&str> = definition["subscribe"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|entry| entry["event"].as_str())
+    let subscribed: Vec<&str> = workflow
+        .subscribe
+        .iter()
+        .map(|subscription| subscription.event.as_str())
         .collect();
-    let callable = definition.pointer("/callable/input");
+    let callable = workflow.callable.as_ref().map(|callable| &*callable.input);
     let call_kind = format!(
         "{}@{}",
         crate::store::calls::KIND,
@@ -546,7 +545,7 @@ pub(crate) async fn run_cases(
     let tools = ToolTarget::all(&workflow);
     let mut reports = Vec::with_capacity(cases.len());
     for (index, case) in cases.iter().enumerate() {
-        let planned = match plan(definition, snapshot, &case.event, now_ms) {
+        let planned = match plan(&workflow, snapshot, &case.event, now_ms) {
             Ok(planned) => planned,
             Err(reason) => {
                 reports.push(report(

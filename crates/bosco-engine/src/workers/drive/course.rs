@@ -60,7 +60,7 @@ pub(super) fn read_script(
     else {
         return Ok(None);
     };
-    let Some(mut reading) = reading(&context, zone) else {
+    let Some(mut reading) = reading(&context, &definition, zone) else {
         return Ok(None);
     };
     // A resumed run reads what its earlier steps committed, never a recomputation: a task step

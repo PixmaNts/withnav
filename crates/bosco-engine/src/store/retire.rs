@@ -187,7 +187,7 @@ fn return_refusal(
             return Ok(Some(("persona_missing", None)));
         }
     }
-    let gone = super::persona::assignees(&facts.definition["steps"])
+    let gone = super::persona::assignees(&facts.definition)
         .into_iter()
         .filter_map(|assignee| assignee.strip_prefix("persona:").map(str::to_owned))
         .find(|id| !host.personas.contains(id));

@@ -110,24 +110,14 @@ pub(super) fn validate(
     let allowed = personas("allow", &callable.allow, &mut errors);
     if let Some(input_type) = input_type
         && !subscriptions.is_empty()
+        && !matches_event(&input_type, subscriptions, context)
     {
-        let compatible = match subscriptions {
-            [subscription] => context
-                .event_schemas
-                .iter()
-                .find(|(approved, _)| *approved == subscription.event)
-                .and_then(|(_, schema)| schema::from_schema(schema).ok())
-                .is_some_and(|payload| payload == input_type),
-            _ => false,
-        };
-        if !compatible {
-            errors.push(diag(
-                "callable_input_event_mismatch",
-                "/callable/input",
-                None,
-                "a callable workflow that also subscribes to events types event.payload from its one subscribed kind; its callable input must match that payload schema",
-            ));
-        }
+        errors.push(diag(
+            "callable_input_event_mismatch",
+            "/callable/input",
+            None,
+            "a callable workflow that also subscribes to events types event.payload from its one subscribed kind; its callable input must match that payload schema",
+        ));
     }
     personas("pin", &callable.pin, &mut errors);
     for (i, persona) in callable.pin.iter().enumerate() {
@@ -143,6 +133,23 @@ pub(super) fn validate(
         }
     }
     errors
+}
+
+/// Whether `input` is the payload of the one event kind subscribed.
+fn matches_event(
+    input: &schema::Type,
+    subscriptions: &[Subscription],
+    context: &Context<'_>,
+) -> bool {
+    let [subscription] = subscriptions else {
+        return false;
+    };
+    context
+        .event_schemas
+        .iter()
+        .find(|(approved, _)| *approved == subscription.event)
+        .and_then(|(_, schema)| schema::from_schema(schema).ok())
+        .is_some_and(|payload| &payload == input)
 }
 
 /// The personas of the callable's `list`, none twice and not too many.

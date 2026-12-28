@@ -1409,11 +1409,9 @@ fn activate(
             )?;
         }
     }
-    for subscription in definition["subscribe"].as_array().into_iter().flatten() {
-        let event = subscription["event"].as_str().unwrap_or_default();
-        let (kind, version) = event
-            .rsplit_once('@')
-            .and_then(|(kind, version)| Some((kind, version.parse::<i64>().ok()?)))
+    for subscription in &workflow.subscribe {
+        let (kind, version) = subscription
+            .kind_version()
             .ok_or_else(|| abort("a validated subscription names kind@version"))?;
         tx.execute(
             "INSERT INTO subscription(workflow_id,kind,kind_version) VALUES (?1,?2,?3)",

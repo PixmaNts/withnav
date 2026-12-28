@@ -90,6 +90,14 @@ pub struct Subscription {
     pub catch_up: Option<String>,
 }
 
+impl Subscription {
+    /// The event kind and its version, when [`Self::event`] is written `kind@version`.
+    pub fn kind_version(&self) -> Option<(&str, i64)> {
+        let (kind, version) = self.event.rsplit_once('@')?;
+        Some((kind, version.parse().ok()?))
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Limits {

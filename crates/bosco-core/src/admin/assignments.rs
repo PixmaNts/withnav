@@ -6,6 +6,7 @@
 //! is the typed `SystemOne` endpoint, and it is validated as such, so a chat model can never be
 //! assigned where the engine expects a decision.
 
+use crate::canonical::pointer;
 use bosco_api::web::Diagnostic;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -81,10 +82,6 @@ fn diag(code: &'static str, path: String, message: impl Into<String>) -> Diagnos
         step_id: None,
         message: message.into(),
     }
-}
-
-fn pointer(base: &str, key: &str) -> String {
-    format!("{base}/{}", key.replace('~', "~0").replace('/', "~1"))
 }
 
 fn role_name_ok(name: &str) -> bool {

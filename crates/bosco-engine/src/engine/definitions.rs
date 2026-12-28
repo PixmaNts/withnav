@@ -249,7 +249,7 @@ impl Engine {
             }
             let workflow = Workflow::read(value)
                 .map_err(|_| EngineError::Store("a proposed definition no longer reads".into()))?;
-            let subscriptions = subscriptions(value);
+            let subscriptions = subscriptions(&workflow);
             let (starts, does) = workflows::reading(value, &workflow, &subscriptions);
             Ok::<_, EngineError>((
                 workflows::sentence(value, &workflow, &subscriptions),
@@ -409,11 +409,8 @@ impl Engine {
                         .ok()
                         .and_then(|value| {
                             let workflow = Workflow::read(&value).ok()?;
-                            Some(workflows::sentence(
-                                &value,
-                                &workflow,
-                                &subscriptions(&value),
-                            ))
+                            let subscriptions = subscriptions(&workflow);
+                            Some(workflows::sentence(&value, &workflow, &subscriptions))
                         }),
                     version: row.version,
                     hash: row.hash,
@@ -515,16 +512,15 @@ fn proposal(proposed: Proposed) -> Result<Proposal, EngineError> {
 }
 
 /// The event kinds a definition subscribes to, in order.
-fn subscriptions(value: &Value) -> Vec<KindRef> {
-    value["subscribe"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|s| {
-            let (kind, version) = s["event"].as_str()?.rsplit_once('@')?;
+fn subscriptions(workflow: &Workflow) -> Vec<KindRef> {
+    workflow
+        .subscribe
+        .iter()
+        .filter_map(|subscription| {
+            let (kind, version) = subscription.kind_version()?;
             Some(KindRef {
                 kind: kind.to_owned(),
-                version: version.parse().ok()?,
+                version: u64::try_from(version).ok()?,
             })
         })
         .collect()

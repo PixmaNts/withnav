@@ -308,19 +308,12 @@ struct StoredInput {
 /// The candidate's subscriptions as `(kind, version)` pairs, deduplicated and ordered so the
 /// query is deterministic.
 fn candidate_subscriptions(definition: &Value) -> Vec<(String, i64)> {
-    let mut subscriptions = BTreeSet::new();
-    for entry in definition["subscribe"].as_array().into_iter().flatten() {
-        let Some(event) = entry["event"].as_str() else {
-            continue;
-        };
-        let Some((kind, version)) = event.rsplit_once('@') else {
-            continue;
-        };
-        let Ok(version) = version.parse::<i64>() else {
-            continue;
-        };
-        subscriptions.insert((kind.to_owned(), version));
-    }
+    let subscriptions: BTreeSet<_> = Workflow::read(definition)
+        .iter()
+        .flat_map(|workflow| &workflow.subscribe)
+        .filter_map(|subscription| subscription.kind_version())
+        .map(|(kind, version)| (kind.to_owned(), version))
+        .collect();
     subscriptions.into_iter().collect()
 }
 

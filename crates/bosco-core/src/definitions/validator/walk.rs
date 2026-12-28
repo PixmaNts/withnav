@@ -337,18 +337,7 @@ impl<'a> Walk<'a> {
             StepKind::Ask(ask) => {
                 let item = steps::ask(&mut at, ask);
                 self.arms(step, path, in_loop, writes, |arm| {
-                    let mut scope = visible.clone();
-                    // The item taken is readable where one was taken, and nowhere else.
-                    if arm == "chosen"
-                        && blocks::readable(&step.id)
-                        && let Some(item) = &item
-                    {
-                        let chosen = BTreeMap::from([("item".to_owned(), item.clone())]);
-                        scope
-                            .entry(step.id.clone())
-                            .or_insert(schema::Type::Object(chosen));
-                    }
-                    scope
+                    chosen(visible, step, arm, item.as_ref())
                 });
             }
             StepKind::FindTasks(find) => {
@@ -466,6 +455,22 @@ impl<'a> Walk<'a> {
                 .or_insert(schema::Type::Object(outputs));
         }
     }
+}
+
+/// What the arm `arm` of an `ask` step reads: the item taken from its list, under the step's id,
+/// where one was taken and nowhere else.
+fn chosen(visible: &Scope, step: &Step, arm: &str, item: Option<&schema::Type>) -> Scope {
+    let mut scope = visible.clone();
+    if arm == "chosen"
+        && blocks::readable(&step.id)
+        && let Some(item) = item
+    {
+        let chosen = BTreeMap::from([("item".to_owned(), item.clone())]);
+        scope
+            .entry(step.id.clone())
+            .or_insert(schema::Type::Object(chosen));
+    }
+    scope
 }
 
 /// In the arm a condition `x is not None` opens, `x` is no longer optional.

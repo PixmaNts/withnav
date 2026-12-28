@@ -230,7 +230,9 @@ impl StepKind {
 
     fn read(mut fields: Map<String, Value>) -> Result<Self, serde_json::Error> {
         if fields.contains_key("if") {
-            return Branch::deserialize(Value::Object(fields)).map(Self::If);
+            return serde_path_to_error::deserialize(Value::Object(fields))
+                .map(Self::If)
+                .map_err(serde_json::Error::custom);
         }
         // A `decide` step names its model beside `decide`, not inside it.
         let model = fields.remove("model");
@@ -240,7 +242,8 @@ impl StepKind {
                 "a step holds its `id` and one kind, found {found:?}"
             )));
         }
-        let mut kind = Self::deserialize(Value::Object(fields))?;
+        let mut kind = serde_path_to_error::deserialize(Value::Object(fields))
+            .map_err(serde_json::Error::custom)?;
         match (&mut kind, model) {
             (_, None) => {}
             (Self::Decide(decide), Some(model)) => decide.model = String::deserialize(model)?,
@@ -676,5 +679,15 @@ pub(crate) mod tests {
 
     pub(crate) fn of(steps: Value) -> Workflow {
         Workflow::read(&document(steps)).unwrap()
+    }
+
+    #[test]
+    fn step_type_error_names_the_field() {
+        let definition = document(json!([{"id": "x", "agent": {
+            "goal": "test", "arguments": {}, "tools": [], "max_turns": 1,
+            "max_output_tokens": 100, "timeout_s": "30"
+        }}]));
+        let error = Workflow::read(&definition).unwrap_err();
+        assert!(error.message.contains("timeout_s"), "{error:?}");
     }
 }

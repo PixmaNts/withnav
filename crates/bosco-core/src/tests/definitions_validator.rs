@@ -2190,3 +2190,27 @@ fn a_tool_step_names_only_a_read_only_native_tool() {
         assert!(errors.iter().any(|e| e.code == code), "{step}: {errors:?}");
     }
 }
+
+// Given an approved event kind
+// When a workflow subscribes to it twice, or carries a field nobody reads
+// Then the second subscription is refused at its entry, and the field at the document
+#[test]
+fn a_kind_subscribed_twice_and_an_unknown_field_are_refused() {
+    let steps = r#"[{"id":"a","output":{"x":"True"}}]"#;
+    let outputs = r#"{"x":{"type":"boolean"}}"#;
+    let twice = r#"[{"event":"mail.received@1"},{"event":"mail.received@1"}]"#;
+    let errors = validate(&document(steps, outputs, twice), &context());
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0].code, "duplicate_subscription");
+    assert_eq!(errors[0].path, "/subscribe/1/event");
+    let extra = String::from_utf8(document(steps, outputs, "[]"))
+        .unwrap()
+        .replace(r#""lang":1,"#, r#""lang":1,"extra":true,"#);
+    let errors = validate(extra.as_bytes(), &context());
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.code == "schema" && e.message.contains("extra")),
+        "{errors:?}"
+    );
+}

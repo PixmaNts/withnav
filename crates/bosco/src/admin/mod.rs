@@ -1,694 +1,438 @@
-//! The host's side of administration: the two files the session runtime reads, the credential
-//! store, and the persona conversations a model change touches.
-//!
-//! Nothing here decides anything: the engine validated and stored the document, and this module
-//! only puts it where the runtime looks. Two rules belong to the host, because they are about the
-//! machine rather than the document:
-//!
-//! - a catalogue is parsed by the provider crate's own parser before it is written, so a document
-//!   the runtime would refuse is never installed, and the error text is a diagnostic the operator
-//!   can act on;
-//! - `config.json` is shared with other clients, so only the keys Bosco owns are replaced.
+//! Administration of the models: the provider catalogue, the role assignments, their keys and the
+//! probes of a connection. The files the session runtime reads are the documents; nothing else
+//! holds them. A write names the revision of what was read, so a change made elsewhere meanwhile
+//! is told instead of overwritten.
 
-use std::collections::BTreeMap;
-use std::future::Future;
-use std::path::{Path, PathBuf};
-use std::pin::Pin;
-use std::time::Duration;
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Weak};
 
-use bosco_core::admin::{CatalogFormat, Provider};
-use bosco_core::api::admin::{AdminConnectionTest, CredentialState};
-use bosco_engine::ports::admin::{AdminEnvironment, AnnouncedModel, PersonaModel};
-use serde_json::{Map, Value};
-use tokio_util::sync::CancellationToken;
+use bosco_core::admin::{Assignments, Catalogue};
+use bosco_core::api::admin::{AdminModelUsage, AdminState, CredentialState};
+use bosco_core::api::web::Diagnostic;
+use bosco_core::definitions::DEFAULT_DECISION_MODEL;
+use bosco_core::time::instant;
+use bosco_engine::{Engine, EngineError};
 use withnav_harness::provider::auth;
-use withnav_harness::provider::client::ModelClient;
-use withnav_harness::provider::config::{ModelsConfig, ResolvedModel};
 use withnav_harness::provider::error::ProviderError;
 use withnav_harness::provider::openai::ClientCache;
+use withnav_harness::session::store::HistoryStore;
 
+use crate::BoscoDirs;
+use crate::persona_editor::{ModelBatch, PersonaEditor, PersonaEdits};
+use crate::persona_host::HostCore;
 use crate::personas::{Persona, Roster};
 
-/// The keys of `config.json` Bosco owns: everything else in the file belongs to another
-/// client and is written back untouched.
-const OWNED_KEYS: [&str; 3] = ["default_agent", "agents", "layers"];
-
+mod files;
 mod models_dev;
-pub(crate) use models_dev::suggest_capabilities;
+mod probe;
+mod replacement;
+mod runtime;
+mod uses;
 
-/// Why a connection did not give its list of models.
-struct ProbeFailure {
-    /// Stable, for the page to say in its own words ([`AdminConnectionTest::reason`]).
-    reason: &'static str,
-    /// The status the server answered with, when that is the failure.
-    status: Option<u16>,
-    message: String,
+pub(crate) use files::workflow_decision;
+pub(crate) use models_dev::suggest_capabilities;
+pub use replacement::Replaced;
+
+use files::Documents;
+
+/// Why an administration operation did not happen.
+#[derive(Debug)]
+pub enum AdminError {
+    /// The documents moved since the caller read them: nothing was written.
+    Stale,
+    /// Refused before anything was written, one diagnostic per problem at its pointer.
+    Refused(Vec<Diagnostic>),
+    /// The write would send a secret somewhere new and was not confirmed.
+    Unconfirmed(Vec<Diagnostic>),
+    /// What a replacement changed has been changed again: it is not undone.
+    Moved(Vec<Diagnostic>),
+    /// No such connection, key or replacement.
+    Missing,
+    /// The stored key is not the one the caller wanted to clear: it was left.
+    KeyChanged,
+    KeyRefused(String),
+    /// The connection did not give its list of models.
+    Unreachable(String),
+    /// The host's files or engine failed; the message never holds a secret.
+    Failed(String),
 }
 
-impl ProbeFailure {
-    fn new(reason: &'static str, message: String) -> Self {
-        Self {
-            reason,
-            status: None,
-            message,
+impl From<String> for AdminError {
+    fn from(error: String) -> Self {
+        Self::Failed(error)
+    }
+}
+
+impl From<EngineError> for AdminError {
+    fn from(error: EngineError) -> Self {
+        match error {
+            EngineError::Invalid(errors) => Self::Refused(errors),
+            other => Self::Failed(other.to_string()),
         }
     }
+}
 
-    fn of(error: &ProviderError) -> Self {
-        let (reason, status) = match error {
-            // The provider client gives its own deadline the status 0.
-            ProviderError::Api { status: 0, .. } => ("timeout", None),
-            ProviderError::Api { status, .. } => ("status", Some(*status)),
-            ProviderError::MalformedResponse(_) => ("not_a_list", None),
-            ProviderError::TooLarge(_) => ("too_large", None),
-            ProviderError::Http(error) if error.is_timeout() => ("timeout", None),
-            _ => ("unreachable", None),
-        };
-        Self {
-            reason,
-            status,
-            message: format!("the model list could not be read: {error}"),
-        }
+fn refuse(errors: Vec<Diagnostic>) -> Result<(), AdminError> {
+    if errors.is_empty() {
+        Ok(())
+    } else {
+        Err(AdminError::Refused(errors))
     }
 }
 
 pub struct HostAdmin {
-    core: Option<std::sync::Weak<crate::persona_host::HostCore>>,
-    config_dir: PathBuf,
-    models_path: PathBuf,
-    settings_path: PathBuf,
-    personas_dir: PathBuf,
-    /// The personas the home runs, for the model each one names.
-    roster: Roster,
-    conversations: BTreeMap<String, PathBuf>,
+    engine: Engine,
+    dirs: BoscoDirs,
+    /// The personas served, when the host has conversations.
+    core: Option<Weak<HostCore>>,
     clients: ClientCache,
     /// Held around each change of the stored keys: it reads the whole file, then replaces it.
     keys: std::sync::Mutex<()>,
+    /// The replacements that can still be undone; held across each replacement and undo.
+    undos: tokio::sync::Mutex<BTreeMap<String, replacement::Undo>>,
 }
 
 impl HostAdmin {
-    pub fn new(
-        config_dir: PathBuf,
-        models_path: PathBuf,
-        personas_dir: PathBuf,
-        roster: Roster,
-        conversations: BTreeMap<String, PathBuf>,
-    ) -> Self {
+    pub fn new(engine: Engine, dirs: BoscoDirs) -> Self {
         Self {
+            engine,
+            dirs,
             core: None,
-            settings_path: config_dir.join("config.json"),
-            config_dir,
-            models_path,
-            personas_dir,
-            roster,
-            conversations,
             clients: ClientCache::new(),
-            keys: std::sync::Mutex::new(()),
+            keys: Default::default(),
+            undos: Default::default(),
         }
     }
 
-    /// Every persona served now, with its conversation database.
-    fn served(&self) -> BTreeMap<String, PathBuf> {
-        self.core
-            .as_ref()
-            .and_then(std::sync::Weak::upgrade)
-            .map_or_else(
-                || self.conversations.clone(),
-                |core| conversation_databases(&core),
-            )
+    /// The administration of the models of a host that serves conversations.
+    pub(crate) fn over(core: &Arc<HostCore>) -> Arc<Self> {
+        let mut admin = Self::new(core.engine.clone(), core.dirs.clone());
+        admin.core = Some(Arc::downgrade(core));
+        Arc::new(admin)
     }
 
-    fn lock_keys(&self) -> std::sync::MutexGuard<'_, ()> {
-        self.keys
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    fn lock_settings(&self) -> Result<withnav_harness::settings::SettingsLock, String> {
-        withnav_harness::settings::lock(&self.config_dir).map_err(|error| error.to_string())
-    }
-
-    /// The provider crate's view of a catalogue document: the exact bytes the runtime parses.
-    fn resolved(&self, catalogue: &Value) -> Result<ModelsConfig, String> {
-        let text = serde_json::to_string_pretty(catalogue)
-            .map_err(|error| format!("the catalogue cannot be serialised: {error}"))?;
-        ModelsConfig::parse(&text)
-            .map_err(|error| format!("the runtime would refuse this catalogue: {error}"))
-    }
-
-    /// `config.json` with Bosco-owned keys replaced by `assignments` and every other key
-    /// kept: the bytes a save installs. A file that is not a JSON object stops the save.
-    fn settings_bytes(&self, assignments: &Value) -> Result<Vec<u8>, String> {
-        let mut document: Map<String, Value> = match std::fs::read(&self.settings_path) {
-            Ok(bytes) => serde_json::from_slice(&bytes).map_err(|error| {
-                format!(
-                    "{} is not a JSON object, so it cannot be edited from here: {error}",
-                    self.settings_path.display()
-                )
-            })?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Map::new(),
-            Err(error) => {
-                return Err(format!(
-                    "{} cannot be read: {error}",
-                    self.settings_path.display()
-                ));
-            }
-        };
-        let owned = assignments
-            .as_object()
-            .ok_or_else(|| "the assignments document is not an object".to_owned())?;
-        for key in OWNED_KEYS {
-            match owned.get(key) {
-                Some(value) => {
-                    document.insert(key.to_owned(), value.clone());
-                }
-                None => {
-                    document.remove(key);
-                }
-            }
-        }
-        serde_json::to_vec_pretty(&Value::Object(document))
-            .map_err(|error| format!("the assignments cannot be serialised: {error}"))
-    }
-
-    /// A client for `provider`, with the key the runtime would use, ready to read its catalogue.
-    fn client(
-        &self,
-        provider: &str,
-        entry: &Provider,
-    ) -> Result<(ModelClient, Duration), ProbeFailure> {
-        let unusable = |message| ProbeFailure::new("unusable", message);
-        let catalogue = self
-            .resolved(&probe_catalogue(provider, entry))
-            .map_err(unusable)?;
-        let alias = format!("{provider}/probe");
-        let resolved: ResolvedModel = catalogue
-            .resolve(&alias)
-            .map_err(|error| unusable(format!("this connection cannot be used: {error}")))?;
-        let key = auth::resolve_key(
-            &self.config_dir,
-            provider,
-            resolved.provider.api_key_env.as_deref(),
-        )
-        .map_err(|_| {
-            ProbeFailure::new("no_key", format!(
-                "no key is available for {provider}: store one, or set the environment variable it names"
-            ))
-        })?;
-        let client = ModelClient::for_catalog(provider, &resolved.provider, key, &self.clients)
-            .map_err(|error| unusable(format!("this connection cannot be used: {error}")))?;
-        Ok((
-            client,
-            Duration::from_millis(resolved.provider.connect_timeout_ms.max(1)),
-        ))
-    }
-
-    async fn discover_now(
-        &self,
-        provider: &str,
-        entry: &Provider,
-    ) -> Result<Vec<AnnouncedModel>, ProbeFailure> {
-        let (client, budget) = self.client(provider, entry)?;
-        let announced = client
-            .get_json("models", budget, &CancellationToken::new())
-            .await
-            .map_err(|error| ProbeFailure::of(&error))?;
-        let announced: Value = serde_json::from_slice(&announced)
-            .map_err(|_| ProbeFailure::new("not_a_list", "the model list is not JSON".into()))?;
-        if !announced
-            .get("data")
-            .and_then(Value::as_array)
-            .is_some_and(|models| {
-                models.iter().all(|model| {
-                    model
-                        .get("id")
-                        .and_then(Value::as_str)
-                        .is_some_and(|id| !id.is_empty())
-                })
+    pub fn state(&self) -> Result<AdminState, AdminError> {
+        let documents = self.read()?;
+        let revision = documents.revision();
+        let Documents {
+            mut catalogue,
+            assignments,
+        } = documents;
+        let credentials = catalogue
+            .providers
+            .iter()
+            .map(|(id, provider)| {
+                let credential = self.credential(id, provider.api_key_env.as_deref());
+                (id.clone(), credential)
             })
-        {
-            return Err(ProbeFailure::new(
-                "not_a_list",
-                "the response is not a valid model list".into(),
-            ));
-        }
-        Ok(announced_models(&announced))
-    }
-
-    async fn test_connection_now(&self, provider: &str, entry: &Provider) -> AdminConnectionTest {
-        let started = std::time::Instant::now();
-        let outcome = self
-            .discover_now(provider, entry)
-            .await
-            .map(|models| models.len());
-        let elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
-        match outcome {
-            Ok(count) => AdminConnectionTest {
-                provider: provider.to_owned(),
-                ok: true,
-                status: Some(200),
-                models: Some(count),
-                error: None,
-                reason: None,
-                elapsed_ms,
-            },
-            Err(failure) => AdminConnectionTest {
-                provider: provider.to_owned(),
-                ok: false,
-                status: failure.status,
-                models: None,
-                error: Some(failure.message),
-                reason: Some(failure.reason.to_owned()),
-                elapsed_ms,
-            },
-        }
-    }
-}
-
-impl AdminEnvironment for HostAdmin {
-    fn prepare_persona_edits<'a>(
-        &'a self,
-        from: &'a str,
-        to: &'a str,
-        restore: Option<&'a bosco_engine::ports::admin::PersonaEdits>,
-    ) -> bosco_engine::ports::admin::PreparePersonaEdits<'a> {
-        if let Some(core) = self.core.as_ref().and_then(std::sync::Weak::upgrade) {
-            return Box::pin(async move {
-                Ok(Box::new(
-                    crate::persona_editor::PersonaEditor::new(core)
-                        .prepare_model_batch(from, to, restore)
-                        .await?,
-                )
-                    as Box<dyn bosco_engine::ports::admin::PersonaEditBatch>)
-            });
-        }
-        Box::pin(async move {
-            if self
-                .persona_models()
-                .iter()
-                .any(|persona| persona.model == from)
-                || restore.is_some_and(|edits| !edits.is_empty())
-            {
-                return Err("the persona editor is not running".into());
-            }
-            Ok(Box::new(NoPersonaEdits) as Box<dyn bosco_engine::ports::admin::PersonaEditBatch>)
+            .collect();
+        let seen = self.seen();
+        let gone = catalogue
+            .models
+            .iter()
+            .filter(|model| {
+                let seen = seen.get(&model.provider);
+                seen.is_some_and(|seen| seen.lost.contains(&model.model))
+            })
+            .map(bosco_core::admin::Model::alias)
+            .collect();
+        catalogue.redact_headers();
+        let used_by = self.uses(&assignments)?.by_alias();
+        Ok(AdminState {
+            revision,
+            catalogue,
+            assignments,
+            credentials,
+            used_by,
+            gone,
+            workflow_decision_default: DEFAULT_DECISION_MODEL.to_owned(),
+            changed_at: self.changed_at(),
         })
     }
 
-    fn validate_documents(&self, catalogue: &Value, assignments: &Value) -> Result<(), String> {
-        let config = self.resolved(catalogue)?;
-        // Every persona that serves conversations, with the model its definition names, if any.
-        let named: BTreeMap<String, String> = self
-            .persona_models()
-            .into_iter()
-            .map(|persona| (persona.persona, persona.model))
-            .collect();
+    /// Replaces the catalogue at `revision`. `confirm_redirect` is the owner's consent to send a
+    /// usable secret somewhere it was not sent.
+    pub fn write_catalogue(
+        &self,
+        revision: &str,
+        mut catalogue: Catalogue,
+        confirm_redirect: bool,
+    ) -> Result<AdminState, AdminError> {
+        self.edit(Some(revision), |documents| {
+            let stored = &documents.catalogue;
+            catalogue.keep_headers(stored);
+            refuse(catalogue.validate())?;
+            refuse(documents.assignments.validate_against(&catalogue))?;
+            let uses = self.uses(&documents.assignments)?;
+            refuse(uses.broken_by(stored, &catalogue))?;
+            let redirected = self.redirected(stored, &catalogue);
+            if !confirm_redirect && !redirected.is_empty() {
+                return Err(AdminError::Unconfirmed(redirected));
+            }
+            documents.catalogue = catalogue;
+            Ok(())
+        })?;
+        self.state()
+    }
+
+    /// Replaces the role assignments at `revision`.
+    pub fn write_assignments(
+        &self,
+        revision: &str,
+        assignments: Assignments,
+    ) -> Result<AdminState, AdminError> {
+        self.edit(Some(revision), |documents| {
+            refuse(assignments.validate_against(&documents.catalogue))?;
+            documents.assignments = assignments;
+            Ok(())
+        })?;
+        self.state()
+    }
+
+    /// Takes the model assigned to `role` out of the assignments, when they name one.
+    pub(crate) fn unassign(&self, role: &str) -> Result<(), AdminError> {
+        if !self.read()?.assignments.agents.contains_key(role) {
+            return Ok(());
+        }
+        self.edit(None, |documents| {
+            documents.assignments.agents.remove(role);
+            Ok(())
+        })
+    }
+
+    /// Stores one connection's key, never read back; returns whether it replaced one. Moving a
+    /// stored key to another address is consented to where that address changes, never here.
+    pub fn store_key(&self, provider: &str, key: &str) -> Result<bool, AdminError> {
+        // A key stored for an undeclared name would be a secret nothing uses.
+        if !self.read()?.catalogue.providers.contains_key(provider) || key.trim().is_empty() {
+            return Err(AdminError::Missing);
+        }
+        if key.len() > 4_096 || key.chars().any(char::is_control) {
+            let message = "a key holds no control character and at most 4096 bytes";
+            return Err(AdminError::KeyRefused(message.into()));
+        }
+        let _keys = self
+            .keys
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let config = &self.dirs.config_dir;
+        let replaced =
+            auth::load_store(config).is_ok_and(|store| store.providers.contains_key(provider));
+        auth::set_key(config, provider, key.trim()).map_err(|error| {
+            AdminError::KeyRefused(format!("the key could not be stored: {error}"))
+        })?;
+        Ok(replaced)
+    }
+
+    /// Removes one connection's stored key, or only the key `only` when it is given. The
+    /// environment variable the connection may name keeps working.
+    pub fn clear_key(&self, provider: &str, only: Option<&str>) -> Result<(), AdminError> {
+        let _keys = self
+            .keys
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let config = &self.dirs.config_dir;
+        let failed = |error: ProviderError| {
+            AdminError::KeyRefused(format!("the key could not be cleared: {error}"))
+        };
+        if let Some(only) = only {
+            let store = auth::load_store(config).map_err(failed)?;
+            let stored = store.providers.get(provider);
+            if stored.map(|entry| entry.api_key.as_str()) != Some(only.trim()) {
+                return Err(AdminError::KeyChanged);
+            }
+        }
+        match auth::remove_key(config, provider) {
+            Ok(()) => Ok(()),
+            Err(ProviderError::MissingApiKey) => Err(AdminError::Missing),
+            Err(error) => Err(failed(error)),
+        }
+    }
+
+    /// Everything that names `alias` right now, asked before a removal.
+    pub fn usage(&self, alias: &str) -> Result<AdminModelUsage, AdminError> {
+        let uses = self.uses(&self.read()?.assignments)?;
+        // One read per persona; a database that cannot be read counts as none.
+        let databases = self.dirs.data_dir.join("personas");
+        let conversations = self
+            .served()
+            .iter()
+            .map(|persona| databases.join(format!("{persona}.db")))
+            .map(|path| HistoryStore::count_pinned(&path, alias))
+            .sum();
+        Ok(uses.of(alias, conversations))
+    }
+
+    pub(crate) fn catalogue(&self) -> Result<Catalogue, AdminError> {
+        Ok(self.read()?.catalogue)
+    }
+
+    fn read(&self) -> Result<Documents, AdminError> {
+        Ok(files::read(&self.dirs)?)
+    }
+
+    /// Rewrites the documents under the lock every writer of `config.json` takes, after the
+    /// runtime's own rules accepted them. `revision`, when given, must be the one they are at.
+    fn edit(
+        &self,
+        revision: Option<&str>,
+        change: impl FnOnce(&mut Documents) -> Result<(), AdminError>,
+    ) -> Result<(), AdminError> {
+        let _lock = withnav_harness::settings::lock(&self.dirs.config_dir)
+            .map_err(|error| error.to_string())?;
+        let mut documents = self.read()?;
+        if revision.is_some_and(|revision| revision != documents.revision()) {
+            return Err(AdminError::Stale);
+        }
+        change(&mut documents)?;
+        let named: BTreeMap<String, String> = self.persona_models().into_iter().collect();
         let personas: Vec<(String, Option<String>)> = self
             .served()
-            .keys()
-            .map(|persona| (persona.clone(), named.get(persona).cloned()))
+            .into_iter()
+            .map(|persona| {
+                let model = named.get(&persona).cloned();
+                (persona, model)
+            })
             .collect();
-        check_assignments(&config, assignments, &personas)
+        runtime::accepts(&documents, &personas).map_err(|error| {
+            AdminError::Refused(vec![Diagnostic::new("runtime_refused", "", error)])
+        })?;
+        Ok(files::write(&self.dirs, &documents)?)
     }
 
-    fn install_documents(&self, catalogue: &Value, assignments: &Value) -> Result<(), String> {
-        // Parsed exactly as the runtime parses it, and both files prepared, before either is
-        // written: a `config.json` that cannot be edited leaves `models.json` as it is.
-        self.resolved(catalogue)?;
-        // Held from the read of `config.json` to its write, so a setting saved meanwhile by
-        // another writer of the file is never lost.
-        let _lock = self.lock_settings()?;
-        let catalogue_bytes = serde_json::to_vec_pretty(catalogue)
-            .map_err(|error| format!("the catalogue cannot be serialised: {error}"))?;
-        let settings_bytes = self.settings_bytes(assignments)?;
-        write_if_changed(&self.models_path, &catalogue_bytes)?;
-        write_if_changed(&self.settings_path, &settings_bytes)
+    /// The connections this write would let send a usable secret to an address it was not sent to
+    /// before: a stored key or a set environment variable, behind a connection whose address moves,
+    /// whose `api_key_env` now names another variable, or that is new. A stored header can hold a
+    /// secret as well as the key does, and it follows the address. Each diagnostic's path names
+    /// the field that changed.
+    fn redirected(&self, before: &Catalogue, after: &Catalogue) -> Vec<Diagnostic> {
+        let redirected = after.providers.iter().filter_map(|(name, provider)| {
+            let previous = before.providers.get(name);
+            let changed = match previous {
+                None => "base_url",
+                Some(previous) if previous.base_url != provider.base_url => "base_url",
+                Some(previous) if previous.api_key_env != provider.api_key_env => "api_key_env",
+                Some(_) => return None,
+            };
+            let carries_header = changed == "base_url"
+                && previous.is_some_and(|previous| {
+                    provider.headers.iter().any(|(header, value)| {
+                        previous.headers.iter().any(|(stored, old)| {
+                            stored.eq_ignore_ascii_case(header) && old == value
+                        })
+                    })
+                });
+            let usable = carries_header
+                || self.credential(name, provider.api_key_env.as_deref())
+                    != CredentialState::Missing;
+            usable.then(|| {
+                let message = format!(
+                    "{name} has a usable key (stored, or in its environment variable) or a stored \
+                     header, and this edit would send it somewhere it was not sent before; confirm \
+                     that this connection may use it"
+                );
+                let path = format!("/providers/{name}/{changed}");
+                Diagnostic::new("redirect_unconfirmed", &path, message)
+            })
+        });
+        redirected.collect()
     }
 
-    fn documents_match(&self, catalogue: &Value, assignments: &Value) -> bool {
-        // Compared as JSON, so another layout of the same content is not a divergence.
-        read_runtime(&self.models_path).as_ref() == Some(catalogue)
-            && read_runtime(&self.settings_path)
-                == Some(with_owned_keys(&self.settings_path, assignments))
-    }
-
+    /// Where the connection's key comes from, following the runtime's own precedence.
     fn credential(&self, provider: &str, api_key_env: Option<&str>) -> CredentialState {
-        match auth::key_source(&self.config_dir, provider, api_key_env) {
+        match auth::key_source(&self.dirs.config_dir, provider, api_key_env) {
             Ok("auth_store") => CredentialState::Stored,
             Ok("environment") => CredentialState::Environment,
             _ => CredentialState::Missing,
         }
     }
 
-    fn store_key(&self, provider: &str, key: &str) -> Result<bool, String> {
-        let _keys = self.lock_keys();
-        let replaced = auth::load_store(&self.config_dir)
-            .map(|store| store.providers.contains_key(provider))
-            .unwrap_or(false);
-        auth::set_key(&self.config_dir, provider, key)
-            .map_err(|error| format!("the key could not be stored: {error}"))?;
-        Ok(replaced)
+    fn changed_at(&self) -> Option<String> {
+        let files = [
+            self.dirs.models_path(),
+            self.dirs.config_dir.join("config.json"),
+        ];
+        let modified = files
+            .iter()
+            .filter_map(|file| std::fs::metadata(file).and_then(|m| m.modified()).ok())
+            .max()?;
+        instant::text(probe::millis(modified))
     }
 
-    fn clear_key(&self, provider: &str, only: Option<&str>) -> Result<bool, String> {
-        let _keys = self.lock_keys();
-        if let Some(only) = only {
-            let store = auth::load_store(&self.config_dir)
-                .map_err(|error| format!("the key could not be cleared: {error}"))?;
-            if store
-                .providers
-                .get(provider)
-                .map(|entry| entry.api_key.as_str())
-                != Some(only)
-            {
-                return Ok(false);
-            }
-        }
-        match auth::remove_key(&self.config_dir, provider) {
-            Ok(()) => Ok(true),
-            Err(withnav_harness::provider::error::ProviderError::MissingApiKey) => Ok(false),
-            Err(error) => Err(format!("the key could not be cleared: {error}")),
+    fn core(&self) -> Option<Arc<HostCore>> {
+        self.core.as_ref().and_then(Weak::upgrade)
+    }
+
+    /// The roster served now, else the one the next start would load.
+    fn roster(&self) -> Arc<Roster> {
+        match self.core() {
+            Some(core) => core.live.current(),
+            None => Arc::new(
+                Roster::load(&self.dirs.personas_dir).unwrap_or_else(|_| Roster::builtin()),
+            ),
         }
     }
 
-    fn discover<'a>(
-        &'a self,
-        provider: &'a str,
-        entry: &'a Provider,
-    ) -> Pin<Box<dyn Future<Output = Result<Vec<AnnouncedModel>, String>> + Send + 'a>> {
-        Box::pin(async move {
-            self.discover_now(provider, entry)
-                .await
-                .map_err(|failure| failure.message)
-        })
+    /// Every persona that serves conversations.
+    fn served(&self) -> BTreeSet<String> {
+        let id = |persona: &Persona| persona.id().to_owned();
+        match self.core() {
+            Some(core) => core.services().iter().map(|(p, _)| id(p)).collect(),
+            None => self.roster().personas().map(id).collect(),
+        }
     }
 
-    fn test_connection<'a>(
-        &'a self,
-        provider: &'a str,
-        entry: &'a Provider,
-    ) -> Pin<Box<dyn Future<Output = AdminConnectionTest> + Send + 'a>> {
-        Box::pin(self.test_connection_now(provider, entry))
-    }
-
-    fn persona_models(&self) -> Vec<PersonaModel> {
-        let live = self
-            .core
-            .as_ref()
-            .and_then(std::sync::Weak::upgrade)
-            .map(|core| core.live.current());
-        live.as_deref()
-            .unwrap_or(&self.roster)
+    /// The personas whose definition names a model, as `(persona, alias)`.
+    fn persona_models(&self) -> Vec<(String, String)> {
+        let personas_dir = &self.dirs.personas_dir;
+        self.roster()
             .personas()
-            .filter_map(|persona: &Persona| {
-                let file = crate::personas::definition_file(&self.personas_dir, persona);
+            .filter_map(|persona| {
+                let file = crate::personas::definition_file(personas_dir, persona);
                 let text = std::fs::read_to_string(file).ok()?;
                 let model = crate::personas::model_of(&text)?;
-                Some(PersonaModel {
-                    persona: persona.id().to_owned(),
-                    model,
-                })
+                Some((persona.id().to_owned(), model))
             })
             .collect()
     }
 
-    fn conversations_on(&self, alias: &str) -> u64 {
-        // Each persona's conversation database records the model a conversation is pinned to, so
-        // counting is one read per persona, and a database that cannot be read counts as none
-        // rather than blocking an administrative edit.
-        self.served()
-            .values()
-            .map(|path| withnav_harness::session::store::HistoryStore::count_pinned(path, alias))
-            .sum()
-    }
-}
-
-/// The context size a model's entry states, under the name its server gives it. Seen in their
-/// answers, documentation or source on 2026-12-22: `context_length` (OpenRouter; OmniRoute too),
-/// `context_window` (Groq, DeepSeek), `max_context_length` (Mistral), `max_model_len` (vLLM),
-/// `max_input_tokens` (Anthropic; LiteLLM for the models it knows) and `meta.n_ctx` (llama.cpp, the
-/// size it was started with). llama.cpp's `n_ctx_train` is what the model could take, not what the
-/// server accepts, so it is never read.
-fn announced_window(model: &Value) -> Option<u64> {
-    [
-        "/context_length",
-        "/context_window",
-        "/max_context_length",
-        "/max_model_len",
-        "/max_input_tokens",
-        "/meta/n_ctx",
-    ]
-    .iter()
-    .find_map(|name| model.pointer(name)?.as_u64().filter(|size| *size > 0))
-}
-
-/// What one connection announced, as the discovery body shows it.
-fn announced_models(announced: &Value) -> Vec<AnnouncedModel> {
-    announced
-        .get("data")
-        .and_then(Value::as_array)
-        .map(|models| {
-            models
-                .iter()
-                .filter_map(|model| {
-                    let id = model.get("id")?.as_str()?.to_owned();
-                    Some(AnnouncedModel {
-                        id,
-                        context_window: announced_window(model),
-                        max_output_tokens: model
-                            .pointer("/top_provider/max_completion_tokens")
-                            .or_else(|| model.get("max_output_tokens"))
-                            .and_then(Value::as_u64),
-                        supports_tools: model
-                            .get("supported_parameters")
-                            .and_then(Value::as_array)
-                            .is_some_and(|parameters| {
-                                parameters.iter().any(|value| value == "tools")
-                            }),
-                        effort_tiers: model
-                            .pointer("/capabilities/effort_tiers")
-                            .and_then(Value::as_array)
-                            .map(|tiers| {
-                                tiers
-                                    .iter()
-                                    .filter_map(Value::as_str)
-                                    .map(str::to_owned)
-                                    .collect()
-                            })
-                            .unwrap_or_default(),
-                    })
-                })
+    fn uses(&self, assignments: &Assignments) -> Result<uses::Uses, AdminError> {
+        let by_alias = |list: Vec<(String, String)>| {
+            list.into_iter()
+                .map(|(name, alias)| (alias, name))
                 .collect()
-        })
-        .unwrap_or_default()
-}
-
-/// A one-connection catalogue holding one synthetic alias, so a probe has an identity to resolve
-/// through the runtime's own parser; nothing of it is ever stored.
-fn probe_catalogue(provider: &str, entry: &Provider) -> Value {
-    let mut provider_entry = Map::new();
-    provider_entry.insert("base_url".into(), Value::String(entry.base_url.clone()));
-    if let Some(env) = &entry.api_key_env {
-        provider_entry.insert("api_key_env".into(), Value::String(env.clone()));
-    }
-    if let Some(headers) = &entry.headers
-        && !headers.is_empty()
-    {
-        provider_entry.insert(
-            "headers".into(),
-            serde_json::to_value(headers).unwrap_or(Value::Null),
-        );
-    }
-    provider_entry.insert(
-        "connect_timeout_ms".into(),
-        Value::from(entry.connect_timeout_ms),
-    );
-    provider_entry.insert(
-        "request_timeout_ms".into(),
-        Value::from(entry.request_timeout_ms),
-    );
-    if let Some(format) = entry.catalog_format {
-        provider_entry.insert(
-            "catalog_format".into(),
-            Value::String(
-                match format {
-                    CatalogFormat::Omniroute => "omniroute",
-                }
-                .to_owned(),
-            ),
-        );
-    }
-    let alias = format!("{provider}/probe");
-    let model = serde_json::json!({
-        "provider": provider,
-        "model": "probe",
-        "api": "chat",
-        "supports_tools": false
-    });
-    let mut providers = Map::new();
-    providers.insert(provider.to_owned(), Value::Object(provider_entry));
-    let mut models = Map::new();
-    models.insert(alias, model);
-    serde_json::json!({ "providers": providers, "models": models })
-}
-
-/// A file as a JSON document, when it exists and parses.
-fn read_runtime(path: &Path) -> Option<Value> {
-    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
-}
-
-/// `assignments` merged into the keys of `config.json` Bosco owns, leaving every other
-/// key of that shared file where it is: the bytes a materialisation would produce.
-fn with_owned_keys(path: &Path, assignments: &Value) -> Value {
-    let mut document: Map<String, Value> = std::fs::read(path)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default();
-    if let Some(owned) = assignments.as_object() {
-        for key in OWNED_KEYS {
-            match owned.get(key) {
-                Some(value) => {
-                    document.insert(key.to_owned(), value.clone());
-                }
-                None => {
-                    document.remove(key);
-                }
-            }
-        }
-    }
-    Value::Object(document)
-}
-
-/// Write `bytes` to `path` when they differ, atomically and privately; nothing otherwise.
-fn write_if_changed(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    if let Ok(existing) = std::fs::read(path)
-        && existing == bytes
-    {
-        return Ok(());
-    }
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|error| format!("{} cannot be created: {error}", parent.display()))?;
-    }
-    crate::private_file::write_atomically(path, bytes)
-        .map_err(|error| format!("{} cannot be written: {error}", path.display()))?;
-    Ok(())
-}
-
-struct NoPersonaEdits;
-impl bosco_engine::ports::admin::PersonaEditBatch for NoPersonaEdits {
-    fn files(&self) -> &bosco_engine::ports::admin::PersonaEdits {
-        static EMPTY: bosco_engine::ports::admin::PersonaEdits = BTreeMap::new();
-        &EMPTY
-    }
-    fn publish(self: Box<Self>) -> Result<(), String> {
-        Ok(())
-    }
-}
-
-/// The assignments as the session runtime would resolve them, refused when it would not: every
-/// agent role on a `chat` model with a variant it offers, every layer on the API it requires, and
-/// for every persona the default agent present in its roster with a usable model. Each persona's
-/// sessions see only its own agent and the `bosco` alias of it, so a `default_agent` naming
-/// another role leaves every persona but that one unable to open a conversation.
-fn check_assignments(
-    config: &ModelsConfig,
-    assignments: &Value,
-    personas: &[(String, Option<String>)],
-) -> Result<(), String> {
-    use withnav_harness::assignments::{AgentModel, AssignmentResolver, Layer, LayerAssignment};
-    let mut settings = withnav_harness::settings::Settings::default();
-    for key in OWNED_KEYS {
-        if let Some(value) = assignments.get(key) {
-            settings.set_dotted(key, value.clone());
-        }
-    }
-    let resolver = AssignmentResolver::new(config, &settings);
-    let mut problems = Vec::new();
-    for role in assignments
-        .get("agents")
-        .and_then(Value::as_object)
-        .into_iter()
-        .flat_map(Map::keys)
-    {
-        match resolver.agent_model(role, None) {
-            Ok(AgentModel::Assigned(_)) | Ok(AgentModel::Unassigned) => {}
-            Ok(AgentModel::Fallback(warning)) => {
-                problems.push(format!("agents.{role}: {}", warning.reason));
-            }
-            Err(error) => problems.push(format!("agents.{role}: {error}")),
-        }
-    }
-    for layer in [Layer::Reflex, Layer::Instinct, Layer::Metacognition] {
-        if assignments
-            .pointer(&format!("/layers/{}", layer.config_key()))
-            .is_none()
-        {
-            continue;
-        }
-        match resolver.layer_assignment(layer) {
-            Ok(LayerAssignment::Enabled(_)) => {}
-            Ok(LayerAssignment::Disabled(reason)) => {
-                problems.push(format!("layers.{layer}: {reason}"));
-            }
-            Err(error) => problems.push(format!("layers.{layer}: {error}")),
-        }
-    }
-    let agent = crate::profile::AGENT;
-    let assigned = settings.agent_assignment(agent).ok().flatten().is_some();
-    for (persona, model) in personas {
-        // The runtime checks the default agent only when the session's agent has a model to run
-        // on; a persona with neither an assignment nor a model of its own is checked when it gets
-        // one.
-        if !assigned && model.is_none() {
-            continue;
-        }
-        let records = [
-            (persona.as_str(), model.as_deref(), true),
-            (agent, model.as_deref(), true),
-        ];
-        if let Err(error) = resolver.default_agent_check(&records) {
-            problems.push(format!("persona {persona}: {error}"));
-        }
-    }
-    if problems.is_empty() {
-        Ok(())
-    } else {
-        Err(format!(
-            "the session runtime would refuse these assignments: {}",
-            problems.join("; ")
+        };
+        Ok(uses::Uses::new(
+            assignments,
+            by_alias(self.persona_models()),
+            by_alias(self.engine.workflow_models()?),
         ))
+    }
+
+    /// The persona definitions a replacement of `from` by `to` rewrites, or `restore` puts back,
+    /// holding the persona editor until they are published.
+    async fn persona_edits(
+        &self,
+        from: &str,
+        to: &str,
+        restore: Option<&PersonaEdits>,
+    ) -> Result<Option<ModelBatch>, String> {
+        if let Some(core) = self.core() {
+            let editor = PersonaEditor::new(core);
+            return Ok(Some(editor.prepare_model_batch(from, to, restore).await?));
+        }
+        if self.persona_models().iter().any(|(_, model)| model == from)
+            || restore.is_some_and(|edits| !edits.is_empty())
+        {
+            return Err("the persona editor is not running".into());
+        }
+        Ok(None)
     }
 }
 
 impl crate::persona_host::PersonaHost {
-    /// The administration environment over this host: the files the personas already read, the
-    /// home's credential store, and each persona's conversation database.
-    pub fn admin_environment(&self) -> std::sync::Arc<HostAdmin> {
-        let core = self.core();
-        let conversations = conversation_databases(core);
-        let mut admin = HostAdmin::new(
-            core.dirs.config_dir.clone(),
-            core.dirs.models_path(),
-            core.dirs.personas_dir.clone(),
-            (*core.live.current()).clone(),
-            conversations,
-        );
-        admin.core = Some(std::sync::Arc::downgrade(core));
-        std::sync::Arc::new(admin)
+    /// The administration of the models over this host.
+    pub fn model_admin(&self) -> Arc<HostAdmin> {
+        HostAdmin::over(self.core())
     }
-}
-
-fn conversation_databases(core: &crate::persona_host::HostCore) -> BTreeMap<String, PathBuf> {
-    core.services()
-        .into_iter()
-        .map(|(persona, _)| {
-            let database = core
-                .dirs
-                .data_dir
-                .join("personas")
-                .join(format!("{}.db", persona.id()));
-            (persona.id().to_owned(), database)
-        })
-        .collect()
 }

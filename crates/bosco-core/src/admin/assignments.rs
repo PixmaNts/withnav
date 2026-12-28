@@ -9,11 +9,9 @@
 use crate::api::web::Diagnostic;
 use crate::canonical::pointer;
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
 use std::collections::BTreeMap;
 
 use super::catalogue::{Api, Catalogue};
-use super::{Checked, VERSION};
 
 /// The layers the runtime knows, with the wire API each one requires.
 pub(crate) const LAYERS: [(&str, Api); 3] = [
@@ -25,49 +23,62 @@ pub(crate) const LAYERS: [(&str, Api); 3] = [
 /// The role every session falls back to when nothing else names one.
 pub(crate) const DEFAULT_AGENT: &str = "bosco";
 
-/// One agent role's model, and the effort variant it runs with.
+/// One agent role's model, and the effort variant it runs with. The runtime's shorthand, the alias
+/// alone, is read as well.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(from = "Written")]
 pub struct AgentAssignment {
     pub model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub variant: Option<String>,
 }
 
-/// The assignments document.
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Written {
+    Alias(String),
+    Entry {
+        model: String,
+        #[serde(default)]
+        variant: Option<String>,
+    },
+}
+
+impl From<Written> for AgentAssignment {
+    fn from(written: Written) -> Self {
+        match written {
+            Written::Alias(model) => Self {
+                model,
+                variant: None,
+            },
+            Written::Entry { model, variant } => Self { model, variant },
+        }
+    }
+}
+
+/// The assignments document: the keys of `config.json` Bosco owns, and the workflow decision model.
+/// Whatever else `config.json` holds belongs to another client and is not read here.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(default)]
 pub struct Assignments {
-    #[serde(default = "one")]
-    pub version: u64,
     /// The role a session runs as when it names none.
-    #[serde(default = "default_agent")]
     pub default_agent: String,
     pub agents: BTreeMap<String, AgentAssignment>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub layers: BTreeMap<String, AgentAssignment>,
     /// The decision model a new workflow version's `decide` step runs on when it names none;
     /// unset means the built-in default. It is not the `instinct` layer: that layer decides
     /// permissions inside conversations, this one only fills workflow proposals, and the model it
-    /// fills is then part of the version the owner approves. Bosco alone reads it, so it
-    /// stays in the database and is never written to the shared `config.json`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// fills is then part of the version the owner approves. Bosco alone reads it, so it is
+    /// kept in `models.json` and never written to the shared `config.json`.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub workflow_decision: Option<String>,
-}
-
-fn one() -> u64 {
-    VERSION
-}
-
-fn default_agent() -> String {
-    DEFAULT_AGENT.to_owned()
 }
 
 impl Default for Assignments {
     fn default() -> Self {
         Self {
-            version: VERSION,
-            default_agent: default_agent(),
+            default_agent: DEFAULT_AGENT.to_owned(),
             agents: BTreeMap::new(),
             layers: BTreeMap::new(),
             workflow_decision: None,
@@ -93,32 +104,9 @@ fn role_name_ok(name: &str) -> bool {
 }
 
 impl Assignments {
-    /// Read a raw document as assignments, or refuse its shape. Semantic rules are
-    /// [`Assignments::validate_against`]'s, which begins with [`Assignments::validate`].
-    pub fn check(document: Value) -> Checked<Self> {
-        let assignments: Self = match serde_json::from_value(document) {
-            Ok(assignments) => assignments,
-            Err(error) => {
-                return Checked::Invalid(vec![diag(
-                    "admin_shape",
-                    String::new(),
-                    format!("the assignments document does not have its closed shape: {error}"),
-                )]);
-            }
-        };
-        Checked::Ok(assignments)
-    }
-
-    /// The rules that need no catalogue: shape, known layers, variant names.
-    pub fn validate(&self) -> Vec<Diagnostic> {
+    /// The rules that need no catalogue: known layers, role and variant names.
+    fn validate(&self) -> Vec<Diagnostic> {
         let mut errors = Vec::new();
-        if self.version != VERSION {
-            errors.push(diag(
-                "admin_version",
-                "/version".into(),
-                format!("this host reads document version {VERSION} only"),
-            ));
-        }
         if !role_name_ok(&self.default_agent) {
             errors.push(diag(
                 "invalid_role_name",
@@ -225,50 +213,6 @@ impl Assignments {
             ));
         }
         errors
-    }
-
-    /// The document as `config.json` reads it: exactly the keys Bosco owns.
-    pub fn materialised(&self) -> Value {
-        let agents: Map<String, Value> = self
-            .agents
-            .iter()
-            .map(|(role, assignment)| {
-                let mut entry = Map::new();
-                entry.insert("model".into(), Value::String(assignment.model.clone()));
-                if let Some(variant) = &assignment.variant {
-                    entry.insert("variant".into(), Value::String(variant.clone()));
-                }
-                (role.clone(), Value::Object(entry))
-            })
-            .collect();
-        let layers: Map<String, Value> = self
-            .layers
-            .iter()
-            .map(|(layer, assignment)| {
-                // A layer with no variant of its own is the runtime's own shorthand: its alias
-                // written plain. Materialising that form keeps a hand-written file byte-identical,
-                // and the runtime reads both.
-                match &assignment.variant {
-                    None => (layer.clone(), Value::String(assignment.model.clone())),
-                    Some(variant) => {
-                        let mut entry = Map::new();
-                        entry.insert("model".into(), Value::String(assignment.model.clone()));
-                        entry.insert("variant".into(), Value::String(variant.clone()));
-                        (layer.clone(), Value::Object(entry))
-                    }
-                }
-            })
-            .collect();
-        let mut root = Map::new();
-        root.insert(
-            "default_agent".into(),
-            Value::String(self.default_agent.clone()),
-        );
-        root.insert("agents".into(), Value::Object(agents));
-        if !layers.is_empty() {
-            root.insert("layers".into(), Value::Object(layers));
-        }
-        Value::Object(root)
     }
 }
 

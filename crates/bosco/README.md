@@ -22,7 +22,7 @@ copy the configuration whole, so the key is beside it and never in it.
 
 | Path | Holds |
 | --- | --- |
-| `config/models.json`, `config/config.json`, `config/auth.json` | The model catalogue, the role assignments, the provider keys. Written by the Administration screen (stored in `engine.db`) and read by every session; Bosco's own, never WithNav's. |
+| `config/models.json`, `config/config.json`, `config/auth.json` | The model catalogue, the role assignments, the provider keys. Written by the Administration screen and read by every session; Bosco's own, never WithNav's. |
 | `config/bosco.json` | Optional, strict: `{"personas_dir": "<absolute>", "persona_roots": "<absolute>"}`, either field optional, moves the persona definitions and the folder holding the personas' roots. The page also writes `timezone`, `auto_tasks`, `backups` and `public_access` there. `"authentication": "off-anyone-can-take-control"`, written by hand only, turns authentication off (see Turn authentication off). |
 | `config/secrets.vault` | The encrypted vault of the owner's named secrets (mode 0600, written atomically); its key is delivered separately and never stored in the home. |
 | `config/personas/<persona>.md` | One definition per conversational persona (`bosco`, `budget`, `ops`, `shopper`); see Personas. Written from the built-ins when absent, never overwritten. |
@@ -1180,13 +1180,12 @@ Administration › Réglages also holds:
   An approved schedule keeps the zone written in it; the page lists the enabled workflows whose
   zone differs. Workflow `dates` functions use the approved cron schedule's zone, or the owner's
   current zone when there is no cron. A waiting run without cron uses a changed setting on resumption.
-- **One document, two files.** What the screen writes is stored in `engine.db`, under the settings
-  revision, and materialised into `config/models.json` and `config/config.json` — the files the
-  sessions already read. The database is the source of truth: a file that no longer says what
-  is saved, edited by hand or impossible to write, is reported on the screen (`files_in_sync:
-  false`) and written again by the next save or start. A model's images, context window and limits reach the conversations already open on it
-  at their next turn. Bosco's keys in `config.json` are replaced; every other key of that shared
-  file is written back untouched.
+- **The files are the settings.** The screen reads and writes `config/models.json` and
+  `config/config.json`, the files the sessions read; nothing else holds them. A write names what was
+  read: a file changed since, by hand or by another screen, is told instead of overwritten. A
+  switched-off connection or model stays in `models.json` under `off`. A model's images, context
+  window and limits reach the conversations already open on it at their next turn. Bosco's keys in
+  `config.json` are replaced; every other key of that shared file is written back untouched.
 - **What the screen cannot show, a save does not erase.** A connection's extra headers are listed by
   name only, and the fields of a model the form does not edit (parallel tool calls, the provider's
   thinking flag, a message bound, the reasoning-history mode, the bodies of the effort variants) are
@@ -1209,12 +1208,10 @@ Administration › Réglages also holds:
   `systemone` model): a `decide` step proposed without a model gets it, and the approved version
   keeps it, so changing the setting never alters an approved workflow. Unset, the built-in default
   applies.
-- **Refusals are total, and the files follow the database.** A save sends the whole document with
-  the revision it read. A moved revision is a conflict with nothing written, and a document the
-  runtime would refuse is refused with a diagnostic and nothing is stored. The database is written
-  first, then the two files, which are written again from it at each start. A model a persona's own
-  definition or an approved workflow's decision step runs on cannot be removed, disabled or
-  switched to another API.
+- **Refusals are total.** A save sends the whole document with the revision it read. A moved
+  revision is a conflict with nothing written, and a document the runtime would refuse is refused
+  with a diagnostic and nothing is written. A model a persona's own definition or an approved
+  workflow's decision step runs on cannot be removed, disabled or switched to another API.
 
 - **Secrets.** Administration › Secrets stores a named secret (`[a-z0-9_]`, 1 to 40 characters;
   a value up to 4 096 bytes) in the encrypted vault `config/secrets.vault` (mode 0600, written

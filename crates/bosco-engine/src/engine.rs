@@ -13,7 +13,6 @@ use bosco_core::time::zone::{OwnerZone, Zone};
 use crate::ports::clock::{Clock, SystemClock};
 use crate::store::Store;
 
-mod admin;
 mod app_actions;
 mod app_messages;
 mod apps;
@@ -44,9 +43,9 @@ mod source;
 mod tasks;
 mod test_cases;
 mod webhook;
+mod workflow_models;
 mod workflows;
 
-pub use admin::{AdminKeyOutcome, AdminWrite, CatalogueConsent, ReplacementWrite};
 pub use bosco_core::api::web::NewScheduledTask;
 pub use calls::{WorkflowCall, WorkflowCallState};
 pub use cancel::RunCancelOutcome;
@@ -127,15 +126,6 @@ pub struct Engine {
     scheduled_tasks: Arc<tokio::sync::Notify>,
     /// The host's MCP tools ([`Engine::set_tools`]); none until the host gives them.
     tools: Arc<RwLock<Option<Arc<dyn crate::ports::tools::PersonaTools>>>>,
-    /// The host's administration environment ([`Engine::set_admin_environment`]): the files to
-    /// materialise, the credential store, the personas' model choices. None until it gives one.
-    admin: Arc<RwLock<Option<Arc<dyn crate::ports::admin::AdminEnvironment>>>>,
-    /// Held across one administrative save, from its file installation to its database commit:
-    /// two saves interleaving there would leave the files holding the loser's documents while the
-    /// database holds the winner's.
-    admin_saves: Arc<tokio::sync::Mutex<()>>,
-    replacement_undos:
-        Arc<tokio::sync::Mutex<std::collections::BTreeMap<String, admin::ReplacementUndo>>>,
     /// The host's N1 transform worker ([`Engine::set_transform_runner`]); none until the host
     /// gives one, so a workflow with a `transform` step is refused until then.
     transforms: Arc<RwLock<Option<Arc<dyn crate::ports::transform::TransformRunner>>>>,
@@ -208,9 +198,6 @@ impl Engine {
             tools: Arc::new(RwLock::new(None)),
             agents: Arc::new(RwLock::new(None)),
             models: Arc::new(RwLock::new(None)),
-            admin: Arc::new(RwLock::new(None)),
-            admin_saves: Arc::new(tokio::sync::Mutex::new(())),
-            replacement_undos: Default::default(),
             transforms: Arc::new(RwLock::new(None)),
             apps: Arc::new(RwLock::new(None)),
             clocks: Arc::new(tokio::sync::Notify::new()),
@@ -346,7 +333,7 @@ impl Engine {
     }
 
     /// The engine clock's time in Unix milliseconds.
-    pub(crate) fn clock_now_ms(&self) -> Result<i64, EngineError> {
+    pub fn clock_now_ms(&self) -> Result<i64, EngineError> {
         crate::run::clock_ms(self.clock.as_ref())
             .map_err(|error| EngineError::Store(format!("run: {error:?}")))
     }

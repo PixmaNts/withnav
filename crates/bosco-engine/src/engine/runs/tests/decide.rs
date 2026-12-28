@@ -610,55 +610,7 @@ async fn a_decide_step_without_a_model_runs_on_the_configured_workflow_decision_
     let engine = open(&dir.path().join("engine.db"), &clock);
     let models = models(&engine, Decision::Answer(0));
     models.supporting("omniroute/other-decider");
-    engine.set_admin_environment(crate::test_support::admin::ScriptedAdmin::new());
-    let catalogue = json!({
-        "version": 1,
-        "providers": {"omniroute": {"base_url": "https://omniroute.example/v1"}},
-        "models": [
-            {"provider": "omniroute", "model": "openrouter/typesafe/jev-1.14", "api": "systemone"},
-            {"provider": "omniroute", "model": "other-decider", "api": "systemone"},
-            {"provider": "omniroute", "model": "chat-model"}
-        ]
-    });
-    assert!(matches!(
-        engine
-            .write_catalogue(0, catalogue, crate::CatalogueConsent::default())
-            .await
-            .unwrap(),
-        crate::AdminWrite::Applied(_)
-    ));
-    // A chat model is refused as the workflow decision model.
-    let refused = engine
-        .write_assignments(
-            1,
-            json!({"version": 1, "agents": {}, "workflow_decision": "omniroute/chat-model"}),
-        )
-        .await
-        .unwrap();
-    assert!(
-        matches!(refused, crate::AdminWrite::Refused(_)),
-        "{refused:?}"
-    );
-    let outcome = engine
-        .write_assignments(
-            1,
-            json!({"version": 1, "agents": {},
-                   "layers": {"instinct": {"model": "omniroute/openrouter/typesafe/jev-1.14"}},
-                   "workflow_decision": "omniroute/other-decider"}),
-        )
-        .await
-        .unwrap();
-    let crate::AdminWrite::Applied(state) = outcome else {
-        panic!("{outcome:?}");
-    };
-    assert_eq!(
-        state.workflow_decision.as_deref(),
-        Some("omniroute/other-decider")
-    );
-    assert_eq!(
-        state.layers[0].model,
-        "omniroute/openrouter/typesafe/jev-1.14"
-    );
+    models.choose(Some("omniroute/other-decider"));
 
     let proposal = engine
         .propose_workflow(serde_json::to_vec(&workflow()).unwrap())
@@ -692,10 +644,7 @@ async fn a_decide_step_without_a_model_runs_on_the_configured_workflow_decision_
     );
 
     // Unset again: the approved version keeps its model, a new proposal gets the built-in one.
-    engine
-        .write_assignments(2, json!({"version": 1, "agents": {}}))
-        .await
-        .unwrap();
+    models.choose(None);
     let mut next = workflow();
     next["id"] = json!("tri2");
     let Proposal::Proposed { proposal, .. } = engine
@@ -719,10 +668,53 @@ async fn a_decide_step_without_a_model_runs_on_the_configured_workflow_decision_
         bosco_core::definitions::DEFAULT_DECISION_MODEL
     );
     assert_eq!(
-        engine
-            .admin_model_usage("omniroute/other-decider")
-            .unwrap()
-            .workflows,
-        ["tri"]
+        engine.workflow_models().unwrap(),
+        [("tri".to_owned(), "omniroute/other-decider".to_owned())]
     );
+}
+
+// Given two approved workflows on a decision model, one retired with a run still queued
+// When the models in use are listed, then again once that run is over
+// Then the retired workflow names its model only while its run is unfinished
+#[tokio::test]
+async fn a_retired_workflow_names_its_model_while_it_has_unfinished_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = ControlledClock::new(morning());
+    let engine = open(&dir.path().join("engine.db"), &clock);
+    models(&engine, Decision::Answer(0));
+    for id in ["tri-a", "tri-b"] {
+        let mut definition = workflow();
+        definition["id"] = json!(id);
+        let Proposal::Proposed { proposal, .. } = engine
+            .propose_workflow(serde_json::to_vec(&definition).unwrap())
+            .await
+            .unwrap()
+        else {
+            panic!("workflow refused")
+        };
+        engine
+            .accept_definition(&proposal, Vec::new())
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    engine
+        .store
+        .execute_batch_for_test(
+            "UPDATE workflow SET state='disabled' WHERE id='tri-a';
+             INSERT INTO run(id,workflow_id,definition_version,state,admission_sequence,
+               remaining_allowance_ms) VALUES ('r','tri-a',1,'queued',1,1000);"
+                .into(),
+        )
+        .await;
+    let named = |engine: &Engine| {
+        let uses = engine.workflow_models().unwrap();
+        uses.into_iter().map(|(id, _)| id).collect::<Vec<_>>()
+    };
+    assert_eq!(named(&engine), ["tri-a", "tri-b"]);
+    engine
+        .store
+        .execute_batch_for_test("UPDATE run SET state='succeeded';".into())
+        .await;
+    assert_eq!(named(&engine), ["tri-b"]);
 }

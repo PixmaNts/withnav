@@ -403,19 +403,22 @@ struct Prepared {
     roster: crate::personas::Roster,
 }
 
-struct ModelBatch {
+/// Persona ids and their exact bytes before and after a model replacement.
+pub(crate) type PersonaEdits = BTreeMap<String, (Vec<u8>, Vec<u8>)>;
+
+/// A checked rewrite of persona definitions, holding the persona editor until it is dropped or
+/// published.
+pub(crate) struct ModelBatch {
     editor: PersonaEditor,
     _guard: tokio::sync::OwnedMutexGuard<()>,
     roster: crate::personas::Roster,
-    files: bosco_engine::ports::admin::PersonaEdits,
+    pub(crate) files: PersonaEdits,
     changed: Vec<Persona>,
 }
 
-impl bosco_engine::ports::admin::PersonaEditBatch for ModelBatch {
-    fn files(&self) -> &bosco_engine::ports::admin::PersonaEdits {
-        &self.files
-    }
-    fn publish(self: Box<Self>) -> Result<(), String> {
+impl ModelBatch {
+    /// Writes the persona files and serves them.
+    pub(crate) fn publish(self) -> Result<(), String> {
         for persona in &self.changed {
             if let Some((_, after)) = self.files.get(persona.id()) {
                 let file = self.editor.file(persona);
@@ -817,13 +820,13 @@ impl PersonaEditor {
         self,
         from: &str,
         to: &str,
-        restore: Option<&bosco_engine::ports::admin::PersonaEdits>,
-    ) -> Result<impl bosco_engine::ports::admin::PersonaEditBatch + use<>, String> {
+        restore: Option<&PersonaEdits>,
+    ) -> Result<ModelBatch, String> {
         let offers = self.offers().await;
         let core = self.core.clone();
         let guard = core.edits.clone().lock_owned().await;
         let mut roster = (*core.live.current()).clone();
-        let mut files = bosco_engine::ports::admin::PersonaEdits::new();
+        let mut files = PersonaEdits::new();
         let mut changed = Vec::new();
         // The whole roster, as the model's usage reads it: a persona the host opened no service
         // for still runs on the old model at its next start, so skipping it would report it

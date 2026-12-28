@@ -99,6 +99,10 @@ pub trait Models: Send + Sync {
     fn supports(&self, _model: &str) -> bool {
         false
     }
+    /// The decision model the owner chose for new workflow versions; `None` for the built-in one.
+    fn decision_model(&self) -> Option<String> {
+        None
+    }
     fn decide(&self, request: DecideRequest) -> ModelFuture<'_, Decision>;
     fn complete(&self, request: CompleteRequest) -> ModelFuture<'_, Value>;
 }

@@ -50,7 +50,7 @@ text, readable with `sqlite3`; the fields that are searched are columns.
 | Cards | `card`, `card_withdrawal` |
 | Kanban | `task`, `waiting_task_key`, `task_dependency`, `task_auto_start`, `task_result_request`, `task_external_text`, `delegation_attempt`, `delegation_attempt_call`, `dispatcher_usage` |
 | Reminders and missions | `timer`, `timer_notice`, `mission` |
-| Settings | `setting`, `settings_revision`, `settings_audit`, `admin_discovery`, `kv_entry` (the engine's own small values) |
+| Settings | `setting`, `settings_audit`, `kv_entry` (the engine's own small values) |
 | Retention | `run_erasure`, `run_end_seen`, `retention_pass` |
 | Journal of changes | `change_log` |
 

@@ -1,7 +1,6 @@
 //! Host-implemented effect, time and model boundaries.
 
 pub mod actuator;
-pub mod admin;
 pub mod agents;
 pub mod apps;
 pub mod clock;

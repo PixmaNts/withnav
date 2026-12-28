@@ -34,10 +34,6 @@ pub async fn serve(
     // Each persona with its own conversation database, composition and granted MCP servers, and
     // the model `config.json` assigns to it unless a conversation picks one.
     let personas = PersonaHost::start(&dirs, None, &engine)?;
-    // Administration: the host materialises the owner's catalogue and assignments into the two
-    // files the personas' sessions already read, keeps their keys in the home's private store, and
-    // reports the personas' own model choices.
-    engine.set_admin_environment(personas.admin_environment());
     let telegram = telegram_runtime();
     let (listener, config) = bind(listen, &access).await?;
     let updates = Updater::for_host(home.as_deref(), &dirs.data_dir, config.listen);
@@ -158,7 +154,6 @@ async fn open_home(dirs: &BoscoDirs) -> anyhow::Result<Engine> {
     // Before anything that acts: a home just restored does nothing its source may have done since.
     crate::restored::settle(dirs, &engine).await?;
     fail_cut_off_delegations(&engine).await;
-    write_model_files(dirs, &engine);
     // The personas the owner deleted since the last start: their databases are open in no service
     // now, so what they hold is erased before any other persona is served.
     for line in crate::persona_lifecycle::finish_deletions(dirs, &engine).await {
@@ -178,22 +173,6 @@ async fn fail_cut_off_delegations(engine: &Engine) {
         Err(error) => {
             tracing::error!(%error, "failing interrupted delegations at start failed; serving anyway");
         }
-    }
-}
-
-/// engine.db holds the model catalogue and the assignments: the files the sessions read are
-/// written again from it, which completes a save cut off before them. A file that cannot be
-/// written does not stop the start: the screen says it is out of date.
-fn write_model_files(dirs: &BoscoDirs, engine: &Engine) {
-    let files = crate::admin::HostAdmin::new(
-        dirs.config_dir.clone(),
-        dirs.models_path(),
-        dirs.personas_dir.clone(),
-        crate::personas::Roster::builtin(),
-        Default::default(),
-    );
-    if let Err(error) = engine.write_admin_files(&files) {
-        tracing::error!(%error, "writing the model files from the database failed");
     }
 }
 

@@ -40,10 +40,7 @@ async fn replacement_round_trip_restores_exact_persona_bytes() {
         &[("budget.md", BUDGET_AUTO)],
     )
     .await;
-    host.engine
-        .set_admin_environment(host.personas.admin_environment());
-    documents::save_files(&host.engine, &host.dirs.config_dir).await;
-    let revision = host.engine.admin_state().unwrap().revision;
+    let revision = host.revision();
     let response = host
         .owner(
             "POST",
@@ -70,7 +67,7 @@ async fn replacement_round_trip_restores_exact_persona_bytes() {
         StatusCode::OK
     );
     assert_eq!(std::fs::read(&file).unwrap(), BUDGET_AUTO.as_bytes());
-    let revision = host.engine.admin_state().unwrap().revision;
+    let revision = host.revision();
     let response = host
         .owner(
             "POST",
@@ -94,7 +91,7 @@ async fn replacement_round_trip_restores_exact_persona_bytes() {
         StatusCode::CONFLICT
     );
     assert_eq!(std::fs::read_to_string(&file).unwrap(), changed);
-    assert_eq!(host.engine.admin_state().unwrap().revision, revision + 1);
+    assert_ne!(host.revision(), revision);
     host.clock.advance(Duration::from_secs(600));
     assert_eq!(
         host.owner("POST", &undo, &json!(null)).await.status(),
@@ -106,16 +103,20 @@ async fn replacement_round_trip_restores_exact_persona_bytes() {
 /// file alone.
 const SHOPPER_ON_MODEL: &str = "---\ndescription: Compares shopping choices\nmodel: mock/mock-model\naccess: full\n---\nHelp compare shopping choices. SHOPPER-CONTRACT\n";
 
-/// A host whose administration screen has adopted its files, serving `definitions`.
+/// A host serving `definitions`.
 async fn administered(definitions: &[(&str, &str)]) -> Host {
-    let host = Host::with_definitions(MockServer::start().await, None, definitions).await;
-    host.engine
-        .set_admin_environment(host.personas.admin_environment());
-    documents::save_files(&host.engine, &host.dirs.config_dir).await;
-    host
+    Host::with_definitions(MockServer::start().await, None, definitions).await
 }
 
 impl Host {
+    fn administration(&self) -> bosco_core::api::admin::AdminState {
+        self.personas.model_admin().state().unwrap()
+    }
+
+    fn revision(&self) -> String {
+        self.administration().revision
+    }
+
     /// Every file an administration save may write, by name.
     fn administered_files(&self) -> std::collections::BTreeMap<String, Vec<u8>> {
         let mut files = std::collections::BTreeMap::new();
@@ -141,7 +142,7 @@ impl Host {
 
     /// The administration API's answer to replacing `mock/mock-model` by `to`.
     async fn replace_mock_model(&self, to: &str) -> Response {
-        let revision = self.engine.admin_state().unwrap().revision;
+        let revision = self.revision();
         self.owner(
             "POST",
             "/api/v1/admin/models/mock%2Fmock-model/replace",
@@ -149,38 +150,6 @@ impl Host {
         )
         .await
     }
-
-    fn json_file(&self, dir: &std::path::Path, name: &str) -> Value {
-        serde_json::from_slice(&std::fs::read(dir.join(name)).unwrap()).unwrap()
-    }
-}
-
-// Given two personas on one model, and a destination model the runtime's own catalogue file does
-//   not hold
-// When the owner replaces the model
-// Then the persona editor refuses it as 422 `persona_refused`, and no assignment, runtime file,
-//   persona file or question changed
-#[tokio::test]
-async fn a_persona_the_editor_refuses_stops_the_replacement_with_nothing_written() {
-    let host = administered(&[("budget.md", BUDGET_AUTO), ("shopper.md", SHOPPER_ON_MODEL)]).await;
-    let mut models = host.json_file(&host.dirs.config_dir, "models.json");
-    models["models"]
-        .as_object_mut()
-        .unwrap()
-        .remove("mock/other-model");
-    std::fs::write(host.dirs.models_path(), models.to_string()).unwrap();
-    let state = host.engine.admin_state().unwrap();
-    let files = host.administered_files();
-
-    let response = host.replace_mock_model("mock/other-model").await;
-
-    assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
-    let answer = json_body(response).await;
-    assert_eq!(answer["errors"][0]["code"], "persona_refused", "{answer}");
-    assert_eq!(host.administered_files(), files);
-    assert_eq!(host.engine.admin_state().unwrap(), state);
-    let questions = json_body(host.read("/api/v1/questions").await).await;
-    assert_eq!(questions["items"], json!([]));
 }
 
 // Given Budget and a second persona on one model, the second one's file no longer readable by
@@ -196,7 +165,7 @@ async fn a_replacement_rewrites_every_persona_or_none() {
         "---\naccess: nonsense\n---\nbroken by hand\n",
     )
     .unwrap();
-    let state = host.engine.admin_state().unwrap();
+    let state = host.administration();
     let files = host.administered_files();
 
     let response = host.replace_mock_model("mock/other-model").await;
@@ -212,7 +181,7 @@ async fn a_replacement_rewrites_every_persona_or_none() {
         "{answer}"
     );
     assert_eq!(host.administered_files(), files);
-    assert_eq!(host.engine.admin_state().unwrap(), state);
+    assert_eq!(host.administration(), state);
     assert_eq!(
         host.definition().await["model"]["configured"],
         "mock/mock-model"
@@ -229,9 +198,7 @@ async fn a_persona_without_a_running_service_is_replaced_like_the_others() {
     let host = administered(&[("budget.md", BUDGET_AUTO)]).await;
     let host = host.restart_only(&[Persona::Bosco]).await;
     assert!(host.personas.service(Persona::Budget).is_none());
-    host.engine
-        .set_admin_environment(host.personas.admin_environment());
-    let revision = host.engine.admin_state().unwrap().revision;
+    let revision = host.revision();
 
     let response = host.replace_mock_model("mock/other-model").await;
 
@@ -241,7 +208,7 @@ async fn a_persona_without_a_running_service_is_replaced_like_the_others() {
     let file = std::fs::read_to_string(host.dirs.personas_dir.join("budget.md")).unwrap();
     assert!(file.contains("mock/other-model"), "{file}");
     assert!(!file.contains("mock/mock-model"), "{file}");
-    assert_eq!(host.engine.admin_state().unwrap().revision, revision + 1);
+    assert_ne!(host.revision(), revision);
 
     let undo = format!(
         "/api/v1/admin/models/replace/{}/undo",
@@ -271,8 +238,6 @@ struct Host {
 
 #[path = "support/clock.rs"]
 mod clock;
-#[path = "support/documents.rs"]
-mod documents;
 use clock::HandClock;
 use std::sync::Arc;
 

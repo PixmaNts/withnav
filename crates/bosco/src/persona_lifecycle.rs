@@ -616,13 +616,9 @@ async fn erase(
             .await
             .map_err(|e| e.to_string())??;
         // A persona made later under this id must not start with this one's model.
-        let state = engine.admin_state().map_err(|e| e.to_string())?;
-        if state.agents.iter().any(|assignment| assignment.role == id) {
-            engine
-                .remove_agent_assignment(id)
-                .await
-                .map_err(|e| e.to_string())?;
-        }
+        crate::admin::HostAdmin::new(engine.clone(), dirs.clone())
+            .unassign(id)
+            .map_err(|error| format!("{error:?}"))?;
         // A built-in persona keeps its marker, or the next start would write it again.
         if Persona::conversational(id).is_none() {
             let marker = deletion_marker(&dirs.personas_dir, id);
@@ -795,18 +791,6 @@ pub async fn finish_deletions(dirs: &BoscoDirs, engine: &Engine) -> Vec<String> 
         Ok(records) => records,
         Err(error) => return vec![format!("the deletions cannot be read: {error}")],
     };
-    // Forgetting a persona's model needs the administration the host gives the engine later.
-    let roster = match Roster::load(&dirs.personas_dir) {
-        Ok(roster) => roster,
-        Err(error) => return vec![format!("the deletions are not finished: {error}")],
-    };
-    engine.set_admin_environment(Arc::new(crate::admin::HostAdmin::new(
-        dirs.config_dir.clone(),
-        dirs.models_path(),
-        dirs.personas_dir.clone(),
-        roster,
-        Default::default(),
-    )));
     let mut lines = Vec::new();
     for (id, folder) in records {
         let Some(persona) = Persona::conversational(&id).or_else(|| Persona::custom(&id).ok())

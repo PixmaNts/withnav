@@ -3,26 +3,34 @@
 //!
 //! Every write is class Owner (cookie, CSRF header and origin), takes the whole document and the
 //! revision the caller read, and answers the state as it is now. A revision mismatch is `409
-//! settings_changed` with that same state, never a merge, so a stale screen cannot resurrect a
-//! provider the owner removed in the meantime.
+//! settings_changed`, never a merge, so a stale screen cannot resurrect a provider the owner
+//! removed in the meantime.
 //!
 //! `GET /api/v1/admin` is Read: it shows base URLs, model ids and which credential a connection
-//! resolves to, never a credential. The bosco already names models in workflows it proposes,
-//! and the bearer token already reads every run's path, so hiding this adds no protection while
-//! making a missing key impossible to diagnose.
+//! resolves to, never a credential nor a header value.
+
+use std::sync::Arc;
 
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::rejection::QueryRejection;
 use axum::extract::rejection::{BytesRejection, PathRejection};
 use axum::extract::{Path, Query, State};
+use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
+use bosco_core::admin::Api;
 use bosco_core::api::admin::{
     AdminAssignmentsRequest, AdminCatalogueRequest, AdminDecisionTest, AdminKeyRequest,
-    AdminKeyStored, AdminSecretRequest, AdminSecrets, AdminState, DecisionTestReason,
+    AdminKeyStored, AdminSecretRequest, AdminSecrets, CredentialState, DecisionTestReason,
 };
 use bosco_core::api::web::Diagnostic;
-use bosco_engine::{AdminKeyOutcome, AdminWrite};
 use serde::Deserialize;
+
+use super::problem::Refusal;
+use super::request::params;
+use super::request::{NO_OWN_LIMIT, object, off_runtime};
+use super::{HostState, problem};
+use crate::admin::{AdminError, HostAdmin};
 
 /// The one query the usage read accepts.
 #[derive(Deserialize)]
@@ -30,14 +38,6 @@ use serde::Deserialize;
 pub(super) struct UsageQuery {
     alias: String,
 }
-use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
-
-use super::problem::Refusal;
-use super::request::params;
-use super::request::{NO_OWN_LIMIT, object};
-use super::request::{engine_read, json};
-use super::{HostState, problem};
 
 /// A whole catalogue document fits well under this; anything larger is not that document.
 const MAX_DOCUMENT_BYTES: usize = 512 * 1024;
@@ -46,43 +46,85 @@ const MAX_KEY_BYTES: usize = 8 * 1024;
 /// One secret value, even fully escaped in JSON, fits well under this.
 const MAX_SECRET_BODY_BYTES: usize = 32 * 1024;
 
-/// `GET /api/v1/admin`: the whole administration state.
-pub(super) async fn state(State(state): State<HostState>) -> Response {
-    json(engine_read(state.engine, |engine| engine.admin_state()).await)
+fn model_admin(state: &HostState) -> Result<Arc<HostAdmin>, Refusal> {
+    Ok(state.model_admin.clone().ok_or_else(unavailable)?)
 }
 
-/// `POST /api/v1/admin/catalogue`: replace the catalogue document.
+/// Runs `work` off the runtime, where a caller that hangs up does not stop it.
+async fn blocking<T: Send + 'static>(
+    state: &HostState,
+    work: impl FnOnce(&HostAdmin) -> Result<T, AdminError> + Send + 'static,
+) -> Result<T, Refusal> {
+    let admin = model_admin(state)?;
+    Ok(off_runtime(move || work(&admin)).await??)
+}
+
+impl From<AdminError> for Refusal {
+    fn from(error: AdminError) -> Self {
+        let conflict = |code, errors| problem::problem(StatusCode::CONFLICT, code, errors);
+        let issue = |status, code, message: String| {
+            problem::problem(status, code, vec![diagnostic("", message)])
+        };
+        match error {
+            AdminError::Stale => issue(
+                StatusCode::CONFLICT,
+                "settings_changed",
+                "the settings changed since they were read; read them again before writing".into(),
+            ),
+            AdminError::Refused(errors) => {
+                problem::problem(StatusCode::UNPROCESSABLE_ENTITY, "invalid", errors)
+            }
+            // The document is valid: what is missing is the consent.
+            AdminError::Unconfirmed(errors) => conflict("redirect_unconfirmed", errors),
+            AdminError::Moved(errors) => conflict("replacement_changed", errors),
+            AdminError::Missing => problem::not_found(),
+            AdminError::KeyChanged => conflict("key_changed", vec![]),
+            AdminError::KeyRefused(message) => {
+                issue(StatusCode::BAD_REQUEST, "key_refused", message)
+            }
+            AdminError::Unreachable(message) => {
+                issue(StatusCode::SERVICE_UNAVAILABLE, "admin_host", message)
+            }
+            AdminError::Failed(error) => {
+                tracing::error!(%error, "an administration operation failed");
+                problem::internal()
+            }
+        }
+        .into()
+    }
+}
+
+/// `GET /api/v1/admin`: the whole administration state.
+pub(super) async fn state(State(state): State<HostState>) -> Result<Response, Refusal> {
+    Ok(Json(blocking(&state, HostAdmin::state).await?).into_response())
+}
+
+/// `POST /api/v1/admin/catalogue`: replace the catalogue.
 pub(super) async fn write_catalogue(
     State(state): State<HostState>,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Response, Refusal> {
     let request: AdminCatalogueRequest = object(body, MAX_DOCUMENT_BYTES)?;
-    Ok(applied(
-        state
-            .engine
-            .write_catalogue(
-                request.revision,
-                request.catalogue,
-                bosco_engine::CatalogueConsent {
-                    redirect: request.confirm_redirect,
-                },
-            )
-            .await,
-    ))
+    let written = blocking(&state, move |admin| {
+        admin.write_catalogue(
+            &request.revision,
+            request.catalogue,
+            request.confirm_redirect,
+        )
+    });
+    Ok(Json(written.await?).into_response())
 }
 
-/// `POST /api/v1/admin/assignments`: replace the assignments document.
+/// `POST /api/v1/admin/assignments`: replace the role assignments.
 pub(super) async fn write_assignments(
     State(state): State<HostState>,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Response, Refusal> {
     let request: AdminAssignmentsRequest = object(body, MAX_DOCUMENT_BYTES)?;
-    Ok(applied(
-        state
-            .engine
-            .write_assignments(request.revision, request.assignments)
-            .await,
-    ))
+    let written = blocking(&state, move |admin| {
+        admin.write_assignments(&request.revision, request.assignments)
+    });
+    Ok(Json(written.await?).into_response())
 }
 
 /// `POST /api/v1/admin/providers/{id}/key`: store one connection's key once.
@@ -93,29 +135,14 @@ pub(super) async fn store_key(
 ) -> Result<Response, Refusal> {
     let id = params(id)?;
     let request: AdminKeyRequest = object(body, MAX_KEY_BYTES)?;
-    Ok(match state.engine.store_admin_key(&id, &request.api_key) {
-        Ok(AdminKeyOutcome::Stored {
-            credential,
-            replaced,
-        }) => Json(AdminKeyStored {
-            provider: id,
-            credential,
-            replaced,
-        })
-        .into_response(),
-        Ok(AdminKeyOutcome::Missing) => problem::not_found(),
-        Ok(AdminKeyOutcome::Failed(message)) => problem::problem(
-            StatusCode::BAD_REQUEST,
-            "key_refused",
-            vec![diagnostic("", message)],
-        ),
-        Ok(AdminKeyOutcome::Cleared | AdminKeyOutcome::Changed) => problem::malformed(),
-        Ok(AdminKeyOutcome::Unavailable) => unavailable(),
-        Err(error) => {
-            tracing::error!(%error, "storing an administration key failed");
-            problem::internal()
-        }
+    let provider = id.clone();
+    let replaced = blocking(&state, move |admin| admin.store_key(&id, &request.api_key));
+    Ok(Json(AdminKeyStored {
+        replaced: replaced.await?,
+        provider,
+        credential: CredentialState::Stored,
     })
+    .into_response())
 }
 
 /// `POST /api/v1/admin/providers/{id}/key/clear`: forget one connection's stored key; with a body
@@ -130,23 +157,8 @@ pub(super) async fn clear_key(
         Ok(body) if body.is_empty() => None,
         body => Some(object::<AdminKeyRequest>(body, MAX_KEY_BYTES)?.api_key),
     };
-    Ok(match state.engine.clear_admin_key(&id, only.as_deref()) {
-        Ok(AdminKeyOutcome::Changed) => {
-            problem::problem(StatusCode::CONFLICT, "key_changed", vec![])
-        }
-        Ok(AdminKeyOutcome::Cleared) => StatusCode::NO_CONTENT.into_response(),
-        Ok(AdminKeyOutcome::Missing) => problem::not_found(),
-        Ok(AdminKeyOutcome::Failed(message)) => problem::problem(
-            StatusCode::BAD_REQUEST,
-            "key_refused",
-            vec![diagnostic("", message)],
-        ),
-        Ok(_) => problem::malformed(),
-        Err(error) => {
-            tracing::error!(%error, "clearing an administration key failed");
-            problem::internal()
-        }
-    })
+    blocking(&state, move |admin| admin.clear_key(&id, only.as_deref())).await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 /// `GET /api/v1/admin/secrets`: the owner's named secrets (names and set times only, available
@@ -417,43 +429,36 @@ pub(super) async fn presets() -> Response {
 pub(super) async fn capability_suggestion(
     State(state): State<HostState>,
     alias: Result<Path<String>, PathRejection>,
-) -> Response {
-    let Ok(Path(alias)) = alias else {
-        return problem::not_found();
+) -> Result<Response, Refusal> {
+    let alias = params(alias)?;
+    let catalogue = blocking(&state, HostAdmin::catalogue).await?;
+    let Some(model) = catalogue.models.iter().find(|model| model.alias() == alias) else {
+        return Err(problem::not_found().into());
     };
-    let admin = match state.engine.admin_state() {
-        Ok(admin) => admin,
-        Err(_) => return problem::internal(),
-    };
-    let Some(model) = admin.models.iter().find(|model| model.alias == alias) else {
-        return problem::not_found();
-    };
-    if admin
-        .providers
-        .iter()
-        .any(|provider| provider.id == model.provider && provider.proxy)
-    {
-        return problem::problem(
+    let provider = catalogue.providers.get(&model.provider);
+    if provider.is_some_and(|provider| provider.is_proxy()) {
+        let message = "this alias goes through a proxy: its capabilities are not guessed";
+        return Err(problem::problem(
             StatusCode::UNPROCESSABLE_ENTITY,
             "proxy_alias",
-            vec![diagnostic(
-                "",
-                "this alias goes through a proxy: its capabilities are not guessed",
-            )],
-        );
-    }
-    match crate::admin::suggest_capabilities(&model.model).await {
-        Ok(Some(suggestion)) => Json(suggestion).into_response(),
-        Ok(None) => problem::problem(StatusCode::NOT_FOUND, "no_match", vec![]),
-        Err(message) => problem::problem(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "models_dev",
             vec![diagnostic("", message)],
-        ),
+        )
+        .into());
     }
+    Ok(
+        match crate::admin::suggest_capabilities(&model.model).await {
+            Ok(Some(suggestion)) => Json(suggestion).into_response(),
+            Ok(None) => problem::problem(StatusCode::NOT_FOUND, "no_match", vec![]),
+            Err(message) => problem::problem(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "models_dev",
+                vec![diagnostic("", message)],
+            ),
+        },
+    )
 }
 
-#[derive(serde::Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct ReplacementChoice {
     to: String,
@@ -465,18 +470,12 @@ pub(super) async fn replace_preview(
     alias: Result<Path<String>, PathRejection>,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Response, Refusal> {
-    let Ok(Path(alias)) = alias else {
-        return Err(problem::malformed().into());
-    };
+    let alias = params(alias)?;
     let choice: ReplacementChoice = object(body, NO_OWN_LIMIT)?;
-    let usage =
-        state
-            .engine
-            .preview_model_replacement(&alias, &choice.to, choice.variant.as_deref());
-    Ok(match usage {
-        Ok(usage) => Json(usage).into_response(),
-        Err(error) => problem::engine_failure(error, "previewing a model replacement failed"),
-    })
+    let preview = blocking(&state, move |admin| {
+        admin.preview_replacement(&alias, &choice.to, choice.variant.as_deref())
+    });
+    Ok(Json(preview.await?).into_response())
 }
 
 #[derive(Deserialize)]
@@ -484,7 +483,7 @@ pub(super) async fn replace_preview(
 pub(super) struct ReplacementRequest {
     to: String,
     variant: Option<String>,
-    revision: u64,
+    revision: String,
 }
 
 pub(super) async fn replace(
@@ -492,82 +491,36 @@ pub(super) async fn replace(
     alias: Result<Path<String>, PathRejection>,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Response, Refusal> {
-    let Ok(Path(alias)) = alias else {
-        return Err(problem::malformed().into());
-    };
+    let alias = params(alias)?;
     let request: ReplacementRequest = object(body, NO_OWN_LIMIT)?;
-    // A disconnected browser must not cancel the save after files have been installed.
-    let saved = tokio::spawn(async move {
-        state
-            .engine
-            .replace_model(
-                &alias,
-                &request.to,
-                request.variant.as_deref(),
-                request.revision,
-            )
+    let admin = model_admin(&state)?;
+    // A disconnected browser must not cancel the save halfway.
+    let replaced = tokio::spawn(async move {
+        let variant = request.variant.as_deref();
+        admin
+            .replace(&alias, &request.to, variant, &request.revision)
             .await
-    })
-    .await;
-    Ok(match saved {
-        Ok(result) => replacement(result),
-        Err(_) => problem::internal(),
-    })
+    });
+    Ok(Json(replaced.await??).into_response())
 }
 
 pub(super) async fn replace_undo(
     State(state): State<HostState>,
     token: Result<Path<String>, PathRejection>,
-) -> Response {
-    let Ok(Path(token)) = token else {
-        return problem::not_found();
-    };
-    match tokio::spawn(async move { state.engine.undo_model_replacement(&token).await }).await {
-        Ok(result) => replacement(result),
-        Err(_) => problem::internal(),
-    }
+) -> Result<Response, Refusal> {
+    let token = params(token)?;
+    let admin = model_admin(&state)?;
+    let revision = tokio::spawn(async move { admin.undo_replacement(&token).await }).await??;
+    Ok(Json(serde_json::json!({ "revision": revision })).into_response())
 }
 
-fn replacement(
-    result: Result<bosco_engine::ReplacementWrite, bosco_engine::EngineError>,
-) -> Response {
-    use bosco_engine::ReplacementWrite;
-    match result {
-        Ok(ReplacementWrite::Done(body)) => Json(body).into_response(),
-        Ok(ReplacementWrite::Admin(outcome)) => applied(Ok(outcome)),
-        Ok(ReplacementWrite::Missing) => problem::not_found(),
-        Ok(ReplacementWrite::Moved(errors)) => {
-            problem::problem(StatusCode::CONFLICT, "replacement_changed", errors)
-        }
-        Err(error) => problem::engine_failure(error, "writing the administration document failed"),
-    }
-}
-
+/// `GET /api/v1/admin/providers/{id}/models`: what the connection announces.
 pub(super) async fn discover(
     State(state): State<HostState>,
     id: Result<Path<String>, PathRejection>,
 ) -> Result<Response, Refusal> {
     let id = params(id)?;
-    Ok(match state.engine.discover_models(&id).await {
-        Ok(body) => Json(body).into_response(),
-        Err(bosco_engine::EngineError::Invalid(errors)) => {
-            let code = if errors.iter().any(|error| error.code == "unknown_provider") {
-                "not_found"
-            } else {
-                "admin_host"
-            };
-            let status = if code == "not_found" {
-                StatusCode::NOT_FOUND
-            } else {
-                StatusCode::SERVICE_UNAVAILABLE
-            };
-            problem::problem(status, code, errors)
-        }
-        Err(error) => {
-            tracing::error!(%error, "discovering a connection's models failed");
-            problem::internal()
-        }
-    })
+    Ok(Json(model_admin(&state)?.discover(&id).await?).into_response())
 }
 
 /// `POST /api/v1/admin/providers/{id}/test`: one connectivity probe, nothing stored.
@@ -576,16 +529,7 @@ pub(super) async fn test(
     id: Result<Path<String>, PathRejection>,
 ) -> Result<Response, Refusal> {
     let id = params(id)?;
-    Ok(match state.engine.test_connection(&id).await {
-        Ok(body) => Json(body).into_response(),
-        Err(bosco_engine::EngineError::Invalid(errors)) => {
-            problem::problem(StatusCode::NOT_FOUND, "not_found", errors)
-        }
-        Err(error) => {
-            tracing::error!(%error, "testing a connection failed");
-            problem::internal()
-        }
-    })
+    Ok(Json(model_admin(&state)?.test_connection(&id).await?).into_response())
 }
 
 /// How long a decision test waits for the provider.
@@ -604,16 +548,11 @@ pub(super) async fn decision_test(
     let Ok(_running) = state.decision_tests.try_acquire() else {
         return Err(problem::problem(StatusCode::CONFLICT, "test_running", vec![]).into());
     };
-    let admin = match state.engine.admin_state() {
-        Ok(admin) => admin,
-        Err(_) => return Err(problem::internal().into()),
-    };
-    let refused = match admin.models.iter().find(|model| model.alias == alias) {
+    let catalogue = blocking(&state, HostAdmin::catalogue).await?;
+    let refused = match catalogue.models.iter().find(|model| model.alias() == alias) {
         None => Some(DecisionTestReason::UnknownAlias),
-        Some(model) if model.api != "systemone" => Some(DecisionTestReason::NotDecisionModel),
-        Some(model) if !model.enabled || !model.provider_enabled => {
-            Some(DecisionTestReason::Disabled)
-        }
+        Some(model) if model.api != Api::SystemOne => Some(DecisionTestReason::NotDecisionModel),
+        Some(model) if !catalogue.serves(model) => Some(DecisionTestReason::Disabled),
         Some(_) => None,
     };
     let (reason, elapsed) = match refused {
@@ -637,45 +576,15 @@ pub(super) async fn decision_test(
 pub(super) async fn usage(
     State(state): State<HostState>,
     query: Result<Query<UsageQuery>, QueryRejection>,
-) -> Response {
+) -> Result<Response, Refusal> {
     let Ok(Query(UsageQuery { alias })) = query else {
-        return problem::malformed();
+        return Err(problem::malformed().into());
     };
     if alias.trim().is_empty() || alias.len() > 512 {
-        return problem::malformed();
+        return Err(problem::malformed().into());
     }
-    json(engine_read(state.engine, move |engine| engine.admin_model_usage(&alias)).await)
-}
-
-fn applied(outcome: Result<AdminWrite, bosco_engine::EngineError>) -> Response {
-    match outcome {
-        Ok(AdminWrite::Applied(state)) => Json::<AdminState>(*state).into_response(),
-        Ok(AdminWrite::Stale(state)) => problem::problem(
-            StatusCode::CONFLICT,
-            "settings_changed",
-            vec![diagnostic(
-                "",
-                format!(
-                    "settings are at revision {}; read them again before writing",
-                    state.revision
-                ),
-            )],
-        ),
-        Ok(AdminWrite::Refused(errors)) => {
-            // A redirection the caller did not confirm is a conflict with what is stored, not a
-            // malformed document: the document is valid, the consent is missing.
-            let consent = "redirect_unconfirmed";
-            if errors.iter().any(|error| error.code == consent) {
-                return problem::problem(StatusCode::CONFLICT, consent, errors);
-            }
-            problem::problem(StatusCode::UNPROCESSABLE_ENTITY, "invalid", errors)
-        }
-        Ok(AdminWrite::Unavailable) => unavailable(),
-        Err(error) => {
-            tracing::error!(%error, "writing the administration document failed");
-            problem::internal()
-        }
-    }
+    let usage = blocking(&state, move |admin| admin.usage(&alias));
+    Ok(Json(usage.await?).into_response())
 }
 
 fn diagnostic(path: &str, message: impl Into<String>) -> bosco_core::api::web::Diagnostic {

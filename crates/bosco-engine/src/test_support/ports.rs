@@ -70,6 +70,8 @@ pub struct ScriptedModels {
     state: Mutex<ModelState>,
     /// Decision models supported besides the built-in default.
     supported: Mutex<Vec<String>>,
+    /// The owner's decision model for new workflows.
+    chosen: Mutex<Option<String>>,
 }
 
 #[derive(Default)]
@@ -96,6 +98,10 @@ impl ScriptedModels {
     pub fn supporting(&self, model: &str) {
         self.supported.lock().unwrap().push(model.to_owned());
     }
+    /// Choose `model` as the decision model of new workflows, or none.
+    pub fn choose(&self, model: Option<&str>) {
+        *self.chosen.lock().unwrap() = model.map(str::to_owned);
+    }
     pub fn decision_requests(&self) -> Vec<DecideRequest> {
         self.state.lock().unwrap().decision_requests.clone()
     }
@@ -118,6 +124,9 @@ impl Models for ScriptedModels {
                 .unwrap()
                 .iter()
                 .any(|known| known == model)
+    }
+    fn decision_model(&self) -> Option<String> {
+        self.chosen.lock().unwrap().clone()
     }
     fn decide(&self, request: DecideRequest) -> ModelFuture<'_, Decision> {
         Box::pin(async move {

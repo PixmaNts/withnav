@@ -1,11 +1,10 @@
-//! What the administration document accepts, refuses, and materialises: a proxy connection, an
-//! opaque model id with slashes, variant rules, and the role assignments that name them.
+//! What the administration documents accept and refuse: a proxy connection, an opaque model id with
+//! slashes, variant rules, header values, and the role assignments that name the models.
 
 use serde_json::json;
-use std::collections::BTreeMap;
 
 use crate::admin::assignments::{Assignments, DEFAULT_AGENT, LAYERS};
-use crate::admin::{Api, CatalogFormat, Catalogue, Checked, Model, Provider};
+use crate::admin::{Api, CatalogFormat, Catalogue, Model, Provider};
 
 fn proxy_catalogue() -> serde_json::Value {
     json!({
@@ -34,12 +33,17 @@ fn proxy_catalogue() -> serde_json::Value {
     })
 }
 
-/// Every diagnostic a document earns, shape or semantics: what a write path runs before storing.
+fn catalogue(document: serde_json::Value) -> Catalogue {
+    serde_json::from_value(document).unwrap()
+}
+
+fn assignments(document: serde_json::Value) -> Assignments {
+    serde_json::from_value(document).unwrap()
+}
+
+/// Every diagnostic a document earns.
 fn refuse(document: serde_json::Value) -> Vec<crate::api::web::Diagnostic> {
-    match Catalogue::check(document) {
-        Checked::Invalid(errors) => errors,
-        Checked::Ok(catalogue) => catalogue.validate(),
-    }
+    catalogue(document).validate()
 }
 
 fn codes(errors: Vec<crate::api::web::Diagnostic>) -> Vec<(String, String)> {
@@ -52,13 +56,11 @@ fn codes(errors: Vec<crate::api::web::Diagnostic>) -> Vec<(String, String)> {
 // Given a catalogue naming a proxy connection, an id with slashes, a decision model and a disabled
 //   local connection
 // When it is checked
-// Then it is accepted, the enabled aliases are exactly the proxy's, and the materialised document
-//   is the runtime's own shape: no label, no enable flag, no disabled entry
+// Then it is accepted and the enabled aliases are exactly the proxy's
 #[test]
-fn a_proxy_catalogue_is_accepted_and_materialises_the_runtimes_shape() {
-    let Checked::Ok(catalogue) = Catalogue::check(proxy_catalogue()) else {
-        panic!("refused");
-    };
+fn a_proxy_catalogue_is_accepted_with_only_the_enabled_aliases() {
+    let catalogue = catalogue(proxy_catalogue());
+    assert_eq!(catalogue.validate(), vec![]);
     assert_eq!(
         catalogue.enabled_aliases(),
         [
@@ -68,40 +70,7 @@ fn a_proxy_catalogue_is_accepted_and_materialises_the_runtimes_shape() {
         .map(str::to_owned)
         .into()
     );
-    let system_one: Vec<&str> = catalogue
-        .models
-        .iter()
-        .filter(|model| model.api == Api::SystemOne)
-        .map(|model| model.alias())
-        .map(|alias| Box::leak(alias.into_boxed_str()) as &str)
-        .collect();
-    assert_eq!(system_one, ["omniroute/openrouter/typesafe/jev-1.14"]);
-    let materialised = catalogue.materialised();
-    assert_eq!(
-        materialised["providers"]["omniroute"]["catalog_format"],
-        json!("omniroute")
-    );
-    assert!(
-        materialised["providers"]["local"].is_null(),
-        "a disabled connection is not materialised"
-    );
-    assert!(
-        materialised["providers"]["omniroute"]["label"].is_null(),
-        "a display label never reaches the runtime"
-    );
-    assert!(
-        materialised["models"]["local/qwen3-coder"].is_null(),
-        "a model of a disabled connection is not materialised"
-    );
-    let opus = &materialised["models"]["omniroute/combo/claude-opus-5-5"];
-    assert_eq!(opus["provider"], json!("omniroute"));
-    assert_eq!(opus["model"], json!("combo/claude-opus-5-5"));
-    assert_eq!(opus["variants"]["high"]["reasoning_effort"], json!("high"));
-    assert_eq!(opus["default_variant"], json!("high"));
-    assert_eq!(
-        materialised["models"]["omniroute/openrouter/typesafe/jev-1.14"]["api"],
-        json!("systemone")
-    );
+    assert!(catalogue.usable_as("omniroute/openrouter/typesafe/jev-1.14", Api::SystemOne));
 }
 
 // Given documents with a bad URL, a credential inside the URL, an unknown provider, a duplicate
@@ -175,46 +144,23 @@ fn every_shape_problem_is_named_at_its_field() {
             "invalid_context",
             "/models/0/max_output_tokens",
         ),
-        (
-            patch(
-                &base,
-                "/providers/omniroute",
-                json!({"base_url": "https://x.example"}),
-            ),
-            "",
-            "",
-        ),
     ];
     for (document, code, path) in cases {
-        let errors = refuse(document.clone());
-        if code.is_empty() {
-            continue;
-        }
+        let errors = refuse(document);
         assert!(
             codes(errors.clone()).contains(&(code.to_owned(), path.to_owned())),
             "{code} {path}: {errors:?}"
         );
     }
-    // An unknown field anywhere is refused by the closed shape, never silently dropped.
-    let Checked::Invalid(errors) = Catalogue::check(patch(
-        &base,
-        "/providers/omniroute",
-        json!({"base_url": "https://x.example/v1", "secret": "leak"}),
-    )) else {
-        panic!("accepted an unknown field");
-    };
-    assert_eq!(errors[0].code, "admin_shape", "{errors:?}");
     // Two connections of the same product are ordinary.
-    let Checked::Ok(two) = Catalogue::check(patch_with(
+    let two = patch_with(
         &base,
         vec![(
             "/providers/omniroute-pro",
             json!({"base_url": "https://other.example/v1"}),
         )],
-    )) else {
-        panic!("two connections to one product were refused");
-    };
-    assert_eq!(two.providers.len(), 3);
+    );
+    assert_eq!(codes(refuse(two)), vec![]);
 }
 
 // Given an assignments document naming a chat model for the decision layer, an unknown alias and a
@@ -223,221 +169,103 @@ fn every_shape_problem_is_named_at_its_field() {
 // Then the wrong api for the layer, the unknown alias and the unknown role are each refused
 #[test]
 fn assignments_are_checked_against_the_catalogue_and_the_layers_api() {
-    let Checked::Ok(catalogue) = Catalogue::check(proxy_catalogue()) else {
-        panic!("refused");
-    };
-    let document = json!({
-        "version": 1,
+    let catalogue = catalogue(proxy_catalogue());
+    let valid = assignments(json!({
         "default_agent": "bosco",
         "agents": {"bosco": {"model": "omniroute/combo/claude-opus-5-5", "variant": "high"}},
-        "layers": {"instinct": {"model": "omniroute/openrouter/typesafe/jev-1.14"}}
-    });
-    let Checked::Ok(assignments) = Assignments::check(document) else {
-        panic!("refused");
-    };
-    assert_eq!(assignments.validate_against(&catalogue), vec![]);
+        "layers": {"instinct": "omniroute/openrouter/typesafe/jev-1.14"},
+        "tui": {"theme": "dark"}
+    }));
+    assert_eq!(valid.validate_against(&catalogue), vec![]);
     assert_eq!(
-        assignments.materialised(),
+        valid.layers["instinct"].model, "omniroute/openrouter/typesafe/jev-1.14",
+        "the runtime's shorthand, the alias alone, is read"
+    );
+    let refused = |document: serde_json::Value, code: &str, path: &str| {
+        let errors = assignments(document).validate_against(&catalogue);
+        assert!(
+            codes(errors.clone()).contains(&(code.to_owned(), path.to_owned())),
+            "{code} {path}: {errors:?}"
+        );
+    };
+    refused(
         json!({
-            "default_agent": "bosco",
-            "agents": {"bosco": {"model": "omniroute/combo/claude-opus-5-5", "variant": "high"}},
-            "layers": {"instinct": "omniroute/openrouter/typesafe/jev-1.14"}
+            "agents": {"bosco": {"model": "omniroute/combo/claude-opus-5-5"}},
+            "layers": {"instinct": {"model": "omniroute/combo/claude-opus-5-5"}}
         }),
-        "a layer with no variant is the runtime's own shorthand",
+        "wrong_api",
+        "/layers/instinct/model",
     );
-
-    let chat_for_decision = json!({
-        "default_agent": "bosco",
-        "agents": {"bosco": {"model": "omniroute/combo/claude-opus-5-5"}},
-        "layers": {"instinct": {"model": "omniroute/combo/claude-opus-5-5"}}
-    });
-    let Checked::Ok(assignments) = Assignments::check(chat_for_decision) else {
-        panic!("refused");
-    };
-    assert!(
-        codes(assignments.validate_against(&catalogue))
-            .contains(&("wrong_api".to_owned(), "/layers/instinct/model".to_owned()))
+    refused(
+        json!({"agents": {"bosco": {"model": "omniroute/absent"}}}),
+        "unknown_model",
+        "/agents/bosco/model",
     );
-
-    let unknown_alias = json!({
-        "default_agent": "bosco",
-        "agents": {"bosco": {"model": "omniroute/absent"}}
-    });
-    let Checked::Ok(assignments) = Assignments::check(unknown_alias) else {
-        panic!("refused");
-    };
-    assert!(
-        codes(assignments.validate_against(&catalogue))
-            .contains(&("unknown_model".to_owned(), "/agents/bosco/model".to_owned()))
+    refused(
+        json!({"default_agent": "coordinateur", "agents": {"bosco": {"model": "omniroute/combo/claude-opus-5-5"}}}),
+        "unknown_role",
+        "/default_agent",
     );
-
-    let dead_role = json!({"default_agent": "coordinateur", "agents": {"bosco": {"model": "omniroute/combo/claude-opus-5-5"}}});
-    let Checked::Ok(assignments) = Assignments::check(dead_role) else {
-        panic!("refused");
-    };
-    assert!(
-        codes(assignments.validate())
-            .contains(&("unknown_role".to_owned(), "/default_agent".to_owned()))
-    );
-
-    let unknown_layer = json!({"agents": {}, "layers": {"telepathy": {"model": "x/y"}}});
-    let Checked::Ok(assignments) = Assignments::check(unknown_layer) else {
-        panic!("refused");
-    };
-    assert!(
-        codes(assignments.validate())
-            .contains(&("unknown_layer".to_owned(), "/layers/telepathy".to_owned()))
+    refused(
+        json!({"layers": {"telepathy": {"model": "x/y"}}}),
+        "unknown_layer",
+        "/layers/telepathy",
     );
     // The default agent may be omitted entirely: the runtime's own fallback applies.
-    let Checked::Ok(empty) = Assignments::check(json!({"agents": {}})) else {
-        panic!("refused");
-    };
-    assert_eq!(empty.default_agent, DEFAULT_AGENT);
+    assert_eq!(assignments(json!({})).default_agent, DEFAULT_AGENT);
     assert_eq!(LAYERS.len(), 3);
 }
 
-// Given a stored catalogue whose connection carries headers, as a hand-written file states them
-// When the document a screen sends omits `headers` (it only ever knows the names), and another
-//   document clears them explicitly
-// Then the omitted field keeps the stored values, and an explicit empty object clears them
-#[test]
-fn a_connection_that_omits_its_headers_keeps_the_stored_ones() {
-    let stored = json!({
-        "providers": {
-            "openrouter": {
-                "base_url": "https://openrouter.example/v1",
-                "headers": {"HTTP-Referer": "https://example.test", "X-Title": "bosco"}
-            }
-        },
-        "models": [{"provider": "openrouter", "model": "vendor/model"}]
-    });
-    let Checked::Ok(stored) = Catalogue::check(stored) else {
-        panic!("refused");
-    };
-    assert_eq!(
-        stored.providers["openrouter"]
-            .headers
-            .as_ref()
-            .unwrap()
-            .len(),
-        2
-    );
-    // The screen shows the names only, so its document carries none of them.
-    let from_screen = json!({
-        "providers": {"openrouter": {"base_url": "https://openrouter.example/v1", "label": "OR"}},
-        "models": [{"provider": "openrouter", "model": "vendor/model"}]
-    });
-    let Checked::Ok(from_screen) = Catalogue::check(from_screen) else {
-        panic!("refused");
-    };
-    let kept = from_screen.clone().with_kept_headers(&stored);
-    assert_eq!(
-        kept.providers["openrouter"].headers.as_ref().unwrap().len(),
-        2,
-        "a save that never saw the values keeps them"
-    );
-    assert_eq!(
-        kept.materialised()["providers"]["openrouter"]["headers"]["X-Title"],
-        json!("bosco")
-    );
-    // The screen's own document, unsaved, materialises none: nothing invents a header.
-    assert!(
-        from_screen.materialised()["providers"]["openrouter"]["headers"].is_null(),
-        "an omitted field is not a made-up header"
-    );
-    // Clearing is explicit.
-    let mut cleared = from_screen;
-    cleared.providers.get_mut("openrouter").unwrap().headers = Some(BTreeMap::new());
-    let cleared = cleared.with_kept_headers(&stored);
-    assert!(
-        cleared.materialised()["providers"]["openrouter"]["headers"].is_null(),
-        "an explicit empty object clears the stored headers"
-    );
+/// A catalogue of one connection, `openrouter`, with these headers.
+fn with_headers(headers: serde_json::Value) -> Catalogue {
+    catalogue(json!({
+        "providers": {"openrouter": {"base_url": "https://openrouter.example/v1", "headers": headers}},
+        "models": []
+    }))
 }
 
 // Given a stored connection with two headers
-// When a screen, which never sees a value, keeps one by name, replaces nothing else and adds one
-// Then the named one keeps its stored value, the new one is added and the other is dropped; naming a
-//   header that is not stored (a renamed connection, say) is refused instead of losing it quietly
+// When the page, which never sees a value, keeps one by name, drops the other and adds one
+// Then the kept one takes its stored value; a name with no stored value (a renamed connection, say)
+//   is refused instead of being lost quietly
 #[test]
-fn a_connection_keeps_the_stored_headers_it_names() {
-    let read = |headers: serde_json::Value| {
-        let mut provider = json!({"base_url": "https://openrouter.example/v1"});
-        provider
-            .as_object_mut()
-            .unwrap()
-            .extend(headers.as_object().unwrap().clone());
-        let Checked::Ok(catalogue) =
-            Catalogue::check(json!({"providers": {"openrouter": provider}, "models": []}))
-        else {
-            panic!("refused");
-        };
-        catalogue
-    };
-    let stored = read(json!({"headers": {"X-Keep": "kept-value", "X-Drop": "dropped-value"}}));
-
-    let kept = read(json!({"keep_headers": ["X-Keep"], "headers": {"X-New": "new-value"}}))
-        .with_kept_headers(&stored);
-    assert_eq!(kept.validate(), vec![]);
+fn a_header_without_a_value_keeps_the_stored_one() {
+    let mut stored = with_headers(json!({"X-Keep": "kept-value", "X-Drop": "dropped-value"}));
+    let mut written = with_headers(json!({"X-Keep": null, "X-New": "new-value"}));
+    written.keep_headers(&stored);
+    assert_eq!(written.validate(), vec![]);
     assert_eq!(
-        kept.materialised()["providers"]["openrouter"]["headers"],
-        json!({"X-Keep": "kept-value", "X-New": "new-value"})
-    );
-    assert!(
-        !serde_json::to_string(&kept)
-            .unwrap()
-            .contains("keep_headers"),
-        "the choice is applied, never stored"
+        written,
+        with_headers(json!({"X-Keep": "kept-value", "X-New": "new-value"}))
     );
 
-    let only_kept = read(json!({"keep_headers": ["X-Keep"]})).with_kept_headers(&stored);
-    assert_eq!(
-        only_kept.materialised()["providers"]["openrouter"]["headers"],
-        json!({"X-Keep": "kept-value"})
-    );
-
-    let unknown = read(json!({"keep_headers": ["X-Gone"]})).with_kept_headers(&stored);
+    let mut unknown = with_headers(json!({"X-Gone": null}));
+    unknown.keep_headers(&stored);
     let errors = unknown.validate();
-    assert_eq!(errors.len(), 1, "{errors:?}");
-    assert_eq!(errors[0].code, "unknown_kept_header");
-    assert_eq!(errors[0].path, "/providers/openrouter/keep_headers/X-Gone");
+    assert_eq!(
+        codes(errors),
+        [(
+            "unknown_kept_header".to_owned(),
+            "/providers/openrouter/headers/X-Gone".to_owned()
+        )]
+    );
+
+    stored.redact_headers();
+    let shown = serde_json::to_string(&stored).unwrap();
+    assert!(
+        shown.contains("X-Keep") && !shown.contains("value"),
+        "{shown}"
+    );
 }
 
-// Given a connection whose stored headers hold a name twice in two cases, as a hand-written file can
-// When it is read, written untouched, or written with a new value under one of those names
-// Then it still reads, the untouched write is refused since HTTP sees one header, and the new value
-//   replaces both old ones
+// Given a header stated twice in two cases
+// When the catalogue is checked
+// Then it is refused: HTTP sees one header
 #[test]
 fn header_names_are_one_whatever_their_case() {
-    let read = |headers: serde_json::Value| {
-        let mut provider = json!({"base_url": "https://openrouter.example/v1"});
-        provider
-            .as_object_mut()
-            .unwrap()
-            .extend(headers.as_object().unwrap().clone());
-        let Checked::Ok(catalogue) =
-            Catalogue::check(json!({"providers": {"openrouter": provider}, "models": []}))
-        else {
-            panic!("refused");
-        };
-        catalogue
-    };
-    let stored = read(json!({"headers": {"X-Auth": "old", "x-auth": "older"}}));
-
-    for untouched in [json!({}), json!({"keep_headers": ["X-Auth", "x-auth"]})] {
-        let errors = read(untouched).with_kept_headers(&stored).validate();
-        assert_eq!(errors.len(), 1, "{errors:?}");
-        assert_eq!(errors[0].code, "duplicate_header_name");
-    }
-
-    let replaced =
-        read(json!({"headers": {"X-AUTH": "new"}, "keep_headers": ["X-Auth", "x-auth"]}))
-            .with_kept_headers(&stored);
-    assert_eq!(replaced.validate(), vec![]);
-    assert_eq!(
-        replaced.materialised()["providers"]["openrouter"]["headers"],
-        json!({"X-AUTH": "new"})
-    );
+    let errors = with_headers(json!({"X-Auth": "old", "x-auth": "older"})).validate();
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0].code, "duplicate_header_name");
 }
 
 // Given a disabled model and a catalogue where its provider is off
@@ -445,17 +273,11 @@ fn header_names_are_one_whatever_their_case() {
 // Then the assignment is refused: a role never runs on something switched off
 #[test]
 fn a_role_never_names_a_disabled_model() {
-    let Checked::Ok(catalogue) = Catalogue::check(json!({
+    let catalogue = catalogue(json!({
         "providers": {"p": {"base_url": "https://p.example/v1"}},
         "models": [{"provider": "p", "model": "m", "enabled": false}]
-    })) else {
-        panic!("refused");
-    };
-    let Checked::Ok(assignments) = Assignments::check(json!({
-        "agents": {"bosco": {"model": "p/m"}}
-    })) else {
-        panic!("refused");
-    };
+    }));
+    let assignments = assignments(json!({"agents": {"bosco": {"model": "p/m"}}}));
     assert!(
         codes(assignments.validate_against(&catalogue))
             .contains(&("unknown_model".to_owned(), "/agents/bosco/model".to_owned()))
@@ -495,21 +317,18 @@ fn patch_with(
 }
 
 // Given connections stating `proxy`, an OmniRoute catalogue format, or neither
-// When the catalogue is checked and materialised
-// Then a legacy document without the flag still parses, the flag or the format marks a proxy, and
-//   the flag never reaches the runtime's file
+// When the catalogue is read
+// Then the flag or the format marks a proxy
 #[test]
-fn the_proxy_flag_is_additive_and_never_materialised() {
-    let Checked::Ok(catalogue) = Catalogue::check(json!({
+fn a_flag_or_the_omniroute_format_marks_a_proxy() {
+    let catalogue = catalogue(json!({
         "providers": {
             "plain": {"base_url": "http://plain/v1"},
             "flagged": {"base_url": "http://flagged/v1", "proxy": true},
             "format": {"base_url": "http://format/v1", "catalog_format": "omniroute"}
         },
         "models": []
-    })) else {
-        panic!("refused");
-    };
+    }));
     let proxies: Vec<_> = catalogue
         .providers
         .iter()
@@ -518,18 +337,6 @@ fn the_proxy_flag_is_additive_and_never_materialised() {
     assert_eq!(
         proxies,
         [("flagged", true), ("format", true), ("plain", false)]
-    );
-    assert!(
-        catalogue.materialised()["providers"]["flagged"]
-            .get("proxy")
-            .is_none(),
-        "the proxy flag is the host's own and never reaches the runtime file"
-    );
-    let stored = serde_json::to_value(&catalogue).unwrap();
-    assert_eq!(stored["providers"]["flagged"]["proxy"], json!(true));
-    assert!(
-        stored["providers"]["plain"].get("proxy").is_none(),
-        "a connection that is not a proxy keeps its stored document as it was"
     );
 }
 
@@ -555,8 +362,7 @@ fn a_model_alias_is_the_gateway_then_the_verbatim_id() {
 
 // Given a model with no declared variants, on a connection whose catalogue reports effort tiers
 // When it names a default variant
-// Then it is accepted, as the runtime accepts it: the tiers are discovered from the connection, and
-//   an import that refused it would leave a working home's files unimported
+// Then it is accepted, as the runtime accepts it: the tiers are discovered from the connection
 #[test]
 fn a_default_variant_discovered_from_the_connection_is_accepted() {
     let mut document = proxy_catalogue();

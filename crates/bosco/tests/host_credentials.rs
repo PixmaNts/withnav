@@ -432,7 +432,14 @@ fn provider_key_credential_reaches_the_provider_and_overrides_the_env() {
         .to_owned();
 
     // The owner saves the connection, as the Administration screen does.
-    let body = json!({"revision": 0, "confirm_redirect": true, "catalogue": {
+    let read = http(
+        address,
+        &format!(
+            "GET /api/v1/admin HTTP/1.1\r\nHost: {address}\r\nCookie: {cookie}\r\nConnection: close\r\n\r\n"
+        ),
+    );
+    let state: Value = serde_json::from_str(read.split("\r\n\r\n").nth(1).unwrap()).unwrap();
+    let body = json!({"revision": state["revision"], "confirm_redirect": true, "catalogue": {
         "providers": {"local": {
             "base_url": format!("http://{}/v1", provider.address),
             "api_key_env": API_KEY_ENV

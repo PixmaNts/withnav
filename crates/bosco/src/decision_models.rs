@@ -86,6 +86,10 @@ impl Models for HostModels {
             .is_some_and(|m| m.model.api == ApiKind::SystemOne)
     }
 
+    fn decision_model(&self) -> Option<String> {
+        crate::admin::workflow_decision(&self.config)
+    }
+
     fn decide(&self, request: DecideRequest) -> ModelFuture<'_, Decision> {
         Box::pin(async move {
             let start = Instant::now();

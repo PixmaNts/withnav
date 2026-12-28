@@ -4298,15 +4298,6 @@ async fn an_image_belongs_to_its_conversation_alone() {
 }
 
 impl Host {
-    /// [`Host::new`] with Administration open on its files.
-    async fn administered() -> Self {
-        let host = Self::new().await;
-        host.engine
-            .set_admin_environment(host.personas.admin_environment());
-        documents::save_files(&host.engine, &host.dirs.config_dir).await;
-        host
-    }
-
     /// Saves the catalogue with `edit` applied to its only model, as Administration does.
     async fn save_model(&self, edit: impl FnOnce(&mut Value)) {
         let state = json_body(self.read("/api/v1/admin").await).await;
@@ -4319,7 +4310,6 @@ impl Host {
                 "POST",
                 "/api/v1/admin/catalogue",
                 json!({"revision": state["revision"], "catalogue": {
-                    "version": 1,
                     "providers": {"mock": {
                         "base_url": format!("{}/v1", self.provider.uri()),
                         "api_key_env": "BOSCO_TEST_KEY_NEVER_SET"
@@ -4396,7 +4386,7 @@ async fn a_persona_is_asked_for_plain_words_and_no_marker() {
 // Then its next turn carries the bytes of both pictures, and the page's gauge has the new window
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_model_setting_reaches_a_conversation_already_open() {
-    let host = Host::administered().await;
+    let host = Host::new().await;
     let id = host.create(json!({})).await;
     host.show_picture(&id).await;
     assert!(!host.last_request().await.contains("data:image/png"));
@@ -4437,7 +4427,7 @@ async fn a_model_setting_reaches_a_conversation_already_open() {
 //   answer that saw them names none; one that misses them again names them again
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_answer_names_the_pictures_its_model_was_not_shown() {
-    let host = Host::administered().await;
+    let host = Host::new().await;
     let id = host.create(json!({})).await;
     let missed = |frames: &[Frame]| {
         payloads(frames, "llm.response").last().unwrap()["images_not_sent"].clone()
@@ -9540,8 +9530,6 @@ async fn a_delegated_persona_turn_calls_its_authorized_workflow() {
 
 #[path = "support/clock.rs"]
 mod clock;
-#[path = "support/documents.rs"]
-mod documents;
 
 impl Host {
     /// The tool results the model was given in the last turn: the content of every `tool`

@@ -1510,7 +1510,8 @@ export type PersonaDeletion = {
 /** A persona the running host does not reflect yet, a deletion that is not finished, or a built-in one that can be restored. */
 export type PersonaChange = { persona: string; builtin: boolean; state: "created" | "erasing" | "failed" | "deleted" | "available" | (string & {}); error?: string }
 
-const keptOf = (v: unknown): KeptFolder[] => (v as KeptFolder[] | undefined) ?? []
+const keptOf = (v: unknown): KeptFolder[] =>
+  (Array.isArray(v) ? v.filter(isObject) : []).map((k) => ({ path: typeof k.path === "string" ? k.path : "", code: typeof k.code === "string" ? k.code : "", detail: typeof k.detail === "string" ? k.detail : "" }))
 
 const paused = (v: unknown) => {
   const p = v as { paused: boolean; released_runs?: number }
@@ -1522,20 +1523,30 @@ export const resumePersona = (persona: string) => ownerPost(`${personaPath(perso
 
 /** What deleting `persona` would do now; an answer it cannot read whole is refused, never shown in part. */
 export async function personaDeletion(persona: string): Promise<PersonaDeletion> {
-  const v = await getOne<PersonaDeletion>(`${personaPath(persona)}/deletion`)
+  const v = await getOne<Record<string, unknown>>(`${personaPath(persona)}/deletion`)
   if (!v) throw new EngineError(404, "not_found")
+  const folder = isObject(v.folder) ? v.folder : null
+  if (typeof v.conversations !== "number" || typeof v.open_tasks !== "number" || !Array.isArray(v.blockers) || !Array.isArray(v.kept)
+    || (v.folder !== null && (!folder || typeof folder.path !== "string" || typeof folder.files !== "number" || typeof folder.bytes !== "number"))) {
+    throw new EngineError(200, "réponse illisible")
+  }
   return {
-    ...v, persona, builtin: v.builtin ?? false, conversations: v.conversations ?? 0, open_tasks: v.open_tasks ?? 0,
-    folder: v.folder && { ...v.folder, links: v.folder.links ?? 0 }, kept: keptOf(v.kept),
-    blockers: (v.blockers ?? []).map((b) => ({ ...b, items: b.items ?? [] })),
+    persona, builtin: v.builtin === true, conversations: v.conversations, open_tasks: v.open_tasks,
+    folder: folder && { path: folder.path as string, files: folder.files as number, bytes: folder.bytes as number, links: typeof folder.links === "number" ? folder.links : 0 },
+    kept: keptOf(v.kept),
+    blockers: (v.blockers as unknown[]).filter(isObject).map((b) => {
+      const items = Array.isArray(b.items) ? b.items.filter(isObject) : []
+      return {
+        code: typeof b.code === "string" ? b.code : "", message: typeof b.message === "string" ? b.message : "",
+        items: items.map((i) => ({ id: typeof i.id === "string" ? i.id : "", title: typeof i.title === "string" ? i.title : "" })),
+      }
+    }),
   }
 }
 /** Deletes `persona`: `confirm` is its id as typed, `folder` the folder shown as erased. */
 export const deletePersona = (persona: string, confirm: string, folder: string | null) =>
-  ownerPost(`${personaPath(persona)}/deletion`, { confirm, folder }, (v) => {
-    const r = v as { state?: string; tasks?: number }
-    return r.state === "deleted" || r.state === "failed" ? { tasks: r.tasks ?? 0 } : null
-  })
+  ownerPost(`${personaPath(persona)}/deletion`, { confirm, folder }, (v) => (isObject(v) && (v.state === "deleted" || v.state === "failed")
+    ? { tasks: typeof v.tasks === "number" ? v.tasks : 0 } : null))
 /** A deleted built-in persona is served again, with its default definition. */
 export const restorePersona = (persona: string) => ownerPost(`${personaPath(persona)}/restore`, undefined, (v) => (isObject(v) ? true : null))
 /** The deletions that are not finished, and the built-in personas that can be restored. */

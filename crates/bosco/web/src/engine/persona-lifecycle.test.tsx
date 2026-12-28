@@ -234,6 +234,19 @@ describe("Supprimer un persona", () => {
     await settle()
     return section
   }
+  it.each([
+    ["sans liste de blocages", { persona: "shopper", builtin: true }],
+    ["sans taille de dossier", { ...deletionOf("shopper"), folder: { path: "/home/o/.bosco/shopper" } }],
+    ["avec un compte non numérique", { ...deletionOf("shopper"), open_tasks: "2" }],
+  ])("refuse de proposer la suppression quand la lecture est partielle : %s", async (_case, body) => {
+    host({ override: (c) => c.method === "GET" && /deletion$/.test(c.path) ? { status: 200, body } : undefined })
+    await open("#personas/shopper")
+    const section = await unfold()
+    expect(section.textContent).toContain("Ce qui serait effacé n’a pas pu être lu (réponse illisible) : la suppression n’est pas proposée.")
+    expect(within(section).queryByRole("button", { name: "Supprimer définitivement" })).toBeNull()
+    expect(within(section).queryByLabelText(/pour confirmer/)).toBeNull()
+    expect(sent("POST", /deletion$/)).toHaveLength(0)
+  })
   it("reads what is erased, asks for the typed id, then deletes and says what failed to be erased", async () => {
     host()
     await open("#personas/shopper")
@@ -256,6 +269,14 @@ describe("Supprimer un persona", () => {
     expect(sent("POST", /deletion$/).map((c) => c.body)).toEqual([{ confirm: "shopper", folder: "/home/o/.bosco/shopper" }])
     await waitFor(() => expect(within(screen.getByRole("navigation", { name: "Personas" })).queryByText("Shopper")).toBeNull())
     expect(screen.getByRole("region", { name: "Changements en attente" }).textContent).toMatch(/shopper.*supprimé, mais sa suppression n’est pas terminée/)
+  })
+  it("dit que le résultat est inconnu quand la suppression répond sans état lisible", async () => {
+    host({ override: (c) => c.method === "POST" && /deletion$/.test(c.path) ? { status: 202, body: {} } : undefined })
+    await open("#personas/shopper")
+    const section = await unfold()
+    type(/pour confirmer/, "shopper", within(section))
+    await click(within(section).getByRole("button", { name: "Supprimer définitivement" }))
+    expect(within(section).getByRole("alert").textContent).toContain("Résultat inconnu : la suppression a peut-être eu lieu.")
   })
   it("names what prevents it and what to do first, with no field to confirm", async () => {
     host({ override: (c) => c.method === "GET" && /deletion$/.test(c.path) ? { status: 200, body: deletionOf("shopper", { folder: null, kept: [], blockers: [

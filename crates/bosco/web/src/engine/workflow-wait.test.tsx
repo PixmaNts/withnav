@@ -172,21 +172,19 @@ describe("workflow waits in the inspector", () => {
 })
 
 describe("task waiting pairs parsing", () => {
-  it("reads waiting_pairs only when every value is text", async () => {
+  it("keeps the waiting pairs the server sends", async () => {
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
       const path = String(input)
       if (path === "/api/v1/tasks?limit=200") {
         return json({ items: [
           { id: "good", title: "Bon", state: "waiting", waiting_pairs: { reference: "F-2026-118", supplier: "EDF" } },
-          { id: "bad", title: "Mauvais", state: "waiting", waiting_pairs: { reference: 3 } },
-          { id: "list", title: "Liste", state: "waiting", waiting_pairs: ["a"] },
+          { id: "none", title: "Sans", state: "todo" },
         ], watermark: 0 })
       }
       return new Response(null, { status: 404 })
     }))
     const tasks = await listTasks()
     expect(tasks.find((task) => task.id === "good")?.waiting_pairs).toEqual({ reference: "F-2026-118", supplier: "EDF" })
-    expect(tasks.find((task) => task.id === "bad")?.waiting_pairs).toBeUndefined()
-    expect(tasks.find((task) => task.id === "list")?.waiting_pairs).toBeUndefined()
+    expect(tasks.find((task) => task.id === "none")?.waiting_pairs).toBeUndefined()
   })
 })

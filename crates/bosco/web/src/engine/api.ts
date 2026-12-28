@@ -5,8 +5,8 @@ import { setAuthenticationOff } from "./no-authentication"
 import { setOwnerZone } from "./owner-zone"
 import { noteRefusal } from "./origin-refused-store"
 
-// The engine host's /api/v1 contract (crates/bosco-api/src/web.rs), read with the paired browser cookie only:
-// the page never holds a bearer token. Every value is untrusted and rendered as text.
+// The engine host's /api/v1 contract (crates/bosco-core/src/api), read with the paired browser cookie only:
+// the page never holds a bearer token. The server types every answer; rendered text is still escaped by React.
 
 import { type Reading, type Definition } from "./definition"
 import { appOf, type ShownApp } from "../apps/client"
@@ -199,15 +199,9 @@ export type WebhookStatus = {
 }
 
 export async function getWebhookStatus(): Promise<WebhookStatus> {
-  const body = await getOne("/api/v1/sources/webhook")
-  if (!body || typeof body.status !== "string" || typeof body.configured !== "boolean"
-    || typeof body.listener_eligible !== "boolean" || typeof body.accepting !== "boolean") throw new EngineError(200, "réponse illisible")
-  const source = isObject(body.webhook) && typeof body.webhook.source === "string" && typeof body.webhook.kind === "string"
-    && Number.isSafeInteger(body.webhook.generation) && typeof body.webhook.workflow === "string"
-    && typeof body.webhook.state === "string" && typeof body.webhook.approved === "boolean"
-    ? { source: body.webhook.source, kind: body.webhook.kind, generation: body.webhook.generation as number, workflow: body.webhook.workflow, state: body.webhook.state, approved: body.webhook.approved }
-    : undefined
-  return { status: body.status, configured: body.configured, listener_eligible: body.listener_eligible, accepting: body.accepting, webhook: source }
+  const body = await getOne<WebhookStatus>("/api/v1/sources/webhook")
+  if (!body) throw new EngineError(200, "réponse illisible")
+  return body
 }
 
 export async function stopWebhook(generation: number): Promise<void> {
@@ -225,13 +219,15 @@ export async function stopWebhook(generation: number): Promise<void> {
 /** A workflow's pause: what the gesture offered now does, and the missed due times a resume catches up. */
 export type WorkflowPauseState = { paused: boolean; sentences: string[]; catch_up: string[] }
 
-const workflowPause = (v: unknown): WorkflowPauseState | null =>
-  isObject(v) && typeof v.paused === "boolean" ? { paused: v.paused, sentences: strings(v.sentences), catch_up: strings(v.catch_up) } : null
+const workflowPause = (v: unknown): WorkflowPauseState => {
+  const p = v as Partial<WorkflowPauseState>
+  return { paused: p.paused ?? false, sentences: p.sentences ?? [], catch_up: p.catch_up ?? [] }
+}
 
 export async function getWorkflowPause(id: string): Promise<WorkflowPauseState> {
-  const read = workflowPause(await getOne(`/api/v1/workflows/${encodeURIComponent(id)}/pause`))
-  if (!read) throw new EngineError(200, "réponse illisible")
-  return read
+  const read = await getOne<Partial<WorkflowPauseState>>(`/api/v1/workflows/${encodeURIComponent(id)}/pause`)
+  if (!read || typeof read.paused !== "boolean") throw new EngineError(200, "réponse illisible")
+  return workflowPause(read)
 }
 export const setWorkflowPaused = (id: string, paused: boolean) =>
   ownerPost(`/api/v1/workflows/${encodeURIComponent(id)}/${paused ? "pause" : "resume"}`, undefined, workflowPause)
@@ -241,18 +237,15 @@ export type WorkflowRetirement = { state: string; active_version: number | null;
 
 /** Starts a scheduled workflow before its hour; `already` when an earlier press stands for this one. */
 export const startWorkflow = (id: string) => ownerPost(`/api/v1/workflows/${encodeURIComponent(id)}/run`, undefined,
-  (v) => (isObject(v) && typeof v.run_id === "string" ? { runId: v.run_id, already: v.already === true } : null))
+  (v) => { const r = v as { run_id: string; already?: boolean }; return { runId: r.run_id, already: r.already ?? false } })
 
 /** Why it was not started. */
 export const startRefusal = (code: string | null) => ({ paused: "Il est en pause.", persona_paused: "Son persona est en pause.", runs_per_day_reached: "Son plafond d’exécutions par jour est atteint.", not_in_service: "Il n’est pas en service." } as Record<string, string>)[code ?? ""] ?? "Le lancement n’a pas pu être confirmé."
 
 export async function getWorkflowRetirement(id: string): Promise<WorkflowRetirement> {
-  const body = await getOne(`/api/v1/workflows/${encodeURIComponent(id)}/retirement`)
-  if (!body || typeof body.state !== "string" || !Array.isArray(body.sentences)) throw new EngineError(200, "réponse illisible")
-  return {
-    state: body.state, active_version: typeof body.active_version === "number" ? body.active_version : null,
-    sentences: body.sentences.filter((s): s is string => typeof s === "string"), refusal: str(body.refusal) ?? null, reason: str(body.reason) ?? null,
-  }
+  const body = await getOne<WorkflowRetirement>(`/api/v1/workflows/${encodeURIComponent(id)}/retirement`)
+  if (!body) throw new EngineError(200, "réponse illisible")
+  return body
 }
 
 /** Confirm with the state and version read; never sent again after an unclear answer. */
@@ -283,18 +276,9 @@ export type EngineSource = {
 
 /** The home's approved HTTP input sources, from `GET /api/v1/sources`. */
 export async function listSources(): Promise<EngineSource[]> {
-  const body = await getOne("/api/v1/sources")
+  const body = await getOne<{ sources?: EngineSource[] }>("/api/v1/sources")
   if (!body) throw new EngineError(404, "not_found")
-  if (!Array.isArray(body.sources)) throw new EngineError(200, "réponse illisible")
-  return body.sources.flatMap((raw) => {
-    if (!isObject(raw) || typeof raw.id !== "string" || !Number.isSafeInteger(raw.active_version)
-      || !Number.isSafeInteger(raw.generation) || typeof raw.state !== "string" || typeof raw.health !== "string") return []
-    return [{
-      id: raw.id, active_version: raw.active_version as number, generation: raw.generation as number,
-      state: raw.state, health: raw.health, last_success: str(raw.last_success), last_error: str(raw.last_error),
-      last_error_at: str(raw.last_error_at),
-    }]
-  })
+  return body.sources ?? []
 }
 
 /** What does not work now: services and sources that do not answer, workflows at their runs of the day, a failed backup. */
@@ -307,20 +291,9 @@ export type EngineOutages = {
 
 /** What does not work now, from `GET /api/v1/outages`. */
 export async function listOutages(): Promise<EngineOutages> {
-  const body = await getOne("/api/v1/outages")
+  const body = await getOne<Partial<EngineOutages>>("/api/v1/outages")
   if (!body) throw new EngineError(404, "not_found")
-  if (!Array.isArray(body.workflows) || !Array.isArray(body.sources) || !Array.isArray(body.capped)) throw new EngineError(200, "réponse illisible")
-  const backup = isObject(body.backup) && typeof body.backup.at === "string" && typeof body.backup.reason === "string"
-    ? { at: body.backup.at, reason: body.backup.reason } : undefined
-  return {
-    workflows: body.workflows.flatMap((raw) => isObject(raw) && typeof raw.workflow_id === "string"
-      ? [{ workflow_id: raw.workflow_id, step: str(raw.step), since: str(raw.since) }] : []),
-    sources: body.sources.flatMap((raw) => isObject(raw) && typeof raw.source_id === "string" && typeof raw.reason === "string"
-      ? [{ source_id: raw.source_id, reason: raw.reason, since: str(raw.since) }] : []),
-    capped: body.capped.flatMap((raw) => isObject(raw) && typeof raw.workflow_id === "string" && typeof raw.runs_per_day === "number"
-      ? [{ workflow_id: raw.workflow_id, runs_per_day: raw.runs_per_day }] : []),
-    backup,
-  }
+  return { ...body, workflows: body.workflows ?? [], sources: body.sources ?? [], capped: body.capped ?? [] }
 }
 
 /** Stops HTTP input source `id` at `generation`; a moved generation is `409 generation_changed`. */
@@ -372,8 +345,6 @@ const UNREAD_FR = "la conversation n’a pas pu être lue, réessayez dans un in
 export const reasonOf = (e: unknown): string =>
   e instanceof EngineError ? (e.code === "conversation_unread" ? UNREAD_FR : e.code ?? e.message) : String(e)
 
-const str = (v: unknown) => (typeof v === "string" ? v : undefined)
-
 async function problemCode(response: Response): Promise<string | null> {
   if (!(response.headers.get("content-type") ?? "").startsWith("application/problem+json")) return null
   try {
@@ -413,11 +384,11 @@ async function askSession(signal: AbortSignal): Promise<Backend> {
     return { kind: "engine", paired: false }
   }
   if (response.ok) {
-    const body: unknown = await response.json().catch(() => null)
-    if (isObject(body) && typeof body.timezone === "string") setOwnerZone(body.timezone)
-    if (isObject(body) && (body.via === "cookie" || body.via === "bearer" || body.via === "no_authentication")) {
+    const body = await response.json().catch(() => null) as { timezone?: string; via?: string; expires_at?: string } | null
+    if (body?.timezone) setOwnerZone(body.timezone)
+    if (body?.via === "cookie" || body?.via === "bearer" || body?.via === "no_authentication") {
       setAuthenticationOff(body.via === "no_authentication")
-      return { kind: "engine", paired: true, expiresAt: str(body.expires_at) ?? null }
+      return { kind: "engine", paired: true, expiresAt: body.expires_at ?? null }
     }
     return { kind: "unreachable", reason: `réponse de session illisible (HTTP ${response.status})` }
   }
@@ -467,9 +438,9 @@ export type SignInWay = { kind: string; name?: string }
 
 /** The ways a browser can sign in now; one this page does not know is the caller's to ignore. */
 export async function signInWays(): Promise<SignInWay[]> {
-  const body = await withinFirstScreen((signal) => getOne("/api/v1/sign-in", signal))
-  if (!body || !Array.isArray(body.ways)) throw new EngineError(200, "réponse illisible")
-  return body.ways.flatMap((way) => (isObject(way) && typeof way.kind === "string" ? [{ kind: way.kind, name: str(way.name) }] : []))
+  const body = await withinFirstScreen((signal) => getOne<{ ways: SignInWay[] }>("/api/v1/sign-in", signal))
+  if (!body) throw new EngineError(200, "réponse illisible")
+  return body.ways
 }
 
 /** A `POST` of the sign-in screen; throws with the delay to respect unless it succeeded. */
@@ -509,7 +480,7 @@ export async function logout(): Promise<void> {
   if (response.status !== 204) throw new EngineError(response.status, await problemCode(response))
 }
 
-async function getPage(path: string): Promise<Page<unknown>> {
+async function getPage<T = unknown>(path: string): Promise<Page<T>> {
   let response: Response
   try {
     response = await fetch(path, { credentials: "same-origin", headers: { accept: "application/json" } })
@@ -517,16 +488,16 @@ async function getPage(path: string): Promise<Page<unknown>> {
   if (!response.ok) throw new EngineError(response.status, await problemCode(response))
   const body: unknown = await response.json().catch(() => null)
   if (!isObject(body) || !Array.isArray(body.items)) throw new EngineError(response.status, "réponse illisible")
-  return { items: body.items, next_cursor: str(body.next_cursor), watermark: typeof body.watermark === "number" ? body.watermark : 0 }
+  return { items: body.items as T[], next_cursor: body.next_cursor as string | undefined, watermark: (body.watermark as number | undefined) ?? 0 }
 }
 
 /** Every page of a list, following next_cursor (a bounded number of pages). `path` may carry filters. */
-async function all(path: string): Promise<unknown[]> {
-  const items: unknown[] = []
+async function all<T = unknown>(path: string): Promise<T[]> {
+  const items: T[] = []
   const first = `${path}${path.includes("?") ? "&" : "?"}limit=200`
   let cursor: string | undefined
   for (let i = 0; i < 20; i++) {
-    const page = await getPage(cursor ? `${first}&cursor=${encodeURIComponent(cursor)}` : first)
+    const page = await getPage<T>(cursor ? `${first}&cursor=${encodeURIComponent(cursor)}` : first)
     items.push(...page.items)
     cursor = page.next_cursor
     if (!cursor) break
@@ -534,84 +505,40 @@ async function all(path: string): Promise<unknown[]> {
   return items
 }
 
-const party = (v: unknown): Party => (isObject(v) && typeof v.kind === "string" ? { kind: v.kind, id: str(v.id) } : { kind: "inconnu" })
+const party = (v: unknown): Party => (v as Party | undefined) ?? { kind: "inconnu" }
 
-function waitingPairs(v: unknown): Record<string, string> | undefined {
-  if (!isObject(v)) return undefined
-  const entries = Object.entries(v)
-  return entries.every(([, value]) => typeof value === "string") ? Object.fromEntries(entries) as Record<string, string> : undefined
-}
-
-function dependencies(v: unknown): TaskDependency[] | undefined {
-  if (!Array.isArray(v)) return undefined
-  const list = v.flatMap((o) => isObject(o) && typeof o.id === "string" && typeof o.title === "string" && typeof o.state === "string"
-    ? [{ id: o.id, title: o.title, state: o.state }] : [])
-  return list.length ? list : undefined
-}
-
-function task(v: unknown): EngineTask | null {
-  if (!isObject(v) || typeof v.id !== "string" || typeof v.title !== "string" || typeof v.state !== "string") return null
+function task(v: unknown): EngineTask {
+  const t = v as EngineTask
   return {
-    id: v.id, title: v.title, description: str(v.description) ?? "", kind: str(v.kind) ?? "task", category: str(v.category) ?? "",
-    state: v.state, assignee: party(v.assignee), creator: party(v.creator), due_at: str(v.due_at), expires_at: str(v.expires_at), parent_id: str(v.parent_id), source_label: str(v.source_label),
-    wait_reason: str(v.wait_reason), waiting_pairs: waitingPairs(v.waiting_pairs), provenance: str(v.provenance) ?? "external", started_by: str(v.started_by), result_request: v.result_request === true ? true : undefined, after: dependencies(v.after), revision: typeof v.revision === "number" ? v.revision : 0,
-    agent: isObject(v.agent) && typeof v.agent.id === "string" && typeof v.agent.name === "string"
-      ? { id: v.agent.id, name: v.agent.name, mode_wanted: str(v.agent.mode_wanted) ?? "", mode: str(v.agent.mode), version: str(v.agent.version) } : undefined,
+    ...t, description: t.description ?? "", kind: t.kind ?? "task", category: t.category ?? "",
+    assignee: party(t.assignee), creator: party(t.creator), provenance: t.provenance ?? "external", revision: t.revision ?? 0,
   }
 }
 
-const strings = (v: unknown) => (Array.isArray(v) ? v.filter((o): o is string => typeof o === "string") : [])
-
-function testCase(v: unknown): TestCaseResult | null {
-  if (!isObject(v) || typeof v.index !== "number" || (v.verdict !== "pass" && v.verdict !== "fail" && v.verdict !== "partial")) return null
-  const mismatchesOf = (list: unknown): TestMismatch[] => Array.isArray(list) ? list.flatMap((m) => isObject(m) && typeof m.code === "string" && typeof m.path === "string"
-    ? [{ code: m.code, path: m.path, expected: str(m.expected), got: str(m.got) }] : []) : []
-  const mismatches = mismatchesOf(v.mismatches)
-  const partial = isObject(v.partial) && typeof v.partial.step === "string" && typeof v.partial.reason === "string" ? { step: v.partial.step, reason: v.partial.reason } : undefined
-  return { index: v.index, name: str(v.name), verdict: v.verdict, state: str(v.state), steps: strings(v.steps), steps_truncated: v.steps_truncated === true, mismatches, warnings: mismatchesOf(v.warnings), partial }
-}
-
 function testReport(v: unknown): TestReport | undefined {
-  if (!isObject(v) || typeof v.passed !== "number" || typeof v.failed !== "number" || typeof v.partial !== "number" || !Array.isArray(v.cases)) return undefined
-  return { ran_at: str(v.ran_at) ?? "", passed: v.passed, failed: v.failed, partial: v.partial, cases: v.cases.flatMap((c) => testCase(c) ?? []) }
+  if (v === undefined || v === null) return undefined
+  const r = v as TestReport
+  return { ...r, cases: r.cases.map((c) => ({ ...c, warnings: c.warnings ?? [] })) }
 }
 
 /** A right the owner withdrew from a workflow and a pending question asks for again. */
 export type WithdrawnRight = { kind: "tool" | "execute"; target: string; withdrawn_at: number }
 
-/** An entry this page cannot read is left out, so the approval naming the rest is refused by the server. */
-function withdrawnRights(v: unknown): WithdrawnRight[] | undefined {
-  if (!Array.isArray(v)) return undefined
-  return v.flatMap((raw) => isObject(raw) && (raw.kind === "tool" || raw.kind === "execute")
-    && typeof raw.target === "string" && typeof raw.withdrawn_at === "number"
-    ? [{ kind: raw.kind, target: raw.target, withdrawn_at: raw.withdrawn_at }] : [])
-}
-
 export function proposedChange(v: unknown): ProposedChange | undefined {
-  if (!isObject(v) || typeof v.target_id !== "string" || typeof v.version !== "number" || typeof v.definition !== "string") return undefined
-  const delta = v.rights_delta
-  const rights = isObject(delta) && Array.isArray(delta.added) && Array.isArray(delta.removed)
-    && delta.added.every((x) => typeof x === "string") && delta.removed.every((x) => typeof x === "string")
-    ? { added: strings(delta.added), removed: strings(delta.removed) } : undefined
+  if (!v) return undefined
+  const p = v as ProposedChange
   return {
-    target_kind: str(v.target_kind) ?? "", target_id: v.target_id, version: v.version, base_version: typeof v.base_version === "number" ? v.base_version : undefined,
-    proposed_hash: str(v.proposed_hash) ?? "", rights_delta: rights, withdrawn_rights: withdrawnRights(v.withdrawn_rights),
-    affected_readers: Array.isArray(v.affected_readers) ? strings(v.affected_readers) : null, sentence: str(v.sentence) ?? "", does: str(v.does), starts: str(v.starts), base_sentence: str(v.base_sentence), retired: v.retired === true, schedule: str(v.schedule), definition: v.definition,
-    base_definition: str(v.base_definition), test_report: testReport(v.test_report), reading_tools: Array.isArray(v.reading_tools) ? v.reading_tools.filter((tool): tool is string => typeof tool === "string") : undefined,
+    ...p, target_kind: p.target_kind ?? "", proposed_hash: p.proposed_hash ?? "", affected_readers: p.affected_readers ?? null,
+    sentence: p.sentence ?? "", retired: p.retired ?? false, test_report: testReport(p.test_report),
   }
 }
 
-export function runQuestionOf(v: unknown): RunQuestion | null {
-  if (!isObject(v) || typeof v.id !== "string" || typeof v.state !== "string" || typeof v.expires_at !== "string") return null
-  const subject = isObject(v.subject) && typeof v.subject.kind === "string" ? (v.subject as RunQuestion["subject"]) : { kind: "inconnu" }
-  return {
-    id: v.id, state: v.state, subject, request: v.request, options: strings(v.options),
-    binding: str(v.binding) ?? "", created_at: str(v.created_at) ?? "", expires_at: v.expires_at, display: displayOf(v.display),
-    answer: str(v.answer), client: str(v.client), withdrawal: str(v.withdrawal),
-  }
+export function runQuestionOf(v: unknown): RunQuestion {
+  const raw = (isObject(v) ? v : {}) as unknown as RunQuestion
+  return { ...raw, display: displayOf(raw.display) }
 }
 
-export const listTasks = async () => (await all("/api/v1/tasks")).map(task).filter((t): t is EngineTask => t !== null)
+export const listTasks = async () => (await all<EngineTask>("/api/v1/tasks")).map(task)
 /**
  * The owner marks `task` done at the revision the page shows (If-Match), with the CSRF header; the browser adds the
  * Origin. A task that moved since is refused with 412 task_changed and left as it was.
@@ -648,13 +575,13 @@ export type ProposalView = ProposalItem & {
 
 /** The proposals waiting for the owner, oldest first. */
 export async function listProposals(): Promise<ProposalItem[]> {
-  const body = await getOne("/api/v1/proposals")
-  if (!body || !Array.isArray(body.proposals)) throw new EngineError(200, "réponse illisible")
-  return body.proposals as ProposalItem[]
+  const body = await getOne<{ proposals: ProposalItem[] }>("/api/v1/proposals")
+  if (!body) throw new EngineError(200, "réponse illisible")
+  return body.proposals
 }
 
 export async function getProposal(id: string): Promise<ProposalView | null> {
-  const view = (await getOne(`/api/v1/proposals/${encodeURIComponent(id)}`)) as ProposalView | null
+  const view = await getOne<ProposalView>(`/api/v1/proposals/${encodeURIComponent(id)}`)
   return view && { ...view, definition: proposedChange(view.definition), app: appOf(view.app) }
 }
 
@@ -674,10 +601,9 @@ async function writeProposal(method: "POST" | "PUT", path: string, sent: object)
       headers: { "content-type": "application/json", "x-bosco-request": "1" }, body: JSON.stringify(sent) })
   } catch { throw new EngineError(null, null) }
   if (response.ok) return
-  const body: unknown = await response.json().catch(() => null)
-  const first: unknown = isObject(body) && Array.isArray(body.errors) ? body.errors[0] : undefined
-  const error = new EngineError(response.status, isObject(body) && typeof body.code === "string" ? body.code : null)
-  if (isObject(first)) error.told = str(first.message)
+  const body = await response.json().catch(() => null) as { code?: string; errors?: { message?: string }[] } | null
+  const error = new EngineError(response.status, body?.code ?? null)
+  error.told = body?.errors?.[0]?.message
   throw error
 }
 
@@ -1285,7 +1211,7 @@ export type RunDetail = RunItem & {
 }
 
 /** One resource, or null for 404 not_found. */
-async function getOne(path: string, signal?: AbortSignal): Promise<Record<string, unknown> | null> {
+async function getOne<T = Record<string, unknown>>(path: string, signal?: AbortSignal): Promise<T | null> {
   let response: Response
   try {
     response = await fetch(path, { credentials: "same-origin", headers: { accept: "application/json" }, signal,
@@ -1295,77 +1221,44 @@ async function getOne(path: string, signal?: AbortSignal): Promise<Record<string
   if (!response.ok) throw new EngineError(response.status, await problemCode(response))
   const body: unknown = await response.json().catch(() => null)
   if (!isObject(body)) throw new EngineError(response.status, "réponse illisible")
-  return body
+  return body as unknown as T
 }
 
-const num = (v: unknown) => (typeof v === "number" ? v : undefined)
-const objects = (v: unknown) => (Array.isArray(v) ? v.filter(isObject) : [])
-
-function workflowItem(v: unknown): WorkflowItem | null {
-  if (!isObject(v) || typeof v.id !== "string" || typeof v.state !== "string") return null
+function workflowItem(v: unknown): WorkflowItem {
+  const w = v as WorkflowItem
   return {
-    id: v.id, state: v.state, mode: str(v.mode) ?? "", persona: str(v.persona), active_version: num(v.active_version),
-    subscriptions: objects(v.subscriptions).map((s) => ({ kind: str(s.kind) ?? "", version: num(s.version) ?? 0 })),
-    sentence: str(v.sentence), failure_streak: num(v.failure_streak) ?? 0,
-    clock: isObject(v.clock) && typeof v.clock.at === "string" && typeof v.clock.state === "string"
-      ? { at: v.clock.at, state: v.clock.state, run_id: str(v.clock.run_id), run_state: str(v.clock.run_state) } : undefined,
-    cron: isObject(v.cron) && typeof v.cron.expression === "string" && typeof v.cron.timezone === "string" && typeof v.cron.schedule === "string" && typeof v.cron.state === "string"
-      ? { expression: v.cron.expression, timezone: v.cron.timezone, catch_up: str(v.cron.catch_up) ?? "once", schedule: v.cron.schedule, next: str(v.cron.next), state: v.cron.state,
-        waiting: num(v.cron.waiting) ?? 0, last: str(v.cron.last), last_run_id: str(v.cron.last_run_id), last_run_state: str(v.cron.last_run_state) } : undefined,
-    owner_done: isObject(v.owner_done) && typeof v.owner_done.task_id === "string" && Number.isSafeInteger(v.owner_done.revision) && typeof v.owner_done.state === "string"
-      ? { task_id: v.owner_done.task_id, revision: v.owner_done.revision as number, state: v.owner_done.state, run_id: str(v.owner_done.run_id), run_state: str(v.owner_done.run_state) } : undefined,
+    ...w, mode: w.mode ?? "", subscriptions: w.subscriptions ?? [], failure_streak: w.failure_streak ?? 0,
+    cron: w.cron && { ...w.cron, catch_up: w.cron.catch_up ?? "once", waiting: w.cron.waiting ?? 0 },
   }
 }
 
-function workflowDetail(v: Record<string, unknown>): WorkflowDetail | null {
-  const item = workflowItem(v)
-  if (!item) return null
-  const graph = isObject(v.graph) ? {
-    nodes: objects(v.graph.nodes).map((n) => ({ id: str(n.id) ?? "", kind: str(n.kind) ?? "", label: str(n.label) ?? "" })),
-    edges: objects(v.graph.edges).map((e) => ({ from: str(e.from) ?? "", to: str(e.to) ?? "", label: str(e.label) })),
-  } : undefined
-  return { ...item, problem: str(v.problem), definition_hash: str(v.definition_hash), graph, outputs: objects(v.outputs).map((o) => ({ name: str(o.name) ?? "", type: str(o.type) ?? "" })),
-    seen: objects(v.seen).map((s) => ({ set: str(s.set) ?? "", count: num(s.count) ?? 0, last_key: str(s.last_key) ?? "" })) }
+const workflowDetail = (v: unknown): WorkflowDetail => {
+  const w = v as WorkflowDetail
+  return { ...workflowItem(w), outputs: w.outputs ?? [], seen: w.seen ?? [] }
 }
 
-function runItem(v: unknown): RunItem | null {
-  if (!isObject(v) || typeof v.id !== "string" || typeof v.state !== "string") return null
+function runItem(v: unknown): RunItem {
+  const r = v as RunItem
+  return { ...r, workflow_id: r.workflow_id ?? "", state: r.state ?? "" }
+}
+
+function runDetail(v: unknown): RunDetail {
+  const r = v as RunDetail
   return {
-    id: v.id, workflow_id: str(v.workflow_id) ?? "", definition_version: num(v.definition_version), state: v.state,
-    event_kind: str(v.event_kind), occurred_at: str(v.occurred_at), finished_at: str(v.finished_at), failure_cause: str(v.failure_cause), by_hand: v.by_hand === true || undefined,
-    cancel_requested: v.cancel_requested === true || undefined, stalled: v.stalled === true ? true : undefined, detail_erased_at: str(v.detail_erased_at),
+    ...runItem(r), truncated: r.truncated ?? false,
+    path: (r.path ?? []).map((s) => ({ ...s, iteration: s.iteration ?? 0 })),
+    outputs: (r.outputs ?? []).map((o) => ({ ...o, triggering_time: o.triggering_time ?? "", provenance: o.provenance ?? "external" })),
+    effects: r.effects ?? [],
   }
 }
 
-function runDetail(v: Record<string, unknown>): RunDetail | null {
-  const item = runItem(v)
-  if (!item) return null
-  return {
-    ...item,
-    path: objects(v.path).map((s) => ({ node_id: str(s.node_id) ?? "", iteration: num(s.iteration) ?? 0, duration_ms: num(s.duration_ms),
-      usage: isObject(s.usage) ? {
-        input_tokens: typeof s.usage.input_tokens === "number" && Number.isFinite(s.usage.input_tokens) ? s.usage.input_tokens : undefined,
-        output_tokens: typeof s.usage.output_tokens === "number" && Number.isFinite(s.usage.output_tokens) ? s.usage.output_tokens : undefined,
-      } : undefined,
-      decision: str(s.decision), failure: str(s.failure), nothing_found: s.nothing_found === true || undefined, unanswered: s.unanswered === true || undefined })),
-    truncated: v.truncated === true, right_withdrawn: str(v.right_withdrawn),
-    outputs: objects(v.outputs).map((o) => ({ name: str(o.name) ?? "", value: o.value, triggering_time: str(o.triggering_time) ?? "", provenance: str(o.provenance) ?? "external" })),
-    effects: objects(v.effects).map((e) => ({ node_id: str(e.node_id) ?? "", iteration: num(e.iteration) ?? 0, attempt: num(e.attempt) ?? 0, class: str(e.class) ?? "", state: str(e.state) ?? "", text_truncated: e.text_truncated === true || undefined, needed_rule: str(e.needed_rule) })),
-  }
-}
-
-export const listWorkflows = async () => (await all("/api/v1/workflows")).map(workflowItem).filter((w): w is WorkflowItem => w !== null)
+export const listWorkflows = async () => (await all<WorkflowItem>("/api/v1/workflows")).map(workflowItem)
 export async function getWorkflow(id: string): Promise<WorkflowDetail | null> {
-  const body = await getOne(`/api/v1/workflows/${encodeURIComponent(id)}`)
+  const body = await getOne<WorkflowDetail>(`/api/v1/workflows/${encodeURIComponent(id)}`)
   return body && workflowDetail(body)
 }
 export async function getWorkflowDefinition(id: string): Promise<WorkflowDefinition | null> {
-  const body = await getOne(`/api/v1/workflows/${encodeURIComponent(id)}/definition`)
-  if (!body) return null
-  if (!isObject(body.definition) || typeof body.persona !== "string" || typeof body.version !== "number") {
-    throw new EngineError(200, "réponse illisible")
-  }
-  return { definition: body.definition, persona: body.persona, version: body.version }
+  return await getOne<WorkflowDefinition>(`/api/v1/workflows/${encodeURIComponent(id)}/definition`)
 }
 /** One stored version of a workflow as its history shows it: metadata only, never the definition. */
 export type WorkflowVersion = {
@@ -1380,22 +1273,11 @@ export type WorkflowVersion = {
 }
 export type WorkflowVersions = { items: WorkflowVersion[]; active_version?: number }
 
-function workflowVersion(v: unknown): WorkflowVersion | null {
-  if (!isObject(v) || !Number.isSafeInteger(v.version) || typeof v.hash !== "string" || typeof v.active !== "boolean") return null
-  return {
-    version: v.version as number, hash: v.hash, base_version: num(v.base_version), active: v.active,
-    sentence: str(v.sentence), state: str(v.state), created_at: str(v.created_at),
-  }
-}
-
 /** Workflow `id`'s stored versions, newest first; null for 404 (no such workflow). */
 export async function getWorkflowVersions(id: string): Promise<WorkflowVersions | null> {
-  const body = await getOne(`/api/v1/workflows/${encodeURIComponent(id)}/versions`)
-  if (!body) return null
-  if (!Array.isArray(body.items)) throw new EngineError(200, "réponse illisible")
-  const items = body.items.map(workflowVersion)
-  if (items.some((item) => item === null)) throw new EngineError(200, "réponse illisible")
-  return { items: items as WorkflowVersion[], active_version: num(body.active_version) }
+  const body = await getOne<WorkflowVersions>(`/api/v1/workflows/${encodeURIComponent(id)}/versions`)
+  if (body && !Array.isArray(body.items)) throw new EngineError(200, "réponse illisible")
+  return body
 }
 
 /**
@@ -1411,23 +1293,23 @@ export async function proposeRollback(id: string, version: number): Promise<{ pr
       headers: { "content-type": "application/json", "x-bosco-request": "1" }, body: JSON.stringify({ version }),
     })
   } catch { const lost = new EngineError(null, null); lost.unknown = true; throw lost }
-  const body: unknown = await response.json().catch(() => null)
-  if (response.ok && isObject(body) && typeof body.proposal === "string" && typeof body.version === "number") return { proposal: body.proposal, version: body.version }
-  const problem = !response.ok && (response.headers.get("content-type") ?? "").startsWith("application/problem+json") && isObject(body) ? body : null
-  const error = new EngineError(response.status, problem && typeof problem.code === "string" ? problem.code : response.ok ? "réponse illisible" : null)
-  if (problem && Array.isArray(problem.errors)) {
-    error.fields = objects(problem.errors).map((e) => ({ path: str(e.path) ?? "", message: `${str(e.code) ?? "invalide"} : ${str(e.message) ?? ""}` }))
+  const body = await response.json().catch(() => null) as { proposal?: string; version?: number; code?: string; errors?: { path?: string; code?: string; message?: string }[] } | null
+  if (response.ok && typeof body?.proposal === "string" && typeof body.version === "number") return { proposal: body.proposal, version: body.version }
+  const problem = !response.ok && (response.headers.get("content-type") ?? "").startsWith("application/problem+json") ? body : null
+  const error = new EngineError(response.status, problem?.code ?? (response.ok ? "réponse illisible" : null))
+  if (problem?.errors) {
+    error.fields = problem.errors.map((e) => ({ path: e.path ?? "", message: `${e.code ?? "invalide"} : ${e.message ?? ""}` }))
   }
   error.unknown = response.ok || (problem === null && [502, 503, 504].includes(response.status))
   throw error
 }
 /** The `limit` newest runs of `workflow`, one page; `more` when older runs exist. */
 export async function recentRuns(workflow: string, limit: number): Promise<{ runs: RunItem[]; more: boolean }> {
-  const page = await getPage(`/api/v1/runs?workflow=${encodeURIComponent(workflow)}&limit=${limit}`)
-  return { runs: page.items.map(runItem).filter((r): r is RunItem => r !== null), more: page.next_cursor !== undefined }
+  const page = await getPage<RunItem>(`/api/v1/runs?workflow=${encodeURIComponent(workflow)}&limit=${limit}`)
+  return { runs: page.items.map(runItem), more: page.next_cursor !== undefined }
 }
 export async function getRun(id: string): Promise<RunDetail | null> {
-  const body = await getOne(`/api/v1/runs/${encodeURIComponent(id)}`)
+  const body = await getOne<RunDetail>(`/api/v1/runs/${encodeURIComponent(id)}`)
   return body && runDetail(body)
 }
 
@@ -1436,10 +1318,8 @@ export type RunCancellation = { state: string; cancel_requested: boolean; senten
 
 /** Null when the run is unknown, or on a host that cannot cancel one. */
 export async function getRunCancellation(id: string): Promise<RunCancellation | null> {
-  const body = await getOne(`/api/v1/runs/${encodeURIComponent(id)}/cancellation`)
-  if (!body) return null
-  if (typeof body.state !== "string" || !Array.isArray(body.sentences)) throw new EngineError(200, "réponse illisible")
-  return { state: body.state, cancel_requested: body.cancel_requested === true, sentences: strings(body.sentences), refusal: str(body.refusal) ?? null }
+  const body = await getOne<RunCancellation>(`/api/v1/runs/${encodeURIComponent(id)}/cancellation`)
+  return body && { ...body, cancel_requested: body.cancel_requested ?? false, refusal: body.refusal ?? null }
 }
 
 /** Sent once; after an unclear answer the run is read again, never asked again. */
@@ -1455,51 +1335,22 @@ export async function cancelRun(id: string): Promise<void> {
   }
 }
 
-/** The interruption a task read carries; anything unreadable is ignored rather than guessed. */
-function interruptionOf(v: unknown): EngineInterruption | undefined {
-  if (!isObject(v) || !Number.isSafeInteger(v.attempt) || (v.outcome !== "stopped" && v.outcome !== "outcome_unknown")) return undefined
-  return {
-    attempt: v.attempt as number, outcome: v.outcome, incident_id: str(v.incident_id),
-    uncertain_calls: objects(v.uncertain_calls).flatMap((c) => typeof c.tool === "string" && c.tool ? [{ tool: c.tool, call_id: str(c.call_id) ?? "" }] : []),
-  }
-}
-
-function taskDetail(v: unknown, readStop = false): EngineTaskDetail | null {
-  const t = task(v)
-  if (!t || !isObject(v)) return null
-  return {
-    ...t, required_rights: strings(v.required_rights), evidence: strings(v.evidence), data: v.data, result: v.result,
-    waiting_for: v.waiting_for, block_reason: str(v.block_reason), trigger_reason: str(v.trigger_reason), auto_hold: str(v.auto_hold), interruption: interruptionOf(v.interruption),
-    ...(readStop && v.stoppable === true && Number.isSafeInteger(v.revision) && t.revision >= 0 ? { stoppable: true } : {}),
-  }
+function taskDetail(v: unknown): EngineTaskDetail {
+  const t = v as EngineTaskDetail
+  return { ...task(t), required_rights: t.required_rights ?? [], evidence: t.evidence ?? [] }
 }
 
 /** `GET /api/v1/auto-tasks`, the host's automatic-start bounds and per-persona live counts. */
 export async function getAutoTasks(signal?: AbortSignal): Promise<AutoTasksStatus> {
-  const body = await getOne("/api/v1/auto-tasks", signal)
+  const body = await getOne<AutoTasksStatus>("/api/v1/auto-tasks", signal)
   if (!body) throw new EngineError(404, "not_found")
-  const count = (v: unknown): v is number => typeof v === "number" && Number.isSafeInteger(v) && v >= 0
-  if (!count(body.per_persona) || !count(body.total) || !count(body.per_hour) || !count(body.total_running)
-    || !Array.isArray(body.personas)) throw new EngineError(200, "réponse illisible")
-  const personas = body.personas.map((raw) => {
-    if (!isObject(raw) || typeof raw.persona !== "string" || typeof raw.served !== "boolean" || typeof raw.on !== "boolean"
-      || typeof raw.paused !== "boolean" || !count(raw.running) || !count(raw.started_this_hour)
-      || !count(raw.concurrent) || !count(raw.per_hour)) throw new EngineError(200, "réponse illisible")
-    return {
-      persona: raw.persona, served: raw.served, on: raw.on, paused: raw.paused, running: raw.running, started_this_hour: raw.started_this_hour,
-      concurrent: raw.concurrent, per_hour: raw.per_hour,
-    }
-  })
-  return { per_persona: body.per_persona, total: body.total, per_hour: body.per_hour, total_running: body.total_running, personas }
+  return body
 }
 
 /** Task `id` with its detail, or null for 404. Its `revision` is the one an edit names (the ETag says the same). */
 export async function getTask(id: string, signal?: AbortSignal): Promise<EngineTaskDetail | null> {
-  const body = await getOne(`/api/v1/tasks/${encodeURIComponent(id)}`, signal)
-  if (!body) return null
-  const detail = taskDetail(body, true)
-  if (!detail || detail.id !== id) throw new EngineError(200, "réponse illisible")
-  return detail
+  const body = await getOne<EngineTaskDetail>(`/api/v1/tasks/${encodeURIComponent(id)}`, signal)
+  return body && taskDetail(body)
 }
 
 /** A new ordinary task, created by the owner: `assignee` is `owner` or `persona:<id>`; `due_at` a date YYYY-MM-DD. */
@@ -1523,20 +1374,18 @@ async function taskWrite(path: string, method: string, body: unknown, revision?:
     lost.unknown = true
     throw lost
   }
-  const parsed: unknown = await response.json().catch(() => null)
+  const parsed = await response.json().catch(() => null)
   if (response.ok) {
-    const detail = taskDetail(parsed, startedId !== undefined)
-    if (detail && (startedId === undefined || (response.status === 202 && detail.id === startedId && detail.state === "running"
-      && detail.revision > (revision ?? -1) && response.headers.get("etag") === `"${detail.revision}"`))) return detail
+    const detail = taskDetail(parsed)
+    if (startedId === undefined || (response.status === 202 && detail.id === startedId && detail.state === "running"
+      && detail.revision > (revision ?? -1) && response.headers.get("etag") === `"${detail.revision}"`)) return detail
     const unreadable = new EngineError(response.status, "réponse illisible")
     unreadable.unknown = true
     throw unreadable
   }
-  const problem = (response.headers.get("content-type") ?? "").startsWith("application/problem+json") && isObject(parsed) ? parsed : null
-  const error = new EngineError(response.status, problem && typeof problem.code === "string" ? problem.code : null)
-  error.fields = problem && Array.isArray(problem.errors)
-    ? problem.errors.filter(isObject).map((e) => ({ path: str(e.path) ?? "", message: str(e.message) ?? "" }))
-    : []
+  const problem = (response.headers.get("content-type") ?? "").startsWith("application/problem+json") && isObject(parsed) ? parsed as { code?: string; errors?: { path?: string; message?: string }[] } : null
+  const error = new EngineError(response.status, problem?.code ?? null)
+  error.fields = problem?.errors?.map((e) => ({ path: e.path ?? "", message: e.message ?? "" })) ?? []
   error.unknown = startedId !== undefined ? response.status >= 500 && error.code !== "conversations_unavailable"
     : problem === null && [502, 503, 504].includes(response.status)
   throw error
@@ -1614,38 +1463,30 @@ export type EngineFiring = {
   text?: string
 }
 
-function reminderOf(v: unknown): EngineReminder | null {
-  if (!isObject(v) || typeof v.id !== "string" || typeof v.label !== "string") return null
-  return {
-    id: v.id, label: v.label, kind: str(v.kind) ?? "once", every_minutes: num(v.every_minutes), next_due_at: str(v.next_due_at),
-    state: str(v.state) ?? "active", created_by: party(v.created_by), conversation: str(v.conversation), created_at: str(v.created_at) ?? "",
-  }
+function reminderOf(v: unknown): EngineReminder {
+  const r = v as EngineReminder
+  return { ...r, kind: r.kind ?? "once", state: r.state ?? "active", created_by: party(r.created_by), created_at: r.created_at ?? "" }
 }
-function firingOf(v: unknown): EngineFiring | null {
-  if (!isObject(v) || typeof v.id !== "string" || typeof v.reminder_id !== "string" || typeof v.label !== "string") return null
-  return {
-    id: v.id, reminder_id: v.reminder_id, label: v.label, due_at: str(v.due_at) ?? "", fired_at: str(v.fired_at) ?? "",
-    occurrences: Math.max(1, num(v.occurrences) ?? 1), created_by: party(v.created_by), conversation: str(v.conversation), acknowledged_at: str(v.acknowledged_at),
-    app: isObject(v.app) ? { id: str(v.app.id) ?? "", title: str(v.app.title) ?? "" } : undefined,
-    text: str(v.text),
-  }
+function firingOf(v: unknown): EngineFiring {
+  const f = v as EngineFiring
+  return { ...f, due_at: f.due_at ?? "", fired_at: f.fired_at ?? "", occurrences: Math.max(1, f.occurrences ?? 1), created_by: party(f.created_by) }
 }
 
-async function getList(path: string, key: string): Promise<unknown[]> {
-  const body = await getOne(path)
+async function getList<T = unknown>(path: string, key: string): Promise<T[]> {
+  const body = await getOne<Record<string, unknown>>(path)
   if (!body || !Array.isArray(body[key])) throw new EngineError(200, "réponse illisible")
-  return body[key] as unknown[]
+  return body[key] as T[]
 }
 
 /** The active reminders, newest first. */
-export const listReminders = async () => (await getList("/api/v1/reminders?state=active", "reminders")).map(reminderOf).filter((t): t is EngineReminder => t !== null)
+export const listReminders = async () => (await getList<EngineReminder>("/api/v1/reminders?state=active", "reminders")).map(reminderOf)
 /** The unread firings, newest first. */
-export const listFirings = async () => (await getList("/api/v1/reminder-firings?state=unread", "firings")).map(firingOf).filter((n): n is EngineFiring => n !== null)
+export const listFirings = async () => (await getList<EngineFiring>("/api/v1/reminder-firings?state=unread", "firings")).map(firingOf)
 
 /** A reminder the owner sets: once in `in_minutes` or at `at` (RFC 3339), or every `every_minutes`. */
 export type NewReminder = { label: string; in_minutes?: number; at?: string; every_minutes?: number }
 
-async function ownerPost<T>(path: string, body: unknown, read: (v: unknown) => T | null, method: "POST" | "DELETE" | "PATCH" = "POST"): Promise<T> {
+async function ownerPost<T>(path: string, body: unknown, read: (v: unknown) => T | null | undefined = (v) => v as T, method: "POST" | "DELETE" | "PATCH" = "POST"): Promise<T> {
   const headers: Record<string, string> = { "x-bosco-request": "1" }
   if (body !== undefined) headers["content-type"] = "application/json"
   let response: Response
@@ -1659,14 +1500,14 @@ async function ownerPost<T>(path: string, body: unknown, read: (v: unknown) => T
   const parsed: unknown = await response.json().catch(() => null)
   if (response.ok) {
     const value = read(parsed)
-    if (value) return value
+    if (value !== null && value !== undefined) return value
     const unreadable = new EngineError(response.status, "réponse illisible")
     unreadable.unknown = true
     throw unreadable
   }
-  const problem = (response.headers.get("content-type") ?? "").startsWith("application/problem+json") && isObject(parsed) ? parsed : null
-  const error = new EngineError(response.status, problem && typeof problem.code === "string" ? problem.code : null)
-  error.fields = problem && Array.isArray(problem.errors) ? problem.errors.filter(isObject).map((e) => ({ path: str(e.path) ?? "", message: str(e.message) ?? "" })) : []
+  const problem = (response.headers.get("content-type") ?? "").startsWith("application/problem+json") && isObject(parsed) ? parsed as { code?: string; errors?: { path?: string; message?: string }[] } : null
+  const error = new EngineError(response.status, problem?.code ?? null)
+  error.fields = problem?.errors?.map((e) => ({ path: e.path ?? "", message: e.message ?? "" })) ?? []
   error.unknown = problem === null && [502, 503, 504].includes(response.status)
   throw error
 }
@@ -1686,38 +1527,38 @@ export type PersonaDeletion = {
 /** A persona the running host does not reflect yet, a deletion that is not finished, or a built-in one that can be restored. */
 export type PersonaChange = { persona: string; builtin: boolean; state: "created" | "erasing" | "failed" | "deleted" | "available" | (string & {}); error?: string }
 
-const keptOf = (v: unknown): KeptFolder[] => objects(v).map((k) => ({ path: str(k.path) ?? "", code: str(k.code) ?? "", detail: str(k.detail) ?? "" }))
+const keptOf = (v: unknown): KeptFolder[] => (v as KeptFolder[] | undefined) ?? []
 
-const paused = (v: unknown) => isObject(v) && typeof v.paused === "boolean" ? { paused: v.paused, released: num(v.released_runs) ?? 0 } : null
+const paused = (v: unknown) => {
+  const p = v as { paused: boolean; released_runs?: number }
+  return { paused: p.paused, released: p.released_runs ?? 0 }
+}
 /** Nothing new starts as the persona until it is resumed; at once, and across restarts. */
 export const pausePersona = (persona: string) => ownerPost(`${personaPath(persona)}/pause`, undefined, paused)
 export const resumePersona = (persona: string) => ownerPost(`${personaPath(persona)}/resume`, undefined, paused)
 
 /** What deleting `persona` would do now; an answer it cannot read whole is refused, never shown in part. */
 export async function personaDeletion(persona: string): Promise<PersonaDeletion> {
-  const v = await getOne(`${personaPath(persona)}/deletion`)
+  const v = await getOne<PersonaDeletion>(`${personaPath(persona)}/deletion`)
   if (!v) throw new EngineError(404, "not_found")
-  const folder = isObject(v.folder) ? v.folder : null
-  const counts = [v.conversations, v.open_tasks]
-  if (!counts.every((n) => typeof n === "number") || !Array.isArray(v.blockers) || !Array.isArray(v.kept)
-    || (v.folder !== null && (!folder || typeof folder.path !== "string" || typeof folder.files !== "number" || typeof folder.bytes !== "number"))) throw new EngineError(200, "réponse illisible")
   return {
-    persona, builtin: v.builtin === true, conversations: num(v.conversations) ?? 0, open_tasks: num(v.open_tasks) ?? 0,
-    folder: folder && { path: String(folder.path), files: num(folder.files) ?? 0, bytes: num(folder.bytes) ?? 0, links: num(folder.links) ?? 0 },
-    kept: keptOf(v.kept),
-    blockers: objects(v.blockers).map((b) => ({ code: str(b.code) ?? "", message: str(b.message) ?? "", items: objects(b.items).map((i) => ({ id: str(i.id) ?? "", title: str(i.title) ?? "" })) })),
+    ...v, persona, builtin: v.builtin ?? false, conversations: v.conversations ?? 0, open_tasks: v.open_tasks ?? 0,
+    folder: v.folder && { ...v.folder, links: v.folder.links ?? 0 }, kept: keptOf(v.kept),
+    blockers: (v.blockers ?? []).map((b) => ({ ...b, items: b.items ?? [] })),
   }
 }
 /** Deletes `persona`: `confirm` is its id as typed, `folder` the folder shown as erased. */
 export const deletePersona = (persona: string, confirm: string, folder: string | null) =>
-  ownerPost(`${personaPath(persona)}/deletion`, { confirm, folder }, (v) => (isObject(v) && (v.state === "deleted" || v.state === "failed") ? { tasks: num(v.tasks) ?? 0 } : null))
+  ownerPost(`${personaPath(persona)}/deletion`, { confirm, folder }, (v) => {
+    const r = v as { state?: string; tasks?: number }
+    return r.state === "deleted" || r.state === "failed" ? { tasks: r.tasks ?? 0 } : null
+  })
 /** A deleted built-in persona is served again, with its default definition. */
 export const restorePersona = (persona: string) => ownerPost(`${personaPath(persona)}/restore`, undefined, (v) => (isObject(v) ? true : null))
 /** The deletions that are not finished, and the built-in personas that can be restored. */
 export async function personaChanges(): Promise<PersonaChange[]> {
-  const body = await getOne("/api/v1/persona-changes")
-  return objects(body?.changes).flatMap((c) => typeof c.persona === "string" && typeof c.state === "string"
-    ? [{ persona: c.persona, builtin: c.builtin === true, state: c.state, error: str(c.error) }] : [])
+  const body = await getOne<{ changes?: PersonaChange[] }>("/api/v1/persona-changes")
+  return (body?.changes ?? []).map((c) => ({ ...c, builtin: c.builtin ?? false }))
 }
 
 /** Sets a reminder for the owner; 201 with it, 422 `invalid` with each refused field. */
@@ -1725,61 +1566,7 @@ export const createReminder = (reminder: NewReminder) => ownerPost("/api/v1/remi
 /** Stops an active reminder; its unread firing stays. 409 `reminder_not_active` once it fired or was stopped. */
 export const cancelReminder = (id: string) => ownerPost(`/api/v1/reminders/${encodeURIComponent(id)}/cancel`, undefined, reminderOf)
 
-function previewOutcome(v: unknown): PreviewOutcome | null {
-  if (!isObject(v) || typeof v.state !== "string") return null
-  if (v.state === "completed") return { state: "completed" }
-  if (v.state === "failed") {
-    if ((v.step !== undefined && typeof v.step !== "string") || (v.code !== undefined && typeof v.code !== "string")) return null
-    return { state: "failed", step: str(v.step), code: str(v.code) }
-  }
-  if (v.state === "would_ask") {
-    if (typeof v.step !== "string" || !Array.isArray(v.options)) return null
-    return { state: "would_ask", step: v.step, options: strings(v.options) }
-  }
-  if (v.state === "partial") {
-    if (typeof v.step !== "string" || typeof v.reason !== "string") return null
-    return { state: "partial", step: v.step, reason: v.reason }
-  }
-  return null
-}
-function previewOutput(v: unknown): { name: string; value?: unknown } | null {
-  if (!isObject(v) || typeof v.name !== "string") return null
-  return "value" in v ? { name: v.name, value: v.value } : { name: v.name }
-}
-function previewTask(v: unknown): PreviewEvent["tasks"][number] | null {
-  if (!isObject(v) || typeof v.id !== "string" || typeof v.action !== "string" || typeof v.state !== "string") return null
-  return { id: v.id, action: v.action, state: v.state }
-}
-function previewSeen(v: unknown): PreviewEvent["seen"][number] | null {
-  if (!isObject(v) || typeof v.set !== "string" || typeof v.mode !== "string" || typeof v.result !== "boolean") return null
-  return { set: v.set, mode: v.mode, result: v.result }
-}
-function previewEvent(v: unknown): PreviewEvent | null {
-  if (!isObject(v) || typeof v.admission_sequence !== "number" || !Number.isSafeInteger(v.admission_sequence)
-    || typeof v.occurred !== "string" || typeof v.kind !== "string" || typeof v.truncated !== "boolean"
-    || !Array.isArray(v.outputs) || !Array.isArray(v.tasks) || !Array.isArray(v.seen)) return null
-  const outcome = previewOutcome(v.outcome)
-  const outputs = v.outputs.map(previewOutput)
-  const tasks = v.tasks.map(previewTask)
-  const seen = v.seen.map(previewSeen)
-  if (!outcome || outputs.some((o) => o === null) || tasks.some((t) => t === null) || seen.some((s) => s === null)) return null
-  return {
-    admission_sequence: v.admission_sequence, occurred: v.occurred, kind: v.kind, outcome,
-    outputs: outputs as PreviewEvent["outputs"], tasks: tasks as PreviewEvent["tasks"], seen: seen as PreviewEvent["seen"],
-    truncated: v.truncated,
-  }
-}
-function previewOf(v: unknown): ProposalPreview | null {
-  if (!isObject(v) || typeof v.proposal !== "string" || typeof v.workflow !== "string"
-    || typeof v.base_version !== "number" || typeof v.proposed_version !== "number" || typeof v.snapshot_at !== "string" || typeof v.history_truncated !== "boolean"
-    || typeof v.partial !== "boolean" || typeof v.truncated !== "boolean" || !Array.isArray(v.events)) return null
-  const events = v.events.map(previewEvent)
-  if (events.some((e) => e === null)) return null
-  return {
-    proposal: v.proposal, workflow: v.workflow, base_version: v.base_version, proposed_version: v.proposed_version, snapshot_at: v.snapshot_at,
-    history_truncated: v.history_truncated, partial: v.partial, truncated: v.truncated, events: events as PreviewEvent[],
-  }
-}
+const previewOf = (v: unknown) => v as ProposalPreview
 /** Replays a proposal on its workflow's most recent retained events offline; never activates it. */
 export const previewProposal = (id: string) => ownerPost(`/api/v1/proposals/${encodeURIComponent(id)}/preview`, {}, previewOf)
 /** Marks a firing read; the reminder itself is untouched. */
@@ -1787,7 +1574,7 @@ export const previewProposal = (id: string) => ownerPost(`/api/v1/proposals/${en
 export const rerunTestCases = (id: string) => ownerPost(
   `/api/v1/proposals/${encodeURIComponent(id)}/test-cases`,
   { rerun: true },
-  (v) => testReport(v) ?? null,
+  (v) => testReport(v),
 )
 export const ackFiring = (id: string) => ownerPost(`/api/v1/reminder-firings/${encodeURIComponent(id)}/ack`, undefined, firingOf)
 
@@ -1811,17 +1598,12 @@ export type EngineScheduledTask = {
   last_fired_at?: string
   last_task?: { id: string; state: string }
 }
-function scheduledTaskOf(v: unknown): EngineScheduledTask | null {
-  if (!isObject(v) || typeof v.id !== "string" || typeof v.persona !== "string" || typeof v.goal !== "string") return null
-  const last = isObject(v.last_task) && typeof v.last_task.id === "string" ? { id: v.last_task.id, state: str(v.last_task.state) ?? "" } : undefined
-  return {
-    id: v.id, persona: v.persona, title: str(v.title) ?? v.goal.split("\n")[0], goal: v.goal, kind: str(v.kind) ?? "once",
-    every_minutes: num(v.every_minutes), next_due_at: str(v.next_due_at), state: str(v.state) ?? "active",
-    created_at: str(v.created_at) ?? "", last_fired_at: str(v.last_fired_at), last_task: last, display_id: str(v.display_id),
-  }
+function scheduledTaskOf(v: unknown): EngineScheduledTask {
+  const s = v as EngineScheduledTask
+  return { ...s, title: s.title ?? s.goal.split("\n")[0], kind: s.kind ?? "once", state: s.state ?? "active", created_at: s.created_at ?? "" }
 }
 /** Every scheduled task, active, done and stopped, newest first. A read: nothing is scheduled or stopped. */
-export const listScheduledTasks = async () => (await getList("/api/v1/scheduled-tasks?state=all", "scheduled_tasks")).map(scheduledTaskOf).filter((m): m is EngineScheduledTask => m !== null)
+export const listScheduledTasks = async () => (await getList<EngineScheduledTask>("/api/v1/scheduled-tasks?state=all", "scheduled_tasks")).map(scheduledTaskOf)
 
 /** A drawn answer of a conversation: the call that drew it. */
 export type AnswerRef = { persona: string; conversation: string; call: string }
@@ -1845,39 +1627,23 @@ export type KeepOffer = {
   model_calls: number
 }
 
-const modeOf = (v: unknown): KeepMode => (v === "recomputed" || v === "asked" ? v : "as_is")
-function keptDisplayOf(v: unknown): KeptDisplay | null {
-  if (!isObject(v) || typeof v.id !== "string") return null
-  const answer = answerOf(v.answer)
-  const source = objectValue(v.source) ?? {}, failure = objectValue(v.failure)
+const EMPTY_ANSWER: Answer = { display: { title: "", summary: "", blocks: [] }, reads: [], author: "", model: "", at: "" }
+function keptDisplayOf(v: unknown): KeptDisplay {
+  const k = v as KeptDisplay
+  const answer = answerOf(k.answer)
   return {
-    id: v.id, name: str(v.name) ?? "", place: v.place === "page" ? "page" : "today", mode: modeOf(v.mode), read_at: str(v.read_at) ?? "", created_at: str(v.created_at) ?? "",
-    unreadable: v.unreadable === true || !answer, answer: answer ?? { display: { title: "", summary: "", blocks: [] }, reads: [], author: "", model: "", at: "" },
-    source: { persona: str(source.persona) ?? "", conversation: str(source.conversation) ?? "", call: str(source.call) ?? "" },
-    scheduled_task: scheduledTaskOf(v.scheduled_task) ?? undefined, refreshing: v.refreshing === true,
-    failure: failure ? { at: str(failure.at) ?? "", reason: str(failure.reason) ?? "" } : undefined,
+    ...k, unreadable: k.unreadable || !answer, answer: answer ?? EMPTY_ANSWER,
+    source: { persona: k.source?.persona ?? "", conversation: k.source?.conversation ?? "", call: k.source?.call ?? "" },
+    scheduled_task: k.scheduled_task && scheduledTaskOf(k.scheduled_task), refreshing: k.refreshing ?? false,
   }
 }
 /** Every kept answer, in the order they were kept. */
-export const listKept = async () => (await getList("/api/v1/displays", "displays")).map(keptDisplayOf).filter((k): k is KeptDisplay => k !== null)
+export const listKept = async () => (await getList<KeptDisplay>("/api/v1/displays", "displays")).map(keptDisplayOf)
 
-const wayOf = (v: unknown): KeepWay => {
-  const way = objectValue(v) ?? {}
-  const reads = Array.isArray(way.reads) ? way.reads.filter(isObject) : []
-  return {
-    possible: way.possible === true, why: str(way.why), name: str(way.name) ?? "",
-    reads: reads.map((r) => ({ tool: str(r.tool) ?? "", arguments: str(r.arguments) ?? "", dated: r.dated === true })),
-  }
-}
 export async function getKeepOffer(source: AnswerRef): Promise<KeepOffer | null> {
-  const v = await getOne(`/api/v1/displays/offer?${new URLSearchParams(source)}`)
+  const v = await getOne<KeepOffer>("/api/v1/displays/offer?" + new URLSearchParams(source))
   if (!v) return null
-  const list = (value: unknown) => (Array.isArray(value) ? value : [])
-  return {
-    name: str(v.name) ?? "", question: str(v.question) ?? "", best: modeOf(v.best), recomputed: wayOf(v.recomputed), asked: wayOf(v.asked),
-    gone: list(v.gone).filter((line): line is string => typeof line === "string"), preview: answerOf(v.preview),
-    model_calls: typeof v.model_calls === "number" ? v.model_calls : 5,
-  }
+  return { ...v, recomputed: { ...v.recomputed, reads: v.recomputed.reads ?? [] }, asked: { ...v.asked, reads: v.asked.reads ?? [] }, gone: v.gone ?? [], preview: answerOf(v.preview) }
 }
 /** Keeps an answer; 422 `invalid` names what is refused, 404 when its conversation is gone. */
 export const keepAnswer = (keep: { source: AnswerRef; name: string; place: KeepPlace; mode: KeepMode; question?: string; rhythm?: Rhythm }) => ownerPost("/api/v1/displays", keep, keptDisplayOf)

@@ -1,5 +1,4 @@
 import { HttpError, type SessionClient } from "@withnav/chat"
-import { isObject } from "../json"
 import { noteRefusal } from "./origin-refused-store"
 import { questionsChanged } from "../apps/client"
 
@@ -41,20 +40,14 @@ function ownWords(code: string | undefined, body: unknown): string | null {
 /** The model a refusal says the context size of is missing or too small; null for any other refusal. */
 export function modelToSize(code: string | undefined, body: unknown): string | null {
   if (code !== "no_context_window" && code !== "impossible_context_budget") return null
-  const first = isObject(body) && Array.isArray(body.errors) ? body.errors.find(isObject) : undefined
-  const path = typeof first?.path === "string" ? first.path.match(/^\/models\/(.+)\/context_window$/) : null
-  return path ? path[1] : null
+  const first = (body as { errors?: { path?: string }[] } | null)?.errors?.[0]
+  return first?.path?.match(/^\/models\/(.+)\/context_window$/)?.[1] ?? null
 }
 
 /** A refusal's words: the problem's first diagnostic, else its title, else its code. */
 function problemMessage(body: unknown, status: number): string {
-  if (isObject(body)) {
-    const first = Array.isArray(body.errors) ? body.errors.find(isObject) : undefined
-    if (first && typeof first.message === "string" && first.message) return first.message
-    if (typeof body.title === "string" && body.title) return body.title
-    if (typeof body.code === "string") return body.code
-  }
-  return `HTTP ${status}`
+  const problem = body as { errors?: { message?: string }[]; title?: string; code?: string } | null
+  return problem?.errors?.[0]?.message || problem?.title || problem?.code || `HTTP ${status}`
 }
 
 /** One request with the paired cookie, a `Blob` sent as its bytes; a 401 calls `onUnauthorized`, a refusal throws its problem's words. */
@@ -86,7 +79,7 @@ async function answered(onUnauthorized: () => void, method: string, path: string
     const text = await response.text()
     let parsed: unknown
     try { parsed = text ? JSON.parse(text) : undefined } catch { parsed = undefined }
-    const code = isObject(parsed) && typeof parsed.code === "string" ? parsed.code : undefined
+    const code = (parsed as { code?: string } | null)?.code
     noteRefusal(code)
     throw new HttpError(response.status, ownWords(code, parsed) ?? problemMessage(parsed, response.status), code, parsed)
   }
@@ -156,14 +149,14 @@ function alwaysFr(label: string, tool: string): string {
 function asShown(line: string): string {
   if (!line.startsWith("data:")) return line
   try {
-    const event: unknown = JSON.parse(line.slice(5))
-    if (!isObject(event) || !isObject(event.payload)) return line
-    const payload = event.payload
+    const event = JSON.parse(line.slice(5)) as { kind?: string; payload?: { name?: string; tool?: string; always_label?: string } } | null
+    const payload = event?.payload
+    if (!event || !payload) return line
     if (event.kind === "command.result" && payload.name === "mcp_tools") payload.name = "tools_changed"
-    else if (event.kind === "permission.requested" && typeof payload.tool === "string") {
+    else if (event.kind === "permission.requested" && payload.tool) {
       const tool = payload.tool
       const label = payload.always_label
-      if (typeof label === "string") payload.always_label = alwaysFr(label, tool)
+      if (label) payload.always_label = alwaysFr(label, tool)
       payload.tool = toolName(tool)
       if (payload.tool === tool && payload.always_label === label) return line
     } else return line

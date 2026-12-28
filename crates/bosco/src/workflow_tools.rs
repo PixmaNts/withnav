@@ -25,8 +25,6 @@
 //! time, and a call without a recorded id is refused rather than given an invented one.
 
 use std::collections::{BTreeSet, HashMap};
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use bosco_core::api::web::CallableWorkflowItem;
@@ -37,12 +35,12 @@ use sha2::{Digest, Sha256};
 use tokio_util::sync::CancellationToken;
 use withnav_harness::agent::actor::AgentActor;
 use withnav_harness::agent::host::ToolCeiling;
-use withnav_harness::error::ToolError;
 use withnav_harness::session::StartedSession;
-use withnav_harness::tools::{Approval, Tool, ToolContext, ToolResult};
+use withnav_harness::tools::{Approval, Tool, ToolResult};
 
 use crate::engine_tools::bounded;
 use crate::personas::Persona;
+use crate::tools::{Failure, Refusal, guarded, ok_json, parse};
 
 pub const WORKFLOW_SEARCH: &str = "workflow_search";
 pub const WORKFLOW_CALL: &str = "workflow_call";
@@ -254,22 +252,20 @@ pub(crate) fn install(
         sequence: None,
     };
     for (item, name) in pinned_names(&callable) {
-        actor.registry.register(Box::new(WorkflowTool {
-            caller: caller.clone(),
+        actor.registry.register(workflow_tool(
+            caller.clone(),
             name,
-            kind: Kind::Pinned {
+            Kind::Pinned {
                 workflow: item.id.clone(),
                 description: item.description.clone(),
                 input: item.input.clone(),
             },
-        }));
+        ));
     }
     for (name, kind) in [(WORKFLOW_SEARCH, Kind::Search), (WORKFLOW_CALL, Kind::Call)] {
-        actor.registry.register(Box::new(WorkflowTool {
-            caller: caller.clone(),
-            name: name.to_owned(),
-            kind,
-        }));
+        actor
+            .registry
+            .register(workflow_tool(caller.clone(), name.to_owned(), kind));
     }
 }
 
@@ -301,15 +297,15 @@ pub(crate) async fn bounded_tools(
         };
         let name = pinned_name(id, &taken);
         taken.insert(name.clone());
-        registered.push(Box::new(WorkflowTool {
-            caller: caller.clone(),
+        registered.push(workflow_tool(
+            caller.clone(),
             name,
-            kind: Kind::Pinned {
+            Kind::Pinned {
                 workflow: item.id.clone(),
                 description: item.description.clone(),
                 input: item.input.clone(),
             },
-        }));
+        ));
     }
     Ok(registered)
 }
@@ -323,6 +319,7 @@ struct Caller {
     sequence: Option<Arc<dyn bosco_engine::ports::agents::AgentCallObserver>>,
 }
 
+#[derive(Clone)]
 enum Kind {
     Search,
     Call,
@@ -331,12 +328,6 @@ enum Kind {
         description: String,
         input: Value,
     },
-}
-
-struct WorkflowTool {
-    caller: Caller,
-    name: String,
-    kind: Kind,
 }
 
 /// What every result says of the outputs a workflow returns.
@@ -356,21 +347,20 @@ struct CallArgs {
     arguments: Value,
 }
 
-impl Tool for WorkflowTool {
-    fn approval(&self) -> Approval {
-        match self.kind {
-            Kind::Search => Approval::Unasked,
-            Kind::Call | Kind::Pinned { .. } => Approval::Decided,
-        }
-    }
+#[derive(Clone)]
+struct WorkflowState {
+    caller: Caller,
+    name: String,
+    kind: Kind,
+    /// The model's call id, taken from the dispatch before anything can return early.
+    call_id: Arc<Mutex<Option<String>>>,
+}
 
-    fn name(&self) -> &str {
-        &self.name
-    }
-
-    fn schema(&self) -> Value {
-        match &self.kind {
-            Kind::Search => json!({
+fn workflow_tool(caller: Caller, name: String, kind: Kind) -> Box<dyn Tool> {
+    let (approval, schema) = match &kind {
+        Kind::Search => (
+            Approval::Unasked,
+            json!({
                 "description": "List the workflows you may call and are not already given as tools: each with its id, a short description and its input schema, only those whose id or description contains `query` (case-insensitive) when you give one. Then call one with workflow_call.",
                 "parameters": {
                     "type": "object",
@@ -378,7 +368,10 @@ impl Tool for WorkflowTool {
                     "additionalProperties": false
                 }
             }),
-            Kind::Call => json!({
+        ),
+        Kind::Call => (
+            Approval::Decided,
+            json!({
                 "description": format!("Call one workflow you found with workflow_search, by its id, with arguments matching its input schema. It runs to its end and returns its state and declared outputs; a workflow still running after its own time limit answers {{\"state\": \"running\", \"run_id\": ...}} and continues. {OUTPUTS_ARE_DATA}"),
                 "parameters": {
                     "type": "object",
@@ -390,50 +383,58 @@ impl Tool for WorkflowTool {
                     "additionalProperties": false
                 }
             }),
-            Kind::Pinned {
-                description, input, ..
-            } => json!({
+        ),
+        Kind::Pinned {
+            description, input, ..
+        } => (
+            Approval::Decided,
+            json!({
                 "description": format!("{description} {OUTPUTS_ARE_DATA}"),
                 "parameters": input,
             }),
-        }
-    }
+        ),
+    };
+    let state = WorkflowState {
+        caller,
+        name: name.clone(),
+        kind,
+        call_id: Arc::new(Mutex::new(None)),
+    };
+    guarded!(state, &name, approval, schema, None, Some(note_call), run)
+}
 
-    fn call<'a>(
-        &'a self,
-        args: Value,
-        cancel: CancellationToken,
-        _cx: &'a ToolContext,
-    ) -> Pin<Box<dyn Future<Output = Result<ToolResult, ToolError>> + Send + 'a>> {
-        Box::pin(async move {
-            // The call id is taken before anything can return early (a cancel, malformed
-            // arguments): an id left noted would be read by a later call of the same tool.
-            let call_id = if let Some(sequence) = &self.caller.sequence {
-                sequence.sequence().map(|seq| seq.to_string())
-            } else {
-                take_dispatch(&self.caller.session, &self.name)
-            };
-            if cancel.is_cancelled() {
-                return Err(ToolError::Canceled);
-            }
-            match &self.kind {
-                Kind::Search => Ok(self.caller.search(args).await),
-                Kind::Call => match serde_json::from_value::<CallArgs>(args) {
-                    Ok(CallArgs {
-                        workflow,
-                        arguments,
-                    }) => {
-                        self.caller
-                            .call(call_id, &workflow, arguments, &cancel)
-                            .await
-                    }
-                    Err(error) => Ok(ToolResult::error("invalid_arguments", error.to_string())),
-                },
-                Kind::Pinned { workflow, .. } => {
-                    self.caller.call(call_id, workflow, args, &cancel).await
-                }
-            }
-        })
+fn note_call(state: &WorkflowState) {
+    let call_id = if let Some(sequence) = &state.caller.sequence {
+        sequence.sequence().map(|seq| seq.to_string())
+    } else {
+        take_dispatch(&state.caller.session, &state.name)
+    };
+    *state.call_id.lock().unwrap_or_else(PoisonError::into_inner) = call_id;
+}
+
+async fn run(
+    state: WorkflowState,
+    args: Value,
+    cancel: CancellationToken,
+) -> Result<ToolResult, Failure> {
+    let call_id = state
+        .call_id
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .take();
+    match &state.kind {
+        Kind::Search => Ok(ok_json(state.caller.search(args).await?)),
+        Kind::Call => {
+            let CallArgs {
+                workflow,
+                arguments,
+            } = parse(args)?;
+            state
+                .caller
+                .call(call_id, &workflow, arguments, &cancel)
+                .await
+        }
+        Kind::Pinned { workflow, .. } => state.caller.call(call_id, workflow, args, &cancel).await,
     }
 }
 
@@ -448,15 +449,9 @@ impl Caller {
             .unwrap_or_else(|_| Err(EngineError::Store("the read stopped".into())))
     }
 
-    async fn search(&self, args: Value) -> ToolResult {
-        let SearchArgs { query } = match serde_json::from_value(args) {
-            Ok(args) => args,
-            Err(error) => return ToolResult::error("invalid_arguments", error.to_string()),
-        };
-        let callable = match self.callable().await {
-            Ok(callable) => callable,
-            Err(error) => return unavailable(&error),
-        };
+    async fn search(&self, args: Value) -> Result<Value, Refusal> {
+        let SearchArgs { query } = parse(args)?;
+        let callable = self.callable().await.map_err(|error| unavailable(&error))?;
         let needle = query
             .as_deref()
             .map(str::trim)
@@ -491,7 +486,7 @@ impl Caller {
                 found.len() - MAX_FOUND
             ));
         }
-        ToolResult::ok(body.to_string())
+        Ok(body)
     }
 
     async fn call(
@@ -500,32 +495,31 @@ impl Caller {
         workflow: &str,
         arguments: Value,
         cancel: &CancellationToken,
-    ) -> Result<ToolResult, ToolError> {
+    ) -> Result<ToolResult, Failure> {
         if !arguments.is_object() {
-            return Ok(ToolResult::error(
-                "invalid_arguments",
-                "the workflow's arguments are one JSON object",
-            ));
+            return Err(Refusal::invalid("the workflow's arguments are one JSON object").into());
         }
         let Some(call_id) = call_id else {
             // Without the model's call id a replay could not be told from a new call.
-            return Ok(ToolResult::error(
+            return Err(Refusal::new(
                 "no_call_identity",
                 "this call has no identity, so it was not made",
-            ));
+            )
+            .into());
         };
         let request_id = format!("{}:{call_id}", self.session);
-        let callable = match self.callable().await {
-            Ok(callable) => callable,
-            Err(error) => return Ok(unavailable(&error)),
-        };
+        let callable = self
+            .callable()
+            .await
+            .map_err(|error| Failure::Refused(unavailable(&error)))?;
         // Said alike for a workflow that does not exist and one this persona may not call: the
         // answer never tells a persona what another may do.
         if !callable.iter().any(|item| item.id == workflow) {
-            return Ok(ToolResult::error(
+            return Err(Refusal::new(
                 "workflow_unavailable",
                 format!("no workflow {workflow:?} is available to you; use workflow_search"),
-            ));
+            )
+            .into());
         }
         let persona = self.persona.id();
         match self
@@ -535,27 +529,30 @@ impl Caller {
         {
             Ok(WorkflowCall::Admitted { .. } | WorkflowCall::Duplicate { .. }) => {}
             Ok(WorkflowCall::Conflict) => {
-                return Ok(ToolResult::error(
+                return Err(Refusal::new(
                     "conflict",
                     "this call was already made with other arguments or for another workflow",
-                ));
+                )
+                .into());
             }
             Ok(WorkflowCall::Refused(refusal)) => {
                 let message = format!("not called: {refusal}");
-                return Ok(ToolResult::error(refusal.code(), message));
+                return Err(Refusal::new(refusal.code(), message).into());
             }
-            Err(error) => return Ok(unavailable(&error)),
+            Err(error) => return Err(unavailable(&error).into()),
         }
         // The wait ends with the run or with the workflow's own time limit; a cancelled session
         // leaves the run going and the same request id returns it next time.
         let state = tokio::select! {
             state = self.engine.wait_workflow_call(persona, &request_id, workflow) => state,
-            () = cancel.cancelled() => return Err(ToolError::Canceled),
+            () = cancel.cancelled() => return Err(Failure::Cancelled),
         };
         let state = match state {
             Ok(Some(state)) => state,
-            Ok(None) => return Ok(unavailable(&EngineError::Store("the call vanished".into()))),
-            Err(error) => return Ok(unavailable(&error)),
+            Ok(None) => {
+                return Err(unavailable(&EngineError::Store("the call vanished".into())).into());
+            }
+            Err(error) => return Err(unavailable(&error).into()),
         };
         let body = if state.terminal {
             let mut body = json!({
@@ -576,14 +573,14 @@ impl Caller {
                 "note": "still running after its time limit; it continues. Call again with the same arguments later only if you need its outputs.",
             })
         };
-        Ok(ToolResult::ok(body.to_string()))
+        Ok(ok_json(body))
     }
 }
 
 /// An engine fault as the tool error the model reads: its cause stays in the host's log.
-fn unavailable(error: &EngineError) -> ToolResult {
+fn unavailable(error: &EngineError) -> Refusal {
     tracing::error!(%error, "workflow tool failed");
-    ToolResult::error(
+    Refusal::new(
         "internal",
         "the engine could not answer; the cause is in Bosco's log",
     )

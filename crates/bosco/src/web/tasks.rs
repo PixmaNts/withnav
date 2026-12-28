@@ -18,9 +18,9 @@ use super::HostState;
 use super::conversations::conversations;
 use super::problem::{self, Refusal};
 use super::request::{Empty, IfMatch, Object, PathOf, QueryOf, engine_read, to_the_end};
-use crate::delegation::{LEASE_MARGIN, TURN_TIMEOUT, TaskStart};
 use crate::persona_host::HostCore;
 use crate::personas::Persona;
+use crate::task_run::{self, Claim, Job, LEASE_MARGIN, TURN_TIMEOUT, TaskStart};
 
 pub(super) async fn list(
     State(state): State<HostState>,
@@ -423,17 +423,13 @@ async fn claim_task_turn(
     let handle = state.owner_turns.register(&started.task);
     let response = answer(StatusCode::ACCEPTED, &started.task, true, None);
     tokio::spawn(async move {
-        let start = TaskStart::Owner;
-        crate::delegation::run_owner_task(
-            host,
-            target,
-            engine,
-            lock,
-            started,
-            start,
-            &handle.cancel,
-        )
-        .await;
+        let claim = Claim::new(&started.task.item.id, &lock, started.generation);
+        let job = Job::Started {
+            claim,
+            task: Box::new(started.task),
+            start: TaskStart::Owner,
+        };
+        let _ = task_run::launch(&host, &engine, &target, &handle.cancel, job).await;
         drop(handle);
     });
     Ok(response)

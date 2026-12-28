@@ -18,22 +18,9 @@ use std::sync::{Arc, Weak};
 
 use bosco_engine::{ClaimedScheduledTask, DelegationEnd, Engine};
 use tokio_util::sync::CancellationToken;
-use withnav_harness::agent::host::SuppliedRequest;
 
-use crate::delegation::{
-    LEASE_MARGIN, OpenTaskError, TURN_TIMEOUT, attempt_open_failed, open_task_turn, run_turn,
-};
 use crate::persona_host::HostCore;
-use crate::task_turns::Opening;
-
-/// The source of a scheduled task's goal in the persona's conversation: the owner's schedule.
-const SOURCE: &str = "schedule:owner";
-
-/// What a scheduled task's conversation opens with, before the goal.
-const BRIEF: &str = "The owner scheduled the task below for you; it runs now, at its \
-deadline. The owner is not in this conversation: nobody can answer a question or approve an \
-action here. Work with what you are allowed to do, then end with your answer for the owner.\n\n\
-Task:\n";
+use crate::task_run::{self, Claim, Job, LEASE_MARGIN, TURN_TIMEOUT};
 
 /// Claims every firing due now and starts its turn; returns the turns started.
 pub(crate) async fn fire_due(
@@ -73,6 +60,7 @@ pub(crate) async fn run_scheduled_tasks(host: Weak<HostCore>, engine: Engine) {
 /// Runs one claimed firing and closes its task with the turn's outcome.
 async fn run(host: Arc<HostCore>, engine: Engine, claimed: ClaimedScheduledTask) {
     let scheduled_task = &claimed.scheduled_task;
+    let claim = Claim::new(&claimed.task_id, &claimed.lock, claimed.generation);
     if let Some((app, name)) = &claimed.trigger {
         let evidence = vec![
             format!("scheduled_task:{}", scheduled_task.id),
@@ -82,75 +70,38 @@ async fn run(host: Arc<HostCore>, engine: Engine, claimed: ClaimedScheduledTask)
             Ok(answer) => DelegationEnd::Done { answer, evidence },
             Err(reason) => DelegationEnd::Failed { reason, evidence },
         };
-        return close(&engine, &claimed, end).await;
+        task_run::close(&engine, &claim, end).await;
+        return;
     }
     if let Some(display) = &scheduled_task.display_id {
         let end = crate::displays::refresh::fire(&host, &claimed, display).await;
-        return close(&engine, &claimed, end).await;
+        task_run::close(&engine, &claim, end).await;
+        return;
     }
-    let evidence = vec![format!("scheduled_task:{}", scheduled_task.id)];
-    let target = host
+    let Some(target) = host
         .live
         .current()
         .persona(&scheduled_task.persona)
-        .cloned();
-    let cancel = CancellationToken::new();
-    let end = match target {
-        None => DelegationEnd::Failed {
+        .cloned()
+    else {
+        let end = DelegationEnd::Failed {
             reason: format!("no persona {} runs in Bosco", scheduled_task.persona),
-            evidence,
-        },
-        Some(target) => {
-            match open_task_turn(&host, &target, opening(&scheduled_task.goal), &cancel).await {
-                Ok(turn) => {
-                    if turn
-                        .journal(&engine, &claimed.task_id, &claimed.lock, claimed.generation)
-                        .await
-                    {
-                        let prompt = format!("{BRIEF}{}", scheduled_task.goal);
-                        run_turn(&turn, SOURCE, &prompt, &cancel, evidence).await.0
-                    } else {
-                        attempt_open_failed(evidence)
-                    }
-                }
-                Err(OpenTaskError::TimedOut) => DelegationEnd::Failed {
-                    reason: "the persona's conversation could not be opened in time".into(),
-                    evidence,
-                },
-                Err(OpenTaskError::Cancelled) => DelegationEnd::Failed {
-                    reason: "the persona's conversation could not be opened".into(),
-                    evidence,
-                },
-                Err(OpenTaskError::Failed(reason)) => DelegationEnd::Failed { reason, evidence },
-            }
-        }
+            evidence: vec![format!("scheduled_task:{}", scheduled_task.id)],
+        };
+        task_run::close(&engine, &claim, end).await;
+        return;
     };
-    close(&engine, &claimed, end).await;
-}
-
-/// He accepted the goal when he scheduled it; [`Opening::scheduled`] says what that is worth.
-fn opening(goal: &str) -> Opening {
-    Opening {
-        request: Some(SuppliedRequest {
-            captain: goal.to_owned(),
-            wording: None,
-        }),
-        scheduled: true,
-    }
-}
-
-async fn close(engine: &Engine, claimed: &ClaimedScheduledTask, end: DelegationEnd) {
-    match engine
-        .close_delegated_task(&claimed.task_id, &claimed.lock, claimed.generation, end)
-        .await
-    {
-        Ok(Some(_)) => {}
-        Ok(None) => tracing::warn!(
-            task = claimed.task_id,
-            "a scheduled_task's task was closed already"
-        ),
-        Err(error) => {
-            tracing::error!(%error, task = claimed.task_id, "recording a scheduled_task's end")
-        }
-    }
+    let cancel = CancellationToken::new();
+    let _ = task_run::launch(
+        &host,
+        &engine,
+        &target,
+        &cancel,
+        Job::Scheduled {
+            claim,
+            scheduled_task: scheduled_task.id.clone(),
+            goal: scheduled_task.goal.clone(),
+        },
+    )
+    .await;
 }

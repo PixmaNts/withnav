@@ -43,12 +43,13 @@ use withnav_harness::permission::floor::{self, FloorContext};
 use withnav_harness::permission::rules::{Rule, names_host};
 use withnav_harness::session::{AdmittedMcpTool, AloneCall, Consent, UnattendedRefusal, Withheld};
 use withnav_harness::tools::fetch::{FetchGuard, FetchTool, FetchVerdict, UNAVAILABLE};
-use withnav_harness::tools::{Tool, ToolContext, ToolResult, ToolStatus};
+use withnav_harness::tools::{Approval, Tool, ToolContext, ToolResult, ToolStatus};
 
 use crate::grants::{Confinement, WorkflowGate};
 use crate::off_conversation::GrantedMcpTool;
 use crate::persona_host::{HostCore, PersonaHost};
 use crate::personas::{FILE_TOOLS, Persona};
+use crate::tools::{Failure, guarded};
 
 /// The port the host gives the engine ([`bosco_engine::Engine::set_tools`]).
 pub(crate) struct HostTools {
@@ -313,7 +314,8 @@ const STEP_ANSWER: usize = 16 << 10;
 
 /// One MCP tool an approved agent step lists, for one turn of its persona: the persona must hold
 /// it at this call, and the version's question naming it is the consent.
-struct StepTool {
+#[derive(Clone)]
+struct StepState {
     core: Weak<HostCore>,
     persona: Persona,
     requester: String,
@@ -325,7 +327,7 @@ struct StepTool {
     /// Raised for the step's observer when a call's outcome is unknown.
     unknown: Arc<AtomicBool>,
     /// The arguments of the calls that may have been done: never sent again.
-    in_doubt: Mutex<Vec<Value>>,
+    in_doubt: Arc<Mutex<Vec<Value>>>,
 }
 
 /// The tool `name` of `server` as a step's turn offers it. One whose server does not answer is
@@ -353,7 +355,7 @@ pub(crate) async fn agent_step_mcp(
     let schema = service
         .as_ref()
         .and_then(|service| service.mcp_tool_schema(server, name));
-    Box::new(StepTool {
+    let state = StepState {
         core: Arc::downgrade(core),
         persona: persona.clone(),
         requester: requester.to_owned(),
@@ -365,11 +367,31 @@ pub(crate) async fn agent_step_mcp(
                 "parameters": {"type": "object"}})
         }),
         unknown: Arc::clone(unknown),
-        in_doubt: Mutex::default(),
-    })
+        in_doubt: Arc::new(Mutex::default()),
+    };
+    guarded!(
+        state.clone(),
+        &state.name,
+        Approval::Decided,
+        state.schema.clone(),
+        None,
+        None,
+        run_step
+    )
 }
 
-impl StepTool {
+async fn run_step(
+    state: StepState,
+    args: Value,
+    cancel: CancellationToken,
+) -> Result<ToolResult, Failure> {
+    Ok(state
+        .answer(args, &cancel)
+        .await
+        .unwrap_or_else(|why| ToolResult::error("tool_unavailable", why)))
+}
+
+impl StepState {
     async fn answer(&self, args: Value, cancel: &CancellationToken) -> Result<ToolResult, String> {
         let core = self.core.upgrade().ok_or("Bosco's personas are stopped")?;
         let admitted = match lookup(&core, self.persona.id(), &self.server, &self.tool) {
@@ -459,30 +481,6 @@ impl StepTool {
                 Err("no usable answer came: it may have been done, so do not repeat it; go on without it".into())
             }
         }
-    }
-}
-
-impl Tool for StepTool {
-    fn name(&self) -> &str {
-        &self.name
-    }
-
-    fn schema(&self) -> Value {
-        self.schema.clone()
-    }
-
-    fn call<'a>(
-        &'a self,
-        args: Value,
-        cancel: CancellationToken,
-        _cx: &'a ToolContext,
-    ) -> std::pin::Pin<Box<dyn Future<Output = Result<ToolResult, ToolError>> + Send + 'a>> {
-        Box::pin(async move {
-            Ok(self
-                .answer(args, &cancel)
-                .await
-                .unwrap_or_else(|why| ToolResult::error("tool_unavailable", why)))
-        })
     }
 }
 

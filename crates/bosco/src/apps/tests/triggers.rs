@@ -968,7 +968,7 @@ async fn a_whole_run_fits_under_its_lease() {
     let _ = rdv.run().await.unwrap();
     let asked = rdv.model.asked.lock().unwrap().clone();
     let programs = Duration::from_secs(2 * 180);
-    assert!(asked[0].timeout + programs <= crate::delegation::TURN_TIMEOUT);
+    assert!(asked[0].timeout + programs <= crate::task_run::TURN_TIMEOUT);
     assert!(asked[1].timeout + Duration::from_secs(1) <= asked[0].timeout);
 }
 

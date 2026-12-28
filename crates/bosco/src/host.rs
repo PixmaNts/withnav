@@ -160,28 +160,8 @@ pub(crate) async fn submit(
 }
 
 /// Sends `prompt` into the live session `id` under `source` and waits for the turn to end.
-pub(crate) async fn send_and_wait(
-    service: &Service,
-    id: SessionId,
-    source: &str,
-    prompt: &str,
-    timeout: Duration,
-) -> Result<TurnEnd, HostError> {
-    send_and_wait_inner(service, id, source, prompt, timeout, false).await
-}
-
-/// An owner-started task may close the session while the turn's evidence is being read.
-pub(crate) async fn send_and_wait_owner_task(
-    service: &Service,
-    id: SessionId,
-    source: &str,
-    prompt: &str,
-    timeout: Duration,
-) -> Result<TurnEnd, HostError> {
-    send_and_wait_inner(service, id, source, prompt, timeout, true).await
-}
-
-async fn send_and_wait_inner(
+/// An owner-started task (`observe_close`) may close the session while its evidence is read.
+pub(crate) async fn send_and_wait_task(
     service: &Service,
     id: SessionId,
     source: &str,

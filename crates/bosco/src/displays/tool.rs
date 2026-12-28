@@ -6,8 +6,6 @@
 //! Neither reaches anything outside the conversation, so no one is asked before them.
 
 use std::collections::BTreeMap;
-use std::future::Future;
-use std::pin::Pin;
 use std::sync::{Arc, Mutex, Weak};
 
 use bosco_core::api::display::Answer;
@@ -15,15 +13,14 @@ use bosco_core::api::web::{Diagnostic, RhythmRequest};
 use bosco_core::display::schema_with_reads;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio_util::sync::CancellationToken;
 use withnav_harness::agent::actor::AgentActor;
-use withnav_harness::error::ToolError;
 use withnav_harness::session::StartedSession;
-use withnav_harness::tools::{Approval, Tool, ToolContext, ToolResult};
+use withnav_harness::tools::ToolResult;
 
 use super::{Answered, Turn, reads};
 use crate::introspection::HostCell;
 use crate::personas::Persona;
+use crate::tools::{Failure, Refusal, host as upgrade_host, parse, unasked};
 
 pub const DISPLAY: &str = "display";
 pub const DISPLAY_KEEP: &str = "display_keep";
@@ -40,16 +37,41 @@ pub(crate) fn install(
     session: &StartedSession,
     actor: &mut AgentActor,
 ) {
-    for name in TOOLS {
-        actor.registry.register(Box::new(DisplayTool {
-            name,
-            persona: persona.clone(),
-            place: Place::Conversation {
-                host: Arc::clone(host),
-                id: session.id.to_string(),
-            },
-        }));
+    let place = Arc::new(Place::Conversation {
+        host: Arc::clone(host),
+        id: session.id.to_string(),
+    });
+    let state = DisplayState {
+        persona: persona.clone(),
+        place,
+    };
+    for tool in [
+        unasked!(state.clone(), DISPLAY, draw_schema(), draw_tool),
+        unasked!(state, DISPLAY_KEEP, keep_schema(), keep_tool),
+    ] {
+        actor.registry.register(tool);
     }
+}
+
+fn draw_schema() -> Value {
+    json!({"description": DRAW, "parameters": schema_with_reads()})
+}
+
+fn keep_schema() -> Value {
+    json!({
+        "description": KEEP,
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "place": {"type": "string", "enum": ["today", "page"]},
+                "name": {"type": "string", "maxLength": 120},
+                "every": {"type": "string", "enum": ["hour", "day", "week"], "description": "Only when he wants the question asked again regularly."},
+                "at": {"type": "string", "description": "HH:MM on his clock, with day or week."},
+                "day": {"type": "string", "enum": super::DAYS, "description": "With week."}
+            },
+            "additionalProperties": false
+        }
+    })
 }
 
 /// Where a display is drawn, and so what it may take its figures from.
@@ -66,10 +88,10 @@ enum Place {
     },
 }
 
-struct DisplayTool {
-    name: &'static str,
+#[derive(Clone)]
+struct DisplayState {
     persona: Persona,
-    place: Place,
+    place: Arc<Place>,
 }
 
 /// The `display` of a question asked again: `reads` are its answers, and the last display drawn
@@ -79,16 +101,16 @@ pub(super) fn again(
     model: String,
     reads: Vec<Answered>,
     drawn: Arc<Mutex<Option<Answer>>>,
-) -> Box<dyn Tool> {
-    Box::new(DisplayTool {
-        name: DISPLAY,
+) -> Box<dyn withnav_harness::tools::Tool> {
+    let state = DisplayState {
         persona: persona.clone(),
-        place: Place::Again {
+        place: Arc::new(Place::Again {
             reads,
             model,
             drawn,
-        },
-    })
+        }),
+    };
+    unasked!(state, DISPLAY, draw_schema(), draw_tool)
 }
 
 /// `display_keep`'s arguments.
@@ -121,13 +143,13 @@ pub(super) fn now() -> String {
 /// The most faults told at once.
 const FAULTS: usize = 20;
 
-fn faults(problems: &[Diagnostic]) -> ToolResult {
+fn faults(problems: &[Diagnostic]) -> Refusal {
     let lines: Vec<String> = problems
         .iter()
         .take(FAULTS)
         .map(|problem| format!("- {}: {}", problem.path, problem.message))
         .collect();
-    ToolResult::error(
+    Refusal::new(
         "invalid_display",
         format!(
             "nothing was drawn; correct every fault and draw again:\n{}",
@@ -136,68 +158,28 @@ fn faults(problems: &[Diagnostic]) -> ToolResult {
     )
 }
 
-impl Tool for DisplayTool {
-    fn approval(&self) -> Approval {
-        Approval::Unasked
-    }
-
-    fn name(&self) -> &str {
-        self.name
-    }
-
-    fn schema(&self) -> Value {
-        if self.name == DISPLAY {
-            return json!({"description": DRAW, "parameters": schema_with_reads()});
-        }
-        json!({
-            "description": KEEP,
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "place": {"type": "string", "enum": ["today", "page"]},
-                    "name": {"type": "string", "maxLength": 120},
-                    "every": {"type": "string", "enum": ["hour", "day", "week"], "description": "Only when he wants the question asked again regularly."},
-                    "at": {"type": "string", "description": "HH:MM on his clock, with day or week."},
-                    "day": {"type": "string", "enum": super::DAYS, "description": "With week."}
-                },
-                "additionalProperties": false
-            }
-        })
-    }
-
-    fn call<'a>(
-        &'a self,
-        args: Value,
-        cancel: CancellationToken,
-        _cx: &'a ToolContext,
-    ) -> Pin<Box<dyn Future<Output = Result<ToolResult, ToolError>> + Send + 'a>> {
-        Box::pin(async move {
-            if cancel.is_cancelled() {
-                return Err(ToolError::Canceled);
-            }
-            Ok(if self.name == DISPLAY {
-                self.draw(args).await
-            } else {
-                self.keep(args).await
-            })
-        })
-    }
+async fn draw_tool(state: DisplayState, args: Value) -> Result<ToolResult, Failure> {
+    Ok(state.draw(args).await?)
 }
 
-impl DisplayTool {
+async fn keep_tool(state: DisplayState, args: Value) -> Result<ToolResult, Failure> {
+    Ok(state.keep(args).await?)
+}
+
+impl DisplayState {
     /// What was read for this request, and the model answering it.
-    async fn read_so_far(&self) -> Result<(Vec<Answered>, String), Box<ToolResult>> {
-        let (host, id) = match &self.place {
+    async fn read_so_far(&self) -> Result<(Vec<Answered>, String), Refusal> {
+        let (host, id) = match self.place.as_ref() {
             Place::Again { reads, model, .. } => return Ok((reads.clone(), model.clone())),
             Place::Conversation { host, id } => (host, id),
         };
         let gone = || {
-            Box::new(ToolResult::error(
+            Refusal::new(
                 "unavailable",
                 "the conversation could not be read: try again",
-            ))
+            )
         };
-        let core = host.get().and_then(Weak::upgrade).ok_or_else(gone)?;
+        let core = upgrade_host(host).map_err(|_| gone())?;
         let service = core.service(&self.persona).ok_or_else(gone)?;
         let events = super::events(&service, id).await.map_err(|_| gone())?;
         let session = id.parse().map_err(|_| gone())?;
@@ -212,18 +194,15 @@ impl DisplayTool {
         Ok((turn.reads(&seals), model))
     }
 
-    async fn draw(&self, authored: Value) -> ToolResult {
-        let (answered, model) = match self.read_so_far().await {
-            Ok(read) => read,
-            Err(refusal) => return *refusal,
-        };
+    async fn draw(&self, authored: Value) -> Result<ToolResult, Refusal> {
+        let (answered, model) = self.read_so_far().await?;
         let mut problems = pictures(&authored);
         let filled = match super::read(&authored, &answered) {
             Ok(filled) if problems.is_empty() => filled,
-            Ok(_) => return faults(&problems),
+            Ok(_) => return Err(faults(&problems)),
             Err(more) => {
                 problems.extend(more);
-                return faults(&problems);
+                return Err(faults(&problems));
             }
         };
         let answer = Answer {
@@ -242,29 +221,26 @@ impl DisplayTool {
         if !seals.is_empty() {
             metadata["seals"] = json!(seals);
         }
-        if let Place::Again { drawn, .. } = &self.place {
+        if let Place::Again { drawn, .. } = self.place.as_ref() {
             *drawn
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(answer);
         }
-        ToolResult::ok("Drawn: the owner sees it here, and it stays in the conversation. Say what to conclude in one or two sentences; he can keep it with « Garde ça » under it.")
-            .with_metadata(metadata)
+        Ok(ToolResult::ok("Drawn: the owner sees it here, and it stays in the conversation. Say what to conclude in one or two sentences; he can keep it with « Garde ça » under it.")
+            .with_metadata(metadata))
     }
 
-    async fn keep(&self, args: Value) -> ToolResult {
-        let args: KeepArgs = match serde_json::from_value(args) {
-            Ok(args) => args,
-            Err(error) => return ToolResult::error("invalid_arguments", error.to_string()),
-        };
-        let Place::Conversation { host, id } = &self.place else {
-            return ToolResult::error("unavailable", "nothing is kept here");
+    async fn keep(&self, args: Value) -> Result<ToolResult, Refusal> {
+        let args: KeepArgs = parse(args)?;
+        let Place::Conversation { host, id } = self.place.as_ref() else {
+            return Err(Refusal::new("unavailable", "nothing is kept here"));
         };
         if args
             .place
             .as_deref()
             .is_some_and(|place| !["today", "page"].contains(&place))
         {
-            return ToolResult::error("invalid_arguments", "place is \"today\" or \"page\"");
+            return Err(Refusal::invalid("place is \"today\" or \"page\""));
         }
         let rhythm = args.every.map(|every| RhythmRequest {
             every,
@@ -275,10 +251,9 @@ impl DisplayTool {
             .as_ref()
             .is_some_and(|rhythm| super::rhythm_of(rhythm).is_none())
         {
-            return ToolResult::error(
-                "invalid_arguments",
+            return Err(Refusal::invalid(
                 "every hour alone, every day with at (HH:MM), or every week with day and at",
-            );
+            ));
         }
         let service = host
             .get()
@@ -289,10 +264,10 @@ impl DisplayTool {
             None => None,
         };
         let Some(events) = events else {
-            return ToolResult::error(
+            return Err(Refusal::new(
                 "unavailable",
                 "the conversation could not be read: try again",
-            );
+            ));
         };
         // The model fills this argument: a name the owner did not say could judge his figures, and
         // would stand above every new reading of them.
@@ -303,10 +278,10 @@ impl DisplayTool {
             .filter(|name| !name.is_empty())
             .filter(|name| said.to_lowercase().contains(&name.to_lowercase()));
         let Some(call) = last_drawn(&events) else {
-            return ToolResult::error(
+            return Err(Refusal::new(
                 "nothing_drawn",
                 "no answer was drawn in this conversation: draw it with display first, then prepare the box",
-            );
+            ));
         };
         let mut keep = json!({ "call": call });
         for (name, value) in [
@@ -318,8 +293,8 @@ impl DisplayTool {
                 keep[name] = value;
             }
         }
-        ToolResult::ok("The box is ready under this answer. Nothing is kept until the owner confirms in it: tell him so in one sentence, and never say it is kept.")
-            .with_metadata(json!({ "keep": keep }))
+        Ok(ToolResult::ok("The box is ready under this answer. Nothing is kept until the owner confirms in it: tell him so in one sentence, and never say it is kept.")
+            .with_metadata(json!({ "keep": keep })))
     }
 }
 

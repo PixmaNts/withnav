@@ -14,9 +14,9 @@ use super::HostState;
 use super::problem::Refusal;
 use super::request::engine_read;
 use super::tasks::running;
-use crate::delegation::{LEASE_MARGIN, TURN_TIMEOUT, TaskStart};
 use crate::persona_host::HostCore;
 use crate::personas::Persona;
+use crate::task_run::{self, Claim, Job, LEASE_MARGIN, TURN_TIMEOUT, TaskStart};
 
 /// The automatic-start bounds, the total running and one entry per persona the host knows, from
 /// one engine read and the live definitions.
@@ -135,17 +135,13 @@ impl HostState {
             let id = started.task.item.assignee.id.as_deref();
             match id.and_then(|id| running(&host, id)) {
                 Some(target) => {
-                    let start = TaskStart::Board;
-                    crate::delegation::run_owner_task(
-                        host,
-                        target,
-                        engine,
-                        lock,
-                        started,
-                        start,
-                        &handle.cancel,
-                    )
-                    .await;
+                    let claim = Claim::new(&started.task.item.id, &lock, started.generation);
+                    let job = Job::Started {
+                        claim,
+                        task: Box::new(started.task),
+                        start: TaskStart::Board,
+                    };
+                    let _ = task_run::launch(&host, &engine, &target, &handle.cancel, job).await;
                 }
                 None => {
                     fail_unserved(engine, &started.task.item.id, &lock, started.generation).await

@@ -19,7 +19,7 @@ use crate::host::{HostError, TurnEnd, wait_turn};
 use withnav_client_api::command::ContentBlock;
 use withnav_harness::session::{Service, SessionId};
 
-#[path = "../tests/support/personas.rs"]
+#[path = "../../tests/support/personas.rs"]
 mod support;
 
 use support::Judge;

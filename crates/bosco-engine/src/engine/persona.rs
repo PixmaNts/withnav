@@ -209,5 +209,4 @@ impl Engine {
 }
 
 #[cfg(test)]
-#[path = "persona_tests.rs"]
 mod tests;

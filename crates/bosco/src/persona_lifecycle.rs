@@ -808,5 +808,4 @@ pub async fn finish_deletions(dirs: &BoscoDirs, engine: &Engine) -> Vec<String> 
 }
 
 #[cfg(test)]
-#[path = "persona_lifecycle_tests.rs"]
 mod tests;

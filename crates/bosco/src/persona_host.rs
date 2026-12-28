@@ -966,5 +966,4 @@ pub(crate) fn service_composition(
 }
 
 #[cfg(test)]
-#[path = "persona_host_tests.rs"]
 pub(crate) mod tests;

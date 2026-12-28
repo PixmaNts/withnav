@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react"
-import { ChatsCircleIcon, DownloadSimpleIcon, PuzzlePieceIcon } from "@phosphor-icons/react"
+import { ChatsCircleIcon, PuzzlePieceIcon } from "@phosphor-icons/react"
 import { Button } from "@/components/ui/button"
 import { Page, useHashArg } from "../app"
 import { discuss } from "../engine/chat-route"
@@ -10,7 +10,7 @@ import { why } from "./ask"
 import { Abilities } from "./proposed"
 import { askBack, askTrigger, askRemoval, askSilence, lookAgain, readDetail, refreshApps, useApps, type Detail, type AppItem } from "./client"
 import { Guard, ViewBox } from "./view"
-import { Reason, whenFr } from "./words"
+import { Download, Reason, whenFr } from "./words"
 
 /** The app, the view and the inputs that a `#page/…` address names. */
 export function pageOf(arg: string): { id: string; view: string; given: With } {
@@ -145,6 +145,3 @@ function Manage({ of, open }: { of: AppItem; open: boolean }) {
   )
 }
 
-const Download = ({ href, children }: { href: string; children: string }) => (
-  <a href={href} download className="inline-flex min-h-7 items-center gap-1.5 rounded-md border px-2.5 text-meta text-foreground no-underline hover:bg-muted pointer-coarse:min-h-11"><DownloadSimpleIcon aria-hidden className="size-3.5" />{children}</a>
-)

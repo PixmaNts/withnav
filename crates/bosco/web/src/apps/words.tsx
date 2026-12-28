@@ -1,3 +1,5 @@
+import { DownloadSimpleIcon } from "@phosphor-icons/react"
+import { cn } from "cn"
 import { hourFr, ownerZone } from "../engine/owner-zone"
 
 /** A program's own words end with its last line; the rest is for who writes apps, one click away. */
@@ -11,6 +13,13 @@ export function Reason({ text }: { text: string }) {
     </>
   )
 }
+
+/** A download of one export: SQLite or CSV, wrapping a long table name where it is needed. */
+export const Download = ({ href, children, wrap }: { href: string; children: string; wrap?: boolean }) => (
+  <a href={href} download className={cn("inline-flex min-h-7 items-center gap-1.5 rounded-md border px-2.5 text-meta text-foreground no-underline hover:bg-muted pointer-coarse:min-h-11", wrap && "[overflow-wrap:anywhere]")}>
+    <DownloadSimpleIcon aria-hidden className={cn("size-3.5", wrap && "shrink-0")} />{children}
+  </a>
+)
 
 /** « 14:05 » today, « 23 décembre à 14:05 » another day, on the owner's clock. */
 export function whenFr(iso?: string) {

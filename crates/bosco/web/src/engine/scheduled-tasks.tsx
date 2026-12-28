@@ -67,8 +67,6 @@ export function useScheduledTasksPolling(onSignedOut: () => void) {
 const SCHEDULE_FR: Record<string, string> = { active: "Programmée", done: "Programme terminé", stopped: "Arrêtée" }
 const LAST_TONE: Record<string, "ok" | "warn" | "bad" | undefined> = { done: "ok", blocked: "warn", failure: "bad", cancelled: "warn" }
 
-const say = (e: unknown) => reasonOf(e)
-
 /** The French field name for a refused path. */
 const FIELD_FR: Record<string, string> = { persona: "Persona", goal: "But", title: "Titre", in_minutes: "Quand", at: "Quand", every_minutes: "Quand" }
 
@@ -141,7 +139,7 @@ export function ScheduledTaskForm({ personas, initial, onSignedOut, send = sched
         ? `Refusée : ${err.fields.map((f) => `${FIELD_FR[f.path] ?? f.path ?? ""}${f.path ? " — " : ""}${f.message}`).join(" ; ") || "valeurs invalides"}.`
         : err instanceof EngineError && err.unknown
           ? "Résultat inconnu : la tâche a peut-être été programmée. Regardez la liste avant de recommencer ; rien n’est renvoyé tout seul."
-          : `Non programmée : ${say(err)}.`)
+          : `Non programmée : ${reasonOf(err)}.`)
     } finally {
       setBusy(false)
       void refreshScheduledTasks()
@@ -201,7 +199,7 @@ export function ScheduledTaskLine({ scheduled_task: m }: { scheduled_task: Engin
     try { await stopScheduledTask(m.id); setError(null) } catch (e) {
       setError(e instanceof EngineError && e.code === "scheduled_task_not_active" ? "Cette tâche programmée était déjà terminée ou arrêtée."
         : e instanceof EngineError && e.status === 404 ? "Cette tâche programmée n’existe plus."
-          : e instanceof EngineError && e.unknown ? "Résultat inconnu : relisez la liste." : `Non arrêtée : ${say(e)}.`)
+          : e instanceof EngineError && e.unknown ? "Résultat inconnu : relisez la liste." : `Non arrêtée : ${reasonOf(e)}.`)
     } finally { setBusy(false); void refreshScheduledTasks() }
   }
   const last = m.last_task

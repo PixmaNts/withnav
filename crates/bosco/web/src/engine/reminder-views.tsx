@@ -55,19 +55,17 @@ export const originHref = (x: { created_by: Party; conversation?: string }) =>
   x.created_by.kind === "persona" && x.created_by.id && x.conversation
     ? `#conversation/${encodeURIComponent(x.created_by.id)}/${encodeURIComponent(x.conversation)}` : null
 
-const say = (e: unknown) => reasonOf(e)
-
 /** Marks one firing read; the reminder is left as it is. */
 async function ack(n: EngineFiring): Promise<string | null> {
   try { await ackFiring(n.id); return null } catch (e) {
-    return e instanceof EngineError && e.status === 404 ? "Ce rappel n’existe plus." : `Non marqué comme lu : ${say(e)}.`
+    return e instanceof EngineError && e.status === 404 ? "Ce rappel n’existe plus." : `Non marqué comme lu : ${reasonOf(e)}.`
   } finally { void refreshReminders() }
 }
 
 /** Stops one reminder; its firing, if any, stays unread. */
 async function stop(t: { id: string }): Promise<string | null> {
   try { await cancelReminder(t.id); return null } catch (e) {
-    return e instanceof EngineError && e.code === "reminder_not_active" ? "Ce rappel était déjà terminé ou arrêté." : `Non arrêté : ${say(e)}.`
+    return e instanceof EngineError && e.code === "reminder_not_active" ? "Ce rappel était déjà terminé ou arrêté." : `Non arrêté : ${reasonOf(e)}.`
   } finally { void refreshReminders() }
 }
 
@@ -354,7 +352,7 @@ export function ReminderForm({ onSignedOut }: { onSignedOut: () => void }) {
       setError(err instanceof EngineError && err.code === "invalid"
         ? `Refusé : ${err.fields.map((f) => f.message).join(" ; ") || "valeurs invalides"}.`
         : err instanceof EngineError && err.unknown ? "Résultat inconnu : le rappel a peut-être été posé. Regardez la liste avant de recommencer."
-          : `Non posé : ${say(err)}.`)
+          : `Non posé : ${reasonOf(err)}.`)
     } finally {
       setBusy(false)
       void refreshReminders()

@@ -758,7 +758,6 @@ function DecisionFacts({ step, decision, branches, run }: { step?: ObjectValue; 
   const rawInputs = decision?.arguments
   const validInputs = rawInputs === undefined || (objectValue(rawInputs) !== undefined && Object.values(objectValue(rawInputs)!).every((value) => typeof value === "string"))
   const paths = validInputs ? Object.entries(objectValue(rawInputs) ?? {}).map(([name, expression]) => `${name} ← ${expression as string}`) : []
-  const model = decision?.model
   const decisionModel = step?.model
   const question = decision?.question
   const usable = !!decision && validInputs && typeof question === "string" && question.trim() !== ""

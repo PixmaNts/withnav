@@ -5,7 +5,7 @@ import * as DialogPrimitive from "@ui-sdk/react/dialog"
 import { cn } from "cn"
 
 import { Button } from "@/components/ui/button"
-import { IconPlaceholder } from "@/components/icon-placeholder"
+import { XIcon } from "@phosphor-icons/react"
 
 function Dialog({
   ...props
@@ -61,13 +61,7 @@ function DialogContent({
               />
             }
           >
-            <IconPlaceholder
-              lucide="XIcon"
-              tabler="IconX"
-              hugeicons="Cancel01Icon"
-              phosphor="XIcon"
-              remixicon="RiCloseLine"
-            />
+            <XIcon data-slot="icon" aria-hidden="true" />
             <span className="sr-only">Close</span>
           </DialogPrimitive.DialogClose>
         )}

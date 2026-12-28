@@ -1,24 +1,25 @@
 import { useSyncExternalStore, type ReactNode } from "react"
+import { createChannel } from "../store"
 import { WarningIcon } from "@phosphor-icons/react"
 import { Callout } from "../ui"
 import { PageHead } from "./admin/parts"
 
 let off = false
 let signOutAsked = false
-const listeners = new Set<() => void>()
-const subscribe = (l: () => void) => { listeners.add(l); return () => { listeners.delete(l) } }
+const channel = createChannel()
+const subscribe = channel.subscribe
 
 /** Takes what the session route says each time it is read: only the server's owner turns authentication off or on. */
 export function setAuthenticationOff(now: boolean) {
   if (now === off) return
   off = now
   signOutAsked = false
-  listeners.forEach((l) => l())
+  channel.emit()
 }
 /** The sign-out button was used while there is nothing to sign out of: the notice says so. */
 export function askSignOut() {
   signOutAsked = true
-  listeners.forEach((l) => l())
+  channel.emit()
 }
 export const useAuthenticationOff = () => useSyncExternalStore(subscribe, () => off, () => false)
 

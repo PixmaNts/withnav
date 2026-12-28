@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react"
+import { createChannel } from "../store"
 
 /**
  * The shell's layout: where the nav sits (top by default, as VS Code lets it move
@@ -49,18 +50,17 @@ export function readLayout(): Layout {
 }
 
 let current: Layout | null = null
-const listeners = new Set<() => void>()
+const channel = createChannel()
 const get = () => (current ??= readLayout())
 
 /** Changes the parts named, keeps them in this browser when it can. `dockW: undefined` gives the dock its own width back. */
 export function setLayout(next: Partial<Layout>) {
   current = { ...get(), ...next }
   try { localStorage.setItem(LAYOUT_KEY, JSON.stringify(current)) } catch { /* private mode or full: kept for this page only */ }
-  listeners.forEach((l) => l())
+  channel.emit()
 }
 
-const subscribe = (l: () => void) => { listeners.add(l); return () => { listeners.delete(l) } }
-export const useLayout = () => useSyncExternalStore(subscribe, get, get)
+export const useLayout = () => useSyncExternalStore(channel.subscribe, get, get)
 
 /** Whether a media query matches now, followed live; true where the browser has no matchMedia (a test page). */
 export function useMedia(query: string): boolean {

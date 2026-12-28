@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, useSyncExternalStore, type FormEvent } from "react"
+import { useEffect, useId, useState, type FormEvent } from "react"
 import { ArrowRightIcon, RobotIcon, StopCircleIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
 import { Button } from "@/components/ui/button"
@@ -12,6 +12,7 @@ import { PersonaAvatar, nameOf } from "./persona"
 import { AFTER_DUE_MS, REMINDERS_POLL_MS } from "./reminders"
 import { amountOf, atFr, durationFr, everyFr, inFr, localInput, timingOfValue, TimingFields, type TimingValue } from "./reminder-views"
 import { stateFr, taskHref } from "./task-words"
+import { createStore } from "../store"
 
 /**
  * The owner's scheduled scheduled tasks (crates/bosco/src/scheduled tasks.rs), apart from passive reminders: at each deadline,
@@ -21,11 +22,8 @@ import { stateFr, taskHref } from "./task-words"
  */
 export type ScheduledTasks = { scheduled_tasks: EngineScheduledTask[]; at: Date | null; error: string | null }
 
-let state: ScheduledTasks = { scheduled_tasks: [], at: null, error: null }
-const listeners = new Set<() => void>()
-const emit = (next: ScheduledTasks) => { state = next; listeners.forEach((l) => l()) }
-const subscribe = (l: () => void) => { listeners.add(l); return () => { listeners.delete(l) } }
-export const useScheduledTasks = () => useSyncExternalStore(subscribe, () => state, () => state)
+const store = createStore<ScheduledTasks>({ scheduled_tasks: [], at: null, error: null })
+export const useScheduledTasks = store.use
 
 let signedOut: () => void = () => {}
 let inflight: Promise<void> | null = null
@@ -36,16 +34,16 @@ let running = 0
 export function refreshScheduledTasks(): Promise<void> {
   inflight ??= (async () => {
     try {
-      emit({ scheduled_tasks: await listScheduledTasks(), at: new Date(), error: null })
+      store.set({ scheduled_tasks: await listScheduledTasks(), at: new Date(), error: null })
     } catch (e) {
       if (e instanceof EngineError && e.status === 401) { signedOut(); return }
-      emit({ ...state, error: reasonOf(e) })
+      store.set({ ...store.get(), error: reasonOf(e) })
     } finally {
       inflight = null
       if (timer) clearTimeout(timer)
       timer = null
       if (running > 0) {
-        const due = state.scheduled_tasks.map((m) => (m.next_due_at ? Date.parse(m.next_due_at) : NaN)).filter((d) => !Number.isNaN(d))
+        const due = store.get().scheduled_tasks.map((m) => (m.next_due_at ? Date.parse(m.next_due_at) : NaN)).filter((d) => !Number.isNaN(d))
         const wait = Math.max(1_000, Math.min(REMINDERS_POLL_MS, (due.length ? Math.min(...due) : Infinity) - Date.now() + AFTER_DUE_MS))
         timer = setTimeout(() => void refreshScheduledTasks(), wait)
       }

@@ -204,18 +204,7 @@ export async function getWebhookStatus(): Promise<WebhookStatus> {
   return body
 }
 
-export async function stopWebhook(generation: number): Promise<void> {
-  let response: Response
-  try {
-    response = await fetch("/api/v1/sources/webhook/stop", { method: "POST", credentials: "same-origin",
-      headers: { "content-type": "application/json", "x-bosco-request": "1" }, body: JSON.stringify({ generation }) })
-  } catch { const error = new EngineError(null, null); error.unknown = true; throw error }
-  if (!response.ok) {
-    const error = new EngineError(response.status, await problemCode(response))
-    error.unknown = response.status >= 500
-    throw error
-  }
-}
+export const stopWebhook = (generation: number) => postWrite("/api/v1/sources/webhook/stop", { generation })
 /** A workflow's pause: what the gesture offered now does, and the missed due times a resume catches up. */
 export type WorkflowPauseState = { paused: boolean; sentences: string[]; catch_up: string[] }
 
@@ -249,19 +238,8 @@ export async function getWorkflowRetirement(id: string): Promise<WorkflowRetirem
 }
 
 /** Confirm with the state and version read; never sent again after an unclear answer. */
-export async function confirmWorkflowRetirement(id: string, action: "retire" | "restore", read: WorkflowRetirement): Promise<void> {
-  let response: Response
-  try {
-    response = await fetch(`/api/v1/workflows/${encodeURIComponent(id)}/${action}`, { method: "POST", credentials: "same-origin",
-      headers: { "content-type": "application/json", "x-bosco-request": "1" },
-      body: JSON.stringify({ state: read.state, active_version: read.active_version }) })
-  } catch { const error = new EngineError(null, null); error.unknown = true; throw error }
-  if (!response.ok) {
-    const error = new EngineError(response.status, await problemCode(response))
-    error.unknown = response.status >= 500
-    throw error
-  }
-}
+export const confirmWorkflowRetirement = (id: string, action: "retire" | "restore", read: WorkflowRetirement): Promise<void> =>
+  postWrite(`/api/v1/workflows/${encodeURIComponent(id)}/${action}`, { state: read.state, active_version: read.active_version })
 
 export type EngineSource = {
   id: string
@@ -297,18 +275,7 @@ export async function listOutages(): Promise<EngineOutages> {
 }
 
 /** Stops HTTP input source `id` at `generation`; a moved generation is `409 generation_changed`. */
-export async function stopSource(id: string, generation: number): Promise<void> {
-  let response: Response
-  try {
-    response = await fetch(`/api/v1/sources/${encodeURIComponent(id)}/stop`, { method: "POST", credentials: "same-origin",
-      headers: { "content-type": "application/json", "x-bosco-request": "1" }, body: JSON.stringify({ generation }) })
-  } catch { const error = new EngineError(null, null); error.unknown = true; throw error }
-  if (!response.ok) {
-    const error = new EngineError(response.status, await problemCode(response))
-    error.unknown = response.status >= 500
-    throw error
-  }
-}
+export const stopSource = (id: string, generation: number) => postWrite(`/api/v1/sources/${encodeURIComponent(id)}/stop`, { generation })
 
 export type Page<T> = { items: T[]; next_cursor?: string; watermark: number }
 
@@ -351,6 +318,32 @@ async function problemCode(response: Response): Promise<string | null> {
     const body: unknown = await response.json()
     return isObject(body) && typeof body.code === "string" ? body.code : null
   } catch { return null }
+}
+
+/** A POST of the owner routes: its failure keeps the server's code, and `unknown` when the write may have taken effect. */
+async function postWrite(path: string, body?: unknown, onFailure: (error: EngineError, status: number | null) => void = markServerError): Promise<void> {
+  let response: Response
+  try {
+    response = await fetch(path, {
+      method: "POST", credentials: "same-origin",
+      headers: body === undefined ? { "x-bosco-request": "1" } : { "content-type": "application/json", "x-bosco-request": "1" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    })
+  } catch {
+    const error = new EngineError(null, null)
+    onFailure(error, null)
+    throw error
+  }
+  if (!response.ok) {
+    const error = new EngineError(response.status, await problemCode(response))
+    onFailure(error, response.status)
+    throw error
+  }
+}
+
+/** A network or server failure may have let the write take effect; a refusal from the host did not. */
+function markServerError(error: EngineError, status: number | null) {
+  error.unknown = status === null || status >= 500
 }
 
 /** How long each request the first screen waits for may take, before the page goes on without its answer. */
@@ -1323,17 +1316,7 @@ export async function getRunCancellation(id: string): Promise<RunCancellation | 
 }
 
 /** Sent once; after an unclear answer the run is read again, never asked again. */
-export async function cancelRun(id: string): Promise<void> {
-  let response: Response
-  try {
-    response = await fetch(`/api/v1/runs/${encodeURIComponent(id)}/cancel`, { method: "POST", credentials: "same-origin", headers: { "x-bosco-request": "1" } })
-  } catch { const error = new EngineError(null, null); error.unknown = true; throw error }
-  if (!response.ok) {
-    const error = new EngineError(response.status, await problemCode(response))
-    error.unknown = response.status >= 500
-    throw error
-  }
-}
+export const cancelRun = (id: string) => postWrite(`/api/v1/runs/${encodeURIComponent(id)}/cancel`)
 
 function taskDetail(v: unknown): EngineTaskDetail {
   const t = v as EngineTaskDetail

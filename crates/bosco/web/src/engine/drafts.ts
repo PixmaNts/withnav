@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react"
 import { EMPTY_DRAFT, type ComposerDraft, type ComposerDrafts } from "@withnav/chat"
+import { createChannel } from "../store"
 
 /**
  * What the owner has written and not sent, by conversation: text and attachments follow the conversation, whichever
@@ -10,9 +11,9 @@ const drafts = new Map<string, ComposerDraft>()
 const taken = new Map<string, string>()
 /** How many times each unsaved identity was created: the next conversation under it starts with another key. */
 const made = new Map<string, number>()
-const listeners = new Set<() => void>()
-const changed = () => listeners.forEach((l) => l())
-const subscribe = (l: () => void) => { listeners.add(l); return () => { listeners.delete(l) } }
+const channel = createChannel()
+const changed = channel.emit
+const subscribe = channel.subscribe
 
 export const composerDrafts: ComposerDrafts = {
   subscribe,

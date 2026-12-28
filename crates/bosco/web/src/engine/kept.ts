@@ -1,5 +1,5 @@
-import { useSyncExternalStore } from "react"
 import { listKept, reasonOf, type KeptDisplay } from "./api"
+import { createStore } from "../store"
 
 /**
  * The page's one read of the answers the owner keeps, shared by Aujourd'hui, their own pages, the navigation and the
@@ -12,10 +12,7 @@ export type KeptList = { kept: KeptDisplay[]; at: Date | null; error: string | n
 const REFRESHING_MS = 1_500
 
 const EMPTY: KeptList = { kept: [], at: null, error: null }
-let state = EMPTY
-const listeners = new Set<() => void>()
-const emit = (next: KeptList) => { state = next; listeners.forEach((l) => l()) }
-const subscribe = (l: () => void) => { listeners.add(l); return () => { listeners.delete(l) } }
+const store = createStore(EMPTY)
 
 let timer: ReturnType<typeof setTimeout> | null = null
 /** Counts the reads asked: an answer older than the last one asked is dropped, since it may predate a change. */
@@ -25,21 +22,21 @@ export async function refreshKeptList(): Promise<void> {
   const mine = ++asked
   try {
     const kept = await listKept()
-    if (mine === asked) emit({ kept, at: new Date(), error: null })
+    if (mine === asked) store.set({ kept, at: new Date(), error: null })
   } catch (e) {
     if (mine !== asked) return
-    emit({ ...state, error: reasonOf(e) })
+    store.set({ ...store.get(), error: reasonOf(e) })
   }
   if (timer) clearTimeout(timer)
-  timer = state.kept.some((k) => k.refreshing) ? setTimeout(() => void refreshKeptList(), REFRESHING_MS) : null
+  timer = store.get().kept.some((k) => k.refreshing) ? setTimeout(() => void refreshKeptList(), REFRESHING_MS) : null
 }
 
-export const useKept = () => useSyncExternalStore(subscribe, () => state, () => state)
+export const useKept = store.use
 
 /** Forgets every read, for a new page load (tests). */
 export function resetKept() {
   if (timer) clearTimeout(timer)
   timer = null
   asked++
-  state = EMPTY
+  store.set(EMPTY)
 }

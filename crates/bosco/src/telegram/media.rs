@@ -4,12 +4,13 @@
 //!
 //! The download address holds the bot token: no error of a download is kept or shown.
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 use tokio::task::JoinSet;
+use withnav_client_api::attachment::ImageRef;
 use withnav_client_api::command::ContentBlock;
 use withnav_harness::session::attachments::{
     AttachmentError, MAX_ATTACHMENTS_PER_SESSION, MAX_IMAGE_BYTES, MAX_IMAGES_PER_MESSAGE,
@@ -24,9 +25,6 @@ use crate::personas::Persona;
 
 /// How long an album is waited for after its last item: Telegram sends each as its own update.
 const ALBUM_QUIET: Duration = Duration::from_secs(2);
-/// How many finished albums are remembered, to tell a late item from a new album.
-const ALBUMS_KEPT: usize = 32;
-
 /// The page keeps a file in the persona's folder, which only a persona granted `read` opens.
 const IF_IT_READS: &str = "si ce persona a le droit de lire";
 const PAGE_TAKES: &str = "La page de Bosco prend les fichiers, si ce persona a le droit de lire.";
@@ -140,19 +138,23 @@ pub(super) fn item(message: &Value, relayed: bool) -> Option<Item> {
         Content::Unread(Why::NotRead(what))
     } else if let Some(sizes) = message["photo"].as_array() {
         // The largest size the store takes.
-        sizes
+        let fits =
+            |size: &&Value| size["file_size"].as_u64().unwrap_or(0) <= MAX_IMAGE_BYTES as u64;
+        let area = |size: &&Value| {
+            size["width"].as_u64().unwrap_or(0) * size["height"].as_u64().unwrap_or(0)
+        };
+        let file_id = sizes
             .iter()
-            .filter(|size| size["file_size"].as_u64().unwrap_or(0) <= MAX_IMAGE_BYTES as u64)
-            .max_by_key(|size| {
-                size["width"].as_u64().unwrap_or(0) * size["height"].as_u64().unwrap_or(0)
-            })
-            .and_then(|size| size["file_id"].as_str())
-            .map_or(Content::Unread(Why::Heavy(None)), |file_id| {
-                Content::Image {
-                    file_id: file_id.to_owned(),
-                    name: None,
-                }
-            })
+            .filter(fits)
+            .max_by_key(area)
+            .and_then(|size| size["file_id"].as_str());
+        match file_id {
+            Some(file_id) => Content::Image {
+                file_id: file_id.to_owned(),
+                name: None,
+            },
+            None => Content::Unread(Why::Heavy(None)),
+        }
     } else {
         document(&message["document"])
     };
@@ -204,22 +206,13 @@ struct Open {
     updates: Vec<i64>,
 }
 
-/// The albums being gathered, and the last ones taken.
+/// The albums being gathered.
 #[derive(Debug, Default)]
 pub(super) struct Albums {
     open: HashMap<String, (Open, Instant)>,
-    /// Finished albums, and whether a late item of one has already been told.
-    done: VecDeque<(String, bool)>,
 }
 
 impl Albums {
-    fn finish(&mut self, key: String, told: bool) {
-        self.done.push_back((key, told));
-        if self.done.len() > ALBUMS_KEPT {
-            self.done.pop_front();
-        }
-    }
-
     /// Adds `sentence` to the album being gathered in `place`, if one is; the wait is not
     /// prolonged.
     pub(super) fn join(&mut self, place: &str, sentence: &str, update: i64) -> bool {
@@ -251,6 +244,14 @@ struct Image {
     caption: Option<String>,
 }
 
+/// One image to download, with the words naming it if it cannot be read.
+struct Wanted {
+    noun: String,
+    file_id: String,
+    name: Option<String>,
+    caption: Option<String>,
+}
+
 /// What one message leaves to do once its files are read.
 struct Ready {
     service: Service,
@@ -273,6 +274,70 @@ fn is_raster(bytes: &[u8]) -> bool {
         || (bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP"))
 }
 
+/// Splits what a message holds into images to download and what is already refused.
+fn wanted_items(items: Vec<Item>) -> (Vec<Wanted>, Vec<(String, Why)>) {
+    let mut refused = Vec::new();
+    let mut wanted: Vec<Wanted> = Vec::new();
+    for (index, item) in items.into_iter().enumerate() {
+        let number = index + 1;
+        match item.content {
+            Content::Unread(why) => {
+                let noun = match &why {
+                    Why::File(name) | Why::Heavy(Some(name)) => format!("le fichier « {name} »"),
+                    _ => format!("l’élément {number}"),
+                };
+                refused.push((noun, why));
+            }
+            Content::Image { file_id, name } => {
+                let noun = match &name {
+                    Some(name) => format!("le fichier « {name} »"),
+                    None => format!("l’image {number}"),
+                };
+                if wanted.len() == MAX_IMAGES_PER_MESSAGE {
+                    refused.push((noun, Why::TooMany));
+                } else {
+                    wanted.push(Wanted {
+                        noun,
+                        file_id,
+                        name,
+                        caption: item.caption,
+                    });
+                }
+            }
+        }
+    }
+    (wanted, refused)
+}
+
+/// Stores the images in the conversation, returning what was kept, their captions and refusals.
+async fn store_images(
+    store: Arc<withnav_harness::session::attachments::AttachmentStore>,
+    session: SessionId,
+    images: Vec<Image>,
+) -> Result<(Vec<ImageRef>, Vec<String>, Vec<(String, Why)>), ChannelError> {
+    tokio::task::spawn_blocking(move || {
+        let mut stored = Vec::new();
+        let mut captions = Vec::new();
+        let mut lost = Vec::new();
+        for image in images {
+            match store.insert(&session.to_string(), Some(&image.name), &image.bytes) {
+                Ok(kept) => {
+                    stored.push(kept);
+                    captions.extend(image.caption);
+                }
+                Err(AttachmentError::Quota(_)) => lost.push((image.noun, Why::Quota)),
+                Err(error) => {
+                    tracing::warn!(%error, "a Telegram image was not stored");
+                    lost.push((image.noun, Why::Damaged));
+                }
+            }
+        }
+        (stored, captions, lost)
+    })
+    .await
+    .map_err(|_| ChannelError::Request("storing an image stopped".into()))
+}
+
 impl Inner {
     /// Takes one non-text message: gathers an album and starts its job, or refuses it.
     pub(super) fn dispatch_media(
@@ -287,26 +352,13 @@ impl Inner {
             .as_ref()
             .map(|group| format!("{}/{group}", place.key));
         let mut albums = self.albums.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(key) = &album {
-            if let Some((open, last)) = albums.open.get_mut(key) {
-                open.items.push(item);
-                open.updates.push(update);
-                *last = Instant::now();
-                return;
-            }
-            if let Some((_, told)) = albums.done.iter_mut().find(|(done, _)| done == key) {
-                if std::mem::replace(told, true) {
-                    self.received(&[update]);
-                } else {
-                    self.say(
-                        jobs,
-                        place.target,
-                        "Une partie de l’album est arrivée trop tard. Renvoyez-la.".to_owned(),
-                        update,
-                    );
-                }
-                return;
-            }
+        if let Some(key) = &album
+            && let Some((open, last)) = albums.open.get_mut(key)
+        {
+            open.items.push(item);
+            open.updates.push(update);
+            *last = Instant::now();
+            return;
         }
         // What is only refused needs no job of its own.
         if album.is_none()
@@ -350,7 +402,6 @@ impl Inner {
                     Some(wait) if !wait.is_zero() => wait,
                     _ => {
                         let open = albums.open.remove(key).map(|(open, _)| open);
-                        albums.finish(key.to_owned(), false);
                         return open.unwrap_or_default();
                     }
                 }
@@ -396,25 +447,26 @@ impl Inner {
     /// Tells what a stop interrupted while it was being received, once per place.
     pub(super) async fn tell_lost(&self) -> Result<(), ChannelError> {
         for kept in self.snapshot_state()?.unsent {
-            let (chat_id, topic, text) = &kept;
-            let (chat_id, topic) = (*chat_id, *topic);
-            self.tell_again(&Target { chat_id, topic }, text).await?;
-            self.update_state(|state| {
-                if let Some(at) = state.unsent.iter().position(|other| other == &kept) {
-                    state.unsent.remove(at);
-                }
-            })?;
+            self.tell_again(
+                &Target {
+                    chat_id: kept.0,
+                    topic: kept.1,
+                },
+                &kept.2,
+            )
+            .await?;
+            self.update_state(|state| state.unsent.retain(|other| other != &kept))?;
         }
-        let receiving = self.snapshot_state()?.receiving;
-        let mut lost: BTreeMap<(i64, Option<i64>), Vec<i64>> = BTreeMap::new();
-        {
+        let lost: BTreeMap<(i64, Option<i64>), Vec<i64>> = {
             let ours = self.ours.lock().unwrap_or_else(|e| e.into_inner());
-            for (id, place) in receiving {
+            let mut lost: BTreeMap<(i64, Option<i64>), Vec<i64>> = BTreeMap::new();
+            for (id, place) in self.snapshot_state()?.receiving {
                 if !ours.contains(&id) {
                     lost.entry(place).or_default().push(id);
                 }
             }
-        }
+            lost
+        };
         for ((chat_id, topic), updates) in lost {
             self.tell_again(
                 &Target { chat_id, topic },
@@ -480,68 +532,23 @@ impl Inner {
         sentences: &[String],
     ) -> Result<Option<Ready>, ChannelError> {
         let album = items.len() > 1;
-        let mut refused: Vec<(String, Why)> = Vec::new();
-        let mut wanted = Vec::new();
-        for (index, item) in items.into_iter().enumerate() {
-            let number = index + 1;
-            match item.content {
-                Content::Unread(why) => {
-                    let noun = match &why {
-                        Why::File(name) | Why::Heavy(Some(name)) => {
-                            format!("le fichier « {name} »")
-                        }
-                        _ => format!("l’élément {number}"),
-                    };
-                    refused.push((noun, why));
-                }
-                Content::Image { file_id, name } => {
-                    let noun = match &name {
-                        Some(name) => format!("le fichier « {name} »"),
-                        None => format!("l’image {number}"),
-                    };
-                    if wanted.len() == MAX_IMAGES_PER_MESSAGE {
-                        refused.push((noun, Why::TooMany));
-                    } else {
-                        wanted.push((noun, file_id, name, item.caption));
-                    }
-                }
-            }
-        }
+        let (wanted, mut refused) = wanted_items(items);
         if wanted.is_empty() {
             self.not_read(place, album, &refused).await;
             return Ok(None);
         }
         let host = self.persona_host()?;
-        if let Err(blocked) = self.free(&host, place) {
-            self.refuse(&place.target, blocked.said()).await;
+        if self.running(&host, place).await.is_none() {
             return Ok(None);
         }
-        let mut images = Vec::new();
-        for (noun, file_id, name, caption) in wanted {
-            match self.download(&file_id).await {
-                // By the first bytes only: the store decodes it, once.
-                Ok(bytes) if is_raster(&bytes) => images.push(Image {
-                    name: name.unwrap_or_else(|| "telegram".to_owned()),
-                    bytes,
-                    noun,
-                    caption,
-                }),
-                Ok(_) => refused.push((noun, name.map_or(Why::Damaged, Why::File))),
-                Err(Why::Heavy(_)) => refused.push((noun, Why::Heavy(name))),
-                Err(why) => refused.push((noun, why)),
-            }
-        }
+        let images = self.fetch_images(wanted, &mut refused).await;
         if images.is_empty() {
             self.not_read(place, album, &refused).await;
             return Ok(None);
         }
         // Asked again: a pause may have come while the files arrived.
-        let service = match self.free(&host, place) {
-            Ok(service) => service,
-            Err(blocked) => {
-                self.refuse(&place.target, blocked.said()).await;
-                return Ok(None);
-            }
+        let Some(service) = self.running(&host, place).await else {
+            return Ok(None);
         };
         // What can be refused is, before a conversation is opened: none is ever removed, since
         // nothing keeps a turn from starting in it meanwhile.
@@ -569,28 +576,7 @@ impl Inner {
         {
             return Ok(None);
         }
-        let kept = tokio::task::spawn_blocking(move || {
-            let mut stored = Vec::new();
-            let mut captions = Vec::new();
-            let mut lost = Vec::new();
-            for image in images {
-                match store.insert(&session.to_string(), Some(&image.name), &image.bytes) {
-                    Ok(kept) => {
-                        stored.push(kept);
-                        captions.extend(image.caption);
-                    }
-                    Err(AttachmentError::Quota(_)) => lost.push((image.noun, Why::Quota)),
-                    Err(error) => {
-                        tracing::warn!(%error, "a Telegram image was not stored");
-                        lost.push((image.noun, Why::Damaged));
-                    }
-                }
-            }
-            (stored, captions, lost)
-        })
-        .await;
-        let (stored, mut words, lost) =
-            kept.map_err(|_| ChannelError::Request("storing an image stopped".into()))?;
+        let (stored, mut words, lost) = store_images(store, session, images).await?;
         refused.extend(lost);
         if !refused.is_empty() {
             self.not_read(place, album, &refused).await;
@@ -615,6 +601,41 @@ impl Inner {
             session,
             content,
         }))
+    }
+
+    /// The place's service unless its persona is stopped or paused; refuses him otherwise.
+    async fn running(&self, host: &PersonaHost, place: &Place) -> Option<Service> {
+        match self.free(host, place) {
+            Ok(service) => Some(service),
+            Err(why) => {
+                self.refuse(&place.target, why).await;
+                None
+            }
+        }
+    }
+
+    /// Downloads each wanted image; what cannot be read joins `refused`.
+    async fn fetch_images(
+        &self,
+        wanted: Vec<Wanted>,
+        refused: &mut Vec<(String, Why)>,
+    ) -> Vec<Image> {
+        let mut images = Vec::new();
+        for wanted in wanted {
+            match self.download(&wanted.file_id).await {
+                // By the first bytes only: the store decodes it, once.
+                Ok(bytes) if is_raster(&bytes) => images.push(Image {
+                    name: wanted.name.unwrap_or_else(|| "telegram".to_owned()),
+                    bytes,
+                    noun: wanted.noun,
+                    caption: wanted.caption,
+                }),
+                Ok(_) => refused.push((wanted.noun, wanted.name.map_or(Why::Damaged, Why::File))),
+                Err(Why::Heavy(_)) => refused.push((wanted.noun, Why::Heavy(wanted.name))),
+                Err(why) => refused.push((wanted.noun, why)),
+            }
+        }
+        images
     }
 
     /// One message saying what was not read, and why.
@@ -643,11 +664,10 @@ impl Inner {
         service: &Service,
         model: &str,
     ) -> bool {
-        let sees = service
+        let resolved = service
             .resolve_model_metadata(&host.workspace(&place.persona), model)
-            .await
-            .ok()
-            .and_then(|resolved| resolved.images);
+            .await;
+        let sees = resolved.ok().and_then(|resolved| resolved.images);
         let cannot = match sees {
             Some(true) => return false,
             Some(false) => "ne lit pas les images",
@@ -664,29 +684,15 @@ impl Inner {
 
     /// The bytes of one file, at most [`MAX_IMAGE_BYTES`] of them.
     async fn download(&self, file_id: &str) -> Result<Vec<u8>, Why> {
-        let body = json!({"file_id": file_id});
-        let mut attempt = 1;
-        let file = loop {
-            match self.call("getFile", &body).await {
-                Err(ChannelError::RateLimited(wait))
-                    if attempt < super::SEND_ATTEMPTS && wait <= super::MAX_RETRY_WAIT =>
-                {
-                    attempt += 1;
-                    tokio::time::sleep(wait).await;
-                }
-                other => break other.map_err(|_| Why::Gone)?,
-            }
-        };
+        let file = self
+            .retried_call("getFile", &json!({"file_id": file_id}))
+            .await
+            .map_err(|_| Why::Gone)?;
         let path = file["file_path"].as_str().ok_or(Why::Gone)?;
         let url = format!("{}/file/bot{}/{path}", self.api, self.token);
         // The client follows no redirect: the token goes to the Bot API alone.
-        let mut response = self
-            .client
-            .get(url)
-            .timeout(self.download_timeout)
-            .send()
-            .await
-            .map_err(|_| Why::Gone)?;
+        let request = self.client.get(url).timeout(self.download_timeout);
+        let mut response = request.send().await.map_err(|_| Why::Gone)?;
         if !response.status().is_success() {
             return Err(Why::Gone);
         }

@@ -6,65 +6,18 @@ use std::path::{Path, PathBuf};
 
 use bosco_core::api::web::{AgentAsk, AgentAskPart};
 use bosco_core::{confinement, display};
-use serde_json::{Value, json};
+use serde_json::Value;
 use withnav_harness::permission::decisions;
 use withnav_harness::permission::floor::{self, FloorContext};
+use withnav_harness::secrets::SecretAccess;
 use withnav_harness::session::SessionId;
 
 use super::CHUNK;
-use super::place::Target;
+use super::question::{Question, Written, call_question, units};
 use crate::agent_asks::{Untold, part};
 use crate::host::PermissionAsk;
 use crate::persona_host::PersonaHost;
 use crate::personas::Persona;
-
-/// A request as his phone shows it.
-pub(super) struct PhoneQuestion {
-    /// The request's id, which the buttons carry.
-    pub id: String,
-    pub text: String,
-    /// The parts that come from the call, in UTF-16 units: drawn as `pre` blocks, which keep
-    /// every space and which no line of Bosco's can be taken for.
-    blocks: Vec<(usize, usize)>,
-    /// The whole call is in `text`: it may be allowed from here.
-    pub approving: bool,
-    always: bool,
-}
-
-impl PhoneQuestion {
-    /// The question's `sendMessage` body, its buttons carrying `<prefix><id>:<o|a|r>`.
-    pub(super) fn body(&self, prefix: &str, target: &Target) -> Value {
-        let button = |text: &str, choice: &str| json!({"text": text, "callback_data": format!("{prefix}{}:{choice}", self.id)});
-        let mut row = Vec::new();
-        if self.approving {
-            row.push(button("Autoriser une fois", "o"));
-            if self.always {
-                row.push(button("Toujours", "a"));
-            }
-        }
-        row.push(button("Refuser", "r"));
-        let mut body = json!({
-            "chat_id": target.chat_id,
-            "text": self.text,
-            "reply_markup": {"inline_keyboard": [row]},
-            "link_preview_options": {"is_disabled": true},
-        });
-        if !self.blocks.is_empty() {
-            body["entities"] = self.entities().into();
-        }
-        if let Some(topic) = target.topic {
-            body["message_thread_id"] = json!(topic);
-        }
-        body
-    }
-
-    pub(super) fn entities(&self) -> Vec<Value> {
-        self.blocks
-            .iter()
-            .map(|(offset, length)| json!({"type": "pre", "offset": offset, "length": length}))
-            .collect()
-    }
-}
 
 /// The agent's own words on one line, credentials hidden and hidden characters written out.
 pub(crate) fn shown_line(text: &str) -> String {
@@ -83,6 +36,106 @@ pub(crate) struct Shown {
     pub masked: bool,
     /// Hidden or misleading characters are written out.
     pub misleading: bool,
+}
+
+impl Shown {
+    /// Adds one field, credentials hidden and hidden characters written out.
+    fn add(&mut self, label: &str, text: &str, strict: bool) {
+        let clean = decisions::redact_text(text);
+        self.masked |= clean != text;
+        let mut written = Written::default();
+        written.push(&clean, strict);
+        self.misleading |= written.misleading;
+        self.parts.push(part(label, written.text));
+    }
+
+    /// Adds the call's raw input: a command on its own line, the rest as a block.
+    fn input(&mut self, mut input: Value) {
+        let command = input.as_object_mut().and_then(|object| {
+            let command = object.get("command")?.as_str()?.to_owned();
+            object.remove("command");
+            Some(command)
+        });
+        if let Some(command) = command {
+            self.add("Commande", &command, true);
+        }
+        match input {
+            Value::String(text) => self.add("Entrée", &text, true),
+            Value::Object(rest) if rest.is_empty() => {}
+            rest => self.add("Entrée", &pretty(&rest), true),
+        }
+    }
+
+    /// Adds each content item: a plain text as it is, or the rest as a block.
+    fn content(&mut self, items: Vec<Value>) {
+        for mut item in items {
+            let text = (item["type"] == "content" && item["content"]["type"] == "text")
+                .then(|| item["content"]["text"].as_str().map(str::to_owned))
+                .flatten()
+                .filter(|_| {
+                    item.as_object().is_some_and(|o| o.len() == 2)
+                        && item["content"].as_object().is_some_and(|o| o.len() == 2)
+                });
+            if let Some(text) = text {
+                self.add("Contenu", &text, false);
+                continue;
+            }
+            if item["type"] == "diff"
+                && let Some(object) = item.as_object_mut()
+            {
+                for (key, label) in [
+                    ("path", "Fichier"),
+                    ("oldText", "Texte remplacé"),
+                    ("newText", "Nouveau texte"),
+                ] {
+                    if let Some(Value::String(text)) = object.get(key) {
+                        if key == "path" {
+                            self.add(label, &one_line(text), true);
+                        } else {
+                            self.add(label, text, false);
+                        }
+                        object.remove(key);
+                    }
+                }
+                object.remove("type");
+            }
+            if !item.as_object().is_some_and(serde_json::Map::is_empty) {
+                self.add("Contenu", &pretty(&item), false);
+            }
+        }
+    }
+
+    /// Adds the file places of a call, one per line when they are plain.
+    fn locations(&mut self, places: Value) {
+        let plain = |place: &Value| {
+            place
+                .as_object()
+                .is_some_and(|o| o.keys().all(|key| key == "path" || key == "line"))
+        };
+        let line = |place: &Value| -> Option<String> {
+            let path = one_line(place["path"].as_str().filter(|_| plain(place))?);
+            Some(match place["line"].as_u64() {
+                Some(line) => format!("{path}:{line}"),
+                None => path,
+            })
+        };
+        let lines: Option<Vec<String>> = places
+            .as_array()
+            .and_then(|places| places.iter().map(line).collect());
+        match lines {
+            Some(lines) if lines.is_empty() => {}
+            Some(lines) => self.add("Emplacements", &lines.join("\n"), true),
+            None => self.add("Emplacements", &pretty(&places), true),
+        }
+    }
+}
+
+fn pretty(value: &Value) -> String {
+    serde_json::to_string_pretty(value).unwrap_or_default()
+}
+
+fn one_line(path: &str) -> String {
+    path.replace('\n', "⟨U+000A⟩")
 }
 
 /// The Agent Client Protocol's kinds of call. An unknown one is the agent's own word.
@@ -110,122 +163,63 @@ pub(crate) fn shown_call(call: &Value) -> Shown {
         masked: false,
         misleading: false,
     };
-    // `strict`: odd spaces written out too, and a path kept on its line.
-    let mut add = |label: &str, text: &str, strict: bool| {
-        let clean = decisions::redact_text(text);
-        shown.masked |= clean != text;
-        let mut written = Written::default();
-        written.push(&clean, strict);
-        shown.misleading |= written.misleading;
-        shown.parts.push(part(label, written.text));
-    };
-    let pretty = |value: &Value| serde_json::to_string_pretty(value).unwrap_or_default();
-    let one_line = |path: &str| path.replace('\n', "⟨U+000A⟩");
     let mut fields = call.as_object().cloned().unwrap_or_default();
     for unshown in ["toolCallId", "status", "sessionUpdate"] {
         fields.remove(unshown);
     }
     for (key, label) in [("title", "Titre"), ("kind", "Nature")] {
-        if let Some(Value::String(text)) = fields.get(key) {
-            let text = if key == "kind" {
-                kind_in_words(text)
+        if let Some(Value::String(text)) = fields.remove(key) {
+            let words = if key == "kind" {
+                kind_in_words(&text)
             } else {
-                text
+                text.as_str()
             };
-            add(label, text, false);
-            fields.remove(key);
+            shown.add(label, words, false);
         }
     }
-    if let Some(mut input) = fields.remove("rawInput").filter(|input| !input.is_null()) {
-        let command = input.as_object_mut().and_then(|input| {
-            let command = input.get("command")?.as_str()?.to_owned();
-            input.remove("command");
-            Some(command)
-        });
-        if let Some(command) = command {
-            add("Commande", &command, true);
-        }
-        match input {
-            Value::String(text) => add("Entrée", &text, true),
-            Value::Object(rest) if rest.is_empty() => {}
-            rest => add("Entrée", &pretty(&rest), true),
-        }
+    if let Some(input) = fields.remove("rawInput").filter(|input| !input.is_null()) {
+        shown.input(input);
     }
     match fields.remove("content") {
-        Some(Value::Array(items)) => {
-            for mut item in items {
-                let diff = item["type"] == "diff";
-                let text = (item["type"] == "content" && item["content"]["type"] == "text")
-                    .then(|| item["content"]["text"].as_str().map(str::to_owned))
-                    .flatten()
-                    .filter(|_| {
-                        item.as_object().is_some_and(|o| o.len() == 2)
-                            && item["content"].as_object().is_some_and(|o| o.len() == 2)
-                    });
-                if let Some(text) = text {
-                    add("Contenu", &text, false);
-                    continue;
-                }
-                if diff && let Some(item) = item.as_object_mut() {
-                    for (key, label) in [
-                        ("path", "Fichier"),
-                        ("oldText", "Texte remplacé"),
-                        ("newText", "Nouveau texte"),
-                    ] {
-                        if let Some(Value::String(text)) = item.get(key) {
-                            if key == "path" {
-                                add(label, &one_line(text), true);
-                            } else {
-                                add(label, text, false);
-                            }
-                            item.remove(key);
-                        }
-                    }
-                    item.remove("type");
-                }
-                if !item.as_object().is_some_and(serde_json::Map::is_empty) {
-                    add("Contenu", &pretty(&item), false);
-                }
-            }
-        }
-        Some(other) if !other.is_null() => add("Contenu", &pretty(&other), false),
+        Some(Value::Array(items)) => shown.content(items),
+        Some(other) if !other.is_null() => shown.add("Contenu", &pretty(&other), false),
         _ => {}
     }
     if let Some(places) = fields
         .remove("locations")
         .filter(|places| !places.is_null())
     {
-        let lines: Option<Vec<String>> = places.as_array().and_then(|places| {
-            places
-                .iter()
-                .map(|place| {
-                    let plain = place
-                        .as_object()?
-                        .keys()
-                        .all(|key| key == "path" || key == "line");
-                    let path = one_line(place["path"].as_str().filter(|_| plain)?);
-                    Some(match place["line"].as_u64() {
-                        Some(line) => format!("{path}:{line}"),
-                        None => path,
-                    })
-                })
-                .collect()
-        });
-        match lines {
-            Some(lines) if lines.is_empty() => {}
-            Some(lines) => add("Emplacements", &lines.join("\n"), true),
-            None => add("Emplacements", &pretty(&places), true),
-        }
+        shown.locations(places);
     }
     if !fields.is_empty() {
-        add("Autres détails", &pretty(&Value::Object(fields)), false);
+        shown.add("Autres détails", &pretty(&Value::Object(fields)), false);
     }
     shown
 }
 
+/// Why a written call cannot be approved on the phone, when it cannot.
+fn cannot_approve(
+    written: &Written,
+    too_long: bool,
+    missing: Option<&'static str>,
+    hidden: Option<&'static str>,
+) -> Option<&'static str> {
+    if too_long || units(&written.text) > CHUNK {
+        Some("L’appel ne tient pas en entier dans un message")
+    } else if let Some(missing) = missing {
+        Some(missing)
+    } else if let Some(hidden) = hidden {
+        Some(hidden)
+    } else if written.misleading {
+        Some("L’appel contient des caractères cachés ou trompeurs, écrits ici entre ⟨ ⟩")
+    } else {
+        None
+    }
+}
+
 /// The question of an agent's question, approving under the rules of a persona's: whole, unmasked
 /// and shown as it is.
-pub(super) fn agent_question(untold: &Untold, deadline: &str) -> PhoneQuestion {
+pub(super) fn agent_question(untold: &Untold, deadline: &str) -> Question {
     let ask: &AgentAsk = &untold.ask;
     let one_line = |text: &str| text.replace(['\n', '\t'], " ");
     let mut question = Written::default();
@@ -253,21 +247,23 @@ pub(super) fn agent_question(untold: &Untold, deadline: &str) -> PhoneQuestion {
         &format!("Sans réponse avant {deadline} : rien n’est accordé."),
         false,
     );
-    let refusal = if let Some(why) = &ask.why_not {
-        Some(format!("{why} : vous pouvez seulement refuser."))
-    } else {
-        let why = if units(&question.text) > CHUNK {
-            Some("L’appel ne tient pas en entier dans un message")
-        } else if untold.ask.masked {
-            Some("L’appel contient un secret, masqué ici")
-        } else if question.misleading {
-            Some("L’appel contient des caractères cachés ou trompeurs, écrits ici entre ⟨ ⟩")
-        } else {
-            None
-        };
-        why.map(page_only)
+    let masked = untold
+        .ask
+        .masked
+        .then_some("L’appel contient un secret, masqué ici");
+    let why = cannot_approve(&question, false, None, masked);
+    let refusal = match &ask.why_not {
+        Some(why) => Some(format!("{why} : vous pouvez seulement refuser.")),
+        None => why.map(page_only),
     };
-    finish(ask.id.clone(), question, head, refusal, false)
+    call_question(
+        &ask.id,
+        super::question::PREFIX,
+        question,
+        head,
+        refusal,
+        false,
+    )
 }
 
 fn page_only(why: &str) -> String {
@@ -276,108 +272,10 @@ fn page_only(why: &str) -> String {
     )
 }
 
-/// The question as written, cut to one message when it cannot approve, with why it cannot.
-fn finish(
-    id: String,
-    question: Written,
-    head: usize,
-    refusal: Option<String>,
-    always: bool,
-) -> PhoneQuestion {
-    let mut text = question.text;
-    if let Some(refusal) = &refusal {
-        // Room for the line that says why.
-        let mut used = 0;
-        text = text
-            .chars()
-            .take_while(|c| {
-                used += c.len_utf16();
-                used <= (CHUNK - 200).max(head)
-            })
-            .collect();
-        text.push_str(&format!("\n\n{refusal}"));
-    }
-    let kept = units(&text);
-    PhoneQuestion {
-        id,
-        blocks: question
-            .blocks
-            .into_iter()
-            .filter(|(from, _)| *from < kept)
-            .map(|(from, length)| (from, length.min(kept - from)))
-            .filter(|(_, length)| *length > 0)
-            .collect(),
-        approving: refusal.is_none(),
-        always,
-        text,
-    }
-}
-
 /// A tool in words.
 fn tool_words(tool: &str) -> String {
     crate::persona_update::act_words(tool)
         .unwrap_or_else(|| format!("utiliser {}", display::tool_name(tool)))
-}
-
-/// A character the question would not show as it is: what is approved must be what is read.
-fn misleads(c: char) -> bool {
-    !matches!(c, '\n' | '\t')
-        && (display::invisible(c) || display::visible(&c.to_string()) != c.to_string())
-}
-
-/// A space a reader takes for the plain one, which a shell and a file system do not.
-fn odd_space(c: char) -> bool {
-    c.is_whitespace() && !matches!(c, ' ' | '\n' | '\t')
-}
-
-/// The question's words as they are written: Bosco's lines, and the call's own text in blocks that
-/// keep every space and line.
-#[derive(Default)]
-struct Written {
-    text: String,
-    /// The blocks, in UTF-16 units.
-    blocks: Vec<(usize, usize)>,
-    misleading: bool,
-}
-
-impl Written {
-    /// `text` with every misleading character written out, odd spaces too when `strict`.
-    fn push(&mut self, text: &str, strict: bool) {
-        for c in text.chars() {
-            if misleads(c) || strict && odd_space(c) {
-                self.misleading = true;
-                self.text.push_str(&format!("⟨U+{:04X}⟩", u32::from(c)));
-            } else {
-                self.text.push(c);
-            }
-        }
-    }
-
-    fn line(&mut self, text: &str, strict: bool) {
-        self.text.push('\n');
-        self.push(text, strict);
-    }
-
-    /// A line naming a path: one that runs over lines could pass for Bosco's next one.
-    fn path(&mut self, label: &str, path: &str) {
-        self.misleading |= path.contains(['\n', '\t']);
-        self.line(
-            &format!("{label} : {}", path.replace('\n', "⟨U+000A⟩")),
-            true,
-        );
-    }
-
-    fn block(&mut self, label: &str, text: &str, strict: bool) {
-        self.line(&format!("{label} :"), false);
-        self.text.push('\n');
-        let from = units(&self.text);
-        self.push(text, strict);
-        self.blocks.push((from, units(&self.text) - from));
-    }
-}
-
-fn units(text: &str) -> usize {
-    text.encode_utf16().count()
 }
 
 /// The harness's reason as the page's question says it (`permissionReasonFr` in `chat-words.ts`).
@@ -439,35 +337,16 @@ fn reached(path: &str, folder: &Path) -> Option<PathBuf> {
     floor::resolve_path(path, &cx)
 }
 
-/// The question of `ask`, stored secrets hidden. It approves only a call it holds whole and shows as
-/// it is, and offers Always only when it can say all that Always would allow.
-pub(super) fn permission_question(
-    host: &PersonaHost,
-    persona: &Persona,
-    session: SessionId,
+/// Writes the call's arguments into `question`, returning whether they were cut short and
+/// whether the file the call reaches could not be established.
+fn write_call_arguments(
+    question: &mut Written,
     ask: &PermissionAsk,
-) -> PhoneQuestion {
-    let folder = host.workspace(persona);
-    let secrets = host
-        .service(persona)
-        .map(|service| service.secret_access(session, &folder));
-    // What is masked here still runs as it was asked: such a call is his to see on the page.
-    let masked = std::cell::Cell::new(false);
-    let hide = |text: &str| {
-        let mut shown = text.to_owned();
-        if let Some(secrets) = &secrets {
-            secrets.redact_in_place(&mut shown);
-        }
-        masked.set(masked.get() || shown != text);
-        shown
-    };
-    let name = host.roster().shown_name(persona.id());
-    let mut question = Written::default();
-    question.push(
-        &format!("Le persona {name} demande à {}.", tool_words(&ask.tool)),
-        false,
-    );
-    let head = units(&question.text);
+    folder: &Path,
+    secrets: Option<&SecretAccess>,
+    masked: &std::cell::Cell<bool>,
+    hide: &dyn Fn(&str) -> String,
+) -> (bool, bool) {
     // Shortened by the harness, the arguments are no JSON any more, and half a stored secret
     // would pass the redaction: nothing of such a call is written.
     let parsed = serde_json::from_str::<Value>(&ask.arguments).ok();
@@ -483,8 +362,8 @@ pub(super) fn permission_question(
                     "read" | "write" | "edit" | "grep" | "glob"
                 )
             })
-            .map(|path| (path.to_owned(), reached(path, &folder)));
-        if let Some(secrets) = &secrets {
+            .map(|path| (path.to_owned(), reached(path, folder)));
+        if let Some(secrets) = secrets {
             let asked = arguments.clone();
             secrets.redact_json(&mut arguments);
             masked.set(masked.get() || arguments != asked);
@@ -519,7 +398,9 @@ pub(super) fn permission_question(
         }
         match target {
             Some((asked, Some(target))) => {
-                let root = folder.canonicalize().unwrap_or_else(|_| folder.clone());
+                let root = folder
+                    .canonicalize()
+                    .unwrap_or_else(|_| folder.to_path_buf());
                 if target != root.join(&asked) {
                     question.path("Fichier visé", &hide(&target.to_string_lossy()));
                 }
@@ -534,6 +415,47 @@ pub(super) fn permission_question(
             question.path("Dossier", &hide(&folder.to_string_lossy()));
         }
     }
+    (cut, unresolved)
+}
+
+/// The question of `ask`, stored secrets hidden. It approves only a call it holds whole and shows as
+/// it is, and offers Always only when it can say all that Always would allow.
+pub(super) fn permission_question(
+    host: &PersonaHost,
+    persona: &Persona,
+    session: SessionId,
+    ask: &PermissionAsk,
+    prefix: &str,
+) -> Question {
+    let folder = host.workspace(persona);
+    let secrets = host
+        .service(persona)
+        .map(|service| service.secret_access(session, &folder));
+    // What is masked here still runs as it was asked: such a call is his to see on the page.
+    let masked = std::cell::Cell::new(false);
+    let hide = |text: &str| {
+        let mut shown = text.to_owned();
+        if let Some(secrets) = &secrets {
+            secrets.redact_in_place(&mut shown);
+        }
+        masked.set(masked.get() || shown != text);
+        shown
+    };
+    let name = host.roster().shown_name(persona.id());
+    let mut question = Written::default();
+    question.push(
+        &format!("Le persona {name} demande à {}.", tool_words(&ask.tool)),
+        false,
+    );
+    let head = units(&question.text);
+    let (cut, unresolved) = write_call_arguments(
+        &mut question,
+        ask,
+        &folder,
+        secrets.as_ref(),
+        &masked,
+        &hide,
+    );
     if !ask.reason.is_empty() {
         question.line(&hide(&reason_words(&ask.reason)), false);
     }
@@ -549,19 +471,17 @@ pub(super) fn permission_question(
         question.line(&said, true);
         always = true;
     }
-    let why = if cut || units(&question.text) > CHUNK {
-        Some("L’appel ne tient pas en entier dans un message")
-    } else if unresolved {
-        Some("Le fichier que vise cet appel ne peut pas être établi")
-    } else if masked.get() {
-        Some("L’appel contient un secret enregistré, masqué ici")
-    } else if question.misleading {
-        Some("L’appel contient des caractères cachés ou trompeurs, écrits ici entre ⟨ ⟩")
-    } else {
-        None
-    };
-    finish(
-        ask.request_id.clone(),
+    let why = cannot_approve(
+        &question,
+        cut,
+        unresolved.then_some("Le fichier que vise cet appel ne peut pas être établi"),
+        masked
+            .get()
+            .then_some("L’appel contient un secret enregistré, masqué ici"),
+    );
+    call_question(
+        &ask.request_id,
+        prefix,
         question,
         head,
         why.map(page_only),

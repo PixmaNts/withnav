@@ -17,8 +17,11 @@ use withnav_harness::bus::event::EventEnvelope;
 use withnav_harness::error::ServerError;
 use withnav_harness::session::{CaptainAnswer, Service, SessionId};
 
+use super::bot::nothing_left;
 use super::place::{Incoming, Place, Said};
-use super::{CHUNK, ChannelError, Inner, MAX_RETRY_WAIT, Thread, phone_question};
+use super::question::{Question, Reply};
+use super::state::{Thread, permission_key};
+use super::{CHUNK, ChannelError, Inner, MAX_RETRY_WAIT, phone_question};
 use crate::host::PermissionAsk;
 use crate::persona_host::{OwnerText, PersonaHost, say};
 
@@ -39,28 +42,11 @@ const STARTED: &str = "Cette demande n’attend plus : la relecture automatique 
 const NOT_TAKEN: &str = "Rien n’est exécuté : réessayez, ou répondez sur la page de Bosco.";
 pub(super) const NOT_STARTED: &str = "Pas reçu : Bosco n’a pas pu démarrer le tour.";
 
-/// Why a place's conversation takes no message now.
-pub(super) enum Blocked {
-    NotRunning,
-    Paused,
-}
-
-impl Blocked {
-    pub(super) fn said(&self) -> &'static str {
-        match self {
-            Self::NotRunning => "Pas reçu : ce persona ne tourne pas.",
-            Self::Paused => {
-                "Pas reçu : ce persona est en pause. Reprenez-le dans « Personas », puis renvoyez."
-            }
-        }
-    }
-}
-
 /// What one event of a conversation does on Telegram.
 enum Line {
     Text(String),
-    /// A permission request and its question's `sendMessage` body.
-    PhoneQuestion(String, Value),
+    /// A permission request and its question message.
+    PhoneQuestion(String, Question),
     /// A request that was settled: the question sent for it loses its buttons.
     Settled(String),
     /// Nothing yet, and nothing after it: the automatic review still reads this request.
@@ -75,10 +61,11 @@ fn said(payload: &Value) -> Option<&str> {
 
 /// Whether a `llm.response` calls a tool that asks the owner: its text introduces the question.
 fn asks(payload: &Value) -> bool {
-    let calls = payload["message"]["tool_calls"].as_array();
+    let Some(calls) = payload["message"]["tool_calls"].as_array() else {
+        return false;
+    };
     calls
-        .into_iter()
-        .flatten()
+        .iter()
         .any(|call| matches!(call["name"].as_str(), Some("ask" | "request_secret")))
 }
 
@@ -89,15 +76,21 @@ async fn last_said(
     end: u64,
 ) -> Result<Option<String>, ServerError> {
     let events = service.events_after(session, None).await?;
-    let last = events
-        .iter()
-        .rev()
-        .skip_while(|event| event.seq >= end)
-        .take_while(|event| event.kind != "turn.end")
-        .filter(|event| event.kind == "llm.response")
-        .find(|event| said(&event.payload).is_some());
+    let mut last = None;
+    for event in events.iter().rev() {
+        if event.seq >= end {
+            continue;
+        }
+        if event.kind == "turn.end" {
+            break;
+        }
+        if event.kind == "llm.response" && said(&event.payload).is_some() {
+            last = Some(event);
+            break;
+        }
+    }
+    let last = last.filter(|event| !asks(&event.payload));
     Ok(last
-        .filter(|event| !asks(&event.payload))
         .and_then(|event| said(&event.payload))
         .map(str::to_owned))
 }
@@ -194,20 +187,18 @@ impl Inner {
             Said::Other(item) => return self.dispatch_media(place, item, update, jobs),
         };
         // A sentence written while an album of the place is gathered is its text.
-        if !text.starts_with('/')
-            && self
-                .albums
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .join(&place.key, &text, update)
-        {
-            return;
+        if !text.starts_with('/') {
+            let mut albums = self.albums.lock().unwrap_or_else(|e| e.into_inner());
+            if albums.join(&place.key, &text, update) {
+                return;
+            }
         }
         self.received(&[update]);
         let this = Arc::clone(self);
         // A task of its own: a stop gives up the read, never a message already taken.
-        let sent = tokio::spawn(async move { this.take_text(&place, text).await });
-        if let Ok(Err(error)) = sent.await {
+        if let Ok(Err(error)) =
+            tokio::spawn(async move { this.take_text(&place, text).await }).await
+        {
             tracing::warn!(%error, "a Telegram message was not answered");
         }
     }
@@ -218,26 +209,28 @@ impl Inner {
         &self,
         place: &Place,
     ) -> Result<Option<(SessionId, u64)>, ChannelError> {
-        Ok(self
-            .load()?
+        let state = self.load()?;
+        let thread = state
             .followed
             .get(&place.key)
-            .filter(|thread| thread.persona == place.persona.id())
-            .and_then(|thread| Some((thread.session.parse().ok()?, thread.shown))))
+            .filter(|thread| thread.persona == place.persona.id());
+        Ok(thread.and_then(|thread| Some((thread.session.parse().ok()?, thread.shown))))
     }
 
-    /// The place's persona service, unless its conversation takes no message now.
-    pub(super) fn free(&self, host: &PersonaHost, place: &Place) -> Result<Service, Blocked> {
+    /// The place's persona service, or why its conversation takes no message now.
+    pub(super) fn free(&self, host: &PersonaHost, place: &Place) -> Result<Service, &'static str> {
         let persona = &place.persona;
         // The channel keeps the topics it started with: one may name a persona deleted since,
         // whose service only ends with the process.
         let served = host.roster().persona(persona.id()).is_some();
         let Some(service) = host.service(persona).filter(|_| served) else {
-            return Err(Blocked::NotRunning);
+            return Err("Pas reçu : ce persona ne tourne pas.");
         };
         if matches!(host.core().engine.paused_personas(), Ok(paused) if paused.contains(persona.id()))
         {
-            return Err(Blocked::Paused);
+            return Err(
+                "Pas reçu : ce persona est en pause. Reprenez-le dans « Personas », puis renvoyez.",
+            );
         }
         Ok(service)
     }
@@ -263,7 +256,6 @@ impl Inner {
                 persona: place.persona.id().to_owned(),
                 session: session.to_string(),
                 shown: 0,
-                questions: Default::default(),
             };
             self.update_state(|state| state.followed.insert(place.key.clone(), thread))?;
         }
@@ -280,7 +272,7 @@ impl Inner {
         }
         let service = match self.free(&host, place) {
             Ok(service) => service,
-            Err(blocked) => return self.send(&place.target, blocked.said()).await,
+            Err(why) => return self.send(&place.target, why).await,
         };
         let Some(session) = self.conversation(&host, place).await? else {
             return self.send(&place.target, NOT_STARTED).await;
@@ -298,9 +290,12 @@ impl Inner {
     async fn close_thread(&self, host: &PersonaHost, place: &Place) -> Result<(), ChannelError> {
         let thread = self.thread_of(place)?;
         // Forgotten first: how the closing ends its turn is not news.
-        let former = self.update_state(|state| state.followed.remove(&place.key))?;
-        for question in former.iter().flat_map(|former| former.questions.values()) {
-            self.strip_question(place, *question).await;
+        let questions = self.update_state(|state| {
+            state.followed.remove(&place.key);
+            state.clear_permissions(&place.key)
+        })?;
+        for question in questions {
+            self.strip_question(place, question).await;
         }
         if let Some(service) = host.service(&place.persona)
             && let Some((session, _)) = thread
@@ -322,20 +317,17 @@ impl Inner {
             return;
         };
         while self.host.strong_count() > 0 {
-            let failed = self.follow_all(&stop).await;
-            let next = async {
-                match failed {
-                    Some(pause) => tokio::time::sleep(pause).await,
-                    None => {
-                        let _ = tokio::time::timeout(IDLE, news.changed()).await;
-                        tokio::time::sleep(SETTLE).await;
-                    }
+            let wait = match self.follow_all(&stop).await {
+                Some(pause) => pause,
+                None => {
+                    let _ = tokio::time::timeout(IDLE, news.changed()).await;
+                    SETTLE
                 }
             };
             tokio::select! {
                 biased;
                 _ = stop.wait_for(|stop| *stop) => return,
-                () = next => {}
+                () = tokio::time::sleep(wait) => {}
             }
         }
     }
@@ -377,42 +369,53 @@ impl Inner {
             if *stop.borrow() {
                 return Ok(());
             }
-            let later = &events[at + 1..];
-            let line = self.line(host, place, &service, session, event, later);
-            let line = match line.await? {
+            let line = self
+                .line(host, place, &service, session, event, &events[at + 1..])
+                .await?;
+            match line {
                 None => continue,
                 Some(Line::Wait) => return Ok(()),
-                Some(line) => line,
-            };
-            let Some(before) = self.mark_shown(place, session, event.seq)? else {
-                return Ok(());
-            };
-            let sent = match line {
-                Line::Text(text) => self.send(&place.target, &text).await,
-                Line::PhoneQuestion(request, body) => match self.send_message(&body).await {
-                    Ok(sent) => self.keep_question(place, request, &sent),
-                    Err(error) => Err(error),
-                },
-                Line::Settled(request) => {
-                    if let Some(question) = self.take_question(place, &request)? {
-                        self.strip_question(place, question).await;
-                    }
-                    Ok(())
-                }
-                Line::Wait => Ok(()),
-            };
-            if matches!(
-                sent,
-                Err(ChannelError::Unreachable(_) | ChannelError::RateLimited(_))
-            ) {
-                self.mark_shown(place, session, before)?;
+                Some(line) => self.show_line(place, session, event.seq, line).await?,
             }
-            sent?;
         }
         if let Some(last) = events.last() {
             self.mark_shown(place, session, last.seq)?;
         }
         Ok(())
+    }
+
+    /// Sends one resolved event and marks it shown, taking the mark back when nothing left:
+    /// what may have reached him is never sent again.
+    async fn show_line(
+        &self,
+        place: &Place,
+        session: SessionId,
+        seq: u64,
+        line: Line,
+    ) -> Result<(), ChannelError> {
+        let Some(before) = self.mark_shown(place, session, seq)? else {
+            return Ok(());
+        };
+        let sent = match line {
+            Line::Text(text) => self.send(&place.target, &text).await,
+            Line::PhoneQuestion(request, question) => {
+                match self.pose_question(&question, &place.target).await {
+                    Ok(sent) => self.keep_question(place, request, &sent),
+                    Err(error) => Err(error),
+                }
+            }
+            Line::Settled(request) => {
+                if let Some(question) = self.take_question(place, &request)? {
+                    self.strip_question(place, question).await;
+                }
+                Ok(())
+            }
+            Line::Wait => Ok(()),
+        };
+        if nothing_left(&sent) {
+            self.mark_shown(place, session, before)?;
+        }
+        sent
     }
 
     /// Records `seq` as the last event shown of the place's conversation `session`, and returns
@@ -440,22 +443,18 @@ impl Inner {
         let Some(question) = sent["message_id"].as_i64() else {
             return Ok(());
         };
+        let key = permission_key(&place.key, &request);
         self.update_state(|state| {
-            if let Some(thread) = state.followed.get_mut(&place.key) {
-                thread.questions.insert(request, question);
+            if state.followed.contains_key(&place.key) {
+                state.asked.insert(key, Some(question));
             }
         })
     }
 
     /// The question still to be settled for `request`, forgotten from now on.
     fn take_question(&self, place: &Place, request: &str) -> Result<Option<i64>, ChannelError> {
-        self.update_state(|state| {
-            state
-                .followed
-                .get_mut(&place.key)?
-                .questions
-                .remove(request)
-        })
+        let key = permission_key(&place.key, request);
+        self.update_state(|state| state.asked.remove(&key).flatten())
     }
 
     async fn strip_question(&self, place: &Place, question: i64) {
@@ -500,15 +499,15 @@ impl Inner {
                     Some(Line::Wait)
                 } else {
                     PermissionAsk::read(payload).map(|ask| {
+                        let prefix = format!("{PREFIX}{}:", place.target.topic.unwrap_or(0));
                         let question = phone_question::permission_question(
                             host,
                             &place.persona,
                             session,
                             &ask,
+                            &prefix,
                         );
-                        let prefix = format!("{PREFIX}{}:", place.target.topic.unwrap_or(0));
-                        let body = question.body(&prefix, &place.target);
-                        Line::PhoneQuestion(ask.request_id, body)
+                        Line::PhoneQuestion(ask.request_id, question)
                     })
                 }
             }
@@ -548,39 +547,13 @@ impl Inner {
         })
     }
 
-    /// Waits until no followed conversation has a turn running or to run, for
-    /// [`super::TelegramChannel::poll_once`].
-    pub(super) async fn at_rest(&self) {
-        let Ok(host) = self.persona_host() else {
-            return;
-        };
-        for place in self.places() {
-            while let Ok(Some((session, _))) = self.thread_of(&place)
-                && let Some(service) = host.service(&place.persona)
-                && let Ok(handle) = service.routable_handle(session).await
-                && let Ok(events) = service.events_after(session, None).await
-                && (handle.status.has_queued_captain()
-                    || handle.actor_state() == "running"
-                    // Taken up and not running yet.
-                    || events.iter().rev().find_map(|event| match event.kind.as_str() {
-                        "turn.end" => Some(false),
-                        "message.received" | "permission.resolved" | "turn.start" => Some(true),
-                        _ => None,
-                    }) == Some(true))
-            {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        }
-    }
-
     /// His press `<topic>:<request id>:<o|a|r>` under a permission request. The question holds nothing: the
     /// place says which conversation, and the conversation whether it still waits for this one.
-    pub(super) async fn press(
+    pub(super) async fn press_permission(
         &self,
         data: &str,
-        query: &str,
         message: &Value,
-    ) -> Result<(), ChannelError> {
+    ) -> Result<Reply, ChannelError> {
         let (topic, rest) = data.split_once(':').unwrap_or((data, ""));
         let (request, choice) = rest.rsplit_once(':').unwrap_or((rest, ""));
         let decision = match choice {
@@ -601,39 +574,31 @@ impl Inner {
             _ => None,
         };
         let Some((place, ((session, _), service))) = waiting else {
-            self.gone(GONE, query, message).await;
-            return Ok(());
+            return Ok(Reply::Cleared(Some(GONE.to_owned())));
         };
         let said = match answer(&service, session, request, decision.clone()).await {
-            Ok(Some(saved)) => match decision {
-                PermissionDecision::AllowAlways if saved => "✅ Toujours autorisé.",
-                PermissionDecision::AllowAlways => {
-                    "✅ Autorisé cette fois seulement : la règle « Toujours » n’a pas pu être \
-                     enregistrée."
-                }
-                PermissionDecision::Reject { .. } => "❌ Refusé.",
-                _ => "✅ Autorisé une fois.",
-            },
-            Ok(None) => {
-                self.gone(STARTED, query, message).await;
-                return Ok(());
+            Ok(Some(saved)) => {
+                let said = match decision {
+                    PermissionDecision::AllowAlways if saved => "✅ Toujours autorisé.",
+                    PermissionDecision::AllowAlways => {
+                        "✅ Autorisé cette fois seulement : la règle « Toujours » n’a pas pu être \
+                         enregistrée."
+                    }
+                    PermissionDecision::Reject { .. } => "❌ Refusé.",
+                    _ => "✅ Autorisé une fois.",
+                };
+                // The question is rewritten here: the follower has no buttons left to take.
+                self.take_question(&place, request)?;
+                return Ok(Reply::Written(said.to_owned()));
             }
+            Ok(None) => Reply::Cleared(Some(STARTED.to_owned())),
             // The answer was not taken: the call did not run.
-            Err(why) if no_longer_waits(&why) => {
-                self.gone(GONE, query, message).await;
-                return Ok(());
-            }
+            Err(why) if no_longer_waits(&why) => Reply::Cleared(Some(GONE.to_owned())),
             Err(why) => {
                 tracing::warn!(error = %why, "a Telegram permission answer was not taken");
-                self.answer_callback(query, Some(NOT_TAKEN)).await;
-                return Ok(());
+                Reply::Toast(Some(NOT_TAKEN.to_owned()))
             }
         };
-        // The question is rewritten here: the follower has no buttons left to take.
-        self.take_question(&place, request)?;
-        // Said in passing too: a message of hours ago can no longer be rewritten.
-        self.answer_callback(query, Some(said)).await;
-        self.settle(message, said).await;
-        Ok(())
+        Ok(said)
     }
 }

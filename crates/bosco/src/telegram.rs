@@ -28,116 +28,55 @@
 //! An automatic notice that never left is kept for the next sweep; one whose outcome is unknown
 //! is not repeated.
 //!
-//! What Bosco sends on its own is `telegram/outbound.rs`; the questions of workflows and apps are
-//! `telegram/run_questions.rs`, an outside agent's `telegram/agent_questions.rs`.
+//! What Bosco sends on its own is `telegram/outbound.rs`. A question put to the owner, whether a
+//! persona's permission, a workflow's step or an outside agent's call, has one message shape and
+//! one press path in `telegram/question.rs`; `phone_question.rs` writes a call, `run_questions.rs`
+//! a workflow's step. The file itself is written and checked in `telegram/config.rs`, the Bot API
+//! calls in `telegram/bot.rs`, and the state in `telegram/state.rs`.
 
 mod admin;
-mod agent_questions;
+mod bot;
+mod config;
 mod conversation;
-mod phone_question;
-mod run_questions;
-pub(crate) use phone_question::{shown_call, shown_line};
-pub(crate) use run_questions::settled_question_fr;
 mod media;
-mod messages;
 mod outbound;
+mod phone_question;
 mod place;
-
-pub(crate) use messages::reaches_him;
-#[cfg(test)]
-pub(crate) use messages::{test_channel, test_press_silence};
+mod question;
+mod run_questions;
+mod state;
+mod test_support;
 
 pub use admin::{OuterSource, OuterToken, SetupError, TelegramRuntime, outer_token};
+pub use bot::{API_ENV, ChannelError};
+pub use config::{CONFIG_FILE, ForumConfig, TOKEN_ENV, TOKEN_SECRET, TelegramConfig, config};
+pub(crate) use config::{check_hh_mm, configured_channel_enabled, hh_mm_minutes, web_app_url};
+pub(crate) use outbound::reaches_him;
+#[cfg(test)]
+pub(crate) use outbound::tests::{test_channel, test_press_silence};
+pub(crate) use phone_question::{shown_call, shown_line};
+pub(crate) use run_questions::settled_question_fr;
+pub(crate) use state::skip_replayed;
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, SystemTime};
 
 use bosco_core::time::zone::{OwnerZone, Zone};
 use bosco_engine::Engine;
-use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::task::JoinSet;
 
 use crate::persona_host::{HostCore, PersonaHost};
 use crate::personas::Persona;
-use place::{GENERAL_TOPIC, Said, Target};
-
-/// The opt-in file, in Bosco's configuration directory.
-pub const CONFIG_FILE: &str = "telegram.json";
-/// The environment variable `serve` reads the bot token from.
-pub const TOKEN_ENV: &str = "BOSCO_TELEGRAM_BOT_TOKEN";
-
-/// The named secret read when [`TOKEN_ENV`] is not set.
-pub const TOKEN_SECRET: &str = "telegram_bot_token";
-
-/// Whether `config/telegram.json` asks for the channel.
-pub(crate) fn configured_channel_enabled(config_dir: &std::path::Path) -> Result<bool, String> {
-    Ok(config(config_dir)?.is_some_and(|config| config.enabled))
-}
-/// The environment variable that overrides the Bot API address, for a test's local fake: only a
-/// loopback `http` address is accepted.
-pub const API_ENV: &str = "BOSCO_TELEGRAM_API";
-/// The characters `encodeURIComponent` leaves unencoded, so a task id in the web app's page link
-/// keeps the same form the app's own router produces.
-const URI_COMPONENT: &AsciiSet = &NON_ALPHANUMERIC
-    .remove(b'-')
-    .remove(b'_')
-    .remove(b'.')
-    .remove(b'!')
-    .remove(b'~')
-    .remove(b'*')
-    .remove(b'\'')
-    .remove(b'(')
-    .remove(b')');
+use bot::{BotError, api_override, bot_api, bot_call, bot_client};
+use config::{parse, unknown_persona};
+use place::Said;
 
 /// The channel's state, in Bosco's data directory.
 const STATE_FILE: &str = "telegram-state.json";
-/// The Bot API.
-const API: &str = "https://api.telegram.org";
-
-/// The Bot API address: [`API`], or the override from [`API_ENV`] when set. The override exists
-/// for a test's local fake, so it is accepted only as a loopback `http` address without path,
-/// query, fragment or user info; anything else refuses the channel rather than send the token
-/// elsewhere. An explicit default port is normalized away by the URL parser, so the scheme's
-/// known default counts as the port.
-fn bot_api(api: Option<String>) -> Result<String, String> {
-    let Some(api) = api else {
-        return Ok(API.to_owned());
-    };
-    let url = reqwest::Url::parse(&api).map_err(|_| refused_api())?;
-    let ok = url.scheme() == "http"
-        && matches!(url.host_str(), Some("127.0.0.1" | "[::1]"))
-        && url.port_or_known_default().is_some()
-        && url.username().is_empty()
-        && url.password().is_none()
-        && matches!(url.path(), "" | "/")
-        && url.query().is_none()
-        && url.fragment().is_none();
-    if !ok {
-        return Err(refused_api());
-    }
-    Ok(url.as_str().trim_end_matches('/').to_owned())
-}
-
-/// A refused value for [`API_ENV`]: only a loopback `http` address is accepted.
-fn refused_api() -> String {
-    format!(
-        "{API_ENV} accepts only a loopback http address \
-         (http://127.0.0.1:<port> or http://[::1]:<port>)"
-    )
-}
-
-/// The [`API_ENV`] value as read from the environment: unset is `None`; a value that is not
-/// valid Unicode is refused like a bad address, naming the variable, never treated as absent.
-fn api_override(value: Option<OsString>) -> Result<Option<String>, String> {
-    value
-        .map(|value| value.into_string().map_err(|_| refused_api()))
-        .transpose()
-}
 
 /// How long one `getUpdates` waits for a message.
 const POLL: Duration = Duration::from_secs(25);
@@ -151,274 +90,6 @@ const RETRY: Duration = Duration::from_secs(5);
 const SEND_ATTEMPTS: u32 = 3;
 /// The longest `retry_after` the channel waits for; a longer one drops the answer.
 const MAX_RETRY_WAIT: Duration = Duration::from_secs(30);
-/// The most characters of a task's answer in its own result message.
-const RESULT_CHARS: usize = 1500;
-/// Appended to an answer cut to [`RESULT_CHARS`], pointing to the full result in the web app.
-const RESULT_SUFFIX: &str = "… (suite dans l'interface web)";
-/// The longest `web_url` the opt-in file may name, in characters.
-const WEB_URL_MAX: usize = 200;
-/// What the opt-in file looks like, in an error.
-const SHAPE: &str = "expected {\"owner_user_id\": <number>, \"chat_id\": <number>, \
-    \"forum\": {\"chat_id\": <number>, \"topics\": {\"<topic id>\": \"<persona>\"}}, \
-    \"web_url\": \"<http(s) URL>\", \"enabled\": <true|false>}; chat_id, forum, web_url and enabled \
-    are optional";
-
-/// `config/telegram.json` as written, before it is checked.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RawConfig {
-    #[serde(default = "default_enabled")]
-    enabled: bool,
-    owner_user_id: i64,
-    #[serde(default)]
-    chat_id: Option<i64>,
-    #[serde(default)]
-    forum: Option<RawForum>,
-    #[serde(default)]
-    web_url: Option<String>,
-}
-
-fn default_enabled() -> bool {
-    true
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RawForum {
-    chat_id: i64,
-    #[serde(default)]
-    topics: BTreeMap<String, String>,
-}
-
-/// `config/telegram.json`: who the owner is and where they talk to Bosco.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct TelegramConfig {
-    /// Whether the channel runs; off, the file is kept and Telegram is never contacted.
-    pub enabled: bool,
-    /// The owner's numeric Telegram user id.
-    pub owner_user_id: i64,
-    /// The private chat with the bot, Bosco's (its id is the owner's user id).
-    pub private_chat: Option<i64>,
-    /// The forum supergroup, when the owner uses one.
-    pub forum: Option<ForumConfig>,
-    /// The web app's address, for task links in messages; absent keeps the generic hint.
-    pub web_url: Option<String>,
-}
-
-/// The owner's forum supergroup and the persona each of its topics talks to.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ForumConfig {
-    /// The supergroup's id (a negative number, `-100…`).
-    pub chat_id: i64,
-    /// Topic id to persona id. The General topic is not here: it is Bosco's.
-    pub topics: BTreeMap<i64, String>,
-}
-
-/// Reads the opt-in file: `None` when it is absent.
-///
-/// # Errors
-/// An unreadable or malformed file, a non-positive owner id, a private chat that is not the
-/// owner's (a private chat's id is the user's id), no place to talk in, a forum that is not a
-/// supergroup id, a topic id that is not a whole number above 1 or names no persona, or a `web_url` that is not an absolute `http` or `https`
-/// URL with a host, no query or fragment, of at most 200 characters. A topic's persona is
-/// checked against the host's own personas when the channel is built ([`PersonaHost::telegram`]).
-pub fn config(config_dir: &Path) -> Result<Option<TelegramConfig>, String> {
-    let path = config_dir.join(CONFIG_FILE);
-    let text = match std::fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(format!("{}: {error}", path.display())),
-    };
-    parse(&path.display().to_string(), &text).map(Some)
-}
-
-/// Checks the text of the opt-in file; `shown` names it in an error. Every writer of the file
-/// goes through this, so nothing is written that reading it would refuse.
-fn parse(shown: &str, text: &str) -> Result<TelegramConfig, String> {
-    // The parse error names where it stopped, never what it read: a misplaced token must not
-    // come back out in a message.
-    let raw: RawConfig = serde_json::from_str(text).map_err(|error| {
-        format!(
-            "{shown}: {SHAPE} (line {}, column {})",
-            error.line(),
-            error.column()
-        )
-    })?;
-    if raw.owner_user_id <= 0 {
-        return Err(format!(
-            "{shown}: owner_user_id is a positive number, the owner's Telegram user id"
-        ));
-    }
-    if raw.chat_id.is_some_and(|chat| chat != raw.owner_user_id) {
-        return Err(format!(
-            "{shown}: the chat is the owner's private chat with the bot: chat_id equals \
-             owner_user_id, a positive number"
-        ));
-    }
-    if raw.chat_id.is_none() && raw.forum.is_none() {
-        return Err(format!(
-            "{shown}: name the owner's private chat (chat_id), a forum, or both"
-        ));
-    }
-    let forum = raw
-        .forum
-        .map(|forum| {
-            if forum.chat_id >= 0 {
-                return Err(format!(
-                    "{shown}: forum.chat_id is a supergroup's id, a negative number (-100…)"
-                ));
-            }
-            let mut topics = BTreeMap::new();
-            for (key, persona) in forum.topics {
-                let topic = key
-                    .parse::<i64>()
-                    .ok()
-                    .filter(|topic| *topic > GENERAL_TOPIC)
-                    .ok_or_else(|| {
-                        format!(
-                            "{shown}: a forum topic id is a whole number above 1 (the General \
-                             topic is Bosco's and is not declared)"
-                        )
-                    })?;
-                let persona = persona.trim();
-                if persona.is_empty() {
-                    return Err(format!("{shown}: forum topic {topic} must name a persona"));
-                }
-                topics.insert(topic, persona.to_owned());
-            }
-            Ok(ForumConfig {
-                chat_id: forum.chat_id,
-                topics,
-            })
-        })
-        .transpose()?;
-    let web_url = raw
-        .web_url
-        .map(|web_url| web_app_url(&web_url).map_err(|error| format!("{shown}: {error}")))
-        .transpose()?;
-    Ok(TelegramConfig {
-        enabled: raw.enabled,
-        owner_user_id: raw.owner_user_id,
-        private_chat: raw.chat_id,
-        forum,
-        web_url,
-    })
-}
-
-/// The minutes since midnight of an `HH:MM` time.
-pub(crate) fn hh_mm_minutes(text: &str) -> Option<u32> {
-    let (hour, minute) = text.split_once(':')?;
-    Some(hour.parse::<u32>().ok()? * 60 + minute.parse::<u32>().ok()?)
-}
-
-/// One `HH:MM` wall-clock time on the owner's clock.
-pub(crate) fn check_hh_mm(field: &str, value: &str) -> Result<(), String> {
-    let invalid = || format!("{field} is HH:MM in your time zone, from 00:00 to 23:59");
-    let bytes = value.as_bytes();
-    if bytes.len() != 5 || bytes[2] != b':' {
-        return Err(invalid());
-    }
-    let digits = [bytes[0], bytes[1], bytes[3], bytes[4]];
-    if !digits.iter().all(u8::is_ascii_digit) {
-        return Err(invalid());
-    }
-    let hour = (bytes[0] - b'0') * 10 + (bytes[1] - b'0');
-    let minute = (bytes[3] - b'0') * 10 + (bytes[4] - b'0');
-    if hour > 23 || minute > 59 {
-        return Err(invalid());
-    }
-    Ok(())
-}
-
-/// Checks `web_url`: an absolute `http` or `https` URL with a host, without query or fragment,
-/// of at most [`WEB_URL_MAX`] characters, its trailing `/` dropped so a task page path can be
-/// appended directly.
-pub(crate) fn web_app_url(value: &str) -> Result<String, String> {
-    let refused = || {
-        format!(
-            "web_url is an absolute http or https URL with a host, without query or fragment, \
-             at most {WEB_URL_MAX} characters"
-        )
-    };
-    if value.chars().count() > WEB_URL_MAX {
-        return Err(refused());
-    }
-    let url = reqwest::Url::parse(value).map_err(|_| refused())?;
-    if !matches!(url.scheme(), "http" | "https")
-        || url.host().is_none()
-        || url.query().is_some()
-        || url.fragment().is_some()
-    {
-        return Err(refused());
-    }
-    let normalized = url.as_str().trim_end_matches('/');
-    if normalized.chars().count() > WEB_URL_MAX {
-        return Err(refused());
-    }
-    Ok(normalized.to_owned())
-}
-
-/// The conversation Telegram follows in one place: which persona's, which session, the number
-/// of the last event shown, and the message of each permission question not settled, by request.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct Thread {
-    persona: String,
-    session: String,
-    shown: u64,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    questions: BTreeMap<String, i64>,
-}
-
-#[derive(Debug, Default, Serialize, Deserialize)]
-struct State {
-    /// The next update id to read; `None` before the first start.
-    offset: Option<i64>,
-    /// The bot `offset` counts for (the digits before `:` of its token): update ids are each
-    /// bot's own, so another bot starts as a first start does.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    bot: Option<String>,
-    /// The conversation of each place, by key (`private`, `forum:general`, `forum:topic:<id>`).
-    #[serde(default)]
-    followed: BTreeMap<String, Thread>,
-    /// The task attempts whose result was sent; `None` until the channel first looks, when what
-    /// already ended is recorded without being sent.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    results_sent: Option<Vec<String>>,
-    /// The ask-question ids the channel already sent a question for, so a restart, a rescan or a question
-    /// answered from the web never sends the same question twice. Kept to the questions that are still
-    /// pending, so it never grows with the question history.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    asks_sent: BTreeSet<String>,
-    /// The updates that are not text and are neither submitted nor refused yet, with their chat
-    /// and topic: what a stop interrupts is told at the next start.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    receiving: BTreeMap<i64, (i64, Option<i64>)>,
-    /// Refusals that did not reach him, with their chat and topic, to be sent again.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    unsent: Vec<(i64, Option<i64>, String)>,
-}
-
-/// A failure the channel reports, never holding the token.
-#[derive(Debug, thiserror::Error)]
-pub enum ChannelError {
-    #[error("Telegram request failed: {0}")]
-    Request(String),
-    /// No connection could be made: nothing left.
-    #[error("Telegram request failed: {0}")]
-    Unreachable(String),
-    #[error("Telegram answered: {0}")]
-    Api(String),
-    #[error("Telegram asked to wait {0:?}")]
-    RateLimited(Duration),
-    #[error("the channel's state at {0}: {1}")]
-    State(PathBuf, String),
-    #[error("reading the engine: {0}")]
-    Engine(String),
-    #[error("reading a conversation: {0}")]
-    Conversation(#[from] withnav_harness::error::ServerError),
-    #[error("Bosco is stopping")]
-    Stopped,
-}
 
 struct Inner {
     config: TelegramConfig,
@@ -453,62 +124,6 @@ struct Inner {
     ours: Arc<Mutex<HashSet<i64>>>,
 }
 
-/// Why one Bot API call failed; never holding the token.
-enum BotError {
-    Request(String),
-    Unreachable(String),
-    RateLimited(Duration),
-    Refused { code: u64, description: String },
-}
-
-/// The channel's HTTP client, its reads waiting `poll`.
-fn bot_client(poll: Duration) -> Result<reqwest::Client, String> {
-    reqwest::Client::builder()
-        .timeout(poll + Duration::from_secs(15))
-        // A connection that never completes is one that was not made: nothing left.
-        .connect_timeout(Duration::from_secs(10))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .map_err(|e| e.without_url().to_string())
-}
-
-/// One Bot API call, for the channel and for the setup page's probes.
-async fn bot_call(
-    client: &reqwest::Client,
-    api: &str,
-    token: &str,
-    method: &str,
-    body: &Value,
-) -> Result<Value, BotError> {
-    let url = format!("{api}/bot{token}/{method}");
-    let response = client.post(url).json(body).send().await.map_err(|e| {
-        if e.is_connect() {
-            BotError::Unreachable(e.without_url().to_string())
-        } else {
-            BotError::Request(e.without_url().to_string())
-        }
-    })?;
-    let status = response.status();
-    let answer: Value = response
-        .json()
-        .await
-        .map_err(|e| BotError::Request(e.without_url().to_string()))?;
-    if answer["ok"] != true {
-        if status.as_u16() == 429 || answer["error_code"] == 429 {
-            let wait = answer["parameters"]["retry_after"].as_u64().unwrap_or(1);
-            return Err(BotError::RateLimited(Duration::from_secs(wait)));
-        }
-        let description = answer["description"].as_str().unwrap_or("not ok");
-        return Err(BotError::Refused {
-            code: answer["error_code"]
-                .as_u64()
-                .unwrap_or_else(|| status.as_u16().into()),
-            description: description.replace(token, "[token]"),
-        });
-    }
-    Ok(answer["result"].clone())
-}
-
 /// The owner's Telegram channel to the personas.
 pub struct TelegramChannel {
     inner: Arc<Inner>,
@@ -520,17 +135,6 @@ impl std::fmt::Debug for TelegramChannel {
             .field("config", &self.inner.config)
             .finish_non_exhaustive()
     }
-}
-
-/// A forum topic naming a persona the host does not run.
-fn unknown_persona<'a>(topic: i64, id: &str, known: impl Iterator<Item = &'a str>) -> String {
-    let known: Vec<&str> = known.collect();
-    format!(
-        "{CONFIG_FILE}: forum topic {topic} names the persona \"{}\", which this host does not run \
-         (it runs: {})",
-        clip(id, 40),
-        known.join(", ")
-    )
 }
 
 impl PersonaHost {
@@ -570,27 +174,24 @@ impl PersonaHost {
         let mut topics = BTreeMap::new();
         for (topic, id) in config.forum.iter().flat_map(|forum| &forum.topics) {
             let served = core.services();
-            let Some((persona, _)) = served.iter().find(|(p, _)| p.id() == id) else {
-                return Err(unknown_persona(
-                    *topic,
-                    id,
-                    served.iter().map(|(p, _)| p.id()),
-                ));
-            };
+            let found = served.iter().find(|(p, _)| p.id() == id);
+            let (persona, _) = found
+                .ok_or_else(|| unknown_persona(*topic, id, served.iter().map(|(p, _)| p.id())))?;
             topics.insert(*topic, persona.clone());
         }
         let token = match token.filter(|t| !t.trim().is_empty()) {
             Some(token) => Some(token),
             None => crate::secrets::get(&core.dirs.config_dir, TOKEN_SECRET)
                 .map_err(|error| format!("the secret {TOKEN_SECRET} cannot be read: {error}"))?,
-        };
-        let Some(token) = token.filter(|t| !t.trim().is_empty()) else {
+        }
+        .filter(|token| !token.trim().is_empty());
+        let Some(token) = token else {
             return Err(format!(
                 "{CONFIG_FILE} enables Telegram but neither {TOKEN_ENV} nor the secret \
                  {TOKEN_SECRET} is set"
             ));
         };
-        let client = bot_client(poll)?;
+        let client = bot_client(poll + Duration::from_secs(15))?;
         Ok(Some(TelegramChannel {
             inner: Arc::new(Inner {
                 config,
@@ -623,37 +224,6 @@ impl TelegramChannel {
     pub fn with_engine(self, engine: Engine) -> Self {
         // Set once, before the channel runs; a second call changes nothing.
         let _ = self.inner.engine.set(engine);
-        self
-    }
-
-    /// Shortens the pause before another try (tests).
-    #[doc(hidden)]
-    #[must_use]
-    pub fn with_retry_pause(mut self, pause: Duration) -> Self {
-        if let Some(inner) = Arc::get_mut(&mut self.inner) {
-            inner.retry = pause;
-        }
-        self
-    }
-
-    /// Shortens how long one file may take to arrive (tests).
-    #[doc(hidden)]
-    #[must_use]
-    pub fn with_download_timeout(mut self, timeout: Duration) -> Self {
-        if let Some(inner) = Arc::get_mut(&mut self.inner) {
-            inner.download_timeout = timeout;
-        }
-        self
-    }
-
-    /// Runs once a conversation is open and its images stored, before the turn is sent
-    /// (tests).
-    #[doc(hidden)]
-    #[must_use]
-    pub fn with_before_submit(mut self, hook: Arc<dyn Fn() + Send + Sync>) -> Self {
-        if let Some(inner) = Arc::get_mut(&mut self.inner) {
-            inner.before_submit = Some(hook);
-        }
         self
     }
 
@@ -772,33 +342,6 @@ impl TelegramChannel {
         }
         jobs.detach_all();
     }
-
-    /// Reads one batch of updates, handles each, waits for the turns to end and then shows them
-    /// and sends what is due; returns how many were the owner's messages it delivered or answered.
-    ///
-    /// # Errors
-    /// A failed request, an unreadable state, or a stopped host.
-    pub async fn poll_once(&self) -> Result<usize, ChannelError> {
-        let mut jobs = JoinSet::new();
-        let handled = self.inner.read_batch(&mut jobs).await?;
-        while jobs.join_next().await.is_some() {}
-        self.inner.at_rest().await;
-        let (_keep, never) = tokio::sync::watch::channel(false);
-        self.inner.follow_all(&never).await;
-        self.inner.send_agent_questions().await;
-        self.inner.send_due().await;
-        Ok(handled)
-    }
-
-    /// [`TelegramChannel::poll_once`] without waiting or showing anything; what goes on beside
-    /// the polling stays in `jobs`.
-    ///
-    /// # Errors
-    /// As [`TelegramChannel::poll_once`].
-    #[doc(hidden)]
-    pub async fn poll_detached(&self, jobs: &mut JoinSet<()>) -> Result<usize, ChannelError> {
-        self.inner.read_batch(jobs).await
-    }
 }
 
 impl Inner {
@@ -820,11 +363,8 @@ impl Inner {
             // the queue); confirming past it drops every earlier one, however many there are,
             // where a plain first read would see only the oldest 100 and leave the rest to run.
             let updates = self.updates(Some(-1), Duration::ZERO).await?;
-            let next = updates
-                .iter()
-                .filter_map(update_id)
-                .max()
-                .map_or(0, |id| id + 1);
+            let last = updates.iter().filter_map(update_id).max();
+            let next = last.map_or(0, |id| id + 1);
             self.update_state(|state| state.offset = Some(next))?;
             return Ok(0);
         };
@@ -837,13 +377,14 @@ impl Inner {
                 continue;
             };
             let message = self.incoming(&update).filter(|message| {
-                !SystemTime::now()
-                    .duration_since(message.sent)
-                    .is_ok_and(|age| age > STALE)
+                let age = SystemTime::now().duration_since(message.sent);
+                !age.is_ok_and(|age| age > STALE)
             });
-            let receipt = message.as_ref().filter(|message| self.to_receive(message));
-            let target = receipt.map(|message| message.place.target);
-            if target.is_some() {
+            let receipt = message
+                .as_ref()
+                .filter(|message| self.to_receive(message))
+                .map(|message| message.place.target);
+            if receipt.is_some() {
                 self.ours
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -855,7 +396,7 @@ impl Inner {
                 let fresh = state.offset.is_none_or(|next| id >= next);
                 if fresh {
                     state.offset = Some(id + 1);
-                    if let Some(target) = target {
+                    if let Some(target) = receipt {
                         state.receiving.insert(id, (target.chat_id, target.topic));
                     }
                 }
@@ -879,26 +420,6 @@ impl Inner {
         Ok(handled)
     }
 
-    /// The saved offset, when it counts for this token's bot. A state that names no bot yet
-    /// keeps its offset and records this one, so an upgrade replays nothing.
-    fn offset(&self) -> Result<Option<i64>, ChannelError> {
-        let state = self.load()?;
-        let bot = self
-            .token
-            .split_once(':')
-            .map(|(id, _)| id)
-            .filter(|id| !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()));
-        match bot {
-            Some(bot) if state.bot.as_deref() != Some(bot) => self.update_state(|state| {
-                if state.bot.replace(bot.to_owned()).is_some() {
-                    state.offset = None;
-                }
-                state.offset
-            }),
-            _ => Ok(state.offset),
-        }
-    }
-
     /// Whether `message` is to be told as lost if a stop comes before it is submitted or refused.
     fn to_receive(&self, message: &place::Incoming) -> bool {
         match &message.said {
@@ -914,28 +435,6 @@ impl Inner {
         }
     }
 
-    /// One `sendMessage`, tried again when nothing left: [`SEND_ATTEMPTS`] times at most, after
-    /// the wait the Bot API names when it answers 429 (the bot sends too fast), and not at all
-    /// when that wait is longer than [`MAX_RETRY_WAIT`], where the try ends, or after [`RETRY`] when no connection could be made.
-    async fn send_message(&self, body: &Value) -> Result<Value, ChannelError> {
-        let mut attempt = 1;
-        loop {
-            match self.call("sendMessage", body).await {
-                Err(ChannelError::Unreachable(_)) if attempt < SEND_ATTEMPTS => {
-                    attempt += 1;
-                    tokio::time::sleep(self.retry).await;
-                }
-                Err(ChannelError::RateLimited(wait))
-                    if attempt < SEND_ATTEMPTS && wait <= MAX_RETRY_WAIT =>
-                {
-                    attempt += 1;
-                    tokio::time::sleep(wait).await;
-                }
-                other => return other,
-            }
-        }
-    }
-
     /// Starts the job that answers a callback, so the poll never waits on the engine.
     fn dispatch_callback(self: &Arc<Self>, callback: Value, jobs: &mut JoinSet<()>) {
         let this = Arc::clone(self);
@@ -946,8 +445,6 @@ impl Inner {
         });
     }
 
-    /// Answers one `callback_query` of a question button, if it is the owner's in an expected
-    /// chat and the question is still pending. Anything else is ignored; an invalid or stale click
     /// never records an answer and never resumes a run twice.
     async fn handle_callback(self: &Arc<Self>, callback: &Value) -> Result<(), ChannelError> {
         if !self.callback_is_owners(callback) {
@@ -961,263 +458,18 @@ impl Inner {
             self.answer_callback(&query_id, None).await;
             return Ok(());
         };
-        if let Some(extension) = data.strip_prefix(messages::SILENCE) {
-            return self.silence(extension, &query_id, message).await;
-        }
-        if let Some(rest) = data.strip_prefix(conversation::PREFIX) {
-            return self.press(rest, &query_id, message).await;
-        }
-        if let Some(rest) = data.strip_prefix(agent_questions::PREFIX) {
-            self.press_agent_question(rest, &query_id, message).await;
-            return Ok(());
-        }
-        self.press_engine_question(data, &query_id, message).await
-    }
-
-    /// Acknowledges a callback so Telegram stops the spinner; best effort, never a failure.
-    async fn answer_callback(&self, query_id: &str, text: Option<&str>) {
-        let mut body = json!({"callback_query_id": query_id});
-        if let Some(text) = text {
-            body["text"] = json!(text);
-        }
-        if let Err(error) = self.call("answerCallbackQuery", &body).await {
-            tracing::warn!(%error, "a callback acknowledgement was not delivered");
-        }
-    }
-
-    /// Removes a question's keyboard once it is settled; best effort, never a failure.
-    async fn clear_keyboard(&self, message: &Value) {
-        let Some(chat_id) = message.pointer("/chat/id").and_then(Value::as_i64) else {
-            return;
+        let reply = if let Some(app) = data.strip_prefix(outbound::SILENCE) {
+            self.silence(app).await?
+        } else if let Some(rest) = data.strip_prefix(conversation::PREFIX) {
+            self.press_permission(rest, message).await?
+        } else if let Some(rest) = data.strip_prefix(question::PREFIX) {
+            self.press_agent_question(rest)
+        } else {
+            self.press_engine_question(data).await?
         };
-        let Some(message_id) = message.get("message_id").and_then(Value::as_i64) else {
-            return;
-        };
-        let body = json!({
-            "chat_id": chat_id,
-            "message_id": message_id,
-            "reply_markup": {"inline_keyboard": []},
-        });
-        if let Err(error) = self.call("editMessageReplyMarkup", &body).await {
-            tracing::warn!(%error, "a step's question's keyboard was not cleared");
-        }
-    }
-
-    /// Answers a press that finds nothing waiting, and takes its buttons away.
-    async fn gone(&self, said: &str, query: &str, message: &Value) {
-        self.answer_callback(query, Some(said)).await;
-        self.clear_keyboard(message).await;
-    }
-
-    /// Writes what was decided under the question and removes its buttons; best effort.
-    async fn settle(&self, message: &Value, said: &str) {
-        let (Some(chat), Some(id), Some(text)) = (
-            message.pointer("/chat/id").and_then(Value::as_i64),
-            message["message_id"].as_i64(),
-            message["text"].as_str(),
-        ) else {
-            return self.clear_keyboard(message).await;
-        };
-        let mut body = json!({
-            "chat_id": chat,
-            "message_id": id,
-            "text": format!("{text}\n\n{said}"),
-            "reply_markup": {"inline_keyboard": []},
-            "link_preview_options": {"is_disabled": true},
-        });
-        if message["entities"].is_array() {
-            body["entities"] = message["entities"].clone();
-        }
-        if let Err(error) = self.call("editMessageText", &body).await {
-            tracing::warn!(%error, "a permission question was not rewritten");
-            self.clear_keyboard(message).await;
-        }
-    }
-
-    async fn updates(
-        &self,
-        offset: Option<i64>,
-        wait: Duration,
-    ) -> Result<Vec<Value>, ChannelError> {
-        let mut body =
-            json!({"timeout": wait.as_secs(), "allowed_updates": ["message", "callback_query"]});
-        if let Some(offset) = offset {
-            body["offset"] = json!(offset);
-        }
-        match self.call("getUpdates", &body).await? {
-            Value::Array(updates) => Ok(updates),
-            _ => Err(ChannelError::Api("getUpdates returned no list".into())),
-        }
-    }
-
-    /// Sends `text` to `target`, in parts within Telegram's limit.
-    async fn send(&self, target: &Target, text: &str) -> Result<(), ChannelError> {
-        let chars: Vec<char> = text.chars().collect();
-        for (index, part) in chars.chunks(CHUNK).enumerate() {
-            let part: String = part.iter().collect();
-            self.send_part(target, &part)
-                .await
-                .map_err(|error| match error {
-                    // Earlier parts arrived: the whole is not to be sent again.
-                    error if index > 0 => ChannelError::Request(error.to_string()),
-                    error => error,
-                })?;
-        }
+        self.finish_press(&query_id, message, reply).await;
         Ok(())
     }
-
-    /// One part of a text, sent like any message ([`Self::send_message`]).
-    async fn send_part(&self, target: &Target, part: &str) -> Result<(), ChannelError> {
-        let mut body = json!({"chat_id": target.chat_id, "text": part});
-        if let Some(topic) = target.topic {
-            body["message_thread_id"] = json!(topic);
-        }
-        self.send_message(&body).await.map(|_| ())
-    }
-
-    /// One Bot API call; its errors never hold the URL, which holds the token.
-    async fn call(&self, method: &str, body: &Value) -> Result<Value, ChannelError> {
-        bot_call(&self.client, &self.api, &self.token, method, body)
-            .await
-            .map_err(|error| match error {
-                BotError::Request(error) => ChannelError::Request(error),
-                BotError::Unreachable(error) => ChannelError::Unreachable(error),
-                BotError::RateLimited(wait) => ChannelError::RateLimited(wait),
-                // Telegram's own fault, or a token to correct: the same call may pass later.
-                BotError::Refused { code, description } if code >= 500 || code == 401 => {
-                    ChannelError::Request(format!("{method}: {description}"))
-                }
-                BotError::Refused { description, .. } => {
-                    ChannelError::Api(format!("{method}: {description}"))
-                }
-            })
-    }
-
-    fn load(&self) -> Result<State, ChannelError> {
-        self.decode(self.state_bytes()?.as_deref())
-    }
-
-    /// The state `bytes` holds, or a first start's when there is no file. An empty file is a damaged
-    /// one: read as a first start, it would drop the messages waiting at Telegram.
-    fn decode(&self, bytes: Option<&[u8]>) -> Result<State, ChannelError> {
-        match bytes {
-            Some(bytes) => serde_json::from_slice(bytes)
-                .map_err(|e| ChannelError::State(self.state.clone(), e.to_string())),
-            None => Ok(State::default()),
-        }
-    }
-
-    /// A read-only snapshot of the state, under the same lock as [`Inner::update_state`].
-    fn snapshot_state(&self) -> Result<State, ChannelError> {
-        let _io = self.io.lock().unwrap_or_else(|e| e.into_inner());
-        self.load()
-    }
-
-    /// Reads the state, applies `change` and writes it back, as one step no other turn can
-    /// interleave with. The file is written only when the content changed: the result and
-    /// ask sweeps run at every turn of the loop, and rewriting an unchanged file synced it to
-    /// the disk twice each time, some seven thousand times a day on an idle Bosco, which kept a
-    /// NAS disk from ever sleeping (measured 2026-12-26).
-    fn update_state<T>(&self, change: impl FnOnce(&mut State) -> T) -> Result<T, ChannelError> {
-        let _io = self.io.lock().unwrap_or_else(|e| e.into_inner());
-        let before = self.state_bytes()?;
-        let mut state = self.decode(before.as_deref())?;
-        let result = change(&mut state);
-        let bytes = serde_json::to_vec(&state).expect("the state serializes");
-        if before.as_ref() != Some(&bytes) {
-            crate::private_file::write_atomically(&self.state, &bytes)
-                .map_err(|e| ChannelError::State(self.state.clone(), e.to_string()))?;
-        }
-        Ok(result)
-    }
-
-    /// The state file as it is on disk, `None` when there is none yet.
-    fn state_bytes(&self) -> Result<Option<Vec<u8>>, ChannelError> {
-        match std::fs::read(&self.state) {
-            Ok(bytes) => Ok(Some(bytes)),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(ChannelError::State(self.state.clone(), error.to_string())),
-        }
-    }
-}
-
-/// Makes the channel of a restored home replay nothing: the messages waiting at the Bot API are
-/// skipped as at a first start, since the source home may have answered them. Nothing to do
-/// without a state.
-pub(crate) fn skip_replayed(dirs: &crate::BoscoDirs) -> Result<(), String> {
-    let path = dirs.data_dir.join(STATE_FILE);
-    let text = match std::fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-        Err(error) => return Err(error.to_string()),
-    };
-    let mut state: State = serde_json::from_str(&text).map_err(|error| error.to_string())?;
-    state.offset = None;
-    let bytes = serde_json::to_vec(&state).map_err(|error| error.to_string())?;
-    crate::private_file::write_atomically(&path, &bytes).map_err(|error| error.to_string())
-}
-
-fn task_link(base: &str, id: &str) -> String {
-    format!("{base}/#taches/{}", utf8_percent_encode(id, URI_COMPONENT))
-}
-
-/// The line announcing a task that ended without an answer to show: the persona, the title and the state,
-/// then where to open it — its page in the web app when `web_url` is set, the generic hint
-/// otherwise.
-fn task_end_line(
-    persona: &str,
-    title: &str,
-    state: &str,
-    id: &str,
-    web_url: Option<&str>,
-) -> String {
-    let status = match state {
-        "done" => "terminée",
-        "blocked" => "bloquée",
-        "failure" => "échouée",
-        _ => "achevée",
-    };
-    let head = format!("{persona} — tâche {status} : {}", clip(title, 80));
-    match web_url {
-        Some(base) => format!("{head} ; {}", task_link(base, id)),
-        None => format!("{head} ; consultez la tâche dans l’interface web."),
-    }
-}
-
-/// A task's answer as its result message shows it: control characters except line breaks
-/// dropped, cut to [`RESULT_CHARS`] with [`RESULT_SUFFIX`] appended when there is more.
-fn result_answer(answer: &str) -> String {
-    let cleaned: String = answer
-        .chars()
-        .filter(|c| *c == '\n' || !c.is_control())
-        .collect();
-    let mut chars = cleaned.chars();
-    let head: String = chars.by_ref().take(RESULT_CHARS).collect();
-    if chars.next().is_some() {
-        format!("{head}{RESULT_SUFFIX}")
-    } else {
-        head
-    }
-}
-
-/// The message carrying a task's result: who finished what, its answer, then the
-/// reference to its page in the web app.
-fn result_message(
-    persona: &str,
-    title: &str,
-    answer: &str,
-    id: &str,
-    web_url: Option<&str>,
-) -> String {
-    let reference = match web_url {
-        Some(base) => task_link(base, id),
-        None => format!("voir la tâche dans l'interface web ({id})"),
-    };
-    format!(
-        "{persona} — {}\n\n{}\n\n{reference}",
-        clip(title, 80),
-        result_answer(answer)
-    )
 }
 
 /// `text` without control characters, cut to `max` characters.
@@ -1231,6 +483,9 @@ fn update_id(update: &Value) -> Option<i64> {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use super::bot::API;
+    use super::outbound::{result_answer, task_end_line, task_link};
+    use super::place::Target;
     use super::*;
 
     fn written(text: &str) -> Result<Option<TelegramConfig>, String> {
@@ -1484,7 +739,7 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut inner = test_inner(dir.path().join(STATE_FILE));
         inner.api = format!("http://{address}");
-        inner.client = bot_client(Duration::ZERO).unwrap();
+        inner.client = bot_client(Duration::from_secs(15)).unwrap();
         let sent = inner.call("sendMessage", &json!({})).await;
         assert!(
             matches!(sent, Err(ChannelError::Unreachable(_))),

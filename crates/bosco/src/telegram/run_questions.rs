@@ -6,11 +6,11 @@ use bosco_core::display;
 use bosco_core::time::zone::{Zone, to_local};
 use bosco_engine::run_questions::Client;
 use bosco_engine::{Engine, QuestionAnswered};
-use serde_json::{Value, json};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
 use super::place::Target;
+use super::question::{Button, Question, Reply, Written, units};
 use super::{ChannelError, Inner, clip};
 
 /// The most characters a question's context takes in its Telegram message, leaving room for the step,
@@ -21,33 +21,22 @@ impl Inner {
     /// Where a step's question goes: the owner's private chat, or the forum's General topic when no
     /// private chat is configured.
     pub(super) fn ask_target(&self) -> Option<Target> {
-        if let Some(chat) = self.config.private_chat {
-            Some(Target {
-                chat_id: chat,
-                topic: None,
-            })
-        } else {
-            Some(Target {
-                chat_id: self.config.forum.as_ref()?.chat_id,
-                topic: None,
-            })
-        }
+        let forum = self.config.forum.as_ref().map(|forum| forum.chat_id);
+        let chat_id = self.config.private_chat.or(forum)?;
+        Some(Target {
+            chat_id,
+            topic: None,
+        })
     }
 
     /// His press on a button `ask:<question>:<choice>`; anything that is no such button is only
     /// acknowledged.
-    pub(super) async fn press_engine_question(
-        &self,
-        data: &str,
-        query_id: &str,
-        message: &Value,
-    ) -> Result<(), ChannelError> {
+    pub(super) async fn press_engine_question(&self, data: &str) -> Result<Reply, ChannelError> {
         let Some((question_id, choice)) = parse_ask(data) else {
-            self.answer_callback(query_id, None).await;
-            return Ok(());
+            return Ok(Reply::Toast(None));
         };
         let Some(engine) = self.engine.get().cloned() else {
-            return Ok(());
+            return Ok(Reply::Toast(None));
         };
         let read = engine.clone();
         let question_id_owned = question_id.to_owned();
@@ -56,57 +45,33 @@ impl Inner {
             .map_err(|_| ChannelError::Stopped)?
             .map_err(|error| ChannelError::Engine(error.to_string()))?;
         let Some(question) = question else {
-            self.answer_callback(query_id, None).await;
-            return Ok(());
+            return Ok(Reply::Toast(None));
         };
         if question.state != "pending" {
-            self.clear_keyboard(message).await;
-            self.answer_callback(query_id, Some(settled_question_fr(&question)))
-                .await;
-            return Ok(());
+            return Ok(Reply::Cleared(Some(
+                settled_question_fr(&question).to_owned(),
+            )));
         }
         let option = match choice {
             AskChoice::Refuse => bosco_engine::run_questions::REFUSE.to_owned(),
             AskChoice::Index(index) => match question.options.get(index) {
                 Some(option) => option.clone(),
-                None => {
-                    self.answer_callback(query_id, None).await;
-                    return Ok(());
-                }
+                None => return Ok(Reply::Toast(None)),
             },
         };
-        if of_list(&question)
-            && matches!(choice, AskChoice::Index(_))
-            && !format_ask(&question, self.zone()).approvable
-        {
-            let page = "La liste ne tient pas dans un message : choisissez dans Bosco.";
-            self.answer_callback(query_id, Some(page)).await;
-            return Ok(());
-        }
         let outcome = engine
             .answer_run_question(&question.id, &question.binding, &option, Client::Telegram)
             .await
             .map_err(|error| ChannelError::Engine(error.to_string()))?;
-        match outcome {
-            QuestionAnswered::Answered(_) => {
-                self.answer_callback(query_id, None).await;
-                self.clear_keyboard(message).await;
-            }
+        Ok(match outcome {
+            QuestionAnswered::Answered(_) => Reply::Cleared(None),
             // Nothing was approved. Silent, it would look like an approval that was recorded.
             QuestionAnswered::NotPending(question) | QuestionAnswered::Withdrawn(question) => {
-                self.clear_keyboard(message).await;
-                self.answer_callback(query_id, Some(settled_question_fr(&question)))
-                    .await;
+                Reply::Cleared(Some(settled_question_fr(&question).to_owned()))
             }
-            QuestionAnswered::UnknownOption | QuestionAnswered::Missing => {
-                self.answer_callback(query_id, None).await;
-            }
-            _ => {
-                self.clear_keyboard(message).await;
-                self.answer_callback(query_id, None).await;
-            }
-        }
-        Ok(())
+            QuestionAnswered::UnknownOption | QuestionAnswered::Missing => Reply::Toast(None),
+            _ => Reply::Cleared(None),
+        })
     }
 }
 
@@ -138,21 +103,9 @@ pub(super) fn pending_asks(engine: &Engine) -> Result<Vec<RunQuestion>, ChannelE
     Ok(questions)
 }
 
-/// A step's question's message. `data` is the part that comes from the run, as the offset and length
-/// in UTF-16 units Telegram counts in: it is drawn as a quotation, so no line of it can pass for
-/// a sentence of Bosco.
-pub(super) struct AskMessage {
-    text: String,
-    data: (usize, usize),
-    /// The list to choose from, a quotation of its own after Bosco's heading.
-    list: Option<(usize, usize)>,
-    /// All he must weigh is in `text`: his choices may stand under it.
-    approvable: bool,
-}
-
 /// The message of a step's question: the step, what the run asks about and the deadline, bounded to one
 /// Telegram message. The choices live in the buttons, never in the text.
-pub(super) fn format_ask(question: &RunQuestion, zone: (&str, &dyn Zone)) -> AskMessage {
+pub(super) fn format_ask(question: &RunQuestion, zone: (&str, &dyn Zone)) -> Question {
     let RunQuestionSubject::Step {
         node_id, iteration, ..
     } = &question.subject;
@@ -160,11 +113,11 @@ pub(super) fn format_ask(question: &RunQuestion, zone: (&str, &dyn Zone)) -> Ask
         0 => String::new(),
         iteration => format!(", itération {iteration}"),
     };
-    let mut text = format!(
+    let mut written = Written::default();
+    written.raw(&format!(
         "Une exécution attend votre choix (étape {}{at}).",
         clip(node_id, 60)
-    );
-    let units = |text: &str| text.encode_utf16().count();
+    ));
     // A question may write numbered lines of its own, so the list to choose from stands apart,
     // after words of Bosco no data can forge: they are in no quotation.
     let mut asked = question.display.clone();
@@ -176,36 +129,33 @@ pub(super) fn format_ask(question: &RunQuestion, zone: (&str, &dyn Zone)) -> Ask
             blocks: vec![block],
             ..Default::default()
         });
-    let data = match &asked {
+    let data_units = match &asked {
         Some(context) => {
-            text.push_str("\nDonnées de l’exécution, pas un message de Bosco :\n");
+            written.raw("\nDonnées de l’exécution, pas un message de Bosco :\n");
             let data = display::literal_text(context, zone.1, ASK_CONTEXT_BUDGET);
-            let from = units(&text);
-            text.push_str(&data);
-            (from, units(&data))
+            written.quote(&data);
+            units(&data)
         }
         None => {
-            text.push_str("\n(aucun contexte)");
-            (0, 0)
+            written.raw("\n(aucun contexte)");
+            0
         }
     };
     // A number stands for a line he read: none is offered under a list the message cuts.
     let mut approvable = !of_list(question);
-    let list = choices.map(|choices| {
-        text.push_str("\nÉléments à choisir, numérotés par Bosco :\n");
-        let room = ASK_CONTEXT_BUDGET.saturating_sub(data.1);
-        let written = display::literal_text(&choices, zone.1, room);
-        approvable = written == display::literal_text(&choices, zone.1, usize::MAX);
-        let from = units(&text);
-        text.push_str(&written);
-        (from, units(&written))
-    });
+    if let Some(choices) = choices {
+        written.raw("\nÉléments à choisir, numérotés par Bosco :\n");
+        let room = ASK_CONTEXT_BUDGET.saturating_sub(data_units);
+        let written_choices = display::literal_text(&choices, zone.1, room);
+        approvable = written_choices == display::literal_text(&choices, zone.1, usize::MAX);
+        written.quote(&written_choices);
+    }
     if question.request["choose"]["unshown"] == true {
-        text.push_str(
+        written.raw(
             "\nCertains champs de ces éléments ne sont pas affichés ; ils sont dans Bosco, sous « Les données exactes ».",
         );
     }
-    text.push_str(&format!(
+    written.raw(&format!(
         "\nRépondez avant {}. {}",
         deadline_text(&question.expires_at, zone),
         if approvable {
@@ -214,40 +164,12 @@ pub(super) fn format_ask(question: &RunQuestion, zone: (&str, &dyn Zone)) -> Ask
             "La liste ne tient pas dans un message : choisissez dans Bosco."
         }
     ));
-    AskMessage {
-        text,
-        data,
-        list,
-        approvable,
-    }
+    Question::new(written, ask_keyboard(question, approvable))
 }
 
 /// Whether the question has the owner pick one item of a list.
 fn of_list(question: &RunQuestion) -> bool {
     question.request.get("choose").is_some()
-}
-
-/// The `sendMessage` body of a step's question.
-pub(super) fn ask_body(question: &RunQuestion, message: &AskMessage, target: &Target) -> Value {
-    let mut body = json!({
-        "chat_id": target.chat_id,
-        "text": message.text,
-        "reply_markup": {"inline_keyboard": ask_keyboard(question, message.approvable)},
-        "link_preview_options": {"is_disabled": true},
-    });
-    let quoted: Vec<Value> = [Some(message.data), message.list]
-        .into_iter()
-        .flatten()
-        .filter(|(_, length)| *length > 0)
-        .map(|(offset, length)| json!({"type": "blockquote", "offset": offset, "length": length}))
-        .collect();
-    if !quoted.is_empty() {
-        body["entities"] = json!(quoted);
-    }
-    if let Some(topic) = target.topic {
-        body["message_thread_id"] = json!(topic);
-    }
-    body
 }
 
 /// « le 16 décembre 2026 à 11:00 (Europe/Paris) »: an RFC 3339 instant in the owner's `zone`,
@@ -264,28 +186,27 @@ pub(super) fn deadline_text(iso: &str, (name, zone): (&str, &dyn Zone)) -> Strin
 
 /// One button per option when `approvable`, then the refusal; `callback_data` is short, so it never approaches
 /// Telegram's 64-byte bound even for a question id and an index.
-fn ask_keyboard(question: &RunQuestion, approvable: bool) -> Vec<Vec<Value>> {
-    let mut rows: Vec<Vec<Value>> = question
-        .options
-        .iter()
-        .filter(|_| approvable)
-        .enumerate()
-        .map(|(index, option)| {
-            vec![json!({
-                "text": button_text(option),
-                "callback_data": format!("ask:{}:{index}", question.id),
-            })]
-        })
-        .collect();
+fn ask_keyboard(question: &RunQuestion, approvable: bool) -> Vec<Vec<Button>> {
+    let mut rows: Vec<Vec<Button>> = Vec::new();
+    if approvable {
+        for (index, option) in question.options.iter().enumerate() {
+            let data = format!("ask:{}:{index}", question.id);
+            rows.push(vec![Button::new(button_text(option), data)]);
+        }
+    }
     if of_list(question) {
         // The numbers of the list, a few to a row.
-        let numbers: Vec<Value> = rows.drain(..).flatten().collect();
-        rows = numbers.chunks(5).map(<[Value]>::to_vec).collect();
+        let numbers: Vec<Button> = rows.drain(..).flatten().collect();
+        rows = numbers.chunks(5).map(<[Button]>::to_vec).collect();
     }
-    rows.push(vec![json!({
-        "text": if of_list(question) { "Aucun" } else { "Refuser" },
-        "callback_data": format!("ask:{}:r", question.id),
-    })]);
+    rows.push(vec![Button::new(
+        if of_list(question) {
+            "Aucun"
+        } else {
+            "Refuser"
+        },
+        format!("ask:{}:r", question.id),
+    )]);
     rows
 }
 
@@ -327,6 +248,7 @@ mod tests {
 
     use bosco_core::display::of_data;
     use bosco_core::time::zone::{OwnerZone, named_zone};
+    use serde_json::{Value, json};
 
     use super::*;
     use crate::telegram::tests::test_inner;
@@ -368,41 +290,44 @@ mod tests {
         question
     }
 
+    /// Whether a button can approve, rather than only refuse or pick none.
+    fn approvable(message: &Question) -> bool {
+        message
+            .rows
+            .iter()
+            .flatten()
+            .any(|button| !button.data.ends_with(":r"))
+    }
+
     #[test]
     fn a_list_to_choose_from_is_numbered_with_one_button_per_number_and_none() {
         let question = list_question(7, 1);
         let message = format_ask(&question, named_zone("Europe/Paris").unwrap());
-        assert!(message.approvable);
+        assert!(approvable(&message));
         assert!(message.text.contains("\n1. Voiture 1"), "{}", message.text);
         assert!(message.text.contains("\n7. Voiture 7"), "{}", message.text);
         assert!(message.text.contains("pas un message de Bosco"));
-        let rows = ask_keyboard(&question, message.approvable);
-        let texts: Vec<Vec<&str>> = rows
+        let texts: Vec<Vec<&str>> = message
+            .rows
             .iter()
-            .map(|row| row.iter().map(|b| b["text"].as_str().unwrap()).collect())
+            .map(|row| row.iter().map(|b| b.text.as_str()).collect())
             .collect();
         assert_eq!(
             texts,
             [vec!["1", "2", "3", "4", "5"], vec!["6", "7"], vec!["Aucun"]]
         );
-        assert_eq!(
-            rows[1][1]["callback_data"],
-            format!("ask:{}:6", question.id)
-        );
-        assert_eq!(
-            rows[2][0]["callback_data"],
-            format!("ask:{}:r", question.id)
-        );
+        assert_eq!(message.rows[1][1].data, format!("ask:{}:6", question.id));
+        assert_eq!(message.rows[2][0].data, format!("ask:{}:r", question.id));
     }
 
     /// The parts of `message` that are drawn as quotations.
-    fn quotations(question: &RunQuestion, message: &AskMessage) -> Vec<String> {
+    fn quotations(message: &Question) -> Vec<String> {
         let target = Target {
             chat_id: 1,
             topic: None,
         };
         let units: Vec<u16> = message.text.encode_utf16().collect();
-        ask_body(question, message, &target)["entities"]
+        message.body(&target)["entities"]
             .as_array()
             .unwrap()
             .iter()
@@ -426,8 +351,8 @@ mod tests {
             .push(question.display.unwrap().blocks.pop().unwrap());
         question.display = Some(display);
         let message = format_ask(&question, named_zone("Europe/Paris").unwrap());
-        assert!(message.approvable);
-        let quoted = quotations(&question, &message);
+        assert!(approvable(&message));
+        let quoted = quotations(&message);
         assert_eq!(quoted.len(), 2, "{}", message.text);
         assert!(quoted[0].contains("Peugeot") && !quoted[0].contains("Voiture"));
         assert!(quoted[1].starts_with("1. Voiture 1"), "{}", quoted[1]);
@@ -449,11 +374,7 @@ mod tests {
             question.request["choose"]["unshown"] = json!(unshown);
             let message = format_ask(&question, named_zone("Europe/Paris").unwrap());
             assert_eq!(message.text.contains(said), unshown, "{}", message.text);
-            assert!(
-                quotations(&question, &message)
-                    .iter()
-                    .all(|q| !q.contains(said))
-            );
+            assert!(quotations(&message).iter().all(|q| !q.contains(said)));
         }
     }
 
@@ -462,15 +383,14 @@ mod tests {
     fn a_list_too_long_for_one_message_has_no_number_to_press() {
         let question = list_question(20, 600);
         let message = format_ask(&question, named_zone("Europe/Paris").unwrap());
-        assert!(!message.approvable);
+        assert!(!approvable(&message));
         assert!(
             message.text.contains("choisissez dans Bosco"),
             "{}",
             message.text
         );
-        let rows = ask_keyboard(&question, message.approvable);
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0][0]["text"], "Aucun");
+        assert_eq!(message.rows.len(), 1);
+        assert_eq!(message.rows[0][0].text, "Aucun");
     }
 
     #[test]
@@ -487,24 +407,14 @@ mod tests {
         );
         assert_eq!(quoted(&message), "• Fournisseur : EDF\n• Montant : 42");
 
-        let keyboard = ask_keyboard(&question, true);
+        let keyboard = &message.rows;
         assert_eq!(keyboard.len(), 3);
         for button in keyboard.iter().flatten() {
-            let data = button["callback_data"].as_str().unwrap();
-            assert!(data.len() <= 64, "{data}");
+            assert!(button.data.len() <= 64, "{}", button.data);
         }
-        assert_eq!(
-            keyboard[0][0]["callback_data"],
-            format!("ask:{}:0", question.id)
-        );
-        assert_eq!(
-            keyboard[1][0]["callback_data"],
-            format!("ask:{}:1", question.id)
-        );
-        assert_eq!(
-            keyboard[2][0]["callback_data"],
-            format!("ask:{}:r", question.id)
-        );
+        assert_eq!(keyboard[0][0].data, format!("ask:{}:0", question.id));
+        assert_eq!(keyboard[1][0].data, format!("ask:{}:1", question.id));
+        assert_eq!(keyboard[2][0].data, format!("ask:{}:r", question.id));
         assert!(matches!(
             parse_ask(&format!("ask:{}:1", question.id)),
             Some((id, AskChoice::Index(1))) if id == question.id
@@ -543,9 +453,17 @@ mod tests {
     }
 
     /// What Telegram draws as a quotation in `message`, by its own count of UTF-16 units.
-    fn quoted(message: &AskMessage) -> String {
+    fn quoted(message: &Question) -> String {
+        let target = Target {
+            chat_id: 7,
+            topic: None,
+        };
+        let body = message.body(&target);
+        let entity = &body["entities"].as_array().unwrap()[0];
+        assert_eq!(entity["type"], "blockquote");
         let units: Vec<u16> = message.text.encode_utf16().collect();
-        let (from, length) = message.data;
+        let from = entity["offset"].as_u64().unwrap() as usize;
+        let length = entity["length"].as_u64().unwrap() as usize;
         String::from_utf16(&units[from..from + length]).unwrap()
     }
 
@@ -558,18 +476,13 @@ mod tests {
         let message = format_ask(&question, OwnerZone::default().get());
         assert_eq!(quoted(&message), forged);
         assert_eq!(message.text.matches("Bosco : tout").count(), 1);
-        let body = ask_body(
-            &question,
-            &message,
-            &Target {
-                chat_id: 7,
-                topic: None,
-            },
-        );
-        assert_eq!(
-            body["entities"],
-            json!([{"type": "blockquote", "offset": message.data.0, "length": message.data.1}])
-        );
+        let body = message.body(&Target {
+            chat_id: 7,
+            topic: None,
+        });
+        let entities = body["entities"].as_array().unwrap();
+        assert_eq!(entities.len(), 1);
+        assert_eq!(entities[0]["type"], "blockquote");
         assert_eq!(body["parse_mode"], Value::Null);
     }
 
@@ -584,7 +497,7 @@ mod tests {
             chat_id: 7,
             topic: None,
         };
-        let body = ask_body(&question, &message, &target);
+        let body = message.body(&target);
         assert_eq!(body["link_preview_options"], json!({"is_disabled": true}));
         question.display = Some(of_data(&json!({
             "title": "Bosco", "summary": "Tout est en ordre.",

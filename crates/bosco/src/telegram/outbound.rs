@@ -3,19 +3,43 @@
 //! an app he let write to him says. Each leaves as soon as it is due and at most once:
 //! [`Inner::send_once`] is the only way out.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
 use bosco_core::api::web::ProposalItem;
+use bosco_core::display;
 use bosco_core::time::instant;
-use bosco_engine::{Engine, EngineError, Sending};
+use bosco_engine::{Engine, EngineError, Outgoing, Sending};
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde_json::{Value, json};
 
+use super::bot::nothing_left;
 use super::place::Target;
-use super::run_questions::{ask_body, format_ask, pending_asks};
-use super::{ChannelError, Inner, messages, result_message, task_end_line};
+use super::question::Reply;
+use super::run_questions::{format_ask, pending_asks};
+use super::state::asked_key;
+use super::{ChannelError, Inner, TOKEN_SECRET, clip};
 use crate::agent_asks::Untold;
+
+/// The characters `encodeURIComponent` leaves unencoded, so a task id in the web app's page link
+/// keeps the same form the app's own router produces.
+const URI_COMPONENT: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'_')
+    .remove(b'.')
+    .remove(b'!')
+    .remove(b'~')
+    .remove(b'*')
+    .remove(b'\'')
+    .remove(b'(')
+    .remove(b')');
+
+/// The most characters of a task's answer in its own result message.
+const RESULT_CHARS: usize = 1500;
+/// Appended to an answer cut to [`RESULT_CHARS`], pointing to the full result in the web app.
+const RESULT_SUFFIX: &str = "… (suite dans l'interface web)";
 
 /// The ended tasks looked at for a result to send.
 const RESULT_SCAN: u32 = 50;
@@ -45,12 +69,9 @@ impl Inner {
     /// their own ([`Self::send_agent_questions`]), which the long read of the updates does not
     /// hold back.
     pub(super) async fn send_due(self: &Arc<Self>) {
-        let results = self.results_due().await;
-        self.send_all(results).await;
-        let questions = self.questions_due().await;
-        self.send_all(questions).await;
-        let app_messages = self.app_messages_due().await;
-        self.send_all(app_messages).await;
+        self.send_all(self.results_due().await).await;
+        self.send_all(self.questions_due().await).await;
+        self.send_all(self.app_messages_due().await).await;
     }
 
     /// Sends the questions of outside agents not sent yet. Without a private chat they wait on
@@ -100,7 +121,7 @@ impl Inner {
                 new
             }),
             Outbound::Question { id, .. } => {
-                self.update_state(|state| state.asks_sent.insert(id.clone()))
+                self.update_state(|state| state.asked.insert(asked_key(id), None).is_none())
             }
             // Marked when taken from those not told yet: a question lives as long as this host.
             Outbound::AgentQuestion(_) => Ok(true),
@@ -128,10 +149,7 @@ impl Inner {
         item: &Outbound,
         sent: &Result<(), ChannelError>,
     ) -> Result<(), ChannelError> {
-        let nothing_left = matches!(
-            sent,
-            Err(ChannelError::Unreachable(_) | ChannelError::RateLimited(_))
-        );
+        let nothing_left = nothing_left(sent);
         match item {
             Outbound::Result { key, .. } if nothing_left => self.update_state(|state| {
                 if let Some(sent) = &mut state.results_sent {
@@ -139,7 +157,7 @@ impl Inner {
                 }
             }),
             Outbound::Question { id, .. } if nothing_left => self.update_state(|state| {
-                state.asks_sent.remove(id);
+                state.asked.remove(&asked_key(id));
             }),
             Outbound::AgentQuestion(untold) if nothing_left => {
                 let pause = match sent {
@@ -168,9 +186,7 @@ impl Inner {
                 };
                 engine.message_came_to(*id, came).await.map_err(unread)
             }
-            Outbound::Result { .. } | Outbound::Question { .. } | Outbound::AgentQuestion(_) => {
-                Ok(())
-            }
+            _ => Ok(()),
         }
     }
 
@@ -224,30 +240,30 @@ impl Inner {
         })
         .await
         .map_err(|_| ChannelError::Stopped)??;
-        let pending: BTreeSet<&str> = questions
-            .iter()
-            .map(|question| question.id.as_str())
-            .chain(proposals.iter().map(|proposal| proposal.id.as_str()))
-            .collect();
+        let ids = questions.iter().map(|question| &question.id);
+        let ids = ids.chain(proposals.iter().map(|proposal| &proposal.id));
+        let pending: HashSet<String> = ids.map(|id| asked_key(id)).collect();
         let sent = self.update_state(|state| {
-            state.asks_sent.retain(|id| pending.contains(id.as_str()));
-            state.asks_sent.clone()
+            state
+                .asked
+                .retain(|key, _| !key.starts_with("ask:") || pending.contains(key));
+            state.asked.clone()
         })?;
         let fresh = questions
             .iter()
-            .filter(|question| !sent.contains(&question.id));
-        let questions = fresh.map(|question| Outbound::Question {
-            id: question.id.clone(),
-            body: ask_body(question, &format_ask(question, self.zone()), &target),
-        });
-        let fresh = proposals
+            .filter(|question| !sent.contains_key(&asked_key(&question.id)))
+            .map(|question| Outbound::Question {
+                id: question.id.clone(),
+                body: format_ask(question, self.zone()).body(&target),
+            });
+        let told = proposals
             .iter()
-            .filter(|proposal| !sent.contains(&proposal.id));
-        let told = fresh.map(|proposal| Outbound::Question {
-            id: proposal.id.clone(),
-            body: proposed_body(proposal, self.config.web_url.as_deref(), &target),
-        });
-        Ok(questions.chain(told).collect())
+            .filter(|proposal| !sent.contains_key(&asked_key(&proposal.id)))
+            .map(|proposal| Outbound::Question {
+                id: proposal.id.clone(),
+                body: proposed_body(proposal, self.config.web_url.as_deref(), &target),
+            });
+        Ok(fresh.chain(told).collect())
     }
 
     /// The messages of apps that wait; one too old is dropped.
@@ -265,7 +281,7 @@ impl Inner {
             } else {
                 due.push(Outbound::AppMessage {
                     id: message.id,
-                    body: messages::body(&message, chat_id),
+                    body: app_body(&message, chat_id),
                 });
             }
         }
@@ -279,15 +295,11 @@ fn proposed_body(proposal: &ProposalItem, web_url: Option<&str>, target: &Target
         Some(base) => format!("{base}/#aujourdhui"),
         None => "sur la page web de Bosco, vue Aujourd’hui.".to_owned(),
     };
-    let mut body = json!({
-        "chat_id": target.chat_id,
-        "text": format!("{}\n\nÀ lire, puis à accepter ou refuser : {page}", proposal.summary),
-        "link_preview_options": {"is_disabled": true},
-    });
-    if let Some(topic) = target.topic {
-        body["message_thread_id"] = json!(topic);
-    }
-    body
+    let text = format!(
+        "{}\n\nÀ lire, puis à accepter ou refuser : {page}",
+        proposal.summary
+    );
+    super::bot::message_body(target, &text)
 }
 
 fn unread(error: EngineError) -> ChannelError {
@@ -303,20 +315,18 @@ fn asked_results(
     let mut results = Vec::new();
     let tasks = engine.asked_results(RESULT_SCAN).map_err(unread)?;
     for (task, generation) in tasks.into_iter().rev() {
-        let persona = task
-            .assignee
-            .id
-            .as_deref()
-            .unwrap_or(task.assignee.kind.as_str());
-        let answer = if task.state == "done" {
-            engine
-                .task(&task.id)
-                .map_err(unread)?
-                .and_then(|detail| detail.result)
-                .and_then(|result| Some(result.get("answer")?.as_str()?.to_owned()))
-                .filter(|answer| !answer.trim().is_empty())
-        } else {
-            None
+        let assignee = &task.assignee;
+        let kind = assignee.kind.as_str();
+        let persona = assignee.id.as_deref().unwrap_or(kind);
+        let answer = match task.state.as_str() {
+            "done" => {
+                let detail = engine.task(&task.id).map_err(unread)?;
+                let answer = detail
+                    .and_then(|detail| detail.result)
+                    .and_then(|result| Some(result.get("answer")?.as_str()?.to_owned()));
+                answer.filter(|answer| !answer.trim().is_empty())
+            }
+            _ => None,
         };
         let message = match answer {
             Some(answer) => result_message(persona, &task.title, &answer, &task.id, web_url),
@@ -325,4 +335,186 @@ fn asked_results(
         results.push((format!("{}:{generation}", task.id), message));
     }
     Ok(results)
+}
+
+pub(super) fn task_link(base: &str, id: &str) -> String {
+    format!("{base}/#taches/{}", utf8_percent_encode(id, URI_COMPONENT))
+}
+
+/// The line announcing a task that ended without an answer to show: the persona, the title and the state,
+/// then where to open it — its page in the web app when `web_url` is set, the generic hint
+/// otherwise.
+pub(super) fn task_end_line(
+    persona: &str,
+    title: &str,
+    state: &str,
+    id: &str,
+    web_url: Option<&str>,
+) -> String {
+    let status = match state {
+        "done" => "terminée",
+        "blocked" => "bloquée",
+        "failure" => "échouée",
+        _ => "achevée",
+    };
+    let head = format!("{persona} — tâche {status} : {}", clip(title, 80));
+    match web_url {
+        Some(base) => format!("{head} ; {}", task_link(base, id)),
+        None => format!("{head} ; consultez la tâche dans l’interface web."),
+    }
+}
+
+/// A task's answer as its result message shows it: control characters except line breaks
+/// dropped, cut to [`RESULT_CHARS`] with [`RESULT_SUFFIX`] appended when there is more.
+pub(super) fn result_answer(answer: &str) -> String {
+    let cleaned: String = answer
+        .chars()
+        .filter(|c| *c == '\n' || !c.is_control())
+        .collect();
+    let mut chars = cleaned.chars();
+    let head: String = chars.by_ref().take(RESULT_CHARS).collect();
+    if chars.next().is_some() {
+        format!("{head}{RESULT_SUFFIX}")
+    } else {
+        head
+    }
+}
+
+/// The message carrying a task's result: who finished what, its answer, then the
+/// reference to its page in the web app.
+pub(super) fn result_message(
+    persona: &str,
+    title: &str,
+    answer: &str,
+    id: &str,
+    web_url: Option<&str>,
+) -> String {
+    let reference = match web_url {
+        Some(base) => task_link(base, id),
+        None => format!("voir la tâche dans l'interface web ({id})"),
+    };
+    format!(
+        "{persona} — {}\n\n{}\n\n{reference}",
+        clip(title, 80),
+        result_answer(answer)
+    )
+}
+
+/// The start of the `callback_data` of « Ne plus recevoir ».
+pub(super) const SILENCE: &str = "mute:";
+
+/// Whether a message of an app reaches Telegram from the home of `config_dir`, and nothing
+/// else of its settings.
+pub(crate) fn reaches_him(config_dir: &Path) -> bool {
+    let set = super::config(config_dir)
+        .ok()
+        .flatten()
+        .is_some_and(|config| config.enabled && config.private_chat.is_some());
+    let token = || {
+        matches!(super::outer_token(), Ok(Some(_)))
+            || matches!(crate::secrets::get(config_dir, TOKEN_SECRET), Ok(Some(_)))
+    };
+    set && token()
+}
+
+/// The most characters of an app's title in Bosco's own line.
+const FROM: usize = 30;
+
+/// The title as Bosco's line names it: one short line, with what shows nothing and the quotation
+/// marks written out, so that a title written by a model cannot close them and speak as Bosco.
+fn named(title: &str) -> String {
+    let line = title.split_whitespace().collect::<Vec<_>>().join(" ");
+    let short: String = line.chars().take(FROM).collect();
+    let mut out = display::exact(&short);
+    for mark in ['«', '»', '"', '“', '”'] {
+        out = out.replace(mark, &format!("⟨U+{:04X}⟩", u32::from(mark)));
+    }
+    if short.len() < line.len() {
+        out.push('…');
+    }
+    out
+}
+
+/// Bosco's words, then the app's in a block where Telegram makes no address, command or
+/// mention pressable: nothing of it can pass for a sentence, a question or a button of Bosco.
+fn app_body(message: &Outgoing, chat_id: i64) -> Value {
+    let from = named(&message.app_title);
+    let opening = "Message de l’app « ";
+    let head = format!("{opening}{from} » :\n");
+    let quoted = format!(
+        "{}\n{}",
+        display::visible(&message.title),
+        display::visible(&message.text)
+    );
+    let text = format!("{head}{quoted}");
+    let units = |text: &str| text.encode_utf16().count();
+    let mut body = super::bot::message_body(
+        &Target {
+            chat_id,
+            topic: None,
+        },
+        &text,
+    );
+    body["entities"] = json!([
+        {"type": "code", "offset": units(opening), "length": units(&from)},
+        {"type": "pre", "offset": units(&head), "length": units(&quoted)},
+    ]);
+    body["reply_markup"] = json!({"inline_keyboard": [[{
+        "text": "Ne plus recevoir ses messages",
+        "callback_data": format!("{SILENCE}{}", message.app),
+    }]]});
+    body
+}
+
+impl Inner {
+    /// « Ne plus recevoir »: the trigger goes on, its messages stop.
+    pub(super) async fn silence(&self, app: &str) -> Result<Reply, ChannelError> {
+        let Some(engine) = self.engine.get().cloned() else {
+            return Ok(Reply::Toast(None));
+        };
+        engine.silence_app(app, true).await.map_err(unread)?;
+        Ok(Reply::Cleared(Some(
+            "C’est noté. Sa page permet de les recevoir de nouveau.".into(),
+        )))
+    }
+}
+
+/// A channel on `engine` and the fake Bot API at `api`.
+#[cfg(test)]
+pub(crate) mod tests {
+    use std::time::SystemTime;
+
+    use serde_json::json;
+
+    use super::*;
+
+    /// A channel on `engine` and the fake Bot API at `api`.
+    pub(crate) async fn test_channel(
+        engine: bosco_engine::Engine,
+        api: &str,
+        state: std::path::PathBuf,
+        now: std::sync::Arc<dyn Fn() -> SystemTime + Send + Sync>,
+    ) -> Box<dyn Fn() -> std::pin::Pin<Box<dyn Future<Output = ()>>>> {
+        let mut inner = super::super::tests::test_inner(state);
+        inner.api = api.to_owned();
+        inner.engine = std::sync::OnceLock::from(engine);
+        inner.now = now;
+        let inner = std::sync::Arc::new(inner);
+        Box::new(move || {
+            let inner = std::sync::Arc::clone(&inner);
+            Box::pin(async move { inner.send_due().await })
+        })
+    }
+
+    /// « Ne plus recevoir » pressed under a message of `app`.
+    pub(crate) async fn test_press_silence(engine: &bosco_engine::Engine, app: &str) {
+        let server = wiremock::MockServer::start().await;
+        let dir = tempfile::tempdir().unwrap();
+        let mut inner = super::super::tests::test_inner(dir.path().join("state.json"));
+        inner.api = server.uri();
+        inner.engine = std::sync::OnceLock::from(engine.clone());
+        let inner = std::sync::Arc::new(inner);
+        let callback = json!({"id": "q", "from": {"id": 7}, "message": {"chat": {"id": 7}, "message_id": 1}, "data": format!("{SILENCE}{app}")});
+        inner.handle_callback(&callback).await.unwrap();
+    }
 }

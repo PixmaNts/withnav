@@ -11,6 +11,7 @@ use super::{ChannelError, Inner, STATE_FILE};
 /// The conversation Telegram follows in one place: which persona's, which session and the number
 /// of the last event shown.
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct Thread {
     pub(super) persona: String,
     pub(super) session: String,
@@ -18,6 +19,7 @@ pub(super) struct Thread {
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(super) struct State {
     /// The next update id to read; `None` before the first start.
     pub(super) offset: Option<i64>,

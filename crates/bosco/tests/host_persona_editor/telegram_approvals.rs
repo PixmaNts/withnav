@@ -1041,3 +1041,89 @@ async fn a_persona_has_no_sub_agent_that_could_ask_him_anything() {
     }
     assert!(questions(&bot).await.is_empty());
 }
+
+// Given the state a previous version wrote while a workflow question was waiting on the owner
+// When the channel starts from it
+// Then it is refused instead of sending the open question a second time
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_old_state_with_a_sent_question_is_refused_instead_of_sending_it_again() {
+    let bot = FakeBot::start().await;
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    host.telegram_file(&forum_file());
+    let now = now_ms();
+    let question_id = "question-old-state-sent";
+    let db = rusqlite::Connection::open(host.dirs.engine_db()).unwrap();
+    db.busy_timeout(Duration::from_secs(5)).unwrap();
+    db.execute_batch("PRAGMA foreign_keys=OFF;").unwrap();
+    db.execute(
+        "INSERT INTO run_question (id, request_id, run_id, node_id, iteration, binding,
+             request, options, state, created_at, expires_at)
+         VALUES (?1, 'request-old-state', 'run-old-state', 'confirm', 0, ?2,
+             '{\"telegram\":true}', '[\"yes\",\"no\"]', 'pending', ?3, ?4)",
+        rusqlite::params![question_id, "b".repeat(64), now - 1000, now + 3_600_000],
+    )
+    .unwrap();
+    let state = host.dirs.data_dir.join("telegram-state.json");
+    std::fs::write(
+        &state,
+        json!({
+            "offset": 0,
+            "bot": "123456",
+            "results_sent": [],
+            // The previous state kept the ids it had sent here; the new state keeps `asked`.
+            "asks_sent": [question_id],
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let host = host.restart().await;
+    let channel = host.notifying_channel(&bot);
+    let result = channel.poll_once().await;
+    let sent = bot.deliveries().await;
+    assert!(
+        sent.is_empty(),
+        "the open question was sent again from the old state: {sent:?}"
+    );
+    match result {
+        Err(error) => assert!(error.to_string().contains("asks_sent"), "{error}"),
+        Ok(_) => panic!("the old state was accepted instead of being refused"),
+    }
+    host.personas.close().await;
+}
+
+// Given the state a previous version wrote while a permission question's button was waiting
+// When the conversation is closed by `/new` after a restart
+// Then the old state is refused, never leaving a stale button behind
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_old_state_with_an_open_permission_is_refused_instead_of_leaving_its_button() {
+    let (bot, host) = with_shell().await;
+    let channel = host.channel(&bot);
+    let ran = marker(&host, "ran");
+    say(&bot, &channel, budget(10, &touch(&ran))).await;
+    let asked = question(&bot).await;
+    let mut state = host.state();
+    let asked_state = state["asked"].as_object().unwrap().clone();
+    let (key, message_id) = asked_state.iter().next().unwrap();
+    let request = key.strip_prefix("perm:forum:topic:3:").unwrap();
+    let mut questions = serde_json::Map::new();
+    questions.insert(request.to_owned(), message_id.clone());
+    // The previous state kept the permission message in the place's thread, not in `asked`.
+    state["followed"]["forum:topic:3"]["questions"] = Value::Object(questions);
+    state.as_object_mut().unwrap().remove("asked");
+    let path = host.dirs.data_dir.join("telegram-state.json");
+    std::fs::write(&path, state.to_string()).unwrap();
+    let host = host.restart().await;
+    let channel = host.channel(&bot);
+    bot.queue(vec![budget(11, "/new")]);
+    let result = channel.poll_once().await;
+    if result.is_ok() {
+        let edits = calls(&bot, "/editMessageReplyMarkup").await;
+        assert_eq!(edits.len(), 1, "the old button was left behind: {edits:?}");
+        assert_eq!(edits[0]["message_id"], json!(asked.id));
+    } else {
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains("questions"), "{error}");
+    }
+    assert!(!ran.exists());
+    host.personas.close().await;
+}

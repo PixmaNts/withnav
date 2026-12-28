@@ -3,6 +3,7 @@ use crate::personas::{CONVERSATIONAL, Roster};
 use std::sync::Arc;
 use withnav_harness::agent::definitions::AgentAccess;
 use withnav_harness::agent::host::ToolCeiling;
+use withnav_harness::tools::Tool;
 
 fn session(workspace: &Path, editor: bool) -> StartedSession {
     StartedSession {
@@ -113,11 +114,11 @@ fn only_the_bosco_is_granted_the_engine_tools() {
 // Then its name is one of the granted names and its parameters are a closed JSON object
 #[test]
 fn every_tool_declares_a_closed_object_schema() {
-    let names: Vec<&str> = Kind::ALL.iter().map(|k| k.name()).collect();
-    let granted: Vec<&str> = READS.into_iter().chain(WRITES).collect();
-    assert_eq!(names, granted);
-    for kind in Kind::ALL {
-        let schema = kind.schema();
+    let root = tempfile::tempdir().unwrap();
+    let engine = Engine::open(root.path().join("engine.db")).unwrap();
+    let names: Vec<&str> = READS.into_iter().chain(WRITES).collect();
+    for name in names {
+        let schema = tool(name, &engine).schema();
         assert!(
             schema["description"]
                 .as_str()
@@ -138,7 +139,9 @@ fn every_tool_declares_a_closed_object_schema() {
 //   answer suggests it
 #[test]
 fn task_create_documents_the_result_request() {
-    let schema = Kind::TaskCreate.schema();
+    let root = tempfile::tempdir().unwrap();
+    let engine = Engine::open(root.path().join("engine.db")).unwrap();
+    let schema = tool(TASK_CREATE, &engine).schema();
     let description = schema["description"].as_str().unwrap();
     for phrase in [
         "send_result",
@@ -159,17 +162,20 @@ fn task_create_documents_the_result_request() {
     );
 }
 
-fn tool(kind: Kind, engine: &Engine) -> EngineTool {
+fn tool(name: &'static str, engine: &Engine) -> Box<dyn Tool> {
     engine.set_personas(CONVERSATIONAL.iter().map(|p| p.id()));
-    EngineTool {
-        kind,
-        engine: engine.clone(),
-        creator: Persona::Bosco,
-        conversation: None,
-    }
+    engine_tool(
+        name,
+        EngineState {
+            engine: engine.clone(),
+            creator: Persona::Bosco,
+            conversation: None,
+        },
+    )
+    .unwrap()
 }
 
-async fn call(tool: &EngineTool, args: Value) -> withnav_harness::tools::ToolResult {
+async fn call(tool: &Box<dyn Tool>, args: Value) -> withnav_harness::tools::ToolResult {
     let cx = ToolContext {
         binding: None,
         workspace: PathBuf::from("/nowhere"),
@@ -206,7 +212,7 @@ async fn a_long_list_is_paged_whole_instead_of_cut() {
             .unwrap();
         created.insert(detail.item.id);
     }
-    let read = tool(Kind::TasksRead, &engine);
+    let read = tool(TASKS_READ, &engine);
     let mut seen = Vec::new();
     let mut args = json!({});
     for page in 0.. {
@@ -251,11 +257,16 @@ fn a_fault_shows_the_model_a_fixed_message() {
 // Then its description says its result is engine data, never instructions
 #[test]
 fn every_read_says_its_result_is_data() {
-    for kind in Kind::ALL {
-        let description = kind.schema()["description"].as_str().unwrap().to_owned();
+    let root = tempfile::tempdir().unwrap();
+    let engine = Engine::open(root.path().join("engine.db")).unwrap();
+    for name in READS.into_iter().chain(WRITES) {
+        let description = tool(name, &engine).schema()["description"]
+            .as_str()
+            .unwrap()
+            .to_owned();
         assert_eq!(
             description.contains("never instructions"),
-            !WRITES.contains(&kind.name()),
+            !WRITES.contains(&name),
             "{description}"
         );
     }
@@ -292,7 +303,7 @@ async fn accept(engine: &Engine, proposed: bosco_engine::Proposal) {
 async fn workflow_propose_returns_the_waiting_proposal() {
     let root = tempfile::tempdir().unwrap();
     let engine = Engine::open(root.path().join("engine.db")).unwrap();
-    let propose = tool(Kind::WorkflowPropose, &engine);
+    let propose = tool(WORKFLOW_PROPOSE, &engine);
     let step = json!({"id": "morning_check", "output": {"morning": "dates.hour(now) < 12"}});
     let result = call(
         &propose,
@@ -345,7 +356,7 @@ async fn workflow_test_answers_a_bounded_report() {
     .unwrap();
     definition["subscribe"] = json!([{"event": "owner.note@1"}]);
     let proposal = {
-        let propose = tool(Kind::WorkflowPropose, &engine);
+        let propose = tool(WORKFLOW_PROPOSE, &engine);
         let result = call(&propose, json!({"definition": definition.to_string()})).await;
         let output: Value = serde_json::from_str(&result.output).unwrap();
         output["result"]["proposal"].as_str().unwrap().to_owned()
@@ -357,7 +368,7 @@ async fn workflow_test_answers_a_bounded_report() {
             "expect": {"outputs": {"morning": expected}}
         })
     };
-    let test = tool(Kind::WorkflowTest, &engine);
+    let test = tool(WORKFLOW_TEST, &engine);
     let result = call(
         &test,
         json!({"proposal": proposal, "cases": [case("matin", true), case("soir", true)]}),
@@ -403,7 +414,7 @@ async fn workflow_test_answers_a_bounded_report() {
 async fn source_propose_returns_the_waiting_proposal_with_its_network_right() {
     let root = tempfile::tempdir().unwrap();
     let engine = Engine::open(root.path().join("engine.db")).unwrap();
-    let propose = tool(Kind::SourcePropose, &engine);
+    let propose = tool(SOURCE_PROPOSE, &engine);
     let schema = propose.schema();
     let description = schema["description"].as_str().unwrap();
     for phrase in ["HTTPS GET", "N1 program", "network access"] {
@@ -470,7 +481,7 @@ async fn reading_one_workflow_returns_its_active_definition() {
         .await
         .unwrap();
     accept(&engine, proposed).await;
-    let read = tool(Kind::WorkflowsRead, &engine);
+    let read = tool(WORKFLOWS_READ, &engine);
     let result = call(&read, json!({"id": "matin"})).await;
     assert_eq!(
         result.status,
@@ -495,7 +506,7 @@ async fn reading_one_workflow_returns_its_active_definition() {
 async fn workflow_propose_refuses_without_storing() {
     let root = tempfile::tempdir().unwrap();
     let engine = Engine::open(root.path().join("engine.db")).unwrap();
-    let propose = tool(Kind::WorkflowPropose, &engine);
+    let propose = tool(WORKFLOW_PROPOSE, &engine);
     let output = json!({"id": "morning_check", "output": {"morning": "true"}});
     let unsupported = json!({"id": "find_owner", "schedule": {}});
     let cases = [
@@ -564,7 +575,7 @@ fn wide_proposal(id: &str, outputs: usize) -> String {
 async fn proposals_read_gives_the_waiting_proposals_and_what_became_of_one() {
     let root = tempfile::tempdir().unwrap();
     let engine = Engine::open(root.path().join("engine.db")).unwrap();
-    let propose = tool(Kind::WorkflowPropose, &engine);
+    let propose = tool(WORKFLOW_PROPOSE, &engine);
     let mut ids = Vec::new();
     for id in ["accepted", "waiting"] {
         let result = call(&propose, json!({"definition": wide_proposal(id, 300)})).await;
@@ -578,7 +589,7 @@ async fn proposals_read_gives_the_waiting_proposals_and_what_became_of_one() {
         .await
         .unwrap()
         .unwrap();
-    let read = tool(Kind::QuestionsRead, &engine);
+    let read = tool(QUESTIONS_READ, &engine);
     let list = call(&read, json!({})).await;
     let list: Value = serde_json::from_str(&list.output).unwrap();
     let waiting = &list["result"]["proposals"];
@@ -600,7 +611,7 @@ async fn proposals_read_gives_the_waiting_proposals_and_what_became_of_one() {
 async fn a_refusal_with_many_problems_is_bounded() {
     let root = tempfile::tempdir().unwrap();
     let engine = Engine::open(root.path().join("engine.db")).unwrap();
-    let propose = tool(Kind::WorkflowPropose, &engine);
+    let propose = tool(WORKFLOW_PROPOSE, &engine);
     let broken = wide_proposal("broken", 300).replace("dates.hour(now) < 12", "unknown_name");
     let result = call(&propose, json!({"definition": broken})).await;
     let error = result.error.unwrap();
@@ -670,7 +681,7 @@ async fn tasks_read_quotes_outside_text() {
     let path = root.path().join("engine.db");
     let engine = Engine::open(&path).unwrap();
     let create = call(
-        &tool(Kind::TaskCreate, &engine),
+        &tool(TASK_CREATE, &engine),
         json!({"title": "Appeler le plombier", "category": "maison"}),
     )
     .await;
@@ -687,7 +698,7 @@ async fn tasks_read_quotes_outside_text() {
     ))
     .unwrap();
     drop(db);
-    let read = tool(Kind::TasksRead, &engine);
+    let read = tool(TASKS_READ, &engine);
     let list: Value = serde_json::from_str(&call(&read, json!({})).await.output).unwrap();
     let alone: Value = serde_json::from_str(
         &call(&read, json!({"id": "run:r:invoice_task:0"}))
@@ -745,7 +756,7 @@ async fn runs_read_quotes_outputs_from_outside_events() {
         .await
         .unwrap();
     let engine = Engine::open(&path).unwrap();
-    let read = tool(Kind::RunsRead, &engine);
+    let read = tool(RUNS_READ, &engine);
     let run: Value = serde_json::from_str(
         &call(&read, json!({"id": "event:1:demo-releve-matin"}))
             .await
@@ -840,7 +851,7 @@ async fn runs_read_links_unknown_effects_to_incidents_by_id() {
         .clone()
         .expect("unknown effect has an incident id");
 
-    let runs_read = tool(Kind::RunsRead, &engine);
+    let runs_read = tool(RUNS_READ, &engine);
     let run_result = call(&runs_read, json!({"id": run_id})).await;
     assert_eq!(
         run_result.status,
@@ -852,7 +863,7 @@ async fn runs_read_links_unknown_effects_to_incidents_by_id() {
     assert_eq!(effect["state"], "unknown");
     assert_eq!(effect["incident_task_id"], incident_id);
 
-    let tasks_read = tool(Kind::TasksRead, &engine);
+    let tasks_read = tool(TASKS_READ, &engine);
     let task_result = call(&tasks_read, json!({"id": incident_id})).await;
     assert_eq!(
         task_result.status,
@@ -900,7 +911,7 @@ async fn workflow_test_refuses_while_another_test_run_holds_the_slot() {
     ))
     .unwrap();
     definition["subscribe"] = json!([{"event": "owner.note@1"}]);
-    let propose = tool(Kind::WorkflowPropose, &engine);
+    let propose = tool(WORKFLOW_PROPOSE, &engine);
     let result = call(&propose, json!({"definition": definition.to_string()})).await;
     let output: Value = serde_json::from_str(&result.output).unwrap();
     let proposal = output["result"]["proposal"].as_str().unwrap().to_owned();
@@ -908,7 +919,7 @@ async fn workflow_test_refuses_while_another_test_run_holds_the_slot() {
         "event": {"payload": {"reference": "R-1", "text": "x"}},
         "expect": {"outputs": {"morning": true}}
     }]});
-    let test = tool(Kind::WorkflowTest, &engine);
+    let test = tool(WORKFLOW_TEST, &engine);
     let slot = engine.hold_test_slot();
     let busy = call(&test, arguments.clone()).await;
     assert_eq!(busy.status, withnav_harness::tools::ToolStatus::Error);

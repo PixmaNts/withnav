@@ -2,23 +2,24 @@
 //! until he answers on the web interface; Bosco keeps the value in its vault under the asked
 //! name in lower case, and the model learns that name only.
 
-use std::future::Future;
 use std::path::Path;
-use std::pin::Pin;
 
 use serde_json::{Value, json};
-use tokio_util::sync::CancellationToken;
 use withnav_harness::agent::actor::AgentActor;
-use withnav_harness::error::{ServerError, ToolError};
+use withnav_harness::error::ServerError;
 use withnav_harness::session::{Service, SessionId};
-use withnav_harness::tools::secret::{REQUEST_SECRET_TOOL, RequestSecretTool};
-use withnav_harness::tools::{Tool, ToolContext, ToolResult};
+use withnav_harness::tools::secret::{REQUEST_SECRET_TOOL, validated_request};
+
+use crate::tools::{Failure, Refusal, decided};
+use withnav_harness::tools::ToolResult;
 
 /// Gives a session that holds `request_secret` Bosco's words for it: the harness's speak of an
 /// environment variable.
 pub(crate) fn install(actor: &mut AgentActor) {
     if actor.registry.get(REQUEST_SECRET_TOOL).is_some() {
-        actor.registry.register(Box::new(Asked));
+        actor
+            .registry
+            .register(decided!((), REQUEST_SECRET_TOOL, schema(), ask));
     }
 }
 
@@ -55,35 +56,25 @@ pub(crate) async fn answer(
         .await
 }
 
-struct Asked;
+fn schema() -> Value {
+    json!({
+        "description": "Ask the owner for a secret (an API key, a token, a password) on a dedicated input of Bosco's web interface, kept out of the conversation. The turn waits for his answer. The value goes to the vault: you never see it, you only learn that it is stored under `name` in lower case, cited as {secret:name}. Never ask for a secret with `ask` or in plain text. If he gives no answer, go on without it.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "name": {"type": "string", "pattern": "^[A-Z][A-Z0-9_]{1,39}$", "description": "the secret's name, e.g. OPENAI_API_KEY"},
+                "label": {"type": "string", "maxLength": 80, "description": "short human label"},
+                "reason": {"type": "string", "maxLength": 500, "description": "what it is needed for"}
+            },
+            "required": ["name", "label", "reason"]
+        }
+    })
+}
 
-impl Tool for Asked {
-    fn name(&self) -> &str {
-        REQUEST_SECRET_TOOL
-    }
-
-    fn schema(&self) -> Value {
-        json!({
-            "description": "Ask the owner for a secret (an API key, a token, a password) on a dedicated input of Bosco's web interface, kept out of the conversation. The turn waits for his answer. The value goes to the vault: you never see it, you only learn that it is stored under `name` in lower case, cited as {secret:name}. Never ask for a secret with `ask` or in plain text. If he gives no answer, go on without it.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "name": {"type": "string", "pattern": "^[A-Z][A-Z0-9_]{1,39}$", "description": "the secret's name, e.g. OPENAI_API_KEY"},
-                    "label": {"type": "string", "maxLength": 80, "description": "short human label"},
-                    "reason": {"type": "string", "maxLength": 500, "description": "what it is needed for"}
-                },
-                "required": ["name", "label", "reason"]
-            }
-        })
-    }
-
-    fn call<'a>(
-        &'a self,
-        args: Value,
-        cancel: CancellationToken,
-        cx: &'a ToolContext,
-    ) -> Pin<Box<dyn Future<Output = Result<ToolResult, ToolError>> + Send + 'a>> {
-        // Only an invalid call is dispatched: the harness's tool says why.
-        RequestSecretTool.call(args, cancel, cx)
-    }
+async fn ask(_state: (), args: Value) -> Result<ToolResult, Failure> {
+    // Only an invalid call is dispatched: the harness's tool says why.
+    let reason = validated_request(&args)
+        .err()
+        .unwrap_or_else(|| "request_secret is answered by the Captain".into());
+    Err(Refusal::new("invalid_args", reason).into())
 }

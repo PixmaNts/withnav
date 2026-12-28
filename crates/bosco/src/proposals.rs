@@ -17,12 +17,13 @@ use bosco_core::api::web::{DefinitionChange, ProposalItem};
 use bosco_engine::EngineError;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use withnav_harness::tools::ToolResult;
 
 use crate::administration::Administration;
 use crate::persona_editor::digest;
 use crate::persona_host::HostCore;
 use crate::personas::Persona;
+use crate::tools::{Refusal, ok_json};
+use withnav_harness::tools::ToolResult;
 
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Line {
@@ -229,24 +230,19 @@ pub(crate) async fn propose(
     host: &Arc<HostCore>,
     conversation: String,
     prepared: Result<Prepared, Refused>,
-) -> ToolResult {
-    let prepared = match prepared {
-        Ok(prepared) => prepared,
-        Err((code, message)) => return ToolResult::error(code, message),
-    };
+) -> Result<ToolResult, Refusal> {
+    let prepared = prepared.map_err(|(code, message)| Refusal::new(code, message))?;
     let mut told = json!({
         "summary": prepared.summary,
         "proposed": prepared.content.sheet,
         "saved": false,
         "next": "Nothing is saved. The owner reads this proposal under this message or in Aujourd'hui on Bosco's page (from Telegram, he opens the page) and accepts it; until then nothing changes. Say it is prepared, never that it is done.",
     });
-    match keep(host, conversation, prepared).await {
-        Ok(id) => {
-            told["proposal"] = json!(id);
-            ToolResult::ok(told.to_string()).with_metadata(json!({ "proposal": id }))
-        }
-        Err(error) => ToolResult::error("unavailable", error.to_string()),
-    }
+    let id = keep(host, conversation, prepared)
+        .await
+        .map_err(|error| Refusal::new("unavailable", error.to_string()))?;
+    told["proposal"] = json!(id);
+    Ok(ok_json(told).with_metadata(json!({ "proposal": id })))
 }
 
 /// A proposal as the owner sees it now.

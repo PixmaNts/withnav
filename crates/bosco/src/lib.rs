@@ -82,6 +82,7 @@ pub(crate) mod source_run;
 pub(crate) mod source_schedule;
 pub mod task_turns;
 pub mod telegram;
+mod tools;
 pub mod update;
 pub mod vault;
 pub mod web;

@@ -1,8 +1,6 @@
 //! The owner's pause and resume of a workflow ([`crate::store::webhook::pause`]). Doing either
 //! twice is the same as once.
 
-use std::sync::Arc;
-
 use bosco_core::api::web::WorkflowPause;
 
 use super::{Engine, EngineError};
@@ -11,9 +9,7 @@ impl Engine {
     /// Whether `workflow` is paused and what the other gesture would do; `None` when no such
     /// workflow exists. A blocking read.
     pub fn workflow_pause(&self, workflow: &str) -> Result<Option<WorkflowPause>, EngineError> {
-        Ok(self
-            .store
-            .workflow_pause(workflow, self.clock_now_ms()?, &self.cron_handled)?)
+        Ok(self.store.workflow_pause(workflow, self.clock_now_ms()?)?)
     }
 
     /// Nothing new of `workflow` starts until it is resumed; what is executing goes on.
@@ -34,8 +30,7 @@ impl Engine {
         self.answers.notify_one();
         self.owner_done.notify_one();
         self.clocks.notify_one();
-        self.crons.notify_one();
-        self.cron_drive.notify_one();
+        self.clock_drive.notify_one();
         self.webhook.notify_one();
         Ok(resumed)
     }
@@ -47,12 +42,7 @@ impl Engine {
     ) -> Result<Option<WorkflowPause>, EngineError> {
         Ok(self
             .store
-            .set_workflow_paused(
-                workflow.to_owned(),
-                paused,
-                self.clock_now_ms()?,
-                Arc::clone(&self.cron_handled),
-            )
+            .set_workflow_paused(workflow.to_owned(), paused, self.clock_now_ms()?)
             .await?)
     }
 }

@@ -819,7 +819,7 @@ async fn a_restored_home_starts_without_doing_work_twice() {
     // An approved cron workflow that already ran at 09:05.
     approve(&engine, cron_definition()).await;
     clock.advance(Duration::from_secs(300));
-    assert_eq!(engine.wake_due_crons().await.unwrap(), 1);
+    assert_eq!(engine.wake_due_clocks().await.unwrap(), 1);
     let cron_runs = |engine: &Engine| -> Vec<String> {
         let mut times: Vec<String> = engine
             .runs(&RunQuery {
@@ -964,7 +964,7 @@ async fn a_restored_home_starts_without_doing_work_twice() {
         .to_owned();
 
     // The already-admitted occurrence is not admitted again; a later one is.
-    assert_eq!(engine.wake_due_crons().await.unwrap(), 0);
+    assert_eq!(engine.wake_due_clocks().await.unwrap(), 0);
     assert_eq!(cron_runs(&engine), ["2026-12-09T09:05:00Z"]);
 
     // The seen key is still remembered.
@@ -1023,7 +1023,7 @@ async fn a_restored_home_starts_without_doing_work_twice() {
     assert_eq!(state["offset"], 100);
 
     restored_clock.advance(Duration::from_secs(300));
-    assert_eq!(engine.wake_due_crons().await.unwrap(), 1);
+    assert_eq!(engine.wake_due_clocks().await.unwrap(), 1);
     assert_eq!(
         cron_runs(&engine),
         ["2026-12-09T09:05:00Z", "2026-12-09T09:10:00Z"]

@@ -53,10 +53,13 @@ async fn approved(engine: &Engine, workflow: &Value) {
 
 /// Admits `pending`'s instant now, without driving its run.
 async fn admit(engine: &Engine, clock: &ControlledClock, pending: crate::store::clock::Pending) {
-    let due = bosco_core::input::instant_ms(&pending.at).unwrap();
+    let crate::clock::Timing::Once { at_ms, .. } = &pending.timing else {
+        panic!("expected a one-shot clock");
+    };
+    let due = bosco_core::time::instant::from_ms(*at_ms).unwrap();
     engine
         .store
-        .admit_clock(pending, due, Arc::new(clock.clone()))
+        .admit_clock(&pending, due, Arc::new(clock.clone()))
         .await
         .unwrap();
 }

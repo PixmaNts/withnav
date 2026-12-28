@@ -98,27 +98,26 @@ pub(crate) fn kind_definition(
     StoredDefinition::of(target_id, &value)
 }
 
-/// The source's schedule in the same plain-French sentence a workflow's question shows.
-pub(crate) fn schedule_sentence(definition: &Value) -> Option<String> {
-    let schedule = Schedule::parse(
+/// The schedule named by a source definition.
+pub(crate) fn schedule(definition: &Value) -> Option<Schedule> {
+    Schedule::parse(
         definition["schedule"]["expression"].as_str()?,
         definition["schedule"]["timezone"].as_str()?,
         None,
     )
-    .ok()?;
-    Some(crate::cron::sentence(&schedule))
+    .ok()
+}
+
+/// The source's schedule in the same plain-French sentence a workflow's question shows.
+pub(crate) fn schedule_sentence(definition: &Value) -> Option<String> {
+    schedule(definition).map(|schedule| crate::clock::sentence(&schedule))
 }
 
 /// The source in one sentence the question shows: what it reads, from where and when.
 pub(crate) fn sentence(definition: &Value) -> String {
     let description = definition["description"].as_str().unwrap_or_default();
     let url = definition["fetch"]["url"].as_str().unwrap_or_default();
-    let when = definition["schedule"]["expression"]
-        .as_str()
-        .zip(definition["schedule"]["timezone"].as_str())
-        .and_then(|(expression, timezone)| Schedule::parse(expression, timezone, None).ok())
-        .map(|schedule| crate::cron::sentence(&schedule))
-        .unwrap_or_default();
+    let when = schedule_sentence(definition).unwrap_or_default();
     bosco_core::display::visible(&format!("{description} : GET {url} ({when})"))
 }
 

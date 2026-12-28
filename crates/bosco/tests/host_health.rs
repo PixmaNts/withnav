@@ -58,7 +58,7 @@ fn home_with_health_conditions(home: &Path) -> Engine {
            VALUES ('secret-task-id','{SECRET_TITLE}','hidden description','incident','effect_recovery','todo',
                    'persona','bosco','effect_recovery','[]','[]');
          INSERT INTO event(admission_id,source_id,event_id,kind,kind_version,trust,occurred,received,admission_sequence,content_hash)
-           VALUES (1,'cron','cron:secret-workflow-id:1:2026-12-09T09:05:00Z','clock.cron',1,'external',
+           VALUES (1,'clock','cron:secret-workflow-id:1:2026-12-09T09:05:00Z','clock.cron',1,'external',
                    '2026-12-09T09:05:00Z',{},1,'digest');",
         now_ms()
     ))

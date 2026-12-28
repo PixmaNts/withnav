@@ -335,12 +335,12 @@ async fn the_owner_pauses_and_resumes_a_cron_workflow() {
     assert_eq!(host.press("cron", "pause").await["paused"], json!(true));
 
     host.clock.advance(Duration::from_secs(20 * 60));
-    assert_eq!(host.engine.wake_due_crons().await.unwrap(), 0);
+    assert_eq!(host.engine.wake_due_clocks().await.unwrap(), 0);
     let paused = host.pause_state("cron").await;
     assert_eq!(paused["catch_up"].as_array().unwrap().len(), 1, "{paused}");
 
     assert_eq!(host.press("cron", "resume").await["paused"], json!(false));
-    assert_eq!(host.engine.wake_due_crons().await.unwrap(), 1);
+    assert_eq!(host.engine.wake_due_clocks().await.unwrap(), 1);
 }
 
 // Given an approved owner-note workflow, paused

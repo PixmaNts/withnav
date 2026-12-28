@@ -23,7 +23,7 @@ const SAME_PRESS_MS: i64 = 10_000;
 pub(crate) struct Scheduled {
     pub(crate) version: i64,
     /// `cron` or `clock`: the source its occurrences come from.
-    pub(crate) source: &'static str,
+    pub(crate) recurring: bool,
 }
 
 fn scheduled(
@@ -46,15 +46,15 @@ fn scheduled(
     let definition: Value = definition
         .and_then(|text| serde_json::from_str(&text).ok())
         .unwrap_or_default();
-    let source = if validator::cron_schedule(&definition).is_some() {
-        crate::cron::SOURCE
+    let recurring = if validator::cron_schedule(&definition).is_some() {
+        true
     } else if validator::clock_instant(&definition).is_some() {
-        crate::clock::SOURCE
+        false
     } else {
         return Ok(Err(HandStart::Refused("not_scheduled")));
     };
     Ok(match version {
-        Some(version) if state == "enabled" => Ok(Scheduled { version, source }),
+        Some(version) if state == "enabled" => Ok(Scheduled { version, recurring }),
         _ => Err(HandStart::Refused("not_in_service")),
     })
 }
@@ -165,15 +165,15 @@ impl Store {
     ) -> Result<(HandStart, Option<&'static str>), StoreError> {
         let id = workflow.clone();
         let found = self.read(move |tx| scheduled(tx, &id))?;
-        let Scheduled { version, source } = match found {
+        let Scheduled { version, recurring } = match found {
             Ok(found) => found,
             Err(why) => return Ok((why, None)),
         };
-        let recurring = source == crate::cron::SOURCE;
+        let source = crate::clock::SOURCE;
         let kind = if recurring {
-            format!("{}@{}", crate::cron::KIND, crate::cron::KIND_VERSION)
+            format!("{}@{}", crate::clock::CRON_KIND, crate::clock::KIND_VERSION)
         } else {
-            format!("{}@{}", crate::clock::KIND, crate::clock::KIND_VERSION)
+            format!("{}@{}", crate::clock::ONCE_KIND, crate::clock::KIND_VERSION)
         };
         let envelope = json!({
             "id": crate::ids::hand_event(recurring, &workflow, version, now_ms),

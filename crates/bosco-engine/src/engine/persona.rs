@@ -160,8 +160,7 @@ impl Engine {
         self.notify_board_changed();
         self.scheduled_tasks.notify_one();
         self.clocks.notify_one();
-        self.crons.notify_one();
-        self.cron_drive.notify_one();
+        self.clock_drive.notify_one();
         self.webhook.notify_one();
         self.answers.notify_one();
         self.store.schedule_changed.notify_one();

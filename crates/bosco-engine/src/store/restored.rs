@@ -84,17 +84,11 @@ fn stop_runs(tx: &Transaction<'_>, bosco: &str, now: i64) -> rusqlite::Result<Ve
 /// the workflows in service that missed one.
 fn skip_schedules(tx: &Transaction<'_>, now: i64) -> rusqlite::Result<Vec<String>> {
     let mut missed = Vec::new();
-    for pending in super::cron::pending_cron_in(tx, None)? {
-        if super::cron::due_cron(&pending, None, now).is_some_and(|due| due.due.missed > 0) {
+    for pending in super::clock::pending_clock_in(tx, None)? {
+        if pending.due(now).missed > 0 {
             missed.push(pending.workflow.clone());
         }
-        super::cron::record_cron_skip(tx, &pending.workflow, pending.version, now)?;
-    }
-    for pending in super::clock::pending_clock_in(tx, None)? {
-        if bosco_core::input::instant_ms(&pending.at).is_some_and(|at| at <= now) {
-            super::webhook::pause::record_clock_skip(tx, &pending.workflow, pending.version)?;
-            missed.push(pending.workflow);
-        }
+        super::clock::record_clock_skip(tx, &pending.workflow, pending.version, now)?;
     }
     let mut in_service =
         tx.prepare("SELECT EXISTS(SELECT 1 FROM workflow WHERE id=?1 AND state='enabled')")?;

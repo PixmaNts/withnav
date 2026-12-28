@@ -16,12 +16,14 @@ use bosco_core::definitions::workflow::{
     Agent, Ask, Call, Schedule, SeenMode, Step, StepKind, Task, Tool, Workflow,
 };
 use bosco_core::display;
+use bosco_core::time::cron::{occurrence_text, policy_name};
 use bosco_core::time::instant;
 use serde_json::Value;
 
 use super::query::{cursor, limit};
 use super::reading::{self, clip, condition, literal, minutes, names, quoted, text_of, title};
 use super::{Engine, EngineError};
+use crate::clock::Timing;
 use crate::ports::tools::first_unfit;
 use crate::source::capitalised;
 use crate::store::definitions::callable::outputs;
@@ -143,15 +145,20 @@ fn workflow(row: WorkflowRow, now_ms: i64) -> WorkflowDetail {
         let workflow = Workflow::read(&definition).ok()?;
         Some((hash.clone(), definition, workflow))
     });
-    let cron = parsed
+    let (mut clock, mut cron) = (None, None);
+    match parsed
         .as_ref()
-        .and_then(|(_, definition, _)| cron_wake(&row, definition, now_ms));
+        .and_then(|(_, definition, _)| Timing::of(definition))
+    {
+        Some(Timing::Once { at, at_ms }) => clock = Some(clock_wake(&row, at, at_ms, now_ms)),
+        Some(Timing::Recurring(schedule)) => cron = cron_wake(&row, schedule, now_ms),
+        None => {}
+    }
     let subscriptions: Vec<KindRef> = row
         .subscriptions
         .into_iter()
         .map(|(kind, version)| KindRef { kind, version })
         .collect();
-    let retired = row.state == "disabled";
     WorkflowDetail {
         problem: None,
         item: WorkflowItem {
@@ -165,27 +172,7 @@ fn workflow(row: WorkflowRow, now_ms: i64) -> WorkflowDetail {
             subscriptions: subscriptions.clone(),
             failure_streak: row.failure_streak,
             persona: row.persona,
-            clock: parsed
-                .as_ref()
-                .and_then(|(_, definition, _)| clock_instant(definition))
-                .map(|(at, at_ms)| {
-                    let (run_id, run_state) = row.clock_run.clone().unzip();
-                    // A passed instant never runs once skipped, nor on a retired workflow's
-                    // return.
-                    let skipped = row.clock_skipped || retired;
-                    let state = match (&run_id, at_ms <= now_ms) {
-                        (Some(_), _) => "started",
-                        (None, true) if skipped => "skipped",
-                        (None, true) => "due",
-                        (None, false) => "scheduled",
-                    };
-                    ClockTrigger {
-                        at,
-                        state: state.into(),
-                        run_id,
-                        run_state,
-                    }
-                }),
+            clock,
             cron,
             owner_done: parsed
                 .as_ref()
@@ -218,56 +205,62 @@ fn workflow(row: WorkflowRow, now_ms: i64) -> WorkflowDetail {
     }
 }
 
+/// The one instant of `row`'s active version and where it stands at `now_ms`.
+fn clock_wake(row: &WorkflowRow, at: String, at_ms: i64, now_ms: i64) -> ClockTrigger {
+    let (run_id, run_state) = row.clock_run.clone().unzip();
+    // A passed instant never runs once skipped, nor on a retired workflow's return.
+    let skipped = row
+        .skipped_through_ms
+        .is_some_and(|through| through >= at_ms)
+        || row.state == "disabled";
+    let state = match (&run_id, at_ms <= now_ms) {
+        (Some(_), _) => "started",
+        (None, true) if skipped => "skipped",
+        (None, true) => "due",
+        (None, false) => "scheduled",
+    };
+    ClockTrigger {
+        at,
+        state: state.into(),
+        run_id,
+        run_state,
+    }
+}
+
 /// The recurring schedule of `row`'s active version and where it stands at `now_ms`. Occurrences
 /// wait only while the workflow is disabled or its persona paused; an enabled workflow's are
 /// taken by the worker within a minute, so they are never reported as waiting.
 fn cron_wake(
     row: &WorkflowRow,
-    definition: &serde_json::Value,
+    schedule: bosco_core::time::cron::Schedule,
     now_ms: i64,
 ) -> Option<CronTrigger> {
-    use bosco_core::time::cron::{MAX_CATCH_UP, occurrence_text, policy_name};
-    let schedule = cron_schedule(definition)?;
     let version = i64::try_from(row.active_version?).ok()?;
     let now = instant::from_ms(now_ms)?;
     let last = row
-        .cron_last_event
+        .clock_receipt
         .as_deref()
-        .and_then(|id| crate::cron::occurrence_of(id, &row.id, version));
-    let since_ms = [
-        row.cron_activated_ms,
-        last.and_then(instant::to_ms),
-        row.cron_skipped_through_ms,
-    ]
-    .into_iter()
-    .flatten()
-    .max();
+        .and_then(|id| crate::clock::occurrence_of(id, &row.id, version));
+    let since = crate::clock::handled_until(row.activated_ms, last, row.skipped_through_ms);
     // Nothing waits for a retired workflow: what passes meanwhile is never caught up.
     let retired = row.state == "disabled";
     let held = !retired && (row.state != "enabled" || row.persona_paused);
-    let waiting = match since_ms.and_then(instant::from_ms) {
-        Some(since) if held => schedule
-            .cron
-            .firings_after(since, schedule.zone)
-            .map_while(Result::ok)
-            .take_while(|occurrence| *occurrence <= now)
-            .take(MAX_CATCH_UP + 1)
-            .count() as u64,
+    let next = schedule.cron.next_after(now, schedule.zone).ok().flatten();
+    let expression = schedule.cron.text();
+    let timezone = schedule.timezone.into();
+    let catch_up = policy_name(schedule.catch_up).into();
+    let words = crate::clock::describe(&schedule.cron);
+    let waiting = match since {
+        Some(_) if held => Timing::Recurring(schedule).due(since, now_ms).missed as u64,
         _ => 0,
     };
-    let (last_run_id, last_run_state) = row.cron_last_run.clone().unzip();
+    let (last_run_id, last_run_state) = row.clock_run.clone().unzip();
     Some(CronTrigger {
-        expression: schedule.cron.text(),
-        timezone: schedule.timezone.into(),
-        catch_up: policy_name(schedule.catch_up).into(),
-        schedule: crate::cron::describe(&schedule.cron),
-        next: schedule
-            .cron
-            .next_after(now, schedule.zone)
-            .ok()
-            .flatten()
-            .filter(|_| !retired)
-            .map(occurrence_text),
+        expression,
+        timezone,
+        catch_up,
+        schedule: words,
+        next: next.filter(|_| !retired).map(occurrence_text),
         state: if waiting > 0 { "due" } else { "scheduled" }.into(),
         waiting,
         last: last.map(occurrence_text),
@@ -409,7 +402,7 @@ const TRIGGER: &str = "event";
 /// The definition's one recurring schedule in plain French with its zone, such as "chaque jour
 /// à 14:00 (Europe/Paris)".
 fn cron(definition: &Value) -> Option<String> {
-    cron_schedule(definition).map(|schedule| crate::cron::sentence(&schedule))
+    cron_schedule(definition).map(|schedule| crate::clock::sentence(&schedule))
 }
 
 /// How a webhook workflow starts, for its question and its graph: the source, its generation, that

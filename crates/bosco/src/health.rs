@@ -193,14 +193,7 @@ pub fn detail(engine_db: &Path, config_dir: &Path, data_dir: &Path, now_ms: i64)
                 "SELECT count(*) FROM workflow WHERE state = 'disabled'",
                 [],
             );
-            let last_cron_admission = connection
-                .query_row(
-                    "SELECT occurred FROM event WHERE source_id='cron' ORDER BY admission_id DESC LIMIT 1",
-                    [],
-                    |row| row.get::<_, String>(0),
-                )
-                .ok()
-                .and_then(|occurred| valid_instant(&occurred));
+            let last_cron_admission = last_cron_admission(&connection);
             HealthDetail {
                 version: env!("CARGO_PKG_VERSION"),
                 release: crate::update::RELEASE,
@@ -241,6 +234,17 @@ pub fn detail(engine_db: &Path, config_dir: &Path, data_dir: &Path, now_ms: i64)
             vault: vault_health(config_dir),
         },
     }
+}
+
+fn last_cron_admission(connection: &Connection) -> Option<String> {
+    connection
+        .query_row(
+            "SELECT occurred FROM event WHERE source_id='clock' AND kind='clock.cron' ORDER BY admission_id DESC LIMIT 1",
+            [],
+            |row| row.get::<_, String>(0),
+        )
+        .ok()
+        .and_then(|occurred| valid_instant(&occurred))
 }
 
 fn vault_health(config_dir: &Path) -> VaultHealth {
@@ -415,4 +419,24 @@ fn sidecar(path: &Path, suffix: &str) -> PathBuf {
     let mut name = path.as_os_str().to_os_string();
     name.push(suffix);
     PathBuf::from(name)
+}
+
+#[cfg(test)]
+mod clock_health_tests {
+    use super::*;
+
+    #[test]
+    fn last_cron_admission_ignores_one_shot_clock_events() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE event (admission_id INTEGER, source_id TEXT, kind TEXT, occurred TEXT);
+             INSERT INTO event VALUES (1, 'clock', 'clock.cron', '2026-12-09T09:05:00Z');
+             INSERT INTO event VALUES (2, 'clock', 'clock.once', '2026-12-09T10:00:00Z');",
+        )
+        .unwrap();
+        assert_eq!(
+            last_cron_admission(&db).as_deref(),
+            Some("2026-12-09T09:05:00Z")
+        );
+    }
 }

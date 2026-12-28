@@ -226,7 +226,6 @@ impl Engine {
             .await?;
         // A workflow activated now may wait for a clock instant the worker does not know yet.
         self.clocks.notify_one();
-        self.crons.notify_one();
         Ok(accepted)
     }
 

@@ -1,56 +1,88 @@
-//! The clock worker: it admits each approved workflow's instant once it has come, then drives
-//! the runs it started. [`Engine::run_workers`] starts it; it sleeps
-//! until the next instant waiting, a question is answered, or a minute has passed, so a changed
-//! wall clock is noticed. It drives only the clock's runs: an owner's note or a demonstration
-//! invoice is never run here, and the reminders and scheduled tasks have workers of their own.
+//! The clock worker: it admits each approved workflow's occurrences as they come due, and a
+//! driver of its own runs what was admitted, so a slow run never delays the next admission.
+//! [`Engine::run_workers`] starts it. It drives only the clock's runs: an owner's note, a
+//! reminder or a scheduled task is never run here.
 //!
-//! An instant that passed while the host was off is admitted once when it comes back, with its
-//! own time: the event's id is the receipt, so a second worker, a second start or a second wake
-//! finds it there and admits nothing. While the workflow is not enabled at the version that
-//! names the instant, its persona is paused, or the owner paused the workflow, nothing is
-//! admitted: the same instant of the same version is admitted once that changes, never another
-//! version's.
+//! What a scan admits is [`crate::store::clock::Pending::due`]: the occurrences after the last
+//! one handled. An instant that passed, or a schedule's occurrences missed, while the host was
+//! off are caught up when it comes back, with their own time: the event's id is the receipt, so a
+//! second worker, a second start or a second scan admits nothing twice. While the workflow is not
+//! enabled at the version that names them, its persona is paused, or the owner paused it, nothing
+//! is admitted and nothing is forgotten.
 
 use bosco_core::input::Admission;
-use bosco_core::input::instant_ms;
 
 use super::{Engine, EngineError};
+use crate::store::clock::Pending;
 use crate::workers::drive;
 
 impl Engine {
-    /// Installs the clock sources and the `clock.once@1` and `clock.cron@1` kinds if absent.
+    /// Installs the clock source and the `clock.once@1` and `clock.cron@1` kinds if absent: a
+    /// proposal reads both before it is checked.
     pub(crate) async fn install_clock(&self) -> Result<(), EngineError> {
-        let kind = crate::clock::kind_definition().map_err(EngineError::Store)?;
-        self.store.install_clock(kind).await?;
-        // The recurring clock's kind is approved wherever the one-shot's is: a proposal reads
-        // both before it is checked.
-        self.install_cron().await
+        let kinds = crate::clock::kind_definitions().map_err(EngineError::Store)?;
+        Ok(self.store.install_clock(kinds).await?)
     }
 
-    /// [`Engine::wake_due_clocks`] for the instants due at `cutoff`, the time its scan began.
-    pub(crate) async fn wake_due(&self, cutoff: i64) -> Result<u64, EngineError> {
+    /// Admits every occurrence due at `cutoff` for the workflows that take them now; returns
+    /// whether a run was admitted.
+    pub(crate) async fn admit_due_clocks(&self, cutoff: i64) -> Result<bool, EngineError> {
         self.install_clock().await?;
+        let mut admitted = false;
         for pending in self.store.pending_clock()? {
-            let Some(due) = instant_ms(&pending.at).filter(|due| *due <= cutoff) else {
-                continue;
-            };
-            let workflow = pending.workflow.clone();
-            match self
-                .store
-                .admit_clock(pending, due, self.clock.clone())
-                .await
-            {
-                Ok(Admission::Admitted { .. } | Admission::Duplicate { .. }) => {}
-                // Not enabled at that version, or its persona paused: the instant waits.
-                Ok(Admission::Invalid { .. }) => {}
-                Ok(other) => {
-                    tracing::warn!(workflow, outcome = ?other, "a clock instant was not admitted");
+            admitted |= self.admit_pending(&pending, cutoff).await?;
+        }
+        Ok(admitted)
+    }
+
+    async fn admit_pending(&self, pending: &Pending, cutoff: i64) -> Result<bool, EngineError> {
+        let (workflow, version) = (&pending.workflow, pending.version);
+        let due = pending.due(cutoff);
+        if due.missed > 1 {
+            tracing::info!(
+                %workflow,
+                version,
+                missed = due.missed,
+                runs = due.runs.len(),
+                overflow = due.overflow,
+                "occurrences were missed"
+            );
+        }
+        if due.runs.is_empty() && due.missed > 0 {
+            self.store
+                .skip_clock_window(workflow.clone(), version, cutoff)
+                .await?;
+        }
+        let mut admitted = false;
+        for occurrence in due.runs {
+            let clock = self.clock.clone();
+            match self.store.admit_clock(pending, occurrence, clock).await {
+                Ok(Admission::Admitted { .. }) => admitted = true,
+                Ok(Admission::Duplicate { .. }) => {}
+                // The daily cap skipped it, recorded by the admission transaction: the next
+                // one is judged alone.
+                Ok(Admission::Invalid { errors })
+                    if errors
+                        .iter()
+                        .any(|error| error == crate::store::limits::RUNS_PER_DAY_REACHED) => {}
+                // Not enabled at that version, or paused: the rest waits.
+                Ok(Admission::Invalid { .. }) => break,
+                Ok(outcome) => {
+                    tracing::warn!(%workflow, ?outcome, "a clock occurrence was not admitted");
+                    break;
                 }
                 Err(error) => {
-                    tracing::error!(workflow, %error, "admitting a clock instant failed");
+                    tracing::error!(%workflow, %error, "admitting a clock occurrence failed");
+                    break;
                 }
             }
         }
+        Ok(admitted)
+    }
+
+    /// Drives the clock's runs, those left queued or claimed by a stopped process included;
+    /// returns how many finished.
+    pub(crate) async fn drive_clocks(&self) -> Result<u64, EngineError> {
         drive::drain(
             &self.store,
             self.clock.clone(),
@@ -62,44 +94,44 @@ impl Engine {
         .await
     }
 
-    /// The first instant waiting that was still ahead at `cutoff`, if one waits. One already
-    /// due at `cutoff` was tried in that scan; it is left to the next reading, a minute later at
-    /// most, so a workflow paused, disabled or whose admission failed is not retried in a loop.
-    /// One due since `cutoff`, while the scan drove runs, is next however late it now is.
-    fn next_clock(&self, cutoff: i64) -> Result<Option<i64>, EngineError> {
-        Ok(self
-            .store
-            .pending_clock()?
+    /// Admits what is due and wakes the driver; returns the first instant still ahead at this
+    /// scan's start. One reached while it admits is not counted as seen; one a workflow does not
+    /// take is left to the next scan, a minute later at most, never retried in a loop.
+    async fn scan_clocks(&self) -> Result<Option<i64>, EngineError> {
+        let cutoff = self.clock_now_ms()?;
+        if self.admit_due_clocks(cutoff).await? {
+            self.clock_drive.notify_one();
+        }
+        let pending = self.store.pending_clock()?;
+        Ok(pending
             .iter()
-            .filter_map(|pending| instant_ms(&pending.at))
-            .filter(|due| *due > cutoff)
+            .filter_map(|pending| pending.timing.next_after(cutoff))
             .min())
     }
 
-    /// Wakes every approved workflow at its instant, for as long as the host serves.
+    /// Wakes every approved clock workflow at each of its instants, for as long as the host
+    /// serves.
     pub(crate) async fn run_clock(self) {
-        loop {
-            // The scan's start is its cutoff: an instant reached while it drives a slow run is
-            // not counted as seen.
-            let cutoff = match self.clock_now_ms() {
-                Ok(cutoff) => {
-                    if let Err(error) = self.wake_due(cutoff).await {
-                        tracing::error!(%error, "waking the clock's workflows failed");
-                    }
-                    Some(cutoff)
-                }
-                Err(error) => {
-                    tracing::error!(%error, "reading the clock failed");
+        let admit = async {
+            loop {
+                let next = self.scan_clocks().await.unwrap_or_else(|error| {
+                    tracing::error!(%error, "waking the clock's workflows failed");
                     None
+                });
+                self.sleep_until_due(next, self.clocks.notified()).await;
+            }
+        };
+        let drive = async {
+            loop {
+                // Taken before the drain: an admission that commits while it drives is driven
+                // next. A run whose claim expired is resumed within a minute.
+                let admitted = self.clock_drive.notified();
+                if let Err(error) = self.drive_clocks().await {
+                    tracing::error!(%error, "driving the clock's runs failed");
                 }
-            };
-            let next = cutoff.and_then(|cutoff| {
-                self.next_clock(cutoff).unwrap_or_else(|error| {
-                    tracing::error!(%error, "reading the next clock instant failed");
-                    None
-                })
-            });
-            self.sleep_until_due(next, self.clocks.notified()).await;
-        }
+                self.sleep_until_due(None, admitted).await;
+            }
+        };
+        tokio::join!(admit, drive);
     }
 }

@@ -65,18 +65,10 @@ impl Engine {
             .await
     }
 
-    /// One pass of the clock's loop: admit every instant that has come and drive the clock's
+    /// One pass of the clock worker: admit every occurrence that has come and drive the clock's
     /// runs; returns how many runs finished.
     pub async fn wake_due_clocks(&self) -> Result<u64, EngineError> {
-        let now = self.clock_now_ms()?;
-        self.wake_due(now).await
-    }
-
-    /// One pass of the recurring clock's loop: admit every occurrence that has come and drive
-    /// its runs; returns how many runs finished.
-    pub async fn wake_due_crons(&self) -> Result<u64, EngineError> {
-        let cutoff = self.clock_now_ms()?;
-        self.admit_due_crons(cutoff).await?;
-        self.drive_crons().await
+        self.admit_due_clocks(self.clock_now_ms()?).await?;
+        self.drive_clocks().await
     }
 }

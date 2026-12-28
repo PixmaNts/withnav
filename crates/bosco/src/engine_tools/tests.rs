@@ -175,7 +175,7 @@ fn tool(name: &'static str, engine: &Engine) -> Box<dyn Tool> {
     .unwrap()
 }
 
-async fn call(tool: &Box<dyn Tool>, args: Value) -> withnav_harness::tools::ToolResult {
+async fn call(tool: &dyn Tool, args: Value) -> withnav_harness::tools::ToolResult {
     let cx = ToolContext {
         binding: None,
         workspace: PathBuf::from("/nowhere"),
@@ -217,7 +217,7 @@ async fn a_long_list_is_paged_whole_instead_of_cut() {
     let mut args = json!({});
     for page in 0.. {
         assert!(page < 40, "the pages never end");
-        let result = call(&read, args.clone()).await;
+        let result = call(read.as_ref(), args.clone()).await;
         assert_eq!(result.status, withnav_harness::tools::ToolStatus::Ok);
         assert!(result.truncated.is_none());
         assert!(result.output.len() <= 32 * 1024, "{}", result.output.len());
@@ -306,7 +306,7 @@ async fn workflow_propose_returns_the_waiting_proposal() {
     let propose = tool(WORKFLOW_PROPOSE, &engine);
     let step = json!({"id": "morning_check", "output": {"morning": "dates.hour(now) < 12"}});
     let result = call(
-        &propose,
+        propose.as_ref(),
         json!({"definition": proposal("matin", json!([]), step)}),
     )
     .await;
@@ -357,7 +357,11 @@ async fn workflow_test_answers_a_bounded_report() {
     definition["subscribe"] = json!([{"event": "owner.note@1"}]);
     let proposal = {
         let propose = tool(WORKFLOW_PROPOSE, &engine);
-        let result = call(&propose, json!({"definition": definition.to_string()})).await;
+        let result = call(
+            propose.as_ref(),
+            json!({"definition": definition.to_string()}),
+        )
+        .await;
         let output: Value = serde_json::from_str(&result.output).unwrap();
         output["result"]["proposal"].as_str().unwrap().to_owned()
     };
@@ -370,7 +374,7 @@ async fn workflow_test_answers_a_bounded_report() {
     };
     let test = tool(WORKFLOW_TEST, &engine);
     let result = call(
-        &test,
+        test.as_ref(),
         json!({"proposal": proposal, "cases": [case("matin", true), case("soir", true)]}),
     )
     .await;
@@ -397,7 +401,7 @@ async fn workflow_test_answers_a_bounded_report() {
         json!({"proposal": proposal, "cases": []}),
         json!({"proposal": proposal, "cases": [case("matin", true)], "extra": 1}),
     ] {
-        let refused = call(&test, arguments).await;
+        let refused = call(test.as_ref(), arguments).await;
         assert_eq!(
             refused.status,
             withnav_harness::tools::ToolStatus::Error,
@@ -435,7 +439,11 @@ async fn source_propose_returns_the_waiting_proposal_with_its_network_right() {
             "id_field": "id"
         }
     });
-    let result = call(&propose, json!({"definition": definition.to_string()})).await;
+    let result = call(
+        propose.as_ref(),
+        json!({"definition": definition.to_string()}),
+    )
+    .await;
     assert_eq!(
         result.status,
         withnav_harness::tools::ToolStatus::Ok,
@@ -461,7 +469,7 @@ async fn source_propose_returns_the_waiting_proposal_with_its_network_right() {
     );
     assert!(engine.sources().unwrap().is_empty());
 
-    let refused = call(&propose, json!({"definition": json!({"lang": 1})})).await;
+    let refused = call(propose.as_ref(), json!({"definition": json!({"lang": 1})})).await;
     let error = refused.error.unwrap();
     assert_eq!(error.code, "invalid_arguments");
 }
@@ -482,7 +490,7 @@ async fn reading_one_workflow_returns_its_active_definition() {
         .unwrap();
     accept(&engine, proposed).await;
     let read = tool(WORKFLOWS_READ, &engine);
-    let result = call(&read, json!({"id": "matin"})).await;
+    let result = call(read.as_ref(), json!({"id": "matin"})).await;
     assert_eq!(
         result.status,
         withnav_harness::tools::ToolStatus::Ok,
@@ -538,7 +546,7 @@ async fn workflow_propose_refuses_without_storing() {
         ),
     ];
     for (args, code, message) in cases {
-        let result = call(&propose, args.clone()).await;
+        let result = call(propose.as_ref(), args.clone()).await;
         let error = result.error.as_ref().unwrap_or_else(|| panic!("{args}"));
         assert_eq!(error.code, code, "{args}");
         assert!(error.message.contains(message), "{}", error.message);
@@ -578,7 +586,11 @@ async fn proposals_read_gives_the_waiting_proposals_and_what_became_of_one() {
     let propose = tool(WORKFLOW_PROPOSE, &engine);
     let mut ids = Vec::new();
     for id in ["accepted", "waiting"] {
-        let result = call(&propose, json!({"definition": wide_proposal(id, 300)})).await;
+        let result = call(
+            propose.as_ref(),
+            json!({"definition": wide_proposal(id, 300)}),
+        )
+        .await;
         let output: Value = serde_json::from_str(&result.output).unwrap();
         let sentence = output["result"]["sentence"].as_str().unwrap();
         assert!(sentence.chars().count() <= 600, "the sentence is bounded");
@@ -590,13 +602,13 @@ async fn proposals_read_gives_the_waiting_proposals_and_what_became_of_one() {
         .unwrap()
         .unwrap();
     let read = tool(QUESTIONS_READ, &engine);
-    let list = call(&read, json!({})).await;
+    let list = call(read.as_ref(), json!({})).await;
     let list: Value = serde_json::from_str(&list.output).unwrap();
     let waiting = &list["result"]["proposals"];
     assert_eq!(waiting.as_array().unwrap().len(), 1, "{list}");
     assert_eq!(waiting[0]["id"], ids[1].as_str());
     for (id, state) in ids.iter().zip(["accepted", "open"]) {
-        let alone = call(&read, json!({"id": id})).await;
+        let alone = call(read.as_ref(), json!({"id": id})).await;
         let alone: Value = serde_json::from_str(&alone.output).unwrap();
         assert_eq!(alone["result"]["state"], state, "{alone}");
         // Too large for a result: said, the rest kept.
@@ -613,7 +625,7 @@ async fn a_refusal_with_many_problems_is_bounded() {
     let engine = Engine::open(root.path().join("engine.db")).unwrap();
     let propose = tool(WORKFLOW_PROPOSE, &engine);
     let broken = wide_proposal("broken", 300).replace("dates.hour(now) < 12", "unknown_name");
-    let result = call(&propose, json!({"definition": broken})).await;
+    let result = call(propose.as_ref(), json!({"definition": broken})).await;
     let error = result.error.unwrap();
     assert_eq!(error.code, "invalid_definition");
     assert!(error.message.len() <= 4096, "{}", error.message.len());
@@ -681,7 +693,7 @@ async fn tasks_read_quotes_outside_text() {
     let path = root.path().join("engine.db");
     let engine = Engine::open(&path).unwrap();
     let create = call(
-        &tool(TASK_CREATE, &engine),
+        tool(TASK_CREATE, &engine).as_ref(),
         json!({"title": "Appeler le plombier", "category": "maison"}),
     )
     .await;
@@ -699,9 +711,9 @@ async fn tasks_read_quotes_outside_text() {
     .unwrap();
     drop(db);
     let read = tool(TASKS_READ, &engine);
-    let list: Value = serde_json::from_str(&call(&read, json!({})).await.output).unwrap();
+    let list: Value = serde_json::from_str(&call(read.as_ref(), json!({})).await.output).unwrap();
     let alone: Value = serde_json::from_str(
-        &call(&read, json!({"id": "run:r:invoice_task:0"}))
+        &call(read.as_ref(), json!({"id": "run:r:invoice_task:0"}))
             .await
             .output,
     )
@@ -740,7 +752,7 @@ async fn tasks_read_quotes_outside_text() {
     let own = items.iter().find(|t| t["provenance"] == "persona").unwrap();
     assert_eq!(own["title"], "Appeler le plombier");
     let own: Value =
-        serde_json::from_str(&call(&read, json!({"id": own["id"]})).await.output).unwrap();
+        serde_json::from_str(&call(read.as_ref(), json!({"id": own["id"]})).await.output).unwrap();
     assert_eq!(own["result"]["title"], "Appeler le plombier");
     assert_eq!(own["result"]["evidence"], json!([]), "{own}");
 }
@@ -758,7 +770,7 @@ async fn runs_read_quotes_outputs_from_outside_events() {
     let engine = Engine::open(&path).unwrap();
     let read = tool(RUNS_READ, &engine);
     let run: Value = serde_json::from_str(
-        &call(&read, json!({"id": "event:1:demo-releve-matin"}))
+        &call(read.as_ref(), json!({"id": "event:1:demo-releve-matin"}))
             .await
             .output,
     )
@@ -852,7 +864,7 @@ async fn runs_read_links_unknown_effects_to_incidents_by_id() {
         .expect("unknown effect has an incident id");
 
     let runs_read = tool(RUNS_READ, &engine);
-    let run_result = call(&runs_read, json!({"id": run_id})).await;
+    let run_result = call(runs_read.as_ref(), json!({"id": run_id})).await;
     assert_eq!(
         run_result.status,
         withnav_harness::tools::ToolStatus::Ok,
@@ -864,7 +876,7 @@ async fn runs_read_links_unknown_effects_to_incidents_by_id() {
     assert_eq!(effect["incident_task_id"], incident_id);
 
     let tasks_read = tool(TASKS_READ, &engine);
-    let task_result = call(&tasks_read, json!({"id": incident_id})).await;
+    let task_result = call(tasks_read.as_ref(), json!({"id": incident_id})).await;
     assert_eq!(
         task_result.status,
         withnav_harness::tools::ToolStatus::Ok,
@@ -883,9 +895,12 @@ async fn runs_read_links_unknown_effects_to_incidents_by_id() {
         bosco_engine::NoteSubmitted::Started(run) => run.run_id,
         other => panic!("regular run did not start: {other:?}"),
     };
-    let regular: Value =
-        serde_json::from_str(&call(&runs_read, json!({"id": regular_run_id})).await.output)
-            .unwrap();
+    let regular: Value = serde_json::from_str(
+        &call(runs_read.as_ref(), json!({"id": regular_run_id}))
+            .await
+            .output,
+    )
+    .unwrap();
     let effects = regular["result"]["effects"].as_array().unwrap();
     let regular_effect = effects
         .iter()
@@ -912,7 +927,11 @@ async fn workflow_test_refuses_while_another_test_run_holds_the_slot() {
     .unwrap();
     definition["subscribe"] = json!([{"event": "owner.note@1"}]);
     let propose = tool(WORKFLOW_PROPOSE, &engine);
-    let result = call(&propose, json!({"definition": definition.to_string()})).await;
+    let result = call(
+        propose.as_ref(),
+        json!({"definition": definition.to_string()}),
+    )
+    .await;
     let output: Value = serde_json::from_str(&result.output).unwrap();
     let proposal = output["result"]["proposal"].as_str().unwrap().to_owned();
     let arguments = json!({"proposal": proposal, "cases": [{
@@ -921,11 +940,11 @@ async fn workflow_test_refuses_while_another_test_run_holds_the_slot() {
     }]});
     let test = tool(WORKFLOW_TEST, &engine);
     let slot = engine.hold_test_slot();
-    let busy = call(&test, arguments.clone()).await;
+    let busy = call(test.as_ref(), arguments.clone()).await;
     assert_eq!(busy.status, withnav_harness::tools::ToolStatus::Error);
     assert_eq!(busy.error.unwrap().code, "preview_in_progress");
     drop(slot);
-    let free = call(&test, arguments).await;
+    let free = call(test.as_ref(), arguments).await;
     assert_eq!(
         free.status,
         withnav_harness::tools::ToolStatus::Ok,

@@ -127,6 +127,9 @@ pub(crate) fn parse_named<T: DeserializeOwned>(tool: &str, args: Value) -> Resul
 pub(crate) type Boxed<T> = Pin<Box<dyn Future<Output = T> + Send>>;
 
 /// One tool: its declaration and the function that runs it on the state `S`.
+type Runner<S> =
+    dyn Fn(S, Value, CancellationToken) -> Boxed<Result<ToolResult, Failure>> + Send + Sync;
+
 pub(crate) struct Adapter<S> {
     name: String,
     approval: Approval,
@@ -135,9 +138,7 @@ pub(crate) struct Adapter<S> {
     /// Run before the cancellation check, for a tool that must consume what its dispatch noted.
     before: Option<fn(&S)>,
     state: S,
-    run: Box<
-        dyn Fn(S, Value, CancellationToken) -> Boxed<Result<ToolResult, Failure>> + Send + Sync,
-    >,
+    run: Box<Runner<S>>,
 }
 
 pub(crate) fn adapter<S, F, Fut>(

@@ -80,6 +80,7 @@ mod shipped_skills;
 pub(crate) mod source_fetch;
 pub(crate) mod source_run;
 pub(crate) mod source_schedule;
+mod task_run;
 pub mod task_turns;
 pub mod telegram;
 mod tools;

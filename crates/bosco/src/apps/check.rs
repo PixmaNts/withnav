@@ -396,8 +396,7 @@ fn queried(query: &Query, path: &Path) -> Result<(), Vec<String>> {
 fn modelled(trigger: &Trigger, step: &Played) -> Result<Option<Value>, String> {
     match (&trigger.model, &step.answer) {
         (Some(model), Some(answer)) => model
-            .answer
-            .check("answer", answer)
+            .answered(answer)
             .map(Some)
             .map_err(|why| format!("the step's answer is not of the form, {why}")),
         (None, Some(_)) => Err("this trigger has no model step: no answer".to_owned()),

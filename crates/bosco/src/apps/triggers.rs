@@ -332,7 +332,7 @@ impl Run {
             goal: format!(
                 "{PREFACE}\n\n{}\n\nAnswer with one JSON object and nothing else, in exactly this form (a key ending in ? may be left out):\n{}",
                 step.instruction,
-                step.answer.described()
+                step.form()
             ),
             data: json!({"collected": collected}).to_string(),
             max_output_tokens: MAX_OUTPUT_TOKENS,
@@ -368,9 +368,7 @@ impl Run {
                 Err(AgentFailure::TimedOut) => return failed("Le modèle n’a pas fini à temps."),
                 Err(_) => return failed("Le modèle n’a pas répondu."),
             };
-            if let Some(answer) =
-                object(&said).and_then(|said| step.answer.check("answer", &said).ok())
-            {
+            if let Some(answer) = object(&said).and_then(|said| step.answered(&said).ok()) {
                 return Ok(Ok(answer));
             }
         }

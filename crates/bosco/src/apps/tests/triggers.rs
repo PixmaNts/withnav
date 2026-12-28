@@ -447,7 +447,7 @@ async fn a_malformed_answer_is_asked_again_once() {
     assert_eq!(rdv.model.calls(), 2);
     rdv.feed.set(Some("gamma\n"));
     rdv.model.then(Reply::Says(r#"{"picked": [1]}"#));
-    rdv.model.then(Reply::Says(r#"{"picked": [], "extra": 1}"#));
+    rdv.model.then(Reply::Says(r#"{"picked": "gamma"}"#));
     assert!(matches!(rdv.run().await, Ok(Outcome::Trouble(_))));
     assert_eq!(rdv.model.calls(), 4);
     assert!(rdv.item().trouble.unwrap().contains("hors du format"));

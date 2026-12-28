@@ -5,7 +5,7 @@ use toml::{Table, Value};
 
 use super::act::Sends;
 use super::input::{Input, Kind};
-use super::trigger::{self, Form, MAX_TRIGGERS, ModelStep, Trigger};
+use super::trigger::{self, MAX_TRIGGERS, ModelStep, Trigger};
 use super::workflow::Access;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -628,7 +628,7 @@ impl Faults {
         if table.contains_key("instruction") && instruction.is_none() {
             self.say(format!("{at}: instruction is 1 to 4000 characters"));
         }
-        let answer = table.get("answer").and_then(Form::object);
+        let answer = table.get("answer").and_then(trigger::answer_form);
         if table.contains_key("answer") && answer.is_none() {
             self.say(format!(
                 "{at}: answer is a table of names, each \"string\", \"integer\", \"number\", \"boolean\" (\"?\" at its end: optional), a list of choices, a list [ … ] of one of these, or a table"

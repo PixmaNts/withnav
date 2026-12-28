@@ -521,25 +521,34 @@ fn a_trigger_says_when_it_runs_in_cron_and_in_french() {
 
 // Given the closed form of an answer
 // When an answer is held to it
-// Then only what it names passes, with every optional key present
+// Then only what it names reaches the program, with every optional key present
 #[test]
 fn an_answer_is_held_to_the_form_of_the_manifest() {
     let manifest = crate::app::read("garden", &with_trigger(DIGEST)).unwrap();
-    let form = &manifest.triggers[0].model.as_ref().unwrap().answer;
-    let good = json!({"items": [{"id": 1, "kind": "a"}]});
+    let model = manifest.triggers[0].model.as_ref().unwrap();
     assert_eq!(
-        form.check("answer", &good).unwrap(),
+        model.form(),
+        json!({"items": [{"id": "integer", "kind": "one of: a | b", "note?": "string"}]})
+    );
+    let good = json!({"items": [{"id": 1, "kind": "a"}], "extra": 1});
+    assert_eq!(
+        model.answered(&good).unwrap(),
         json!({"items": [{"id": 1, "kind": "a", "note": null}]})
     );
     for (wrong, part) in [
-        (json!({"items": [{"id": "1", "kind": "a"}]}), "whole number"),
-        (json!({"items": [{"id": 1, "kind": "c"}]}), "choices"),
-        (json!({"items": [{"id": 1}]}), "\"kind\" is missing"),
-        (json!({"items": [], "extra": 1}), "not in the form"),
-        (json!({"items": {}}), "a list"),
-        (json!([]), "an object"),
+        (
+            json!({"items": [{"id": "1", "kind": "a"}]}),
+            "/items/0/id`: expected int",
+        ),
+        (json!({"items": [{"id": 1, "kind": "c"}]}), "/items/0/kind`"),
+        (
+            json!({"items": [{"id": 1}]}),
+            "/items/0/kind`: required property is absent",
+        ),
+        (json!({"items": {}}), "expected list"),
+        (json!([]), "expected object"),
     ] {
-        let said = form.check("answer", &wrong).unwrap_err();
+        let said = model.answered(&wrong).unwrap_err();
         assert!(said.contains(part), "{wrong}: {said}");
     }
 }

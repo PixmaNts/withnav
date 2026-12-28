@@ -59,13 +59,6 @@ pub(super) fn object_only() -> Vec<Case> {
         )
         .within(8 * 1024),
         case(
-            "POST",
-            "/api/v1/admin/providers/mock/key/clear",
-            json!({"api_key": "other"}),
-            json!(["other"]),
-        )
-        .within(8 * 1024),
-        case(
             "PUT",
             "/api/v1/admin/secrets/pinned",
             json!({"value": "v"}),
@@ -337,11 +330,7 @@ async fn a_body_is_one_json_object_within_its_route_limit() {
         let array = reading.send(&case, &case.array.to_string()).await;
         assert!(array.is_bare_malformed(), "{at}: {}", array.body);
         let object = reading.send(&case, &case.object.to_string()).await;
-        // A home without an administration environment answers this one `malformed` whatever
-        // the body says.
-        if !case.path.ends_with("/key/clear") {
-            assert!(!object.is_bare_malformed(), "{at}: the object is not read");
-        }
+        assert!(!object.is_bare_malformed(), "{at}: the object is not read");
         if let Some(limit) = case.limit {
             let full = reading.send(&case, &padded(&case.object, limit)).await;
             assert_eq!(

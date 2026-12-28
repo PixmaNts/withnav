@@ -26,36 +26,31 @@ impl Engine {
         from: &str,
     ) -> Result<(Vec<String>, Vec<ReplacementExclusion>), EngineError> {
         let now = self.now_ms();
-        let mut named = Vec::new();
-        let mut kept: Vec<ReplacementExclusion> = Vec::new();
-        for (workflow, model, instant) in self.store.workflow_model_uses()? {
-            if model != from {
-                continue;
-            }
-            if instant.is_some_and(|instant| instant <= now) {
-                kept.push(ReplacementExclusion {
-                    workflow: workflow.clone(),
-                    reason: "one_shot_past",
-                });
-            }
-            named.push(workflow);
-        }
         // A version of the replacement would take the place of what waits, and lose it unsaid.
-        for waiting in self.store.open_proposals()? {
-            if waiting.kind == "workflow"
-                && let Some(workflow) = waiting.target
-                && named.contains(&workflow)
-            {
-                kept.push(ReplacementExclusion {
-                    workflow,
-                    reason: "proposal_waiting",
-                });
-            }
+        let waiting: Vec<String> = self
+            .store
+            .open_proposals()?
+            .into_iter()
+            .filter(|proposal| proposal.kind == "workflow")
+            .filter_map(|proposal| proposal.target)
+            .collect();
+        let mut uses = self.store.workflow_model_uses()?;
+        uses.retain(|(_, model, _)| model == from);
+        uses.dedup_by(|a, b| a.0 == b.0);
+        let mut replaceable = Vec::new();
+        let mut kept = Vec::new();
+        for (workflow, _, instant) in uses {
+            let reason = if instant.is_some_and(|instant| instant <= now) {
+                "one_shot_past"
+            } else if waiting.contains(&workflow) {
+                "proposal_waiting"
+            } else {
+                replaceable.push(workflow);
+                continue;
+            };
+            kept.push(ReplacementExclusion { workflow, reason });
         }
-        named.dedup();
-        kept.dedup_by(|a, b| a.workflow == b.workflow);
-        named.retain(|id| kept.iter().all(|kept| &kept.workflow != id));
-        Ok((named, kept))
+        Ok((replaceable, kept))
     }
 
     /// Proposes a version of each of `workflows` deciding on `to` instead of `from`. Returns the

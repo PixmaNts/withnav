@@ -78,7 +78,7 @@ impl Uses {
         let breaks =
             |alias: &str, api: Api| before.usable_as(alias, api) && !after.usable_as(alias, api);
         let refused = |alias: &str, message: String| {
-            Diagnostic::new("model_in_use", &format!("/models/{alias}"), message)
+            Diagnostic::new("model_in_use", format!("/models/{alias}"), message)
         };
         let personas = self.personas.iter();
         let personas = personas

@@ -616,9 +616,7 @@ async fn erase(
             .await
             .map_err(|e| e.to_string())??;
         // A persona made later under this id must not start with this one's model.
-        crate::admin::HostAdmin::new(engine.clone(), dirs.clone())
-            .unassign(id)
-            .map_err(|error| format!("{error:?}"))?;
+        crate::admin::HostAdmin::new(engine.clone(), dirs.clone()).unassign(id)?;
         // A built-in persona keeps its marker, or the next start would write it again.
         if Persona::conversational(id).is_none() {
             let marker = deletion_marker(&dirs.personas_dir, id);

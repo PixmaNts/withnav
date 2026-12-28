@@ -53,6 +53,8 @@ pub enum AdminError {
     KeyRefused(String),
     /// The connection did not give its list of models.
     Unreachable(String),
+    /// A file of the documents cannot be read or understood; the message names it.
+    Unreadable(String),
     /// The host's files or engine failed; the message never holds a secret.
     Failed(String),
 }
@@ -190,13 +192,23 @@ impl HostAdmin {
     }
 
     /// Takes the model assigned to `role` out of the assignments, when they name one.
-    pub(crate) fn unassign(&self, role: &str) -> Result<(), AdminError> {
-        if !self.read()?.assignments.agents.contains_key(role) {
-            return Ok(());
-        }
-        self.edit(None, |documents| {
-            documents.assignments.agents.remove(role);
-            Ok(())
+    pub(crate) fn unassign(&self, role: &str) -> Result<(), String> {
+        let unassigned = self.read().and_then(|documents| {
+            if !documents.assignments.agents.contains_key(role) {
+                return Ok(());
+            }
+            self.edit(None, |documents| {
+                documents.assignments.agents.remove(role);
+                Ok(())
+            })
+        });
+        unassigned.map_err(|error| match error {
+            AdminError::Refused(errors) => {
+                let reasons: Vec<_> = errors.into_iter().map(|e| e.message).collect();
+                reasons.join("; ")
+            }
+            AdminError::Failed(message) | AdminError::Unreadable(message) => message,
+            other => format!("{other:?}"),
         })
     }
 
@@ -268,7 +280,7 @@ impl HostAdmin {
     }
 
     fn read(&self) -> Result<Documents, AdminError> {
-        Ok(files::read(&self.dirs)?)
+        files::read(&self.dirs).map_err(AdminError::Unreadable)
     }
 
     /// Rewrites the documents under the lock every writer of `config.json` takes, after the

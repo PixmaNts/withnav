@@ -357,8 +357,6 @@ export class EngineError extends Error {
   retryAfter?: number
   /** For a refused write, each field the server names. */
   fields: { path: string; message: string }[] = []
-  /** For a refused administration write at a moved revision: the fresh state to show instead. */
-  state?: unknown
   constructor(readonly status: number | null, readonly code: string | null) {
     super(code ?? (status === null ? "réseau" : `HTTP ${status}`))
     noteRefusal(code)

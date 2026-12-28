@@ -96,9 +96,14 @@ fn read_json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>, String> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(format!("{} cannot be read: {error}", path.display())),
     };
-    serde_json::from_slice(&bytes)
-        .map(Some)
-        .map_err(|error| format!("{} cannot be understood: {error}", path.display()))
+    // The place only: the parser's own words may quote a header's secret value.
+    serde_json::from_slice(&bytes).map(Some).map_err(|error| {
+        let (line, column) = (error.line(), error.column());
+        format!(
+            "{} cannot be understood at line {line}, column {column}",
+            path.display()
+        )
+    })
 }
 
 pub(super) fn read(dirs: &BoscoDirs) -> Result<Documents, String> {

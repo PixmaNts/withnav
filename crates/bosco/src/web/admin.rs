@@ -85,6 +85,11 @@ impl From<AdminError> for Refusal {
             AdminError::Unreachable(message) => {
                 issue(StatusCode::SERVICE_UNAVAILABLE, "admin_host", message)
             }
+            AdminError::Unreadable(message) => issue(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "config_unreadable",
+                message,
+            ),
             AdminError::Failed(error) => {
                 tracing::error!(%error, "an administration operation failed");
                 problem::internal()

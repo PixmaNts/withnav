@@ -208,7 +208,10 @@ fn a_config_file_that_cannot_be_edited_leaves_the_catalogue_file_intact() {
         .admin
         .write_catalogue(&state.revision, state.catalogue, false);
 
-    assert!(matches!(outcome, Err(AdminError::Failed(_))), "{outcome:?}");
+    assert!(
+        matches!(outcome, Err(AdminError::Unreadable(_))),
+        "{outcome:?}"
+    );
     assert_eq!(
         std::fs::read(home.dirs.models_path()).unwrap(),
         models_before

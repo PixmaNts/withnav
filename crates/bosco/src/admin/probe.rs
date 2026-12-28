@@ -73,7 +73,8 @@ impl ProbeFailure {
 impl HostAdmin {
     /// One connectivity probe: the model list is requested, nothing is stored.
     pub async fn test_connection(&self, id: &str) -> Result<AdminConnectionTest, AdminError> {
-        let provider = self.provider(id)?;
+        let mut providers = self.read()?.catalogue.providers;
+        let provider = providers.remove(id).ok_or(AdminError::Missing)?;
         let started = Instant::now();
         let listed = self.listed(id, &provider).await;
         let mut test = AdminConnectionTest {
@@ -102,12 +103,12 @@ impl HostAdmin {
 
     /// What one connection announces; only a successful listing is remembered.
     pub async fn discover(&self, id: &str) -> Result<AdminDiscovery, AdminError> {
-        let provider = self.provider(id)?;
+        let catalogue = self.read()?.catalogue;
+        let provider = catalogue.providers.get(id).ok_or(AdminError::Missing)?;
         let announced = self
-            .listed(id, &provider)
+            .listed(id, provider)
             .await
             .map_err(|failure| AdminError::Unreachable(failure.message))?;
-        let catalogue = self.read()?.catalogue;
         let declared: BTreeSet<String> = catalogue.models.iter().map(Model::alias).collect();
         let (new, gone) = self.remember(id, announced.iter().map(|m| m.id.clone()).collect())?;
         // The document decides, never the connection's id: an id is a free label, and OpenRouter's
@@ -125,11 +126,6 @@ impl HostAdmin {
             gone,
             fetched_at: Some(instant::text_or_empty(millis(now))),
         })
-    }
-
-    fn provider(&self, id: &str) -> Result<Provider, AdminError> {
-        let mut providers = self.read()?.catalogue.providers;
-        providers.remove(id).ok_or(AdminError::Missing)
     }
 
     /// A client for the connection, with the key the runtime would use, and its connect budget.

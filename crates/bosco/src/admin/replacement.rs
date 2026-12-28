@@ -124,21 +124,16 @@ impl HostAdmin {
             workflow,
             reason: "proposal_refused",
         }));
-        let mut token = [0u8; 16];
-        getrandom::getrandom(&mut token).map_err(|error| error.to_string())?;
-        let undo_token = hex::encode(token);
-        let now = self.engine.clock_now_ms()?;
-        undos.retain(|_, undo| undo.expires_ms > now);
-        undos.insert(
-            undo_token.clone(),
+        let undo_token = self.keep_undo(
+            &mut undos,
             Undo {
-                expires_ms: now.saturating_add(UNDO_WINDOW_MS),
+                expires_ms: 0,
                 before,
                 after,
                 personas,
                 proposals: proposals.clone(),
             },
-        );
+        )?;
         Ok(Replaced {
             revision: self.read()?.revision(),
             changed: usage,
@@ -146,6 +141,22 @@ impl HostAdmin {
             not_changed,
             undo_token,
         })
+    }
+
+    /// Keeps `undo` for ten minutes under a new token.
+    fn keep_undo(
+        &self,
+        undos: &mut BTreeMap<String, Undo>,
+        mut undo: Undo,
+    ) -> Result<String, AdminError> {
+        let mut token = [0u8; 16];
+        getrandom::getrandom(&mut token).map_err(|error| error.to_string())?;
+        let token = hex::encode(token);
+        let now = self.engine.clock_now_ms()?;
+        undos.retain(|_, kept| kept.expires_ms > now);
+        undo.expires_ms = now.saturating_add(UNDO_WINDOW_MS);
+        undos.insert(token.clone(), undo);
+        Ok(token)
     }
 
     /// Puts back what a replacement changed and withdraws its proposals that still wait. Returns

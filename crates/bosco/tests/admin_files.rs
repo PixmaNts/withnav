@@ -154,3 +154,20 @@ fn an_added_model_reaches_the_runtimes_file() {
         json!(1_050_000)
     );
 }
+
+// Given a `models.json` broken by hand where a header's secret stands
+// When the state is read
+// Then the refusal names the file and the place, never what the file holds
+#[test]
+fn a_file_that_cannot_be_understood_is_named_without_its_content() {
+    let (_root, dirs, admin) = home();
+    let broken = r#"{"providers": {"p": {"base_url": "http://p/v1", "headers": "Bearer s3cret"}}, "models": {}}"#;
+    std::fs::write(dirs.models_path(), broken).unwrap();
+
+    let Err(AdminError::Unreadable(message)) = admin.state() else {
+        panic!("a broken file was read");
+    };
+
+    assert!(message.contains("models.json"), "{message}");
+    assert!(!message.contains("s3cret"), "{message}");
+}

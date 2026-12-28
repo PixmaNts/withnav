@@ -182,30 +182,6 @@ export function adminState(v: unknown): AdminState | null {
   return { ...state, assignments: { ...state.assignments, layers: state.assignments.layers ?? {} } }
 }
 
-export function adminDiscovery(v: unknown): AdminDiscovery | null {
-  return v as AdminDiscovery
-}
-
-export function adminPresets(v: unknown): AdminPreset[] | null {
-  return v as AdminPreset[]
-}
-
-export function adminSuggestion(v: unknown): AdminCapabilitySuggestion | null {
-  return v as AdminCapabilitySuggestion
-}
-
-export function adminTest(v: unknown): AdminConnectionTest | null {
-  return v as AdminConnectionTest
-}
-
-export function adminUsage(v: unknown): AdminModelUsage | null {
-  return v as AdminModelUsage
-}
-
-export function adminSecrets(v: unknown): AdminSecrets | null {
-  return v as AdminSecrets
-}
-
 function telegramSettings(v: unknown): AdminTelegramSettings | null | undefined {
   if (v === null) return null
   const o = objectValue(v)
@@ -353,21 +329,21 @@ export async function clearAdminKey(provider: string): Promise<void> {
 
 /** The models one connection announces: asks the provider, and the host keeps the list. */
 export async function discoverModels(provider: string): Promise<AdminDiscovery> {
-  const discovery = adminDiscovery(await readAdmin(`/api/v1/admin/providers/${encodeURIComponent(provider)}/models`, true))
+  const discovery = await readAdmin(`/api/v1/admin/providers/${encodeURIComponent(provider)}/models`, true) as AdminDiscovery | null
   if (discovery) return discovery
   throw new EngineError(200, "réponse illisible")
 }
 
 /** The provider presets the engine knows: a starting point for a new connection, never a new wire protocol. */
 export async function getPresets(): Promise<AdminPreset[]> {
-  const presets = adminPresets(await readAdmin("/api/v1/admin/presets"))
+  const presets = await readAdmin("/api/v1/admin/presets") as AdminPreset[] | null
   if (presets) return presets
   throw new EngineError(200, "réponse illisible")
 }
 
 /** What models.dev knows of one alias. Writes nothing: the owner accepts it through the catalogue save. */
 export async function suggestCapabilities(alias: string): Promise<AdminCapabilitySuggestion> {
-  const suggestion = adminSuggestion(await writeRaw(`/api/v1/admin/models/${encodeURIComponent(alias)}/capability-suggestion`))
+  const suggestion = await writeRaw(`/api/v1/admin/models/${encodeURIComponent(alias)}/capability-suggestion`) as AdminCapabilitySuggestion | null
   if (suggestion) return suggestion
   throw new EngineError(200, "réponse illisible")
 }
@@ -375,7 +351,7 @@ export async function suggestCapabilities(alias: string): Promise<AdminCapabilit
 /** One connectivity probe: the model list is requested, nothing is stored. */
 export async function testConnection(provider: string): Promise<AdminConnectionTest> {
   const body = await writeRaw(`/api/v1/admin/providers/${encodeURIComponent(provider)}/test`)
-  const test = adminTest(body)
+  const test = body as AdminConnectionTest | null
   if (test) return test
   throw new EngineError(200, "réponse illisible")
 }
@@ -397,7 +373,7 @@ export async function testDecisionModel(alias: string): Promise<AdminDecisionTes
 
 /** What would break if `alias` were removed. */
 export async function modelUsage(alias: string): Promise<AdminModelUsage> {
-  const usage = adminUsage(await readAdmin("/api/v1/admin/models/usage?alias=" + encodeURIComponent(alias)))
+  const usage = await readAdmin("/api/v1/admin/models/usage?alias=" + encodeURIComponent(alias)) as AdminModelUsage | null
   if (usage) return usage
   throw new EngineError(200, "réponse illisible")
 }
@@ -419,13 +395,13 @@ const exclusions = (v: unknown): ReplacementExclusion[] => (Array.isArray(v) ? v
 })
 
 function replacementPreview(v: unknown): ReplacementPreview | null {
-  const usage = adminUsage(v)
+  const usage = v as AdminModelUsage | null
   return usage ? { ...usage, not_changed: exclusions(objectValue(v)?.not_changed) } : null
 }
 
 function replacementDone(v: unknown): ReplacementDone | null {
   const o = objectValue(v)
-  const changed = adminUsage(o?.changed)
+  const changed = o?.changed as AdminModelUsage | null | undefined
   if (!o || !changed || typeof o.undo_token !== "string" || typeof o.revision !== "string") return null
   return { revision: o.revision, changed, proposals: strings(o.proposals), not_changed: exclusions(o.not_changed), undo_token: o.undo_token }
 }
@@ -464,7 +440,7 @@ export async function undoReplacement(token: string): Promise<ReplacementUndone>
 
 /** The owner's named secrets and the vault state, never their values. */
 export async function listAdminSecrets(): Promise<AdminSecrets> {
-  const secrets = adminSecrets(await readAdmin("/api/v1/admin/secrets"))
+  const secrets = await readAdmin("/api/v1/admin/secrets") as AdminSecrets | null
   if (secrets) return secrets
   throw new EngineError(200, "réponse illisible")
 }

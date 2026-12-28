@@ -1,7 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { wire } from "./admin/wire"
 
 /** The screen of a browser that is not signed in, through the whole page: which ways it offers, and the password. */
 type Call = { method: string; path: string; body: string | null; headers: Record<string, string> }
@@ -24,7 +23,7 @@ function serve(ways: () => Reply | Promise<Reply>, signIn: () => Reply | Promise
     if (reply.status === -1) return new Promise<Response>((_, refuse) => init?.signal?.addEventListener("abort", () => refuse(new DOMException("aborted", "AbortError"))))
     const headers = new Headers({ "content-type": reply.code ? "application/problem+json" : "application/json" })
     if (reply.retryAfter) headers.set("retry-after", String(reply.retryAfter))
-    return new Response(JSON.stringify(reply.code ? { status: reply.status, title: "x", code: reply.code } : wire(reply.body)), { status: reply.status, headers })
+    return new Response(JSON.stringify(reply.code ? { status: reply.status, title: "x", code: reply.code } : reply.body), { status: reply.status, headers })
   }))
 }
 const both = () => ({ status: 200, body: { ways: [LINK, PASSWORD] } })
@@ -315,7 +314,7 @@ describe("signing in at the identity provider", () => {
   it("opens the page without a word once signed in, and Connexion when a link ended", async () => {
     const paired = (path: string): Reply => (path === "/api/v1/session" ? { status: 200, body: { via: "cookie", expires_at: "2027-01-01T00:00:00Z" } } : path === "/api/v1/admin/sign-in"
       ? { status: 200, body: { password: { on: false, allowed_here: true, current_password_needed: false, replace_seconds_left: null }, oidc: { configured: true, linked: true, issuer: "https://a.example", client_id: "a", name: null, problem: null, allowed_here: true, callback: null } } }
-      : path === "/api/v1/admin" ? { status: 200, body: { revision: 1, providers: [], models: [], agents: [], layers: [], default_agent: "bosco", files_in_sync: true, gone_models: [] } } : { status: 404, code: "not_found" })
+      : path === "/api/v1/admin" ? { status: 200, body: { revision: "sha256:1", catalogue: { providers: {}, models: [] }, assignments: { default_agent: "bosco", agents: {}, layers: {} }, credentials: {}, used_by: {}, gone: [], workflow_decision_default: "" } } : { status: 404, code: "not_found" })
     window.matchMedia ??= (() => ({ matches: false, addEventListener() {}, removeEventListener() {} })) as never
     serve(open_([LINK]), undefined, paired)
     await open("oidc=signed_in")

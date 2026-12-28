@@ -4,13 +4,12 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { Admin } from "../admin"
 import type { AdminPassword } from "../admin-api"
 import { SignInScreen } from "./sign-in"
-import { wire } from "./wire"
 
 type Call = { method: string; path: string; headers: Record<string, string>; body: unknown }
 type Reply = { status: number; body?: unknown; code?: string; errors?: unknown[] }
 let calls: Call[] = []
 
-const STATE = { revision: 1, providers: [], models: [], agents: [], layers: [], default_agent: "bosco", files_in_sync: true, gone_models: [] }
+const STATE = { revision: "sha256:1", catalogue: { providers: {}, models: [] }, assignments: { default_agent: "bosco", agents: {}, layers: {} }, credentials: {}, used_by: {}, gone: [], workflow_decision_default: "" }
 const OFF: AdminPassword = { on: false, allowed_here: true, current_password_needed: false, replace_seconds_left: null }
 const ON = { on: true, allowed_here: true, current_password_needed: true, replace_seconds_left: null }
 const RIGHT = { ...ON, current_password_needed: false, replace_seconds_left: 480 }
@@ -26,7 +25,7 @@ function serve(password: () => unknown, route: (call: Call) => Reply | undefined
       : call.path === "/api/v1/admin/sign-in" ? { status: 200, body: { password: password(), oidc: { ...OIDC, allowed_here: false } } } : { status: 404, code: "not_found" })
     if (reply.status === 0) throw new TypeError("connection lost")
     if (reply.status === 204) return new Response(null, { status: 204 })
-    return new Response(JSON.stringify(reply.code ? { code: reply.code, errors: reply.errors ?? [] } : wire(reply.body)), { status: reply.status, headers: { "content-type": reply.code ? "application/problem+json" : "application/json" } })
+    return new Response(JSON.stringify(reply.code ? { code: reply.code, errors: reply.errors ?? [] } : reply.body), { status: reply.status, headers: { "content-type": reply.code ? "application/problem+json" : "application/json" } })
   }))
 }
 const signedOut = vi.fn()

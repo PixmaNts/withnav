@@ -2,12 +2,12 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { Admin } from "../admin"
-import { wire } from "./wire"
 
 /** Réglages is long: its parts are ordered from everyday to rare and each one has an address of its own. */
 const STATE = {
-  revision: 7, providers: [], models: [], agents: [], layers: [], default_agent: "bosco",
-  last_change: { revision: 7, at: "2026-12-16T09:00:00Z", actor: "owner" }, files_in_sync: true,
+  revision: "sha256:7", catalogue: { providers: {}, models: [] },
+  assignments: { default_agent: "bosco", agents: {}, layers: {} },
+  credentials: {}, used_by: {}, gone: [], workflow_decision_default: "",
 }
 const SETTINGS = {
   revision: "sha256:one", telegram: { web_url: null },
@@ -29,7 +29,7 @@ function serve(configured = true) {
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
     const path = new URL(String(input), "http://127.0.0.1:8711").pathname
     const body = path === "/api/v1/admin/telegram" && !configured ? { ...TELEGRAM, configured: false, owner_user_id: null, chat_id: null } : BODIES[path]
-    return new Response(JSON.stringify(wire(body ?? { code: "not_found" })), { status: body ? 200 : 404, headers: { "content-type": body ? "application/json" : "application/problem+json" } })
+    return new Response(JSON.stringify(body ?? { code: "not_found" }), { status: body ? 200 : 404, headers: { "content-type": body ? "application/json" : "application/problem+json" } })
   }))
 }
 

@@ -15,7 +15,7 @@
 
 use bosco_core::time::instant;
 
-use bosco_core::api::input::Admission;
+use bosco_core::input::Admission;
 use bosco_core::time::cron::{occurrence_text, policy_name};
 use bosco_core::time::schedule::CatchUp;
 

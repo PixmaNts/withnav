@@ -11,7 +11,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
 use super::rights::NATIVE_SERVER;
-use super::validator::Diagnostic;
+use crate::api::web::Diagnostic;
 use crate::canonical::pointer;
 use crate::n0::schema;
 
@@ -650,12 +650,7 @@ pub(crate) fn read<'de, T: Deserialize<'de>>(definition: &'de Value) -> Result<T
                 Segment::Unknown => path,
             };
         }
-        Diagnostic {
-            code: "schema",
-            path,
-            step_id: None,
-            message: error.into_inner().to_string(),
-        }
+        Diagnostic::new("schema", path, error.into_inner().to_string())
     })
 }
 

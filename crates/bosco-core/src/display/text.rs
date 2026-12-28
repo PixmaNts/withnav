@@ -2,8 +2,8 @@
 //! is drawn, cut honestly when it is too long.
 
 use super::words::{exact_number, exact_words, number, origin, words};
-use crate::time::zone::Zone;
 use crate::api::display::{Answer, Block, Chart, ChartKind, Display, Item, Scalar, State, Tone};
+use crate::time::zone::Zone;
 
 /// The most entries of one block before the rest is counted: a phone shows about this many.
 const ENTRIES: usize = 20;

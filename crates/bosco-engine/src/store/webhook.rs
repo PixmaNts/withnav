@@ -147,14 +147,8 @@ pub(super) fn source_binding_checks(
     if !subscribed {
         return Ok(Vec::new());
     }
-    let refused = |code: &str, message: &str| {
-        Ok(vec![Diagnostic {
-            code: code.into(),
-            path: "/subscribe/0".into(),
-            step_id: None,
-            message: message.into(),
-        }])
-    };
+    let refused =
+        |code: &str, message: &str| Ok(vec![Diagnostic::new(code, "/subscribe/0", message)]);
     // The validator refuses any other shape; this keeps a missing binding a refusal here too.
     let Some((source, generation)) = validator::webhook_binding(value) else {
         return refused("invalid_source_binding", "no source and generation named");

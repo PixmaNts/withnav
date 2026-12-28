@@ -718,12 +718,7 @@ pub fn local_today(now: SystemTime, zone: &dyn Zone) -> Result<String, EngineErr
 }
 
 pub(super) fn invalid(path: &str, message: &str) -> Diagnostic {
-    Diagnostic {
-        code: "invalid_task".into(),
-        path: path.into(),
-        step_id: None,
-        message: message.into(),
-    }
+    Diagnostic::new("invalid_task", path, message)
 }
 
 /// `text` as milliseconds since the epoch: an RFC 3339 instant, or a local date at 23:59. A due

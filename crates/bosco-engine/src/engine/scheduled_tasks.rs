@@ -54,12 +54,7 @@ pub struct ClaimedScheduledTask {
 }
 
 fn invalid(path: &str, message: &str) -> Diagnostic {
-    Diagnostic {
-        code: "invalid_scheduled_task".into(),
-        path: path.into(),
-        step_id: None,
-        message: message.into(),
-    }
+    Diagnostic::new("invalid_scheduled_task", path, message)
 }
 
 impl Engine {

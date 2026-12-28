@@ -1737,6 +1737,26 @@ pub struct Diagnostic {
     pub message: String,
 }
 
+impl Diagnostic {
+    pub fn new(
+        code: impl Into<String>,
+        path: impl Into<String>,
+        message: impl Into<String>,
+    ) -> Self {
+        Self {
+            code: code.into(),
+            path: path.into(),
+            step_id: None,
+            message: message.into(),
+        }
+    }
+
+    pub fn in_step(mut self, step: Option<&str>) -> Self {
+        self.step_id = step.map(str::to_owned);
+        self
+    }
+}
+
 /// An RFC 9457 problem (`application/problem+json`) with a stable machine-readable `code`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Problem {

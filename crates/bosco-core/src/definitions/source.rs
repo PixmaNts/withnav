@@ -6,10 +6,9 @@
 //! is the canonical origin of that URL (`net:<origin>`), so the same origin written twice names
 //! one right and a later version cannot silently move the fetch to another host.
 
-use super::validator::{
-    Diagnostic, MAX_PROGRAM_BYTES, MAX_RESULT_CONTAINERS, diag, result_containers,
-};
+use super::validator::{MAX_PROGRAM_BYTES, MAX_RESULT_CONTAINERS, diag, result_containers};
 use super::workflow::{self, ResultSchema};
+use crate::api::web::Diagnostic;
 use crate::n0::schema;
 use serde::Deserialize;
 use serde::de::IgnoredAny;

@@ -795,12 +795,7 @@ fn read_optional(path: &Path) -> Result<Option<String>, String> {
 }
 
 pub(crate) fn diagnostic(path: &str, message: impl Into<String>) -> Diagnostic {
-    Diagnostic {
-        code: "invalid".to_owned(),
-        path: path.to_owned(),
-        step_id: None,
-        message: message.into(),
-    }
+    Diagnostic::new("invalid", path, message)
 }
 
 /// Writes both files of the settings: both siblings are written first, then renamed over their

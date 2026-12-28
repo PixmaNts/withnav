@@ -70,7 +70,10 @@ async fn refused(engine: &Engine, definition: &Value) -> Vec<String> {
     }
 }
 
-async fn approve(engine: &Engine, proposal: &str) -> Result<(), Vec<bosco_core::api::web::Diagnostic>> {
+async fn approve(
+    engine: &Engine,
+    proposal: &str,
+) -> Result<(), Vec<bosco_core::api::web::Diagnostic>> {
     engine
         .accept_definition(proposal, Vec::new())
         .await

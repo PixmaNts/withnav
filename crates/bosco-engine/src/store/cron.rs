@@ -11,7 +11,7 @@ use crate::ids::sql_cron_occurrence;
 use bosco_core::time::instant;
 use std::sync::Arc;
 
-use bosco_core::api::input::Admission;
+use bosco_core::input::Admission;
 use bosco_core::time::cron::{Due, Schedule};
 use rusqlite::{Transaction, params};
 use serde_json::Value;

@@ -20,7 +20,9 @@ use axum::http::request::Parts;
 use axum::http::uri::Authority;
 use axum::http::{Extensions, HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use bosco_core::api::admin::{AdminPassword, AdminSignIn, DevicesDisconnected, PasswordOff, PasswordSet};
+use bosco_core::api::admin::{
+    AdminPassword, AdminSignIn, DevicesDisconnected, PasswordOff, PasswordSet,
+};
 use bosco_core::api::web::{Diagnostic, PasswordSignIn, SignInWay, SignInWays};
 use subtle::ConstantTimeEq;
 use tokio::sync::Semaphore;
@@ -332,12 +334,7 @@ fn invalid(errors: Vec<Diagnostic>) -> Refusal {
 }
 
 fn field(path: &str, code: &str, message: &str) -> Diagnostic {
-    Diagnostic {
-        code: code.to_owned(),
-        path: path.to_owned(),
-        step_id: None,
-        message: message.to_owned(),
-    }
+    Diagnostic::new(code, path, message)
 }
 
 /// Why this browser may make the change: the current password if it gave one, right, else the

@@ -75,7 +75,10 @@ fn tasks_are_listed_newest_first_and_no_question() {
     assert_eq!(edf.source_label.as_deref(), Some(sample::TASK_LABEL));
     assert_eq!(edf.provenance, bosco_core::api::web::Provenance::Workflow);
     assert_eq!(edf.due_at.as_deref(), Some("2026-12-12T09:00:00Z"));
-    assert_eq!(tasks.items[1].provenance, bosco_core::api::web::Provenance::Owner);
+    assert_eq!(
+        tasks.items[1].provenance,
+        bosco_core::api::web::Provenance::Owner
+    );
     assert_eq!(
         tasks.items[0].assignee,
         bosco_core::api::web::Party {

@@ -7,7 +7,7 @@
 
 use std::sync::{Arc, OnceLock};
 
-use bosco_core::api::input::Admission;
+use bosco_core::input::Admission;
 use rusqlite::{OptionalExtension, Transaction, params};
 
 use super::admission::{Policy, SourceProof};

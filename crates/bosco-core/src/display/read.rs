@@ -3,13 +3,13 @@
 
 use super::words::{dated, hidden};
 use super::{drawing, limits as max};
-use crate::app::{Kind, Manifest, arguments};
 use crate::api::app::{Open, Press, TaskOffer};
 use crate::api::display::{
     Block, Chart, ChartKind, Column, Display, Drawing, Goal, Item, List, Scalar, Series, State,
     Table, Text, Tone, Zone,
 };
 use crate::api::web::Diagnostic;
+use crate::app::{Kind, Manifest, arguments};
 use serde_json::{Map, Value};
 use url::Url;
 
@@ -99,12 +99,7 @@ pub fn names<T>(words: &[(&str, T)]) -> String {
 
 impl Problems<'_> {
     fn say(&mut self, code: &str, path: impl Into<String>, message: impl Into<String>) {
-        self.0.push(Diagnostic {
-            code: code.to_owned(),
-            path: path.into(),
-            step_id: None,
-            message: message.into(),
-        });
+        self.0.push(Diagnostic::new(code, path, message));
     }
 
     /// The object at `path`, with a problem for each field outside `known`.

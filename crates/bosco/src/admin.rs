@@ -16,8 +16,8 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::time::Duration;
 
-use bosco_core::api::admin::{AdminConnectionTest, CredentialState};
 use bosco_core::admin::{CatalogFormat, Provider};
+use bosco_core::api::admin::{AdminConnectionTest, CredentialState};
 use bosco_engine::ports::admin::{AdminEnvironment, AnnouncedModel, PersonaModel};
 use serde_json::{Map, Value};
 use tokio_util::sync::CancellationToken;

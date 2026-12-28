@@ -109,11 +109,6 @@ pub(super) async fn test_cases(
 }
 
 fn case_count() -> Refusal {
-    let why = Diagnostic {
-        code: "cases".to_owned(),
-        path: "cases".to_owned(),
-        step_id: None,
-        message: "between 1 and 20".to_owned(),
-    };
+    let why = Diagnostic::new("cases", "cases", "between 1 and 20");
     problem::problem(StatusCode::UNPROCESSABLE_ENTITY, "invalid", vec![why]).into()
 }

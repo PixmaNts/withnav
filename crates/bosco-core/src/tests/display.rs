@@ -1,7 +1,8 @@
+use crate::api::display::Display;
 use crate::display::*;
 
-use crate::time::zone::named_zone;
 use crate::api::display::{Block, Scalar};
+use crate::time::zone::named_zone;
 use serde_json::{Value, json};
 
 fn paris() -> &'static dyn crate::time::zone::Zone {

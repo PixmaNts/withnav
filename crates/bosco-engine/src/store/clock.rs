@@ -7,7 +7,7 @@
 use crate::ids::sql_once_event;
 use std::sync::Arc;
 
-use bosco_core::api::input::Admission;
+use bosco_core::input::Admission;
 use rusqlite::{Transaction, params};
 
 use super::admission::{Policy, SourceProof};

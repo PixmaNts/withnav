@@ -57,12 +57,7 @@ pub enum CancelReminder {
 }
 
 fn invalid(path: &str, message: &str) -> Diagnostic {
-    Diagnostic {
-        code: "invalid_reminder".into(),
-        path: path.into(),
-        step_id: None,
-        message: message.into(),
-    }
+    Diagnostic::new("invalid_reminder", path, message)
 }
 
 /// A clock reading in milliseconds, 0 before 1970: what reminders and scheduled tasks compare.

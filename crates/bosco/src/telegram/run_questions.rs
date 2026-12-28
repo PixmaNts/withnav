@@ -172,7 +172,7 @@ pub(super) fn format_ask(question: &RunQuestion, zone: (&str, &dyn Zone)) -> Ask
         .as_mut()
         .filter(|_| of_list(question))
         .and_then(|display| display.blocks.pop())
-        .map(|block| display::Display {
+        .map(|block| bosco_core::api::display::Display {
             blocks: vec![block],
             ..Default::default()
         });

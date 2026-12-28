@@ -84,12 +84,13 @@ impl Engine {
         replace: bool,
     ) -> Result<WebhookProvisioned, EngineError> {
         if !valid_workflow_id(workflow) {
-            return Err(EngineError::Invalid(vec![bosco_core::api::web::Diagnostic {
-                code: "invalid_workflow".into(),
-                path: "/workflow".into(),
-                step_id: None,
-                message: "a workflow id is 1 to 128 visible ASCII characters".into(),
-            }]));
+            return Err(EngineError::Invalid(vec![
+                bosco_core::api::web::Diagnostic::new(
+                    "invalid_workflow",
+                    "/workflow",
+                    "a workflow id is 1 to 128 visible ASCII characters",
+                ),
+            ]));
         }
         if !valid_verifier(verifier) {
             return Err(EngineError::Store(

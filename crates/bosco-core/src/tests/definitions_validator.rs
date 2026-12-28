@@ -1,6 +1,6 @@
+use crate::api::web::Diagnostic;
 use crate::definitions::DEFAULT_DECISION_MODEL;
 use crate::definitions::rights::NATIVE_SERVER;
-use crate::definitions::validator::Diagnostic;
 use crate::definitions::validator::*;
 use std::collections::BTreeMap;
 

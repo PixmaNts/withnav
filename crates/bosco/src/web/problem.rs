@@ -69,12 +69,7 @@ pub(crate) fn problem(status: StatusCode, code: &str, errors: Vec<Diagnostic>) -
 
 /// A refusal of one diagnostic, whose code is the problem's.
 pub(crate) fn issue(status: StatusCode, code: &str, message: impl Into<String>) -> Response {
-    let diagnostic = Diagnostic {
-        code: code.into(),
-        path: String::new(),
-        step_id: None,
-        message: message.into(),
-    };
+    let diagnostic = Diagnostic::new(code, String::new(), message);
     problem(status, code, vec![diagnostic])
 }
 

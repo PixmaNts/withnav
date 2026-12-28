@@ -149,12 +149,7 @@ pub(crate) fn intact(text: &str, hash: &str) -> Option<Value> {
 }
 
 fn diagnostic(code: &str, path: &str, message: &str) -> Diagnostic {
-    Diagnostic {
-        code: code.into(),
-        path: path.into(),
-        step_id: None,
-        message: message.into(),
-    }
+    Diagnostic::new(code, path, message)
 }
 
 /// What the engine knows of its host when it checks a definition: the personas it runs, and
@@ -378,16 +373,8 @@ fn validate(
             })
             .collect::<Vec<_>>(),
     };
-    let mut errors: Vec<Diagnostic> =
-        validator::validate_with_callees(bytes, &context, &host.decision_model, &catalogue.callees)
-            .into_iter()
-            .map(|d| Diagnostic {
-                code: d.code.into(),
-                path: d.path,
-                step_id: d.step_id,
-                message: d.message,
-            })
-            .collect();
+    let mut errors =
+        validator::validate_with_callees(bytes, &context, &host.decision_model, &catalogue.callees);
     if !check_ports {
         // Host capability availability is a live port's answer, never an inert replay fact; an
         // inert check still validates the full definition shape and all other diagnostics.

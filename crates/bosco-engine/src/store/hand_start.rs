@@ -4,8 +4,8 @@
 
 use std::sync::{Arc, Mutex};
 
-use bosco_core::api::input::Admission;
 use bosco_core::definitions::validator;
+use bosco_core::input::Admission;
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
 

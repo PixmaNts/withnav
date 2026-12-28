@@ -59,12 +59,7 @@ pub struct ChangeKept {
 }
 
 fn invalid(path: &str, message: impl Into<String>) -> Diagnostic {
-    Diagnostic {
-        code: "invalid_display".into(),
-        path: path.into(),
-        step_id: None,
-        message: message.into(),
-    }
+    Diagnostic::new("invalid_display", path, message)
 }
 
 fn check_name(name: &str, errors: &mut Vec<Diagnostic>) -> String {

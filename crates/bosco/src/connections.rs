@@ -247,12 +247,11 @@ mod tests {
     fn a_name_in_use_or_unknown_is_not_taken() {
         let dir = tempfile::tempdir().unwrap();
         let used = |code: &str| {
-            vec![bosco_core::api::web::Diagnostic {
-                code: code.to_owned(),
-                path: String::new(),
-                step_id: None,
-                message: String::new(),
-            }]
+            vec![bosco_core::api::web::Diagnostic::new(
+                code,
+                String::new(),
+                String::new(),
+            )]
         };
         let name = free_secret_name(dir.path(), "a-b", |name| match name {
             "mcp_a_b" => used("app"),

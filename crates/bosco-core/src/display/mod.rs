@@ -18,8 +18,6 @@ pub(crate) mod schema;
 pub(crate) mod text;
 pub(crate) mod words;
 
-pub use crate::api::display::Answer;
-pub use crate::api::display::Display;
 pub use data::of_data;
 pub use from::{Filled, fill};
 pub use from::{Held, Read, values_only};

@@ -154,12 +154,7 @@ enum Action {
 }
 
 fn diagnostic(code: &str, message: impl Into<String>) -> Diagnostic {
-    Diagnostic {
-        code: code.into(),
-        path: String::new(),
-        step_id: None,
-        message: message.into(),
-    }
+    Diagnostic::new(code, String::new(), message)
 }
 
 /// A declaration the loader refuses, with the stable code of its reason beside its message.

@@ -8,8 +8,8 @@ use serde_json::json;
 
 use super::*;
 use crate::test_support::admin::ScriptedAdmin;
-use bosco_core::api::admin::CredentialState;
 use bosco_core::admin::{ASSIGNMENTS_KEY, CATALOGUE_KEY};
+use bosco_core::api::admin::CredentialState;
 
 /// An engine whose store is ready for settings, with the scripted environment installed.
 fn engine() -> (tempfile::TempDir, Engine, Arc<ScriptedAdmin>) {

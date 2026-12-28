@@ -36,7 +36,10 @@ pub(super) async fn approved(engine: &Engine, workflow: &Value) -> String {
     id
 }
 
-pub(super) async fn pending_question(engine: &Engine, run_id: &str) -> bosco_core::api::web::RunQuestion {
+pub(super) async fn pending_question(
+    engine: &Engine,
+    run_id: &str,
+) -> bosco_core::api::web::RunQuestion {
     let questions = engine
         .run_questions(&RunQuestionQuery {
             state: Some("pending".into()),
@@ -73,7 +76,12 @@ pub(super) fn step_questions(engine: &Engine) -> usize {
         .unwrap()
         .items
         .into_iter()
-        .filter(|c| matches!(c.subject, bosco_core::api::web::RunQuestionSubject::Step { .. }))
+        .filter(|c| {
+            matches!(
+                c.subject,
+                bosco_core::api::web::RunQuestionSubject::Step { .. }
+            )
+        })
         .count()
 }
 

@@ -11,7 +11,9 @@ use axum::body::Body;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use bosco_core::api::admin::{AdminDevice, AdminDevices, DevicesDisconnected, PairingLink, PendingLink};
+use bosco_core::api::admin::{
+    AdminDevice, AdminDevices, DevicesDisconnected, PairingLink, PendingLink,
+};
 use futures_util::{Stream, StreamExt, stream};
 use tokio::sync::watch;
 use tokio::time::Instant;

@@ -177,12 +177,11 @@ impl Engine {
         base: Option<(String, u64)>,
     ) -> Result<Proposal, EngineError> {
         if bytes.len() > MAX_DEFINITION_BYTES {
-            return Ok(Proposal::Invalid(vec![Diagnostic {
-                code: "too_large".into(),
-                path: String::new(),
-                step_id: None,
-                message: format!("a definition takes at most {MAX_DEFINITION_BYTES} bytes"),
-            }]));
+            return Ok(Proposal::Invalid(vec![Diagnostic::new(
+                "too_large",
+                String::new(),
+                format!("a definition takes at most {MAX_DEFINITION_BYTES} bytes"),
+            )]));
         }
         self.install_approved_kinds().await?;
         let id = fresh_id("proposal", self.clock.now());
@@ -349,12 +348,9 @@ impl Engine {
         self.install_approved_kinds().await?;
         let proposal_id = fresh_id("proposal", self.clock.now());
         let refused = |code: &str, path: &str, message: &str| {
-            Ok(Proposal::Invalid(vec![Diagnostic {
-                code: code.into(),
-                path: path.into(),
-                step_id: None,
-                message: message.into(),
-            }]))
+            Ok(Proposal::Invalid(vec![Diagnostic::new(
+                code, path, message,
+            )]))
         };
         let Ok(stored_version) = i64::try_from(version) else {
             return refused(

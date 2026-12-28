@@ -9,11 +9,11 @@ use bosco_core::time::instant;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
+use bosco_core::admin::{Assignments, Catalogue, Checked};
 use bosco_core::api::admin::{
     AdminAssignment, AdminChange, AdminConnectionTest, AdminDiscoveredModel, AdminDiscovery,
     AdminModel, AdminModelUsage, AdminProvider, AdminState,
 };
-use bosco_core::admin::{Assignments, Catalogue, Checked};
 use serde_json::Value;
 
 use super::{Engine, EngineError};
@@ -854,12 +854,7 @@ fn diagnostic(
     path: &str,
     message: impl Into<String>,
 ) -> bosco_core::api::web::Diagnostic {
-    bosco_core::api::web::Diagnostic {
-        code: code.to_owned(),
-        path: path.to_owned(),
-        step_id: None,
-        message: message.into(),
-    }
+    bosco_core::api::web::Diagnostic::new(code, path, message)
 }
 
 fn unavailable() -> bosco_core::api::web::Diagnostic {

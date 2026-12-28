@@ -679,12 +679,7 @@ fn applied(outcome: Result<AdminWrite, bosco_engine::EngineError>) -> Response {
 }
 
 fn diagnostic(path: &str, message: impl Into<String>) -> bosco_core::api::web::Diagnostic {
-    bosco_core::api::web::Diagnostic {
-        code: "admin".into(),
-        path: path.to_owned(),
-        step_id: None,
-        message: message.into(),
-    }
+    bosco_core::api::web::Diagnostic::new("admin", path, message)
 }
 
 fn unavailable() -> Response {

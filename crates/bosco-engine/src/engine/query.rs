@@ -4,12 +4,7 @@
 use bosco_core::api::web::{DEFAULT_LIMIT, Diagnostic, MAX_LIMIT};
 
 pub(super) fn diagnostic(path: &str, message: &str) -> Diagnostic {
-    Diagnostic {
-        code: "invalid_query".into(),
-        path: path.into(),
-        step_id: None,
-        message: message.into(),
-    }
+    Diagnostic::new("invalid_query", path, message)
 }
 
 /// A cursor is the `next_cursor` of an earlier page; clients never build one.

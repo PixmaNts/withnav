@@ -39,16 +39,7 @@ pub struct Tool<'a> {
     pub input_schema: Option<&'a Value>,
 }
 
-/// One fault of a definition: a stable code, the JSON Pointer of the culprit, the step it belongs
-/// to when it belongs to one, and a message the author can act on.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Diagnostic {
-    pub code: &'static str,
-    /// JSON Pointer into the document, as the author wrote it.
-    pub path: String,
-    pub step_id: Option<String>,
-    pub message: String,
-}
+use crate::api::web::Diagnostic;
 
 pub(super) fn diag(
     code: &'static str,
@@ -56,12 +47,7 @@ pub(super) fn diag(
     step: Option<&str>,
     message: &str,
 ) -> Diagnostic {
-    Diagnostic {
-        code,
-        path: path.into(),
-        step_id: step.map(str::to_owned),
-        message: message.into(),
-    }
+    Diagnostic::new(code, path, message).in_step(step)
 }
 
 /// The native tools an `agent` step may list that only read.

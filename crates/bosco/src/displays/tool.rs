@@ -343,11 +343,12 @@ fn pictures(authored: &Value) -> Vec<Diagnostic> {
             let items = value["items"].as_array().into_iter().flatten().enumerate();
             items
                 .filter(|(_, item)| !item["image"].is_null())
-                .map(move |(item, _)| Diagnostic {
-                    code: "image_unknown".into(),
-                    path: format!("blocks[{block}].items[{item}].image"),
-                    step_id: None,
-                    message: "no picture can be shown here; give the page in url instead".into(),
+                .map(move |(item, _)| {
+                    Diagnostic::new(
+                        "image_unknown",
+                        format!("blocks[{block}].items[{item}].image"),
+                        "no picture can be shown here; give the page in url instead",
+                    )
                 })
         })
         .collect()

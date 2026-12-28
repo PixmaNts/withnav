@@ -241,12 +241,11 @@ impl Engine {
     /// the transactions that count a day's runs read it.
     pub async fn set_owner_zone(&self, name: &str) -> Result<(), EngineError> {
         let Some((name, _)) = bosco_core::time::zone::named_zone(name) else {
-            return Err(EngineError::Invalid(vec![Diagnostic {
-                code: "invalid".into(),
-                path: "/timezone".into(),
-                step_id: None,
-                message: bosco_core::time::cron::CronError::Zone(name.to_owned()).to_string(),
-            }]));
+            return Err(EngineError::Invalid(vec![Diagnostic::new(
+                "invalid",
+                "/timezone",
+                bosco_core::time::cron::CronError::Zone(name.to_owned()).to_string(),
+            )]));
         };
         let now = scheduled_tasks::millis(self.clock.now());
         self.store.save_owner_zone(name, now).await?;

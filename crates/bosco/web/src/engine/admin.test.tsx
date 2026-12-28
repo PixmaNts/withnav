@@ -555,6 +555,24 @@ describe("Modèles", () => {
   const JEV = "omniroute/openrouter/typesafe/jev-1.14"
   const FLASH = "omniroute/combo/deepseek-v4-flash"
 
+  it("keeps the added model open after the catalogue is sorted", async () => {
+    serve((call) => {
+      if (call.path === "/api/v1/admin/catalogue") {
+        const catalogue = (call.body as { catalogue: { models: Array<{ provider: string; model: string }> } }).catalogue
+        const added = catalogue.models.find((model) => model.model === "aaa")!
+        return { status: 200, body: { ...STATE, revision: 8, models: [{ ...added, alias: "omniroute/aaa", used_by: [] }, ...STATE.models] } }
+      }
+      return readState(call)
+    })
+    render(<Admin onSignedOut={signedOut} />)
+    await screen.findByText("OmniRoute du homelab")
+    nav("Modèles")
+    fireEvent.click(screen.getByRole("button", { name: /Déclarer un modèle/ }))
+    fireEvent.change(document.querySelector("[data-model-id]") as HTMLInputElement, { target: { value: "aaa" } })
+    saveCatalogue()
+    expect(await screen.findByRole("complementary", { name: "Détail de aaa" })).toBeTruthy()
+  })
+
   it("lists each model with its identifier, connection, kind, variant, who uses it and its switch", async () => {
     serve(readState)
     render(<Admin onSignedOut={signedOut} />)

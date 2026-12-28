@@ -303,6 +303,16 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
     try {
       const next = await writeCatalogue(state.revision, catalogueOf(providers, models), redirectConfirmed)
       adopt(next, "catalogue")
+      if (selectedModel !== null) {
+        const selected = models[selectedModel]
+        const index = selected ? next.catalogue.models.findIndex((model) => aliasFor(model.provider, model.model) === aliasFor(selected.provider, selected.model)) : -1
+        setSelectedModel(index < 0 ? null : index)
+      }
+      if (openProvider !== null) {
+        const id = providers[openProvider]?.id
+        const index = Object.keys(next.catalogue.providers).findIndex((provider) => provider === id)
+        setOpenProvider(index < 0 ? null : index)
+      }
       notify({ tone: "ok", text: "Enregistré : les images, le contexte et les limites d’un modèle valent dès votre prochain message, même dans une conversation ouverte ; le reste, à partir de la prochaine conversation et du prochain run." })
     } catch (error) {
       if (error instanceof EngineError && error.status === 401) {

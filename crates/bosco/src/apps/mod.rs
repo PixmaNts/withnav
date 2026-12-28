@@ -39,7 +39,7 @@ use bosco_core::time::instant;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 #[cfg(test)]
 use std::time::Duration;
 
@@ -69,6 +69,7 @@ pub(crate) use given::{Giver, received};
 pub(crate) use handover::COPIES as HANDOVER;
 pub(crate) use page::POLICY as PAGE_POLICY;
 pub use press::Pressed;
+pub use reads::Kept;
 use real::{Real, Tools};
 pub use tools::OWNER_ASKED;
 pub(crate) use tools::{TOOLS, allow_work, install};
@@ -84,6 +85,16 @@ const GIVEN: usize = 20;
 const COPIES: usize = 5;
 /// The build whose tests passed is remembered by this name.
 const BUILD: &str = env!("CARGO_PKG_VERSION");
+
+/// An error as the sentence it gives.
+fn why(error: impl std::fmt::Display) -> String {
+    error.to_string()
+}
+
+/// The lock, whatever a panic left of it: what these hold stays whole.
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 fn token() -> String {
     ulid::Ulid::generate().to_string().to_lowercase()
@@ -115,18 +126,20 @@ type Draft = Arc<OwnedMutexGuard<()>>;
 /// What a call holds while it runs: the data shared, and for one that writes the only write.
 type Locked = (Option<OwnedMutexGuard<()>>, OwnedRwLockReadGuard<()>);
 
-/// Blocking work of an app. It goes on when whoever awaits it is cancelled (a stopped turn, a
+/// Blocking work of an app; it stops with a panic only. It goes on when whoever awaits it is cancelled (a stopped turn, a
 /// closed page), so it keeps `held`, the locks it works under, until it ends: released with the
 /// caller, a second proposal saw a trial not yet written, and a late write could race an activation
 /// (2026-12-23).
-fn blocking<T: Send + 'static>(
+async fn blocking<T: Send + 'static>(
     held: impl Send + 'static,
-    work: impl FnOnce() -> T + Send + 'static,
-) -> tokio::task::JoinHandle<T> {
-    tokio::task::spawn_blocking(move || {
+    work: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    let done = tokio::task::spawn_blocking(move || {
         let _held = held;
         work()
-    })
+    });
+    done.await
+        .unwrap_or_else(|_| Err("Bosco s’est arrêté pendant ce travail.".to_owned()))
 }
 
 pub struct Apps {
@@ -256,7 +269,7 @@ impl Apps {
     }
 
     fn locks(&self, id: &str) -> Locks {
-        let mut all = self.locks.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut all = lock(&self.locks);
         all.entry(id.to_owned()).or_default().clone()
     }
 
@@ -285,17 +298,14 @@ impl Apps {
         let active = self
             .engine
             .active_app(id)
-            .map_err(|error| error.to_string())?
+            .map_err(why)?
             .ok_or_else(|| format!("il n’y a pas d’app « {id} » en service"))?;
         readable(active)
     }
 
     /// The same, refused while it is suspended.
     fn serving(&self, id: &str) -> Result<Running, String> {
-        let known = self
-            .engine
-            .known_apps()
-            .map_err(|error| error.to_string())?;
+        let known = self.engine.known_apps().map_err(why)?;
         if let Some(reason) = known
             .into_iter()
             .find(|known| known.id == id)
@@ -309,7 +319,7 @@ impl Apps {
     /// Where the data in place goes when version `version` takes over.
     fn kept(&self, id: &str, version: i64) -> Result<PathBuf, String> {
         let copies = self.copies(id);
-        crate::dirs::create_private(&copies).map_err(|error| error.to_string())?;
+        crate::dirs::create_private(&copies).map_err(why)?;
         let mut names = copies_in(&copies);
         while names.len() >= COPIES {
             erase(&copies.join(names.remove(0)));
@@ -406,14 +416,14 @@ impl Apps {
     async fn look(self: &Arc<Self>, id: &str, version: i64, tests: bool) -> Result<(), String> {
         let file = Arc::new(self.alone(id).await);
         let (this, name) = (Arc::clone(self), id.to_owned());
-        let faults = blocking(Arc::clone(&file), move || this.faults(&name, tests))
+        let faults = blocking(Arc::clone(&file), move || Ok(this.faults(&name, tests)))
             .await
-            .unwrap_or_else(|_| Some("Sa vérification s’est arrêtée.".to_owned()));
+            .unwrap_or_else(Some);
         let marked = match &faults {
             Some(reason) => self.engine.suspend_app(id, version, reason).await,
             None => self.engine.trust_app(id, version, BUILD).await,
         };
-        marked.map_err(|error| error.to_string())?;
+        marked.map_err(why)?;
         faults.map_or(Ok(()), Err)
     }
 
@@ -468,9 +478,15 @@ impl Apps {
             Ok(ready) => ready,
             Err(why) => return Done::failed(why),
         };
-        blocking(held, move || call.run(&worker, &data, &mut world))
-            .await
-            .unwrap_or_else(|_| Done::failed("the call stopped".to_owned()))
+        let place = tokio::time::timeout_at(call.until.into(), call::PLACES.acquire());
+        let Ok(Ok(place)) = place.await else {
+            return Done::failed("trop d’apps travaillent en même temps ; recommencez".to_owned());
+        };
+        blocking((held, place), move || {
+            Ok(call.run(&worker, &data, &mut world))
+        })
+        .await
+        .unwrap_or_else(Done::failed)
     }
 
     /// The tools of the declared MCP servers that answer now.

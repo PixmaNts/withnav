@@ -6,13 +6,16 @@ use super::*;
 use bosco_core::app::Access;
 use bosco_engine::apps::{APPROVE_ERASE, APPROVE_KEPT, ProposedApp};
 
+/// Data the owner may take away: an app's, or what a removal set aside.
+pub enum Kept<'a> {
+    App(&'a str),
+    Aside(&'a str),
+}
+
 impl Apps {
     /// Every app in service, suspended or proposed.
     pub fn list(&self) -> Result<Vec<AppItem>, String> {
-        let known = self
-            .engine
-            .known_apps()
-            .map_err(|error| error.to_string())?;
+        let known = self.engine.known_apps().map_err(why)?;
         Ok(known
             .into_iter()
             .map(|known| {
@@ -81,10 +84,7 @@ impl Apps {
             item,
             abilities,
             tables,
-            versions: self
-                .engine
-                .app_versions(id)
-                .map_err(|error| error.to_string())?,
+            versions: self.engine.app_versions(id).map_err(why)?,
             copies: copies_in(&self.copies(id)),
             silenced: self.silenced(id)?,
         }))
@@ -103,21 +103,21 @@ impl Apps {
             return Ok(None);
         }
         let silenced = self.engine.silenced(id);
-        silenced.map(Some).map_err(|error| error.to_string())
+        silenced.map(Some).map_err(why)
     }
 
     /// The owner silences its messages, or takes them again; its triggers go on either way.
     pub async fn silence(&self, id: &str, silenced: bool) -> Result<(), String> {
         self.serving(id)?;
         let done = self.engine.silence_app(id, silenced).await;
-        done.map_err(|error| error.to_string())
+        done.map_err(why)
     }
 
     /// What the open proposal `id` offers now: the change to his data is read on the data of now,
     /// the workflows and models are those of now. `None` when it is no app's proposal.
     pub(crate) async fn offered(self: &Arc<Self>, id: &str) -> Result<Option<Offer>, String> {
         let proposed = self.engine.proposed_app(id);
-        let Some(mut proposed) = proposed.map_err(|error| error.to_string())? else {
+        let Some(mut proposed) = proposed.map_err(why)? else {
             return Ok(None);
         };
         let mut blocked = None;
@@ -160,25 +160,40 @@ impl Apps {
             rules::read(&proposed.id, files).ok()
         };
         let (new, old) = (read(&proposed.files), read(&proposed.old));
-        let rights = |manifest: &Option<Manifest>, tools: &Pins| {
-            let manifest = manifest.as_ref();
-            manifest
-                .map(|manifest| rules::rights(manifest, tools))
-                .unwrap_or_default()
-        };
-        let has = rights(&new, &proposed.tools);
-        let had = rights(&old, &proposed.old_tools);
-        let apart = |all: &[String], from: &[String]| -> Vec<String> {
-            all.iter()
-                .filter(|right| !from.contains(right))
-                .cloned()
-                .collect()
-        };
         let (new_files, old_files) = (
             proposed.files.clone().unwrap_or_default(),
             proposed.old.clone().unwrap_or_default(),
         );
+        let change = match (&old, &new) {
+            (Some(old), Some(new)) => rules::change(
+                rules::Version {
+                    manifest: old,
+                    tools: &proposed.old_tools,
+                    files: &old_files,
+                },
+                rules::Version {
+                    manifest: new,
+                    tools: &proposed.tools,
+                    files: &new_files,
+                },
+            ),
+            _ => rules::Change::default(),
+        };
         let models = |persona: &str| self.engine.persona_model(persona);
+        let mut abilities = change.warnings;
+        if let Some(manifest) = &new {
+            abilities.extend(rules::abilities(manifest, &proposed.tools, &models));
+        }
+        if new.is_some() || proposed.files.is_none() {
+            // What it would break comes first: he reads it before he presses.
+            for used in self.used_by(&proposed.id, new.as_ref(), true) {
+                if used.warn {
+                    abilities.insert(0, used);
+                } else {
+                    abilities.push(used);
+                }
+            }
+        }
         let names: std::collections::BTreeSet<&String> =
             new_files.keys().chain(old_files.keys()).collect();
         ShownApp {
@@ -189,54 +204,9 @@ impl Apps {
             sentence: proposed.sentence.clone(),
             hash: proposed.hash,
             removal: proposed.files.is_none(),
-            abilities: new
-                .as_ref()
-                .map(|manifest| {
-                    let mut all = rules::abilities(manifest, &proposed.tools, &models);
-                    if let Some(old) = &old {
-                        all.splice(0..0, rules::renamed_triggers(old, manifest));
-                    }
-                    if let Some(old) = &old
-                        && let Some(warning) =
-                            rules::changed_program((old, &old_files), (manifest, &new_files))
-                    {
-                        all.insert(0, warning);
-                    }
-                    // What it would break comes first: he reads it before he presses.
-                    for used in self.used_by(&proposed.id, Some(manifest), true) {
-                        if used.warn {
-                            all.insert(0, used);
-                        } else {
-                            all.push(used);
-                        }
-                    }
-                    all
-                })
-                .unwrap_or_else(|| {
-                    if proposed.files.is_none() {
-                        self.used_by(&proposed.id, None, true)
-                    } else {
-                        Vec::new()
-                    }
-                }),
-            added: if let (Some(old), Some(new)) = (&old, &new) {
-                let mut added = apart(&has, &had);
-                added.extend(rules::changed_triggers(old, new).0);
-                added
-            } else if old.is_some() {
-                apart(&has, &had)
-            } else {
-                Vec::new()
-            },
-            dropped: if let (Some(old), Some(new)) = (&old, &new) {
-                let mut dropped = apart(&had, &has);
-                dropped.extend(rules::changed_triggers(old, new).1);
-                dropped
-            } else if new.is_some() {
-                apart(&had, &has)
-            } else {
-                Vec::new()
-            },
+            abilities,
+            added: change.added,
+            dropped: change.dropped,
             files: names
                 .into_iter()
                 .filter(|name| {
@@ -252,26 +222,39 @@ impl Apps {
         }
     }
 
-    /// The data of `id` as one SQLite file, without waiting for a page.
-    pub async fn export(self: &Arc<Self>, id: &str) -> Result<Vec<u8>, String> {
-        self.running(id)?;
-        let file = self.reading(id).await;
-        let (from, bench) = (self.data(id), self.bench()?);
-        blocking(file, move || bench.exported(&from))
-            .await
-            .map_err(|_| "the export stopped".to_owned())?
+    /// Where the data to take away is, and its app's id.
+    fn kept_file(&self, of: Kept<'_>) -> Result<(PathBuf, String), String> {
+        match of {
+            Kept::App(id) => {
+                self.running(id)?;
+                Ok((self.data(id), id.to_owned()))
+            }
+            Kept::Aside(folder) => {
+                let (at, id) = self.set_aside(folder)?;
+                Ok((at.join(super::aside::DATA), id))
+            }
+        }
     }
 
-    /// One table of `id` as CSV, with the comma decimal and the semicolon a French spreadsheet
+    /// The data as one SQLite file, without waiting for a page.
+    pub async fn export(self: &Arc<Self>, of: Kept<'_>) -> Result<Vec<u8>, String> {
+        let (from, id) = self.kept_file(of)?;
+        let file = self.reading(&id).await;
+        let bench = self.bench()?;
+        blocking(file, move || bench.exported(&from)).await
+    }
+
+    /// One table of it as CSV, with the comma decimal and the semicolon a French spreadsheet
     /// opens directly.
-    pub async fn export_table(self: &Arc<Self>, id: &str, table: &str) -> Result<String, String> {
-        self.running(id)?;
-        let file = self.reading(id).await;
-        let (from, table) = (self.data(id), table.to_owned());
-        let work = move || Data::existing(&from)?.csv(&table);
-        blocking(file, work)
-            .await
-            .map_err(|_| "the export stopped".to_owned())?
+    pub async fn export_table(
+        self: &Arc<Self>,
+        of: Kept<'_>,
+        table: &str,
+    ) -> Result<String, String> {
+        let (from, id) = self.kept_file(of)?;
+        let file = self.reading(&id).await;
+        let table = table.to_owned();
+        blocking(file, move || Data::read(&from)?.csv(&table)).await
     }
 
     fn media(&self) -> PathBuf {

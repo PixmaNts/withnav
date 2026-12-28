@@ -4,6 +4,7 @@
 //! A trial reaches what the version in service was approved for and what the owner accepted for the
 //! trials, nothing else, and sends no acting call.
 
+use super::why;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::PathBuf;
@@ -13,7 +14,6 @@ use bosco_core::api::display::Display;
 use bosco_core::app::{self as rules, Files, Kind, Trigger, arguments, file_refusal};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
-use tokio_util::sync::CancellationToken;
 
 use super::call::{Call, Done, Writes};
 use super::check::{self, Checked, check};
@@ -26,7 +26,6 @@ use super::triggers::{Outcome, Seen};
 use super::{Apps, Draft, Running, blocking, drafts};
 use crate::BoscoDirs;
 use crate::persona_host::PersonaHost;
-use withnav_harness::session::Consent;
 
 /// What Bosco knows of the trials of a draft. Without one, he has accepted nothing.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -75,10 +74,9 @@ pub(super) fn record(dirs: &BoscoDirs, id: &str) -> Record {
 
 pub(super) fn keep(dirs: &BoscoDirs, id: &str, record: &Record) -> Result<(), String> {
     let dir = drafts::dir(dirs, id);
-    crate::dirs::create_private(&dir).map_err(|error| error.to_string())?;
-    let bytes = serde_json::to_vec(record).map_err(|error| error.to_string())?;
-    crate::private_file::write_atomically(&dir.join("trial.json"), &bytes)
-        .map_err(|error| error.to_string())
+    crate::dirs::create_private(&dir).map_err(why)?;
+    let bytes = serde_json::to_vec(record).map_err(why)?;
+    crate::private_file::write_atomically(&dir.join("trial.json"), &bytes).map_err(why)
 }
 
 /// The requests to a model the trials of one app may make in a day.
@@ -118,7 +116,7 @@ fn spelled(text: &str) -> String {
 
 impl Apps {
     pub(super) fn draft_files(&self, id: &str) -> Result<Files, String> {
-        let at = drafts::standing(drafts::dir(&self.dirs, id).join("files"));
+        let at = drafts::dir(&self.dirs, id).join("files");
         drafts::read(&at).map_err(|error| format!("the draft cannot be read: {error}"))
     }
 
@@ -180,7 +178,7 @@ impl Apps {
             return Err("an app is at most 256 KiB".to_owned());
         }
         let dir = drafts::dir(&self.dirs, id);
-        crate::dirs::create_private(&dir).map_err(|error| error.to_string())?;
+        crate::dirs::create_private(&dir).map_err(why)?;
         drafts::write(&dir.join("files"), &files)?;
         self.checked(id, &files).await
     }
@@ -209,7 +207,6 @@ impl Apps {
             Ok(check(&bench, &id, &files, live.as_deref()))
         })
         .await
-        .map_err(|_| "the check stopped".to_owned())?
     }
 
     /// The data the draft is tried on, kept from one try to the next: a copy of the owner's when
@@ -274,16 +271,7 @@ impl Apps {
         reset: bool,
         held: Draft,
     ) -> Result<Done, String> {
-        let (inputs, tool) = match (draft.manifest.view(name), draft.manifest.tool(name)) {
-            (Some(view), _) => (&view.input, false),
-            (_, Some(tool)) => (&tool.input, true),
-            _ => {
-                return Err(format!(
-                    "call names a view or a tool: {}",
-                    draft.manifest.callables()
-                ));
-            }
-        };
+        let (inputs, tool) = draft.manifest.callable(name)?;
         self.trial_data(draft, reset).await?;
         let files: Vec<&str> = inputs
             .iter()
@@ -296,13 +284,13 @@ impl Apps {
         let with =
             arguments(inputs, &with).map_err(|faults| format!("args: {}", faults.join("; ")))?;
         // One value the model types, beside a file or not, may be made up; a file is his own.
-        let typed = tool
+        let typed = tool.is_some()
             && with
                 .as_object()
                 .into_iter()
                 .flatten()
                 .any(|(name, value)| !value.is_null() && !files.contains(&name.as_str()));
-        let writes = tool.then(|| Writes::new(format!("try:{}", super::token()), name, &with));
+        let writes = tool.map(|_| Writes::new(format!("try:{}", super::token()), name, &with));
         let call = Call::new(draft, name, with, self.now(), writes);
         let done = self.on_trial(call, given, Arc::clone(&held)).await;
         // Noted once it is kept.
@@ -505,17 +493,10 @@ impl Apps {
         if marks != 1 {
             return Err("args: name the argument that takes the file, as {\"as\": \"base64\"} or {\"as\": \"path\"}".to_owned());
         }
-        let _copies = handover::substitute(
-            &self.dirs.data_dir,
-            tool.runs_locally(),
-            name,
-            &mut args,
-            std::slice::from_ref(&held),
-        )
-        .map_err(|(_, why)| why)?;
         let host = PersonaHost::from_core(self.core()?);
-        let cancel = CancellationToken::new();
-        let answer = real::granted(&host, &tool, args, &cancel, Consent::File).await?;
-        handover::read(name, answer).map_err(|(_, why)| why)
+        let files = std::slice::from_ref(&held);
+        real::given(&tool, name, args, files, &self.dirs.data_dir, Some(&host))
+            .await
+            .map_err(|(_, why)| why)
     }
 }

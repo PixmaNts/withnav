@@ -114,7 +114,12 @@ async fn the_proposal_says_that_it_may_write_and_a_version_that_begins_to_has_a_
             "Peut vous écrire quand « Veille du matin » passe (chaque jour à 07:30), un message par passage au plus, sur Aujourd’hui. Si Telegram est configuré, le texte part aussi vers ses serveurs."
         ]
     );
-    let rights = |m| bosco_core::app::rights(m, &Pins::new());
+    let rights = |m| {
+        let all = bosco_core::app::rights(m, &Pins::new());
+        all.iter()
+            .map(bosco_core::app::Right::words)
+            .collect::<Vec<_>>()
+    };
     let right = "vous écrire quand « Veille du matin » passe".to_owned();
     assert!(!rights(&before).contains(&right) && rights(&after).contains(&right));
 }

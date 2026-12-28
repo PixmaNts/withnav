@@ -2,8 +2,9 @@
 //! once, by the session that asked for it, under a policy that lets it load nothing and send
 //! nothing by any request. Bosco's own page frames it without `allow-same-origin`.
 
+use super::lock;
 use std::collections::HashMap;
-use std::sync::{Mutex, PoisonError};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use bosco_core::app::PAGE;
@@ -80,7 +81,7 @@ pub(super) struct Pages(Mutex<HashMap<String, Pending>>);
 impl Pages {
     fn park(&self, document: String, session: Option<String>) -> String {
         let now = Instant::now();
-        let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut all = lock(&self.0);
         all.retain(|_, pending| pending.until > now);
         while all.len() >= PENDING {
             let oldest = all.iter().min_by_key(|(_, pending)| pending.until);
@@ -103,7 +104,7 @@ impl Pages {
 
     /// Once, in time, and to the session that asked: anyone else leaves it where it is.
     fn take(&self, address: &str, session: Option<&str>) -> Option<String> {
-        let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut all = lock(&self.0);
         if all.get(address)?.session.as_deref() != session {
             return None;
         }

@@ -4,6 +4,7 @@
 //! Everything fails closed: without a transaction nothing runs, and without a commit nothing is
 //! kept. Bosco's own tables are named `_bosco_…`; a program neither sees nor names them.
 
+use super::why;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
@@ -182,9 +183,15 @@ impl Data {
         (self.begun && self.db.is_autocommit()).then_some(ENDED)
     }
 
-    fn guarded(&mut self, mode: Option<Mode>) -> rusqlite::Result<()> {
+    /// Runs `work`, what a program wrote, under what `mode` allows it; Bosco's own queries run
+    /// without.
+    fn under<T>(&mut self, mode: Mode, work: impl FnOnce(&Connection) -> T) -> rusqlite::Result<T> {
+        let allow = move |context: AuthContext<'_>| guard(mode, &context);
+        self.db.authorizer(Some(allow))?;
+        let done = work(&self.db);
         self.db
-            .authorizer(mode.map(|mode| move |context: AuthContext<'_>| guard(mode, &context)))
+            .authorizer(None::<fn(AuthContext<'_>) -> Authorization>)?;
+        Ok(done)
     }
 
     /// The version of the app this data was made for.
@@ -196,8 +203,8 @@ impl Data {
     }
 
     pub(super) fn set_version(&mut self, version: i64) -> Result<(), String> {
-        self.guarded(None)
-            .and_then(|()| self.db.pragma_update(None, "user_version", version))
+        self.db
+            .pragma_update(None, "user_version", version)
             .map_err(|error| format!("the app's data cannot be kept: {error}"))
     }
 
@@ -212,9 +219,6 @@ impl Data {
     /// Applies the steps of `schema` this file has not had yet, all or none, and counts them.
     pub(super) fn migrate(&mut self, schema: &str) -> Result<usize, String> {
         let steps = steps(schema)?;
-        // A query before this one may have left its own guard, which hides Bosco's tables.
-        self.guarded(None)
-            .map_err(|error| format!("schema.sql: {error}"))?;
         let had = self.applied()?;
         if had.len() > steps.len() {
             return Err(format!(
@@ -238,9 +242,9 @@ impl Data {
         self.bounded(SCHEMA).map_err(words)?;
         self.db.execute_batch("BEGIN IMMEDIATE").map_err(words)?;
         for (at, step) in steps.iter().enumerate().skip(had.len()) {
-            self.guarded(Some(Mode::Schema)).map_err(words)?;
-            let done = self.db.execute_batch(step);
-            self.guarded(None).map_err(words)?;
+            let done = self
+                .under(Mode::Schema, |db| db.execute_batch(step))
+                .map_err(words)?;
             let kept = done.and_then(|()| {
                 self.db.execute(
                     "INSERT INTO _bosco_step VALUES (?1, ?2)",
@@ -279,16 +283,13 @@ impl Data {
             )?
             .query_map([], |row| row.get(0))?
             .collect::<rusqlite::Result<_>>()?;
-        self.guarded(Some(Mode::Schema))?;
-        let looked = all.iter().try_for_each(|query| {
+        self.under(Mode::Schema, |db| {
             // Another error is no date: a default of one word is a text, and no column here.
-            match self.db.prepare(query) {
+            all.iter().try_for_each(|query| match db.prepare(query) {
                 Err(error) if of_the_clock(&error) => Err(error),
                 _ => Ok(()),
-            }
-        });
-        self.guarded(None)?;
-        looked
+            })
+        })?
     }
 
     pub(super) fn begin(&mut self, write: bool) -> Result<(), String> {
@@ -317,9 +318,7 @@ impl Data {
             Some((had, _)) if had != *what => Err(format!(
                 "the call {id} was already made with something else"
             )),
-            Some((_, result)) => serde_json::from_str(&result)
-                .map(Some)
-                .map_err(|error| error.to_string()),
+            Some((_, result)) => serde_json::from_str(&result).map(Some).map_err(why),
         }
     }
 
@@ -355,35 +354,36 @@ impl Data {
                 STEP_ANSWER >> 10
             ));
         }
-        self.guarded(None)
-            .and_then(|()| {
-                if let Some(then) = &writes.then {
-                    self.settle(then, result, now)?;
-                }
-                self.db.execute(
-                    "INSERT INTO _bosco_call(id, what, result, at) VALUES (?1, ?2, ?3, ?4)",
-                    (&writes.id, &writes.what, result.to_string(), now),
-                )?;
-                // A workflow's receipt is what keeps its step from writing twice: it leaves only
-                // once the engine has settled the call, however many writes came after it.
-                self.db.execute(
-                    "DELETE FROM _bosco_call WHERE n <= (SELECT max(n) FROM _bosco_call) - ?1
-                       AND id NOT LIKE 'workflow:%'",
-                    [CALLS],
-                )?;
-                if let Some(Then::Step { unsettled, .. }) = &writes.then {
-                    self.db.execute(
-                        "DELETE FROM _bosco_call WHERE n <= (SELECT max(n) FROM _bosco_call) - ?1
-                           AND id LIKE 'workflow:%' AND substr(id, 10) NOT IN
-                             (SELECT value FROM json_each(?2))",
-                        (CALLS, serde_json::json!(unsettled).to_string()),
-                    )?;
-                }
-                self.db.execute_batch("COMMIT")
-            })
+        self.register(writes, result, now)
             .map_err(|error| kept(&error))?;
         self.begun = false;
         Ok(())
+    }
+
+    fn register(&self, writes: &Writes, result: &Value, now: &str) -> rusqlite::Result<()> {
+        if let Some(then) = &writes.then {
+            self.settle(then, result, now)?;
+        }
+        self.db.execute(
+            "INSERT INTO _bosco_call(id, what, result, at) VALUES (?1, ?2, ?3, ?4)",
+            (&writes.id, &writes.what, result.to_string(), now),
+        )?;
+        // A workflow's receipt is what keeps its step from writing twice: it leaves only once
+        // the engine has settled the call, however many writes came after it.
+        self.db.execute(
+            "DELETE FROM _bosco_call WHERE n <= (SELECT max(n) FROM _bosco_call) - ?1
+               AND id NOT LIKE 'workflow:%'",
+            [CALLS],
+        )?;
+        if let Some(Then::Step { unsettled, .. }) = &writes.then {
+            self.db.execute(
+                "DELETE FROM _bosco_call WHERE n <= (SELECT max(n) FROM _bosco_call) - ?1
+                   AND id LIKE 'workflow:%' AND substr(id, 10) NOT IN
+                     (SELECT value FROM json_each(?2))",
+                (CALLS, serde_json::json!(unsettled).to_string()),
+            )?;
+        }
+        self.db.execute_batch("COMMIT")
     }
 
     /// The bookkeeping of a step of a trigger, inside its transaction.
@@ -418,8 +418,6 @@ impl Data {
 
     /// Where the trigger `name` stands; a new one stands at the start.
     pub(super) fn trigger(&mut self, name: &str) -> Result<TriggerState, String> {
-        let words = |error: rusqlite::Error| format!("the trigger cannot be read: {error}");
-        self.guarded(None).map_err(words)?;
         let row = self
             .db
             .query_row(
@@ -434,28 +432,24 @@ impl Data {
                 },
             )
             .optional()
-            .map_err(words)?;
+            .map_err(of_trigger)?;
         Ok(row.unwrap_or_default())
     }
 
     /// What `before` returned and `after` has not run on yet, oldest first.
     pub(super) fn collected(&mut self, name: &str) -> Result<Vec<Value>, String> {
-        let words = |error: rusqlite::Error| format!("the trigger cannot be read: {error}");
-        self.guarded(None).map_err(words)?;
         let rows: Vec<String> = self
             .db
             .prepare("SELECT seen FROM _bosco_collected WHERE name = ?1 ORDER BY n")
             .and_then(|mut rows| rows.query_map([name], |row| row.get(0))?.collect())
-            .map_err(words)?;
+            .map_err(of_trigger)?;
         rows.iter()
-            .map(|seen| serde_json::from_str(seen).map_err(|error| error.to_string()))
+            .map(|seen| serde_json::from_str(seen).map_err(why))
             .collect()
     }
 
     /// A manual run retries a failed collection; the clock starts fresh. A stop marks no failure.
     pub(super) fn retry_collection(&mut self, name: &str, manual: bool) -> Result<bool, String> {
-        let words = |error: rusqlite::Error| format!("the trigger cannot be kept: {error}");
-        self.guarded(None).map_err(words)?;
         if manual {
             return self
                 .db
@@ -464,26 +458,24 @@ impl Data {
                     [name],
                     |row| row.get(0),
                 )
-                .map_err(words);
+                .map_err(of_trigger);
         }
-        let tx = self.db.transaction().map_err(words)?;
+        let tx = self.db.transaction().map_err(of_trigger)?;
         let retry = tx
             .execute("DELETE FROM _bosco_retry WHERE name = ?1", [name])
-            .map_err(words)?
+            .map_err(of_trigger)?
             != 0;
         if retry {
             tx.execute("DELETE FROM _bosco_collected WHERE name = ?1", [name])
-                .map_err(words)?;
+                .map_err(of_trigger)?;
         }
-        tx.commit().map_err(words)?;
+        tx.commit().map_err(of_trigger)?;
         Ok(false)
     }
 
     /// Counts one request to a model before it leaves, on the day `day`; `false` once `most` were
     /// made that day. A day keeps its count: a clock set back finds it again.
     pub(super) fn count_call(&mut self, name: &str, day: &str, most: u32) -> Result<bool, String> {
-        let words = |error: rusqlite::Error| format!("the trigger cannot be kept: {error}");
-        self.guarded(None).map_err(words)?;
         self.db
             .execute(
                 "INSERT INTO _bosco_model_call(name, day, calls) VALUES (?1, ?2, 1)
@@ -491,7 +483,7 @@ impl Data {
                 (name, day, most),
             )
             .map(|changed| changed == 1)
-            .map_err(words)
+            .map_err(of_trigger)
     }
 
     /// The end of a run, whatever came of it.
@@ -502,24 +494,21 @@ impl Data {
         trouble: Option<&str>,
         retry: bool,
     ) -> Result<(), String> {
-        let words = |error: rusqlite::Error| format!("the trigger cannot be kept: {error}");
-        self.guarded(None).map_err(words)?;
-        let tx = self.db.transaction().map_err(words)?;
+        let tx = self.db.transaction().map_err(of_trigger)?;
         if retry {
             tx.execute("INSERT OR IGNORE INTO _bosco_retry VALUES (?1)", [name])
-                .map_err(words)?;
+                .map_err(of_trigger)?;
         }
         tx.execute(
             "INSERT INTO _bosco_trigger(name, last, trouble) VALUES (?1, ?2, ?3)
                  ON CONFLICT(name) DO UPDATE SET last = excluded.last, trouble = excluded.trouble",
             (name, now, trouble),
         )
-        .map_err(words)?;
-        tx.commit().map_err(words)
+        .map_err(of_trigger)?;
+        tx.commit().map_err(of_trigger)
     }
 
     pub(super) fn rollback(&mut self) {
-        let _ = self.guarded(None);
         let _ = self.db.execute_batch("ROLLBACK");
         self.begun = false;
     }
@@ -583,7 +572,6 @@ impl Data {
     /// Its tables and how many rows each holds.
     pub(super) fn counted(&mut self) -> Result<Vec<(String, i64)>, String> {
         let words = |error: rusqlite::Error| format!("the tables cannot be read: {error}");
-        self.guarded(None).map_err(words)?;
         let names: Vec<String> = self
             .db
             .prepare(
@@ -605,7 +593,6 @@ impl Data {
     /// All of one table.
     pub(super) fn table(&mut self, name: &str) -> Result<Table, String> {
         let words = |error: rusqlite::Error| format!("the table {name} cannot be read: {error}");
-        self.guarded(None).map_err(words)?;
         let key = self
             .db
             .prepare("SELECT name FROM pragma_table_info(?1) WHERE pk > 0 ORDER BY pk")
@@ -647,62 +634,79 @@ impl Data {
             _ => vec![args],
         };
         let words = |error: rusqlite::Error| refusal(error, mode);
-        self.guarded(Some(mode)).map_err(words)?;
         let end = self.bounded(QUERY).map_err(words)?;
-        let mut statement = self.db.prepare(query).map_err(words)?;
-        if statement.column_count() == 0 {
-            let mut changed = 0;
-            for row in many {
-                // One row each is too short for SQLite to look at the time by itself.
-                if Instant::now() > end {
-                    return Err(TOO_LONG.to_owned());
-                }
-                changed += statement
-                    .execute(params_from_iter(row.iter().map(cell)))
-                    .map_err(words)?;
-            }
-            return Ok(changed.to_string());
-        }
-        let names: Vec<String> = statement
-            .column_names()
-            .map(|name| Value::from(name).to_string())
-            .collect();
-        let mut out = String::from("[");
-        let mut count = 0;
-        for values in many {
+        self.under(mode, |db| run(db, query, &many, mode, end))
+            .map_err(words)?
+    }
+}
+
+/// The JSON text of what `query` answers, run once for each row of values.
+fn run(
+    db: &Connection,
+    query: &str,
+    many: &[&[Value]],
+    mode: Mode,
+    end: Instant,
+) -> Result<String, String> {
+    let words = |error: rusqlite::Error| refusal(error, mode);
+    let mut statement = db.prepare(query).map_err(words)?;
+    if statement.column_count() == 0 {
+        let mut changed = 0;
+        for row in many {
+            // One row each is too short for SQLite to look at the time by itself.
             if Instant::now() > end {
                 return Err(TOO_LONG.to_owned());
             }
-            let mut rows = statement
-                .query(params_from_iter(values.iter().map(cell)))
+            changed += statement
+                .execute(params_from_iter(row.iter().map(cell)))
                 .map_err(words)?;
-            while let Some(row) = rows.next().map_err(words)? {
-                out.push_str(if count == 0 { "{" } else { ",{" });
-                for (at, name) in names.iter().enumerate() {
-                    let value = match row.get_ref(at).map_err(words)? {
-                        ValueRef::Null => Value::Null,
-                        ValueRef::Integer(number) => number.into(),
-                        ValueRef::Real(number) => number.into(),
-                        ValueRef::Text(text) => String::from_utf8_lossy(text).into(),
-                        ValueRef::Blob(_) => return Err("sql: a blob cannot be read".into()),
-                    };
-                    if at > 0 {
-                        out.push(',');
-                    }
-                    out.push_str(&format!("{name}:{value}"));
+        }
+        return Ok(changed.to_string());
+    }
+    let names: Vec<String> = statement
+        .column_names()
+        .map(|name| Value::from(name).to_string())
+        .collect();
+    let mut out = String::from("[");
+    let mut count = 0;
+    for values in many {
+        if Instant::now() > end {
+            return Err(TOO_LONG.to_owned());
+        }
+        let mut rows = statement
+            .query(params_from_iter(values.iter().map(cell)))
+            .map_err(words)?;
+        while let Some(row) = rows.next().map_err(words)? {
+            out.push_str(if count == 0 { "{" } else { ",{" });
+            for (at, name) in names.iter().enumerate() {
+                let value = match row.get_ref(at).map_err(words)? {
+                    ValueRef::Null => Value::Null,
+                    ValueRef::Integer(number) => number.into(),
+                    ValueRef::Real(number) => number.into(),
+                    ValueRef::Text(text) => String::from_utf8_lossy(text).into(),
+                    ValueRef::Blob(_) => return Err("sql: a blob cannot be read".into()),
+                };
+                if at > 0 {
+                    out.push(',');
                 }
-                out.push('}');
-                count += 1;
-                if count > ROWS || out.len() > ANSWER {
-                    return Err(format!(
-                        "sql: more than {ROWS} rows or 1 MiB; add a WHERE, a SUM or a LIMIT"
-                    ));
-                }
+                out.push_str(&format!("{name}:{value}"));
+            }
+            out.push('}');
+            count += 1;
+            if count > ROWS || out.len() > ANSWER {
+                return Err(format!(
+                    "sql: more than {ROWS} rows or 1 MiB; add a WHERE, a SUM or a LIMIT"
+                ));
             }
         }
-        out.push(']');
-        Ok(out)
     }
+    out.push(']');
+    Ok(out)
+}
+
+/// What Bosco keeps of a trigger could not be read or written.
+fn of_trigger(error: rusqlite::Error) -> String {
+    format!("the trigger's state: {error}")
 }
 
 /// Where one trigger stands, as the app's own file keeps it.

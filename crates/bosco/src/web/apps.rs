@@ -17,7 +17,7 @@ use serde_json::{Map, Value, json};
 use super::HostState;
 use super::problem::{self, Refusal};
 use super::request::{Object, PathOf, QueryOf, found, off_runtime};
-use crate::apps::{Apps, Giver, PAGE_POLICY, Pressed};
+use crate::apps::{Apps, Giver, Kept, PAGE_POLICY, Pressed};
 use crate::auth;
 
 /// `422 app_refused`, its message in the owner's words.
@@ -294,7 +294,7 @@ fn csv(of: &str, table: &str, csv: String) -> Response {
 }
 
 pub(super) async fn export(apps: Arc<Apps>, PathOf(id): PathOf) -> Result<Response, Refusal> {
-    let body = apps.export(&id).await.map_err(refused)?;
+    let body = apps.export(Kept::App(&id)).await.map_err(refused)?;
     Ok(database(&id, body))
 }
 
@@ -302,7 +302,10 @@ pub(super) async fn export_table(
     apps: Arc<Apps>,
     PathOf((id, table)): PathOf<(String, String)>,
 ) -> Result<Response, Refusal> {
-    let rows = apps.export_table(&id, &table).await.map_err(refused)?;
+    let rows = apps
+        .export_table(Kept::App(&id), &table)
+        .await
+        .map_err(refused)?;
     Ok(csv(&id, &table, rows))
 }
 
@@ -316,7 +319,7 @@ pub(super) async fn aside_export(
     apps: Arc<Apps>,
     PathOf(folder): PathOf,
 ) -> Result<Response, Refusal> {
-    let body = apps.aside_export(&folder).await.map_err(refused)?;
+    let body = apps.export(Kept::Aside(&folder)).await.map_err(refused)?;
     Ok(database(&folder, body))
 }
 
@@ -324,7 +327,10 @@ pub(super) async fn aside_table(
     apps: Arc<Apps>,
     PathOf((folder, table)): PathOf<(String, String)>,
 ) -> Result<Response, Refusal> {
-    let rows = apps.aside_table(&folder, &table).await.map_err(refused)?;
+    let rows = apps
+        .export_table(Kept::Aside(&folder), &table)
+        .await
+        .map_err(refused)?;
     Ok(csv(&folder, &table, rows))
 }
 

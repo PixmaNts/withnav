@@ -2,12 +2,12 @@
 //! one transaction, and Bosco between it and the outside.
 
 use std::path::Path;
-use std::sync::{Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use bosco_core::app::Kind;
 use bosco_n1_worker::call::{Answer, Ask, Call as Program, Raise, converse};
 use serde_json::{Map, Value, json};
+use tokio::sync::Semaphore;
 
 use super::acting::Record;
 use super::data::{Data, Mode};
@@ -22,37 +22,12 @@ pub(super) const PATIENCE: Duration = Duration::from_secs(180);
 /// The processes of apps at once, each with up to 256 MiB: a page of many proposals waits for
 /// its turn instead of filling the memory of a small server.
 const AT_ONCE: usize = 6;
-static BUSY: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
-
-/// One of the [`AT_ONCE`] places, given back when it is dropped.
-struct Place;
-
-impl Place {
-    fn wait(until: Instant) -> Option<Self> {
-        let (busy, freed) = &BUSY;
-        let mut busy = busy.lock().unwrap_or_else(PoisonError::into_inner);
-        while *busy >= AT_ONCE {
-            let left = until.checked_duration_since(Instant::now())?;
-            let waited = freed.wait_timeout(busy, left);
-            busy = waited.unwrap_or_else(PoisonError::into_inner).0;
-        }
-        *busy += 1;
-        Some(Self)
-    }
-}
+pub(super) static PLACES: Semaphore = Semaphore::const_new(AT_ONCE);
 
 /// How many there are now.
 #[cfg(test)]
 pub(super) fn busy() -> usize {
-    *BUSY.0.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-impl Drop for Place {
-    fn drop(&mut self) {
-        let (busy, freed) = &BUSY;
-        *busy.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
-        freed.notify_one();
-    }
+    AT_ONCE - PLACES.available_permits()
 }
 
 /// An answer from outside: the JSON text of a value, or what the program sees raised.
@@ -94,28 +69,51 @@ pub(super) struct Outgoing {
 /// The most a program sends at once: far more than anyone reads through.
 const SENT: usize = 1 << 20;
 
-/// Nobody answers: what a view says before anything was ever read.
+/// Nobody answers: what a view says before anything was ever read. For a workflow's step the
+/// outside is closed: the call is over at the first thing asked, nothing of it kept.
 #[derive(Default)]
 pub(super) struct Silence {
     pub asked: bool,
+    closed: bool,
+}
+
+impl Silence {
+    pub(super) fn closed() -> Self {
+        Self {
+            closed: true,
+            ..Self::default()
+        }
+    }
+
+    fn unanswered(&mut self, who: &str) -> Outside {
+        self.asked = true;
+        Err(if self.closed {
+            let why = "nothing outside a workflow's call".to_owned();
+            (Raise::Permission, why)
+        } else {
+            (Raise::Timeout, format!("pas de réponse de {who}"))
+        })
+    }
 }
 
 impl World for Silence {
     fn fetch(&mut self, url: &str, _: Option<&str>, _: Instant) -> Outside {
-        self.asked = true;
-        Err((
-            Raise::Timeout,
-            format!("pas de réponse de {}", super::reach::site(url)),
-        ))
+        self.unanswered(super::reach::site(url))
     }
 
     fn tool(&mut self, name: &str, _: Map<String, Value>, _: Instant) -> Outside {
-        self.asked = true;
-        Err((Raise::Timeout, format!("pas de réponse de {name}")))
+        self.unanswered(name)
     }
 
-    fn send(&mut self, _: &Outgoing, _: Instant) -> Outside {
+    fn send(&mut self, request: &Outgoing, _: Instant) -> Outside {
+        if self.closed {
+            return self.unanswered(&request.url);
+        }
         Err((Raise::Permission, "nothing was sent: no press".to_owned()))
+    }
+
+    fn halted(&self) -> bool {
+        self.closed && self.asked
     }
 }
 
@@ -526,9 +524,6 @@ impl Call {
                 Err(why) => return failed(why),
             }
         }
-        let Some(_place) = Place::wait(until) else {
-            return failed("trop d’apps travaillent en même temps ; recommencez".to_owned());
-        };
         data.end_at(until);
         if let Err(why) = data.begin(call.writes.is_some()) {
             return failed(why);

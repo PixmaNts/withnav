@@ -383,8 +383,8 @@ impl super::super::call::World for Nobody {
 // Given ten calls that each hold a process for a moment
 // When they start together
 // Then never more than six are there at once, and all end well
-#[test]
-fn a_fixed_number_of_programs_run_at_once() {
+#[tokio::test]
+async fn a_fixed_number_of_programs_run_at_once() {
     let home = Home::new();
     let mut files = garden();
     files.insert(
@@ -392,34 +392,27 @@ fn a_fixed_number_of_programs_run_at_once() {
         "def page(plant=None):\n    s = 0\n    for i in range(200000):\n        s = s + i\n    return {'title': 'J', 'summary': str(s), 'blocks': []}\ndef today():\n    pass\ndef water(id, day):\n    pass\ndef add(name, every, place):\n    pass\ndef import_list(file):\n    pass\n".into(),
     );
     let manifest = rules::read("garden", &files).unwrap();
-    let worker = home.apps.worker().unwrap().to_owned();
     let root = home.dirs.data_dir.clone();
     let path = root.join("many.sqlite");
     Data::open(&path).unwrap().migrate(&files[SCHEMA]).unwrap();
     let app = Running::unapproved("garden", files, manifest);
-    let most = AtomicUsize::new(0);
-    let over = std::sync::atomic::AtomicBool::new(false);
-    std::thread::scope(|scope| {
-        scope.spawn(|| {
-            while !over.load(Ordering::SeqCst) {
-                most.fetch_max(super::super::call::busy(), Ordering::SeqCst);
-                std::thread::sleep(Duration::from_millis(1));
+    let calls = futures_util::future::join_all((0..10).map(|_| {
+        let now = "2026-12-23T07:30:00+01:00".to_owned();
+        let call = Call::new(&app, "page", json!({"plant": null}), now, None);
+        home.apps.run(call, path.clone(), Ok(Nobody), ())
+    }));
+    tokio::pin!(calls);
+    let mut most = 0;
+    let done = loop {
+        tokio::select! {
+            done = &mut calls => break done,
+            () = tokio::time::sleep(Duration::from_millis(1)) => {
+                most = most.max(super::super::call::busy());
             }
-        });
-        let calls: Vec<_> = (0..10)
-            .map(|_| {
-                scope.spawn(|| {
-                    let now = "2026-12-23T07:30:00+01:00".to_owned();
-                    let call = Call::new(&app, "page", json!({"plant": null}), now, None);
-                    call.run(&worker, &path, &mut Nobody).result.unwrap();
-                })
-            })
-            .collect();
-        for call in calls {
-            call.join().unwrap();
         }
-        over.store(true, Ordering::SeqCst);
-    });
-    let most = most.load(Ordering::SeqCst);
+    };
+    for done in done {
+        done.result.unwrap();
+    }
     assert!((2..=6).contains(&most), "{most}");
 }

@@ -1,174 +1,222 @@
 //! What a test may say. The owner reads « essais réussis » on the proposal: one that asserts nothing,
 //! or that finds « 42 » in « -42 € », would lie to him (review of 2026-12-23).
 
-use serde_json::{Map, Value};
+use super::why;
+use std::collections::BTreeMap;
+
+use bosco_n1_worker::call::Raise;
+use serde::de::{DeserializeOwned, Error as _};
+use serde::{Deserialize, Deserializer};
+use serde_json::{Map, Number, Value};
+use time::format_description::well_known::Rfc3339;
+
+use super::call::Outside;
+use super::reach;
+
+/// One test file: calls and queries in order, on one database that starts empty.
+pub(super) struct Story {
+    pub title: Option<String>,
+    pub steps: Vec<Step>,
+}
+
+pub(super) enum Step {
+    Query(Query),
+    Call(Box<Played>),
+}
+
+impl Step {
+    pub(super) fn name(&self) -> &str {
+        match self {
+            Self::Query(_) => "sql",
+            Self::Call(played) => &played.call,
+        }
+    }
+}
+
+/// A query on the data, and the rows it must give.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Query {
+    pub sql: String,
+    pub rows: Vec<Map<String, Value>>,
+}
+
+/// One call of a view, a tool or a trigger, with what the outside answers during it.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Played {
+    pub call: String,
+    #[serde(default)]
+    pub args: Map<String, Value>,
+    pub now: Option<String>,
+    #[serde(default)]
+    pub fetch: Answers,
+    #[serde(default)]
+    pub tool: Answers,
+    #[serde(default)]
+    pub send: Answers,
+    /// What the model says, or how it fails, in a step that runs a trigger.
+    pub answer: Option<Value>,
+    pub trouble: Option<String>,
+    #[serde(default, deserialize_with = "expectation")]
+    pub expect: Expect,
+}
+
+/// What the outside answers, by what is asked.
+pub(super) type Answers = BTreeMap<String, Answer>;
+
+#[derive(Deserialize)]
+#[serde(from = "Value")]
+pub(super) enum Answer {
+    Timeout,
+    Status(i64),
+    Text(String),
+    Json(Value),
+}
+
+impl From<Value> for Answer {
+    fn from(said: Value) -> Self {
+        if said.get("$timeout").is_some() {
+            return Self::Timeout;
+        }
+        if let Some(status) = said.get("$status").and_then(Value::as_i64) {
+            return Self::Status(status);
+        }
+        match said {
+            Value::String(text) => Self::Text(text),
+            other => Self::Json(other),
+        }
+    }
+}
+
+impl Answer {
+    /// What the program receives of it from `from`.
+    pub(super) fn given(&self, from: &str, form: Option<&str>) -> Outside {
+        match self {
+            Self::Timeout => Err((Raise::Timeout, format!("pas de réponse de {from}"))),
+            Self::Status(status) => Err((Raise::Os, format!("HTTP {status} de {from}"))),
+            Self::Text(text) => reach::decode(text, form).map_err(|why| (Raise::Value, why)),
+            Self::Json(value) => Ok(value.to_string()),
+        }
+    }
+}
 
 /// What a step expects of what was shown or said.
-const EXPECTED: [&str; 7] = [
-    "shows", "hides", "order", "says", "buttons", "none", "raises",
-];
-/// `answer` and `trouble` stand for the model in a step that runs a trigger.
-const CALL: [&str; 9] = [
-    "call", "args", "now", "fetch", "tool", "send", "answer", "trouble", "expect",
-];
-const QUERY: [&str; 2] = ["sql", "rows"];
+#[derive(Default, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub(super) struct Expect {
+    #[serde(deserialize_with = "one_or_many")]
+    pub shows: Vec<Word>,
+    #[serde(deserialize_with = "one_or_many")]
+    pub hides: Vec<Word>,
+    #[serde(deserialize_with = "one_or_many")]
+    pub order: Vec<Word>,
+    #[serde(deserialize_with = "one_or_many")]
+    pub says: Vec<Word>,
+    #[serde(deserialize_with = "one_or_many")]
+    pub buttons: Vec<String>,
+    pub none: bool,
+    pub raises: Option<String>,
+}
 
-/// The words `expect` names under `name`: one, or a list. A blank one says nothing.
-pub(super) fn words<'a>(expect: &'a Value, name: &str) -> Vec<&'a Value> {
-    let all = match &expect[name] {
-        Value::Null => &[],
-        Value::Array(all) => all.as_slice(),
-        one => std::slice::from_ref(one),
+#[derive(Deserialize)]
+#[serde(
+    untagged,
+    expecting = "shows, hides, order and says take a text, or a list of texts"
+)]
+pub(super) enum Word {
+    Text(String),
+    Number(Number),
+}
+
+impl Expect {
+    /// Whether it asserts something; an error or nothing leaves nothing else to look at.
+    fn asserts(&self) -> Result<bool, String> {
+        let words = [&self.shows, &self.hides, &self.order, &self.says];
+        let looks = words.iter().any(|words| !words.is_empty()) || !self.buttons.is_empty();
+        let alone = self.none || self.raises.is_some();
+        if alone && (looks || self.none && self.raises.is_some()) {
+            return Err("expect: none and raises stand alone".to_owned());
+        }
+        Ok(looks || alone)
+    }
+}
+
+/// An object and nothing else: serde would also read a struct from a list, field by field.
+fn object<T: DeserializeOwned>(value: Value) -> Result<T, String> {
+    let object: Map<String, Value> = serde_json::from_value(value).map_err(why)?;
+    serde_path_to_error::deserialize(Value::Object(object)).map_err(why)
+}
+
+fn expectation<'de, D: Deserializer<'de>>(from: D) -> Result<Expect, D::Error> {
+    object(Value::deserialize(from)?).map_err(D::Error::custom)
+}
+
+/// One word, or a list of them; a blank one says nothing.
+fn one_or_many<'de, D: Deserializer<'de>, T: DeserializeOwned>(
+    from: D,
+) -> Result<Vec<T>, D::Error> {
+    let all = match Value::deserialize(from)? {
+        Value::Array(all) => all,
+        one => vec![one],
     };
-    all.iter()
+    all.into_iter()
         .filter(|word| word.as_str().is_none_or(|text| !text.trim().is_empty()))
+        .map(|word| serde_json::from_value(word).map_err(D::Error::custom))
         .collect()
 }
 
-fn unknown(value: &Map<String, Value>, known: &[&str]) -> Option<String> {
-    let key = value.keys().find(|key| !known.contains(&key.as_str()))?;
-    Some(format!(
-        "\"{key}\" is not a key here; they are {}",
-        known.join(", ")
-    ))
-}
-
-/// Why `expect` is not one, or whether it asserts something.
-fn expected(expect: &Value) -> Result<bool, String> {
-    let Some(entries) = expect.as_object() else {
-        return Err(format!(
-            "expect is an object that holds any of {}",
-            EXPECTED.join(", ")
-        ));
-    };
-    if let Some(why) = unknown(entries, &EXPECTED) {
-        return Err(format!("expect: {why}"));
+/// The step written as `step`, and whether it asserts something.
+fn step(step: Map<String, Value>) -> Result<(Step, bool), String> {
+    let query = step.contains_key("sql");
+    let step = Value::Object(step);
+    if query {
+        return Ok((Step::Query(object(step)?), true));
     }
-    let mut asserts = false;
-    for name in ["shows", "hides", "order", "says", "buttons"] {
-        let text = |word: &Value| word.is_string() || word.is_number() && name != "buttons";
-        let good = match entries.get(name) {
-            None => continue,
-            Some(Value::Array(all)) => all.iter().all(text),
-            Some(one) => text(one),
-        };
-        if !good {
-            return Err(format!("expect: {name} is a text, or a list of texts"));
-        }
-        asserts |= !words(expect, name).is_empty();
-    }
-    for (name, good, says, wants) in [
-        (
-            "none",
-            expect["none"].is_boolean(),
-            expect["none"] == true,
-            "true",
-        ),
-        (
-            "raises",
-            expect["raises"].is_string(),
-            expect["raises"].is_string(),
-            "a part of the error's text",
-        ),
-    ] {
-        if !entries.contains_key(name) {
-            continue;
-        }
-        if !good {
-            return Err(format!("expect: {name} is {wants}, or is left out"));
-        }
-        if says && entries.len() > 1 {
-            return Err(format!(
-                "expect: {name} stands alone: there is nothing else to look at then"
-            ));
-        }
-        asserts |= says;
-    }
-    Ok(asserts)
-}
-
-/// Why `step` is not one, or whether it asserts something.
-fn step(step: &Value) -> Result<bool, String> {
-    let Some(entries) = step.as_object() else {
-        return Err("a step is an object".to_owned());
-    };
-    match (entries.contains_key("call"), entries.contains_key("sql")) {
-        (true, true) => {
-            return Err("a step is either a call or a query, not both".to_owned());
-        }
-        (false, true) => {
-            if let Some(why) = unknown(entries, &QUERY) {
-                return Err(why);
-            }
-            let rows = entries.get("rows").and_then(Value::as_array);
-            if !step["sql"].is_string()
-                || !rows.is_some_and(|rows| rows.iter().all(Value::is_object))
-            {
-                return Err(
-                    "a query is \"sql\", a text, and \"rows\", the list of rows it must give"
-                        .to_owned(),
-                );
-            }
-            return Ok(true);
-        }
-        _ => {}
-    }
-    if let Some(why) = unknown(entries, &CALL) {
-        return Err(why);
-    }
-    if !step["call"].is_string() {
-        return Err("\"call\" names a view or a tool".to_owned());
-    }
-    for name in ["args", "fetch", "tool", "send"] {
-        if entries.get(name).is_some_and(|value| !value.is_object()) {
-            return Err(format!("{name} is an object"));
-        }
-    }
-    let good = |now: &Value| {
-        now.as_str().is_some_and(|now| {
-            let form = &time::format_description::well_known::Rfc3339;
-            time::OffsetDateTime::parse(now, form).is_ok()
-        })
-    };
-    if entries.get("now").is_some_and(|now| !good(now)) {
+    let played: Played = object(step)?;
+    let instant = |now: &str| time::OffsetDateTime::parse(now, &Rfc3339).is_ok();
+    if played.now.as_deref().is_some_and(|now| !instant(now)) {
         return Err("now is an instant such as \"2026-12-23T07:30:00+01:00\"".to_owned());
     }
-    match entries.get("expect") {
-        None => Ok(false),
-        Some(expect) => expected(expect),
-    }
+    let asserts = played.expect.asserts()?;
+    Ok((Step::Call(Box::new(played)), asserts))
 }
 
-/// Everything wrong with the test `file`, each with its step. One that asserts nothing is wrong
-/// too.
-pub(super) fn read(file: &str, test: &Value) -> Result<(), Vec<String>> {
-    let mut out = Vec::new();
-    let Some(entries) = test.as_object() else {
-        return Err(vec![format!("{file}: a test is an object with \"steps\"")]);
-    };
-    if let Some(why) = unknown(entries, &["title", "steps"]) {
-        out.push(format!("{file}: {why}"));
+/// The story `text` writes, or everything wrong with it, each with its step. One that asserts
+/// nothing is wrong too.
+pub(super) fn read(file: &str, text: &str) -> Result<Story, Vec<String>> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Written {
+        title: Option<String>,
+        steps: Vec<Map<String, Value>>,
     }
-    if entries.get("title").is_some_and(|title| !title.is_string()) {
-        out.push(format!("{file}: title is a text"));
-    }
-    let Some(steps) = test["steps"].as_array().filter(|steps| !steps.is_empty()) else {
-        out.push(format!("{file}: \"steps\" is a list of calls, not empty"));
-        return Err(out);
-    };
-    let mut asserts = false;
-    for (at, one) in steps.iter().enumerate() {
+    let written: Written = serde_json::from_str(text)
+        .map_err(why)
+        .and_then(object)
+        .map_err(|why| vec![format!("{file}: {why}")])?;
+    let (mut steps, mut faults, mut asserts) = (Vec::new(), Vec::new(), false);
+    for (at, one) in written.steps.into_iter().enumerate() {
         match step(one) {
-            Ok(does) => asserts |= does,
-            Err(why) => out.push(format!("{file}, step {}: {why}", at + 1)),
+            Ok((one, does)) => {
+                asserts |= does;
+                steps.push(one);
+            }
+            Err(why) => faults.push(format!("{file}, step {}: {why}", at + 1)),
         }
     }
-    if out.is_empty() && !asserts {
-        out.push(format!(
+    if faults.is_empty() && !asserts {
+        faults.push(format!(
             "{file}: it asserts nothing: say under \"expect\" what must come out"
         ));
     }
-    if out.is_empty() { Ok(()) } else { Err(out) }
+    if !faults.is_empty() {
+        return Err(faults);
+    }
+    Ok(Story {
+        title: written.title,
+        steps,
+    })
 }
 
 /// Where `word` ends in `text`, from the byte `from` on: a figure is found whole, with its sign,

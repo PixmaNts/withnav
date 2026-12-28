@@ -23,10 +23,9 @@ pub use input::Input;
 pub use input::{Kind, arguments};
 pub use manifest::Tool;
 pub use manifest::{Header, Manifest, Place, Reach, View, origin, within};
-pub use rights::{abilities, reader, rights};
-pub use rights::{changed_program, changed_triggers, renamed_triggers};
+pub use rights::{Change, Right, Version, abilities, change, reader, rights};
 pub use schema::steps;
-pub use trigger::{Form, MAX_TRIGGERS, MESSAGE_TEXT, MESSAGE_TITLE, When};
+pub use trigger::{MAX_TRIGGERS, MESSAGE_TEXT, MESSAGE_TITLE, When};
 pub use trigger::{ModelStep, Trigger, message};
 pub use workflow::{Access, SERVER as WORKFLOW_SERVER, fit, schema as workflow_schema};
 
@@ -78,9 +77,6 @@ pub fn file_refusal(name: &str) -> Option<String> {
     match name {
         MANIFEST | PROGRAM | SCHEMA | PAGE => None,
         _ if test => None,
-        "persona.md" => Some(
-            "persona.md: an app cannot bring a persona yet; propose the persona itself".to_owned(),
-        ),
         _ => Some(format!(
             "no file \"{name}\" in an app; they are {MANIFEST}, {PROGRAM}, {SCHEMA}, {PAGE} and {TESTS}<name>.json"
         )),

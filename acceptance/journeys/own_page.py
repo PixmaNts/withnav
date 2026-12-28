@@ -265,7 +265,7 @@ def run(report, world):
 
     def later():
         report.wait("the browser approved the probe", lambda: any(e["id"] == "probe" and e["state"] == "active" for e in bosco.items("apps")))
-        propose(two, "trip-two")
+        propose(two, "trip")  # its second version
 
     waiting = threading.Thread(target=later, daemon=True)
     waiting.start()

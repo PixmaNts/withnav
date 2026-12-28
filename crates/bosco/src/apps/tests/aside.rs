@@ -66,9 +66,12 @@ async fn what_was_set_aside_is_listed_downloaded_and_erased() {
     assert_eq!(aside.at.len(), 19);
     assert!(aside.size > 4_000, "{}", aside.size);
     assert!(aside.tables.contains(&("plant".to_owned(), 1)));
-    let bytes = home.apps.aside_export(&aside.folder).await.unwrap();
+    let bytes = home.apps.export(Kept::Aside(&aside.folder)).await.unwrap();
     assert!(bytes.starts_with(b"SQLite format 3"));
-    let csv = home.apps.aside_table(&aside.folder, "plant").await;
+    let csv = home
+        .apps
+        .export_table(Kept::Aside(&aside.folder), "plant")
+        .await;
     assert!(csv.unwrap().contains("\"Basilic\""));
     for wrong in ["..", "../apps", "garden", "nothing-2026-01-01T00h00h00"] {
         assert!(home.apps.aside_erase(wrong).await.is_err(), "{wrong}");
@@ -191,8 +194,11 @@ async fn reading_what_is_set_aside_writes_nothing() {
     drop(db);
     let before = fs::read(&file).unwrap();
     home.apps.aside_list().unwrap();
-    home.apps.aside_export(&aside.folder).await.unwrap();
-    home.apps.aside_table(&aside.folder, "plant").await.unwrap();
+    home.apps.export(Kept::Aside(&aside.folder)).await.unwrap();
+    home.apps
+        .export_table(Kept::Aside(&aside.folder), "plant")
+        .await
+        .unwrap();
     restore_proposal(&home, &aside).await;
     assert_eq!(fs::read(&file).unwrap(), before);
 }

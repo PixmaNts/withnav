@@ -9,7 +9,7 @@ use bosco_api::app::Ability;
 
 use super::act::Sends;
 use super::input::Kind;
-use super::manifest::{Header, Manifest, Place, origin};
+use super::manifest::{Header, Manifest, Place, Reach, origin};
 use super::trigger::{Trigger, When};
 use super::workflow::Access;
 use super::{Files, ModelNow, PROGRAM, Tools};
@@ -162,8 +162,11 @@ impl<'a> Told<'a> {
         for trigger in &manifest.triggers {
             told.trigger(trigger);
         }
-        told.outside(manifest);
-        told.hers(manifest);
+        told.sources(&manifest.reach);
+        told.actions(&manifest.reach);
+        told.handed(manifest);
+        told.workflows(manifest);
+        told.secrets(manifest);
         told
     }
 
@@ -246,9 +249,8 @@ impl<'a> Told<'a> {
         );
     }
 
-    /// What it reads, asks and sends outside.
-    fn outside(&mut self, manifest: &Manifest) {
-        let reach = &manifest.reach;
+    /// What it reads outside.
+    fn sources(&mut self, reach: &Reach) {
         for origin in reach.web() {
             let plain = origin.starts_with("http://");
             let text = if plain {
@@ -268,6 +270,10 @@ impl<'a> Told<'a> {
                 false,
             );
         }
+    }
+
+    /// What it asks of a tool or sends outside.
+    fn actions(&mut self, reach: &Reach) {
         for name in &reach.read {
             // A tool nobody looked at is one that may act.
             let acts = self.tools.get(name).is_none_or(|pin| pin.acts);
@@ -305,8 +311,7 @@ impl<'a> Told<'a> {
         }
     }
 
-    /// What it does with what is the owner's: his files, his secrets, its own data.
-    fn hers(&mut self, manifest: &Manifest) {
+    fn handed(&mut self, manifest: &Manifest) {
         for name in &manifest.reach.files {
             self.grant(
                 Right::HandsFiles(name.clone()),
@@ -318,6 +323,9 @@ impl<'a> Told<'a> {
                 true,
             );
         }
+    }
+
+    fn workflows(&mut self, manifest: &Manifest) {
         for tool in &manifest.tools {
             let Some(access) = tool.workflow else {
                 continue;
@@ -333,6 +341,10 @@ impl<'a> Told<'a> {
             let right = Right::Workflow(access, tool.label.clone());
             self.grant(right, "workflow", text, false);
         }
+    }
+
+    /// Its secrets, the owner's files and its own data.
+    fn secrets(&mut self, manifest: &Manifest) {
         for header in &manifest.reach.headers {
             let with = match carried(header) {
                 Some(carried) => format!("un en-tête fait de votre secret (en-tête {carried})"),

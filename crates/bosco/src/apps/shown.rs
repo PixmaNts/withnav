@@ -198,7 +198,7 @@ fn kept(path: &Path) -> BTreeMap<String, Last> {
 /// Keeps a reading. Losing one costs a reading, so a failure is only logged.
 fn keep(path: &Path, key: String, entry: Last) {
     static ONE: Mutex<()> = Mutex::new(());
-    let _one = ONE.lock().unwrap_or_else(PoisonError::into_inner);
+    let _one = lock(&ONE);
     let mut all = kept(path);
     if all.len() > 60 {
         // Which views name something new is not forgotten with the displays.

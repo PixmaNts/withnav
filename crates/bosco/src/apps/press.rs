@@ -2,9 +2,10 @@
 //! send. What a press already did is said again, never done again; a question waits in the engine,
 //! through a restart, until what came of his answer is known.
 
+use super::{lock, why};
 use std::collections::HashMap;
 use std::ops::ControlFlow;
-use std::sync::{Arc, MutexGuard, PoisonError};
+use std::sync::{Arc, MutexGuard};
 
 use bosco_api::app::SendAsk;
 use bosco_core::app::{Manifest, arguments};
@@ -257,14 +258,11 @@ impl Apps {
             app: id.clone(),
             call: writes.id,
             what: writes.what,
-            press: serde_json::to_string(&waiting).map_err(|error| error.to_string())?,
+            press: serde_json::to_string(&waiting).map_err(why)?,
             waits: true,
             expires_at: String::new(),
         };
-        self.engine
-            .keep_app_question(question)
-            .await
-            .map_err(|error| error.to_string())?;
+        self.engine.keep_app_question(question).await.map_err(why)?;
         let kept = self.kept_questions()?;
         let mut all = self.waiting_files();
         if !files.is_empty() {
@@ -334,9 +332,7 @@ impl Apps {
 
     /// The questions not yet expired, settled or not.
     fn kept_questions(&self) -> Result<Vec<KeptQuestion>, String> {
-        self.engine
-            .app_questions()
-            .map_err(|error| error.to_string())
+        self.engine.app_questions().map_err(why)
     }
 
     fn question(&self, id: &str) -> Result<KeptQuestion, String> {
@@ -360,26 +356,22 @@ impl Apps {
         self.engine
             .settle_app_question(question)
             .await
-            .map_err(|error| error.to_string())?;
+            .map_err(why)?;
         self.waiting_files().remove(question);
         Ok(())
     }
 
     fn waiting_files(&self) -> MutexGuard<'_, HashMap<String, Vec<Held>>> {
-        self.waiting_files
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        lock(&self.waiting_files)
     }
 
     fn made(&self, id: &str, call: &str) -> Result<Option<ActionMade>, String> {
-        self.engine
-            .app_action(id, call)
-            .map_err(|error| error.to_string())
+        self.engine.app_action(id, call).map_err(why)
     }
 }
 
 fn read(kept: &KeptQuestion) -> Result<Waiting, String> {
-    serde_json::from_str(&kept.press).map_err(|error| error.to_string())
+    serde_json::from_str(&kept.press).map_err(why)
 }
 
 /// What a tool returned: a display, or a sentence.

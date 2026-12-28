@@ -4,8 +4,9 @@
 //! The collection and its raw titles stay in the app on failure. The owner can retry it;
 //! the clock collects fresh data instead. A run interrupted before an outcome keeps its collection.
 
+use super::{lock, why};
 use std::path::PathBuf;
-use std::sync::{Arc, PoisonError};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use bosco_api::app::TriggerItem;
@@ -277,8 +278,7 @@ impl Run {
             return Err(Stop::Left);
         }
         let path = self.path.clone();
-        let done = blocking(held, move || work(&mut Data::existing(&path)?)).await;
-        Ok(done.map_err(|_| "le déclencheur s’est arrêté".to_owned())??)
+        Ok(blocking(held, move || work(&mut Data::existing(&path)?)).await?)
     }
 
     /// One program of the run, on its data.
@@ -454,22 +454,20 @@ impl Apps {
     /// Shortens the time of a run and of each of its programs.
     #[cfg(test)]
     pub(super) fn set_budget(&self, lease: Duration, program: Duration) {
-        *self.budget.lock().unwrap_or_else(PoisonError::into_inner) = Some((lease, program));
+        *lock(&self.budget) = Some((lease, program));
     }
 
     /// The time of a whole run, and the part of it each of its programs may take.
     fn budget(&self) -> (Duration, Duration) {
         #[cfg(test)]
-        if let Some(budget) = *self.budget.lock().unwrap_or_else(PoisonError::into_inner) {
+        if let Some(budget) = *lock(&self.budget) {
             return budget;
         }
         (TURN_TIMEOUT, PATIENCE)
     }
 
     fn busy(&self) -> std::sync::MutexGuard<'_, std::collections::HashSet<(String, String)>> {
-        self.running_triggers
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
+        lock(&self.running_triggers)
     }
 
     fn take(self: &Arc<Self>, id: &str, name: &str) -> Result<Busy, String> {
@@ -543,7 +541,7 @@ impl Apps {
     /// What the clock's firing does, as the line of its task.
     pub(crate) async fn fired(self: &Arc<Self>, id: &str, name: &str) -> Result<String, String> {
         let known = self.engine.known_apps();
-        let known = known.map_err(|error| error.to_string())?;
+        let known = known.map_err(why)?;
         if known.iter().any(|known| known.id == id && known.suspended) {
             return Ok("L’app est suspendue : rien n’a été lancé.".to_owned());
         }
@@ -565,7 +563,7 @@ impl Apps {
     /// The owner's pause and resume.
     pub async fn pause(self: &Arc<Self>, id: &str, name: &str, paused: bool) -> Result<(), String> {
         let found = self.engine.pause_trigger(id, name, paused).await;
-        match found.map_err(|error| error.to_string())? {
+        match found.map_err(why)? {
             true => Ok(()),
             false => Err(format!("elle n’a pas de déclencheur « {name} »")),
         }

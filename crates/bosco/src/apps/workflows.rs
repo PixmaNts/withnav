@@ -9,11 +9,10 @@ use std::time::Instant;
 use bosco_api::app::Ability;
 use bosco_core::app::{Access, Manifest, WORKFLOW_SERVER, arguments, fit, workflow_schema};
 use bosco_engine::ports::tools::ToolRequest;
-use bosco_n1_worker::call::Raise;
-use serde_json::{Map, Value};
+use serde_json::Value;
 
 use super::Apps;
-use super::call::{Call, Outgoing, Outside, PATIENCE, Then, World, Writes};
+use super::call::{Call, PATIENCE, Silence, Then, Writes};
 
 /// Why a step's call gave no answer.
 #[derive(Debug)]
@@ -22,40 +21,6 @@ pub(crate) enum Refused {
     Unfit(String),
     /// What the step gives, or what the program did with it.
     Failed(String),
-}
-
-/// No outside: a call that asks for it is over, nothing of it kept.
-#[derive(Default)]
-pub(super) struct Closed {
-    asked: bool,
-}
-
-impl Closed {
-    fn refuse(&mut self) -> Outside {
-        self.asked = true;
-        Err((
-            Raise::Permission,
-            "nothing outside a workflow's call".to_owned(),
-        ))
-    }
-}
-
-impl World for Closed {
-    fn fetch(&mut self, _: &str, _: Option<&str>, _: Instant) -> Outside {
-        self.refuse()
-    }
-
-    fn tool(&mut self, _: &str, _: Map<String, Value>, _: Instant) -> Outside {
-        self.refuse()
-    }
-
-    fn send(&mut self, _: &Outgoing, _: Instant) -> Outside {
-        self.refuse()
-    }
-
-    fn halted(&self) -> bool {
-        self.asked
-    }
 }
 
 impl Apps {
@@ -171,7 +136,7 @@ impl Apps {
         });
         let mut call = Call::new(&version, name, args, self.now(), writes);
         call.until = until;
-        let closed = Ok(Closed::default());
+        let closed = Ok(Silence::closed());
         let done = self.run(call, self.data(id), closed, held).await;
         done.result.map_err(Refused::Failed)
     }

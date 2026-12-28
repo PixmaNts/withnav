@@ -736,12 +736,7 @@ impl AppTool {
         let id = id_of(args)?;
         let name = args["call"].as_str().unwrap_or_default();
         let running = self.apps.serving(id)?;
-        if running.manifest.view(name).is_none() && running.manifest.tool(name).is_none() {
-            return Err(format!(
-                "call names a view or a tool: {}",
-                running.manifest.callables()
-            ));
-        }
+        running.manifest.callable(name)?;
         Ok((id, name, running))
     }
 

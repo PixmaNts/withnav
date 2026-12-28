@@ -54,7 +54,7 @@ pub(crate) fn received(
     path: &str,
     bytes: &[u8],
 ) -> std::io::Result<()> {
-    let _one = WRITING.lock().unwrap_or_else(PoisonError::into_inner);
+    let _one = lock(&WRITING);
     let mut known = all(dirs);
     known.retain(|path, _| root.join(path).is_file());
     while known.len() >= REMEMBERED {
@@ -84,7 +84,7 @@ impl Apps {
     pub fn drop_file(&self, name: &str, body: &[u8]) -> Result<String, String> {
         let file = given(name, body)?;
         let token = token();
-        let mut all = self.given.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut all = lock(&self.given);
         while all.len() >= GIVEN
             || !all.is_empty()
                 && all.iter().map(|(_, had)| had.size).sum::<usize>() + file.size > WAITING_BYTES
@@ -117,7 +117,7 @@ impl Apps {
             let file = match from {
                 Giver::Page => {
                     let token = value.as_str().unwrap_or_default();
-                    let all = self.given.lock().unwrap_or_else(PoisonError::into_inner);
+                    let all = lock(&self.given);
                     let kept = all.iter().find(|(known, _)| known == token);
                     let file = kept.ok_or(GONE)?.1.clone();
                     tokens.push(token.to_owned());
@@ -157,7 +157,7 @@ impl Apps {
 
     /// Takes the dropped files a call is about to run with: a token serves once, all or none.
     pub(super) fn take_given(&self, tokens: &[String]) -> Result<(), String> {
-        let mut all = self.given.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut all = lock(&self.given);
         if !tokens
             .iter()
             .all(|token| all.iter().any(|(known, _)| known == token))

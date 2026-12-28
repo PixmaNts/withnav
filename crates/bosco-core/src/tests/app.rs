@@ -62,15 +62,11 @@ fn a_manifest_keeps_the_order_of_its_author() {
     );
 }
 
-// Given manifests that ask for what Bosco cannot do yet
-// When they are read
-// Then each is refused with what to do instead, not as a misspelt key
+// Given a manifest that asks for a request no button may send
+// When it is read
+// Then it is refused with what `act` holds
 #[test]
-fn what_does_not_exist_yet_is_refused_in_plain_words() {
-    let poll = format!("{TOML}[polls.morning]\nevery = \"6h\"\n");
-    let said = faults(&poll);
-    assert!(said.contains("cannot watch a source"), "{said}");
-    assert!(!said.contains("is not known"), "{said}");
+fn what_cannot_be_sent_is_refused_in_plain_words() {
     let act = TOML.replace(
         "[reach]\n",
         "[reach]\nact = [\"GET https://api.example.org/off\"]\n",

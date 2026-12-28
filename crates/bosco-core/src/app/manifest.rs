@@ -172,8 +172,19 @@ impl Manifest {
         self.triggers.iter().find(|trigger| trigger.name == name)
     }
 
-    /// The names a call may give, for the message that refuses another.
-    pub fn callables(&self) -> String {
+    /// The inputs of the view or the tool `name`, and the tool; what a call may name otherwise.
+    pub fn callable(&self, name: &str) -> Result<(&[Input], Option<&Tool>), String> {
+        if let Some(view) = self.view(name) {
+            return Ok((&view.input, None));
+        }
+        let tool = self.tool(name).ok_or_else(|| {
+            let known = self.callables();
+            format!("call names a view or a tool ({known}), not \"{name}\"")
+        })?;
+        Ok((&tool.input, Some(tool)))
+    }
+
+    fn callables(&self) -> String {
         self.views
             .iter()
             .map(|view| view.name.as_str())
@@ -197,19 +208,6 @@ impl Manifest {
         }
     }
 }
-
-/// What does not exist yet, said as it is: a refusal that only names an unknown key sends the
-/// author looking for the right spelling.
-const NOT_YET: [(&str, &str); 2] = [
-    (
-        "polls",
-        "an app cannot watch a source and start workflows yet; propose a data source with source_propose for that",
-    ),
-    (
-        "persona",
-        "an app cannot bring a persona yet; propose the persona itself",
-    ),
-];
 
 struct Faults(Vec<String>);
 
@@ -272,19 +270,9 @@ impl Faults {
 
     fn manifest(&mut self, id: &str, table: &Table, program: &str) -> Manifest {
         let top = "app.toml";
-        for (key, why) in NOT_YET {
-            if table.contains_key(key) {
-                self.say(format!("[{key}]: {why}"));
-            }
-        }
-        let known: Table = table
-            .iter()
-            .filter(|(key, _)| !NOT_YET.iter().any(|(later, _)| later == key))
-            .map(|(key, value)| (key.clone(), value.clone()))
-            .collect();
         self.keys(
             top,
-            &known,
+            table,
             &["id", "title", "api"],
             &["reach", "views", "tools", "triggers", "icon", "color"],
         );

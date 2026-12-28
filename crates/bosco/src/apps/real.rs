@@ -1,6 +1,7 @@
 //! The real outside, for a call: the web, the machine's own report and the tools of the declared
 //! MCP servers, with the secrets the owner allowed.
 
+use super::why;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Instant;
@@ -82,6 +83,24 @@ pub(super) async fn granted(
         }
         not_granted(&name)
     })
+}
+
+/// Hands `tool` the files its arguments name, and reads what it made of them. The caller has
+/// asked [`Grants::file`] whether it may.
+pub(super) async fn given(
+    tool: &McpTool,
+    name: &str,
+    mut args: Map<String, Value>,
+    files: &[Held],
+    data: &Path,
+    host: Option<&PersonaHost>,
+) -> Outside {
+    // Held until the call is over, however it ends.
+    let _copies = handover::substitute(data, tool.runs_locally(), name, &mut args, files)?;
+    let refused = |why| (Raise::Permission, why);
+    let host = host.ok_or_else(|| refused(not_granted(name)))?;
+    let answer = granted(host, tool, args, &CancellationToken::new(), Consent::File).await;
+    handover::read(name, answer.map_err(refused)?)
 }
 
 /// What a call may ask of the outside, beside its manifest: what the owner approved, and for a
@@ -324,8 +343,7 @@ impl Real {
         // What leaves in a header, to be taken out of what comes back.
         let mut sealed = Vec::new();
         let headers = headers(manifest, agreed, |name| {
-            let value =
-                crate::secrets::get(&apps.dirs.config_dir, name).map_err(|error| error.to_string());
+            let value = crate::secrets::get(&apps.dirs.config_dir, name).map_err(why);
             sealed.extend(value.clone().ok().flatten());
             value
         });
@@ -555,7 +573,7 @@ impl Real {
     }
 
     /// A call that hands a file of this call to a tool.
-    fn handed(&mut self, name: &str, mut args: Map<String, Value>, until: Instant) -> Outside {
+    fn handed(&mut self, name: &str, args: Map<String, Value>, until: Instant) -> Outside {
         let Some(tool) = self.tools.get(name).cloned() else {
             return Err((Raise::Os, handover::silent(name)));
         };
@@ -563,28 +581,19 @@ impl Real {
         self.grants
             .file(name, read_only, declaration)
             .map_err(|why| (Raise::Permission, why))?;
-        // Held until the call is over, however it ends.
-        let _copies = handover::substitute(
-            &self.data,
-            tool.runs_locally(),
+        let given = given(
+            &tool,
             name,
-            &mut args,
+            args,
             &self.files,
-        )?;
-        let cancel = CancellationToken::new();
-        let answer = self.runtime.block_on(async {
-            tokio::select! {
-                answer = async {
-                    let host = self.host.as_ref().ok_or_else(|| not_granted(name))?;
-                    granted(host, &tool, args, &cancel, Consent::File).await
-                } => answer,
-                () = tokio::time::sleep_until(until.into()) => {
-                    Ok(DirectOutcome::Unknown(UnknownOutcome::Timeout))
-                }
-            }
-        });
-        let answer = answer.map_err(|why| (Raise::Permission, why))?;
-        handover::read(name, answer)
+            &self.data,
+            self.host.as_ref(),
+        );
+        self.runtime
+            .block_on(async { tokio::time::timeout_at(until.into(), given).await })
+            .unwrap_or_else(|_| {
+                handover::read(name, DirectOutcome::Unknown(UnknownOutcome::Timeout))
+            })
     }
 }
 

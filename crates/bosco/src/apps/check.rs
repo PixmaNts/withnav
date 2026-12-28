@@ -1,6 +1,7 @@
 //! Is a version good: its manifest, its schema on empty data and on a copy of the owner's, its
 //! views before anything was read and on his data, then its tests on recorded answers.
 
+use super::why;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -15,10 +16,9 @@ use serde_json::{Map, Value, json};
 use super::Running;
 use super::call::{Call, Done, Outgoing, Outside, Silence, World, Writes};
 use super::data::{Data, Mode};
-use super::files::{copy, erase};
+use super::files::{copy, copy_unchanged, erase};
 use super::reach;
 use super::story::{self, Answers, Expect, Played, Query, Step, Story, Word, find};
-use super::workflows::Closed;
 
 /// The hour a test runs at when it does not say: any fixed one, so that it passes tomorrow too.
 const NOW: &str = "2026-12-23T07:30:00+01:00";
@@ -47,7 +47,7 @@ pub(super) struct Bench {
 impl Bench {
     pub(super) fn new(under: &Path, worker: &Path) -> Result<Self, String> {
         let dir = under.join(format!(".check-{}", super::token()));
-        crate::dirs::create_private(&dir).map_err(|error| error.to_string())?;
+        crate::dirs::create_private(&dir).map_err(why)?;
         let (_, zone) = named_zone(DEFAULT_ZONE).expect("a zone Bosco always knows");
         Ok(Self {
             dir,
@@ -66,8 +66,8 @@ impl Bench {
     /// The bytes of a consistent copy of the data at `from`.
     pub(super) fn exported(&self, from: &Path) -> Result<Vec<u8>, String> {
         let to = self.dir.join("export.sqlite");
-        copy(from, &to)?;
-        std::fs::read(&to).map_err(|error| error.to_string())
+        copy_unchanged(from, &to)?;
+        std::fs::read(&to).map_err(why)
     }
 }
 
@@ -323,16 +323,7 @@ impl Version<'_> {
                 "only a step that runs a trigger takes answer and trouble".to_owned(),
             ));
         }
-        let (inputs, tool) = match (manifest.view(name), manifest.tool(name)) {
-            (Some(view), _) => (&view.input, false),
-            (_, Some(tool)) => (&tool.input, true),
-            _ => {
-                return Err(one(format!(
-                    "\"call\" names a view or a tool of the manifest ({}), not \"{name}\"",
-                    manifest.callables()
-                )));
-            }
-        };
+        let (inputs, tool) = manifest.callable(name).map_err(one)?;
         let args = arguments(inputs, &given(inputs, &step.args)).map_err(|faults| {
             faults
                 .iter()
@@ -341,11 +332,9 @@ impl Version<'_> {
         })?;
         let now = step.now.as_deref().unwrap_or(NOW);
         let mut world = Recorded::new(step);
-        let writes = tool.then(|| Writes::new(format!("step-{at}"), name, &args));
-        let workflow = manifest
-            .tool(name)
-            .is_some_and(|tool| tool.workflow.is_some());
-        let mut closed = Closed::default();
+        let writes = tool.map(|_| Writes::new(format!("step-{at}"), name, &args));
+        let workflow = tool.is_some_and(|tool| tool.workflow.is_some());
+        let mut closed = Silence::closed();
         let call_world: &mut dyn World = if workflow { &mut closed } else { &mut world };
         let done = self.call(name, args, now, writes, path, call_world);
         if closed.halted() {
@@ -362,7 +351,7 @@ impl Version<'_> {
         page_data(&mut value, manifest.view(name)).map_err(one)?;
         let display = match (&value, tool) {
             (Value::Object(_), _) => shown(&value, manifest).map_err(one)?,
-            (Value::Null, _) | (_, true) => None,
+            (Value::Null, _) | (_, Some(_)) => None,
             _ => {
                 return Err(one(format!(
                     "a view returns a display or None, not {value}"

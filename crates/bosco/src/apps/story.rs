@@ -1,6 +1,7 @@
 //! What a test may say. The owner reads « essais réussis » on the proposal: one that asserts nothing,
 //! or that finds « 42 » in « -42 € », would lie to him (review of 2026-12-23).
 
+use super::why;
 use std::collections::BTreeMap;
 
 use bosco_n1_worker::call::Raise;
@@ -143,9 +144,8 @@ impl Expect {
 
 /// An object and nothing else: serde would also read a struct from a list, field by field.
 fn object<T: DeserializeOwned>(value: Value) -> Result<T, String> {
-    let object: Map<String, Value> =
-        serde_json::from_value(value).map_err(|error| error.to_string())?;
-    serde_path_to_error::deserialize(Value::Object(object)).map_err(|error| error.to_string())
+    let object: Map<String, Value> = serde_json::from_value(value).map_err(why)?;
+    serde_path_to_error::deserialize(Value::Object(object)).map_err(why)
 }
 
 fn expectation<'de, D: Deserializer<'de>>(from: D) -> Result<Expect, D::Error> {
@@ -192,7 +192,7 @@ pub(super) fn read(file: &str, text: &str) -> Result<Story, Vec<String>> {
         steps: Vec<Map<String, Value>>,
     }
     let written: Written = serde_json::from_str(text)
-        .map_err(|error| error.to_string())
+        .map_err(why)
         .and_then(object)
         .map_err(|why| vec![format!("{file}: {why}")])?;
     let (mut steps, mut faults, mut asserts) = (Vec::new(), Vec::new(), false);

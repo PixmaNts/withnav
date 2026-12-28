@@ -17,7 +17,7 @@ impl Apps {
         let Some(files) = &approval.files else {
             return Ok(());
         };
-        crate::dirs::create_private(&self.dir(id)).map_err(|error| error.to_string())?;
+        crate::dirs::create_private(&self.dir(id)).map_err(why)?;
         let schema = files.get(SCHEMA).map_or("", String::as_str);
         let next = self.next(id, approval.version);
         erase(&next);
@@ -94,7 +94,6 @@ impl Apps {
             this.follow(&version.id, &before, version.schema(), &after)
         })
         .await
-        .map_err(|_| "la comparaison des données s’est arrêtée".to_owned())?
     }
 
     /// Accepts the proposal `id` with `choice`, one of its answers, `read` being what he was
@@ -108,7 +107,7 @@ impl Apps {
         let data = read.evidence.data.as_ref();
         let compared = data.and_then(|data| data.digest.clone());
         let accepted = self.engine.accept_app(id, choice, compared).await;
-        accepted.map_err(|error| error.to_string())?
+        accepted.map_err(why)?
     }
 
     /// What the owner's answer leaves to do on the files, once the engine has recorded it.
@@ -130,10 +129,10 @@ impl Apps {
                 fs::remove_dir_all(&dir)
             } else {
                 let aside = self.aside();
-                crate::dirs::create_private(&aside).map_err(|error| error.to_string())?;
+                crate::dirs::create_private(&aside).map_err(why)?;
                 fs::rename(&dir, aside.join(self.aside_name(id)))
             };
-            gone.map_err(|error| error.to_string())?;
+            gone.map_err(why)?;
         }
         drafts::forget(&self.dirs, id);
         Ok(())
@@ -147,7 +146,7 @@ impl Apps {
             return Ok(());
         }
         let kept = self.kept(id, version)?;
-        replace(&next, &self.data(id), Some(&kept)).map_err(|error| error.to_string())?;
+        replace(&next, &self.data(id), Some(&kept)).map_err(why)?;
         drafts::forget(&self.dirs, id);
         let _ = fs::remove_file(self.dir(id).join("shown.json"));
         Ok(())
@@ -178,23 +177,20 @@ impl Apps {
         sentence: &str,
         conversation: Option<String>,
     ) -> Result<NewApp, String> {
-        let now = self
-            .engine
-            .active_app(id)
-            .map_err(|error| error.to_string())?;
+        let now = self.engine.active_app(id).map_err(why)?;
         if now.as_ref().is_some_and(|now| now.version == version) {
             return Err(format!("la version {version} est déjà en service"));
         }
         let old = self
             .engine
             .app_version(id, version)
-            .map_err(|error| error.to_string())?
+            .map_err(why)?
             .filter(|old| !old.files.is_empty())
             .ok_or_else(|| format!("il n’y a pas de version {version}"))?;
         let approved = self
             .engine
             .app_versions(id)
-            .map_err(|error| error.to_string())?
+            .map_err(why)?
             .iter()
             .any(|known| i64::try_from(known.version) == Ok(version) && known.state == "accepted");
         if !approved {
@@ -209,8 +205,7 @@ impl Apps {
             let kept = blocking(file, move || {
                 this.kept_data(&old.id, &old.files, named.as_deref())
             })
-            .await
-            .map_err(|_| "la préparation s’est arrêtée".to_owned())??;
+            .await?;
             kept.unzip()
         };
         Ok(NewApp {
@@ -328,7 +323,7 @@ impl AppHost for Port {
                     _file: file,
                 })
             });
-            let ready = made.await.map_err(|_| "la préparation s’est arrêtée")??;
+            let ready = made.await?;
             Ok(Box::new(ready) as Box<dyn Prepared>)
         })
     }

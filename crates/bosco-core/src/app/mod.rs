@@ -77,9 +77,6 @@ pub fn file_refusal(name: &str) -> Option<String> {
     match name {
         MANIFEST | PROGRAM | SCHEMA | PAGE => None,
         _ if test => None,
-        "persona.md" => Some(
-            "persona.md: an app cannot bring a persona yet; propose the persona itself".to_owned(),
-        ),
         _ => Some(format!(
             "no file \"{name}\" in an app; they are {MANIFEST}, {PROGRAM}, {SCHEMA}, {PAGE} and {TESTS}<name>.json"
         )),

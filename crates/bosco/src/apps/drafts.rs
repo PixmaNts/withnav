@@ -2,6 +2,7 @@
 //! their record ([`super::trial`]) and `proposed-<digest>.sqlite` (the trials' data as a proposal
 //! showed it). Nothing here is in service.
 
+use super::why;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -28,7 +29,7 @@ pub(super) fn proposed(dirs: &BoscoDirs, id: &str, digest: &str) -> PathBuf {
 }
 
 /// The files of an app in the folder `at`; what is not one of them is left out.
-pub(crate) fn read(at: &Path) -> std::io::Result<Files> {
+pub(super) fn read(at: &Path) -> std::io::Result<Files> {
     let mut out = Files::new();
     for (prefix, dir) in [("", at.to_owned()), (TESTS, at.join("tests"))] {
         let entries = match fs::read_dir(&dir) {
@@ -39,9 +40,7 @@ pub(crate) fn read(at: &Path) -> std::io::Result<Files> {
         for entry in entries {
             let entry = entry?;
             let name = format!("{prefix}{}", entry.file_name().to_string_lossy());
-            // `persona.md` is read so that the check can refuse it in words.
-            let known = file_refusal(&name).is_none() || name == "persona.md";
-            if known && entry.file_type()?.is_file() {
+            if file_refusal(&name).is_none() && entry.file_type()?.is_file() {
                 out.insert(name, fs::read_to_string(entry.path())?);
             }
         }
@@ -49,43 +48,17 @@ pub(crate) fn read(at: &Path) -> std::io::Result<Files> {
     Ok(out)
 }
 
-/// Where [`write`] sets the old files aside while the new ones take their name.
-fn aside(at: &Path) -> PathBuf {
-    at.with_extension("old")
-}
-
-/// The folder to read the files of `at` from: the one set aside, when a stop left no other.
-pub(super) fn standing(at: PathBuf) -> PathBuf {
-    let old = aside(&at);
-    if !at.exists() && old.exists() {
-        old
-    } else {
-        at
-    }
-}
-
-/// Replaces the files in the folder `at` by `files`, all or none.
+/// Replaces the files in the folder `at` by `files`, written whole beside it first.
 pub(super) fn write(at: &Path, files: &Files) -> Result<(), String> {
-    let words = |error: &dyn std::fmt::Display| format!("the draft was not written: {error}");
+    let words = |error: std::io::Error| format!("the draft was not written: {error}");
     let staged = at.with_extension("new");
     let _ = fs::remove_dir_all(&staged);
-    crate::dirs::create_private(&staged.join("tests")).map_err(|error| words(&error))?;
+    crate::dirs::create_private(&staged.join("tests")).map_err(super::why)?;
     for (name, text) in files {
-        fs::write(staged.join(name), text).map_err(|error| words(&error))?;
+        fs::write(staged.join(name), text).map_err(words)?;
     }
-    put(&staged, at).map_err(|error| words(&error))
-}
-
-/// Gives the folder `staged` the name `at`; what had it stays aside until then.
-fn put(staged: &Path, at: &Path) -> std::io::Result<()> {
-    let old = aside(at);
-    if at.exists() {
-        let _ = fs::remove_dir_all(&old);
-        fs::rename(at, &old)?;
-    }
-    fs::rename(staged, at)?;
-    let _ = fs::remove_dir_all(&old);
-    Ok(())
+    let _ = fs::remove_dir_all(at);
+    fs::rename(&staged, at).map_err(words)
 }
 
 /// Forgets a draft once a version is approved: left there, it would bring back in the next change
@@ -101,7 +74,7 @@ pub(super) fn freeze(dirs: &BoscoDirs, id: &str) -> Result<String, String> {
     super::files::copy(&data(dirs, id), &staged)?;
     let digest = super::files::digest(&staged)?;
     let to = proposed(dirs, id, &digest);
-    fs::rename(&staged, to).map_err(|error| error.to_string())?;
+    fs::rename(&staged, to).map_err(why)?;
     Ok(digest)
 }
 
@@ -122,24 +95,5 @@ pub(super) fn forget_checks(dirs: &BoscoDirs) {
         if entry.file_name().to_string_lossy().starts_with(".check-") {
             let _ = fs::remove_dir_all(entry.path());
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    // Given a draft, and a new one that cannot take its name
-    // When the write fails there
-    // Then the old one is still read, whole
-    #[test]
-    fn the_draft_stays_when_the_new_one_cannot_take_its_name() {
-        let dir = tempfile::tempdir().unwrap();
-        let at = dir.path().join("files");
-        let program = "def page():\n    return None\n".to_owned();
-        let files = Files::from([("main.py".to_owned(), program)]);
-        write(&at, &files).unwrap();
-        assert!(put(&dir.path().join("missing"), &at).is_err());
-        assert_eq!(read(&standing(at)).unwrap(), files);
     }
 }

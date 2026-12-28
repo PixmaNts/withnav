@@ -1,6 +1,7 @@
 //! From a draft to its proposal: what it shows of it. One thing at a time is done on a draft:
 //! what a proposal shows is what was checked, and the data it offers is the data it showed.
 
+use super::why;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -167,9 +168,7 @@ impl Apps {
     /// Whether a version is in service: its data is there, even when Bosco no longer reads its files.
     pub(super) fn approved(&self, id: &str) -> Result<bool, String> {
         let active = self.engine.active_app(id);
-        active
-            .map(|active| active.is_some())
-            .map_err(|error| error.to_string())
+        active.map(|active| active.is_some()).map_err(why)
     }
 
     /// Whether the trials left in the data at `path` more than the rows of the program itself:
@@ -205,9 +204,7 @@ impl Apps {
         if first {
             let file = self.reading(id).await;
             let (this, name, files) = (Arc::clone(self), id.to_owned(), draft.files.clone());
-            let kept = blocking(file, move || this.kept_data(&name, &files, None))
-                .await
-                .map_err(|_| "la préparation s’est arrêtée".to_owned())??;
+            let kept = blocking(file, move || this.kept_data(&name, &files, None)).await?;
             if let Some((folder, effect)) = kept {
                 aside = Some(folder);
                 evidence.data = Some(effect);
@@ -272,7 +269,7 @@ impl Apps {
 
     pub(super) async fn send(&self, new: NewApp) -> Result<(String, i64), String> {
         let proposed = self.engine.propose_app(new).await;
-        proposed.map_err(|error| error.to_string())
+        proposed.map_err(why)
     }
 }
 

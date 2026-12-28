@@ -11,7 +11,7 @@ use super::changes::lines;
 use super::files::copy_unchanged;
 use super::*;
 
-const DATA: &str = "data.sqlite";
+pub(super) const DATA: &str = "data.sqlite";
 
 /// The id in a folder's name, `<id>-2026-12-24T10h00h00`; nothing for any other name, so that no
 /// request ever names a folder outside [`super::aside`].
@@ -128,7 +128,7 @@ impl Apps {
     fn former(&self, id: &str) -> Result<Option<i64>, String> {
         let versions = self.engine.app_versions(id);
         let mut approved: Vec<i64> = versions
-            .map_err(|error| error.to_string())?
+            .map_err(why)?
             .iter()
             .filter(|version| version.state == "accepted")
             .filter_map(|version| i64::try_from(version.version).ok())
@@ -145,35 +145,6 @@ impl Apps {
         Some(readable(old).ok()?.manifest.title)
     }
 
-    /// The data set aside in `folder` as one SQLite file.
-    pub async fn aside_export(self: &Arc<Self>, folder: &str) -> Result<Vec<u8>, String> {
-        let (at, id) = self.set_aside(folder)?;
-        let file = self.reading(&id).await;
-        let bench = self.bench()?;
-        blocking(file, move || {
-            let to = bench.path("export.sqlite");
-            copy_unchanged(&at.join(DATA), &to)?;
-            fs::read(to).map_err(|error| error.to_string())
-        })
-        .await
-        .map_err(|_| "the export stopped".to_owned())?
-    }
-
-    /// One table of it as CSV.
-    pub async fn aside_table(
-        self: &Arc<Self>,
-        folder: &str,
-        table: &str,
-    ) -> Result<String, String> {
-        let (at, id) = self.set_aside(folder)?;
-        let file = self.reading(&id).await;
-        let table = table.to_owned();
-        let work = move || Data::read(&at.join(DATA))?.csv(&table);
-        blocking(file, work)
-            .await
-            .map_err(|_| "the export stopped".to_owned())?
-    }
-
     /// Erases it for good: the owner's press alone, never a model's.
     pub async fn aside_erase(self: &Arc<Self>, folder: &str) -> Result<(), String> {
         let (_, id) = self.set_aside(folder)?;
@@ -185,7 +156,6 @@ impl Apps {
                 .map_err(|error| format!("Ces données n’ont pas pu être effacées : {error}"))
         })
         .await
-        .map_err(|_| "l’effacement s’est arrêté".to_owned())?
     }
 
     /// Makes at `next` the data a version of `id` with these `files` has from the data in

@@ -10,7 +10,7 @@ import { EngineError } from "../api"
 import { DEFAULT_PERSONA } from "../persona"
 import { threadHref } from "../chat-route"
 import {
-  clearAdminKey, discoverModels, getAdmin, getPresets, storeAdminKey, testConnection, writeAssignments, writeCatalogue,
+  discoverModels, getAdmin, getPresets, storeAdminKey, testConnection, writeAssignments, writeCatalogue,
   type AdminConnectionTest, type AdminDiscovery, type AdminPreset, type AdminState, type ProviderDraft,
 } from "../admin-api"
 import { ReadError } from "./parts"
@@ -197,8 +197,8 @@ function ProviderStep({ state, onState, onSignedOut, connected, onTested, onNext
 
   /** Takes back the connection this test had to save after a failed test. */
   const takeBack = async (stored: boolean) => {
+    if (stored) return
     const now = await getAdmin()
-    if (stored) await clearAdminKey(id)
     const { [id]: _, ...providers } = now.catalogue.providers
     onState(await writeCatalogue(now.revision, { ...now.catalogue, providers }))
   }

@@ -273,16 +273,29 @@ describe("the first-run flow", () => {
     await waitFor(() => expect(document.querySelector("[role=status][data-tone=bad]")?.textContent).toBe(words))
   })
 
-  it("saves nothing of a connection whose test failed, and keeps what was typed for the next try", async () => {
+  it("keeps a failed connection and its key for the next try", async () => {
     const host = await start({ testOk: false })
     await preset(/OmniRoute/)
     typeKey("sk-wrong")
     fireEvent.click(button("Tester la connexion"))
     await screen.findByText(/Clé refusée/)
-    expect(host.home.providers).toEqual([])
-    expect(sent(host.calls)).toEqual(["POST /catalogue", "POST /providers/omniroute/key", "POST /providers/omniroute/test", "POST /providers/omniroute/key/clear", "POST /catalogue"])
+    expect(host.home.providers.map((provider) => provider.id)).toEqual(["omniroute"])
+    expect(host.keys.omniroute).toBe("sk-wrong")
+    expect(sent(host.calls)).toEqual(["POST /catalogue", "POST /providers/omniroute/key", "POST /providers/omniroute/test"])
     expect((screen.getByLabelText(/^Clé/) as HTMLInputElement).value).toBe("sk-wrong")
     expect(button("Tester la connexion").disabled).toBe(false)
+  })
+
+  it("keeps a key replaced in another screen while a connection test fails", async () => {
+    const host = await start({ testOk: false, duringTest: (_home, keys) => { keys.omniroute = "replacement-key" } })
+    await preset(/OmniRoute/)
+    typeKey("first-key")
+    fireEvent.click(button("Tester la connexion"))
+    await screen.findByText(/Clé refusée/)
+    await waitFor(() => expect(button("Tester la connexion").disabled).toBe(false))
+    expect(host.keys.omniroute).toBe("replacement-key")
+    expect(host.home.providers.map((provider) => provider.id)).toContain("omniroute")
+    expect(document.body.textContent).not.toContain("replacement-key")
   })
 
   it("saves nothing either when the key is refused before the test", async () => {

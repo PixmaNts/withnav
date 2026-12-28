@@ -13,18 +13,6 @@ function Dialog({
   return <DialogPrimitive.Dialog {...props} />
 }
 
-function DialogTrigger({
-  ...props
-}: React.ComponentProps<typeof DialogPrimitive.DialogTrigger>) {
-  return <DialogPrimitive.DialogTrigger {...props} />
-}
-
-function DialogClose({
-  ...props
-}: React.ComponentProps<typeof DialogPrimitive.DialogClose>) {
-  return <DialogPrimitive.DialogClose {...props} />
-}
-
 function DialogOverlay({
   className,
   ...props
@@ -151,12 +139,9 @@ function DialogDescription({
 
 export {
   Dialog,
-  DialogClose,
   DialogContent,
   DialogDescription,
   DialogFooter,
   DialogHeader,
-  DialogOverlay,
   DialogTitle,
-  DialogTrigger,
 }

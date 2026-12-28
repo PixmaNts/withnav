@@ -13,12 +13,6 @@ function Sheet({
   return <SheetPrimitive.Dialog {...props} />
 }
 
-function SheetTrigger({
-  ...props
-}: React.ComponentProps<typeof SheetPrimitive.DialogTrigger>) {
-  return <SheetPrimitive.DialogTrigger {...props} />
-}
-
 function SheetClose({
   ...props
 }: React.ComponentProps<typeof SheetPrimitive.DialogClose>) {
@@ -102,16 +96,6 @@ function SheetHeader({ className, ...props }: React.ComponentProps<"div">) {
   )
 }
 
-function SheetFooter({ className, ...props }: React.ComponentProps<"div">) {
-  return (
-    <div
-      data-slot="sheet-footer"
-      className={cn("cn-sheet-footer mt-auto flex flex-col", className)}
-      {...props}
-    />
-  )
-}
-
 function SheetTitle({
   className,
   ...props
@@ -124,25 +108,4 @@ function SheetTitle({
   )
 }
 
-function SheetDescription({
-  className,
-  ...props
-}: React.ComponentProps<typeof SheetPrimitive.DialogDescription>) {
-  return (
-    <SheetPrimitive.DialogDescription
-      className={cn("cn-sheet-description", className)}
-      {...props}
-    />
-  )
-}
-
-export {
-  Sheet,
-  SheetTrigger,
-  SheetClose,
-  SheetContent,
-  SheetHeader,
-  SheetFooter,
-  SheetTitle,
-  SheetDescription,
-}
+export { Sheet, SheetClose, SheetContent, SheetHeader, SheetTitle }

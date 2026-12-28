@@ -191,27 +191,6 @@ async fn a_home_already_used_keeps_its_personas() {
     assert_eq!(server.changes().await, []);
 }
 
-// A webhook provisioned before the first start opened the engine: the home then passed for one
-// already used and served three personas nobody had added (found by reading on 2026-12-24).
-#[tokio::test]
-async fn a_webhook_provisioned_first_leaves_the_home_new() {
-    let root = tempfile::tempdir().unwrap();
-    let home = home(root.path(), "home");
-    let done = bosco(&home)
-        .args(["webhook", "provision", "--workflow", "wake", "--token-file"])
-        .arg(root.path().join("token"))
-        .output()
-        .unwrap();
-    assert!(
-        done.status.success(),
-        "{}",
-        String::from_utf8_lossy(&done.stderr)
-    );
-    let server = Server::start(&home);
-    assert_eq!(server.personas().await, ["bosco"]);
-    assert_eq!(server.changes().await, offered());
-}
-
 // Bosco refuses to start with more than sixteen personas, the four it comes with counted even when
 // they are not added: a thirteenth of the owner's own was accepted, and Bosco no longer started.
 #[tokio::test]

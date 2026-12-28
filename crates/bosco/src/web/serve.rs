@@ -160,11 +160,7 @@ pub async fn serve(
     let mut lingering = JoinSet::new();
     lingering.spawn(engine.clone().run_reminders());
     // A broken app is suspended there, after the start: it never holds Bosco up.
-    let apps = std::sync::Arc::clone(&personas.core().apps);
-    lingering.spawn(async move {
-        std::sync::Arc::clone(&apps).start().await;
-        apps.watch_inbox().await;
-    });
+    lingering.spawn(std::sync::Arc::clone(&personas.core().apps).start());
     lingering.spawn(personas.run_scheduled_tasks(engine.clone()));
     // The nightly backup, written off the runtime when one is due.
     if let Some(backups) = state.automatic_backups() {

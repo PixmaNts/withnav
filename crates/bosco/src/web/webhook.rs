@@ -1,7 +1,6 @@
 //! The webhook source from the owner's page: `POST /api/v1/sources/webhook` creates it or
 //! replaces its token. The token is in that one answer and nowhere else: the engine keeps its
-//! SHA-256 alone, and nothing here logs it or puts it in an error. The same source can also be
-//! provisioned offline with `bosco webhook provision`, which writes the token to a file.
+//! SHA-256 alone, and nothing here logs it or puts it in an error.
 
 use axum::Json;
 use axum::body::Bytes;
@@ -11,14 +10,28 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use bosco_api::web::{WebhookCreate, WebhookCreated};
 use bosco_engine::{EngineError, WebhookProvisioned};
+use sha2::{Digest, Sha256};
 
 use super::problem::Refusal;
 use super::request::object;
 use super::{HostState, problem};
-use crate::webhook::mint;
 
 /// A workflow id and two small fields; anything larger is not this body.
 const MAX_BODY_BYTES: usize = 1024;
+
+/// A new source token, 256 random bits in lowercase hex, and its [`verifier`].
+pub(super) fn mint() -> Result<(String, String), getrandom::Error> {
+    let mut bytes = [0u8; 32];
+    getrandom::getrandom(&mut bytes)?;
+    let token = hex::encode(bytes);
+    let verifier = verifier(&token);
+    Ok((token, verifier))
+}
+
+/// What the engine stores of a source token, and compares a presented one by.
+pub(super) fn verifier(token: &str) -> String {
+    hex::encode(Sha256::digest(token.as_bytes()))
+}
 
 fn conflict(code: &str) -> Response {
     problem::problem(StatusCode::CONFLICT, code, vec![])

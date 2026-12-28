@@ -765,10 +765,10 @@ async fn a_change_of_zone_does_not_suspend_an_app_whose_test_names_an_hour() {
 }
 
 // Given an owner in Tokyo
-// When the same draft is checked by `bosco ext check` and for its proposal
+// When the same draft is checked on its own bench and for its proposal
 // Then both find the same faults
 #[tokio::test]
-async fn ext_check_and_the_proposal_read_the_tests_alike() {
+async fn a_check_and_the_proposal_read_the_tests_alike() {
     let home = Home::new();
     home.engine.set_owner_zone("Asia/Tokyo").await.unwrap();
     let files = dated_garden();

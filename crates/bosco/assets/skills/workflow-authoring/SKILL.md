@@ -17,7 +17,7 @@ Ask concise grouped questions, then follow up only on what is still unclear:
    - `clock.once@1`: one automatic start at a specified instant, with no business payload. See **Schedule one run** in `workflow-triggers`.
    - `clock.cron@1`: one automatic start at each occurrence of a schedule, with no business payload. See **Schedule recurring runs** in `workflow-triggers`.
    - `kanban.owner_done@1`: one start when the owner marks a specific task done at the agreed revision. See **Wait for the owner to finish a task** in `workflow-tasks`.
-   - `webhook.wake@1`: one start each time an external service signals an event, with no business data. The owner provisions the source offline and tells you its id and generation; a workflow can only subscribe to that exact pair. See **Wake on a webhook signal** in `workflow-triggers`.
+   - `webhook.wake@1`: one start each time an external service signals an event, with no business data. The owner creates the source on Bosco's page and tells you its id and generation; a workflow can only subscribe to that exact pair. See **Wake on a webhook signal** in `workflow-triggers`.
 2. **Result:** what should each run do? If it depends on a condition, establish the exact criterion, what happens in each case and what always follows.
 3. **Limits:** how long may one run take (`limits.allowance_s`, in seconds)? Should it run at most
    so many times a day (`limits.runs_per_day`, 1 to 1000, counted per Paris day; beyond it events

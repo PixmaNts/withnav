@@ -85,7 +85,6 @@ pub mod telegram;
 pub mod update;
 pub mod vault;
 pub mod web;
-pub mod webhook;
 pub mod workflow_tools;
 
 pub use dirs::BoscoDirs;

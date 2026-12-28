@@ -1,12 +1,11 @@
 //! What is being written: `data/app-drafts/<id>/` with `files/`, the data of its trials and
-//! their record ([`super::trial`]) and `proposed-<digest>.sqlite` (the trials' data as a proposal showed
-//! it). Nothing here is in service.
+//! their record ([`super::trial`]) and `proposed-<digest>.sqlite` (the trials' data as a proposal
+//! showed it). Nothing here is in service.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use super::files::erase;
-use super::proposal::{InboxAnswer, InboxRequest};
 use crate::BoscoDirs;
 use bosco_core::app::{Files, TESTS, file_refusal};
 
@@ -124,78 +123,6 @@ pub(super) fn forget_checks(dirs: &BoscoDirs) {
             let _ = fs::remove_dir_all(entry.path());
         }
     }
-}
-
-pub(super) const REQUEST: &str = "request.json";
-const ANSWER: &str = "answer.json";
-
-/// The id an app's own manifest gives it.
-pub(super) fn id_in(files: &Files) -> Result<String, String> {
-    let text = files
-        .get(bosco_core::app::MANIFEST)
-        .ok_or("app.toml is missing")?;
-    let table: toml::Table = text
-        .parse()
-        .map_err(|error: toml::de::Error| format!("app.toml: {error}"))?;
-    table
-        .get("id")
-        .and_then(toml::Value::as_str)
-        .filter(|id| bosco_core::app::valid_id(id))
-        .map(str::to_owned)
-        .ok_or_else(|| "app.toml: id is 2 to 40 lowercase letters, digits or dashes".to_owned())
-}
-
-/// Leaves a request in the inbox; its folder. It is complete once it has its name.
-pub(super) fn ask(
-    dirs: &BoscoDirs,
-    request: &InboxRequest,
-    files: &Files,
-) -> Result<PathBuf, String> {
-    let words = |error: &dyn std::fmt::Display| format!("the request was not written: {error}");
-    let inbox = root(dirs).join(INBOX);
-    let staged = root(dirs).join(format!(".check-{}", super::token()));
-    crate::dirs::create_private(&staged).map_err(|error| words(&error))?;
-    crate::dirs::create_private(&inbox).map_err(|error| words(&error))?;
-    write(&staged.join("files"), files)?;
-    let bytes = serde_json::to_vec(request).map_err(|error| words(&error))?;
-    fs::write(staged.join(REQUEST), bytes).map_err(|error| words(&error))?;
-    let folder = inbox.join(super::token());
-    fs::rename(&staged, &folder).map_err(|error| words(&error))?;
-    Ok(folder)
-}
-
-const INBOX: &str = ".inbox";
-
-/// The requests nobody answered yet, oldest first.
-pub(super) fn inbox(dirs: &BoscoDirs) -> Vec<PathBuf> {
-    let mut folders: Vec<PathBuf> = fs::read_dir(root(dirs).join(INBOX))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| path.join(REQUEST).exists() && !path.join(ANSWER).exists())
-        .collect();
-    folders.sort();
-    folders
-}
-
-pub(super) fn answered(folder: &Path, answer: &InboxAnswer) {
-    let staged = folder.join("answer.new");
-    let bytes = serde_json::to_vec(answer).unwrap_or_default();
-    let kept = fs::write(&staged, bytes).and_then(|()| fs::rename(&staged, folder.join(ANSWER)));
-    if let Err(error) = kept {
-        // Left there, it would be proposed again every two seconds.
-        tracing::warn!(%error, "an answer of the apps' inbox was not written");
-        let _ = fs::remove_dir_all(folder);
-    }
-}
-
-/// The answer to the request in `folder`, which goes with it.
-pub(super) fn take_answer(folder: &Path) -> Option<InboxAnswer> {
-    let bytes = fs::read(folder.join(ANSWER)).ok()?;
-    let answer = serde_json::from_slice(&bytes).ok()?;
-    let _ = fs::remove_dir_all(folder);
-    Some(answer)
 }
 
 #[cfg(test)]

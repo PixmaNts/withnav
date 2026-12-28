@@ -65,6 +65,9 @@ requests land in `develop`.
 - Bosco: in a scheduled task, a call that would need your agreement no longer stops the turn: it is
   refused to the persona, which goes on. A scheduled task still has no `bash` nor `fetch`. A task
   does not send again a call whose answer never came.
+- Bosco: `bosco app check`, `bosco app propose` and `bosco webhook provision` are removed. Bosco
+  writes and proposes apps itself (`app_write`, `app_propose`), and the webhook source is created
+  from the page (Administration › Réglages).
 
 ### Changed
 

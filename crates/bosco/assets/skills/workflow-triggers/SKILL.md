@@ -7,9 +7,9 @@ description: Load before writing a workflow subscription to a webhook, one-time 
 
 ## Wake on a webhook signal
 
-The owner prepares the source offline, with `bosco webhook provision`, and keeps the token it
-writes; you never create, read, replace or stop it. Ask for the source id and the generation the
-command printed, or read them in the sentence `workflows_read` shows for a workflow already woken by
+The owner creates the source on Bosco's page (Administration › Réglages › « Source webhook »),
+which shows its token once; you never create, read, replace or stop it. Ask for the source id and
+the generation the page showed, or read them in the sentence `workflows_read` shows for a workflow already woken by
 that source (« À chaque signal de la source webhook (génération 1), sans données ; peut démarrer
 plusieurs fois »). For example, replace both values in this single subscription:
 `"subscribe":[{"event":"webhook.wake@1","source":"webhook","generation":1}]`.

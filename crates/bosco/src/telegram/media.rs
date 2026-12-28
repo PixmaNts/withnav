@@ -352,13 +352,13 @@ impl Inner {
             .as_ref()
             .map(|group| format!("{}/{group}", place.key));
         let mut albums = self.albums.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(key) = &album {
-            if let Some((open, last)) = albums.open.get_mut(key) {
-                open.items.push(item);
-                open.updates.push(update);
-                *last = Instant::now();
-                return;
-            }
+        if let Some(key) = &album
+            && let Some((open, last)) = albums.open.get_mut(key)
+        {
+            open.items.push(item);
+            open.updates.push(update);
+            *last = Instant::now();
+            return;
         }
         // What is only refused needs no job of its own.
         if album.is_none()

@@ -10,6 +10,8 @@ use std::collections::BTreeMap;
 
 use serde_json::{Map, Value};
 
+use super::workflow::{Step, StepKind};
+use crate::canonical::pointer;
 use crate::n0::{check, schema, syntax::KEYWORDS};
 
 /// The branch an `if` step takes for its condition's value.
@@ -57,6 +59,70 @@ pub fn all(block: &Value) -> Vec<&Value> {
         found.push(step);
         for (_, arm) in arms(step) {
             found.extend(all(arm));
+        }
+    }
+    found
+}
+
+/// One block a step contains.
+pub struct Arm<'a> {
+    pub name: &'a str,
+    /// Where the block is written, as a JSON Pointer from its step.
+    pub path: String,
+    pub steps: &'a [Step],
+}
+
+impl Step {
+    /// The blocks the step contains; empty for a step without arms. An `ask` step's arms are one
+    /// per answer followed by `on_refused`, so a refusal is one more route.
+    pub fn arms(&self) -> Vec<Arm<'_>> {
+        let arm = |under: &str, name, steps| Arm {
+            name,
+            path: pointer(under, name),
+            steps,
+        };
+        match &self.kind {
+            StepKind::If(branch) => vec![
+                arm("", "then", &branch.then),
+                arm("", "else", &branch.otherwise),
+            ],
+            StepKind::Loop(repeat) => vec![arm("/loop", "do", &repeat.body)],
+            StepKind::Decide(decide) => decide
+                .answers
+                .iter()
+                .map(|(name, steps)| arm("/decide/answers", name, steps))
+                .collect(),
+            StepKind::Ask(ask) => ask
+                .on_answer
+                .iter()
+                .map(|(name, steps)| arm("/ask/on_answer", name, steps))
+                .chain([arm("/ask", "on_refused", &ask.on_refused)])
+                .collect(),
+            StepKind::FindTasks(find) => vec![
+                arm("/find_tasks", "none", &find.none),
+                arm("/find_tasks", "one", &find.one),
+                arm("/find_tasks", "several", &find.several),
+            ],
+            StepKind::Tool(_)
+            | StepKind::Agent(_)
+            | StepKind::Transform(_)
+            | StepKind::Task(_)
+            | StepKind::Seen(_)
+            | StepKind::Output(_)
+            | StepKind::Call(_)
+            | StepKind::Schedule(_) => Vec::new(),
+        }
+    }
+}
+
+/// Every step of `block` at any depth with its JSON Pointer, `block` being written at `path`.
+pub(crate) fn located<'a>(block: &'a [Step], path: &str) -> Vec<(String, &'a Step)> {
+    let mut found = Vec::new();
+    for (index, step) in block.iter().enumerate() {
+        let at = pointer(path, &index.to_string());
+        found.push((at.clone(), step));
+        for arm in step.arms() {
+            found.extend(located(arm.steps, &format!("{at}{}", arm.path)));
         }
     }
     found

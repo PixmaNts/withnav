@@ -1,4 +1,5 @@
 use super::*;
+use bosco_core::definitions::set_decide_models;
 
 pub enum ReplacementWrite {
     Done(Value),
@@ -87,49 +88,6 @@ fn restore_assignments(
     moved
 }
 
-fn replace_steps(value: &mut Value, from: &str, to: &str) {
-    match value {
-        Value::Array(values) => values
-            .iter_mut()
-            .for_each(|step| replace_steps(step, from, to)),
-        Value::Object(object) if object.contains_key("id") => {
-            if object.contains_key("decide")
-                && object.get("model").and_then(Value::as_str) == Some(from)
-            {
-                object.insert("model".into(), Value::from(to));
-            }
-            for key in ["then", "else"] {
-                if let Some(block) = object.get_mut(key) {
-                    replace_steps(block, from, to);
-                }
-            }
-            for (kind, arm) in [
-                ("loop", "do"),
-                ("ask", "on_refused"),
-                ("find_tasks", "none"),
-                ("find_tasks", "one"),
-                ("find_tasks", "several"),
-            ] {
-                if let Some(block) = object.get_mut(kind).and_then(|step| step.get_mut(arm)) {
-                    replace_steps(block, from, to);
-                }
-            }
-            for (kind, arm) in [("decide", "answers"), ("ask", "on_answer")] {
-                if let Some(branches) = object
-                    .get_mut(kind)
-                    .and_then(|step| step.get_mut(arm))
-                    .and_then(Value::as_object_mut)
-                {
-                    for block in branches.values_mut() {
-                        replace_steps(block, from, to);
-                    }
-                }
-            }
-        }
-        _ => {}
-    }
-}
-
 impl Engine {
     pub async fn replace_model(
         &self,
@@ -163,7 +121,9 @@ impl Engine {
         let mut proposals = Vec::new();
         for id in &preview.usage.workflows {
             if let Some(mut workflow) = self.workflow_definition(id)? {
-                replace_steps(&mut workflow.definition["steps"], from, to);
+                set_decide_models(&mut workflow.definition, |model| {
+                    (model == from).then(|| to.to_owned())
+                });
                 proposals.push((
                     id.clone(),
                     workflow.version,

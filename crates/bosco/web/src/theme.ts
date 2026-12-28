@@ -20,11 +20,11 @@ export const MODES = [
 ] as const
 export type Family = (typeof FAMILIES)[number]["id"]
 export type Mode = (typeof MODES)[number]["id"]
-export type ThemeChoice = { family: Family; mode: Mode }
+type ThemeChoice = { family: Family; mode: Mode }
 
 /** The browser key the choice is kept under; index.html reads the same one. */
 export const THEME_KEY = "bosco.theme"
-export const DEFAULT_THEME: ThemeChoice = { family: "moss", mode: "system" }
+const DEFAULT_THEME: ThemeChoice = { family: "moss", mode: "system" }
 
 const isFamily = (v: unknown): v is Family => FAMILIES.some((f) => f.id === v)
 const isMode = (v: unknown): v is Mode => MODES.some((m) => m.id === v)

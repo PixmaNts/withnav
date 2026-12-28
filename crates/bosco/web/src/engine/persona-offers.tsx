@@ -15,7 +15,7 @@ import { nameOf } from "./persona-names"
  * The rights he chose to look at in the editor: ticked there once, saved by him alone. `ticked`: those the offer
  * ticked and he has not touched since, `null` before the editor did it.
  */
-export type Chosen = { tools: string[]; ticked: string[] | null }
+type Chosen = { tools: string[]; ticked: string[] | null }
 const chosen = new Map<string, Chosen>()
 /** Sent when he declines rights: `detail` names the persona and what the offer had ticked. */
 export const OFFER_DECLINED = "bosco:offer-declined"

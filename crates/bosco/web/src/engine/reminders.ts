@@ -1,4 +1,4 @@
-import { useEffect, useSyncExternalStore } from "react"
+import { useEffect } from "react"
 import { EngineError, listFirings, listReminders, reasonOf, type EngineFiring, type EngineReminder } from "./api"
 import { createStore } from "../store"
 

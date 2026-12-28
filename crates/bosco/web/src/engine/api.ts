@@ -16,7 +16,7 @@ import { textCall, type TextCall } from "./workflow-tool-text"
 export type Party = { kind: string; id?: string }
 export type Provenance = "owner" | "persona" | "workflow" | "external"
 /** One task another task waits for: its id, title and current state. */
-export type TaskDependency = { id: string; title: string; state: string }
+type TaskDependency = { id: string; title: string; state: string }
 export type EngineTask = {
   id: string
   title: string
@@ -63,7 +63,7 @@ export type EngineTaskDetail = EngineTask & {
  * A persona attempt that ended before its turn did: `stopped` when every outside call settled or only read,
  * `outcome_unknown` when a call able to act outside never settled, so its effect may already have happened.
  */
-export type EngineInterruption = {
+type EngineInterruption = {
   attempt: number
   outcome: "stopped" | "outcome_unknown"
   uncertain_calls: { tool: string; call_id: string }[]
@@ -160,7 +160,7 @@ export type RunQuestion = {
 }
 
 /** One event's outcome in an offline preview of a pending workflow modification. */
-export type PreviewOutcome =
+type PreviewOutcome =
   | { state: "completed" }
   | { state: "failed"; step?: string; code?: string }
   | { state: "would_ask"; step: string; options: string[] }
@@ -515,9 +515,9 @@ function testReport(v: unknown): TestReport | undefined {
 }
 
 /** A right the owner withdrew from a workflow and a pending question asks for again. */
-export type WithdrawnRight = { kind: "tool" | "execute"; target: string; withdrawn_at: number }
+type WithdrawnRight = { kind: "tool" | "execute"; target: string; withdrawn_at: number }
 
-export function proposedChange(v: unknown): ProposedChange | undefined {
+function proposedChange(v: unknown): ProposedChange | undefined {
   if (!v) return undefined
   const p = v as ProposedChange
   return {
@@ -702,7 +702,7 @@ function resultFieldText(field: unknown): string | null {
 }
 
 /** One field of a callable contract's typed object input, as the engine validates it. */
-export type CallableInputField = { name: string; type: string; optional: boolean }
+type CallableInputField = { name: string; type: string; optional: boolean }
 /**
  * A workflow's optional callable contract: what a persona reads when searching the catalogue, the
  * typed object input, the personas allowed to execute it, and the separate subset pinned into
@@ -819,7 +819,7 @@ export const agentToolWords = (tool: string) => {
   const mcp = AGENT_MCP_TOOL.exec(tool)
   return mcp ? `${mcp[2]} (${mcp[1]})` : tool
 }
-export type DecisionSpec = { step: string; model: string; defaultModel: boolean; question: string; arguments: [string, string][]; branches: string[] }
+type DecisionSpec = { step: string; model: string; defaultModel: boolean; question: string; arguments: [string, string][]; branches: string[] }
 export type TransformAsk = { step: string; program: string; arguments: [string, string][]; result: [string, string][]; limits: { cpu_ms: number; memory_bytes: number; output_bytes: number } }
 const TRANSFORM_NAME = /^[a-z_][a-z0-9_]{0,31}$/
 const TRANSFORM_DEFAULTS = { cpu_ms: 1000, memory_bytes: 67_108_864, output_bytes: 1_048_576 }
@@ -898,7 +898,7 @@ export function agentAsk(step: unknown): AgentAsk | null {
 
 /** One workflow `ask` step: the context expression shown to the owner and the options the question offers. */
 /** One `seen` step: its workflow set, whether it checks or adds the key, and the key expression. */
-export type SeenStepSpec = { step: string; set: string; mode: "check" | "add"; key: string }
+type SeenStepSpec = { step: string; set: string; mode: "check" | "add"; key: string }
 const SEEN_SET = /^[a-z0-9_]{1,32}$/
 
 /** A `seen` step as the engine validates it, or null when the step does not carry that shape. */
@@ -924,7 +924,7 @@ export function seenSteps(definition: Definition | null): { steps: SeenStepSpec[
   return { steps }
 }
 
-export type AskStepSpec = { step: string; context: string; options: string[]; /** The list he picks one item of, in place of options. */ from?: string }
+type AskStepSpec = { step: string; context: string; options: string[]; /** The list he picks one item of, in place of options. */ from?: string }
 
 /**
  * The workflow's `ask` steps at any depth; null when the definition is unreadable, has no steps list or an ask step
@@ -972,11 +972,11 @@ export function agentAsks(definition: Definition | null): { persona?: string; as
   return { persona: definition.persona, asks }
 }
 
-export type TaskWaitCreation = { step: string; creation: Record<string, unknown> }
-export type TaskWaitFind = { step: string; find: Record<string, unknown>; findTasks: boolean }
-export type TaskAutoStart = { step: string; persona: string }
-export type TaskResultRequest = { step: string }
-export type TaskWaits = { creations: TaskWaitCreation[]; finds: TaskWaitFind[]; autoStarts: TaskAutoStart[]; resultRequests: TaskResultRequest[] }
+type TaskWaitCreation = { step: string; creation: Record<string, unknown> }
+type TaskWaitFind = { step: string; find: Record<string, unknown>; findTasks: boolean }
+type TaskAutoStart = { step: string; persona: string }
+type TaskResultRequest = { step: string }
+type TaskWaits = { creations: TaskWaitCreation[]; finds: TaskWaitFind[]; autoStarts: TaskAutoStart[]; resultRequests: TaskResultRequest[] }
 
 const TASK_FIND_CRITERIA = ["category", "assignee", "state", "waiting_for"] as const
 const hasFindCriteria = (find: Record<string, unknown>) => TASK_FIND_CRITERIA.some((key) => key in find)
@@ -1041,10 +1041,10 @@ export function decisions(definition: Definition | null): DecisionSpec[] | null 
 }
 
 /** One event payload field of a source definition, in the result-shape formatter's words. */
-export type SourceField = { name: string; text: string; optional: boolean }
+type SourceField = { name: string; text: string; optional: boolean }
 
 /** A source definition as a change question shows it, parsed from the definition JSON. */
-export type SourceDefinition = {
+type SourceDefinition = {
   id: string
   description: string
   url: string
@@ -1106,7 +1106,7 @@ export const activatable = (read: Reading) => {
 }
 
 /** Whether the page can show every `agent` step the definition would activate: each readable, under a named persona. */
-export function agentsReadable(definition: Definition | null) {
+function agentsReadable(definition: Definition | null) {
   const read = agentAsks(definition)
   return !!read && (read.asks.length === 0 || !!read.persona)
 }
@@ -1117,7 +1117,7 @@ export const finishable = (t: EngineTask) => t.state === "todo" || t.state === "
 /** A terminal task state: done, failure or cancelled. */
 export const closed = (t: EngineTask) => t.state === "done" || t.state === "failure" || t.state === "cancelled"
 
-export type KindRef = { kind: string; version: number }
+type KindRef = { kind: string; version: number }
 export type WorkflowItem = {
   id: string
   state: string
@@ -1139,30 +1139,30 @@ export type WorkflowItem = {
  * ordinary task to do at that revision. `stale`: it changed without starting the workflow, which never will.
  * `started`: its one run exists.
  */
-export type OwnerDoneTrigger = { task_id: string; revision: number; state: string; run_id?: string; run_state?: string }
-export const OWNER_DONE_KIND = "kanban.owner_done@1"
+type OwnerDoneTrigger = { task_id: string; revision: number; state: string; run_id?: string; run_state?: string }
+const OWNER_DONE_KIND = "kanban.owner_done@1"
 /**
  * When a clock workflow runs and where that stands. `at` is the instant as the approved version writes it, offset
  * included. `due`: the instant has passed and no run exists yet (the host catches up, or the workflow or its persona
  * is paused or disabled and it waits). `started`: its one run exists.
  */
-export type ClockTrigger = { at: string; state: string; run_id?: string; run_state?: string }
-export const CLOCK_KIND = "clock.once@1"
+type ClockTrigger = { at: string; state: string; run_id?: string; run_state?: string }
+const CLOCK_KIND = "clock.once@1"
 /**
  * A recurring schedule and where it stands. `expression` is the five fields as the server reads them, `schedule` its
  * plain-French reading, `next` the next occurrence and `last` the last one admitted (UTC, to the second). `due`: some
  * occurrences wait (`waiting`) because the workflow is disabled or its persona paused; `scheduled`: none does.
  * `catch_up` is `once`, `all` or `skip`.
  */
-export type CronTrigger = {
+type CronTrigger = {
   expression: string; timezone: string; catch_up: string; schedule: string; next?: string; state: string; waiting: number
   last?: string; last_run_id?: string; last_run_state?: string
 }
-export const CRON_KIND = "clock.cron@1"
+const CRON_KIND = "clock.cron@1"
 export type GraphNode = { id: string; kind: string; label: string }
 export type GraphEdge = { from: string; to: string; label?: string }
 /** One set of a workflow's cross-run memory: its key count and last key added. */
-export type SeenSet = { set: string; count: number; last_key: string }
+type SeenSet = { set: string; count: number; last_key: string }
 export type WorkflowDetail = WorkflowItem & {
   /** Why it cannot run as it is: an app it calls no longer fits. */
   problem?: string
@@ -1171,7 +1171,7 @@ export type WorkflowDetail = WorkflowItem & {
   outputs: { name: string; type: string }[]
   seen?: SeenSet[]
 }
-export type WorkflowDefinition = { definition: Record<string, unknown>; persona: string; version: number }
+type WorkflowDefinition = { definition: Record<string, unknown>; persona: string; version: number }
 export type RunItem = {
   id: string
   workflow_id: string
@@ -1337,7 +1337,7 @@ export async function getTask(id: string, signal?: AbortSignal): Promise<EngineT
 }
 
 /** A new ordinary task, created by the owner: `assignee` is `owner` or `persona:<id>`; `due_at` a date YYYY-MM-DD. */
-export type NewTask = { title: string; category: string; description?: string; due_at?: string; assignee?: string; after?: string[] }
+type NewTask = { title: string; category: string; description?: string; due_at?: string; assignee?: string; after?: string[] }
 /** The fields an edit changes, and only those: `due_at: null` removes the due date; `after: []` removes every predecessor. */
 export type TaskPatch = { title?: string; description?: string; category?: string; due_at?: string | null; assignee?: string; after?: string[] } & (
   { state?: "todo" | "done" | "cancelled"; waiting_for?: never } | { state: "waiting"; waiting_for: string }
@@ -1498,7 +1498,7 @@ async function ownerPost<T>(path: string, body: unknown, read: (v: unknown) => T
 const personaPath = (persona: string) => `/api/v1/personas/${encodeURIComponent(persona)}`
 
 /** A folder deleting a persona erases, counted without following its links. */
-export type PersonaFolder = { path: string; files: number; bytes: number; links: number }
+type PersonaFolder = { path: string; files: number; bytes: number; links: number }
 /** Something left in place, and why (`code`, as in persona_lifecycle.rs). */
 export type KeptFolder = { path: string; code: string; detail: string }
 /** What prevents a deletion now, with the tasks, workflows, scheduled tasks or topics concerned. */

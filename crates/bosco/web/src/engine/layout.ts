@@ -14,15 +14,15 @@ export const NAV_POSITIONS = [
 ] as const
 export type NavPos = (typeof NAV_POSITIONS)[number]["id"]
 /** `dockW`, in px, is absent until the owner sets it: the dock then has the width the stylesheet gives. */
-export type Layout = {
+type Layout = {
   nav: NavPos; dock: boolean; dockW?: number; hideDockList?: boolean; hideFullList?: boolean
   /** The bar of the owner's applications: a column on the left when absent, else a second bar at the top. */
   bar?: "top"; barFolded?: boolean
 }
 
-export const LAYOUT_KEY = "bosco.layout"
+const LAYOUT_KEY = "bosco.layout"
 /** From this width the dock is on by default and 680 px wide, with room for the thread list (an ultrawide screen). */
-export const WIDE_PX = 2200
+const WIDE_PX = 2200
 
 /** The narrowest dock, and what stays for the screen beside it (shell.css keeps the same two). */
 export const DOCK_MIN_PX = 320

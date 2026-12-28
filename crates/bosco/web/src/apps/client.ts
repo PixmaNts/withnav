@@ -6,9 +6,9 @@ import { PROPOSAL_ANSWERED } from "../engine/proposal"
 import { isObject, type Json } from "../json"
 
 /** What the page knows of the owner's apps: read on its own clock, and again after each thing he does. */
-export type ViewItem = { name: string; title: string; place: string; icon?: string; color?: string; held?: boolean; html?: boolean }
-export type ToolItem = { name: string; label: string; description: string; fields: Field[] }
-export type Trigger = { name: string; title: string; when: string; model?: string; paused: boolean; writes?: boolean; running: boolean; next_at?: string; last_at?: string; published_at?: string; trouble?: string }
+type ViewItem = { name: string; title: string; place: string; icon?: string; color?: string; held?: boolean; html?: boolean }
+type ToolItem = { name: string; label: string; description: string; fields: Field[] }
+type Trigger = { name: string; title: string; when: string; model?: string; paused: boolean; writes?: boolean; running: boolean; next_at?: string; last_at?: string; published_at?: string; trouble?: string }
 export type AppItem = { id: string; title: string; state: string; version?: number; written?: number; reason?: string; proposal?: string; views: ViewItem[]; drops: ToolItem[]; triggers?: Trigger[] }
 export type Ability = { about: string; text: string; warn: boolean }
 export type Version = { version: number; hash: string; sentence: string; state: string; at: string; active: boolean }

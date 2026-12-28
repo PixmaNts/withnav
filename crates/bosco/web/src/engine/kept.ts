@@ -6,7 +6,7 @@ import { createStore } from "../store"
  * conversations they come from. It follows the page's reading of the engine, and each change made here. A failed read
  * keeps the last good one, with the error beside.
  */
-export type KeptList = { kept: KeptDisplay[]; at: Date | null; error: string | null }
+type KeptList = { kept: KeptDisplay[]; at: Date | null; error: string | null }
 
 /** While one is being read again, so that what comes of it shows as soon as it is there. */
 const REFRESHING_MS = 1_500

@@ -20,7 +20,7 @@ import { createStore } from "../store"
  * in a new conversation of its own, and is recorded as a task. The page only reads them, schedules one when the owner
  * sends the form, and stops one when the owner asks; opening Travail or a task never schedules, stops or runs anything.
  */
-export type ScheduledTasks = { scheduled_tasks: EngineScheduledTask[]; at: Date | null; error: string | null }
+type ScheduledTasks = { scheduled_tasks: EngineScheduledTask[]; at: Date | null; error: string | null }
 
 const store = createStore<ScheduledTasks>({ scheduled_tasks: [], at: null, error: null })
 export const useScheduledTasks = store.use
@@ -53,7 +53,7 @@ export function refreshScheduledTasks(): Promise<void> {
 }
 
 /** Keeps the scheduled tasks read while a view shows them: a minute apart at most, a moment after the next firing. */
-export function useScheduledTasksPolling(onSignedOut: () => void) {
+function useScheduledTasksPolling(onSignedOut: () => void) {
   useEffect(() => {
     signedOut = onSignedOut
     running++
@@ -189,7 +189,7 @@ function repeatFr(t: TimingValue): string {
 }
 
 /** One scheduled task: its title, persona, schedule, how its last firing went and a link to that task, and Arrêter. */
-export function ScheduledTaskLine({ scheduled_task: m }: { scheduled_task: EngineScheduledTask }) {
+function ScheduledTaskLine({ scheduled_task: m }: { scheduled_task: EngineScheduledTask }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const stop = async () => {

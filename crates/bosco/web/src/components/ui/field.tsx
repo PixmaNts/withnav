@@ -1,24 +1,12 @@
 "use client"
 
 import { useMemo } from "react"
-import { cva, type VariantProps } from "class-variance-authority"
 import { cn } from "cn"
 
 import { Label } from "@/components/ui/label"
 
-const fieldVariants = cva("cn-field group/field flex w-full", {
-  variants: {
-    orientation: {
-      vertical: "cn-field-orientation-vertical flex-col *:not-[[popover]]:w-full [&>.sr-only]:w-auto",
-      horizontal: "cn-field-orientation-horizontal flex-row items-center has-[>[data-slot=field-content]]:items-start *:data-[slot=field-label]:flex-auto has-[>[data-slot=field-content]]:[&>[role=checkbox],[role=radio]]:mt-px",
-      responsive: "cn-field-orientation-responsive flex-col *:not-[[popover]]:w-full @md/field-group:flex-row @md/field-group:items-center @md/field-group:*:not-[[popover]]:w-auto @md/field-group:has-[>[data-slot=field-content]]:items-start @md/field-group:*:data-[slot=field-label]:flex-auto [&>.sr-only]:w-auto @md/field-group:has-[>[data-slot=field-content]]:[&>[role=checkbox],[role=radio]]:mt-px",
-    },
-  },
-  defaultVariants: { orientation: "vertical" },
-})
-
-function Field({ className, orientation = "vertical", ...props }: React.ComponentProps<"div"> & VariantProps<typeof fieldVariants>) {
-  return <div role="group" data-slot="field" data-orientation={orientation} className={cn(fieldVariants({ orientation }), className)} {...props} />
+function Field({ className, ...props }: React.ComponentProps<"div">) {
+  return <div role="group" data-slot="field" className={cn("cn-field group/field cn-field-orientation-vertical flex w-full flex-col *:not-[[popover]]:w-full [&>.sr-only]:w-auto", className)} {...props} />
 }
 
 function FieldLabel({ className, ...props }: React.ComponentProps<typeof Label>) {

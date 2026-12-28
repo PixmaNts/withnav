@@ -104,7 +104,7 @@ export function EngineWorkflows({ onSignedOut, proposals }: { onSignedOut: () =>
             {load.status === "loading" ? <Loading rows={2} label="Lecture des workflows" />
               : load.status === "error" ? <Failed error={load.error} retry={() => void retry()} />
                 : <Empty className="border bg-card">
-                  <EmptyHeader><EmptyMedia variant="icon"><FlowArrowIcon /></EmptyMedia><EmptyTitle>Aucun workflow</EmptyTitle>
+                  <EmptyHeader><EmptyMedia><FlowArrowIcon /></EmptyMedia><EmptyTitle>Aucun workflow</EmptyTitle>
                     <EmptyDescription>Demandez-en un à Bosco : il vous le proposera, et rien ne tourne avant que vous l’ayez accepté.</EmptyDescription>
                   </EmptyHeader>
                 </Empty>}
@@ -350,7 +350,7 @@ const runLabel = (run: RunItem) => `${RUN_STATE[run.state] ?? run.state}${run.oc
 const unavailable = (w: WorkflowDetail) => w.active_version === undefined ? "Aucune version active : rien à lire." : "La définition de la version active est illisible : rien à montrer."
 
 /** A workflow's last seen key as its page shows it: at most 80 characters, then an ellipsis. */
-export function clipSeenKey(key: string): string {
+function clipSeenKey(key: string): string {
   const characters = Array.from(key)
   return characters.length <= 80 ? key : `${characters.slice(0, 80).join("")}…`
 }

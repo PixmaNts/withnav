@@ -6,7 +6,7 @@ import type { EngineTask } from "./api"
  * `{result: {created, task}}`. A task merely read there, or one with a similar title, is not this conversation's work and
  * is never shown as linked.
  */
-export type Created = { id: string; title: string }
+type Created = { id: string; title: string }
 
 type CreatedResult = { created?: boolean; task?: { id: string; title?: string } }
 

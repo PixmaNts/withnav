@@ -14,7 +14,7 @@ export function Markdown({ text, className }: { text: string; className?: string
 const SAFE_SCHEMES = new Set(["http:", "https:", "mailto:"])
 
 /** The URL when its scheme is allowed, else null. Relative and protocol-less targets are refused. */
-export function safeHref(raw: string): string | null {
+function safeHref(raw: string): string | null {
   const t = raw.trim()
   if (!/^(https?:\/\/|mailto:)/i.test(t)) return null
   try {

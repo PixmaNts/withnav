@@ -15,7 +15,7 @@ import { DEFAULT_PERSONA } from "./persona"
 /** `fresh`: while `id` is null, which of the persona's unsaved conversations this is: two open at once are two. */
 export type Thread = { persona: string; id: string | null; message?: string; fresh?: number }
 /** The Conversation screen's route, with the workflow a « Change it » link names, if any. */
-export type ConversationRoute = Thread & { workflow: string | null }
+type ConversationRoute = Thread & { workflow: string | null }
 
 const KEY = "bosco.chat-thread"
 const SIDE_KEY = "bosco.chat-beside"
@@ -26,7 +26,7 @@ const MESSAGE = /^(m:\d{1,16}|turn:[A-Za-z0-9_-]{1,64})$/
 const decode = (s: string) => { try { return decodeURIComponent(s) } catch { return "" } }
 
 /** The route a hash names, or null when it is not the Conversation screen's. */
-export function parseConversation(hash: string): ConversationRoute | null {
+function parseConversation(hash: string): ConversationRoute | null {
   const raw = hash.replace(/^#/, "")
   const q = raw.indexOf("?")
   const path = q < 0 ? raw : raw.slice(0, q)

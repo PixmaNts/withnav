@@ -21,7 +21,7 @@ const subscriptions = (definition: Definition | null): unknown[] | null =>
   definition && Array.isArray(definition.root.subscribe) ? definition.starts : null
 
 /** Whether the candidate starts on a clock, or on another trigger than the active version: the preview replays actions only. */
-export function previewsActionsOnly(reading: Reading): boolean {
+function previewsActionsOnly(reading: Reading): boolean {
   const proposed = subscriptions(reading.proposed)
   if (!proposed) return false
   const clock = proposed.some((entry) =>

@@ -28,7 +28,7 @@ function Additions({ text }: { text: string }) {
   )
 }
 
-export type DefinitionDiffLine = { kind: "same" | "add" | "remove"; text: string }
+type DefinitionDiffLine = { kind: "same" | "add" | "remove"; text: string }
 
 /** A readable line diff: common prefix and suffix stay context, the middle is compared by LCS when small enough. */
 export function definitionDiff(before: string, after: string): DefinitionDiffLine[] {

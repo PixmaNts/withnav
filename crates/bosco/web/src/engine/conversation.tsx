@@ -453,7 +453,7 @@ function mentioned<B extends { type: string; text?: string }>(about: { id: strin
 }
 
 /** The request a « Change it » link prepares: the workflow by its id, for the owner to finish and send. */
-export const workflowDraft = (workflow: string) => `Je voudrais modifier le workflow « ${workflow} » : `
+const workflowDraft = (workflow: string) => `Je voudrais modifier le workflow « ${workflow} » : `
 
 /**
  * Opened from a workflow's « Change it » link (`#conversation/bosco?workflow=<id>`): says which workflow the
@@ -668,7 +668,7 @@ function usePersonaTools(persona: string, conversation: string | null, revision:
  * server offers; for a server it cannot reach, from the live conversation's offer (the names under `mcp__<server>__`)
  * when that names some. A server whose tools are known nowhere counts as one and makes the count a lower bound.
  */
-export function countTools(body: PersonaTools, servers: DefinitionServer[] | null): { n: number; atLeast: boolean } {
+function countTools(body: PersonaTools, servers: DefinitionServer[] | null): { n: number; atLeast: boolean } {
   const live = body.conversation?.live ? body.conversation.advertised : null
   let n = 0, atLeast = false
   for (const t of body.tools) {

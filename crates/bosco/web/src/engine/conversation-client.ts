@@ -19,12 +19,12 @@ export type PersonaEntry = { id: string }
  * (`mcp_server`: `name` is `mcp__<server>`, the prefix of every tool of it, and there is no `tool`). An MCP grant carries
  * its server's state in the persona's service. A kind this page does not know yet is shown by its name.
  */
-export type GrantedTool = { name: string; kind: "native" | "mcp" | "mcp_server" | (string & {}); server?: string; tool?: string; server_state?: string }
+type GrantedTool = { name: string; kind: "native" | "mcp" | "mcp_server" | (string & {}); server?: string; tool?: string; server_state?: string }
 /**
  * What one conversation's model is offered now, as the host reads it from the running session: `advertised` is `null`
  * when the conversation is stopped, `[]` when it runs and offers nothing. Informational: each call is still checked.
  */
-export type ConversationOffer = { id: string; live: boolean; advertised: string[] | null }
+type ConversationOffer = { id: string; live: boolean; advertised: string[] | null }
 /** `root`: the folder the persona's file tools work in. */
 export type PersonaTools = { persona: string; root: string; tools: GrantedTool[]; conversation: ConversationOffer | null }
 
@@ -38,7 +38,7 @@ function ownWords(code: string | undefined, body: unknown): string | null {
 }
 
 /** The model a refusal says the context size of is missing or too small; null for any other refusal. */
-export function modelToSize(code: string | undefined, body: unknown): string | null {
+function modelToSize(code: string | undefined, body: unknown): string | null {
   if (code !== "no_context_window" && code !== "impossible_context_budget") return null
   const first = (body as { errors?: { path?: string }[] } | null)?.errors?.[0]
   return first?.path?.match(/^\/models\/(.+)\/context_window$/)?.[1] ?? null
@@ -165,7 +165,7 @@ function asShown(line: string): string {
 }
 
 /** `response`'s event stream, line by line through `asShown`; a refusal passes untouched. */
-export function shownEvents(response: Response): Response {
+function shownEvents(response: Response): Response {
   if (!response.ok || !response.body) return response
   const decoder = new TextDecoder()
   const encoder = new TextEncoder()
@@ -209,7 +209,7 @@ export const personaWorkflowTools = (persona: string, onUnauthorized: () => void
   request<{ persona: string; tools: WorkflowTool[] }>(onUnauthorized, "GET", `${personaPath(persona)}/workflow-tools`).then((b) => b.tools)
 
 /** One native tool of a group, as the definition grants it to the persona; `reason` says why it cannot be granted. */
-export type DefinitionTool = { name: string; granted: boolean; available: boolean; reason?: string }
+type DefinitionTool = { name: string; granted: boolean; available: boolean; reason?: string }
 /** A native tool group: `whole` grants every member, later ones included; `whole_allowed` whether this persona may. */
 export type DefinitionGroup = { id: string; whole: boolean; whole_allowed: boolean; tools: DefinitionTool[]; note?: string }
 /**

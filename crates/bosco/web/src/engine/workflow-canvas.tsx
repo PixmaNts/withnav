@@ -87,7 +87,7 @@ const AGENT_FAILURE: Record<string, string> = {
 }
 
 /** The latest effect a run recorded at `node`, for a tool step. */
-export const toolEffect = (node: GraphNode, trace: RunTrace, run: RunDetail | undefined) =>
+const toolEffect = (node: GraphNode, trace: RunTrace, run: RunDetail | undefined) =>
   node.kind === "tool" && trace && run ? run.effects.findLast((effect) => effect.node_id === node.id) : undefined
 
 /** Why a `fetch` was refused its address, first or after a redirect, and what would allow it. */

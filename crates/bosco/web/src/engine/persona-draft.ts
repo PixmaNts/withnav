@@ -12,10 +12,10 @@ import type { DefinitionEdit, DefinitionField, DefinitionGroup, DefinitionServer
  *   are, can be withdrawn and given back, and nothing new can be ticked.
  * - A field left alone is sent back as read: a server's exact names, including names it no longer offers, stay.
  */
-export type GroupDraft = { whole: boolean; granted: string[] }
+type GroupDraft = { whole: boolean; granted: string[] }
 export type ServerDraft = { whole: boolean; tools: string[] }
 /** One optional numeric limit as the input holds it: blank inherits, invalid is distinct from blank. */
-export type LimitDraft = { text: string; invalid: boolean }
+type LimitDraft = { text: string; invalid: boolean }
 /** A definition's fields, the displayed name among them (absent from an older host). */
 export type DraftField = DefinitionField | "name"
 /** The displayed name a definition or an edit holds; `null` shows the id. */
@@ -39,15 +39,15 @@ export type Draft = {
   autoPerHour: LimitDraft
 }
 
-export const LIMIT_MESSAGE = "Saisissez un entier de 1 à 100, ou laissez vide pour hériter de la limite globale."
+const LIMIT_MESSAGE = "Saisissez un entier de 1 à 100, ou laissez vide pour hériter de la limite globale."
 
-export const limitOf = (value: number | null | undefined): LimitDraft => ({
+const limitOf = (value: number | null | undefined): LimitDraft => ({
   text: value === null || value === undefined ? "" : String(value),
   invalid: false,
 })
 
 /** The limit a draft sets: null inherits; `undefined` refuses an invalid or out-of-range value. */
-export function limitValue(limit: LimitDraft): number | null | undefined {
+function limitValue(limit: LimitDraft): number | null | undefined {
   if (limit.invalid) return undefined
   const text = limit.text.trim()
   if (text === "") return null

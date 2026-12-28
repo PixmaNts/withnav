@@ -17,7 +17,7 @@ const ENDS: Record<string, string> = {
   closed: "La connexion par le fournisseur vient d’être désactivée, ou le secret du client manque.",
 }
 
-export type OidcEnd = { ok: boolean; text: string }
+type OidcEnd = { ok: boolean; text: string }
 
 let ended: string | null = null
 

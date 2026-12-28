@@ -33,7 +33,7 @@ export async function readsAsGiven(file: File): Promise<boolean> {
 }
 
 /** What may read other files: the shell, and the MCP servers in reach, whose abilities this page does not know. */
-export type OtherReaders = { shell: boolean; servers: string[] }
+type OtherReaders = { shell: boolean; servers: string[] }
 
 /**
  * From the persona's grants. A running conversation says what it really offers; for another one the shell also needs the

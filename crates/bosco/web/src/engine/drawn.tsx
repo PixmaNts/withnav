@@ -23,7 +23,7 @@ type Drawn = { call: string; answer: Answer }
 /** A box the persona prepared because the owner said « garde ça » (`display_keep`): what he said, and nothing kept. */
 type Prepared = { call: string; of: string; wishes: Wishes }
 
-export function drawnIn(view: SessionView): Drawn[] {
+function drawnIn(view: SessionView): Drawn[] {
   return Object.values(view.tools).flatMap((call) => {
     const answer = call.name === "display" && call.status === "ok" ? answerOf(call.metadata?.display) : undefined
     return answer ? [{ call: call.id, answer }] : []

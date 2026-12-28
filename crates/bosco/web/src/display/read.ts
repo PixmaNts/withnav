@@ -11,13 +11,13 @@ export type Field = { name: string; label: string; kind: string; choices: string
 /** A button of an app's view: one of its tools with the inputs still to ask, or a task to add, which has no words but Bosco's. */
 export type Press = { tool?: string; label?: string; with: With; asks: Field[]; task?: { title: string; due?: string } }
 export type Column = { label: string; unit?: string }
-export type Series = { name: string; y: (number | null)[] }
-export type Goal = { value: number; label: string }
+type Series = { name: string; y: (number | null)[] }
+type Goal = { value: number; label: string }
 export type Zone = { from?: number; to?: number; label: string; state?: State }
 export type ListBlock = { type: "list"; label?: string; numbered: boolean; exact?: boolean; items: Item[] }
 export type TableBlock = { type: "table"; label?: string; columns: Column[]; rows: (Scalar | null)[][]; open?: (Open | null)[] }
 export type ChartBlock = { type: "chart"; label?: string; kind: "bar" | "line"; unit?: string; x: Scalar[]; series: Series[]; goal?: Goal; zone?: Zone; open?: (Open | null)[] }
-export type DrawingBlock = { type: "drawing"; label?: string; svg: string; alt: string }
+type DrawingBlock = { type: "drawing"; label?: string; svg: string; alt: string }
 export type Block =
   | { type: "text"; label?: string; text: string; tone?: "warning" }
   | ListBlock | TableBlock | ChartBlock | DrawingBlock

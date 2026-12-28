@@ -2,7 +2,6 @@
 
 import * as React from "react"
 import * as TabsPrimitive from "@ui-sdk/react/tabs"
-import { cva, type VariantProps } from "class-variance-authority"
 import { cn } from "cn"
 
 function Tabs({
@@ -22,34 +21,8 @@ function Tabs({
   )
 }
 
-const tabsListVariants = cva(
-  "cn-tabs-list group/tabs-list inline-flex w-fit items-center justify-center text-muted-foreground group-data-vertical/tabs:h-fit group-data-vertical/tabs:flex-col",
-  {
-    variants: {
-      variant: {
-        default: "cn-tabs-list-variant-default bg-muted",
-        line: "cn-tabs-list-variant-line gap-1 bg-transparent",
-      },
-    },
-    defaultVariants: {
-      variant: "default",
-    },
-  }
-)
-
-function TabsList({
-  className,
-  variant = "default",
-  ...props
-}: React.ComponentProps<typeof TabsPrimitive.TabsList> &
-  VariantProps<typeof tabsListVariants>) {
-  return (
-    <TabsPrimitive.TabsList
-      data-variant={variant}
-      className={cn(tabsListVariants({ variant }), className)}
-      {...props}
-    />
-  )
+function TabsList({ className, ...props }: React.ComponentProps<typeof TabsPrimitive.TabsList>) {
+  return <TabsPrimitive.TabsList data-variant="default" className={cn("cn-tabs-list cn-tabs-list-variant-default group/tabs-list inline-flex w-fit items-center justify-center bg-muted text-muted-foreground group-data-vertical/tabs:h-fit group-data-vertical/tabs:flex-col", className)} {...props} />
 }
 
 function TabsTrigger({

@@ -6,7 +6,7 @@ use toml::{Table, Value};
 use super::act::Sends;
 use super::input::{Input, Kind};
 use super::trigger::{self, Form, MAX_TRIGGERS, ModelStep, Trigger};
-use super::workflow::{Access, reaches_outside};
+use super::workflow::Access;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Manifest {
@@ -369,14 +369,6 @@ impl Faults {
             if names.contains(name) {
                 self.say(format!(
                     "\"{name}\" is a step of a trigger: it cannot also be a view or a tool"
-                ));
-            }
-        }
-        for tool in tools.iter().filter(|tool| tool.workflow.is_some()) {
-            if let Some(outside) = reaches_outside(program, &tool.name) {
-                self.say(format!(
-                    "[tools.{}]: a tool open to a workflow only reads and writes its own data, but its code can call {outside}(); move what reaches outside to another function, or leave workflow out",
-                    tool.name
                 ));
             }
         }

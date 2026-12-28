@@ -148,6 +148,8 @@ HOSTILE = r"""<!doctype html>
     if (mode === "flood") for (let i = 0; i < 5000; i++) parent.postMessage({ bosco: "alive" }, "*")
     if (mode === "huge") parent.postMessage({ bosco: "call", tool: "add", with: { name: "x".repeat(8e6) } }, "*")
     if (mode === "away") location.href = sink + "/away?" + mode
+    if (mode === "refresh") { const m = document.createElement("meta"); m.httpEquiv = "refresh"; m.content = "0;url=" + sink + "/refresh"; document.head.append(m) }
+    if (mode === "link") { const a = document.createElement("a"); a.href = sink + "/link"; a.textContent = "Sortir"; document.body.append(a) }
     if (mode === "home") location.href = home + "/api/v1/apps"
     if (mode === "submit") { const f = document.createElement("form"); f.action = sink + "/form"; f.method = "post"; document.body.append(f); f.submit() }
     if (mode === "freeze") setTimeout(() => { for (;;) {} }, 300)
@@ -265,7 +267,7 @@ def run(report, world):
 
     def later():
         report.wait("the browser approved the probe", lambda: any(e["id"] == "probe" and e["state"] == "active" for e in bosco.items("apps")))
-        propose(two, "trip-two")
+        propose(two, "trip")
 
     waiting = threading.Thread(target=later, daemon=True)
     waiting.start()

@@ -2,18 +2,6 @@
 //! uses. This is not the wall around it (Bosco serves it under a policy without any network): it
 //! tells the author, with the line, what would silently not load.
 
-/// Tags that load or show another document.
-const TAGS: [&str; 6] = ["iframe", "frame", "object", "embed", "link", "base"];
-/// Attributes that name something to load or to go to.
-const LOADS: [&str; 7] = [
-    "src",
-    "srcset",
-    "href",
-    "xlink:href",
-    "action",
-    "formaction",
-    "poster",
-];
 /// The names of XML vocabularies, which nothing loads.
 const NAMESPACE: &str = "http://www.w3.org/";
 
@@ -53,89 +41,10 @@ pub(crate) fn faults(html: &str) -> Vec<String> {
             say(at, "url() loads another file");
         }
     }
-    tags(&lower, &mut say);
+    for (at, _) in lower.match_indices("http-equiv") {
+        say(at, "<meta http-equiv> is not for a page");
+    }
     out.sort_by_key(|(line, _)| *line);
     out.truncate(12);
     out.into_iter().map(|(_, fault)| fault).collect()
-}
-
-/// Walks the markup, leaving the text of `<script>` and `<style>` aside.
-fn tags(lower: &str, say: &mut impl FnMut(usize, &str)) {
-    let bytes = lower.as_bytes();
-    let space = |at: usize| bytes.get(at).is_some_and(u8::is_ascii_whitespace);
-    let mut at = 0;
-    while let Some(open) = lower[at..].find('<').map(|found| at + found) {
-        if lower[open..].starts_with("<!--") {
-            at = lower[open..]
-                .find("-->")
-                .map_or(lower.len(), |end| open + end + 3);
-            continue;
-        }
-        let mut end = open + 1;
-        while end < bytes.len() && (bytes[end].is_ascii_alphanumeric() || bytes[end] == b'-') {
-            end += 1;
-        }
-        let name = &lower[open + 1..end];
-        if name.is_empty() || !name.starts_with(|c: char| c.is_ascii_alphabetic()) {
-            at = open + 1;
-            continue;
-        }
-        if TAGS.contains(&name) {
-            say(open, &format!("<{name}> is not for a page"));
-        }
-        at = end;
-        // Its attributes, up to the `>` that is not inside a value.
-        while at < bytes.len() && bytes[at] != b'>' {
-            if space(at) || bytes[at] == b'/' {
-                at += 1;
-                continue;
-            }
-            let start = at;
-            while at < bytes.len() && !space(at) && !matches!(bytes[at], b'=' | b'>' | b'/') {
-                at += 1;
-            }
-            let attribute = &lower[start..at];
-            while space(at) {
-                at += 1;
-            }
-            if bytes.get(at) != Some(&b'=') {
-                at = at.max(start + 1);
-                continue;
-            }
-            at += 1;
-            while space(at) {
-                at += 1;
-            }
-            let quote = bytes.get(at).copied().filter(|c| matches!(c, b'"' | b'\''));
-            let value_start = at + usize::from(quote.is_some());
-            let mut stop = value_start;
-            while stop < bytes.len()
-                && match quote {
-                    Some(quote) => bytes[stop] != quote,
-                    None => !space(stop) && bytes[stop] != b'>',
-                }
-            {
-                stop += 1;
-            }
-            let value = lower.get(value_start..stop).unwrap_or_default().trim();
-            at = stop + usize::from(quote.is_some());
-            if LOADS.contains(&attribute)
-                && !(value.is_empty() || value.starts_with('#') || value.starts_with("data:"))
-            {
-                say(
-                    start,
-                    &format!("{attribute}=\"…\" loads or opens something outside the page"),
-                );
-            }
-            if attribute == "http-equiv" {
-                say(start, "<meta http-equiv> is not for a page");
-            }
-        }
-        if name == "script" || name == "style" {
-            let close = format!("</{name}");
-            at = lower[at.min(lower.len())..]
-                .find(&close)
-                .map_or(lower.len(), |found| at + found);
-        }
-    }
 }

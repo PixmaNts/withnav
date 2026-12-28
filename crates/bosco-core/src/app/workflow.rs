@@ -1,9 +1,8 @@
 //! A tool of an app that a workflow's step may call: opened by the manifest
 //! (`workflow = "read"` or `"write"`), granted by the owner's approval of the workflow. Such a call
-//! reads or writes the app's own data and nothing else: a tool whose code can reach outside
-//! is refused when the manifest is read, and the run gives it no outside at all.
+//! reads or writes the app's own data and nothing else: the run gives it no outside at all.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use serde_json::{Map, Value, json};
 
@@ -13,9 +12,6 @@ use super::manifest::{Manifest, Tool};
 /// What starts the server of a `tool` step that calls an app: `app:<id>`. A declared
 /// MCP server's id holds no `:`, so neither can be read as the other.
 pub const SERVER: &str = "app:";
-
-/// The functions that leave Bosco.
-const OUTSIDE: [&str; 3] = ["fetch", "tool", "send"];
 
 /// What a workflow does with a tool.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -159,109 +155,6 @@ pub fn fit(manifest: Option<&Manifest>, id: &str, step: &Value) -> Result<(), St
     Ok(())
 }
 
-/// The function of [`OUTSIDE`] that `function` of `source` can reach, if any. Read from the text
-/// alone, and too wide on purpose: the function, everything outside a function, and every function
-/// either of them names, by any use of its name. An alias has to name what it stands for somewhere
-/// in that code.
-pub fn reaches_outside(source: &str, function: &str) -> Option<&'static str> {
-    let code = code_only(source);
-    // The words of each top-level `def`, and of what is outside all of them.
-    let mut blocks: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
-    let mut inside: &str = "";
-    for line in code.lines() {
-        let top = !line.starts_with([' ', '\t', ')', ']', '}']) && !line.trim().is_empty();
-        if top {
-            inside = line
-                .strip_prefix("async def ")
-                .or_else(|| line.strip_prefix("def "))
-                .and_then(|rest| words(rest).next())
-                .unwrap_or("");
-        }
-        let found = blocks.entry(inside).or_default();
-        // A `def` line names itself, which reaches nothing.
-        found.extend(words(line).filter(|word| *word != inside));
-    }
-    let mut reached = BTreeSet::from(["", function]);
-    let mut open = vec!["", function];
-    while let Some(block) = open.pop() {
-        for word in blocks.get(block).into_iter().flatten() {
-            if blocks.contains_key(word) && reached.insert(word) {
-                open.push(word);
-            }
-        }
-    }
-    OUTSIDE.into_iter().find(|outside| {
-        reached
-            .iter()
-            .any(|block| blocks.get(block).is_some_and(|all| all.contains(outside)))
-    })
-}
-
-/// The names in `line`; an attribute (`x.send`) is another object's, not Bosco's function.
-fn words(line: &str) -> impl Iterator<Item = &str> {
-    let name = |c: char| c.is_alphanumeric() || c == '_';
-    line.match_indices(name)
-        .filter(move |(at, _)| !line[..*at].chars().next_back().is_some_and(name))
-        .filter_map(move |(at, _)| {
-            let attribute = line[..at].trim_end().ends_with('.');
-            let end = line[at..]
-                .find(|c| !name(c))
-                .map_or(line.len(), |end| at + end);
-            (!attribute).then(|| &line[at..end])
-        })
-}
-
-/// `source` without its comments and the contents of its texts; an f-string is kept, its braces
-/// hold code.
-fn code_only(source: &str) -> String {
-    let mut out = String::with_capacity(source.len());
-    let mut rest = source;
-    while let Some(c) = rest.chars().next() {
-        if c == '#' {
-            rest = &rest[rest.find('\n').unwrap_or(rest.len())..];
-            continue;
-        }
-        if c != '"' && c != '\'' {
-            out.push(c);
-            rest = &rest[c.len_utf8()..];
-            continue;
-        }
-        let triple = if c == '"' { "\"\"\"" } else { "'''" };
-        let quote = if rest.starts_with(triple) {
-            triple
-        } else {
-            &rest[..1]
-        };
-        let formatted = out
-            .chars()
-            .rev()
-            .take_while(|c| c.is_alphanumeric())
-            .any(|c| c == 'f' || c == 'F');
-        let mut end = quote.len();
-        while end < rest.len() && !rest[end..].starts_with(quote) {
-            let step = if rest[end..].starts_with('\\') { 2 } else { 1 };
-            end += rest[end..]
-                .chars()
-                .take(step)
-                .map(char::len_utf8)
-                .sum::<usize>();
-        }
-        let closed = (end + quote.len()).min(rest.len());
-        if formatted {
-            // Its own quotes and lines become spaces: only the words matter.
-            out.extend(
-                rest[..closed]
-                    .chars()
-                    .map(|c| if c == '\n' || c == '#' { ' ' } else { c }),
-            );
-        } else {
-            out.push(' ');
-        }
-        rest = &rest[closed..];
-    }
-    out
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -337,43 +230,6 @@ def button():
         );
         let file = TOML.replace("pages = \"integer\"", "pages = \"file\"");
         assert!(read(&file, PROGRAM).unwrap_err().contains("no file"));
-    }
-
-    // Given workflow tools whose code reaches outside, directly, through a helper, or by another name
-    // When the manifest is read
-    // Then each is refused and names what it reaches
-    #[test]
-    fn a_tool_open_to_workflows_never_reaches_outside() {
-        for (program, word) in [
-            (
-                PROGRAM.replace("store(title)\n    return", "fetch(title)\n    return"),
-                "fetch",
-            ),
-            (
-                PROGRAM.replace(
-                    "def store(title):\n",
-                    "def store(title):\n    helper(title)\n",
-                ) + "\ndef helper(x):\n    send(x)\n",
-                "send",
-            ),
-            (
-                PROGRAM.replace("def page():", "go = tool\n\ndef page():"),
-                "tool",
-            ),
-            (
-                PROGRAM.replace(
-                    "return {\"titles\": \"send\"}",
-                    "return {\"titles\": f\"{fetch('x')}\"}",
-                ),
-                "fetch",
-            ),
-        ] {
-            let said = read(TOML, &program).unwrap_err();
-            assert!(
-                said.contains("a workflow") && said.contains(&format!("{word}()")),
-                "{word}: {said}"
-            );
-        }
     }
 
     // Given a step of a workflow that calls a tool

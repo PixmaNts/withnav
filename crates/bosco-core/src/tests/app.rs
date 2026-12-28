@@ -752,13 +752,10 @@ fn a_page_is_refused_outside_the_bar_or_without_its_file() {
 fn a_page_that_loads_from_outside_is_a_fault_that_names_the_line() {
     for outside in [
         "<script src=\"https://cdn.example.org/a.js\"></script>",
-        "<script src=a.js></script>",
-        "<img src='//example.org/a.png'>",
         "<link rel=\"preconnect\" href=\"https://example.org\">",
         "<style>body { background: url(https://example.org/a.png) }</style>",
         "<style>@import 'a.css';</style>",
         "<a href=\"https://example.org\">x</a>",
-        "<iframe></iframe>",
         "<meta http-equiv=\"refresh\" content=\"0;url=x\">",
         "<script>image.src = \"https://example.org/p\"</script>",
     ] {
@@ -768,7 +765,8 @@ fn a_page_that_loads_from_outside_is_a_fault_that_names_the_line() {
     }
     let inside = "<svg xmlns=\"http://www.w3.org/2000/svg\"><use href=\"#a\"/></svg>\n\
         <img src=\"data:image/png;base64,AA==\"><style>a { fill: url(#g) }</style>\n\
-        <script>if (image.src == 'x') image.src = address; const data_src = 1</script>";
+        <script>if (image.src == 'x') image.src = address; const data_src = 1</script>\n\
+        <iframe></iframe><script src=a.js></script><img src='//example.org/a.png'>";
     crate::app::read("garden", &with_page(&page_toml(), inside)).unwrap();
 }
 

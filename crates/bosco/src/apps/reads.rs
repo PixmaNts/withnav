@@ -25,9 +25,6 @@ impl Apps {
                 let triggers = running
                     .as_ref()
                     .map_or_else(Vec::new, |running| self.triggers(running));
-                let source = running
-                    .as_ref()
-                    .and_then(|running| running.files.get(PROGRAM).cloned());
                 let manifest = running.map(|running| running.manifest);
                 let title = manifest
                     .as_ref()
@@ -48,11 +45,10 @@ impl Apps {
                     proposal: known.proposal,
                     views: manifest
                         .as_ref()
-                        .zip(source.as_deref())
-                        .map(|(manifest, source)| {
+                        .map(|manifest| {
                             let mut all = views(manifest);
                             for view in &mut all {
-                                view.held = held(manifest, source, &view.name);
+                                view.held = held(manifest);
                             }
                             all
                         })

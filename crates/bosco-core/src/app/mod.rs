@@ -28,7 +28,6 @@ pub use rights::{changed_program, changed_triggers, renamed_triggers};
 pub use schema::steps;
 pub use trigger::{Form, MAX_TRIGGERS, MESSAGE_TEXT, MESSAGE_TITLE, When};
 pub use trigger::{ModelStep, Trigger, message};
-pub use workflow::reaches_outside;
 pub use workflow::{Access, SERVER as WORKFLOW_SERVER, fit, schema as workflow_schema};
 
 /// The model a persona answers with now, as the owner reads it.

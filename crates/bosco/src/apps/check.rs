@@ -18,6 +18,7 @@ use super::data::{Data, Mode};
 use super::files::{copy, erase};
 use super::reach;
 use super::story::{self, find, words};
+use super::workflows::Closed;
 
 /// The hour a test runs at when it does not say: any fixed one, so that it passes tomorrow too.
 const NOW: &str = "2026-12-23T07:30:00+01:00";
@@ -419,7 +420,15 @@ impl Version<'_> {
             missing: Vec::new(),
         };
         let writes = tool.then(|| Writes::new(format!("step-{at}"), name, &args));
-        let done = self.call(name, args, now, writes, path, &mut world);
+        let workflow = manifest
+            .tool(name)
+            .is_some_and(|tool| tool.workflow.is_some());
+        let mut closed = Closed::default();
+        let call_world: &mut dyn World = if workflow { &mut closed } else { &mut world };
+        let done = self.call(name, args, now, writes, path, call_world);
+        if closed.halted() {
+            return Err(one("a workflow action cannot reach outside".to_owned()));
+        }
         let missing: Vec<String> = done.refused.iter().cloned().chain(world.missing).collect();
         if !missing.is_empty() {
             return Err(missing);

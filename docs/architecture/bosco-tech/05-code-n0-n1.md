@@ -35,8 +35,9 @@ rather than approximated. Known traps: `round(2.5)` is 2 in Python, `-7 // 2` is
 - `is_set(x)`, `len`, `abs`, `round`, `str`, `int`, `s.lower()`, `s.upper()`, `s.startswith(...)`,
   `s.endswith(...)`;
 - `now`, the time of the event, and the **`dates` module**: `dates.day(x)`, `dates.days_between(a, b)`,
-  `dates.weekday(x)`, `dates.hour(x)`. They always read Europe/Paris: following the owner's setting would
-  change what an approved workflow computes ([ADR 0038](../../adr/0038-time-zones.md)).
+  `dates.weekday(x)`, `dates.hour(x)`. They read the approved cron schedule's zone, or the owner's
+  current zone without cron. A waiting run without cron uses the new setting on resumption
+  ([ADR 0038](../../adr/0038-time-zones.md)).
 
 ### 1.3 Refused
 

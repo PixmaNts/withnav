@@ -12,9 +12,10 @@ version or card ([README](../../../crates/bosco/README.md#personas)).
 
 ## 1. Format and hash
 
-- **JSON**, checked by one JSON Schema per kind: `crates/bosco-core/schemas/workflow.json` and
-  `source.json`. A model writes JSON with fewer shape errors than YAML, and YAML allows several spellings of
-  the same data.
+- **JSON**, read into types (`crates/bosco-core/src/definitions/workflow.rs` and `source.rs`), which
+  refuse an unknown or missing field. The canonical text stays the accepted version; the types only read
+  it. A model writes JSON with fewer shape errors than YAML, and YAML allows several spellings of the same
+  data.
 - **Canonical form**: RFC 8785, UTF-8. Defaults are written in first, so two spellings of one definition
   give the same bytes. Duplicate keys are refused.
 - **Hash**: SHA-256 of the canonical bytes, which are the stored bytes.

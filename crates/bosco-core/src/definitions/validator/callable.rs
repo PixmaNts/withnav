@@ -2,21 +2,21 @@
 //! see it pinned. Pinning is a context choice, never a right, so a pin naming a persona the
 //! workflow does not allow is refused instead of silently granting it.
 
-use super::super::shape::Diagnostic;
-use super::{MAX_RESULT_CONTAINERS, diag, result_containers};
+use super::{Context, Diagnostic, MAX_RESULT_CONTAINERS, diag, result_containers};
+use crate::definitions::workflow::{Callable, Subscription};
 use crate::n0::schema;
 use serde_json::Value;
 use std::collections::BTreeSet;
 
 /// The longest description a callable tool shows a persona searching the catalogue.
-pub(crate) const MAX_CALLABLE_DESCRIPTION: usize = 500;
+const MAX_CALLABLE_DESCRIPTION: usize = 500;
 /// The most personas one callable contract may list as allowed or pinned.
-pub(crate) const MAX_CALLABLE_PERSONAS: usize = 32;
+const MAX_CALLABLE_PERSONAS: usize = 32;
 
 /// What a closed object schema is called in its diagnostics, and the code of each way it can be
 /// refused: a callable input and an agent step's result share one rule, one wording of it, and
 /// distinct codes so an author sees which contract was refused.
-pub(crate) struct ObjectSchemaCodes {
+pub(super) struct ObjectSchemaCodes {
     pub what: &'static str,
     pub containers: &'static str,
     pub not_object: &'static str,
@@ -26,7 +26,7 @@ pub(crate) struct ObjectSchemaCodes {
 /// Check that `schema` is a closed object result schema of primitive, array or object fields
 /// nested within [`MAX_RESULT_CONTAINERS`], pushing a diagnostic at `path` for each way it is
 /// not, and return its type when it is one.
-pub(crate) fn object_schema(
+pub(super) fn object_schema(
     schema: &Value,
     path: &str,
     step: Option<&str>,
@@ -69,13 +69,14 @@ pub(crate) fn object_schema(
     }
 }
 
-/// Check the optional `callable` object the schema already shaped. An absent contract passes.
-pub fn validate(document: &Value, context: &super::Context<'_>) -> Vec<Diagnostic> {
-    let Some(callable) = document.get("callable") else {
-        return Vec::new();
-    };
+/// The callable contract: what it says, its typed arguments and who may run or pin it.
+pub(super) fn validate(
+    callable: &Callable,
+    subscriptions: &[Subscription],
+    context: &Context<'_>,
+) -> Vec<Diagnostic> {
     let mut errors = Vec::new();
-    let description = callable["description"].as_str().unwrap_or_default();
+    let description = &callable.description;
     if description.trim().is_empty() || description.chars().count() > MAX_CALLABLE_DESCRIPTION {
         errors.push(diag(
             "callable_description_bounds",
@@ -87,7 +88,7 @@ pub fn validate(document: &Value, context: &super::Context<'_>) -> Vec<Diagnosti
         ));
     }
     let input_type = object_schema(
-        &callable["input"],
+        &callable.input,
         "/callable/input",
         None,
         &ObjectSchemaCodes {
@@ -98,12 +99,7 @@ pub fn validate(document: &Value, context: &super::Context<'_>) -> Vec<Diagnosti
         },
         &mut errors,
     );
-    let mut allowed = BTreeSet::new();
-    let allow = callable["allow"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or_default();
-    if allow.is_empty() {
+    if callable.allow.is_empty() {
         errors.push(diag(
             "empty_callable_allow",
             "/callable/allow",
@@ -111,76 +107,21 @@ pub fn validate(document: &Value, context: &super::Context<'_>) -> Vec<Diagnosti
             "a callable lists at least one persona allowed to execute it",
         ));
     }
-    if allow.len() > MAX_CALLABLE_PERSONAS {
+    let allowed = personas("allow", &callable.allow, &mut errors);
+    if let Some(input_type) = input_type
+        && !subscriptions.is_empty()
+        && !matches_event(&input_type, subscriptions, context)
+    {
         errors.push(diag(
-            "callable_persona_count",
-            "/callable/allow",
+            "callable_input_event_mismatch",
+            "/callable/input",
             None,
-            &format!("a callable lists at most {MAX_CALLABLE_PERSONAS} personas"),
+            "a callable workflow that also subscribes to events types event.payload from its one subscribed kind; its callable input must match that payload schema",
         ));
     }
-    for (i, item) in allow.iter().enumerate() {
-        let persona = item.as_str().unwrap_or_default();
-        if !allowed.insert(persona) {
-            errors.push(diag(
-                "duplicate_callable_persona",
-                &format!("/callable/allow/{i}"),
-                None,
-                &format!("persona {persona:?} is listed twice in allow"),
-            ));
-        }
-    }
-    if let Some(input_type) = input_type.as_ref() {
-        let subscriptions = document["subscribe"]
-            .as_array()
-            .map(Vec::as_slice)
-            .unwrap_or_default();
-        if !subscriptions.is_empty() {
-            let compatible = match subscriptions {
-                [subscription] => {
-                    let kind = subscription["event"].as_str().unwrap_or_default();
-                    context
-                        .event_schemas
-                        .iter()
-                        .find(|(approved, _)| *approved == kind)
-                        .and_then(|(_, schema)| schema::from_schema(schema).ok())
-                        .is_some_and(|payload| &payload == input_type)
-                }
-                _ => false,
-            };
-            if !compatible {
-                errors.push(diag(
-                    "callable_input_event_mismatch",
-                    "/callable/input",
-                    None,
-                    "a callable workflow that also subscribes to events types event.payload from its one subscribed kind; its callable input must match that payload schema",
-                ));
-            }
-        }
-    }
-    let pin = callable["pin"]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or_default();
-    if pin.len() > MAX_CALLABLE_PERSONAS {
-        errors.push(diag(
-            "callable_persona_count",
-            "/callable/pin",
-            None,
-            &format!("a callable lists at most {MAX_CALLABLE_PERSONAS} personas"),
-        ));
-    }
-    let mut pinned = BTreeSet::new();
-    for (i, item) in pin.iter().enumerate() {
-        let persona = item.as_str().unwrap_or_default();
-        if !pinned.insert(persona) {
-            errors.push(diag(
-                "duplicate_callable_persona",
-                &format!("/callable/pin/{i}"),
-                None,
-                &format!("persona {persona:?} is listed twice in pin"),
-            ));
-        } else if !allowed.contains(persona) {
+    personas("pin", &callable.pin, &mut errors);
+    for (i, persona) in callable.pin.iter().enumerate() {
+        if !allowed.contains(persona.as_str()) {
             errors.push(diag(
                 "callable_pin_not_allowed",
                 &format!("/callable/pin/{i}"),
@@ -192,4 +133,49 @@ pub fn validate(document: &Value, context: &super::Context<'_>) -> Vec<Diagnosti
         }
     }
     errors
+}
+
+/// Whether `input` is the payload of the one event kind subscribed.
+fn matches_event(
+    input: &schema::Type,
+    subscriptions: &[Subscription],
+    context: &Context<'_>,
+) -> bool {
+    let [subscription] = subscriptions else {
+        return false;
+    };
+    context
+        .event_schemas
+        .iter()
+        .find(|(approved, _)| *approved == subscription.event)
+        .and_then(|(_, schema)| schema::from_schema(schema).ok())
+        .is_some_and(|payload| &payload == input)
+}
+
+/// The personas of the callable's `list`, none twice and not too many.
+fn personas<'a>(
+    list: &str,
+    written: &'a [String],
+    errors: &mut Vec<Diagnostic>,
+) -> BTreeSet<&'a str> {
+    if written.len() > MAX_CALLABLE_PERSONAS {
+        errors.push(diag(
+            "callable_persona_count",
+            &format!("/callable/{list}"),
+            None,
+            &format!("a callable lists at most {MAX_CALLABLE_PERSONAS} personas"),
+        ));
+    }
+    let mut met = BTreeSet::new();
+    for (i, persona) in written.iter().enumerate() {
+        if !met.insert(persona.as_str()) {
+            errors.push(diag(
+                "duplicate_callable_persona",
+                &format!("/callable/{list}/{i}"),
+                None,
+                &format!("persona {persona:?} is listed twice in {list}"),
+            ));
+        }
+    }
+    met
 }

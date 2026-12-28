@@ -15,11 +15,6 @@ pub fn within(path: &Path, dir: &Path) -> bool {
     path.starts_with(dir)
 }
 
-/// Whether `target` is the persona's `root` or lies below it.
-pub fn confined(target: &Path, root: &Path) -> bool {
-    within(target, root)
-}
-
 /// The protected folder `path` is, or lies inside of, if any.
 pub fn protected_by<'a>(path: &Path, protected: &'a [PathBuf]) -> Option<&'a Path> {
     protected
@@ -83,10 +78,10 @@ mod tests {
     #[test]
     fn containment_is_by_whole_components() {
         let root = Path::new("/home/o/.bosco/budget");
-        assert!(confined(Path::new("/home/o/.bosco/budget"), root));
-        assert!(confined(Path::new("/home/o/.bosco/budget/n.md"), root));
-        assert!(!confined(Path::new("/home/o/.bosco/budgets/n.md"), root));
-        assert!(!confined(Path::new("/home/o/.bosco"), root));
+        assert!(within(Path::new("/home/o/.bosco/budget"), root));
+        assert!(within(Path::new("/home/o/.bosco/budget/n.md"), root));
+        assert!(!within(Path::new("/home/o/.bosco/budgets/n.md"), root));
+        assert!(!within(Path::new("/home/o/.bosco"), root));
     }
 
     #[test]

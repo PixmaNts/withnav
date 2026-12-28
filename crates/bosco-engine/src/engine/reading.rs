@@ -3,7 +3,6 @@
 //! included, was read by the owner as a fault of Bosco (2026-12-23).
 
 use bosco_core::n0::syntax::{self, BinOp, CmpOp, Expr, Function, Kind, Logic};
-use serde_json::Value;
 
 /// « text », on one line, with quotation marks inside it that cannot be taken for the outer ones.
 pub(crate) fn quoted(text: &str) -> String {
@@ -34,8 +33,8 @@ pub(super) fn names(names: &[String], last: &str) -> String {
     }
 }
 
-fn parsed(expression: &Value) -> Option<Expr> {
-    syntax::parse(expression.as_str()?, &syntax::CEILING).ok()
+fn parsed(expression: &str) -> Option<Expr> {
+    syntax::parse(expression, &syntax::CEILING).ok()
 }
 
 /// What stands for a value no short reading gives truly.
@@ -86,14 +85,14 @@ fn path(expr: &Expr) -> Option<(String, String)> {
 }
 
 /// The list an expression gives, by its last name: « cars » for `tri.cars`.
-pub(super) fn list(expression: &Value) -> String {
+pub(super) fn list(expression: &str) -> String {
     let name = parsed(expression).and_then(|expr| Names::of(&expr).name(&expr));
     quoted(name.as_deref().unwrap_or(CALCULATED))
 }
 
 /// A task's title as it will read, each part known only when the workflow runs in brackets:
 /// `'Payer ' + event.payload.supplier` is « Payer [supplier] ».
-pub(super) fn title(expression: &Value) -> String {
+pub(super) fn title(expression: &str) -> String {
     let read = parsed(expression).map_or_else(
         || format!("[{CALCULATED}]"),
         |expr| filled(&expr, &Names::of(&expr)),
@@ -129,12 +128,12 @@ fn filled(expr: &Expr, names: &Names) -> String {
 }
 
 /// The value `expression` writes, when it is always the same one.
-pub(super) fn literal(expression: &Value) -> Option<String> {
+pub(super) fn literal(expression: &str) -> Option<String> {
     constant(&parsed(expression)?)
 }
 
 /// The text `expression` always gives, letter for letter.
-pub(super) fn text_of(expression: &Value) -> Option<String> {
+pub(super) fn text_of(expression: &str) -> Option<String> {
     match parsed(expression)?.kind {
         Kind::Str(text) => Some(text),
         _ => None,
@@ -158,7 +157,7 @@ fn constant(expr: &Expr) -> Option<String> {
 }
 
 /// A condition as « si montant > 100 »; one that has no short reading is only said to exist.
-pub(super) fn condition(expression: &Value) -> String {
+pub(super) fn condition(expression: &str) -> String {
     parsed(expression)
         .and_then(|expr| holds(&expr, &Names::of(&expr)))
         .map_or_else(
@@ -229,7 +228,6 @@ pub(super) fn minutes(total: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
 
     #[test]
     fn a_title_reads_as_it_will_be_written_or_says_it_is_calculated() {
@@ -258,7 +256,7 @@ mod tests {
             ("e.x.name + ' ' + e.x.name", "« [name] [name] »"),
             ("not an expression", "« [une valeur calculée] »"),
         ] {
-            assert_eq!(title(&json!(expression)), wanted, "{expression}");
+            assert_eq!(title(expression), wanted, "{expression}");
         }
     }
 
@@ -292,7 +290,7 @@ mod tests {
             ("len(a.x) > 5", UNSAID),
             ("a.x in [1, 2]", UNSAID),
         ] {
-            assert_eq!(condition(&json!(expression)), wanted, "{expression}");
+            assert_eq!(condition(expression), wanted, "{expression}");
         }
     }
 
@@ -307,11 +305,7 @@ mod tests {
             ("str(3)", None),
             ("a.x", None),
         ] {
-            assert_eq!(
-                literal(&json!(expression)).as_deref(),
-                wanted,
-                "{expression}"
-            );
+            assert_eq!(literal(expression).as_deref(), wanted, "{expression}");
         }
     }
 }

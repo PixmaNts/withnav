@@ -7,6 +7,7 @@ use bosco_api::web::{
     CallableWorkflowItem, DefinitionChange, Diagnostic, KindRef, Page, RunQuestion,
     RunQuestionQuery, SourceItem, WithdrawnRight, WorkflowVersionItem,
 };
+use bosco_core::definitions::workflow::Workflow;
 use bosco_core::{definitions, display};
 use serde_json::Value;
 
@@ -113,23 +114,28 @@ impl Engine {
 
     /// The MCP tools the agent steps of `definition` list that the host knows to only read.
     fn reading_tools(&self, definition: &Value) -> Vec<String> {
+        use bosco_core::definitions::workflow::{StepKind, Workflow};
         use bosco_core::definitions::{blocks, validator::AGENT_MCP_TOOL_PREFIX};
         let tools = self.tools.read().unwrap_or_else(|e| e.into_inner()).clone();
         let Some(tools) = tools else {
             return Vec::new();
         };
-        let persona = definition["persona"].as_str().unwrap_or_default();
-        let mut reading: Vec<String> = blocks::all(&definition["steps"])
+        let Ok(workflow) = Workflow::read(definition) else {
+            return Vec::new();
+        };
+        let mut reading: Vec<String> = blocks::all(&workflow.steps)
             .into_iter()
-            .filter_map(|step| step["agent"]["tools"].as_array())
+            .filter_map(|step| match &step.kind {
+                StepKind::Agent(agent) => Some(&agent.tools),
+                _ => None,
+            })
             .flatten()
-            .filter_map(Value::as_str)
             .filter(|tool| {
                 tool.strip_prefix(AGENT_MCP_TOOL_PREFIX)
                     .and_then(|target| target.split_once('/'))
-                    .is_some_and(|(server, name)| tools.only_reads(persona, server, name))
+                    .is_some_and(|(server, name)| tools.only_reads(&workflow.persona, server, name))
             })
-            .map(str::to_owned)
+            .cloned()
             .collect();
         reading.sort();
         reading.dedup();
@@ -239,17 +245,19 @@ impl Engine {
         let read = |value: &Value| {
             if source {
                 let (starts, does) = crate::source::reading(value);
-                (crate::source::sentence(value), starts, does)
-            } else {
-                let (starts, does) = workflows::reading(value, &subscriptions(value));
-                (
-                    workflows::sentence(value, &subscriptions(value)),
-                    starts,
-                    does,
-                )
+                return Ok((crate::source::sentence(value), starts, does));
             }
+            let workflow = Workflow::read(value)
+                .map_err(|_| EngineError::Store("a proposed definition no longer reads".into()))?;
+            let subscriptions = subscriptions(&workflow);
+            let (starts, does) = workflows::reading(value, &workflow, &subscriptions);
+            Ok::<_, EngineError>((
+                workflows::sentence(value, &workflow, &subscriptions),
+                starts,
+                does,
+            ))
         };
-        let (mut sentence, starts, does) = read(&value);
+        let (mut sentence, starts, does) = read(&value)?;
         // Accepting a version does not bring a retired workflow back.
         if offered.retired {
             sentence.push_str(
@@ -295,7 +303,10 @@ impl Engine {
             sentence,
             does,
             starts,
-            base_sentence: base.as_ref().map(|base| read(base).0),
+            base_sentence: base
+                .as_ref()
+                .map(|base| read(base).map(|(sentence, ..)| sentence))
+                .transpose()?,
             retired: offered.retired,
             schedule: source
                 .then(|| crate::source::schedule_sentence(&value))
@@ -396,8 +407,11 @@ impl Engine {
                     active: active == Some(row.version),
                     sentence: serde_json::from_str::<Value>(&row.definition)
                         .ok()
-                        .filter(|value| value["kind"] == "workflow")
-                        .map(|value| workflows::sentence(&value, &subscriptions(&value))),
+                        .and_then(|value| {
+                            let workflow = Workflow::read(&value).ok()?;
+                            let subscriptions = subscriptions(&workflow);
+                            Some(workflows::sentence(&value, &workflow, &subscriptions))
+                        }),
                     version: row.version,
                     hash: row.hash,
                     base_version: row.base_version,
@@ -498,16 +512,15 @@ fn proposal(proposed: Proposed) -> Result<Proposal, EngineError> {
 }
 
 /// The event kinds a definition subscribes to, in order.
-fn subscriptions(value: &Value) -> Vec<KindRef> {
-    value["subscribe"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|s| {
-            let (kind, version) = s["event"].as_str()?.rsplit_once('@')?;
+fn subscriptions(workflow: &Workflow) -> Vec<KindRef> {
+    workflow
+        .subscribe
+        .iter()
+        .filter_map(|subscription| {
+            let (kind, version) = subscription.kind_version()?;
             Some(KindRef {
                 kind: kind.to_owned(),
-                version: version.parse().ok()?,
+                version: u64::try_from(version).ok()?,
             })
         })
         .collect()

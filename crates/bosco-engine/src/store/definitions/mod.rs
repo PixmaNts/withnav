@@ -18,7 +18,8 @@ use std::sync::Arc;
 
 use bosco_api::web::{Diagnostic, ProposalItem, WithdrawnRight, WorkflowRightKind};
 use bosco_core::app::WORKFLOW_SERVER;
-use bosco_core::definitions::{self, blocks, references, rights, validator};
+use bosco_core::definitions::workflow::{Step, StepKind, Task, Workflow};
+use bosco_core::definitions::{self, blocks, rights, validator};
 use bosco_core::display;
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
@@ -69,22 +70,6 @@ pub(crate) fn payload_less_kind(
     StoredDefinition::of(id, &value)
 }
 
-/// The step executors a proposed workflow may use: those the engine runs today.
-const SUPPORTED_STEPS: &[&str] = &[
-    "output",
-    "task",
-    "if",
-    "tool",
-    "agent",
-    "loop",
-    "decide",
-    "transform",
-    "ask",
-    "find_tasks",
-    "seen",
-    "call",
-    "schedule",
-];
 const TARGET: &str = "workflow";
 
 /// Who prepared a proposal, and in which conversation.
@@ -195,35 +180,33 @@ struct DescribedTool {
     input_schema: Option<Value>,
 }
 
-/// The tools `definition`'s steps call that its persona may call now; a step naming any other
+/// The tools `workflow`'s steps call that its persona may call now; a step naming any other
 /// tool is refused by the validator.
-fn described_tools(definition: &Value, host: &Host) -> Vec<DescribedTool> {
+fn described_tools(workflow: &Workflow, host: &Host) -> Vec<DescribedTool> {
     let Some(tools) = host.tools.as_deref() else {
         return Vec::new();
     };
-    let persona = definition["persona"].as_str().unwrap_or_default();
-    let steps = blocks::all(&definition["steps"]);
-    let called = steps.iter().filter_map(|step| {
-        let tool = step.get("tool")?;
-        match tool.get("native") {
-            Some(native) => Some((rights::NATIVE_SERVER, native.as_str()?)),
-            None => Some((tool["server"].as_str()?, tool["name"].as_str()?)),
-        }
+    let steps = blocks::all(&workflow.steps);
+    let called = steps.iter().filter_map(|step| match &step.kind {
+        StepKind::Tool(tool) => Some((tool.server.as_str(), tool.name.as_str())),
+        _ => None,
     });
     // Those a persona's turn may call, each by its exact name.
     let listed = steps
         .iter()
-        .filter_map(|step| step["agent"]["tools"].as_array())
+        .filter_map(|step| match &step.kind {
+            StepKind::Agent(agent) => Some(&agent.tools),
+            _ => None,
+        })
         .flatten()
         .filter_map(|tool| {
-            tool.as_str()?
-                .strip_prefix(validator::AGENT_MCP_TOOL_PREFIX)?
+            tool.strip_prefix(validator::AGENT_MCP_TOOL_PREFIX)?
                 .split_once('/')
         });
     called
         .chain(listed)
         .filter_map(|(server, name)| {
-            let described = tools.describe(persona, server, name)?;
+            let described = tools.describe(&workflow.persona, server, name)?;
             Some(DescribedTool {
                 server: server.to_owned(),
                 name: name.to_owned(),
@@ -236,65 +219,72 @@ fn described_tools(definition: &Value, host: &Host) -> Vec<DescribedTool> {
 /// What the steps of the stored `definition` need and this host no longer offers, each named in
 /// French: a decision model, a tool, the persona an agent step runs, the N1 worker.
 pub(super) fn missing_capabilities(definition: &Value, host: &Host) -> Vec<String> {
-    let persona = definition["persona"].as_str().unwrap_or_default();
-    let described = described_tools(definition, host);
+    let Ok(workflow) = Workflow::read(definition) else {
+        return Vec::new();
+    };
+    let persona = &workflow.persona;
+    let described = described_tools(&workflow, host);
     let mut missing = std::collections::BTreeSet::new();
-    for step in blocks::all(&definition["steps"]) {
-        if let Some(model) = step["model"].as_str()
-            && step.get("decide").is_some()
-            && !host
-                .models
-                .as_ref()
-                .is_some_and(|port| port.supports(model))
-        {
-            missing.insert(format!("le modèle {model}"));
-        }
-        if let Some(tool) = step.get("tool") {
-            let (server, name) = match tool["native"].as_str() {
-                Some(native) => (rights::NATIVE_SERVER, Some(native)),
-                None => (
-                    tool["server"].as_str().unwrap_or_default(),
-                    tool["name"].as_str(),
-                ),
-            };
-            let name = name.unwrap_or_default();
-            if !described
-                .iter()
-                .any(|t| t.server == server && t.name == name)
+    for step in blocks::all(&workflow.steps) {
+        match &step.kind {
+            StepKind::Decide(decide)
+                if !host
+                    .models
+                    .as_ref()
+                    .is_some_and(|port| port.supports(&decide.model)) =>
             {
-                missing.insert(match server.strip_prefix(WORKFLOW_SERVER) {
-                    Some(id) => format!("l’action {name} de l’app {id}"),
-                    None => format!("l’outil {server}/{name}"),
-                });
+                missing.insert(format!("le modèle {}", decide.model));
             }
-        }
-        if step.get("agent").is_some()
-            && !host
-                .agents
-                .as_ref()
-                .is_some_and(|agents| agents.serves(persona))
-        {
-            missing.insert(format!("l’agent du persona {persona}"));
-        }
-        if step.get("transform").is_some()
-            && !host
-                .transforms
-                .as_ref()
-                .is_some_and(|runner| runner.available().is_ok())
-        {
-            missing.insert("le worker des programmes N1".to_owned());
+            StepKind::Tool(tool) => {
+                let (server, name) = (&tool.server, &tool.name);
+                if !described
+                    .iter()
+                    .any(|t| &t.server == server && &t.name == name)
+                {
+                    missing.insert(match server.strip_prefix(WORKFLOW_SERVER) {
+                        Some(id) => format!("l’action {name} de l’app {id}"),
+                        None => format!("l’outil {server}/{name}"),
+                    });
+                }
+            }
+            StepKind::Agent(_)
+                if !host
+                    .agents
+                    .as_ref()
+                    .is_some_and(|agents| agents.serves(persona)) =>
+            {
+                missing.insert(format!("l’agent du persona {persona}"));
+            }
+            StepKind::Transform(_)
+                if !host
+                    .transforms
+                    .as_ref()
+                    .is_some_and(|runner| runner.available().is_ok()) =>
+            {
+                missing.insert("le worker des programmes N1".to_owned());
+            }
+            _ => {}
         }
     }
     missing.into_iter().collect()
 }
 
 /// What a proposal is checked against: approved event kinds as `kind@version`, the payload
-/// schema of each approved synthetic kind, and every workflow as `(id, queued)`.
+/// schema of each approved synthetic kind, and the workflows it may call.
 struct Catalogue {
     kinds: Vec<String>,
     event_schemas: Vec<(String, Value)>,
-    workflows: Vec<(String, bool)>,
     callees: std::collections::BTreeMap<String, Value>,
+}
+
+/// The approved definitions that read, by workflow id.
+fn read_all(
+    definitions: &std::collections::BTreeMap<String, Value>,
+) -> std::collections::BTreeMap<String, Workflow> {
+    definitions
+        .iter()
+        .filter_map(|(id, definition)| Some((id.clone(), Workflow::read(definition).ok()?)))
+        .collect()
 }
 
 fn catalogue(tx: &Transaction<'_>) -> rusqlite::Result<Catalogue> {
@@ -320,10 +310,6 @@ fn catalogue(tx: &Transaction<'_>) -> rusqlite::Result<Catalogue> {
         .into_iter()
         .filter_map(|(kind, schema)| Some((kind, serde_json::from_str(&schema).ok()?)))
         .collect();
-    let workflows = tx
-        .prepare("SELECT id, mode='queued' FROM workflow ORDER BY id")?
-        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-        .collect::<rusqlite::Result<Vec<(String, bool)>>>()?;
     let callees = tx
         .prepare(
             "SELECT w.id,d.definition FROM workflow w JOIN definition_version d
@@ -339,7 +325,6 @@ fn catalogue(tx: &Transaction<'_>) -> rusqlite::Result<Catalogue> {
     Ok(Catalogue {
         kinds,
         event_schemas,
-        workflows,
         callees,
     })
 }
@@ -359,50 +344,31 @@ fn validate(
         .iter()
         .map(|(kind, schema)| (kind.as_str(), schema))
         .collect();
-    let candidate_id = definitions::parse_deciding_on(bytes, &host.decision_model)
+    let models: Vec<String> = definitions::parse_deciding_on(bytes, &host.decision_model)
         .ok()
-        .and_then(|(definition, _)| definition["id"].as_str().map(str::to_owned));
-    let workflows: Vec<references::Workflow<'_>> = catalogue
-        .workflows
-        .iter()
-        .filter(|(id, _)| Some(id.as_str()) != candidate_id.as_deref())
-        .map(|(id, queued)| references::Workflow {
-            id,
-            queued: *queued,
-            calls: &[],
+        .filter(|_| check_ports)
+        .and_then(|(definition, _)| Workflow::read(&definition).ok())
+        .into_iter()
+        .flat_map(|workflow| {
+            blocks::all(&workflow.steps)
+                .into_iter()
+                .filter_map(|step| match &step.kind {
+                    StepKind::Decide(decide) => Some(decide.model.clone()),
+                    _ => None,
+                })
+                .filter(|model| {
+                    host.models
+                        .as_ref()
+                        .is_some_and(|port| port.supports(model))
+                })
+                .collect::<Vec<_>>()
         })
         .collect();
-    let models = if check_ports {
-        definitions::parse_deciding_on(bytes, &host.decision_model)
-            .ok()
-            .map(|(definition, _)| {
-                blocks::all(&definition["steps"])
-                    .into_iter()
-                    .filter_map(|step| {
-                        step.get("decide")?;
-                        let model = step.get("model")?.as_str()?;
-                        host.models
-                            .as_ref()
-                            .filter(|port| port.supports(model))
-                            .map(|_| model.to_owned())
-                    })
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default()
-    } else {
-        Vec::new()
-    };
     let models: Vec<&str> = models.iter().map(String::as_str).collect();
     let context = validator::Context {
-        reserved_ids: &["event"],
         approved_kinds: &kinds,
         priced_models: &models,
-        declared_tools: &[],
-        authorized_tools: &[],
-        known_inputs: &[],
         event_schemas: &event_schemas,
-        other_workflows: &workflows,
-        supported_kinds: SUPPORTED_STEPS,
         tools: &tools
             .iter()
             .map(|t| validator::Tool {
@@ -435,68 +401,73 @@ fn validate(
     errors
 }
 
-/// Every step of `definition`, and of the workflows it reaches, that hands data to a model, as
-/// seen from the persona `of`: a `decide` step's model, and the model of another persona whose
-/// step or task it is. Answers `(workflow, step, model)`.
+/// Some steps of a workflow that a persona's data goes through: the whole of it, or the step a
+/// run is at.
+#[derive(Clone, Copy)]
+pub(crate) struct Handed<'a> {
+    pub(crate) workflow: &'a str,
+    pub(crate) persona: &'a str,
+    pub(crate) steps: &'a [Step],
+}
+
+impl<'a> From<&'a Workflow> for Handed<'a> {
+    fn from(workflow: &'a Workflow) -> Self {
+        Self {
+            workflow: &workflow.id,
+            persona: &workflow.persona,
+            steps: &workflow.steps,
+        }
+    }
+}
+
+/// Every step of `handed`, and of the workflows it reaches, that hands data to a model, as seen
+/// from the persona `of`: a `decide` step's model, and the model of another persona whose step or
+/// task it is. Answers `(workflow, step, model)`.
 pub(crate) fn hands(
-    definition: &Value,
+    handed: Handed<'_>,
     of: &str,
-    callees: &std::collections::BTreeMap<String, Value>,
+    callees: &std::collections::BTreeMap<String, Workflow>,
     model_of: &dyn Fn(&str) -> Option<String>,
 ) -> Vec<(String, String, String)> {
-    let mut reached = vec![definition];
+    let mut reached = vec![handed];
     let mut seen = std::collections::BTreeSet::new();
     let mut found = Vec::new();
-    while let Some(workflow) = reached.pop() {
-        let persona = workflow["persona"].as_str().unwrap_or_default();
-        for step in definitions::blocks::all(&workflow["steps"]) {
-            let mut hand = |model: String| {
-                found.push((
-                    workflow["id"].as_str().unwrap_or_default().to_owned(),
-                    step["id"].as_str().unwrap_or_default().to_owned(),
-                    model,
-                ));
-            };
-            if step.get("decide").is_some()
-                && let Some(model) = step["model"].as_str()
-            {
-                hand(model.to_owned());
-            }
-            if step.get("agent").is_some()
-                && persona != of
-                && let Some(model) = model_of(persona)
-            {
-                hand(model);
-            }
+    while let Some(Handed {
+        workflow,
+        persona,
+        steps,
+    }) = reached.pop()
+    {
+        for step in blocks::all(steps) {
             // A task made for another persona is read by that persona's model.
-            if let Some(assignee) = step
-                .pointer("/task/create/assignee")
-                .and_then(Value::as_str)
-                .and_then(|assignee| assignee.strip_prefix("persona:"))
-                && assignee != of
-                && let Some(model) = model_of(assignee)
-            {
-                hand(model);
+            let (model, reader) = match &step.kind {
+                StepKind::Decide(decide) => (Some(decide.model.clone()), None),
+                StepKind::Agent(_) => (None, Some(persona)),
+                StepKind::Task(Task::Create(create)) => {
+                    (None, create.assignee.strip_prefix("persona:"))
+                }
+                // A call reaches a model through the callee's own steps, met below.
+                StepKind::If(_)
+                | StepKind::Loop(_)
+                | StepKind::Ask(_)
+                | StepKind::Tool(_)
+                | StepKind::Transform(_)
+                | StepKind::Task(Task::Find(_) | Task::Update(_))
+                | StepKind::FindTasks(_)
+                | StepKind::Seen(_)
+                | StepKind::Output(_)
+                | StepKind::Call(_)
+                | StepKind::Schedule(_) => (None, None),
+            };
+            let model = model.or_else(|| model_of(reader.filter(|reader| *reader != of)?));
+            if let Some(model) = model {
+                found.push((workflow.to_owned(), step.id.clone(), model));
             }
-            let listed = step
-                .pointer("/agent/tools")
-                .and_then(Value::as_array)
-                .into_iter()
-                .flatten()
-                .filter_map(|tool| {
-                    tool.as_str()?
-                        .strip_prefix(validator::AGENT_WORKFLOW_TOOL_PREFIX)
-                });
-            for id in step
-                .pointer("/call/workflow")
-                .and_then(Value::as_str)
-                .into_iter()
-                .chain(listed)
-            {
+            for id in step.called_workflows() {
                 if seen.insert(id.to_owned())
                     && let Some(callee) = callees.get(id)
                 {
-                    reached.push(callee);
+                    reached.push(callee.into());
                 }
             }
         }
@@ -506,13 +477,13 @@ pub(crate) fn hands(
 
 /// The first step that would hand what `of`, restricted to `only`, reads to another model.
 pub(crate) fn other_reader(
-    definition: &Value,
+    handed: Handed<'_>,
     of: &str,
     only: &str,
-    callees: &std::collections::BTreeMap<String, Value>,
+    callees: &std::collections::BTreeMap<String, Workflow>,
     model_of: &dyn Fn(&str) -> Option<String>,
 ) -> Option<(String, String)> {
-    hands(definition, of, callees, model_of)
+    hands(handed, of, callees, model_of)
         .into_iter()
         .find(|(_, _, model)| model != only)
         .map(|(_, step, model)| (step, model))
@@ -538,16 +509,21 @@ fn engine_checks(
     now_ms: i64,
     check_ports: bool,
 ) -> Vec<Diagnostic> {
+    let Ok(workflow) = Workflow::read(value) else {
+        return vec![diagnostic("parse", "", "invalid definition")];
+    };
     let personas = &host.personas;
-    let restricted = value["persona"].as_str().and_then(|persona| {
-        let only = host.agents.as_ref()?.only_model(persona)?;
-        Some((persona, only))
-    });
+    let persona = workflow.persona.as_str();
     let mut refused = Vec::new();
-    if let Some((persona, only)) = restricted
-        && let Some((step, model)) = other_reader(value, persona, &only, &catalogue.callees, &|p| {
-            host.agents.as_ref()?.kept_to(p)
-        })
+    let callees = read_all(&catalogue.callees);
+    if let Some(only) = host
+        .agents
+        .as_ref()
+        .and_then(|agents| agents.only_model(persona))
+        && let Some((step, model)) =
+            other_reader((&workflow).into(), persona, &only, &callees, &|p| {
+                host.agents.as_ref()?.kept_to(p)
+            })
     {
         refused.push(diagnostic(
             "other_model",
@@ -578,7 +554,6 @@ fn engine_checks(
             ));
         }
     }
-    let persona = value["persona"].as_str().unwrap_or_default();
     if !personas.iter().any(|known| known == persona) {
         errors.push(diagnostic(
             "unknown_persona",
@@ -591,14 +566,10 @@ fn engine_checks(
     }
     // The callable allowlist and pinned subset name personas the host serves; the linked persona
     // is checked above and is never read as an execute right.
-    if let Some(stored) = value.get("callable") {
-        for list in ["allow", "pin"] {
-            let Some(items) = stored.get(list).and_then(Value::as_array) else {
-                continue;
-            };
-            for (i, item) in items.iter().enumerate() {
-                let candidate = item.as_str().unwrap_or_default();
-                if !personas.iter().any(|known| known == candidate) {
+    if let Some(callable) = &workflow.callable {
+        for (list, listed) in [("allow", &callable.allow), ("pin", &callable.pin)] {
+            for (i, candidate) in listed.iter().enumerate() {
+                if !personas.contains(candidate) {
                     errors.push(diagnostic(
                         "unknown_callable_persona",
                         &format!("/callable/{list}/{i}"),
@@ -614,23 +585,22 @@ fn engine_checks(
     // A task step names its assignee literally: `owner`, or a persona this host serves as
     // `persona:<id>`. The creator is still the workflow's own persona recorded by the driver,
     // never taken from the definition. This check runs at proposal and again at approval.
-    for step in blocks::all(&value["steps"]) {
-        let Some(assignee) = step
-            .pointer("/task/create/assignee")
-            .and_then(Value::as_str)
-        else {
+    let steps = blocks::all(&workflow.steps);
+    for step in &steps {
+        let StepKind::Task(Task::Create(create)) = &step.kind else {
             continue;
         };
+        let assignee = create.assignee.as_str();
         let known = match assignee.strip_prefix("persona:") {
             Some(id) => personas.iter().any(|persona| persona == id),
             None => assignee == "owner",
         };
         if !known {
-            let id = step["id"].as_str().unwrap_or_default();
+            let id = &step.id;
             errors.push(Diagnostic {
                 code: "unknown_assignee".into(),
                 path: "/steps".into(),
-                step_id: Some(id.to_owned()),
+                step_id: Some(id.clone()),
                 message: format!(
                     "task step {id:?} assigns to {assignee:?}; expected \"owner\" or \"persona:<id>\" with one of {}",
                     personas.join(", ")
@@ -640,9 +610,9 @@ fn engine_checks(
     }
     if check_ports {
         // An agent step runs the workflow's own persona: one this host serves now.
-        let runs_agent = blocks::all(&value["steps"])
-            .into_iter()
-            .any(|step| step.get("agent").is_some());
+        let runs_agent = steps
+            .iter()
+            .any(|step| matches!(step.kind, StepKind::Agent(_)));
         if runs_agent
             && !host
                 .agents
@@ -659,11 +629,11 @@ fn engine_checks(
         // and again at approval the runner must be configured and its binary reachable, so a
         // workflow never activates against a worker that is absent or unbootable. The path the
         // reason names is the host's own local configuration, never secret data.
-        if let Some(step) = blocks::all(&value["steps"])
-            .into_iter()
-            .find(|step| step.get("transform").is_some())
+        if let Some(step) = steps
+            .iter()
+            .find(|step| matches!(step.kind, StepKind::Transform(_)))
         {
-            let id = step["id"].as_str().unwrap_or_default();
+            let id = &step.id;
             let refused = match host.transforms.as_deref() {
                 None => Some("the host gave the engine no N1 worker".to_owned()),
                 Some(runner) => runner.available().err(),
@@ -878,10 +848,9 @@ fn checked(
                 "a proposal that asks for inputs is not supported yet; keep inputs empty",
             )]));
         }
-        let tools = if check_ports {
-            described_tools(&value, host)
-        } else {
-            Vec::new()
+        let tools = match Workflow::read(&value) {
+            Ok(workflow) if check_ports => described_tools(&workflow, host),
+            _ => Vec::new(),
         };
         let mut errors = validate(bytes, &catalogue, &tools, host, check_ports);
         if errors.is_empty() {
@@ -1409,7 +1378,8 @@ fn activate(
     tx.execute("DELETE FROM subscription WHERE workflow_id=?1", [target_id])?;
     // The version's right to call each tool its steps name: what the dispatch of every call
     // checks, so a later version, or a revocation, never inherits it.
-    for target in ToolTarget::all(definition) {
+    let workflow = Workflow::read(definition).map_err(|_| abort("a validated workflow reads"))?;
+    for target in ToolTarget::all(&workflow) {
         let (target_kind, tool) = target.right();
         let (kind, name) = (WorkflowRightKind::Tool, target.name());
         // Born revoked when the owner withdrew this tool from the workflow, unless what he
@@ -1439,25 +1409,20 @@ fn activate(
     // The version's execute grants for the personas its callable contract allows; pins are not
     // rights and derive nothing.
     callable::activate(tx, target_id, version, definition, restored)?;
-    for step in blocks::all(&definition["steps"]) {
-        if let (Some(id), Some(target)) = (
-            step["id"].as_str(),
-            step.pointer("/call/workflow").and_then(Value::as_str),
-        ) {
+    for step in blocks::all(&workflow.steps) {
+        if let StepKind::Call(call) = &step.kind {
             tx.execute(
                 "INSERT INTO workflow_call_output_contract
                  SELECT ?1,?2,?3,json_extract(d.definition,'$.outputs')
                  FROM workflow w JOIN definition_version d ON d.target_kind='workflow'
                   AND d.target_id=w.id AND d.version=w.active_version WHERE w.id=?4",
-                params![target_id, version, id, target],
+                params![target_id, version, step.id, call.workflow],
             )?;
         }
     }
-    for subscription in definition["subscribe"].as_array().into_iter().flatten() {
-        let event = subscription["event"].as_str().unwrap_or_default();
-        let (kind, version) = event
-            .rsplit_once('@')
-            .and_then(|(kind, version)| Some((kind, version.parse::<i64>().ok()?)))
+    for subscription in &workflow.subscribe {
+        let (kind, version) = subscription
+            .kind_version()
             .ok_or_else(|| abort("a validated subscription names kind@version"))?;
         tx.execute(
             "INSERT INTO subscription(workflow_id,kind,kind_version) VALUES (?1,?2,?3)",
@@ -1481,9 +1446,13 @@ mod tests {
     async fn a_version_is_born_without_the_tools_the_owner_withdrew() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path().join("engine.db")).unwrap();
-        let definition = json!({"persona": "budget", "steps": [
-            {"id": "a", "tool": {"native": "read"}},
-            {"id": "b", "tool": {"server": "docs", "name": "get"}}
+        let definition = json!({"lang": 1, "kind": "workflow", "id": "w", "persona": "budget",
+        "mode": "parallel", "sensitivity": "private", "inputs": [], "subscribe": [],
+        "limits": {"allowance_s": 1}, "outputs": {}, "steps": [
+            {"id": "a", "tool": {"native": "read", "arguments": {},
+                "text": {"max_bytes": 1, "too_long": "refuse"}}},
+            {"id": "b", "tool": {"server": "docs", "name": "get", "arguments": {},
+                "result": {"r": {"type": "string"}}}}
         ]});
         for (version, given_back) in [(1, None), (2, None), (3, Some("native:read"))] {
             let definition = definition.clone();

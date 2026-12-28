@@ -322,6 +322,17 @@ async fn a_resume_releases_only_the_runs_its_pause_held() {
     );
 }
 
+fn definition(persona: &str, steps: serde_json::Value) -> serde_json::Value {
+    serde_json::json!({"lang": 1, "kind": "workflow", "id": "w", "persona": persona,
+        "mode": "parallel", "sensitivity": "private", "inputs": [], "subscribe": [],
+        "limits": {"allowance_s": 1}, "outputs": {}, "steps": steps})
+}
+
+fn creating(assignee: &str) -> serde_json::Value {
+    serde_json::json!({"id": "t", "task": {"create": {"assignee": assignee, "title": "'t'",
+        "category": "c", "data": {}}}})
+}
+
 // Given a persona with a running task, a linked workflow, a workflow assigning it tasks, a
 //   workflow it may only call, and an active scheduled task
 // When it would be retired, then each cause is lifted in turn
@@ -340,25 +351,24 @@ async fn a_persona_in_use_is_not_retired() {
         &engine,
         "linked",
         "shopper",
-        serde_json::json!({"persona": "shopper", "steps": []}),
+        definition("shopper", serde_json::json!([])),
     )
     .await;
     workflow(
         &engine,
         "assigning",
         "ops",
-        serde_json::json!({"persona": "ops", "steps": [{"id": "s", "if": "True",
-            "then": [{"id": "t", "task": {"create": {"assignee": "persona:shopper"}}}], "else": []}]}),
+        definition(
+            "ops",
+            serde_json::json!([{"id": "s", "if": "True",
+                "then": [creating("persona:shopper")], "else": []}]),
+        ),
     )
     .await;
-    workflow(
-        &engine,
-        "callable",
-        "ops",
-        serde_json::json!({"persona": "ops", "callable": {"allow": ["shopper"], "pin": ["shopper"]},
-            "steps": [{"id": "t", "task": {"create": {"assignee": "persona:shopper-two"}}}]}),
-    )
-    .await;
+    let mut callable = definition("ops", serde_json::json!([creating("persona:shopper-two")]));
+    callable["callable"] = serde_json::json!({"description": "d",
+        "input": {"type": "object", "properties": {}}, "allow": ["shopper"], "pin": ["shopper"]});
+    workflow(&engine, "callable", "ops", callable).await;
     let scheduled = engine
         .create_scheduled_task(scheduled_task("shopper", Some(10), None))
         .await

@@ -1178,7 +1178,8 @@ Administration › Réglages also holds:
   start). It governs "today" and due dates of tasks, the daily
   run cap, the times written on Telegram, and the zone Bosco proposes new schedules in.
   An approved schedule keeps the zone written in it; the page lists the enabled workflows whose
-  zone differs. The `dates` functions of workflow expressions still read Europe/Paris.
+  zone differs. Workflow `dates` functions use the approved cron schedule's zone, or the owner's
+  current zone when there is no cron. A waiting run without cron uses a changed setting on resumption.
 - **One document, two files.** What the screen writes is stored in `engine.db`, under the settings
   revision, and materialised into `config/models.json` and `config/config.json` — the files the
   sessions already read. The database is the source of truth: a file that no longer says what

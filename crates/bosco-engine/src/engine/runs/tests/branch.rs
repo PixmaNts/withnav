@@ -40,6 +40,29 @@ pub(super) fn started(submitted: NoteSubmitted) -> NoteRun {
     }
 }
 
+// Given an owner in Tokyo, where it is 18:00 when it is 10:00 in Paris
+// When a condition reads the hour
+// Then it reads the owner's clock, not Paris's
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_condition_reads_the_time_in_the_owners_zone() {
+    let (_dir, _clock, engine) = fresh();
+    engine.set_owner_zone("Asia/Tokyo").await.unwrap();
+    propose(
+        &engine,
+        &triage_workflow("evening", "dates.hour(now) == 18"),
+        true,
+    )
+    .await;
+    let run = started(
+        engine
+            .run_owner_note("evening", "ref", "note", None)
+            .await
+            .unwrap(),
+    );
+    let (path, _) = route(&engine, &run.run_id);
+    assert_eq!(path, ["triage", "urgent_task", "mark_matched", "record"]);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn is_set_step_result_and_is_set_function_coexist() {
     let (_dir, _clock, engine) = fresh();

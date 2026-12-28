@@ -326,6 +326,7 @@ impl Engine {
             models: self.models(),
             transforms: self.transforms(),
             board_changed: Some(Arc::clone(&self.board_changed)),
+            owner_zone: self.owner_zone.clone(),
             canned: None,
         }
     }

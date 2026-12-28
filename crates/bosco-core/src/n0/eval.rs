@@ -18,10 +18,9 @@ use super::dates;
 use super::diagnostics::{Code, Diagnostic, Span};
 use super::syntax::{BinOp, CmpOp, Expr, Function, Kind, Logic};
 use super::value::Value;
-use crate::time::zone::{PARIS, Zone};
+use crate::time::zone::Zone;
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
-use std::sync::Arc;
 use time::OffsetDateTime;
 
 /// Evaluation bounds. A caller may lower them, never raise them.
@@ -43,21 +42,22 @@ impl Default for Limits {
 }
 
 /// The values an expression may read: the visible results and `now`, the trigger time, plus the
-/// configured time zone of the `dates` functions (Europe/Paris unless set).
+/// owner's time zone, which the `dates` functions read.
 #[derive(Clone, Debug)]
 pub struct Env {
     values: BTreeMap<String, Value>,
-    zone: Arc<dyn Zone>,
+    zone: &'static dyn Zone,
 }
 
 impl Env {
-    pub fn new(results: BTreeMap<String, Value>, now: OffsetDateTime) -> Self {
+    pub fn new(
+        results: BTreeMap<String, Value>,
+        now: OffsetDateTime,
+        zone: &'static dyn Zone,
+    ) -> Self {
         let mut values = results;
         values.insert("now".into(), Value::DateTime(now));
-        Self {
-            values,
-            zone: Arc::new(PARIS),
-        }
+        Self { values, zone }
     }
 }
 
@@ -348,7 +348,7 @@ impl Evaluator<'_> {
                 | Function::DatesWeekday
                 | Function::DatesHour
         ) {
-            return dates::call(function, &args, self.env.zone.as_ref(), span);
+            return dates::call(function, &args, self.env.zone, span);
         }
         let mut args = receiver.into_iter().chain(args);
         let subject = args.next().unwrap_or(Value::None);
@@ -739,7 +739,11 @@ mod tests {
         let scope = Scope::new(BTreeMap::from([("fields".to_owned(), ty.clone())])).unwrap();
         check(&expr, &scope).unwrap_or_else(|d| panic!("{text}: {d}"));
         let fields = Value::from_json(&input, &ty)?;
-        let env = Env::new(BTreeMap::from([("fields".to_owned(), fields)]), now());
+        let env = Env::new(
+            BTreeMap::from([("fields".to_owned(), fields)]),
+            now(),
+            &crate::time::zone::PARIS,
+        );
         evaluate(&expr, &env, limits)
     }
 
@@ -961,7 +965,7 @@ mod tests {
 
         // Only the given values are reachable; an unbound name fails the step.
         let os = parse("os is None", &SyntaxLimits::default()).unwrap();
-        let empty = Env::new(BTreeMap::new(), now());
+        let empty = Env::new(BTreeMap::new(), now(), &crate::time::zone::PARIS);
         let diagnostic = evaluate(&os, &empty, &Limits::default()).unwrap_err();
         assert_eq!(diagnostic.code, Code::Input);
         let clock = parse("now == now", &SyntaxLimits::default()).unwrap();

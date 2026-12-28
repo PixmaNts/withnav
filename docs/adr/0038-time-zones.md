@@ -25,5 +25,6 @@ summary, "today" and the times written to the owner were fixed to Europe/Paris.
 
 - Changing the zone moves the boundary of the current day for `limits.runs_per_day`: on that day a
   workflow may count more or fewer runs than under one zone.
-- The `dates` functions of workflow expressions still read Europe/Paris: following the setting
-  would change what an already approved workflow computes.
+- Amendment, 2026-12-28: `dates` reads the approved cron schedule's zone when there is one;
+  otherwise it reads the owner's current zone. A run without cron that waits and resumes after
+  a setting change uses the new zone.

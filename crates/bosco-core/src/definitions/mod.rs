@@ -1,16 +1,11 @@
 //! Definition envelope normalization, not workflow or expression validation.
 
 pub mod blocks;
-pub(crate) mod declarations;
-pub(crate) mod expressions;
 pub mod origin;
-pub mod references;
 pub mod rights;
-pub(crate) mod schema_validation;
-pub(crate) mod scope;
-pub(crate) mod shape;
 pub mod source;
 pub mod validator;
+pub mod workflow;
 
 use crate::canonical::{self, Canonical};
 use serde_json::Value;
@@ -21,6 +16,22 @@ pub const DEFAULT_DECISION_MODEL: &str = "omniroute/openrouter/typesafe/jev-1.14
 pub enum Error {
     Json(serde_json::Error),
     Invalid(&'static str),
+}
+
+/// Write into each `decide` step of the workflow `definition` the model `model_of` gives for the
+/// one it names now. A definition that does not read is left as it is: it is refused anyway.
+pub fn set_decide_models(definition: &mut Value, model_of: impl Fn(&str) -> Option<String>) {
+    let Ok(workflow) = workflow::Workflow::read(definition) else {
+        return;
+    };
+    for (path, step) in blocks::located(&workflow.steps, "/steps") {
+        if let workflow::StepKind::Decide(decide) = &step.kind
+            && let Some(model) = model_of(&decide.model)
+            && let Some(step) = definition.pointer_mut(&path)
+        {
+            step["model"] = model.into();
+        }
+    }
 }
 
 /// Parse the envelope and fill the known workflow mode default before hashing.
@@ -71,36 +82,9 @@ pub fn parse_deciding_on(bytes: &[u8], decision_model: &str) -> Result<(Value, C
         object
             .entry("mode")
             .or_insert_with(|| Value::String("parallel".into()));
-        fn fill_models(block: &mut Value, decision_model: &str) {
-            for step in block.as_array_mut().into_iter().flatten() {
-                if let Some(step) = step.as_object_mut() {
-                    if step.contains_key("decide") {
-                        step.entry("model")
-                            .or_insert_with(|| Value::String(decision_model.into()));
-                        if let Some(answers) = step
-                            .get_mut("decide")
-                            .and_then(|d| d.get_mut("answers"))
-                            .and_then(Value::as_object_mut)
-                        {
-                            for branch in answers.values_mut() {
-                                fill_models(branch, decision_model);
-                            }
-                        }
-                    }
-                    for key in ["then", "else"] {
-                        if let Some(branch) = step.get_mut(key) {
-                            fill_models(branch, decision_model);
-                        }
-                    }
-                    if let Some(body) = step.get_mut("loop").and_then(|v| v.get_mut("do")) {
-                        fill_models(body, decision_model);
-                    }
-                }
-            }
-        }
-        if let Some(steps) = object.get_mut("steps") {
-            fill_models(steps, decision_model);
-        }
+        set_decide_models(&mut value, |model| {
+            model.is_empty().then(|| decision_model.to_owned())
+        });
     }
     let canonical = canonical::encode(&value).map_err(Error::Json)?;
     Ok((value, canonical))
@@ -170,6 +154,34 @@ mod tests {
         assert_eq!(
             hex,
             "453f84f2feebbc6800628b86dd9eec448254b5945f6272b79cab9c2c4416d4db"
+        );
+    }
+
+    // Given decide steps inside the arms of an `ask` and of a `find_tasks` step
+    // When the definition is parsed for a proposal
+    // Then each takes the decision model, wherever it stands
+    #[test]
+    fn every_decide_step_takes_the_decision_model_in_any_arm() {
+        let decide = |id: &str| {
+            format!(r#"{{"id":"{id}","decide":{{"question":"?","answers":{{"unsure":[]}}}}}}"#)
+        };
+        let input = format!(
+            r#"{{"lang":1,"kind":"workflow","id":"w","persona":"p","sensitivity":"private","inputs":[],"subscribe":[],"limits":{{"allowance_s":1}},"outputs":{{}},"steps":[
+                {{"id":"a","ask":{{"context":"1","options":["y"],"on_answer":{{"y":[{}]}},"on_refused":[{}]}}}},
+                {{"id":"f","find_tasks":{{"category":"'c'","none":[{}],"one":[{}],"several":[{}]}}}}]}}"#,
+            decide("chosen"),
+            decide("refused"),
+            decide("none"),
+            decide("one"),
+            decide("several"),
+        );
+        let (value, _) = parse_deciding_on(input.as_bytes(), "local/judge").unwrap();
+        assert_eq!(
+            value
+                .to_string()
+                .matches(r#""model":"local/judge""#)
+                .count(),
+            5
         );
     }
 

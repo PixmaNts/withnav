@@ -6,6 +6,7 @@
 
 use super::{Store, StoreError};
 use bosco_core::definitions::blocks;
+use bosco_core::definitions::workflow::{StepKind, Workflow};
 use serde_json::Value;
 
 impl Store {
@@ -43,12 +44,12 @@ impl Store {
                 };
                 let instant = bosco_core::definitions::validator::clock_instant(&definition)
                     .map(|(_, instant)| instant);
-                for step in blocks::all(&definition["steps"]) {
-                    if step.get("decide").is_none() {
-                        continue;
-                    }
-                    if let Some(model) = step["model"].as_str() {
-                        needed.push((workflow.clone(), model.to_owned(), instant));
+                let Ok(definition) = Workflow::read(&definition) else {
+                    continue;
+                };
+                for step in blocks::all(&definition.steps) {
+                    if let StepKind::Decide(decide) = &step.kind {
+                        needed.push((workflow.clone(), decide.model.clone(), instant));
                     }
                 }
             }

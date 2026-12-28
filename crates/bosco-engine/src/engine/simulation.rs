@@ -63,7 +63,8 @@ impl Engine {
     ) -> Result<ReplayOutcome, EngineError> {
         match self.replay_input_snapshot(proposal)? {
             ReplaySnapshotOutcome::Ready(snapshot) => {
-                let report = crate::workers::simulation::replay(*snapshot).await?;
+                let report =
+                    crate::workers::simulation::replay(*snapshot, self.owner_zone.clone()).await?;
                 Ok(ReplayOutcome::Preview(Box::new(report)))
             }
             ReplaySnapshotOutcome::InputUnavailable {

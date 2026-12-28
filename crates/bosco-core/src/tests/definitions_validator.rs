@@ -1,30 +1,32 @@
 use crate::definitions::DEFAULT_DECISION_MODEL;
 use crate::definitions::rights::NATIVE_SERVER;
-use crate::definitions::shape;
+use crate::definitions::validator::Diagnostic;
 use crate::definitions::validator::*;
 use std::collections::BTreeMap;
 
 fn context() -> Context<'static> {
     Context {
-        reserved_ids: &["event"],
         approved_kinds: &["mail.received@1"],
         priced_models: &[],
-        declared_tools: &[],
-        authorized_tools: &[],
-        known_inputs: &[],
         event_schemas: &[],
-        other_workflows: &[],
-        supported_kinds: &["output"],
         tools: &[],
     }
 }
 fn document(steps: &str, outputs: &str, subscriptions: &str) -> Vec<u8> {
     format!(r#"{{"lang":1,"kind":"workflow","id":"w","persona":"p","mode":"parallel","sensitivity":"private","inputs":[],"subscribe":{subscriptions},"limits":{{"allowance_s":1}},"outputs":{outputs},"steps":{steps}}}"#).into_bytes()
 }
+/// An approved callable workflow taking `input`, allowing the persona `allowed`.
+fn callee(input: serde_json::Value, allowed: &str) -> serde_json::Value {
+    let mut definition: serde_json::Value =
+        serde_json::from_slice(&document("[]", r#"{"matched":{"type":"boolean"}}"#, "[]")).unwrap();
+    definition["callable"] =
+        serde_json::json!({"description": "d", "input": input, "allow": [allowed]});
+    definition
+}
+
 #[test]
 fn schedule_accepts_one_bounded_deadline() {
-    let mut ctx = context();
-    ctx.supported_kinds = &["schedule"];
+    let ctx = context();
     let check = |schedule| {
         validate(
             &document(
@@ -58,8 +60,7 @@ fn schedule_accepts_one_bounded_deadline() {
 #[test]
 fn workflow_call_requires_literal_target_and_expression_arguments() {
     // Given a validator that supports workflow calls.
-    let mut ctx = context();
-    ctx.supported_kinds = &["call"];
+    let ctx = context();
     let validate_steps = |steps| validate(&document(steps, "{}", "[]"), &ctx);
     // When the target is literal and the argument is an N0 expression, accept the step.
     let errors = validate_steps(
@@ -79,14 +80,13 @@ fn workflow_call_requires_literal_target_and_expression_arguments() {
 #[test]
 fn workflow_call_checks_the_approved_callee_contract() {
     // Given a callee requiring an integer and returning a boolean.
-    let mut ctx = context();
-    ctx.supported_kinds = &["call", "output"];
+    let ctx = context();
     let callees = BTreeMap::from([(
         "child".into(),
-        serde_json::json!({
-            "callable":{"input":{"type":"object","properties":{"count":{"type":"integer"}},"required":["count"]}},
-            "outputs":{"matched":{"type":"boolean"}}
-        }),
+        callee(
+            serde_json::json!({"type":"object","properties":{"count":{"type":"integer"}},"required":["count"]}),
+            "p",
+        ),
     )]);
     let errors = |arguments: &str| {
         let steps = format!(
@@ -170,24 +170,9 @@ fn unresolved_execution_and_scope_are_refused() {
             .iter()
             .any(|e| e.code == "duplicate_output_write" && e.path == "/steps/1/output/x")
     );
-    let mut restricted = context();
-    restricted.supported_kinds = &[];
-    assert!(
-        validate(
-            &document(
-                r#"[{"id":"a","output":{"x":"True"}}]"#,
-                r#"{"x":{"type":"boolean"}}"#,
-                "[]"
-            ),
-            &restricted
-        )
-        .iter()
-        .any(|e| e.code == "unregistered_executor")
-    );
     let ask =
         r#"[{"id":"a","ask":{"context":"x","options":["yes"],"on_answer":{},"on_refused":[]}}]"#;
     let errors = validate(&document(ask, "{}", "[]"), &context());
-    assert!(errors.iter().any(|e| e.code == "unregistered_executor"));
     assert!(
         errors
             .iter()
@@ -197,9 +182,7 @@ fn unresolved_execution_and_scope_are_refused() {
 
 /// A context that runs `ask` and `output` steps over the approved invoice kind.
 fn ask_context<'a>(schemas: &'a [(&'a str, &'a serde_json::Value)]) -> Context<'a> {
-    let mut ctx = task_context(schemas);
-    ctx.supported_kinds = &["output", "ask", "if"];
-    ctx
+    task_context(schemas)
 }
 
 /// An `ask` step between two branches and a refusal, each writing `matched`.
@@ -405,7 +388,6 @@ fn task_context<'a>(schemas: &'a [(&'a str, &'a serde_json::Value)]) -> Context<
     let mut ctx = context();
     ctx.approved_kinds = &["invoice.received@1"];
     ctx.event_schemas = schemas;
-    ctx.supported_kinds = &["output", "task"];
     ctx
 }
 
@@ -474,13 +456,6 @@ fn a_task_step_creates_an_owner_task_from_projected_event_fields() {
         subscribed,
     );
     assert_eq!(validate(&good, &ctx), vec![]);
-    let mut output_only = task_context(&schemas);
-    output_only.supported_kinds = &["output"];
-    assert!(
-        validate(&good, &output_only)
-            .iter()
-            .any(|e| e.code == "unregistered_executor" && e.path == "/steps/0/task")
-    );
 }
 
 // Given the same engine
@@ -633,9 +608,7 @@ fn a_projected_date_is_refused_with_its_remedy() {
 }
 
 fn branch_context<'a>(schemas: &'a [(&'a str, &'a serde_json::Value)]) -> Context<'a> {
-    let mut ctx = task_context(schemas);
-    ctx.supported_kinds = &["output", "task", "if"];
-    ctx
+    task_context(schemas)
 }
 
 const BRANCH_OUTPUTS: &str = r#"{"matched":{"type":"boolean"},"done":{"type":"boolean"}}"#;
@@ -656,7 +629,7 @@ fn branch_steps(condition: &str, otherwise: &str) -> String {
 
 // Given an engine that runs `if`, `task` and `output` steps
 // When a workflow branches on an event condition, each arm writing `matched`, then continues
-// Then it validates; where the engine does not run `if` it is refused at the step
+// Then it validates
 #[test]
 fn an_if_step_with_two_arms_and_a_continuation_validates() {
     let schema = invoice_schema();
@@ -670,13 +643,6 @@ fn an_if_step_with_two_arms_and_a_continuation_validates() {
         INVOICE,
     );
     assert_eq!(validate(&good, &branch_context(&schemas)), vec![]);
-    let errors = validate(&good, &task_context(&schemas));
-    assert!(
-        errors
-            .iter()
-            .any(|e| e.code == "unregistered_executor" && e.path == "/steps/0/if"),
-        "{errors:?}"
-    );
 }
 
 // Given the same branch
@@ -812,7 +778,6 @@ fn a_tool_step_is_checked_against_the_tool_its_persona_may_call() {
         input_schema: Some(&input),
     }];
     let mut ctx = task_context(&schemas);
-    ctx.supported_kinds = &["output", "tool"];
     ctx.tools = &tools;
     let good = r#"{"item":"event.payload.reference"}"#;
     let result = r#"{"in_stock":{"type":"boolean"},"label":{"type":"string"}}"#;
@@ -936,11 +901,10 @@ fn agent() -> serde_json::Value {
 fn an_agent_step_may_grant_tools_take_turns_and_declare_a_typed_result() {
     let schema = invoice_schema();
     let schemas = [("invoice.received@1", &schema)];
-    let mut ctx = task_context(&schemas);
-    ctx.supported_kinds = &["output", "agent"];
+    let ctx = task_context(&schemas);
     let callees = BTreeMap::from([(
         "lookup".to_owned(),
-        serde_json::json!({"steps": [], "callable": {"allow": ["p"]}}),
+        callee(serde_json::json!({"type": "object", "properties": {}}), "p"),
     )]);
     let check = |agent: serde_json::Value, after: &str| {
         validate_with_callees(
@@ -984,11 +948,13 @@ fn an_agent_step_may_grant_tools_take_turns_and_declare_a_typed_result() {
 fn an_agent_step_refuses_tools_turns_and_results_outside_its_contract() {
     let schema = invoice_schema();
     let schemas = [("invoice.received@1", &schema)];
-    let mut ctx = task_context(&schemas);
-    ctx.supported_kinds = &["output", "agent"];
+    let ctx = task_context(&schemas);
     let callees = BTreeMap::from([(
         "theirs".to_owned(),
-        serde_json::json!({"steps": [], "callable": {"allow": ["other"]}}),
+        callee(
+            serde_json::json!({"type": "object", "properties": {}}),
+            "other",
+        ),
     )]);
     let read = r#"{"id":"out","output":{"urgent":"True"}}"#;
     for (key, value, code, path) in [
@@ -1191,7 +1157,7 @@ fn a_task_step_finds_one_task_by_literal_fields_or_is_refused() {
     assert!(
         empty
             .iter()
-            .any(|e| e.code == "schema" && e.path == "/steps/0"),
+            .any(|e| e.code == "task_find_criteria" && e.path == "/steps/0/task/find"),
         "{empty:?}"
     );
     for (fields, path) in [
@@ -1210,9 +1176,7 @@ fn a_task_step_finds_one_task_by_literal_fields_or_is_refused() {
 }
 
 fn find_tasks_context() -> Context<'static> {
-    let mut ctx = task_context(&[]);
-    ctx.supported_kinds = &["output", "task", "find_tasks"];
-    ctx
+    task_context(&[])
 }
 
 // Given an engine that runs `find_tasks`, `task` and `output` steps
@@ -1303,7 +1267,6 @@ fn the_documented_find_and_update_example_validates() {
     let mut ctx = context();
     ctx.approved_kinds = &["demo.invoice@1"];
     ctx.event_schemas = &schemas;
-    ctx.supported_kinds = &["output", "task"];
     let example = r#"{
   "lang": 1,
   "kind": "workflow",
@@ -1339,9 +1302,7 @@ fn transform_invoice_schema() -> serde_json::Value {
 }
 
 fn transform_context<'a>(schemas: &'a [(&'a str, &'a serde_json::Value)]) -> Context<'a> {
-    let mut ctx = task_context(schemas);
-    ctx.supported_kinds = &["output", "transform"];
-    ctx
+    task_context(schemas)
 }
 
 /// The `transform` object of one step: a program whose final expression builds the declared
@@ -1452,19 +1413,6 @@ fn loop_context<'a>(schemas: &'a [(&'a str, &'a serde_json::Value)]) -> Context<
     let mut ctx = context();
     ctx.approved_kinds = &["demo.list@1"];
     ctx.event_schemas = schemas;
-    ctx.supported_kinds = &[
-        "output",
-        "task",
-        "if",
-        "loop",
-        "transform",
-        "decide",
-        "ask",
-        "find_tasks",
-        "agent",
-        "tool",
-        "seen",
-    ];
     ctx.priced_models = &["local-decision"];
     ctx.tools = &LOOP_TOOLS;
     ctx
@@ -1484,7 +1432,7 @@ fn loop_body_document(body: &[serde_json::Value], outputs: &str) -> Vec<u8> {
     document(&steps.to_string(), outputs, r#"[{"event":"demo.list@1"}]"#)
 }
 
-fn assert_refused_in_loop_body(errors: &[shape::Diagnostic], kind: &str, path: &str, id: &str) {
+fn assert_refused_in_loop_body(errors: &[Diagnostic], kind: &str, path: &str, id: &str) {
     assert!(
         errors.iter().any(|e| {
             e.code == "loop_body_step"
@@ -1715,9 +1663,7 @@ fn result_shapes_validate_typing_and_loop_rules_and_refuse_malformed_fields() {
 }
 
 fn seen_context<'a>(schemas: &'a [(&'a str, &'a serde_json::Value)]) -> Context<'a> {
-    let mut ctx = task_context(schemas);
-    ctx.supported_kinds = &["output", "seen", "if", "task", "loop"];
-    ctx
+    task_context(schemas)
 }
 
 // Given an engine that runs `seen` and `output` steps
@@ -2055,8 +2001,8 @@ fn a_task_step_waits_for_a_bounded_list_of_text_expressions() {
     ] {
         let errors = validate(&document(&task_after_step(after), "{}", "[]"), &ctx);
         assert!(
-            errors.iter().any(|e| e.code == "schema"),
-            "after must fail the schema"
+            errors.iter().any(|e| e.code == "task_after_count"),
+            "{errors:?}"
         );
     }
 }
@@ -2116,7 +2062,7 @@ fn tool_text_document(tool: serde_json::Value, read: &str) -> Vec<u8> {
 
 /// The codes and paths refusing `tool` for a persona holding the MCP tool `shop/stock` and the
 /// native tools `read` and `fetch`.
-fn tool_text_errors(tool: serde_json::Value, read: &str) -> Vec<shape::Diagnostic> {
+fn tool_text_errors(tool: serde_json::Value, read: &str) -> Vec<Diagnostic> {
     let schema = invoice_schema();
     let schemas = [("invoice.received@1", &schema)];
     let input = serde_json::json!({"type": "object", "properties": {"path": {"type": "string"}},
@@ -2134,7 +2080,6 @@ fn tool_text_errors(tool: serde_json::Value, read: &str) -> Vec<shape::Diagnosti
         },
     ];
     let mut ctx = task_context(&schemas);
-    ctx.supported_kinds = &["output", "tool"];
     ctx.tools = &tools;
     validate(&tool_text_document(tool, read), &ctx)
 }
@@ -2243,4 +2188,28 @@ fn a_tool_step_names_only_a_read_only_native_tool() {
         let errors = tool_text_errors(step.clone(), "True");
         assert!(errors.iter().any(|e| e.code == code), "{step}: {errors:?}");
     }
+}
+
+// Given an approved event kind
+// When a workflow subscribes to it twice, or carries a field nobody reads
+// Then the second subscription is refused at its entry, and the field at the document
+#[test]
+fn a_kind_subscribed_twice_and_an_unknown_field_are_refused() {
+    let steps = r#"[{"id":"a","output":{"x":"True"}}]"#;
+    let outputs = r#"{"x":{"type":"boolean"}}"#;
+    let twice = r#"[{"event":"mail.received@1"},{"event":"mail.received@1"}]"#;
+    let errors = validate(&document(steps, outputs, twice), &context());
+    assert_eq!(errors.len(), 1, "{errors:?}");
+    assert_eq!(errors[0].code, "duplicate_subscription");
+    assert_eq!(errors[0].path, "/subscribe/1/event");
+    let extra = String::from_utf8(document(steps, outputs, "[]"))
+        .unwrap()
+        .replace(r#""lang":1,"#, r#""lang":1,"extra":true,"#);
+    let errors = validate(extra.as_bytes(), &context());
+    assert!(
+        errors
+            .iter()
+            .any(|e| e.code == "schema" && e.message.contains("extra")),
+        "{errors:?}"
+    );
 }

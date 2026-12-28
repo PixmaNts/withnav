@@ -12,6 +12,11 @@ pub struct Canonical {
     pub sha256: [u8; 32],
 }
 
+/// `base` with `key` appended, as a JSON Pointer.
+pub(crate) fn pointer(base: &str, key: &str) -> String {
+    format!("{base}/{}", key.replace('~', "~0").replace('/', "~1"))
+}
+
 struct StrictValue;
 
 impl<'de> DeserializeSeed<'de> for StrictValue {

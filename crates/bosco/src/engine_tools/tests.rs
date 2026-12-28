@@ -508,7 +508,7 @@ async fn workflow_propose_refuses_without_storing() {
         (
             json!({"definition": proposal("m", json!([]), unsupported)}),
             "invalid_definition",
-            "/steps/0: value must match exactly one supported shape",
+            "/steps/0: step `find_owner`: ",
         ),
         (
             json!({"definition": proposal("m", json!(["mail"]), output.clone())}),

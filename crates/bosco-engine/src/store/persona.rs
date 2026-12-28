@@ -3,6 +3,8 @@
 //! never seen retired with a task or a right left behind.
 #![allow(clippy::disallowed_macros)]
 
+use bosco_core::definitions::blocks;
+use bosco_core::definitions::workflow::{StepKind, Task, Workflow};
 use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::{OptionalExtension, Transaction, params};
@@ -47,24 +49,26 @@ pub(super) fn paused(tx: &Transaction<'_>, id: &str) -> rusqlite::Result<bool> {
     )
 }
 
-/// The assignees the steps of `value`, at any depth, create or find tasks for, as written.
-pub(super) fn assignees(value: &Value) -> Vec<&str> {
-    match value {
-        Value::Object(fields) => fields
-            .iter()
-            .flat_map(|(key, value)| match value.as_str() {
-                Some(text) if key == "assignee" => vec![text],
-                _ => assignees(value),
-            })
-            .collect(),
-        Value::Array(items) => items.iter().flat_map(assignees).collect(),
-        _ => Vec::new(),
-    }
+/// The assignees the steps of the workflow `definition`, at any depth, create or find tasks
+/// for, as written.
+pub(super) fn assignees(definition: &Value) -> Vec<String> {
+    let Ok(workflow) = Workflow::read(definition) else {
+        return Vec::new();
+    };
+    blocks::all(&workflow.steps)
+        .into_iter()
+        .filter_map(|step| match &step.kind {
+            StepKind::Task(Task::Create(create)) => Some(create.assignee.clone()),
+            StepKind::Task(Task::Find(find)) => find.assignee.clone(),
+            StepKind::FindTasks(find) => find.criteria.assignee.clone(),
+            _ => None,
+        })
+        .collect()
 }
 
-/// Whether a step of `value`, at any depth, creates or finds tasks assigned to persona `id`.
-fn assigns(value: &Value, id: &str) -> bool {
-    assignees(value)
+/// Whether a step of `definition` creates or finds tasks assigned to persona `id`.
+fn assigns(definition: &Value, id: &str) -> bool {
+    assignees(definition)
         .iter()
         .any(|text| text.strip_prefix("persona:").unwrap_or(text) == id)
 }
@@ -113,9 +117,7 @@ fn persona_use(tx: &Transaction<'_>, id: &str) -> rusqlite::Result<PersonaUse> {
         let definition = definition
             .and_then(|text| serde_json::from_str::<Value>(&text).ok())
             .unwrap_or_default();
-        if linked.as_deref() == Some(id)
-            || definition["persona"] == *id
-            || assigns(&definition["steps"], id)
+        if linked.as_deref() == Some(id) || definition["persona"] == *id || assigns(&definition, id)
         {
             workflows.push(workflow);
         }

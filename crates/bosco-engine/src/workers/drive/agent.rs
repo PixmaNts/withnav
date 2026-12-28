@@ -11,6 +11,7 @@ use crate::run::RunError;
 use crate::store::agent_calls::Journal;
 use crate::store::drive::Pinned;
 use crate::store::runs::FinishOutcome;
+use bosco_core::definitions::workflow::Agent;
 use serde_json::{Map, Value, json};
 use std::sync::Arc;
 
@@ -34,7 +35,7 @@ const MAX_AGENT_ANSWER_BYTES: usize = 16 * 1024;
 /// the turn runs again at the resume.
 pub(super) async fn agent_step<'d>(
     step: &Step<'_, 'd>,
-    agent: &Value,
+    agent: &Agent,
     expires_at: &mut i64,
 ) -> Result<StepEnd<'d>, EngineError> {
     let Step {
@@ -47,18 +48,9 @@ pub(super) async fn agent_step<'d>(
     let clock = step.clock.clone();
     let persona = step.origin.persona;
     let agents = step.ports.agents.as_deref();
-    let tools: Vec<String> = agent["tools"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .map(str::to_owned)
-        .collect();
-    let max_turns = agent["max_turns"]
-        .as_u64()
-        .and_then(|n| usize::try_from(n).ok())
-        .unwrap_or(1);
-    let result = agent.get("result");
+    let tools = agent.tools.clone();
+    let max_turns = usize::try_from(agent.max_turns).unwrap_or(1);
+    let result = agent.result.as_deref();
     let bounded = !tools.is_empty() || max_turns > 1 || result.is_some();
     if bounded {
         let unknown = store.agent_calls(
@@ -93,12 +85,11 @@ pub(super) async fn agent_step<'d>(
         );
     }
     let env = reading.env();
-    let arguments = agent["arguments"].as_object().and_then(|arguments| {
-        arguments
-            .iter()
-            .map(|(name, expression)| Some((name.clone(), evaluate(expression, &env)?)))
-            .collect::<Option<Map<String, Value>>>()
-    });
+    let arguments = agent
+        .arguments
+        .iter()
+        .map(|(name, expression)| Some((name.clone(), evaluate(expression, &env)?)))
+        .collect::<Option<Map<String, Value>>>();
     let Some(arguments) = arguments else {
         return fail(FinishOutcome::Failed, "an argument does not evaluate");
     };
@@ -107,10 +98,7 @@ pub(super) async fn agent_step<'d>(
         return fail(FinishOutcome::Failed, "the projected data is too large");
     }
     let now = crate::run::clock_ms(clock.as_ref()).map_err(run_error)?;
-    let step_ms = agent["timeout_s"]
-        .as_i64()
-        .unwrap_or(0)
-        .saturating_mul(1_000);
+    let step_ms = agent.timeout_s.saturating_mul(1_000);
     if bounded
         && step_ms.min(at.remaining_ms)
             > expires_at
@@ -166,11 +154,11 @@ pub(super) async fn agent_step<'d>(
         persona: persona.to_owned(),
         goal: format!(
             "{}{}",
-            agent["goal"].as_str().unwrap_or_default(),
+            agent.goal,
             result.map(answer::instruction).unwrap_or_default()
         ),
         data,
-        max_output_tokens: agent["max_output_tokens"].as_u64().unwrap_or(1),
+        max_output_tokens: u64::try_from(agent.max_output_tokens).unwrap_or(1),
         max_answer_bytes: MAX_AGENT_ANSWER_BYTES,
         timeout,
     };

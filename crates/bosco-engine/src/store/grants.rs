@@ -18,6 +18,7 @@ use std::collections::BTreeSet;
 use bosco_api::web::{
     AgentStepTools, WithdrawnRight, WorkflowCaller, WorkflowRightItem, WorkflowRightKind,
 };
+use bosco_core::definitions::workflow::{Step, StepKind, Workflow};
 use bosco_core::definitions::{blocks, validator::AGENT_WORKFLOW_TOOL_PREFIX};
 
 use super::effects::{CALL, NATIVE_TARGET, TOOL_TARGET, ToolTarget};
@@ -68,8 +69,10 @@ pub(super) fn withdrawn_rights(
     workflow: &str,
     definition: &Value,
 ) -> rusqlite::Result<Vec<WithdrawnRight>> {
-    let tools = ToolTarget::all(definition)
-        .into_iter()
+    let asked = Workflow::read(definition).ok();
+    let tools = asked
+        .iter()
+        .flat_map(ToolTarget::all)
         .map(|tool| (WorkflowRightKind::Tool, tool.name()));
     let executes = super::definitions::callable::contract(definition)
         .map(|contract| contract.allow)
@@ -165,10 +168,11 @@ fn held(tx: &Transaction<'_>, workflow: &str) -> rusqlite::Result<Vec<Held>> {
 
 /// The ids of the steps of `definition`, at any depth, that call `tool`.
 fn steps_calling(definition: &Value, tool: &ToolTarget) -> Vec<String> {
-    blocks::all(&definition["steps"])
-        .into_iter()
+    Workflow::read(definition)
+        .iter()
+        .flat_map(|workflow| blocks::all(&workflow.steps))
         .filter(|step| ToolTarget::of(step).as_ref() == Some(tool))
-        .filter_map(|step| step["id"].as_str().map(str::to_owned))
+        .map(|step| step.id.clone())
         .collect()
 }
 
@@ -218,15 +222,18 @@ fn callers(
         let mut call_steps = BTreeSet::new();
         let mut agent_steps = BTreeSet::new();
         for (_, _, definition) in versions_in_effect(tx, &workflow)? {
-            for step in blocks::all(&definition["steps"]) {
-                let Some(id) = step["id"].as_str() else {
-                    continue;
-                };
-                if step.pointer("/call/workflow").and_then(Value::as_str) == Some(callee) {
-                    call_steps.insert(id.to_owned());
-                }
-                if agent_tools(step).contains(&tool) {
-                    agent_steps.insert(id.to_owned());
+            let Ok(definition) = Workflow::read(&definition) else {
+                continue;
+            };
+            for step in blocks::all(&definition.steps) {
+                match &step.kind {
+                    StepKind::Call(call) if call.workflow == callee => {
+                        call_steps.insert(step.id.clone());
+                    }
+                    StepKind::Agent(agent) if agent.tools.contains(&tool) => {
+                        agent_steps.insert(step.id.clone());
+                    }
+                    _ => {}
                 }
             }
         }
@@ -301,26 +308,11 @@ impl Store {
 
 /// The workflows the steps of `definition` call, nested or as an agent's tool.
 pub(super) fn callees(definition: &Value) -> BTreeSet<String> {
-    blocks::all(&definition["steps"])
-        .into_iter()
-        .flat_map(|step| {
-            let nested = step.pointer("/call/workflow").and_then(Value::as_str);
-            let listed = agent_tools(step).into_iter().filter_map(|tool| {
-                tool.strip_prefix(AGENT_WORKFLOW_TOOL_PREFIX)
-                    .map(str::to_owned)
-            });
-            nested.map(str::to_owned).into_iter().chain(listed)
-        })
-        .collect()
-}
-
-/// The tools an agent step lists; none for another step.
-fn agent_tools(step: &Value) -> Vec<String> {
-    step.pointer("/agent/tools")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|tool| tool.as_str().map(str::to_owned))
+    Workflow::read(definition)
+        .iter()
+        .flat_map(|workflow| blocks::all(&workflow.steps))
+        .flat_map(Step::called_workflows)
+        .map(str::to_owned)
         .collect()
 }
 
@@ -367,12 +359,17 @@ fn refused_right(tx: &Transaction<'_>, run: &str) -> rusqlite::Result<Option<Str
         return Ok(None);
     };
     let definition: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-    let steps = blocks::all(&definition["steps"]);
-    let Some(step) = steps.iter().find(|step| step["id"] == node.as_str()) else {
+    let Ok(definition) = Workflow::read(&definition) else {
         return Ok(None);
     };
-    let tool = ToolTarget::of(step);
-    let callee = step.pointer("/call/workflow").and_then(Value::as_str);
+    let Some(located) = blocks::locate(&definition.steps, &node) else {
+        return Ok(None);
+    };
+    let tool = ToolTarget::of(located.step);
+    let callee = match &located.step.kind {
+        StepKind::Call(call) => Some(call.workflow.as_str()),
+        _ => None,
+    };
     let withdrawn: bool = match (tool, callee, persona) {
         (Some(tool), ..) if cause == "revoked" => tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM grant_right g JOIN run r ON r.id=?1
@@ -416,11 +413,16 @@ impl Store {
             let mut items = Vec::new();
             for (workflow, state, persona) in workflows {
                 for (version, active, definition) in versions_in_effect(tx, &workflow)? {
-                    for step in blocks::all(&definition["steps"]) {
-                        let tools = agent_tools(step);
-                        let Some(id) = step["id"].as_str().filter(|_| !tools.is_empty()) else {
+                    let Ok(definition) = Workflow::read(&definition) else {
+                        continue;
+                    };
+                    for step in blocks::all(&definition.steps) {
+                        let StepKind::Agent(agent) = &step.kind else {
                             continue;
                         };
+                        if agent.tools.is_empty() {
+                            continue;
+                        }
                         items.push(AgentStepTools {
                             workflow: workflow.clone(),
                             persona: persona.clone(),
@@ -428,8 +430,8 @@ impl Store {
                             version: u64::try_from(version).unwrap_or_default(),
                             active,
                             approved_at: approved_at(tx, &workflow, version)?,
-                            step: id.to_owned(),
-                            tools,
+                            step: step.id.clone(),
+                            tools: agent.tools.clone(),
                         });
                     }
                 }
@@ -464,10 +466,8 @@ impl Store {
             let mut items = Vec::new();
             for (workflow, state, version, text, persona, unfinished) in workflows {
                 let definition: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-                let pinned = definition
-                    .pointer("/callable/pin")
-                    .and_then(Value::as_array)
-                    .cloned()
+                let pinned = super::definitions::callable::contract(&definition)
+                    .map(|contract| contract.pin)
                     .unwrap_or_default();
                 for right in held(tx, &workflow)? {
                     let called = (right.holder_kind == "workflow")
@@ -492,7 +492,7 @@ impl Store {
                         steps: called
                             .map(|tool| steps_calling(&definition, &tool))
                             .unwrap_or_default(),
-                        pinned: !tool && pinned.iter().any(|p| p.as_str() == Some(&target)),
+                        pinned: !tool && pinned.contains(&target),
                         target,
                         approved_at: right.approved_at,
                         unfinished_runs: u64::try_from(unfinished).unwrap_or_default(),

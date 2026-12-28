@@ -8,6 +8,7 @@
 //! to it waits: tasks stay to do, events received meanwhile are held and released on resume,
 //! a one-shot scheduled task is put off until the resume, a recurring one skips what it missed.
 
+use bosco_core::definitions::workflow::Workflow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{Engine, EngineError};
@@ -79,13 +80,14 @@ impl Engine {
         let model_of = |persona: &str| agents.as_ref()?.model_name(persona);
         let mut found = std::collections::BTreeSet::new();
         for (id, definition) in &workflows {
-            let callable = definition["callable"]["allow"]
-                .as_array()
-                .is_some_and(|allowed| allowed.iter().any(|caller| caller == persona));
-            if definition["persona"] != persona && !callable {
+            let callable = definition
+                .callable
+                .as_ref()
+                .is_some_and(|callable| callable.allow.iter().any(|caller| caller == persona));
+            if definition.persona != persona && !callable {
                 continue;
             }
-            for (_, _, model) in hands(definition, persona, &workflows, &model_of) {
+            for (_, _, model) in hands(definition.into(), persona, &workflows, &model_of) {
                 found.insert((id.clone(), model));
             }
         }
@@ -102,7 +104,7 @@ impl Engine {
         };
         let workflows = self.workflows_by_id()?;
         Ok(workflows.get(id).and_then(|definition| {
-            other_reader(definition, caller, &only, &workflows, &|persona| {
+            other_reader(definition.into(), caller, &only, &workflows, &|persona| {
                 agents.kept_to(persona)
             })
             .map(|(_, model)| other_reader_words(caller, &only, &model))
@@ -134,12 +136,13 @@ impl Engine {
 
     pub(crate) fn workflows_by_id(
         &self,
-    ) -> Result<std::collections::BTreeMap<String, serde_json::Value>, EngineError> {
+    ) -> Result<std::collections::BTreeMap<String, Workflow>, EngineError> {
         Ok(self
             .store
             .active_workflows()?
-            .into_iter()
-            .filter_map(|found| Some((found["id"].as_str()?.to_owned(), found)))
+            .iter()
+            .filter_map(|found| Workflow::read(found).ok())
+            .map(|found| (found.id.clone(), found))
             .collect())
     }
 

@@ -8,6 +8,7 @@
 use bosco_core::time::instant;
 use std::collections::BTreeSet;
 
+use bosco_core::definitions::workflow::{StepKind, Workflow};
 use bosco_core::definitions::{blocks, validator};
 use rusqlite::{Transaction, params};
 use serde_json::Value;
@@ -158,13 +159,20 @@ impl Store {
             };
             let subscriptions = candidate_subscriptions(&candidate.definition);
             let filter = subscription_filter(&subscriptions)?;
-            let steps = blocks::all(&candidate.definition["steps"]);
+            let definition = Workflow::read(&candidate.definition).ok();
+            let steps: Vec<_> = definition
+                .iter()
+                .flat_map(|workflow| blocks::all(&workflow.steps))
+                .collect();
             let has_inputs = !inputs.is_empty();
             let uses_tasks = has_inputs
                 && steps
                     .iter()
-                    .any(|step| step.get("task").is_some() || step.get("find_tasks").is_some());
-            let uses_seen = has_inputs && steps.iter().any(|step| step.get("seen").is_some());
+                    .any(|step| matches!(step.kind, StepKind::Task(_) | StepKind::FindTasks(_)));
+            let uses_seen = has_inputs
+                && steps
+                    .iter()
+                    .any(|step| matches!(step.kind, StepKind::Seen(_)));
             let state = if has_inputs {
                 let rows = state_rows(
                     tx,
@@ -300,19 +308,12 @@ struct StoredInput {
 /// The candidate's subscriptions as `(kind, version)` pairs, deduplicated and ordered so the
 /// query is deterministic.
 fn candidate_subscriptions(definition: &Value) -> Vec<(String, i64)> {
-    let mut subscriptions = BTreeSet::new();
-    for entry in definition["subscribe"].as_array().into_iter().flatten() {
-        let Some(event) = entry["event"].as_str() else {
-            continue;
-        };
-        let Some((kind, version)) = event.rsplit_once('@') else {
-            continue;
-        };
-        let Ok(version) = version.parse::<i64>() else {
-            continue;
-        };
-        subscriptions.insert((kind.to_owned(), version));
-    }
+    let subscriptions: BTreeSet<_> = Workflow::read(definition)
+        .iter()
+        .flat_map(|workflow| &workflow.subscribe)
+        .filter_map(|subscription| subscription.kind_version())
+        .map(|(kind, version)| (kind.to_owned(), version))
+        .collect();
     subscriptions.into_iter().collect()
 }
 

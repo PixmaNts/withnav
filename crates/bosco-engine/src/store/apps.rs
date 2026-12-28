@@ -4,6 +4,8 @@
 //! the host's ([`crate::ports::apps`]).
 #![allow(clippy::disallowed_macros)]
 
+use bosco_core::definitions::blocks;
+use bosco_core::definitions::workflow::{StepKind, Workflow};
 use std::sync::Arc;
 
 use bosco_api::app::{AppVersion, Evidence};
@@ -459,12 +461,17 @@ impl Store {
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             let mut calls = Vec::new();
             for (workflow, text) in rows {
-                let Ok(definition) = serde_json::from_str::<Value>(&text) else {
+                let Some(definition) = serde_json::from_str::<Value>(&text)
+                    .ok()
+                    .and_then(|definition| Workflow::read(&definition).ok())
+                else {
                     continue;
                 };
-                for step in bosco_core::definitions::blocks::all(&definition["steps"]) {
-                    if step["tool"]["server"] == server.as_str() {
-                        calls.push((workflow.clone(), step["tool"].clone()));
+                for step in blocks::all(&definition.steps) {
+                    if let StepKind::Tool(tool) = &step.kind
+                        && tool.server == server
+                    {
+                        calls.push((workflow.clone(), tool.declared.clone()));
                     }
                 }
             }

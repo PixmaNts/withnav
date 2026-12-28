@@ -8,7 +8,9 @@ use super::step::{Step, StepEnd};
 use super::{BOSCO, Driven, LEASE_MARGIN_MS, run_error};
 use crate::engine::EngineError;
 use crate::ports::actuator::EffectOutcome;
-use crate::ports::tools::{TextAnswer, ToolAnswer, ToolFailure, ToolRequest, declared_result};
+use crate::ports::tools::{
+    TextAnswer as TextReply, ToolAnswer, ToolFailure, ToolRequest, declared_result,
+};
 use crate::run::{END_NODE, RunError};
 use crate::store::effects::{
     DispatchRefusal, NEEDS_RULE, TEXT_TRUNCATED, ToolDispatch, ToolSettlement, ToolTarget,
@@ -16,6 +18,7 @@ use crate::store::effects::{
 use crate::store::runs::FinishOutcome;
 use bosco_core::app::WORKFLOW_SERVER;
 use bosco_core::definitions::rights::{self, NATIVE_SERVER};
+use bosco_core::definitions::workflow::{self as definition, Answer, TextAnswer, Tool};
 use bosco_core::execution::EffectClass;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
@@ -23,7 +26,7 @@ use std::collections::BTreeSet;
 /// What a tool call needs besides the step: its `tool` object, where the run goes after it
 /// (node and iteration) and when the claim expires.
 struct ToolCall<'a> {
-    tool: &'a Value,
+    tool: &'a Tool,
     next_node: String,
     next_iteration: i64,
     expires_at: i64,
@@ -59,7 +62,7 @@ fn structured_answer(answer: ToolAnswer, declared: &Value) -> Result<Value, Unus
 
 /// The bounded text of an answer, as `declared` keeps it: whole, or cut at a character and
 /// marked `truncated`. The text is outside data and is stored as a string whatever it holds.
-fn text_answer(answer: TextAnswer, declared: &Value) -> Result<Value, Unusable> {
+fn text_answer(answer: TextReply, declared: &TextAnswer) -> Result<Value, Unusable> {
     if answer.is_error {
         return Err(unusable("the tool answered with an error"));
     }
@@ -73,12 +76,9 @@ fn text_answer(answer: TextAnswer, declared: &Value) -> Result<Value, Unusable> 
         code: Some(FailureCode::ToolTextTooLong),
         reason: "the answer's text is longer than declared",
     };
-    let max = declared["max_bytes"]
-        .as_u64()
-        .and_then(|max| usize::try_from(max).ok())
-        .unwrap_or(0);
+    let max = usize::try_from(declared.max_bytes).unwrap_or(0);
     let truncated = answer.cut || text.len() > max;
-    if truncated && declared["too_long"] != "truncate" {
+    if truncated && declared.too_long != "truncate" {
         return Err(TOO_LONG);
     }
     text.truncate(text.floor_char_boundary(max));
@@ -105,9 +105,9 @@ fn read_answer<T>(
 /// with it.
 pub(super) async fn tool_step<'d>(
     step: &Step<'_, 'd>,
-    tool: &Value,
-    steps: &'d Value,
-    loop_step: Option<&'d Value>,
+    tool: &Tool,
+    steps: &'d [definition::Step],
+    loop_step: Option<&'d definition::Step>,
     expires_at: i64,
 ) -> Result<StepEnd<'d>, EngineError> {
     let Some((next, next_iteration)) = loop_back(
@@ -170,16 +170,16 @@ async fn call_tool<'d>(
         );
     };
     let env = reading.env();
-    let arguments = call.tool["arguments"].as_object().and_then(|arguments| {
-        arguments
-            .iter()
-            .map(|(name, expression)| Some((name.clone(), evaluate(expression, &env)?)))
-            .collect::<Option<Map<String, Value>>>()
-    });
+    let arguments = call
+        .tool
+        .arguments
+        .iter()
+        .map(|(name, expression)| Some((name.clone(), evaluate(expression, &env)?)))
+        .collect::<Option<Map<String, Value>>>();
     let Some(arguments) = arguments else {
         return refuse(FinishOutcome::Failed, "an argument does not evaluate");
     };
-    if let Some(reason) = tools.unfit(call.tool) {
+    if let Some(reason) = tools.unfit(&call.tool.declared) {
         return Ok(StepEnd::unfit(reason, step.started));
     }
     let now = crate::run::clock_ms(clock.as_ref()).map_err(run_error)?;
@@ -194,20 +194,14 @@ async fn call_tool<'d>(
             "no time is left in the run's allowance or the claim's lease",
         );
     };
-    let native = call.tool.get("native").and_then(Value::as_str);
-    let (server, name) = match native {
-        Some(name) => (NATIVE_SERVER, name),
-        None => (
-            call.tool["server"].as_str().unwrap_or_default(),
-            call.tool["name"].as_str().unwrap_or_default(),
-        ),
-    };
+    let (server, name) = (call.tool.server.as_str(), call.tool.name.as_str());
+    let native = (server == NATIVE_SERVER).then_some(name);
     let effect_id = crate::ids::tool_effect(token.run_id(), &at.next_node, at.iteration);
     let app = server.starts_with(WORKFLOW_SERVER);
     let class = match (native, app) {
         (Some(_), _) => EffectClass::Read,
         (None, false) => EffectClass::NonIdempotent,
-        (None, true) if call.tool["access"] == "read" => EffectClass::Read,
+        (None, true) if call.tool.access.as_deref() == Some("read") => EffectClass::Read,
         (None, true) => EffectClass::Idempotent,
     };
     let dispatch = ToolDispatch {
@@ -248,7 +242,7 @@ async fn call_tool<'d>(
         requester: token.run_id().to_owned(),
         server: server.to_owned(),
         name: name.to_owned(),
-        step: app.then(|| call.tool.clone()),
+        step: app.then(|| call.tool.declared.clone()),
         arguments,
         sites: call.sites,
         timeout,
@@ -256,21 +250,21 @@ async fn call_tool<'d>(
     let started = clock.monotonic_now();
     // The host gives up at `timeout`; this bound only covers a host that does not.
     let bound = timeout + std::time::Duration::from_millis(1_000);
-    let outcome = match call.tool.get("text") {
-        Some(declared) => read_answer(
+    let outcome = match &call.tool.answer {
+        Answer::Text(declared) => read_answer(
             tokio::time::timeout(bound, tools.perform_text(permit, request))
                 .await
                 .unwrap_or(EffectOutcome::InDoubt),
             |answer| text_answer(answer, declared),
         ),
-        None => read_answer(
+        Answer::Fields(_) => read_answer(
             tokio::time::timeout(
                 bound,
                 crate::steps::actions::execute_tool(tools, permit, request),
             )
             .await
             .unwrap_or(EffectOutcome::InDoubt),
-            |answer| structured_answer(answer, &call.tool["result"]),
+            |answer| structured_answer(answer, &call.tool.declared["result"]),
         ),
     };
     let elapsed = clock
@@ -284,7 +278,9 @@ async fn call_tool<'d>(
     let settlement = match outcome {
         EffectOutcome::Succeeded(Ok(result)) => {
             let settlement = ToolSettlement::Sent {
-                outcome: if call.tool.get("text").is_some() && result["truncated"] == true {
+                outcome: if matches!(call.tool.answer, Answer::Text(_))
+                    && result["truncated"] == true
+                {
                     TEXT_TRUNCATED
                 } else {
                     "answered"

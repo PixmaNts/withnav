@@ -269,7 +269,7 @@ impl Confinement {
         {
             return Some("skill and agent instruction folders are never written".into());
         }
-        let confined = confinement::confined(&path_key(target), &self.root_key);
+        let confined = confinement::within(&path_key(target), &self.root_key);
         // A write's lasting rule is saved only for a file in the root: the harness then proposes
         // the exact tool and file, scoped to the root, and no rule for the folder around it.
         if writes && query.point == GatePoint::SaveRule && !confined {

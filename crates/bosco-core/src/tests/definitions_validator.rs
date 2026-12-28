@@ -1176,8 +1176,7 @@ fn a_task_step_finds_one_task_by_literal_fields_or_is_refused() {
 }
 
 fn find_tasks_context() -> Context<'static> {
-    let ctx = task_context(&[]);
-    ctx
+    task_context(&[])
 }
 
 // Given an engine that runs `find_tasks`, `task` and `output` steps

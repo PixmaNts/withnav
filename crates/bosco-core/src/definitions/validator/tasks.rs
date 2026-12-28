@@ -183,43 +183,41 @@ fn is_waiting_literal(expression: &str) -> bool {
 /// A move of an existing task: an expression that could give nothing fails here, because the
 /// store is never asked to update a task it cannot name.
 pub(super) fn update(at: &mut At<'_>, update: &Update) {
-    let text = |ty: &schema::Type| textual(ty);
-    let number = |ty: &schema::Type| *ty == schema::Type::Int;
-    let fields: [(&str, Option<&String>, &dyn Fn(&schema::Type) -> bool, &str); 4] = [
+    for (name, expression, message) in [
         (
             "update",
             Some(&update.task),
-            &text,
             "a task update names its task with text: the expression must give a str, never None",
         ),
         (
             "state",
             Some(&update.state),
-            &text,
             "a task's target state is text: the expression must give a str, never None",
         ),
         (
             "revision",
             Some(&update.revision),
-            &number,
             "the revision a definition quotes is a number: the expression must give an int, never None",
         ),
         (
             "result",
             update.result.as_ref(),
-            &text,
             "a recorded result is text: the expression must give a str, never None",
         ),
-    ];
-    for (name, expression, accepts, message) in fields {
-        if let Some(expression) = expression {
-            at.expect(
-                &format!("/task/{name}"),
-                expression,
-                accepts,
-                "task_update_type",
-                message,
-            );
-        }
+    ] {
+        let Some(expression) = expression else {
+            continue;
+        };
+        let accepts = |ty: &schema::Type| match name {
+            "revision" => *ty == schema::Type::Int,
+            _ => textual(ty),
+        };
+        at.expect(
+            &format!("/task/{name}"),
+            expression,
+            accepts,
+            "task_update_type",
+            message,
+        );
     }
 }

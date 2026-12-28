@@ -35,7 +35,7 @@ impl At<'_> {
     /// The type of the value the expression at `field` gives, or `None` once its refusal is
     /// recorded.
     pub fn value(&mut self, field: &str, text: &str) -> Option<schema::Type> {
-        self.checked(field, text, |ast, scope| check::check(ast, scope))
+        self.checked(field, text, check::check)
     }
 
     fn checked<T>(

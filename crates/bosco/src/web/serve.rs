@@ -29,9 +29,7 @@ pub async fn serve(
 ) -> anyhow::Result<bool> {
     let token = bearer()?;
     dirs.create()?;
-    let (saved, _) =
-        crate::settings::read_public_access(&dirs.config_dir).map_err(anyhow::Error::msg)?;
-    let access = saved.with(&flags).map_err(anyhow::Error::msg)?;
+    let access = public_access(&dirs, &flags)?;
     let engine = open_home(&dirs).await?;
     // Each persona with its own conversation database, composition and granted MCP servers, and
     // the model `config.json` assigns to it unless a conversation picks one.
@@ -41,17 +39,9 @@ pub async fn serve(
     // reports the personas' own model choices.
     engine.set_admin_environment(personas.admin_environment());
     let telegram = telegram_runtime();
-    let listener = tokio::net::TcpListener::bind(listen).await?;
-    // The bound address, so `--listen 127.0.0.1:0` derives the origin of the real port.
-    let config = HostConfig {
-        listen: listener.local_addr()?,
-        public_origin: access.public_origin.clone(),
-    };
-    let updates = std::sync::Arc::new(crate::update::check::Updater::for_host(
-        home.as_deref(),
-        &dirs.data_dir,
-        config.listen,
-    ));
+    let (listener, config) = bind(listen, &access).await?;
+    let updates = Updater::for_host(home.as_deref(), &dirs.data_dir, config.listen);
+    let updates = Arc::new(updates);
     // Held as long as this host lets everybody in, for `health` in another process.
     let _open_mark = warn_if_open(&dirs, &config)?;
     let restarter = Restarter::of_this_process();
@@ -109,6 +99,27 @@ async fn listen_until_stopped(
     })
     .await?;
     Ok(())
+}
+
+/// The listener, and the configuration of what browsers reach through it.
+async fn bind(
+    listen: SocketAddr,
+    access: &PublicAccess,
+) -> anyhow::Result<(tokio::net::TcpListener, HostConfig)> {
+    let listener = tokio::net::TcpListener::bind(listen).await?;
+    // The bound address, so `--listen 127.0.0.1:0` derives the origin of the real port.
+    let config = HostConfig {
+        listen: listener.local_addr()?,
+        public_origin: access.public_origin.clone(),
+    };
+    Ok((listener, config))
+}
+
+/// How browsers reach this host: what `bosco.json` says, the command line winning.
+fn public_access(dirs: &BoscoDirs, flags: &PublicAccess) -> anyhow::Result<PublicAccess> {
+    let (saved, _) =
+        crate::settings::read_public_access(&dirs.config_dir).map_err(anyhow::Error::msg)?;
+    saved.with(flags).map_err(anyhow::Error::msg)
 }
 
 /// The read-only bearer token, from the systemd credential `host-token` or, when it is absent,

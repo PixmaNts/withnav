@@ -67,11 +67,10 @@ const EXPIRED_BATCH: u32 = 64;
 
 /// The sources whose runs this driver claims: their events' payloads are built by the server,
 /// or carry none (the clock, the owner finishing a task, a webhook source's data-free wake).
-pub(crate) const SOURCES: [&str; 6] = [
+pub(crate) const SOURCES: [&str; 5] = [
     crate::notes::SOURCE,
     crate::store::calls::SOURCE,
     crate::clock::SOURCE,
-    crate::cron::SOURCE,
     crate::owner_done::SOURCE,
     crate::webhook::SOURCE,
 ];
@@ -86,9 +85,6 @@ pub(crate) const CALL_SOURCES: [&str; 1] = [crate::store::calls::SOURCE];
 
 /// The clock worker's source alone.
 pub(crate) const CLOCK_SOURCES: [&str; 1] = [crate::clock::SOURCE];
-
-/// The recurring clock worker's source alone.
-pub(crate) const CRON_SOURCES: [&str; 1] = [crate::cron::SOURCE];
 
 /// The owner-completion worker's source alone.
 pub(crate) const OWNER_DONE_SOURCES: [&str; 1] = [crate::owner_done::SOURCE];

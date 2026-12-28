@@ -160,15 +160,15 @@ async fn a_retired_recurring_workflow_waits_for_nothing_and_resumes_at_the_next_
     .await;
     retire(&engine, "cinq").await;
     clock.advance(Duration::from_secs(21 * 60));
-    assert_eq!(engine.wake_due_crons().await.unwrap(), 0);
+    assert_eq!(engine.wake_due_clocks().await.unwrap(), 0);
     let cron = engine.workflow("cinq").unwrap().unwrap().item.cron.unwrap();
     assert_eq!((cron.state.as_str(), cron.waiting), ("scheduled", 0));
     assert_eq!(cron.next, None);
     restore(&engine, "cinq").await;
-    assert_eq!(engine.wake_due_crons().await.unwrap(), 0);
+    assert_eq!(engine.wake_due_clocks().await.unwrap(), 0);
     assert!(states(&engine, "cinq").is_empty());
     clock.advance(Duration::from_secs(5 * 60));
-    assert_eq!(engine.wake_due_crons().await.unwrap(), 1);
+    assert_eq!(engine.wake_due_clocks().await.unwrap(), 1);
 }
 
 const VERIFIER: &str = "0000000000000000000000000000000000000000000000000000000000000001";

@@ -6,8 +6,7 @@
 
 mod admission;
 pub mod apps;
-pub mod clock;
-pub mod cron;
+pub(crate) mod clock;
 mod engine;
 mod guard;
 pub mod history;

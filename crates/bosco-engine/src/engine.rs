@@ -20,7 +20,6 @@ mod apps;
 mod calls;
 mod cancel;
 mod clock_wake;
-mod cron_wake;
 mod definitions;
 mod delegation;
 mod displays;
@@ -141,15 +140,10 @@ pub struct Engine {
     transforms: Arc<RwLock<Option<Arc<dyn crate::ports::transform::TransformRunner>>>>,
     /// The host's side of apps, where their data is.
     apps: Arc<RwLock<Option<Arc<dyn crate::ports::apps::AppHost>>>>,
-    /// Woken when a question is answered, so the clock worker reads the instants waiting again.
+    /// Woken when what a workflow waits for may have changed, so the clock worker reads again.
     clocks: Arc<tokio::sync::Notify>,
-    /// Woken when a question is answered, so the recurring clock worker reads the schedules again.
-    crons: Arc<tokio::sync::Notify>,
-    /// Woken after recurring occurrences are admitted, so the recurring clock's driver runs them.
-    cron_drive: Arc<tokio::sync::Notify>,
-    /// Per workflow version, the instant (Unix milliseconds) this process has handled its
-    /// occurrences up to: what lets a `skip` schedule stay skipped without a stored record.
-    cron_handled: Arc<std::sync::Mutex<std::collections::HashMap<(String, i64), i64>>>,
+    /// Woken after clock occurrences are admitted or resumed, so the clock's driver runs them.
+    clock_drive: Arc<tokio::sync::Notify>,
     /// The host's personas for `agent` steps ([`Engine::set_agents`]); none until it gives them.
     agents: Arc<RwLock<Option<Arc<dyn crate::ports::agents::PersonaAgents>>>>,
     models: Arc<RwLock<Option<Arc<dyn crate::ports::models::Models>>>>,
@@ -214,9 +208,7 @@ impl Engine {
             transforms: Arc::new(RwLock::new(None)),
             apps: Arc::new(RwLock::new(None)),
             clocks: Arc::new(tokio::sync::Notify::new()),
-            crons: Arc::new(tokio::sync::Notify::new()),
-            cron_drive: Arc::new(tokio::sync::Notify::new()),
-            cron_handled: Arc::default(),
+            clock_drive: Arc::new(tokio::sync::Notify::new()),
             owner_done: Arc::new(tokio::sync::Notify::new()),
             board_changed: Arc::new(tokio::sync::Notify::new()),
             test_reports: Arc::default(),

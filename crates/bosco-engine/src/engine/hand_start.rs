@@ -27,14 +27,12 @@ impl Engine {
             })
             .ok_or_else(|| EngineError::Store("the clock is out of range".into()))?;
         self.install_clock().await?;
-        let (started, source) = self
+        let (started, _) = self
             .store
             .admit_by_hand(workflow.to_owned(), occurred, now, self.clock.clone())
             .await?;
-        match source {
-            Some(crate::cron::SOURCE) => self.cron_drive.notify_one(),
-            Some(_) => self.clocks.notify_one(),
-            None => {}
+        if matches!(started, HandStart::Started(_)) {
+            self.clock_drive.notify_one();
         }
         Ok(started)
     }

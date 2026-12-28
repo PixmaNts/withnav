@@ -9,7 +9,7 @@ use super::effects::{NEEDS_RULE, TEXT_TRUNCATED};
 use super::views::{instant, invalid, page};
 use super::{Store, StoreError};
 use crate::history::projection::NodeHistory;
-use crate::ids::{sql_cron_occurrence, sql_hand_marker, sql_once_event, sql_owner_done_event};
+use crate::ids::{sql_clock_receipt, sql_hand_marker, sql_owner_done_event};
 use bosco_core::api::web::{
     ModelUsage, Page, Provenance, RunEffect, RunItem, RunOutput, WorkflowOutage,
 };
@@ -63,25 +63,23 @@ pub(crate) struct WorkflowRow {
     pub(crate) definition: Option<(String, String)>,
     /// The persona the workflow is linked to, when recorded.
     pub(crate) persona: Option<String>,
-    /// The run its active version's clock instant started, with its state, once admitted.
-    pub(crate) clock_run: Option<(String, String)>,
     /// The run the owner's completion of the task its active version names started, with its
     /// state, once admitted.
     pub(crate) owner_done_run: Option<(String, String)>,
     /// Whether that task is still an ordinary task to do at the revision named: `None` when the
     /// version names no task or the task is gone.
     pub(crate) owner_done_pending: Option<bool>,
-    /// The id of the last occurrence its active version's recurring schedule admitted.
-    pub(crate) cron_last_event: Option<String>,
-    /// The run of that occurrence, with its state.
-    pub(crate) cron_last_run: Option<(String, String)>,
+    /// The id of the event the clock admitted last for the active version: its one instant or
+    /// its latest occurrence.
+    pub(crate) clock_receipt: Option<String>,
+    /// The run of that event, with its state.
+    pub(crate) clock_run: Option<(String, String)>,
     /// When the owner accepted the active version, in Unix milliseconds.
-    pub(crate) cron_activated_ms: Option<i64>,
+    pub(crate) activated_ms: Option<i64>,
     /// Whether the workflow's persona is paused, which holds the workflow's occurrences.
     pub(crate) persona_paused: bool,
-    pub(crate) cron_skipped_through_ms: Option<i64>,
-    /// Whether its active version's clock instant was marked never to run.
-    pub(crate) clock_skipped: bool,
+    /// Through when the active version's occurrences were marked never to run.
+    pub(crate) skipped_through_ms: Option<i64>,
 }
 
 /// One stored version of a workflow with the proposal that offered it.
@@ -135,26 +133,10 @@ macro_rules! owner_done_revision {
     };
 }
 
-/// The id of the last occurrence an active version's recurring schedule admitted, or NULL: the
-/// greatest id of its prefix with one 20-character instant after it (see `store::cron`).
-macro_rules! cron_last_event {
-    () => {
-        concat!(
-            "(SELECT MAX(e.event_id) FROM event e WHERE e.source_id='cron' AND ",
-            sql_cron_occurrence!("e.event_id", "w.id", "w.active_version"),
-            ")"
-        )
-    };
-}
-
 // Creation sequences are row ids, as for tasks and questions: workflows and runs are never deleted
 // and the store never runs a plain VACUUM, so the order of a page never changes.
 const WORKFLOW_COLUMNS: &str = concat!(
     "w.rowid,w.id,w.state,w.mode,w.active_version,w.failure_streak,v.content_hash,v.definition,w.persona_id,
-    (SELECT r.id FROM event e JOIN run r ON r.event_admission_id=e.admission_id AND r.workflow_id=w.id
-       WHERE e.source_id='clock' AND e.event_id=", sql_once_event!("w.id", "w.active_version"), "),
-    (SELECT r.state FROM event e JOIN run r ON r.event_admission_id=e.admission_id AND r.workflow_id=w.id
-       WHERE e.source_id='clock' AND e.event_id=", sql_once_event!("w.id", "w.active_version"), "),
     (SELECT r.id || char(31) || r.state FROM event e JOIN run r ON r.event_admission_id=e.admission_id AND r.workflow_id=w.id
        WHERE e.source_id='kanban' AND e.event_id=", sql_owner_done_event!(owner_done_task!(), concat!("(", owner_done_revision!(), " + 1)")), "),
     (SELECT t.kind='task' AND t.state='todo' AND t.revision=",
@@ -163,17 +145,15 @@ const WORKFLOW_COLUMNS: &str = concat!(
     owner_done_task!(),
     "),
     ",
-    cron_last_event!(),
+    sql_clock_receipt!("w.id", "w.active_version"),
     ",
     (SELECT r.id || char(31) || r.state FROM event e JOIN run r ON r.event_admission_id=e.admission_id AND r.workflow_id=w.id
-       WHERE e.source_id='cron' AND e.event_id=",
-    cron_last_event!(),
+       WHERE e.source_id='clock' AND e.event_id=",
+    sql_clock_receipt!("w.id", "w.active_version"),
     "),
     v.approved_at,
     COALESCE((SELECT p.state='paused' FROM persona p WHERE p.id=w.persona_id), 0),
-    (SELECT CAST(k.value AS INTEGER) FROM kv_entry k WHERE k.owner_kind='cron.skip'
-       AND k.owner_id=w.id AND k.key=CAST(w.active_version AS TEXT)),
-    EXISTS(SELECT 1 FROM kv_entry k WHERE k.owner_kind='clock.skip'
+    (SELECT CAST(k.value AS INTEGER) FROM kv_entry k WHERE k.owner_kind='clock.skip'
        AND k.owner_id=w.id AND k.key=CAST(w.active_version AS TEXT))"
 );
 const WORKFLOW_FROM: &str = "workflow w LEFT JOIN definition_version v
@@ -181,7 +161,7 @@ const WORKFLOW_FROM: &str = "workflow w LEFT JOIN definition_version v
 const RUN_COLUMNS: &str = concat!(
     "r.rowid,r.id,r.workflow_id,r.definition_version,r.state,e.kind,e.kind_version,e.occurred,r.finished_at,r.failure_cause,e.trust,r.claim_expiry,(SELECT x.erased_at FROM run_erasure x WHERE x.run_id=r.id),r.cancel_requested<>0 AND r.state IN (",
     sql_unfinished_run_states!(),
-    "),COALESCE(e.source_id IN ('clock','cron') AND instr(e.event_id, ",
+    "),COALESCE(e.source_id='clock' AND instr(e.event_id, ",
     sql_hand_marker!("r.workflow_id", "r.definition_version"),
     ")>0, 0)"
 );
@@ -209,23 +189,19 @@ fn workflow_row(row: &Row<'_>) -> rusqlite::Result<WorkflowRow> {
         subscriptions: vec![],
         definition: hash.zip(text),
         persona: row.get(8)?,
-        clock_run: row
-            .get::<_, Option<String>>(9)?
-            .zip(row.get::<_, Option<String>>(10)?),
-        owner_done_run: row.get::<_, Option<String>>(11)?.and_then(|joined| {
+        owner_done_run: row.get::<_, Option<String>>(9)?.and_then(|joined| {
             let (id, state) = joined.split_once('\u{1f}')?;
             Some((id.to_owned(), state.to_owned()))
         }),
-        owner_done_pending: row.get(12)?,
-        cron_last_event: row.get(13)?,
-        cron_last_run: row.get::<_, Option<String>>(14)?.and_then(|joined| {
+        owner_done_pending: row.get(10)?,
+        clock_receipt: row.get(11)?,
+        clock_run: row.get::<_, Option<String>>(12)?.and_then(|joined| {
             let (id, state) = joined.split_once('\u{1f}')?;
             Some((id.to_owned(), state.to_owned()))
         }),
-        cron_activated_ms: row.get(15)?,
-        persona_paused: row.get(16)?,
-        cron_skipped_through_ms: row.get(17)?,
-        clock_skipped: row.get(18)?,
+        activated_ms: row.get(13)?,
+        persona_paused: row.get(14)?,
+        skipped_through_ms: row.get(15)?,
     })
 }
 

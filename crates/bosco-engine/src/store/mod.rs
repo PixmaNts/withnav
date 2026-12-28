@@ -70,7 +70,6 @@ pub(crate) mod cancel;
 pub(crate) mod checkpoint;
 pub(crate) mod claim;
 pub(crate) mod clock;
-pub(crate) mod cron;
 pub(crate) mod definitions;
 pub(crate) mod displays;
 pub(crate) mod drive;
@@ -103,7 +102,7 @@ pub(crate) mod workflow_views;
 
 /// The number of `schema.sql`: change it with every change of that file. A database of another
 /// number is refused, never converted.
-pub const SCHEMA_VERSION: i64 = 52;
+pub const SCHEMA_VERSION: i64 = 53;
 const SCHEMA: &str = include_str!("schema.sql");
 
 const QUEUE_CAPACITY: usize = 64;

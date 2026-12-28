@@ -495,7 +495,7 @@ async fn the_documented_morning_search_asks_jev_only_about_new_offers() {
     propose(&engine, &flow, true).await;
 
     clock.advance(Duration::from_secs(10 * 60));
-    engine.wake_due_crons().await.unwrap();
+    engine.wake_due_clocks().await.unwrap();
     engine.drain_runs().await.unwrap();
     let titles = |models: &ScriptedModels| -> Vec<String> {
         models
@@ -520,7 +520,7 @@ async fn the_documented_morning_search_asks_jev_only_about_new_offers() {
     engine.set_models(models.clone());
     *search.results.lock().unwrap() = vec![offer(1), offer(2), offer(3), offer(4)];
     clock.advance(Duration::from_secs(24 * 3600));
-    engine.wake_due_crons().await.unwrap();
+    engine.wake_due_clocks().await.unwrap();
     engine.drain_runs().await.unwrap();
     assert_eq!(titles(&models), ["lampe 4"]);
     assert_eq!(*search.calls.lock().unwrap(), 2);

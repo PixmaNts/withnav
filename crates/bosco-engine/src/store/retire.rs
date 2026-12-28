@@ -288,7 +288,7 @@ fn trigger_sentences(facts: &Facts, action: Action, now_ms: i64) -> Vec<String> 
         });
     }
     if let Some(schedule) = definitions::cron_schedule(&facts.definition) {
-        let schedule = crate::cron::sentence(&schedule);
+        let schedule = crate::clock::sentence(&schedule);
         sentences.push(match action {
             Action::Retire => format!("Sa planification ({schedule}) ne le lancera plus."),
             Action::Restore if facts.held() => format!(
@@ -446,10 +446,10 @@ fn skip_passed(
         return Ok(());
     };
     if definitions::clock_instant(&facts.definition).is_some_and(|(_, at)| at <= now_ms) {
-        super::webhook::pause::record_clock_skip(tx, workflow, version)?;
+        super::clock::record_clock_skip(tx, workflow, version, now_ms)?;
     }
     if definitions::cron_schedule(&facts.definition).is_some() {
-        super::cron::record_cron_skip(tx, workflow, version, now_ms)?;
+        super::clock::record_clock_skip(tx, workflow, version, now_ms)?;
     }
     Ok(())
 }

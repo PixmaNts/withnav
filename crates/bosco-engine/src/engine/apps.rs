@@ -71,7 +71,6 @@ impl Engine {
         .map_err(|_| EngineError::Store("the answer stopped before its end".into()))??;
         // A trigger may be due before the worker expects it.
         self.clocks.notify_one();
-        self.crons.notify_one();
         Ok(accepted.then_some(()).ok_or_else(|| MOVED.to_owned()))
     }
 

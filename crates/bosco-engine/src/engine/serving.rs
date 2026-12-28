@@ -19,7 +19,6 @@ impl Engine {
         });
         // Each its own task, so that a slow run of one never delays another.
         workers.spawn(self.clone().run_clock());
-        workers.spawn(self.clone().run_cron());
         workers.spawn(self.clone().run_owner_done());
         workers.spawn(self.clone().run_webhook());
         workers.spawn(self.clone().run_event_runs());

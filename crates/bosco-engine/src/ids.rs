@@ -3,7 +3,7 @@
 //! two must say the same.
 //!
 //! An identifier with a single writer that is looked up only through that writer stays with it:
-//! `cron::event_id` (built on [`cron_prefix`]), `notes::event_id`, the `persona-attempt:` incident
+//! the recurring clock's occurrence ids (built on [`cron_prefix`]), `notes::event_id`, the `persona-attempt:` incident
 //! (`store/kanban/delegation.rs`), the `home-restored:` and `home-restored-in-use:` incidents
 //! (`store/restored.rs`), and the request ids of questions (`ask:` in `workers/drive/waits.rs`;
 //! `<kind>:<id>:<version>` in `store/definitions` and `store/apps.rs`).
@@ -135,6 +135,20 @@ macro_rules! sql_cron_occurrence {
     };
 }
 
+/// The id of the event the clock admitted last for `$workflow`'s version `$version`, or NULL:
+/// its one instant, or its latest occurrence.
+macro_rules! sql_clock_receipt {
+    ($workflow:literal, $version:literal) => {
+        concat!(
+            "COALESCE((SELECT e.event_id FROM event e WHERE e.source_id='clock' AND e.event_id=",
+            $crate::ids::sql_once_event!($workflow, $version),
+            "), (SELECT MAX(e.event_id) FROM event e WHERE e.source_id='clock' AND ",
+            $crate::ids::sql_cron_occurrence!("e.event_id", $workflow, $version),
+            "))"
+        )
+    };
+}
+
 /// What the event of a start by hand of `workflow`'s version `version` holds, between the source
 /// and the instant.
 pub(crate) fn hand_marker(workflow: &str, version: i64) -> String {
@@ -170,8 +184,8 @@ macro_rules! sql_owner_done_event {
 }
 
 pub(crate) use {
-    sql_agent_call_recovery, sql_cron_occurrence, sql_hand_marker, sql_once_event,
-    sql_owner_done_event, sql_step_task_of, sql_tool_effect, sql_workflow_failure,
+    sql_agent_call_recovery, sql_clock_receipt, sql_cron_occurrence, sql_hand_marker,
+    sql_once_event, sql_owner_done_event, sql_step_task_of, sql_tool_effect, sql_workflow_failure,
 };
 
 /// `<prefix>-` and 16 hex digits drawn from the process's random hash keys, the clock and a

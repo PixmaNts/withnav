@@ -46,7 +46,7 @@ fn occurrences(engine: &Engine, workflow: &str) -> Vec<String> {
     let prefix = format!("cron:{workflow}:1:");
     let sql = format!(
         "SELECT COALESCE(group_concat(substr(event_id, {}), ' '), '') FROM (
-           SELECT event_id FROM event WHERE source_id='cron' AND event_id LIKE '{prefix}%'
+           SELECT event_id FROM event WHERE source_id='clock' AND event_id LIKE '{prefix}%'
            ORDER BY event_id)",
         prefix.len() + 1
     );
@@ -91,7 +91,7 @@ async fn workflow_conditions_keep_the_approved_cron_zone() {
     approved(&engine, &workflow).await;
     engine.set_owner_zone("America/Montreal").await.unwrap();
     clock.advance(Duration::from_secs(3600));
-    engine.wake_due_crons().await.unwrap();
+    engine.wake_due_clocks().await.unwrap();
     let runs = runs_of(&engine, "zone");
     assert_eq!(runs.len(), 1);
     let detail = engine.run(&runs[0].0).unwrap().unwrap();
@@ -102,7 +102,7 @@ async fn workflow_conditions_keep_the_approved_cron_zone() {
 async fn wake_every(engine: &Engine, clock: &ControlledClock, step: Duration, count: u32) {
     for _ in 0..count {
         clock.advance(step);
-        engine.wake_due_crons().await.unwrap();
+        engine.wake_due_clocks().await.unwrap();
     }
 }
 
@@ -150,7 +150,7 @@ async fn the_three_common_schedules_run_at_their_instants() {
         cron_of(&engine, "jour").next.as_deref(),
         Some("2026-12-09T13:00:00Z")
     );
-    assert_eq!(engine.wake_due_crons().await.unwrap(), 0);
+    assert_eq!(engine.wake_due_clocks().await.unwrap(), 0);
 
     wake_every(&engine, &clock, Duration::from_secs(300), 72).await;
 
@@ -275,15 +275,15 @@ async fn a_restart_does_not_replay_an_admitted_occurrence() {
     engine.close();
 
     let engine = reopen(&dir.path().join("engine.db"), &clock).await;
-    assert_eq!(engine.wake_due_crons().await.unwrap(), 0);
+    assert_eq!(engine.wake_due_clocks().await.unwrap(), 0);
     clock.advance(Duration::from_secs(60));
-    assert_eq!(engine.wake_due_crons().await.unwrap(), 0);
+    assert_eq!(engine.wake_due_clocks().await.unwrap(), 0);
     assert_eq!(
         occurrences(&engine, "cinq"),
         ["2026-12-09T09:05:00Z", "2026-12-09T09:10:00Z"]
     );
     clock.advance(Duration::from_secs(240));
-    assert_eq!(engine.wake_due_crons().await.unwrap(), 1);
+    assert_eq!(engine.wake_due_clocks().await.unwrap(), 1);
     assert_eq!(
         occurrences(&engine, "cinq"),
         [
@@ -313,7 +313,7 @@ async fn a_missed_occurrence_follows_the_chosen_policy() {
     engine.close();
     clock.advance(Duration::from_secs(18 * 60));
     let engine = reopen(&dir.path().join("engine.db"), &clock).await;
-    engine.wake_due_crons().await.unwrap();
+    engine.wake_due_clocks().await.unwrap();
     assert_eq!(occurrences(&engine, "once"), ["2026-12-09T09:15:00Z"]);
     assert_eq!(
         occurrences(&engine, "all"),
@@ -330,9 +330,9 @@ async fn a_missed_occurrence_follows_the_chosen_policy() {
     engine.close();
 
     let engine = reopen(&dir.path().join("engine.db"), &clock).await;
-    assert_eq!(engine.wake_due_crons().await.unwrap(), 0);
+    assert_eq!(engine.wake_due_clocks().await.unwrap(), 0);
     clock.advance(Duration::from_secs(3 * 60));
-    engine.wake_due_crons().await.unwrap();
+    engine.wake_due_clocks().await.unwrap();
     assert_eq!(
         occurrences(&engine, "once"),
         ["2026-12-09T09:15:00Z", "2026-12-09T09:20:00Z"]
@@ -359,13 +359,13 @@ async fn a_durable_skip_is_not_an_event_or_run_even_if_the_clock_moves_back() {
     engine.close();
     clock.advance(Duration::from_secs(18 * 60));
     let engine = reopen(&dir.path().join("engine.db"), &clock).await;
-    assert_eq!(engine.wake_due_crons().await.unwrap(), 0);
+    assert_eq!(engine.wake_due_clocks().await.unwrap(), 0);
     engine.close();
 
     // At 09:16 the old 09:15 occurrence looks on time unless the skipped window survived.
     let clock = ControlledClock::new(at("2026-12-09T09:16:00Z"));
     let engine = reopen(&dir.path().join("engine.db"), &clock).await;
-    assert_eq!(engine.wake_due_crons().await.unwrap(), 0);
+    assert_eq!(engine.wake_due_clocks().await.unwrap(), 0);
     assert!(occurrences(&engine, "skip").is_empty());
     assert!(runs_of(&engine, "skip").is_empty());
     let view = cron_of(&engine, "skip");
@@ -379,7 +379,7 @@ async fn a_durable_skip_is_not_an_event_or_run_even_if_the_clock_moves_back() {
         .await;
     assert_eq!(cron_of(&engine, "skip").waiting, 0);
     clock.advance(Duration::from_secs(4 * 60));
-    assert_eq!(engine.wake_due_crons().await.unwrap(), 0);
+    assert_eq!(engine.wake_due_clocks().await.unwrap(), 0);
     assert_eq!(cron_of(&engine, "skip").waiting, 1);
 }
 
@@ -398,12 +398,12 @@ async fn a_longer_absence_than_the_bound_runs_once() {
     engine.close();
     clock.advance(Duration::from_secs(3 * 3600));
     let engine = reopen(&dir.path().join("engine.db"), &clock).await;
-    engine.wake_due_crons().await.unwrap();
+    engine.wake_due_clocks().await.unwrap();
     assert_eq!(occurrences(&engine, "cinq"), ["2026-12-09T12:00:00Z"]);
     clock.advance(Duration::from_secs(25 * 5 * 60));
     engine.close();
     let engine = reopen(&dir.path().join("engine.db"), &clock).await;
-    engine.wake_due_crons().await.unwrap();
+    engine.wake_due_clocks().await.unwrap();
     assert_eq!(
         occurrences(&engine, "cinq").len(),
         2,
@@ -412,7 +412,7 @@ async fn a_longer_absence_than_the_bound_runs_once() {
     clock.advance(Duration::from_secs(24 * 5 * 60));
     engine.close();
     let engine = reopen(&dir.path().join("engine.db"), &clock).await;
-    engine.wake_due_crons().await.unwrap();
+    engine.wake_due_clocks().await.unwrap();
     assert_eq!(
         occurrences(&engine, "cinq").len(),
         26,
@@ -444,12 +444,12 @@ async fn a_paused_or_invalid_workflow_keeps_its_occurrences_until_it_takes_them(
         .await;
         engine.store.execute_batch_for_test(hold.into()).await;
         clock.advance(Duration::from_secs(11 * 60));
-        assert_eq!(engine.wake_due_crons().await.unwrap(), 0, "{hold}");
+        assert_eq!(engine.wake_due_clocks().await.unwrap(), 0, "{hold}");
         assert!(occurrences(&engine, "cinq").is_empty(), "{hold}");
         let view = cron_of(&engine, "cinq");
         assert_eq!((view.state.as_str(), view.waiting), ("due", 2), "{hold}");
         engine.store.execute_batch_for_test(release.into()).await;
-        assert_eq!(engine.wake_due_crons().await.unwrap(), 2, "{release}");
+        assert_eq!(engine.wake_due_clocks().await.unwrap(), 2, "{release}");
         assert_eq!(
             occurrences(&engine, "cinq"),
             ["2026-12-09T09:05:00Z", "2026-12-09T09:10:00Z"]
@@ -531,7 +531,7 @@ async fn an_invalid_schedule_is_refused_with_a_diagnostic() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn the_worker_wakes_once_a_minute_and_runs_through_the_loop() {
     let (_dir, clock, engine) = engine_at("2026-12-09T09:00:00Z");
-    let worker = tokio::spawn(engine.clone().run_cron());
+    let worker = tokio::spawn(engine.clone().run_clock());
     approved(&engine, &cron_workflow("minute", "* * * * *", "UTC", None)).await;
     let settle = |expected: usize| {
         let engine = engine.clone();
@@ -585,7 +585,7 @@ async fn a_paused_recurring_workflow_waits_and_catches_up_per_policy() {
     }
     for _ in 0..4 {
         clock.advance(Duration::from_secs(300));
-        assert_eq!(engine.wake_due_crons().await.unwrap(), 0);
+        assert_eq!(engine.wake_due_clocks().await.unwrap(), 0);
         for policy in ["once", "all", "skip"] {
             assert!(occurrences(&engine, policy).is_empty(), "{policy}");
             assert!(runs_of(&engine, policy).is_empty(), "{policy}");
@@ -594,7 +594,7 @@ async fn a_paused_recurring_workflow_waits_and_catches_up_per_policy() {
     for policy in ["once", "all", "skip"] {
         engine.resume_workflow(policy).await.unwrap();
     }
-    assert_eq!(engine.wake_due_crons().await.unwrap(), 6);
+    assert_eq!(engine.wake_due_clocks().await.unwrap(), 6);
     assert_eq!(occurrences(&engine, "once"), ["2026-12-09T09:20:00Z"]);
     assert_eq!(
         occurrences(&engine, "all"),
@@ -633,27 +633,27 @@ async fn a_paused_scan_never_advances_a_skipped_window() {
     .await;
     engine.pause_workflow("skip").await.unwrap();
     clock.advance(Duration::from_secs(18 * 60));
-    assert_eq!(engine.wake_due_crons().await.unwrap(), 0);
+    assert_eq!(engine.wake_due_clocks().await.unwrap(), 0);
     assert!(occurrences(&engine, "skip").is_empty());
     assert_eq!(
         text(
             &engine,
-            "SELECT CAST(COUNT(*) AS TEXT) FROM kv_entry WHERE owner_kind='cron.skip'"
+            "SELECT CAST(COUNT(*) AS TEXT) FROM kv_entry WHERE owner_kind='clock.skip'"
         ),
         "0"
     );
     engine.resume_workflow("skip").await.unwrap();
-    assert_eq!(engine.wake_due_crons().await.unwrap(), 0);
+    assert_eq!(engine.wake_due_clocks().await.unwrap(), 0);
     assert!(occurrences(&engine, "skip").is_empty());
     assert_eq!(
         text(
             &engine,
-            "SELECT CAST(COUNT(*) AS TEXT) FROM kv_entry WHERE owner_kind='cron.skip'"
+            "SELECT CAST(COUNT(*) AS TEXT) FROM kv_entry WHERE owner_kind='clock.skip'"
         ),
         "1"
     );
     clock.advance(Duration::from_secs(2 * 60));
-    assert_eq!(engine.wake_due_crons().await.unwrap(), 1);
+    assert_eq!(engine.wake_due_clocks().await.unwrap(), 1);
     assert_eq!(occurrences(&engine, "skip"), ["2026-12-09T09:20:00Z"]);
 }
 
@@ -689,7 +689,7 @@ async fn a_paused_workflow_names_the_cron_runs_and_the_worker_admits_them() {
     for policy in ["once", "all", "skip"] {
         engine.resume_workflow(policy).await.unwrap();
     }
-    assert_eq!(engine.wake_due_crons().await.unwrap(), 6);
+    assert_eq!(engine.wake_due_clocks().await.unwrap(), 6);
     assert_eq!(occurrences(&engine, "once"), ["2026-12-09T09:20:00Z"]);
     assert_eq!(
         occurrences(&engine, "all"),
@@ -716,7 +716,7 @@ async fn a_daily_cap_skips_cron_occurrences_and_keeps_them_unreplayed() {
     approved(&engine, &workflow).await;
     for _ in 0..4 {
         clock.advance(Duration::from_secs(5 * 60));
-        engine.wake_due_crons().await.unwrap();
+        engine.wake_due_clocks().await.unwrap();
     }
     assert_eq!(
         occurrences(&engine, "cap"),
@@ -724,13 +724,13 @@ async fn a_daily_cap_skips_cron_occurrences_and_keeps_them_unreplayed() {
     );
     assert_eq!(runs_of(&engine, "cap").len(), 2);
     clock.advance(Duration::from_secs(15 * 60));
-    engine.wake_due_crons().await.unwrap();
+    engine.wake_due_clocks().await.unwrap();
     assert_eq!(
         occurrences(&engine, "cap"),
         ["2026-12-09T09:05:00Z", "2026-12-09T09:10:00Z"]
     );
     clock.advance(Duration::from_secs(14 * 3600 + 30 * 60));
-    engine.wake_due_crons().await.unwrap();
+    engine.wake_due_clocks().await.unwrap();
     assert_eq!(
         occurrences(&engine, "cap"),
         [
@@ -757,11 +757,11 @@ async fn a_restart_while_paused_admits_nothing_and_catches_up_after_resume() {
     engine.close();
     clock.advance(Duration::from_secs(20 * 60));
     let engine = reopen(&dir.path().join("engine.db"), &clock).await;
-    assert_eq!(engine.wake_due_crons().await.unwrap(), 0);
+    assert_eq!(engine.wake_due_clocks().await.unwrap(), 0);
     assert!(occurrences(&engine, "cinq").is_empty());
     assert!(runs_of(&engine, "cinq").is_empty());
     engine.resume_workflow("cinq").await.unwrap();
-    assert_eq!(engine.wake_due_crons().await.unwrap(), 1);
+    assert_eq!(engine.wake_due_clocks().await.unwrap(), 1);
     assert_eq!(occurrences(&engine, "cinq"), ["2026-12-09T09:20:00Z"]);
     let runs = runs_of(&engine, "cinq");
     assert_eq!(runs.len(), 1);
@@ -781,7 +781,7 @@ async fn a_paused_workflow_lists_only_the_cron_runs_the_daily_cap_allows() {
     approved(&engine, &workflow).await;
     engine.pause_workflow("daily").await.unwrap();
     clock.advance(Duration::from_secs(900));
-    engine.wake_due_crons().await.unwrap();
+    engine.wake_due_clocks().await.unwrap();
     assert!(occurrences(&engine, "daily").is_empty());
     let paused = engine.workflow_pause("daily").unwrap().unwrap();
     assert!(
@@ -791,7 +791,7 @@ async fn a_paused_workflow_lists_only_the_cron_runs_the_daily_cap_allows() {
         "{paused:?}"
     );
     engine.resume_workflow("daily").await.unwrap();
-    engine.wake_due_crons().await.unwrap();
+    engine.wake_due_clocks().await.unwrap();
     assert_eq!(paused.catch_up, occurrences(&engine, "daily"));
 }
 
@@ -815,11 +815,11 @@ async fn an_answered_cron_run_resumes_while_its_driver_sleeps() {
     ]);
     approved(&engine, &asking).await;
     clock.set_wall(at("2026-12-09T09:05:00Z"));
-    engine.wake_due_crons().await.unwrap();
+    engine.wake_due_clocks().await.unwrap();
     let [(run, state)] = <[_; 1]>::try_from(runs_of(&engine, "choix")).unwrap();
     assert_eq!(state, "waiting");
 
-    let cron = tokio::spawn(engine.clone().run_cron());
+    let cron = tokio::spawn(engine.clone().run_clock());
     let events = tokio::spawn(engine.clone().run_event_runs());
     // The cron's admission loop, its driver and the event worker.
     tokio::time::timeout(Duration::from_secs(5), async {
@@ -889,7 +889,7 @@ async fn a_hung_step_does_not_delay_another_workflow() {
         "max_output_tokens": 64, "timeout_s": 60}}, {"id": "seen", "output": {"seen": "True"}}]);
     approved(&engine, &hung).await;
     approved(&engine, &cron_workflow("quick", "7 * * * *", "UTC", None)).await;
-    let worker = tokio::spawn(engine.clone().run_cron());
+    let worker = tokio::spawn(engine.clone().run_clock());
     clock.advance(Duration::from_secs(5 * 60));
     until("the hung step is asked", || {
         agents.0.load(std::sync::atomic::Ordering::SeqCst) == 1
@@ -935,14 +935,14 @@ async fn a_start_by_hand_is_one_run_under_the_same_limits() {
         engine.start_by_hand("veille").await.unwrap(),
         HandStart::Already(run.clone())
     );
-    engine.wake_due_crons().await.unwrap();
+    engine.wake_due_clocks().await.unwrap();
     let detail = engine.run(&run).unwrap().unwrap();
     assert_eq!(detail.item.state, "succeeded");
     assert!(detail.item.by_hand);
     assert_eq!(cron_of(&engine, "veille").next, next);
 
     clock.advance(Duration::from_secs(3 * 3600));
-    engine.wake_due_crons().await.unwrap();
+    engine.wake_due_clocks().await.unwrap();
     assert_eq!(
         occurrences(&engine, "veille").len(),
         2,

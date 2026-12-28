@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use bosco_core::api::web::{Diagnostic, SourceItem, SourceOutage};
 use bosco_core::input::Admission;
-use bosco_core::time::cron::{Schedule, occurrence_text};
+use bosco_core::time::cron::occurrence_text;
 use bosco_core::time::schedule::CatchUp;
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::Value;
@@ -239,14 +239,6 @@ fn clear_last_error_at(tx: &Transaction<'_>, source_id: &str) -> rusqlite::Resul
     Ok(())
 }
 
-/// The schedule a source definition names, with the default `once` catch-up policy: missed
-/// occurrences collapse into one run.
-fn schedule_of(definition: &Value) -> Option<Schedule> {
-    let expression = definition["schedule"]["expression"].as_str()?;
-    let timezone = definition["schedule"]["timezone"].as_str()?;
-    Schedule::parse(expression, timezone, None).ok()
-}
-
 /// `kind, health, last_success, last_error, last_error_at, configuration`.
 type SourceRow = (
     String,
@@ -331,7 +323,7 @@ fn claim_occurrence(
     let Ok(definition) = serde_json::from_str::<Value>(&text) else {
         return Ok(None);
     };
-    let Some(schedule) = schedule_of(&definition) else {
+    let Some(schedule) = source::schedule(&definition) else {
         return Ok(None);
     };
     let Some(cutoff_at) = instant::from_ms(cutoff_ms) else {
@@ -402,7 +394,8 @@ pub(super) fn skip_missed(tx: &Transaction<'_>, now_ms: i64) -> rusqlite::Result
         if since.is_some_and(|since| since >= now) {
             continue;
         }
-        let schedule = active_source(tx, &id)?.and_then(|active| schedule_of(&active.definition));
+        let schedule =
+            active_source(tx, &id)?.and_then(|active| source::schedule(&active.definition));
         if let (Some(schedule), Some(since)) = (schedule, since)
             && let Ok(due) = schedule.cron.due(schedule.zone, since, now, CatchUp::One)
             && due.missed > 0

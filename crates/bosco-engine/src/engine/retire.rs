@@ -69,7 +69,6 @@ impl Engine {
             && matches!(outcome, WorkflowRetirementOutcome::Applied(_))
         {
             self.clocks.notify_one();
-            self.crons.notify_one();
         }
         Ok(outcome)
     }

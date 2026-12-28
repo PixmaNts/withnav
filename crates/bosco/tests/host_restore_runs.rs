@@ -539,7 +539,7 @@ async fn occurrences_missed_since_the_backup_are_skipped_and_the_next_ones_run()
         approve(&source, workflow(id, once, step(&message))).await;
     }
     let copy = home.restored(source, "2026-12-09T12:30:00Z").await;
-    copy.wake_due_crons().await.unwrap();
+    copy.wake_due_clocks().await.unwrap();
     copy.wake_due_clocks().await.unwrap();
     assert!(home.outside.received().is_empty());
     let (_, text) = summary(&copy);
@@ -548,7 +548,7 @@ async fn occurrences_missed_since_the_backup_are_skipped_and_the_next_ones_run()
     }
     assert!(!text.contains("tomorrow"), "{text}");
     home.clock.set(at("2026-12-09T13:00:00Z"));
-    copy.wake_due_crons().await.unwrap();
+    copy.wake_due_clocks().await.unwrap();
     assert_eq!(home.outside.received(), ["all", "once", "skip"]);
     home.clock.set(at("2026-12-10T10:00:00Z"));
     copy.wake_due_clocks().await.unwrap();
@@ -932,10 +932,10 @@ async fn a_clock_behind_the_backup_refuses_the_first_start() {
     assert!(tasks(&copy, "home_restored").is_empty());
     home.clock.set(at("2026-12-09T12:30:00Z"));
     settle(&home.home(), &copy).await;
-    copy.wake_due_crons().await.unwrap();
+    copy.wake_due_clocks().await.unwrap();
     assert!(home.outside.received().is_empty());
     home.clock.set(at("2026-12-09T13:00:00Z"));
-    copy.wake_due_crons().await.unwrap();
+    copy.wake_due_clocks().await.unwrap();
     assert_eq!(home.outside.received(), ["hourly"]);
     copy.close();
 }

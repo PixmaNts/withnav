@@ -26,6 +26,21 @@ fn faults(files: &Files) -> String {
         .join("\n")
 }
 
+#[tokio::test]
+async fn workflow_action_tests_cannot_use_recorded_outside_answers() {
+    let toml = format!("{TOML}workflow = \"write\"\n[reach]\nfetch = [\"https://example.org\"]\n");
+    let program = PAGE.replace(
+        "    pass",
+        "    fetch('https://example.org/')\n    return 'ok'",
+    );
+    let test = r#"{"steps": [{"call": "add", "fetch": {"*": "ok"}, "expect": {"says": "ok"}}]}"#;
+    let said = faults(&files(&toml, &program, TABLE, test));
+    assert!(
+        said.contains("workflow action cannot reach outside"),
+        "{said}"
+    );
+}
+
 // Given a program that catches the error of a query which made SQLite end the transaction, then
 //   writes again and fails
 // When it is called

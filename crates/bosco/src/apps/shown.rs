@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use bosco_api::bar::BarSeen;
-use bosco_core::app::{Access, PROGRAM};
+use bosco_core::app::Access;
 use serde::{Deserialize, Serialize};
 use tokio::task::JoinSet;
 
@@ -108,10 +108,8 @@ impl Apps {
             }
             // The bar asks every minute: a site must not be asked as often.
             Asker::Bar => {
-                let source = app.files.get(PROGRAM).map_or("", String::as_str);
                 // What a workflow wrote is not sent outside by the bar: it waits for the owner.
-                let waits_for_him =
-                    last.workflows != workflows && held(&app.manifest, source, name);
+                let waits_for_him = last.workflows != workflows && held(&app.manifest);
                 let not_yet = if failed {
                     young(view.every.unwrap_or_default().max(AFTER_FAILURE))
                         || view.every.is_none() && unchanged
@@ -180,14 +178,13 @@ impl Apps {
 }
 
 /// Whether the view `name` is not read by itself after a workflow wrote: an app a workflow
-/// writes in, and a view that can reach outside, by its code or by the pictures Bosco fetches for
-/// it. What a step kept could leave in an address with nobody acting.
-pub(super) fn held(manifest: &Manifest, source: &str, name: &str) -> bool {
+/// writes in, and an app that can reach outside. What a step kept could leave without a click.
+pub(super) fn held(manifest: &Manifest) -> bool {
     manifest
         .tools
         .iter()
         .any(|tool| tool.workflow == Some(Access::Write))
-        && (!manifest.reach.fetch.is_empty() || rules::reaches_outside(source, name).is_some())
+        && (!manifest.reach.fetch.is_empty() || !manifest.reach.read.is_empty())
 }
 
 /// The readings kept at `path`, by view and inputs.

@@ -59,6 +59,20 @@ fn watching(origin: &str, new: &str) -> Files {
     ])
 }
 
+#[test]
+fn workflow_writes_hold_views_when_any_outside_read_is_declared() {
+    let files = watching("https://example.org", "");
+    let mut manifest = bosco_core::app::read("garden", &files).unwrap();
+    manifest.tools[0].workflow = Some(bosco_core::app::Access::Write);
+    assert!(super::super::shown::held(&manifest));
+    manifest.reach.fetch.clear();
+    assert!(!super::super::shown::held(&manifest));
+    manifest.reach.read.push("server__read".to_owned());
+    assert!(super::super::shown::held(&manifest));
+    manifest.tools[0].workflow = Some(bosco_core::app::Access::Read);
+    assert!(!super::super::shown::held(&manifest));
+}
+
 // Given a view that reads a site and names nothing as new
 // When the bar asks for its badges, before and after the page was read
 // Then the site is not asked for them

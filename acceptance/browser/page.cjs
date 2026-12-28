@@ -318,6 +318,11 @@ async function ownPage(page, errors) {
   await falls("flood", "Cette page envoie trop de messages.")
   await falls("huge", "Cette page envoie ce que Bosco n’attend pas.")
   await falls("away", "Cette page a essayé d’aller ailleurs.")
+  await falls("refresh", "Cette page a essayé d’aller ailleurs.")
+  await page.goto(hostile("link"))
+  await frameOf(page).getByText("Sortir").click()
+  await page.waitForTimeout(1500)
+  check("link: Bosco's address did not change", page.url() === hostile("link"), page.url())
   const own = []
   page.on("response", (r) => { if (r.frame() !== page.mainFrame() && new URL(r.url()).pathname === "/api/v1/apps") own.push(r.status()) })
   await falls("home", "Cette page a essayé d’aller ailleurs.")

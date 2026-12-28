@@ -26,7 +26,7 @@ pub(crate) enum Refused {
 
 /// No outside: a call that asks for it is over, nothing of it kept.
 #[derive(Default)]
-struct Closed {
+pub(super) struct Closed {
     asked: bool,
 }
 

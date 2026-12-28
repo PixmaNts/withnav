@@ -155,7 +155,7 @@ async fn a_malformed_test_is_refused() {
         ),
         (
             r#"[{"call": "page", "expect": {"shows": "never"}, "sql": "SELECT 1 AS n", "rows": [{"n": 1}]}]"#,
-            "either",
+            "unknown field",
         ),
         (r#"[{"sql": "SELECT 1 AS n"}]"#, "rows"),
         (r#"[{"sql": "SELECT 1 AS n", "rows": {"n": 1}}]"#, "rows"),
@@ -184,8 +184,13 @@ async fn a_malformed_test_is_refused() {
             "{steps}: {said}"
         );
     }
-    let said = faults(&files(TOML, PAGE, TABLE, r#"{"steps": 3, "name": "x"}"#));
-    assert!(said.contains("steps") && said.contains("name"), "{said}");
+    for (test, part) in [
+        (r#"{"steps": 3}"#, "steps"),
+        (r#"{"steps": [], "name": "x"}"#, "name"),
+    ] {
+        let said = faults(&files(TOML, PAGE, TABLE, test));
+        assert!(said.contains(part), "{said}");
+    }
 }
 
 // Given a page that says « Solde : -42 € », and one with 1 042,50 €

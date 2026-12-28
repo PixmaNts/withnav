@@ -1,26 +1,22 @@
-//! The displays the owner keeps: `GET /api/v1/displays` (Read) lists them, `GET
-//! /api/v1/displays/offer` says how an answer can be kept, and the Owner routes keep, change,
-//! read again and remove one. A refresh is answered at once and goes on by itself: the model may
-//! take minutes, longer than a proxy waits.
+//! The displays the owner keeps: listing them, saying how an answer can be kept, keeping,
+//! changing, reading again and removing one. A refresh is answered at once and goes on by itself:
+//! the model may take minutes, longer than a proxy waits.
+
+use std::sync::Arc;
 
 use axum::Json;
-use axum::body::Bytes;
-use axum::extract::rejection::{BytesRejection, PathRejection, QueryRejection};
-use axum::extract::{Path, Query, State};
+use axum::extract::State;
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
+use axum::response::IntoResponse;
 use bosco_api::web::{AnswerRef, KeepRequest, KeptChange, KeptDisplay};
 use bosco_engine::ChangeKept;
 
-use super::conversations::host;
-use super::request::params;
-use super::request::{NO_OWN_LIMIT, empty_body, object};
-use super::{
-    HostState,
-    problem::{self, Refusal},
-};
+use super::HostState;
+use super::problem::{self, Refusal};
+use super::request::{Empty, Object, PathOf, QueryOf};
 use crate::displays::refresh::Refresh;
 use crate::displays::{Kept, keep, offer};
+use crate::persona_host::HostCore;
 
 /// What `read` gives, after the displays being read again ([`crate::displays::refresh::Running::beside`]).
 fn beside<T>(state: &HostState, read: impl FnOnce() -> T) -> (Vec<String>, T) {
@@ -36,122 +32,95 @@ fn live(running: &[String], mut kept: KeptDisplay) -> KeptDisplay {
     kept
 }
 
-/// `GET /api/v1/displays`: every kept display, in the order they were kept.
-pub(super) async fn list(State(state): State<HostState>) -> Response {
+/// Every kept display, in the order they were kept.
+pub(super) async fn list(State(state): State<HostState>) -> Result<impl IntoResponse, Refusal> {
     let (running, kept) = beside(&state, || state.engine.kept_displays());
-    match kept {
-        Ok(kept) => {
-            let kept: Vec<_> = kept.into_iter().map(|kept| live(&running, kept)).collect();
-            Json(serde_json::json!({ "displays": kept })).into_response()
-        }
-        Err(error) => problem::engine_failure(error, "the kept displays"),
-    }
-}
-
-/// `GET /api/v1/displays/offer?persona&conversation&call`: how this drawn answer can be kept.
-/// Nothing is read again to say so. `404` when there is no such answer.
-pub(super) async fn offered(
-    State(state): State<HostState>,
-    source: Result<Query<AnswerRef>, QueryRejection>,
-) -> Result<Response, Refusal> {
-    let Ok(Query(source)) = source else {
-        return Err(problem::malformed().into());
-    };
-    let host = host(&state)?;
-    Ok(match offer(&host, &source).await {
-        Ok(Some((offer, ..))) => Json(offer).into_response(),
-        Ok(None) => problem::not_found(),
-        Err(_) => unread(),
-    })
+    let kept: Vec<_> = kept?.into_iter().map(|kept| live(&running, kept)).collect();
+    Ok(Json(serde_json::json!({ "displays": kept })))
 }
 
 /// The conversation of the answer could not be read: nothing was done.
-fn unread() -> Response {
+fn unread() -> Refusal {
     problem::issue(
         StatusCode::SERVICE_UNAVAILABLE,
         "conversation_unread",
         "the conversation could not be read: try again",
     )
+    .into()
 }
 
-/// `POST /api/v1/displays`: `201` with the display kept; `422 invalid` per refused field, `mode`
-/// among them when this answer cannot be kept that way; `404` without such an answer.
+/// How this drawn answer can be kept. Nothing is read again to say so.
+pub(super) async fn offered(
+    host: Arc<HostCore>,
+    QueryOf(source): QueryOf<AnswerRef>,
+) -> Result<impl IntoResponse, Refusal> {
+    match offer(&host, &source).await {
+        Ok(Some((offer, ..))) => Ok(Json(offer)),
+        Ok(None) => Err(problem::not_found().into()),
+        Err(_) => Err(unread()),
+    }
+}
+
+/// `201` with the display kept; `422 invalid` per refused field, `mode` among them when this
+/// answer cannot be kept that way; `404` without such an answer.
 pub(super) async fn create(
-    State(state): State<HostState>,
-    body: Result<Bytes, BytesRejection>,
-) -> Result<Response, Refusal> {
-    let request: KeepRequest = object(body, NO_OWN_LIMIT)?;
-    let host = host(&state)?;
-    Ok(match keep(&host, request).await {
-        Ok(Kept::Yes(kept)) => (StatusCode::CREATED, Json(kept)).into_response(),
-        Ok(Kept::Missing) => problem::not_found(),
-        Ok(Kept::Unread) => unread(),
-        Err(error) => problem::engine_failure(error, "the kept displays"),
-    })
+    host: Arc<HostCore>,
+    Object(request): Object<KeepRequest>,
+) -> Result<impl IntoResponse, Refusal> {
+    match keep(&host, request).await? {
+        Kept::Yes(kept) => Ok((StatusCode::CREATED, Json(kept))),
+        Kept::Missing => Err(problem::not_found().into()),
+        Kept::Unread => Err(unread()),
+    }
 }
 
-/// `PATCH /api/v1/displays/{id}`: another name or place. `200` with it; `422`; `404`.
+/// Another name or place.
 pub(super) async fn change(
     State(state): State<HostState>,
-    id: Result<Path<String>, PathRejection>,
-    body: Result<Bytes, BytesRejection>,
-) -> Result<Response, Refusal> {
-    let id = params(id)?;
-    let KeptChange { name, place } = object(body, NO_OWN_LIMIT)?;
+    PathOf(id): PathOf,
+    Object(KeptChange { name, place }): Object<KeptChange>,
+) -> Result<impl IntoResponse, Refusal> {
     let (running, changing) = beside(&state, || {
         state
             .engine
             .change_kept_display(&id, ChangeKept { name, place })
     });
-    Ok(match changing.await {
-        Ok(Some(kept)) => Json(live(&running, kept)).into_response(),
-        Ok(None) => problem::not_found(),
-        Err(error) => problem::engine_failure(error, "the kept displays"),
-    })
+    let kept = changing.await?.ok_or_else(problem::not_found)?;
+    Ok(Json(live(&running, kept)))
 }
 
-/// `POST /api/v1/displays/{id}/refresh`, empty body: `202` once the reading started, or goes on
-/// already; the list then says what came of it. `409 a_copy` for a dated copy; `404`.
+/// `202` once the reading started, or goes on already; the list then says what came of it.
+/// `409 a_copy` for a dated copy.
 pub(super) async fn refresh(
     State(state): State<HostState>,
-    id: Result<Path<String>, PathRejection>,
-    body: Result<Bytes, BytesRejection>,
-) -> Result<Response, Refusal> {
-    let id = params(id)?;
-    empty_body(body)?;
-    let host = host(&state)?;
-    let kept = match state.engine.kept_display(&id) {
-        Ok(Some((kept, _))) => kept,
-        Ok(None) => return Err(problem::not_found().into()),
-        Err(error) => {
-            return Err(problem::engine_failure(error, "the kept displays").into());
-        }
-    };
+    host: Arc<HostCore>,
+    PathOf(id): PathOf,
+    _: Empty,
+) -> Result<impl IntoResponse, Refusal> {
+    let (kept, _) = state
+        .engine
+        .kept_display(&id)?
+        .ok_or_else(problem::not_found)?;
     if kept.mode == "as_is" {
-        return Err(problem::problem(StatusCode::CONFLICT, "a_copy", vec![]).into());
+        return Err(problem::conflict("a_copy").into());
     }
     if let Some(refresh) = Refresh::start(&host, &id) {
         tokio::spawn(refresh.run());
     }
-    Ok((
-        StatusCode::ACCEPTED,
-        Json(KeptDisplay {
-            refreshing: true,
-            ..kept
-        }),
-    )
-        .into_response())
+    let refreshing = KeptDisplay {
+        refreshing: true,
+        ..kept
+    };
+    Ok((StatusCode::ACCEPTED, Json(refreshing)))
 }
 
-/// `DELETE /api/v1/displays/{id}`: `204`; its question is no longer asked. `404`.
+/// Its question is no longer asked.
 pub(super) async fn remove(
     State(state): State<HostState>,
-    id: Result<Path<String>, PathRejection>,
-) -> Result<Response, Refusal> {
-    let id = params(id)?;
-    Ok(match state.engine.remove_kept_display(&id).await {
-        Ok(true) => StatusCode::NO_CONTENT.into_response(),
-        Ok(false) => problem::not_found(),
-        Err(error) => problem::engine_failure(error, "the kept displays"),
-    })
+    PathOf(id): PathOf,
+) -> Result<StatusCode, Refusal> {
+    if !state.engine.remove_kept_display(&id).await? {
+        return Err(problem::not_found().into());
+    }
+    Ok(StatusCode::NO_CONTENT)
 }

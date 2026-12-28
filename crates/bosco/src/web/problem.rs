@@ -6,9 +6,10 @@ use bosco_api::web::{Diagnostic, PROBLEM_CONTENT_TYPE, Problem};
 use bosco_engine::EngineError;
 
 /// Why a route stops short of its work, handed back with `?` or `return Err`; its `Ok` is what
-/// the work came to, whatever status that is. Boxed, since a response is large.
+/// the work came to. An engine's refusal and a failed task become one by `?` alone. Boxed, since
+/// a response is large.
 #[derive(Debug)]
-pub(crate) struct Refusal(Box<Response>);
+pub struct Refusal(Box<Response>);
 
 impl From<Response> for Refusal {
     fn from(response: Response) -> Self {
@@ -19,6 +20,39 @@ impl From<Response> for Refusal {
 impl IntoResponse for Refusal {
     fn into_response(self) -> Response {
         *self.0
+    }
+}
+
+/// `422 invalid` with the engine's diagnostics, else `500 internal`, the error logged with the
+/// place that asked.
+impl From<EngineError> for Refusal {
+    #[track_caller]
+    fn from(error: EngineError) -> Self {
+        let at = std::panic::Location::caller();
+        engine_failure(error, &format!("an engine operation failed at {at}")).into()
+    }
+}
+
+impl From<tokio::task::JoinError> for Refusal {
+    #[track_caller]
+    fn from(error: tokio::task::JoinError) -> Self {
+        let at = std::panic::Location::caller();
+        tracing::error!(%error, %at, "a request's work stopped");
+        internal().into()
+    }
+}
+
+impl From<super::browser::BrowserError> for Refusal {
+    fn from(_: super::browser::BrowserError) -> Self {
+        internal().into()
+    }
+}
+
+/// `500 internal` for a failure the caller can do nothing about, logged under `what`.
+pub(super) fn failed<E: std::fmt::Display>(what: &'static str) -> impl FnOnce(E) -> Refusal {
+    move |error| {
+        tracing::error!(%error, "{what}");
+        internal().into()
     }
 }
 
@@ -66,6 +100,11 @@ pub(crate) fn not_found() -> Response {
 
 pub(crate) fn unauthenticated() -> Response {
     problem(StatusCode::UNAUTHORIZED, "unauthenticated", vec![])
+}
+
+/// `409` with `code` alone.
+pub(crate) fn conflict(code: &str) -> Response {
+    problem(StatusCode::CONFLICT, code, vec![])
 }
 
 pub(crate) fn forbidden(code: &str) -> Response {

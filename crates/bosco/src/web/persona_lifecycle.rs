@@ -3,25 +3,22 @@
 //! what depends on a persona, which the read-only bearer has no use for.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
-use axum::Extension;
 use axum::Json;
-use axum::body::Bytes;
 use axum::extract::State;
-use axum::extract::rejection::BytesRejection;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use serde::Deserialize;
 use serde_json::json;
 
-use super::conversations::{host, owner_only, served};
-use super::request::{NO_OWN_LIMIT, empty_body, object};
-use super::request::{Params, params};
-use super::{
-    Caller, HostState,
-    problem::{self, Refusal},
-};
+use super::HostState;
+use super::conversations::Served;
+use super::problem::{self, Refusal};
+use super::request::{ByOwner, Empty, Object, PathOf, off_runtime, to_the_end};
+use crate::persona_host::HostCore;
 use crate::persona_lifecycle::{self as lifecycle, DeleteError, RestoreError};
+use crate::personas::Persona;
 
 fn diagnostic(code: &str, path: &str, message: String) -> bosco_api::web::Diagnostic {
     bosco_api::web::Diagnostic {
@@ -76,28 +73,11 @@ fn delete_problem(error: DeleteError) -> Response {
     }
 }
 
-/// Runs `work` to its end even when the browser drops the request: half a deletion would
-/// otherwise be finished at the next start only.
-pub(super) async fn to_the_end(work: impl Future<Output = Response> + Send + 'static) -> Response {
-    match tokio::spawn(work).await {
-        Ok(response) => response,
-        Err(error) => {
-            tracing::error!(%error, "an operation of the owner stopped");
-            problem::internal()
-        }
-    }
-}
-
 async fn set_paused(
     state: HostState,
-    caller: Caller,
-    raw: Params<String>,
-    body: Result<Bytes, BytesRejection>,
+    persona: Persona,
     paused: bool,
-) -> Result<Response, Refusal> {
-    owner_only(caller)?;
-    let (persona, _) = params(raw).and_then(|id| served(&state, &id))?;
-    empty_body(body)?;
+) -> Result<impl IntoResponse, Refusal> {
     let engine = state.engine.clone();
     let done = if paused {
         engine
@@ -107,65 +87,54 @@ async fn set_paused(
     } else {
         engine.resume_persona(persona.id()).await
     };
-    Ok(match done {
-        Ok(resumed) => {
-            // A run that never started is its source's own driver's, which may sleep up to a
-            // minute: driven here at once. A run is claimed once, whoever drives it.
-            for source in resumed.sources {
-                let engine = engine.clone();
-                tokio::spawn(async move {
-                    if let Err(error) = engine.drive_source_runs(&source).await {
-                        tracing::error!(%error, source, "driving the runs a pause held failed");
-                    }
-                });
+    let resumed = done.map_err(problem::failed("pausing or resuming a persona failed"))?;
+    // A run that never started is its source's own driver's, which may sleep up to a minute:
+    // driven here at once. A run is claimed once, whoever drives it.
+    for source in resumed.sources {
+        let engine = engine.clone();
+        tokio::spawn(async move {
+            if let Err(error) = engine.drive_source_runs(&source).await {
+                tracing::error!(%error, source, "driving the runs a pause held failed");
             }
-            Json(json!({
-                "persona": persona.id(),
-                "paused": paused,
-                "released_runs": resumed.released_runs,
-            }))
-            .into_response()
-        }
-        Err(error) => {
-            tracing::error!(%error, persona = persona.id(), "pausing or resuming failed");
-            problem::internal()
-        }
-    })
+        });
+    }
+    Ok(Json(json!({
+        "persona": persona.id(),
+        "paused": paused,
+        "released_runs": resumed.released_runs,
+    })))
 }
 
-/// `POST /api/v1/personas/{persona}/pause`, empty body: nothing new starts as the persona, at
-/// once and across restarts; a running turn goes on. `200` whether or not it was paused.
+/// Nothing new starts as the persona, at once and across restarts; a running turn goes on. `200`
+/// whether or not it was paused.
 pub(super) async fn pause(
+    _: ByOwner,
     State(state): State<HostState>,
-    Extension(caller): Extension<Caller>,
-    raw: Params<String>,
-    body: Result<Bytes, BytesRejection>,
-) -> Result<Response, Refusal> {
-    set_paused(state, caller, raw, body, true).await
+    served: Served,
+    _: Empty,
+) -> Result<impl IntoResponse, Refusal> {
+    set_paused(state, served.persona, true).await
 }
 
-/// `POST /api/v1/personas/{persona}/resume`, empty body: what waited for the persona may start,
-/// `released_runs` of them runs of events received during the pause.
+/// What waited for the persona may start, `released_runs` of them runs of events received during
+/// the pause.
 pub(super) async fn resume(
+    _: ByOwner,
     State(state): State<HostState>,
-    Extension(caller): Extension<Caller>,
-    raw: Params<String>,
-    body: Result<Bytes, BytesRejection>,
-) -> Result<Response, Refusal> {
-    set_paused(state, caller, raw, body, false).await
+    served: Served,
+    _: Empty,
+) -> Result<impl IntoResponse, Refusal> {
+    set_paused(state, served.persona, false).await
 }
 
-/// `GET /api/v1/personas/{persona}/deletion`: what deleting the persona would erase, move and
-/// leave, and what prevents it now. Changes nothing.
+/// What deleting the persona would erase, move and leave, and what prevents it now. Changes
+/// nothing.
 pub(super) async fn view(
-    State(state): State<HostState>,
-    Extension(caller): Extension<Caller>,
-    raw: Params<String>,
+    _: ByOwner,
+    served: Served,
+    host: Arc<HostCore>,
 ) -> Result<Response, Refusal> {
-    owner_only(caller)?;
-    let (persona, _) = params(raw).and_then(|id| served(&state, &id))?;
-    let core = host(&state)?;
-    Ok(match lifecycle::view(&core, &persona).await {
+    Ok(match lifecycle::view(&host, &served.persona).await {
         Ok(view) => Json(view).into_response(),
         Err(error) => delete_problem(error),
     })
@@ -175,81 +144,57 @@ pub(super) async fn view(
 /// none was). Both are required.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Confirmation {
+pub(super) struct Confirmation {
     confirm: String,
     #[serde(deserialize_with = "Option::<PathBuf>::deserialize")]
     folder: Option<PathBuf>,
 }
 
-/// `POST /api/v1/personas/{persona}/deletion`: deletes the persona. `202`: it is gone, and its
-/// data is erased before the answer; an erasing that stops is tried again at the next start.
+/// Deletes the persona. `202`: it is gone, and its data is erased before the answer; an erasing
+/// that stops is tried again at the next start.
 pub(super) async fn delete(
-    State(state): State<HostState>,
-    Extension(caller): Extension<Caller>,
-    raw: Params<String>,
-    body: Result<Bytes, BytesRejection>,
+    _: ByOwner,
+    served: Served,
+    host: Arc<HostCore>,
+    Object(confirmation): Object<Confirmation>,
 ) -> Result<Response, Refusal> {
-    owner_only(caller)?;
-    let (persona, _) = params(raw).and_then(|id| served(&state, &id))?;
-    let core = host(&state)?;
-    let confirmation: Confirmation = object(body, NO_OWN_LIMIT)?;
-    Ok(to_the_end(async move {
+    // Half a deletion would otherwise be finished at the next start only.
+    to_the_end(async move {
         let folder = confirmation.folder.as_deref();
-        match lifecycle::delete(&core, &persona, &confirmation.confirm, folder).await {
+        let deleted = lifecycle::delete(&host, &served.persona, &confirmation.confirm, folder);
+        Ok(match deleted.await {
             Ok(deleted) => (StatusCode::ACCEPTED, Json(deleted)).into_response(),
             Err(error) => delete_problem(error),
-        }
+        })
     })
-    .await)
+    .await
 }
 
-/// `POST /api/v1/personas/{persona}/restore`, empty body: a deleted built-in persona is served
-/// again, with its default definition and none of its former data.
+/// A deleted built-in persona is served again, with its default definition and none of its former
+/// data.
 pub(super) async fn restore(
-    State(state): State<HostState>,
-    Extension(caller): Extension<Caller>,
-    raw: Params<String>,
-    body: Result<Bytes, BytesRejection>,
-) -> Result<Response, Refusal> {
-    owner_only(caller)?;
-    let id = params(raw)?;
-    let core = host(&state)?;
-    empty_body(body)?;
-    Ok(match lifecycle::restore(&core, &id).await {
-        Ok(()) => Json(json!({"persona": id})).into_response(),
-        Err(RestoreError::NotDeleted) => problem::not_found(),
-        Err(error @ RestoreError::Pending) => refused(
-            StatusCode::CONFLICT,
-            "deletion_pending",
-            "",
-            error.to_string(),
-        ),
-        Err(RestoreError::Failed(error)) => {
-            tracing::error!(%error, "restoring a built-in persona failed");
-            problem::internal()
+    _: ByOwner,
+    host: Arc<HostCore>,
+    PathOf(id): PathOf,
+    _: Empty,
+) -> Result<impl IntoResponse, Refusal> {
+    match lifecycle::restore(&host, &id).await {
+        Ok(()) => Ok(Json(json!({"persona": id}))),
+        Err(RestoreError::NotDeleted) => Err(problem::not_found().into()),
+        Err(error @ RestoreError::Pending) => {
+            let why = error.to_string();
+            Err(refused(StatusCode::CONFLICT, "deletion_pending", "", why).into())
         }
-    })
+        Err(RestoreError::Failed(error)) => Err(problem::failed(
+            "restoring a built-in persona failed",
+        )(error)),
+    }
 }
 
-/// `GET /api/v1/persona-changes`: the personas created, restored or deleted that wait for a
-/// next start, the deletions that failed with their reason, and the built-in personas that can be
-/// restored.
-pub(super) async fn changes(
-    State(state): State<HostState>,
-    Extension(caller): Extension<Caller>,
-) -> Result<Response, Refusal> {
-    owner_only(caller)?;
-    let core = host(&state)?;
-    let read = tokio::task::spawn_blocking(move || lifecycle::changes(&core)).await;
-    Ok(match read {
-        Ok(Ok(changes)) => Json(json!({ "changes": changes })).into_response(),
-        Ok(Err(error)) => {
-            tracing::error!(%error, "reading the personas' changes failed");
-            problem::internal()
-        }
-        Err(error) => {
-            tracing::error!(%error, "reading the personas' changes stopped");
-            problem::internal()
-        }
-    })
+/// The personas created, restored or deleted that wait for a next start, the deletions that
+/// failed with their reason, and the built-in personas that can be restored.
+pub(super) async fn changes(_: ByOwner, host: Arc<HostCore>) -> Result<impl IntoResponse, Refusal> {
+    let read = off_runtime(move || lifecycle::changes(&host)).await?;
+    let changes = read.map_err(problem::failed("reading the personas' changes failed"))?;
+    Ok(Json(json!({ "changes": changes })))
 }

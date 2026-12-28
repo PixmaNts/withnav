@@ -12,7 +12,7 @@ use bosco::BoscoDirs;
 use bosco::pairing::{CODE_TTL, PairingStore, SESSION_TTL};
 use bosco::persona_host::PersonaHost;
 use bosco::personas::Persona;
-use bosco::web::{Class, Conversations, HostConfig, HostState, ROUTES, Route, router};
+use bosco::web::{Class, Conversations, HostConfig, HostState, Route, router, routes};
 use bosco_engine::Engine;
 use bosco_engine::test_support::sample;
 use http_body_util::BodyExt;
@@ -1428,7 +1428,12 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         path,
         class,
     });
-    assert_eq!(ROUTES, expected);
+    // Every route with its class, in no particular order.
+    let in_order = |mut table: Vec<Route>| {
+        table.sort_by_key(|route| (route.path, route.method));
+        table
+    };
+    assert_eq!(in_order(routes()), in_order(expected.to_vec()));
     let host = Host::new().await;
     let cookie = host.pair().await;
     // Unknown paths, the replaced prototype routes and unmounted methods.
@@ -1513,6 +1518,45 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
     let missing = host.get("/assets/missing.js", &[]).await;
     assert_eq!(missing.status(), StatusCode::NOT_FOUND);
     assert_eq!(missing.headers()[header::CONTENT_TYPE], PROBLEM);
+}
+
+// Given every route of the table that asks for a credential
+// When it is asked with none, with the bearer, then by the owner's browser from a page that is not
+// this one
+// Then each class refuses what it must
+#[tokio::test]
+async fn every_route_refuses_what_its_class_refuses() {
+    let host = Host::new().await;
+    let cookie = host.pair().await;
+    let bearer = format!("Bearer {TOKEN}");
+    let guarded = routes()
+        .into_iter()
+        .filter(|route| !matches!(route.class, Class::Public | Class::Source));
+    for route in guarded {
+        let ask = async |headers: &[(&str, &str)], status, code: &str| {
+            let response = host.send(route.method, route.path, "", headers).await;
+            assert_eq!(response.status(), status, "{route:?}");
+            assert_eq!(json_body(response).await["code"], code, "{route:?}");
+        };
+        ask(&[], StatusCode::UNAUTHORIZED, "unauthenticated").await;
+        if route.class == Class::Read {
+            continue;
+        }
+        let authorization = [("authorization", bearer.as_str())];
+        ask(&authorization, StatusCode::FORBIDDEN, "owner_only").await;
+        if route.method != "GET" || route.class == Class::OwnerAct {
+            let no_header = [("cookie", cookie.as_str()), ("origin", ORIGIN)];
+            ask(&no_header, StatusCode::FORBIDDEN, "csrf").await;
+        }
+        if route.method != "GET" {
+            let foreign = [
+                ("cookie", cookie.as_str()),
+                ("x-bosco-request", "1"),
+                ("origin", "http://evil.example"),
+            ];
+            ask(&foreign, StatusCode::FORBIDDEN, "origin").await;
+        }
+    }
 }
 
 #[tokio::test]

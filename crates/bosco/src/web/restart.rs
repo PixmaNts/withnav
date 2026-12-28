@@ -1,17 +1,14 @@
 //! `/api/v1/admin/restart`, the owner's alone: what a restart would interrupt, and asking for it.
 
 use axum::Json;
-use axum::body::Bytes;
 use axum::extract::State;
-use axum::extract::rejection::BytesRejection;
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
+use axum::response::IntoResponse;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::HostState;
-use super::problem::Refusal;
-use super::request::object;
+use super::request::Object;
 use crate::restart::{Restarter, Unavailable};
 
 const MAX_BODY_BYTES: usize = 256;
@@ -25,7 +22,7 @@ enum When {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Ask {
+pub(super) struct Ask {
     when: When,
 }
 
@@ -78,37 +75,34 @@ async fn body(state: &HostState) -> Value {
     body
 }
 
-pub(super) async fn get(State(state): State<HostState>) -> Response {
-    Json(body(&state).await).into_response()
+pub(super) async fn get(State(state): State<HostState>) -> impl IntoResponse {
+    Json(body(&state).await)
 }
 
-/// `POST`: `{"when": "now"}` restarts, `{"when": "idle"}` once no persona is working. Bosco
-/// that cannot restart answers as `GET` does, and goes on.
+/// `{"when": "now"}` restarts, `{"when": "idle"}` once no persona is working. Bosco that cannot
+/// restart answers as `GET` does, and goes on.
 pub(super) async fn post(
     State(state): State<HostState>,
-    bytes: Result<Bytes, BytesRejection>,
-) -> Result<Response, Refusal> {
-    let ask: Ask = object(bytes, MAX_BODY_BYTES)?;
+    Object(ask): Object<Ask, MAX_BODY_BYTES>,
+) -> impl IntoResponse {
     let answer = body(&state).await;
-    let Some(restarter) = state.restarter.clone() else {
-        return Ok(Json(answer).into_response());
+    let restarter = state.restarter.clone();
+    let Some(restarter) = restarter.filter(|_| answer["available"] == true) else {
+        return (StatusCode::OK, Json(answer));
     };
-    if answer["available"] != true {
-        return Ok(Json(answer).into_response());
-    }
     match (ask.when, &state.conversations) {
         (When::Idle, Some(conversations)) => {
             restarter.when_idle(std::sync::Arc::clone(&conversations.host));
         }
         _ => restarter.now(),
     }
-    Ok((StatusCode::ACCEPTED, Json(answer)).into_response())
+    (StatusCode::ACCEPTED, Json(answer))
 }
 
-/// `DELETE`: no longer restart at the end of the turns under way.
-pub(super) async fn delete(State(state): State<HostState>) -> Response {
+/// No longer restart at the end of the turns under way.
+pub(super) async fn delete(State(state): State<HostState>) -> impl IntoResponse {
     if let Some(restarter) = &state.restarter {
         restarter.cancel();
     }
-    Json(body(&state).await).into_response()
+    Json(body(&state).await)
 }

@@ -1,10 +1,10 @@
 //! What waits for the owner's answer, in one list and answered one way: a workflow's question, an
 //! app's send, an outside agent's call. Each stays with its work, which alone settles it.
 
+use std::sync::Arc;
+
 use axum::Json;
-use axum::body::Bytes;
-use axum::extract::rejection::BytesRejection;
-use axum::extract::{Path, Query, State};
+use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use bosco_api::app::SendAsk;
@@ -19,11 +19,11 @@ use serde_json::json;
 use withnav_harness::session::store::{WaitingConversation, WaitingFor};
 
 use super::HostState;
-use super::apps::{apps, blocking, came};
-use super::handlers::engine_read;
+use super::apps::{came, refused};
 use super::problem::{self, Refusal};
-use super::request::{NO_OWN_LIMIT, object};
+use super::request::{Object, PathOf, QueryOf, engine_read, off_runtime};
 use crate::agent_asks::NotAnswered;
+use crate::persona_host::HostCore;
 use crate::telegram::settled_question_fr;
 
 #[derive(Deserialize)]
@@ -31,38 +31,42 @@ pub(super) struct Of {
     task: Option<String>,
 }
 
-/// `GET /api/v1/questions`; with `?task=`, that task's agent questions and what it was answered.
+/// With `?task=`, that task's agent questions and what it was answered.
 pub(super) async fn list(
     State(state): State<HostState>,
-    Query(Of { task }): Query<Of>,
+    QueryOf(Of { task }): QueryOf<Of>,
 ) -> Result<Json<Questions>, Refusal> {
-    let (asks, decided) = state
-        .conversations
-        .as_ref()
-        .map(|chats| chats.host.agent_runs.asks.list(task.as_deref()))
+    let host = state.conversations.as_ref().map(|chats| &chats.host);
+    let (asks, decided) = host
+        .map(|host| host.agent_runs.asks.list(task.as_deref()))
         .unwrap_or_default();
     let mut items = Vec::new();
     if task.is_none() {
         items = engine_read(state.engine.clone(), runs).await?;
-        if let Some(chats) = &state.conversations {
-            let sends = blocking(&state, |apps| apps.questions()).await?;
-            items.extend(
-                sends
-                    .into_iter()
-                    .map(|(ask, expires)| app(ask, Some(expires))),
-            );
-            for (persona, service) in chats.host.services() {
-                let waiting = service.history().waiting().await.map_err(|error| {
-                    tracing::error!(%error, "waiting conversations were not read");
-                    problem::internal()
-                })?;
-                let persona = persona.id();
-                items.extend(waiting.into_iter().map(|one| conversation(persona, one)));
-            }
+        if let Some(host) = host {
+            items.extend(waiting_in_apps_and_conversations(host).await?);
         }
     }
     items.extend(asks.into_iter().map(agent));
     Ok(Json(Questions { items, decided }))
+}
+
+async fn waiting_in_apps_and_conversations(host: &Arc<HostCore>) -> Result<Vec<Question>, Refusal> {
+    let apps = Arc::clone(&host.apps);
+    let sends = off_runtime(move || apps.questions())
+        .await?
+        .map_err(refused)?;
+    let mut items: Vec<_> = sends
+        .into_iter()
+        .map(|(ask, expires)| app(ask, Some(expires)))
+        .collect();
+    for (persona, service) in host.services() {
+        let waiting = service.history().waiting().await;
+        let waiting = waiting.map_err(problem::failed("waiting conversations were not read"))?;
+        let persona = persona.id();
+        items.extend(waiting.into_iter().map(|one| conversation(persona, one)));
+    }
+    Ok(items)
 }
 
 /// The pending questions of workflows, the soonest to expire first.
@@ -144,58 +148,58 @@ fn agent(ask: AgentAsk) -> Question {
     }
 }
 
-/// `POST /api/v1/questions/{id}`: `200` with what came of it (`said`, `warn`, `sent`, `display`,
-/// or the `question` asked in its place); `409` for one that no longer waits, in words; `422` for
-/// a reply this kind of question does not take.
+/// `200` with what came of it (`said`, `warn`, `sent`, `display`, or the `question` asked in its
+/// place); `409` for one that no longer waits, in words; `422` for a reply this kind of question
+/// does not take.
 pub(super) async fn answer(
     State(state): State<HostState>,
-    Path(id): Path<String>,
-    body: Result<Bytes, BytesRejection>,
+    PathOf(id): PathOf,
+    Object(reply): Object<Reply>,
 ) -> Result<Response, Refusal> {
-    let reply: Reply = object(body, NO_OWN_LIMIT)?;
     match id.split_once(':') {
         Some(("run", question)) => run(&state, question.to_owned(), reply).await,
         Some(("app", question)) => {
             let (send, never) = match reply {
                 Reply::Allow { always } => (true, always),
                 Reply::Refuse | Reply::Ignore => (false, false),
-                Reply::Option { .. } => return Ok(not_offered()),
+                Reply::Option { .. } => return Err(not_offered()),
             };
-            Ok(came(apps(&state)?.answer(question, send, never).await))
+            let apps = super::apps::apps(&state)?;
+            came(apps.answer(question, send, never).await)
         }
-        Some(("agent", ask)) => {
-            let allow = match reply {
-                Reply::Allow { always: false } => Some(true),
-                Reply::Refuse => Some(false),
-                Reply::Ignore => None,
-                _ => return Ok(not_offered()),
-            };
-            let done = match &state.conversations {
-                Some(chats) => chats.host.agent_runs.asks.answer(ask, allow),
-                None => Err(NotAnswered::Gone(None)),
-            };
-            Ok(match done {
-                Ok(how) => Json(json!({"said": how.words()})).into_response(),
-                Err(why @ NotAnswered::Gone(_)) => gone(why.words()),
-                Err(why) => problem::issue(StatusCode::CONFLICT, "allow_refused", why.words()),
-            })
-        }
-        _ => Ok(problem::not_found()),
+        Some(("agent", ask)) => agent_answered(&state, ask, reply),
+        _ => Err(problem::not_found().into()),
+    }
+}
+
+fn agent_answered(state: &HostState, ask: &str, reply: Reply) -> Result<Response, Refusal> {
+    let allow = match reply {
+        Reply::Allow { always: false } => Some(true),
+        Reply::Refuse => Some(false),
+        Reply::Ignore => None,
+        _ => return Err(not_offered()),
+    };
+    let done = match &state.conversations {
+        Some(chats) => chats.host.agent_runs.asks.answer(ask, allow),
+        None => Err(NotAnswered::Gone(None)),
+    };
+    match done {
+        Ok(how) => Ok(said(how.words())),
+        Err(why @ NotAnswered::Gone(_)) => Err(gone(why.words())),
+        Err(why) => Err(problem::issue(StatusCode::CONFLICT, "allow_refused", why.words()).into()),
     }
 }
 
 /// His answer to a workflow's question.
 async fn run(state: &HostState, question: String, reply: Reply) -> Result<Response, Refusal> {
-    let question = engine_read(state.engine.clone(), move |engine| {
+    let read = engine_read(state.engine.clone(), move |engine| {
         engine.run_question(&question)
-    })
-    .await?;
-    let Some(question) =
-        question.filter(|question| matches!(question.subject, RunQuestionSubject::Step { .. }))
-    else {
-        return Ok(problem::not_found());
-    };
-    let (answer, said) = match reply {
+    });
+    let question = read
+        .await?
+        .filter(|question| matches!(question.subject, RunQuestionSubject::Step { .. }))
+        .ok_or_else(problem::not_found)?;
+    let (answer, words) = match reply {
         Reply::Option { option } => (
             Answer::Option(option),
             "Réponse enregistrée : l’exécution reprend.",
@@ -205,7 +209,7 @@ async fn run(state: &HostState, question: String, reply: Reply) -> Result<Respon
             "Refusée : l’exécution reprend sur le refus.",
         ),
         Reply::Ignore => (Answer::Ignore, "Ignorée : l’exécution reprend sans accord."),
-        Reply::Allow { .. } => return Ok(not_offered()),
+        Reply::Allow { .. } => return Err(not_offered()),
     };
     let answering = Answering {
         question_id: question.id,
@@ -213,27 +217,26 @@ async fn run(state: &HostState, question: String, reply: Reply) -> Result<Respon
         answer,
         client: Client::Web,
     };
-    let outcome = state.engine.record_answer(answering).await;
-    Ok(match outcome {
-        Ok(QuestionAnswered::Answered(_)) => Json(json!({"said": said})).into_response(),
-        Ok(QuestionAnswered::NotPending(question) | QuestionAnswered::Withdrawn(question)) => {
-            gone(settled_question_fr(&question).to_owned())
+    match state.engine.record_answer(answering).await? {
+        QuestionAnswered::Answered(_) => Ok(said(words)),
+        QuestionAnswered::NotPending(question) | QuestionAnswered::Withdrawn(question) => {
+            Err(gone(settled_question_fr(&question).to_owned()))
         }
-        Ok(QuestionAnswered::UnknownOption) => not_offered(),
-        Ok(QuestionAnswered::Missing) => problem::not_found(),
-        Ok(_) => problem::internal(),
-        Err(error) => {
-            tracing::error!(%error, "answering a question failed");
-            problem::internal()
-        }
-    })
+        QuestionAnswered::UnknownOption => Err(not_offered()),
+        QuestionAnswered::Missing => Err(problem::not_found().into()),
+        _ => Err(problem::internal().into()),
+    }
 }
 
-fn gone(why: String) -> Response {
-    problem::issue(StatusCode::CONFLICT, "question_gone", why)
+fn said(words: impl serde::Serialize) -> Response {
+    Json(json!({"said": words})).into_response()
 }
 
-fn not_offered() -> Response {
+fn gone(why: String) -> Refusal {
+    problem::issue(StatusCode::CONFLICT, "question_gone", why).into()
+}
+
+fn not_offered() -> Refusal {
     let why = "this question does not take this reply";
-    problem::issue(StatusCode::UNPROCESSABLE_ENTITY, "invalid", why)
+    problem::issue(StatusCode::UNPROCESSABLE_ENTITY, "invalid", why).into()
 }

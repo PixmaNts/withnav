@@ -7,14 +7,14 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::Duration;
 
+use axum::Json;
 use axum::body::Bytes;
-use axum::extract::rejection::{BytesRejection, QueryRejection};
-use axum::extract::{FromRequest, Query, Request, State};
+use axum::extract::{FromRequest, Request, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use axum::{Extension, Json};
 use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use tokio::sync::OwnedSemaphorePermit;
@@ -22,35 +22,35 @@ use ulid::Ulid;
 use withnav_harness::error::ServerError;
 use withnav_harness::session::attachments::{AttachmentError, inspect, svg};
 
-use super::conversations::{Conversations, chat, conversations, owner_only};
-use super::request::empty_body;
-use super::request::{Params, params};
-use super::{
-    Caller, HostState,
-    problem::{self, Refusal},
-};
+use super::HostState;
+use super::conversations::{Chat, Conversation, Conversations, conversations};
+use super::problem::{self, Refusal};
+use super::request::{ByOwner, Empty, PathOf, QueryOf, off_runtime};
 use crate::persona_files;
+use crate::persona_host::{HostCore, OwnFolder};
+use crate::personas::Persona;
 
 /// An image's refusal; one of another conversation is as unknown as one that never existed.
-pub(super) fn image_problem(error: AttachmentError) -> Response {
-    let (status, code) = match &error {
-        AttachmentError::Unknown(_) | AttachmentError::UnknownSession => {
-            return problem::not_found();
-        }
-        AttachmentError::Unsupported(_) => {
-            (StatusCode::UNSUPPORTED_MEDIA_TYPE, "unsupported_image")
-        }
-        AttachmentError::TooLarge { .. } => (StatusCode::PAYLOAD_TOO_LARGE, "image_too_large"),
-        AttachmentError::Invalid(_) | AttachmentError::TooWide { .. } => {
-            (StatusCode::BAD_REQUEST, "invalid_image")
-        }
-        AttachmentError::Quota(_) => (StatusCode::CONFLICT, "attachment_quota"),
-        AttachmentError::Db(error) => {
-            tracing::error!(%error, "conversation attachment store failed");
-            return problem::internal();
-        }
-    };
-    problem::issue(status, code, error.to_string())
+impl From<AttachmentError> for Refusal {
+    fn from(error: AttachmentError) -> Self {
+        let (status, code) = match &error {
+            AttachmentError::Unknown(_) | AttachmentError::UnknownSession => {
+                return problem::not_found().into();
+            }
+            AttachmentError::Unsupported(_) => {
+                (StatusCode::UNSUPPORTED_MEDIA_TYPE, "unsupported_image")
+            }
+            AttachmentError::TooLarge { .. } => (StatusCode::PAYLOAD_TOO_LARGE, "image_too_large"),
+            AttachmentError::Invalid(_) | AttachmentError::TooWide { .. } => {
+                (StatusCode::BAD_REQUEST, "invalid_image")
+            }
+            AttachmentError::Quota(_) => (StatusCode::CONFLICT, "attachment_quota"),
+            AttachmentError::Db(error) => {
+                return problem::failed("conversation attachment store failed")(error);
+            }
+        };
+        problem::issue(status, code, error.to_string()).into()
+    }
 }
 
 /// How long one upload may take to arrive: 20 MB over a slow phone connection. A stalled one
@@ -127,76 +127,54 @@ pub(super) struct ImageUpload {
     name: Option<String>,
 }
 
-/// `POST .../conversations/{id}/attachments?name=`: stores one PNG, JPEG, GIF or WebP image,
-/// sent as the raw body, for a message of this conversation; the stored reference. An SVG,
-/// which `nav` converts, is refused: it is a document, and can be attached as a file.
+/// Stores one PNG, JPEG, GIF or WebP image, sent as the raw body, for a message of this
+/// conversation; answers the stored reference. An SVG, which `nav` converts, is refused: it is a
+/// document, and can be attached as a file.
 pub(super) async fn upload_image(
+    _: ByOwner,
     State(state): State<HostState>,
-    Extension(caller): Extension<Caller>,
-    raw: Params<(String, String)>,
-    query: Result<Query<ImageUpload>, QueryRejection>,
+    Conversation { chat, id }: Conversation,
+    QueryOf(ImageUpload { name }): QueryOf<ImageUpload>,
     request: Request,
-) -> Result<Response, Refusal> {
-    owner_only(caller)?;
-    let (persona, raw) = params(raw)?;
-    let served = conversations(&state)?;
-    let chat = chat(&state, &persona)?;
-    let Ok(Query(ImageUpload { name })) = query else {
-        return Err(problem::malformed().into());
-    };
-    let id = chat.reachable(raw).await?;
+) -> Result<impl IntoResponse, Refusal> {
     chat.service.ensure_not_archived(id).await?;
-    let Some(store) = chat.service.attachments() else {
-        return Err(ServerError::AttachmentStore.into());
-    };
+    let store = chat.attachments()?;
+    let served = conversations(&state)?;
     let Received { bytes, place } = receive(served, request, "image_too_large").await?;
     // Images are kept in the persona's conversation database.
-    let stored = tokio::task::spawn_blocking(move || {
+    let stored = off_runtime(move || {
         let _place = place;
         if svg::looks_like_svg(&bytes) {
             // Refused unless it is one of the four image types that merely mentions `<svg`.
             inspect(&bytes)?;
         }
         store.insert(&id.to_string(), name.as_deref(), &bytes)
-    })
-    .await;
-    Ok(match stored {
-        Ok(Ok(image)) => Json(image).into_response(),
-        Ok(Err(error)) => image_problem(error),
-        Err(error) => image_problem(AttachmentError::Db(error.to_string())),
-    })
+    });
+    Ok(Json(stored.await??))
 }
 
-/// `GET .../conversations/{id}/attachments/{attachment}`: the image's bytes, under the type read
-/// from them at upload and headers that keep a browser from treating them as anything else.
+/// The image's bytes, under the type read from them at upload and headers that keep a browser
+/// from treating them as anything else.
 pub(super) async fn read_image(
-    State(state): State<HostState>,
-    Extension(caller): Extension<Caller>,
-    raw: Params<(String, String, String)>,
+    _: ByOwner,
+    Conversation { chat, id }: Conversation,
+    PathOf(Named { attachment }): PathOf<Named>,
 ) -> Result<Response, Refusal> {
-    owner_only(caller)?;
-    let (persona, raw, attachment) = params(raw)?;
-    let chat = chat(&state, &persona)?;
-    let id = chat.reachable(raw).await?;
-    let Some(store) = chat.service.attachments() else {
-        return Err(ServerError::AttachmentStore.into());
-    };
-    let loaded =
-        tokio::task::spawn_blocking(move || store.load(&id.to_string(), &attachment)).await;
-    Ok(match loaded {
-        Ok(Ok((image, bytes))) => (
-            [
-                ("content-type", image.media_type.as_str()),
-                ("x-content-type-options", "nosniff"),
-                ("content-security-policy", "default-src 'none'; sandbox"),
-                ("cross-origin-resource-policy", "same-origin"),
-            ],
-            bytes,
-        )
-            .into_response(),
-        Ok(Err(error)) => image_problem(error),
-        Err(error) => image_problem(AttachmentError::Db(error.to_string())),
-    })
+    let store = chat.attachments()?;
+    let loaded = off_runtime(move || store.load(&id.to_string(), &attachment));
+    let (image, bytes) = loaded.await??;
+    let headers = [
+        ("content-type", image.media_type.as_str()),
+        ("x-content-type-options", "nosniff"),
+        ("content-security-policy", "default-src 'none'; sandbox"),
+        ("cross-origin-resource-policy", "same-origin"),
+    ];
+    Ok((headers, bytes).into_response())
+}
+
+#[derive(Deserialize)]
+pub(super) struct Named {
+    attachment: String,
 }
 
 #[derive(Deserialize)]
@@ -215,144 +193,121 @@ struct AttachedFile {
     size: usize,
 }
 
-/// `POST .../conversations/{id}/files?name=[&outside_confirmed=true]`: stores one file, sent as
-/// the raw body, in the persona's folder; `201` with its path, for the owner's message to name.
-/// Nothing enters the conversation here.
+/// The folder a file of `chat`'s persona goes to, when it could ever read it there.
+fn readable_folder(host: &HostCore, persona: &Persona) -> Result<OwnFolder, Refusal> {
+    if !host.reads_files(persona) {
+        let why = format!("{} is not granted read", persona.id());
+        return Err(problem::issue(StatusCode::CONFLICT, "files_not_readable", why).into());
+    }
+    let folder = host.own_folder(persona);
+    folder.ok_or_else(|| problem::not_found().into())
+}
+
+/// `409 outside_folder` while the owner has not confirmed, for this conversation, a folder outside
+/// Bosco's own; the diagnostic's message is that folder.
+fn confirmed_folder(
+    served: &Conversations,
+    persona: &Persona,
+    id: Ulid,
+    folder: &OwnFolder,
+    confirms: bool,
+) -> Result<(), Refusal> {
+    if !folder.outside {
+        return Ok(());
+    }
+    let mut confirmed = served
+        .outside_confirmed
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    if confirms {
+        confirmed.confirm(persona.id(), id, &folder.path);
+    }
+    if !confirmed.holds(persona.id(), id, &folder.path) {
+        let folder = folder.path.display().to_string();
+        return Err(problem::issue(StatusCode::CONFLICT, "outside_folder", folder).into());
+    }
+    Ok(())
+}
+
+/// Stores one file, sent as the raw body, in the persona's folder; `201` with its path, for the
+/// owner's message to name. Nothing enters the conversation here.
 ///
 /// `409 files_not_readable` for a persona without the `read` grant, which could never open it.
-/// `409 outside_folder` while the owner has not confirmed, for this conversation, a folder outside
-/// Bosco's own; the diagnostic's message is that folder. `503 uploads_busy` when the host
-/// already receives as many uploads as it allows.
+/// `503 uploads_busy` when the host already receives as many uploads as it allows.
 pub(super) async fn attach_file(
+    _: ByOwner,
     State(state): State<HostState>,
-    Extension(caller): Extension<Caller>,
-    raw: Params<(String, String)>,
-    query: Result<Query<FileUpload>, QueryRejection>,
+    Conversation { chat, id }: Conversation,
+    QueryOf(query): QueryOf<FileUpload>,
     request: Request,
 ) -> Result<Response, Refusal> {
-    owner_only(caller)?;
-    let (persona, raw) = params(raw)?;
-    let served = conversations(&state)?;
-    let chat = chat(&state, &persona)?;
-    let Ok(Query(query)) = query else {
-        return Err(problem::malformed().into());
-    };
-    let id = chat.reachable(raw).await?;
     chat.service.ensure_not_archived(id).await?;
-    if !served.host.reads_files(&chat.persona) {
-        return Err(problem::issue(
-            StatusCode::CONFLICT,
-            "files_not_readable",
-            format!("{} is not granted read", chat.persona.id()),
-        )
-        .into());
-    }
-    let Some(folder) = served.host.own_folder(&chat.persona) else {
-        return Err(problem::not_found().into());
-    };
+    let served = conversations(&state)?;
+    let folder = readable_folder(&served.host, &chat.persona)?;
     let Received { bytes, place } = receive(served, request, "file_too_large").await?;
     if bytes.is_empty() {
         return Err(problem::problem(StatusCode::BAD_REQUEST, "empty_file", vec![]).into());
     }
-    if folder.outside {
-        let mut confirmed = served
-            .outside_confirmed
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        if query.outside_confirmed {
-            confirmed.confirm(chat.persona.id(), id, &folder.path);
-        }
-        if !confirmed.holds(chat.persona.id(), id, &folder.path) {
-            return Err(problem::issue(
-                StatusCode::CONFLICT,
-                "outside_folder",
-                folder.path.display().to_string(),
-            )
-            .into());
-        }
-    }
+    confirmed_folder(served, &chat.persona, id, &folder, query.outside_confirmed)?;
     let size = bytes.len();
     let day = time::OffsetDateTime::now_utc().date();
-    let (host, persona) = (std::sync::Arc::clone(&served.host), chat.persona.clone());
-    let stored = tokio::task::spawn_blocking(move || {
+    let (host, persona) = (Arc::clone(&served.host), chat.persona.clone());
+    let stored = off_runtime(move || {
         let _place = place;
         let stored = persona_files::store(&folder.path, day, &query.name, &bytes)?;
         // An app reads only what is known to come from the owner. Without this the file still
         // serves the conversation, and an app asks him for it again.
-        if persona == crate::personas::Persona::Bosco
+        if persona == Persona::Bosco
             && let Err(error) =
                 crate::apps::received(&host.dirs, &folder.path, &stored.path, &bytes)
         {
             tracing::warn!(%error, "an attached file was not recorded for the apps");
         }
         Ok(stored)
-    })
-    .await;
-    Ok(match stored {
-        Ok(Ok(stored)) => {
-            let path = stored.path.clone();
-            let mut attached = served.attached.lock().await;
-            attached.insert((id, path.clone()), stored);
-            (StatusCode::CREATED, Json(AttachedFile { path, size })).into_response()
-        }
-        Ok(Err(error)) => folder_problem(&chat.persona, &error),
-        Err(error) => {
-            tracing::error!(%error, "storing an attached file stopped");
-            problem::internal()
-        }
-    })
+    });
+    let stored = stored.await?;
+    let stored = stored.map_err(|error| folder_problem(&chat.persona, &error))?;
+    let path = stored.path.clone();
+    let mut attached = served.attached.lock().await;
+    attached.insert((id, path.clone()), stored);
+    Ok((StatusCode::CREATED, Json(AttachedFile { path, size })).into_response())
 }
 
 /// Why a file could not be written or removed. A link or a file where a folder should be, or a
 /// folder that is gone or closed to us, is the owner's to repair: no link is ever followed.
-fn folder_problem(persona: &crate::personas::Persona, error: &std::io::Error) -> Response {
+fn folder_problem(persona: &Persona, error: &std::io::Error) -> Refusal {
     use std::io::ErrorKind;
     if matches!(
         error.kind(),
         ErrorKind::NotADirectory | ErrorKind::NotFound | ErrorKind::PermissionDenied
     ) {
-        return problem::issue(
-            StatusCode::CONFLICT,
-            "folder_unavailable",
-            error.to_string(),
-        );
+        let why = error.to_string();
+        return problem::issue(StatusCode::CONFLICT, "folder_unavailable", why).into();
     }
     tracing::error!(%error, persona = persona.id(), "an attached file was not written or removed");
-    problem::internal()
+    problem::internal().into()
 }
 
-/// `GET /api/v1/personas/{persona}/files`: what the owner's attached files take in the persona's
-/// folder, for the page to show where one is attached. Names no file.
+/// What the owner's attached files take in the persona's folder, for the page to show where one
+/// is attached. Names no file.
 pub(super) async fn used(
-    State(state): State<HostState>,
-    Extension(caller): Extension<Caller>,
-    raw: Params<String>,
-) -> Result<Response, Refusal> {
+    _: ByOwner,
+    host: Arc<HostCore>,
+    chat: Chat,
+) -> Result<impl IntoResponse, Refusal> {
     #[derive(Serialize)]
     struct Shown {
         folder: &'static str,
         #[serde(flatten)]
         used: persona_files::Used,
     }
-    owner_only(caller)?;
-    let persona = params(raw)?;
-    let served = conversations(&state)?;
-    let chat = chat(&state, &persona)?;
-    let Some(folder) = served.host.own_folder(&chat.persona) else {
-        return Err(problem::not_found().into());
-    };
-    let measured = tokio::task::spawn_blocking(move || persona_files::used(&folder.path)).await;
-    Ok(match measured {
-        Ok(used) => Json(Shown {
-            folder: persona_files::FOLDER,
-            used,
-        })
-        .into_response(),
-        Err(error) => {
-            tracing::error!(%error, "measuring the attached files stopped");
-            problem::internal()
-        }
-    })
+    let folder = host.own_folder(&chat.persona);
+    let folder = folder.ok_or_else(problem::not_found)?;
+    let used = off_runtime(move || persona_files::used(&folder.path)).await?;
+    Ok(Json(Shown {
+        folder: persona_files::FOLDER,
+        used,
+    }))
 }
 
 #[derive(Deserialize)]
@@ -361,28 +316,19 @@ pub(super) struct FilePath {
     path: String,
 }
 
-/// `DELETE .../conversations/{id}/files?path=`: removes from the persona's folder one file this
-/// conversation stored and no message names yet; `204`. `path` is only looked up among the paths
-/// `POST` answered since the host started, never opened as given: any other, and every one after a
-/// restart, is `404 not_found`. `409 file_in_message` when a message of any of the persona's
-/// conversations names it, `409 file_changed` when the persona or anyone else wrote to it or put
-/// another file there.
+/// Removes from the persona's folder one file this conversation stored and no message names yet;
+/// `204`. `path` is only looked up among the paths `POST` answered since the host started, never
+/// opened as given: any other, and every one after a restart, is `404 not_found`.
+/// `409 file_in_message` when a message of any of the persona's conversations names it,
+/// `409 file_changed` when the persona or anyone else wrote to it or put another file there.
 pub(super) async fn remove_file(
+    _: ByOwner,
     State(state): State<HostState>,
-    Extension(caller): Extension<Caller>,
-    raw: Params<(String, String)>,
-    query: Result<Query<FilePath>, QueryRejection>,
-    body: Result<Bytes, BytesRejection>,
-) -> Result<Response, Refusal> {
-    owner_only(caller)?;
-    let (persona, raw) = params(raw)?;
+    Conversation { chat, id }: Conversation,
+    QueryOf(FilePath { path }): QueryOf<FilePath>,
+    _: Empty,
+) -> Result<StatusCode, Refusal> {
     let served = conversations(&state)?;
-    let chat = chat(&state, &persona)?;
-    empty_body(body)?;
-    let Ok(Query(FilePath { path })) = query else {
-        return Err(problem::malformed().into());
-    };
-    let id = chat.reachable(raw).await?;
     let key = (id, path);
     let mut attached = served.attached.lock().await;
     let (Some(stored), Some(folder)) = (
@@ -391,27 +337,16 @@ pub(super) async fn remove_file(
     ) else {
         return Err(problem::not_found().into());
     };
-    match chat.service.history().message_holds(&key.1).await {
-        Ok(false) => {}
-        Ok(true) => {
-            return Err(problem::problem(StatusCode::CONFLICT, "file_in_message", vec![]).into());
-        }
-        Err(error) => return Err(ServerError::History(error).into()),
+    let named = chat.service.history().message_holds(&key.1).await;
+    if named.map_err(ServerError::History)? {
+        return Err(problem::conflict("file_in_message").into());
     }
-    let removed =
-        tokio::task::spawn_blocking(move || persona_files::remove(&folder.path, &stored)).await;
-    Ok(match removed {
-        Ok(Ok(true)) => {
-            attached.remove(&key);
-            StatusCode::NO_CONTENT.into_response()
-        }
-        Ok(Ok(false)) => problem::problem(StatusCode::CONFLICT, "file_changed", vec![]),
-        Ok(Err(error)) => folder_problem(&chat.persona, &error),
-        Err(error) => {
-            tracing::error!(%error, "removing an attached file stopped");
-            problem::internal()
-        }
-    })
+    let removed = off_runtime(move || persona_files::remove(&folder.path, &stored)).await?;
+    if !removed.map_err(|error| folder_problem(&chat.persona, &error))? {
+        return Err(problem::conflict("file_changed").into());
+    }
+    attached.remove(&key);
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[cfg(test)]

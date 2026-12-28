@@ -906,9 +906,10 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   are pinned by `tests/server_session_pins.rs` and the `error_response` test in
   `src/server/routes.rs`.
 
-- A route of Bosco's page reads its request with `crates/bosco/src/web/request.rs` (path,
-  `If-Match`, and a JSON body through `object` or `empty_body`), stops short of its work with `?`
-  or `Err` (`Refusal`), and takes the answers several routes share from `web/problem.rs`.
+- A route of Bosco's page is one line of `crates/bosco/src/web/routes.rs` (class, method, path,
+  handler). Its handler takes what it reads as extractors (`web/request.rs`: `PathOf`, `QueryOf`,
+  `Object`, `Empty`, `IfMatch`; `web/conversations.rs`: `Chat`, `Conversation`), stops short with
+  `?` or `Err` (`Refusal`), and takes the answers several routes share from `web/problem.rs`.
 
 - Chat UI shared by nav web and Bosco's page goes in `webui/src`, exported from
   `webui/src/chat.ts`, and talks to the server only through the `SessionClient` it is given; a
@@ -958,7 +959,7 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   new web read is a store projection (`store/views.rs` for tasks and cards,
   `store/workflow_views.rs` for workflows and runs) behind an `Engine` method returning an
   `bosco-api` body, in the file of its domain under `engine/` (`engine.rs` keeps the struct,
-  the opening, the ports and the clock), then one row in the host's route table (`crates/bosco/src/web/mod.rs`).
+  the opening, the ports and the clock), then one line in the host's route table (`crates/bosco/src/web/routes.rs`).
   A write is a public `Engine` method too (`Engine::create_task_after`, `Engine::finish_task_as_owner`
   in `engine/tasks.rs`; `Engine::propose_in`, `Engine::accept_definition` in
   `engine/definitions.rs`, over `store/definitions/`), whose caller names the authenticated actor; a model reaches one only
@@ -1005,8 +1006,8 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   `config/bosco.json`), `admin.rs` (models), `web/mcp.rs` (`persona-mcp.json`),
   `telegram/admin.rs` (Telegram set-up). Each write carries the revision of what the page read, is
   atomic, keeps the fields the page does not show and leaves alone a file the start would refuse.
-  A secret goes to the vault and never comes back in an answer. The route is an Owner row of
-  `web/mod.rs`; the screen goes in `crates/bosco/web/src/engine/admin/`.
+  A secret goes to the vault and never comes back in an answer. The route is an `Owner` line of
+  `web/routes.rs`; the screen goes in `crates/bosco/web/src/engine/admin/`.
 
 - The owner's time zone is one setting (`timezone`, `Engine::owner_zone`): anything that decides
   what a day is, or shows a time, uses it, on the page through `engine/owner-zone.ts`. A schedule

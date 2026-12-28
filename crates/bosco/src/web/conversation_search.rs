@@ -4,19 +4,19 @@
 
 use std::time::{Duration, Instant};
 
-use axum::extract::rejection::QueryRejection;
-use axum::extract::{Query, State};
+use axum::Json;
+use axum::extract::State;
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
-use axum::{Extension, Json};
+use axum::response::IntoResponse;
 use serde::{Deserialize, Serialize};
-use withnav_harness::session::store::search::{Cut, Excerpt, MatchedIn, SearchHit, SearchTerms};
-
-use super::conversations::{conversations, owner_only};
-use super::{
-    Caller, HostState,
-    problem::{self, Refusal},
+use withnav_harness::session::store::search::{
+    Cut, Excerpt, MatchedIn, SearchHit, SearchPage, SearchTerms,
 };
+
+use super::HostState;
+use super::conversations::{Chat, conversations};
+use super::problem::{self, Refusal};
+use super::request::{ByOwner, QueryOf, to_the_end};
 
 /// Most conversations one answer lists.
 const MAX_RESULTS: usize = 50;
@@ -94,63 +94,57 @@ impl Found {
     }
 }
 
-/// `GET /api/v1/conversations/search?q=`: the conversations, of every persona, whose title or
-/// words hold every word of `q` whatever their case and accents, one result each, latest first.
-/// `503 search_busy` when the host already runs as many searches as it allows.
+/// The conversations, of every persona, whose title or words hold every word of `q` whatever
+/// their case and accents, one result each, latest first. `503 search_busy` when the host already
+/// runs as many searches as it allows.
 pub(super) async fn search(
+    _: ByOwner,
     State(state): State<HostState>,
-    Extension(caller): Extension<Caller>,
-    query: Result<Query<SearchQuery>, QueryRejection>,
-) -> Result<Response, Refusal> {
-    owner_only(caller)?;
+    QueryOf(SearchQuery { q }): QueryOf<SearchQuery>,
+) -> Result<impl IntoResponse, Refusal> {
     let served = conversations(&state)?;
-    let Ok(Query(SearchQuery { q })) = query else {
-        return Err(problem::malformed().into());
-    };
     let q = q.trim();
-    if !QUERY_CHARS.contains(&q.chars().count()) {
-        return Err(problem::malformed().into());
-    }
-    let Some(terms) = SearchTerms::parse(q) else {
-        return Err(problem::malformed().into());
-    };
+    let terms = SearchTerms::parse(q).filter(|_| QUERY_CHARS.contains(&q.chars().count()));
+    let terms = terms.ok_or_else(problem::malformed)?;
     let Some(place) = served.place(&served.searches).await else {
-        return Err(
-            problem::problem(StatusCode::SERVICE_UNAVAILABLE, "search_busy", vec![]).into(),
-        );
+        let status = StatusCode::SERVICE_UNAVAILABLE;
+        return Err(problem::problem(status, "search_busy", vec![]).into());
     };
     // In a task of its own: a page that gives up on its request does not stop the databases being
     // read, so the place is held until they are.
     let chats = served.chats();
-    let pages = tokio::spawn(async move {
+    let pages = to_the_end(async move {
         let _place = place;
-        let deadline = Instant::now() + BUDGET;
-        futures_util::future::join_all(chats.iter().map(|chat| {
-            let terms = terms.clone();
-            async move {
-                let page = match chat.workspace_text() {
-                    Ok(workspace) => {
-                        let history = chat.service.history();
-                        history
-                            .search(workspace, terms, MAX_RESULTS, deadline)
-                            .await
-                    }
-                    Err(error) => Err(error.to_string()),
-                };
-                (chat.persona.id().to_owned(), page)
-            }
-        }))
-        .await
-    })
-    .await;
-    let pages = match pages {
-        Ok(pages) => pages,
-        Err(error) => {
-            tracing::error!(%error, "the conversation search stopped");
-            return Err(problem::internal().into());
-        }
-    };
+        Ok(search_all(&chats, terms).await)
+    });
+    Ok(Json(merged(pages.await?)))
+}
 
+/// Each persona's matches, or why its conversations could not be read, within one deadline.
+async fn search_all(
+    chats: &[Chat],
+    terms: SearchTerms,
+) -> Vec<(String, Result<SearchPage, String>)> {
+    let deadline = Instant::now() + BUDGET;
+    futures_util::future::join_all(chats.iter().map(|chat| {
+        let terms = terms.clone();
+        async move {
+            let page = match chat.workspace_text() {
+                Ok(workspace) => {
+                    let history = chat.service.history();
+                    history
+                        .search(workspace, terms, MAX_RESULTS, deadline)
+                        .await
+                }
+                Err(error) => Err(error.to_string()),
+            };
+            (chat.persona.id().to_owned(), page)
+        }
+    }))
+    .await
+}
+
+fn merged(pages: Vec<(String, Result<SearchPage, String>)>) -> Answer {
     let mut answer = Answer {
         results: Vec::new(),
         truncated: None,
@@ -181,5 +175,5 @@ pub(super) async fn search(
     } else {
         cuts.first().map(|_| "count")
     };
-    Ok(Json(answer).into_response())
+    answer
 }

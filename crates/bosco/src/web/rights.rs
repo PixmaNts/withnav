@@ -9,11 +9,9 @@
 use std::collections::HashMap;
 
 use axum::Json;
-use axum::body::Bytes;
-use axum::extract::rejection::{BytesRejection, PathRejection};
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
+use axum::response::IntoResponse;
 use bosco_api::web::{
     AgentStepTools, RightsView, RuleGrantItem, WorkflowRightItem, WorkflowRightKind,
     WorkflowRightWithdrawal,
@@ -24,11 +22,9 @@ use withnav_harness::permission::rules::{Grant, RuleOrigin, RuleScope, Withdrawa
 use withnav_harness::session::Service;
 use withnav_harness::tools::{canonical_path, path_key};
 
-use super::handlers::engine_read;
-use super::problem::Refusal;
-use super::request::params;
-use super::request::{NO_OWN_LIMIT, object};
-use super::{HostState, problem};
+use super::HostState;
+use super::problem::{self, Refusal};
+use super::request::{Object, PathOf, engine_read};
 use crate::persona_host::HostCore;
 
 /// The served personas a rule of `scope` reaches, and the owner's name for that scope.
@@ -194,23 +190,18 @@ async fn rules(
     Ok(items)
 }
 
-/// A list of rights that could not be read; the read already logged why.
-fn unread(_: Refusal) -> Refusal {
-    problem::unavailable().into()
-}
-
-/// `GET /api/v1/admin/rights`: `200` with both lists; `503 unavailable` when either cannot be
-/// read, so a partial list is never taken for all there is.
-pub(super) async fn view(State(state): State<HostState>) -> Result<Response, Refusal> {
-    let workflows = engine_read(state.engine.clone(), |engine| engine.workflow_rights())
-        .await
-        .map_err(unread)?;
-    let agent_tools = engine_read(state.engine.clone(), |engine| engine.agent_step_tools())
-        .await
-        .map_err(unread)?;
-    let apps = engine_read(state.engine.clone(), |engine| engine.app_waivers())
-        .await
-        .map_err(unread)?;
+/// Both lists, or nothing when either cannot be read, so a partial list is never taken for all
+/// there is.
+pub(super) async fn view(State(state): State<HostState>) -> Result<impl IntoResponse, Refusal> {
+    let engine = state.engine.clone();
+    let (workflows, agent_tools, apps) = engine_read(engine, |engine| {
+        Ok((
+            engine.workflow_rights()?,
+            engine.agent_step_tools()?,
+            engine.app_waivers()?,
+        ))
+    })
+    .await?;
     let apps = apps
         .into_iter()
         .map(|mut item| {
@@ -231,86 +222,61 @@ pub(super) async fn view(State(state): State<HostState>) -> Result<Response, Ref
     if let Some(conversations) = &state.conversations {
         // Every persona's service reads the same permission database.
         if let Some((_, service)) = conversations.host.services().first() {
-            view.rules = match rules(&conversations.host, service, &calls).await {
-                Ok(rules) => rules,
-                Err(error) => {
-                    tracing::error!(%error, "reading the permission rules failed");
-                    return Err(problem::unavailable().into());
-                }
-            };
+            view.rules = rules(&conversations.host, service, &calls)
+                .await
+                .map_err(problem::failed("reading the permission rules failed"))?;
             view.rules_available = true;
         }
     }
-    Ok(Json(view).into_response())
+    Ok(Json(view))
 }
 
-/// `DELETE /api/v1/admin/rights/rules/{id}`: `204` once revoked; `404 not_found` for no such
-/// rule in effect; `409 not_a_grant` for a deny or ask rule; `503`.
+/// `204` once revoked; `404 not_found` for no such rule in effect; `409 not_a_grant` for a deny
+/// or ask rule.
 pub(super) async fn withdraw_rule(
     State(state): State<HostState>,
-    id: Result<Path<i64>, PathRejection>,
-) -> Result<Response, Refusal> {
-    let id = params(id)?;
-    let Some(service) = state
+    PathOf(id): PathOf<i64>,
+) -> Result<StatusCode, Refusal> {
+    let service = state
         .conversations
         .as_ref()
-        .and_then(|conversations| conversations.host.services().into_iter().next())
-        .map(|(_, service)| service)
-    else {
+        .and_then(|conversations| conversations.host.services().into_iter().next());
+    let Some((_, service)) = service else {
         return Err(problem::conversations_unavailable().into());
     };
-    Ok(match service.withdraw_permission_grant(id).await {
-        Ok(Withdrawal::Withdrawn) => {
+    let withdrawn = service.withdraw_permission_grant(id).await;
+    match withdrawn.map_err(problem::failed("withdrawing a permission rule failed"))? {
+        Withdrawal::Withdrawn => {
             tracing::info!(rule = id, "the owner withdrew a saved permission rule");
-            StatusCode::NO_CONTENT.into_response()
+            Ok(StatusCode::NO_CONTENT)
         }
-        Ok(Withdrawal::Unknown) => problem::not_found(),
-        Ok(Withdrawal::NotAGrant) => problem::problem(StatusCode::CONFLICT, "not_a_grant", vec![]),
-        Err(error) => {
-            tracing::error!(%error, "withdrawing a permission rule failed");
-            problem::unavailable()
-        }
-    })
+        Withdrawal::Unknown => Err(problem::not_found().into()),
+        Withdrawal::NotAGrant => Err(problem::conflict("not_a_grant").into()),
+    }
 }
 
-/// `DELETE /api/v1/admin/rights/apps/{id}`: `204` once the button asks again; `404
-/// not_found` when there is no such word; `503`.
+/// `204` once the button asks again; `404 not_found` when there is no such word.
 pub(super) async fn withdraw_app(
     State(state): State<HostState>,
-    id: Result<Path<i64>, PathRejection>,
-) -> Result<Response, Refusal> {
-    let id = params(id)?;
-    Ok(match state.engine.withdraw_app_waiver(id).await {
-        Ok(true) => StatusCode::NO_CONTENT.into_response(),
-        Ok(false) => problem::not_found(),
-        Err(error) => {
-            tracing::error!(%error, "withdrawing an app's right failed");
-            problem::unavailable()
-        }
-    })
+    PathOf(id): PathOf<i64>,
+) -> Result<StatusCode, Refusal> {
+    revoked(state.engine.withdraw_app_waiver(id).await?)
 }
 
-/// `POST /api/v1/admin/rights/workflows/{id}/withdraw` with `{"kind","target"}`: `204` once
-/// revoked and journalled; `400 malformed`; `404 not_found` when the workflow holds no such
-/// right (unknown, or already withdrawn); `503`.
+/// With `{"kind","target"}`: `204` once revoked and journalled; `404 not_found` when the workflow
+/// holds no such right (unknown, or already withdrawn).
 pub(super) async fn withdraw_right(
     State(state): State<HostState>,
-    id: Result<Path<String>, PathRejection>,
-    body: Result<Bytes, BytesRejection>,
-) -> Result<Response, Refusal> {
-    let id = params(id)?;
-    let WorkflowRightWithdrawal { kind, target } =
-        object::<WorkflowRightWithdrawal>(body, NO_OWN_LIMIT)?;
-    let outcome = state
-        .engine
-        .withdraw_workflow_right(&id, kind, &target)
-        .await;
-    Ok(match outcome {
-        Ok(true) => StatusCode::NO_CONTENT.into_response(),
-        Ok(false) => problem::not_found(),
-        Err(error) => {
-            tracing::error!(%error, "withdrawing a workflow right failed");
-            problem::unavailable()
-        }
-    })
+    PathOf(id): PathOf,
+    Object(WorkflowRightWithdrawal { kind, target }): Object<WorkflowRightWithdrawal>,
+) -> Result<StatusCode, Refusal> {
+    let engine = state.engine;
+    revoked(engine.withdraw_workflow_right(&id, kind, &target).await?)
+}
+
+fn revoked(found: bool) -> Result<StatusCode, Refusal> {
+    if !found {
+        return Err(problem::not_found().into());
+    }
+    Ok(StatusCode::NO_CONTENT)
 }

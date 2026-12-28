@@ -4,16 +4,14 @@
 //! the CSRF header and the origin, like every administration write.
 
 use axum::Json;
-use axum::body::Bytes;
-use axum::extract::rejection::BytesRejection;
 use axum::extract::{RawQuery, State};
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
+use axum::response::IntoResponse;
 use serde::Deserialize;
 
-use super::problem::Refusal;
-use super::request::object;
-use super::{HostState, problem};
+use super::HostState;
+use super::problem::{self, Refusal};
+use super::request::Object;
 use crate::update::check::InstallRefusal;
 
 /// `{"version": "0.2.0"}` and nothing larger.
@@ -21,58 +19,56 @@ const MAX_INSTALL_BODY_BYTES: usize = 1024;
 
 /// The channel, the release offered and whether it is newer; `?refresh=1` asks the releases API
 /// again instead of the six-hour cache.
-pub(super) async fn view(State(state): State<HostState>, RawQuery(query): RawQuery) -> Response {
+pub(super) async fn view(
+    State(state): State<HostState>,
+    RawQuery(query): RawQuery,
+) -> impl IntoResponse {
     let refresh = query
         .as_deref()
         .is_some_and(|query| query.split('&').any(|pair| pair == "refresh=1"));
-    Json(state.updates.view(refresh).await).into_response()
+    Json(state.updates.view(refresh).await)
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct InstallRequest {
+pub(super) struct InstallRequest {
     version: String,
 }
 
 /// Starts installing the release offered: `202` with the first status, or a refusal naming why.
 pub(super) async fn install(
     State(state): State<HostState>,
-    body: Result<Bytes, BytesRejection>,
-) -> Result<Response, Refusal> {
-    let request: InstallRequest = object(body, MAX_INSTALL_BODY_BYTES)?;
-    Ok(match state.updates.install(&request.version).await {
-        Ok(status) => (StatusCode::ACCEPTED, Json(status)).into_response(),
-        Err(InstallRefusal::Unavailable) => problem::issue(
-            StatusCode::CONFLICT,
+    Object(request): Object<InstallRequest, MAX_INSTALL_BODY_BYTES>,
+) -> Result<impl IntoResponse, Refusal> {
+    let refused = |code, why: String| problem::issue(StatusCode::CONFLICT, code, why).into();
+    match state.updates.install(&request.version).await {
+        Ok(status) => Ok((StatusCode::ACCEPTED, Json(status))),
+        Err(InstallRefusal::Unavailable) => Err(refused(
             "update_unavailable",
             "updates are disabled on this host; GET /api/v1/admin/update says why".to_owned(),
-        ),
-        Err(InstallRefusal::NotOffered) => problem::issue(
-            StatusCode::CONFLICT,
+        )),
+        Err(InstallRefusal::NotOffered) => Err(refused(
             "update_not_offered",
             format!(
                 "{} is not the release offered to this host",
                 request.version
             ),
-        ),
-        Err(InstallRefusal::Running) => problem::issue(
-            StatusCode::CONFLICT,
+        )),
+        Err(InstallRefusal::Running) => Err(refused(
             "update_running",
             "an update is already running".to_owned(),
-        ),
-        Err(InstallRefusal::Launch(error)) => problem::issue(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "update_launch_failed",
-            error,
-        ),
-        Err(InstallRefusal::Status(error)) => {
-            tracing::error!(%error, "writing the update status failed");
-            problem::internal()
+        )),
+        Err(InstallRefusal::Launch(error)) => {
+            let status = StatusCode::SERVICE_UNAVAILABLE;
+            Err(problem::issue(status, "update_launch_failed", error).into())
         }
-    })
+        Err(InstallRefusal::Status(error)) => {
+            Err(problem::failed("writing the update status failed")(error))
+        }
+    }
 }
 
 /// The current update's progress, `{"step": "idle"}` when none was started.
-pub(super) async fn status(State(state): State<HostState>) -> Response {
-    Json(state.updates.status()).into_response()
+pub(super) async fn status(State(state): State<HostState>) -> impl IntoResponse {
+    Json(state.updates.status())
 }

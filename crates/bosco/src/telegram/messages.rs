@@ -8,6 +8,7 @@ use bosco_core::display;
 use bosco_engine::Outgoing;
 use serde_json::{Value, json};
 
+use super::question::Reply;
 use super::{ChannelError, Inner, TOKEN_SECRET};
 
 /// The start of the `callback_data` of « Ne plus recevoir ».
@@ -106,22 +107,16 @@ pub(crate) async fn test_press_silence(engine: &bosco_engine::Engine, app: &str)
 
 impl Inner {
     /// « Ne plus recevoir »: the trigger goes on, its messages stop.
-    pub(super) async fn silence(
-        &self,
-        app: &str,
-        query_id: &str,
-        message: &Value,
-    ) -> Result<(), ChannelError> {
+    pub(super) async fn silence(&self, app: &str) -> Result<Reply, ChannelError> {
         let Some(engine) = self.engine.get().cloned() else {
-            return Ok(());
+            return Ok(Reply::Toast(None));
         };
         engine
             .silence_app(app, true)
             .await
             .map_err(|error| ChannelError::Engine(error.to_string()))?;
-        let said = "C’est noté. Sa page permet de les recevoir de nouveau.";
-        self.answer_callback(query_id, Some(said)).await;
-        self.clear_keyboard(message).await;
-        Ok(())
+        Ok(Reply::Cleared(Some(
+            "C’est noté. Sa page permet de les recevoir de nouveau.".to_owned(),
+        )))
     }
 }

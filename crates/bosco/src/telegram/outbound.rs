@@ -14,7 +14,7 @@ use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde_json::{Value, json};
 
 use super::place::Target;
-use super::run_questions::{ask_body, format_ask, pending_asks};
+use super::run_questions::{format_ask, pending_asks};
 use super::{ChannelError, Inner, clip, messages};
 use crate::agent_asks::Untold;
 
@@ -257,7 +257,7 @@ impl Inner {
             .filter(|question| !sent.contains(&question.id));
         let questions = fresh.map(|question| Outbound::Question {
             id: question.id.clone(),
-            body: ask_body(question, &format_ask(question, self.zone()), &target),
+            body: format_ask(question, self.zone()).body(&target),
         });
         let fresh = proposals
             .iter()

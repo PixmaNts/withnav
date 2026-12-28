@@ -18,6 +18,7 @@ use withnav_harness::error::ServerError;
 use withnav_harness::session::{CaptainAnswer, Service, SessionId};
 
 use super::place::{Incoming, Place, Said};
+use super::question::{Question, Reply};
 use super::state::Thread;
 use super::{CHUNK, ChannelError, Inner, MAX_RETRY_WAIT, phone_question};
 use crate::host::PermissionAsk;
@@ -60,8 +61,8 @@ impl Blocked {
 /// What one event of a conversation does on Telegram.
 enum Line {
     Text(String),
-    /// A permission request and its question's `sendMessage` body.
-    PhoneQuestion(String, Value),
+    /// A permission request and its question message.
+    PhoneQuestion(String, Question),
     /// A request that was settled: the question sent for it loses its buttons.
     Settled(String),
     /// Nothing yet, and nothing after it: the automatic review still reads this request.
@@ -390,10 +391,12 @@ impl Inner {
             };
             let sent = match line {
                 Line::Text(text) => self.send(&place.target, &text).await,
-                Line::PhoneQuestion(request, body) => match self.send_message(&body).await {
-                    Ok(sent) => self.keep_question(place, request, &sent),
-                    Err(error) => Err(error),
-                },
+                Line::PhoneQuestion(request, question) => {
+                    match self.pose_question(&question, &place.target).await {
+                        Ok(sent) => self.keep_question(place, request, &sent),
+                        Err(error) => Err(error),
+                    }
+                }
                 Line::Settled(request) => {
                     if let Some(question) = self.take_question(place, &request)? {
                         self.strip_question(place, question).await;
@@ -501,15 +504,15 @@ impl Inner {
                     Some(Line::Wait)
                 } else {
                     PermissionAsk::read(payload).map(|ask| {
+                        let prefix = format!("{PREFIX}{}:", place.target.topic.unwrap_or(0));
                         let question = phone_question::permission_question(
                             host,
                             &place.persona,
                             session,
                             &ask,
+                            &prefix,
                         );
-                        let prefix = format!("{PREFIX}{}:", place.target.topic.unwrap_or(0));
-                        let body = question.body(&prefix, &place.target);
-                        Line::PhoneQuestion(ask.request_id, body)
+                        Line::PhoneQuestion(ask.request_id, question)
                     })
                 }
             }
@@ -576,12 +579,11 @@ impl Inner {
 
     /// His press `<topic>:<request id>:<o|a|r>` under a permission request. The question holds nothing: the
     /// place says which conversation, and the conversation whether it still waits for this one.
-    pub(super) async fn press(
+    pub(super) async fn press_permission(
         &self,
         data: &str,
-        query: &str,
         message: &Value,
-    ) -> Result<(), ChannelError> {
+    ) -> Result<Reply, ChannelError> {
         let (topic, rest) = data.split_once(':').unwrap_or((data, ""));
         let (request, choice) = rest.rsplit_once(':').unwrap_or((rest, ""));
         let decision = match choice {
@@ -602,8 +604,7 @@ impl Inner {
             _ => None,
         };
         let Some((place, ((session, _), service))) = waiting else {
-            self.gone(GONE, query, message).await;
-            return Ok(());
+            return Ok(Reply::Cleared(Some(GONE.to_owned())));
         };
         let said = match answer(&service, session, request, decision.clone()).await {
             Ok(Some(saved)) => match decision {
@@ -614,27 +615,20 @@ impl Inner {
                 }
                 PermissionDecision::Reject { .. } => "❌ Refusé.",
                 _ => "✅ Autorisé une fois.",
-            },
-            Ok(None) => {
-                self.gone(STARTED, query, message).await;
-                return Ok(());
             }
+            .to_owned(),
+            Ok(None) => return Ok(Reply::Cleared(Some(STARTED.to_owned()))),
             // The answer was not taken: the call did not run.
             Err(why) if no_longer_waits(&why) => {
-                self.gone(GONE, query, message).await;
-                return Ok(());
+                return Ok(Reply::Cleared(Some(GONE.to_owned())));
             }
             Err(why) => {
                 tracing::warn!(error = %why, "a Telegram permission answer was not taken");
-                self.answer_callback(query, Some(NOT_TAKEN)).await;
-                return Ok(());
+                return Ok(Reply::Toast(Some(NOT_TAKEN.to_owned())));
             }
         };
         // The question is rewritten here: the follower has no buttons left to take.
         self.take_question(&place, request)?;
-        // Said in passing too: a message of hours ago can no longer be rewritten.
-        self.answer_callback(query, Some(said)).await;
-        self.settle(message, said).await;
-        Ok(())
+        Ok(Reply::Written(said))
     }
 }

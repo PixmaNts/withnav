@@ -32,7 +32,6 @@
 //! `telegram/run_questions.rs`, an outside agent's `telegram/agent_questions.rs`.
 
 mod admin;
-mod agent_questions;
 mod bot;
 mod config;
 mod conversation;
@@ -41,6 +40,7 @@ mod messages;
 mod outbound;
 mod phone_question;
 mod place;
+mod question;
 mod run_questions;
 mod state;
 
@@ -518,17 +518,17 @@ impl Inner {
             self.answer_callback(&query_id, None).await;
             return Ok(());
         };
-        if let Some(extension) = data.strip_prefix(messages::SILENCE) {
-            return self.silence(extension, &query_id, message).await;
-        }
-        if let Some(rest) = data.strip_prefix(conversation::PREFIX) {
-            return self.press(rest, &query_id, message).await;
-        }
-        if let Some(rest) = data.strip_prefix(agent_questions::PREFIX) {
-            self.press_agent_question(rest, &query_id, message).await;
-            return Ok(());
-        }
-        self.press_engine_question(data, &query_id, message).await
+        let reply = if let Some(app) = data.strip_prefix(messages::SILENCE) {
+            self.silence(app).await?
+        } else if let Some(rest) = data.strip_prefix(conversation::PREFIX) {
+            self.press_permission(rest, message).await?
+        } else if let Some(rest) = data.strip_prefix(question::PREFIX) {
+            self.press_agent_question(rest)
+        } else {
+            self.press_engine_question(data).await?
+        };
+        self.finish_press(&query_id, message, reply).await;
+        Ok(())
     }
 }
 

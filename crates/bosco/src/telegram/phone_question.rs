@@ -6,65 +6,17 @@ use std::path::{Path, PathBuf};
 
 use bosco_core::api::web::{AgentAsk, AgentAskPart};
 use bosco_core::{confinement, display};
-use serde_json::{Value, json};
+use serde_json::Value;
 use withnav_harness::permission::decisions;
 use withnav_harness::permission::floor::{self, FloorContext};
 use withnav_harness::session::SessionId;
 
 use super::CHUNK;
-use super::place::Target;
+use super::question::{Question, Written, call_question, units};
 use crate::agent_asks::{Untold, part};
 use crate::host::PermissionAsk;
 use crate::persona_host::PersonaHost;
 use crate::personas::Persona;
-
-/// A request as his phone shows it.
-pub(super) struct PhoneQuestion {
-    /// The request's id, which the buttons carry.
-    pub id: String,
-    pub text: String,
-    /// The parts that come from the call, in UTF-16 units: drawn as `pre` blocks, which keep
-    /// every space and which no line of Bosco's can be taken for.
-    blocks: Vec<(usize, usize)>,
-    /// The whole call is in `text`: it may be allowed from here.
-    pub approving: bool,
-    always: bool,
-}
-
-impl PhoneQuestion {
-    /// The question's `sendMessage` body, its buttons carrying `<prefix><id>:<o|a|r>`.
-    pub(super) fn body(&self, prefix: &str, target: &Target) -> Value {
-        let button = |text: &str, choice: &str| json!({"text": text, "callback_data": format!("{prefix}{}:{choice}", self.id)});
-        let mut row = Vec::new();
-        if self.approving {
-            row.push(button("Autoriser une fois", "o"));
-            if self.always {
-                row.push(button("Toujours", "a"));
-            }
-        }
-        row.push(button("Refuser", "r"));
-        let mut body = json!({
-            "chat_id": target.chat_id,
-            "text": self.text,
-            "reply_markup": {"inline_keyboard": [row]},
-            "link_preview_options": {"is_disabled": true},
-        });
-        if !self.blocks.is_empty() {
-            body["entities"] = self.entities().into();
-        }
-        if let Some(topic) = target.topic {
-            body["message_thread_id"] = json!(topic);
-        }
-        body
-    }
-
-    pub(super) fn entities(&self) -> Vec<Value> {
-        self.blocks
-            .iter()
-            .map(|(offset, length)| json!({"type": "pre", "offset": offset, "length": length}))
-            .collect()
-    }
-}
 
 /// The agent's own words on one line, credentials hidden and hidden characters written out.
 pub(crate) fn shown_line(text: &str) -> String {
@@ -225,7 +177,7 @@ pub(crate) fn shown_call(call: &Value) -> Shown {
 
 /// The question of an agent's question, approving under the rules of a persona's: whole, unmasked
 /// and shown as it is.
-pub(super) fn agent_question(untold: &Untold, deadline: &str) -> PhoneQuestion {
+pub(super) fn agent_question(untold: &Untold, deadline: &str) -> Question {
     let ask: &AgentAsk = &untold.ask;
     let one_line = |text: &str| text.replace(['\n', '\t'], " ");
     let mut question = Written::default();
@@ -267,7 +219,7 @@ pub(super) fn agent_question(untold: &Untold, deadline: &str) -> PhoneQuestion {
         };
         why.map(page_only)
     };
-    finish(ask.id.clone(), question, head, refusal, false)
+    call_question(&ask.id, super::question::PREFIX, question, head, refusal, false)
 }
 
 fn page_only(why: &str) -> String {
@@ -276,108 +228,10 @@ fn page_only(why: &str) -> String {
     )
 }
 
-/// The question as written, cut to one message when it cannot approve, with why it cannot.
-fn finish(
-    id: String,
-    question: Written,
-    head: usize,
-    refusal: Option<String>,
-    always: bool,
-) -> PhoneQuestion {
-    let mut text = question.text;
-    if let Some(refusal) = &refusal {
-        // Room for the line that says why.
-        let mut used = 0;
-        text = text
-            .chars()
-            .take_while(|c| {
-                used += c.len_utf16();
-                used <= (CHUNK - 200).max(head)
-            })
-            .collect();
-        text.push_str(&format!("\n\n{refusal}"));
-    }
-    let kept = units(&text);
-    PhoneQuestion {
-        id,
-        blocks: question
-            .blocks
-            .into_iter()
-            .filter(|(from, _)| *from < kept)
-            .map(|(from, length)| (from, length.min(kept - from)))
-            .filter(|(_, length)| *length > 0)
-            .collect(),
-        approving: refusal.is_none(),
-        always,
-        text,
-    }
-}
-
 /// A tool in words.
 fn tool_words(tool: &str) -> String {
     crate::persona_update::act_words(tool)
         .unwrap_or_else(|| format!("utiliser {}", display::tool_name(tool)))
-}
-
-/// A character the question would not show as it is: what is approved must be what is read.
-fn misleads(c: char) -> bool {
-    !matches!(c, '\n' | '\t')
-        && (display::invisible(c) || display::visible(&c.to_string()) != c.to_string())
-}
-
-/// A space a reader takes for the plain one, which a shell and a file system do not.
-fn odd_space(c: char) -> bool {
-    c.is_whitespace() && !matches!(c, ' ' | '\n' | '\t')
-}
-
-/// The question's words as they are written: Bosco's lines, and the call's own text in blocks that
-/// keep every space and line.
-#[derive(Default)]
-struct Written {
-    text: String,
-    /// The blocks, in UTF-16 units.
-    blocks: Vec<(usize, usize)>,
-    misleading: bool,
-}
-
-impl Written {
-    /// `text` with every misleading character written out, odd spaces too when `strict`.
-    fn push(&mut self, text: &str, strict: bool) {
-        for c in text.chars() {
-            if misleads(c) || strict && odd_space(c) {
-                self.misleading = true;
-                self.text.push_str(&format!("⟨U+{:04X}⟩", u32::from(c)));
-            } else {
-                self.text.push(c);
-            }
-        }
-    }
-
-    fn line(&mut self, text: &str, strict: bool) {
-        self.text.push('\n');
-        self.push(text, strict);
-    }
-
-    /// A line naming a path: one that runs over lines could pass for Bosco's next one.
-    fn path(&mut self, label: &str, path: &str) {
-        self.misleading |= path.contains(['\n', '\t']);
-        self.line(
-            &format!("{label} : {}", path.replace('\n', "⟨U+000A⟩")),
-            true,
-        );
-    }
-
-    fn block(&mut self, label: &str, text: &str, strict: bool) {
-        self.line(&format!("{label} :"), false);
-        self.text.push('\n');
-        let from = units(&self.text);
-        self.push(text, strict);
-        self.blocks.push((from, units(&self.text) - from));
-    }
-}
-
-fn units(text: &str) -> usize {
-    text.encode_utf16().count()
 }
 
 /// The harness's reason as the page's question says it (`permissionReasonFr` in `chat-words.ts`).
@@ -446,7 +300,8 @@ pub(super) fn permission_question(
     persona: &Persona,
     session: SessionId,
     ask: &PermissionAsk,
-) -> PhoneQuestion {
+    prefix: &str,
+) -> Question {
     let folder = host.workspace(persona);
     let secrets = host
         .service(persona)
@@ -560,8 +415,9 @@ pub(super) fn permission_question(
     } else {
         None
     };
-    finish(
-        ask.request_id.clone(),
+    call_question(
+        &ask.request_id,
+        prefix,
         question,
         head,
         why.map(page_only),

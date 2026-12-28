@@ -187,12 +187,6 @@ impl Inner {
         }
     }
 
-    /// Answers a press that finds nothing waiting, and takes its buttons away.
-    pub(super) async fn gone(&self, said: &str, query: &str, message: &Value) {
-        self.answer_callback(query, Some(said)).await;
-        self.clear_keyboard(message).await;
-    }
-
     /// Writes what was decided under the question and removes its buttons; best effort.
     pub(super) async fn settle(&self, message: &Value, said: &str) {
         let (Some(chat), Some(id), Some(text)) = (

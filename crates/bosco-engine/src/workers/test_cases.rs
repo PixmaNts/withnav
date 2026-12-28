@@ -5,6 +5,7 @@
 //! are recorded in the private store only.
 
 use bosco_core::time::instant;
+use bosco_core::time::zone::OwnerZone;
 use std::collections::BTreeMap;
 use std::future::ready;
 use std::sync::{Arc, Mutex};
@@ -559,6 +560,7 @@ pub(crate) async fn run_cases(
     snapshot: &ProposalSnapshot,
     cases: &[TestCase],
     now_ms: i64,
+    owner_zone: OwnerZone,
 ) -> Result<Vec<TestCaseReport>, EngineError> {
     let candidate = &snapshot.candidate;
     let definition = &candidate.definition;
@@ -683,6 +685,7 @@ pub(crate) async fn run_cases(
             models: Some(canned.clone()),
             transforms: Some(canned.clone()),
             board_changed: None,
+            owner_zone: owner_zone.clone(),
             canned: Some(Arc::new(CannedSteps {
                 asks: case
                     .fixtures

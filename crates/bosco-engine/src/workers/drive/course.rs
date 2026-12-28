@@ -14,6 +14,7 @@ use crate::store::checkpoint::{Checkpoint, CheckpointOutcome};
 use crate::store::drive::{Pinned, StepContext};
 use crate::store::runs::FinishOutcome;
 use bosco_core::definitions::{blocks, origin};
+use bosco_core::time::zone::Zone;
 use serde_json::Value;
 use std::ops::ControlFlow;
 use std::sync::Arc;
@@ -46,6 +47,7 @@ pub(super) struct Script {
 pub(super) fn read_script(
     store: &Store,
     token: &ClaimToken,
+    zone: &'static dyn Zone,
 ) -> Result<Option<Script>, EngineError> {
     let Some(context) = store.step_context(token.run_id().to_owned())? else {
         return Ok(None);
@@ -53,7 +55,7 @@ pub(super) fn read_script(
     let Some(definition) = serde_json::from_str::<Value>(&context.definition).ok() else {
         return Ok(None);
     };
-    let Some(mut reading) = reading(&context) else {
+    let Some(mut reading) = reading(&context, zone) else {
         return Ok(None);
     };
     // A resumed run reads what its earlier steps committed, never a recomputation: a task step

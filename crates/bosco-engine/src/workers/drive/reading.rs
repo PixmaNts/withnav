@@ -6,6 +6,7 @@ use crate::store::drive::StepContext;
 use bosco_core::definitions::blocks;
 use bosco_core::n0::{eval, schema, syntax, value};
 use bosco_core::time::instant;
+use bosco_core::time::zone::Zone;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use time::OffsetDateTime;
@@ -15,6 +16,8 @@ use time::format_description::well_known::Rfc3339;
 /// committed results of the run's earlier steps by step id.
 pub(super) struct Reading {
     pub(super) occurred: OffsetDateTime,
+    /// The owner's zone, which the run's expressions read the time in.
+    pub(super) zone: &'static dyn Zone,
     pub(super) triggering_time: i64,
     pub(super) event: Option<value::Value>,
     pub(super) results: BTreeMap<String, value::Value>,
@@ -28,7 +31,7 @@ impl Reading {
         if let Some(event) = &self.event {
             values.insert("event".to_owned(), event.clone());
         }
-        eval::Env::new(values, self.occurred)
+        eval::Env::new(values, self.occurred, self.zone)
     }
 
     /// Record `node`'s committed `result`, typed as the definition declares its result; a step
@@ -179,7 +182,7 @@ fn json_value(json: &Value) -> Option<value::Value> {
 
 /// Read `context`'s event: its time, and its payload decoded against the approved kind's payload
 /// schema when the kind has one. `None` when the event is not one this driver runs.
-pub(super) fn reading(context: &StepContext) -> Option<Reading> {
+pub(super) fn reading(context: &StepContext, zone: &'static dyn Zone) -> Option<Reading> {
     if !SOURCES.contains(&context.source_id.as_str())
         && !context.source_id.starts_with(crate::source::ID_PREFIX)
     {
@@ -212,6 +215,7 @@ pub(super) fn reading(context: &StepContext) -> Option<Reading> {
     };
     Some(Reading {
         occurred,
+        zone,
         triggering_time,
         event,
         results: BTreeMap::new(),

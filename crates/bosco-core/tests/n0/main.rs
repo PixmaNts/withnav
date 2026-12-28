@@ -13,6 +13,7 @@ use bosco_core::n0::eval::{Env, Limits, evaluate};
 use bosco_core::n0::schema::from_schema;
 use bosco_core::n0::syntax::{self, parse};
 use bosco_core::n0::value::Value;
+use bosco_core::time::zone::{Zone, named_zone};
 use serde_json::{Value as Json, json};
 use std::collections::{BTreeMap, BTreeSet};
 use time::OffsetDateTime;
@@ -21,6 +22,10 @@ use time::format_description::well_known::Rfc3339;
 const CASES: &str = include_str!("cases.jsonl");
 const CASE_MAPPING: &str = include_str!("case_cpython.tsv");
 const SIGMA_CONTEXTS: &str = include_str!("sigma_cpython.tsv");
+
+fn paris() -> &'static dyn Zone {
+    named_zone("Europe/Paris").unwrap().1
+}
 
 fn schema() -> Json {
     json!({"type": "object",
@@ -119,7 +124,11 @@ fn n0_cpython_differential() {
         }
         let now = OffsetDateTime::parse(case["now"].as_str().unwrap(), &Rfc3339).unwrap();
         let result = Value::from_json(&fields, &ty).and_then(|fields| {
-            let env = Env::new(BTreeMap::from([("fields".to_owned(), fields)]), now);
+            let env = Env::new(
+                BTreeMap::from([("fields".to_owned(), fields)]),
+                now,
+                paris(),
+            );
             evaluate(&expr, &env, &Limits::default())
         });
         let outcome = match &result {
@@ -187,9 +196,9 @@ const EXPECTED_TALLY: &[(&str, usize)] = &[
     ("arithmetic: same result", 587),
     ("division: same error", 71),
     ("division: same result", 329),
-    ("dst: n0.unsupported", 61),
-    ("dst: same error", 41),
-    ("dst: same result", 698),
+    ("dst: n0.unsupported", 5),
+    ("dst: same error", 40),
+    ("dst: same result", 755),
     ("missing: same error", 64),
     ("missing: same result", 236),
     ("ties: same result", 200),
@@ -227,7 +236,11 @@ fn n0_case_mapping_matches_cpython() {
         let s = c.to_string();
         let expected = python.get(c).cloned().unwrap_or((s.clone(), s.clone()));
         let fields = Value::from_json(&json!({"s": s}), &ty).unwrap();
-        let env = Env::new(BTreeMap::from([("fields".to_owned(), fields)]), now);
+        let env = Env::new(
+            BTreeMap::from([("fields".to_owned(), fields)]),
+            now,
+            paris(),
+        );
         let up = evaluate(&upper, &env, &Limits::default());
         let low = evaluate(&lower, &env, &Limits::default());
         let rust_differs = (s.to_uppercase(), s.to_lowercase()) != expected;
@@ -295,7 +308,11 @@ fn n0_sigma_context_matches_cpython() {
             continue;
         }
         let fields = Value::from_json(&json!({"s": probes(c)[1]}), &ty).unwrap();
-        let env = Env::new(BTreeMap::from([("fields".to_owned(), fields)]), now);
+        let env = Env::new(
+            BTreeMap::from([("fields".to_owned(), fields)]),
+            now,
+            paris(),
+        );
         match evaluate(&lower, &env, &Limits::default()) {
             Ok(_) => {
                 assert_eq!(

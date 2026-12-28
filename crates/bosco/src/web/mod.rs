@@ -13,7 +13,7 @@
 //!   website can make a browser send a plain `GET`, never one with that header.
 //! - **Source**: the home's webhook source token alone (never the bearer or the cookie), its own
 //!   request budget per client address; served only on a loopback listener without a public
-//!   origin ([`events`]).
+//!   origin ([`sources`]).
 //!
 //! Pairing codes are minted by the local `bosco pair` command and, for a browser already
 //! paired, by the Owner route of [`devices`]; nothing unpaired can obtain one. A browser can also

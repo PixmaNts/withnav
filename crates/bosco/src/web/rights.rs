@@ -22,9 +22,9 @@ use withnav_harness::permission::rules::{Grant, RuleOrigin, RuleScope, Withdrawa
 use withnav_harness::session::Service;
 use withnav_harness::tools::{canonical_path, path_key};
 
-use super::problem::Refusal;
+use super::HostState;
+use super::problem::{self, Refusal};
 use super::request::{Object, PathOf, engine_read};
-use super::{HostState, problem};
 use crate::persona_host::HostCore;
 
 /// The served personas a rule of `scope` reaches, and the owner's name for that scope.

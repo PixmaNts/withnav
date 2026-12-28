@@ -9,7 +9,7 @@ import { Switch } from "@/components/ui/switch"
 import { Facts, Pill } from "../../ui"
 import { EngineError } from "../api"
 import {
-  modelUsage, suggestCapabilities, type AdminCapabilitySuggestion, type AdminGoneModel, type AdminModel, type AdminModelUsage, type AdminState, type CapabilityKey,
+  modelUsage, suggestCapabilities, type AdminCapabilitySuggestion, type AdminModelUsage, type AdminState, type CapabilityKey,
   type ModelDraft, type ProviderDraft,
 } from "../admin-api"
 import { personaModels } from "../conversation-client"
@@ -17,7 +17,7 @@ import { DEFAULT_PERSONA } from "../persona"
 import { Discover } from "./discover"
 import { VariantsEditor } from "./variants"
 import { FoldSummary, Banner, ConsumerLinks, EmptyState, FieldError, Hint, PageHead, SELECT, Source, type Notify } from "./parts"
-import { API_LABEL, CONTEXT_HELP, aliasFor, consumerOf, explain, providerName, roleLabel, sourceOf, thousands, usedAs, usedBy, withCapability } from "./shared"
+import { API_LABEL, CONTEXT_HELP, aliasFor, consumerOf, explain, providerName, roleLabel, sourceOf, thousands, usedAs, usedBy, withCapability, findModel, goneModels, isProxy, namedBy, type GoneModel } from "./shared"
 
 export type ModelsProps = {
   models: ModelDraft[]
@@ -50,16 +50,18 @@ const PROPOSAL_LABEL: [CapabilityKey, string][] = [
 const proposed = (value: unknown) => (typeof value === "number" ? thousands(value) : typeof value === "boolean" ? (value ? "oui" : "non") : String(value))
 
 /** Who names the model today, by the service's own account of the saved catalogue. */
-const usersOf = (state: AdminState, draft: ModelDraft): { saved: AdminModel | undefined; users: string[] } => {
-  const saved = state.models.find((model) => model.alias === aliasFor(draft.provider, draft.model))
-  return { saved, users: saved?.used_by.map((entry) => consumerOf(entry).label) ?? [] }
+const usersOf = (state: AdminState, draft: ModelDraft) => {
+  const alias = aliasFor(draft.provider, draft.model)
+  const saved = findModel(state.catalogue, alias)
+  const usedBy = saved ? namedBy(state, alias) : []
+  return { saved, usedBy, users: usedBy.map((entry) => consumerOf(entry).label) }
 }
 
 /**
  * The saved chat models whose context size nobody states, so that no conversation can use them. The host says it: a
  * model without a size here can still get one from its provider's list at each start.
  */
-function useUnsized(revision: number, onSignedOut: () => void): ReadonlySet<string> {
+function useUnsized(revision: string, onSignedOut: () => void): ReadonlySet<string> {
   const [unsized, setUnsized] = useState<ReadonlySet<string>>(new Set())
   useEffect(() => {
     let live = true
@@ -82,14 +84,15 @@ export function ModelsScreen(props: ModelsProps) {
   const [discoverSeen, setDiscoverSeen] = useState(false)
   // « Garder quand même » is an acknowledgement of this page only: nothing is written and a reload shows the alert again.
   const [kept, setKept] = useState<ReadonlySet<string>>(new Set())
-  const goneByAlias = new Map(state.gone_models.map((entry) => [entry.alias, entry]))
-  const goneUsed = state.gone_models.filter((entry) => entry.used_by.length > 0)
+  const gone = goneModels(state)
+  const goneByAlias = new Map(gone.map((entry) => [entry.alias, entry]))
+  const goneUsed = gone.filter((entry) => entry.used_by.length > 0)
   const alarming = goneUsed.filter((entry) => !kept.has(entry.alias))
   const acknowledged = goneUsed.filter((entry) => kept.has(entry.alias))
   const open = (tabId: "list" | "discover") => { setTab(tabId); if (tabId === "discover") setDiscoverSeen(true) }
   // A model opened on its size shows in the list, whichever view was on.
   useEffect(() => { if (props.sizing) setTab("list") }, [props.sizing])
-  const showRow = (entry: AdminGoneModel) => {
+  const showRow = (entry: GoneModel) => {
     const at = models.findIndex((model) => aliasFor(model.provider, model.model) === entry.alias)
     open("list")
     if (at >= 0) {
@@ -241,7 +244,7 @@ function ModelDetail({ index, model, providers, state, busy, replace, models, se
     if (sizing?.index === index) document.getElementById(`model-context-${index}`)?.focus()
   }, [sizing, index])
   const alias = aliasFor(model.provider, model.model)
-  const { saved, users } = usersOf(state, model)
+  const { saved, usedBy: consumers, users } = usersOf(state, model)
   const inUse = users.length > 0
   const problem = problems[index]
   const variants = Object.keys(model.variants ?? {})
@@ -251,8 +254,8 @@ function ModelDetail({ index, model, providers, state, busy, replace, models, se
   // variant one of them names, and a later Roles save that names a removed one.
   const variantUsers = (name: string) => [
     ...(model.default_variant === name ? ["la variante par défaut du modèle"] : []),
-    ...([["agents", state.agents], ["layers", state.layers]] as const).flatMap(([kind, list]) =>
-      list.filter((entry) => entry.model === alias && entry.variant === name).map((entry) => roleLabel(`${kind}.${entry.role}`))),
+    ...(["agents", "layers"] as const).flatMap((kind) =>
+      Object.entries(state.assignments[kind]).filter(([, entry]) => entry.model === alias && entry.variant === name).map(([role]) => roleLabel(`${kind}.${role}`))),
   ]
   const update = (patch: Partial<ModelDraft>) => replace(models.map((entry, at) => (at === index ? { ...entry, ...patch } : entry)))
   const setCapability = <K extends CapabilityKey>(key: K, value: ModelDraft[K]) => replace(models.map((entry, at) => (at === index ? withCapability(entry, key, value) : entry)))
@@ -262,7 +265,7 @@ function ModelDetail({ index, model, providers, state, busy, replace, models, se
   const missing = [...editable, "thinking" as const].filter((key) => sourceOf(model, key) === "unknown")
   const owning = providers.find((provider) => provider.id.trim() === model.provider.trim())
   // A proxy hides what its ids stand for, so a models.dev lookup could only guess; the engine refuses it too (422 proxy_alias).
-  const proxied = owning?.proxy === true || owning?.catalog_format === "omniroute"
+  const proxied = isProxy(owning)
   const [proposal, setProposal] = useState<AdminCapabilitySuggestion | null>(null)
   const [looking, setLooking] = useState(false)
   const [lookupNote, setLookupNote] = useState<string | null>(null)
@@ -489,7 +492,7 @@ function ModelDetail({ index, model, providers, state, busy, replace, models, se
         <span className="font-medium">Utilisé par</span>
         {users.length === 0 ? <p className="m-0 text-muted-foreground">Aucun rôle, persona ni workflow ne le nomme.</p> : (
           <ul className="m-0 flex list-none flex-col gap-1 p-0">
-            {(saved?.used_by ?? []).map((entry) => {
+            {consumers.map((entry) => {
               const consumer = consumerOf(entry)
               return (
                 <li key={entry} className="flex items-center gap-2">

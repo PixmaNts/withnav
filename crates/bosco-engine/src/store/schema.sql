@@ -648,11 +648,6 @@ CREATE TABLE setting (
     revision INTEGER NOT NULL CHECK (revision >= 0)
 ) STRICT;
 
-CREATE TABLE settings_revision (
-    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
-    revision INTEGER NOT NULL CHECK (revision >= 0)
-) STRICT;
-
 CREATE TABLE settings_audit (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     revision INTEGER NOT NULL CHECK (revision > 0),
@@ -680,12 +675,6 @@ CREATE TABLE kv_entry (
     PRIMARY KEY (owner_kind, owner_id, key)
 ) STRICT;
 
--- The last successful discovery of models: a failed one never replaces it.
-CREATE TABLE admin_discovery (
-    provider TEXT PRIMARY KEY NOT NULL,
-    snapshot TEXT NOT NULL CHECK (json_valid(snapshot))
-) STRICT;
-
 -- `recipe` makes a new answer; a failed refresh leaves `answer` and says why.
 CREATE TABLE kept_display (
     id TEXT PRIMARY KEY NOT NULL,
@@ -705,5 +694,4 @@ CREATE TABLE kept_display (
     CHECK ((failed_at IS NULL) = (failure IS NULL))
 ) STRICT;
 
-INSERT INTO settings_revision (singleton, revision) VALUES (1, 0);
 INSERT INTO retention_pass (singleton) VALUES (1);

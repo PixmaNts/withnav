@@ -9,10 +9,9 @@ use axum::extract::rejection::{BytesRejection, PathRejection};
 use axum::extract::{FromRequest, FromRequestParts, Path, Query, Request};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode, header};
-use axum::response::{IntoResponse, Response};
 use bosco_engine::{Engine, EngineError};
+use serde::Deserialize;
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
 
 use super::Caller;
 use super::problem::{self, Refusal};
@@ -213,11 +212,4 @@ pub(super) async fn engine_read<T: Send + 'static>(
 /// A read of one resource: its body, or `404 not_found` when it does not exist.
 pub(super) fn found<T>(value: Option<T>) -> Result<Json<T>, Refusal> {
     value.map(Json).ok_or_else(|| problem::not_found().into())
-}
-
-pub(super) fn json<T: Serialize>(result: Result<T, Refusal>) -> Response {
-    match result {
-        Ok(value) => Json(value).into_response(),
-        Err(refused) => refused.into_response(),
-    }
 }

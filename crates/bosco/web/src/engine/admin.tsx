@@ -6,7 +6,7 @@ import { plural } from "../ui"
 import { EngineError } from "./api"
 import {
   applyReplacement, getAdmin, testConnection, undoReplacement, writeAssignments, writeCatalogue,
-  type AdminAssignment, type AdminConnectionTest, type AdminState, type ModelDraft, type ProviderDraft,
+  type AdminConnectionTest, type AdminState, type Assignments, type ModelDraft, type ProviderDraft,
 } from "./admin-api"
 import { AdminSkeleton, Banner, ReadError, SaveBar, Toaster, useToast } from "./admin/parts"
 import { ModelsScreen } from "./admin/models"
@@ -25,7 +25,7 @@ import { SignInScreen } from "./admin/sign-in"
 import { UpdatesScreen, useUpdateOffer } from "./admin/updates"
 import { useHashArg } from "../app"
 import {
-  aliasFor, assignmentsOf, catalogueOf, catalogueProblems, describe, draftOf, explain, hasProblems, lacksKey, modelDraftOf, modelProblem,
+  aliasFor, catalogueOf, catalogueProblems, describe, explain, hasProblems, lacksKey, modelProblem, providerDrafts,
   type Screen as ModelScreen,
 } from "./admin/shared"
 import { momentFr } from "./owner-zone"
@@ -90,10 +90,7 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
   const [visited, setVisited] = useState<ReadonlySet<Tab>>(new Set<Tab>(["providers"]))
   const [providers, setProviders] = useState<ProviderDraft[]>([])
   const [models, setModels] = useState<ModelDraft[]>([])
-  const [agents, setAgents] = useState<AdminAssignment[]>([])
-  const [layers, setLayers] = useState<AdminAssignment[]>([])
-  const [defaultAgent, setDefaultAgent] = useState("bosco")
-  const [workflowDecision, setWorkflowDecision] = useState("")
+  const [assignments, setAssignments] = useState<Assignments>({ default_agent: "bosco", agents: {}, layers: {} })
   const [busy, setBusy] = useState(false)
   // The owner's explicit consent to move a stored key to another address: shown by the card that
   // needs it, sent with the save, and cleared whenever the catalogue draft is read again.
@@ -124,27 +121,21 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
     setLoad({ status: "ready", state })
     if (saved === "all" || saved === "catalogue" || !catalogueEdited.current) {
       catalogueEdited.current = false
-      setProviders(state.providers.map(draftOf))
-      setModels(state.models.map(modelDraftOf))
+      setProviders(providerDrafts(state.catalogue))
+      setModels(state.catalogue.models)
       setRedirectConfirmed(false)
       setShowProblems(false)
       setFieldErrors({})
     }
     if (saved === "all" || saved === "assignments" || !assignmentsEdited.current) {
       assignmentsEdited.current = false
-      setAgents(state.agents)
-      setLayers(state.layers)
-      setDefaultAgent(state.default_agent)
-      setWorkflowDecision(state.workflow_decision ?? "")
+      setAssignments(state.assignments)
     }
   }, [])
 
   const editProviders = useCallback((next: ProviderDraft[]) => { catalogueEdited.current = true; setFieldErrors({}); setProviders(next) }, [])
   const editModels = useCallback((next: ModelDraft[]) => { catalogueEdited.current = true; setModels(next) }, [])
-  const editAgents = useCallback((next: AdminAssignment[]) => { assignmentsEdited.current = true; setAgents(next) }, [])
-  const editLayers = useCallback((next: AdminAssignment[]) => { assignmentsEdited.current = true; setLayers(next) }, [])
-  const editDefaultAgent = useCallback((next: string) => { assignmentsEdited.current = true; setDefaultAgent(next) }, [])
-  const editWorkflowDecision = useCallback((next: string) => { assignmentsEdited.current = true; setWorkflowDecision(next) }, [])
+  const editAssignments = useCallback((next: Assignments) => { assignmentsEdited.current = true; setAssignments(next) }, [])
   // A key was stored or forgotten: only the credentials of the state moved.
   const adoptCredentials = useCallback((state: AdminState) => adopt(state, "none"), [adopt])
 
@@ -163,8 +154,9 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
         onSignedOut()
         return
       }
-      if (loaded.current) notify({ tone: "bad", text: `Lecture impossible (${describe(error)}) : la vue garde vos modifications en cours.` })
-      else setLoad({ status: "error", error: describe(error) })
+      const message = error instanceof EngineError ? error.fields[0]?.message ?? describe(error) : describe(error)
+      if (loaded.current) notify({ tone: "bad", text: `Lecture impossible (${message}) : la vue garde vos modifications en cours.` })
+      else setLoad({ status: "error", error: message })
     }
   }, [adopt, onSignedOut, notify])
 
@@ -176,12 +168,9 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
 
   // What differs from the stored document, computed rather than flagged: an edit undone by hand is no edit.
   const catalogueDirty = useMemo(() => state !== null
-    && (JSON.stringify(providers) !== JSON.stringify(state.providers.map(draftOf)) || JSON.stringify(models) !== JSON.stringify(state.models.map(modelDraftOf))),
+    && (JSON.stringify(providers) !== JSON.stringify(providerDrafts(state.catalogue)) || JSON.stringify(models) !== JSON.stringify(state.catalogue.models)),
   [state, providers, models])
-  const assignmentsDirty = useMemo(() => state !== null
-    && (JSON.stringify(agents) !== JSON.stringify(state.agents) || JSON.stringify(layers) !== JSON.stringify(state.layers)
-      || defaultAgent !== state.default_agent || workflowDecision !== (state.workflow_decision ?? "")),
-  [state, agents, layers, defaultAgent, workflowDecision])
+  const assignmentsDirty = useMemo(() => state !== null && JSON.stringify(assignments) !== JSON.stringify(state.assignments), [state, assignments])
 
   const show = useCallback((next: Tab) => {
     setScreen(next)
@@ -315,6 +304,16 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
     try {
       const next = await writeCatalogue(state.revision, catalogueOf(providers, models), redirectConfirmed)
       adopt(next, "catalogue")
+      if (selectedModel !== null) {
+        const selected = models[selectedModel]
+        const index = selected ? next.catalogue.models.findIndex((model) => aliasFor(model.provider, model.model) === aliasFor(selected.provider, selected.model)) : -1
+        setSelectedModel(index < 0 ? null : index)
+      }
+      if (openProvider !== null) {
+        const id = providers[openProvider]?.id
+        const index = Object.keys(next.catalogue.providers).findIndex((provider) => provider === id)
+        setOpenProvider(index < 0 ? null : index)
+      }
       notify({ tone: "ok", text: "Enregistré : les images, le contexte et les limites d’un modèle valent dès votre prochain message, même dans une conversation ouverte ; le reste, à partir de la prochaine conversation et du prochain run." })
     } catch (error) {
       if (error instanceof EngineError && error.status === 401) {
@@ -342,7 +341,7 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
       notify({ tone: "bad", text: conflictRefusal })
       return
     }
-    const savedModels = state.models.map(modelDraftOf)
+    const savedModels = [...state.catalogue.models]
     const target = savedModels.findIndex((entry) => aliasFor(entry.provider, entry.model) === alias)
     if (target < 0) {
       notify({ tone: "bad", text: "Ce modèle n’est pas encore enregistré : enregistrez ou annulez d’abord vos modifications, puis acceptez la proposition." })
@@ -352,7 +351,7 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
     setBusy(true)
     notify(null)
     try {
-      const next = await writeCatalogue(state.revision, catalogueOf(state.providers.map(draftOf), savedModels))
+      const next = await writeCatalogue(state.revision, { ...state.catalogue, models: savedModels })
       // A clean draft follows the file; a dirty one keeps its edits and only receives the accepted values.
       const pending = catalogueEdited.current
       adopt(next, pending ? "none" : "catalogue")
@@ -379,7 +378,7 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
     setBusy(true)
     notify(null)
     try {
-      const next = await writeAssignments(state.revision, assignmentsOf(agents, layers, defaultAgent, workflowDecision))
+      const next = await writeAssignments(state.revision, assignments)
       adopt(next, "assignments")
       notify({ tone: "ok", text: "Rôles enregistrés : les prochaines conversations et les prochains runs les utilisent." })
     } catch (error) {
@@ -407,9 +406,9 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
     if (catalogueDirty || assignmentsDirty) return
     const alias = aliasFor(provider, model)
     const what = use === "instinct" ? "la couche Décision" : "la décision des workflows"
-    const saved = state.models.map(modelDraftOf)
+    const saved = state.catalogue.models
     const at = saved.findIndex((entry) => aliasFor(entry.provider, entry.model) === alias)
-    const declared = at >= 0 && saved[at].api === "systemone" && saved[at].enabled !== false
+    const declared = at >= 0 && saved[at].api === "systemone" && saved[at].enabled
     let current = state
     let written = false
     setBusy(true)
@@ -418,13 +417,14 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
       if (!declared) {
         const entry: ModelDraft = { ...(at >= 0 ? saved[at] : { provider, model }), api: "systemone", enabled: true }
         const models = at >= 0 ? saved.map((other, index) => (index === at ? entry : other)) : [...saved, entry]
-        current = await writeCatalogue(state.revision, catalogueOf(state.providers.map(draftOf), models))
+        current = await writeCatalogue(state.revision, { ...state.catalogue, models })
         written = true
         adopt(current, "catalogue")
       }
-      const layers = use === "instinct" ? [...current.layers.filter((layer) => layer.role !== "instinct"), { role: "instinct", model: alias }] : current.layers
-      const workflow = use === "workflow" ? alias : current.workflow_decision ?? ""
-      adopt(await writeAssignments(current.revision, assignmentsOf(current.agents, layers, current.default_agent, workflow)), "assignments")
+      const next = use === "instinct"
+        ? { ...current.assignments, layers: { ...current.assignments.layers, instinct: { model: alias } } }
+        : { ...current.assignments, workflow_decision: alias }
+      adopt(await writeAssignments(current.revision, next), "assignments")
       notify({ tone: "ok", text: `Enregistré : ${alias} ${written ? "est déclaré et affecté" : "est affecté"} à ${what}.` })
     } catch (error) {
       if (error instanceof EngineError && error.status === 401) {
@@ -474,10 +474,11 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
   if (!state) return null
 
   const problems = showProblems ? catalogueProblems(providers, models) : { providers: {}, models: {} }
-  const missingKeys = state.providers.filter((provider) => provider.enabled && lacksKey(provider)).length
-  const unusable = [...state.agents, ...state.layers].filter((assignment) => modelProblem(state.models, assignment.model) !== null).length
-    + (state.workflow_decision && modelProblem(state.models, state.workflow_decision) !== null ? 1 : 0)
-  const goneUsed = state.gone_models.filter((gone) => gone.used_by.length > 0).length
+  const missingKeys = Object.entries(state.catalogue.providers).filter(([id, provider]) => provider.enabled && lacksKey(state, id)).length
+  const { agents, layers, workflow_decision } = state.assignments
+  const unusable = [...Object.values(agents), ...Object.values(layers)].filter((assignment) => modelProblem(state.catalogue, assignment.model) !== null).length
+    + (workflow_decision && modelProblem(state.catalogue, workflow_decision) !== null ? 1 : 0)
+  const goneUsed = state.gone.filter((alias) => (state.used_by[alias] ?? []).length > 0).length
   const badges: Partial<Record<Tab, { count: number; tone: "bad" | "warn" | "acc"; what: string }>> = {
     providers: missingKeys > 0 ? { count: missingKeys, tone: "warn", what: "sans clé" } : undefined,
     models: goneUsed > 0 ? { count: goneUsed, tone: "bad", what: "modèle disparu encore utilisé" } : undefined,
@@ -522,12 +523,6 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
               Modifiés ailleurs après l’ouverture de cette page. Enregistrer maintenant écraserait ces changements : l’enregistrement est refusé tant que vous n’avez pas rechargé.
             </Banner>
           )}
-          {!state.files_in_sync && (
-            <Banner tone="warn" title="Les fichiers du service ne correspondent plus au document enregistré." data-section="admin-files-out-of-sync">
-              <code className="font-mono">models.json</code> ou <code className="font-mono">config.json</code> a été modifié à la main, ou n’a pas pu être écrit.
-              Le document enregistré fait foi : le prochain enregistrement ou le prochain démarrage récrit ces fichiers.
-            </Banner>
-          )}
           {receipt && (
             <ReceiptBanner receipt={receipt} busy={busy} onClose={() => setReceipt(null)}
               onUndo={() => { void undoReplace(receipt.done.undo_token, receipt.from) }} />
@@ -561,8 +556,7 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
           ))}
           {panel("roles", (
             <RolesScreen
-              state={state} agents={agents} layers={layers} defaultAgent={defaultAgent} workflowDecision={workflowDecision}
-              replaceAgents={editAgents} replaceLayers={editLayers} replaceDefault={editDefaultAgent} replaceWorkflowDecision={editWorkflowDecision}
+              state={state} assignments={assignments} replace={editAssignments}
               goModels={() => go("models")}
               busy={busy} onReplace={setReplacing} goRoles={() => go("roles")} onSignedOut={onSignedOut}
               declareDecision={(use, provider, model) => void declareDecision(use, provider, model)}
@@ -598,9 +592,9 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
             </SaveBar>
           )}
 
-          {state.last_change && screen !== "aside" && (
+          {state.changed_at && screen !== "aside" && (
             <p className="m-0 text-meta text-muted-foreground" data-section="admin-last-change">
-              Dernière écriture : révision {state.last_change.revision}, {momentFr(state.last_change.at)}.
+              Dernière écriture : {momentFr(state.changed_at)}.
             </p>
           )}
         </div>

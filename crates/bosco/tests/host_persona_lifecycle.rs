@@ -22,8 +22,6 @@ use tower::ServiceExt;
 use wiremock::matchers::method;
 use wiremock::{Mock, MockServer};
 
-#[path = "support/documents.rs"]
-mod documents;
 #[path = "support/personas.rs"]
 mod support;
 
@@ -934,60 +932,32 @@ async fn a_folder_holding_a_checkout_is_left() {
     host.personas.close().await;
 }
 
-// Given Budget and Ops each with a model of their own in the assignments and config.json
+// Given Budget and Ops each with a model of their own in config.json
 // When Budget is deleted and the host restarts
-// Then its assignment alone is gone from both, as an audited owner's change, and a persona made
-//   again under the same id inherits nothing
+// Then its assignment alone is gone, and a persona made again under the same id inherits nothing
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_deleted_persona_leaves_no_model_assignment() {
     let host = Host::new().await;
-    host.engine
-        .set_admin_environment(host.personas.admin_environment());
-    documents::save_files(&host.engine, &host.dirs.config_dir).await;
-    let state = host.engine.admin_state().unwrap();
+    let state = host.personas.model_admin().state().unwrap();
     let model = json!({"model": "mock/mock-model"});
     let (status, body) = host
         .post(
             "/api/v1/admin/assignments",
-            json!({"revision": state.revision, "assignments": {"version": 1, "default_agent": profile::AGENT,
+            json!({"revision": state.revision, "assignments": {"default_agent": profile::AGENT,
                 "agents": {profile::AGENT: model, "budget": model, "ops": model}}}),
         )
         .await;
     assert_eq!(status, StatusCode::OK, "{body}");
     let named = |host: &Host| {
-        let config: Value = serde_json::from_slice(
-            &std::fs::read(host.dirs.config_dir.join("config.json")).unwrap(),
-        )
-        .unwrap();
-        let file: Vec<String> = config["agents"]
-            .as_object()
-            .unwrap()
-            .keys()
-            .cloned()
-            .collect();
-        let stored: Vec<String> = host
-            .engine
-            .admin_state()
-            .unwrap()
-            .agents
-            .into_iter()
-            .map(|a| a.role)
-            .collect();
-        (file, stored)
+        let state = host.personas.model_admin().state().unwrap();
+        state.assignments.agents.into_keys().collect::<Vec<_>>()
     };
-    assert!(named(&host).0.contains(&"budget".to_owned()));
-    let before = host.engine.admin_state().unwrap().revision;
+    assert!(named(&host).contains(&"budget".to_owned()));
     assert_eq!(host.delete("budget").await.0, StatusCode::ACCEPTED);
     let host = host.restart().await;
-    let (file, stored) = named(&host);
-    assert_eq!(file, stored);
-    assert!(!file.contains(&"budget".to_owned()), "{file:?}");
-    assert!(file.contains(&"ops".to_owned()), "{file:?}");
-    let change = host.engine.admin_state().unwrap().last_change.unwrap();
-    assert_eq!(
-        (change.revision, change.actor.as_str()),
-        (before + 1, "owner")
-    );
+    let roles = named(&host);
+    assert!(!roles.contains(&"budget".to_owned()), "{roles:?}");
+    assert!(roles.contains(&"ops".to_owned()), "{roles:?}");
     assert_eq!(host.change("budget").await.unwrap().get("kept"), None);
     host.personas.close().await;
 }

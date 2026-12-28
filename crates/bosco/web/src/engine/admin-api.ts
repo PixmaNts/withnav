@@ -1,80 +1,16 @@
 import { EngineError } from "./api"
 
-// The administration contract (`crates/bosco-api/src/admin.rs`), read and written with the paired browser
+// The administration contract (`crates/bosco-core/src/api/admin.rs`), read and written with the paired browser
 // cookie only. No body here ever carries a secret: a connection reports where its credential comes from, and a key
 // is sent once and never read back.
 
 export type AdminCredential = "stored" | "environment" | "missing"
-
-export type AdminProvider = {
-  id: string
-  label?: string
-  base_url: string
-  api_key_env?: string
-  /** The header names this connection adds; never the values. */
-  header_names: string[]
-  connect_timeout_ms: number
-  request_timeout_ms: number
-  catalog_format?: string
-  /** A connection to a proxy (OmniRoute, LiteLLM): its ids are aliases, so what they hide cannot be known. */
-  proxy?: boolean
-  enabled: boolean
-  credential: AdminCredential | string
-  models: number
-}
 
 /** Where one capability value comes from: what the provider announced, models.dev, the owner, or nobody (unknown). */
 export type CapabilitySource = "provider" | "models_dev" | "owner" | "unknown"
 export const CAPABILITIES = ["context_window", "max_output_tokens", "supports_tools", "images", "thinking"] as const
 export type CapabilityKey = (typeof CAPABILITIES)[number]
 export type CapabilitySources = Partial<Record<CapabilityKey, CapabilitySource>>
-
-export type AdminModel = {
-  alias: string
-  provider: string
-  model: string
-  label?: string
-  api: string
-  context_window?: number
-  max_input_tokens?: number
-  max_message_tokens?: number
-  max_output_tokens?: number
-  supports_tools: boolean
-  supports_parallel_tool_calls?: boolean
-  images?: boolean
-  thinking?: string
-  /** `preserve` or `omit`; absent means the runtime's own default. */
-  reasoning_history?: string
-  /** The effort variants this alias declares, verbatim: the form shows their names and sends the bodies back unchanged. */
-  variants: Record<string, Record<string, unknown>>
-  default_variant?: string
-  enabled: boolean
-  provider_enabled: boolean
-  used_by: string[]
-  /** Absent when the engine predates provenance: every present value then counts as typed by the owner. */
-  capability_sources?: CapabilitySources
-}
-
-/** A declared model its provider's last successful listing no longer announces. */
-export type AdminGoneModel = { alias: string; provider: string; model: string; used_by: string[] }
-
-export type AdminAssignment = { role: string; model: string; variant?: string }
-
-export type AdminState = {
-  revision: number
-  providers: AdminProvider[]
-  models: AdminModel[]
-  agents: AdminAssignment[]
-  layers: AdminAssignment[]
-  default_agent: string
-  /** The model new workflow versions decide with when their decide step names none; `null` means the built-in default. */
-  workflow_decision: string | null
-  /** What the built-in default is, so the screen can name it next to the empty choice. */
-  workflow_decision_default: string
-  last_change?: { revision: number; at: string; actor: string }
-  files_in_sync: boolean
-  gone_models: AdminGoneModel[]
-}
 
 export type AdminDiscoveredModel = {
   id: string
@@ -91,11 +27,8 @@ export type AdminDiscoveredModel = {
 
 export type AdminDiscovery = {
   provider: string
-  ok: boolean
-  status?: number
-  error?: string
   models: AdminDiscoveredModel[]
-  /** When the snapshot was taken, ISO; absent on a failure. */
+  /** When the listing was taken, ISO. */
   fetched_at?: string
   /** Ids announced now and not in the previous snapshot; the first success reports every id. */
   new: string[]
@@ -162,31 +95,25 @@ export type AdminSettingsState = {
   applies: string
 }
 
-/** One connection as the screen edits it: the document's own shape, plus what the runtime does not keep. */
-export type ProviderDraft = {
-  id: string
+/**
+ * A connection as `models.json` states it. `headers` holds each stored name with `null`: a value is never read back,
+ * a header written with `null` keeps it, and a name left out is dropped.
+ */
+export type Provider = {
+  /** A display name, never sent anywhere. */
   label?: string
   base_url: string
   api_key_env?: string
+  headers?: Record<string, string | null>
   connect_timeout_ms: number
   request_timeout_ms: number
   catalog_format?: "omniroute"
-  /** Sent only when `true`; the engine also counts an `omniroute` catalogue format as a proxy. */
+  /** A proxy (OmniRoute, LiteLLM): its ids are aliases; an `omniroute` catalogue format counts as one too. */
   proxy?: boolean
   enabled: boolean
-  /**
-   * Extra headers. The state exposes only their names, never their values, so the form cannot send
-   * them back: it holds new values only. Without `keep_headers` it means "keep the stored ones" when
-   * `undefined` and clears them when `{}`.
-   */
-  headers?: Record<string, string>
-  /** Stored headers to keep by name beside `headers`; in a draft, `undefined` means all of them. */
-  keep_headers?: string[]
-  /** The header names this connection already has, as the state reports them (read-only). */
-  header_names?: string[]
 }
 
-/** One model as the screen edits it. */
+/** One model, named `provider/model`. */
 export type ModelDraft = {
   provider: string
   model: string
@@ -201,27 +128,44 @@ export type ModelDraft = {
   supports_parallel_tool_calls?: boolean
   images?: boolean
   thinking?: string
+  /** `preserve` or `omit`. */
   reasoning_history?: string
+  /** The effort variants this alias declares: the form shows their names and sends the bodies back unchanged. */
   variants?: Record<string, Record<string, unknown>>
   default_variant?: string
   enabled: boolean
   capability_sources?: CapabilitySources
 }
 
-/** The catalogue document the screen sends: exactly what the engine validates. */
-export type CatalogueDocument = {
-  version: 1
-  providers: Record<string, Omit<ProviderDraft, "id">>
-  models: ModelDraft[]
+export type Catalogue = { providers: Record<string, Provider>; models: ModelDraft[] }
+
+/** A connection as the form edits it: its identifier is typed there. */
+export type ProviderDraft = Provider & { id: string }
+
+export type Assignment = { model: string; variant?: string }
+
+export type Assignments = {
+  default_agent: string
+  agents: Record<string, Assignment>
+  layers: Record<string, Assignment>
+  /** The model new workflow versions decide with when their decide step names none; absent for the built-in one. */
+  workflow_decision?: string
 }
 
-export type AssignmentsDocument = {
-  version: 1
-  default_agent: string
-  /** Omitted when the owner keeps the built-in default. */
-  workflow_decision?: string
-  agents: Record<string, { model: string; variant?: string }>
-  layers: Record<string, { model: string; variant?: string }>
+/** The two documents as a write sends them back, and what the service computes about them. */
+export type AdminState = {
+  revision: string
+  catalogue: Catalogue
+  assignments: Assignments
+  /** Where each connection's key comes from. */
+  credentials: Record<string, AdminCredential>
+  /** Who names each alias: `agents.<role>`, `layers.<layer>`, `workflow_decision`, `persona <id>`, `workflow <id>`. */
+  used_by: Record<string, string[]>
+  /** The declared aliases their connection's last listing no longer announces. */
+  gone: string[]
+  workflow_decision_default: string
+  /** When the files were last written. */
+  changed_at?: string
 }
 
 const objectValue = (value: unknown): Record<string, unknown> | undefined =>
@@ -230,142 +174,12 @@ const str = (value: unknown) => (typeof value === "string" ? value : undefined)
 const num = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : undefined)
 const strings = (value: unknown) => (Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [])
 
-function provider(v: unknown): AdminProvider | null {
-  const o = objectValue(v)
-  if (!o || typeof o.id !== "string" || typeof o.base_url !== "string") return null
-  return {
-    id: o.id, label: str(o.label), base_url: o.base_url, api_key_env: str(o.api_key_env),
-    header_names: strings(o.header_names), connect_timeout_ms: num(o.connect_timeout_ms) ?? 0,
-    request_timeout_ms: num(o.request_timeout_ms) ?? 0, catalog_format: str(o.catalog_format), proxy: o.proxy === true,
-    enabled: o.enabled === true, credential: str(o.credential) ?? "missing", models: num(o.models) ?? 0,
-  }
-}
-
-const SOURCES: readonly string[] = ["provider", "models_dev", "owner", "unknown"]
-
-function capabilitySources(v: unknown): CapabilitySources | undefined {
-  const o = objectValue(v)
-  if (!o) return undefined
-  const sources: CapabilitySources = {}
-  for (const key of CAPABILITIES) {
-    const source = o[key]
-    if (typeof source === "string" && SOURCES.includes(source)) sources[key] = source as CapabilitySource
-  }
-  return sources
-}
-
-function model(v: unknown): AdminModel | null {
-  const o = objectValue(v)
-  if (!o || typeof o.alias !== "string") return null
-  return {
-    alias: o.alias, provider: str(o.provider) ?? "", model: str(o.model) ?? "", label: str(o.label),
-    api: str(o.api) ?? "chat", context_window: num(o.context_window), max_input_tokens: num(o.max_input_tokens),
-    max_message_tokens: num(o.max_message_tokens),
-    max_output_tokens: num(o.max_output_tokens), supports_tools: o.supports_tools === true,
-    supports_parallel_tool_calls: typeof o.supports_parallel_tool_calls === "boolean" ? o.supports_parallel_tool_calls : undefined,
-    images: typeof o.images === "boolean" ? o.images : undefined,
-    thinking: str(o.thinking), reasoning_history: str(o.reasoning_history),
-    variants: objectValue(o.variants) as Record<string, Record<string, unknown>> | undefined ?? {}, default_variant: str(o.default_variant), enabled: o.enabled === true,
-    provider_enabled: o.provider_enabled === true, used_by: strings(o.used_by), capability_sources: capabilitySources(o.capability_sources),
-  }
-}
-
-function goneModel(v: unknown): AdminGoneModel | null {
-  const o = objectValue(v)
-  if (!o || typeof o.alias !== "string") return null
-  return { alias: o.alias, provider: str(o.provider) ?? "", model: str(o.model) ?? "", used_by: strings(o.used_by) }
-}
-
-function assignment(v: unknown): AdminAssignment | null {
-  const o = objectValue(v)
-  if (!o || typeof o.role !== "string" || typeof o.model !== "string") return null
-  return { role: o.role, model: o.model, variant: str(o.variant) }
-}
-
 export function adminState(v: unknown): AdminState | null {
   const o = objectValue(v)
-  if (!o || typeof o.revision !== "number") return null
-  const change = objectValue(o.last_change)
-  return {
-    revision: o.revision,
-    providers: (Array.isArray(o.providers) ? o.providers : []).map(provider).filter((p): p is AdminProvider => p !== null),
-    models: (Array.isArray(o.models) ? o.models : []).map(model).filter((m): m is AdminModel => m !== null),
-    agents: (Array.isArray(o.agents) ? o.agents : []).map(assignment).filter((a): a is AdminAssignment => a !== null),
-    layers: (Array.isArray(o.layers) ? o.layers : []).map(assignment).filter((a): a is AdminAssignment => a !== null),
-    default_agent: str(o.default_agent) ?? "bosco",
-    workflow_decision: str(o.workflow_decision) || null,
-    workflow_decision_default: str(o.workflow_decision_default) ?? "",
-    last_change: change && typeof change.revision === "number" ? { revision: change.revision, at: str(change.at) ?? "", actor: str(change.actor) ?? "" } : undefined,
-    files_in_sync: o.files_in_sync !== false,
-    gone_models: (Array.isArray(o.gone_models) ? o.gone_models : []).map(goneModel).filter((g): g is AdminGoneModel => g !== null),
-  }
-}
-
-export function adminDiscovery(v: unknown): AdminDiscovery | null {
-  const o = objectValue(v)
-  if (!o || typeof o.provider !== "string") return null
-  const models: AdminDiscoveredModel[] = []
-  for (const entry of Array.isArray(o.models) ? o.models : []) {
-    const m = objectValue(entry)
-    if (!m || typeof m.id !== "string") continue
-    models.push({
-      id: m.id, prefix: str(m.prefix) ?? m.id, context_window: num(m.context_window), proxy_context_window: num(m.proxy_context_window), max_output_tokens: num(m.max_output_tokens),
-      supports_tools: m.supports_tools === true, effort_tiers: strings(m.effort_tiers), declared: m.declared === true,
-    })
-  }
-  return {
-    provider: o.provider, ok: o.ok === true, status: num(o.status), error: str(o.error), models,
-    fetched_at: str(o.fetched_at), new: strings(o.new), gone: strings(o.gone),
-  }
-}
-
-export function adminPresets(v: unknown): AdminPreset[] | null {
-  if (!Array.isArray(v)) return null
-  const presets: AdminPreset[] = []
-  for (const entry of v) {
-    const o = objectValue(entry)
-    if (!o || typeof o.id !== "string") continue
-    presets.push({
-      id: o.id, label: str(o.label) ?? o.id, protocol: str(o.protocol) ?? "openai", api: str(o.api) ?? "chat", base_url: str(o.base_url) ?? "",
-      api_key_env: str(o.api_key_env), catalog_format: str(o.catalog_format), proxy: o.proxy === true,
-    })
-  }
-  return presets
-}
-
-export function adminSuggestion(v: unknown): AdminCapabilitySuggestion | null {
-  const o = objectValue(v)
-  if (!o) return null
-  const flag = (value: unknown) => (typeof value === "boolean" ? value : undefined)
-  const suggestion: AdminCapabilitySuggestion = {
-    context_window: num(o.context_window), max_output_tokens: num(o.max_output_tokens), supports_tools: flag(o.supports_tools),
-    images: flag(o.images), thinking: str(o.thinking),
-  }
-  return suggestion
-}
-
-export function adminTest(v: unknown): AdminConnectionTest | null {
-  const o = objectValue(v)
-  if (!o || typeof o.provider !== "string") return null
-  return { provider: o.provider, ok: o.ok === true, status: num(o.status), models: num(o.models), error: str(o.error), reason: str(o.reason) as AdminConnectionTest["reason"], elapsed_ms: num(o.elapsed_ms) ?? 0 }
-}
-
-export function adminUsage(v: unknown): AdminModelUsage | null {
-  const o = objectValue(v)
-  if (!o || typeof o.alias !== "string") return null
-  return { alias: o.alias, roles: strings(o.roles), personas: strings(o.personas), workflows: strings(o.workflows), conversations: num(o.conversations) ?? 0 }
-}
-
-export function adminSecrets(v: unknown): AdminSecrets | null {
-  const o = objectValue(v)
-  if (!o || !Array.isArray(o.items) || typeof o.state !== "string") return null
-  const items: AdminSecretItem[] = []
-  for (const entry of o.items) {
-    const item = objectValue(entry)
-    if (!item || typeof item.name !== "string" || typeof item.set_at !== "string") return null
-    items.push({ name: item.name, set_at: item.set_at })
-  }
-  return { items, state: o.state }
+  if (!o || typeof o.revision !== "string" || !objectValue(o.catalogue) || !objectValue(o.assignments)) return null
+  const state = o as unknown as AdminState
+  // An empty set of layers is not written.
+  return { ...state, assignments: { ...state.assignments, layers: state.assignments.layers ?? {} } }
 }
 
 function telegramSettings(v: unknown): AdminTelegramSettings | null | undefined {
@@ -403,7 +217,7 @@ function unreadable(status: number): EngineError {
 }
 
 /** A refused administration write: the problem's code and one message per diagnostic. */
-function adminError(status: number, code: string | undefined, problem: Record<string, unknown> | undefined | null, body: unknown, ok: boolean): EngineError {
+function adminError(status: number, code: string | undefined, problem: Record<string, unknown> | undefined | null, ok: boolean): EngineError {
   const error = new EngineError(status, code ?? (ok ? "réponse illisible" : null))
   if (problem && Array.isArray(problem.errors)) {
     error.fields = problem.errors.map((entry) => {
@@ -411,9 +225,6 @@ function adminError(status: number, code: string | undefined, problem: Record<st
       return { path: str(e.path) ?? "", message: `${str(e.code) ?? "invalide"} : ${str(e.message) ?? ""}` }
     })
   }
-  // A fresh state comes back with a revision conflict, so the screen can show what changed.
-  const state = adminState((objectValue(body) ?? {})["state"])
-  if (state) error.state = state
   error.unknown = !ok && problem === null && [502, 503, 504].includes(status)
   return error
 }
@@ -424,7 +235,7 @@ async function readAdmin(path: string, acts = false): Promise<unknown> {
   const body: unknown = await response.json().catch(() => null)
   if (!response.ok) {
     const problem = (response.headers.get("content-type") ?? "").startsWith("application/problem+json") && objectValue(body) ? objectValue(body)! : null
-    throw adminError(response.status, problem ? str(problem.code) : undefined, problem, body, false)
+    throw adminError(response.status, problem ? str(problem.code) : undefined, problem, false)
   }
   return body
 }
@@ -448,7 +259,7 @@ async function writeAdmin(path: string, payload: unknown): Promise<AdminState> {
     throw unreadable(response.status)
   }
   const problem = (response.headers.get("content-type") ?? "").startsWith("application/problem+json") && objectValue(body) ? objectValue(body)! : null
-  throw adminError(response.status, problem ? str(problem.code) : undefined, problem, body, false)
+  throw adminError(response.status, problem ? str(problem.code) : undefined, problem, false)
 }
 
 /** The whole administration state: providers, models, assignments, and whether the files still match. */
@@ -458,7 +269,7 @@ export async function getAdmin(signal?: AbortSignal): Promise<AdminState> {
   const state = response.ok ? adminState(body) : null
   if (state) return state
   const problem = objectValue(body)
-  throw adminError(response.status, problem ? str(problem.code) : undefined, problem, body, response.ok)
+  throw adminError(response.status, problem ? str(problem.code) : undefined, problem, response.ok)
 }
 
 /**
@@ -467,13 +278,13 @@ export async function getAdmin(signal?: AbortSignal): Promise<AdminState> {
  * refuses that edit, because a stored secret must never be redirected by an edit alone.
  */
 export async function writeCatalogue(
-  revision: number, catalogue: CatalogueDocument, confirmRedirect = false,
+  revision: string, catalogue: Catalogue, confirmRedirect = false,
 ): Promise<AdminState> {
   return writeAdmin("/api/v1/admin/catalogue", { revision, catalogue, confirm_redirect: confirmRedirect })
 }
 
-/** Replace the assignments document at `revision`. */
-export async function writeAssignments(revision: number, assignments: AssignmentsDocument): Promise<AdminState> {
+/** Replace the assignments at `revision`. */
+export async function writeAssignments(revision: string, assignments: Assignments): Promise<AdminState> {
   return writeAdmin("/api/v1/admin/assignments", { revision, assignments })
 }
 
@@ -501,39 +312,38 @@ export async function storeAdminKey(provider: string, api_key: string): Promise<
     return { credential: stored.credential, replaced: stored.replaced === true }
   }
   const problem = stored && (response.headers.get("content-type") ?? "").startsWith("application/problem+json") ? stored : null
-  throw adminError(response.status, problem ? str(problem.code) : undefined, problem, answer, response.ok)
+  throw adminError(response.status, problem ? str(problem.code) : undefined, problem, response.ok)
 }
 
-/** Forget one connection's stored key; with `only`, unless another key is stored (409 `key_changed`). */
-export async function clearAdminKey(provider: string, only?: string): Promise<void> {
+/** Forget one connection's stored key. */
+export async function clearAdminKey(provider: string): Promise<void> {
   const response = await fetch(`/api/v1/admin/providers/${encodeURIComponent(provider)}/key/clear`, {
     method: "POST", credentials: "same-origin",
-    headers: { "x-bosco-request": "1", ...(only !== undefined && { "content-type": "application/json" }) },
-    body: only === undefined ? undefined : JSON.stringify({ api_key: only }),
+    headers: { "x-bosco-request": "1" },
   })
   if (response.ok) return
   const body: unknown = await response.json().catch(() => null)
   const problem = objectValue(body)
-  throw adminError(response.status, problem ? str(problem.code) : undefined, problem, body, false)
+  throw adminError(response.status, problem ? str(problem.code) : undefined, problem, false)
 }
 
 /** The models one connection announces: asks the provider, and the host keeps the list. */
 export async function discoverModels(provider: string): Promise<AdminDiscovery> {
-  const discovery = adminDiscovery(await readAdmin(`/api/v1/admin/providers/${encodeURIComponent(provider)}/models`, true))
+  const discovery = await readAdmin(`/api/v1/admin/providers/${encodeURIComponent(provider)}/models`, true) as AdminDiscovery | null
   if (discovery) return discovery
   throw new EngineError(200, "réponse illisible")
 }
 
 /** The provider presets the engine knows: a starting point for a new connection, never a new wire protocol. */
 export async function getPresets(): Promise<AdminPreset[]> {
-  const presets = adminPresets(await readAdmin("/api/v1/admin/presets"))
+  const presets = await readAdmin("/api/v1/admin/presets") as AdminPreset[] | null
   if (presets) return presets
   throw new EngineError(200, "réponse illisible")
 }
 
 /** What models.dev knows of one alias. Writes nothing: the owner accepts it through the catalogue save. */
 export async function suggestCapabilities(alias: string): Promise<AdminCapabilitySuggestion> {
-  const suggestion = adminSuggestion(await writeRaw(`/api/v1/admin/models/${encodeURIComponent(alias)}/capability-suggestion`))
+  const suggestion = await writeRaw(`/api/v1/admin/models/${encodeURIComponent(alias)}/capability-suggestion`) as AdminCapabilitySuggestion | null
   if (suggestion) return suggestion
   throw new EngineError(200, "réponse illisible")
 }
@@ -541,7 +351,7 @@ export async function suggestCapabilities(alias: string): Promise<AdminCapabilit
 /** One connectivity probe: the model list is requested, nothing is stored. */
 export async function testConnection(provider: string): Promise<AdminConnectionTest> {
   const body = await writeRaw(`/api/v1/admin/providers/${encodeURIComponent(provider)}/test`)
-  const test = adminTest(body)
+  const test = body as AdminConnectionTest | null
   if (test) return test
   throw new EngineError(200, "réponse illisible")
 }
@@ -563,7 +373,7 @@ export async function testDecisionModel(alias: string): Promise<AdminDecisionTes
 
 /** What would break if `alias` were removed. */
 export async function modelUsage(alias: string): Promise<AdminModelUsage> {
-  const usage = adminUsage(await readAdmin("/api/v1/admin/models/usage?alias=" + encodeURIComponent(alias)))
+  const usage = await readAdmin("/api/v1/admin/models/usage?alias=" + encodeURIComponent(alias)) as AdminModelUsage | null
   if (usage) return usage
   throw new EngineError(200, "réponse illisible")
 }
@@ -575,9 +385,9 @@ export type ReplacementExclusion = { workflow: string; reason: string }
 export type ReplacementPreview = AdminModelUsage & { not_changed: ReplacementExclusion[] }
 
 /** A replacement as it was written: what changed, the workflow versions proposed, and the token that undoes it. */
-export type ReplacementDone = { revision: number; changed: AdminModelUsage; proposals: string[]; not_changed: ReplacementExclusion[]; undo_token: string }
+export type ReplacementDone = { revision: string; changed: AdminModelUsage; proposals: string[]; not_changed: ReplacementExclusion[]; undo_token: string }
 
-export type ReplacementUndone = { revision: number }
+export type ReplacementUndone = { revision: string }
 
 const exclusions = (v: unknown): ReplacementExclusion[] => (Array.isArray(v) ? v : []).flatMap((entry) => {
   const e = objectValue(entry)
@@ -585,20 +395,20 @@ const exclusions = (v: unknown): ReplacementExclusion[] => (Array.isArray(v) ? v
 })
 
 function replacementPreview(v: unknown): ReplacementPreview | null {
-  const usage = adminUsage(v)
+  const usage = v as AdminModelUsage | null
   return usage ? { ...usage, not_changed: exclusions(objectValue(v)?.not_changed) } : null
 }
 
 function replacementDone(v: unknown): ReplacementDone | null {
   const o = objectValue(v)
-  const changed = adminUsage(o?.changed)
-  if (!o || !changed || typeof o.undo_token !== "string" || typeof o.revision !== "number") return null
+  const changed = o?.changed as AdminModelUsage | null | undefined
+  if (!o || !changed || typeof o.undo_token !== "string" || typeof o.revision !== "string") return null
   return { revision: o.revision, changed, proposals: strings(o.proposals), not_changed: exclusions(o.not_changed), undo_token: o.undo_token }
 }
 
 function replacementUndone(v: unknown): ReplacementUndone | null {
   const o = objectValue(v)
-  if (!o || typeof o.revision !== "number") return null
+  if (!o || typeof o.revision !== "string") return null
   return { revision: o.revision }
 }
 
@@ -610,7 +420,7 @@ export async function previewReplacement(alias: string, to: string, variant: str
 }
 
 /** Replaces `alias` by `to` in the roles, personas and workflows that name it; `revision` is the one the page read. */
-export async function applyReplacement(alias: string, to: string, variant: string | null, revision: number): Promise<ReplacementDone> {
+export async function applyReplacement(alias: string, to: string, variant: string | null, revision: string): Promise<ReplacementDone> {
   const done = replacementDone(await writeRaw(`/api/v1/admin/models/${encodeURIComponent(alias)}/replace`, { to, variant, revision }))
   if (done) return done
   // The write may have happened: the caller reads the state again rather than sending it twice.
@@ -630,7 +440,7 @@ export async function undoReplacement(token: string): Promise<ReplacementUndone>
 
 /** The owner's named secrets and the vault state, never their values. */
 export async function listAdminSecrets(): Promise<AdminSecrets> {
-  const secrets = adminSecrets(await readAdmin("/api/v1/admin/secrets"))
+  const secrets = await readAdmin("/api/v1/admin/secrets") as AdminSecrets | null
   if (secrets) return secrets
   throw new EngineError(200, "réponse illisible")
 }
@@ -658,7 +468,7 @@ export async function storeAdminSecret(name: string, value: string): Promise<Sec
   if (response.ok) return response.status === 200 ? ((await response.json()) as SecretApplied) : {}
   const body: unknown = await response.json().catch(() => null)
   const problem = objectValue(body)
-  throw adminError(response.status, problem ? str(problem.code) : undefined, problem, body, false)
+  throw adminError(response.status, problem ? str(problem.code) : undefined, problem, false)
 }
 
 /** Forget one named secret. One in use answers `secret_in_use` until `confirmed`. */
@@ -676,7 +486,7 @@ export async function deleteAdminSecret(name: string, confirmed = false): Promis
   if (response.ok) return
   const body: unknown = await response.json().catch(() => null)
   const problem = objectValue(body)
-  throw adminError(response.status, problem ? str(problem.code) : undefined, problem, body, false)
+  throw adminError(response.status, problem ? str(problem.code) : undefined, problem, false)
 }
 
 /** The Telegram settings (when `telegram.json` exists), the automatic-task bounds and their revision. */
@@ -709,7 +519,7 @@ export async function writeAdminSettings(
     throw unreadable(response.status)
   }
   const problem = (response.headers.get("content-type") ?? "").startsWith("application/problem+json") && objectValue(body) ? objectValue(body)! : null
-  throw adminError(response.status, problem ? str(problem.code) : undefined, problem, body, false)
+  throw adminError(response.status, problem ? str(problem.code) : undefined, problem, false)
 }
 
 export type AdminZone = { name: string; offset_minutes: number }
@@ -766,7 +576,7 @@ export async function writeAdminTimeZone(revision: string, timezone: string): Pr
     throw new EngineError(response.status, "réponse illisible")
   }
   const problem = (response.headers.get("content-type") ?? "").startsWith("application/problem+json") && objectValue(body) ? objectValue(body)! : null
-  throw adminError(response.status, problem ? str(problem.code) : undefined, problem, body, false)
+  throw adminError(response.status, problem ? str(problem.code) : undefined, problem, false)
 }
 
 type AdminPublicAccessValues = { public_origin: string | null; trusted_proxies: string[] }
@@ -822,7 +632,7 @@ export async function writePublicAccess(revision: string, public_origin: string 
   const body: unknown = await response.json().catch(() => null)
   if (response.ok) return adminPublicAccess(body)
   const problem = (response.headers.get("content-type") ?? "").startsWith("application/problem+json") && objectValue(body) ? objectValue(body)! : null
-  throw adminError(response.status, problem ? str(problem.code) : undefined, problem, body, false)
+  throw adminError(response.status, problem ? str(problem.code) : undefined, problem, false)
 }
 
 /** How long the detail of finished runs is kept, the last purge, and the runs erased so far. */
@@ -878,7 +688,7 @@ export async function writeRetention(revision: number, enabled: boolean, days: n
     const runs = Number(objectValue(problem.errors[0])?.message)
     if (Number.isSafeInteger(runs) && runs > 0) return { unconfirmed: runs }
   }
-  throw adminError(response.status, problem ? str(problem.code) : undefined, problem, body, false)
+  throw adminError(response.status, problem ? str(problem.code) : undefined, problem, false)
 }
 
 async function writeRaw(path: string, payload?: unknown): Promise<unknown> {
@@ -895,7 +705,7 @@ async function writeRaw(path: string, payload?: unknown): Promise<unknown> {
   const body: unknown = await response.json().catch(() => null)
   if (response.ok) return body
   const problem = objectValue(body)
-  throw adminError(response.status, problem ? str(problem.code) : undefined, problem, body, false)
+  throw adminError(response.status, problem ? str(problem.code) : undefined, problem, false)
 }
 
 // Administration › Mises à jour (`crates/bosco/API.md`, /api/v1/admin/update). The page reads whether this host
@@ -1050,7 +860,7 @@ async function sendTelegram(method: "PUT" | "DELETE" | "POST", path: string, pay
   const body: unknown = await response.json().catch(() => null)
   if (response.ok) return body
   const problem = (response.headers.get("content-type") ?? "").startsWith("application/problem+json") ? objectValue(body) : undefined
-  throw adminError(response.status, problem ? str(problem.code) : undefined, problem, body, false)
+  throw adminError(response.status, problem ? str(problem.code) : undefined, problem, false)
 }
 
 export async function getAdminTelegram(): Promise<AdminTelegramState> {
@@ -1154,7 +964,7 @@ async function callAdmin(method: "GET" | "POST" | "PUT" | "DELETE", path: string
   if (response.ok) return body
   // `null`, not `undefined`: a gateway status without a problem body is a reply that was lost.
   const problem = (response.headers.get("content-type") ?? "").startsWith("application/problem+json") ? objectValue(body) ?? null : null
-  throw adminError(response.status, problem ? str(problem.code) : undefined, problem, body, false)
+  throw adminError(response.status, problem ? str(problem.code) : undefined, problem, false)
 }
 
 export async function getConversationSettings(): Promise<ConversationSettingsState> {

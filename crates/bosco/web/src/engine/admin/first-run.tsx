@@ -10,14 +10,14 @@ import { EngineError } from "../api"
 import { DEFAULT_PERSONA } from "../persona"
 import { threadHref } from "../chat-route"
 import {
-  clearAdminKey, discoverModels, getAdmin, getPresets, storeAdminKey, testConnection, writeAssignments, writeCatalogue,
-  type AdminAssignment, type AdminConnectionTest, type AdminDiscovery, type AdminPreset, type AdminState, type ProviderDraft,
+  discoverModels, getAdmin, getPresets, storeAdminKey, testConnection, writeAssignments, writeCatalogue,
+  type AdminConnectionTest, type AdminDiscovery, type AdminPreset, type AdminState, type ProviderDraft,
 } from "../admin-api"
 import { ReadError } from "./parts"
 import { BLANK, PROTOCOL, draftOfPreset } from "./providers"
 import { GROUP_LIMIT, announcedLine } from "./discover"
 import {
-  CONTEXT_HELP, MIN_CONTEXT, aliasFor, assignmentsOf, catalogueOf, declareDiscovered, draftOf, explain, modelDraftOf, modelProblem, needsFirstRun, prefixOf, providerOf, reachable, testFailureFr, thousands, tokensTyped, withCapability,
+  CONTEXT_HELP, MIN_CONTEXT, aliasFor, declareDiscovered, explain, findModel, modelProblem, needsFirstRun, prefixOf, providerOf, reachable, testFailureFr, thousands, tokensTyped, withCapability,
 } from "./shared"
 
 /**
@@ -39,7 +39,8 @@ const LEAD: Record<Step, string> = {
 
 /** The connection the flow works with: the first one a conversation can reach, with a key or, for a keyless server, a model. */
 const connectedProvider = (state: AdminState) =>
-  state.providers.find((provider) => reachable(provider) && (provider.credential !== "missing" || provider.models > 0))
+  Object.keys(state.catalogue.providers).find((id) => reachable(state, id)
+    && (state.credentials[id] !== "missing" || state.catalogue.models.some((model) => model.provider === id && model.enabled)))
 
 /** The first step the saved state does not satisfy yet. */
 const firstMissing = (state: AdminState): Step => (!connectedProvider(state) ? 1 : needsFirstRun(state) ? 2 : 3)
@@ -75,7 +76,7 @@ export function FirstRun({ onSignedOut, onDone }: { onSignedOut: () => void; onD
     return () => { live = false }
   }, [attempt, onSignedOut])
 
-  const providerId = provider ?? (state ? connectedProvider(state)?.id : undefined) ?? null
+  const providerId = provider ?? (state ? connectedProvider(state) : undefined) ?? null
   const ready = state !== null && step !== null
 
   return (
@@ -172,7 +173,7 @@ function ProviderStep({ state, onState, onSignedOut, connected, onTested, onNext
   }, [onSignedOut])
 
   // A saved connection that holds no key yet is the one an earlier visit left half-done: the preset reuses its id.
-  const taken = useMemo(() => new Set(state.providers.filter((entry) => entry.credential !== "missing").map((entry) => entry.id)), [state.providers])
+  const taken = useMemo(() => new Set(Object.keys(state.catalogue.providers).filter((id) => state.credentials[id] !== "missing")), [state])
   const blank = (preset: AdminPreset | null) => preset === null || preset.id === "custom"
   const pick = (preset: AdminPreset | null) => {
     setPicked(preset)
@@ -185,8 +186,8 @@ function ProviderStep({ state, onState, onSignedOut, connected, onTested, onNext
   }
 
   const id = draft?.id.trim() ?? ""
-  const saved = state.providers.find((entry) => entry.id === id)
-  const needsKey = draft !== null && Boolean(draft.api_key_env) && (!saved || saved.credential === "missing")
+  const saved = state.catalogue.providers[id]
+  const needsKey = draft !== null && Boolean(draft.api_key_env) && (!saved || state.credentials[id] === "missing")
   const keyField = draft !== null && (Boolean(draft.api_key_env) || blank(picked))
   const local = picked !== null && !picked.api_key_env && picked.id !== "custom"
   const addressEditable = picked !== null && !picked.base_url
@@ -194,31 +195,12 @@ function ProviderStep({ state, onState, onSignedOut, connected, onTested, onNext
 
   const edit = (patch: Partial<ProviderDraft>) => { setDraft((current) => current && { ...current, ...patch }); setResult(null) }
 
-  /**
-   * Takes back the connection this test had to save, so that a failed one leaves nothing in Fournisseurs. One that is no
-   * longer as this form saved it, or that a model uses, was taken up elsewhere meanwhile: it stays, with its key.
-   */
-  const takeBack = async (added: AdminState, stored: boolean) => {
+  /** Takes back the connection this test had to save after a failed test. */
+  const takeBack = async (stored: boolean) => {
+    if (stored) return
     const now = await getAdmin()
-    const written = (state: AdminState) => JSON.stringify(state.providers.filter((entry) => entry.id === id).map((entry) => providerOf(draftOf(entry))))
-    const hasKey = (state: AdminState) => state.providers.some((entry) => entry.id === id && entry.credential === "stored")
-    const keyed = !stored && hasKey(now) && !hasKey(added)
-    if (written(now) !== written(added) || keyed || now.models.some((model) => model.provider === id)) return onState(now)
-    try {
-      if (stored) await clearAdminKey(id, key)
-    } catch (error) {
-      if (error instanceof EngineError && error.code === "key_changed") return onState(now)
-      throw error
-    }
-    try {
-      onState(await writeCatalogue(now.revision, catalogueOf(now.providers.filter((entry) => entry.id !== id).map(draftOf), now.models.map(modelDraftOf))))
-    } catch (error) {
-      if (!(error instanceof EngineError && error.code === "settings_changed")) throw error
-      // Edited elsewhere since it was read: the connection stays, and gets back the key just cleared.
-      const left = (await getAdmin()).providers.find((entry) => entry.id === id)
-      if (stored && left && left.credential !== "stored") await storeAdminKey(id, key)
-      onState(await getAdmin())
-    }
+    const { [id]: _, ...providers } = now.catalogue.providers
+    onState(await writeCatalogue(now.revision, { ...now.catalogue, providers }))
   }
 
   const run = async () => {
@@ -231,10 +213,10 @@ function ProviderStep({ state, onState, onSignedOut, connected, onTested, onNext
     try {
       let current = state
       // The connection is saved first, so the key has somewhere to go; a connection already saved as it is, is not rewritten.
-      const unchanged = saved !== undefined && JSON.stringify(providerOf(draftOf(saved))) === JSON.stringify(providerOf(draft))
+      const unchanged = saved !== undefined && JSON.stringify(providerOf({ id, ...saved })) === JSON.stringify(providerOf(draft))
       if (!unchanged) {
-        const providers = saved ? state.providers.map((entry) => (entry.id === id ? draft : draftOf(entry))) : [...state.providers.map(draftOf), draft]
-        current = await writeCatalogue(state.revision, catalogueOf(providers, state.models.map(modelDraftOf)), consent)
+        const providers = { ...state.catalogue.providers, [id]: providerOf(draft) }
+        current = await writeCatalogue(state.revision, { ...state.catalogue, providers }, consent)
         if (!saved) added = current
         onState(current)
       }
@@ -245,17 +227,17 @@ function ProviderStep({ state, onState, onSignedOut, connected, onTested, onNext
         onState(current)
       }
       const tested = await testConnection(id)
-      setKeySent(current.providers.some((entry) => entry.id === id && entry.credential !== "missing"))
+      setKeySent((current.credentials[id] ?? "missing") !== "missing")
       setResult(tested)
       if (tested.ok) {
         // Typed once: the page keeps nothing of a key that works.
         setKey("")
         onTested(id)
-      } else if (added) await takeBack(added, stored)
+      } else if (added) await takeBack(stored)
     } catch (error) {
       if (error instanceof EngineError && error.code === "redirect_unconfirmed") setConsentAsked(true)
       // What cannot be taken back stays saved, and the next try reuses it.
-      if (added) await takeBack(added, stored).catch(() => {})
+      if (added) await takeBack(stored).catch(() => {})
       await fail(error)
     } finally {
       setRunning(false)
@@ -310,7 +292,7 @@ function ProviderStep({ state, onState, onSignedOut, connected, onTested, onNext
                 <Input id="first-run-key" type="password" autoComplete="off" value={key} placeholder="Collez la clé ici" className="font-mono"
                   onChange={(event: { target: { value: string } }) => { setKey(event.target.value); setResult(null) }} />
                 <span className="text-meta text-muted-foreground">
-                  {saved?.credential === "stored" ? "Une clé est déjà enregistrée : collez-en une pour la remplacer. " : ""}
+                  {saved && state.credentials[id] === "stored" ? "Une clé est déjà enregistrée : collez-en une pour la remplacer. " : ""}
                   Stockée dans le fichier privé du foyer, jamais affichée ensuite.{draft.api_key_env ? "" : " Laissez vide pour un serveur local."}
                 </span>
               </Field>
@@ -366,7 +348,7 @@ function ModelStep({ state, providerId, onState, onSignedOut, onBack, onNext }: 
     let live = true
     setListing({ loading: true })
     void discoverModels(providerId).then(
-      (data) => { if (live) setListing(data.ok ? { data, loading: false } : { failure: `Découverte impossible : ${[data.status, data.error].filter((part) => part !== undefined && part !== "").join(" ") || "sans réponse"}`, loading: false }) },
+      (data) => { if (live) setListing({ data, loading: false }) },
       (error: unknown) => {
         if (!live) return
         if (error instanceof EngineError && error.status === 401) onSignedOut()
@@ -378,7 +360,7 @@ function ModelStep({ state, providerId, onState, onSignedOut, onBack, onNext }: 
 
   const models = listing.data?.models ?? []
   const announced = models.find((model) => model.id === picked)
-  const declared = announced && state.models.find((model) => model.provider === providerId && model.model === announced.id)
+  const declared = announced && findModel(state.catalogue, aliasFor(providerId, announced.id))
   const known = declared?.context_window ?? announced?.context_window
   const asksSize = announced !== undefined && known === undefined
   const typed = tokensTyped(size)
@@ -411,24 +393,22 @@ function ModelStep({ state, providerId, onState, onSignedOut, onBack, onNext }: 
       // The model is declared once, from what its provider announced and the size the owner typed, nothing more; a model
       // already declared with its size is only assigned.
       if (!declared || declared.context_window === undefined) {
-        const entry = declared ? modelDraftOf(declared) : declareDiscovered(providerId, announced)
+        const entry = declared ?? declareDiscovered(providerId, announced)
         const sized = entry.context_window === undefined ? withCapability(entry, "context_window", known ?? typed) : entry
-        const kept = state.models.map((model) => (model === declared ? sized : modelDraftOf(model)))
-        current = await writeCatalogue(state.revision, catalogueOf(state.providers.map(draftOf), declared ? kept : [...kept, sized]))
+        const saved = state.catalogue.models
+        const models = declared ? saved.map((model) => (model === declared ? sized : model)) : [...saved, sized]
+        current = await writeCatalogue(state.revision, { ...state.catalogue, models })
         onState(current)
       }
       const alias = aliasFor(providerId, announced.id)
       // The default role always takes the choice; Bosco only when it has no working model of its own.
       // Every other role, the layers and the workflow decision model are written back as they are.
-      const agents: AdminAssignment[] = current.agents.filter((agent) => agent.role !== current.default_agent).map((agent) => ({ ...agent }))
-      const bosco = agents.find((agent) => agent.role === DEFAULT_PERSONA)
-      if (!bosco && current.default_agent !== DEFAULT_PERSONA) agents.push({ role: DEFAULT_PERSONA, model: alias })
-      else if (bosco && modelProblem(current.models, bosco.model) !== null) {
-        bosco.model = alias
-        bosco.variant = undefined
-      }
-      agents.push({ role: current.default_agent, model: alias })
-      const next = await writeAssignments(current.revision, assignmentsOf(agents, current.layers, current.default_agent, current.workflow_decision ?? ""))
+      const { assignments } = current
+      const agents = { ...assignments.agents }
+      const bosco = agents[DEFAULT_PERSONA]
+      if (!bosco || modelProblem(current.catalogue, bosco.model) !== null) agents[DEFAULT_PERSONA] = { model: alias }
+      agents[assignments.default_agent] = { model: alias }
+      const next = await writeAssignments(current.revision, { ...assignments, agents })
       onState(next)
       onNext()
     } catch (error) {
@@ -519,9 +499,9 @@ function ModelStep({ state, providerId, onState, onSignedOut, onBack, onNext }: 
 }
 
 function BoscoStep({ state, onBack, onDone }: { state: AdminState; onBack: () => void; onDone: () => void }) {
-  const role = state.agents.find((agent) => agent.role === state.default_agent)
-  const model = state.models.find((entry) => entry.alias === role?.model)
-  const connection = state.providers.find((entry) => entry.id === model?.provider)
+  const alias = state.assignments.agents[state.assignments.default_agent]?.model
+  const model = alias === undefined ? undefined : findModel(state.catalogue, alias)
+  const connection = state.catalogue.providers[model?.provider ?? ""]
   const open = () => {
     location.hash = threadHref({ persona: DEFAULT_PERSONA, id: null })
     onDone()
@@ -530,9 +510,9 @@ function BoscoStep({ state, onBack, onDone }: { state: AdminState; onBack: () =>
     <>
       <section aria-label="Bosco" className="flex flex-col gap-3.5 rounded-xl border bg-card p-4.5">
         <dl className="m-0 grid grid-cols-[minmax(0,7.5rem)_minmax(0,1fr)] gap-x-3.5 gap-y-1.5">
-          <dt className="text-muted-foreground">Fournisseur</dt><dd className="m-0">{connection?.label?.trim() || connection?.id || "—"}</dd>
+          <dt className="text-muted-foreground">Fournisseur</dt><dd className="m-0">{connection?.label?.trim() || model?.provider || "—"}</dd>
           <dt className="text-muted-foreground">Modèle</dt><dd className="m-0 font-mono">{model?.model ?? "—"}</dd>
-          <dt className="text-muted-foreground">Alias</dt><dd className="m-0 font-mono">{model?.alias ?? "—"}</dd>
+          <dt className="text-muted-foreground">Alias</dt><dd className="m-0 font-mono">{model ? alias : "—"}</dd>
         </dl>
         <div className="flex items-start gap-2 rounded-md border bg-muted/40 px-2.5 py-2 text-meta">
           <InfoIcon aria-hidden className="mt-0.5 size-4 shrink-0 text-muted-foreground" />

@@ -6,7 +6,6 @@
 //! accepted once by [`AdminKeyRequest`] and never returned by any body.
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use std::collections::BTreeMap;
 
 /// What one connection's credential resolves to, never the credential.
@@ -21,152 +20,32 @@ pub enum CredentialState {
     Missing,
 }
 
-impl CredentialState {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Stored => "stored",
-            Self::Environment => "environment",
-            Self::Missing => "missing",
-        }
-    }
-}
-
-/// One connection as the administration screen shows it.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct AdminProvider {
-    pub id: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub label: Option<String>,
-    pub base_url: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub api_key_env: Option<String>,
-    /// The header names this connection adds; never the values.
-    pub header_names: Vec<String>,
-    pub connect_timeout_ms: u64,
-    pub request_timeout_ms: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub catalog_format: Option<String>,
-    /// Whether this connection fronts other vendors' models under its own aliases (stated by the
-    /// owner, or implied by an OmniRoute catalogue format): its capabilities are never guessed.
-    #[serde(default)]
-    pub proxy: bool,
-    pub enabled: bool,
-    /// `stored`, `environment` or `missing`.
-    pub credential: String,
-    /// How many enabled models go through this connection.
-    pub models: u64,
-}
-
-/// One model alias as the administration screen shows it.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct AdminModel {
-    #[serde(default)]
-    pub capability_sources:
-        std::collections::BTreeMap<crate::admin::Capability, crate::admin::CapabilitySource>,
-    /// The alias the runtime resolves (`gateway/upstream-id`).
-    pub alias: String,
-    pub provider: String,
-    pub model: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub label: Option<String>,
-    /// `chat`, `fim` or `systemone`.
-    pub api: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub context_window: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_input_tokens: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_message_tokens: Option<u64>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_output_tokens: Option<u64>,
-    pub supports_tools: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub supports_parallel_tool_calls: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub images: Option<bool>,
-    /// The provider's own thinking flag, passed through untouched: the screen does not edit it, and a
-    /// save must not drop what the file stated.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub thinking: Option<String>,
-    /// `preserve` or `omit`, as the runtime reads it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reasoning_history: Option<String>,
-    /// The effort variants this alias declares, verbatim: the screen shows their names and sends
-    /// them back unchanged, so a save never drops a body the form does not edit.
-    pub variants: BTreeMap<String, Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub default_variant: Option<String>,
-    pub enabled: bool,
-    /// Whether the connection it names is enabled.
-    pub provider_enabled: bool,
-    /// The roles and layers that currently run on it.
-    pub used_by: Vec<String>,
-}
-
-/// One role's assignment, as shown.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct AdminAssignment {
-    pub role: String,
-    pub model: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub variant: Option<String>,
-}
-
-/// The whole administration state: what the screen reads in one request.
+/// The whole administration state: the two documents as the owner writes them back, header values
+/// taken out, and beside them what the host computes about them.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AdminState {
-    /// The settings revision every write must name.
-    pub revision: u64,
-    pub providers: Vec<AdminProvider>,
-    pub models: Vec<AdminModel>,
-    #[serde(default)]
-    pub gone_models: Vec<GoneModel>,
-    /// `agents.<role>` assignments.
-    pub agents: Vec<AdminAssignment>,
-    /// `layers.<layer>` assignments, the decision model among them.
-    pub layers: Vec<AdminAssignment>,
-    pub default_agent: String,
-    /// Absent until the document has been written once.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_change: Option<AdminChange>,
-    /// Whether the materialised files still match the stored document. `false` means someone
-    /// edited `models.json` or `config.json` by hand, and the next write overwrites that edit.
-    pub files_in_sync: bool,
-    /// The model a new workflow version's `decide` step runs on when it names none; absent means
-    /// [`AdminState::workflow_decision_default`]. Independent of the permission layer `instinct`.
-    #[serde(default)]
-    pub workflow_decision: Option<String>,
+    /// The revision of the documents, which every write must name.
+    pub revision: String,
+    pub catalogue: crate::admin::Catalogue,
+    pub assignments: crate::admin::Assignments,
+    /// Where each connection's key comes from.
+    pub credentials: BTreeMap<String, CredentialState>,
+    /// Who names each alias: `agents.<role>`, `layers.<layer>`, `workflow_decision`,
+    /// `persona <id>` or `workflow <id>`.
+    pub used_by: BTreeMap<String, Vec<String>>,
+    /// The declared aliases their connection's last listing no longer announces.
+    pub gone: Vec<String>,
     /// The built-in decision model used while `workflow_decision` is unset.
-    #[serde(default)]
     pub workflow_decision_default: String,
-}
-
-/// A declared model missing from the last successful discovery, with its consumers.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct GoneModel {
-    pub alias: String,
-    pub provider: String,
-    pub model: String,
-    pub used_by: Vec<String>,
-}
-
-/// The last accepted administrative write.
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct AdminChange {
-    pub revision: u64,
-    pub at: String,
-    pub actor: String,
+    /// When the documents were last written, absent before the first file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub changed_at: Option<String>,
 }
 
 /// What a discovery run found on one connection.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AdminDiscovery {
     pub provider: String,
-    pub ok: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub status: Option<u16>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
     /// The model ids the connection announces, sorted, each with what it says about them.
     pub models: Vec<AdminDiscoveredModel>,
     #[serde(default)]
@@ -245,13 +124,13 @@ pub struct AdminConnectionTest {
     pub elapsed_ms: u64,
 }
 
-/// A write of the catalogue document: the whole document, as canonical as the screen made it.
+/// A write of the catalogue: the whole document.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AdminCatalogueRequest {
-    /// The settings revision the caller read; a different one is a conflict, never a merge.
-    pub revision: u64,
-    pub catalogue: Value,
+    /// The revision the caller read; a different one is a conflict, never a merge.
+    pub revision: String,
+    pub catalogue: crate::admin::Catalogue,
     /// Confirms that a connection whose key is stored may now point at another base URL. Without
     /// it, such a change is refused: a stored secret is never redirected by an edit alone.
     #[serde(default)]
@@ -262,8 +141,8 @@ pub struct AdminCatalogueRequest {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AdminAssignmentsRequest {
-    pub revision: u64,
-    pub assignments: Value,
+    pub revision: String,
+    pub assignments: crate::admin::Assignments,
 }
 
 /// Storing one connection's key once. `api_key` is never echoed back.
@@ -849,7 +728,7 @@ pub struct AdminRetentionWrite {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AdminKeyStored {
     pub provider: String,
-    pub credential: String,
+    pub credential: CredentialState,
     /// True when the key was written where a previous one was replaced.
     pub replaced: bool,
 }

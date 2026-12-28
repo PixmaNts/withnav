@@ -444,11 +444,6 @@ async fn the_setting_is_checked_against_its_revision_and_a_shorter_one_asks_firs
             r#"3{"days":30,"enabled":true}"#
         ]
     );
-    assert_eq!(
-        home.rows("SELECT CAST(revision AS TEXT) FROM settings_revision"),
-        ["0"],
-        "the model catalogue's revision did not move"
-    );
 
     home.sql("UPDATE setting SET value='{\"days\":0,\"enabled\":true}'; DELETE FROM run_erasure;")
         .await;

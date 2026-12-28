@@ -9,7 +9,7 @@ type Call = { method: string; path: string; headers: Record<string, string>; bod
 type Reply = { status: number; body?: unknown; code?: string; errors?: unknown[] }
 let calls: Call[] = []
 
-const STATE = { revision: 1, providers: [], models: [], agents: [], layers: [], default_agent: "bosco", files_in_sync: true, gone_models: [] }
+const STATE = { revision: "sha256:1", catalogue: { providers: {}, models: [] }, assignments: { default_agent: "bosco", agents: {}, layers: {} }, credentials: {}, used_by: {}, gone: [], workflow_decision_default: "" }
 const OFF: AdminPassword = { on: false, allowed_here: true, current_password_needed: false, replace_seconds_left: null }
 const ON = { on: true, allowed_here: true, current_password_needed: true, replace_seconds_left: null }
 const RIGHT = { ...ON, current_password_needed: false, replace_seconds_left: 480 }

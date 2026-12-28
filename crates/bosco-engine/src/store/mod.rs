@@ -92,7 +92,6 @@ pub(crate) mod retire;
 pub(crate) mod runs;
 pub(crate) mod scheduled_tasks;
 pub(crate) mod seen;
-pub(crate) mod settings;
 pub(crate) mod simulation;
 pub(crate) mod source;
 pub(crate) mod views;

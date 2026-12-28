@@ -140,6 +140,8 @@ pub struct HostState {
     /// live there.
     config_dir: Option<PathBuf>,
     data_dir: Option<PathBuf>,
+    /// The models' administration; `None` answers its routes `503 admin_unavailable`.
+    model_admin: Option<Arc<crate::admin::HostAdmin>>,
     /// The home's directories, which a backup from the owner's page copies.
     dirs: Option<Arc<crate::BoscoDirs>>,
     /// The nightly backups of `dirs`, under the same permit as those of the page.
@@ -206,6 +208,7 @@ impl HostState {
             revocations: Default::default(),
             config_dir: None,
             data_dir: None,
+            model_admin: None,
             dirs: None,
             auto_backups: None,
             backups_busy: Arc::new(tokio::sync::Semaphore::new(1)),
@@ -277,7 +280,14 @@ impl HostState {
 
     /// Serve the owner's persona conversations from `conversations`.
     pub fn with_conversations(mut self, conversations: Conversations) -> Self {
+        self.model_admin = Some(crate::admin::HostAdmin::over(&conversations.host));
         self.conversations = Some(conversations);
+        self
+    }
+
+    /// Serve the models' administration from `admin`.
+    pub fn with_model_admin(mut self, admin: Arc<crate::admin::HostAdmin>) -> Self {
+        self.model_admin = Some(admin);
         self
     }
 

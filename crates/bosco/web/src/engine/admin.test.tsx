@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { Admin } from "./admin"
+import { wire } from "./admin/wire"
 
 type Call = { method: string; path: string; body: unknown; headers: Record<string, string> }
 let calls: Call[] = []
@@ -26,7 +27,7 @@ function serve(route: Route) {
       ok: reply.status >= 200 && reply.status < 300,
       status: reply.status,
       headers: new Headers(reply.problem ? { "content-type": "application/problem+json" } : { "content-type": "application/json" }),
-      json: async () => reply.body ?? null,
+      json: async () => wire(reply.body ?? null),
     } as Response
   }))
 }
@@ -43,8 +44,7 @@ const STATE = {
   agents: [{ role: "bosco", model: "omniroute/combo/deepseek-v4-flash", variant: "high" }],
   layers: [{ role: "instinct", model: "omniroute/openrouter/typesafe/jev-1.14" }],
   default_agent: "bosco",
-  last_change: { revision: 7, at: "2026-12-16T09:00:00Z", actor: "owner" },
-  files_in_sync: true,
+  changed_at: "2026-12-16T09:00:00Z",
 }
 
 const readState = (call: Call): Reply | undefined => (call.path === "/api/v1/admin" ? { status: 200, body: STATE } : undefined)
@@ -92,7 +92,7 @@ describe("the administration shell", () => {
   })
 
   it("says nothing of the settings' last writing under the data set aside", async () => {
-    serve((call) => (call.path === "/api/v1/admin" ? { status: 200, body: { ...STATE, last_change: { revision: 3, at: "2026-12-24T10:00:00Z" } } } : readState(call)))
+    serve((call) => (call.path === "/api/v1/admin" ? { status: 200, body: { ...STATE, changed_at: "2026-12-24T10:00:00Z" } } : readState(call)))
     render(<Admin onSignedOut={signedOut} />)
     await screen.findByText("OmniRoute du homelab")
     expect(document.querySelector("[data-section=admin-last-change]")).toBeTruthy()
@@ -121,11 +121,11 @@ describe("the administration shell", () => {
     serve((call) => {
       if (call.path !== "/api/v1/admin") return undefined
       attempts += 1
-      return attempts === 1 ? { status: 500, problem: true, body: { code: "config_unreadable" } } : { status: 200, body: STATE }
+      return attempts === 1 ? { status: 500, problem: true, body: { code: "config_unreadable", errors: [{ code: "unreadable", path: "models.json", message: "models.json: line 2 column 3" }] } } : { status: 200, body: STATE }
     })
     render(<Admin onSignedOut={signedOut} />)
     expect(await screen.findByText("Impossible de lire la configuration")).toBeTruthy()
-    expect(screen.getByText("config_unreadable")).toBeTruthy()
+    expect(screen.getByText("unreadable : models.json: line 2 column 3")).toBeTruthy()
     expect(calls.every((call) => call.method === "GET")).toBe(true)
     fireEvent.click(screen.getByRole("button", { name: /Réessayer/ }))
     expect(await screen.findByText("OmniRoute du homelab")).toBeTruthy()
@@ -136,12 +136,6 @@ describe("the administration shell", () => {
     serve(() => ({ status: 401, problem: true, body: { code: "unauthenticated" } }))
     render(<Admin onSignedOut={signedOut} />)
     await waitFor(() => expect(signedOut).toHaveBeenCalled())
-  })
-
-  it("warns when the runtime's files no longer match the stored document", async () => {
-    serve((call) => (call.path === "/api/v1/admin" ? { status: 200, body: { ...STATE, files_in_sync: false } } : undefined))
-    render(<Admin onSignedOut={signedOut} />)
-    expect(await screen.findByText(/ne correspondent plus au document enregistré/)).toBeTruthy()
   })
 
   it("counts what needs a look in the sub-navigation: connections without a key, roles on an unusable model", async () => {
@@ -247,7 +241,7 @@ describe("Fournisseurs", () => {
     saveCatalogue()
     await waitFor(() => expect(catalogueWrites()).toHaveLength(1))
     const write = catalogueWrites()[0]
-    expect(write.body).toMatchObject({ revision: 7 })
+    expect(write.body).toMatchObject({ revision: "sha256:7" })
     expect(catalogueBody().catalogue.providers.omniroute.base_url).toBe("https://omniroute.example/v1")
     expect(catalogueBody().catalogue.providers.omniroute.label).toBe("Autre nom")
     expect(catalogueBody().catalogue.models).toHaveLength(2)
@@ -405,9 +399,8 @@ describe("Fournisseurs", () => {
     expect(headers.getByText("valeur conservée")).toBeTruthy()
     saveCatalogue()
     await waitFor(() => expect(catalogueWrites()).toHaveLength(1))
-    // Omitted, not emptied: the engine keeps the stored values, which the page never saw.
-    expect(catalogueBody().catalogue.providers.omniroute.headers).toBeUndefined()
-    expect(catalogueBody().catalogue.providers.omniroute.keep_headers).toEqual(["X-Title"])
+    // Sent without a value: the engine keeps the stored one, which the page never saw.
+    expect(catalogueBody().catalogue.providers.omniroute.headers).toEqual({ "X-Title": null })
   })
 
   it("disables a connection with a warning that its models stay selected, and sends it disabled", async () => {
@@ -561,6 +554,24 @@ describe("Modèles", () => {
   const select = (alias: string) => fireEvent.click(within(row(alias)).getByRole("button", { name: /./ }))
   const JEV = "omniroute/openrouter/typesafe/jev-1.14"
   const FLASH = "omniroute/combo/deepseek-v4-flash"
+
+  it("keeps the added model open after the catalogue is sorted", async () => {
+    serve((call) => {
+      if (call.path === "/api/v1/admin/catalogue") {
+        const catalogue = (call.body as { catalogue: { models: Array<{ provider: string; model: string }> } }).catalogue
+        const added = catalogue.models.find((model) => model.model === "aaa")!
+        return { status: 200, body: { ...STATE, revision: 8, models: [{ ...added, alias: "omniroute/aaa", used_by: [] }, ...STATE.models] } }
+      }
+      return readState(call)
+    })
+    render(<Admin onSignedOut={signedOut} />)
+    await screen.findByText("OmniRoute du homelab")
+    nav("Modèles")
+    fireEvent.click(screen.getByRole("button", { name: /Déclarer un modèle/ }))
+    fireEvent.change(document.querySelector("[data-model-id]") as HTMLInputElement, { target: { value: "aaa" } })
+    saveCatalogue()
+    expect(await screen.findByRole("complementary", { name: "Détail de aaa" })).toBeTruthy()
+  })
 
   it("lists each model with its identifier, connection, kind, variant, who uses it and its switch", async () => {
     serve(readState)
@@ -732,7 +743,7 @@ describe("Rôles", () => {
     fireEvent.change(screen.getByLabelText("Rôle par défaut"), { target: { value: "planner" } })
     saveRoles()
     await waitFor(() => expect(assignmentWrites()).toHaveLength(1))
-    expect(assignmentWrites()[0].body).toMatchObject({ revision: 7 })
+    expect(assignmentWrites()[0].body).toMatchObject({ revision: "sha256:7" })
     expect(documentOf().default_agent).toBe("planner")
     expect(documentOf().layers.instinct.model).toBe(JEV_ALIAS)
     await waitFor(() => expect(toast().textContent).toMatch(/Rôles enregistrés/))

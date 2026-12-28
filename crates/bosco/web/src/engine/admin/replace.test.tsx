@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { Admin } from "../admin"
+import { wire } from "./wire"
 
 // Replacing a model everywhere it is used: the dialog starts empty, the preview says what changes and what does not,
 // the toast and a banner carry the undo for ten minutes. The shared safety behaviours stay in admin.test.tsx.
@@ -28,7 +29,7 @@ function serve(route: Route) {
       ok: reply.status >= 200 && reply.status < 300,
       status: reply.status,
       headers: new Headers(reply.problem ? { "content-type": "application/problem+json" } : { "content-type": "application/json" }),
-      json: async () => reply.body ?? null,
+      json: async () => wire(reply.body ?? null),
     } as Response
   }))
 }
@@ -75,10 +76,10 @@ const PREVIEW = {
   not_changed: [{ workflow: "relance-unique-2026-11", reason: "one_shot_past" }],
 }
 const APPLIED = {
-  revision: 8, changed: PREVIEW, proposals: ["proposal-41"], not_changed: [{ workflow: "relance-unique-2026-11", reason: "one_shot_past" }, { workflow: "bilan", reason: "proposal_refused" }],
+  revision: "sha256:8", changed: PREVIEW, proposals: ["proposal-41"], not_changed: [{ workflow: "relance-unique-2026-11", reason: "one_shot_past" }, { workflow: "bilan", reason: "proposal_refused" }],
   undo_token: "tok-1",
 }
-const UNDONE = { revision: 9 }
+const UNDONE = { revision: "sha256:9" }
 
 const SOURCE_PATH = `/api/v1/admin/models/${encodeURIComponent(TERRA)}`
 const AFTER = { ...STATE, revision: 8, agents: [{ role: "bosco", model: FLASH }, { role: "planner", model: SONNET }], gone_models: [] }
@@ -223,7 +224,7 @@ describe("Remplacer par…", () => {
     await applied()
     const request = posts("/replace")[0]
     expect(request.path).toBe(`${SOURCE_PATH}/replace`)
-    expect(request.body).toEqual({ to: SONNET, variant: null, revision: 7 })
+    expect(request.body).toEqual({ to: SONNET, variant: null, revision: "sha256:7" })
     expect(request.headers["x-bosco-request"]).toBe("1")
     expect(dialog()).toBeNull()
     expect(within(toast()).getByText(/Remplacé : .*claude-sonnet-5-5/)).toBeTruthy()

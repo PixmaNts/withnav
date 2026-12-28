@@ -40,15 +40,15 @@ pub(super) fn object_only() -> Vec<Case> {
         case(
             "POST",
             "/api/v1/admin/catalogue",
-            json!({"revision": 0, "catalogue": {}}),
-            json!([0, {}]),
+            json!({"revision": "r", "catalogue": {"providers": {}, "models": []}}),
+            json!(["r", {}]),
         )
         .within(512 * 1024),
         case(
             "POST",
             "/api/v1/admin/assignments",
-            json!({"revision": 0, "assignments": {}}),
-            json!([0, {}]),
+            json!({"revision": "r", "assignments": {}}),
+            json!(["r", {}]),
         )
         .within(512 * 1024),
         case(

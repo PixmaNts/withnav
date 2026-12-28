@@ -5,6 +5,7 @@ import { FirstRun } from "./first-run"
 import { needsFirstRun } from "./shared"
 import { adminState } from "../admin-api"
 import { OMNIROUTE, chatModel, fakeHome, type Call, type Options } from "./first-run-host"
+import { wire } from "./wire"
 
 const signedOut = vi.fn()
 const done = vi.fn()
@@ -49,7 +50,7 @@ async function testedOmniroute(options: Options = {}) {
 const working = { providers: [{ ...OMNIROUTE, credential: "stored" }], models: [chatModel("omniroute", "m")], agents: [{ role: "bosco", model: "omniroute/m" }] }
 
 describe("when the first-run flow is needed", () => {
-  const state = (patch: Record<string, unknown>) => adminState({ revision: 1, providers: [], models: [], agents: [], layers: [], default_agent: "bosco", ...patch })!
+  const state = (patch: Record<string, unknown>) => adminState(wire({ revision: 1, providers: [], models: [], agents: [], layers: [], default_agent: "bosco", ...patch }))!
 
   it("is needed on an empty home and on one whose default role has no usable chat model", () => {
     expect(needsFirstRun(state({}))).toBe(true)
@@ -78,8 +79,8 @@ describe("the first-run flow", () => {
     expect(sent(calls)).toEqual(["POST /catalogue", "POST /providers/omniroute/key", "POST /providers/omniroute/test"])
     const [catalogue] = post(calls, "/catalogue")
     expect(catalogue.body).toMatchObject({
-      revision: 1, confirm_redirect: false,
-      catalogue: { version: 1, providers: { omniroute: { label: "OmniRoute", base_url: "https://omniroute.example/v1", api_key_env: "OMNIROUTE_API_KEY", catalog_format: "omniroute", proxy: true, enabled: true } }, models: [] },
+      revision: "sha256:1", confirm_redirect: false,
+      catalogue: { providers: { omniroute: { label: "OmniRoute", base_url: "https://omniroute.example/v1", api_key_env: "OMNIROUTE_API_KEY", catalog_format: "omniroute", proxy: true, enabled: true } }, models: [] },
     })
     const [key] = post(calls, "/providers/omniroute/key")
     expect(key.body).toEqual({ api_key: "sk-test-123" })
@@ -102,14 +103,14 @@ describe("the first-run flow", () => {
 
     expect(sent(calls).slice(4)).toEqual(["POST /catalogue", "POST /assignments"])
     const [, saveModel] = post(calls, "/catalogue")
-    expect(saveModel.body).toMatchObject({ revision: 2, confirm_redirect: false })
+    expect(saveModel.body).toMatchObject({ revision: "sha256:2", confirm_redirect: false })
     const saved = (saveModel.body as { catalogue: { providers: Record<string, unknown>; models: Record<string, unknown>[] } }).catalogue
     expect(Object.keys(saved.providers)).toEqual(["omniroute"])
     // Only what the provider announced is written: the other capabilities stay unknown.
     expect(saved.models).toEqual([{ provider: "omniroute", model: "combo/claude-sonnet-5-5", api: "chat", enabled: true, context_window: 200000, supports_tools: true, capability_sources: { context_window: "provider", supports_tools: "provider" } }])
     expect(post(calls, "/assignments")[0].body).toEqual({
-      revision: 3,
-      assignments: { version: 1, default_agent: "bosco", agents: { bosco: { model: SONNET } }, layers: {} },
+      revision: "sha256:3",
+      assignments: { default_agent: "bosco", agents: { bosco: { model: SONNET } }, layers: {} },
     })
   })
 
@@ -272,16 +273,29 @@ describe("the first-run flow", () => {
     await waitFor(() => expect(document.querySelector("[role=status][data-tone=bad]")?.textContent).toBe(words))
   })
 
-  it("saves nothing of a connection whose test failed, and keeps what was typed for the next try", async () => {
+  it("keeps a failed connection and its key for the next try", async () => {
     const host = await start({ testOk: false })
     await preset(/OmniRoute/)
     typeKey("sk-wrong")
     fireEvent.click(button("Tester la connexion"))
     await screen.findByText(/Clé refusée/)
-    expect(host.home.providers).toEqual([])
-    expect(sent(host.calls)).toEqual(["POST /catalogue", "POST /providers/omniroute/key", "POST /providers/omniroute/test", "POST /providers/omniroute/key/clear", "POST /catalogue"])
+    expect(host.home.providers.map((provider) => provider.id)).toEqual(["omniroute"])
+    expect(host.keys.omniroute).toBe("sk-wrong")
+    expect(sent(host.calls)).toEqual(["POST /catalogue", "POST /providers/omniroute/key", "POST /providers/omniroute/test"])
     expect((screen.getByLabelText(/^Clé/) as HTMLInputElement).value).toBe("sk-wrong")
     expect(button("Tester la connexion").disabled).toBe(false)
+  })
+
+  it("keeps a key replaced in another screen while a connection test fails", async () => {
+    const host = await start({ testOk: false, duringTest: (_home, keys) => { keys.omniroute = "replacement-key" } })
+    await preset(/OmniRoute/)
+    typeKey("first-key")
+    fireEvent.click(button("Tester la connexion"))
+    await screen.findByText(/Clé refusée/)
+    await waitFor(() => expect(button("Tester la connexion").disabled).toBe(false))
+    expect(host.keys.omniroute).toBe("replacement-key")
+    expect(host.home.providers.map((provider) => provider.id)).toContain("omniroute")
+    expect(document.body.textContent).not.toContain("replacement-key")
   })
 
   it("saves nothing either when the key is refused before the test", async () => {
@@ -292,48 +306,6 @@ describe("the first-run flow", () => {
     expect(await screen.findByRole("alert")).toBeTruthy()
     await waitFor(() => expect(host.home.providers).toEqual([]))
     expect(host.calls.some((c) => c.path.endsWith("/test"))).toBe(false)
-  })
-
-  it.each<[string, NonNullable<Options["duringTest"]>, { address?: string; models?: number }]>([
-    ["changed its address", (home) => { home.providers[0].base_url = "https://autre.example/v1"; home.revision += 1 }, { address: "https://autre.example/v1" }],
-    ["replaced its key", (_, keys) => { keys.omniroute = "sk-autre" }, {}],
-    ["declared a model on it", (home) => { home.models.push(chatModel("omniroute", "m")); home.revision += 1 }, { models: 1 }],
-  ])("leaves a connection alone when another tab %s during its failed test", async (_, duringTest, { address = "https://omniroute.example/v1", models = 0 }) => {
-    const host = await start({ testOk: false, duringTest })
-    await preset(/OmniRoute/)
-    typeKey("sk-wrong")
-    fireEvent.click(button("Tester la connexion"))
-    await screen.findByText(/Clé refusée/)
-    await waitFor(() => expect(button("Tester la connexion").disabled).toBe(false))
-    expect(host.home.providers).toMatchObject([{ id: "omniroute", base_url: address, credential: "stored" }])
-    expect(host.home.models).toHaveLength(models)
-    expect(post(host.calls, "/catalogue")).toHaveLength(1)
-  })
-
-  it.each<[string, NonNullable<Options["afterClear"]>, string[], string | undefined]>([
-    ["edits the connection", () => {}, ["omniroute"], "sk-wrong"],
-    ["edits the connection and stores its own key", (home, keys) => { home.providers[0].credential = "stored"; keys.omniroute = "sk-autre" }, ["omniroute"], "sk-autre"],
-    ["deletes the connection", (home) => { home.providers = [] }, [], undefined],
-  ])("gives the key back when another tab %s between the key and the connection taken back", async (_, edit, left, held) => {
-    const host = await start({ testOk: false, afterClear: (home, keys) => { home.providers[0].base_url = "https://autre.example/v1"; edit(home, keys); home.revision += 1 } })
-    await preset(/OmniRoute/)
-    typeKey("sk-wrong")
-    fireEvent.click(button("Tester la connexion"))
-    await screen.findByText(/Clé refusée/)
-    await waitFor(() => expect(button("Tester la connexion").disabled).toBe(false))
-    expect(host.home.providers).toMatchObject(left.map((id) => ({ id, base_url: "https://autre.example/v1", credential: "stored" })))
-    expect(host.keys.omniroute).toBe(held)
-    expect(screen.queryByRole("alert")).toBeNull()
-    expect(host.calls.at(-1)).toMatchObject({ method: "GET", path: "/api/v1/admin" })
-  })
-
-  it("leaves a connection without a key when another tab gives it one during its failed test", async () => {
-    const host = await start({ testOk: false, duringTest: (home) => { home.providers[0].credential = "stored" } })
-    await preset(/Ollama/)
-    fireEvent.click(button("Tester la connexion"))
-    await waitFor(() => expect(post(host.calls, "/providers/ollama/test")).toHaveLength(1))
-    await waitFor(() => expect(button("Tester la connexion").disabled).toBe(false))
-    expect(host.home.providers).toMatchObject([{ id: "ollama", credential: "stored" }])
   })
 
   it("leaves a connection saved before as it is when its test fails", async () => {

@@ -9,11 +9,11 @@ import { Callout, Pill, plural } from "../../ui"
 import { EngineError } from "../api"
 import {
   clearAdminKey, discoverModels, getAdmin, getPresets, storeAdminKey, testConnection,
-  type AdminConnectionTest, type AdminPreset, type AdminDiscoveredModel, type AdminDiscovery, type AdminProvider, type AdminState, type ModelDraft, type ProviderDraft,
+  type AdminConnectionTest, type AdminPreset, type AdminDiscoveredModel, type AdminDiscovery, type AdminCredential, type AdminState, type Provider, type ModelDraft, type ProviderDraft,
 } from "../admin-api"
 import { HeadersEditor } from "./headers"
 import { FoldSummary, EmptyState, FieldError, Hint, PageHead, SELECT, type Notify } from "./parts"
-import { testFailureFr, lacksKey, CREDENTIAL, MAX_MODELS, consumerOf, declareDiscovered, explain, redirectsCredential, tooManyModels } from "./shared"
+import { aliasFor, testFailureFr, lacksKey, CREDENTIAL, MAX_MODELS, consumerOf, declareDiscovered, explain, redirectsCredential, tooManyModels } from "./shared"
 
 /** The last connection test run from this page, with when it ran. Never kept across a reload: it is an observation. */
 export type TestRun = { result: AdminConnectionTest; at: number }
@@ -92,9 +92,7 @@ export function ProvidersScreen(props: ProvidersProps) {
   }
   const add = (draft: ProviderDraft) => {
     setPicker(null)
-    // A connection added here starts with no header. Saying so keeps one removed and added again under the
-    // same identifier from getting its old headers back, unseen.
-    props.onAdd({ ...draft, headers: {} })
+    props.onAdd(draft)
   }
   return (
     <div className="flex flex-col gap-4" data-screen-panel="providers">
@@ -159,13 +157,14 @@ export function ProvidersScreen(props: ProvidersProps) {
 
 function ProviderCard({ index, provider, ...props }: ProvidersProps & { index: number; provider: ProviderDraft }) {
   const { providers, models, state, busy, open, setOpen, replace, replaceModels, notify, tests, testing, runTest, problems, fieldErrors } = props
-  const saved = state.providers.find((entry) => entry.id === provider.id)
+  const saved = state.catalogue.providers[provider.id]
+  const held = saved && state.credentials[provider.id]
   const id = provider.id.trim()
   const name = provider.label?.trim() || id || "Nouveau fournisseur"
   const declared = id ? models.filter((model) => model.provider.trim() === id).length : 0
-  const credential = saved && saved.credential === "missing" && !lacksKey(saved)
+  const credential = held === "missing" && !lacksKey(state, provider.id)
     ? { label: "Sans clé", tone: "muted" as const }
-    : CREDENTIAL[saved?.credential ?? "missing"] ?? CREDENTIAL.missing
+    : CREDENTIAL[held ?? "missing"] ?? CREDENTIAL.missing
   const problem = problems[index]
   const fieldProblem = Object.keys(fieldErrors).some((path) => path.startsWith(`/providers/${id}/`))
   // A connection with a problem stays open: the message sits beside the field to fix, so it is never hidden behind a closed card.
@@ -191,7 +190,7 @@ function ProviderCard({ index, provider, ...props }: ProvidersProps & { index: n
       </div>
       <p className="m-0 truncate font-mono text-meta text-muted-foreground" title={provider.base_url}>{provider.base_url || "URL à renseigner"}</p>
       <div className="flex flex-wrap items-center gap-1.5">
-        <Pill tone={credential.tone} data-credential={saved?.credential ?? "missing"}>{credential.label}</Pill>
+        <Pill tone={credential.tone} data-credential={held ?? "missing"}>{credential.label}</Pill>
         <Pill data-models-count>{declared === 0 ? "Aucun modèle" : plural(declared, "modèle", "modèles")}</Pill>
         {!provider.enabled && <Pill>Désactivé</Pill>}
       </div>
@@ -200,7 +199,7 @@ function ProviderCard({ index, provider, ...props }: ProvidersProps & { index: n
         {running ? <><SpinnerGapIcon aria-hidden className="size-3.5 animate-spin text-accent-text motion-reduce:animate-none" /><span>Test en cours…</span></>
           : !run ? <><MinusIcon aria-hidden className="size-3.5 text-muted-foreground" /><span className="text-muted-foreground">Jamais testé</span></>
           : run.result.ok ? <><CheckIcon aria-hidden className="size-3.5 text-ok" /><span className="font-mono">OK · {run.result.elapsed_ms} ms</span><span className="ml-auto whitespace-nowrap text-muted-foreground">{ago(run.at)}</span></>
-          : <><XIcon aria-hidden className="size-3.5 text-destructive" /><span className="min-w-0 text-destructive" title={run.result.error}>{testFailureFr(run.result, saved?.credential === "missing" ? "field" : "sent")}</span><span className="ml-auto whitespace-nowrap text-muted-foreground">{ago(run.at)}</span></>}
+          : <><XIcon aria-hidden className="size-3.5 text-destructive" /><span className="min-w-0 text-destructive" title={run.result.error}>{testFailureFr(run.result, held === "missing" ? "field" : "sent")}</span><span className="ml-auto whitespace-nowrap text-muted-foreground">{ago(run.at)}</span></>}
       </div>
       <div className="flex flex-wrap items-center gap-2">
         <Button size="sm" variant="outline" disabled={busy || running || !id} data-action="test-provider" onClick={() => runTest(id)}>
@@ -213,7 +212,7 @@ function ProviderCard({ index, provider, ...props }: ProvidersProps & { index: n
         </Button>
       </div>
       {expanded && (
-        <ProviderEditor index={index} provider={provider} saved={saved} name={name} declared={declared}
+        <ProviderEditor index={index} provider={provider} saved={saved} held={held} name={name} declared={declared}
           problem={problem} urlError={fieldErrors[providerFieldPath(provider.id, "base_url")]} envError={fieldErrors[providerFieldPath(provider.id, "api_key_env")]}
           update={update} {...props} />
       )}
@@ -221,10 +220,12 @@ function ProviderCard({ index, provider, ...props }: ProvidersProps & { index: n
   )
 }
 
-function ProviderEditor({ index, provider, saved, name, declared, problem, urlError, envError, update, ...props }: ProvidersProps & {
+function ProviderEditor({ index, provider, saved, held, name, declared, problem, urlError, envError, update, ...props }: ProvidersProps & {
   index: number
   provider: ProviderDraft
-  saved?: AdminProvider
+  saved?: Provider
+  /** Where the saved connection's key comes from. */
+  held?: AdminCredential
   name: string
   declared: number
   problem?: string
@@ -337,9 +338,11 @@ function ProviderEditor({ index, provider, saved, name, declared, problem, urlEr
 
   // What stops the removal: models of this connection that a role, a persona or a workflow still names, as the
   // service read them. The engine refuses such a save too; saying it here names who to reassign first.
-  const blockers = state.models
-    .filter((model) => model.provider === saved?.id && model.used_by.length > 0)
-    .map((model) => ({ alias: model.alias, users: model.used_by.map((entry) => consumerOf(entry).label) }))
+  const blockers = state.catalogue.models
+    .filter((model) => saved && model.provider === provider.id)
+    .map((model) => aliasFor(model.provider, model.model))
+    .map((alias) => ({ alias, users: (state.used_by[alias] ?? []).map((entry) => consumerOf(entry).label) }))
+    .filter((blocker) => blocker.users.length > 0)
 
   const remove = () => {
     replace(providers.filter((_, at) => at !== index))
@@ -378,20 +381,20 @@ function ProviderEditor({ index, provider, saved, name, declared, problem, urlEr
         <Field className="min-w-56 flex-1">
           <FieldLabel htmlFor={`provider-key-${index}`}>Clé</FieldLabel>
           <Input id={`provider-key-${index}`} type="password" value={key} autoComplete="off" data-provider-key
-            placeholder={saved?.credential === "stored" ? "remplacer la clé enregistrée" : "coller la clé une fois"}
+            placeholder={held === "stored" ? "remplacer la clé enregistrée" : "coller la clé une fois"}
             onChange={(event: { target: { value: string } }) => setKey(event.target.value)} />
         </Field>
         <Button size="sm" variant="outline" disabled={busy || storing || !id} data-action="store-key" onClick={() => void store()}>
           <KeyIcon aria-hidden />Enregistrer la clé
         </Button>
-        {saved?.credential === "stored" && (
+        {held === "stored" && (
           <Button size="sm" variant="ghost" disabled={busy || storing} data-action="clear-key" onClick={() => void clear()}>
             <TrashIcon aria-hidden />Oublier la clé
           </Button>
         )}
       </div>
       <Hint>Une clé n’est jamais réaffichée ni journalisée ; elle est écrite dans le fichier privé du foyer.</Hint>
-      {redirectsCredential(provider, saved) && (
+      {redirectsCredential(provider, saved, held) && (
         <Callout tone="warn" title="Une clé utilisable serait envoyée ailleurs">
           <p className="m-0">
             {saved
@@ -406,7 +409,7 @@ function ProviderEditor({ index, provider, saved, name, declared, problem, urlEr
           </label>
         </Callout>
       )}
-      <HeadersEditor id={`provider-header-${index}`} provider={provider} renamed={!saved} update={update} />
+      <HeadersEditor id={`provider-header-${index}`} provider={provider} saved={saved} update={update} />
       <div className="flex flex-col gap-1">
         <label className="flex items-center gap-2 text-sm pointer-coarse:min-h-11">
           <input type="checkbox" checked={provider.proxy === true || provider.catalog_format === "omniroute"}

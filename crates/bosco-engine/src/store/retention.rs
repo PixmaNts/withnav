@@ -276,9 +276,6 @@ impl Store {
     /// Save the setting at the revision the owner read. When it erases sooner than before, or
     /// starts erasing, the runs it would erase at once are counted and refused unless
     /// `confirmed` covers them: an owner agrees to a number he was shown.
-    ///
-    /// The setting counts its own revisions instead of moving `settings_revision`: that one
-    /// guards the model catalogue, whose open screens would be told their document changed.
     pub(crate) async fn write_retention(
         &self,
         expected: u64,

@@ -5,21 +5,16 @@ import { Button } from "@/components/ui/button"
 import { Field, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { Callout, Pill, plural } from "../../ui"
-import type { AdminAssignment, AdminState } from "../admin-api"
+import type { AdminState, Assignment, Assignments, ModelDraft } from "../admin-api"
 import { DecisionTest, DecisionUses, DeclareDecision, speaksDecision, type DecisionUse } from "./decisions"
 import { FieldError, Group, PageHead, SELECT } from "./parts"
-import { API_LABEL, LAYER_APIS, modelProblem, roleLabel } from "./shared"
+import { API_LABEL, LAYER_APIS, aliasFor, findModel, isOn, modelProblem, roleLabel } from "./shared"
 
 export type RolesProps = {
   state: AdminState
-  agents: AdminAssignment[]
-  layers: AdminAssignment[]
-  defaultAgent: string
-  workflowDecision: string
-  replaceAgents: (next: AdminAssignment[]) => void
-  replaceLayers: (next: AdminAssignment[]) => void
-  replaceDefault: (next: string) => void
-  replaceWorkflowDecision: (next: string) => void
+  /** The roles as drafted, not yet saved. */
+  assignments: Assignments
+  replace: (next: Assignments) => void
   goModels: () => void
   busy: boolean
   /** Why a declaration may not write now, `null` when it may. */
@@ -45,27 +40,35 @@ function Row({ what, sub, pick, note, bad, ...rest }: { what: ReactNode; sub?: R
   )
 }
 
-export function RolesScreen({ state, agents, layers, defaultAgent, workflowDecision, replaceAgents, replaceLayers, replaceDefault, replaceWorkflowDecision, goModels, busy, declareBlocked, declareDecision, onReplace, goRoles, onSignedOut }: RolesProps) {
-  const available = (model: { enabled: boolean; provider_enabled: boolean }) => model.enabled && model.provider_enabled
-  const aliases = state.models.filter(available).map((model) => model.alias)
+export function RolesScreen({ state, assignments, replace, goModels, busy, declareBlocked, declareDecision, onReplace, goRoles, onSignedOut }: RolesProps) {
+  const { agents, layers } = assignments
+  const defaultAgent = assignments.default_agent
+  const workflowDecision = assignments.workflow_decision ?? ""
+  const replaceAgents = (next: Assignments["agents"]) => replace({ ...assignments, agents: next })
+  const replaceLayers = (next: Assignments["layers"]) => replace({ ...assignments, layers: next })
+  const without = (record: Record<string, Assignment>, role: string) => Object.fromEntries(Object.entries(record).filter(([key]) => key !== role))
+  const { catalogue } = state
+  const aliasesOf = (keep: (model: ModelDraft) => boolean) =>
+    catalogue.models.filter((model) => isOn(catalogue, model) && keep(model)).map((model) => aliasFor(model.provider, model.model))
+  const aliases = aliasesOf(() => true)
   // Each layer speaks one wire API; offering only the models that speak it avoids a refused save.
   const layerAliases: Record<string, string[]> = Object.fromEntries(
-    Object.entries(LAYER_APIS).map(([layer, api]) => [layer, state.models.filter((model) => available(model) && model.api === api).map((model) => model.alias)]),
+    Object.entries(LAYER_APIS).map(([layer, api]) => [layer, aliasesOf((model) => model.api === api)]),
   )
   const decisionAliases = layerAliases.instinct
   const defaultAvailable = speaksDecision(state, state.workflow_decision_default)
-  const savedInstinct = state.layers.find((layer) => layer.role === "instinct")?.model
+  const savedInstinct = state.assignments.layers.instinct?.model
   const instinctTest = (model: string) => (
     <DecisionTest label="la couche Décision" alias={model} unsaved={model !== savedInstinct} revision={state.revision} onSignedOut={onSignedOut} />
   )
-  const variantsOf = (alias: string) => Object.keys(state.models.find((model) => model.alias === alias)?.variants ?? {})
+  const variantsOf = (alias: string) => Object.keys(findModel(catalogue, alias)?.variants ?? {})
   // A model its provider no longer announces fails at its next call even though the catalogue still declares it.
   const goneProblem = (alias: string) => {
-    const gone = state.gone_models.find((entry) => entry.alias === alias)
-    return gone ? `Disparu de ${state.providers.find((provider) => provider.id === gone.provider)?.label?.trim() || gone.provider}` : null
+    const provider = state.gone.includes(alias) ? findModel(catalogue, alias)?.provider : undefined
+    return provider ? `Disparu de ${catalogue.providers[provider]?.label?.trim() || provider}` : null
   }
-  const problemOf = (alias: string) => modelProblem(state.models, alias) ?? goneProblem(alias)
-  const used = useMemo(() => new Set([...agents, ...layers].map((assignment) => assignment.model)), [agents, layers])
+  const problemOf = (alias: string) => modelProblem(catalogue, alias) ?? goneProblem(alias)
+  const used = useMemo(() => new Set([...Object.values(agents), ...Object.values(layers)].map((assignment) => assignment.model)), [agents, layers])
   const [newRole, setNewRole] = useState("")
   const [newModel, setNewModel] = useState("")
   const [newVariant, setNewVariant] = useState("")
@@ -78,7 +81,7 @@ export function RolesScreen({ state, agents, layers, defaultAgent, workflowDecis
       setRoleError("Nommez le rôle avant de l’ajouter.")
       return
     }
-    if (agents.some((agent) => agent.role === role)) {
+    if (role in agents) {
       setRoleError(`Le rôle ${role} existe déjà : modifiez son modèle dans la liste.`)
       return
     }
@@ -86,7 +89,7 @@ export function RolesScreen({ state, agents, layers, defaultAgent, workflowDecis
       setRoleError("Aucun modèle activé à affecter : déclarez-en un d’abord.")
       return
     }
-    replaceAgents([...agents, { role, model, variant: newVariant.trim() || undefined }])
+    replaceAgents({ ...agents, [role]: { model, variant: newVariant.trim() || undefined } })
     setNewRole("")
     setNewVariant("")
     setRoleError(null)
@@ -95,12 +98,9 @@ export function RolesScreen({ state, agents, layers, defaultAgent, workflowDecis
   const toModels = (label: string) => (
     <button type="button" className="cursor-pointer border-0 bg-transparent p-0 text-info hover:underline pointer-coarse:min-h-11" onClick={goModels}>{label}</button>
   )
-  const noVariant = (assignment: AdminAssignment) => variantsOf(assignment.model).length === 0 && !assignment.variant
-  const generated = (alias: string) => {
-    const provider = state.models.find((model) => model.alias === alias)?.provider
-    return state.providers.find((entry) => entry.id === provider)?.catalog_format === "omniroute"
-  }
-  const variantReason = (assignment: AdminAssignment) => {
+  const noVariant = (assignment: Assignment) => variantsOf(assignment.model).length === 0 && !assignment.variant
+  const generated = (alias: string) => catalogue.providers[findModel(catalogue, alias)?.provider ?? ""]?.catalog_format === "omniroute"
+  const variantReason = (assignment: Assignment) => {
     if (!noVariant(assignment)) return null
     return generated(assignment.model)
       ? <span>Le catalogue OmniRoute fournit les variantes de ce modèle. {toModels("Déclarer les vôtres")}</span>
@@ -108,8 +108,8 @@ export function RolesScreen({ state, agents, layers, defaultAgent, workflowDecis
   }
 
   /** A model select and its variant select: changing the model drops a variant the new model does not declare. */
-  const pick = (kind: "rôle" | "couche", assignment: AdminAssignment, options: string[], id: string, set: (next: AdminAssignment) => void) => {
-    const label = roleLabel(assignment.role)
+  const pick = (kind: "rôle" | "couche", role: string, assignment: Assignment, options: string[], id: string, set: (next: Assignment) => void) => {
+    const label = roleLabel(role)
     const variants = variantsOf(assignment.model)
     return (
       <>
@@ -139,8 +139,7 @@ export function RolesScreen({ state, agents, layers, defaultAgent, workflowDecis
   }
 
   const layerRow = (role: string, what: string, sub: ReactNode, absent = "Non configurée : le rôle par défaut s’applique.") => {
-    const index = layers.findIndex((layer) => layer.role === role)
-    const layer = layers[index]
+    const layer = layers[role]
     const options = layerAliases[role] ?? aliases
     if (!layer) {
       return (
@@ -148,7 +147,7 @@ export function RolesScreen({ state, agents, layers, defaultAgent, workflowDecis
           pick={<p className="m-0 self-center text-meta text-muted-foreground">{absent}</p>}
           note={<>
             <Button size="sm" variant="outline" className="h-auto min-h-8 max-w-full shrink whitespace-normal" disabled={!options.length}
-              onClick={() => replaceLayers([...layers, { role, model: options[0] }])}>
+              onClick={() => replaceLayers({ ...layers, [role]: { model: options[0] } })}>
               <PlusIcon aria-hidden />Ajouter la couche {roleLabel(role)}
             </Button>
             {!options.length && (
@@ -159,13 +158,13 @@ export function RolesScreen({ state, agents, layers, defaultAgent, workflowDecis
     }
     return (
       <Row key={role} data-layer={role} what={what} sub={sub} bad={problemOf(layer.model) !== null}
-        pick={pick("couche", layer, options, `layer-${role}`, (next) => replaceLayers(layers.map((entry, at) => (at === index ? next : entry))))}
+        pick={pick("couche", role, layer, options, `layer-${role}`, (next) => replaceLayers({ ...layers, [role]: next }))}
         note={<>
           {unavailable(layer.model)}
           {variantReason(layer)}
           {role === "instinct" && instinctTest(layer.model)}
           <Button size="sm" variant="ghost" className="ml-auto" aria-label={`Retirer la couche ${roleLabel(role)}`} data-action="remove-layer"
-            onClick={() => replaceLayers(layers.filter((_, at) => at !== index))}>
+            onClick={() => replaceLayers(without(layers, role))}>
             <TrashIcon aria-hidden />
           </Button>
         </>} />
@@ -178,16 +177,16 @@ export function RolesScreen({ state, agents, layers, defaultAgent, workflowDecis
 
       <Group title="Conversation" help="Le modèle avec lequel chaque rôle parle et agit." data-section="admin-agents">
         <Row what={<label htmlFor="admin-default-agent">Rôle par défaut</label>} sub="Le rôle dont le modèle sert quand aucun autre n’est nommé."
-          pick={<Input id="admin-default-agent" value={defaultAgent} onChange={(event: { target: { value: string } }) => replaceDefault(event.target.value)} />} />
-        {agents.map((agent, index) => (
-          <Row key={agent.role} data-agent={agent.role} what={roleLabel(agent.role)} sub={agent.role === defaultAgent ? "Rôle par défaut" : "Rôle"} bad={problemOf(agent.model) !== null}
-            pick={pick("rôle", agent, aliases, `agent-${index}`, (next) => replaceAgents(agents.map((entry, at) => (at === index ? next : entry))))}
+          pick={<Input id="admin-default-agent" value={defaultAgent} onChange={(event: { target: { value: string } }) => replace({ ...assignments, default_agent: event.target.value })} />} />
+        {Object.entries(agents).map(([role, agent], index) => (
+          <Row key={role} data-agent={role} what={roleLabel(role)} sub={role === defaultAgent ? "Rôle par défaut" : "Rôle"} bad={problemOf(agent.model) !== null}
+            pick={pick("rôle", role, agent, aliases, `agent-${index}`, (next) => replaceAgents({ ...agents, [role]: next }))}
             note={<>
               {unavailable(agent.model)}
               {variantReason(agent)}
-              <Button size="sm" variant="ghost" className="ml-auto" aria-label={`Retirer le rôle ${roleLabel(agent.role)}`} data-action="remove-agent"
-                disabled={agent.role === defaultAgent} title={agent.role === defaultAgent ? "Le rôle par défaut ne peut pas être retiré." : undefined}
-                onClick={() => replaceAgents(agents.filter((_, at) => at !== index))}>
+              <Button size="sm" variant="ghost" className="ml-auto" aria-label={`Retirer le rôle ${roleLabel(role)}`} data-action="remove-agent"
+                disabled={role === defaultAgent} title={role === defaultAgent ? "Le rôle par défaut ne peut pas être retiré." : undefined}
+                onClick={() => replaceAgents(without(agents, role))}>
                 <TrashIcon aria-hidden />
               </Button>
             </>} />
@@ -221,7 +220,7 @@ export function RolesScreen({ state, agents, layers, defaultAgent, workflowDecis
         <Row data-section="admin-workflow-decision" what={<label htmlFor="admin-workflow-decision">Modèle de décision des workflows</label>}
           sub={<>Répond aux étapes <code className="font-mono">decide</code> des nouveaux workflows qui ne nomment aucun modèle.</>}
           pick={
-            <select id="admin-workflow-decision" className={SELECT} value={workflowDecision} onChange={(event) => replaceWorkflowDecision(event.target.value)}>
+            <select id="admin-workflow-decision" className={SELECT} value={workflowDecision} onChange={(event) => replace({ ...assignments, workflow_decision: event.target.value || undefined })}>
               <option value="">Par défaut ({state.workflow_decision_default}{defaultAvailable ? "" : ", indisponible"})</option>
               {workflowDecision && !decisionAliases.includes(workflowDecision) && <option value={workflowDecision}>{workflowDecision} (indisponible)</option>}
               {decisionAliases.map((alias) => <option key={alias} value={alias}>{alias}</option>)}
@@ -237,7 +236,7 @@ export function RolesScreen({ state, agents, layers, defaultAgent, workflowDecis
               </span>
             )}
             <DecisionTest label="le modèle de décision des workflows" alias={workflowDecision || state.workflow_decision_default}
-              unsaved={workflowDecision !== (state.workflow_decision ?? "")} disabled={workflowDecision === "" && !defaultAvailable}
+              unsaved={workflowDecision !== (state.assignments.workflow_decision ?? "")} disabled={workflowDecision === "" && !defaultAvailable}
               revision={state.revision} onSignedOut={onSignedOut} />
           </>} />
         <p className="m-0 px-4 py-2.5 text-meta text-muted-foreground" data-section="admin-decision-help">

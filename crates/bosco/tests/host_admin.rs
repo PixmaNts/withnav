@@ -4,7 +4,6 @@
 //! Nothing here reads the machine's own configuration: every directory is temporary and the
 //! provider is a local fake, so a key written by a test never leaves it.
 
-use std::collections::BTreeMap;
 use std::path::Path;
 
 use axum::body::Body;
@@ -13,9 +12,7 @@ use axum::response::Response;
 use bosco::BoscoDirs;
 use bosco::admin::HostAdmin;
 use bosco::pairing::PairingStore;
-use bosco::personas::Roster;
 use bosco::web::{HostConfig, HostState, router};
-use bosco_engine::AdminKeyOutcome;
 use bosco_engine::ports::models::{
     CompleteRequest, DecideRequest, Decision, ModelCall, ModelError, ModelFuture, Models, Usage,
 };
@@ -32,8 +29,6 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 #[path = "support/clock.rs"]
 mod clock;
-#[path = "support/documents.rs"]
-mod documents;
 use clock::HandClock;
 
 #[path = "support/vault.rs"]
@@ -47,12 +42,13 @@ struct Home {
     key_dir: tempfile::TempDir,
     app: axum::Router,
     engine: Engine,
+    admin: std::sync::Arc<HostAdmin>,
     /// The engine's clock, which a test moves to pass a one-shot workflow's instant.
     clock: std::sync::Arc<HandClock>,
 }
 
 impl Home {
-    /// A home whose files already name one connection, and whose engine has adopted them.
+    /// A home whose files already name one connection.
     async fn new(api: &str) -> Self {
         Self::build(api, false).await
     }
@@ -102,28 +98,23 @@ impl Home {
         let engine = Engine::open_with_clock(dirs.engine_db(), clock.clone()).unwrap();
         engine.set_personas(["bosco", "budget"]);
         if second_decision_model {
-            engine.set_models(std::sync::Arc::new(Decisions));
+            engine.set_models(std::sync::Arc::new(Decisions(dirs.models_path())));
         }
-        engine.set_admin_environment(std::sync::Arc::new(HostAdmin::new(
-            dirs.config_dir.clone(),
-            dirs.models_path(),
-            dirs.personas_dir.clone(),
-            Roster::load(&dirs.personas_dir).unwrap(),
-            BTreeMap::new(),
-        )));
-        documents::save_files(&engine, &dirs.config_dir).await;
+        let admin = std::sync::Arc::new(HostAdmin::new(engine.clone(), dirs.clone()));
         let config = HostConfig {
             listen: "127.0.0.1:8711".parse().unwrap(),
             public_origin: None,
         };
         let state = HostState::new(engine.clone(), dirs.browser_db(), TOKEN.into(), &config)
             .unwrap()
-            .with_config_dir(dirs.config_dir.clone());
+            .with_config_dir(dirs.config_dir.clone())
+            .with_model_admin(admin.clone());
         Self {
             root,
             key_dir,
             app: router(state),
             engine,
+            admin,
             clock,
         }
     }
@@ -281,12 +272,9 @@ async fn a_proxy_alias_is_never_looked_up_and_only_the_owner_may_ask() {
         .await;
     assert_eq!(written.status(), StatusCode::OK);
     let state = body(home.read(&cookie, "/api/v1/admin").await).await;
-    assert_eq!(state["providers"][0]["proxy"], json!(true));
-    let runtime: Value =
-        serde_json::from_slice(&std::fs::read(home.dirs().models_path()).unwrap()).unwrap();
-    assert!(
-        runtime["providers"]["local"].get("proxy").is_none(),
-        "the proxy flag never reaches the runtime's file"
+    assert_eq!(
+        state["catalogue"]["providers"]["local"]["proxy"],
+        json!(true)
     );
 
     let path = "/api/v1/admin/models/local%2Fprobe/capability-suggestion";
@@ -311,7 +299,6 @@ async fn a_proxy_alias_is_never_looked_up_and_only_the_owner_may_ask() {
 
 fn catalogue(base_url: &str) -> Value {
     json!({
-        "version": 1,
         "providers": {
             "local": {
                 "base_url": base_url,
@@ -329,7 +316,6 @@ fn catalogue(base_url: &str) -> Value {
 
 fn assignments() -> Value {
     json!({
-        "version": 1,
         "default_agent": "bosco",
         "agents": {"bosco": {"model": "local/probe"}},
         "layers": {"instinct": {"model": "local/openrouter/typesafe/jev-1.14"}}
@@ -338,43 +324,41 @@ fn assignments() -> Value {
 
 // Given a home whose files already name one connection
 // When the screen reads its administration state
-// Then the imported document is there, the files are in sync, and no key is reported as present
+// Then the files' documents are there, and no key is reported as present
 #[tokio::test]
 async fn the_imported_home_reads_back_through_the_route() {
     let home = Home::new("http://127.0.0.1:9/v1").await;
     let cookie = home.cookie().await;
     let state = body(home.read(&cookie, "/api/v1/admin").await).await;
-    assert_eq!(state["providers"][0]["id"], json!("local"));
-    assert_eq!(state["providers"][0]["credential"], json!("missing"));
+    assert_eq!(state["credentials"]["local"], json!("missing"));
     assert_eq!(
-        state["models"]
+        state["catalogue"]["models"]
             .as_array()
             .unwrap()
             .iter()
-            .map(|model| model["alias"].as_str().unwrap())
+            .map(|model| model["model"].as_str().unwrap())
             .collect::<Vec<_>>(),
-        [
-            "local/openrouter/typesafe/jev-1.14",
-            "local/probe",
-            "local/replacement"
-        ],
+        ["openrouter/typesafe/jev-1.14", "probe", "replacement"],
         "the catalogue lists its aliases in key order"
     );
-    assert_eq!(state["files_in_sync"], json!(true));
-    assert_eq!(state["agents"][0]["model"], json!("local/probe"));
-    assert!(state["revision"].as_u64().unwrap() >= 1);
+    assert_eq!(
+        state["assignments"]["agents"]["bosco"]["model"],
+        json!("local/probe")
+    );
+    assert_eq!(state["used_by"]["local/probe"], json!(["agents.bosco"]));
+    assert!(state["revision"].as_str().unwrap().starts_with("sha256:"));
 }
 
 // Given an imported home
 // When the owner writes a new catalogue at the revision read
-// Then the runtime's own file holds the materialised catalogue, the other client's key of
-//   `config.json` is kept, and the labels stay out of it
+// Then the runtime's own file holds the catalogue and the other client's key of `config.json` is
+//   kept
 #[tokio::test]
 async fn a_write_materialises_the_runtimes_files_and_keeps_other_keys() {
     let home = Home::new("http://127.0.0.1:9/v1").await;
     let cookie = home.cookie().await;
     let state = body(home.read(&cookie, "/api/v1/admin").await).await;
-    let revision = state["revision"].as_u64().unwrap();
+    let revision = state["revision"].clone();
     let response = home
         .owner(
             &cookie,
@@ -389,10 +373,6 @@ async fn a_write_materialises_the_runtimes_files_and_keeps_other_keys() {
     assert_eq!(
         written["providers"]["local"]["base_url"],
         json!("http://127.0.0.1:9/v1")
-    );
-    assert!(
-        written["providers"]["local"]["label"].is_null(),
-        "a display label never reaches the runtime"
     );
     assert_eq!(
         written["models"]["local/probe"]["supports_tools"],
@@ -419,9 +399,7 @@ async fn a_write_materialises_the_runtimes_files_and_keeps_other_keys() {
 async fn a_stale_write_is_a_conflict() {
     let home = Home::new("http://127.0.0.1:9/v1").await;
     let cookie = home.cookie().await;
-    let revision = body(home.read(&cookie, "/api/v1/admin").await).await["revision"]
-        .as_u64()
-        .unwrap();
+    let revision = body(home.read(&cookie, "/api/v1/admin").await).await["revision"].clone();
     let applied = home
         .owner(
             &cookie,
@@ -451,9 +429,7 @@ async fn a_stale_write_is_a_conflict() {
 async fn an_invalid_assignment_is_unprocessable() {
     let home = Home::new("http://127.0.0.1:9/v1").await;
     let cookie = home.cookie().await;
-    let revision = body(home.read(&cookie, "/api/v1/admin").await).await["revision"]
-        .as_u64()
-        .unwrap();
+    let revision = body(home.read(&cookie, "/api/v1/admin").await).await["revision"].clone();
     let response = home
         .owner(
             &cookie,
@@ -536,7 +512,7 @@ async fn a_connection_is_tested_and_discovered_without_storing() {
     assert_eq!(report["ok"], json!(true));
     assert_eq!(report["models"], json!(2));
     let state = body(home.read(&cookie, "/api/v1/admin").await).await;
-    assert_eq!(state["providers"][0]["credential"], json!("stored"));
+    assert_eq!(state["credentials"]["local"], json!("stored"));
 }
 
 // Given a saved connection that names no key variable, as the presets of local servers make it
@@ -750,71 +726,8 @@ async fn a_key_is_stored_privately_and_never_returned() {
         .await;
     assert_eq!(cleared.status(), StatusCode::NO_CONTENT);
     let state = body(home.read(&cookie, "/api/v1/admin").await).await;
-    assert_eq!(state["providers"][0]["credential"], json!("missing"));
+    assert_eq!(state["credentials"]["local"], json!("missing"));
     assert!(!state.to_string().contains("sk-host-test"));
-}
-
-// Given a stored key
-// When a form takes back the key it typed while another one is stored, then the one that is
-// Then the first is refused and changes nothing, and the second clears it
-#[tokio::test]
-async fn a_key_is_taken_back_only_while_it_is_the_one_stored() {
-    let home = Home::new("http://127.0.0.1:1/v1").await;
-    let cookie = home.cookie().await;
-    let key = "/api/v1/admin/providers/local/key";
-    let clear = "/api/v1/admin/providers/local/key/clear";
-    let of = |key: &str| Some(json!({ "api_key": key }));
-    home.owner(&cookie, "POST", key, of("sk-of-another-tab"))
-        .await;
-    let refused = home.owner(&cookie, "POST", clear, of("sk-typed")).await;
-    assert_eq!(refused.status(), StatusCode::CONFLICT);
-    assert_eq!(body(refused).await["code"], "key_changed");
-    let state = body(home.read(&cookie, "/api/v1/admin").await).await;
-    assert_eq!(state["providers"][0]["credential"], json!("stored"));
-    let malformed = home
-        .owner(&cookie, "POST", clear, Some(json!({"key": "sk-typed"})))
-        .await;
-    assert_eq!(malformed.status(), StatusCode::BAD_REQUEST);
-    let cleared = home
-        .owner(&cookie, "POST", clear, of(" sk-of-another-tab "))
-        .await;
-    assert_eq!(cleared.status(), StatusCode::NO_CONTENT);
-    let state = body(home.read(&cookie, "/api/v1/admin").await).await;
-    assert_eq!(state["providers"][0]["credential"], json!("missing"));
-}
-
-// Given a stored key
-// When a form takes it back at the very moment another tab replaces it, many times over
-// Then the key of the other tab is always the one that stays
-#[tokio::test]
-async fn a_key_stored_while_another_is_taken_back_is_kept() {
-    let home = Home::new("http://127.0.0.1:1/v1").await;
-    for round in 0..200 {
-        home.engine.store_admin_key("local", "sk-typed").unwrap();
-        let start = std::sync::Barrier::new(2);
-        std::thread::scope(|scope| {
-            scope.spawn(|| {
-                start.wait();
-                // Storing reads the catalogue first: a later start each round crosses its write.
-                let from = std::time::Instant::now();
-                while from.elapsed() < std::time::Duration::from_micros(20 * round) {}
-                home.engine
-                    .clear_admin_key("local", Some("sk-typed"))
-                    .unwrap();
-            });
-            scope.spawn(|| {
-                start.wait();
-                home.engine.store_admin_key("local", "sk-other").unwrap();
-            });
-        });
-        assert_eq!(
-            home.engine
-                .clear_admin_key("local", Some("sk-other"))
-                .unwrap(),
-            AdminKeyOutcome::Cleared,
-            "round {round}"
-        );
-    }
 }
 
 // Given a connection with a stored key
@@ -851,7 +764,7 @@ async fn a_key_rotation_is_immediate_and_a_redirection_asks_first() {
 
     // Moving that connection elsewhere would send the stored key to another host.
     let state = body(home.read(&cookie, "/api/v1/admin").await).await;
-    let revision = state["revision"].as_u64().unwrap();
+    let revision = state["revision"].clone();
     let mut moved = catalogue("https://elsewhere.example/v1");
     let asked = home
         .owner(
@@ -874,7 +787,7 @@ async fn a_key_rotation_is_immediate_and_a_redirection_asks_first() {
     );
     let unchanged = body(home.read(&cookie, "/api/v1/admin").await).await;
     assert_eq!(
-        unchanged["providers"][0]["base_url"],
+        unchanged["catalogue"]["providers"]["local"]["base_url"],
         json!("http://127.0.0.1:9/v1")
     );
     assert_eq!(unchanged["revision"], json!(revision));
@@ -913,15 +826,15 @@ async fn usage_and_malformed_bodies_are_answered_as_the_contract_says() {
     assert_eq!(usage["roles"], json!(["agents.bosco"]));
 
     for (path, body_value) in [
-        ("/api/v1/admin/catalogue", json!({"revision": 1})),
+        ("/api/v1/admin/catalogue", json!({"revision": "r"})),
         (
             "/api/v1/admin/catalogue",
-            json!({"revision": 1, "catalogue": {}, "extra": 1}),
+            json!({"revision": "r", "catalogue": {"providers": {}, "models": []}, "extra": 1}),
         ),
         ("/api/v1/admin/catalogue", json!([1, 2])),
         (
             "/api/v1/admin/assignments",
-            json!({"revision": "one", "assignments": {}}),
+            json!({"revision": 1, "assignments": {}}),
         ),
     ] {
         let response = home
@@ -988,7 +901,7 @@ async fn replacement_apply_refuses_a_stale_revision() {
             &cookie,
             "POST",
             "/api/v1/admin/models/local%2Fprobe/replace",
-            Some(json!({"to": "local/probe", "revision": 0})),
+            Some(json!({"to": "local/probe", "revision": "sha256:other"})),
         )
         .await;
     assert_eq!(response.status(), StatusCode::CONFLICT);
@@ -1010,7 +923,7 @@ async fn replacement_apply_refuses_a_stale_revision() {
 async fn replacement_round_trip_and_owner_boundary() {
     let home = Home::new("http://127.0.0.1:9/v1").await;
     let cookie = home.cookie().await;
-    let before = home.engine.admin_state().unwrap();
+    let before = home.admin.state().unwrap();
     let path = "/api/v1/admin/models/local%2Fprobe/replace";
     let request = json!({"to": "local/replacement", "revision": before.revision});
     assert_eq!(
@@ -1029,11 +942,11 @@ async fn replacement_round_trip_and_owner_boundary() {
         .await;
     assert_eq!(wrong.status(), StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(body(wrong).await["errors"][0]["code"], "wrong_api");
-    assert_eq!(home.engine.admin_state().unwrap(), before);
+    assert_eq!(home.admin.state().unwrap(), before);
     let result = home.owner(&cookie, "POST", path, Some(request)).await;
     assert_eq!(result.status(), StatusCode::OK);
     let result = body(result).await;
-    assert_eq!(result["revision"], before.revision + 1);
+    assert_ne!(result["revision"], json!(before.revision));
     assert_eq!(result["proposals"], json!([]));
     let config = home.dirs().config_dir.join("config.json");
     let assignment = || {
@@ -1060,9 +973,14 @@ async fn replacement_round_trip_and_owner_boundary() {
 }
 
 /// The two decision models the host offers a workflow; nothing is ever decided in these tests.
-struct Decisions;
+/// It reads the owner's choice from `models.json`, as the host does.
+struct Decisions(std::path::PathBuf);
 
 impl Models for Decisions {
+    fn decision_model(&self) -> Option<String> {
+        let file: Value = serde_json::from_slice(&std::fs::read(&self.0).ok()?).ok()?;
+        file["workflow_decision"].as_str().map(str::to_owned)
+    }
     fn supports(&self, model: &str) -> bool {
         [DECISION, OTHER_DECISION].contains(&model)
     }
@@ -1158,7 +1076,7 @@ impl Home {
     }
 
     async fn replace_decision(&self, cookie: &str) -> Value {
-        let revision = self.engine.admin_state().unwrap().revision;
+        let revision = self.admin.state().unwrap().revision;
         let response = self
             .owner(
                 cookie,
@@ -1392,9 +1310,7 @@ async fn undo_withdraws_the_waiting_proposals_and_leaves_an_accepted_one() {
 async fn a_catalogue_the_runtime_refuses_never_reaches_the_file() {
     let home = Home::new("http://127.0.0.1:9/v1").await;
     let cookie = home.cookie().await;
-    let revision = body(home.read(&cookie, "/api/v1/admin").await).await["revision"]
-        .as_u64()
-        .unwrap();
+    let revision = body(home.read(&cookie, "/api/v1/admin").await).await["revision"].clone();
     let before = std::fs::read(home.dirs().models_path()).unwrap();
     let mut broken = catalogue("http://127.0.0.1:9/v1");
     // An identity the provider crate refuses: the key does not name its own gateway.
@@ -1410,7 +1326,7 @@ async fn a_catalogue_the_runtime_refuses_never_reaches_the_file() {
     assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
     assert_eq!(std::fs::read(home.dirs().models_path()).unwrap(), before);
     assert_eq!(
-        home.engine.admin_state().unwrap().revision,
+        json!(home.admin.state().unwrap().revision),
         revision,
         "a refused catalogue never advances the revision"
     );
@@ -1428,9 +1344,7 @@ async fn two_homes_keep_their_own_files() {
         (&second, "http://127.0.0.1:8/v1"),
     ] {
         let cookie = home.cookie().await;
-        let revision = body(home.read(&cookie, "/api/v1/admin").await).await["revision"]
-            .as_u64()
-            .unwrap();
+        let revision = body(home.read(&cookie, "/api/v1/admin").await).await["revision"].clone();
         let response = home
             .owner(
                 &cookie,
@@ -1929,10 +1843,9 @@ async fn a_write_without_a_revision_is_malformed() {
         )
         .await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    let write = home.engine.admin_state().unwrap();
     assert!(
-        !write.models.is_empty(),
-        "the imported catalogue holds the file's models"
+        !home.admin.state().unwrap().catalogue.models.is_empty(),
+        "the catalogue holds the file's models"
     );
 }
 
@@ -2229,13 +2142,13 @@ async fn a_decision_test_that_cannot_be_sent_calls_nothing() {
             &cookie,
             "POST",
             "/api/v1/admin/catalogue",
-            Some(json!({"revision": state["revision"], "catalogue": {"version": 1,
-                "providers": {"local": {"base_url": provider.uri(), "api_key_env": "ADMIN_TEST_KEY"}},
-                "models": [
-                    {"provider": "local", "model": "probe", "api": "chat"},
-                    {"provider": "local", "model": "openrouter/typesafe/jev-1.14",
-                     "api": "systemone", "enabled": false}
-                ]}})),
+            Some(json!({"revision": state["revision"], "catalogue": {
+            "providers": {"local": {"base_url": provider.uri(), "api_key_env": "ADMIN_TEST_KEY"}},
+            "models": [
+                {"provider": "local", "model": "probe", "api": "chat"},
+                {"provider": "local", "model": "openrouter/typesafe/jev-1.14",
+                 "api": "systemone", "enabled": false}
+            ]}})),
         )
         .await;
     assert_eq!(off.status(), StatusCode::OK);
@@ -2306,7 +2219,7 @@ async fn an_unavailable_default_decision_model_refuses_proposals_until_one_is_ch
             "POST",
             "/api/v1/admin/assignments",
             Some(json!({"revision": state["revision"], "assignments": {
-                "version": 1, "agents": {}, "workflow_decision": DECISION}})),
+                "agents": {}, "workflow_decision": DECISION}})),
         )
         .await;
     assert_eq!(chosen.status(), StatusCode::OK);
@@ -2474,7 +2387,7 @@ async fn switching_the_review_off_or_on_needs_a_confirmation() {
 
 // Given conversation settings saved in the shared config.json
 // When the administration reads its state and then saves assignments
-// Then its files are still in sync and the conversation settings survive
+// Then the conversation settings survive
 #[tokio::test]
 async fn conversation_settings_and_assignments_share_config_json_without_conflict() {
     let home = Home::new("http://127.0.0.1:9/v1").await;
@@ -2490,14 +2403,13 @@ async fn conversation_settings_and_assignments_share_config_json_without_conflic
     .await;
     assert_eq!(response.status(), StatusCode::OK);
     let admin = body(home.read(&cookie, "/api/v1/admin").await).await;
-    assert_eq!(admin["files_in_sync"], true);
     let response = home
         .owner(
             &cookie,
             "POST",
             "/api/v1/admin/assignments",
             Some(json!({"revision": admin["revision"], "assignments": {
-                "version": 1, "default_agent": "bosco",
+                "default_agent": "bosco",
                 "agents": {"bosco": {"model": "local/replacement"}}, "layers": {}
             }})),
         )
@@ -2509,27 +2421,21 @@ async fn conversation_settings_and_assignments_share_config_json_without_conflic
 }
 
 // Given another writer holding the settings lock
-// When the administration materialises its documents
+// When the administration writes its documents
 // Then it waits for the lock
 #[test]
 fn the_administration_writes_config_json_under_the_settings_lock() {
-    use bosco_engine::ports::admin::AdminEnvironment;
     let root = tempfile::tempdir().unwrap();
     let dirs = BoscoDirs::under(root.path()).unwrap();
     dirs.create().unwrap();
-    let admin = HostAdmin::new(
-        dirs.config_dir.clone(),
-        dirs.models_path(),
-        dirs.personas_dir.clone(),
-        Roster::builtin(),
-        BTreeMap::new(),
-    );
+    let engine = Engine::open(dirs.engine_db()).unwrap();
+    let admin = HostAdmin::new(engine, dirs.clone());
+    let revision = admin.state().unwrap().revision;
     let lock = withnav_harness::settings::lock(&dirs.config_dir).unwrap();
     let (done, finished) = std::sync::mpsc::channel();
     let thread = std::thread::spawn(move || {
-        let catalogue = json!({"providers": {}, "models": {}});
-        let _ = admin.install_documents(&catalogue, &json!({}));
-        done.send(()).unwrap();
+        let written = admin.write_catalogue(&revision, Default::default(), false);
+        done.send(written.is_ok()).unwrap();
     });
     assert!(
         finished
@@ -2537,9 +2443,11 @@ fn the_administration_writes_config_json_under_the_settings_lock() {
             .is_err()
     );
     drop(lock);
-    finished
-        .recv_timeout(std::time::Duration::from_secs(10))
-        .unwrap();
+    assert!(
+        finished
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .unwrap()
+    );
     thread.join().unwrap();
 }
 

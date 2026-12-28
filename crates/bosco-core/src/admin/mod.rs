@@ -2,10 +2,8 @@
 //! owner edits them in the web app instead of hand-writing `models.json` and `config.json`.
 //!
 //! This module owns the shape and the validation of those documents, and nothing else: no file is
-//! read or written, no key is handled, no provider is contacted. The engine stores the documents in
-//! its `setting` table and the host materialises them into the files the session runtime already
-//! parses, so one rule holds everywhere: a document accepted here is one the runtime can load, and
-//! the host re-parses the materialised bytes with the provider crate before committing.
+//! read or written, no key is handled, no provider is contacted. The host keeps them in the files
+//! the session runtime parses.
 //!
 //! A proxy is not a special case. A provider is a base URL, a credential reference and optional
 //! headers; a model is an opaque id inside a gateway, so `omniroute/combo/claude-opus-5-5` is an
@@ -14,34 +12,9 @@
 pub(crate) mod assignments;
 pub(crate) mod catalogue;
 
-use crate::api::web::Diagnostic;
-
-pub use assignments::Assignments;
+pub use assignments::{AgentAssignment, Assignments};
 pub use catalogue::{Api, CatalogFormat, Catalogue, Provider};
 pub use catalogue::{Capability, CapabilitySource, Model, ReasoningHistory};
-
-/// What one document write came to: the accepted document, or every reason it was refused.
-pub enum Checked<T> {
-    Ok(T),
-    Invalid(Vec<Diagnostic>),
-}
-
-impl<T> Checked<T> {
-    /// The document, when it was accepted; a refusal keeps its diagnostics.
-    pub fn accepted(self) -> Option<T> {
-        match self {
-            Self::Ok(document) => Some(document),
-            Self::Invalid(_) => None,
-        }
-    }
-}
-
-/// The `setting` key the catalogue document lives under.
-pub const CATALOGUE_KEY: &str = "admin.catalogue.v1";
-/// The `setting` key the assignments document lives under.
-pub const ASSIGNMENTS_KEY: &str = "admin.assignments.v1";
-/// The document language this module understands.
-pub(crate) const VERSION: u64 = 1;
 
 /// The most provider connections one home may hold.
 pub(crate) const MAX_PROVIDERS: usize = 64;

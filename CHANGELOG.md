@@ -8,6 +8,9 @@ requests land in `develop`.
 
 ### After updating
 
+- Bosco: `models.json` and `config.json` are now the model settings themselves; `engine.db` holds no
+  copy. What only the database held is not carried over: the display labels, what was switched off,
+  the proxy marks and the workflow decision model. Set them again in Administration.
 - Bosco: one word, one meaning. On screen, « carte » is now a question, a proposal or a widget,
   « mission » a tâche programmée, « rendez-vous » a déclencheur and « canal » Telegram. The routes,
   the data, the tools (`questions_read`, `reminders_read`, `reminder_create`, `reminder_cancel`,

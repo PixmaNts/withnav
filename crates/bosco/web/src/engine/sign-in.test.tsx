@@ -314,7 +314,7 @@ describe("signing in at the identity provider", () => {
   it("opens the page without a word once signed in, and Connexion when a link ended", async () => {
     const paired = (path: string): Reply => (path === "/api/v1/session" ? { status: 200, body: { via: "cookie", expires_at: "2027-01-01T00:00:00Z" } } : path === "/api/v1/admin/sign-in"
       ? { status: 200, body: { password: { on: false, allowed_here: true, current_password_needed: false, replace_seconds_left: null }, oidc: { configured: true, linked: true, issuer: "https://a.example", client_id: "a", name: null, problem: null, allowed_here: true, callback: null } } }
-      : path === "/api/v1/admin" ? { status: 200, body: { revision: 1, providers: [], models: [], agents: [], layers: [], default_agent: "bosco", files_in_sync: true, gone_models: [] } } : { status: 404, code: "not_found" })
+      : path === "/api/v1/admin" ? { status: 200, body: { revision: "sha256:1", catalogue: { providers: {}, models: [] }, assignments: { default_agent: "bosco", agents: {}, layers: {} }, credentials: {}, used_by: {}, gone: [], workflow_decision_default: "" } } : { status: 404, code: "not_found" })
     window.matchMedia ??= (() => ({ matches: false, addEventListener() {}, removeEventListener() {} })) as never
     serve(open_([LINK]), undefined, paired)
     await open("oidc=signed_in")

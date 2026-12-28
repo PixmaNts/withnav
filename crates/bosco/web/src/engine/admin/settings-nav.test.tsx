@@ -5,8 +5,9 @@ import { Admin } from "../admin"
 
 /** Réglages is long: its parts are ordered from everyday to rare and each one has an address of its own. */
 const STATE = {
-  revision: 7, providers: [], models: [], agents: [], layers: [], default_agent: "bosco",
-  last_change: { revision: 7, at: "2026-12-16T09:00:00Z", actor: "owner" }, files_in_sync: true,
+  revision: "sha256:7", catalogue: { providers: {}, models: [] },
+  assignments: { default_agent: "bosco", agents: {}, layers: {} },
+  credentials: {}, used_by: {}, gone: [], workflow_decision_default: "",
 }
 const SETTINGS = {
   revision: "sha256:one", telegram: { web_url: null },

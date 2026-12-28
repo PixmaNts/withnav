@@ -117,6 +117,7 @@ fn table() -> impl Iterator<Item = Declared> {
         bar_and_apps(),
         personas(),
         conversations(),
+        conversation_files(),
     ]
     .into_iter()
     .flatten()
@@ -452,26 +453,6 @@ fn conversations() -> Vec<Declared> {
             "/api/v1/personas/{persona}/conversations/{id}/messages",
             conversations::send,
         ),
-        Owner
-            .post(
-                "/api/v1/personas/{persona}/conversations/{id}/attachments",
-                conversation_attachments::upload_image,
-            )
-            .limit(MAX_IMAGE_BYTES),
-        Owner.get(
-            "/api/v1/personas/{persona}/conversations/{id}/attachments/{attachment}",
-            conversation_attachments::read_image,
-        ),
-        Owner
-            .post(
-                "/api/v1/personas/{persona}/conversations/{id}/files",
-                conversation_attachments::attach_file,
-            )
-            .limit(MAX_FILE_BYTES),
-        Owner.delete(
-            "/api/v1/personas/{persona}/conversations/{id}/files",
-            conversation_attachments::remove_file,
-        ),
         Owner.post(
             "/api/v1/personas/{persona}/conversations/{id}/stop",
             conversations::stop,
@@ -495,6 +476,31 @@ fn conversations() -> Vec<Declared> {
         Read.get(
             "/api/v1/personas/{persona}/conversations/{id}/context",
             conversations::context,
+        ),
+    ]
+}
+
+fn conversation_files() -> Vec<Declared> {
+    vec![
+        Owner
+            .post(
+                "/api/v1/personas/{persona}/conversations/{id}/attachments",
+                conversation_attachments::upload_image,
+            )
+            .limit(MAX_IMAGE_BYTES),
+        Owner.get(
+            "/api/v1/personas/{persona}/conversations/{id}/attachments/{attachment}",
+            conversation_attachments::read_image,
+        ),
+        Owner
+            .post(
+                "/api/v1/personas/{persona}/conversations/{id}/files",
+                conversation_attachments::attach_file,
+            )
+            .limit(MAX_FILE_BYTES),
+        Owner.delete(
+            "/api/v1/personas/{persona}/conversations/{id}/files",
+            conversation_attachments::remove_file,
         ),
     ]
 }

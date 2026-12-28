@@ -8,7 +8,7 @@ use axum::Json;
 use axum::extract::State;
 use axum::response::IntoResponse;
 use bosco_api::web::{AutoTasksStatus, PersonaAutoTasksStatus};
-use bosco_engine::{DelegationEnd, Engine};
+use bosco_engine::{AutoTaskLimits, DelegatedTask, DelegationEnd, Engine};
 
 use super::HostState;
 use super::problem::Refusal;
@@ -94,6 +94,26 @@ impl HostState {
         }
     }
 
+    /// Claims the oldest eligible task the bounds allow.
+    async fn claim_next(
+        &self,
+        personas: &[String],
+        limits: &AutoTaskLimits,
+    ) -> Option<(String, DelegatedTask)> {
+        let attempt = ulid::Ulid::generate().to_string();
+        let lease = TURN_TIMEOUT + LEASE_MARGIN;
+        let claimed = self
+            .engine
+            .claim_auto_task_with_limits(personas, limits, &attempt, lease)
+            .await;
+        match claimed {
+            Ok(None) => tracing::debug!("no automatic task to start"),
+            Err(error) => tracing::error!(%error, "claiming an automatic task failed"),
+            Ok(claimed) => return claimed,
+        }
+        None
+    }
+
     /// Starts at most one eligible automatic task and returns whether it claimed one; a caller
     /// loops while this returns true. The personas are the served personas whose live
     /// definition has automatic tasks on, and the bounds are those read from `bosco.json`.
@@ -106,21 +126,8 @@ impl HostState {
         let roster = host.live.current();
         let limits = host.auto_task_limits(&roster);
         let personas = host.auto_task_personas_in(&roster);
-        let attempt = ulid::Ulid::generate().to_string();
-        let (lock, started) = match self
-            .engine
-            .claim_auto_task_with_limits(&personas, &limits, &attempt, TURN_TIMEOUT + LEASE_MARGIN)
-            .await
-        {
-            Ok(Some(claimed)) => claimed,
-            Ok(None) => {
-                tracing::debug!("no automatic task to start");
-                return false;
-            }
-            Err(error) => {
-                tracing::error!(%error, "claiming an automatic task failed");
-                return false;
-            }
+        let Some((lock, started)) = self.claim_next(&personas, &limits).await else {
+            return false;
         };
         let handle = self.owner_turns.register(&started.task);
         let engine = self.engine.clone();

@@ -9,7 +9,7 @@ use axum::extract::State;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use bosco_api::web::{Diagnostic, TaskDetail, TaskQuery};
-use bosco_engine::{AutoTaskCounts, Edit, Finish};
+use bosco_engine::{AutoTaskCounts, DelegatedTask, Edit, Engine, EngineError, Finish};
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
 use withnav_session_http::request::present_or_null;
@@ -325,6 +325,32 @@ pub(super) async fn relaunch(
     to_the_end(claim_task_turn(state, id, revision, TaskClaim::Relaunch)).await
 }
 
+impl TaskClaim {
+    /// Claims the task for a turn of `persona`; `None` when the engine does not let it.
+    async fn take(
+        self,
+        engine: &Engine,
+        id: &str,
+        revision: u64,
+        persona: &str,
+    ) -> Result<Option<(String, DelegatedTask)>, EngineError> {
+        let attempt = ulid::Ulid::generate().to_string();
+        let lease = TURN_TIMEOUT + LEASE_MARGIN;
+        match self {
+            Self::Start => {
+                engine
+                    .claim_owner_task(id, revision, persona, &attempt, lease)
+                    .await
+            }
+            Self::Relaunch => {
+                engine
+                    .relaunch_owner_task(id, revision, persona, &attempt, lease)
+                    .await
+            }
+        }
+    }
+}
+
 /// Whether `task`, as read, may be claimed for a turn this way.
 fn claimable(task: &TaskDetail, revision: u64, claim: TaskClaim) -> Result<(), Refusal> {
     let item = &task.item;
@@ -386,20 +412,7 @@ async fn claim_task_turn(
         return Err(problem::conflict("persona_unavailable").into());
     };
     let engine = state.engine.clone();
-    let attempt = ulid::Ulid::generate().to_string();
-    let lease = TURN_TIMEOUT + LEASE_MARGIN;
-    let claimed = match claim {
-        TaskClaim::Start => {
-            engine
-                .claim_owner_task(&id, revision, persona, &attempt, lease)
-                .await?
-        }
-        TaskClaim::Relaunch => {
-            engine
-                .relaunch_owner_task(&id, revision, persona, &attempt, lease)
-                .await?
-        }
-    };
+    let claimed = claim.take(&engine, &id, revision, persona).await?;
     let Some((lock, started)) = claimed else {
         // Another claim moved it since it was read, or the engine's own rules forbid this one.
         return Err(match read_task(&state, id).await?.item.revision {

@@ -37,7 +37,7 @@ use super::{
 use crate::health::now_ms;
 use crate::oidc::{self, Fault, FaultKind, Metadata, Refused, SecretProblem};
 use crate::pairing::{
-    self, Access, Account, AccountChange, Newcomer, Proof, Provider, SESSION_TTL,
+    self, Access, Account, AccountChange, Newcomer, PairingStore, Proof, Provider, SESSION_TTL,
 };
 use crate::{auth, secrets};
 
@@ -435,29 +435,7 @@ async fn conclude(
     };
     let revocations = state.revocations.clone();
     let done = browser::browser_operation(state.browser_db.clone(), move |store| {
-        let now = now_ms();
-        let done = match purpose {
-            Purpose::SignIn => {
-                let opened = store.open_with_identity(&provider, &subject, &newcomer, now)?;
-                match opened {
-                    Some(secret) => (End::SignedIn, Some(secret)),
-                    None => (End::NotLinked, None),
-                }
-            }
-            Purpose::Link {
-                session_hash,
-                account,
-                proof,
-            } => {
-                let on = (&provider, account.as_ref());
-                let end = match store.link_identity(&session_hash, on, &subject, proof, now)? {
-                    Some(AccountChange::Done { .. }) => End::Linked,
-                    Some(AccountChange::RightOver) => End::RightOver,
-                    Some(AccountChange::Changed) | None => End::Changed,
-                };
-                (end, None)
-            }
-        };
+        let done = settle(store, &provider, purpose, &subject, &newcomer)?;
         // Another identity linked, or a new browser in the place of the oldest one.
         revocations.send_replace(());
         Ok(done)
@@ -471,6 +449,36 @@ async fn conclude(
         Ok(done) => done,
         Err(_) => (End::Failed, None),
     }
+}
+
+/// What the round was for, done with the identity the provider gave.
+fn settle(
+    store: &mut PairingStore,
+    provider: &Provider,
+    purpose: Purpose,
+    subject: &str,
+    newcomer: &Newcomer,
+) -> anyhow::Result<(End, Option<String>)> {
+    let now = now_ms();
+    Ok(match purpose {
+        Purpose::SignIn => match store.open_with_identity(provider, subject, newcomer, now)? {
+            Some(secret) => (End::SignedIn, Some(secret)),
+            None => (End::NotLinked, None),
+        },
+        Purpose::Link {
+            session_hash,
+            account,
+            proof,
+        } => {
+            let on = (provider, account.as_ref());
+            let end = match store.link_identity(&session_hash, on, subject, proof, now)? {
+                Some(AccountChange::Done { .. }) => End::Linked,
+                Some(AccountChange::RightOver) => End::RightOver,
+                Some(AccountChange::Changed) | None => End::Changed,
+            };
+            (end, None)
+        }
+    })
 }
 
 /// Who the provider says traded `code`, asked of it now, as a provider may change its keys at any

@@ -183,70 +183,27 @@ export function adminState(v: unknown): AdminState | null {
 }
 
 export function adminDiscovery(v: unknown): AdminDiscovery | null {
-  const o = objectValue(v)
-  if (!o || typeof o.provider !== "string") return null
-  const models: AdminDiscoveredModel[] = []
-  for (const entry of Array.isArray(o.models) ? o.models : []) {
-    const m = objectValue(entry)
-    if (!m || typeof m.id !== "string") continue
-    models.push({
-      id: m.id, prefix: str(m.prefix) ?? m.id, context_window: num(m.context_window), proxy_context_window: num(m.proxy_context_window), max_output_tokens: num(m.max_output_tokens),
-      supports_tools: m.supports_tools === true, effort_tiers: strings(m.effort_tiers), declared: m.declared === true,
-    })
-  }
-  return {
-    provider: o.provider, models,
-    fetched_at: str(o.fetched_at), new: strings(o.new), gone: strings(o.gone),
-  }
+  return v as AdminDiscovery
 }
 
 export function adminPresets(v: unknown): AdminPreset[] | null {
-  if (!Array.isArray(v)) return null
-  const presets: AdminPreset[] = []
-  for (const entry of v) {
-    const o = objectValue(entry)
-    if (!o || typeof o.id !== "string") continue
-    presets.push({
-      id: o.id, label: str(o.label) ?? o.id, protocol: str(o.protocol) ?? "openai", api: str(o.api) ?? "chat", base_url: str(o.base_url) ?? "",
-      api_key_env: str(o.api_key_env), catalog_format: str(o.catalog_format), proxy: o.proxy === true,
-    })
-  }
-  return presets
+  return v as AdminPreset[]
 }
 
 export function adminSuggestion(v: unknown): AdminCapabilitySuggestion | null {
-  const o = objectValue(v)
-  if (!o) return null
-  const flag = (value: unknown) => (typeof value === "boolean" ? value : undefined)
-  const suggestion: AdminCapabilitySuggestion = {
-    context_window: num(o.context_window), max_output_tokens: num(o.max_output_tokens), supports_tools: flag(o.supports_tools),
-    images: flag(o.images), thinking: str(o.thinking),
-  }
-  return suggestion
+  return v as AdminCapabilitySuggestion
 }
 
 export function adminTest(v: unknown): AdminConnectionTest | null {
-  const o = objectValue(v)
-  if (!o || typeof o.provider !== "string") return null
-  return { provider: o.provider, ok: o.ok === true, status: num(o.status), models: num(o.models), error: str(o.error), reason: str(o.reason) as AdminConnectionTest["reason"], elapsed_ms: num(o.elapsed_ms) ?? 0 }
+  return v as AdminConnectionTest
 }
 
 export function adminUsage(v: unknown): AdminModelUsage | null {
-  const o = objectValue(v)
-  if (!o || typeof o.alias !== "string") return null
-  return { alias: o.alias, roles: strings(o.roles), personas: strings(o.personas), workflows: strings(o.workflows), conversations: num(o.conversations) ?? 0 }
+  return v as AdminModelUsage
 }
 
 export function adminSecrets(v: unknown): AdminSecrets | null {
-  const o = objectValue(v)
-  if (!o || !Array.isArray(o.items) || typeof o.state !== "string") return null
-  const items: AdminSecretItem[] = []
-  for (const entry of o.items) {
-    const item = objectValue(entry)
-    if (!item || typeof item.name !== "string" || typeof item.set_at !== "string") return null
-    items.push({ name: item.name, set_at: item.set_at })
-  }
-  return { items, state: o.state }
+  return v as AdminSecrets
 }
 
 function telegramSettings(v: unknown): AdminTelegramSettings | null | undefined {

@@ -15,7 +15,7 @@ use crate::store::checkpoint::{Checkpoint, CheckpointOutcome};
 use crate::store::drive::{Pinned, StepContext};
 use crate::store::runs::FinishOutcome;
 use bosco_core::definitions::workflow::{Step, StepKind, Workflow};
-use bosco_core::definitions::{blocks, origin};
+use bosco_core::definitions::{blocks, origin, validator};
 use bosco_core::time::zone::Zone;
 use serde_json::Value;
 use std::ops::ControlFlow;
@@ -54,10 +54,11 @@ pub(super) fn read_script(
     let Some(context) = store.step_context(token.run_id().to_owned())? else {
         return Ok(None);
     };
-    let Some(definition) = serde_json::from_str::<Value>(&context.definition)
-        .ok()
-        .and_then(|definition| Workflow::read(&definition).ok())
-    else {
+    let Ok(document) = serde_json::from_str::<Value>(&context.definition) else {
+        return Ok(None);
+    };
+    let zone = validator::cron_schedule(&document).map_or(zone, |schedule| schedule.zone);
+    let Ok(definition) = Workflow::read(&document) else {
         return Ok(None);
     };
     let Some(mut reading) = reading(&context, &definition, zone) else {

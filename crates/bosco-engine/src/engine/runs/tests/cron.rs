@@ -83,6 +83,21 @@ async fn approved(engine: &Engine, workflow: &Value) {
     propose(engine, workflow, true).await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn workflow_conditions_keep_the_approved_cron_zone() {
+    let (_dir, clock, engine) = engine_at("2026-12-09T12:00:00Z");
+    let mut workflow = cron_workflow("zone", "0 14 * * *", "Europe/Paris", None);
+    workflow["steps"][0]["output"]["seen"] = json!("dates.hour(now) == 14");
+    approved(&engine, &workflow).await;
+    engine.set_owner_zone("America/Montreal").await.unwrap();
+    clock.advance(Duration::from_secs(3600));
+    engine.wake_due_crons().await.unwrap();
+    let runs = runs_of(&engine, "zone");
+    assert_eq!(runs.len(), 1);
+    let detail = engine.run(&runs[0].0).unwrap().unwrap();
+    assert_eq!(detail.outputs[0].value, json!(true));
+}
+
 /// Wakes the schedules every `step` for `count` steps.
 async fn wake_every(engine: &Engine, clock: &ControlledClock, step: Duration, count: u32) {
     for _ in 0..count {

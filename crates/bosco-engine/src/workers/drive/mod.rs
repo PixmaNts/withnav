@@ -38,6 +38,7 @@ use crate::store::Store;
 use crate::store::claim::{ClaimedRun, Limits};
 use crate::store::runs::FinishOutcome;
 use bosco_core::definitions::blocks;
+use bosco_core::definitions::workflow::StepKind;
 use bosco_core::time::zone::OwnerZone;
 use course::{Course, Script, Turn, loop_back, origin_of, read_script, stored_position};
 use ending::{Stop, conclude};
@@ -328,7 +329,7 @@ async fn drive(
         let failed = Stop::Finish(FinishOutcome::Failed);
         return conclude(store, &token, &at, clock, failed, before_finish).await;
     };
-    let steps = &definition["steps"];
+    let steps = &definition.steps;
     let mut course = Course {
         store,
         token: &token,
@@ -340,7 +341,7 @@ async fn drive(
         steps,
         loop_step: blocks::all(steps)
             .into_iter()
-            .find(|step| step.get("loop").is_some()),
+            .find(|step| matches!(step.kind, StepKind::Loop(_))),
         at,
         reading,
         expires_at,
@@ -381,8 +382,8 @@ impl Course<'_> {
             origin: &self.origin,
             reading: &self.reading,
             at: &at,
-            value: located.step,
-            ask_on_telegram: self.definition["ask_on_telegram"] == true,
+            node: located.step,
+            ask_on_telegram: self.definition.ask_on_telegram,
             then: located.then,
             started,
         };

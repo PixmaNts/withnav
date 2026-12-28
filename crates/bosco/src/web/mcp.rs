@@ -481,8 +481,9 @@ async fn users(state: &HostState, id: &str) -> Result<Vec<Diagnostic>, Refusal> 
             let page = engine.workflows(&query)?;
             for item in page.items {
                 if let Some(active) = engine.workflow_definition(&item.id)?
-                    && bosco_core::definitions::rights::tools(&active.definition)
+                    && bosco_core::definitions::workflow::Workflow::read(&active.definition)
                         .iter()
+                        .flat_map(bosco_core::definitions::rights::tools)
                         .any(|(named, _)| *named == server)
                 {
                     found.push(item.id);

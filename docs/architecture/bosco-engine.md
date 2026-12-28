@@ -289,8 +289,8 @@ The page draws it as a graph. Step types:
 | `ask` | a question to the owner: context, up to 4 options; pauses the run until the answer or the deadline |
 | `output` | write a declared output |
 
-A step that fails ends the run. The exact syntax is the JSON Schema
-`crates/bosco-core/schemas/workflow.json`; Bosco learns it from its skills, in
+A step that fails ends the run. The exact syntax is the types of
+`crates/bosco-core/src/definitions/workflow.rs`; Bosco learns it from its skills, in
 `crates/bosco/assets/skills/`, and writes the definition during the conversation with the owner.
 
 **Keys already seen** ([ADR 0030](../adr/0030-seen-keys-across-runs.md)). A `seen` step checks or adds

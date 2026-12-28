@@ -19,6 +19,8 @@
 //! its fixed fetch URL. The origin is lowercased with the default port omitted, so two spellings
 //! of one origin are one right, and the approval binds exactly that origin (`rights::NET_RIGHT`).
 
+use super::blocks;
+use super::workflow::{Step, StepKind, Tool, Workflow};
 use crate::n0::syntax::{self, BinOp, Kind};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -58,36 +60,38 @@ pub(crate) fn tool_right(server: &str, tool: &str) -> String {
     format!("{TOOL_RIGHT}{server}/{tool}")
 }
 
-/// The MCP tools `definition`'s `tool` steps call, at any depth, as `(server, tool)`.
-pub fn tools(definition: &Value) -> BTreeSet<(String, String)> {
-    super::blocks::all(&definition["steps"])
+/// The tools the `tool` steps of `steps` call, at any depth.
+fn called(steps: &[Step]) -> impl Iterator<Item = &Tool> {
+    blocks::all(steps)
         .into_iter()
-        .filter_map(|step| {
-            let tool = step.get("tool")?;
-            Some((
-                tool["server"].as_str()?.to_owned(),
-                tool["name"].as_str()?.to_owned(),
-            ))
+        .filter_map(|step| match &step.kind {
+            StepKind::Tool(tool) => Some(tool),
+            _ => None,
         })
+}
+
+/// The MCP tools `workflow`'s `tool` steps call, at any depth, as `(server, tool)`.
+pub fn tools(workflow: &Workflow) -> BTreeSet<(String, String)> {
+    called(&workflow.steps)
+        .filter(|tool| tool.server != NATIVE_SERVER)
+        .map(|tool| (tool.server.clone(), tool.name.clone()))
         .collect()
 }
 
-/// The native tools `definition`'s `tool` steps call, at any depth.
-pub fn native_tools(definition: &Value) -> BTreeSet<String> {
-    super::blocks::all(&definition["steps"])
-        .into_iter()
-        .filter_map(|step| Some(step.pointer("/tool/native")?.as_str()?.to_owned()))
+/// The native tools `workflow`'s `tool` steps call, at any depth.
+pub fn native_tools(workflow: &Workflow) -> BTreeSet<String> {
+    called(&workflow.steps)
+        .filter(|tool| tool.server == NATIVE_SERVER)
+        .map(|tool| tool.name.clone())
         .collect()
 }
 
 /// For each `fetch` tool step of `steps`, at any depth, the site its `url` writes in plain
 /// (`https://host[:port]`); `None` when the site comes from data.
-pub fn fetched_sites(steps: &Value) -> Vec<Option<String>> {
-    super::blocks::all(steps)
-        .into_iter()
-        .filter_map(|step| step.get("tool"))
-        .filter(|tool| tool["native"] == "fetch")
-        .map(|tool| written_site(tool["arguments"]["url"].as_str()?))
+pub fn fetched_sites(steps: &[Step]) -> Vec<Option<String>> {
+    called(steps)
+        .filter(|tool| tool.server == NATIVE_SERVER && tool.name == "fetch")
+        .map(|tool| written_site(tool.arguments.get("url")?))
         .collect()
 }
 
@@ -152,18 +156,21 @@ fn rights(definition: &Value) -> BTreeSet<String> {
             .collect();
     }
     let mut rights = inputs(definition);
+    let Ok(workflow) = Workflow::read(definition) else {
+        return rights;
+    };
     rights.extend(
-        tools(definition)
+        tools(&workflow)
             .into_iter()
             .map(|(server, tool)| tool_right(&server, &tool)),
     );
     rights.extend(
-        native_tools(definition)
+        native_tools(&workflow)
             .into_iter()
             .map(|name| format!("{NATIVE_RIGHT}{name}")),
     );
     rights.extend(
-        fetched_sites(&definition["steps"])
+        fetched_sites(&workflow.steps)
             .into_iter()
             .flatten()
             .map(|site| format!("{NET_RIGHT}{site}")),
@@ -184,35 +191,51 @@ pub fn delta(base: Option<&Value>, proposed: &Value) -> RightsDelta {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::definitions::rights::written_site;
     use serde_json::json;
     use std::collections::BTreeSet;
     use url::Url;
 
+    /// A whole workflow whose steps call `tools`, each given as its `tool` object.
+    fn calling(inputs: &[&str], steps: Value) -> Value {
+        let mut definition = crate::definitions::workflow::tests::document(steps);
+        definition["inputs"] = json!(inputs);
+        definition
+    }
+
+    fn mcp(id: &str, server: &str, name: &str) -> Value {
+        json!({"id": id, "tool": {"server": server, "name": name, "arguments": {},
+            "result": {"r": {"type": "string"}}}})
+    }
+
+    fn native(id: &str, name: &str) -> Value {
+        json!({"id": id, "tool": {"native": name, "arguments": {},
+            "text": {"max_bytes": 1, "too_long": "refuse"}}})
+    }
+
     #[test]
-    fn rights_delta_lists_added_and_removed_inputs_sorted_once() {
-        let new = json!({"inputs": ["mail", "bank", "mail"]});
-        let empty = delta(None, &json!({"inputs": []}));
+    fn rights_delta_lists_added_and_removed_inputs_and_tools_sorted_once() {
+        let new = calling(&["mail", "bank", "mail"], json!([]));
+        let empty = delta(None, &calling(&[], json!([])));
         assert!(empty.added.is_empty() && empty.removed.is_empty());
         assert_eq!(empty.to_value(), json!({"added": [], "removed": []}));
         assert_eq!(
             delta(None, &new).to_value(),
             json!({"added": ["bank", "mail"], "removed": []})
         );
-        let calls = json!({"inputs": [], "steps": [
-            {"id": "a", "tool": {"server": "s", "name": "t"}},
-            {"id": "b", "if": "True", "then": [{"id": "c", "tool": {"server": "s", "name": "t"}}],
-             "else": [{"id": "d", "tool": {"server": "r", "name": "u"}}]}
-        ]});
+        let calls = calling(
+            &[],
+            json!([mcp("a", "s", "t"), {"id": "b", "if": "True",
+                "then": [mcp("c", "s", "t")], "else": [mcp("d", "r", "u")]}]),
+        );
         assert_eq!(
             delta(None, &calls).to_value(),
             json!({"added": ["mcp:r/u", "mcp:s/t"], "removed": []})
         );
         assert_eq!(
-            delta(Some(&calls), &json!({"inputs": []})).to_value(),
+            delta(Some(&calls), &calling(&[], json!([]))).to_value(),
             json!({"added": [], "removed": ["mcp:r/u", "mcp:s/t"]})
         );
-        let base = json!({"inputs": ["mail", "calendar"]});
+        let base = calling(&["mail", "calendar"], json!([]));
         assert_eq!(
             delta(Some(&base), &new).to_value(),
             json!({"added": ["bank"], "removed": ["calendar"]})
@@ -226,21 +249,25 @@ mod tests {
     //   names no native tool
     #[test]
     fn a_native_tool_is_its_own_right() {
-        let calls = json!({"inputs": [], "steps": [
-            {"id": "a", "tool": {"native": "read"}},
-            {"id": "b", "if": "True", "then": [{"id": "c", "tool": {"native": "glob"}}],
-             "else": [{"id": "d", "tool": {"native": "read"}}]},
-            {"id": "e", "tool": {"server": "s", "name": "t"}}
-        ]});
+        let calls = calling(
+            &[],
+            json!([native("a", "read"), {"id": "b", "if": "True",
+                "then": [native("c", "glob")], "else": [native("d", "read")]},
+                mcp("e", "s", "t")]),
+        );
+        let added = ["mcp:s/t", "native:glob", "native:read"];
         assert_eq!(
             delta(None, &calls).to_value(),
-            json!({"added": ["mcp:s/t", "native:glob", "native:read"], "removed": []})
+            json!({"added": added, "removed": []})
         );
         assert_eq!(
-            delta(Some(&calls), &json!({"inputs": []})).to_value(),
-            json!({"added": [], "removed": ["mcp:s/t", "native:glob", "native:read"]})
+            delta(Some(&calls), &calling(&[], json!([]))).to_value(),
+            json!({"added": [], "removed": added})
         );
-        assert_eq!(tools(&calls), BTreeSet::from([("s".into(), "t".into())]));
+        assert_eq!(
+            tools(&Workflow::read(&calls).unwrap()),
+            BTreeSet::from([("s".into(), "t".into())])
+        );
     }
 
     // Given fetch urls written whole, joined to data after or before the host ends, or all data

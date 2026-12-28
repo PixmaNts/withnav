@@ -8,11 +8,13 @@ use super::step::StepDone;
 use super::{BeforeStep, Driven, HostPorts, LEASE_MS, LOOP_BODY_ESTIMATE_MS, run_error};
 use crate::engine::EngineError;
 use crate::ports::clock::Clock;
+use crate::ports::tools::first_unfit;
 use crate::run::{ClaimToken, END_NODE, RunError, RunPosition};
 use crate::store::Store;
 use crate::store::checkpoint::{Checkpoint, CheckpointOutcome};
 use crate::store::drive::{Pinned, StepContext};
 use crate::store::runs::FinishOutcome;
+use bosco_core::definitions::workflow::{Step, StepKind, Workflow};
 use bosco_core::definitions::{blocks, origin};
 use bosco_core::time::zone::Zone;
 use serde_json::Value;
@@ -39,7 +41,7 @@ pub(super) async fn stored_position(
 /// What a run goes by: its event's context, its pinned definition and what its steps read.
 pub(super) struct Script {
     pub(super) context: StepContext,
-    pub(super) definition: Value,
+    pub(super) definition: Workflow,
     pub(super) reading: Reading,
 }
 
@@ -52,7 +54,10 @@ pub(super) fn read_script(
     let Some(context) = store.step_context(token.run_id().to_owned())? else {
         return Ok(None);
     };
-    let Some(definition) = serde_json::from_str::<Value>(&context.definition).ok() else {
+    let Some(definition) = serde_json::from_str::<Value>(&context.definition)
+        .ok()
+        .and_then(|definition| Workflow::read(&definition).ok())
+    else {
         return Ok(None);
     };
     let Some(mut reading) = reading(&context, zone) else {
@@ -75,7 +80,7 @@ pub(super) fn read_script(
 pub(super) fn origin_of<'a>(
     token: &'a ClaimToken,
     context: &'a StepContext,
-    definition: &'a Value,
+    definition: &'a Workflow,
 ) -> Origin<'a> {
     let label = context
         .kind
@@ -85,7 +90,7 @@ pub(super) fn origin_of<'a>(
     Origin {
         run_id: token.run_id(),
         workflow_id: &context.workflow_id,
-        persona: definition["persona"].as_str().unwrap_or_default(),
+        persona: &definition.persona,
         label,
         outside: origin::outside_names(definition),
     }
@@ -102,10 +107,10 @@ pub(super) struct Course<'a> {
     pub(super) ports: &'a HostPorts,
     pub(super) before_step: Option<&'a BeforeStep>,
     pub(super) origin: Origin<'a>,
-    pub(super) definition: &'a Value,
-    pub(super) steps: &'a Value,
+    pub(super) definition: &'a Workflow,
+    pub(super) steps: &'a [Step],
     /// The definition's loop, if it has one.
-    pub(super) loop_step: Option<&'a Value>,
+    pub(super) loop_step: Option<&'a Step>,
     /// The stored position, as last read or committed.
     pub(super) at: RunPosition,
     pub(super) reading: Reading,
@@ -145,12 +150,9 @@ impl Course<'_> {
         }
         // Before the first step: a run that could not end would spend its persona's turns first.
         if at.iteration == 0
-            && self.steps[0]["id"] == at.next_node.as_str()
+            && blocks::first(self.steps) == Some(&at.next_node)
             && let Some(tools) = self.ports.tools.as_deref()
-            && let Some(reason) = blocks::all(self.steps)
-                .into_iter()
-                .filter_map(|step| step.get("tool"))
-                .find_map(|tool| tools.unfit(tool))
+            && let Some(reason) = first_unfit(tools, self.steps)
         {
             let started = self.clock.monotonic_now();
             return Ok(Some(Stop::unfit(reason, started)));
@@ -171,11 +173,13 @@ impl Course<'_> {
         if self.reading.loop_items.is_none() {
             return Ok(None);
         }
-        let body = &loop_step["loop"]["do"];
-        let in_body = blocks::all(body)
+        let StepKind::Loop(repeat) = &loop_step.kind else {
+            return Ok(None);
+        };
+        let in_body = blocks::all(&repeat.body)
             .iter()
-            .any(|step| step["id"] == at.next_node);
-        if !self.reading.loop_scope(loop_step, at.iteration, in_body) {
+            .any(|step| step.id == at.next_node);
+        if !self.reading.loop_scope(repeat, at.iteration, in_body) {
             return Ok(Some(Stop::Finish(FinishOutcome::Failed)));
         }
         if in_body
@@ -288,8 +292,8 @@ impl Course<'_> {
 /// loop step with iteration 0. Anything else keeps `next` and the iteration. `None` when the
 /// loop's checkpointed items are missing, which fails the run.
 pub(super) fn loop_back<'a>(
-    steps: &'a Value,
-    loop_step: Option<&'a Value>,
+    steps: &'a [Step],
+    loop_step: Option<&'a Step>,
     at: &RunPosition,
     reading: &Reading,
     next: Option<&'a str>,
@@ -298,10 +302,13 @@ pub(super) fn loop_back<'a>(
     let Some(loop_step) = loop_step else {
         return Some((next, iteration));
     };
-    if next != loop_step["id"].as_str()
-        || !blocks::all(&loop_step["loop"]["do"])
+    let StepKind::Loop(repeat) = &loop_step.kind else {
+        return Some((next, iteration));
+    };
+    if next != Some(loop_step.id.as_str())
+        || !blocks::all(&repeat.body)
             .iter()
-            .any(|step| step["id"] == at.next_node)
+            .any(|step| step.id == at.next_node)
     {
         return Some((next, iteration));
     }
@@ -311,10 +318,9 @@ pub(super) fn loop_back<'a>(
         .ok()
         .is_some_and(|i| i < items.len())
     {
-        Some((blocks::first(&loop_step["loop"]["do"]), next_iteration))
+        Some((blocks::first(&repeat.body), next_iteration))
     } else {
-        let after = blocks::locate(steps, loop_step["id"].as_str().unwrap_or_default())
-            .and_then(|located| located.then);
+        let after = blocks::locate(steps, &loop_step.id).and_then(|located| located.then);
         Some((after, 0))
     }
 }

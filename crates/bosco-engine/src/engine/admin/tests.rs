@@ -770,7 +770,7 @@ async fn a_model_a_persona_or_a_workflow_runs_on_cannot_be_removed() {
         .execute_batch_for_test(
             r#"INSERT INTO persona(id,state) VALUES ('budget','enabled');
              INSERT INTO definition_version(target_kind,target_id,version,content_hash,definition) VALUES ('workflow','tri',1,'h',
-               '{"steps":[{"id":"choose","model":"omniroute/openrouter/typesafe/jev-1.14","decide":{"question":"q","answers":{"a":[],"unsure":[]}}}]}');
+               '{"lang":1,"kind":"workflow","id":"tri","persona":"budget","mode":"parallel","sensitivity":"private","inputs":[],"subscribe":[],"limits":{"allowance_s":1},"outputs":{},"steps":[{"id":"choose","model":"omniroute/openrouter/typesafe/jev-1.14","decide":{"question":"q","answers":{"a":[],"unsure":[]}}}]}');
              INSERT INTO workflow(id,persona_id,mode,state,active_version) VALUES ('tri','budget','parallel','enabled',1);"#
                 .into(),
         )

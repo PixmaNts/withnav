@@ -11,6 +11,7 @@ use crate::run::RunError;
 use crate::run_questions::{NewQuestion, Subject};
 use crate::store::runs::FinishOutcome;
 use bosco_core::definitions::blocks;
+use bosco_core::definitions::workflow::{Ask, Call, Schedule};
 use bosco_core::n0::eval;
 use bosco_core::time::instant;
 use serde_json::{Value, json};
@@ -42,8 +43,8 @@ enum AskStep {
 
 /// A test case's canned answer to an `ask` step: the chosen option when the step offers it, a
 /// refusal for `None`; an option the step does not offer fails the run as a question would refuse it.
-fn canned_ask(ask: &Value, choice: Option<&str>, env: &eval::Env) -> AskStep {
-    if ask.get("choose").is_some() {
+fn canned_ask(ask: &Ask, choice: Option<&str>, env: &eval::Env) -> AskStep {
+    if ask.choose.is_some() {
         let items = match prepare(ask, env) {
             Ok((_, Some(listed))) => listed.items,
             Ok((_, None)) => return AskStep::Failed(FinishOutcome::Failed),
@@ -65,12 +66,7 @@ fn canned_ask(ask: &Value, choice: Option<&str>, env: &eval::Env) -> AskStep {
     let Some(option) = choice else {
         return AskStep::Refused;
     };
-    let offered = ask["options"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .any(|offer| offer.as_str() == Some(option));
-    if offered {
+    if ask.options.iter().flatten().any(|offer| offer == option) {
         AskStep::Answered(option.to_owned(), None)
     } else {
         AskStep::Failed(FinishOutcome::Failed)
@@ -84,8 +80,8 @@ const MAX_ASK_CONTEXT_BYTES: usize = 16 * 1024;
 /// What a question needs before it can be put: its context and, to choose from, its list. The list
 /// is settled first: an empty one asks nothing, so a context that could not be shown is never
 /// read. A run, a test case and a replay all prepare a list here.
-fn prepare(ask: &Value, env: &eval::Env) -> Result<(Value, Option<choose::Listed>), AskStep> {
-    let listed = match ask.get("choose") {
+fn prepare(ask: &Ask, env: &eval::Env) -> Result<(Value, Option<choose::Listed>), AskStep> {
+    let listed = match &ask.choose {
         Some(choose) => match choose::listed(choose, env) {
             Ok(listed) if listed.items.is_empty() => return Err(AskStep::Nothing),
             Ok(listed) => Some(listed),
@@ -93,7 +89,7 @@ fn prepare(ask: &Value, env: &eval::Env) -> Result<(Value, Option<choose::Listed
         },
         None => None,
     };
-    let context = evaluate_value(ask.get("context").unwrap_or(&Value::Null), env)
+    let context = evaluate_value(&ask.context, env)
         .and_then(|value| value_to_json(&value))
         .filter(|context| context.to_string().len() <= MAX_ASK_CONTEXT_BYTES);
     match context {
@@ -105,7 +101,7 @@ fn prepare(ask: &Value, env: &eval::Env) -> Result<(Value, Option<choose::Listed
 /// Park a run at its `ask` step behind a question, or read the question that already answers it. The
 /// context is evaluated here: a value that does not evaluate, or whose JSON does not fit a question,
 /// fails the run without a question, exactly as an invalid expression would.
-async fn drive_ask(step: &Step<'_, '_>, ask: &Value) -> Result<AskStep, EngineError> {
+async fn drive_ask(step: &Step<'_, '_>, ask: &Ask) -> Result<AskStep, EngineError> {
     let (token, at) = (step.token, step.at);
     let clock = step.clock.clone();
     let (context, listed) = match prepare(ask, &step.reading.env()) {
@@ -114,13 +110,7 @@ async fn drive_ask(step: &Step<'_, '_>, ask: &Value) -> Result<AskStep, EngineEr
     };
     let options: Vec<String> = match &listed {
         Some(listed) => (1..=listed.items.len()).map(|n| n.to_string()).collect(),
-        None => ask["options"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .map(str::to_owned)
-            .collect(),
+        None => ask.options.clone().unwrap_or_default(),
     };
     let mut request = json!({"context": context, "options": options});
     if step.ask_on_telegram {
@@ -166,10 +156,10 @@ async fn drive_ask(step: &Step<'_, '_>, ask: &Value) -> Result<AskStep, EngineEr
 /// An `ask` step: put its question, or read what its question answers, and go down the matching arm.
 pub(super) async fn ask_step<'d>(
     step: &Step<'_, 'd>,
-    ask: &'d Value,
+    ask: &'d Ask,
 ) -> Result<StepEnd<'d>, EngineError> {
     let canned = step.ports.canned.as_deref();
-    if ask.get("choose").is_some()
+    if ask.choose.is_some()
         && canned.is_some_and(|c| c.stops_at_lists)
         && prepare(ask, &step.reading.env()).is_ok()
     {
@@ -179,20 +169,15 @@ pub(super) async fn ask_step<'d>(
         Some(choice) => canned_ask(ask, choice.as_deref(), &step.reading.env()),
         None => drive_ask(step, ask).await?,
     };
-    let refused = || {
-        ask.pointer("/on_refused")
-            .and_then(blocks::first)
-            .or(step.then)
-    };
+    let refused = || blocks::first(&ask.on_refused).or(step.then);
     Ok(match asked {
         AskStep::Waited => StepEnd::left(Driven::Waited),
         AskStep::Answered(option, item) => {
             let arm = if item.is_some() { "chosen" } else { &option };
             let next = ask
-                .pointer("/on_answer")
-                .and_then(Value::as_object)
-                .and_then(|answers| answers.get(arm))
-                .and_then(blocks::first)
+                .on_answer
+                .get(arm)
+                .and_then(|arm| blocks::first(arm))
                 .or(step.then);
             let mut result = json!({"answer": option});
             if let Some(item) = item {
@@ -213,10 +198,13 @@ pub(super) async fn ask_step<'d>(
 /// A `schedule` step parks the run until its instant, frozen the first time the run reaches it.
 pub(super) async fn wait_until<'d>(
     step: &Step<'_, 'd>,
-    schedule: &Value,
+    schedule: &Schedule,
 ) -> Result<StepEnd<'d>, EngineError> {
     use crate::store::drive::{ScheduleDeadline, Scheduled};
-    let schedule = schedule.clone();
+    let (minutes, at) = match schedule {
+        Schedule::InMinutes(minutes) => (Some(*minutes), None),
+        Schedule::At(at) => (None, Some(at.clone())),
+    };
     let env = step.reading.env();
     let result = step
         .store
@@ -225,13 +213,10 @@ pub(super) async fn wait_until<'d>(
             (step.at.next_node.clone(), step.at.iteration),
             step.clock.clone(),
             move || {
-                if let Some(minutes) = schedule["in_minutes"]
-                    .as_i64()
-                    .filter(|n| (1..=43_200).contains(n))
-                {
-                    return ScheduleDeadline::Relative(minutes * 60_000);
+                if let Some(minutes) = minutes {
+                    return ScheduleDeadline::Relative(i64::from(minutes) * 60_000);
                 }
-                let value = evaluate(&schedule["at"], &env);
+                let value = at.and_then(|at| evaluate(&at, &env));
                 value
                     .as_ref()
                     .and_then(Value::as_str)
@@ -256,21 +241,20 @@ pub(super) async fn wait_until<'d>(
 /// ends, and reads its outputs when it succeeded.
 pub(super) async fn call_step<'d>(
     step: &Step<'_, 'd>,
-    call: &Value,
+    call: &Call,
 ) -> Result<StepEnd<'d>, EngineError> {
     use crate::store::calls::CallOutcome;
     let canned = step.ports.canned.as_deref();
     if let Some(outputs) = canned.and_then(|c| c.calls.get(&step.at.next_node)) {
         return Ok(step.done(json!({"outputs": outputs})));
     }
-    let workflow = call["workflow"].as_str().unwrap_or_default();
+    let workflow = call.workflow.as_str();
     let env = step.reading.env();
-    let arguments = call["arguments"].as_object().and_then(|fields| {
-        fields
-            .iter()
-            .map(|(name, expr)| Some((name.clone(), value_to_json(&evaluate_value(expr, &env)?)?)))
-            .collect::<Option<serde_json::Map<_, _>>>()
-    });
+    let arguments = call
+        .arguments
+        .iter()
+        .map(|(name, expr)| Some((name.clone(), value_to_json(&evaluate_value(expr, &env)?)?)))
+        .collect::<Option<serde_json::Map<_, _>>>();
     let Some(arguments) = arguments else {
         return Ok(step.coded(FailureCode::CallArgumentsInvalid));
     };

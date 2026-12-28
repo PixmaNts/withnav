@@ -16,46 +16,39 @@ use bosco_core::definitions::blocks;
 use bosco_core::definitions::validator::{
     DEFAULT_TRANSFORM_CPU_MS, DEFAULT_TRANSFORM_MEMORY_BYTES, DEFAULT_TRANSFORM_OUTPUT_BYTES,
 };
+use bosco_core::definitions::workflow::{Decide, Transform};
 use serde_json::{Map, Value, json};
 
 /// A `transform` step computes its declared result in one supervised worker process: the runner
 /// spawns it and blocks on its stdout, so it is called off the async runtime. An absent runner, a
 /// failed worker, a breached limit or a result outside the declared shape ends the run here under
 /// its stable code; never a retry, never an in-process fallback.
-pub(super) async fn transform_step<'d>(step: &Step<'_, 'd>, transform: &Value) -> StepEnd<'d> {
+pub(super) async fn transform_step<'d>(step: &Step<'_, 'd>, transform: &Transform) -> StepEnd<'d> {
     let Some(runner) = step.ports.transforms.clone() else {
         return step.coded(FailureCode::Transform(TransformError::Unavailable));
     };
     let env = step.reading.env();
-    let arguments = transform["arguments"].as_object().and_then(|arguments| {
-        arguments
-            .iter()
-            .map(|(name, expression)| {
-                Some((
-                    name.clone(),
-                    value_to_json(&evaluate_value(expression, &env)?)?,
-                ))
-            })
-            .collect::<Option<Map<String, Value>>>()
-    });
+    let arguments = transform
+        .arguments
+        .iter()
+        .map(|(name, expression)| {
+            Some((
+                name.clone(),
+                value_to_json(&evaluate_value(expression, &env)?)?,
+            ))
+        })
+        .collect::<Option<Map<String, Value>>>();
     // An argument that does not evaluate fails the step as any other expression failure
     // would: plain failed, without a call and without a fallback.
     let Some(arguments) = arguments else {
         return StepEnd::ended(FinishOutcome::Failed);
     };
-    let program = transform["program"].as_str().unwrap_or_default().to_owned();
-    let cpu_ms = transform
-        .pointer("/limits/cpu_ms")
-        .and_then(Value::as_u64)
-        .unwrap_or(DEFAULT_TRANSFORM_CPU_MS as u64);
-    let memory_bytes = transform
-        .pointer("/limits/memory_bytes")
-        .and_then(Value::as_u64)
-        .unwrap_or(DEFAULT_TRANSFORM_MEMORY_BYTES as u64);
-    let output_bytes = transform
-        .pointer("/limits/output_bytes")
-        .and_then(Value::as_u64)
-        .unwrap_or(DEFAULT_TRANSFORM_OUTPUT_BYTES as u64);
+    let program = transform.program.clone();
+    let limit = |set: Option<std::num::NonZeroU64>, default| set.map_or(default, |n| n.get());
+    let limits = &transform.limits;
+    let cpu_ms = limit(limits.cpu_ms, DEFAULT_TRANSFORM_CPU_MS);
+    let memory_bytes = limit(limits.memory_bytes, DEFAULT_TRANSFORM_MEMORY_BYTES);
+    let output_bytes = limit(limits.output_bytes, DEFAULT_TRANSFORM_OUTPUT_BYTES);
     let result_bound = usize::try_from(output_bytes).unwrap_or(usize::MAX);
     // A panicking runner is a crashed worker, never a panic in the engine.
     let request = TransformRequest {
@@ -81,7 +74,7 @@ pub(super) async fn transform_step<'d>(step: &Step<'_, 'd>, transform: &Value) -
         // Keep only the declared fields, each of its declared type, before any checkpoint:
         // a worker's result is outside data, checked here exactly like a tool's.
         TransformReply::Result(value) => {
-            match declared_result(&value, &transform["result"], result_bound) {
+            match declared_result(&value, &json!(transform.result), result_bound) {
                 Some(result) => step.done(result),
                 None => step.coded(FailureCode::TransformResultInvalid),
             }
@@ -103,7 +96,7 @@ pub(super) async fn transform_step<'d>(step: &Step<'_, 'd>, transform: &Value) -
 /// the run's allowance and the claim's lease, which it renews first when it must.
 pub(super) async fn decide_step<'d>(
     step: &Step<'_, 'd>,
-    decide: &'d Value,
+    decide: &'d Decide,
     expires_at: &mut i64,
 ) -> Result<StepEnd<'d>, EngineError> {
     use crate::ports::models::{DecideRequest, Decision, OutputBounds};
@@ -111,18 +104,12 @@ pub(super) async fn decide_step<'d>(
     let Some(models) = step.ports.models.as_deref() else {
         return Ok(StepEnd::ended(FinishOutcome::OutsideServiceUnavailable));
     };
-    let model = step.value["model"].as_str().unwrap_or_default();
-    let arguments = match decide.get("arguments") {
-        Some(value) => value.as_object().and_then(|arguments| {
-            arguments
-                .iter()
-                .map(|(name, expression)| {
-                    Some((name.clone(), evaluate(expression, &step.reading.env())?))
-                })
-                .collect::<Option<Map<String, Value>>>()
-        }),
-        None => Some(Map::new()),
-    };
+    let model = decide.model.as_str();
+    let arguments = decide
+        .arguments
+        .iter()
+        .map(|(name, expression)| Some((name.clone(), evaluate(expression, &step.reading.env())?)))
+        .collect::<Option<Map<String, Value>>>();
     let Some(state) = arguments
         .map(|args| Value::Object(args).to_string())
         .filter(|data| data.len() <= MAX_AGENT_DATA_BYTES)
@@ -158,10 +145,6 @@ pub(super) async fn decide_step<'d>(
     if budget <= 0 {
         return Ok(StepEnd::ended(FinishOutcome::TimedOut));
     }
-    let answers = &decide["answers"];
-    let Some(branches) = answers.as_object() else {
-        return Ok(StepEnd::ended(FinishOutcome::Failed));
-    };
     if !models.supports(model) {
         return Ok(StepEnd::ended(FinishOutcome::OutsideServiceUnavailable));
     }
@@ -172,14 +155,15 @@ pub(super) async fn decide_step<'d>(
         Pinned::Withdrawn => return Ok(StepEnd::ended(FinishOutcome::Revoked)),
         Pinned::Ready => {}
     }
-    let names: Vec<String> = branches
+    let names: Vec<String> = decide
+        .answers
         .keys()
         .filter(|name| name.as_str() != "unsure")
         .cloned()
         .collect();
     let request = DecideRequest {
         model: model.to_owned(),
-        question: decide["question"].as_str().unwrap_or_default().to_owned(),
+        question: decide.question.clone(),
         state,
         answers: names.clone(),
         bounds: OutputBounds {
@@ -218,7 +202,11 @@ pub(super) async fn decide_step<'d>(
             return Ok(step.coded(code));
         }
     };
-    let next = blocks::first(&answers[name]).or(step.then);
+    let next = decide
+        .answers
+        .get(name)
+        .and_then(|arm| blocks::first(arm))
+        .or(step.then);
     Ok(step.goes(
         next,
         json!({"decision":name,"model":model,"usage":usage,"elapsed_ms":elapsed_ms}),

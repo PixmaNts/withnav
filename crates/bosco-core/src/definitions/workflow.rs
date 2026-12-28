@@ -7,11 +7,11 @@ use std::num::{NonZeroU32, NonZeroU64};
 use std::ops::Deref;
 
 use serde::de::{self, Error as _, IgnoredAny};
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
 use super::rights::NATIVE_SERVER;
-use super::shape::Diagnostic;
+use super::validator::Diagnostic;
 use crate::canonical::pointer;
 use crate::n0::schema;
 
@@ -136,7 +136,7 @@ impl Primitive {
 
 /// The JSON Schema of a result: a primitive, an array, or an object of declared properties, and
 /// nothing else a schema could say.
-#[derive(Clone, Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(try_from = "Value")]
 pub struct ResultSchema(Value);
 
@@ -226,6 +226,12 @@ impl StepKind {
         }
         // A `decide` step names its model beside `decide`, not inside it.
         let model = fields.remove("model");
+        if fields.len() != 1 {
+            let found: Vec<&str> = fields.keys().map(String::as_str).collect();
+            return Err(serde_json::Error::custom(format!(
+                "a step holds its `id` and one kind, found {found:?}"
+            )));
+        }
         let mut kind = Self::deserialize(Value::Object(fields))?;
         match (&mut kind, model) {
             (_, None) => {}
@@ -645,5 +651,22 @@ pub(crate) fn read<'de, T: Deserialize<'de>>(definition: &'de Value) -> Result<T
 impl Workflow {
     pub fn read(definition: &Value) -> Result<Self, Diagnostic> {
         read(definition)
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::Workflow;
+    use serde_json::{Value, json};
+
+    /// A readable workflow definition holding `steps`.
+    pub(crate) fn document(steps: Value) -> Value {
+        json!({"lang": 1, "kind": "workflow", "id": "w", "persona": "budget", "mode": "parallel",
+            "sensitivity": "private", "inputs": [], "subscribe": [], "limits": {"allowance_s": 1},
+            "outputs": {}, "steps": steps})
+    }
+
+    pub(crate) fn of(steps: Value) -> Workflow {
+        Workflow::read(&document(steps)).unwrap()
     }
 }

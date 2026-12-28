@@ -15,6 +15,7 @@ use bosco_api::web::{
     ExpectedTask, TestCase, TestCaseReport, TestEvent, TestMismatch, TestPartial, TestVerdict,
 };
 use bosco_core::definitions::blocks;
+use bosco_core::definitions::workflow::{Answer, Step, StepKind, Workflow};
 use bosco_core::n0::{schema, value};
 use serde_json::{Value, json};
 
@@ -220,102 +221,72 @@ impl Limits for CaseWork {
     }
 }
 
-/// The step kinds the driver executes without leaving the private store.
-fn is_deterministic(step: &Value) -> bool {
-    ["output", "if", "task", "find_tasks", "seen", "loop"]
-        .iter()
-        .any(|kind| step.get(*kind).is_some())
-}
-
-/// Whether a fixture fits its step: the step it answers and the fixture, or why it does not.
-type Shaped = fn(&Value, &Value) -> Result<(), &'static str>;
-
 fn when(fits: bool, reason: &'static str) -> Result<(), &'static str> {
     if fits { Ok(()) } else { Err(reason) }
 }
 
-/// What a step reads from its fixture: `Ok(None)` when it reads none, `Ok(Some(shaped))` with
-/// the check of what it accepts, `Err(())` for a step the simulation cannot run. A choice the
-/// step does not offer is refused here, before the run: letting the driver meet it would end
-/// the run as failed, which a test would read as a bug in the workflow instead of in the case.
-fn fixture_need(step: &Value) -> Result<Option<Shaped>, ()> {
-    if step.get("ask").is_some() {
-        if step.pointer("/ask/choose").is_some() {
-            // Whether the number is in the list is known once the list is computed.
-            return Ok(Some(|_, fixture| {
-                when(
-                    fixture.is_null() || fixture.is_u64(),
-                    "a list to choose from takes the number of an item, or null",
-                )
-            }));
-        }
-        Ok(Some(|step, fixture| {
-            let Some(choice) = fixture.as_str() else {
-                return when(
-                    fixture.is_null(),
-                    "the fixture has the wrong shape for this step",
-                );
-            };
-            when(
-                step["ask"]["options"]
-                    .as_array()
-                    .into_iter()
+/// Why the case stops at `step`, given the fixture it holds for it: a step that leaves the
+/// private store reads one, and a step the simulation cannot run stops there. A choice the step
+/// does not offer is refused here, before the run: letting the driver meet it would end the run
+/// as failed, which a test would read as a bug in the workflow instead of in the case.
+fn stop_at(step: &Step, fixture: Option<&Value>) -> Option<Stop> {
+    const SHAPE: &str = "the fixture has the wrong shape for this step";
+    let id = || step.id.clone();
+    let fits = match (&step.kind, fixture) {
+        (
+            StepKind::Output(_)
+            | StepKind::If(_)
+            | StepKind::Task(_)
+            | StepKind::FindTasks(_)
+            | StepKind::Seen(_)
+            | StepKind::Loop(_),
+            _,
+        ) => return None,
+        (StepKind::Schedule(_), _) => return Some(Stop::Unsupported(id())),
+        (_, None) => return Some(Stop::Missing(id())),
+        // Whether the number is in the list is known once the list is computed.
+        (StepKind::Ask(ask), Some(fixture)) if ask.choose.is_some() => when(
+            fixture.is_null() || fixture.is_u64(),
+            "a list to choose from takes the number of an item, or null",
+        ),
+        (StepKind::Ask(ask), Some(fixture)) => match fixture.as_str() {
+            None => when(fixture.is_null(), SHAPE),
+            Some(choice) => when(
+                ask.options
+                    .iter()
                     .flatten()
-                    .any(|offered| offered.as_str() == Some(choice)),
+                    .any(|offered| offered == choice),
                 "the option is not one the ask step offers",
-            )
-        }))
-    } else if step.get("call").is_some() {
-        Ok(Some(|_, fixture| {
-            when(
-                fixture.is_object(),
-                "the fixture has the wrong shape for this step",
-            )
-        }))
-    } else if step.pointer("/tool/text").is_some() {
-        Ok(Some(|_, fixture| {
-            when(
-                fixture.is_string(),
-                "the fixture is not the text this tool step declares",
-            )
-        }))
-    } else if step.get("tool").is_some() || step.get("transform").is_some() {
-        Ok(Some(|_, fixture| {
-            when(
-                !fixture.is_null(),
-                "the fixture has the wrong shape for this step",
-            )
-        }))
-    } else if step.get("agent").is_some() {
-        Ok(Some(|_, fixture| {
-            when(
-                fixture.is_string() || fixture.is_object(),
-                "the fixture has the wrong shape for this step",
-            )
-        }))
-    } else if step.get("decide").is_some() {
-        Ok(Some(|step, fixture| {
-            let Some(answer) = fixture.as_str() else {
-                return Err("the fixture has the wrong shape for this step");
-            };
-            when(
-                answer == "unsure" || step["decide"]["answers"].get(answer).is_some(),
+            ),
+        },
+        (StepKind::Decide(decide), Some(fixture)) => match fixture.as_str() {
+            None => Err(SHAPE),
+            Some(answer) => when(
+                answer == "unsure" || decide.answers.contains_key(answer),
                 "the answer is not one the decide step lists",
-            )
-        }))
-    } else if is_deterministic(step) {
-        Ok(None)
-    } else {
-        Err(())
-    }
+            ),
+        },
+        (StepKind::Call(_), Some(fixture)) => when(fixture.is_object(), SHAPE),
+        (StepKind::Tool(tool), Some(fixture)) if matches!(tool.answer, Answer::Text(_)) => when(
+            fixture.is_string(),
+            "the fixture is not the text this tool step declares",
+        ),
+        (StepKind::Tool(_) | StepKind::Transform(_), Some(fixture)) => {
+            when(!fixture.is_null(), SHAPE)
+        }
+        (StepKind::Agent(_), Some(fixture)) => {
+            when(fixture.is_string() || fixture.is_object(), SHAPE)
+        }
+    };
+    fits.err().map(|reason| Stop::Invalid(id(), reason))
 }
 
 /// Fixtures keyed by an id no step of the workflow has: the typo that would otherwise read as a
 /// missing fixture two steps later, or never.
-fn unused_fixtures(steps: &Value, case: &TestCase) -> Vec<TestMismatch> {
+fn unused_fixtures(steps: &[Step], case: &TestCase) -> Vec<TestMismatch> {
     let known: Vec<&str> = blocks::all(steps)
         .into_iter()
-        .filter_map(|step| step["id"].as_str())
+        .map(|step| step.id.as_str())
         .collect();
     case.fixtures
         .keys()
@@ -564,12 +535,15 @@ pub(crate) async fn run_cases(
 ) -> Result<Vec<TestCaseReport>, EngineError> {
     let candidate = &snapshot.candidate;
     let definition = &candidate.definition;
-    let allowance_ms = definition["limits"]["allowance_s"]
-        .as_i64()
+    let workflow = Arc::new(
+        Workflow::read(definition)
+            .map_err(|_| EngineError::Store("the proposal does not read".into()))?,
+    );
+    let allowance_ms = i64::try_from(workflow.limits.allowance_s.get())
+        .ok()
         .and_then(|seconds| seconds.checked_mul(1_000))
-        .filter(|millis| *millis > 0)
-        .ok_or_else(|| EngineError::Store("the proposal has no allowance".into()))?;
-    let tools = ToolTarget::all(definition);
+        .ok_or_else(|| EngineError::Store("the proposal's allowance is too long".into()))?;
+    let tools = ToolTarget::all(&workflow);
     let mut reports = Vec::with_capacity(cases.len());
     for (index, case) in cases.iter().enumerate() {
         let planned = match plan(definition, snapshot, &case.event, now_ms) {
@@ -652,9 +626,9 @@ pub(crate) async fn run_cases(
             fixtures: case.fixtures.clone(),
             trace: Mutex::new(Trace::default()),
         });
-        let steps = definition["steps"].clone();
         let hook = {
             let canned = Arc::clone(&canned);
+            let workflow = Arc::clone(&workflow);
             move |_run: &str, node: &str| {
                 let mut trace = canned.trace.lock().unwrap_or_else(|e| e.into_inner());
                 trace.current = node.to_owned();
@@ -663,21 +637,21 @@ pub(crate) async fn run_cases(
                 } else {
                     trace.truncated = true;
                 }
-                let Some(located) = blocks::locate(&steps, node) else {
+                let Some(located) = blocks::locate(&workflow.steps, node) else {
                     return true;
                 };
-                let stop = match (fixture_need(located.step), canned.fixtures.get(node)) {
-                    (Ok(None), _) => return true,
-                    (Ok(Some(shaped)), Some(fixture)) => match shaped(located.step, fixture) {
-                        Ok(()) => return true,
-                        Err(reason) => Stop::Invalid(node.to_owned(), reason),
-                    },
-                    (Ok(Some(_)), None) => Stop::Missing(node.to_owned()),
-                    (Err(()), _) => Stop::Unsupported(node.to_owned()),
-                };
-                trace.stop = Some(stop);
-                false
+                let stop = stop_at(located.step, canned.fixtures.get(node));
+                let goes_on = stop.is_none();
+                trace.stop = stop;
+                goes_on
             }
+        };
+        // The fixtures of the steps of one kind.
+        let steps = workflow.steps.as_slice();
+        let fixtures = |kind: fn(&StepKind) -> bool| {
+            case.fixtures.iter().filter(move |(step, _)| {
+                blocks::locate(steps, step).is_some_and(|l| kind(&l.step.kind))
+            })
         };
         let ports = HostPorts {
             tools: Some(canned.clone()),
@@ -687,19 +661,13 @@ pub(crate) async fn run_cases(
             board_changed: None,
             owner_zone: owner_zone.clone(),
             canned: Some(Arc::new(CannedSteps {
-                asks: case
-                    .fixtures
-                    .iter()
-                    .filter(|(step, _)| is_step(definition, step, "ask"))
+                asks: fixtures(|kind| matches!(kind, StepKind::Ask(_)))
                     .map(|(step, answer)| {
                         let number = answer.as_u64().map(|number| number.to_string());
                         (step.clone(), answer.as_str().map(str::to_owned).or(number))
                     })
                     .collect(),
-                calls: case
-                    .fixtures
-                    .iter()
-                    .filter(|(step, _)| is_step(definition, step, "call"))
+                calls: fixtures(|kind| matches!(kind, StepKind::Call(_)))
                     .map(|(step, outputs)| (step.clone(), outputs.clone()))
                     .collect(),
                 stops_at_lists: false,
@@ -795,15 +763,9 @@ pub(crate) async fn run_cases(
         });
     }
     for (case, reported) in cases.iter().zip(reports.iter_mut()) {
-        reported.warnings = unused_fixtures(&definition["steps"], case);
+        reported.warnings = unused_fixtures(&workflow.steps, case);
     }
     Ok(reports)
-}
-
-/// Whether `step` names a step of `kind` in `definition`.
-fn is_step(definition: &Value, step: &str, kind: &str) -> bool {
-    blocks::locate(&definition["steps"], step)
-        .is_some_and(|located| located.step.get(kind).is_some())
 }
 
 #[cfg(test)]
@@ -811,26 +773,45 @@ mod tests {
     use super::*;
 
     // Given step kinds the driver runs in the private store, ones that read a fixture, and one it
-    // has no executor for
-    // When the need of each is read
-    // Then only the second group names a shape, and the unknown step is refused as unsupported
+    // cannot run
+    // When each is met with and without a fixture
+    // Then only the second group needs one of the right shape, and the last stops the case
     #[test]
     fn a_step_needs_a_fixture_only_when_it_leaves_the_private_store() {
-        assert!(matches!(
-            fixture_need(&json!({"id": "a", "output": {}})),
-            Ok(None)
-        ));
-        let ask_step = json!({"id": "a", "ask": {"options": ["yes", "no"]}});
-        let ask = fixture_need(&ask_step).unwrap().unwrap();
-        assert!(ask(&ask_step, &json!("yes")).is_ok() && ask(&ask_step, &Value::Null).is_ok());
-        assert!(ask(&ask_step, &json!("maybe")).is_err() && ask(&ask_step, &json!(3)).is_err());
-        let decide_step = json!({"id": "a", "decide": {"answers": {"first": [], "unsure": []}}});
-        let decide = fixture_need(&decide_step).unwrap().unwrap();
-        assert!(decide(&decide_step, &json!("first")).is_ok());
-        assert!(decide(&decide_step, &json!("unsure")).is_ok());
-        assert!(decide(&decide_step, &json!("other")).is_err());
-        assert!(decide(&decide_step, &json!({})).is_err());
-        assert!(fixture_need(&json!({"id": "a", "wait": {}})).is_err());
+        let step = |kind: Value| -> Step {
+            let mut step = kind;
+            step["id"] = json!("a");
+            serde_json::from_value(step).unwrap()
+        };
+        let output = step(json!({"output": {"x": "1"}}));
+        assert!(stop_at(&output, None).is_none());
+        let ask = step(json!({"ask": {"context": "1", "options": ["yes", "no"],
+            "on_answer": {}, "on_refused": []}}));
+        assert!(matches!(stop_at(&ask, None), Some(Stop::Missing(_))));
+        for (fixture, fits) in [
+            (json!("yes"), true),
+            (Value::Null, true),
+            (json!("maybe"), false),
+            (json!(3), false),
+        ] {
+            assert_eq!(stop_at(&ask, Some(&fixture)).is_none(), fits, "{fixture}");
+        }
+        let decide = step(json!({"decide": {"question": "?",
+            "answers": {"first": [], "unsure": []}}}));
+        for (fixture, fits) in [
+            (json!("first"), true),
+            (json!("unsure"), true),
+            (json!("other"), false),
+            (json!({}), false),
+        ] {
+            assert_eq!(
+                stop_at(&decide, Some(&fixture)).is_none(),
+                fits,
+                "{fixture}"
+            );
+        }
+        let wait = step(json!({"schedule": {"in_minutes": 1}}));
+        assert!(matches!(stop_at(&wait, None), Some(Stop::Unsupported(_))));
     }
 
     // Given the integer 1 and the float 1.0, alone and inside arrays and objects

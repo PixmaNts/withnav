@@ -17,6 +17,7 @@ use std::sync::Arc;
 use std::time::{Instant, SystemTime};
 
 use bosco_core::definitions::blocks;
+use bosco_core::definitions::workflow::{SeenMode, StepKind, Task, Workflow};
 use bosco_core::time::zone::OwnerZone;
 use serde_json::Value;
 
@@ -98,62 +99,48 @@ fn run_error(error: crate::run::RunError) -> EngineError {
     EngineError::Store(format!("run: {error:?}"))
 }
 
-fn allowance_ms(definition: &Value) -> Result<i64, EngineError> {
-    definition["limits"]["allowance_s"]
-        .as_i64()
+fn allowance_ms(workflow: &Workflow) -> Result<i64, EngineError> {
+    i64::try_from(workflow.limits.allowance_s.get())
+        .ok()
         .and_then(|seconds| seconds.checked_mul(1_000))
-        .filter(|millis| *millis > 0)
-        .ok_or_else(|| EngineError::Store("the replay definition has no allowance".into()))
+        .ok_or_else(|| EngineError::Store("the replay allowance is too long".into()))
 }
 
-/// Every step the replay must not execute, bound in the candidate definition. The map is built
-/// once and consulted by the production driver's before-step hook.
-fn blocked_steps(definition: &Value) -> BTreeMap<String, BlockedStep> {
-    let mut blocked = BTreeMap::new();
-    for step in blocks::all(&definition["steps"]) {
-        let Some(id) = step.get("id").and_then(Value::as_str) else {
-            continue;
-        };
-        let entry = if let Some(ask) = step.get("ask") {
-            let options = ask["options"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .take(MAX_ASK_OPTIONS)
-                .map(str::to_owned)
-                .collect();
-            // A list is only known once computed: the driver stops there only if it has items.
-            if ask.get("choose").is_some() {
-                BlockedStep::Choose
-            } else {
-                BlockedStep::Ask(options)
-            }
-        } else if step.get("tool").is_some() {
-            BlockedStep::Partial(ProposalPreviewPartialReason::Tool)
-        } else if step.get("agent").is_some() {
-            BlockedStep::Partial(ProposalPreviewPartialReason::Persona)
-        } else if step.get("decide").is_some() {
-            BlockedStep::Partial(ProposalPreviewPartialReason::Model)
-        } else if step.get("transform").is_some() {
-            BlockedStep::Partial(ProposalPreviewPartialReason::Transform)
-        } else if step.get("schedule").is_some() {
-            BlockedStep::Partial(ProposalPreviewPartialReason::WouldWait)
-        } else if is_deterministic(step) {
-            continue;
-        } else {
-            BlockedStep::Partial(ProposalPreviewPartialReason::Unsupported)
-        };
-        blocked.insert(id.to_owned(), entry);
-    }
-    blocked
-}
-
-/// The step kinds the production driver executes without leaving the private store.
-fn is_deterministic(step: &Value) -> bool {
-    ["output", "if", "task", "find_tasks", "seen", "loop"]
-        .iter()
-        .any(|kind| step.get(*kind).is_some())
+/// Every step the replay must not execute: all those that leave the private store. The map is
+/// built once and consulted by the production driver's before-step hook.
+fn blocked_steps(workflow: &Workflow) -> BTreeMap<String, BlockedStep> {
+    use ProposalPreviewPartialReason as Reason;
+    blocks::all(&workflow.steps)
+        .into_iter()
+        .filter_map(|step| {
+            let blocked = match &step.kind {
+                // A list is only known once computed: the driver stops there only if it has
+                // items.
+                StepKind::Ask(ask) if ask.choose.is_some() => BlockedStep::Choose,
+                StepKind::Ask(ask) => BlockedStep::Ask(
+                    ask.options
+                        .iter()
+                        .flatten()
+                        .take(MAX_ASK_OPTIONS)
+                        .cloned()
+                        .collect(),
+                ),
+                StepKind::Tool(_) => BlockedStep::Partial(Reason::Tool),
+                StepKind::Agent(_) => BlockedStep::Partial(Reason::Persona),
+                StepKind::Decide(_) => BlockedStep::Partial(Reason::Model),
+                StepKind::Transform(_) => BlockedStep::Partial(Reason::Transform),
+                StepKind::Schedule(_) => BlockedStep::Partial(Reason::WouldWait),
+                StepKind::Call(_) => BlockedStep::Partial(Reason::Unsupported),
+                StepKind::If(_)
+                | StepKind::Loop(_)
+                | StepKind::Task(_)
+                | StepKind::FindTasks(_)
+                | StepKind::Seen(_)
+                | StepKind::Output(_) => return None,
+            };
+            Some((step.id.clone(), blocked))
+        })
+        .collect()
 }
 
 /// The private run's replay report and effects.
@@ -161,8 +148,10 @@ pub(crate) async fn replay(
     snapshot: ReplayInputSnapshot,
     owner_zone: OwnerZone,
 ) -> Result<ProposalPreview, EngineError> {
-    let allowance_ms = allowance_ms(&snapshot.definition)?;
-    let blocked = Arc::new(blocked_steps(&snapshot.definition));
+    let workflow = Workflow::read(&snapshot.definition)
+        .map_err(|_| EngineError::Store("the replay definition does not read".into()))?;
+    let allowance_ms = allowance_ms(&workflow)?;
+    let blocked = Arc::new(blocked_steps(&workflow));
     let history_truncated = snapshot.truncated;
     let store = Store::replay_private_store(&snapshot)?;
     let mut events = Vec::with_capacity(snapshot.inputs.len());
@@ -255,7 +244,7 @@ pub(crate) async fn replay(
         store
             .reset_replay_workflow(snapshot.workflow_id.clone())
             .await?;
-        let report = event_report(input, outcome, &run, &snapshot.definition);
+        let report = event_report(input, outcome, &run, &workflow);
         partial |= matches!(
             report.outcome,
             ProposalPreviewOutcome::Partial { .. } | ProposalPreviewOutcome::WouldAsk { .. }
@@ -312,7 +301,7 @@ fn event_report(
     input: &ReplayInput,
     outcome: ProposalPreviewOutcome,
     run: &ReplayRunSnapshot,
-    definition: &Value,
+    workflow: &Workflow,
 ) -> ProposalPreviewEvent {
     let mut truncated = false;
     let mut outputs = Vec::new();
@@ -336,67 +325,58 @@ fn event_report(
     let mut tasks = Vec::new();
     let mut seen = Vec::new();
     for (node_id, _, result) in &run.nodes {
-        let Some(located) = blocks::locate(&definition["steps"], node_id) else {
+        let Some(located) = blocks::locate(&workflow.steps, node_id) else {
             continue;
         };
-        let step = located.step;
         let result = result
             .as_deref()
             .and_then(|text| serde_json::from_str::<Value>(text).ok())
             .unwrap_or(Value::Null);
-        if step.pointer("/task/create").is_some() {
-            if let Some(id) = result.get("task_id").and_then(Value::as_str) {
-                if outputs.len() + tasks.len() + seen.len() >= MAX_EFFECTS_PER_EVENT {
-                    truncated = true;
-                    break;
-                }
-                let state = if step.pointer("/task/create/waiting_for").is_some() {
+        let text = |field| result.get(field).and_then(Value::as_str);
+        let task = match &located.step.kind {
+            StepKind::Task(Task::Create(create)) => text("task_id").map(|id| {
+                let state = if create.waiting_for.is_some() {
                     "waiting"
                 } else {
                     "todo"
                 };
-                tasks.push(ProposalPreviewTaskEffect {
-                    id: id.to_owned(),
-                    action: ProposalPreviewTaskAction::Created,
-                    state: state.into(),
-                });
+                (id, ProposalPreviewTaskAction::Created, state)
+            }),
+            StepKind::Task(Task::Update(_)) => text("task_id")
+                .zip(text("state"))
+                .map(|(id, state)| (id, ProposalPreviewTaskAction::Updated, state)),
+            _ => None,
+        };
+        let remembered = match &located.step.kind {
+            StepKind::Seen(step) => {
+                let (mode, field) = match step.mode {
+                    SeenMode::Add => (ProposalPreviewSeenMode::Add, "added"),
+                    SeenMode::Check => (ProposalPreviewSeenMode::Check, "seen"),
+                };
+                result
+                    .get(field)
+                    .and_then(Value::as_bool)
+                    .map(|result| ProposalPreviewSeenEffect {
+                        set: step.set.clone(),
+                        mode,
+                        result,
+                    })
             }
-        } else if step.pointer("/task/update").is_some() {
-            if let (Some(id), Some(state)) = (
-                result.get("task_id").and_then(Value::as_str),
-                result.get("state").and_then(Value::as_str),
-            ) {
-                if outputs.len() + tasks.len() + seen.len() >= MAX_EFFECTS_PER_EVENT {
-                    truncated = true;
-                    break;
-                }
-                tasks.push(ProposalPreviewTaskEffect {
-                    id: id.to_owned(),
-                    action: ProposalPreviewTaskAction::Updated,
-                    state: state.to_owned(),
-                });
-            }
-        } else if let Some(seen_step) = step.get("seen") {
-            let (mode, field) = match seen_step.get("mode").and_then(Value::as_str) {
-                Some("add") => (ProposalPreviewSeenMode::Add, "added"),
-                _ => (ProposalPreviewSeenMode::Check, "seen"),
-            };
-            if let Some(answer) = result.get(field).and_then(Value::as_bool) {
-                if outputs.len() + tasks.len() + seen.len() >= MAX_EFFECTS_PER_EVENT {
-                    truncated = true;
-                    break;
-                }
-                seen.push(ProposalPreviewSeenEffect {
-                    set: seen_step
-                        .get("set")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_owned(),
-                    mode,
-                    result: answer,
-                });
-            }
+            _ => None,
+        };
+        if task.is_none() && remembered.is_none() {
+            continue;
         }
+        if outputs.len() + tasks.len() + seen.len() >= MAX_EFFECTS_PER_EVENT {
+            truncated = true;
+            break;
+        }
+        tasks.extend(task.map(|(id, action, state)| ProposalPreviewTaskEffect {
+            id: id.to_owned(),
+            action,
+            state: state.to_owned(),
+        }));
+        seen.extend(remembered);
     }
     ProposalPreviewEvent {
         admission_sequence: input.admission_sequence,

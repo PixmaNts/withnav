@@ -15,6 +15,8 @@ use std::collections::BTreeSet;
 
 use bosco_api::web::{CallableWorkflowItem, OutputDeclaration, WithdrawnRight, WorkflowRightKind};
 use bosco_core::definitions::rights::{self, RightsDelta};
+use bosco_core::definitions::workflow::{Callable, Workflow};
+
 use rusqlite::{Transaction, params};
 use serde_json::Value;
 
@@ -24,41 +26,8 @@ use super::super::{Store, StoreError, grants};
 pub(crate) const EXECUTE_RIGHT_PREFIX: &str = "execute:";
 
 /// The callable contract a validated definition declares, if any.
-pub(crate) struct Contract {
-    pub(crate) description: String,
-    pub(crate) input: Value,
-    pub(crate) allow: Vec<String>,
-    pub(crate) pin: Vec<String>,
-}
-
-pub(crate) fn contract(definition: &Value) -> Option<Contract> {
-    let callable = definition.get("callable")?;
-    let description = callable.get("description")?.as_str()?.to_owned();
-    let input = callable.get("input")?.clone();
-    let allow = callable
-        .get("allow")?
-        .as_array()?
-        .iter()
-        .filter_map(Value::as_str)
-        .map(str::to_owned)
-        .collect();
-    let pin = callable
-        .get("pin")
-        .and_then(Value::as_array)
-        .map(|items| {
-            items
-                .iter()
-                .filter_map(Value::as_str)
-                .map(str::to_owned)
-                .collect()
-        })
-        .unwrap_or_default();
-    Some(Contract {
-        description,
-        input,
-        allow,
-        pin,
-    })
+pub(crate) fn contract(definition: &Value) -> Option<Callable> {
+    Workflow::read(definition).ok()?.callable
 }
 
 /// The execute rights `definition`'s callable contract asks for.
@@ -131,15 +100,14 @@ pub(crate) fn activate(
     Ok(())
 }
 
-/// The declared outputs of a workflow definition, by name.
-fn outputs(definition: &Value) -> Vec<OutputDeclaration> {
-    definition["outputs"]
-        .as_object()
-        .into_iter()
-        .flatten()
-        .map(|(name, schema)| OutputDeclaration {
+/// The declared outputs of a workflow, by name.
+pub(crate) fn outputs(workflow: &Workflow) -> Vec<OutputDeclaration> {
+    workflow
+        .outputs
+        .iter()
+        .map(|(name, output)| OutputDeclaration {
             name: name.clone(),
-            kind: schema["type"].as_str().unwrap_or("unknown").to_owned(),
+            kind: output.kind.name().to_owned(),
         })
         .collect()
 }
@@ -179,10 +147,14 @@ impl Store {
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             let mut items = Vec::new();
             for (id, version, text) in rows {
-                let Ok(definition) = serde_json::from_str::<Value>(&text) else {
+                let Some(workflow) = serde_json::from_str::<Value>(&text)
+                    .ok()
+                    .and_then(|definition| Workflow::read(&definition).ok())
+                else {
                     continue;
                 };
-                let Some(contract) = contract(&definition) else {
+                let outputs = outputs(&workflow);
+                let Some(contract) = workflow.callable else {
                     continue;
                 };
                 if !contract.allow.iter().any(|allowed| allowed == &persona) {
@@ -195,8 +167,8 @@ impl Store {
                     id,
                     version,
                     description: contract.description,
-                    input: contract.input,
-                    outputs: outputs(&definition),
+                    input: (*contract.input).clone(),
+                    outputs,
                     pinned: contract.pin.iter().any(|pinned| pinned == &persona),
                 });
             }

@@ -6,11 +6,13 @@
 //! is the canonical origin of that URL (`net:<origin>`), so the same origin written twice names
 //! one right and a later version cannot silently move the fetch to another host.
 
-use super::shape::Diagnostic;
 use super::validator::{
-    MAX_RESULT_CONTAINERS, MAX_TRANSFORM_PROGRAM_BYTES, diag, result_containers,
+    Diagnostic, MAX_PROGRAM_BYTES, MAX_RESULT_CONTAINERS, diag, result_containers,
 };
+use super::workflow::{self, ResultSchema};
 use crate::n0::schema;
+use serde::Deserialize;
+use serde::de::IgnoredAny;
 use serde_json::Value;
 
 /// The definition kind stored with `target_kind` for a source.
@@ -68,28 +70,71 @@ pub(crate) fn fetch_origin(definition: &Value) -> Option<String> {
     origin(definition["fetch"]["url"].as_str()?).ok()
 }
 
-/// Validate a source document the schema already shaped: the schedule parses as a five-field
-/// cron expression in a supported zone, the fetch URL is one https origin, the program is a
-/// non-empty N1 program within the worker's byte cap, and the event payload is one closed object
-/// result schema within the container limit whose `id_field` is a required string property.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Source {
+    #[serde(rename = "lang")]
+    _lang: IgnoredAny,
+    #[serde(rename = "kind")]
+    _kind: IgnoredAny,
+    #[serde(rename = "id")]
+    _id: IgnoredAny,
+    description: String,
+    schedule: Schedule,
+    fetch: Fetch,
+    program: String,
+    event: Event,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Schedule {
+    expression: String,
+    timezone: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Fetch {
+    url: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Event {
+    payload: ResultSchema,
+    /// The required string property of the payload that dedupes the source's events.
+    id_field: String,
+}
+
+/// Validate a source document: its shape, then that the schedule parses as a five-field cron
+/// expression in a supported zone, the fetch URL is one https origin, the program is a non-empty
+/// N1 program within the worker's byte cap, and the event payload is one object result schema
+/// within the container limit whose `id_field` is a required string property.
 pub fn validate(document: &Value) -> Vec<Diagnostic> {
+    let source: Source = match workflow::read(document) {
+        Ok(source) => source,
+        Err(unreadable) => return vec![unreadable],
+    };
     let mut errors = Vec::new();
-    let schedule = &document["schedule"];
-    let expression = schedule["expression"].as_str().unwrap_or_default();
-    let timezone = schedule["timezone"].as_str().unwrap_or_default();
-    if let Err(error) = crate::time::cron::Schedule::parse(expression, timezone, None) {
-        let key = match error {
-            crate::time::cron::CronError::Zone(_) => "timezone",
-            _ => "expression",
-        };
-        errors.push(diag(
-            "invalid_schedule",
-            &format!("/schedule/{key}"),
-            None,
-            &error.to_string(),
-        ));
+    let mut refuse = |code, path: &str, message: &str| {
+        errors.push(diag(code, path, None, message));
+    };
+    if source.description.is_empty() {
+        refuse("schema", "/description", "a source says what it watches");
     }
-    if let Err(problem) = origin(document["fetch"]["url"].as_str().unwrap_or_default()) {
+    let Schedule {
+        expression,
+        timezone,
+    } = &source.schedule;
+    if let Err(error) = crate::time::cron::Schedule::parse(expression, timezone, None) {
+        let path = match error {
+            crate::time::cron::CronError::Zone(_) => "/schedule/timezone",
+            _ => "/schedule/expression",
+        };
+        refuse("invalid_schedule", path, &error.to_string());
+    }
+    if let Err(problem) = origin(&source.fetch.url) {
         let (code, message): (&'static str, String) = match problem {
             UrlProblem::NotHttps => (
                 "source_url_scheme",
@@ -110,54 +155,44 @@ pub fn validate(document: &Value) -> Vec<Diagnostic> {
                 ),
             ),
         };
-        errors.push(diag(code, "/fetch/url", None, &message));
+        refuse(code, "/fetch/url", &message);
     }
-    let program = document["program"].as_str().unwrap_or_default();
-    if program.trim().is_empty() || program.len() > MAX_TRANSFORM_PROGRAM_BYTES {
-        errors.push(diag(
+    if source.program.trim().is_empty() || source.program.len() > MAX_PROGRAM_BYTES {
+        refuse(
             "source_program_bounds",
             "/program",
-            None,
             &format!(
-                "a source program says something, in at most {MAX_TRANSFORM_PROGRAM_BYTES} bytes; its syntax is checked by the worker at execution, not here"
+                "a source program says something, in at most {MAX_PROGRAM_BYTES} bytes; its syntax is checked by the worker at execution, not here"
             ),
-        ));
+        );
     }
-    let event = &document["event"];
-    match schema::from_schema(&event["payload"]) {
-        Ok(payload) if matches!(&payload, schema::Type::Object(_)) => {
-            if result_containers(&payload) > MAX_RESULT_CONTAINERS {
-                errors.push(diag(
+    match schema::from_schema(&source.event.payload) {
+        Ok(schema::Type::Object(fields)) => {
+            if fields
+                .values()
+                .any(|field| result_containers(field) >= MAX_RESULT_CONTAINERS)
+            {
+                refuse(
                     "event_payload_containers",
                     "/event/payload",
-                    None,
                     &format!(
                         "an event payload nests at most {MAX_RESULT_CONTAINERS} containers (arrays or objects)"
                     ),
-                ));
+                );
             }
-            let id_field = event["id_field"].as_str().unwrap_or_default();
-            let required_string = match &payload {
-                schema::Type::Object(fields) => {
-                    matches!(fields.get(id_field), Some(schema::Type::Str))
-                }
-                _ => false,
-            };
-            if !required_string {
-                errors.push(diag(
+            if fields.get(&source.event.id_field) != Some(&schema::Type::Str) {
+                refuse(
                     "invalid_event_id_field",
                     "/event/id_field",
-                    None,
                     "id_field names a required string property of the event payload",
-                ));
+                );
             }
         }
-        _ => errors.push(diag(
+        _ => refuse(
             "invalid_event_payload",
             "/event/payload",
-            None,
             "an event payload is an object result schema of primitive, array or object properties",
-        )),
+        ),
     }
     errors
 }

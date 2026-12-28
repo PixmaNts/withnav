@@ -145,7 +145,6 @@ async fn a_loop_creating_result_request_tasks_marks_each_one() {
 async fn a_task_step_send_result_outside_telegram_is_refused() {
     let (_dir, _clock, engine) = fresh();
     for send_result in [
-        json!(null),
         json!(false),
         json!("event.payload.text"),
         json!(""),

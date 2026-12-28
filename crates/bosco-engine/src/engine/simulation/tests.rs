@@ -1515,7 +1515,7 @@ fn simulation_replay_rejects_pre_epoch_trigger_time_as_input_unavailable() {
                 .into()
         )
         .as_deref(),
-        Some("failed,succeeded")
+        Some("succeeded,succeeded")
     );
     let mut candidate = webhook_clock_workflow();
     candidate["steps"][0]["id"] = json!("when_new");

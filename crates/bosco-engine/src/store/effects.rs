@@ -10,6 +10,7 @@
 use std::sync::Arc;
 
 use bosco_core::definitions::rights;
+use bosco_core::definitions::workflow::{Step, StepKind, Workflow};
 use bosco_core::execution::EffectClass;
 use rusqlite::{OptionalExtension, Transaction, params};
 
@@ -88,26 +89,23 @@ impl ToolTarget {
     }
 
     /// The tool `step` calls, if it is a `tool` step.
-    pub(crate) fn of(step: &serde_json::Value) -> Option<Self> {
-        let tool = step.get("tool")?;
-        match tool.get("native") {
-            Some(native) => Some(Self::Native(native.as_str()?.to_owned())),
-            None => Some(Self::Mcp(format!(
-                "{}/{}",
-                tool["server"].as_str()?,
-                tool["name"].as_str()?
-            ))),
-        }
+    pub(crate) fn of(step: &Step) -> Option<Self> {
+        let StepKind::Tool(tool) = &step.kind else {
+            return None;
+        };
+        Some(if tool.server == rights::NATIVE_SERVER {
+            Self::Native(tool.name.clone())
+        } else {
+            Self::Mcp(format!("{}/{}", tool.server, tool.name))
+        })
     }
 
-    /// Every tool `definition`'s steps call.
-    pub(crate) fn all(definition: &serde_json::Value) -> Vec<Self> {
-        let mcp = rights::tools(definition)
+    /// Every tool `workflow`'s steps call.
+    pub(crate) fn all(workflow: &Workflow) -> Vec<Self> {
+        let mcp = rights::tools(workflow)
             .into_iter()
             .map(|(server, name)| Self::Mcp(format!("{server}/{name}")));
-        let native = rights::native_tools(definition)
-            .into_iter()
-            .map(Self::Native);
+        let native = rights::native_tools(workflow).into_iter().map(Self::Native);
         mcp.chain(native).collect()
     }
 }

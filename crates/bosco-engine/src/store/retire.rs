@@ -9,7 +9,6 @@ use crate::ids::sql_once_event;
 use std::sync::Arc;
 
 use bosco_api::web::{WorkflowRetirement, WorkflowRetirementRequest};
-use bosco_core::definitions::blocks;
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
 
@@ -225,7 +224,6 @@ fn return_refusal(
 /// The workflows whose active version calls `callee`, as a step or as an agent's tool, and may
 /// still run it: those in service, and retired ones with a run not finished.
 fn callers(tx: &Transaction<'_>, callee: &str) -> rusqlite::Result<Vec<String>> {
-    let tool = format!("workflow:{callee}");
     let rows = tx
         .prepare(
             "SELECT w.id, v.definition FROM workflow w
@@ -243,13 +241,7 @@ fn callers(tx: &Transaction<'_>, callee: &str) -> rusqlite::Result<Vec<String>> 
         .into_iter()
         .filter(|(_, text)| {
             let definition: Value = serde_json::from_str(text).unwrap_or(Value::Null);
-            blocks::all(&definition["steps"]).into_iter().any(|step| {
-                step.pointer("/call/workflow").and_then(Value::as_str) == Some(callee)
-                    || step
-                        .pointer("/agent/tools")
-                        .and_then(Value::as_array)
-                        .is_some_and(|tools| tools.iter().any(|t| t.as_str() == Some(&tool)))
-            })
+            super::grants::callees(&definition).contains(callee)
         })
         .map(|(id, _)| id)
         .collect())

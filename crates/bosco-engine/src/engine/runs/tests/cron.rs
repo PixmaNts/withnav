@@ -484,7 +484,7 @@ async fn an_invalid_schedule_is_refused_with_a_diagnostic() {
         ),
         (
             cron_workflow("h", "0 14 * * *", "UTC", Some("forever")),
-            "schema",
+            "invalid_schedule",
             "/subscribe/0/catch_up",
         ),
         (beside, "clock_not_alone", ""),

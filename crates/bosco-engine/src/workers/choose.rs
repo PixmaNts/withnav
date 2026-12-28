@@ -1,6 +1,7 @@
 //! The list an `ask` step has the owner pick from: computed from the run, checked whole, and frozen
 //! into the question with what is shown of each item.
 
+use bosco_core::definitions::workflow::Choose;
 use bosco_core::display;
 use bosco_core::n0::eval;
 use serde_json::{Map, Value, json};
@@ -25,8 +26,8 @@ pub(super) struct Listed {
 
 /// The items `choose` offers; or why the list cannot be
 /// offered. Nothing is cut: a question that shows less than what is chosen would mislead.
-pub(super) fn listed(choose: &Value, env: &eval::Env) -> Result<Listed, FailureCode> {
-    let list = evaluate_value(&choose["from"], env).and_then(|value| value_to_json(&value));
+pub(super) fn listed(choose: &Choose, env: &eval::Env) -> Result<Listed, FailureCode> {
+    let list = evaluate_value(&choose.from, env).and_then(|value| value_to_json(&value));
     let Some(Value::Array(items)) = list else {
         return Err(FailureCode::ChooseUnshowable);
     };
@@ -41,8 +42,7 @@ pub(super) fn listed(choose: &Value, env: &eval::Env) -> Result<Listed, FailureC
         });
     }
     let field = |item: &Value, name: &str| -> Option<Value> {
-        let value = &item[choose[name].as_str()?];
-        match value {
+        match &item[name] {
             Value::Null => None,
             Value::String(text) if text.trim().is_empty() => None,
             value => Some(value.clone()),
@@ -53,24 +53,25 @@ pub(super) fn listed(choose: &Value, env: &eval::Env) -> Result<Listed, FailureC
     for item in &items {
         // A line break in a title would write a numbered line of its own on a phone, and a
         // character that reorders would show another title than the one chosen.
-        let title = field(item, "title")
+        let title = field(item, &choose.title)
             .filter(|title| title.as_str().is_none_or(|text| text.chars().any(seen)))
             .map(one_line)
             .ok_or(FailureCode::ChooseNoTitle)?;
         let mut entry = Map::from_iter([("title".to_owned(), title)]);
-        for name in ["text", "value", "url"] {
+        for (role, name) in choose.shown().skip(1) {
             if let Some(value) = field(item, name) {
-                let value = match name {
+                let value = match role {
                     "value" => one_line(value),
                     "text" => readable(value),
                     _ => value,
                 };
-                entry.insert(name.to_owned(), value);
+                entry.insert(role.to_owned(), value);
             }
         }
-        let drawn: Vec<&str> = entry
-            .keys()
-            .filter_map(|key| choose[key].as_str())
+        let drawn: Vec<&str> = choose
+            .shown()
+            .filter(|(role, _)| entry.contains_key(*role))
+            .map(|(_, name)| name)
             .collect();
         unshown |= item.as_object().is_some_and(|fields| {
             fields.iter().any(|(key, value)| {

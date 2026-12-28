@@ -11,6 +11,8 @@ use super::{Store, StoreError};
 use crate::history::projection::NodeHistory;
 use crate::ids::{sql_cron_occurrence, sql_hand_marker, sql_once_event, sql_owner_done_event};
 use bosco_api::web::{ModelUsage, Page, Provenance, RunEffect, RunItem, RunOutput, WorkflowOutage};
+use bosco_core::definitions::blocks;
+use bosco_core::definitions::workflow::{StepKind, Workflow};
 use rusqlite::{OptionalExtension, Row, params, types::Type};
 use std::collections::{BTreeMap, HashSet};
 use time::OffsetDateTime;
@@ -447,12 +449,21 @@ impl Store {
                 "SELECT d.definition FROM definition_version d JOIN run r ON d.target_kind='workflow' AND d.target_id=r.workflow_id AND d.version=r.definition_version WHERE r.id=?1",
                 [&id], |row| row.get(0),
             ).optional()?;
-            let definition = definition.and_then(|d| serde_json::from_str::<serde_json::Value>(&d).ok());
+            let definition = definition
+                .and_then(|d| serde_json::from_str::<serde_json::Value>(&d).ok())
+                .and_then(|definition| Workflow::read(&definition).ok());
             let nodes = tx
                 .prepare("SELECT node_id,iteration,duration_ms,result,input_tokens,output_tokens FROM node_result WHERE run_id=?1 ORDER BY rowid LIMIT ?2")?
                 .query_map(params![id, nodes], |row| {
                     let node_id: String = row.get(0)?;
-                    let decide = definition.as_ref().and_then(|v| bosco_core::definitions::blocks::locate(&v["steps"], &node_id)).and_then(|s| s.step.get("decide"));
+                    let step = definition
+                        .as_ref()
+                        .and_then(|workflow| blocks::locate(&workflow.steps, &node_id))
+                        .map(|located| &located.step.kind);
+                    let decide = match step {
+                        Some(StepKind::Decide(decide)) => Some(decide),
+                        _ => None,
+                    };
                     let result = row.get::<_, Option<String>>(3)?.and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok());
                     // Only numeric usage and the validated branch of a decision node are exposed;
                     // no model output or event data crosses this projection.
@@ -471,7 +482,7 @@ impl Store {
                         (usage, _, _) => usage,
                     };
                     let decision = decide_result.as_ref().and_then(|r| r.get("decision")).and_then(serde_json::Value::as_str)
-                        .filter(|name| decide.and_then(|d| d.get("answers")).and_then(serde_json::Value::as_object).is_some_and(|a| a.contains_key(*name)))
+                        .filter(|name| decide.is_some_and(|decide| decide.answers.contains_key(*name)))
                         .map(str::to_owned);
                     let failure = result.as_ref()
                         .and_then(|r| r.get("error"))
@@ -480,10 +491,10 @@ impl Store {
                         .map(str::to_owned);
                     let nothing_found = result.as_ref().and_then(|r| r.get("found"))
                         .and_then(serde_json::Value::as_u64) == Some(0)
-                        && definition.as_ref().and_then(|v| bosco_core::definitions::blocks::locate(&v["steps"], &node_id)).is_some_and(|s| s.step.pointer("/ask/choose").is_some());
+                        && matches!(step, Some(StepKind::Ask(ask)) if ask.choose.is_some());
                     let unanswered = result.as_ref().and_then(|r| r.get("unanswered"))
                         .and_then(serde_json::Value::as_bool) == Some(true)
-                        && definition.as_ref().and_then(|v| bosco_core::definitions::blocks::locate(&v["steps"], &node_id)).is_some_and(|s| s.step.get("ask").is_some());
+                        && matches!(step, Some(StepKind::Ask(_)));
                     Ok(NodeHistory {
                         node_id,
                         iteration: unsigned(row, 1)?,

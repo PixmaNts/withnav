@@ -4,6 +4,7 @@
 use super::SOURCES;
 use crate::store::drive::StepContext;
 use bosco_core::definitions::blocks;
+use bosco_core::definitions::workflow::{Loop, StepKind, Workflow};
 use bosco_core::n0::{eval, schema, syntax, value};
 use bosco_core::time::instant;
 use bosco_core::time::zone::Zone;
@@ -34,83 +35,78 @@ impl Reading {
         eval::Env::new(values, self.occurred, self.zone)
     }
 
-    /// Record `node`'s committed `result`, typed as the definition declares its result; a step
+    /// Record `node`'s committed `result`, typed as the workflow declares its result; a step
     /// without a readable result, or a result that does not decode, is left out, so an expression
     /// reading it fails its step instead of reading something else.
     pub(super) fn record(
         &mut self,
-        definition: &Value,
+        workflow: &Workflow,
         node: &str,
         iteration: i64,
         result: &Value,
     ) {
-        let Some(located) = blocks::locate(&definition["steps"], node) else {
+        let Some(located) = blocks::locate(&workflow.steps, node) else {
             return;
         };
-        // A routed find's result is readable only on its `one` route; another outcome binds
-        // nothing under the step's id, so a resumed run sees the same thing as a live one.
-        if located.step.get("find_tasks").is_some()
-            && result.get("outcome").and_then(Value::as_str) != Some("one")
-        {
-            self.results.remove(node);
-            return;
-        }
-        let loop_step = blocks::all(&definition["steps"])
-            .into_iter()
-            .find(|s| s.get("loop").is_some());
-        if located.step.get("loop").is_some() {
-            self.loop_items = result
-                .get("items")
-                .and_then(Value::as_array)
-                .and_then(|items| items.iter().map(json_value).collect::<Option<Vec<_>>>());
-            return;
-        }
-        let outputs = definition["outputs"]
-            .as_object()
-            .cloned()
-            .unwrap_or_default();
-        if located.step.get("call").is_some() {
-            if blocks::readable(node)
-                && let Some(value) = json_value(result)
+        let value = match &located.step.kind {
+            // A routed find's result is readable only on its `one` route; another outcome binds
+            // nothing under the step's id, so a resumed run sees the same thing as a live one.
+            StepKind::FindTasks(_)
+                if result.get("outcome").and_then(Value::as_str) != Some("one") =>
             {
-                self.results.insert(node.to_owned(), value);
+                self.results.remove(node);
+                return;
             }
-            return;
-        }
-        // The item the owner chose is read like a loop's item: as the value it is.
-        let value = if located.step.pointer("/ask/choose").is_some() {
-            // An id the language gives a meaning of its own (`now`, `dates`) keeps it.
-            let Some(value) = result
-                .get("item")
-                .and_then(|item| json_value(&json!({"item": item})))
-                .filter(|_| blocks::readable(node))
-            else {
+            StepKind::Loop(_) => {
+                self.loop_items = result
+                    .get("items")
+                    .and_then(Value::as_array)
+                    .and_then(|items| items.iter().map(json_value).collect());
                 return;
-            };
-            value
-        } else {
-            let Some(ty) = blocks::result_type(located.step, &outputs) else {
+            }
+            StepKind::Call(_) => {
+                if blocks::readable(node)
+                    && let Some(value) = json_value(result)
+                {
+                    self.results.insert(node.to_owned(), value);
+                }
                 return;
-            };
-            // The engine computed this result itself: a large finite float it wrote is read back
-            // as that float, never refused like outside integer text.
-            match value::Value::from_committed_json(result, &ty) {
-                Ok(value) => value,
-                Err(error) => {
-                    tracing::warn!(
-                        step = node,
-                        error = %error.message,
-                        "a committed step result does not decode; later reads of it fail their step"
-                    );
+            }
+            // The item the owner chose is read like a loop's item: as the value it is. An id the
+            // language gives a meaning of its own (`now`, `dates`) keeps it.
+            StepKind::Ask(ask) if ask.choose.is_some() => {
+                let item = result
+                    .get("item")
+                    .and_then(|item| json_value(&json!({"item": item})));
+                match item.filter(|_| blocks::readable(node)) {
+                    Some(value) => value,
+                    None => return,
+                }
+            }
+            _ => {
+                let Some(ty) = blocks::result_type(located.step, &workflow.outputs) else {
                     return;
+                };
+                // The engine computed this result itself: a large finite float it wrote is read
+                // back as that float, never refused like outside integer text.
+                match value::Value::from_committed_json(result, &ty) {
+                    Ok(value) => value,
+                    Err(error) => {
+                        tracing::warn!(
+                            step = node,
+                            error = %error.message,
+                            "a committed step result does not decode; later reads of it fail their step"
+                        );
+                        return;
+                    }
                 }
             }
         };
-        if loop_step.is_some_and(|step| {
-            blocks::all(&step["loop"]["do"])
-                .iter()
-                .any(|body| body["id"] == node)
-        }) {
+        let in_loop = blocks::all(&workflow.steps).into_iter().any(|step| {
+            matches!(&step.kind, StepKind::Loop(repeat)
+                if blocks::all(&repeat.body).iter().any(|body| body.id == node))
+        });
+        if in_loop {
             self.loop_results
                 .entry(node.to_owned())
                 .or_default()
@@ -120,13 +116,9 @@ impl Reading {
         }
     }
 
-    pub(super) fn loop_scope(&mut self, step: &Value, iteration: i64, active: bool) -> bool {
-        let body = &step["loop"]["do"];
-        for node in blocks::all(body) {
-            let Some(id) = node["id"].as_str() else {
-                return false;
-            };
-            let rows = self.loop_results.get(id);
+    pub(super) fn loop_scope(&mut self, repeat: &Loop, iteration: i64, active: bool) -> bool {
+        for node in blocks::all(&repeat.body) {
+            let rows = self.loop_results.get(&node.id);
             let value = if active {
                 rows.and_then(|rows| rows.get(&iteration)).cloned()
             } else {
@@ -135,14 +127,11 @@ impl Reading {
                 ))
             };
             if let Some(value) = value {
-                self.results.insert(id.to_owned(), value);
+                self.results.insert(node.id.clone(), value);
             } else {
-                self.results.remove(id);
+                self.results.remove(&node.id);
             }
         }
-        let Some(binding) = step["loop"]["as"].as_str() else {
-            return false;
-        };
         if active {
             let Some(item) = usize::try_from(iteration)
                 .ok()
@@ -151,9 +140,9 @@ impl Reading {
             else {
                 return false;
             };
-            self.results.insert(binding.to_owned(), item);
+            self.results.insert(repeat.binding.clone(), item);
         } else {
-            self.results.remove(binding);
+            self.results.remove(&repeat.binding);
         }
         true
     }
@@ -236,8 +225,7 @@ pub(super) struct Origin<'a> {
 
 /// An `if` step's condition: its value, or why it has none. A condition that does not parse,
 /// fails to evaluate or gives anything but a bool fails its step; it is never taken as false.
-pub(super) fn condition(expression: &Value, env: &eval::Env) -> Result<bool, String> {
-    let text = expression.as_str().ok_or("the condition is not text")?;
+pub(super) fn condition(text: &str, env: &eval::Env) -> Result<bool, String> {
     let expr = syntax::parse(text, &syntax::Limits::default())
         .map_err(|error| format!("the condition does not parse: {}", error.message))?;
     match eval::evaluate(&expr, env, &eval::Limits::default()) {
@@ -249,22 +237,18 @@ pub(super) fn condition(expression: &Value, env: &eval::Env) -> Result<bool, Str
 }
 
 /// An N0 expression's value as JSON, or `None` when it does not parse or evaluate.
-pub(super) fn evaluate(expression: &Value, env: &eval::Env) -> Option<Value> {
-    let expr = syntax::parse(expression.as_str()?, &syntax::Limits::default()).ok()?;
-    eval::evaluate(&expr, env, &eval::Limits::default())
-        .ok()?
-        .to_json()
-        .ok()
+pub(super) fn evaluate(expression: &str, env: &eval::Env) -> Option<Value> {
+    evaluate_value(expression, env)?.to_json().ok()
 }
 
 /// An N0 expression's value, or `None` when it does not parse or evaluate. Unlike [`evaluate`],
 /// the value keeps its dates and datetimes, which [`value_to_json`] serialises to text: the
 /// worker's `source` carries a date as `YYYY-MM-DD` and a datetime as RFC 3339.
 pub(in crate::workers) fn evaluate_value(
-    expression: &Value,
+    expression: &str,
     env: &eval::Env,
 ) -> Option<value::Value> {
-    let expr = syntax::parse(expression.as_str()?, &syntax::Limits::default()).ok()?;
+    let expr = syntax::parse(expression, &syntax::Limits::default()).ok()?;
     eval::evaluate(&expr, env, &eval::Limits::default()).ok()
 }
 

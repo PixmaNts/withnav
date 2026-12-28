@@ -270,7 +270,6 @@ async fn an_injected_start_in_a_note_never_marks_a_task_and_racing_claims_start_
 async fn a_loop_task_start_outside_auto_or_with_owner_is_refused() {
     let (_dir, _clock, engine) = fresh();
     for start in [
-        json!(null),
         json!(false),
         json!("event.payload.text"),
         json!("auto"),

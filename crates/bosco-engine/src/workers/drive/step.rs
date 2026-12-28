@@ -4,7 +4,7 @@ use super::super::failure::FailureCode;
 use super::agent::agent_step;
 use super::compute::{decide_step, transform_step};
 use super::ending::Stop;
-use super::local::local_step;
+use super::local;
 use super::reading::{Origin, Reading};
 use super::tool::tool_step;
 use super::waits::{ask_step, call_step, wait_until};
@@ -15,10 +15,11 @@ use crate::ports::clock::Clock;
 use crate::run::{ClaimToken, RunPosition};
 use crate::store::Store;
 use crate::store::checkpoint::{NodeOutput, NodeTask};
-use crate::store::definitions::{other_reader, other_reader_words};
+use crate::store::definitions::{Handed, other_reader, other_reader_words};
 use crate::store::drive::Pinned;
 use crate::store::runs::FinishOutcome;
 use crate::store::seen::SeenOperation;
+use bosco_core::definitions::workflow::{self as definition, StepKind, Task, Workflow};
 use serde_json::Value;
 use std::sync::Arc;
 use std::time::Instant;
@@ -85,7 +86,8 @@ pub(super) struct Step<'a, 'd> {
     pub(super) origin: &'a Origin<'a>,
     pub(super) reading: &'a Reading,
     pub(super) at: &'a RunPosition,
-    pub(super) value: &'d Value,
+    /// The step as the run's version writes it.
+    pub(super) node: &'d definition::Step,
     /// The run's version may send its questions to Telegram.
     pub(super) ask_on_telegram: bool,
     /// Where the run goes after the step when nothing sends it elsewhere.
@@ -149,31 +151,30 @@ impl StepDone {
 /// Run the step the run is at and say what it came to.
 pub(super) async fn take_step<'d>(
     step: &Step<'_, 'd>,
-    steps: &'d Value,
-    loop_step: Option<&'d Value>,
+    steps: &'d [definition::Step],
+    loop_step: Option<&'d definition::Step>,
     expires_at: &mut i64,
 ) -> Result<StepEnd<'d>, EngineError> {
-    let value = step.value;
-    if let Some(tool) = value.get("tool") {
-        return tool_step(step, tool, steps, loop_step, *expires_at).await;
-    }
     if let Some(reason) = other_model(step)? {
         return Ok(StepEnd::unfit(reason, step.started));
     }
-    Ok(if let Some(agent) = value.get("agent") {
-        agent_step(step, agent, expires_at).await?
-    } else if let Some(ask) = value.get("ask") {
-        ask_step(step, ask).await?
-    } else if let Some(schedule) = value.get("schedule") {
-        wait_until(step, schedule).await?
-    } else if let Some(call) = value.get("call") {
-        call_step(step, call).await?
-    } else if let Some(transform) = value.get("transform") {
-        transform_step(step, transform).await
-    } else if let Some(decide) = value.get("decide") {
-        decide_step(step, decide, expires_at).await?
-    } else {
-        local_step(step)
+    Ok(match &step.node.kind {
+        StepKind::Tool(tool) => tool_step(step, tool, steps, loop_step, *expires_at).await?,
+        StepKind::Agent(agent) => agent_step(step, agent, expires_at).await?,
+        StepKind::Ask(ask) => ask_step(step, ask).await?,
+        StepKind::Schedule(schedule) => wait_until(step, schedule).await?,
+        StepKind::Call(call) => call_step(step, call).await?,
+        StepKind::Transform(transform) => transform_step(step, transform).await,
+        StepKind::Decide(decide) => decide_step(step, decide, expires_at).await?,
+        // The rest read and write the home alone: nothing they do leaves it.
+        StepKind::Loop(repeat) => local::start_loop(step, repeat),
+        StepKind::FindTasks(find) => local::find_and_route(step, find),
+        StepKind::Task(Task::Find(find)) => local::find_one_task(step, find),
+        StepKind::Task(Task::Create(create)) => local::create_task(step, create),
+        StepKind::Task(Task::Update(update)) => local::move_task(step, update),
+        StepKind::Seen(seen) => local::remember_key(step, seen),
+        StepKind::If(branch) => local::take_branch(step, branch),
+        StepKind::Output(writes) => local::write_outputs(step, writes),
     })
 }
 
@@ -182,24 +183,30 @@ pub(super) async fn take_step<'d>(
 /// admitted and versions approved before included.
 fn other_model(step: &Step<'_, '_>) -> Result<Option<String>, EngineError> {
     let Some(agents) = step.ports.agents.as_deref().filter(|_| {
-        ["agent", "decide", "call", "task"]
-            .iter()
-            .any(|kind| step.value.get(kind).is_some())
+        matches!(
+            step.node.kind,
+            StepKind::Agent(_) | StepKind::Decide(_) | StepKind::Call(_) | StepKind::Task(_)
+        )
     }) else {
         return Ok(None);
     };
     let mut carried = step.store.callers_of(step.token.run_id().to_owned())?;
     carried.push(step.origin.persona.to_owned());
-    let handed = serde_json::json!({"persona": step.origin.persona, "steps": [step.value]});
-    let mut callees = std::collections::BTreeMap::new();
-    for found in step.store.active_workflows()? {
-        if let Some(id) = found["id"].as_str() {
-            callees.insert(id.to_owned(), found.clone());
-        }
-    }
+    let handed = Handed {
+        workflow: step.origin.workflow_id,
+        persona: step.origin.persona,
+        steps: std::slice::from_ref(step.node),
+    };
+    let callees = step
+        .store
+        .active_workflows()?
+        .iter()
+        .filter_map(|found| Workflow::read(found).ok())
+        .map(|found| (found.id.clone(), found))
+        .collect();
     Ok(carried.iter().find_map(|persona| {
         let only = agents.only_model(persona)?;
-        let (_, model) = other_reader(&handed, persona, &only, &callees, &|persona| {
+        let (_, model) = other_reader(handed, persona, &only, &callees, &|persona| {
             agents.kept_to(persona)
         })?;
         Some(other_reader_words(persona, &only, &model))

@@ -8,31 +8,26 @@
 
 use std::collections::BTreeSet;
 
-use serde_json::Value;
-
 use super::blocks;
+use super::workflow::{Expressions, Step, StepKind, Task, Workflow};
 use crate::n0::syntax;
 
-/// The names an expression of `definition` can read whose value comes from outside: `event`, and
+/// The names an expression of `workflow` can read whose value comes from outside: `event`, and
 /// the ids of steps and the loop variable that hold such a value.
-pub fn outside_names(definition: &Value) -> BTreeSet<String> {
+pub fn outside_names(workflow: &Workflow) -> BTreeSet<String> {
     let mut outside = BTreeSet::from(["event".to_owned()]);
-    let steps = blocks::all(&definition["steps"]);
+    let steps = blocks::all(&workflow.steps);
     // A step reads only what precedes it, so one pass is enough today; going on until nothing
     // changes keeps the answer right whatever order steps are walked in.
     loop {
         let before = outside.len();
         for step in &steps {
-            if let Some(over) = step.pointer("/loop/over") {
-                if reads_outside(over, &outside)
-                    && let Some(element) = step.pointer("/loop/as").and_then(Value::as_str)
-                {
-                    outside.insert(element.to_owned());
+            if let StepKind::Loop(repeat) = &step.kind {
+                if reads_outside(&repeat.over, &outside) {
+                    outside.insert(repeat.binding.clone());
                 }
-            } else if result_is_outside(step, &outside)
-                && let Some(id) = step["id"].as_str()
-            {
-                outside.insert(id.to_owned());
+            } else if result_is_outside(step, &outside) {
+                outside.insert(step.id.clone());
             }
         }
         if outside.len() == before {
@@ -42,54 +37,36 @@ pub fn outside_names(definition: &Value) -> BTreeSet<String> {
 }
 
 /// Whether what `step` leaves under its id comes from outside, given the names known to.
-fn result_is_outside(step: &Value, outside: &BTreeSet<String>) -> bool {
-    let any = |expressions: Option<&Value>| {
-        expressions
-            .and_then(Value::as_object)
-            .is_some_and(|named| named.values().any(|value| reads_outside(value, outside)))
-    };
-    // The item the owner took is as much from outside as the list it was taken from.
-    if let Some(from) = step.pointer("/ask/choose/from") {
-        return reads_outside(from, outside);
-    }
-    if let Some(agent) = step.get("agent") {
+fn result_is_outside(step: &Step, outside: &BTreeSet<String>) -> bool {
+    let reads = |expression: &str| reads_outside(expression, outside);
+    let any = |named: &Expressions| named.values().any(|expression| reads(expression));
+    match &step.kind {
+        // The item the owner took is as much from outside as the list it was taken from.
+        StepKind::Ask(ask) => ask
+            .choose
+            .as_ref()
+            .is_some_and(|choose| reads(&choose.from)),
         // Whatever its tools read may be in its answer.
-        let reads = agent["tools"]
-            .as_array()
-            .is_none_or(|tools| !tools.is_empty());
-        return reads || any(agent.get("arguments"));
-    }
-    if let Some(decide) = step.get("decide") {
-        return any(decide.get("arguments"));
-    }
-    if let Some(transform) = step.get("transform") {
-        return any(transform.get("arguments"));
-    }
-    if let Some(writes) = step.get("output") {
-        return any(Some(writes));
-    }
-    if let Some(condition) = step.get("if") {
-        return reads_outside(condition, outside);
-    }
-    if let Some(seen) = step.get("seen") {
-        return reads_outside(&seen["key"], outside);
-    }
-    if let Some(task) = step.get("task") {
+        StepKind::Agent(agent) => !agent.tools.is_empty() || any(&agent.arguments),
+        StepKind::Decide(decide) => any(&decide.arguments),
+        StepKind::Transform(transform) => any(&transform.arguments),
+        StepKind::Output(writes) => any(writes),
+        StepKind::If(branch) => reads(&branch.condition),
+        StepKind::Seen(seen) => reads(&seen.key),
         // An update hands back the id and state it was given; a creation or a search hands back
         // the engine's own id and revision.
-        return ["update", "state"]
-            .iter()
-            .filter(|_| task.get("update").is_some())
-            .any(|field| reads_outside(&task[field], outside));
+        StepKind::Task(Task::Update(update)) => reads(&update.task) || reads(&update.state),
+        StepKind::Task(_) | StepKind::FindTasks(_) | StepKind::Loop(_) | StepKind::Schedule(_) => {
+            false
+        }
+        // A tool and a called workflow are outside whatever they are given.
+        StepKind::Tool(_) | StepKind::Call(_) => true,
     }
-    // A search for tasks gives the engine's own id; an answered question gives nothing to read.
-    // A tool, a called workflow and a step this does not know are outside.
-    step.get("find_tasks").is_none() && step.get("ask").is_none() && step.get("schedule").is_none()
 }
 
-/// Whether `expression` reads one of the `outside` names anywhere in its tree. One that is not
-/// text or does not parse does: its step is refused anyway, and the careful answer is outside.
-pub fn reads_outside(expression: &Value, outside: &BTreeSet<String>) -> bool {
+/// Whether `expression` reads one of the `outside` names anywhere in its tree. One that does not
+/// parse does: its step is refused anyway, and the careful answer is outside.
+pub fn reads_outside(expression: &str, outside: &BTreeSet<String>) -> bool {
     fn reads(expr: &syntax::Expr, outside: &BTreeSet<String>) -> bool {
         matches!(&expr.kind, syntax::Kind::Name(name) if outside.contains(name))
             || expr
@@ -97,10 +74,7 @@ pub fn reads_outside(expression: &Value, outside: &BTreeSet<String>) -> bool {
                 .into_iter()
                 .any(|child| reads(child, outside))
     }
-    expression
-        .as_str()
-        .and_then(|text| syntax::parse(text, &syntax::Limits::default()).ok())
-        .is_none_or(|ast| reads(&ast, outside))
+    syntax::parse(expression, &syntax::Limits::default()).map_or(true, |ast| reads(&ast, outside))
 }
 
 #[cfg(test)]
@@ -110,9 +84,13 @@ mod tests {
 
     use serde_json::json;
 
+    fn names(steps: Value) -> BTreeSet<String> {
+        outside_names(&crate::definitions::workflow::tests::of(steps))
+    }
+
     /// Whether the step `it` after `steps` is outside.
     fn outside(steps: Value) -> bool {
-        outside_names(&json!({"steps": steps})).contains("it")
+        names(steps).contains("it")
     }
 
     // Given steps of each kind fed by a literal, by `now`, or by a tool's answer
@@ -122,16 +100,17 @@ mod tests {
     //   from a literal, and a task's own id, are not
     #[test]
     fn a_result_is_outside_when_anything_it_is_computed_from_is() {
-        let page = json!({"id": "page", "tool": {"native": "read", "arguments": {}, "text": {}}});
+        let page = json!({"id": "page", "tool": {"native": "read", "arguments": {},
+            "text": {"max_bytes": 1, "too_long": "refuse"}}});
         let computing = |expression: &str| {
             [
                 json!({"id": "it", "output": {"a": "'x'", "b": expression}}),
-                json!({"id": "it", "transform": {"program": "", "arguments": {"a": expression}}}),
+                json!({"id": "it", "transform": {"program": "", "arguments": {"a": expression}, "result": {"r": {"type": "string"}}}}),
                 json!({"id": "it", "decide": {"question": "?", "arguments": {"a": expression}, "answers": {"unsure": []}}}),
-                json!({"id": "it", "agent": {"goal": "g", "arguments": {"a": expression}, "tools": []}}),
-                json!({"id": "it", "if": expression, "then": [], "else": []}),
+                agent(json!({"a": expression}), json!([])),
+                json!({"id": "it", "if": expression, "then": [{"id": "t", "output": {"a": "1"}}], "else": []}),
                 json!({"id": "it", "seen": {"set": "s", "key": expression, "mode": "add"}}),
-                json!({"id": "it", "task": {"update": expression, "state": "'done'"}}),
+                json!({"id": "it", "task": {"update": expression, "state": "'done'", "revision": "1"}}),
             ]
         };
         for step in computing("page.text") {
@@ -146,20 +125,26 @@ mod tests {
             }
         }
         for step in [
-            json!({"id": "it", "tool": {"server": "s", "name": "t", "arguments": {}, "result": {}}}),
+            json!({"id": "it", "tool": {"server": "s", "name": "t", "arguments": {}, "result": {"r": {"type": "string"}}}}),
             json!({"id": "it", "call": {"workflow": "w", "arguments": {}}}),
-            json!({"id": "it", "agent": {"goal": "g", "arguments": {}, "tools": ["read"]}}),
-            json!({"id": "it", "invented": {}}),
+            agent(json!({}), json!(["read"])),
         ] {
             assert!(outside(json!([step])), "{step}");
         }
+        let create =
+            json!({"assignee": "owner", "title": "page.text", "category": "c", "data": {}});
         for step in [
-            json!({"id": "it", "task": {"create": {"title": "page.text", "data": {}}}}),
+            json!({"id": "it", "task": {"create": create}}),
             json!({"id": "it", "task": {"find": {"category": "page.text"}}}),
             json!({"id": "it", "find_tasks": {"category": "page.text", "none": [], "one": [], "several": []}}),
         ] {
             assert!(!outside(json!([page, step])), "{step}");
         }
+    }
+
+    fn agent(arguments: Value, tools: Value) -> Value {
+        json!({"id": "it", "agent": {"goal": "g", "arguments": arguments, "tools": tools,
+            "max_turns": 1, "max_output_tokens": 1, "timeout_s": 1}})
     }
 
     // Given a chain of steps from a tool to an output, and loops over a tool's list and over a
@@ -168,8 +153,8 @@ mod tests {
     // Then it follows the chain, the element and the list of the body's results
     #[test]
     fn the_origin_follows_a_chain_and_a_loop() {
-        let shape = |id: &str, from: &str| json!({"id": id, "transform": {"program": "", "arguments": {"a": from}}});
-        let search = json!({"id": "search", "tool": {"server": "s", "name": "t", "arguments": {}, "result": {}}});
+        let shape = |id: &str, from: &str| json!({"id": id, "transform": {"program": "", "arguments": {"a": from}, "result": {"r": {"type": "string"}}}});
+        let search = json!({"id": "search", "tool": {"server": "s", "name": "t", "arguments": {}, "result": {"r": {"type": "string"}}}});
         assert!(outside(json!([
             search,
             shape("one", "search.offers"),
@@ -184,7 +169,7 @@ mod tests {
         };
         assert!(outside(looped("search.offers")));
         assert!(!outside(looped("own.list")));
-        let names = outside_names(&json!({"steps": looped("search.offers")}));
+        let names = names(looped("search.offers"));
         for name in ["item", "cleaned", "deep"] {
             assert!(names.contains(name), "{name}");
         }

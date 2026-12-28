@@ -4,11 +4,17 @@
 
 use crate::workers::choose::MAX_ITEMS;
 use bosco_api::web::{
-    ClockTrigger, CronTrigger, Graph, GraphEdge, GraphNode, KindRef, Outages, OutputDeclaration,
-    OwnerDoneTrigger, Page, SeenSet, WorkflowDefinition, WorkflowDetail, WorkflowItem,
-    WorkflowQuery,
+    ClockTrigger, CronTrigger, Graph, GraphEdge, GraphNode, KindRef, Outages, OwnerDoneTrigger,
+    Page, SeenSet, WorkflowDefinition, WorkflowDetail, WorkflowItem, WorkflowQuery,
 };
 use bosco_core::app::WORKFLOW_SERVER;
+use bosco_core::definitions::rights::NATIVE_SERVER;
+use bosco_core::definitions::validator::{
+    AGENT_MCP_TOOL_PREFIX, clock_instant, cron_schedule, owner_done_binding, webhook_binding,
+};
+use bosco_core::definitions::workflow::{
+    Agent, Ask, Call, Schedule, SeenMode, Step, StepKind, Task, Tool, Workflow,
+};
 use bosco_core::display;
 use bosco_core::time::instant;
 use serde_json::Value;
@@ -16,7 +22,9 @@ use serde_json::Value;
 use super::query::{cursor, limit};
 use super::reading::{self, clip, condition, literal, minutes, names, quoted, text_of, title};
 use super::{Engine, EngineError};
+use crate::ports::tools::first_unfit;
 use crate::source::capitalised;
+use crate::store::definitions::callable::outputs;
 use crate::store::workflow_views::{WorkflowFilter, WorkflowRow};
 
 impl Engine {
@@ -51,10 +59,9 @@ impl Engine {
         let Some(definition) = self.store.active_workflow(id.to_owned())? else {
             return Ok(None);
         };
-        Ok(bosco_core::definitions::blocks::all(&definition["steps"])
-            .into_iter()
-            .filter_map(|step| step.get("tool"))
-            .find_map(|tool| tools.unfit(tool)))
+        Ok(Workflow::read(&definition)
+            .ok()
+            .and_then(|workflow| first_unfit(tools.as_ref(), &workflow.steps)))
     }
 
     /// One workflow with the graph and declared outputs of its active version and its cross-run
@@ -128,17 +135,17 @@ impl Engine {
     }
 }
 
-/// A workflow row as the API shows it, at `now_ms`; a definition that does not parse shows no
+/// A workflow row as the API shows it, at `now_ms`; a definition that does not read shows no
 /// sentence or graph.
 fn workflow(row: WorkflowRow, now_ms: i64) -> WorkflowDetail {
     let parsed = row.definition.as_ref().and_then(|(hash, text)| {
-        serde_json::from_str::<serde_json::Value>(text)
-            .ok()
-            .map(|definition| (hash.clone(), definition))
+        let definition = serde_json::from_str::<Value>(text).ok()?;
+        let workflow = Workflow::read(&definition).ok()?;
+        Some((hash.clone(), definition, workflow))
     });
     let cron = parsed
         .as_ref()
-        .and_then(|(_, definition)| cron_wake(&row, definition, now_ms));
+        .and_then(|(_, definition, _)| cron_wake(&row, definition, now_ms));
     let subscriptions: Vec<KindRef> = row
         .subscriptions
         .into_iter()
@@ -154,15 +161,13 @@ fn workflow(row: WorkflowRow, now_ms: i64) -> WorkflowDetail {
             active_version: row.active_version,
             sentence: parsed
                 .as_ref()
-                .map(|(_, definition)| sentence(definition, &subscriptions)),
+                .map(|(_, definition, workflow)| sentence(definition, workflow, &subscriptions)),
             subscriptions: subscriptions.clone(),
             failure_streak: row.failure_streak,
             persona: row.persona,
             clock: parsed
                 .as_ref()
-                .and_then(|(_, definition)| {
-                    bosco_core::definitions::validator::clock_instant(definition)
-                })
+                .and_then(|(_, definition, _)| clock_instant(definition))
                 .map(|(at, at_ms)| {
                     let (run_id, run_state) = row.clock_run.clone().unzip();
                     // A passed instant never runs once skipped, nor on a retired workflow's
@@ -184,9 +189,7 @@ fn workflow(row: WorkflowRow, now_ms: i64) -> WorkflowDetail {
             cron,
             owner_done: parsed
                 .as_ref()
-                .and_then(|(_, definition)| {
-                    bosco_core::definitions::validator::owner_done_binding(definition)
-                })
+                .and_then(|(_, definition, _)| owner_done_binding(definition))
                 .map(|(task_id, revision)| {
                     let (run_id, run_state) = row.owner_done_run.clone().unzip();
                     let state = match (&run_id, row.owner_done_pending) {
@@ -203,13 +206,13 @@ fn workflow(row: WorkflowRow, now_ms: i64) -> WorkflowDetail {
                     }
                 }),
         },
-        definition_hash: parsed.as_ref().map(|(hash, _)| hash.clone()),
+        definition_hash: parsed.as_ref().map(|(hash, ..)| hash.clone()),
         graph: parsed
             .as_ref()
-            .map(|(_, definition)| graph(definition, &subscriptions)),
+            .map(|(_, definition, workflow)| graph(definition, workflow, &subscriptions)),
         outputs: parsed
             .as_ref()
-            .map(|(_, definition)| outputs(definition))
+            .map(|(.., workflow)| outputs(workflow))
             .unwrap_or_default(),
         seen: Vec::new(),
     }
@@ -224,7 +227,7 @@ fn cron_wake(
     now_ms: i64,
 ) -> Option<CronTrigger> {
     use bosco_core::time::cron::{MAX_CATCH_UP, occurrence_text, policy_name};
-    let schedule = bosco_core::definitions::validator::cron_schedule(definition)?;
+    let schedule = cron_schedule(definition)?;
     let version = i64::try_from(row.active_version?).ok()?;
     let now = instant::from_ms(now_ms)?;
     let last = row
@@ -273,54 +276,25 @@ fn cron_wake(
     })
 }
 
-/// The graph's trigger node. `event` is a reserved step id, so no step can take it.
-const TRIGGER: &str = "event";
-
-/// What a step does: the key naming its executor, never another field of the step. The list is
-/// the validator's, so a new executor is drawn instead of becoming `unknown`.
-fn executor(step: &Value) -> &'static str {
-    bosco_core::definitions::validator::CHECKED_EXECUTORS
-        .into_iter()
-        .find(|key| step.get(*key).is_some())
-        .unwrap_or("unknown")
+/// Calls and waits in a few words.
+fn calls(call: &Call) -> String {
+    format!("lance le workflow {}", call.workflow)
 }
 
-/// A call or a schedule step in a few words, or `None` for another step.
-fn waiting_step(step: &Value) -> Option<String> {
-    if let Some(workflow) = step["call"]["workflow"].as_str() {
-        return Some(format!("lance le workflow {workflow}"));
-    }
-    if let Some(length) = step["schedule"]["in_minutes"].as_u64() {
-        return Some(format!("attend {}", minutes(length)));
-    }
-    if let Some(at) = step["schedule"].get("at") {
-        return Some(match text_of(at).and_then(|at| dated(&at)) {
+fn waits(schedule: &Schedule) -> String {
+    match schedule {
+        Schedule::InMinutes(length) => format!("attend {}", minutes(u64::from(*length))),
+        Schedule::At(at) => match text_of(at).and_then(|at| dated(&at)) {
             Some(at) => format!("attend jusqu’au {at}"),
             None => "attend jusqu’à une date connue à ce moment-là".to_owned(),
-        });
+        },
     }
-    None
 }
 
-fn id(step: &Value) -> String {
-    step["id"].as_str().unwrap_or_default().to_owned()
-}
-
-/// The names a transform step projects into its worker's `source`, joined; "aucune" when none.
-fn transform_arguments(step: &Value) -> String {
-    step["arguments"]
-        .as_object()
-        .map(|arguments| arguments.keys().cloned().collect::<Vec<_>>().join(", "))
-        .filter(|text| !text.is_empty())
-        .unwrap_or_else(|| "aucune".into())
-}
-
-/// A step in a few words: an output step names each value it writes and its expression.
-/// A task step names its category and the expression of its title.
 /// A tool a step lists as the owner reads it: « tool (server) » for one of an MCP server.
 fn agent_tool_words(tool: &str) -> String {
     match tool
-        .strip_prefix(bosco_core::definitions::validator::AGENT_MCP_TOOL_PREFIX)
+        .strip_prefix(AGENT_MCP_TOOL_PREFIX)
         .and_then(|target| target.split_once('/'))
     {
         Some((server, name)) => format!("{name} ({server})"),
@@ -328,141 +302,86 @@ fn agent_tool_words(tool: &str) -> String {
     }
 }
 
-fn label(step: &Value, persona: &str) -> String {
-    if let Some(agent) = step.get("agent") {
-        let tools = agent["tools"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .map(agent_tool_words)
-            .collect::<Vec<_>>();
-        let turns = agent["max_turns"].as_u64().unwrap_or(1);
-        let capability = if tools.is_empty() && turns == 1 {
-            "sans outil".to_owned()
-        } else if tools.is_empty() {
-            format!("{turns} tours max, sans outil")
-        } else {
-            format!("{turns} tours max, outils : {}", tools.join(", "))
-        };
-        return format!(
-            "persona {persona} : « {} » ({} jetons max, {} s, {capability})",
-            agent["goal"].as_str().unwrap_or("?"),
-            agent["max_output_tokens"],
-            agent["timeout_s"]
-        );
-    }
-    if let Some(name) = step.pointer("/tool/native").and_then(Value::as_str) {
-        return format!("outil natif {name}");
-    }
-    if let Some(tool) = step.get("tool") {
-        return format!(
-            "outil {}/{}",
-            tool["server"].as_str().unwrap_or("?"),
-            tool["name"].as_str().unwrap_or("?")
-        );
-    }
-    if let Some(seen) = step.get("seen") {
-        return format!(
-            "mémoire « {} » ({})",
-            seen["set"].as_str().unwrap_or("?"),
-            seen["mode"].as_str().unwrap_or("?")
-        );
-    }
-    if let Some(transform) = step.get("transform") {
-        let program = transform["program"].as_str().unwrap_or("?");
-        let line = program.lines().next().unwrap_or("").trim();
-        let line: String = line.chars().take(80).collect();
-        return format!(
-            "transformation N1 « {} » (données : {})",
-            line,
-            transform_arguments(transform)
-        );
-    }
-    if let Some(condition) = step.get("if") {
-        return format!("si {}", condition.as_str().unwrap_or("?"));
-    }
-    if let Some(loop_def) = step.get("loop") {
-        return format!(
+/// A step of the graph in a few words: an output step names each value it writes and its
+/// expression, a task step its category and the expression of its title.
+fn label(step: &Step, persona: &str) -> String {
+    match &step.kind {
+        StepKind::Agent(agent) => {
+            let tools: Vec<String> = agent.tools.iter().map(|t| agent_tool_words(t)).collect();
+            let turns = agent.max_turns;
+            let capability = if tools.is_empty() && turns == 1 {
+                "sans outil".to_owned()
+            } else if tools.is_empty() {
+                format!("{turns} tours max, sans outil")
+            } else {
+                format!("{turns} tours max, outils : {}", tools.join(", "))
+            };
+            format!(
+                "persona {persona} : « {} » ({} jetons max, {} s, {capability})",
+                agent.goal, agent.max_output_tokens, agent.timeout_s
+            )
+        }
+        StepKind::Tool(tool) if tool.server == NATIVE_SERVER => {
+            format!("outil natif {}", tool.name)
+        }
+        StepKind::Tool(tool) => format!("outil {}/{}", tool.server, tool.name),
+        StepKind::Seen(seen) => {
+            let mode = match seen.mode {
+                SeenMode::Check => "check",
+                SeenMode::Add => "add",
+            };
+            format!("mémoire « {} » ({mode})", seen.set)
+        }
+        StepKind::Transform(transform) => {
+            let line = transform.program.lines().next().unwrap_or("").trim();
+            let line: String = line.chars().take(80).collect();
+            let arguments: Vec<&str> = transform.arguments.keys().map(String::as_str).collect();
+            let arguments = match arguments.is_empty() {
+                true => "aucune".to_owned(),
+                false => arguments.join(", "),
+            };
+            format!("transformation N1 « {line} » (données : {arguments})")
+        }
+        StepKind::If(branch) => format!("si {}", branch.condition),
+        StepKind::Loop(repeat) => format!(
             "boucle sur {} (maximum {}, {} étapes)",
-            loop_def["over"].as_str().unwrap_or("?"),
-            loop_def["max"],
-            loop_def["do"].as_array().map_or(0, Vec::len)
-        );
-    }
-    if let Some(create) = step.pointer("/task/create") {
-        return format!(
-            "tâche {} ({})",
-            title(&create["title"]),
-            create["category"].as_str().unwrap_or("?")
-        );
-    }
-    if let Some(update) = step.pointer("/task/update") {
-        return format!(
-            "tâche {} → {}",
-            update.as_str().unwrap_or("?"),
-            step.pointer("/task/state")
-                .and_then(Value::as_str)
-                .unwrap_or("?")
-        );
-    }
-    if let Some(phrase) = waiting_step(step) {
-        return phrase;
-    }
-    match step.get("output").and_then(Value::as_object) {
-        Some(writes) => writes
+            repeat.over,
+            repeat.max,
+            repeat.body.len()
+        ),
+        StepKind::Task(Task::Create(create)) => {
+            format!("tâche {} ({})", title(&create.title), create.category)
+        }
+        StepKind::Task(Task::Update(update)) => {
+            format!("tâche {} → {}", update.task, update.state)
+        }
+        StepKind::Call(call) => calls(call),
+        StepKind::Schedule(schedule) => waits(schedule),
+        StepKind::Output(writes) => writes
             .iter()
-            .map(|(name, expression)| format!("{name} = {}", expression.as_str().unwrap_or("?")))
+            .map(|(name, expression)| format!("{name} = {expression}"))
             .collect::<Vec<_>>()
             .join(", "),
-        None => format!("{} {}", executor(step), id(step)),
-    }
-}
-
-/// The blocks a step branches into, with the name of each branch.
-fn named(value: &Value) -> Vec<(String, &Value)> {
-    value
-        .as_object()
-        .into_iter()
-        .flatten()
-        .map(|(name, block)| (name.clone(), block))
-        .collect()
-}
-
-fn arms(step: &Value) -> Vec<(String, &Value)> {
-    match executor(step) {
-        "if" => vec![
-            ("then".into(), &step["then"]),
-            ("else".into(), &step["else"]),
-        ],
-        "loop" => vec![("do".into(), &step["loop"]["do"])],
-        "decide" => named(&step["decide"]["answers"]),
-        "ask" => {
-            let mut arms = named(&step["ask"]["on_answer"]);
-            arms.push(("on_refused".into(), &step["ask"]["on_refused"]));
-            arms
-        }
-        "find_tasks" => ["none", "one", "several"]
-            .into_iter()
-            .map(|name| (name.to_owned(), &step["find_tasks"][name]))
-            .collect(),
-        _ => vec![],
+        StepKind::Task(Task::Find(_))
+        | StepKind::Decide(_)
+        | StepKind::Ask(_)
+        | StepKind::FindTasks(_) => format!("{} {}", step.kind.name(), step.id),
     }
 }
 
 /// Draw `block` after `ends` (the nodes, with their branch label, that lead into it); return the
 /// ends that lead out of it.
 fn block(
-    steps: &Value,
+    steps: &[Step],
     persona: &str,
     mut ends: Vec<(String, Option<String>)>,
     graph: &mut Graph,
 ) -> Vec<(String, Option<String>)> {
-    for step in steps.as_array().into_iter().flatten() {
-        let node = id(step);
+    for step in steps {
+        let node = step.id.clone();
         graph.nodes.push(GraphNode {
             id: node.clone(),
-            kind: executor(step).to_owned(),
+            kind: step.kind.name().to_owned(),
             label: label(step, persona),
         });
         for (from, label) in ends.drain(..) {
@@ -472,42 +391,25 @@ fn block(
                 label,
             });
         }
-        let arms = arms(step);
+        let arms = step.arms();
         if arms.is_empty() {
             ends.push((node.clone(), None));
         }
-        for (name, body) in arms {
-            ends.extend(block(
-                body,
-                persona,
-                vec![(node.clone(), Some(name))],
-                graph,
-            ));
+        for arm in arms {
+            let into = vec![(node.clone(), Some(arm.name.to_owned()))];
+            ends.extend(block(arm.steps, persona, into, graph));
         }
     }
     ends
 }
 
-/// The instant of the definition's one clock subscription, as written.
-fn clock(definition: &Value) -> Option<String> {
-    bosco_core::definitions::validator::clock_instant(definition).map(|(at, _)| at)
-}
+/// The graph's trigger node. `event` is a reserved step id, so no step can take it.
+const TRIGGER: &str = "event";
 
 /// The definition's one recurring schedule in plain French with its zone, such as "chaque jour
 /// à 14:00 (Europe/Paris)".
 fn cron(definition: &Value) -> Option<String> {
-    bosco_core::definitions::validator::cron_schedule(definition)
-        .map(|schedule| crate::cron::sentence(&schedule))
-}
-
-/// The task and revision of the definition's one owner-completion subscription.
-fn owner_done(definition: &Value) -> Option<(String, u64)> {
-    bosco_core::definitions::validator::owner_done_binding(definition)
-}
-
-/// The source and generation of the definition's one webhook subscription.
-fn webhook(definition: &Value) -> Option<(String, i64)> {
-    bosco_core::definitions::validator::webhook_binding(definition)
+    cron_schedule(definition).map(|schedule| crate::cron::sentence(&schedule))
 }
 
 /// How a webhook workflow starts, for its question and its graph: the source, its generation, that
@@ -520,26 +422,13 @@ fn webhook_trigger(source: &str, generation: i64) -> String {
 
 /// How a callable workflow with no event subscription starts, for its sentence and graph: the
 /// personas allowed to execute it and the separate pinned subset. A pin is never a right.
-fn callable_trigger(definition: &Value) -> Option<String> {
-    let allow = definition.get("callable")?.get("allow")?.as_array()?;
-    let allow: Vec<&str> = allow.iter().filter_map(Value::as_str).collect();
-    if allow.is_empty() {
-        return None;
-    }
-    let pin: Vec<&str> = definition["callable"]["pin"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .collect();
+fn callable_trigger(workflow: &Workflow) -> Option<String> {
+    let callable = workflow.callable.as_ref()?;
+    let (allow, pin) = (callable.allow.join(", "), callable.pin.join(", "));
     Some(if pin.is_empty() {
-        format!("Appelable par {}", allow.join(", "))
+        format!("Appelable par {allow}")
     } else {
-        format!(
-            "Appelable par {} (épinglé pour {})",
-            allow.join(", "),
-            pin.join(", ")
-        )
+        format!("Appelable par {allow} (épinglé pour {pin})")
     })
 }
 
@@ -553,31 +442,21 @@ fn kinds(subscriptions: &[KindRef], separator: &str) -> String {
 }
 
 /// The definition as a graph: the trigger, then every step, each edge labelled with its branch.
-pub(super) fn graph(definition: &Value, subscriptions: &[KindRef]) -> Graph {
-    let label = match clock(definition) {
-        Some(at) => format!("{} : une fois, à {at}", kinds(subscriptions, ", ")),
-        None if cron(definition).is_some() => format!(
-            "{} : {}",
-            kinds(subscriptions, ", "),
-            cron(definition).unwrap_or_default()
-        ),
-        None => match owner_done(definition) {
-            Some((task, revision)) => format!(
-                "{} : une fois, quand vous terminez la tâche {task} (révision {revision})",
-                kinds(subscriptions, ", ")
-            ),
-            None => match webhook(definition) {
-                Some((source, generation)) => format!(
-                    "{} : {}",
-                    kinds(subscriptions, ", "),
-                    webhook_trigger(&source, generation).to_lowercase()
-                ),
-                None if subscriptions.is_empty() => {
-                    callable_trigger(definition).unwrap_or_default()
-                }
-                None => kinds(subscriptions, ", "),
-            },
-        },
+fn graph(definition: &Value, workflow: &Workflow, subscriptions: &[KindRef]) -> Graph {
+    let kinds = kinds(subscriptions, ", ");
+    let label = if let Some((at, _)) = clock_instant(definition) {
+        format!("{kinds} : une fois, à {at}")
+    } else if let Some(cron) = cron(definition) {
+        format!("{kinds} : {cron}")
+    } else if let Some((task, revision)) = owner_done_binding(definition) {
+        format!("{kinds} : une fois, quand vous terminez la tâche {task} (révision {revision})")
+    } else if let Some((source, generation)) = webhook_binding(definition) {
+        let trigger = webhook_trigger(&source, generation).to_lowercase();
+        format!("{kinds} : {trigger}")
+    } else if subscriptions.is_empty() {
+        callable_trigger(workflow).unwrap_or_default()
+    } else {
+        kinds
     };
     let mut graph = Graph {
         nodes: vec![GraphNode {
@@ -587,17 +466,13 @@ pub(super) fn graph(definition: &Value, subscriptions: &[KindRef]) -> Graph {
         }],
         edges: vec![],
     };
-    block(
-        &definition["steps"],
-        definition["persona"].as_str().unwrap_or("?"),
-        vec![(TRIGGER.into(), None)],
-        &mut graph,
-    );
+    let into = vec![(TRIGGER.into(), None)];
+    block(&workflow.steps, &workflow.persona, into, &mut graph);
     graph
 }
 
 /// What a branch does, or nothing when it does nothing.
-fn arm(when: &str, body: &Value) -> Option<String> {
+fn arm(when: &str, body: &[Step]) -> Option<String> {
     let text = steps_sentence(body);
     (!text.is_empty()).then(|| format!("{when}, {text}"))
 }
@@ -612,26 +487,14 @@ fn branches(head: String, arms: impl IntoIterator<Item = Option<String>>) -> Str
     }
 }
 
-/// Whether what `step` does depends on a choice or a list, so that its reading has an end to tell.
-fn branching(step: &Value) -> bool {
-    matches!(
-        executor(step),
-        "if" | "loop" | "decide" | "ask" | "find_tasks"
-    )
-}
-
 /// The steps of a branch, in order. A step that branches again stands in brackets: without them
 /// « si a, si b, x ; sinon, y » does not say whose « sinon » it is, nor where the inner one ends.
-fn steps_sentence(block: &Value) -> String {
+fn steps_sentence(block: &[Step]) -> String {
     let steps: Vec<String> = block
-        .as_array()
-        .into_iter()
-        .flatten()
+        .iter()
         .map(|step| {
             let text = step_sentence(step);
-            let acts = arms(step)
-                .iter()
-                .any(|(_, body)| body.as_array().is_some_and(|steps| !steps.is_empty()));
+            let acts = step.arms().iter().any(|arm| !arm.steps.is_empty());
             if acts { format!("({text})") } else { text }
         })
         .collect();
@@ -640,16 +503,16 @@ fn steps_sentence(block: &Value) -> String {
 
 /// The steps of the workflow itself, as the owner reads them: what happens, never an expression.
 /// A step that branches ends its sentence, and the next one says that it always follows.
-fn whole_sentence(definition: &Value) -> String {
+fn whole_sentence(workflow: &Workflow) -> String {
     let mut out = String::new();
-    let mut before: Option<&Value> = None;
-    for step in definition["steps"].as_array().into_iter().flatten() {
+    let mut before: Option<&Step> = None;
+    for step in &workflow.steps {
         out.push_str(match before {
             None => "",
-            Some(before) if executor(before) == "loop" => {
+            Some(before) if matches!(before.kind, StepKind::Loop(_)) => {
                 ". Ensuite, une fois tous les éléments passés, "
             }
-            Some(before) if branching(before) => ". Ensuite, dans tous les cas, ",
+            Some(before) if !before.arms().is_empty() => ". Ensuite, dans tous les cas, ",
             Some(_) => ", puis ",
         });
         out.push_str(&step_sentence(step));
@@ -658,13 +521,11 @@ fn whole_sentence(definition: &Value) -> String {
     out
 }
 
-fn step_sentence(step: &Value) -> String {
-    match executor(step) {
-        "output" => {
-            let written: Vec<String> = step["output"]
-                .as_object()
-                .into_iter()
-                .flatten()
+fn step_sentence(step: &Step) -> String {
+    match &step.kind {
+        StepKind::Output(writes) => {
+            let written: Vec<String> = writes
+                .iter()
                 .map(|(name, expression)| match literal(expression) {
                     Some(value) => format!("{name} : {value}"),
                     None => format!("le résultat {name}"),
@@ -675,167 +536,144 @@ fn step_sentence(step: &Value) -> String {
             }
             format!("note {}", names(&written, "et"))
         }
-        "task" => task_sentence(&step["task"]),
-        "tool" => match step["tool"]["native"].as_str() {
-            Some(name) => format!("lit avec l’outil {name}"),
-            None if step["tool"]["access"].is_string() => {
-                let server = step["tool"]["server"].as_str().unwrap_or_default();
-                format!(
-                    "{} l’app {} (action {})",
-                    if step["tool"]["access"] == "write" {
-                        "écrit dans"
-                    } else {
-                        "lit dans"
-                    },
-                    server.strip_prefix(WORKFLOW_SERVER).unwrap_or(server),
-                    step["tool"]["name"].as_str().unwrap_or("?")
-                )
-            }
-            None => format!(
-                "appelle l’outil {} de {}",
-                step["tool"]["name"].as_str().unwrap_or("?"),
-                step["tool"]["server"].as_str().unwrap_or("?")
-            ),
-        },
-        "agent" => {
-            let mcp: Vec<String> = step["agent"]["tools"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(Value::as_str)
-                .filter(|tool| {
-                    tool.starts_with(bosco_core::definitions::validator::AGENT_MCP_TOOL_PREFIX)
-                })
-                .map(agent_tool_words)
-                .collect();
-            let with = match mcp.len() {
-                0 => String::new(),
-                1 => format!(", avec l’outil {}", mcp[0]),
-                _ => format!(", avec les outils {}", names(&mcp, "et")),
-            };
-            let web = step["agent"]["tools"]
-                .as_array()
-                .is_some_and(|tools| tools.iter().any(|tool| tool == "fetch"));
-            let web = if web {
-                ", qui peut lire n’importe quelle page du web"
-            } else {
-                ""
-            };
-            format!(
-                "demande à son persona {}{with}{web}",
-                quoted(
-                    clip(step["agent"]["goal"].as_str().unwrap_or("?"), 160).trim_end_matches('.')
-                )
-            )
-        }
-        "transform" => "fait un calcul".to_owned(),
-        "seen" => if step["seen"]["mode"] == "add" {
-            "retient ce qu’il a vu"
-        } else {
-            "vérifie s’il l’a déjà vu"
+        StepKind::Task(task) => task_sentence(task),
+        StepKind::Tool(tool) => tool_sentence(tool),
+        StepKind::Agent(agent) => agent_sentence(agent),
+        StepKind::Transform(_) => "fait un calcul".to_owned(),
+        StepKind::Seen(seen) => match seen.mode {
+            SeenMode::Add => "retient ce qu’il a vu",
+            SeenMode::Check => "vérifie s’il l’a déjà vu",
         }
         .to_owned(),
-        "decide" => branches(
-            format!(
-                "demande à un modèle {}",
-                quoted(step["decide"]["question"].as_str().unwrap_or("?"))
-            ),
-            named(&step["decide"]["answers"])
-                .into_iter()
+        StepKind::Decide(decide) => branches(
+            format!("demande à un modèle {}", quoted(&decide.question)),
+            decide
+                .answers
+                .iter()
                 .map(|(name, body)| arm(&format!("si {name}"), body)),
         ),
-        "ask" if step["ask"]["choose"].is_object() => branches(
-            format!(
-                "vous fait choisir un élément, ou aucun, dans la liste {} ({MAX_ITEMS} au plus)",
-                reading::list(&step["ask"]["choose"]["from"])
-            ),
-            [
-                arm(
-                    "si vous en choisissez un",
-                    &step["ask"]["on_answer"]["chosen"],
-                ),
-                arm(
-                    "si vous n’en choisissez aucun, ne répondez pas ou que la liste est vide",
-                    &step["ask"]["on_refused"],
-                ),
-            ],
-        ),
-        "ask" => {
-            let options: Vec<String> = step["ask"]["options"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|option| option.as_str().map(str::to_owned))
-                .collect();
-            branches(
-                format!("vous demande de choisir ({})", names(&options, "ou")),
-                named(&step["ask"]["on_answer"])
-                    .into_iter()
-                    .map(|(name, body)| arm(&format!("si {name}"), body))
-                    .chain([arm(
-                        "si vous refusez ou ne répondez pas",
-                        &step["ask"]["on_refused"],
-                    )]),
-            )
-        }
-        "find_tasks" => branches(
+        StepKind::Ask(ask) => ask_sentence(ask),
+        StepKind::FindTasks(find) => branches(
             "cherche une tâche".to_owned(),
             [
-                arm("si aucune ne correspond", &step["find_tasks"]["none"]),
-                arm("si une seule correspond", &step["find_tasks"]["one"]),
-                arm("si plusieurs correspondent", &step["find_tasks"]["several"]),
+                arm("si aucune ne correspond", &find.none),
+                arm("si une seule correspond", &find.one),
+                arm("si plusieurs correspondent", &find.several),
             ],
         ),
-        "loop" => branches(
-            format!("pour chaque élément ({} au plus)", step["loop"]["max"]),
-            [Some(steps_sentence(&step["loop"]["do"]))],
+        StepKind::Loop(repeat) => branches(
+            format!("pour chaque élément ({} au plus)", repeat.max),
+            [Some(steps_sentence(&repeat.body))],
         ),
-        "if" => {
-            let when = condition(&step["if"]);
-            let (yes, no) = (steps_sentence(&step["then"]), steps_sentence(&step["else"]));
-            match (yes.is_empty(), no.is_empty()) {
-                (false, false) => format!("{when}, {yes} ; sinon, {no}"),
-                (false, true) => format!("{when}, {yes}"),
-                (true, false) => format!("{when}, rien ; sinon, {no}"),
-                (true, true) => format!("{when}, rien"),
+        StepKind::If(branch) => {
+            let when = condition(&branch.condition);
+            let yes = steps_sentence(&branch.then);
+            let no = steps_sentence(&branch.otherwise);
+            match no.is_empty() {
+                false => format!("{when}, {yes} ; sinon, {no}"),
+                true => format!("{when}, {yes}"),
             }
         }
-        _ => waiting_step(step).unwrap_or_else(|| format!("étape {}", id(step))),
+        StepKind::Call(call) => calls(call),
+        StepKind::Schedule(schedule) => waits(schedule),
     }
 }
 
-fn task_sentence(task: &Value) -> String {
-    if let Some(create) = task.get("create") {
-        let waits = create["waiting_for"]
-            .as_object()
-            .is_some_and(|keys| !keys.is_empty());
-        let title = title(&create["title"]) + if waits { ", en attente" } else { "" };
-        return match create["assignee"]
-            .as_str()
-            .and_then(|a| a.strip_prefix("persona:"))
-        {
-            Some(persona) => format!("confie à {} la tâche {title}", capitalised(persona)),
-            None => format!("vous crée la tâche {title}"),
-        };
+fn tool_sentence(tool: &Tool) -> String {
+    let (server, name) = (&tool.server, &tool.name);
+    if server == NATIVE_SERVER {
+        return format!("lit avec l’outil {name}");
     }
-    if task.get("update").is_some() {
-        let state = task["state"]
-            .as_str()
-            .unwrap_or_default()
-            .trim_matches('\'');
-        let state = match state {
-            "todo" => "« À faire »",
-            "running" => "« En cours »",
-            "waiting" => "« En attente »",
-            "blocked" => "« Bloquée »",
-            "failure" => "« Échouée »",
-            "done" => "« Terminée »",
-            "cancelled" => "« Annulée »",
-            _ => "un autre état",
-        };
-        return format!("passe une tâche à {state}");
+    let Some(access) = &tool.access else {
+        return format!("appelle l’outil {name} de {server}");
+    };
+    let what = if access == "write" {
+        "écrit dans"
+    } else {
+        "lit dans"
+    };
+    let app = server.strip_prefix(WORKFLOW_SERVER).unwrap_or(server);
+    format!("{what} l’app {app} (action {name})")
+}
+
+fn agent_sentence(agent: &Agent) -> String {
+    let mcp: Vec<String> = agent
+        .tools
+        .iter()
+        .filter(|tool| tool.starts_with(AGENT_MCP_TOOL_PREFIX))
+        .map(|tool| agent_tool_words(tool))
+        .collect();
+    let with = match mcp.len() {
+        0 => String::new(),
+        1 => format!(", avec l’outil {}", mcp[0]),
+        _ => format!(", avec les outils {}", names(&mcp, "et")),
+    };
+    let web = if agent.tools.iter().any(|tool| tool == "fetch") {
+        ", qui peut lire n’importe quelle page du web"
+    } else {
+        ""
+    };
+    format!(
+        "demande à son persona {}{with}{web}",
+        quoted(clip(&agent.goal, 160).trim_end_matches('.'))
+    )
+}
+
+fn ask_sentence(ask: &Ask) -> String {
+    if let Some(choose) = &ask.choose {
+        return branches(
+            format!(
+                "vous fait choisir un élément, ou aucun, dans la liste {} ({MAX_ITEMS} au plus)",
+                reading::list(&choose.from)
+            ),
+            [
+                ask.on_answer
+                    .get("chosen")
+                    .and_then(|body| arm("si vous en choisissez un", body)),
+                arm(
+                    "si vous n’en choisissez aucun, ne répondez pas ou que la liste est vide",
+                    &ask.on_refused,
+                ),
+            ],
+        );
     }
-    "cherche une tâche".to_owned()
+    branches(
+        format!(
+            "vous demande de choisir ({})",
+            names(ask.options.as_deref().unwrap_or_default(), "ou")
+        ),
+        ask.on_answer
+            .iter()
+            .map(|(name, body)| arm(&format!("si {name}"), body))
+            .chain([arm("si vous refusez ou ne répondez pas", &ask.on_refused)]),
+    )
+}
+
+fn task_sentence(task: &Task) -> String {
+    match task {
+        Task::Create(create) => {
+            let waits = create.waiting_for.as_ref().is_some_and(|w| !w.is_empty());
+            let title = title(&create.title) + if waits { ", en attente" } else { "" };
+            match create.assignee.strip_prefix("persona:") {
+                Some(persona) => format!("confie à {} la tâche {title}", capitalised(persona)),
+                None => format!("vous crée la tâche {title}"),
+            }
+        }
+        Task::Update(update) => {
+            let state = match update.state.trim_matches('\'') {
+                "todo" => "« À faire »",
+                "running" => "« En cours »",
+                "waiting" => "« En attente »",
+                "blocked" => "« Bloquée »",
+                "failure" => "« Échouée »",
+                "done" => "« Terminée »",
+                "cancelled" => "« Annulée »",
+                _ => "un autre état",
+            };
+            format!("passe une tâche à {state}")
+        }
+        Task::Find(_) => "cherche une tâche".to_owned(),
+    }
 }
 
 /// An instant as written, on its own clock: « 22 décembre 2026 à 09:00 (UTC+01:00) ».
@@ -855,54 +693,48 @@ fn dated(at: &str) -> Option<String> {
 }
 
 /// What starts the definition, in one sentence without its full stop.
-fn trigger(definition: &Value, subscriptions: &[KindRef]) -> String {
-    if let Some(at) = clock(definition) {
+fn trigger(definition: &Value, workflow: &Workflow, subscriptions: &[KindRef]) -> String {
+    if let Some((at, _)) = clock_instant(definition) {
         match dated(&at) {
             Some(at) => format!("Une fois, le {at}"),
             None => format!("Une fois, à {at}"),
         }
-    } else if let Some(schedule) = cron(definition) {
-        capitalised(&schedule)
-    } else if let Some((task, revision)) = owner_done(definition) {
+    } else if let Some(cron) = cron(definition) {
+        capitalised(&cron)
+    } else if let Some((task, revision)) = owner_done_binding(definition) {
         format!("Une fois, quand vous terminez la tâche {task} (révision {revision})")
-    } else if let Some((source, generation)) = webhook(definition) {
+    } else if let Some((source, generation)) = webhook_binding(definition) {
         webhook_trigger(&source, generation)
     } else if subscriptions.is_empty() {
-        callable_trigger(definition)
-            .unwrap_or_else(|| "Quand un autre workflow l’appelle".to_owned())
+        callable_trigger(workflow).unwrap_or_else(|| "Quand un autre workflow l’appelle".to_owned())
     } else {
         format!("Quand un événement {} arrive", kinds(subscriptions, " ou "))
     }
 }
 
 /// When the definition starts and what it does, each as a sentence of its question.
-pub(super) fn reading(definition: &Value, subscriptions: &[KindRef]) -> (String, String) {
+pub(super) fn reading(
+    definition: &Value,
+    workflow: &Workflow,
+    subscriptions: &[KindRef],
+) -> (String, String) {
     (
-        display::visible(&trigger(definition, subscriptions)),
-        display::visible(&format!("{}.", capitalised(&whole_sentence(definition)))),
+        display::visible(&trigger(definition, workflow, subscriptions)),
+        display::visible(&format!("{}.", capitalised(&whole_sentence(workflow)))),
     )
 }
 
 /// The definition in one sentence: what starts it, then each step in order.
-pub(super) fn sentence(definition: &Value, subscriptions: &[KindRef]) -> String {
+pub(super) fn sentence(
+    definition: &Value,
+    workflow: &Workflow,
+    subscriptions: &[KindRef],
+) -> String {
     display::visible(&format!(
         "{} : {}.",
-        trigger(definition, subscriptions),
-        whole_sentence(definition)
+        trigger(definition, workflow, subscriptions),
+        whole_sentence(workflow)
     ))
-}
-
-/// The outputs the definition declares, by name.
-pub(super) fn outputs(definition: &Value) -> Vec<OutputDeclaration> {
-    definition["outputs"]
-        .as_object()
-        .into_iter()
-        .flatten()
-        .map(|(name, schema)| OutputDeclaration {
-            name: name.clone(),
-            kind: schema["type"].as_str().unwrap_or("unknown").to_owned(),
-        })
-        .collect()
 }
 
 #[cfg(test)]
@@ -910,8 +742,43 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// A whole definition of `steps`, run by the persona `budget`.
+    fn flow(steps: Value) -> Value {
+        json!({"lang": 1, "kind": "workflow", "id": "w", "persona": "budget", "mode": "parallel",
+            "sensitivity": "private", "inputs": [], "subscribe": [], "limits": {"allowance_s": 1},
+            "outputs": {}, "steps": steps})
+    }
+
+    fn drawn(definition: &Value, subscriptions: &[KindRef]) -> Graph {
+        graph(
+            definition,
+            &Workflow::read(definition).unwrap(),
+            subscriptions,
+        )
+    }
+
+    fn said(definition: &Value, subscriptions: &[KindRef]) -> String {
+        sentence(
+            definition,
+            &Workflow::read(definition).unwrap(),
+            subscriptions,
+        )
+    }
+
+    fn read(definition: &Value) -> (String, String) {
+        reading(definition, &Workflow::read(definition).unwrap(), &[])
+    }
+
+    fn create(title: &str) -> Value {
+        json!({"assignee": "owner", "title": title, "category": "c", "data": {}})
+    }
+
+    fn note(name: &str) -> Value {
+        json!({"id": name, "output": {name: "True"}})
+    }
+
     #[test]
-    fn the_trigger_lists_every_kind_and_a_step_is_named_by_its_executor_key() {
+    fn the_trigger_lists_every_kind_and_a_call_or_a_wait_says_what_it_does() {
         let subscriptions = [
             KindRef {
                 kind: "mail.received".into(),
@@ -922,97 +789,23 @@ mod tests {
                 version: 2,
             },
         ];
-        // `comment` sorts before `id` and `output`: it must not be taken for the executor.
-        let definition = json!({"steps": [{"comment": "x", "id": "s", "output": {"a": "True"}}]});
-        let drawn = graph(&definition, &subscriptions);
-        assert_eq!(drawn.nodes[0].label, "mail.received@1, demo.reading@2");
-        assert_eq!(drawn.nodes[1].kind, "output");
-        assert_eq!(drawn.nodes[1].label, "a = True");
+        let definition = flow(json!([
+            {"id": "c", "call": {"workflow": "tri", "arguments": {}}},
+            {"id": "s", "schedule": {"in_minutes": 15}}
+        ]));
+        let graph = drawn(&definition, &subscriptions);
+        assert_eq!(graph.nodes[0].label, "mail.received@1, demo.reading@2");
+        let steps: Vec<_> = graph.nodes[1..]
+            .iter()
+            .map(|node| (node.kind.as_str(), node.label.as_str()))
+            .collect();
         assert_eq!(
-            executor(&json!({"id": "s", "note": {}})),
-            "unknown",
-            "a step without a known executor"
+            steps,
+            [
+                ("call", "lance le workflow tri"),
+                ("schedule", "attend 15 minutes")
+            ]
         );
-    }
-
-    // Every executor the validator accepts has a shape the canvas knows: none is drawn as an
-    // unknown step, and a call or a wait says what it does.
-    #[test]
-    fn every_executor_the_validator_checks_is_drawn_with_its_words() {
-        let steps = [
-            ("output", json!({"id": "k", "output": {"n": "True"}})),
-            (
-                "task",
-                json!({"id": "k", "task": {"create": {"assignee": "owner", "title": "'Payer'", "category": "c", "data": {}}}}),
-            ),
-            (
-                "if",
-                json!({"id": "k", "if": "e.x", "then": [], "else": []}),
-            ),
-            (
-                "tool",
-                json!({"id": "k", "tool": {"server": "banque", "name": "lire"}}),
-            ),
-            (
-                "agent",
-                json!({"id": "k", "agent": {"goal": "Résume.", "max_output_tokens": 100, "timeout_s": 30}}),
-            ),
-            (
-                "loop",
-                json!({"id": "k", "loop": {"over": "e.x", "max": 2, "do": []}}),
-            ),
-            (
-                "decide",
-                json!({"id": "k", "decide": {"question": "q", "model": "m", "answers": {"oui": [], "unsure": []}}}),
-            ),
-            (
-                "transform",
-                json!({"id": "k", "transform": {"program": "1", "arguments": {}, "result": {}}}),
-            ),
-            (
-                "ask",
-                json!({"id": "k", "ask": {"options": ["a"], "on_answer": {"a": []}, "on_refused": []}}),
-            ),
-            (
-                "find_tasks",
-                json!({"id": "k", "find_tasks": {"none": [], "one": [], "several": []}}),
-            ),
-            (
-                "seen",
-                json!({"id": "k", "seen": {"set": "s", "mode": "add"}}),
-            ),
-            ("call", json!({"id": "k", "call": {"workflow": "tri"}})),
-            (
-                "schedule",
-                json!({"id": "k", "schedule": {"in_minutes": 15}}),
-            ),
-        ];
-        let tried: std::collections::BTreeSet<_> = steps.iter().map(|(kind, _)| *kind).collect();
-        assert_eq!(
-            tried,
-            bosco_core::definitions::validator::CHECKED_EXECUTORS
-                .into_iter()
-                .collect(),
-            "a new executor needs its step here"
-        );
-        for (kind, step) in steps {
-            let drawn = graph(&json!({"steps": [step]}), &[]);
-            assert_eq!(drawn.nodes[1].kind, kind, "{drawn:?}");
-            assert!(
-                !drawn.nodes[1].label.is_empty() && !drawn.nodes[1].label.contains("unknown"),
-                "{kind}: {drawn:?}"
-            );
-        }
-        let call = graph(
-            &json!({"steps": [{"id": "k", "call": {"workflow": "tri"}}]}),
-            &[],
-        );
-        assert_eq!(call.nodes[1].label, "lance le workflow tri");
-        let wait = graph(
-            &json!({"steps": [{"id": "k", "schedule": {"in_minutes": 15}}]}),
-            &[],
-        );
-        assert_eq!(wait.nodes[1].label, "attend 15 minutes");
     }
 
     #[test]
@@ -1021,42 +814,42 @@ mod tests {
             kind: "demo.invoice".into(),
             version: 1,
         }];
-        let definition = json!({"steps": [{"id": "invoice_task", "task": {"create": {
+        let definition = flow(json!([{"id": "invoice_task", "task": {"create": {
             "assignee": "owner", "title": "event.payload.subject", "category": "factures", "data": {}
-        }}}]});
-        let drawn = graph(&definition, &subscriptions);
-        assert_eq!(drawn.nodes[1].kind, "task");
-        assert_eq!(drawn.nodes[1].label, "tâche « [subject] » (factures)");
+        }}}]));
+        let graph = drawn(&definition, &subscriptions);
+        assert_eq!(graph.nodes[1].kind, "task");
+        assert_eq!(graph.nodes[1].label, "tâche « [subject] » (factures)");
         assert_eq!(
-            sentence(&definition, &subscriptions),
+            said(&definition, &subscriptions),
             "Quand un événement demo.invoice@1 arrive : vous crée la tâche « [subject] »."
         );
     }
 
     #[test]
     fn a_native_tool_step_reads_as_its_exact_tool() {
-        let definition = json!({"steps": [{"id": "page", "tool": {"native": "read",
+        let definition = flow(json!([{"id": "page", "tool": {"native": "read",
             "arguments": {"path": "'notes.md'"},
-            "text": {"max_bytes": 10, "too_long": "refuse"}}}]});
-        assert_eq!(graph(&definition, &[]).nodes[1].label, "outil natif read");
+            "text": {"max_bytes": 10, "too_long": "refuse"}}}]));
+        assert_eq!(drawn(&definition, &[]).nodes[1].label, "outil natif read");
         assert_eq!(
-            sentence(&definition, &[]),
+            said(&definition, &[]),
             "Quand un autre workflow l’appelle : lit avec l’outil read."
         );
     }
 
     #[test]
     fn an_if_step_draws_its_two_arms_and_reads_as_both() {
-        let definition = json!({"steps": [
+        let definition = flow(json!([
             {"id": "check", "if": "'urgent' in event.payload.text", "then": [
                 {"id": "urgent", "output": {"urgent": "True"}}
             ], "else": []},
             {"id": "after", "output": {"done": "True"}}
-        ]});
-        let drawn = graph(&definition, &[]);
-        assert_eq!(drawn.nodes[1].kind, "if");
-        assert_eq!(drawn.nodes[1].label, "si 'urgent' in event.payload.text");
-        let edges: Vec<_> = drawn
+        ]));
+        let graph = drawn(&definition, &[]);
+        assert_eq!(graph.nodes[1].kind, "if");
+        assert_eq!(graph.nodes[1].label, "si 'urgent' in event.payload.text");
+        let edges: Vec<_> = graph
             .edges
             .into_iter()
             .map(|e| (e.from, e.to, e.label))
@@ -1075,21 +868,21 @@ mod tests {
             ]
         );
         assert_eq!(
-            sentence(&definition, &[]),
+            said(&definition, &[]),
             "Quand un autre workflow l’appelle : si text contient « urgent », note urgent : vrai. Ensuite, dans tous les cas, note done : vrai."
         );
     }
 
     #[test]
     fn nested_branches_draw_one_edge_per_arm_and_join_the_next_step() {
-        let definition = json!({"steps": [
-            {"id": "kind", "decide": {"model": "m", "question": "q", "answers": {
+        let definition = flow(json!([
+            {"id": "kind", "decide": {"question": "q", "answers": {
                 "yes": [{"id": "out1", "output": {"matched": "True"}}],
                 "unsure": []
             }}},
             {"id": "after", "output": {"done": "True"}}
-        ]});
-        let edges: Vec<_> = graph(&definition, &[])
+        ]));
+        let edges: Vec<_> = drawn(&definition, &[])
             .edges
             .into_iter()
             .map(|e| (e.from, e.to, e.label))
@@ -1108,87 +901,100 @@ mod tests {
             ]
         );
         assert_eq!(
-            sentence(&definition, &[]),
+            said(&definition, &[]),
             "Quand un autre workflow l’appelle : demande à un modèle « q » : si yes, note matched : vrai. Ensuite, dans tous les cas, note done : vrai."
         );
     }
 
     /// Each kind of step, with the words that must be read for it wherever it stands.
     fn kinds_of_step() -> Vec<(Value, &'static str)> {
-        let create = |more: Value| {
-            let mut create =
-                json!({"assignee": "owner", "title": "'Payer'", "category": "c", "data": {}});
-            create
-                .as_object_mut()
+        let step = |kind: &str, value: Value| json!({"id": "k", kind: value});
+        let task = |more: Value| {
+            let mut task = create("'Payer'");
+            task.as_object_mut()
                 .unwrap()
                 .extend(more.as_object().unwrap().clone());
-            json!({"id": "k", "task": {"create": create}})
+            json!({"id": "k", "task": {"create": task}})
         };
-        let step = |kind: &str, value: Value| json!({"id": "k", kind: value});
+        let tool = |mut tool: Value| {
+            tool["arguments"] = json!({});
+            json!({"id": "k", "tool": tool})
+        };
+        let fields = json!({"r": {"type": "string"}});
+        let seen = |mode: &str| step("seen", json!({"set": "s", "key": "'k'", "mode": mode}));
+        let wait = |schedule: Value| step("schedule", schedule);
         vec![
             (
                 step("output", json!({"n": "e.x + 1", "ok": "False"})),
                 "note le résultat n et ok : faux",
             ),
-            (create(json!({})), "vous crée la tâche « Payer »"),
+            (task(json!({})), "vous crée la tâche « Payer »"),
             (
-                create(json!({"assignee": "persona:shopper"})),
+                task(json!({"assignee": "persona:shopper"})),
                 "confie à Shopper la tâche « Payer »",
             ),
             (
-                create(json!({"waiting_for": {"ref": "'42'"}})),
+                task(json!({"waiting_for": {"ref": "'42'"}})),
                 "vous crée la tâche « Payer », en attente",
             ),
             (
-                step("task", json!({"update": "a.task_id", "state": "'done'"})),
+                step(
+                    "task",
+                    json!({"update": "a.task_id", "state": "'done'", "revision": "1"}),
+                ),
                 "passe une tâche à « Terminée »",
             ),
-            (step("task", json!({"find": {}})), "cherche une tâche"),
             (
-                step("tool", json!({"server": "banque", "name": "lire"})),
+                step("task", json!({"find": {"category": "'c'"}})),
+                "cherche une tâche",
+            ),
+            (
+                tool(json!({"server": "banque", "name": "lire", "result": fields})),
                 "appelle l’outil lire de banque",
             ),
             (
-                step("tool", json!({"native": "read"})),
+                tool(json!({"native": "read", "text": {"max_bytes": 1, "too_long": "refuse"}})),
                 "lit avec l’outil read",
             ),
             (
-                step("agent", json!({"goal": "Résume."})),
+                step(
+                    "agent",
+                    json!({"goal": "Résume.", "arguments": {}, "tools": [], "max_turns": 1,
+                        "max_output_tokens": 100, "timeout_s": 30}),
+                ),
                 "demande à son persona « Résume »",
             ),
-            (step("transform", json!({})), "fait un calcul"),
             (
-                step("seen", json!({"mode": "add"})),
-                "retient ce qu’il a vu",
+                step(
+                    "transform",
+                    json!({"program": "1", "arguments": {}, "result": fields}),
+                ),
+                "fait un calcul",
             ),
+            (seen("add"), "retient ce qu’il a vu"),
+            (seen("check"), "vérifie s’il l’a déjà vu"),
             (
-                step("seen", json!({"mode": "check"})),
-                "vérifie s’il l’a déjà vu",
-            ),
-            (
-                step("call", json!({"workflow": "tri"})),
+                step("call", json!({"workflow": "tri", "arguments": {}})),
                 "lance le workflow tri",
             ),
+            (wait(json!({"in_minutes": 15})), "attend 15 minutes"),
             (
-                step("schedule", json!({"in_minutes": 15})),
-                "attend 15 minutes",
-            ),
-            (
-                step("schedule", json!({"in_minutes": 1530})),
+                wait(json!({"in_minutes": 1530})),
                 "attend 1 jour, 1 heure et 30 minutes",
             ),
             (
-                step("schedule", json!({"at": "'2026-12-22T09:00:00+01:00'"})),
+                wait(json!({"at": "'2026-12-22T09:00:00+01:00'"})),
                 "attend jusqu’au 22 décembre 2026 à 09:00 (UTC+01:00)",
             ),
             (
-                step("schedule", json!({"at": "e.when"})),
+                wait(json!({"at": "e.when"})),
                 "attend jusqu’à une date connue à ce moment-là",
             ),
             (
                 step(
                     "ask",
-                    json!({"options": ["oui", "non"], "on_answer": {"oui": [], "non": []}, "on_refused": []}),
+                    json!({"context": "1", "options": ["oui", "non"],
+                        "on_answer": {"oui": [], "non": []}, "on_refused": []}),
                 ),
                 "vous demande de choisir (oui ou non)",
             ),
@@ -1200,7 +1006,10 @@ mod tests {
                 "demande à un modèle « Urgent ? »",
             ),
             (
-                step("find_tasks", json!({"none": [], "one": [], "several": []})),
+                step(
+                    "find_tasks",
+                    json!({"category": "'c'", "none": [], "one": [], "several": []}),
+                ),
                 "cherche une tâche",
             ),
         ]
@@ -1209,6 +1018,10 @@ mod tests {
     #[test]
     fn every_kind_of_step_reads_in_every_place_and_where_the_place_ends() {
         let end = json!({"id": "end", "output": {"fin": "True"}});
+        let ask = |answer: &Value, refused: &Value| {
+            json!({"ask": {"context": "1", "options": ["a"], "on_answer": {"a": answer},
+                "on_refused": refused}})
+        };
         for (step, words) in kinds_of_step() {
             let one = json!([step]);
             for (place, before, after) in [
@@ -1218,8 +1031,8 @@ mod tests {
                     ". Ensuite, dans tous les cas, note fin : vrai.",
                 ),
                 (
-                    json!({"if": "e.x", "then": [], "else": one}),
-                    "Si x est vrai, rien ; sinon, ",
+                    json!({"if": "e.x", "then": [note("z")], "else": one}),
+                    "Si x est vrai, note z : vrai ; sinon, ",
                     ". Ensuite, dans tous les cas, note fin : vrai.",
                 ),
                 (
@@ -1228,28 +1041,31 @@ mod tests {
                     ". Ensuite, dans tous les cas, note fin : vrai.",
                 ),
                 (
-                    json!({"ask": {"options": ["a"], "on_answer": {"a": one}, "on_refused": []}}),
+                    ask(&one, &json!([])),
                     "Vous demande de choisir (a) : si a, ",
                     ". Ensuite, dans tous les cas, note fin : vrai.",
                 ),
                 (
-                    json!({"ask": {"options": ["a"], "on_answer": {"a": []}, "on_refused": one}}),
+                    ask(&json!([]), &one),
                     "Vous demande de choisir (a) : si vous refusez ou ne répondez pas, ",
                     ". Ensuite, dans tous les cas, note fin : vrai.",
                 ),
                 (
-                    json!({"find_tasks": {"none": [], "one": [], "several": one}}),
+                    json!({"find_tasks": {"category": "'c'", "none": [], "one": [],
+                        "several": one}}),
                     "Cherche une tâche : si plusieurs correspondent, ",
                     ". Ensuite, dans tous les cas, note fin : vrai.",
                 ),
                 (
-                    json!({"loop": {"max": 20, "do": one}}),
+                    json!({"loop": {"over": "e.l", "max": 20, "as": "item", "do": one}}),
                     "Pour chaque élément (20 au plus) : ",
                     ". Ensuite, une fois tous les éléments passés, note fin : vrai.",
                 ),
             ] {
-                let definition = json!({"steps": [place, end]});
-                let (_, does) = reading(&definition, &[]);
+                let mut place = place;
+                place["id"] = json!("p");
+                let definition = flow(json!([place, end]));
+                let (_, does) = read(&definition);
                 assert!(does.starts_with(before), "{does}");
                 assert!(
                     does[before.len()..]
@@ -1259,8 +1075,10 @@ mod tests {
                 );
                 assert!(does.ends_with(after), "{does}");
             }
-            let callable = json!({"callable": {"allow": ["budget"]}, "steps": one});
-            let (starts, does) = reading(&callable, &[]);
+            let mut callable = flow(one);
+            callable["callable"] = json!({"description": "d",
+                "input": {"type": "object", "properties": {}}, "allow": ["budget"]});
+            let (starts, does) = read(&callable);
             assert_eq!(starts, "Appelable par budget");
             assert_eq!(does, format!("{}.", capitalised(words)));
         }
@@ -1268,12 +1086,11 @@ mod tests {
 
     #[test]
     fn a_branch_inside_a_branch_stands_in_brackets() {
-        let note = |name: &str| json!({"id": name, "output": {name: "True"}});
         let inner = json!({"id": "i", "if": "e.y", "then": [note("a")], "else": [note("b")]});
-        let definition = json!({"steps": [
-            {"id": "o", "if": "e.x", "then": [inner, note("c")], "else": [note("d")]}, note("fin")]});
+        let definition = flow(json!([
+            {"id": "o", "if": "e.x", "then": [inner, note("c")], "else": [note("d")]}, note("fin")]));
         assert_eq!(
-            reading(&definition, &[]).1,
+            read(&definition).1,
             "Si x est vrai, (si y est vrai, note a : vrai ; sinon, note b : vrai), puis note c : vrai ; \
              sinon, note d : vrai. Ensuite, dans tous les cas, note fin : vrai."
         );
@@ -1282,76 +1099,72 @@ mod tests {
     #[test]
     fn a_choice_that_leads_to_nothing_needs_no_brackets() {
         let pick = |q: &str| json!({"id": q, "decide": {"question": q, "answers": {"oui": [], "unsure": []}}});
-        let definition =
-            json!({"steps": [{"id": "l", "loop": {"max": 2, "do": [pick("a"), pick("b")]}}]});
+        let definition = flow(json!([{"id": "l",
+            "loop": {"over": "e.l", "max": 2, "as": "item", "do": [pick("a"), pick("b")]}}]));
         assert_eq!(
-            reading(&definition, &[]).1,
+            read(&definition).1,
             "Pour chaque élément (2 au plus) : demande à un modèle « a », puis demande à un modèle « b »."
         );
     }
 
     #[test]
     fn a_character_that_reorders_a_sentence_is_written_out() {
-        let definition = json!({"steps": [{"id": "a", "task": {"create": {
-            "assignee": "owner", "title": "'Payer \u{202e}tnatnom\u{200b}'"}}}]});
+        let title = "'Payer \u{202e}tnatnom\u{200b}'";
+        let definition = flow(json!([{"id": "a", "task": {"create": create(title)}}]));
         assert_eq!(
-            sentence(&definition, &[]),
+            said(&definition, &[]),
             "Quand un autre workflow l’appelle : vous crée la tâche « Payer ⟨U+202E⟩tnatnom⟨U+200B⟩ »."
         );
     }
 
     #[test]
     fn a_callable_contract_without_a_subscription_reads_as_its_allowed_and_pinned_personas() {
-        let definition = json!({
-            "persona": "budget",
-            "callable": {
-                "description": "Classe un document",
-                "input": {"type": "object", "properties": {}},
-                "allow": ["bosco", "budget"],
-                "pin": ["bosco"]
-            },
-            "steps": [{"id": "s", "output": {"done": "True"}}]
+        let steps = json!([{"id": "s", "output": {"done": "True"}}]);
+        let mut definition = flow(steps.clone());
+        definition["callable"] = json!({
+            "description": "Classe un document",
+            "input": {"type": "object", "properties": {}},
+            "allow": ["bosco", "budget"],
+            "pin": ["bosco"]
         });
-        let drawn = graph(&definition, &[]);
         assert_eq!(
-            drawn.nodes[0].label,
+            drawn(&definition, &[]).nodes[0].label,
             "Appelable par bosco, budget (épinglé pour bosco)"
         );
         assert_eq!(
-            sentence(&definition, &[]),
+            said(&definition, &[]),
             "Appelable par bosco, budget (épinglé pour bosco) : note done : vrai."
         );
         // Without callable, an empty subscription keeps its existing wording.
-        let plain = json!({"steps": [{"id": "s", "output": {"done": "True"}}]});
         assert_eq!(
-            sentence(&plain, &[]),
+            said(&flow(steps), &[]),
             "Quand un autre workflow l’appelle : note done : vrai."
         );
     }
 
     #[test]
     fn a_transform_step_reads_as_its_program_and_projected_data() {
-        let definition = json!({"steps": [{"id": "shape", "transform": {
+        let definition = flow(json!([{"id": "shape", "transform": {
             "program": "n = len(source['text'].split())\n{'n': n}",
             "arguments": {"text": "event.payload.text"},
             "result": {"n": {"type": "integer"}}
-        }}]});
-        let drawn = graph(&definition, &[]);
-        assert_eq!(drawn.nodes[1].kind, "transform");
+        }}]));
+        let graph = drawn(&definition, &[]);
+        assert_eq!(graph.nodes[1].kind, "transform");
         assert_eq!(
-            drawn.nodes[1].label,
+            graph.nodes[1].label,
             "transformation N1 « n = len(source['text'].split()) » (données : text)"
         );
         assert_eq!(
-            sentence(&definition, &[]),
+            said(&definition, &[]),
             "Quand un autre workflow l’appelle : fait un calcul."
         );
         // A program without arguments reads as importing nothing.
-        let bare = json!({"steps": [{"id": "s", "transform": {
+        let bare = flow(json!([{"id": "s", "transform": {
             "program": "{'n': 1}", "arguments": {}, "result": {"n": {"type": "integer"}}
-        }}]});
+        }}]));
         assert_eq!(
-            sentence(&bare, &[]),
+            said(&bare, &[]),
             "Quand un autre workflow l’appelle : fait un calcul."
         );
     }

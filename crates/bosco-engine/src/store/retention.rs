@@ -10,6 +10,7 @@
 use crate::ids::{sql_agent_call_recovery, sql_step_task_of, sql_workflow_failure};
 
 use bosco_core::definitions::blocks;
+use bosco_core::definitions::workflow::{StepKind, Workflow};
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
 
@@ -207,7 +208,10 @@ fn keep_usage(tx: &Transaction<'_>, id: &str) -> rusqlite::Result<()> {
             |r| r.get(0),
         )
         .optional()?;
-    let Some(definition) = definition.and_then(|d| serde_json::from_str::<Value>(&d).ok()) else {
+    let Some(definition) = definition
+        .and_then(|d| serde_json::from_str::<Value>(&d).ok())
+        .and_then(|d| Workflow::read(&d).ok())
+    else {
         return Ok(());
     };
     let results = tx
@@ -221,8 +225,8 @@ fn keep_usage(tx: &Transaction<'_>, id: &str) -> rusqlite::Result<()> {
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     for (node, iteration, result) in results {
-        let decides = blocks::locate(&definition["steps"], &node)
-            .is_some_and(|located| located.step.get("decide").is_some());
+        let decides = blocks::locate(&definition.steps, &node)
+            .is_some_and(|located| matches!(located.step.kind, StepKind::Decide(_)));
         if !decides {
             continue;
         }

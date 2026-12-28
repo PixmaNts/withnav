@@ -32,6 +32,7 @@ use bosco_api::web::{
     WorkflowQuery,
 };
 use bosco_core::definitions::rights::fetched_sites;
+use bosco_core::definitions::workflow::Workflow;
 use bosco_engine::HandStart;
 use bosco_engine::{
     CancelReminder, Engine, EngineError, NewReminder, NewTask, Proposal, ReminderCreator,
@@ -787,7 +788,9 @@ impl EngineTool {
                 let mut next = "the owner reviews and activates it, under this message or in Aujourd'hui; it is not active yet".to_owned();
                 let computed = offered.as_ref().is_some_and(|change| {
                     serde_json::from_str::<Value>(&change.definition)
-                        .is_ok_and(|definition| fetched_sites(&definition["steps"]).contains(&None))
+                        .ok()
+                        .and_then(|definition| Workflow::read(&definition).ok())
+                        .is_some_and(|workflow| fetched_sites(&workflow.steps).contains(&None))
                 });
                 if computed {
                     next.push_str(

@@ -11,6 +11,8 @@
 
 use std::time::Duration;
 
+use bosco_core::definitions::blocks;
+use bosco_core::definitions::workflow::{Step, StepKind};
 use bosco_core::n0::{schema, value};
 use serde_json::{Map, Value};
 use std::collections::BTreeSet;
@@ -102,6 +104,17 @@ pub fn declared_result(structured: &Value, declared: &Value, max_bytes: usize) -
     }
     let kept = Value::Object(kept);
     (kept.to_string().len() <= max_bytes).then_some(kept)
+}
+
+/// Why the first step of `steps`, at any depth, whose app no longer offers the tool it was
+/// written for cannot run.
+pub(crate) fn first_unfit(tools: &dyn PersonaTools, steps: &[Step]) -> Option<String> {
+    blocks::all(steps)
+        .into_iter()
+        .find_map(|step| match &step.kind {
+            StepKind::Tool(tool) => tools.unfit(&tool.declared),
+            _ => None,
+        })
 }
 
 /// The host's tools. `describe` is read while a definition is checked (proposal and

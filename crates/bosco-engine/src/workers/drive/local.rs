@@ -9,6 +9,10 @@ use crate::store::Store;
 use crate::store::checkpoint::{NodeOutput, NodeTask};
 use crate::store::runs::FinishOutcome;
 use crate::store::seen::{SeenMode, SeenOperation};
+use bosco_core::definitions::workflow::{
+    self as definition, Branch, Create, Criteria, Expressions, FindTasks, Loop, Seen, SendResult,
+    Start, Update,
+};
 use bosco_core::definitions::{blocks, origin};
 use bosco_core::kanban::task::Task;
 use bosco_core::kanban::{
@@ -22,99 +26,92 @@ use serde_json::{Map, Value, json};
 /// key fails the run under `seen_key_invalid` before any membership is read or added.
 const MAX_SEEN_KEY: usize = 200;
 
-/// A `seen` step: evaluate its key expression to text, trim it and check its bounds. The
-/// membership result is computed by the checkpoint transaction, so only the operation travels
-/// with the step's placeholder result.
-fn seen_step(step: &Value, reading: &Reading) -> Result<Option<StepDone>, FailureCode> {
-    let Some(seen) = step.get("seen").and_then(Value::as_object) else {
-        return Ok(None);
-    };
-    let mode = match seen.get("mode").and_then(Value::as_str) {
-        Some("check") => SeenMode::Check,
-        Some("add") => SeenMode::Add,
-        _ => return Ok(None),
-    };
-    let Some(expression) = seen.get("key") else {
-        return Ok(None);
-    };
-    let env = reading.env();
-    let Some(Value::String(text)) = evaluate(expression, &env) else {
+/// The task and result a step commits, and nothing else.
+fn task_done(
+    result: Value,
+    task: Option<NodeTask>,
+    task_update: Option<TaskStepUpdate>,
+) -> StepDone {
+    StepDone {
+        task,
+        task_update,
+        ..StepDone::result(result)
+    }
+}
+
+/// A `seen` step: its key, evaluated to text, trimmed and within its bounds. The membership
+/// result is computed by the checkpoint transaction, so only the operation travels with the
+/// step's placeholder result. `None` when the key does not give text.
+fn seen_step(seen: &Seen, reading: &Reading) -> Result<Option<StepDone>, FailureCode> {
+    let Some(Value::String(text)) = evaluate(&seen.key, &reading.env()) else {
         return Ok(None);
     };
     let key = text.trim().to_owned();
     if !fits(&key, MAX_SEEN_KEY) {
         return Err(FailureCode::SeenKeyInvalid);
     }
+    let mode = match seen.mode {
+        definition::SeenMode::Check => SeenMode::Check,
+        definition::SeenMode::Add => SeenMode::Add,
+    };
     Ok(Some(StepDone {
-        result: Value::Null,
-        outputs: Vec::new(),
-        task: None,
-        task_update: None,
         seen: Some(SeenOperation {
-            set: seen["set"].as_str().unwrap_or_default().to_owned(),
+            set: seen.set.clone(),
             key,
             mode,
         }),
+        ..StepDone::result(Value::Null)
     }))
 }
 
-/// What a step did, ready for its checkpoint; `None` when the step cannot run (an unsupported
-/// executor or an expression that fails).
-fn execute(step: &Value, reading: &Reading, origin: &Origin<'_>) -> Option<StepDone> {
-    let env = reading.env();
-    if let Some(writes) = step.get("output").and_then(Value::as_object) {
-        let outputs = writes
-            .iter()
-            .map(|(name, expression)| {
-                Some(NodeOutput {
-                    name: name.clone(),
-                    value: evaluate(expression, &env)?.to_string(),
-                    triggering_time: reading.triggering_time,
-                })
+pub(super) fn write_outputs<'d>(step: &Step<'_, 'd>, writes: &Expressions) -> StepEnd<'d> {
+    let env = step.reading.env();
+    let outputs = writes
+        .iter()
+        .map(|(name, expression)| {
+            Some(NodeOutput {
+                name: name.clone(),
+                value: evaluate(expression, &env)?.to_string(),
+                triggering_time: step.reading.triggering_time,
             })
-            .collect::<Option<Vec<_>>>()?;
-        let result = Value::Object(
-            outputs
-                .iter()
-                .map(|o| {
-                    (
-                        o.name.clone(),
-                        serde_json::from_str(&o.value).unwrap_or(Value::Null),
-                    )
-                })
-                .collect(),
-        );
-        return Some(StepDone {
-            result,
+        })
+        .collect::<Option<Vec<_>>>();
+    let done = outputs.map(|outputs| {
+        let result = outputs
+            .iter()
+            .map(|o| {
+                let value = serde_json::from_str(&o.value).unwrap_or(Value::Null);
+                (o.name.clone(), value)
+            })
+            .collect();
+        StepDone {
             outputs,
-            task: None,
-            task_update: None,
-            seen: None,
-        });
-    }
-    if step.pointer("/task/update").is_some() {
-        return update_step(step.get("task")?, &env, origin);
-    }
-    None
+            ..StepDone::result(Value::Object(result))
+        }
+    });
+    StepEnd::of(done, step.then, step.iteration())
 }
 
 /// A `task.create` step: the task and the result to commit with it, or `None` when the step
 /// cannot run. A `waiting_for` value that is not usable text fails the step under its own stable
 /// code so the owner sees which rule stopped it.
 fn create_step(
-    step: &Value,
+    node: &str,
+    create: &Create,
     reading: &Reading,
     origin: &Origin<'_>,
     iteration: i64,
 ) -> Result<Option<StepDone>, FailureCode> {
-    let Some(create) = step.pointer("/task/create").and_then(Value::as_object) else {
-        return Ok(None);
-    };
     let env = reading.env();
-    let waiting_for = waiting_for(create, &env)?.map(Value::Object);
-    let after = after_list(create, &env)?;
+    let waiting_for = create
+        .waiting_for
+        .as_ref()
+        .map(|waiting| evaluate_waiting(waiting, &env))
+        .transpose()?;
+    let after = after_list(create.after.as_deref(), &env)?;
+    let waiting_for = waiting_for.map(Value::Object);
     Ok(build_task(
-        step,
+        node,
         create,
         &env,
         origin,
@@ -127,19 +124,17 @@ fn create_step(
 /// The evaluated predecessors of a create step: each named expression gives one task id, and
 /// the 1 to 8 ids must be distinct, non-empty and free of surrounding whitespace. Any other
 /// value fails the step under `task_after_invalid` before a task is written.
-fn after_list(step: &Map<String, Value>, env: &eval::Env) -> Result<Vec<String>, FailureCode> {
-    let Some(value) = step.get("after") else {
+fn after_list(after: Option<&[String]>, env: &eval::Env) -> Result<Vec<String>, FailureCode> {
+    let Some(expressions) = after else {
         return Ok(Vec::new());
     };
-    let items = value.as_array().ok_or(FailureCode::TaskAfterInvalid)?;
-    let mut ids = Vec::with_capacity(items.len());
-    for expression in items {
-        let text = match evaluate(expression, env) {
-            Some(Value::String(text)) => text,
-            _ => return Err(FailureCode::TaskAfterInvalid),
-        };
-        ids.push(text);
-    }
+    let ids = expressions
+        .iter()
+        .map(|expression| match evaluate(expression, env) {
+            Some(Value::String(id)) => Ok(id),
+            _ => Err(FailureCode::TaskAfterInvalid),
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     bosco_core::kanban::valid_dependencies(&ids).map_err(|_| FailureCode::TaskAfterInvalid)?;
     if ids.is_empty() {
         return Err(FailureCode::TaskAfterInvalid);
@@ -150,79 +145,72 @@ fn after_list(step: &Map<String, Value>, env: &eval::Env) -> Result<Vec<String>,
 /// The evaluated structured wait of a create or find step: each named expression must give text,
 /// and after trimming the value must be 1 to [`MAX_WAITING_FOR_VALUE`] characters. Any other
 /// value fails the step under `task_waiting_for_invalid` before a task is written or read.
-fn waiting_for(
-    step: &Map<String, Value>,
+fn evaluate_waiting(
+    waiting: &Expressions,
     env: &eval::Env,
-) -> Result<Option<Map<String, Value>>, FailureCode> {
-    let Some(value) = step.get("waiting_for") else {
-        return Ok(None);
-    };
-    let object = value
-        .as_object()
-        .ok_or(FailureCode::TaskWaitingForInvalid)?;
-    if object.is_empty() || object.len() > MAX_WAITING_FOR_KEYS {
+) -> Result<Map<String, Value>, FailureCode> {
+    if waiting.is_empty() || waiting.len() > MAX_WAITING_FOR_KEYS {
         return Err(FailureCode::TaskWaitingForInvalid);
     }
-    let mut pairs = Map::new();
-    for (key, expression) in object {
-        let text = match evaluate(expression, env) {
-            Some(Value::String(text)) => text,
-            _ => return Err(FailureCode::TaskWaitingForInvalid),
-        };
-        let text = text.trim().to_owned();
-        if !fits(&text, MAX_WAITING_FOR_VALUE) {
-            return Err(FailureCode::TaskWaitingForInvalid);
-        }
-        pairs.insert(key.clone(), Value::String(text));
-    }
-    Ok(Some(pairs))
+    waiting
+        .iter()
+        .map(|(key, expression)| {
+            let Some(Value::String(text)) = evaluate(expression, env) else {
+                return Err(FailureCode::TaskWaitingForInvalid);
+            };
+            let text = text.trim().to_owned();
+            if !fits(&text, MAX_WAITING_FOR_VALUE) {
+                return Err(FailureCode::TaskWaitingForInvalid);
+            }
+            Ok((key.clone(), Value::String(text)))
+        })
+        .collect()
 }
 
 /// Build the task a `task.create` step commits: a `waiting` task when it names a structured wait,
 /// a `todo` task otherwise.
 fn build_task(
-    step: &Value,
-    create: &Map<String, Value>,
+    node: &str,
+    create: &Create,
     env: &eval::Env,
     origin: &Origin<'_>,
     iteration: i64,
     waiting_for: Option<Value>,
     after: Vec<String>,
 ) -> Option<StepDone> {
-    let assignee = match create.get("assignee")?.as_str()? {
+    let assignee = match create.assignee.as_str() {
         "owner" => Assignee::Owner,
         other => match other.strip_prefix("persona:") {
             Some(id) if !id.is_empty() => Assignee::Persona(id.to_owned()),
             _ => return None,
         },
     };
-    let title = match evaluate(create.get("title")?, env)? {
+    let title = match evaluate(&create.title, env)? {
         Value::String(title) if fits(&title, MAX_TITLE) => title.trim().to_owned(),
         _ => return None,
     };
-    let category = create.get("category")?.as_str()?;
-    if !fits(category, MAX_CATEGORY) {
+    if !fits(&create.category, MAX_CATEGORY) {
         return None;
     }
     let data = create
-        .get("data")?
-        .as_object()?
+        .data
         .iter()
         .map(|(name, expression)| Some((name.clone(), evaluate(expression, env)?)))
         .collect::<Option<Map<String, Value>>>()?;
     // Outside text is a title, projected data or waiting value computed from the triggering
     // event, a tool, a called workflow, or a step fed by one; a literal, `now` or the engine's
     // own ids are not, whoever created the task is.
-    let reads_outside = |expression: &Value| origin::reads_outside(expression, &origin.outside);
-    let external_text = reads_outside(create.get("title")?)
-        || create.get("data")?.as_object()?.values().any(reads_outside)
-        || create
-            .get("waiting_for")
-            .and_then(Value::as_object)
-            .is_some_and(|waiting| waiting.values().any(reads_outside));
-    let auto_start = create.get("start").and_then(Value::as_str) == Some("auto");
-    let result_request = create.get("send_result").and_then(Value::as_str) == Some("telegram");
-    let node = step.get("id")?.as_str()?;
+    let external_text = std::iter::once(&create.title)
+        .chain(create.data.values())
+        .chain(
+            create
+                .waiting_for
+                .iter()
+                .flat_map(|waiting| waiting.values()),
+        )
+        .any(|expression| origin::reads_outside(expression, &origin.outside));
+    let auto_start = create.start == Some(Start::Auto);
+    let result_request = create.send_result == Some(SendResult::Telegram);
     let task_id = crate::ids::step_task(origin.run_id, node, iteration);
     let creator = Creator::Workflow {
         linked_persona: origin.persona.to_owned(),
@@ -237,7 +225,7 @@ fn build_task(
         title,
         description: format!("Créée par le workflow « {} ».", origin.workflow_id),
         kind: TaskKind::Task,
-        category: category.trim().to_owned(),
+        category: create.category.trim().to_owned(),
         state,
         assignee,
         creator: creator.clone(),
@@ -269,13 +257,11 @@ fn build_task(
         external_text,
         auto_start,
     };
-    Some(StepDone {
-        result: json!({"task_id": task_id, "revision": 0}),
-        outputs: Vec::new(),
-        task: Some(task),
-        task_update: None,
-        seen: None,
-    })
+    Some(task_done(
+        json!({"task_id": task_id, "revision": 0}),
+        Some(task),
+        None,
+    ))
 }
 
 /// The largest result a task step records on the task it updates.
@@ -293,13 +279,10 @@ enum FindFailure {
 /// "no such task".
 fn find_step(
     store: &Store,
-    find: &Value,
+    find: &Criteria,
     env: &eval::Env,
 ) -> Result<Vec<(String, u64)>, FindFailure> {
-    let find_object = find
-        .as_object()
-        .ok_or_else(|| FindFailure::Unusable("a find step is not an object".into()))?;
-    let literal = |name: &str| match find.get(name) {
+    let literal = |name: &str, field: &Option<String>| match field {
         None => Ok(None),
         Some(expression) => match evaluate(expression, env) {
             Some(Value::String(text)) if !text.trim().is_empty() => {
@@ -310,7 +293,7 @@ fn find_step(
             ))),
         },
     };
-    let state = literal("state")?;
+    let state = literal("state", &find.state)?;
     if state
         .as_deref()
         .is_some_and(|state| TaskState::from_name(state).is_none())
@@ -319,20 +302,21 @@ fn find_step(
             "a find step names a state the domain does not have".into(),
         ));
     }
-    let waiting_for = waiting_for(find_object, env)
+    let waiting_for = find
+        .waiting_for
+        .as_ref()
+        .map(|waiting| evaluate_waiting(waiting, env))
+        .transpose()
         .map_err(|_| FindFailure::WaitingForInvalid)?
-        .map(|pairs| {
-            pairs
-                .into_iter()
-                .map(|(key, value)| (key, value.as_str().unwrap_or_default().to_owned()))
-                .collect()
-        })
-        .unwrap_or_default();
+        .into_iter()
+        .flatten()
+        .map(|(key, value)| (key, value.as_str().unwrap_or_default().to_owned()))
+        .collect();
     store
         .find_task_ids(TaskFind {
             state,
-            assignee: literal("assignee")?,
-            category: literal("category")?,
+            assignee: literal("assignee", &find.assignee)?,
+            category: literal("category", &find.category)?,
             waiting_for,
         })
         .map_err(|error| {
@@ -343,95 +327,67 @@ fn find_step(
 /// A step that moves an existing task: the target id and state are expressions over what the
 /// steps before it committed, so a definition closes the invoice a search or a decision named.
 /// `None` when the id or the state is not text, or the state is not one the domain has.
-fn update_step(update: &Value, env: &eval::Env, origin: &Origin<'_>) -> Option<StepDone> {
-    let task_id = match evaluate(update.get("update")?, env)? {
+fn update_step(update: &Update, env: &eval::Env, origin: &Origin<'_>) -> Option<StepDone> {
+    let task_id = match evaluate(&update.task, env)? {
         Value::String(id) if !id.trim().is_empty() && fits(&id, MAX_TITLE) => id,
         _ => return None,
     };
-    let state = match evaluate(update.get("state")?, env)? {
+    let state = match evaluate(&update.state, env)? {
         Value::String(state) if TaskState::from_name(&state).is_some() => state,
         _ => return None,
     };
-    let expected_revision = match update.get("revision") {
-        Some(expression) => match evaluate(expression, env)? {
-            Value::Number(number) => Some(number.as_u64()?),
-            _ => return None,
-        },
-        None => None,
-    };
-    let result = match update.get("result") {
+    let expected_revision = evaluate(&update.revision, env)?.as_u64()?;
+    let result = match &update.result {
         Some(expression) => match evaluate(expression, env)? {
             Value::String(text) if fits(&text, MAX_TASK_RESULT) => Some(text.trim().to_owned()),
             _ => return None,
         },
         None => None,
     };
-    Some(StepDone {
-        result: json!({"task_id": task_id, "state": state}),
-        outputs: Vec::new(),
-        task: None,
-        task_update: Some(TaskStepUpdate {
-            task_id,
-            target: TaskState::from_name(&state)?,
-            expected_revision,
-            result,
-            external_text: update
-                .get("result")
-                .is_some_and(|result| origin::reads_outside(result, &origin.outside)),
-            acting_persona: origin.persona.to_owned(),
-        }),
-        seen: None,
-    })
+    let external_text = update
+        .result
+        .as_ref()
+        .is_some_and(|result| origin::reads_outside(result, &origin.outside));
+    let update = TaskStepUpdate {
+        task_id: task_id.clone(),
+        target: TaskState::from_name(&state)?,
+        expected_revision: Some(expected_revision),
+        result,
+        external_text,
+        acting_persona: origin.persona.to_owned(),
+    };
+    Some(task_done(
+        json!({"task_id": task_id, "state": state}),
+        None,
+        Some(update),
+    ))
 }
 
-/// The steps that read and write the home alone: nothing they do leaves it.
-pub(super) fn local_step<'d>(step: &Step<'_, 'd>) -> StepEnd<'d> {
-    let value = step.value;
-    if let Some(definition) = value.get("loop") {
-        start_loop(step, definition)
-    } else if let Some(find) = value.pointer("/find_tasks").and_then(Value::as_object) {
-        find_and_route(step, find)
-    } else if let Some(find) = value.pointer("/task/find") {
-        find_one_task(step, find)
-    } else if value.pointer("/task/create").is_some() {
-        create_task(step)
-    } else if value.get("seen").is_some() {
-        remember_key(step)
-    } else if let Some(expression) = value.get("if") {
-        take_branch(step, expression)
-    } else {
-        let done = execute(value, step.reading, step.origin);
-        StepEnd::of(done, step.then, step.iteration())
-    }
+pub(super) fn move_task<'d>(step: &Step<'_, 'd>, update: &Update) -> StepEnd<'d> {
+    let done = update_step(update, &step.reading.env(), step.origin);
+    StepEnd::of(done, step.then, step.iteration())
 }
 
 /// A `loop` step commits the items it goes over, cut at its bound, then runs its body once for
 /// each, starting at iteration 0.
-fn start_loop<'d>(step: &Step<'_, 'd>, definition: &'d Value) -> StepEnd<'d> {
-    let Some(Value::Array(mut items)) = evaluate(&definition["over"], &step.reading.env()) else {
+pub(super) fn start_loop<'d>(step: &Step<'_, 'd>, repeat: &'d Loop) -> StepEnd<'d> {
+    let Some(Value::Array(mut items)) = evaluate(&repeat.over, &step.reading.env()) else {
         return StepEnd::ended(FinishOutcome::Failed);
     };
-    let Some(max) = definition["max"]
-        .as_u64()
-        .and_then(|n| usize::try_from(n).ok())
-        .filter(|n| (1..=100).contains(n))
-    else {
-        return StepEnd::ended(FinishOutcome::Failed);
-    };
-    items.truncate(max);
+    items.truncate(repeat.max as usize);
     let next = if items.is_empty() {
         step.then
     } else {
-        blocks::first(&definition["do"])
+        blocks::first(&repeat.body)
     };
     StepEnd::result(json!({"items": items}), next, 0)
 }
 
 /// The tasks a find step's `criteria` select; `kind` names the step in the log when it has none
 /// to give.
-pub(super) fn found<'d>(
+fn found<'d>(
     step: &Step<'_, 'd>,
-    criteria: &Value,
+    criteria: &Criteria,
     kind: &str,
 ) -> Result<Vec<(String, u64)>, StepEnd<'d>> {
     match find_step(step.store, criteria, &step.reading.env()) {
@@ -458,22 +414,17 @@ pub(super) fn found<'d>(
 }
 
 /// A `find_tasks` step goes down the arm named by how many tasks it found.
-fn find_and_route<'d>(step: &Step<'_, 'd>, find: &Map<String, Value>) -> StepEnd<'d> {
-    let criteria: Map<String, Value> = find
-        .iter()
-        .filter(|(name, _)| !["none", "one", "several"].contains(&name.as_str()))
-        .map(|(name, value)| (name.clone(), value.clone()))
-        .collect();
-    let ids = match found(step, &Value::Object(criteria), "a routed find step") {
+pub(super) fn find_and_route<'d>(step: &Step<'_, 'd>, find: &'d FindTasks) -> StepEnd<'d> {
+    let ids = match found(step, &find.criteria, "a routed find step") {
         Ok(ids) => ids,
         Err(end) => return end,
     };
-    let outcome = match ids.as_slice() {
-        [] => "none",
-        [_] => "one",
-        _ => "several",
+    let (outcome, arm) = match ids.as_slice() {
+        [] => ("none", &find.none),
+        [_] => ("one", &find.one),
+        _ => ("several", &find.several),
     };
-    let next = blocks::first(&step.value["find_tasks"][outcome]).or(step.then);
+    let next = blocks::first(arm).or(step.then);
     step.goes(
         next,
         match ids.first() {
@@ -486,7 +437,7 @@ fn find_and_route<'d>(step: &Step<'_, 'd>, find: &Map<String, Value>) -> StepEnd
 }
 
 /// A `task.find` step needs exactly one task: none or several fail the run there.
-fn find_one_task<'d>(step: &Step<'_, 'd>, find: &Value) -> StepEnd<'d> {
+pub(super) fn find_one_task<'d>(step: &Step<'_, 'd>, find: &Criteria) -> StepEnd<'d> {
     let ids = match found(step, find, "a find step") {
         Ok(ids) => ids,
         Err(end) => return end,
@@ -523,8 +474,14 @@ fn find_one_task<'d>(step: &Step<'_, 'd>, find: &Value) -> StepEnd<'d> {
     }
 }
 
-fn create_task<'d>(step: &Step<'_, 'd>) -> StepEnd<'d> {
-    match create_step(step.value, step.reading, step.origin, step.at.iteration) {
+pub(super) fn create_task<'d>(step: &Step<'_, 'd>, create: &Create) -> StepEnd<'d> {
+    match create_step(
+        &step.node.id,
+        create,
+        step.reading,
+        step.origin,
+        step.at.iteration,
+    ) {
         Ok(done) => StepEnd::of(done, step.then, step.iteration()),
         Err(code) => {
             tracing::warn!(
@@ -538,8 +495,8 @@ fn create_task<'d>(step: &Step<'_, 'd>) -> StepEnd<'d> {
     }
 }
 
-fn remember_key<'d>(step: &Step<'_, 'd>) -> StepEnd<'d> {
-    match seen_step(step.value, step.reading) {
+pub(super) fn remember_key<'d>(step: &Step<'_, 'd>, seen: &Seen) -> StepEnd<'d> {
+    match seen_step(seen, step.reading) {
         Ok(done) => StepEnd::of(done, step.then, step.iteration()),
         Err(code) => {
             tracing::warn!(
@@ -556,11 +513,16 @@ fn remember_key<'d>(step: &Step<'_, 'd>) -> StepEnd<'d> {
 /// An `if` step commits its condition's value and the branch it takes; the position then moves
 /// to that arm's first step, so a resumed run follows the committed branch and never evaluates
 /// the condition again. After the arm's last step the run goes on with the step after the `if`.
-fn take_branch<'d>(step: &Step<'_, 'd>, expression: &Value) -> StepEnd<'d> {
-    match condition(expression, &step.reading.env()) {
+pub(super) fn take_branch<'d>(step: &Step<'_, 'd>, branch: &'d Branch) -> StepEnd<'d> {
+    match condition(&branch.condition, &step.reading.env()) {
         Ok(value) => {
             let taken = blocks::branch(value);
-            let next = blocks::first(&step.value[taken]).or(step.then);
+            let arm = if value {
+                &branch.then
+            } else {
+                &branch.otherwise
+            };
+            let next = blocks::first(arm).or(step.then);
             step.goes(next, json!({"condition": value, "branch": taken}))
         }
         Err(reason) => {

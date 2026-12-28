@@ -5,7 +5,6 @@
 //! the next start would refuse, and a file it already refuses is left untouched. The token is
 //! accepted once, stored in the vault and never returned, logged or put in an error.
 
-use std::collections::BTreeSet;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -97,16 +96,16 @@ pub enum SetupError {
 pub struct TelegramRuntime {
     outer: OuterToken,
     api: Option<OsString>,
-    status: Mutex<Status>,
+    pub(super) status: Mutex<Status>,
     /// Asks the supervisor to look at what is saved, and hears when it has.
     applied: Mutex<Option<mpsc::UnboundedSender<oneshot::Sender<()>>>>,
 }
 
 #[derive(Default)]
-struct Status {
-    running: bool,
+pub(super) struct Status {
+    pub(super) running: bool,
     /// Why the channel did not start, when it should have.
-    start_problem: Option<String>,
+    pub(super) start_problem: Option<String>,
 }
 
 /// What the file says, as the loader reads it, and the digest of the token an enabled channel
@@ -160,12 +159,6 @@ impl TelegramRuntime {
         }
     }
 
-    #[must_use]
-    pub fn with_start_problem(self, problem: Option<String>) -> Self {
-        self.status().start_problem = problem;
-        self
-    }
-
     fn status(&self) -> std::sync::MutexGuard<'_, Status> {
         self.status.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -181,7 +174,6 @@ impl TelegramRuntime {
         let core = Arc::downgrade(host.core());
         let (ask, mut asked) = mpsc::unbounded_channel::<oneshot::Sender<()>>();
         *self.applied.lock().unwrap_or_else(|e| e.into_inner()) = Some(ask);
-        let dress = move |channel: TelegramChannel| channel.with_engine(engine.clone());
         let mut served = Served::default();
         let config_dir = host.core().dirs.config_dir.clone();
         let data_dir = host.core().dirs.data_dir.clone();
@@ -189,7 +181,7 @@ impl TelegramRuntime {
         match self.build(host) {
             Ok(Some(channel)) => {
                 eprintln!("Telegram: {}", channel.summary());
-                served.start(dress(channel), data_dir.clone());
+                served.start(channel.with_engine(engine.clone()), data_dir.clone());
                 self.status().running = true;
             }
             Ok(None) => {}
@@ -203,50 +195,64 @@ impl TelegramRuntime {
                 let Some(core) = core.upgrade() else {
                     break;
                 };
-                let host = PersonaHost::from_core(core);
                 let next = self.fingerprint(&config_dir);
-                let failed = self.status().start_problem.is_some();
-                if next != read || failed {
+                if next != read || self.status().start_problem.is_some() {
                     read = next;
-                    // The new channel is built and its token checked while the former one
-                    // still reads: a refused token changes nothing of what works.
-                    let built = match self.build(&host) {
-                        Ok(Some(channel)) => match channel.refused().await {
-                            Some(why) => Err((why, true)),
-                            None => Ok(Some(channel)),
-                        },
-                        Ok(None) => Ok(None),
-                        Err(why) => Err((why, false)),
-                    };
-                    let mut problem = None;
-                    let mut running = false;
-                    match built {
-                        Ok(Some(mut channel)) => {
-                            served.stop().await;
-                            if let Some(former) = &served.former {
-                                channel.succeed(former);
-                            }
-                            served.start(dress(channel), data_dir.clone());
-                            running = true;
-                        }
-                        Ok(None) => served.stop().await,
-                        Err((why, keep_former)) => {
-                            if !keep_former {
-                                served.stop().await;
-                            }
-                            running = served.stop.is_some();
-                            tracing::warn!(%why, "Telegram: not taken up");
-                            problem = Some(why);
-                        }
-                    }
-                    *self.status() = Status {
-                        running,
-                        start_problem: problem,
-                    };
+                    self.replace(
+                        &PersonaHost::from_core(core),
+                        &mut served,
+                        &engine,
+                        &data_dir,
+                    )
+                    .await;
                 }
                 let _ = done.send(());
             }
         }
+    }
+
+    /// Builds the channel the saved settings ask for and puts it in service, checking its
+    /// token while the former one still reads so a refusal changes nothing of what works.
+    async fn replace(
+        &self,
+        host: &PersonaHost,
+        served: &mut Served,
+        engine: &Engine,
+        data_dir: &Path,
+    ) {
+        let built = match self.build(host) {
+            Ok(Some(channel)) => match channel.refused().await {
+                Some(why) => Err((why, true)),
+                None => Ok(Some(channel)),
+            },
+            Ok(None) => Ok(None),
+            Err(why) => Err((why, false)),
+        };
+        let (running, problem) = match built {
+            Ok(Some(mut channel)) => {
+                served.stop().await;
+                if let Some(former) = &served.former {
+                    channel.succeed(former);
+                }
+                served.start(channel.with_engine(engine.clone()), data_dir.to_path_buf());
+                (true, None)
+            }
+            Ok(None) => {
+                served.stop().await;
+                (false, None)
+            }
+            Err((why, keep_former)) => {
+                if !keep_former {
+                    served.stop().await;
+                }
+                tracing::warn!(%why, "Telegram: not taken up");
+                (served.stop.is_some(), Some(why))
+            }
+        };
+        *self.status() = Status {
+            running,
+            start_problem: problem,
+        };
     }
 
     fn build(&self, host: &PersonaHost) -> Result<Option<TelegramChannel>, String> {
@@ -265,15 +271,13 @@ impl TelegramRuntime {
     /// Puts what is saved in service, and returns once it is. Nothing to do without a
     /// supervisor.
     pub async fn apply(&self) {
-        let sent = self
-            .applied
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            .and_then(|ask| {
+        let sent = {
+            let applied = self.applied.lock().unwrap_or_else(|e| e.into_inner());
+            applied.as_ref().and_then(|ask| {
                 let (done, heard) = oneshot::channel();
                 ask.send(done).ok().map(|()| heard)
-            });
+            })
+        };
         if let Some(heard) = sent {
             let _ = heard.await;
         }
@@ -282,10 +286,15 @@ impl TelegramRuntime {
     fn fingerprint(&self, config_dir: &Path) -> Fingerprint {
         let config = read_file(config_dir)
             .and_then(|text| text.map(|text| parse(CONFIG_FILE, &text)).transpose());
-        let token = matches!(&config, Ok(Some(config)) if config.enabled)
-            .then(|| self.token(config_dir).ok().flatten())
-            .flatten()
-            .map(|token| Sha256::digest(token.as_bytes()).into());
+        let enabled = matches!(&config, Ok(Some(config)) if config.enabled);
+        let token = if enabled {
+            self.token(config_dir)
+                .ok()
+                .flatten()
+                .map(|token| Sha256::digest(token.as_bytes()).into())
+        } else {
+            None
+        };
         (config, token)
     }
 
@@ -298,9 +307,8 @@ impl TelegramRuntime {
             }
             Err(error) => return Err(error.clone()),
         };
-        Ok(token
-            .map(|token| token.trim().to_owned())
-            .filter(|token| !token.is_empty()))
+        let token = token.map(|token| token.trim().to_owned());
+        Ok(token.filter(|token| !token.is_empty()))
     }
 
     /// The channel's setup as it is on disk now; `personas` are those a topic can name.
@@ -310,18 +318,15 @@ impl TelegramRuntime {
         personas: &[String],
     ) -> Result<AdminTelegramState, SetupError> {
         let text = read_file(config_dir).map_err(SetupError::Internal)?;
-        let (config, problem) = match &text {
-            Some(text) => match parse(CONFIG_FILE, text) {
-                Ok(config) => (Some(config), None),
-                Err(problem) => (None, Some(problem)),
-            },
+        let parsed = text.as_deref().map(|text| parse(CONFIG_FILE, text));
+        let (config, problem) = match parsed {
+            Some(Ok(config)) => (Some(config), None),
+            Some(Err(problem)) => (None, Some(problem)),
             None => (None, None),
         };
-        let vault = crate::vault::status(config_dir)
-            .map_err(|error| SetupError::Internal(error.to_string()))?
-            .state;
+        let vault = crate::vault::status(config_dir).map_err(internal)?.state;
         let stored = crate::secrets::list(config_dir)
-            .map_err(|error| SetupError::Internal(error.to_string()))?
+            .map_err(internal)?
             .iter()
             .any(|secret| secret.name == TOKEN_SECRET);
         let source = match &self.outer {
@@ -337,10 +342,9 @@ impl TelegramRuntime {
             vault: vault.as_str().to_owned(),
             problem: self.outer.as_ref().err().cloned(),
         };
-        let (channel_running, start_problem) = {
-            let status = self.status();
-            (status.running, status.start_problem.clone())
-        };
+        let status = self.status();
+        let (channel_running, start_problem) = (status.running, status.start_problem.clone());
+        drop(status);
         Ok(AdminTelegramState {
             revision: revision_of(text.as_deref()),
             configured: text.is_some(),
@@ -368,57 +372,35 @@ impl TelegramRuntime {
         if request.revision != current {
             return Err(SetupError::Stale(current));
         }
-        let mut document = match &old {
-            Some(text) => {
-                parse(CONFIG_FILE, text).map_err(SetupError::FileInvalid)?;
-                serde_json::from_str::<Value>(text)
-                    .map_err(|_| SetupError::FileInvalid(CONFIG_FILE.to_owned()))?
-            }
-            None => json!({}),
-        };
-        let Some(object) = document.as_object_mut() else {
-            return Err(SetupError::FileInvalid(CONFIG_FILE.to_owned()));
-        };
+        let previous = old
+            .as_deref()
+            .map(|text| parse(CONFIG_FILE, text).map_err(SetupError::FileInvalid))
+            .transpose()?;
+        let mut document = json!({"owner_user_id": request.owner_user_id});
         // Absent means on: the key is written only to turn the channel off.
-        if request.enabled {
-            object.remove("enabled");
-        } else {
-            object.insert("enabled".to_owned(), json!(false));
+        if !request.enabled {
+            document["enabled"] = json!(false);
         }
-        object.insert("owner_user_id".to_owned(), json!(request.owner_user_id));
-        match request.chat_id {
-            Some(chat) => {
-                object.insert("chat_id".to_owned(), json!(chat));
-            }
-            None => {
-                object.remove("chat_id");
-            }
+        if let Some(chat) = request.chat_id {
+            document["chat_id"] = json!(chat);
         }
-        match &request.forum {
-            Some(forum) => {
-                let mut topics = serde_json::Map::new();
-                let mut seen = BTreeSet::new();
-                for AdminTelegramTopic { topic, persona } in &forum.topics {
-                    // A JSON object would silently keep one of two rows of the same topic.
-                    if !seen.insert(*topic) {
-                        return Err(invalid(
-                            "/forum/topics",
-                            format!("topic {topic} is declared twice"),
-                        ));
-                    }
-                    topics.insert(topic.to_string(), json!(persona));
+        if let Some(forum) = &request.forum {
+            let mut topics = serde_json::Map::new();
+            for AdminTelegramTopic { topic, persona } in &forum.topics {
+                // A JSON object would silently keep one of two rows of the same topic.
+                if topics.insert(topic.to_string(), json!(persona)).is_some() {
+                    return Err(invalid(
+                        "/forum/topics",
+                        format!("topic {topic} is declared twice"),
+                    ));
                 }
-                object.insert(
-                    "forum".to_owned(),
-                    json!({"chat_id": forum.chat_id, "topics": topics}),
-                );
             }
-            None => {
-                object.remove("forum");
-            }
+            document["forum"] = json!({"chat_id": forum.chat_id, "topics": topics});
         }
-        let text = serde_json::to_string_pretty(&document)
-            .map_err(|error| SetupError::Internal(error.to_string()))?;
+        if let Some(url) = previous.and_then(|config| config.web_url) {
+            document["web_url"] = json!(url);
+        }
+        let text = serde_json::to_string_pretty(&document).map_err(internal)?;
         let config = parse(CONFIG_FILE, &text).map_err(refused)?;
         // Only a channel that starts checks its personas, so turning it off is never blocked
         // by a persona removed since.
@@ -430,8 +412,7 @@ impl TelegramRuntime {
                 }
             }
         }
-        crate::dirs::create_private(config_dir)
-            .map_err(|error| SetupError::Internal(error.to_string()))?;
+        crate::dirs::create_private(config_dir).map_err(internal)?;
         crate::private_file::write_private(&config_dir.join(CONFIG_FILE), text.as_bytes())
             .map_err(SetupError::Internal)?;
         self.state(config_dir, personas)
@@ -475,19 +456,15 @@ impl TelegramRuntime {
     ) -> Result<Value, TelegramProbeFailure> {
         let token = self
             .token(config_dir)
-            .map_err(|_| TelegramProbeFailure::TokenUnreadable)?
-            .ok_or(TelegramProbeFailure::NoToken)?;
-        let api = api_override(self.api.clone())
-            .and_then(bot_api)
-            .map_err(|error| {
-                tracing::warn!(%error, "{API_ENV} is refused");
-                TelegramProbeFailure::Unreachable
-            })?;
-        let client = reqwest::Client::builder()
-            .timeout(PROBE_TIMEOUT)
-            .redirect(reqwest::redirect::Policy::none())
-            .build()
-            .map_err(|_| TelegramProbeFailure::Unreachable)?;
+            .map_err(|_| TelegramProbeFailure::TokenUnreadable)?;
+        let token = token.ok_or(TelegramProbeFailure::NoToken)?;
+        let api = api_override(self.api.clone()).and_then(bot_api);
+        let api = api.map_err(|error| {
+            tracing::warn!(%error, "{API_ENV} is refused");
+            TelegramProbeFailure::Unreachable
+        })?;
+        let client =
+            super::bot::bot_client(PROBE_TIMEOUT).map_err(|_| TelegramProbeFailure::Unreachable)?;
         bot_call(&client, &api, &token, method, body)
             .await
             .map_err(|error| match error {
@@ -505,18 +482,11 @@ impl TelegramRuntime {
 
     /// `getMe`: proves the token is valid without sending anything.
     pub async fn test(&self, config_dir: &Path) -> AdminTelegramBot {
-        match self.probe(config_dir, "getMe", &json!({})).await {
-            Ok(me) => AdminTelegramBot {
-                ok: true,
-                bot: me["username"].as_str().map(shown),
-                reason: None,
-            },
-            Err(reason) => AdminTelegramBot {
-                ok: false,
-                bot: None,
-                reason: Some(reason),
-            },
-        }
+        let (ok, bot, reason) = match self.probe(config_dir, "getMe", &json!({})).await {
+            Ok(me) => (true, me["username"].as_str().map(shown), None),
+            Err(reason) => (false, None, Some(reason)),
+        };
+        AdminTelegramBot { ok, bot, reason }
     }
 
     /// Who wrote to the bot among the updates waiting. No offset is sent, so nothing is
@@ -540,17 +510,14 @@ impl TelegramRuntime {
         // The same kinds as the channel asks for: Telegram remembers the last list given.
         let body = json!({"timeout": 0, "limit": DETECT_LIMIT,
                           "allowed_updates": ["message", "callback_query"]});
-        Ok(match self.probe(config_dir, "getUpdates", &body).await {
-            Ok(updates) => AdminTelegramCandidates {
-                ok: true,
-                reason: None,
-                candidates: candidates(&updates, code),
-            },
-            Err(reason) => AdminTelegramCandidates {
-                ok: false,
-                reason: Some(reason),
-                candidates: Vec::new(),
-            },
+        let (ok, reason, candidates) = match self.probe(config_dir, "getUpdates", &body).await {
+            Ok(updates) => (true, None, candidates(&updates, code)),
+            Err(reason) => (false, Some(reason), Vec::new()),
+        };
+        Ok(AdminTelegramCandidates {
+            ok,
+            reason,
+            candidates,
         })
     }
 }
@@ -562,7 +529,7 @@ fn candidates(updates: &Value, code: Option<&str>) -> Vec<AdminTelegramCandidate
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|update| update.get("message"))
+        .filter_map(|u| u.get("message"))
     {
         let (from, chat) = (&message["from"], &message["chat"]);
         let (Some(user_id), Some(chat_id), Some(chat_type)) = (
@@ -596,16 +563,16 @@ fn candidates(updates: &Value, code: Option<&str>) -> Vec<AdminTelegramCandidate
             .filter_map(|part| part.as_str())
             .collect::<Vec<_>>()
             .join(" ");
+        let username = from["username"].as_str().map(|name| {
+            name.chars()
+                .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+                .take(NAME_CHARS)
+                .collect()
+        });
         found.push(AdminTelegramCandidate {
             user_id,
             name: shown(&name),
-            // Telegram's own alphabet: nothing else can pass for part of the line.
-            username: from["username"].as_str().map(|name| {
-                name.chars()
-                    .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
-                    .take(NAME_CHARS)
-                    .collect()
-            }),
+            username,
             chat_id,
             chat_type: chat_type.to_owned(),
             chat_title: chat["title"].as_str().map(shown),
@@ -673,6 +640,10 @@ fn refused(message: String) -> SetupError {
         ""
     };
     SetupError::Invalid { path, message }
+}
+
+fn internal(error: impl std::fmt::Display) -> SetupError {
+    SetupError::Internal(error.to_string())
 }
 
 fn vault_error(error: crate::secrets::SecretError) -> SetupError {

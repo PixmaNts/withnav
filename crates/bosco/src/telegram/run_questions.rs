@@ -21,25 +21,17 @@ impl Inner {
     /// Where a step's question goes: the owner's private chat, or the forum's General topic when no
     /// private chat is configured.
     pub(super) fn ask_target(&self) -> Option<Target> {
-        if let Some(chat) = self.config.private_chat {
-            Some(Target {
-                chat_id: chat,
-                topic: None,
-            })
-        } else {
-            Some(Target {
-                chat_id: self.config.forum.as_ref()?.chat_id,
-                topic: None,
-            })
-        }
+        let forum = self.config.forum.as_ref().map(|forum| forum.chat_id);
+        let chat_id = self.config.private_chat.or(forum)?;
+        Some(Target {
+            chat_id,
+            topic: None,
+        })
     }
 
     /// His press on a button `ask:<question>:<choice>`; anything that is no such button is only
     /// acknowledged.
-    pub(super) async fn press_engine_question(
-        &self,
-        data: &str,
-    ) -> Result<Reply, ChannelError> {
+    pub(super) async fn press_engine_question(&self, data: &str) -> Result<Reply, ChannelError> {
         let Some((question_id, choice)) = parse_ask(data) else {
             return Ok(Reply::Toast(None));
         };
@@ -56,7 +48,9 @@ impl Inner {
             return Ok(Reply::Toast(None));
         };
         if question.state != "pending" {
-            return Ok(Reply::Cleared(Some(settled_question_fr(&question).to_owned())));
+            return Ok(Reply::Cleared(Some(
+                settled_question_fr(&question).to_owned(),
+            )));
         }
         let option = match choice {
             AskChoice::Refuse => bosco_engine::run_questions::REFUSE.to_owned(),
@@ -193,25 +187,24 @@ pub(super) fn deadline_text(iso: &str, (name, zone): (&str, &dyn Zone)) -> Strin
 /// One button per option when `approvable`, then the refusal; `callback_data` is short, so it never approaches
 /// Telegram's 64-byte bound even for a question id and an index.
 fn ask_keyboard(question: &RunQuestion, approvable: bool) -> Vec<Vec<Button>> {
-    let mut rows: Vec<Vec<Button>> = question
-        .options
-        .iter()
-        .filter(|_| approvable)
-        .enumerate()
-        .map(|(index, option)| {
-            vec![Button::new(
-                button_text(option),
-                format!("ask:{}:{index}", question.id),
-            )]
-        })
-        .collect();
+    let mut rows: Vec<Vec<Button>> = Vec::new();
+    if approvable {
+        for (index, option) in question.options.iter().enumerate() {
+            let data = format!("ask:{}:{index}", question.id);
+            rows.push(vec![Button::new(button_text(option), data)]);
+        }
+    }
     if of_list(question) {
         // The numbers of the list, a few to a row.
         let numbers: Vec<Button> = rows.drain(..).flatten().collect();
         rows = numbers.chunks(5).map(<[Button]>::to_vec).collect();
     }
     rows.push(vec![Button::new(
-        if of_list(question) { "Aucun" } else { "Refuser" },
+        if of_list(question) {
+            "Aucun"
+        } else {
+            "Refuser"
+        },
         format!("ask:{}:r", question.id),
     )]);
     rows
@@ -254,8 +247,8 @@ mod tests {
     use std::sync::Arc;
 
     use bosco_core::display::of_data;
-    use serde_json::{Value, json};
     use bosco_core::time::zone::{OwnerZone, named_zone};
+    use serde_json::{Value, json};
 
     use super::*;
     use crate::telegram::tests::test_inner;
@@ -323,14 +316,8 @@ mod tests {
             texts,
             [vec!["1", "2", "3", "4", "5"], vec!["6", "7"], vec!["Aucun"]]
         );
-        assert_eq!(
-            message.rows[1][1].data,
-            format!("ask:{}:6", question.id)
-        );
-        assert_eq!(
-            message.rows[2][0].data,
-            format!("ask:{}:r", question.id)
-        );
+        assert_eq!(message.rows[1][1].data, format!("ask:{}:6", question.id));
+        assert_eq!(message.rows[2][0].data, format!("ask:{}:r", question.id));
     }
 
     /// The parts of `message` that are drawn as quotations.
@@ -340,8 +327,7 @@ mod tests {
             topic: None,
         };
         let units: Vec<u16> = message.text.encode_utf16().collect();
-        message
-            .body(&target)["entities"]
+        message.body(&target)["entities"]
             .as_array()
             .unwrap()
             .iter()
@@ -388,11 +374,7 @@ mod tests {
             question.request["choose"]["unshown"] = json!(unshown);
             let message = format_ask(&question, named_zone("Europe/Paris").unwrap());
             assert_eq!(message.text.contains(said), unshown, "{}", message.text);
-            assert!(
-                quotations(&message)
-                    .iter()
-                    .all(|q| !q.contains(said))
-            );
+            assert!(quotations(&message).iter().all(|q| !q.contains(said)));
         }
     }
 
@@ -430,18 +412,9 @@ mod tests {
         for button in keyboard.iter().flatten() {
             assert!(button.data.len() <= 64, "{}", button.data);
         }
-        assert_eq!(
-            keyboard[0][0].data,
-            format!("ask:{}:0", question.id)
-        );
-        assert_eq!(
-            keyboard[1][0].data,
-            format!("ask:{}:1", question.id)
-        );
-        assert_eq!(
-            keyboard[2][0].data,
-            format!("ask:{}:r", question.id)
-        );
+        assert_eq!(keyboard[0][0].data, format!("ask:{}:0", question.id));
+        assert_eq!(keyboard[1][0].data, format!("ask:{}:1", question.id));
+        assert_eq!(keyboard[2][0].data, format!("ask:{}:r", question.id));
         assert!(matches!(
             parse_ask(&format!("ask:{}:1", question.id)),
             Some((id, AskChoice::Index(1))) if id == question.id

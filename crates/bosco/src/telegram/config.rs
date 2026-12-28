@@ -102,67 +102,62 @@ pub fn config(config_dir: &Path) -> Result<Option<TelegramConfig>, String> {
 /// Checks the text of the opt-in file; `shown` names it in an error. Every writer of the file
 /// goes through this, so nothing is written that reading it would refuse.
 pub(super) fn parse(shown: &str, text: &str) -> Result<TelegramConfig, String> {
+    let bad = |message: String| format!("{shown}: {message}");
     // The parse error names where it stopped, never what it read: a misplaced token must not
     // come back out in a message.
     let raw: RawConfig = serde_json::from_str(text).map_err(|error| {
-        format!(
-            "{shown}: {SHAPE} (line {}, column {})",
+        bad(format!(
+            "{SHAPE} (line {}, column {})",
             error.line(),
             error.column()
-        )
+        ))
     })?;
     if raw.owner_user_id <= 0 {
-        return Err(format!(
-            "{shown}: owner_user_id is a positive number, the owner's Telegram user id"
+        return Err(bad(
+            "owner_user_id is the owner's positive Telegram user id".into(),
         ));
     }
     if raw.chat_id.is_some_and(|chat| chat != raw.owner_user_id) {
-        return Err(format!(
-            "{shown}: the chat is the owner's private chat with the bot: chat_id equals \
-             owner_user_id, a positive number"
+        return Err(bad(
+            "chat_id equals owner_user_id, the owner's private chat with the bot".into(),
         ));
     }
     if raw.chat_id.is_none() && raw.forum.is_none() {
-        return Err(format!(
-            "{shown}: name the owner's private chat (chat_id), a forum, or both"
+        return Err(bad(
+            "name the owner's private chat (chat_id), a forum, or both".into(),
         ));
     }
-    let forum = raw
-        .forum
-        .map(|forum| {
+    let forum = match raw.forum {
+        Some(forum) => {
             if forum.chat_id >= 0 {
-                return Err(format!(
-                    "{shown}: forum.chat_id is a supergroup's id, a negative number (-100…)"
+                return Err(bad(
+                    "forum.chat_id is a supergroup's id, a negative number (-100…)".into(),
                 ));
             }
             let mut topics = BTreeMap::new();
             for (key, persona) in forum.topics {
-                let topic = key
-                    .parse::<i64>()
-                    .ok()
-                    .filter(|topic| *topic > GENERAL_TOPIC)
-                    .ok_or_else(|| {
-                        format!(
-                            "{shown}: a forum topic id is a whole number above 1 (the General \
-                             topic is Bosco's and is not declared)"
-                        )
-                    })?;
+                let topic = key.parse::<i64>().ok();
+                let topic = topic.filter(|topic| *topic > GENERAL_TOPIC);
+                let topic = topic.ok_or_else(|| {
+                    bad("a forum topic id is a whole number above 1, the General topic being Bosco's".into())
+                })?;
                 let persona = persona.trim();
                 if persona.is_empty() {
-                    return Err(format!("{shown}: forum topic {topic} must name a persona"));
+                    return Err(bad(format!("forum topic {topic} must name a persona")));
                 }
                 topics.insert(topic, persona.to_owned());
             }
-            Ok(ForumConfig {
+            Some(ForumConfig {
                 chat_id: forum.chat_id,
                 topics,
             })
-        })
-        .transpose()?;
-    let web_url = raw
-        .web_url
-        .map(|web_url| web_app_url(&web_url).map_err(|error| format!("{shown}: {error}")))
-        .transpose()?;
+        }
+        None => None,
+    };
+    let web_url = match raw.web_url {
+        Some(url) => Some(web_app_url(&url).map_err(bad)?),
+        None => None,
+    };
     Ok(TelegramConfig {
         enabled: raw.enabled,
         owner_user_id: raw.owner_user_id,
@@ -226,7 +221,11 @@ pub(crate) fn web_app_url(value: &str) -> Result<String, String> {
 }
 
 /// A forum topic naming a persona the host does not run.
-pub(super) fn unknown_persona<'a>(topic: i64, id: &str, known: impl Iterator<Item = &'a str>) -> String {
+pub(super) fn unknown_persona<'a>(
+    topic: i64,
+    id: &str,
+    known: impl Iterator<Item = &'a str>,
+) -> String {
     let known: Vec<&str> = known.collect();
     format!(
         "{CONFIG_FILE}: forum topic {topic} names the persona \"{}\", which this host does not run \

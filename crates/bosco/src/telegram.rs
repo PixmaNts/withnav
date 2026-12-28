@@ -28,29 +28,32 @@
 //! An automatic notice that never left is kept for the next sweep; one whose outcome is unknown
 //! is not repeated.
 //!
-//! What Bosco sends on its own is `telegram/outbound.rs`; the questions of workflows and apps are
-//! `telegram/run_questions.rs`, an outside agent's `telegram/agent_questions.rs`.
+//! What Bosco sends on its own is `telegram/outbound.rs`. A question put to the owner, whether a
+//! persona's permission, a workflow's step or an outside agent's call, has one message shape and
+//! one press path in `telegram/question.rs`; `phone_question.rs` writes a call, `run_questions.rs`
+//! a workflow's step. The file itself is written and checked in `telegram/config.rs`, the Bot API
+//! calls in `telegram/bot.rs`, and the state in `telegram/state.rs`.
 
 mod admin;
 mod bot;
 mod config;
 mod conversation;
 mod media;
-mod messages;
 mod outbound;
 mod phone_question;
 mod place;
 mod question;
 mod run_questions;
 mod state;
+mod test_support;
 
 pub use admin::{OuterSource, OuterToken, SetupError, TelegramRuntime, outer_token};
 pub use bot::{API_ENV, ChannelError};
 pub use config::{CONFIG_FILE, ForumConfig, TOKEN_ENV, TOKEN_SECRET, TelegramConfig, config};
 pub(crate) use config::{check_hh_mm, configured_channel_enabled, hh_mm_minutes, web_app_url};
-pub(crate) use messages::reaches_him;
+pub(crate) use outbound::reaches_him;
 #[cfg(test)]
-pub(crate) use messages::{test_channel, test_press_silence};
+pub(crate) use outbound::tests::{test_channel, test_press_silence};
 pub(crate) use phone_question::{shown_call, shown_line};
 pub(crate) use run_questions::settled_question_fr;
 pub(crate) use state::skip_replayed;
@@ -171,27 +174,24 @@ impl PersonaHost {
         let mut topics = BTreeMap::new();
         for (topic, id) in config.forum.iter().flat_map(|forum| &forum.topics) {
             let served = core.services();
-            let Some((persona, _)) = served.iter().find(|(p, _)| p.id() == id) else {
-                return Err(unknown_persona(
-                    *topic,
-                    id,
-                    served.iter().map(|(p, _)| p.id()),
-                ));
-            };
+            let found = served.iter().find(|(p, _)| p.id() == id);
+            let (persona, _) = found
+                .ok_or_else(|| unknown_persona(*topic, id, served.iter().map(|(p, _)| p.id())))?;
             topics.insert(*topic, persona.clone());
         }
         let token = match token.filter(|t| !t.trim().is_empty()) {
             Some(token) => Some(token),
             None => crate::secrets::get(&core.dirs.config_dir, TOKEN_SECRET)
                 .map_err(|error| format!("the secret {TOKEN_SECRET} cannot be read: {error}"))?,
-        };
-        let Some(token) = token.filter(|t| !t.trim().is_empty()) else {
+        }
+        .filter(|token| !token.trim().is_empty());
+        let Some(token) = token else {
             return Err(format!(
                 "{CONFIG_FILE} enables Telegram but neither {TOKEN_ENV} nor the secret \
                  {TOKEN_SECRET} is set"
             ));
         };
-        let client = bot_client(poll)?;
+        let client = bot_client(poll + Duration::from_secs(15))?;
         Ok(Some(TelegramChannel {
             inner: Arc::new(Inner {
                 config,
@@ -224,37 +224,6 @@ impl TelegramChannel {
     pub fn with_engine(self, engine: Engine) -> Self {
         // Set once, before the channel runs; a second call changes nothing.
         let _ = self.inner.engine.set(engine);
-        self
-    }
-
-    /// Shortens the pause before another try (tests).
-    #[doc(hidden)]
-    #[must_use]
-    pub fn with_retry_pause(mut self, pause: Duration) -> Self {
-        if let Some(inner) = Arc::get_mut(&mut self.inner) {
-            inner.retry = pause;
-        }
-        self
-    }
-
-    /// Shortens how long one file may take to arrive (tests).
-    #[doc(hidden)]
-    #[must_use]
-    pub fn with_download_timeout(mut self, timeout: Duration) -> Self {
-        if let Some(inner) = Arc::get_mut(&mut self.inner) {
-            inner.download_timeout = timeout;
-        }
-        self
-    }
-
-    /// Runs once a conversation is open and its images stored, before the turn is sent
-    /// (tests).
-    #[doc(hidden)]
-    #[must_use]
-    pub fn with_before_submit(mut self, hook: Arc<dyn Fn() + Send + Sync>) -> Self {
-        if let Some(inner) = Arc::get_mut(&mut self.inner) {
-            inner.before_submit = Some(hook);
-        }
         self
     }
 
@@ -373,33 +342,6 @@ impl TelegramChannel {
         }
         jobs.detach_all();
     }
-
-    /// Reads one batch of updates, handles each, waits for the turns to end and then shows them
-    /// and sends what is due; returns how many were the owner's messages it delivered or answered.
-    ///
-    /// # Errors
-    /// A failed request, an unreadable state, or a stopped host.
-    pub async fn poll_once(&self) -> Result<usize, ChannelError> {
-        let mut jobs = JoinSet::new();
-        let handled = self.inner.read_batch(&mut jobs).await?;
-        while jobs.join_next().await.is_some() {}
-        self.inner.at_rest().await;
-        let (_keep, never) = tokio::sync::watch::channel(false);
-        self.inner.follow_all(&never).await;
-        self.inner.send_agent_questions().await;
-        self.inner.send_due().await;
-        Ok(handled)
-    }
-
-    /// [`TelegramChannel::poll_once`] without waiting or showing anything; what goes on beside
-    /// the polling stays in `jobs`.
-    ///
-    /// # Errors
-    /// As [`TelegramChannel::poll_once`].
-    #[doc(hidden)]
-    pub async fn poll_detached(&self, jobs: &mut JoinSet<()>) -> Result<usize, ChannelError> {
-        self.inner.read_batch(jobs).await
-    }
 }
 
 impl Inner {
@@ -421,11 +363,8 @@ impl Inner {
             // the queue); confirming past it drops every earlier one, however many there are,
             // where a plain first read would see only the oldest 100 and leave the rest to run.
             let updates = self.updates(Some(-1), Duration::ZERO).await?;
-            let next = updates
-                .iter()
-                .filter_map(update_id)
-                .max()
-                .map_or(0, |id| id + 1);
+            let last = updates.iter().filter_map(update_id).max();
+            let next = last.map_or(0, |id| id + 1);
             self.update_state(|state| state.offset = Some(next))?;
             return Ok(0);
         };
@@ -438,13 +377,14 @@ impl Inner {
                 continue;
             };
             let message = self.incoming(&update).filter(|message| {
-                !SystemTime::now()
-                    .duration_since(message.sent)
-                    .is_ok_and(|age| age > STALE)
+                let age = SystemTime::now().duration_since(message.sent);
+                !age.is_ok_and(|age| age > STALE)
             });
-            let receipt = message.as_ref().filter(|message| self.to_receive(message));
-            let target = receipt.map(|message| message.place.target);
-            if target.is_some() {
+            let receipt = message
+                .as_ref()
+                .filter(|message| self.to_receive(message))
+                .map(|message| message.place.target);
+            if receipt.is_some() {
                 self.ours
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
@@ -456,7 +396,7 @@ impl Inner {
                 let fresh = state.offset.is_none_or(|next| id >= next);
                 if fresh {
                     state.offset = Some(id + 1);
-                    if let Some(target) = target {
+                    if let Some(target) = receipt {
                         state.receiving.insert(id, (target.chat_id, target.topic));
                     }
                 }
@@ -518,7 +458,7 @@ impl Inner {
             self.answer_callback(&query_id, None).await;
             return Ok(());
         };
-        let reply = if let Some(app) = data.strip_prefix(messages::SILENCE) {
+        let reply = if let Some(app) = data.strip_prefix(outbound::SILENCE) {
             self.silence(app).await?
         } else if let Some(rest) = data.strip_prefix(conversation::PREFIX) {
             self.press_permission(rest, message).await?
@@ -799,7 +739,7 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut inner = test_inner(dir.path().join(STATE_FILE));
         inner.api = format!("http://{address}");
-        inner.client = bot_client(Duration::ZERO).unwrap();
+        inner.client = bot_client(Duration::from_secs(15)).unwrap();
         let sent = inner.call("sendMessage", &json!({})).await;
         assert!(
             matches!(sent, Err(ChannelError::Unreachable(_))),

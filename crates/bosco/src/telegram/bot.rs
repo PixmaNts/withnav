@@ -87,10 +87,10 @@ pub(super) enum BotError {
     Refused { code: u64, description: String },
 }
 
-/// The channel's HTTP client, its reads waiting `poll`.
-pub(super) fn bot_client(poll: Duration) -> Result<reqwest::Client, String> {
+/// The channel's HTTP client whose calls wait `timeout` at most.
+pub(super) fn bot_client(timeout: Duration) -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
-        .timeout(poll + Duration::from_secs(15))
+        .timeout(timeout)
         // A connection that never completes is one that was not made: nothing left.
         .connect_timeout(Duration::from_secs(10))
         .redirect(reqwest::redirect::Policy::none())
@@ -119,30 +119,64 @@ pub(super) async fn bot_call(
         .json()
         .await
         .map_err(|e| BotError::Request(e.without_url().to_string()))?;
-    if answer["ok"] != true {
-        if status.as_u16() == 429 || answer["error_code"] == 429 {
-            let wait = answer["parameters"]["retry_after"].as_u64().unwrap_or(1);
-            return Err(BotError::RateLimited(Duration::from_secs(wait)));
-        }
-        let description = answer["description"].as_str().unwrap_or("not ok");
-        return Err(BotError::Refused {
-            code: answer["error_code"]
-                .as_u64()
-                .unwrap_or_else(|| status.as_u16().into()),
-            description: description.replace(token, "[token]"),
-        });
+    if answer["ok"] == true {
+        return Ok(answer["result"].clone());
     }
-    Ok(answer["result"].clone())
+    if status.as_u16() == 429 || answer["error_code"] == 429 {
+        let wait = answer["parameters"]["retry_after"].as_u64().unwrap_or(1);
+        return Err(BotError::RateLimited(Duration::from_secs(wait)));
+    }
+    let description = answer["description"].as_str().unwrap_or("not ok");
+    Err(BotError::Refused {
+        code: answer["error_code"]
+            .as_u64()
+            .unwrap_or_else(|| status.as_u16().into()),
+        description: description.replace(token, "[token]"),
+    })
+}
+
+/// Where `message` lives: its chat and its id, when Telegram sent both.
+fn message_ref(message: &Value) -> Option<(i64, i64)> {
+    Some((
+        message.pointer("/chat/id")?.as_i64()?,
+        message.get("message_id")?.as_i64()?,
+    ))
+}
+
+/// Whether the send failed before anything reached Telegram, so trying again is safe.
+pub(super) fn nothing_left(sent: &Result<(), ChannelError>) -> bool {
+    matches!(
+        sent,
+        Err(ChannelError::Unreachable(_) | ChannelError::RateLimited(_))
+    )
+}
+
+/// The `sendMessage` body of `text` in `target`, with no link preview.
+pub(super) fn message_body(target: &Target, text: &str) -> Value {
+    let mut body = json!({
+        "chat_id": target.chat_id,
+        "text": text,
+        "link_preview_options": {"is_disabled": true},
+    });
+    if let Some(topic) = target.topic {
+        body["message_thread_id"] = json!(topic);
+    }
+    body
 }
 
 impl Inner {
-    /// One `sendMessage`, tried again when nothing left: [`SEND_ATTEMPTS`] times at most, after
+    /// One Bot API call, tried again when nothing left: [`SEND_ATTEMPTS`] times at most, after
     /// the wait the Bot API names when it answers 429 (the bot sends too fast), and not at all
-    /// when that wait is longer than [`MAX_RETRY_WAIT`], where the try ends, or after [`RETRY`] when no connection could be made.
-    pub(super) async fn send_message(&self, body: &Value) -> Result<Value, ChannelError> {
+    /// when that wait is longer than [`MAX_RETRY_WAIT`], where the try ends, or after [`RETRY`]
+    /// when no connection could be made.
+    pub(super) async fn retried_call(
+        &self,
+        method: &str,
+        body: &Value,
+    ) -> Result<Value, ChannelError> {
         let mut attempt = 1;
         loop {
-            match self.call("sendMessage", body).await {
+            match self.call(method, body).await {
                 Err(ChannelError::Unreachable(_)) if attempt < SEND_ATTEMPTS => {
                     attempt += 1;
                     tokio::time::sleep(self.retry).await;
@@ -158,6 +192,11 @@ impl Inner {
         }
     }
 
+    /// One `sendMessage`, sent like any message.
+    pub(super) async fn send_message(&self, body: &Value) -> Result<Value, ChannelError> {
+        self.retried_call("sendMessage", body).await
+    }
+
     /// Acknowledges a callback so Telegram stops the spinner; best effort, never a failure.
     pub(super) async fn answer_callback(&self, query_id: &str, text: Option<&str>) {
         let mut body = json!({"callback_query_id": query_id});
@@ -171,10 +210,7 @@ impl Inner {
 
     /// Removes a question's keyboard once it is settled; best effort, never a failure.
     pub(super) async fn clear_keyboard(&self, message: &Value) {
-        let Some(chat_id) = message.pointer("/chat/id").and_then(Value::as_i64) else {
-            return;
-        };
-        let Some(message_id) = message.get("message_id").and_then(Value::as_i64) else {
+        let Some((chat_id, message_id)) = message_ref(message) else {
             return;
         };
         let body = json!({
@@ -189,16 +225,14 @@ impl Inner {
 
     /// Writes what was decided under the question and removes its buttons; best effort.
     pub(super) async fn settle(&self, message: &Value, said: &str) {
-        let (Some(chat), Some(id), Some(text)) = (
-            message.pointer("/chat/id").and_then(Value::as_i64),
-            message["message_id"].as_i64(),
-            message["text"].as_str(),
-        ) else {
+        let (Some((chat_id, message_id)), Some(text)) =
+            (message_ref(message), message["text"].as_str())
+        else {
             return self.clear_keyboard(message).await;
         };
         let mut body = json!({
-            "chat_id": chat,
-            "message_id": id,
+            "chat_id": chat_id,
+            "message_id": message_id,
             "text": format!("{text}\n\n{said}"),
             "reply_markup": {"inline_keyboard": []},
             "link_preview_options": {"is_disabled": true},

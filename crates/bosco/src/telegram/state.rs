@@ -118,7 +118,10 @@ impl Inner {
     /// ask sweeps run at every turn of the loop, and rewriting an unchanged file synced it to
     /// the disk twice each time, some seven thousand times a day on an idle Bosco, which kept a
     /// NAS disk from ever sleeping (measured 2026-12-26).
-    pub(super) fn update_state<T>(&self, change: impl FnOnce(&mut State) -> T) -> Result<T, ChannelError> {
+    pub(super) fn update_state<T>(
+        &self,
+        change: impl FnOnce(&mut State) -> T,
+    ) -> Result<T, ChannelError> {
         let _io = self.io.lock().unwrap_or_else(|e| e.into_inner());
         let before = self.state_bytes()?;
         let mut state = self.decode(before.as_deref())?;

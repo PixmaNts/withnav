@@ -66,23 +66,15 @@ impl Question {
 
     /// The `sendMessage` body of the question in `target`.
     pub(super) fn body(&self, target: &Target) -> Value {
-        let keyboard: Vec<Vec<Value>> = self
-            .rows
-            .iter()
-            .map(|row| row.iter().map(Button::json).collect())
-            .collect();
-        let mut body = json!({
-            "chat_id": target.chat_id,
-            "text": self.text,
-            "reply_markup": {"inline_keyboard": keyboard},
-            "link_preview_options": {"is_disabled": true},
-        });
+        let mut keyboard: Vec<Vec<Value>> = Vec::new();
+        for row in &self.rows {
+            keyboard.push(row.iter().map(Button::json).collect());
+        }
+        let mut body = super::bot::message_body(target, &self.text);
+        body["reply_markup"] = json!({"inline_keyboard": keyboard});
         let entities = self.entities();
         if !entities.is_empty() {
             body["entities"] = json!(entities);
-        }
-        if let Some(topic) = target.topic {
-            body["message_thread_id"] = json!(topic);
         }
         body
     }

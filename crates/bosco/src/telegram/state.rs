@@ -2,21 +2,19 @@
 //! conversation, and the messages already sent. Every change is read, applied and written under
 //! one lock; an unchanged state is not rewritten.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
 use super::{ChannelError, Inner, STATE_FILE};
 
-/// The conversation Telegram follows in one place: which persona's, which session, the number
-/// of the last event shown, and the message of each permission question not settled, by request.
+/// The conversation Telegram follows in one place: which persona's, which session and the number
+/// of the last event shown.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct Thread {
     pub(super) persona: String,
     pub(super) session: String,
     pub(super) shown: u64,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub(super) questions: BTreeMap<String, i64>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -34,11 +32,11 @@ pub(super) struct State {
     /// already ended is recorded without being sent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) results_sent: Option<Vec<String>>,
-    /// The ask-question ids the channel already sent a question for, so a restart, a rescan or a question
-    /// answered from the web never sends the same question twice. Kept to the questions that are still
-    /// pending, so it never grows with the question history.
-    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
-    pub(super) asks_sent: BTreeSet<String>,
+    /// The questions already put to him and not settled, by key (`ask:<id>` for a workflow's
+    /// question or an app's proposal, `perm:<place>:<request>` for a conversation's permission):
+    /// kept while they wait, so none is sent twice, and the message carrying the buttons when known.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub(super) asked: BTreeMap<String, Option<i64>>,
     /// The updates that are not text and are neither submitted nor refused yet, with their chat
     /// and topic: what a stop interrupts is told at the next start.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -46,6 +44,32 @@ pub(super) struct State {
     /// Refusals that did not reach him, with their chat and topic, to be sent again.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(super) unsent: Vec<(i64, Option<i64>, String)>,
+}
+
+/// The key under which a workflow question or an app proposal is remembered as sent.
+pub(super) fn asked_key(id: &str) -> String {
+    format!("ask:{id}")
+}
+
+/// The key of a conversation's permission question in `place`.
+pub(super) fn permission_key(place: &str, request: &str) -> String {
+    format!("perm:{place}:{request}")
+}
+
+impl State {
+    /// Forgets the permission questions of the place's thread, returning their messages.
+    pub(super) fn clear_permissions(&mut self, place: &str) -> Vec<i64> {
+        let prefix = format!("perm:{place}:");
+        let keys: Vec<String> = self
+            .asked
+            .keys()
+            .filter(|key| key.starts_with(&prefix))
+            .cloned()
+            .collect();
+        keys.into_iter()
+            .filter_map(|key| self.asked.remove(&key).flatten())
+            .collect()
+    }
 }
 
 impl Inner {

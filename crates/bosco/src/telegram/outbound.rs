@@ -3,7 +3,7 @@
 //! an app he let write to him says. Each leaves as soon as it is due and at most once:
 //! [`Inner::send_once`] is the only way out.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 
 use super::place::Target;
 use super::run_questions::{format_ask, pending_asks};
+use super::state::asked_key;
 use super::{ChannelError, Inner, clip, messages};
 use crate::agent_asks::Untold;
 
@@ -118,9 +119,9 @@ impl Inner {
                 }
                 new
             }),
-            Outbound::Question { id, .. } => {
-                self.update_state(|state| state.asks_sent.insert(id.clone()))
-            }
+            Outbound::Question { id, .. } => self.update_state(|state| {
+                state.asked.insert(asked_key(id), None).is_none()
+            }),
             // Marked when taken from those not told yet: a question lives as long as this host.
             Outbound::AgentQuestion(_) => Ok(true),
             // Refused to one read, silenced, paused or of a version replaced since it was listed.
@@ -158,7 +159,7 @@ impl Inner {
                 }
             }),
             Outbound::Question { id, .. } if nothing_left => self.update_state(|state| {
-                state.asks_sent.remove(id);
+                state.asked.remove(&asked_key(id));
             }),
             Outbound::AgentQuestion(untold) if nothing_left => {
                 let pause = match sent {
@@ -243,25 +244,27 @@ impl Inner {
         })
         .await
         .map_err(|_| ChannelError::Stopped)??;
-        let pending: BTreeSet<&str> = questions
+        let pending: HashSet<String> = questions
             .iter()
-            .map(|question| question.id.as_str())
-            .chain(proposals.iter().map(|proposal| proposal.id.as_str()))
+            .map(|question| asked_key(&question.id))
+            .chain(proposals.iter().map(|proposal| asked_key(&proposal.id)))
             .collect();
         let sent = self.update_state(|state| {
-            state.asks_sent.retain(|id| pending.contains(id.as_str()));
-            state.asks_sent.clone()
+            state
+                .asked
+                .retain(|key, _| !key.starts_with("ask:") || pending.contains(key));
+            state.asked.clone()
         })?;
         let fresh = questions
             .iter()
-            .filter(|question| !sent.contains(&question.id));
+            .filter(|question| !sent.contains_key(&asked_key(&question.id)));
         let questions = fresh.map(|question| Outbound::Question {
             id: question.id.clone(),
             body: format_ask(question, self.zone()).body(&target),
         });
         let fresh = proposals
             .iter()
-            .filter(|proposal| !sent.contains(&proposal.id));
+            .filter(|proposal| !sent.contains_key(&asked_key(&proposal.id)));
         let told = fresh.map(|proposal| Outbound::Question {
             id: proposal.id.clone(),
             body: proposed_body(proposal, self.config.web_url.as_deref(), &target),

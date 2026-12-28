@@ -19,7 +19,7 @@ use withnav_harness::session::{CaptainAnswer, Service, SessionId};
 
 use super::place::{Incoming, Place, Said};
 use super::question::{Question, Reply};
-use super::state::Thread;
+use super::state::{Thread, permission_key};
 use super::{CHUNK, ChannelError, Inner, MAX_RETRY_WAIT, phone_question};
 use crate::host::PermissionAsk;
 use crate::persona_host::{OwnerText, PersonaHost, say};
@@ -265,7 +265,6 @@ impl Inner {
                 persona: place.persona.id().to_owned(),
                 session: session.to_string(),
                 shown: 0,
-                questions: Default::default(),
             };
             self.update_state(|state| state.followed.insert(place.key.clone(), thread))?;
         }
@@ -300,9 +299,12 @@ impl Inner {
     async fn close_thread(&self, host: &PersonaHost, place: &Place) -> Result<(), ChannelError> {
         let thread = self.thread_of(place)?;
         // Forgotten first: how the closing ends its turn is not news.
-        let former = self.update_state(|state| state.followed.remove(&place.key))?;
-        for question in former.iter().flat_map(|former| former.questions.values()) {
-            self.strip_question(place, *question).await;
+        let questions = self.update_state(|state| {
+            state.followed.remove(&place.key);
+            state.clear_permissions(&place.key)
+        })?;
+        for question in questions {
+            self.strip_question(place, question).await;
         }
         if let Some(service) = host.service(&place.persona)
             && let Some((session, _)) = thread
@@ -444,22 +446,18 @@ impl Inner {
         let Some(question) = sent["message_id"].as_i64() else {
             return Ok(());
         };
+        let key = permission_key(&place.key, &request);
         self.update_state(|state| {
-            if let Some(thread) = state.followed.get_mut(&place.key) {
-                thread.questions.insert(request, question);
+            if state.followed.contains_key(&place.key) {
+                state.asked.insert(key, Some(question));
             }
         })
     }
 
     /// The question still to be settled for `request`, forgotten from now on.
     fn take_question(&self, place: &Place, request: &str) -> Result<Option<i64>, ChannelError> {
-        self.update_state(|state| {
-            state
-                .followed
-                .get_mut(&place.key)?
-                .questions
-                .remove(request)
-        })
+        let key = permission_key(&place.key, request);
+        self.update_state(|state| state.asked.remove(&key).flatten())
     }
 
     async fn strip_question(&self, place: &Place, question: i64) {

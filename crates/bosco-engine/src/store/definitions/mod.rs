@@ -446,7 +446,18 @@ pub(crate) fn hands(
                 StepKind::Task(Task::Create(create)) => {
                     (None, create.assignee.strip_prefix("persona:"))
                 }
-                _ => (None, None),
+                // A call reaches a model through the callee's own steps, met below.
+                StepKind::If(_)
+                | StepKind::Loop(_)
+                | StepKind::Ask(_)
+                | StepKind::Tool(_)
+                | StepKind::Transform(_)
+                | StepKind::Task(Task::Find(_) | Task::Update(_))
+                | StepKind::FindTasks(_)
+                | StepKind::Seen(_)
+                | StepKind::Output(_)
+                | StepKind::Call(_)
+                | StepKind::Schedule(_) => (None, None),
             };
             let model = model.or_else(|| model_of(reader.filter(|reader| *reader != of)?));
             if let Some(model) = model {

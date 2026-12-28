@@ -66,7 +66,20 @@ fn called(steps: &[Step]) -> impl Iterator<Item = &Tool> {
         .into_iter()
         .filter_map(|step| match &step.kind {
             StepKind::Tool(tool) => Some(tool),
-            _ => None,
+            // No other kind asks for a right of its own: what an agent or a called workflow
+            // may do is held by the persona and by the callee.
+            StepKind::If(_)
+            | StepKind::Decide(_)
+            | StepKind::Loop(_)
+            | StepKind::Ask(_)
+            | StepKind::Agent(_)
+            | StepKind::Transform(_)
+            | StepKind::Task(_)
+            | StepKind::FindTasks(_)
+            | StepKind::Seen(_)
+            | StepKind::Output(_)
+            | StepKind::Call(_)
+            | StepKind::Schedule(_) => None,
         })
 }
 

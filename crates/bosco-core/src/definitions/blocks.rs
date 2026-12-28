@@ -77,7 +77,17 @@ impl Step {
                 .iter()
                 .filter_map(|tool| tool.strip_prefix(AGENT_WORKFLOW_TOOL_PREFIX))
                 .collect(),
-            _ => Vec::new(),
+            StepKind::If(_)
+            | StepKind::Decide(_)
+            | StepKind::Loop(_)
+            | StepKind::Ask(_)
+            | StepKind::Tool(_)
+            | StepKind::Transform(_)
+            | StepKind::Task(_)
+            | StepKind::FindTasks(_)
+            | StepKind::Seen(_)
+            | StepKind::Output(_)
+            | StepKind::Schedule(_) => Vec::new(),
         }
     }
 }

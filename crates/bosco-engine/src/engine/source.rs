@@ -6,7 +6,7 @@ use super::{Engine, EngineError};
 use crate::ports::transform::{TransformError, TransformReply, TransformRequest};
 use crate::source::{ActiveSource, SourceAdmission, SourceClaim, SourceStop};
 use crate::workers::drive;
-use bosco_api::web::SourceOutage;
+use bosco_core::api::web::SourceOutage;
 use serde_json::Value;
 
 impl Engine {

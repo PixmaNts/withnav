@@ -6,7 +6,7 @@
 //! flag, so a connection or a model can be switched off without losing its configuration.
 
 use crate::canonical::pointer;
-use bosco_api::web::Diagnostic;
+use crate::api::web::Diagnostic;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};

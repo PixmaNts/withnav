@@ -9,7 +9,7 @@ use crate::run::{ClaimToken, RunError, clock_ms};
 use crate::run_questions::{
     self, Answer, AnswerOutcome, Answering, CreateOutcome, NewQuestion, QuestionState, Subject,
 };
-use bosco_api::web::RunQuestion;
+use bosco_core::api::web::RunQuestion;
 use rusqlite::{OptionalExtension, Transaction, params};
 use std::sync::Arc;
 

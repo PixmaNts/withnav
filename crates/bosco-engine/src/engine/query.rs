@@ -1,7 +1,7 @@
 //! What every list of the API reads from its query: a page's cursor and size, and the diagnostic
 //! that refuses a parameter.
 
-use bosco_api::web::{DEFAULT_LIMIT, Diagnostic, MAX_LIMIT};
+use bosco_core::api::web::{DEFAULT_LIMIT, Diagnostic, MAX_LIMIT};
 
 pub(super) fn diagnostic(path: &str, message: &str) -> Diagnostic {
     Diagnostic {

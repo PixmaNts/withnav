@@ -9,7 +9,7 @@ use bosco_core::time::instant;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use bosco_api::admin::{
+use bosco_core::api::admin::{
     AdminAssignment, AdminChange, AdminConnectionTest, AdminDiscoveredModel, AdminDiscovery,
     AdminModel, AdminModelUsage, AdminProvider, AdminState,
 };
@@ -20,7 +20,7 @@ use super::{Engine, EngineError};
 use crate::ports::admin::{AdminEnvironment, PersonaEditBatch, PersonaEdits};
 
 /// A read-only replacement plan, including consumers that must stay pinned.
-use bosco_api::admin::{ReplacementExclusion, ReplacementPreview};
+use bosco_core::api::admin::{ReplacementExclusion, ReplacementPreview};
 
 mod replacement;
 pub(super) use replacement::ReplacementUndo;
@@ -35,7 +35,7 @@ pub enum AdminWrite {
     /// fresh one, so the screen can show what changed instead of silently overwriting it.
     Stale(Box<AdminState>),
     /// Refused before anything was stored, one diagnostic per problem at its pointer.
-    Refused(Vec<bosco_api::web::Diagnostic>),
+    Refused(Vec<bosco_core::api::web::Diagnostic>),
     /// The host has no administration environment: a home served without the files it would write.
     Unavailable,
 }
@@ -138,7 +138,7 @@ impl Engine {
                     .get(&model.provider)
                     .is_some_and(|snapshot| snapshot.lost.contains(&model.model))
             })
-            .map(|model| bosco_api::admin::GoneModel {
+            .map(|model| bosco_core::api::admin::GoneModel {
                 alias: model.alias.clone(),
                 provider: model.provider.clone(),
                 model: model.model.clone(),
@@ -321,7 +321,7 @@ impl Engine {
         }
         match environment.store_key(provider, key.trim()) {
             Ok(replaced) => Ok(AdminKeyOutcome::Stored {
-                credential: bosco_api::admin::CredentialState::Stored
+                credential: bosco_core::api::admin::CredentialState::Stored
                     .as_str()
                     .to_owned(),
                 replaced,
@@ -626,7 +626,7 @@ fn broken_consumers(
     after: &Catalogue,
     environment: &dyn AdminEnvironment,
     store: &crate::store::Store,
-) -> Result<Vec<bosco_api::web::Diagnostic>, EngineError> {
+) -> Result<Vec<bosco_core::api::web::Diagnostic>, EngineError> {
     use bosco_core::admin::Api;
     let breaks =
         |alias: &str, api: Api| before.usable_as(alias, api) && !after.usable_as(alias, api);
@@ -696,7 +696,7 @@ fn redirected_providers(
                     });
             (carries_header
                 || environment.credential(name, provider.api_key_env.as_deref())
-                    != bosco_api::admin::CredentialState::Missing)
+                    != bosco_core::api::admin::CredentialState::Missing)
                 .then(|| (name.clone(), changed))
         })
         .collect()
@@ -778,7 +778,7 @@ fn providers(
             credential: environment
                 .as_deref()
                 .map(|environment| environment.credential(id, provider.api_key_env.as_deref()))
-                .unwrap_or(bosco_api::admin::CredentialState::Missing)
+                .unwrap_or(bosco_core::api::admin::CredentialState::Missing)
                 .as_str()
                 .to_owned(),
             models: catalogue
@@ -853,8 +853,8 @@ fn diagnostic(
     code: &'static str,
     path: &str,
     message: impl Into<String>,
-) -> bosco_api::web::Diagnostic {
-    bosco_api::web::Diagnostic {
+) -> bosco_core::api::web::Diagnostic {
+    bosco_core::api::web::Diagnostic {
         code: code.to_owned(),
         path: path.to_owned(),
         step_id: None,
@@ -862,7 +862,7 @@ fn diagnostic(
     }
 }
 
-fn unavailable() -> bosco_api::web::Diagnostic {
+fn unavailable() -> bosco_core::api::web::Diagnostic {
     diagnostic(
         "admin_unavailable",
         "",

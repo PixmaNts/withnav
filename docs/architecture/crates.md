@@ -24,8 +24,7 @@ flowchart LR
     tui["withnav-tui<br>ratatui client"]
     instinct["instinct-flow<br>flow engine alone"]
     bosco["bosco<br>web routes, personas, telegram, vault"]
-    api["bosco-api<br>wire contracts"]
-    core["bosco-core<br>pure rules: kanban, N0, displays"]
+    core["bosco-core<br>wire contracts and pure rules"]
     engine["bosco-engine<br>SQLite store and its schema, runs, questions"]
     n1["bosco-n1-worker<br>one bounded process per program"]
 
@@ -54,14 +53,10 @@ flowchart LR
     bosco --> sessionhttp
     bosco --> clientapi
     bosco --> instinct
-    bosco --> api
     bosco --> core
     bosco --> engine
     bosco --> n1
-    engine --> api
     engine --> core
-    core --> api
-    n1 --> api
 ```
 
 Edges point one way; a crate never imports one that depends on it. `withnav-tui` and
@@ -71,10 +66,10 @@ pinned by `crates/withnav-session-http/tests/boundaries.rs`.
 
 Two shapes worth knowing:
 
-- **Wire contracts sit at the bottom.** `withnav-client-api` and `bosco-api` depend on no crate
+- **Wire contracts sit at the bottom.** `withnav-client-api` and `bosco-core` depend on no crate
   of the workspace.
 - **Bosco reuses the harness, not the root.** `bosco` never depends on `withnav`; it adds its
-  own `bosco-engine`, `bosco-core`, `bosco-api` and `bosco-n1-worker`.
+  own `bosco-engine`, `bosco-core` and `bosco-n1-worker`.
 
 ## What each crate owns
 
@@ -92,10 +87,9 @@ A short line per crate, then the files of those that need them. Where new code g
 | [`withnav-session-http`](#withnav-session-http) | the session operations over HTTP, the same for every host | `withnav-harness`, `withnav-client-api` |
 | `instinct-flow` | the flow engine alone: definitions, validation and evaluation; a flow proposes actions and never applies them | no crate of this workspace |
 | `bosco` | the `bosco` program: `serve` runs the engine and one session service per persona, and serves the web interface and Telegram. The header of each module says what it owns | `withnav-harness`, `withnav-session-http`, `withnav-client-api`, `instinct-flow`, `bosco-*`; never `withnav` |
-| `bosco-api` | the wire contracts shared by Bosco's processes | no crate of this workspace |
-| `bosco-core` | Bosco's pure rules: definitions, N0 expressions, kanban, displays, apps; no I/O | `bosco-api` |
-| `bosco-engine` | Bosco's runtime: its SQLite store, admission of events, workflow runs, the board, and the ports the host implements | `bosco-api`, `bosco-core` |
-| `bosco-n1-worker` | the process that runs one small program under limits (a workflow's transform, or one call of an app), and the supervisor that starts and stops it | `bosco-api` |
+| `bosco-core` | Bosco's wire contracts and pure rules: definitions, N0 expressions, kanban, displays, apps; no I/O | no crate of this workspace |
+| `bosco-engine` | Bosco's runtime: its SQLite store, admission of events, workflow runs, the board, and the ports the host implements | `bosco-core` |
+| `bosco-n1-worker` | the process that runs one small program under limits (a workflow's transform, or one call of an app), and the supervisor that starts and stops it | no crate of this workspace |
 | `withnav` (root) | the editor host (`navigator/`), the HTTP server (`server/`), the `nav` commands (`app/`) and `nav tui` (`src/app/tui.rs`, which connects to the owner and calls `withnav_tui::run`); `src/lib.rs` re-exports the harness modules so every `withnav::<module>` path still resolves | all of the above but `bosco*` |
 
 ### `withnav-client-api`

@@ -11,7 +11,7 @@ use std::future::ready;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use bosco_api::web::{
+use bosco_core::api::web::{
     ExpectedTask, TestCase, TestCaseReport, TestEvent, TestMismatch, TestPartial, TestVerdict,
 };
 use bosco_core::definitions::blocks;

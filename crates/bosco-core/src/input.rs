@@ -1,7 +1,7 @@
 //! Parse and fingerprint sender-owned event fields, without performing admission.
 
 use crate::canonical::{self, Canonical};
-use bosco_api::input::Envelope;
+use crate::api::input::Envelope;
 use serde_json::Value;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 

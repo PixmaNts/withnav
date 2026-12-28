@@ -24,7 +24,7 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
-use bosco_api::web::Diagnostic;
+use bosco_core::api::web::Diagnostic;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use withnav_harness::mcp::probe::{ProbeFailure, ProbedTool, probe};
@@ -473,7 +473,7 @@ async fn users(state: &HostState, id: &str) -> Result<Vec<Diagnostic>, Refusal> 
     let server = id.to_owned();
     let workflows = super::request::engine_read(state.engine.clone(), move |engine| {
         let mut found = Vec::new();
-        let mut query = bosco_api::web::WorkflowQuery {
+        let mut query = bosco_core::api::web::WorkflowQuery {
             cursor: None,
             limit: Some(200),
         };

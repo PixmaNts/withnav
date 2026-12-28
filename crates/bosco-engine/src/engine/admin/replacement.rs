@@ -5,7 +5,7 @@ pub enum ReplacementWrite {
     Done(Value),
     Admin(AdminWrite),
     Missing,
-    Moved(Vec<bosco_api::web::Diagnostic>),
+    Moved(Vec<bosco_core::api::web::Diagnostic>),
 }
 
 pub(in crate::engine) struct ReplacementUndo {
@@ -41,7 +41,7 @@ pub(super) fn replaced(
 fn restore_assignments(
     current: &mut Assignments,
     undo: &ReplacementUndo,
-) -> Vec<bosco_api::web::Diagnostic> {
+) -> Vec<bosco_core::api::web::Diagnostic> {
     let mut moved = Vec::new();
     for (name, before, after, current) in [
         (

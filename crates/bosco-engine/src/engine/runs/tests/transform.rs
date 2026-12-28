@@ -1,7 +1,7 @@
 use super::*;
 use crate::ports::transform::{TransformError, TransformReply};
 use crate::test_support::ports::ScriptedTransforms;
-use bosco_api::web::RunQuery;
+use bosco_core::api::web::RunQuery;
 use serde_json::{Value, json};
 
 /// An owner-note workflow with one transform step (counting the words of the note) followed by an

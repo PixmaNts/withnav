@@ -29,7 +29,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use bosco_api::web::CallableWorkflowItem;
+use bosco_core::api::web::CallableWorkflowItem;
 use bosco_engine::{Engine, EngineError, WorkflowCall};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};

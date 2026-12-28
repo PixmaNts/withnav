@@ -11,11 +11,11 @@ use axum::extract::{FromRequestParts, State};
 use axum::http::StatusCode;
 use axum::http::request::Parts;
 use axum::response::{IntoResponse, Response};
-use bosco_api::admin::{
+use bosco_core::api::admin::{
     AdminTelegramChannelWrite, AdminTelegramDetectRequest, AdminTelegramState,
     AdminTelegramTokenRequest,
 };
-use bosco_api::web::Diagnostic;
+use bosco_core::api::web::Diagnostic;
 
 use super::HostState;
 use super::admin::{Confirm, secrets_in_service, unconfirmed_change};

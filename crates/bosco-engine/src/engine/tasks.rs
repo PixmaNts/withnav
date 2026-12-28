@@ -6,7 +6,7 @@ use crate::ids::fresh_id;
 use bosco_core::time::instant;
 use std::time::SystemTime;
 
-use bosco_api::web::{Diagnostic, Page, TaskDetail, TaskItem, TaskQuery};
+use bosco_core::api::web::{Diagnostic, Page, TaskDetail, TaskItem, TaskQuery};
 use bosco_core::kanban::{Assignee, Creator, TaskKind, TaskState, task::Task};
 use bosco_core::time::zone::{self, Resolved, Zone};
 use time::format_description::well_known::Rfc3339;

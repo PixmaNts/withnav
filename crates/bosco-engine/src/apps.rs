@@ -1,6 +1,6 @@
 //! What the engine says of an app to its host.
 
-use bosco_api::app::Evidence;
+use bosco_core::api::app::Evidence;
 use bosco_core::app::{Files, Tools};
 
 /// The kind app versions are stored under.

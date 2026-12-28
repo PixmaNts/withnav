@@ -25,7 +25,7 @@ use std::pin::Pin;
 use std::sync::{Arc, Weak};
 use std::time::{Duration, SystemTime};
 
-use bosco_api::web::{Provenance, TaskDetail};
+use bosco_core::api::web::{Provenance, TaskDetail};
 use bosco_engine::{DelegationEnd, Engine, EngineError, NewTask};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -843,7 +843,7 @@ mod tests {
     }
 
     use super::{TaskStart, task_instruction};
-    use bosco_api::web::{Party, Provenance, TaskDetail, TaskItem};
+    use bosco_core::api::web::{Party, Provenance, TaskDetail, TaskItem};
     use serde_json::{Value, json};
 
     const OWNER_OPENING: &str = "The owner explicitly started this board task. Work on the task below and report your answer. This is an unattended turn: the owner is not here to answer questions or give permission. Do not assume consent.";

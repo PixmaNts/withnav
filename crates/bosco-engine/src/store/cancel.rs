@@ -13,7 +13,7 @@
 use crate::ids::sql_step_task_of;
 use std::sync::Arc;
 
-use bosco_api::web::{RunCancellation, RunCancelled};
+use bosco_core::api::web::{RunCancellation, RunCancelled};
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::json;
 

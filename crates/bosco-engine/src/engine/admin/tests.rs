@@ -8,7 +8,7 @@ use serde_json::json;
 
 use super::*;
 use crate::test_support::admin::ScriptedAdmin;
-use bosco_api::admin::CredentialState;
+use bosco_core::api::admin::CredentialState;
 use bosco_core::admin::{ASSIGNMENTS_KEY, CATALOGUE_KEY};
 
 /// An engine whose store is ready for settings, with the scripted environment installed.
@@ -59,7 +59,7 @@ async fn a_catalogue_and_its_assignments_are_stored_read_back_and_materialised()
     let (_dir, engine, admin) = engine();
     assert_eq!(
         engine.admin_state().unwrap(),
-        bosco_api::admin::AdminState {
+        bosco_core::api::admin::AdminState {
             revision: 0,
             providers: vec![],
             models: vec![],
@@ -119,7 +119,7 @@ async fn a_catalogue_and_its_assignments_are_stored_read_back_and_materialised()
     assert_eq!(state.default_agent, "bosco");
     assert_eq!(
         state.agents,
-        [bosco_api::admin::AdminAssignment {
+        [bosco_core::api::admin::AdminAssignment {
             role: "bosco".into(),
             model: "omniroute/combo/claude-opus-5-5".into(),
             variant: Some("high".into()),
@@ -1093,7 +1093,7 @@ async fn an_environment_credential_is_never_redirected_by_an_edit_alone() {
         .unwrap();
     admin.with_environment_key("omniroute", "BOSCO_OMNIROUTE_KEY");
     let revision = engine.admin_state().unwrap().revision;
-    let refused = |errors: &[bosco_api::web::Diagnostic], path: &str| {
+    let refused = |errors: &[bosco_core::api::web::Diagnostic], path: &str| {
         errors
             .iter()
             .any(|error| error.code == "redirect_unconfirmed" && error.path == path)
@@ -1309,7 +1309,7 @@ async fn replacing_a_model_by_itself_is_refused_and_writes_nothing() {
     assert_eq!(engine.admin_state().unwrap().revision, revision);
     assert!(
         engine
-            .run_questions(&bosco_api::web::RunQuestionQuery {
+            .run_questions(&bosco_core::api::web::RunQuestionQuery {
                 state: Some("pending".into()),
                 ..Default::default()
             })

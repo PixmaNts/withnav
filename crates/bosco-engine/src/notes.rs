@@ -7,7 +7,7 @@
 //! time, and the label every task made from such an event carries. The reference and the text
 //! stay outside text: a task titled from them shows them quoted, never as instructions.
 
-use bosco_api::web::Diagnostic;
+use bosco_core::api::web::Diagnostic;
 use serde_json::{Value, json};
 
 use crate::store::definitions::StoredDefinition;

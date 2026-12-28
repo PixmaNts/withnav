@@ -8,7 +8,7 @@ use std::path::Path;
 use std::pin::Pin;
 use std::sync::Weak;
 
-use bosco_api::web::Diagnostic;
+use bosco_core::api::web::Diagnostic;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
 use withnav_harness::agent::actor::AgentActor;
@@ -247,7 +247,7 @@ mod tests {
     fn a_name_in_use_or_unknown_is_not_taken() {
         let dir = tempfile::tempdir().unwrap();
         let used = |code: &str| {
-            vec![bosco_api::web::Diagnostic {
+            vec![bosco_core::api::web::Diagnostic {
                 code: code.to_owned(),
                 path: String::new(),
                 step_id: None,

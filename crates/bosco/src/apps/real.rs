@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::Instant;
 
-use bosco_api::app::SendSecret;
+use bosco_core::api::app::SendSecret;
 use bosco_core::app::{Manifest, Tools as Pins};
 use bosco_n1_worker::call::Raise;
 use serde_json::{Map, Value};

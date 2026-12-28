@@ -302,7 +302,7 @@ async fn a_task_commits_with_its_checkpoint() {
         .unwrap()
         .unwrap()
         .item;
-    assert_eq!(item.provenance, bosco_api::web::Provenance::External);
+    assert_eq!(item.provenance, bosco_core::api::web::Provenance::External);
     assert_eq!(item.creator.kind, "workflow");
     assert!(item.auto_start);
 }

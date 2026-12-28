@@ -2,7 +2,7 @@
 
 #![allow(clippy::disallowed_macros)]
 
-use bosco_api::web::{FiringApp, Party, ReminderFiring};
+use bosco_core::api::web::{FiringApp, Party, ReminderFiring};
 use rusqlite::{OptionalExtension, Row, params};
 
 use super::{Store, StoreError};

@@ -7,7 +7,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
-use bosco_api::web::Diagnostic;
+use bosco_core::api::web::Diagnostic;
 use bosco_core::time::zone::{OwnerZone, Zone};
 
 use crate::ports::clock::{Clock, SystemClock};
@@ -47,7 +47,7 @@ mod webhook;
 mod workflows;
 
 pub use admin::{AdminKeyOutcome, AdminWrite, CatalogueConsent, ReplacementWrite};
-pub use bosco_api::web::NewScheduledTask;
+pub use bosco_core::api::web::NewScheduledTask;
 pub use calls::{WorkflowCall, WorkflowCallState};
 pub use cancel::RunCancelOutcome;
 pub use definitions::{

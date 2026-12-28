@@ -148,7 +148,7 @@ async fn seed_store(
     let admitted = store
         .admit_sample(parsed(READING.as_bytes())?, clock.clone())
         .await?;
-    if let bosco_api::input::Admission::Admitted { .. } = admitted {
+    if let bosco_core::api::input::Admission::Admitted { .. } = admitted {
         report.events_admitted = 1;
     }
     report.runs_finished = drive::drain(
@@ -367,7 +367,7 @@ impl Store {
         &self,
         event: ParsedEvent,
         clock: Arc<dyn Clock>,
-    ) -> Result<bosco_api::input::Admission<String>, EngineError> {
+    ) -> Result<bosco_core::api::input::Admission<String>, EngineError> {
         let proof = SourceProof::internal(SOURCE);
         Ok(self
             .admit_one(proof, event, clock, Arc::new(SamplePolicy))

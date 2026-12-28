@@ -60,7 +60,7 @@ fn occurrences(engine: &Engine, workflow: &str) -> Vec<String> {
         .collect()
 }
 
-fn cron_of(engine: &Engine, id: &str) -> bosco_api::web::CronTrigger {
+fn cron_of(engine: &Engine, id: &str) -> bosco_core::api::web::CronTrigger {
     engine.workflow(id).unwrap().unwrap().item.cron.unwrap()
 }
 
@@ -106,7 +106,7 @@ async fn wake_every(engine: &Engine, clock: &ControlledClock, step: Duration, co
     }
 }
 
-async fn refused(engine: &Engine, workflow: &Value) -> Vec<bosco_api::web::Diagnostic> {
+async fn refused(engine: &Engine, workflow: &Value) -> Vec<bosco_core::api::web::Diagnostic> {
     match engine
         .propose_workflow(serde_json::to_vec(workflow).unwrap())
         .await

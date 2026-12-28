@@ -4,7 +4,7 @@
 use super::{Store, StoreError};
 use crate::admission::ParsedEvent;
 use crate::{ports::clock::Clock, run::clock_ms};
-use bosco_api::input::Admission;
+use bosco_core::api::input::Admission;
 use rusqlite::{OptionalExtension, Transaction, params};
 use std::sync::{Arc, Mutex};
 

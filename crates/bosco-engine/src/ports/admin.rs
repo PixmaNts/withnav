@@ -9,7 +9,7 @@
 //! file system must not hold the engine's writer. A failure is a message for the operator that
 //! never quotes a secret.
 
-use bosco_api::admin::{AdminConnectionTest, CredentialState};
+use bosco_core::api::admin::{AdminConnectionTest, CredentialState};
 use bosco_core::admin::Provider;
 use serde_json::Value;
 use std::collections::BTreeMap;

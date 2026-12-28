@@ -11,7 +11,7 @@ use crate::ids::fresh_id;
 use bosco_core::time::instant;
 use std::time::SystemTime;
 
-use bosco_api::web::{Diagnostic, ReminderFiring, ReminderItem};
+use bosco_core::api::web::{Diagnostic, ReminderFiring, ReminderItem};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 

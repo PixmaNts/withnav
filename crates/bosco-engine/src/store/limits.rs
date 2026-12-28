@@ -2,7 +2,7 @@
 //! here, inside its own transaction.
 #![allow(clippy::disallowed_macros)]
 
-use bosco_api::web::CappedWorkflow;
+use bosco_core::api::web::CappedWorkflow;
 use bosco_core::time::instant;
 use bosco_core::time::zone::{self, DEFAULT_ZONE, Resolved, Zone};
 use rusqlite::{OptionalExtension, Transaction, params};

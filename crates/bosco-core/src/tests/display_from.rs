@@ -2,7 +2,7 @@ use crate::display::from::*;
 use serde_json::Value;
 
 use crate::time::zone::named_zone;
-use bosco_api::display::{Answer, Block, Display, Scalar};
+use crate::api::display::{Answer, Block, Display, Scalar};
 use serde_json::json;
 
 fn months() -> Value {
@@ -581,7 +581,7 @@ fn boscos_own_fields_are_named_in_french() {
 // types the reads serialize, so that a new one cannot be forgotten.
 #[test]
 fn every_field_of_boscos_reads_has_a_french_name() {
-    let source = include_str!("../../../bosco-api/src/web.rs");
+    let source = include_str!("../api/web.rs");
     let types = "TaskItem TaskDetail Party TaskDependencyItem TaskInterruption UncertainCall \
         WorkflowItem WorkflowDetail KindRef ClockTrigger CronTrigger OwnerDoneTrigger Graph GraphNode \
         GraphEdge OutputDeclaration SeenSet RunItem RunDetail PathStep ModelUsage RunOutput \

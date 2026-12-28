@@ -2,7 +2,7 @@
 
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use bosco_api::web::{Diagnostic, PROBLEM_CONTENT_TYPE, Problem};
+use bosco_core::api::web::{Diagnostic, PROBLEM_CONTENT_TYPE, Problem};
 use bosco_engine::EngineError;
 
 /// Why a route stops short of its work, handed back with `?` or `return Err`; its `Ok` is what

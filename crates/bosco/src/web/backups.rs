@@ -9,7 +9,7 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
-use bosco_api::admin::{AdminBackup, AdminBackups};
+use bosco_core::api::admin::{AdminBackup, AdminBackups};
 
 use super::HostState;
 use super::problem::{self, Refusal};

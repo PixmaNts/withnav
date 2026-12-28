@@ -37,12 +37,12 @@ def fixture():
         ("withnav-harness", "withnav-provider"), ("withnav-harness", "instinct-flow"),
         ("withnav-provider", "withnav-client-api"),
         ("bosco", "withnav-harness"), ("bosco", "bosco-engine"),
-        ("bosco", "bosco-core"), ("bosco", "bosco-api"),
-        ("bosco-api", "serde"), ("bosco-core", "bosco-api"),
+        ("bosco", "bosco-core"),
+        ("bosco-core", "serde"),
         ("bosco-core", "serde_json"), ("bosco-core", "sha2"),
-        ("bosco-engine", "bosco-core"), ("bosco-engine", "bosco-api"),
+        ("bosco-engine", "bosco-core"),
         ("bosco-engine", "tokio"), ("bosco-engine", "rusqlite"),
-        ("bosco-engine", "reqwest"), ("bosco-n1-worker", "bosco-api"),
+        ("bosco-engine", "reqwest"),
         ("withnav", "withnav-session-http"), ("bosco", "withnav-session-http"),
         ("withnav-session-http", "withnav-harness"),
         ("withnav-session-http", "withnav-client-api"),
@@ -61,9 +61,9 @@ class BoscoBoundaries(unittest.TestCase):
     def test_bosco_dependencies_cover_every_member(self):
         metadata = fixture()
         add_package(metadata, "new-member", workspace=True)
-        edge(metadata, "new-member", "bosco-api")
+        edge(metadata, "new-member", "bosco-core")
         self.assert_error(metadata, "unexpected=['new-member']")
-        self.assert_error(metadata, "non-bosco dependency: new-member reaches bosco-api")
+        self.assert_error(metadata, "non-bosco dependency: new-member reaches bosco-core")
         metadata = fixture()
         metadata["workspace_members"].remove("withnav-tui")
         self.assert_error(metadata, "missing=['withnav-tui']")
@@ -73,24 +73,24 @@ class BoscoBoundaries(unittest.TestCase):
             for target in (None, 'cfg(windows)', 'cfg(unix)'):
                 with self.subTest(kind=kind, target=target):
                     metadata = fixture()
-                    edge(metadata, "withnav-client", "bosco-api", kind, target)
-                    self.assert_error(metadata, "non-bosco dependency: withnav-client reaches bosco-api")
+                    edge(metadata, "withnav-client", "bosco-core", kind, target)
+                    self.assert_error(metadata, "non-bosco dependency: withnav-client reaches bosco-core")
 
     def test_transitive_normal_and_build_edges_but_not_dev_edges(self):
         for kind in (None, "build", "dev"):
             with self.subTest(kind=kind):
                 metadata = fixture()
-                edge(metadata, "withnav-client", "bosco-api", kind)
+                edge(metadata, "withnav-client", "bosco-core", kind)
                 errors = boundaries.check(metadata)
                 self.assertTrue(any("non-bosco dependency: withnav-tui reaches" in error for error in errors) == (kind != "dev"), errors)
                 self.assert_error(metadata, "non-bosco dependency: withnav-client reaches")
 
     def test_mixed_dep_kinds_include_normal(self):
         metadata = fixture()
-        edge(metadata, "withnav-client", "bosco-api", "dev")
+        edge(metadata, "withnav-client", "bosco-core", "dev")
         node = next(node for node in metadata["resolve"]["nodes"] if node["id"] == "withnav-client")
         node["deps"][-1]["dep_kinds"].append({"kind": None, "target": "cfg(windows)"})
-        self.assert_error(metadata, "non-bosco dependency: withnav-tui reaches bosco-api")
+        self.assert_error(metadata, "non-bosco dependency: withnav-tui reaches bosco-core")
 
     def test_bosco_dependencies_no_nav_root(self):
         for kind in (None, "build", "dev"):
@@ -107,7 +107,7 @@ class BoscoBoundaries(unittest.TestCase):
                 self.assert_error(metadata, f"bosco dependency on WithNav root: {source} reaches withnav")
 
     def test_withnav_does_not_reach_bosco(self):
-        for target in ("bosco-api", "bosco"):
+        for target in ("bosco-core", "bosco"):
             for source in ("withnav-session-http", "withnav-harness", "instinct-flow"):
                 with self.subTest(source=source, target=target):
                     metadata = fixture()
@@ -123,7 +123,7 @@ class BoscoBoundaries(unittest.TestCase):
                 self.assert_error(metadata, f"{label}: bosco-engine reaches")
 
     def test_bosco_pure_crates_exclude_io_dependencies(self):
-        for source in ("bosco-api", "bosco-core"):
+        for source in ("bosco-core",):
             for target in ("tokio", "reqwest", "rusqlite", "axum"):
                 with self.subTest(source=source, target=target):
                     metadata = fixture()
@@ -131,7 +131,7 @@ class BoscoBoundaries(unittest.TestCase):
                     self.assert_error(metadata, f"pure crate boundary: {source} reaches {target}")
 
     def test_pure_crates_workspace_allow_lists(self):
-        for source, target in (("bosco-api", "bosco-core"), ("bosco-core", "instinct-flow")):
+        for source, target in (("bosco-core", "instinct-flow"),):
             with self.subTest(source=source):
                 metadata = fixture()
                 edge(metadata, source, target)
@@ -147,25 +147,25 @@ class BoscoBoundaries(unittest.TestCase):
     def test_transitive_io_and_ignored_dependency_dev_edges(self):
         metadata = fixture()
         add_package(metadata, "codec")
-        edge(metadata, "bosco-api", "codec")
+        edge(metadata, "bosco-core", "codec")
         edge(metadata, "codec", "tokio", "dev")
         self.assertEqual(boundaries.check(metadata), [])
         edge(metadata, "codec", "tokio", "build", "cfg(windows)")
-        self.assert_error(metadata, "pure crate boundary: bosco-api reaches tokio")
+        self.assert_error(metadata, "pure crate boundary: bosco-core reaches tokio")
 
     def test_dependency_dev_edge_does_not_poison_dependents(self):
         metadata = fixture()
-        edge(metadata, "bosco-api", "withnav", "dev")
+        edge(metadata, "bosco-core", "withnav", "dev")
         errors = boundaries.check(metadata)
-        self.assertTrue(any("bosco dependency on WithNav root: bosco-api reaches" in error for error in errors))
-        self.assertFalse(any("bosco dependency on WithNav root: bosco-core reaches" in error for error in errors), errors)
+        self.assertTrue(any("bosco dependency on WithNav root: bosco-core reaches" in error for error in errors))
+        self.assertFalse(any("bosco dependency on WithNav root: bosco-engine reaches" in error for error in errors), errors)
 
     def test_cross_target_paths_are_conservative(self):
         metadata = fixture()
         add_package(metadata, "cross-target-helper")
-        edge(metadata, "bosco-api", "cross-target-helper", target_platform="cfg(windows)")
+        edge(metadata, "bosco-core", "cross-target-helper", target_platform="cfg(windows)")
         edge(metadata, "cross-target-helper", "tokio", target_platform="cfg(unix)")
-        self.assert_error(metadata, "pure crate boundary: bosco-api reaches tokio")
+        self.assert_error(metadata, "pure crate boundary: bosco-core reaches tokio")
 
     def test_metadata_command_explicit_utf8_all_features_and_targets(self):
         metadata = fixture()

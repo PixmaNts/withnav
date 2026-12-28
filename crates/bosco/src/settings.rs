@@ -5,12 +5,12 @@
 
 use std::path::Path;
 
-use bosco_api::admin::{
+use bosco_core::api::admin::{
     AdminAutoTaskSettings, AdminAutomaticBackupsWrite, AdminConversationSettings,
     AdminConversationValues, AdminConversationWrite, AdminPublicAccessWrite, AdminSettingsState,
     AdminSettingsWrite, AdminTelegramSettings, AdminTimeZoneWrite,
 };
-use bosco_api::web::Diagnostic;
+use bosco_core::api::web::Diagnostic;
 use bosco_core::time::zone::{DEFAULT_ZONE, named_zone};
 use sha2::{Digest, Sha256};
 use withnav_harness::settings::{ReviewMode, Settings, SettingsError};

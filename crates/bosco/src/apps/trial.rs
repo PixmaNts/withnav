@@ -9,7 +9,7 @@ use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use bosco_api::display::Display;
+use bosco_core::api::display::Display;
 use bosco_core::app::{self as rules, Files, Kind, Trigger, arguments, file_refusal};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};

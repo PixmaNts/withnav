@@ -290,7 +290,7 @@ async fn a_loop_asks_each_list_in_turn() {
     assert!(
         tasks
             .iter()
-            .all(|task| task.provenance == bosco_api::web::Provenance::External)
+            .all(|task| task.provenance == bosco_core::api::web::Provenance::External)
     );
     assert_eq!(titles, ["Vendeur 1", "Vendeur 2"]);
 }
@@ -512,7 +512,7 @@ async fn the_list_is_settled_before_the_question_in_a_run_and_in_a_test_case() {
         };
         assert_eq!(
             report.cases[0].verdict,
-            bosco_api::web::TestVerdict::Pass,
+            bosco_core::api::web::TestVerdict::Pass,
             "{:#?}",
             report.cases[0]
         );
@@ -543,7 +543,7 @@ async fn a_list_to_choose_from_is_written_without_loss() {
     let run = run_with(&engine, &transforms, &workflow, found, "R-1").await;
     let question = pending_question(&engine, &run.run_id).await;
     let list = question.display.unwrap().blocks.pop().unwrap();
-    let list = bosco_api::display::Display {
+    let list = bosco_core::api::display::Display {
         blocks: vec![list],
         ..Default::default()
     };

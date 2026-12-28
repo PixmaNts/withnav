@@ -3,7 +3,7 @@
 //! `data/apps-removed/<id>-<day>/data.sqlite` is one removal. It is taken back only as the
 //! app is installed again: a copy is brought to the version's shape, and the folder stays as it is.
 
-use bosco_api::app::{AsideItem, DataChange, DataEffect};
+use bosco_core::api::app::{AsideItem, DataChange, DataEffect};
 use bosco_core::display::words;
 use bosco_core::time::zone::Zone;
 

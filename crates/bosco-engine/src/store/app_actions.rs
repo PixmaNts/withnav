@@ -1,7 +1,7 @@
 //! What the buttons of apps send outside: the question put to the owner, the record written
 //! before anything leaves, and his standing word to send without being asked.
 
-use bosco_api::app::AppWaiver;
+use bosco_core::api::app::AppWaiver;
 use rusqlite::{OptionalExtension, Transaction};
 
 use super::{Store, StoreError};

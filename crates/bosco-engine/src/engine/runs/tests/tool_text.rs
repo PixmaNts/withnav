@@ -380,7 +380,7 @@ async fn a_refused_unanswered_or_revoked_native_read_fails_without_an_incident()
 //   object is refused as a fixture the step cannot accept
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_test_case_answers_a_text_step_with_a_bounded_string() {
-    use bosco_api::web::TestVerdict;
+    use bosco_core::api::web::TestVerdict;
     let (_dir, _clock, engine) = fresh();
     let tools = with_pages(&engine);
     engine.install_owner_note().await.unwrap();
@@ -469,7 +469,7 @@ async fn a_call_refused_for_want_of_a_rule_names_it() {
 //   the one made of literals is the workflow's own
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_task_made_from_a_tools_answer_is_outside_text() {
-    use bosco_api::web::TaskQuery;
+    use bosco_core::api::web::TaskQuery;
     let (_dir, _clock, engine) = fresh();
     with_pages(&engine);
     let task = |id: &str, title: &str, data: Value| {

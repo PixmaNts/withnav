@@ -2,14 +2,14 @@
 //! in-memory simulation with canned ports. The proposal is read once, read-only; nothing is
 //! activated, expired, dispatched or written to the live store.
 
-use bosco_api::web::{MAX_TEST_CASE_NAME, MAX_TEST_CASES, TestCase, TestCasesReport, TestVerdict};
+use bosco_core::api::web::{MAX_TEST_CASE_NAME, MAX_TEST_CASES, TestCase, TestCasesReport, TestVerdict};
 use bosco_core::time::instant;
 
 use super::query::diagnostic;
 use super::{Engine, EngineError};
 use crate::store::RUN_STATES;
 use crate::store::simulation::ReplaySnapshotOutcome;
-use bosco_api::web::Diagnostic;
+use bosco_core::api::web::Diagnostic;
 
 /// The reports kept per engine; the oldest is forgotten first.
 const KEPT_REPORTS: usize = 16;

@@ -8,8 +8,8 @@
 
 use super::limits as max;
 use super::words::{CARRIED, OWN_READS, field_name, hidden};
-use bosco_api::display::Display;
-use bosco_api::web::Diagnostic;
+use crate::api::display::Display;
+use crate::api::web::Diagnostic;
 use serde_json::{Map, Value, json};
 
 /// An answer read for this request.

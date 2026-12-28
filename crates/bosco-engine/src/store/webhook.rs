@@ -9,7 +9,7 @@
 
 use std::sync::Arc;
 
-use bosco_api::web::Diagnostic;
+use bosco_core::api::web::Diagnostic;
 use bosco_core::definitions::validator;
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::Value;

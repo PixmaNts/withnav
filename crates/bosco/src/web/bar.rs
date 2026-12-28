@@ -7,7 +7,7 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
-use bosco_api::bar::{BarBadges, BarSeen, BarWrite};
+use bosco_core::api::bar::{BarBadges, BarSeen, BarWrite};
 
 use super::HostState;
 use super::problem::{self, Refusal};

@@ -3,8 +3,8 @@
 //! again and asking the model are the host's.
 
 use crate::ids::fresh_id;
-use bosco_api::display::Answer;
-use bosco_api::web::{AnswerRef, Diagnostic, KeptDisplay};
+use bosco_core::api::display::Answer;
+use bosco_core::api::web::{AnswerRef, Diagnostic, KeptDisplay};
 use bosco_core::time::instant;
 use serde_json::Value;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};

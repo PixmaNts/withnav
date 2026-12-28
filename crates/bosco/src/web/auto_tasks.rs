@@ -7,7 +7,7 @@ use std::sync::Arc;
 use axum::Json;
 use axum::extract::State;
 use axum::response::IntoResponse;
-use bosco_api::web::{AutoTasksStatus, PersonaAutoTasksStatus};
+use bosco_core::api::web::{AutoTasksStatus, PersonaAutoTasksStatus};
 use bosco_engine::{AutoTaskLimits, DelegatedTask, DelegationEnd, Engine};
 
 use super::HostState;

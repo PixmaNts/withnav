@@ -12,8 +12,8 @@ pub(crate) mod setting;
 
 use std::sync::Arc;
 
-use bosco_api::app::ShownApp;
-use bosco_api::web::{DefinitionChange, ProposalItem};
+use bosco_core::api::app::ShownApp;
+use bosco_core::api::web::{DefinitionChange, ProposalItem};
 use bosco_engine::EngineError;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};

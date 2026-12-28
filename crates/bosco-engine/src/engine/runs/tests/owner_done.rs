@@ -56,7 +56,7 @@ fn kanban_events(engine: &Engine) -> i64 {
     )
 }
 
-fn wake_of(engine: &Engine, id: &str) -> bosco_api::web::OwnerDoneTrigger {
+fn wake_of(engine: &Engine, id: &str) -> bosco_core::api::web::OwnerDoneTrigger {
     engine
         .workflow(id)
         .unwrap()
@@ -555,7 +555,7 @@ async fn a_legacy_definition_that_is_not_json_breaks_neither_reads_nor_wakes() {
         )
         .await;
     let page = engine
-        .workflows(&bosco_api::web::WorkflowQuery::default())
+        .workflows(&bosco_core::api::web::WorkflowQuery::default())
         .unwrap();
     let legacy = page.items.iter().find(|w| w.id == "legacy").unwrap();
     assert!(legacy.owner_done.is_none() && legacy.sentence.is_none());

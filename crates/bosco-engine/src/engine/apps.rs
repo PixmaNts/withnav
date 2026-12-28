@@ -4,7 +4,7 @@
 use crate::ids::fresh_id;
 use std::sync::Arc;
 
-use bosco_api::app::AppVersion;
+use bosco_core::api::app::AppVersion;
 
 use super::{Engine, EngineError};
 use crate::apps::{ActiveApp, KnownApp, NewApp, ProposedApp};

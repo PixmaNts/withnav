@@ -53,11 +53,11 @@ async fn claim(engine: &Engine, clock: &ControlledClock) -> crate::store::claim:
         .expect("claimed")
 }
 
-async fn pause(engine: &Engine, workflow: &str) -> bosco_api::web::WorkflowPause {
+async fn pause(engine: &Engine, workflow: &str) -> bosco_core::api::web::WorkflowPause {
     engine.pause_workflow(workflow).await.unwrap().unwrap()
 }
 
-async fn resume(engine: &Engine, workflow: &str) -> bosco_api::web::WorkflowPause {
+async fn resume(engine: &Engine, workflow: &str) -> bosco_core::api::web::WorkflowPause {
     engine.resume_workflow(workflow).await.unwrap().unwrap()
 }
 

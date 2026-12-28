@@ -1,8 +1,8 @@
 //! The life of an app through the engine's own proposals, with the author's guide as the
 //! app: what the model copies must do what the guide says.
 
-use bosco_api::app::{Evidence, ShownApp};
-use bosco_api::display::Block;
+use bosco_core::api::app::{Evidence, ShownApp};
+use bosco_core::api::display::Block;
 use bosco_engine::apps::{APPROVE, APPROVE_ERASE};
 
 use bosco_engine::apps::NewApp;

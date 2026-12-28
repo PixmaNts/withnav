@@ -12,7 +12,7 @@
 use bosco_core::time::instant;
 use std::sync::Arc;
 
-use bosco_api::input::Admission;
+use bosco_core::api::input::Admission;
 use bosco_core::kanban::TaskState;
 use rusqlite::{Transaction, params};
 

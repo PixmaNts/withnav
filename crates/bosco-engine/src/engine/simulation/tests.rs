@@ -11,7 +11,7 @@ use crate::{
     Engine, EngineError, NewTask, NoteRun, NoteSubmitted, Permit, Proposal, WebhookEvent,
     WebhookProvisioned,
 };
-use bosco_api::web::{
+use bosco_core::api::web::{
     DefinitionChange, Diagnostic, ProposalItem, ProposalPreview, ProposalPreviewOutcome,
     ProposalPreviewOutput, ProposalPreviewPartialReason, ProposalPreviewSeenEffect,
     ProposalPreviewSeenMode, ProposalPreviewTaskAction, RunItem, RunQuery, TaskItem, TaskQuery,
@@ -1964,7 +1964,7 @@ fn simulation_snapshot_refuses_oversized_current_state_explicitly() {
 // Test cases: bounded synthetic events through the private simulation with canned ports.
 
 use crate::engine::test_cases::TestCasesOutcome;
-use bosco_api::web::{TestCase, TestCasesReport, TestVerdict};
+use bosco_core::api::web::{TestCase, TestCasesReport, TestVerdict};
 
 fn note_event(text: &str) -> Value {
     json!({"event": {"payload": {"reference": "R-1", "text": text}}})

@@ -8,10 +8,10 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::Weak;
 
-use bosco_api::admin::{
+use bosco_core::api::admin::{
     AdminAutoTaskSettings, AdminAutomaticBackupsWrite, AdminConversationWrite, AdminRetentionWrite,
 };
-use bosco_api::web::Diagnostic;
+use bosco_core::api::web::Diagnostic;
 use serde_json::{Map, Value, json};
 use tokio_util::sync::CancellationToken;
 use withnav_harness::agent::actor::AgentActor;

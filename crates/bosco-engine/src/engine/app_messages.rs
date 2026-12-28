@@ -1,6 +1,6 @@
 //! What triggers tell the owner, for the host that posts them and the channel that sends them.
 
-use bosco_api::web::ReminderFiring;
+use bosco_core::api::web::ReminderFiring;
 
 use super::reminders::millis;
 use super::{Engine, EngineError};

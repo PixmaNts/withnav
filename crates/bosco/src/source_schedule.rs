@@ -135,7 +135,7 @@ mod tests {
     use axum::http::{StatusCode, header};
     use axum::response::Response as AxumResponse;
     use axum::routing::get;
-    use bosco_api::web::RunQuery;
+    use bosco_core::api::web::RunQuery;
     use bosco_engine::ports::clock::{Clock, Wait};
     use bosco_engine::ports::transform::TransformRunner;
     use bosco_engine::{Engine, Proposal, SourceStop};

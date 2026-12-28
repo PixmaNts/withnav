@@ -6,7 +6,7 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime};
 
-use bosco_api::web::{AgentAsk, AgentAskPart, AgentDecision};
+use bosco_core::api::web::{AgentAsk, AgentAskPart, AgentDecision};
 use serde_json::Value;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;

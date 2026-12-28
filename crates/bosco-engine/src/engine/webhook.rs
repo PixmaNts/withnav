@@ -4,7 +4,7 @@
 //! once their lease expired), after each admission that stores an event, and at least once a
 //! minute; never inside the request that admitted the event, and only these runs.
 
-use bosco_api::web::WebhookSource;
+use bosco_core::api::web::WebhookSource;
 
 use super::{Engine, EngineError};
 use crate::admission::ParsedEvent;
@@ -84,7 +84,7 @@ impl Engine {
         replace: bool,
     ) -> Result<WebhookProvisioned, EngineError> {
         if !valid_workflow_id(workflow) {
-            return Err(EngineError::Invalid(vec![bosco_api::web::Diagnostic {
+            return Err(EngineError::Invalid(vec![bosco_core::api::web::Diagnostic {
                 code: "invalid_workflow".into(),
                 path: "/workflow".into(),
                 step_id: None,

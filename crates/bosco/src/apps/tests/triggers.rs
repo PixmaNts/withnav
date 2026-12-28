@@ -6,8 +6,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Instant, SystemTime};
 use time::OffsetDateTime;
 
-use bosco_api::app::TriggerItem;
-use bosco_api::display::Display;
+use bosco_core::api::app::TriggerItem;
+use bosco_core::api::display::Display;
 use bosco_core::app::ModelNow;
 use bosco_engine::ports::agents::{AgentFailure, AgentFuture, AgentRequest, PersonaAgents};
 use bosco_engine::ports::clock::{Clock, Wait};
@@ -1040,7 +1040,7 @@ async fn the_proposal_says_a_changed_program_and_a_renamed_trigger() {
         .await;
     let seen = &proposal.app;
     let warned =
-        |all: &bosco_api::app::ShownApp| all.abilities.iter().any(|a| a.text == CHANGED && a.warn);
+        |all: &bosco_core::api::app::ShownApp| all.abilities.iter().any(|a| a.text == CHANGED && a.warn);
     assert!(warned(seen), "{:?}", seen.abilities);
     rdv.home.answer(&proposal, APPROVE).await.unwrap();
 

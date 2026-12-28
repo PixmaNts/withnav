@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use bosco_api::web::{RunQuery, RunQuestionQuery, RunQuestionSubject};
+use bosco_core::api::web::{RunQuery, RunQuestionQuery, RunQuestionSubject};
 use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 

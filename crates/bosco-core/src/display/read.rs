@@ -4,12 +4,12 @@
 use super::words::{dated, hidden};
 use super::{drawing, limits as max};
 use crate::app::{Kind, Manifest, arguments};
-use bosco_api::app::{Open, Press, TaskOffer};
-use bosco_api::display::{
+use crate::api::app::{Open, Press, TaskOffer};
+use crate::api::display::{
     Block, Chart, ChartKind, Column, Display, Drawing, Goal, Item, List, Scalar, Series, State,
     Table, Text, Tone, Zone,
 };
-use bosco_api::web::Diagnostic;
+use crate::api::web::Diagnostic;
 use serde_json::{Map, Value};
 use url::Url;
 

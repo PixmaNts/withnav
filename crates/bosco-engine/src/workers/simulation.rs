@@ -6,7 +6,7 @@
 //! recorded as "would ask" before any question is created. The private workflow is reset between
 //! events so a simulated failure never invalidates it or creates an incident for later events.
 
-use bosco_api::web::{
+use bosco_core::api::web::{
     ProposalPreview, ProposalPreviewEvent, ProposalPreviewOutcome, ProposalPreviewOutput,
     ProposalPreviewPartialReason, ProposalPreviewSeenEffect, ProposalPreviewSeenMode,
     ProposalPreviewTaskAction, ProposalPreviewTaskEffect,

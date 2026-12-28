@@ -1,5 +1,5 @@
 use super::*;
-use bosco_api::web::RunQuery;
+use bosco_core::api::web::RunQuery;
 use std::time::Duration;
 
 fn workflow(schedule: serde_json::Value) -> serde_json::Value {

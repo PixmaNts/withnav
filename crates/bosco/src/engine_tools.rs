@@ -27,7 +27,7 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::time::SystemTime;
 
-use bosco_api::web::{
+use bosco_core::api::web::{
     DEFAULT_LIMIT, Diagnostic, MAX_LIMIT, ProposalItem, RunQuery, RunQuestionQuery, TaskQuery,
     WorkflowQuery,
 };
@@ -235,11 +235,11 @@ impl Kind {
                     "properties": {
                         "proposal": {"type": "string", "description": "the open proposal's id"},
                         "cases": {
-                            "type": "array", "minItems": 1, "maxItems": bosco_api::web::MAX_TEST_CASES,
+                            "type": "array", "minItems": 1, "maxItems": bosco_core::api::web::MAX_TEST_CASES,
                             "items": {
                                 "type": "object",
                                 "properties": {
-                                    "name": {"type": "string", "maxLength": bosco_api::web::MAX_TEST_CASE_NAME, "description": "what the case checks"},
+                                    "name": {"type": "string", "maxLength": bosco_core::api::web::MAX_TEST_CASE_NAME, "description": "what the case checks"},
                                     "event": {
                                         "type": "object",
                                         "properties": {
@@ -938,7 +938,7 @@ struct ProposeArgs {
 #[serde(deny_unknown_fields)]
 struct TestArgs {
     proposal: String,
-    cases: Vec<bosco_api::web::TestCase>,
+    cases: Vec<bosco_core::api::web::TestCase>,
 }
 
 /// The most mismatches and steps one case lists in the model's answer.

@@ -14,7 +14,7 @@ mod eventually;
 use bosco::BoscoDirs;
 use bosco::persona_host::PersonaHost;
 use bosco::restored;
-use bosco_api::web::{RunQuery, RunQuestionQuery, TaskItem, TaskQuery};
+use bosco_core::api::web::{RunQuery, RunQuestionQuery, TaskItem, TaskQuery};
 use bosco_engine::ports::actuator::{Actuator, ActuatorFuture, EffectOutcome};
 use bosco_engine::ports::clock::Clock;
 use bosco_engine::ports::tools::{

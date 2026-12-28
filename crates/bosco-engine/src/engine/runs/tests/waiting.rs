@@ -912,7 +912,7 @@ async fn a_find_tasks_several_route_can_ask_the_owner_and_resume() {
         assert_eq!(question.options, ["keep", "drop"]);
         assert_eq!(
             question.subject,
-            bosco_api::web::RunQuestionSubject::Step {
+            bosco_core::api::web::RunQuestionSubject::Step {
                 run_id: run.run_id.clone(),
                 node_id: "choose".into(),
                 iteration: 0,

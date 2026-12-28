@@ -5,7 +5,7 @@ use axum::extract::State;
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
-use bosco_api::web::{PairExchange, Session};
+use bosco_core::api::web::{PairExchange, Session};
 use bosco_core::time::instant;
 
 use super::no_authentication::no_session;

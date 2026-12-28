@@ -180,7 +180,7 @@ async fn the_proposal_shows_one_page_and_says_what_it_did_not_reach() {
             .unwrap();
         home.proposal(&proposed.proposal).await.app
     };
-    let pages = |proposal: &bosco_api::app::ShownApp| {
+    let pages = |proposal: &bosco_core::api::app::ShownApp| {
         proposal
             .evidence
             .shows

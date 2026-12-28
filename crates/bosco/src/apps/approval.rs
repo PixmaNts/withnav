@@ -4,7 +4,7 @@
 //! The file made ready is named by its version, `next-<v>.sqlite`: a stop between the answer and
 //! the rename leaves all the start needs to finish it.
 
-use bosco_api::app::{DataEffect, Evidence, ShownApp};
+use bosco_core::api::app::{DataEffect, Evidence, ShownApp};
 use bosco_engine::apps::{APPROVE, APPROVE_ERASE, APPROVE_KEPT, NewApp};
 
 use super::proposal::install_options;

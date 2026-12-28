@@ -20,8 +20,8 @@ use crate::persona_host::HostCore;
 use crate::persona_lifecycle::{self as lifecycle, DeleteError, RestoreError};
 use crate::personas::Persona;
 
-fn diagnostic(code: &str, path: &str, message: String) -> bosco_api::web::Diagnostic {
-    bosco_api::web::Diagnostic {
+fn diagnostic(code: &str, path: &str, message: String) -> bosco_core::api::web::Diagnostic {
+    bosco_core::api::web::Diagnostic {
         code: code.to_owned(),
         path: path.to_owned(),
         step_id: None,

@@ -1,7 +1,7 @@
 //! What an app may do, in the owner's words, written by Bosco from the manifest alone: the
 //! author of the program has no say in these sentences.
 
-use bosco_api::app::Ability;
+use crate::api::app::Ability;
 
 use super::act::Sends;
 use super::input::Kind;

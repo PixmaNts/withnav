@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use bosco_api::web::Diagnostic;
+use bosco_core::api::web::Diagnostic;
 use bosco_engine::RetentionSaved;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};

@@ -1,7 +1,7 @@
 use super::*;
 use crate::Engine;
 use crate::test_support::clock::ControlledClock;
-use bosco_api::web::WorkflowQuery;
+use bosco_core::api::web::WorkflowQuery;
 use serde_json::json;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -1175,7 +1175,7 @@ fn the_sources_list_shows_approved_http_inputs() {
     let sources = home.engine.sources().unwrap();
     assert_eq!(
         sources,
-        vec![bosco_api::web::SourceItem {
+        vec![bosco_core::api::web::SourceItem {
             id: "source.prices".into(),
             active_version: 1,
             generation: 1,
@@ -1726,7 +1726,7 @@ fn an_event_only_definition_keeps_its_hash_rights_and_behavior() {
 #[test]
 fn a_source_event_starts_no_run_of_a_retired_workflow_and_is_not_replayed() {
     use crate::engine::{WorkflowRetirementAction as Action, WorkflowRetirementOutcome};
-    use bosco_api::web::WorkflowRetirementRequest;
+    use bosco_core::api::web::WorkflowRetirementRequest;
 
     let home = home();
     let document = source_definition("prices", "https://example.org/feed.json");

@@ -13,8 +13,8 @@ pub mod tool;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use bosco_api::display::Answer;
-use bosco_api::web::{
+use bosco_core::api::display::Answer;
+use bosco_core::api::web::{
     AnswerRef, Diagnostic, KeepOffer, KeepRequest, KeepWay, KeptDisplay, OfferedRead, RhythmRequest,
 };
 use bosco_core::display::{self, Read, tool_name};

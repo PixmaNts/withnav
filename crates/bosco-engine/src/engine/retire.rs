@@ -2,7 +2,7 @@
 //! action would act on, then a confirmation naming the state and version read
 //! ([`crate::store::retire`]).
 
-use bosco_api::web::{WorkflowRetirement, WorkflowRetirementRequest};
+use bosco_core::api::web::{WorkflowRetirement, WorkflowRetirementRequest};
 
 use super::{Engine, EngineError};
 use crate::webhook::valid_workflow_id;

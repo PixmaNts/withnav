@@ -16,7 +16,7 @@
 use bosco_core::time::instant;
 use std::sync::Arc;
 
-use bosco_api::web::{Diagnostic, ProposalItem, WithdrawnRight, WorkflowRightKind};
+use bosco_core::api::web::{Diagnostic, ProposalItem, WithdrawnRight, WorkflowRightKind};
 use bosco_core::app::WORKFLOW_SERVER;
 use bosco_core::definitions::workflow::{Step, StepKind, Task, Workflow};
 use bosco_core::definitions::{self, blocks, rights, validator};

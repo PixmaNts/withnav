@@ -3,7 +3,7 @@
 //! occurrence it missed, so a firing replayed after a crash or a restart finds nothing due.
 #![allow(clippy::disallowed_macros)]
 
-use bosco_api::web::{Party, ReminderFiring, ReminderItem};
+use bosco_core::api::web::{Party, ReminderFiring, ReminderItem};
 use rusqlite::{OptionalExtension, Row, Transaction, params};
 
 use super::views::{instant, invalid};

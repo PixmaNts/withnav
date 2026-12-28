@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use bosco_api::web::WorkflowPause;
+use bosco_core::api::web::WorkflowPause;
 use bosco_core::time::cron::occurrence_text;
 use bosco_core::time::schedule::CatchUp;
 use rusqlite::{OptionalExtension, Transaction, params};

@@ -1000,7 +1000,7 @@ async fn an_ask_in_a_loop_body_waits_on_each_iteration_question_in_order() {
     let question = super::ask::pending_question(&engine, &run.run_id).await;
     assert_eq!(
         question.subject,
-        bosco_api::web::RunQuestionSubject::Step {
+        bosco_core::api::web::RunQuestionSubject::Step {
             run_id: run.run_id.clone(),
             node_id: "which".into(),
             iteration: 0,
@@ -1017,7 +1017,7 @@ async fn an_ask_in_a_loop_body_waits_on_each_iteration_question_in_order() {
         let question = super::ask::pending_question(&engine, &run.run_id).await;
         assert_eq!(
             question.subject,
-            bosco_api::web::RunQuestionSubject::Step {
+            bosco_core::api::web::RunQuestionSubject::Step {
                 run_id: run.run_id.clone(),
                 node_id: "which".into(),
                 iteration: iteration as u64,
@@ -1087,7 +1087,7 @@ async fn a_loop_ask_waiting_on_an_iteration_question_survives_a_reopen() {
     let question1 = super::ask::pending_question(&engine, &run.run_id).await;
     assert_eq!(
         question1.subject,
-        bosco_api::web::RunQuestionSubject::Step {
+        bosco_core::api::web::RunQuestionSubject::Step {
             run_id: run.run_id.clone(),
             node_id: "which".into(),
             iteration: 1,
@@ -1112,7 +1112,7 @@ async fn a_loop_ask_waiting_on_an_iteration_question_survives_a_reopen() {
     let question2 = super::ask::pending_question(&engine, &run.run_id).await;
     assert_eq!(
         question2.subject,
-        bosco_api::web::RunQuestionSubject::Step {
+        bosco_core::api::web::RunQuestionSubject::Step {
             run_id: run.run_id.clone(),
             node_id: "which".into(),
             iteration: 2,
@@ -1160,7 +1160,7 @@ async fn an_answer_to_an_older_question_never_answers_the_next_iteration() {
     let question1 = super::ask::pending_question(&engine, &run.run_id).await;
     assert_eq!(
         question1.subject,
-        bosco_api::web::RunQuestionSubject::Step {
+        bosco_core::api::web::RunQuestionSubject::Step {
             run_id: run.run_id.clone(),
             node_id: "which".into(),
             iteration: 1,
@@ -1243,7 +1243,7 @@ async fn refusing_a_loop_iterations_question_takes_on_refused_and_continues_the_
     let question2 = super::ask::pending_question(&engine, &run.run_id).await;
     assert_eq!(
         question2.subject,
-        bosco_api::web::RunQuestionSubject::Step {
+        bosco_core::api::web::RunQuestionSubject::Step {
             run_id: run.run_id.clone(),
             node_id: "which".into(),
             iteration: 2,
@@ -1301,7 +1301,7 @@ async fn an_expired_loop_iterations_question_takes_on_refused_and_continues_the_
     assert_ne!(question2.id, question1.id);
     assert_eq!(
         question2.subject,
-        bosco_api::web::RunQuestionSubject::Step {
+        bosco_core::api::web::RunQuestionSubject::Step {
             run_id: run.run_id.clone(),
             node_id: "which".into(),
             iteration: 2,
@@ -1348,7 +1348,7 @@ async fn an_ask_inside_an_if_branch_of_a_loop_body_is_reached_only_for_matching_
     assert_eq!(question.request["context"], "ask");
     assert_eq!(
         question.subject,
-        bosco_api::web::RunQuestionSubject::Step {
+        bosco_core::api::web::RunQuestionSubject::Step {
             run_id: run.run_id.clone(),
             node_id: "which".into(),
             iteration: 1,

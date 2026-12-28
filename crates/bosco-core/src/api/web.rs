@@ -1,8 +1,8 @@
 //! Bodies of the owner's web API under `/api/v1/`: list pages, tasks, questions, workflows, runs,
 //! the session and RFC 9457 problem details. Times are RFC 3339 strings in UTC; ids are opaque strings.
 
-use crate::app::SendAsk;
-use crate::display::Display;
+use crate::api::app::SendAsk;
+use crate::api::display::Display;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -316,7 +316,7 @@ pub struct KeptDisplay {
     /// `as_is` (a dated copy), `recomputed` (its figures read again, no model) or `asked` (the
     /// question asked again).
     pub mode: String,
-    pub answer: crate::display::Answer,
+    pub answer: crate::api::display::Answer,
     /// Its stored answer cannot be read: it is named, shows nothing, and can be removed.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub unreadable: bool,
@@ -362,7 +362,7 @@ pub struct KeepOffer {
     pub gone: Vec<String>,
     /// What a recomputed display would show, on the figures of the answer.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub preview: Option<crate::display::Answer>,
+    pub preview: Option<crate::api::display::Answer>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
@@ -1399,7 +1399,7 @@ pub struct RightsView {
     pub workflows: Vec<WorkflowRightItem>,
     pub agent_tools: Vec<AgentStepTools>,
     /// The buttons of apps that send without asking.
-    pub apps: Vec<crate::app::AppWaiver>,
+    pub apps: Vec<crate::api::app::AppWaiver>,
 }
 
 /// `POST /api/v1/workflows/{id}/rollback` body: the stored version whose content is proposed

@@ -8,7 +8,7 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use bosco_api::web::{Diagnostic, TaskDetail, TaskQuery};
+use bosco_core::api::web::{Diagnostic, TaskDetail, TaskQuery};
 use bosco_engine::{AutoTaskCounts, DelegatedTask, Edit, Engine, EngineError, Finish};
 use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;

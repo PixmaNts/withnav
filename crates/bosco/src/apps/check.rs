@@ -4,8 +4,8 @@
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use bosco_api::app::Shown;
-use bosco_api::display::Display;
+use bosco_core::api::app::Shown;
+use bosco_core::api::display::Display;
 use bosco_core::app::{Files, Kind, Manifest, SCHEMA, TESTS, Trigger, View, arguments};
 use bosco_core::display::{self, read_view};
 use bosco_core::time::zone::{DEFAULT_ZONE, Zone, named_zone};

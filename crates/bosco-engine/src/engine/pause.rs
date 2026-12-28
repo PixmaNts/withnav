@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use bosco_api::web::WorkflowPause;
+use bosco_core::api::web::WorkflowPause;
 
 use super::{Engine, EngineError};
 

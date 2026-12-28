@@ -5,7 +5,7 @@
 //! the next start fails ([`Store::fail_interrupted_delegations`]), never run again.
 #![allow(clippy::disallowed_macros)]
 
-use bosco_api::web::{ScheduledTaskItem, ScheduledTaskTask};
+use bosco_core::api::web::{ScheduledTaskItem, ScheduledTaskTask};
 use bosco_core::app::Manifest;
 use bosco_core::kanban::task::Task;
 use bosco_core::kanban::{Assignee, Creator, TaskKind, TaskState};

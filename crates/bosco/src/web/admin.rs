@@ -16,11 +16,11 @@ use axum::body::Bytes;
 use axum::extract::rejection::QueryRejection;
 use axum::extract::rejection::{BytesRejection, PathRejection};
 use axum::extract::{Path, Query, State};
-use bosco_api::admin::{
+use bosco_core::api::admin::{
     AdminAssignmentsRequest, AdminCatalogueRequest, AdminDecisionTest, AdminKeyRequest,
     AdminKeyStored, AdminSecretRequest, AdminSecrets, AdminState, DecisionTestReason,
 };
-use bosco_api::web::Diagnostic;
+use bosco_core::api::web::Diagnostic;
 use bosco_engine::{AdminKeyOutcome, AdminWrite};
 use serde::Deserialize;
 
@@ -678,8 +678,8 @@ fn applied(outcome: Result<AdminWrite, bosco_engine::EngineError>) -> Response {
     }
 }
 
-fn diagnostic(path: &str, message: impl Into<String>) -> bosco_api::web::Diagnostic {
-    bosco_api::web::Diagnostic {
+fn diagnostic(path: &str, message: impl Into<String>) -> bosco_core::api::web::Diagnostic {
+    bosco_core::api::web::Diagnostic {
         code: "admin".into(),
         path: path.to_owned(),
         step_id: None,

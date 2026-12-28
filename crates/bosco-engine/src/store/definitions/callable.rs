@@ -13,7 +13,7 @@
 
 use std::collections::BTreeSet;
 
-use bosco_api::web::{CallableWorkflowItem, OutputDeclaration, WithdrawnRight, WorkflowRightKind};
+use bosco_core::api::web::{CallableWorkflowItem, OutputDeclaration, WithdrawnRight, WorkflowRightKind};
 use bosco_core::definitions::rights::{self, RightsDelta};
 use bosco_core::definitions::workflow::{Callable, Workflow};
 

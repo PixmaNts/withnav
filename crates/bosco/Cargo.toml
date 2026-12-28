@@ -21,7 +21,6 @@ withnav-harness = { path = "../withnav-harness" }
 withnav-session-http = { path = "../withnav-session-http" }
 withnav-client-api = { path = "../withnav-client-api" }
 instinct-flow = { path = "../instinct-flow" }
-bosco-api = { path = "../bosco-api" }
 bosco-core = { path = "../bosco-core" }
 bosco-engine = { path = "../bosco-engine" }
 bosco-n1-worker = { path = "../bosco-n1-worker" }

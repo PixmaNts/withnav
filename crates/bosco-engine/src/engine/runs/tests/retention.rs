@@ -8,7 +8,7 @@ use super::*;
 use crate::ports::models::{Decision, ModelCall, Usage};
 use crate::test_support::ports::ScriptedModels;
 use crate::{RetentionSaved, WorkflowCall};
-use bosco_api::admin::AdminRetentionWrite;
+use bosco_core::api::admin::AdminRetentionWrite;
 
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 

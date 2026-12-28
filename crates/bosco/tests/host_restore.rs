@@ -15,7 +15,7 @@ use bosco::pairing::PairingStore;
 use bosco::persona_host::PersonaHost;
 use bosco::web::{HostConfig, HostState, router};
 use bosco::{BoscoDirs, profile};
-use bosco_api::web::{RunQuery, RunQuestionQuery};
+use bosco_core::api::web::{RunQuery, RunQuestionQuery};
 use bosco_engine::{Engine, Finish, NewTask, NoteSubmitted, Proposal};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
@@ -869,7 +869,7 @@ async fn a_restored_home_starts_without_doing_work_twice() {
         .find(|question| {
             matches!(
                 &question.subject,
-                bosco_api::web::RunQuestionSubject::Step { run_id, .. }
+                bosco_core::api::web::RunQuestionSubject::Step { run_id, .. }
                     if run_id == &ask_note.run_id
             )
         })

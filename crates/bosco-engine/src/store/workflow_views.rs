@@ -10,7 +10,7 @@ use super::views::{instant, invalid, page};
 use super::{Store, StoreError};
 use crate::history::projection::NodeHistory;
 use crate::ids::{sql_cron_occurrence, sql_hand_marker, sql_once_event, sql_owner_done_event};
-use bosco_api::web::{ModelUsage, Page, Provenance, RunEffect, RunItem, RunOutput, WorkflowOutage};
+use bosco_core::api::web::{ModelUsage, Page, Provenance, RunEffect, RunItem, RunOutput, WorkflowOutage};
 use bosco_core::definitions::blocks;
 use bosco_core::definitions::workflow::{StepKind, Workflow};
 use rusqlite::{OptionalExtension, Row, params, types::Type};

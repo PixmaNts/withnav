@@ -6,7 +6,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use bosco_api::app::Ability;
+use bosco_core::api::app::Ability;
 use bosco_core::app::{Access, Manifest, WORKFLOW_SERVER, arguments, fit, workflow_schema};
 use bosco_engine::ports::tools::ToolRequest;
 use bosco_n1_worker::call::Raise;

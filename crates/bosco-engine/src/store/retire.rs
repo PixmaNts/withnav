@@ -8,7 +8,7 @@
 use crate::ids::sql_once_event;
 use std::sync::Arc;
 
-use bosco_api::web::{WorkflowRetirement, WorkflowRetirementRequest};
+use bosco_core::api::web::{WorkflowRetirement, WorkflowRetirementRequest};
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
 

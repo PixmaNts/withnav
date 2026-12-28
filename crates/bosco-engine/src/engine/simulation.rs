@@ -3,7 +3,7 @@
 //! the private worker once the read transaction is released; the owner-only host route consumes
 //! the report here. Nothing is activated, persisted or executed outside the private copy.
 
-use bosco_api::web::ProposalPreview;
+use bosco_core::api::web::ProposalPreview;
 
 use super::{Engine, EngineError};
 pub use crate::store::simulation::ReplayInputUnavailable;
@@ -25,7 +25,7 @@ pub enum ReplayOutcome {
     /// It does not modify an active workflow.
     NotModification,
     /// The proposal can no longer be accepted as it is.
-    Blocked(Vec<bosco_api::web::Diagnostic>),
+    Blocked(Vec<bosco_core::api::web::Diagnostic>),
     StateTooLarge,
 }
 

@@ -4,8 +4,8 @@
 use bosco_core::time::instant;
 use std::time::Duration;
 
-use bosco_api::admin::{AdminRetention, AdminRetentionPurge, AdminRetentionWrite};
-use bosco_api::web::Diagnostic;
+use bosco_core::api::admin::{AdminRetention, AdminRetentionPurge, AdminRetentionWrite};
+use bosco_core::api::web::Diagnostic;
 
 use super::{Engine, EngineError};
 use crate::settings::Retention;

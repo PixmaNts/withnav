@@ -7,7 +7,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use bosco_api::web::WorkflowRightKind;
+use bosco_core::api::web::WorkflowRightKind;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 

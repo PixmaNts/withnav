@@ -78,7 +78,7 @@ async fn recovery_classifies_unsettled_calls_and_creates_only_write_incidents() 
         assert_eq!(interruption.attempt, started.generation);
         assert_eq!(interruption.outcome, classification);
         let incidents = engine
-            .tasks(&bosco_api::web::TaskQuery {
+            .tasks(&bosco_core::api::web::TaskQuery {
                 category: Some("persona_attempt".into()),
                 ..Default::default()
             })
@@ -94,7 +94,7 @@ async fn recovery_classifies_unsettled_calls_and_creates_only_write_incidents() 
             if read_only {
                 vec![]
             } else {
-                vec![bosco_api::web::UncertainCall {
+                vec![bosco_core::api::web::UncertainCall {
                     tool: "mcp_tool".into(),
                     call_id: "call-1".into(),
                 }]
@@ -301,7 +301,7 @@ async fn attempt_open_keeps_the_conversation_after_recovery_and_relaunch() {
     let stopped = engine.task(&id).unwrap().unwrap();
     assert_eq!(
         stopped.interruption,
-        Some(bosco_api::web::TaskInterruption {
+        Some(bosco_core::api::web::TaskInterruption {
             attempt: started.generation,
             outcome: "stopped".into(),
             uncertain_calls: vec![],
@@ -860,7 +860,7 @@ async fn a_delegation_is_assigned_to_a_persona() {
         )
         .await;
     assert!(matches!(refused, Err(EngineError::Invalid(_))));
-    let all = engine.tasks(&bosco_api::web::TaskQuery::default()).unwrap();
+    let all = engine.tasks(&bosco_core::api::web::TaskQuery::default()).unwrap();
     assert!(all.items.is_empty());
 }
 
@@ -877,7 +877,7 @@ async fn an_unstartable_delegation_writes_no_task() {
         Err(EngineError::Store(_)) => {}
         other => panic!("a delegation without a usable lease was accepted: {other:?}"),
     }
-    let all = engine.tasks(&bosco_api::web::TaskQuery::default()).unwrap();
+    let all = engine.tasks(&bosco_core::api::web::TaskQuery::default()).unwrap();
     assert!(all.items.is_empty(), "{:?}", all.items);
 }
 
@@ -906,7 +906,7 @@ async fn a_delegation_with_a_refused_field_writes_no_task() {
     assert_eq!(errors.len(), 1, "{errors:?}");
     assert_eq!(errors[0].path, "title");
     assert_eq!(errors[0].code, "invalid_task");
-    let all = engine.tasks(&bosco_api::web::TaskQuery::default()).unwrap();
+    let all = engine.tasks(&bosco_core::api::web::TaskQuery::default()).unwrap();
     assert!(all.items.is_empty(), "{:?}", all.items);
 }
 
@@ -938,7 +938,7 @@ async fn a_delegated_task_is_running_from_its_first_committed_state() {
             .unwrap()
             .is_none()
     );
-    let all = engine.tasks(&bosco_api::web::TaskQuery::default()).unwrap();
+    let all = engine.tasks(&bosco_core::api::web::TaskQuery::default()).unwrap();
     assert_eq!(all.items.len(), 1, "{:?}", all.items);
     assert_eq!(
         (all.items[0].id.as_str(), all.items[0].state.as_str()),
@@ -1887,7 +1887,7 @@ async fn the_task_view_names_who_started_a_running_turn() {
     assert_eq!(started.task.item.id, auto_id);
     let detail = engine.task(&auto_id).unwrap().unwrap();
     assert_eq!(detail.item.started_by.as_deref(), Some("board"));
-    let listed = engine.tasks(&bosco_api::web::TaskQuery::default()).unwrap();
+    let listed = engine.tasks(&bosco_core::api::web::TaskQuery::default()).unwrap();
     assert_eq!(
         listed
             .items

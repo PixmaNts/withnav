@@ -7,7 +7,7 @@
 //! assigned where the engine expects a decision.
 
 use crate::canonical::pointer;
-use bosco_api::web::Diagnostic;
+use crate::api::web::Diagnostic;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::collections::BTreeMap;

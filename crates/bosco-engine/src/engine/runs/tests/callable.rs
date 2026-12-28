@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use super::*;
 use crate::{WorkflowCall, WorkflowCallState};
-use bosco_api::web::{RunQuery, TaskQuery};
+use bosco_core::api::web::{RunQuery, TaskQuery};
 
 pub(super) fn callable_definition(id: &str, allow: &[&str], pin: &[&str]) -> Value {
     let mut value = json!({

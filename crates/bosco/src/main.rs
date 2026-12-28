@@ -180,7 +180,7 @@ fn dirs(home: Option<PathBuf>) -> anyhow::Result<BoscoDirs> {
 }
 
 /// One line per folder or link a backup does not hold.
-fn print_not_included(left_out: &[bosco_api::admin::NotIncluded]) {
+fn print_not_included(left_out: &[bosco_core::api::admin::NotIncluded]) {
     for entry in left_out {
         println!("Non inclus : {}", entry.path);
     }

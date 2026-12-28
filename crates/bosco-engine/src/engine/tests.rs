@@ -1,7 +1,7 @@
 use super::*;
 use crate::test_support::clock::ControlledClock;
 use crate::test_support::sample;
-use bosco_api::web::{
+use bosco_core::api::web::{
     Graph, GraphEdge, GraphNode, KindRef, OutputDeclaration, Page, RunItem, RunOutput, RunQuery,
     RunQuestionQuery, TaskItem, TaskQuery, WorkflowItem, WorkflowQuery,
 };
@@ -73,12 +73,12 @@ fn tasks_are_listed_newest_first_and_no_question() {
     assert_eq!(edf.state, "todo");
     assert_eq!(edf.revision, 0);
     assert_eq!(edf.source_label.as_deref(), Some(sample::TASK_LABEL));
-    assert_eq!(edf.provenance, bosco_api::web::Provenance::Workflow);
+    assert_eq!(edf.provenance, bosco_core::api::web::Provenance::Workflow);
     assert_eq!(edf.due_at.as_deref(), Some("2026-12-12T09:00:00Z"));
-    assert_eq!(tasks.items[1].provenance, bosco_api::web::Provenance::Owner);
+    assert_eq!(tasks.items[1].provenance, bosco_core::api::web::Provenance::Owner);
     assert_eq!(
         tasks.items[0].assignee,
-        bosco_api::web::Party {
+        bosco_core::api::web::Party {
             kind: "persona".into(),
             id: Some("shopper".into())
         }
@@ -397,7 +397,7 @@ fn runs_list_by_workflow_and_state_and_each_shows_its_path_and_outputs() {
             name: "morning".into(),
             value: serde_json::json!(true),
             triggering_time: "2026-12-07T08:30:00Z".into(),
-            provenance: bosco_api::web::Provenance::External,
+            provenance: bosco_core::api::web::Provenance::External,
         }]
     );
     assert!(detail.effects.is_empty());

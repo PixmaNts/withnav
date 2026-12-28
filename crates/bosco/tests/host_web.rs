@@ -3523,7 +3523,7 @@ async fn an_activation_survives_a_restart() {
     engine.close();
     let reopened = Engine::open(dir.path().join("engine.db")).unwrap();
     let workflows = reopened
-        .workflows(&bosco_api::web::WorkflowQuery::default())
+        .workflows(&bosco_core::api::web::WorkflowQuery::default())
         .unwrap();
     let matin: Vec<_> = workflows.items.iter().filter(|w| w.id == "matin").collect();
     assert_eq!(matin.len(), 1);
@@ -3685,7 +3685,7 @@ async fn the_outages_are_read_through_the_web_api() {
     let outages = read().await;
     let first = &host
         .engine
-        .runs(&bosco_api::web::RunQuery {
+        .runs(&bosco_core::api::web::RunQuery {
             workflow: Some("tri".into()),
             ..Default::default()
         })
@@ -4089,7 +4089,7 @@ async fn the_owner_previews_a_pending_modification_without_raw_payloads() {
     let body = json!({}).to_string();
     let tasks_before: Vec<String> = host
         .engine
-        .tasks(&bosco_api::web::TaskQuery::default())
+        .tasks(&bosco_core::api::web::TaskQuery::default())
         .unwrap()
         .items
         .into_iter()
@@ -4143,7 +4143,7 @@ async fn the_owner_previews_a_pending_modification_without_raw_payloads() {
     assert!(!text.contains("\"data\""), "{text}");
     let tasks_after: Vec<String> = host
         .engine
-        .tasks(&bosco_api::web::TaskQuery::default())
+        .tasks(&bosco_core::api::web::TaskQuery::default())
         .unwrap()
         .items
         .into_iter()
@@ -4203,7 +4203,7 @@ async fn preview_hides_planted_private_text_and_leaves_live_state_until_accepted
     let proposal = propose_engine_workflow(&host, &candidate).await;
     let tasks_before: Vec<String> = host
         .engine
-        .tasks(&bosco_api::web::TaskQuery::default())
+        .tasks(&bosco_core::api::web::TaskQuery::default())
         .unwrap()
         .items
         .into_iter()
@@ -4211,7 +4211,7 @@ async fn preview_hides_planted_private_text_and_leaves_live_state_until_accepted
         .collect();
     let runs_before: Vec<String> = host
         .engine
-        .runs(&bosco_api::web::RunQuery::default())
+        .runs(&bosco_core::api::web::RunQuery::default())
         .unwrap()
         .items
         .into_iter()
@@ -4239,7 +4239,7 @@ async fn preview_hides_planted_private_text_and_leaves_live_state_until_accepted
     assert_eq!(preview["events"].as_array().unwrap().len(), 1);
     let tasks_after: Vec<String> = host
         .engine
-        .tasks(&bosco_api::web::TaskQuery::default())
+        .tasks(&bosco_core::api::web::TaskQuery::default())
         .unwrap()
         .items
         .into_iter()
@@ -4247,7 +4247,7 @@ async fn preview_hides_planted_private_text_and_leaves_live_state_until_accepted
         .collect();
     let runs_after: Vec<String> = host
         .engine
-        .runs(&bosco_api::web::RunQuery::default())
+        .runs(&bosco_core::api::web::RunQuery::default())
         .unwrap()
         .items
         .into_iter()

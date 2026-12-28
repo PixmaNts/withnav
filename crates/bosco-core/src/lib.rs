@@ -1,6 +1,7 @@
 //! Pure Bosco rules.
 
 pub mod admin;
+pub mod api;
 pub mod app;
 pub mod canonical;
 pub mod confinement;

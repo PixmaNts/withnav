@@ -14,7 +14,7 @@
 pub(crate) mod assignments;
 pub(crate) mod catalogue;
 
-use bosco_api::web::Diagnostic;
+use crate::api::web::Diagnostic;
 
 pub use assignments::Assignments;
 pub use catalogue::{Api, CatalogFormat, Catalogue, Provider};

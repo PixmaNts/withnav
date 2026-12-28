@@ -1,6 +1,6 @@
 use super::*;
 use crate::QuestionAnswered;
-use bosco_api::web::{RunQuery, RunQuestionQuery};
+use bosco_core::api::web::{RunQuery, RunQuestionQuery};
 use serde_json::Value;
 use std::time::Duration;
 
@@ -36,7 +36,7 @@ pub(super) async fn approved(engine: &Engine, workflow: &Value) -> String {
     id
 }
 
-pub(super) async fn pending_question(engine: &Engine, run_id: &str) -> bosco_api::web::RunQuestion {
+pub(super) async fn pending_question(engine: &Engine, run_id: &str) -> bosco_core::api::web::RunQuestion {
     let questions = engine
         .run_questions(&RunQuestionQuery {
             state: Some("pending".into()),
@@ -47,7 +47,7 @@ pub(super) async fn pending_question(engine: &Engine, run_id: &str) -> bosco_api
         .items
         .into_iter()
         .filter(|c| {
-            let bosco_api::web::RunQuestionSubject::Step { run_id: r, .. } = &c.subject;
+            let bosco_core::api::web::RunQuestionSubject::Step { run_id: r, .. } = &c.subject;
             r == run_id
         })
         .collect();
@@ -73,7 +73,7 @@ pub(super) fn step_questions(engine: &Engine) -> usize {
         .unwrap()
         .items
         .into_iter()
-        .filter(|c| matches!(c.subject, bosco_api::web::RunQuestionSubject::Step { .. }))
+        .filter(|c| matches!(c.subject, bosco_core::api::web::RunQuestionSubject::Step { .. }))
         .count()
 }
 
@@ -112,7 +112,7 @@ async fn an_ask_step_waits_then_answers_and_finishes() {
     );
     assert_eq!(
         question.subject,
-        bosco_api::web::RunQuestionSubject::Step {
+        bosco_core::api::web::RunQuestionSubject::Step {
             run_id: first.run_id.clone(),
             node_id: "which".into(),
             iteration: 0,

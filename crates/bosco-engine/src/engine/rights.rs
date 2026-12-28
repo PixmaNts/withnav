@@ -2,7 +2,7 @@
 //! read by the next call: a tool step is refused before anything is sent and an execute call is
 //! refused as unauthorized. A call already dispatched is not undone.
 
-use bosco_api::web::{AgentStepTools, WorkflowRightItem, WorkflowRightKind};
+use bosco_core::api::web::{AgentStepTools, WorkflowRightItem, WorkflowRightKind};
 
 use super::{Engine, EngineError};
 

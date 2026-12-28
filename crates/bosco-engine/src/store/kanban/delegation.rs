@@ -6,7 +6,7 @@ use super::*;
 use crate::kanban::{CreateResult, CreateTask, IncidentIdentity};
 use crate::ports::clock::Clock;
 use crate::run::clock_ms;
-use bosco_api::web::{TaskInterruption, UncertainCall};
+use bosco_core::api::web::{TaskInterruption, UncertainCall};
 use bosco_core::kanban::may_claim;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;

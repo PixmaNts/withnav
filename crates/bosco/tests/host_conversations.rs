@@ -7990,7 +7990,7 @@ fn search_workflow() -> Value {
 //   the workflow stays enabled with no failure counted against it
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_approved_workflow_calls_its_personas_mcp_tool() {
-    use bosco_api::web::RunQuery;
+    use bosco_core::api::web::RunQuery;
     use bosco_engine::{NoteSubmitted, Proposal};
     use withnav_harness::permission::rules::Effect;
     let mcp = support::mcp_server().await;
@@ -8092,7 +8092,7 @@ async fn an_approved_workflow_calls_its_personas_mcp_tool() {
     );
     let workflow = host
         .engine
-        .workflows(&bosco_api::web::WorkflowQuery::default())
+        .workflows(&bosco_core::api::web::WorkflowQuery::default())
         .unwrap()
         .items
         .into_iter()
@@ -8794,7 +8794,7 @@ async fn a_workflow_reaches_a_local_server_only_by_a_rule_that_names_it() {
     let pages = internal_pages().await;
     let port = pages.address().port();
     let needed = |host: &Host| {
-        let runs = host.engine.runs(&bosco_api::web::RunQuery::default());
+        let runs = host.engine.runs(&bosco_core::api::web::RunQuery::default());
         let last = runs.unwrap().items[0].id.clone();
         host.engine.run(&last).unwrap().unwrap().effects[0]
             .needed_rule
@@ -8938,7 +8938,7 @@ async fn a_workflow_keeps_the_text_of_an_mcp_answer() {
         assert_eq!(host.note(id, "lamp").await, Ok(expected.to_owned()), "{id}");
         let runs = host
             .engine
-            .runs(&bosco_api::web::RunQuery {
+            .runs(&bosco_core::api::web::RunQuery {
                 workflow: Some(id.into()),
                 ..Default::default()
             })
@@ -9305,7 +9305,7 @@ async fn a_replayed_workflow_call_returns_its_first_run_after_a_restart() {
     let first = single_result(&host.turn("budget", &budget, &said).await).to_string();
     let run = host
         .engine
-        .runs(&bosco_api::web::RunQuery {
+        .runs(&bosco_core::api::web::RunQuery {
             workflow: Some("classeur".into()),
             ..Default::default()
         })
@@ -9516,7 +9516,7 @@ async fn a_delegated_persona_turn_calls_its_authorized_workflow() {
     assert_eq!(host.call_rows("classeur"), (1, 1));
     let run = host
         .engine
-        .runs(&bosco_api::web::RunQuery {
+        .runs(&bosco_core::api::web::RunQuery {
             workflow: Some("classeur".into()),
             ..Default::default()
         })
@@ -9801,7 +9801,7 @@ async fn a_call_still_running_at_its_allowance_answers_running_with_its_run_id()
     assert_eq!(result["status"], "ok", "{result}");
     let runs = host
         .engine
-        .runs(&bosco_api::web::RunQuery {
+        .runs(&bosco_core::api::web::RunQuery {
             workflow: Some("classeur".into()),
             ..Default::default()
         })
@@ -10195,7 +10195,7 @@ async fn a_withdrawn_native_right_comes_back_only_by_a_proposal_that_names_it() 
         Err(("revoked".into(), String::new())),
         "no call is recorded"
     );
-    let runs = host.engine.runs(&bosco_api::web::RunQuery::default());
+    let runs = host.engine.runs(&bosco_core::api::web::RunQuery::default());
     let last = runs.unwrap().items[0].id.clone();
     let detail = host.engine.run(&last).unwrap().unwrap();
     assert_eq!(detail.right_withdrawn.as_deref(), Some("page"));
@@ -10405,7 +10405,7 @@ async fn a_withdrawn_execute_right_names_and_refuses_the_workflows_that_call_it(
     host.engine.drain_runs().await.unwrap();
     let runs = host
         .engine
-        .runs(&bosco_api::web::RunQuery {
+        .runs(&bosco_core::api::web::RunQuery {
             workflow: Some("appelant".into()),
             ..Default::default()
         })

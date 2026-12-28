@@ -7,8 +7,8 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use bosco_api::app::SendAsk;
-use bosco_api::web::{
+use bosco_core::api::app::SendAsk;
+use bosco_core::api::web::{
     AgentAsk, Question, QuestionDetail, Questions, Reply, RunQuestionQuery, RunQuestionSubject,
 };
 use bosco_core::display::visible;

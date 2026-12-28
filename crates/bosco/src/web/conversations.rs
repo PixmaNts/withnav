@@ -18,7 +18,7 @@ use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::{Extension, Json};
-use bosco_api::web::Diagnostic;
+use bosco_core::api::web::Diagnostic;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use ulid::Ulid;
@@ -299,7 +299,7 @@ pub(super) fn session_problem(error: ServerError) -> Response {
     problem::problem(
         status,
         code,
-        vec![bosco_api::web::Diagnostic {
+        vec![bosco_core::api::web::Diagnostic {
             code: code.to_owned(),
             path,
             step_id: None,

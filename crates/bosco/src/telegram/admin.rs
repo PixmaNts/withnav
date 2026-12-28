@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use bosco_api::admin::{
+use bosco_core::api::admin::{
     AdminTelegramBot, AdminTelegramCandidate, AdminTelegramCandidates, AdminTelegramChannelWrite,
     AdminTelegramForum, AdminTelegramState, AdminTelegramToken, AdminTelegramTopic,
     TelegramProbeFailure, TelegramTokenSource,

@@ -1,6 +1,6 @@
 //! What apps send outside, for the host that sends it: its questions and its record.
 
-use bosco_api::app::AppWaiver;
+use bosco_core::api::app::AppWaiver;
 
 use super::{Engine, EngineError};
 use crate::apps::{ActionMade, ActionState, KeptQuestion, NewAction, Start};

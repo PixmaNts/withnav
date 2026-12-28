@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::ops::ControlFlow;
 use std::sync::{Arc, MutexGuard, PoisonError};
 
-use bosco_api::app::SendAsk;
+use bosco_core::api::app::SendAsk;
 use bosco_core::app::{Manifest, arguments};
 use bosco_engine::apps::{ActionMade, ActionState, KeptQuestion};
 use serde::{Deserialize, Serialize};
@@ -27,7 +27,7 @@ const NO_LONGER: &str = "Cette demande n’attend plus votre réponse.";
 #[derive(Debug, PartialEq)]
 pub enum Pressed {
     Said(String),
-    Shown(Box<bosco_api::display::Display>),
+    Shown(Box<bosco_core::api::display::Display>),
     /// Nothing left and nothing was kept: what would leave, for the owner to decide.
     Ask(Box<SendAsk>),
     /// Something left, and Bosco's own words are the only true ones.

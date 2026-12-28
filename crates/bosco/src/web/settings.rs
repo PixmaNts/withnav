@@ -12,12 +12,12 @@ use axum::extract::State;
 use axum::extract::rejection::BytesRejection;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use bosco_api::admin::{
+use bosco_core::api::admin::{
     AdminAutomaticBackupsWrite, AdminConversationWrite, AdminPublicAccess, AdminPublicAccessValues,
     AdminPublicAccessWrite, AdminRetentionWrite, AdminSettingsWrite, AdminTimeZone,
     AdminTimeZoneWrite, AdminZone, AdminZoneWorkflow,
 };
-use bosco_api::web::{Diagnostic, WorkflowQuery};
+use bosco_core::api::web::{Diagnostic, WorkflowQuery};
 use bosco_core::time::zone;
 use bosco_engine::{Engine, RetentionSaved};
 use std::path::{Path, PathBuf};

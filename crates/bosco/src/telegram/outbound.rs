@@ -7,7 +7,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
-use bosco_api::web::ProposalItem;
+use bosco_core::api::web::ProposalItem;
 use bosco_core::time::instant;
 use bosco_engine::{Engine, EngineError, Sending};
 use serde_json::{Value, json};

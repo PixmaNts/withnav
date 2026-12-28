@@ -8,7 +8,7 @@
 //! existing `source` columns and is never touched by an approval.
 
 use crate::engine::reading::quoted;
-use bosco_api::web::SourceItem;
+use bosco_core::api::web::SourceItem;
 use bosco_core::time::cron::Schedule;
 use serde_json::{Value, json};
 

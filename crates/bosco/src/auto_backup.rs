@@ -9,8 +9,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use bosco_api::admin::{AdminAutomaticBackups, AdminBackupFailure};
-use bosco_api::web::BackupOutage;
+use bosco_core::api::admin::{AdminAutomaticBackups, AdminBackupFailure};
+use bosco_core::api::web::BackupOutage;
 use bosco_core::time::schedule::Daily;
 use bosco_core::time::zone::{Zone, to_local};
 use bosco_engine::Engine;

@@ -200,7 +200,7 @@ async fn code(response: Response, status: StatusCode) -> String {
 
 fn runs(engine: &Engine) -> Vec<(String, String)> {
     engine
-        .runs(&bosco_api::web::RunQuery::default())
+        .runs(&bosco_core::api::web::RunQuery::default())
         .unwrap()
         .items
         .into_iter()

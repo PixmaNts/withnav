@@ -4,7 +4,7 @@
 //! since the engine already bounds the value.
 
 use super::words::hidden;
-use bosco_api::display::{Block, Column, Display, Item, List, Scalar, Table, Text};
+use crate::api::display::{Block, Column, Display, Item, List, Scalar, Table, Text};
 use serde_json::{Map, Value};
 
 /// The fields that usually name a thing, best first.

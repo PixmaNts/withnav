@@ -4,7 +4,7 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use bosco_api::app::{Evidence, Shown};
+use bosco_core::api::app::{Evidence, Shown};
 use bosco_core::app::{ToolPin, Tools as Pins};
 use bosco_engine::apps::{APPROVE, APPROVE_KEPT, APPROVE_TRIED, NewApp};
 

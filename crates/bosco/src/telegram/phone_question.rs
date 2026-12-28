@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use bosco_api::web::{AgentAsk, AgentAskPart};
+use bosco_core::api::web::{AgentAsk, AgentAskPart};
 use bosco_core::{confinement, display};
 use serde_json::{Value, json};
 use withnav_harness::permission::decisions;

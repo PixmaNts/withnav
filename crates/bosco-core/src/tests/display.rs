@@ -1,7 +1,7 @@
 use crate::display::*;
 
 use crate::time::zone::named_zone;
-use bosco_api::display::{Block, Scalar};
+use crate::api::display::{Block, Scalar};
 use serde_json::{Value, json};
 
 fn paris() -> &'static dyn crate::time::zone::Zone {
@@ -333,7 +333,7 @@ fn the_schema_names_exactly_the_fields_that_are_read() {
 
 // --- drawings ---
 
-fn drawn(body: &str) -> Result<Display, Vec<bosco_api::web::Diagnostic>> {
+fn drawn(body: &str) -> Result<Display, Vec<crate::api::web::Diagnostic>> {
     let svg = format!("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 360 100'>{body}</svg>");
     read(&with("/blocks/4/svg", json!(svg)))
 }

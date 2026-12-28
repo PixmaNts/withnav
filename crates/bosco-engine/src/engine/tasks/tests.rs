@@ -1,6 +1,6 @@
 use super::*;
 use crate::Engine;
-use bosco_api::web::TaskQuery;
+use bosco_core::api::web::TaskQuery;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// 2026-12-09 10:00 in Paris (UTC+1), a Wednesday.
@@ -834,7 +834,7 @@ fn the_owner_edits_and_moves_an_ordinary_task() {
 //   dependency and naming a new one both work; more than eight or repeated ids are refused
 #[test]
 fn a_task_names_existing_predecessors_without_a_cycle() {
-    use bosco_api::web::TaskDependencyItem;
+    use bosco_core::api::web::TaskDependencyItem;
     let (_dir, engine) = engine();
     let rt = runtime();
     let a = rt

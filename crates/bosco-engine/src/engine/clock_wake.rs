@@ -11,7 +11,7 @@
 //! admitted: the same instant of the same version is admitted once that changes, never another
 //! version's.
 
-use bosco_api::input::Admission;
+use bosco_core::api::input::Admission;
 use bosco_core::input::instant_ms;
 
 use super::{Engine, EngineError};

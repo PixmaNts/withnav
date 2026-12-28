@@ -13,7 +13,7 @@ use crate::ports::agents::{
 };
 use crate::ports::tools::{PersonaTools, ToolAnswer, ToolDescription, ToolFailure, ToolRequest};
 use crate::{Permit, QuestionAnswered, RunCancelOutcome, WorkflowCall};
-use bosco_api::web::{RunCancellation, RunCancelled, RunItem};
+use bosco_core::api::web::{RunCancellation, RunCancelled, RunItem};
 
 const BY_OWNER: Option<&str> = Some("cancelled_by_owner");
 

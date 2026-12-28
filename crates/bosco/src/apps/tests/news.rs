@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use axum::Router;
 use axum::http::StatusCode;
 use axum::routing::get;
-use bosco_api::bar::BarSeen;
+use bosco_core::api::bar::BarSeen;
 
 use super::*;
 use crate::source_fetch::serve_loopback;

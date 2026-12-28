@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime};
 
-use bosco_api::web::{TaskDetail, TaskItem};
+use bosco_core::api::web::{TaskDetail, TaskItem};
 use bosco_core::kanban::{Actor, Creator, TaskState};
 use serde_json::json;
 

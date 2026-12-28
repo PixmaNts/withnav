@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use bosco_api::web::NewScheduledTask;
+use bosco_core::api::web::NewScheduledTask;
 use bosco_core::display::words;
 use bosco_engine::EngineError;
 use serde::{Deserialize, Serialize};

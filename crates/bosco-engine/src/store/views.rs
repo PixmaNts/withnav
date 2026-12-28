@@ -3,7 +3,7 @@
 #![allow(clippy::disallowed_macros)]
 
 use super::{Store, StoreError};
-use bosco_api::web::{
+use bosco_core::api::web::{
     Page, Party, Provenance, RunQuestion, RunQuestionSubject, TaskAgent, TaskDependencyItem,
     TaskDetail, TaskItem,
 };

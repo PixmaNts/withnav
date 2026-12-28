@@ -1,6 +1,6 @@
 //! The data set aside: listed, taken away, erased, and taken back as its app is installed again.
 
-use bosco_api::app::AsideItem;
+use bosco_core::api::app::AsideItem;
 
 use bosco_engine::apps::APPROVE_KEPT;
 

@@ -8,7 +8,7 @@ pub struct NodeHistory {
     pub node_id: String,
     pub iteration: u64,
     pub duration_ms: Option<u64>,
-    pub usage: Option<bosco_api::web::ModelUsage>,
+    pub usage: Option<bosco_core::api::web::ModelUsage>,
     pub decision: Option<String>,
     /// The stable code of the failure that ended the run at this node, if it is the failing one.
     pub failure: Option<String>,

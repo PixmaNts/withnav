@@ -8,8 +8,8 @@ use bosco_core::definitions::blocks;
 use bosco_core::definitions::workflow::{StepKind, Workflow};
 use std::sync::Arc;
 
-use bosco_api::app::{AppVersion, Evidence};
-use bosco_api::web::ProposalItem;
+use bosco_core::api::app::{AppVersion, Evidence};
+use bosco_core::api::web::ProposalItem;
 use bosco_core::app::{Files, Tools};
 use bosco_core::canonical;
 use bosco_core::display;

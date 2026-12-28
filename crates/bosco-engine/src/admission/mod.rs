@@ -1,6 +1,6 @@
 //! Sender-owned identity; authentication and authorization are separate checks.
 
-use bosco_api::input::Envelope;
+use bosco_core::api::input::Envelope;
 use serde_json::Value;
 
 /// Constructed only by strict envelope parsing and sender-field canonicalization.

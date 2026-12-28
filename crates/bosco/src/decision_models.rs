@@ -6,7 +6,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use bosco_api::admin::DecisionTestReason;
+use bosco_core::api::admin::DecisionTestReason;
 use bosco_engine::ports::models::{
     CompleteRequest, DecideRequest, Decision, ModelCall, ModelError, ModelFuture, Models,
     OutputBounds, Usage,

@@ -10,7 +10,6 @@ publish = false
 test-support = []
 
 [dependencies]
-bosco-api = { path = "../bosco-api" }
 bosco-core = { path = "../bosco-core" }
 futures-util.workspace = true
 serde.workspace = true

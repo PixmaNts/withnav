@@ -7,7 +7,7 @@ use super::branch::fresh;
 use super::*;
 use crate::ports::transform::TransformReply;
 use crate::test_support::ports::ScriptedTransforms;
-use bosco_api::web::TaskDetail;
+use bosco_core::api::web::TaskDetail;
 
 fn clock_at(hour: u8) -> String {
     format!("2026-12-09T{hour:02}:00:00+01:00")

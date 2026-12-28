@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use bosco_api::admin::{
+use bosco_core::api::admin::{
     AdminAutomaticBackupsWrite, AdminConversationWrite, AdminSettingsWrite, AdminTimeZoneWrite,
 };
 use bosco_engine::Engine;

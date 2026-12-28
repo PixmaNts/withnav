@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use bosco_api::web::ProposalItem;
+use bosco_core::api::web::ProposalItem;
 
 use super::{Change, Choice, Content, Sheet};
 use crate::persona_host::HostCore;

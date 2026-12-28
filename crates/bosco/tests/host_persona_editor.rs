@@ -3184,7 +3184,7 @@ async fn the_bosco_delegates_a_web_comparison_to_shopper() {
     );
     let all = host
         .engine
-        .tasks(&bosco_api::web::TaskQuery::default())
+        .tasks(&bosco_core::api::web::TaskQuery::default())
         .unwrap();
     assert_eq!(all.items.len(), 4, "the earlier task and three delegations");
     assert!(
@@ -3347,7 +3347,7 @@ async fn a_delegation_fails_cleanly() {
     );
     host.answer_questions("bosco", &id, events, "reject").await;
     assert_eq!(host.conversation_count("shopper").await, 0);
-    let none = bosco_api::web::TaskQuery::default();
+    let none = bosco_core::api::web::TaskQuery::default();
     assert!(host.engine.tasks(&none).unwrap().items.is_empty());
 
     for (target, code) in [("nobody", "unknown_persona"), ("bosco", "self_delegation")] {
@@ -3591,7 +3591,7 @@ impl Host {
 
     async fn task_count(&self) -> usize {
         self.engine
-            .tasks(&bosco_api::web::TaskQuery::default())
+            .tasks(&bosco_core::api::web::TaskQuery::default())
             .unwrap()
             .items
             .len()
@@ -3760,7 +3760,7 @@ async fn the_owner_schedules_scheduled_tasks_that_run_without_a_browser() {
     let before: Vec<Value> = host.scheduled_tasks().await;
     let snapshot = host
         .engine
-        .tasks(&bosco_api::web::TaskQuery::default())
+        .tasks(&bosco_core::api::web::TaskQuery::default())
         .unwrap()
         .items;
     let host = host.restart().await;
@@ -3770,7 +3770,7 @@ async fn the_owner_schedules_scheduled_tasks_that_run_without_a_browser() {
     tokio::time::sleep(Duration::from_millis(300)).await;
     let after = host
         .engine
-        .tasks(&bosco_api::web::TaskQuery::default())
+        .tasks(&bosco_core::api::web::TaskQuery::default())
         .unwrap()
         .items;
     assert_eq!(after, snapshot, "a restart replays nothing");
@@ -6225,13 +6225,13 @@ impl Host {
     fn engine_counts(&self) -> (usize, usize) {
         let tasks = self
             .engine
-            .tasks(&bosco_api::web::TaskQuery::default())
+            .tasks(&bosco_core::api::web::TaskQuery::default())
             .unwrap()
             .items
             .len();
         let runs = self
             .engine
-            .runs(&bosco_api::web::RunQuery::default())
+            .runs(&bosco_core::api::web::RunQuery::default())
             .unwrap()
             .items
             .len();
@@ -7036,7 +7036,7 @@ async fn a_delegation_to_a_paused_persona_is_refused() {
     let result = tool_result(requests.last().unwrap());
     assert!(result.contains("persona_paused"), "{result}");
     assert_eq!(host.conversation_count("shopper").await, 0);
-    let none = bosco_api::web::TaskQuery::default();
+    let none = bosco_core::api::web::TaskQuery::default();
     assert!(host.engine.tasks(&none).unwrap().items.is_empty());
     host.personas.close().await;
 }

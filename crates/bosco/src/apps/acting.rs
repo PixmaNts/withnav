@@ -3,7 +3,7 @@
 //! first. A stop, a lost reply or a timeout after it left is an unknown outcome: it is said as
 //! such and Bosco never sends it again.
 
-use bosco_api::app::{SendAsk, SendField, SendRequest, SendSecret};
+use bosco_core::api::app::{SendAsk, SendField, SendRequest, SendSecret};
 use bosco_core::display::exact;
 use bosco_engine::Engine;
 use bosco_engine::apps::{ActionMade, ActionState, NewAction, Start};

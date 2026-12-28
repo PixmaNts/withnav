@@ -7,7 +7,7 @@ use bosco_core::time::instant;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use bosco_api::admin::AdminSecret;
+use bosco_core::api::admin::AdminSecret;
 
 /// The vault file that holds the secrets, in Bosco's configuration directory.
 pub const FILE: &str = crate::vault::FILE;

@@ -4,7 +4,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::display::Display;
+use crate::api::display::Display;
 
 /// One input Bosco asks the owner for, or that a button, a person or a workflow gives.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

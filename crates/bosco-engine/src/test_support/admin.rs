@@ -7,7 +7,7 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex};
 
-use bosco_api::admin::{AdminConnectionTest, CredentialState};
+use bosco_core::api::admin::{AdminConnectionTest, CredentialState};
 use bosco_core::admin::Provider;
 
 use crate::ports::admin::{AdminEnvironment, AnnouncedModel, PersonaModel};

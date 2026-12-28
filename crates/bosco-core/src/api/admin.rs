@@ -561,7 +561,7 @@ pub struct AdminConversationSettings {
     /// The names of the values the file sets; the others are at their default.
     pub set: Vec<String>,
     /// A value of the file the harness refuses, at its field.
-    pub problems: Vec<crate::web::Diagnostic>,
+    pub problems: Vec<crate::api::web::Diagnostic>,
     /// Whether a model is assigned to the metacognition layer, which the review and the
     /// `metacognition` summary writer call.
     pub metacognition_assigned: bool,

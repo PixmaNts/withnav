@@ -958,7 +958,7 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   [Bosco README](crates/bosco/README.md). SQL stays in `bosco-engine`'s `store/`: a
   new web read is a store projection (`store/views.rs` for tasks and cards,
   `store/workflow_views.rs` for workflows and runs) behind an `Engine` method returning an
-  `bosco-api` body, in the file of its domain under `engine/` (`engine.rs` keeps the struct,
+  `bosco-core::api` body, in the file of its domain under `engine/` (`engine.rs` keeps the struct,
   the opening, the ports and the clock), then one line in the host's route table (`crates/bosco/src/web/routes.rs`).
   A write is a public `Engine` method too (`Engine::create_task_after`, `Engine::finish_task_as_owner`
   in `engine/tasks.rs`; `Engine::propose_in`, `Engine::accept_definition` in
@@ -1135,7 +1135,7 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   host. Text that came from outside keeps its mark through `bosco-core`'s
   `definitions/origin.rs` (`docs/adr/0037-workflow-native-tools-and-text.md`).
 
-- Information shown to the owner as data is a display: its shapes are `bosco-api`'s
+- Information shown to the owner as data is a display: its shapes are `bosco-core::api`'s
   `display.rs`; `bosco-core`'s `display/` reads one an author made (`read`, with the bounds in
   `limits` and what a drawing may hold in `drawing.rs`), makes one of any JSON value (`of_data`),
   writes its Telegram text (`text`) and gives an author its schema (`schema`). The page draws it with

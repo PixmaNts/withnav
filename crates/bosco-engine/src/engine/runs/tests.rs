@@ -3,7 +3,7 @@ use crate::Proposal;
 use crate::run_questions::Client;
 use crate::test_support::clock::ControlledClock;
 use crate::test_support::sample::{self, INVOICE_LABEL as LABEL, SampleInvoice, Submitted};
-use bosco_api::web::{Provenance, RunQuery, TaskItem, TaskQuery};
+use bosco_core::api::web::{Provenance, RunQuery, TaskItem, TaskQuery};
 use serde_json::{Value, json};
 use std::path::Path;
 use std::sync::Arc;

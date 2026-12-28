@@ -45,7 +45,7 @@ fn edit_problem(error: EditError) -> Response {
     problem::problem(
         status,
         code,
-        vec![bosco_api::web::Diagnostic {
+        vec![bosco_core::api::web::Diagnostic {
             code: code.to_owned(),
             path,
             step_id: None,

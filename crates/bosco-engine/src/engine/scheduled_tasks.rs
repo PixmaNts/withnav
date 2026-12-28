@@ -8,7 +8,7 @@
 use crate::ids::fresh_id;
 use std::time::Duration;
 
-use bosco_api::web::{Diagnostic, NewScheduledTask, ScheduledTaskItem};
+use bosco_core::api::web::{Diagnostic, NewScheduledTask, ScheduledTaskItem};
 
 pub(super) use super::reminders::millis;
 use super::{Engine, EngineError};

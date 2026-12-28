@@ -15,7 +15,7 @@ use serde_json::Value;
 
 use std::collections::BTreeSet;
 
-use bosco_api::web::{
+use bosco_core::api::web::{
     AgentStepTools, WithdrawnRight, WorkflowCaller, WorkflowRightItem, WorkflowRightKind,
 };
 use bosco_core::definitions::workflow::{Step, StepKind, Workflow};

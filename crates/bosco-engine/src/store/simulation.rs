@@ -127,7 +127,7 @@ pub(crate) enum ReplaySnapshotOutcome {
     /// It offers a source.
     NotWorkflow,
     NotModification,
-    Blocked(Vec<bosco_api::web::Diagnostic>),
+    Blocked(Vec<bosco_core::api::web::Diagnostic>),
     StateTooLarge,
     InputUnavailable {
         admission_id: i64,

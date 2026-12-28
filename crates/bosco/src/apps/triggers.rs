@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, PoisonError};
 use std::time::{Duration, Instant};
 
-use bosco_api::app::TriggerItem;
+use bosco_core::api::app::TriggerItem;
 use bosco_core::app::{ModelStep, Trigger, reader};
 use bosco_engine::ports::agents::{AgentFailure, AgentRequest, PersonaAgents};
 use bosco_engine::{Engine, Posted};

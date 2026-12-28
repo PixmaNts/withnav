@@ -1,7 +1,7 @@
 //! The questions the engine holds, as Telegram shows and answers them: a workflow's `ask` step. A
 //! button carries the question's id; the engine takes the answer once.
 
-use bosco_api::web::{RunQuestion, RunQuestionQuery, RunQuestionSubject};
+use bosco_core::api::web::{RunQuestion, RunQuestionQuery, RunQuestionSubject};
 use bosco_core::display;
 use bosco_core::time::zone::{Zone, to_local};
 use bosco_engine::run_questions::Client;

@@ -2,8 +2,8 @@
 //! scheduled task that asks one again is stored, and stopped, in the same transaction as its display.
 #![allow(clippy::disallowed_macros)]
 
-use bosco_api::display::Answer;
-use bosco_api::web::{AnswerRef, KeptDisplay, RefreshFailure};
+use bosco_core::api::display::Answer;
+use bosco_core::api::web::{AnswerRef, KeptDisplay, RefreshFailure};
 use rusqlite::{OptionalExtension, Row, Transaction, params};
 use serde_json::Value;
 

@@ -7,7 +7,6 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [dependencies]
-bosco-api = { path = "../bosco-api" }
 jiff = { version = "1.1", default-features = false, features = ["std", "tzdb-bundle-always"] }
 # Reads a drawing an author wrote: a strict XML reader without entities or DTD, already in Cargo.lock.
 roxmltree = "0.21"

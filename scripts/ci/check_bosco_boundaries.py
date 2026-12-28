@@ -14,7 +14,7 @@ WITHNAV_MEMBERS = frozenset({
     "withnav-session-http",
 })
 BOSCO_MEMBERS = frozenset({
-    "bosco", "bosco-api", "bosco-core", "bosco-engine", "bosco-n1-worker",
+    "bosco", "bosco-core", "bosco-engine", "bosco-n1-worker",
 })
 IO_DEPENDENCIES = frozenset({"tokio", "reqwest", "rusqlite", "axum"})
 
@@ -167,13 +167,12 @@ def check(metadata):
     for name in sorted(BOSCO_MEMBERS):
         forbid(name, {"withnav"}, "bosco dependency on WithNav root")
     forbid("bosco-engine", {"withnav-harness", "axum"}, "engine boundary")
-    for name in ("bosco-api", "bosco-core"):
+    for name in ("bosco-core",):
         forbid(name, IO_DEPENDENCIES | {"withnav-harness", "withnav"}, "pure crate boundary")
-    forbid("bosco-api", set(members), "API workspace dependency", workspace_only=True)
-    forbid("bosco-core", set(members) - {"bosco-api"}, "core workspace dependency", workspace_only=True)
-    forbid("bosco-engine", set(members) - {"bosco-api", "bosco-core"}, "engine workspace dependency", workspace_only=True)
+    forbid("bosco-core", set(members), "core workspace dependency", workspace_only=True)
+    forbid("bosco-engine", set(members) - {"bosco-core"}, "engine workspace dependency", workspace_only=True)
     forbid("bosco-n1-worker", IO_DEPENDENCIES | {"bosco-engine", "withnav-harness"}, "worker boundary")
-    forbid("bosco-n1-worker", set(members) - {"bosco-api"}, "process workspace dependency", workspace_only=True)
+    forbid("bosco-n1-worker", set(members), "process workspace dependency", workspace_only=True)
     return errors + check_engine_test_support(metadata)
 
 

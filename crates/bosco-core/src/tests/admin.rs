@@ -35,14 +35,14 @@ fn proxy_catalogue() -> serde_json::Value {
 }
 
 /// Every diagnostic a document earns, shape or semantics: what a write path runs before storing.
-fn refuse(document: serde_json::Value) -> Vec<bosco_api::web::Diagnostic> {
+fn refuse(document: serde_json::Value) -> Vec<crate::api::web::Diagnostic> {
     match Catalogue::check(document) {
         Checked::Invalid(errors) => errors,
         Checked::Ok(catalogue) => catalogue.validate(),
     }
 }
 
-fn codes(errors: Vec<bosco_api::web::Diagnostic>) -> Vec<(String, String)> {
+fn codes(errors: Vec<crate::api::web::Diagnostic>) -> Vec<(String, String)> {
     errors
         .into_iter()
         .map(|error| (error.code, error.path))

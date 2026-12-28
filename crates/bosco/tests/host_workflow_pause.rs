@@ -547,7 +547,7 @@ async fn the_owner_alone_cancels_a_run() {
     assert_eq!(host.post_event("e-1").await.status(), StatusCode::ACCEPTED);
     let run = host
         .engine
-        .runs(&bosco_api::web::RunQuery::default())
+        .runs(&bosco_core::api::web::RunQuery::default())
         .unwrap()
         .items
         .remove(0)

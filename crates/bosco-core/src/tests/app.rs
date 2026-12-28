@@ -295,7 +295,7 @@ fn private_files_beside_the_outside_come_first() {
     assert!(said.iter().any(|a| a.text == "N’a aucun accès à Internet."));
 }
 
-fn view(value: Value) -> Result<bosco_api::display::Display, String> {
+fn view(value: Value) -> Result<crate::api::display::Display, String> {
     let manifest = crate::app::read("garden", &files(TOML)).unwrap();
     crate::display::read_view(&value, &manifest).map_err(|problems| {
         problems
@@ -386,14 +386,14 @@ fn unforeseen_data_does_not_cost_the_owner_his_page() {
     ]}))
     .unwrap();
     assert_eq!(read.blocks.len(), 2);
-    let bosco_api::display::Block::List(list) = &read.blocks[0] else {
+    let crate::api::display::Block::List(list) = &read.blocks[0] else {
         panic!("{read:?}");
     };
     assert_eq!(list.items[0].title.chars().count(), 200);
     assert!(list.items[0].title.starts_with("a b") && list.items[0].title.ends_with('…'));
     assert_eq!((&list.items[0].text, &list.items[0].url), (&None, &None));
     assert_eq!((list.items[1].title.as_str(), list.items.len()), ("…", 200));
-    let bosco_api::display::Block::Chart(chart) = &read.blocks[1] else {
+    let crate::api::display::Block::Chart(chart) = &read.blocks[1] else {
         panic!("{read:?}");
     };
     assert_eq!(chart.series.len(), 1);
@@ -415,7 +415,7 @@ fn dates_inside_a_sentence_are_written_in_french() {
         read.summary,
         "novembre 2026 : complet au 1er décembre 2026."
     );
-    let bosco_api::display::Block::List(list) = &read.blocks[0] else {
+    let crate::api::display::Block::List(list) = &read.blocks[0] else {
         panic!("{read:?}");
     };
     assert_eq!(list.label.as_deref(), Some("Lu le 23 décembre 2026"));

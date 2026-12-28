@@ -1,6 +1,6 @@
 //! The inputs of a view or a tool: their types, and reading the values given for them.
 
-use bosco_api::app::Field;
+use crate::api::app::Field;
 use serde_json::{Map, Value, json};
 
 /// The words an author writes for a type, beside a fixed list of choices.

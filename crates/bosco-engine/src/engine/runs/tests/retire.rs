@@ -1,7 +1,7 @@
 //! The owner retires a workflow and brings it back: no trigger starts it meanwhile, what was
 //! already admitted finishes, and coming back never catches up.
 
-use bosco_api::web::{WorkflowRetirement, WorkflowRetirementRequest};
+use bosco_core::api::web::{WorkflowRetirement, WorkflowRetirementRequest};
 
 use super::branch::fresh;
 use super::callable::callable_definition;

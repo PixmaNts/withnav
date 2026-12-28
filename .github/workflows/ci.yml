@@ -145,7 +145,7 @@ jobs:
       # Bosco ships for Linux only (systemd service, setrlimit sandbox, unix file modes):
       # on Windows it must build and lint, but its tests run on the Linux job. nav and the
       # shared crates, which ship on Windows, are tested here.
-      - run: cargo test --workspace --locked --features test-support --target x86_64-pc-windows-msvc --exclude bosco --exclude bosco-api --exclude bosco-core --exclude bosco-engine --exclude bosco-n1-worker
+      - run: cargo test --workspace --locked --features test-support --target x86_64-pc-windows-msvc --exclude bosco --exclude bosco-core --exclude bosco-engine --exclude bosco-n1-worker
       - run: cargo clippy --workspace --all-targets --locked --features test-support --target x86_64-pc-windows-msvc -- -D warnings
       - run: cargo fmt --check
 

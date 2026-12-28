@@ -3,7 +3,7 @@
 //! their own blocks).
 
 use crate::workers::choose::MAX_ITEMS;
-use bosco_api::web::{
+use bosco_core::api::web::{
     ClockTrigger, CronTrigger, Graph, GraphEdge, GraphNode, KindRef, Outages, OwnerDoneTrigger,
     Page, SeenSet, WorkflowDefinition, WorkflowDetail, WorkflowItem, WorkflowQuery,
 };

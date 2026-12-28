@@ -1,7 +1,7 @@
 //! The owner cancels one run, as a host offers it: a read of what the cancellation would act on,
 //! then the cancellation itself ([`crate::store::cancel`]).
 
-use bosco_api::web::{RunCancellation, RunCancelled};
+use bosco_core::api::web::{RunCancellation, RunCancelled};
 
 use super::{Engine, EngineError};
 

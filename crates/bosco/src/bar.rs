@@ -10,7 +10,7 @@ use std::io::Read;
 use std::path::Path;
 use std::sync::{Mutex, PoisonError};
 
-use bosco_api::bar::{Bar, BarItem, BarLook, BarSeen, BarWrite};
+use bosco_core::api::bar::{Bar, BarItem, BarLook, BarSeen, BarWrite};
 use bosco_core::app::look;
 use serde::{Deserialize, Serialize};
 

@@ -2,7 +2,7 @@
 //! earlier version or a model replacement proposes it. The engine keeps it, checks it and accepts
 //! it itself: what the owner reads is read again each time, against the home as it is.
 
-use bosco_api::web::{Diagnostic, ProposalItem};
+use bosco_core::api::web::{Diagnostic, ProposalItem};
 use bosco_engine::Offered;
 
 use super::{Change, Content, Sheet};

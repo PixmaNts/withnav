@@ -3,7 +3,7 @@
 //! proposes and accepts itself (`definitions`).
 #![allow(clippy::disallowed_macros)]
 
-use bosco_api::web::ProposalItem;
+use bosco_core::api::web::ProposalItem;
 use rusqlite::{OptionalExtension, Row, Transaction, params};
 
 use super::{Store, StoreError};

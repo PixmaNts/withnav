@@ -6,7 +6,7 @@ use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
-use bosco_api::web::{Diagnostic, MAX_TEST_CASES, TestCasesRequest};
+use bosco_core::api::web::{Diagnostic, MAX_TEST_CASES, TestCasesRequest};
 use bosco_engine::{ReplayInputUnavailable, ReplayOutcome, TestCasesOutcome};
 
 use super::HostState;

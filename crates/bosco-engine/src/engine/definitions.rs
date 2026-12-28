@@ -3,7 +3,7 @@
 //! exactly that version or nothing. Here too, what an app's question and a question show.
 
 use crate::ids::fresh_id;
-use bosco_api::web::{
+use bosco_core::api::web::{
     CallableWorkflowItem, DefinitionChange, Diagnostic, KindRef, Page, RunQuestion,
     RunQuestionQuery, SourceItem, WithdrawnRight, WorkflowVersionItem,
 };
@@ -536,7 +536,7 @@ pub(super) fn render(mut item: RunQuestion) -> RunQuestion {
 }
 
 /// The list a question has the owner pick from, as frozen with its question.
-fn chosen_from(request: &Value) -> Option<bosco_api::display::Block> {
+fn chosen_from(request: &Value) -> Option<bosco_core::api::display::Block> {
     let shown = request.pointer("/choose/shown")?;
     serde_json::from_value(
         serde_json::json!({"type": "list", "numbered": true, "exact": true, "items": shown}),

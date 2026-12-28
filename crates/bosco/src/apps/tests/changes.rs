@@ -2,7 +2,7 @@
 //! to those the owner has. In a trial, a second version deleted a stored operation while its proposal
 //! said « Vos données restent » (2026-12-23).
 
-use bosco_api::app::{DataEffect, ShownApp};
+use bosco_core::api::app::{DataEffect, ShownApp};
 
 use super::*;
 

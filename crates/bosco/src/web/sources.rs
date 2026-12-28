@@ -15,7 +15,7 @@ use axum::Json;
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use bosco_api::web::{
+use bosco_core::api::web::{
     Diagnostic, EventAccepted, Sources, WebhookCreate, WebhookCreated, WebhookSource, WebhookStatus,
 };
 use bosco_engine::{SourceStop, WebhookEvent, WebhookProvisioned, WebhookStop};

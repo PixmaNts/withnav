@@ -2,7 +2,7 @@
 //! a proposal are the host's.
 
 use crate::ids::fresh_id;
-use bosco_api::web::ProposalItem;
+use bosco_core::api::web::ProposalItem;
 
 use super::{Engine, EngineError};
 

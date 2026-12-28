@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use bosco_api::bar::BarSeen;
+use bosco_core::api::bar::BarSeen;
 use bosco_core::app::Access;
 use serde::{Deserialize, Serialize};
 use tokio::task::JoinSet;

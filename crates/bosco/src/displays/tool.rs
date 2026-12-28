@@ -10,8 +10,8 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, Weak};
 
-use bosco_api::display::Answer;
-use bosco_api::web::{Diagnostic, RhythmRequest};
+use bosco_core::api::display::Answer;
+use bosco_core::api::web::{Diagnostic, RhythmRequest};
 use bosco_core::display::schema_with_reads;
 use serde::Deserialize;
 use serde_json::{Value, json};

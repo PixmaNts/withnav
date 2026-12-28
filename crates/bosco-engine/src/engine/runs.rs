@@ -1,8 +1,8 @@
 //! Running workflows: drain the queued runs, admit one owner's note for one named workflow and
 //! run it, and resume the runs that waited. And the runs as the web API reads them.
 
-use bosco_api::input::Admission;
-use bosco_api::web::{Page, PathStep, RunDetail, RunItem, RunQuery};
+use bosco_core::api::input::Admission;
+use bosco_core::api::web::{Page, PathStep, RunDetail, RunItem, RunQuery};
 use bosco_core::time::instant;
 
 use super::query::{cursor, diagnostic, limit};

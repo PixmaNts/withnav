@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime};
 
-use bosco_api::web::TaskDetail;
+use bosco_core::api::web::TaskDetail;
 
 use crate::{AutoTaskLimits, DelegatedTask, Engine, EngineError, NewTask, Proposal};
 

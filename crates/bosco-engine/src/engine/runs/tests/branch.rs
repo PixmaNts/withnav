@@ -362,7 +362,7 @@ async fn an_unsupported_branch_is_refused_before_any_proposal() {
     }
     assert!(
         engine
-            .workflows(&bosco_api::web::WorkflowQuery::default())
+            .workflows(&bosco_core::api::web::WorkflowQuery::default())
             .unwrap()
             .items
             .is_empty()
@@ -486,7 +486,7 @@ async fn a_result_read_out_of_scope_or_with_a_wrong_field_is_refused() {
     }
     assert!(
         engine
-            .workflows(&bosco_api::web::WorkflowQuery::default())
+            .workflows(&bosco_core::api::web::WorkflowQuery::default())
             .unwrap()
             .items
             .is_empty()

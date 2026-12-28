@@ -4,8 +4,8 @@
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use bosco_api::display::Answer;
-use bosco_api::web::KeptDisplay;
+use bosco_core::api::display::Answer;
+use bosco_core::api::web::KeptDisplay;
 use bosco_engine::{ClaimedScheduledTask, DelegationEnd, EngineError};
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;

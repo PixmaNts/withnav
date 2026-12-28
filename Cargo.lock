@@ -549,7 +549,6 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "blake2 0.10.6",
- "bosco-api",
  "bosco-core",
  "bosco-engine",
  "bosco-n1-worker",
@@ -595,18 +594,9 @@ dependencies = [
 ]
 
 [[package]]
-name = "bosco-api"
-version = "0.1.0"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "bosco-core"
 version = "0.1.0"
 dependencies = [
- "bosco-api",
  "jiff 1.1.0",
  "roxmltree 0.21.2",
  "serde",
@@ -623,7 +613,6 @@ dependencies = [
 name = "bosco-engine"
 version = "0.1.0"
 dependencies = [
- "bosco-api",
  "bosco-core",
  "futures-util",
  "hex",

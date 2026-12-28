@@ -8,8 +8,7 @@ use std::time::Duration;
 
 use axum::Json;
 use axum::body::Body;
-use axum::extract::rejection::PathRejection;
-use axum::extract::{Path, State};
+use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use bosco_api::admin::{AdminDevice, AdminDevices, DevicesDisconnected, PairingLink, PendingLink};
@@ -18,14 +17,14 @@ use tokio::sync::watch;
 use tokio::time::Instant;
 
 use super::no_authentication::no_session;
-use super::now_ms;
-use super::request::params;
+use super::request::PathOf;
 use super::{
     Caller, HostState, browser,
     problem::{self, Refusal},
 };
 use crate::auth;
-use crate::pairing::{Disconnected, Minted, Newcomer, PairingStore};
+use crate::health::now_ms;
+use crate::pairing::{Device, Disconnected, Listing, Minted, Newcomer, PairingStore};
 
 /// How often an open stream checks its session: a revocation from the command line, another
 /// process, and the session's own expiry are seen only this way.
@@ -109,58 +108,51 @@ pub(super) async fn as_owner<T: Send + 'static>(
     };
     let done = browser::browser_operation(state.browser_db.clone(), move |store| {
         operation(store, &secret, now_ms())
-    })
-    .await;
-    match done {
-        Ok(Some(value)) => Ok(value),
-        Ok(None) => Err(problem::unauthenticated().into()),
-        Err(_) => Err(problem::internal().into()),
-    }
+    });
+    done.await?.ok_or_else(|| problem::unauthenticated().into())
 }
 
-/// `GET /api/v1/admin/devices`: the paired browsers and the links not used yet.
+/// The paired browsers and the links not used yet.
 pub(super) async fn list(
     State(state): State<HostState>,
     headers: HeaderMap,
-) -> Result<Response, Refusal> {
+) -> Result<impl IntoResponse, Refusal> {
     let listed = as_owner(&state, &headers, |store, secret, now| {
-        Ok(store.list(secret, now)?.map(|listing| AdminDevices {
-            devices: listing
-                .devices
-                .into_iter()
-                .map(|device| AdminDevice {
-                    id: device.id,
-                    name: device.name,
-                    paired_at: instant::text_or_empty(device.paired_at),
-                    last_used_at: device.last_used_at.map(instant::text_or_empty),
-                    expires_at: instant::text_or_empty(device.expires_at),
-                    current: device.current,
-                    opened_with: device.opened_with.map(|way| way.as_str().to_owned()),
-                    opened_from: device.opened_from,
-                    last_from: device.last_from,
-                })
-                .collect(),
-            pending_links: listing
-                .links
-                .into_iter()
-                .map(|link| PendingLink {
-                    id: link.id,
-                    expires_in_seconds: seconds_left(link.expires_at, now),
-                })
-                .collect(),
-        }))
-    })
-    .await?;
-    Ok(Json(listed).into_response())
+        let listing = store.list(secret, now)?;
+        Ok(listing.map(|listing| shown(listing, now)))
+    });
+    Ok(Json(listed.await?))
 }
 
-/// `POST /api/v1/admin/devices/links`: `201` with a new code, never given again, or `409
-/// too_many_links` when codes printed by the command line hold every place. The page makes the
-/// link, from the address the owner is browsing with.
+fn shown(listing: Listing, now: i64) -> AdminDevices {
+    let device = |device: Device| AdminDevice {
+        id: device.id,
+        name: device.name,
+        paired_at: instant::text_or_empty(device.paired_at),
+        last_used_at: device.last_used_at.map(instant::text_or_empty),
+        expires_at: instant::text_or_empty(device.expires_at),
+        current: device.current,
+        opened_with: device.opened_with.map(|way| way.as_str().to_owned()),
+        opened_from: device.opened_from,
+        last_from: device.last_from,
+    };
+    let link = |link: crate::pairing::PendingLink| PendingLink {
+        id: link.id,
+        expires_in_seconds: seconds_left(link.expires_at, now),
+    };
+    AdminDevices {
+        devices: listing.devices.into_iter().map(device).collect(),
+        pending_links: listing.links.into_iter().map(link).collect(),
+    }
+}
+
+/// `201` with a new code, never given again, or `409 too_many_links` when codes printed by the
+/// command line hold every place. The page makes the link, from the address the owner is browsing
+/// with.
 pub(super) async fn mint(
     State(state): State<HostState>,
     headers: HeaderMap,
-) -> Result<Response, Refusal> {
+) -> Result<impl IntoResponse, Refusal> {
     let minted = as_owner(&state, &headers, |store, secret, now| {
         Ok(store.mint_link(secret, now)?.map(|minted| match minted {
             Minted::Link(link) => Some(PairingLink {
@@ -172,58 +164,51 @@ pub(super) async fn mint(
         }))
     })
     .await?;
-    Ok(match minted {
-        Some(link) => (StatusCode::CREATED, Json(link)).into_response(),
-        None => problem::problem(StatusCode::CONFLICT, "too_many_links", vec![]),
-    })
+    let link = minted.ok_or_else(|| problem::conflict("too_many_links"))?;
+    Ok((StatusCode::CREATED, Json(link)))
 }
 
-/// `DELETE /api/v1/admin/devices/links/{id}`: `204`, or `404` for a link used, expired or
-/// cancelled already.
+/// `204`, or `404` for a link used, expired or cancelled already.
 pub(super) async fn cancel(
     State(state): State<HostState>,
     headers: HeaderMap,
-    id: Result<Path<String>, PathRejection>,
-) -> Result<Response, Refusal> {
-    let id = params(id)?;
+    PathOf(id): PathOf,
+) -> Result<StatusCode, Refusal> {
     let cancelled = as_owner(&state, &headers, move |store, secret, now| {
         store.cancel_link(secret, &id, now)
-    })
-    .await?;
-    Ok(match cancelled {
-        true => StatusCode::NO_CONTENT.into_response(),
-        false => problem::not_found(),
-    })
+    });
+    if !cancelled.await? {
+        return Err(problem::not_found().into());
+    }
+    Ok(StatusCode::NO_CONTENT)
 }
 
-/// `DELETE /api/v1/admin/devices/{id}`: `204`, `404` for no such browser, `409 current_device`
-/// for the caller's own, which signs out through `/api/v1/logout`.
+/// `204`, `404` for no such browser, `409 current_device` for the caller's own, which signs out
+/// through `/api/v1/logout`.
 pub(super) async fn disconnect(
     State(state): State<HostState>,
     headers: HeaderMap,
-    id: Result<Path<String>, PathRejection>,
-) -> Result<Response, Refusal> {
-    let id = params(id)?;
+    PathOf(id): PathOf,
+) -> Result<StatusCode, Refusal> {
     let revocations = state.revocations.clone();
     let disconnected = as_owner(&state, &headers, move |store, secret, now| {
         let done = store.disconnect(secret, &id, now)?;
         revocations.send_replace(());
         Ok(done)
-    })
-    .await?;
-    Ok(match disconnected {
-        Disconnected::Done => StatusCode::NO_CONTENT.into_response(),
-        Disconnected::Current => problem::problem(StatusCode::CONFLICT, "current_device", vec![]),
-        Disconnected::Unknown => problem::not_found(),
-    })
+    });
+    match disconnected.await? {
+        Disconnected::Done => Ok(StatusCode::NO_CONTENT),
+        Disconnected::Current => Err(problem::conflict("current_device").into()),
+        Disconnected::Unknown => Err(problem::not_found().into()),
+    }
 }
 
-/// `POST /api/v1/admin/devices/disconnect-others`: `200` with what was removed. Every pending
-/// link goes too, or a browser just disconnected could come back with one.
+/// `200` with what was removed. Every pending link goes too, or a browser just disconnected could
+/// come back with one.
 pub(super) async fn disconnect_others(
     State(state): State<HostState>,
     headers: HeaderMap,
-) -> Result<Response, Refusal> {
+) -> Result<impl IntoResponse, Refusal> {
     let revocations = state.revocations.clone();
     let (disconnected, links_cancelled) = as_owner(&state, &headers, move |store, secret, now| {
         let done = store.disconnect_others(secret, now)?;
@@ -234,8 +219,7 @@ pub(super) async fn disconnect_others(
     Ok(Json(DevicesDisconnected {
         disconnected,
         links_cancelled,
-    })
-    .into_response())
+    }))
 }
 
 /// `response`, a stream, ended once the session that asked for it is revoked or expires: its

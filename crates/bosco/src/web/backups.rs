@@ -7,32 +7,17 @@ use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::State;
-use axum::extract::rejection::PathRejection;
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
+use axum::response::IntoResponse;
 use bosco_api::admin::{AdminBackup, AdminBackups};
 
-use super::{HostState, problem};
+use super::HostState;
+use super::problem::{self, Refusal};
+use super::request::{PathOf, off_runtime};
 use crate::BoscoDirs;
+use crate::auto_backup::AutoBackups;
 use crate::backup::{PageBackup, PageBackupError};
 use crate::vault::KeySource;
-
-fn unavailable() -> Response {
-    problem::problem(
-        StatusCode::SERVICE_UNAVAILABLE,
-        "backups_unavailable",
-        vec![],
-    )
-}
-
-fn failed(error: impl std::fmt::Display) -> Response {
-    tracing::error!(%error, "a backup operation failed");
-    problem::internal()
-}
-
-fn busy() -> Response {
-    problem::problem(StatusCode::CONFLICT, "backup_running", vec![])
-}
 
 /// The command restoring `directory`, quoted for a shell.
 fn restore_command(directory: &Path) -> String {
@@ -63,113 +48,97 @@ fn vault_key(source: Option<KeySource>, path: Option<PathBuf>) -> (Option<String
 }
 
 /// `409 backup_location` for a backup folder that may not be used, else `500`.
-fn refused(error: PageBackupError) -> Response {
+fn refused(error: PageBackupError) -> Refusal {
     match error {
         PageBackupError::Location(_) => {
             tracing::warn!(%error, "the backup folder is not used");
-            problem::problem(StatusCode::CONFLICT, "backup_location", vec![])
+            problem::conflict("backup_location").into()
         }
-        error => failed(error),
+        error => problem::failed("a backup operation failed")(error),
     }
 }
 
-/// Runs `work` off the runtime with the home's directories.
-async fn blocking<T: Send + 'static>(
-    dirs: Arc<BoscoDirs>,
-    work: impl FnOnce(&BoscoDirs) -> T + Send + 'static,
-) -> Result<T, tokio::task::JoinError> {
-    tokio::task::spawn_blocking(move || work(&dirs)).await
+/// The home's directories.
+fn home(state: &HostState) -> Result<Arc<BoscoDirs>, Refusal> {
+    let status = StatusCode::SERVICE_UNAVAILABLE;
+    let unavailable = || problem::problem(status, "backups_unavailable", vec![]);
+    state.dirs.clone().ok_or_else(|| unavailable().into())
 }
 
-/// `GET /api/v1/admin/backups`: the page's backups, newest first.
-pub(super) async fn list(State(state): State<HostState>) -> Response {
-    let Some(dirs) = state.dirs.clone() else {
-        return unavailable();
-    };
-    let automatic = state.automatic_backups();
-    let listed = blocking(dirs, move |dirs| {
-        let backups = crate::backup::list_page_backups(dirs)?;
-        let source = crate::vault::status(&dirs.config_dir)
-            .ok()
-            .and_then(|status| status.key_source);
-        let (vault_key_file, vault_key_credential) =
-            vault_key(source, crate::vault::key_file_path(&dirs.config_dir));
-        Ok::<_, PageBackupError>(AdminBackups {
-            directory: crate::backup::page_backups_dir(dirs)
-                .to_string_lossy()
-                .into_owned(),
-            vault_key_file,
-            vault_key_credential,
-            not_included: crate::backup::not_included(dirs),
-            backups: backups.into_iter().map(wire).collect(),
-            automatic: automatic.and_then(|automatic| {
-                automatic
-                    .view()
-                    .inspect_err(|error| {
-                        tracing::warn!(%error, "the automatic backups' settings are unreadable");
-                    })
-                    .ok()
-            }),
-        })
-    })
-    .await;
-    match listed {
-        Ok(Ok(listed)) => Json(listed).into_response(),
-        Ok(Err(error)) => refused(error),
-        Err(error) => failed(error),
-    }
-}
-
-/// `POST /api/v1/admin/backups`: `201` with the backup written; `409 backup_running` while one
-/// is written or deleted, `409 backup_location`.
-pub(super) async fn create(State(state): State<HostState>) -> Response {
-    let Some(dirs) = state.dirs.clone() else {
-        return unavailable();
-    };
+/// Runs `work` off the runtime, alone among the writes and deletions of backups. The permit goes
+/// with the work: a browser that leaves does not free it early.
+async fn one_at_a_time<T: Send + 'static>(
+    state: &HostState,
+    work: impl FnOnce(&BoscoDirs) -> Result<T, PageBackupError> + Send + 'static,
+) -> Result<T, Refusal> {
+    let dirs = home(state)?;
     let Ok(permit) = state.backups_busy.clone().try_acquire_owned() else {
-        return busy();
+        return Err(problem::conflict("backup_running").into());
     };
-    // The permit goes with the work: a browser that leaves does not free it early.
-    let written = blocking(dirs, move |dirs| {
-        let written = crate::backup::create_page_backup(dirs);
+    let done = off_runtime(move || {
+        let done = work(&dirs);
         drop(permit);
-        written
-    })
-    .await;
-    match written {
-        Ok(Ok(backup)) => (StatusCode::CREATED, Json(wire(backup))).into_response(),
-        Ok(Err(error)) => refused(error),
-        Err(error) => failed(error),
-    }
+        done
+    });
+    done.await?.map_err(refused)
 }
 
-/// `DELETE /api/v1/admin/backups/{name}`: `204`, `404` for no backup of the page by that name,
-/// `409 backup_running`.
+/// The page's backups, newest first.
+pub(super) async fn list(State(state): State<HostState>) -> Result<impl IntoResponse, Refusal> {
+    let dirs = home(&state)?;
+    let automatic = state.automatic_backups();
+    let listed = off_runtime(move || listing(&dirs, automatic.as_deref())).await?;
+    Ok(Json(listed.map_err(refused)?))
+}
+
+fn listing(
+    dirs: &BoscoDirs,
+    automatic: Option<&AutoBackups>,
+) -> Result<AdminBackups, PageBackupError> {
+    let backups = crate::backup::list_page_backups(dirs)?;
+    let source = crate::vault::status(&dirs.config_dir)
+        .ok()
+        .and_then(|status| status.key_source);
+    let (vault_key_file, vault_key_credential) =
+        vault_key(source, crate::vault::key_file_path(&dirs.config_dir));
+    let automatic = automatic.and_then(|automatic| {
+        automatic
+            .view()
+            .inspect_err(|error| {
+                tracing::warn!(%error, "the automatic backups' settings are unreadable");
+            })
+            .ok()
+    });
+    Ok(AdminBackups {
+        directory: crate::backup::page_backups_dir(dirs)
+            .to_string_lossy()
+            .into_owned(),
+        vault_key_file,
+        vault_key_credential,
+        not_included: crate::backup::not_included(dirs),
+        backups: backups.into_iter().map(wire).collect(),
+        automatic,
+    })
+}
+
+/// `201` with the backup written; `409 backup_running` while one is written or deleted.
+pub(super) async fn create(State(state): State<HostState>) -> Result<impl IntoResponse, Refusal> {
+    let written = one_at_a_time(&state, crate::backup::create_page_backup).await?;
+    Ok((StatusCode::CREATED, Json(wire(written))))
+}
+
+/// `204`, `404` for no backup of the page by that name, `409 backup_running`.
 pub(super) async fn delete(
     State(state): State<HostState>,
-    name: Result<axum::extract::Path<String>, PathRejection>,
-) -> Response {
-    let Ok(axum::extract::Path(name)) = name else {
-        return problem::not_found();
-    };
-    let Some(dirs) = state.dirs.clone() else {
-        return unavailable();
-    };
-    let Ok(permit) = state.backups_busy.clone().try_acquire_owned() else {
-        return busy();
-    };
-    let deleted = blocking(dirs, move |dirs| {
-        let deleted = crate::backup::delete_page_backup(dirs, &name);
-        drop(permit);
-        deleted
-    })
-    .await;
-    match deleted {
-        Ok(Ok(true)) => StatusCode::NO_CONTENT.into_response(),
-        Ok(Ok(false)) => problem::not_found(),
-        Ok(Err(error)) => refused(error),
-        Err(error) => failed(error),
+    PathOf(name): PathOf,
+) -> Result<StatusCode, Refusal> {
+    let deleted = one_at_a_time(&state, move |dirs| {
+        crate::backup::delete_page_backup(dirs, &name)
+    });
+    if !deleted.await? {
+        return Err(problem::not_found().into());
     }
+    Ok(StatusCode::NO_CONTENT)
 }
 
 #[cfg(test)]

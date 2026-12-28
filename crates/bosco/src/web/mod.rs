@@ -1,7 +1,7 @@
 //! The owner's web host on the engine: the embedded web app and the `/api/v1/` routes.
 //!
-//! Every route belongs to one class, and the router is built from [`ROUTES`] alone, so a route
-//! without a class is not mounted and answers `404 not_found` like any unknown path:
+//! Every route is declared once with its class, and the router is built from that list alone
+//! ([`routes`]), so a path outside it answers `404 not_found`:
 //!
 //! - **Public**: no credential, a request budget per client address.
 //! - **Read**: the paired browser cookie or the service's bearer token; `GET` only.
@@ -71,9 +71,8 @@ pub(crate) use guard::Caller;
 pub use guard::{PUBLIC_BUDGET, PUBLIC_WINDOW};
 use guard::{PublicLimits, client_address, foreign_origin, origin_allowed};
 use routes::SIGN_IN_OIDC_CALLBACK;
-pub use routes::{Class, ROUTES, Route, router};
+pub use routes::{Class, Route, router, routes};
 pub use serve::serve;
-pub(crate) use session::now_ms;
 
 use std::net::SocketAddr;
 use std::path::PathBuf;

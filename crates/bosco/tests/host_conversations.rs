@@ -581,7 +581,8 @@ async fn an_owner_stop_only_cancels_its_matching_live_attempt() {
     )
     .await;
     assert_problem(
-        host.send("POST", &stop_path, "{}", &headers("\"1\"")).await,
+        host.send("POST", &stop_path, r#"{"force":true}"#, &headers("\"1\""))
+            .await,
         StatusCode::BAD_REQUEST,
         "malformed",
     )

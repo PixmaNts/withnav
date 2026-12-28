@@ -6,51 +6,50 @@ use std::sync::Arc;
 
 use axum::Json;
 use axum::extract::State;
-use axum::response::{IntoResponse, Response};
+use axum::response::IntoResponse;
 use bosco_api::web::{AutoTasksStatus, PersonaAutoTasksStatus};
-use bosco_engine::DelegationEnd;
+use bosco_engine::{DelegationEnd, Engine};
 
 use super::HostState;
-use super::conversations::conversations;
 use super::problem::Refusal;
+use super::request::engine_read;
+use super::tasks::running;
 use crate::delegation::{LEASE_MARGIN, TURN_TIMEOUT, TaskStart};
+use crate::persona_host::HostCore;
+use crate::personas::Persona;
 
-/// `GET /api/v1/auto-tasks`: the automatic-start bounds, the total running and one entry per
-/// persona the host knows, from one engine read and the live definitions.
-pub(super) async fn status(State(state): State<HostState>) -> Result<Response, Refusal> {
-    let conversations = conversations(&state)?;
-    let counts =
-        super::request::engine_read(state.engine.clone(), |engine| engine.auto_task_counts())
-            .await?;
-    let host = &conversations.host;
+/// The automatic-start bounds, the total running and one entry per persona the host knows, from
+/// one engine read and the live definitions.
+pub(super) async fn status(
+    State(state): State<HostState>,
+    host: Arc<HostCore>,
+) -> Result<impl IntoResponse, Refusal> {
+    let counts = engine_read(state.engine, |engine| engine.auto_task_counts()).await?;
     let roster = host.live.current();
     let limits = host.auto_task_limits(&roster);
-    let personas = roster
-        .personas()
-        .map(|persona| {
-            let id = persona.id();
-            let counts = counts.personas.get(id);
-            let resolved = limits.resolve(id);
-            PersonaAutoTasksStatus {
-                persona: id.to_owned(),
-                served: host.serves_in(&roster, id),
-                on: roster.definition(persona).is_some_and(|d| d.auto_tasks),
-                paused: counts.is_some_and(|counts| counts.paused),
-                running: counts.map_or(0, |counts| counts.running),
-                started_this_hour: counts.map_or(0, |counts| counts.started_this_hour),
-                concurrent: resolved.concurrent,
-                per_hour: resolved.per_hour,
-            }
-        })
-        .collect();
+    let status = |persona: &Persona| {
+        let id = persona.id();
+        let counts = counts.personas.get(id);
+        let resolved = limits.resolve(id);
+        PersonaAutoTasksStatus {
+            persona: id.to_owned(),
+            served: host.serves_in(&roster, id),
+            on: roster.definition(persona).is_some_and(|d| d.auto_tasks),
+            paused: counts.is_some_and(|counts| counts.paused),
+            running: counts.map_or(0, |counts| counts.running),
+            started_this_hour: counts.map_or(0, |counts| counts.started_this_hour),
+            concurrent: resolved.concurrent,
+            per_hour: resolved.per_hour,
+        }
+    };
+    let personas = roster.personas().map(status).collect();
     Ok(Json(AutoTasksStatus {
         per_persona: limits.per_persona,
         total: limits.total,
         per_hour: limits.per_hour,
         total_running: counts.total_running,
         personas,
-    })
-    .into_response())
+    }))
 }
 
 impl HostState {
@@ -126,47 +125,23 @@ impl HostState {
         let handle = self.owner_turns.register(&started.task);
         let engine = self.engine.clone();
         let join = tokio::spawn(async move {
-            let target = started.task.item.assignee.id.as_deref().and_then(|id| {
-                host.live
-                    .current()
-                    .persona(id)
-                    .cloned()
-                    .filter(|target| host.is_running(target))
-            });
-            match target {
+            let id = started.task.item.assignee.id.as_deref();
+            match id.and_then(|id| running(&host, id)) {
                 Some(target) => {
+                    let start = TaskStart::Board;
                     crate::delegation::run_owner_task(
                         host,
                         target,
                         engine,
                         lock,
                         started,
-                        TaskStart::Board,
+                        start,
                         &handle.cancel,
                     )
                     .await;
                 }
                 None => {
-                    let end = DelegationEnd::Failed {
-                        reason: "the persona assigned to the task is no longer served by this host"
-                            .into(),
-                        evidence: vec![],
-                    };
-                    match engine
-                        .close_delegated_task(&started.task.item.id, &lock, started.generation, end)
-                        .await
-                    {
-                        Ok(Some(_)) => {}
-                        Ok(None) => tracing::warn!(
-                            task_id = %started.task.item.id,
-                            "automatic task no longer held its turn fence"
-                        ),
-                        Err(error) => tracing::error!(
-                            %error,
-                            task_id = %started.task.item.id,
-                            "recording an automatic task's failure failed"
-                        ),
-                    }
+                    fail_unserved(engine, &started.task.item.id, &lock, started.generation).await
                 }
             }
             drop(handle);
@@ -178,5 +153,23 @@ impl HostState {
         turns.retain(|turn| !turn.is_finished());
         turns.push(join);
         true
+    }
+}
+
+/// The persona of a claimed task stopped being served before its turn began.
+async fn fail_unserved(engine: Engine, task_id: &str, lock: &str, generation: u64) {
+    let end = DelegationEnd::Failed {
+        reason: "the persona assigned to the task is no longer served by this host".into(),
+        evidence: vec![],
+    };
+    match engine
+        .close_delegated_task(task_id, lock, generation, end)
+        .await
+    {
+        Ok(Some(_)) => {}
+        Ok(None) => tracing::warn!(task_id, "automatic task no longer held its turn fence"),
+        Err(error) => {
+            tracing::error!(%error, task_id, "recording an automatic task's failure failed");
+        }
     }
 }

@@ -5,13 +5,15 @@ use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant};
 
 use axum::extract::{ConnectInfo, Request, State};
-use axum::http::{HeaderMap, HeaderValue, Method, header};
-use axum::middleware::Next;
+use axum::http::{Extensions, HeaderMap, HeaderValue, Method, header};
+use axum::middleware::{self, Next, from_fn_with_state};
 use axum::response::Response;
+use axum::routing::MethodRouter;
 
 use super::routes::{PAIR_EXCHANGE, SIGN_IN_OIDC, SIGN_IN_OIDC_CALLBACK, SIGN_IN_PASSWORD};
-use super::{HostState, browser, limit, now_ms, problem};
+use super::{Class, HostState, browser, limit, problem};
 use crate::auth;
+use crate::health::now_ms;
 use crate::public_access::{self, Client};
 
 /// Requests a client address may make per [`PUBLIC_WINDOW`] in each group of [`PublicLimits`].
@@ -61,6 +63,24 @@ pub(crate) enum Caller {
 }
 
 /// Attaches the [`Client`] of every request: the only place that tells one from a proxy.
+/// `handler` behind the checks of its `class`.
+pub(super) fn guarded(
+    class: Class,
+    handler: MethodRouter<HostState>,
+    state: &HostState,
+) -> MethodRouter<HostState> {
+    let state = state.clone();
+    match class {
+        Class::Public => handler.route_layer(from_fn_with_state(state, public)),
+        Class::Read => handler.route_layer(from_fn_with_state(state, read)),
+        Class::Owner => handler.route_layer(from_fn_with_state(state, owner)),
+        Class::OwnerAct => handler
+            .route_layer(middleware::from_fn(page_header))
+            .route_layer(from_fn_with_state(state, owner)),
+        Class::Source => handler.route_layer(from_fn_with_state(state, source)),
+    }
+}
+
 pub(super) async fn known_client(
     State(state): State<HostState>,
     mut request: Request,
@@ -104,34 +124,23 @@ pub(super) async fn no_store_api(request: Request, next: Next) -> Response {
     response
 }
 
-pub(super) fn client_address(request: &Request) -> Option<IpAddr> {
-    request
-        .extensions()
-        .get::<Client>()
-        .and_then(|client| client.address)
+pub(super) fn client_address(extensions: &Extensions) -> Option<IpAddr> {
+    extensions.get::<Client>().and_then(|client| client.address)
 }
 
-pub(super) async fn public(
-    State(state): State<HostState>,
-    request: Request,
-    next: Next,
-) -> Response {
+async fn public(State(state): State<HostState>, request: Request, next: Next) -> Response {
     let limit = state.public_limits.of(request.uri().path());
-    match limit.admit(client_address(&request), Instant::now()) {
+    match limit.admit(client_address(request.extensions()), Instant::now()) {
         Ok(()) => next.run(request).await,
         Err(retry_after) => problem::rate_limited(retry_after),
     }
 }
 
 /// The webhook source's budget; its credential is the handler's to check, against the engine.
-pub(super) async fn source(
-    State(state): State<HostState>,
-    request: Request,
-    next: Next,
-) -> Response {
+async fn source(State(state): State<HostState>, request: Request, next: Next) -> Response {
     match state
         .events_limit
-        .admit(client_address(&request), Instant::now())
+        .admit(client_address(request.extensions()), Instant::now())
     {
         Ok(()) => next.run(request).await,
         Err(retry_after) => problem::rate_limited(retry_after),
@@ -193,12 +202,14 @@ async fn authenticate(
     }
 }
 
-pub(super) async fn read(
-    State(state): State<HostState>,
-    mut request: Request,
-    next: Next,
-) -> Response {
-    match authenticate(&state, request.headers(), client_address(&request)).await {
+async fn read(State(state): State<HostState>, mut request: Request, next: Next) -> Response {
+    match authenticate(
+        &state,
+        request.headers(),
+        client_address(request.extensions()),
+    )
+    .await
+    {
         Ok(caller) => {
             request.extensions_mut().insert(caller);
             next.run(request).await
@@ -207,12 +218,14 @@ pub(super) async fn read(
     }
 }
 
-pub(super) async fn owner(
-    State(state): State<HostState>,
-    mut request: Request,
-    next: Next,
-) -> Response {
-    let caller = match authenticate(&state, request.headers(), client_address(&request)).await {
+async fn owner(State(state): State<HostState>, mut request: Request, next: Next) -> Response {
+    let caller = match authenticate(
+        &state,
+        request.headers(),
+        client_address(request.extensions()),
+    )
+    .await
+    {
         Ok(Caller::Bearer) => return problem::forbidden("owner_only"),
         Ok(caller) => caller,
         Err(refusal) => return refusal.response(),
@@ -237,7 +250,7 @@ fn has_page_header(headers: &HeaderMap) -> bool {
         .is_some_and(|value| value == "1")
 }
 
-pub(super) async fn page_header(request: Request, next: Next) -> Response {
+async fn page_header(request: Request, next: Next) -> Response {
     if has_page_header(request.headers()) {
         next.run(request).await
     } else {

@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-use bosco::web::{Class, ROUTES};
+use bosco::web::{Class, routes};
 use serde_json::{Value, json};
 
 const BIN: &str = env!("CARGO_BIN_EXE_bosco");
@@ -412,7 +412,7 @@ fn every_route_answers_only_to_its_own_names() {
     let home = Home::with(json!(OFF));
     let server = home.serve();
     let rebound = format!("{HOSTILE}:{}", server.port);
-    for route in ROUTES {
+    for route in routes() {
         let refused = server.send(&[&rebound], route.method, route.path, &[], b"");
         assert_eq!(refused.code(), refused_host(), "{route:?}");
     }
@@ -862,7 +862,7 @@ fn a_get_that_acts_asks_for_the_pages_header() {
     let server = home.serve();
     let before = outside.calls();
     let mut acting = Vec::new();
-    for route in ROUTES.iter().filter(|route| route.method == "GET") {
+    for route in routes().into_iter().filter(|route| route.method == "GET") {
         let path = route
             .path
             .replace("{persona}", "bosco")

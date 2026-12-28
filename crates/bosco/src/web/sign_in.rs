@@ -14,13 +14,14 @@ use std::sync::Arc;
 
 use axum::Json;
 use axum::body::Bytes;
-use axum::extract::{FromRequest, Request, State};
+use axum::extract::rejection::BytesRejection;
+use axum::extract::{FromRequestParts, State};
+use axum::http::request::Parts;
 use axum::http::uri::Authority;
-use axum::http::{StatusCode, header};
+use axum::http::{Extensions, HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use bosco_api::admin::{AdminPassword, AdminSignIn, DevicesDisconnected, PasswordOff, PasswordSet};
 use bosco_api::web::{Diagnostic, PasswordSignIn, SignInWay, SignInWays};
-use serde::de::DeserializeOwned;
 use subtle::ConstantTimeEq;
 use tokio::sync::Semaphore;
 use tokio::time::Instant;
@@ -29,13 +30,11 @@ use zeroize::Zeroizing;
 use super::devices::{as_owner, newcomer};
 use super::limit::Slowdown;
 use super::no_authentication::no_session;
-use super::now_ms;
+use super::problem::{self, Refusal};
 use super::request::{NO_OWN_LIMIT, object};
 use super::session::cookie;
-use super::{
-    HostState, browser, client_address, origin_allowed,
-    problem::{self, Refusal},
-};
+use super::{HostState, browser, client_address, origin_allowed};
+use crate::health::now_ms;
 use crate::pairing::{Access, Account, AccountChange, Proof, SESSION_TTL};
 use crate::password;
 use crate::public_access::Client;
@@ -112,23 +111,39 @@ impl PasswordGate {
     }
 }
 
-/// Whether a password may travel the way `request` came: its `Host` is the authority of an allowed
-/// origin, and that origin a safe transport. The settings alone do not tell: a host that listens on
-/// every address is also reached directly, over plain HTTP, whatever its public address says.
-///
-/// Once proxies are declared, an `https://` origin counts only for a request one of them says came
-/// over HTTPS: a proxy often serves the same name in clear on port 80. Without any, nobody can say.
-fn password_allowed<B>(state: &HostState, request: &axum::http::Request<B>) -> bool {
-    safe_origin(state, request).is_some()
+/// How a request came, which tells whether a password may travel that way.
+pub(super) struct Arrival {
+    headers: HeaderMap,
+    client: Option<IpAddr>,
+    https: bool,
+    /// The allowed origin the request came to, when a password may travel there: its `Host` is the
+    /// authority of that origin, and the origin a safe transport. The settings alone do not tell:
+    /// a host that listens on every address is also reached directly, over plain HTTP, whatever
+    /// its public address says.
+    origin: Option<String>,
 }
 
-/// The allowed origin `request` came to, when a password may travel there.
-fn safe_origin<'a, B>(state: &'a HostState, request: &axum::http::Request<B>) -> Option<&'a str> {
-    let mut hosts = request.headers().get_all(header::HOST).iter();
+impl FromRequestParts<HostState> for Arrival {
+    type Rejection = Refusal;
+
+    async fn from_request_parts(parts: &mut Parts, state: &HostState) -> Result<Self, Refusal> {
+        Ok(Self {
+            headers: parts.headers.clone(),
+            client: client_address(&parts.extensions),
+            https: through_https(&parts.extensions),
+            origin: safe_origin(state, parts).map(str::to_owned),
+        })
+    }
+}
+
+/// Once proxies are declared, an `https://` origin counts only for a request one of them says came
+/// over HTTPS: a proxy often serves the same name in clear on port 80. Without any, nobody can say.
+fn safe_origin<'a>(state: &'a HostState, parts: &Parts) -> Option<&'a str> {
+    let mut hosts = parts.headers.get_all(header::HOST).iter();
     let host = match (hosts.next(), hosts.next()) {
         (Some(host), None) => host.to_str().ok(),
         // HTTP/2 names the host in the address of the request.
-        (None, _) => request.uri().authority().map(Authority::as_str),
+        (None, _) => parts.uri.authority().map(Authority::as_str),
         _ => None,
     };
     let host = host?;
@@ -143,7 +158,7 @@ fn safe_origin<'a, B>(state: &'a HostState, request: &axum::http::Request<B>) ->
             && safe(origin)
             && (scheme != "https"
                 || state.access.running.trusted_proxies.is_empty()
-                || through_https(request))
+                || through_https(&parts.extensions))
     })
 }
 
@@ -155,9 +170,8 @@ fn safe(origin: &str) -> bool {
 }
 
 /// Whether a trusted proxy says that the browser used HTTPS.
-fn through_https<B>(request: &axum::http::Request<B>) -> bool {
-    request
-        .extensions()
+fn through_https(extensions: &Extensions) -> bool {
+    extensions
         .get::<Client>()
         .is_some_and(|client| client.https)
 }
@@ -211,67 +225,53 @@ fn plausible(email: &str) -> bool {
             .is_some_and(|(name, domain)| !name.is_empty() && !domain.is_empty())
 }
 
-async fn read_body<T: DeserializeOwned>(request: Request) -> Result<T, Refusal> {
-    object(Bytes::from_request(request, &()).await, NO_OWN_LIMIT)
-}
-
-/// The account a browser may sign in with now, from where it asks: `allowed` is
-/// [`password_allowed`].
+/// The account a browser may sign in with now, from where it asks: `allowed` is whether a
+/// password may travel that way.
 async fn open_account(state: &HostState, allowed: bool) -> Result<Option<Account>, Refusal> {
     if state.open_as.is_some() || !allowed {
         return Ok(None);
     }
-    browser::browser_operation(state.browser_db.clone(), |store| store.account())
-        .await
-        .map_err(|_| problem::internal().into())
+    let read = browser::browser_operation(state.browser_db.clone(), |store| store.account());
+    Ok(read.await?)
 }
 
-/// `GET /api/v1/sign-in`: `{ways: [{kind}]}`, none while authentication is off. Asks nothing of the identity provider.
+/// `{ways: [{kind}]}`, none while authentication is off. Asks nothing of the identity provider.
 pub(super) async fn ways(
     State(state): State<HostState>,
-    request: Request,
-) -> Result<Response, Refusal> {
-    let allowed = password_allowed(&state, &request);
-    let open = async {
-        if state.open_as.is_some() {
-            return Ok(Vec::new());
-        }
-        let mut ways = vec![SignInWay::Link];
+    arrival: Arrival,
+) -> Result<impl IntoResponse, Refusal> {
+    let allowed = arrival.origin.is_some();
+    let mut ways = Vec::new();
+    if state.open_as.is_none() {
+        ways.push(SignInWay::Link);
         let account = open_account(&state, allowed).await?;
         ways.extend(account.map(|_| SignInWay::Password));
         let provider = oidc::open_provider(&state, allowed).await?;
         ways.extend(provider.map(|provider| SignInWay::Oidc {
             name: provider.name,
         }));
-        Ok::<_, Refusal>(ways)
-    };
-    let ways = open.await?;
-    Ok(Json(SignInWays { ways }).into_response())
+    }
+    Ok(Json(SignInWays { ways }))
 }
 
-/// `POST /api/v1/sign-in/password`: `204` with the session cookie, `401 unauthenticated` for a
-/// wrong e-mail or a wrong password, `429` or `503` with a delay to respect. `404`, as for a path
-/// that does not exist, while the password is off or where it would travel in clear. Only a page may
-/// ask: `403 origin` without an allowed `Origin`.
+/// `204` with the session cookie, `401 unauthenticated` for a wrong e-mail or a wrong password,
+/// `429` or `503` with a delay to respect. `404`, as for a path that does not exist, while the
+/// password is off or where it would travel in clear. Only a page may ask: `403 origin` without
+/// an allowed `Origin`.
 pub(super) async fn with_password(
     State(state): State<HostState>,
-    request: Request,
+    arrival: Arrival,
+    body: Result<Bytes, BytesRejection>,
 ) -> Result<Response, Refusal> {
-    sign_in(&state, request).await
-}
-
-async fn sign_in(state: &HostState, request: Request) -> Result<Response, Refusal> {
-    let allowed = password_allowed(state, &request);
-    let Some(account) = open_account(state, allowed).await? else {
+    let Some(account) = open_account(&state, arrival.origin.is_some()).await? else {
         return Err(problem::not_found().into());
     };
-    if !origin_allowed(request.headers(), &state.origins) {
+    if !origin_allowed(&arrival.headers, &state.origins) {
         return Err(problem::forbidden("origin").into());
     }
-    let client = client_address(&request);
-    let https = through_https(&request);
-    let browser = newcomer(request.headers(), client);
-    let PasswordSignIn { email, password } = read_body(request).await?;
+    let client = arrival.client;
+    let browser = newcomer(&arrival.headers, client);
+    let PasswordSignIn { email, password } = object(body, NO_OWN_LIMIT)?;
     // The hash is computed whatever the e-mail, so that a wrong one takes as long.
     let password = state.passwords.check(client, &account, password).await?;
     let email: bool = comparable(&email)
@@ -287,32 +287,22 @@ async fn sign_in(state: &HostState, request: Request) -> Result<Response, Refusa
         // A new browser may have taken the place of the oldest one.
         revocations.send_replace(());
         Ok(opened)
-    })
-    .await;
-    match opened {
-        Ok(Some(secret)) => {
-            state.passwords.slowdown.forget(client);
-            Ok(cookie(
-                &secret,
-                SESSION_TTL / 1000,
-                state.secure_cookies || https,
-            ))
-        }
-        Ok(None) => Err(problem::unauthenticated().into()),
-        Err(_) => Err(problem::internal().into()),
-    }
+    });
+    let secret = opened.await?.ok_or_else(problem::unauthenticated)?;
+    state.passwords.slowdown.forget(client);
+    let secure = state.secure_cookies || arrival.https;
+    Ok(cookie(&secret, SESSION_TTL / 1000, secure))
 }
 
-/// `GET /api/v1/admin/sign-in`: what the owner turned on, without the e-mail.
+/// What the owner turned on, without the e-mail.
 pub(super) async fn state(
     State(state): State<HostState>,
-    request: Request,
-) -> Result<Response, Refusal> {
-    let origin = safe_origin(&state, &request);
-    let allowed_here = origin.is_some();
+    arrival: Arrival,
+) -> Result<impl IntoResponse, Refusal> {
+    let allowed_here = arrival.origin.is_some();
     let shown = state.clone();
-    let here = origin.map(str::to_owned);
-    let (access, oidc) = as_owner(&state, request.headers(), move |store, secret, now| {
+    let here = arrival.origin;
+    let (access, oidc) = as_owner(&state, &arrival.headers, move |store, secret, now| {
         let provider = store.provider()?;
         Ok(store
             .account_access(secret, now)?
@@ -330,8 +320,7 @@ pub(super) async fn state(
                 .filter(|_| access.account.is_some())
                 .map(|left| left / 1000),
         },
-    })
-    .into_response())
+    }))
 }
 
 fn current_needed(access: &Access) -> bool {
@@ -385,29 +374,20 @@ fn current_missing() -> Refusal {
     )])
 }
 
-/// `PUT /api/v1/admin/sign-in/password`: turns the password on, or changes it and disconnects the
-/// other browsers. `200` with what was removed; `409 plain_http` where a password would travel in
-/// clear, `409 account_changed` when another browser changed it meanwhile.
-pub(super) async fn set_password(
-    State(state): State<HostState>,
-    request: Request,
-) -> Result<Response, Refusal> {
-    set(&state, request).await
-}
-
-async fn set(state: &HostState, request: Request) -> Result<Response, Refusal> {
-    if state.open_as.is_some() {
-        return Err(no_session().into());
-    }
-    let (headers, client) = (request.headers().clone(), client_address(&request));
-    if !password_allowed(state, &request) {
-        return Err(plain_http());
-    }
-    let body: PasswordSet = read_body(request).await?;
-    let access = as_owner(state, &headers, |store, secret, now| {
+/// What a change of the password is decided on, for the browser that asks.
+async fn password_access(state: &HostState, headers: &HeaderMap) -> Result<Access, Refusal> {
+    as_owner(state, headers, |store, secret, now| {
         store.account_access(secret, now)
     })
-    .await?;
+    .await
+}
+
+/// The e-mail and password the owner asks to keep, the e-mail being the known one when he gives
+/// none; `422 invalid` names each field.
+fn asked(
+    body: PasswordSet,
+    access: &Access,
+) -> Result<(String, Zeroizing<String>, Option<String>), Refusal> {
     let next = Zeroizing::new(body.password);
     let mut errors = Vec::new();
     let email = body
@@ -419,37 +399,50 @@ async fn set(state: &HostState, request: Request) -> Result<Response, Refusal> {
         errors.push(field("/email", "email", "an e-mail address is needed"));
     }
     if next.chars().count() < password::MIN_CHARS {
-        errors.push(field(
-            "/password",
-            "too_short",
-            "a password has at least 12 characters",
-        ));
+        let why = "a password has at least 12 characters";
+        errors.push(field("/password", "too_short", why));
     } else if next.len() > password::MAX_BYTES {
-        errors.push(field(
-            "/password",
-            "too_long",
-            "a password has at most 1,024 bytes",
-        ));
+        let why = "a password has at most 1,024 bytes";
+        errors.push(field("/password", "too_long", why));
     }
-    let Some(email) = email.filter(|_| errors.is_empty()) else {
-        return Err(invalid(errors));
-    };
-    let proof = check_current(state, client, &access, body.current_password).await?;
+    match email {
+        Some(email) if errors.is_empty() => Ok((email, next, body.current_password)),
+        _ => Err(invalid(errors)),
+    }
+}
+
+/// Turns the password on, or changes it and disconnects the other browsers. `200` with what was
+/// removed; `409 plain_http` where a password would travel in clear, `409 account_changed` when
+/// another browser changed it meanwhile.
+pub(super) async fn set_password(
+    State(state): State<HostState>,
+    arrival: Arrival,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<impl IntoResponse, Refusal> {
+    if state.open_as.is_some() {
+        return Err(no_session().into());
+    }
+    if arrival.origin.is_none() {
+        return Err(plain_http());
+    }
+    let body: PasswordSet = object(body, NO_OWN_LIMIT)?;
+    let headers = arrival.headers;
+    let access = password_access(&state, &headers).await?;
+    let (email, next, current) = asked(body, &access)?;
+    let proof = check_current(&state, arrival.client, &access, current).await?;
     let hash = state.passwords.hash(move || password::hash(&next)).await?;
     let revocations = state.revocations.clone();
-    let set = as_owner(state, &headers, move |store, secret, now| {
+    let set = as_owner(&state, &headers, move |store, secret, now| {
         let next = Account { email, hash };
         let set = store.set_account(secret, access.account.as_ref(), &next, proof, now)?;
         revocations.send_replace(());
         Ok(set)
-    })
-    .await?;
-    match set {
+    });
+    match set.await? {
         AccountChange::Done { sessions, codes } => Ok(Json(DevicesDisconnected {
             disconnected: sessions,
             links_cancelled: codes,
-        })
-        .into_response()),
+        })),
         AccountChange::Changed => Err(account_changed()),
         AccountChange::RightOver => Err(current_missing()),
     }
@@ -457,46 +450,34 @@ async fn set(state: &HostState, request: Request) -> Result<Response, Refusal> {
 
 /// A password would travel in clear.
 fn plain_http() -> Refusal {
-    problem::problem(StatusCode::CONFLICT, "plain_http", vec![]).into()
+    problem::conflict("plain_http").into()
 }
 
 fn account_changed() -> Refusal {
-    problem::problem(StatusCode::CONFLICT, "account_changed", vec![]).into()
+    problem::conflict("account_changed").into()
 }
 
-/// `POST /api/v1/admin/sign-in/password/off`: erases the account. `204`; `404` when it is off
-/// already. The current password is asked for as for a change: otherwise turning it off and on
-/// again would change it without. `409 plain_http` where asking for it would send it in clear, or
-/// it was sent so.
+/// Erases the account: `204`; `404` when it is off already. The current password is asked for as
+/// for a change: otherwise turning it off and on again would change it without. `409 plain_http`
+/// where asking for it would send it in clear, or it was sent so.
 pub(super) async fn password_off(
     State(state): State<HostState>,
-    request: Request,
-) -> Result<Response, Refusal> {
-    turn_off(&state, request).await?;
-    Ok(StatusCode::NO_CONTENT.into_response())
-}
-
-async fn turn_off(state: &HostState, request: Request) -> Result<(), Refusal> {
-    let (headers, client) = (request.headers().clone(), client_address(&request));
-    let allowed = password_allowed(state, &request);
-    let PasswordOff { current_password } = read_body(request).await?;
-    let access = as_owner(state, &headers, |store, secret, now| {
-        store.account_access(secret, now)
-    })
-    .await?;
-    if !allowed && (current_needed(&access) || current_password.is_some()) {
+    arrival: Arrival,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<StatusCode, Refusal> {
+    let PasswordOff { current_password } = object(body, NO_OWN_LIMIT)?;
+    let headers = arrival.headers;
+    let access = password_access(&state, &headers).await?;
+    if arrival.origin.is_none() && (current_needed(&access) || current_password.is_some()) {
         return Err(plain_http());
     }
-    let proof = check_current(state, client, &access, current_password).await?;
-    let Some(account) = access.account else {
-        return Err(problem::not_found().into());
-    };
-    let removed = as_owner(state, &headers, move |store, secret, now| {
+    let proof = check_current(&state, arrival.client, &access, current_password).await?;
+    let account = access.account.ok_or_else(problem::not_found)?;
+    let removed = as_owner(&state, &headers, move |store, secret, now| {
         store.remove_account(secret, &account, proof, now)
-    })
-    .await?;
-    match removed {
-        AccountChange::Done { .. } => Ok(()),
+    });
+    match removed.await? {
+        AccountChange::Done { .. } => Ok(StatusCode::NO_CONTENT),
         AccountChange::Changed => Err(account_changed()),
         AccountChange::RightOver => Err(current_missing()),
     }

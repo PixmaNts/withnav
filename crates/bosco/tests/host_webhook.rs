@@ -1086,7 +1086,10 @@ async fn only_the_owner_page_creates_a_source_with_a_valid_workflow_id() {
         );
     }
     let response = host.create(&json!({"workflow": "with space"})).await;
-    assert_eq!(code(response, StatusCode::BAD_REQUEST).await, "invalid");
+    assert_eq!(
+        code(response, StatusCode::UNPROCESSABLE_ENTITY).await,
+        "invalid"
+    );
     assert_eq!(host.status().await["status"], "unprovisioned");
 }
 

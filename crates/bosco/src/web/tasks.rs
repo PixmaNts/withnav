@@ -5,64 +5,56 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use axum::Json;
-use axum::body::Bytes;
-use axum::extract::rejection::{BytesRejection, PathRejection, QueryRejection};
-use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::extract::State;
+use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use bosco_api::web::TaskQuery;
+use bosco_api::web::{Diagnostic, TaskDetail, TaskQuery};
 use bosco_engine::{AutoTaskCounts, Edit, Finish};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio_util::sync::CancellationToken;
+use withnav_session_http::request::present_or_null;
 
-use super::request::{empty_body, engine_read, found, if_match, json, object, params};
-use super::{
-    HostState,
-    problem::{self, Refusal},
-};
+use super::HostState;
+use super::conversations::conversations;
+use super::problem::{self, Refusal};
+use super::request::{Empty, IfMatch, Object, PathOf, QueryOf, engine_read, to_the_end};
+use crate::delegation::{LEASE_MARGIN, TURN_TIMEOUT, TaskStart};
 use crate::persona_host::HostCore;
+use crate::personas::Persona;
 
-pub(super) async fn tasks(
+pub(super) async fn list(
     State(state): State<HostState>,
-    query: Result<Query<TaskQuery>, QueryRejection>,
-) -> Response {
-    let Ok(Query(query)) = query else {
-        return problem::malformed();
-    };
-    json(engine_read(state.engine, move |engine| engine.tasks(&query)).await)
+    QueryOf(query): QueryOf<TaskQuery>,
+) -> Result<impl IntoResponse, Refusal> {
+    let tasks = engine_read(state.engine, move |engine| engine.tasks(&query)).await?;
+    Ok(Json(tasks))
 }
 
-pub(super) async fn task(
+/// The task `id` names, or `404`.
+async fn read_task(state: &HostState, id: String) -> Result<TaskDetail, Refusal> {
+    let task = engine_read(state.engine.clone(), move |engine| engine.task(&id)).await?;
+    task.ok_or_else(|| problem::not_found().into())
+}
+
+pub(super) async fn detail(
     State(state): State<HostState>,
-    id: Result<Path<String>, PathRejection>,
+    PathOf(id): PathOf,
 ) -> Result<Response, Refusal> {
-    let id = params(id)?;
-    let Some(task) = engine_read(state.engine.clone(), move |engine| engine.task(&id)).await?
-    else {
-        return Err(problem::not_found().into());
-    };
-    let hold = if task.item.kind == "task"
-        && task.item.state == "todo"
-        && task.item.assignee.kind == "persona"
-    {
+    let task = read_task(&state, id).await?;
+    let item = &task.item;
+    let hold = if item.kind == "task" && item.state == "todo" && item.assignee.kind == "persona" {
         let counts = engine_read(state.engine.clone(), |engine| engine.auto_task_counts()).await?;
-        auto_hold(
-            &task,
-            state
-                .conversations
-                .as_ref()
-                .map(|conversations| conversations.host.as_ref()),
-            &counts,
-        )
+        let host = state.conversations.as_ref().map(|c| c.host.as_ref());
+        auto_hold(&task, host, &counts)
     } else {
         None
     };
     let stoppable = stop_token(&state, &task).is_some_and(|token| !token.is_cancelled());
-    Ok(task_with_stop(StatusCode::OK, &task, stoppable, hold))
+    Ok(answer(StatusCode::OK, &task, stoppable, hold))
 }
 
 /// What stops the work of `task`: the owner's or the board's turn, or an outside agent's run.
-fn stop_token(state: &HostState, task: &bosco_api::web::TaskDetail) -> Option<CancellationToken> {
+fn stop_token(state: &HostState, task: &TaskDetail) -> Option<CancellationToken> {
     state.owner_turns.token(task).or_else(|| {
         (task.item.state == "running" && task.item.agent.is_some())
             .then_some(state.conversations.as_ref())
@@ -74,14 +66,11 @@ fn stop_token(state: &HostState, task: &bosco_api::web::TaskDetail) -> Option<Ca
 /// Why an ordinary `todo` task assigned to a persona waits, or `Some("queued")` when eligible;
 /// `None` for every other task. The first reason that applies wins.
 fn auto_hold(
-    task: &bosco_api::web::TaskDetail,
+    task: &TaskDetail,
     host: Option<&HostCore>,
     counts: &AutoTaskCounts,
 ) -> Option<&'static str> {
     let item = &task.item;
-    if item.kind != "task" || item.state != "todo" || item.assignee.kind != "persona" {
-        return None;
-    }
     let persona = item.assignee.id.as_deref()?;
     if item.creator.kind == "workflow" && !item.auto_start {
         return Some("workflow_task");
@@ -89,11 +78,7 @@ fn auto_hold(
     if !task.required_rights.is_empty() {
         return Some("required_rights");
     }
-    if item
-        .after
-        .iter()
-        .any(|dependency| dependency.state != "done")
-    {
+    if item.after.iter().any(|before| before.state != "done") {
         return Some("waiting_dependency");
     }
     let Some(host) = host else {
@@ -110,15 +95,12 @@ fn auto_hold(
     if !on {
         return Some("switched_off");
     }
-    let persona_counts = counts.personas.get(persona);
-    if persona_counts.is_some_and(|counts| counts.paused) {
+    if counts.personas.get(persona).is_some_and(|c| c.paused) {
         return Some("paused");
     }
     let limits = host.auto_task_limits(&roster);
-    if let Some(reason) = counts.wait_reason(persona, &limits) {
-        return Some(reason.code());
-    }
-    Some("queued")
+    let waits = counts.wait_reason(persona, &limits);
+    Some(waits.map_or("queued", |reason| reason.code()))
 }
 
 type TurnKey = (String, u64);
@@ -134,7 +116,7 @@ impl OwnerTurns {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn token(&self, task: &bosco_api::web::TaskDetail) -> Option<CancellationToken> {
+    fn token(&self, task: &TaskDetail) -> Option<CancellationToken> {
         if task.item.state != "running" || task.item.kind != "task" {
             return None;
         }
@@ -143,7 +125,7 @@ impl OwnerTurns {
             .cloned()
     }
 
-    pub(super) fn register(&self, task: &bosco_api::web::TaskDetail) -> OwnerTurn {
+    pub(super) fn register(&self, task: &TaskDetail) -> OwnerTurn {
         let key = (task.item.id.clone(), task.item.revision);
         let cancel = CancellationToken::new();
         self.handles().insert(key.clone(), cancel.clone());
@@ -167,41 +149,37 @@ impl Drop for OwnerTurn {
     }
 }
 
-fn task_with_stop(
+/// The task with its `ETag`, the revision an edit names; with what may be done about it now.
+fn answer(
     status: StatusCode,
-    task: &bosco_api::web::TaskDetail,
+    task: &TaskDetail,
     stoppable: bool,
-    auto_hold: Option<&'static str>,
+    auto_hold: Option<&str>,
 ) -> Response {
-    if !stoppable && auto_hold.is_none() {
-        return with_etag(status, task);
-    }
     #[derive(Serialize)]
     struct View<'a> {
         #[serde(flatten)]
-        task: &'a bosco_api::web::TaskDetail,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        stoppable: Option<bool>,
+        task: &'a TaskDetail,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        stoppable: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
         auto_hold: Option<&'a str>,
     }
-    (
-        status,
-        [(header::ETAG, etag(task))],
-        Json(View {
-            task,
-            stoppable: stoppable.then_some(true),
-            auto_hold,
-        }),
-    )
-        .into_response()
+    let etag = HeaderValue::from_str(&format!("\"{}\"", task.item.revision));
+    let view = View {
+        task,
+        stoppable,
+        auto_hold,
+    };
+    let etag = [(header::ETAG, etag.expect("a revision is digits"))];
+    (status, etag, Json(view)).into_response()
 }
 
 /// `POST /api/v1/tasks` body: an ordinary task the owner creates. The creator is the owner,
 /// set here; any other field (a creator, a state, an id) is malformed.
-#[derive(serde::Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct OwnerTask {
+pub(super) struct OwnerTask {
     title: String,
     #[serde(default)]
     description: Option<String>,
@@ -218,28 +196,22 @@ struct OwnerTask {
 
 /// `PATCH /api/v1/tasks/{id}` body: the fields to change, at least one. `due_at: null` removes
 /// the due date; `state` is `todo`, `waiting`, `done` or `cancelled`.
-#[derive(serde::Deserialize)]
+#[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct OwnerTaskEdit {
+pub(super) struct OwnerTaskEdit {
     #[serde(default)]
     title: Option<String>,
     #[serde(default)]
     description: Option<String>,
     #[serde(default)]
     category: Option<String>,
-    #[serde(
-        default,
-        deserialize_with = "withnav_session_http::request::present_or_null"
-    )]
+    #[serde(default, deserialize_with = "present_or_null")]
     due_at: Option<Option<String>>,
     #[serde(default)]
     assignee: Option<String>,
     #[serde(default)]
     state: Option<String>,
-    #[serde(
-        default,
-        deserialize_with = "withnav_session_http::request::present_or_null"
-    )]
+    #[serde(default, deserialize_with = "present_or_null")]
     waiting_for: Option<Option<String>>,
     /// The predecessors to set; `[]` removes them all and omitting the field leaves them as is.
     #[serde(default)]
@@ -249,23 +221,13 @@ struct OwnerTaskEdit {
 /// The most bytes a task body may take: the longest description is 4000 characters.
 const MAX_TASK_BODY: usize = 64 * 1024;
 
-/// The task's `ETag`: the revision an edit names.
-fn etag(task: &bosco_api::web::TaskDetail) -> HeaderValue {
-    HeaderValue::from_str(&format!("\"{}\"", task.item.revision)).expect("a revision is digits")
-}
-
-fn with_etag(status: StatusCode, task: &bosco_api::web::TaskDetail) -> Response {
-    (status, [(header::ETAG, etag(task))], Json(task)).into_response()
-}
-
-/// `POST /api/v1/tasks`, Owner class: the owner creates an ordinary task, to do, with the owner
-/// as its creator, for itself or a persona. `201` with the task and its `ETag`; `422 invalid`
-/// with one diagnostic per refused field.
-pub(super) async fn create_task(
+/// `POST /api/v1/tasks`: the owner creates an ordinary task, to do, with the owner as its
+/// creator, for itself or a persona. `201` with the task and its `ETag`; `422 invalid` with one
+/// diagnostic per refused field.
+pub(super) async fn create(
     State(state): State<HostState>,
-    body: Result<Bytes, BytesRejection>,
+    Object(task): Object<OwnerTask, MAX_TASK_BODY>,
 ) -> Result<Response, Refusal> {
-    let task: OwnerTask = object(body, MAX_TASK_BODY)?;
     let after = task.after.unwrap_or_default();
     let task = bosco_engine::NewTask {
         title: task.title,
@@ -275,31 +237,26 @@ pub(super) async fn create_task(
         assignee: task.assignee.unwrap_or_else(|| "owner".into()),
         result_request: false,
     };
-    let created = state
+    let now = std::time::SystemTime::now();
+    let task = state
         .engine
-        .create_owner_task_after(task, after, std::time::SystemTime::now())
-        .await;
-    Ok(match created {
-        Ok(task) => with_etag(StatusCode::CREATED, &task),
-        Err(error) => problem::engine_failure(error, "creating a task failed"),
-    })
+        .create_owner_task_after(task, after, now)
+        .await?;
+    Ok(answer(StatusCode::CREATED, &task, false, None))
 }
 
-/// `PATCH /api/v1/tasks/{id}`, Owner class: the owner edits an ordinary task's title,
-/// description, category, due date or assignee, and may wait, cancel, reopen or finish it, at the
-/// revision `If-Match` names. A workflow's structured wait accepts only a move to done, cancelled
-/// or todo. `200` with the task and its new `ETag`; `412 task_changed`, `409 transition_refused`
-/// (a running task, a suggestion or an incident, a workflow wait edited in any other way, or a
-/// move the owner may not make), `422 invalid`, `428 precondition_required`.
-pub(super) async fn edit_task(
+/// `PATCH /api/v1/tasks/{id}`: the owner edits an ordinary task's title, description, category,
+/// due date or assignee, and may wait, cancel, reopen or finish it, at the revision `If-Match`
+/// names. A workflow's structured wait accepts only a move to done, cancelled or todo. `200` with
+/// the task and its new `ETag`; `412 task_changed`, `409 transition_refused` (a running task, a
+/// suggestion or an incident, a workflow wait edited in any other way, or a move the owner may
+/// not make), `422 invalid`, `428 precondition_required`.
+pub(super) async fn edit(
     State(state): State<HostState>,
-    id: Result<Path<String>, PathRejection>,
-    headers: HeaderMap,
-    body: Result<Bytes, BytesRejection>,
+    PathOf(id): PathOf,
+    IfMatch(expected): IfMatch,
+    Object(edit): Object<OwnerTaskEdit, MAX_TASK_BODY>,
 ) -> Result<Response, Refusal> {
-    let id = params(id)?;
-    let expected = if_match(&headers)?;
-    let edit: OwnerTaskEdit = object(body, MAX_TASK_BODY)?;
     let edit = bosco_engine::TaskEdit {
         title: edit.title,
         description: edit.description,
@@ -310,21 +267,27 @@ pub(super) async fn edit_task(
         waiting_for: edit.waiting_for.map(Option::unwrap_or_default),
         after: edit.after,
     };
-    let edited = state
+    let now = std::time::SystemTime::now();
+    match state
         .engine
-        .edit_task_as_owner(&id, expected, edit, std::time::SystemTime::now())
-        .await;
-    Ok(match edited {
-        Ok(Edit::Edited(task)) => with_etag(StatusCode::OK, &task),
-        Ok(Edit::Missing) => problem::not_found(),
-        Ok(Edit::Changed) => {
-            problem::problem(StatusCode::PRECONDITION_FAILED, "task_changed", vec![])
+        .edit_task_as_owner(&id, expected, edit, now)
+        .await?
+    {
+        Edit::Edited(task) => Ok(answer(StatusCode::OK, &task, false, None)),
+        Edit::Missing => Err(problem::not_found().into()),
+        Edit::Changed => Err(task_changed()),
+        Edit::Refused(reason) => {
+            Err(problem::issue(StatusCode::CONFLICT, "transition_refused", reason).into())
         }
-        Ok(Edit::Refused(reason)) => {
-            problem::issue(StatusCode::CONFLICT, "transition_refused", reason)
-        }
-        Err(error) => problem::engine_failure(error, "editing a task failed"),
-    })
+    }
+}
+
+fn task_changed() -> Refusal {
+    problem::problem(StatusCode::PRECONDITION_FAILED, "task_changed", vec![]).into()
+}
+
+fn transition_refused() -> Refusal {
+    problem::conflict("transition_refused").into()
 }
 
 /// Which explicit owner claim a task route takes.
@@ -339,49 +302,74 @@ enum TaskClaim {
 /// `POST /api/v1/tasks/{id}/start`: claim one existing ordinary `todo` task, whoever created
 /// it, assigned to a served, unpaused persona with no required rights, before opening a
 /// conversation.
-pub(super) async fn start_task(
+pub(super) async fn start(
     State(state): State<HostState>,
-    id: Result<Path<String>, PathRejection>,
-    headers: HeaderMap,
-    body: Result<Bytes, BytesRejection>,
+    PathOf(id): PathOf,
+    IfMatch(revision): IfMatch,
+    _: Empty,
 ) -> Result<Response, Refusal> {
-    claim_task_route(state, id, headers, body, TaskClaim::Start).await
+    // Keep the claim and launch together even if the browser drops the response.
+    to_the_end(claim_task_turn(state, id, revision, TaskClaim::Start)).await
 }
 
 /// `POST /api/v1/tasks/{id}/relaunch`: claim one existing ordinary failed task, assigned to a
 /// served, unpaused persona with no required rights and every predecessor done, directly into
 /// a running owner turn before opening a conversation. The failed task is never reopened to
 /// `todo`, so the automatic dispatcher cannot claim it before confirmation or after a cancel.
-pub(super) async fn relaunch_task(
+pub(super) async fn relaunch(
     State(state): State<HostState>,
-    id: Result<Path<String>, PathRejection>,
-    headers: HeaderMap,
-    body: Result<Bytes, BytesRejection>,
+    PathOf(id): PathOf,
+    IfMatch(revision): IfMatch,
+    _: Empty,
 ) -> Result<Response, Refusal> {
-    claim_task_route(state, id, headers, body, TaskClaim::Relaunch).await
+    to_the_end(claim_task_turn(state, id, revision, TaskClaim::Relaunch)).await
 }
 
-async fn claim_task_route(
-    state: HostState,
-    id: Result<Path<String>, PathRejection>,
-    headers: HeaderMap,
-    body: Result<Bytes, BytesRejection>,
-    claim: TaskClaim,
-) -> Result<Response, Refusal> {
-    let id = params(id)?;
-    let revision = if_match(&headers)?;
-    if !matches!(body, Ok(bytes) if bytes.is_empty()) {
-        return Err(problem::malformed().into());
+/// Whether `task`, as read, may be claimed for a turn this way.
+fn claimable(task: &TaskDetail, revision: u64, claim: TaskClaim) -> Result<(), Refusal> {
+    let item = &task.item;
+    if item.revision != revision {
+        return Err(task_changed());
     }
-    // Keep the claim and launch together even if the browser drops the response.
-    let joined = tokio::spawn(claim_task_turn(state, id, revision, claim)).await;
-    Ok(match joined {
-        Ok(response) => response,
-        Err(error) => {
-            tracing::error!(%error, "starting an owner task stopped");
-            problem::internal()
-        }
-    })
+    if item.agent.is_some() {
+        let why = diagnostic("agent_task", "state", bosco_engine::ASK_AGAIN.into());
+        return Err(problem::problem(StatusCode::CONFLICT, "agent_task", vec![why]).into());
+    }
+    let from = match claim {
+        TaskClaim::Start => "todo",
+        TaskClaim::Relaunch => "failure",
+    };
+    if item.state != from
+        || item.kind != "task"
+        || item.assignee.kind != "persona"
+        || !task.required_rights.is_empty()
+    {
+        return Err(transition_refused());
+    }
+    let Some(before) = item.after.iter().find(|before| before.state != "done") else {
+        return Ok(());
+    };
+    let message = format!("wait for predecessor {} ({})", before.title, before.state);
+    let why = diagnostic("waiting_dependency", "after", message);
+    Err(problem::problem(StatusCode::CONFLICT, "waiting_dependency", vec![why]).into())
+}
+
+fn diagnostic(code: &str, path: &str, message: String) -> Diagnostic {
+    Diagnostic {
+        code: code.into(),
+        path: path.into(),
+        step_id: None,
+        message,
+    }
+}
+
+/// The persona `id` names, when this host runs it.
+pub(super) fn running(host: &HostCore, id: &str) -> Option<Persona> {
+    let roster = host.live.current();
+    roster
+        .persona(id)
+        .filter(|persona| host.is_running(persona))
+        .cloned()
 }
 
 async fn claim_task_turn(
@@ -389,196 +377,86 @@ async fn claim_task_turn(
     id: String,
     revision: u64,
     claim: TaskClaim,
-) -> Response {
-    use crate::delegation::{LEASE_MARGIN, TURN_TIMEOUT};
-    let key = id.clone();
-    let task = match engine_read(state.engine.clone(), move |engine| engine.task(&key)).await {
-        Ok(Some(task)) => task,
-        missing => return found(missing),
-    };
-    let changed = || problem::problem(StatusCode::PRECONDITION_FAILED, "task_changed", vec![]);
-    let refused = || problem::problem(StatusCode::CONFLICT, "transition_refused", vec![]);
-    if task.item.revision != revision {
-        return changed();
-    }
-    if task.item.agent.is_some() {
-        return problem::problem(
-            StatusCode::CONFLICT,
-            "agent_task",
-            vec![bosco_api::web::Diagnostic {
-                code: "agent_task".into(),
-                path: "state".into(),
-                step_id: None,
-                message: bosco_engine::ASK_AGAIN.into(),
-            }],
-        );
-    }
-    let expected_state = match claim {
-        TaskClaim::Start => "todo",
-        TaskClaim::Relaunch => "failure",
-    };
-    if task.item.state != expected_state
-        || task.item.kind != "task"
-        || task.item.assignee.kind != "persona"
-        || !task.required_rights.is_empty()
-    {
-        return refused();
-    }
-    if let Some(dependency) = task
-        .item
-        .after
-        .iter()
-        .find(|dependency| dependency.state != "done")
-    {
-        return problem::problem(
-            StatusCode::CONFLICT,
-            "waiting_dependency",
-            vec![bosco_api::web::Diagnostic {
-                code: "waiting_dependency".into(),
-                path: "after".into(),
-                step_id: None,
-                message: format!(
-                    "wait for predecessor {} ({})",
-                    dependency.title, dependency.state
-                ),
-            }],
-        );
-    }
-    let Some(host) = state.conversations.map(|chats| chats.host) else {
-        return problem::conversations_unavailable();
-    };
+) -> Result<Response, Refusal> {
+    let task = read_task(&state, id.clone()).await?;
+    claimable(&task, revision, claim)?;
+    let host = conversations(&state)?.host.clone();
     let persona = task.item.assignee.id.as_deref().unwrap_or_default();
-    let Some(target) = host
-        .live
-        .current()
-        .persona(persona)
-        .filter(|target| host.is_running(target))
-        .cloned()
-    else {
-        return problem::problem(StatusCode::CONFLICT, "persona_unavailable", vec![]);
+    let Some(target) = running(&host, persona) else {
+        return Err(problem::conflict("persona_unavailable").into());
     };
-    let engine = state.engine;
+    let engine = state.engine.clone();
     let attempt = ulid::Ulid::generate().to_string();
+    let lease = TURN_TIMEOUT + LEASE_MARGIN;
     let claimed = match claim {
         TaskClaim::Start => {
             engine
-                .claim_owner_task(
-                    &id,
-                    revision,
-                    persona,
-                    &attempt,
-                    TURN_TIMEOUT + LEASE_MARGIN,
-                )
-                .await
+                .claim_owner_task(&id, revision, persona, &attempt, lease)
+                .await?
         }
         TaskClaim::Relaunch => {
             engine
-                .relaunch_owner_task(
-                    &id,
-                    revision,
-                    persona,
-                    &attempt,
-                    TURN_TIMEOUT + LEASE_MARGIN,
-                )
-                .await
+                .relaunch_owner_task(&id, revision, persona, &attempt, lease)
+                .await?
         }
     };
-    let (lock, started) = match claimed {
-        Ok(Some(started)) => started,
-        Ok(None) => {
-            return match engine_read(engine, move |engine| engine.task(&id)).await {
-                Ok(Some(task)) if task.item.revision != revision => changed(),
-                Ok(Some(_)) => refused(),
-                missing => found(missing),
-            };
-        }
-        Err(error) => {
-            tracing::error!(%error, "claiming an owner task failed");
-            return problem::internal();
-        }
+    let Some((lock, started)) = claimed else {
+        // Another claim moved it since it was read, or the engine's own rules forbid this one.
+        return Err(match read_task(&state, id).await?.item.revision {
+            now if now != revision => task_changed(),
+            _ => transition_refused(),
+        });
     };
     let handle = state.owner_turns.register(&started.task);
-    let response = task_with_stop(StatusCode::ACCEPTED, &started.task, true, None);
+    let response = answer(StatusCode::ACCEPTED, &started.task, true, None);
     tokio::spawn(async move {
+        let start = TaskStart::Owner;
         crate::delegation::run_owner_task(
             host,
             target,
             engine,
             lock,
             started,
-            crate::delegation::TaskStart::Owner,
+            start,
             &handle.cancel,
         )
         .await;
         drop(handle);
     });
-    response
+    Ok(response)
 }
 
 /// Requests a stop for one live owner-started turn. The worker settles the fenced task.
-pub(super) async fn stop_task(
+pub(super) async fn stop(
     State(state): State<HostState>,
-    id: Result<Path<String>, PathRejection>,
-    headers: HeaderMap,
-    body: Result<Bytes, BytesRejection>,
+    PathOf(id): PathOf,
+    IfMatch(revision): IfMatch,
+    _: Empty,
 ) -> Result<Response, Refusal> {
-    let id = params(id)?;
-    let revision = if_match(&headers)?;
-    if !matches!(body, Ok(bytes) if bytes.is_empty()) {
-        return Err(problem::malformed().into());
-    }
-    let key = id.clone();
-    let task = match engine_read(state.engine.clone(), move |engine| engine.task(&key)).await {
-        Ok(Some(task)) => task,
-        missing => return Err(found(missing).into()),
-    };
+    let task = read_task(&state, id).await?;
     if task.item.revision != revision {
-        return Err(
-            problem::problem(StatusCode::PRECONDITION_FAILED, "task_changed", vec![]).into(),
-        );
+        return Err(task_changed());
     }
-    let Some(token) = stop_token(&state, &task) else {
-        // The worker may have settled the task and removed the handle after our snapshot.
-        return Err(
-            match engine_read(state.engine, move |engine| engine.task(&id)).await {
-                Ok(Some(current)) if current.item.revision != revision => {
-                    problem::problem(StatusCode::PRECONDITION_FAILED, "task_changed", vec![])
-                }
-                Ok(Some(_)) => problem::problem(StatusCode::CONFLICT, "transition_refused", vec![]),
-                missing => found(missing),
-            }
-            .into(),
-        );
-    };
+    let token = stop_token(&state, &task).ok_or_else(transition_refused)?;
     token.cancel();
-    Ok(with_etag(StatusCode::ACCEPTED, &task))
+    Ok(answer(StatusCode::ACCEPTED, &task, false, None))
 }
 
-/// `POST /api/v1/tasks/{id}/done`, Owner class: the owner marks the task done. `If-Match`
-/// carries the revision the owner saw (the detail's `ETag`); the body is empty. `200` with the
-/// task and its new `ETag`; `412 task_changed` when it moved since, `409 transition_refused`
-/// when it is not to do, blocked, manually waiting or a workflow's structured wait,
-/// `428 precondition_required` without `If-Match`.
-pub(super) async fn finish_task(
+/// `POST /api/v1/tasks/{id}/done`: the owner marks the task done. `If-Match` carries the revision
+/// the owner saw (the detail's `ETag`); the body is empty. `200` with the task and its new
+/// `ETag`; `412 task_changed` when it moved since, `409 transition_refused` when it is not to do,
+/// blocked, manually waiting or a workflow's structured wait, `428 precondition_required`
+/// without `If-Match`.
+pub(super) async fn finish(
     State(state): State<HostState>,
-    id: Result<Path<String>, PathRejection>,
-    headers: HeaderMap,
-    body: Result<Bytes, BytesRejection>,
+    PathOf(id): PathOf,
+    IfMatch(expected): IfMatch,
+    _: Empty,
 ) -> Result<Response, Refusal> {
-    let id = params(id)?;
-    let expected = if_match(&headers)?;
-    empty_body(body)?;
-    let finished = state.engine.finish_task_as_owner(&id, expected).await;
-    Ok(match finished {
-        Ok(Finish::Done(task)) => with_etag(StatusCode::OK, &task),
-        Ok(Finish::Missing) => problem::not_found(),
-        Ok(Finish::Changed) => {
-            problem::problem(StatusCode::PRECONDITION_FAILED, "task_changed", vec![])
-        }
-        Ok(Finish::Refused) => problem::problem(StatusCode::CONFLICT, "transition_refused", vec![]),
-        Err(error) => {
-            tracing::error!(%error, "finishing a task failed");
-            problem::internal()
-        }
-    })
+    match state.engine.finish_task_as_owner(&id, expected).await? {
+        Finish::Done(task) => Ok(answer(StatusCode::OK, &task, false, None)),
+        Finish::Missing => Err(problem::not_found().into()),
+        Finish::Changed => Err(task_changed()),
+        Finish::Refused => Err(transition_refused()),
+    }
 }

@@ -12,7 +12,7 @@ use bosco::BoscoDirs;
 use bosco::pairing::{CODE_TTL, PairingStore, SESSION_TTL};
 use bosco::persona_host::PersonaHost;
 use bosco::personas::Persona;
-use bosco::web::{Class, Conversations, HostConfig, HostState, ROUTES, Route, router};
+use bosco::web::{Class, Conversations, HostConfig, HostState, Route, router, routes};
 use bosco_engine::Engine;
 use bosco_engine::test_support::sample;
 use http_body_util::BodyExt;
@@ -1428,7 +1428,12 @@ async fn the_route_table_is_exact_and_every_other_route_is_not_found() {
         path,
         class,
     });
-    assert_eq!(ROUTES, expected);
+    // Every route with its class, in no particular order.
+    let in_order = |mut table: Vec<Route>| {
+        table.sort_by_key(|route| (route.path, route.method));
+        table
+    };
+    assert_eq!(in_order(routes()), in_order(expected.to_vec()));
     let host = Host::new().await;
     let cookie = host.pair().await;
     // Unknown paths, the replaced prototype routes and unmounted methods.

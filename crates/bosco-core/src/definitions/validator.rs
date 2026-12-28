@@ -130,9 +130,31 @@ pub fn validate_with_callees(
     if document["kind"] == source::KIND {
         return source::validate(&document);
     }
+    if let Some(path) = first_null(&document, "") {
+        return vec![diag(
+            "schema",
+            &path,
+            None,
+            "leave the field out instead of null",
+        )];
+    }
     match Workflow::read(&document) {
         Ok(workflow) => faults(&workflow, context, callees),
         Err(unreadable) => vec![unreadable],
+    }
+}
+
+fn first_null(value: &Value, path: &str) -> Option<String> {
+    match value {
+        Value::Null => Some(path.to_owned()),
+        Value::Array(values) => values
+            .iter()
+            .enumerate()
+            .find_map(|(index, value)| first_null(value, &pointer(path, &index.to_string()))),
+        Value::Object(fields) => fields
+            .iter()
+            .find_map(|(key, value)| first_null(value, &pointer(path, key))),
+        _ => None,
     }
 }
 
@@ -236,5 +258,20 @@ pub(super) fn result_containers(ty: &schema::Type) -> usize {
         }
         schema::Type::Optional(inner) => result_containers(inner),
         _ => 0,
+    }
+}
+
+#[cfg(test)]
+mod null_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn null_reports_its_escaped_path() {
+        assert_eq!(
+            first_null(&json!({"a/b": [null]}), ""),
+            Some("/a~1b/0".into())
+        );
+        assert_eq!(first_null(&json!({"a": []}), ""), None);
     }
 }

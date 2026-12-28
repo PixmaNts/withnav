@@ -145,6 +145,7 @@ async fn a_loop_creating_result_request_tasks_marks_each_one() {
 async fn a_task_step_send_result_outside_telegram_is_refused() {
     let (_dir, _clock, engine) = fresh();
     for send_result in [
+        json!(null),
         json!(false),
         json!("event.payload.text"),
         json!(""),
@@ -161,9 +162,12 @@ async fn a_task_step_send_result_outside_telegram_is_refused() {
             panic!("{send_result} was accepted");
         };
         assert!(
-            errors
-                .iter()
-                .any(|error| error.code == "schema" && error.path == "/steps/0"),
+            errors.iter().any(|error| error.code == "schema"
+                && if send_result.is_null() {
+                    error.path == "/steps/0/then/0/loop/do/0/task/create/send_result"
+                } else {
+                    error.path == "/steps/0"
+                }),
             "{send_result}: {errors:?}"
         );
     }

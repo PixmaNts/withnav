@@ -18,7 +18,8 @@ use withnav_harness::error::ServerError;
 use withnav_harness::session::{CaptainAnswer, Service, SessionId};
 
 use super::place::{Incoming, Place, Said};
-use super::{CHUNK, ChannelError, Inner, MAX_RETRY_WAIT, Thread, phone_question};
+use super::state::Thread;
+use super::{CHUNK, ChannelError, Inner, MAX_RETRY_WAIT, phone_question};
 use crate::host::PermissionAsk;
 use crate::persona_host::{OwnerText, PersonaHost, say};
 

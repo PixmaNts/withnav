@@ -10,12 +10,31 @@ use std::time::Duration;
 use bosco_core::api::web::ProposalItem;
 use bosco_core::time::instant;
 use bosco_engine::{Engine, EngineError, Sending};
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use serde_json::{Value, json};
 
 use super::place::Target;
 use super::run_questions::{ask_body, format_ask, pending_asks};
-use super::{ChannelError, Inner, messages, result_message, task_end_line};
+use super::{ChannelError, Inner, clip, messages};
 use crate::agent_asks::Untold;
+
+/// The characters `encodeURIComponent` leaves unencoded, so a task id in the web app's page link
+/// keeps the same form the app's own router produces.
+const URI_COMPONENT: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'_')
+    .remove(b'.')
+    .remove(b'!')
+    .remove(b'~')
+    .remove(b'*')
+    .remove(b'\'')
+    .remove(b'(')
+    .remove(b')');
+
+/// The most characters of a task's answer in its own result message.
+const RESULT_CHARS: usize = 1500;
+/// Appended to an answer cut to [`RESULT_CHARS`], pointing to the full result in the web app.
+const RESULT_SUFFIX: &str = "… (suite dans l'interface web)";
 
 /// The ended tasks looked at for a result to send.
 const RESULT_SCAN: u32 = 50;
@@ -325,4 +344,67 @@ fn asked_results(
         results.push((format!("{}:{generation}", task.id), message));
     }
     Ok(results)
+}
+
+pub(super) fn task_link(base: &str, id: &str) -> String {
+    format!("{base}/#taches/{}", utf8_percent_encode(id, URI_COMPONENT))
+}
+
+/// The line announcing a task that ended without an answer to show: the persona, the title and the state,
+/// then where to open it — its page in the web app when `web_url` is set, the generic hint
+/// otherwise.
+pub(super) fn task_end_line(
+    persona: &str,
+    title: &str,
+    state: &str,
+    id: &str,
+    web_url: Option<&str>,
+) -> String {
+    let status = match state {
+        "done" => "terminée",
+        "blocked" => "bloquée",
+        "failure" => "échouée",
+        _ => "achevée",
+    };
+    let head = format!("{persona} — tâche {status} : {}", clip(title, 80));
+    match web_url {
+        Some(base) => format!("{head} ; {}", task_link(base, id)),
+        None => format!("{head} ; consultez la tâche dans l’interface web."),
+    }
+}
+
+/// A task's answer as its result message shows it: control characters except line breaks
+/// dropped, cut to [`RESULT_CHARS`] with [`RESULT_SUFFIX`] appended when there is more.
+pub(super) fn result_answer(answer: &str) -> String {
+    let cleaned: String = answer
+        .chars()
+        .filter(|c| *c == '\n' || !c.is_control())
+        .collect();
+    let mut chars = cleaned.chars();
+    let head: String = chars.by_ref().take(RESULT_CHARS).collect();
+    if chars.next().is_some() {
+        format!("{head}{RESULT_SUFFIX}")
+    } else {
+        head
+    }
+}
+
+/// The message carrying a task's result: who finished what, its answer, then the
+/// reference to its page in the web app.
+pub(super) fn result_message(
+    persona: &str,
+    title: &str,
+    answer: &str,
+    id: &str,
+    web_url: Option<&str>,
+) -> String {
+    let reference = match web_url {
+        Some(base) => task_link(base, id),
+        None => format!("voir la tâche dans l'interface web ({id})"),
+    };
+    format!(
+        "{persona} — {}\n\n{}\n\n{reference}",
+        clip(title, 80),
+        result_answer(answer)
+    )
 }

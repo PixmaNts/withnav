@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { wire } from "./admin/wire"
 
 /** The screen of a browser that is not signed in, through the whole page: which ways it offers, and the password. */
 type Call = { method: string; path: string; body: string | null; headers: Record<string, string> }
@@ -23,7 +24,7 @@ function serve(ways: () => Reply | Promise<Reply>, signIn: () => Reply | Promise
     if (reply.status === -1) return new Promise<Response>((_, refuse) => init?.signal?.addEventListener("abort", () => refuse(new DOMException("aborted", "AbortError"))))
     const headers = new Headers({ "content-type": reply.code ? "application/problem+json" : "application/json" })
     if (reply.retryAfter) headers.set("retry-after", String(reply.retryAfter))
-    return new Response(JSON.stringify(reply.code ? { status: reply.status, title: "x", code: reply.code } : reply.body), { status: reply.status, headers })
+    return new Response(JSON.stringify(reply.code ? { status: reply.status, title: "x", code: reply.code } : wire(reply.body)), { status: reply.status, headers })
   }))
 }
 const both = () => ({ status: 200, body: { ways: [LINK, PASSWORD] } })

@@ -2,8 +2,9 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { Admin } from "../admin"
-import type { AdminProvider, ProviderDraft } from "../admin-api"
+import type { Provider, ProviderDraft } from "../admin-api"
 import { redirectsCredential } from "./shared"
+import { wire } from "./wire"
 
 type Call = { method: string; path: string; body: any }
 let calls: Call[] = []
@@ -21,7 +22,6 @@ const STATE = {
   agents: [{ role: "bosco", model: ALIAS, variant: "high" }],
   layers: [],
   default_agent: "bosco",
-  files_in_sync: true,
 }
 
 function serve(state: unknown = STATE) {
@@ -31,7 +31,7 @@ function serve(state: unknown = STATE) {
     calls.push(call)
     // No presets: the picker then offers the blank form.
     if (call.path.endsWith("/presets")) return { ok: false, status: 500, headers: new Headers(), json: async () => null } as Response
-    return { ok: true, status: 200, headers: new Headers({ "content-type": "application/json" }), json: async () => state } as Response
+    return { ok: true, status: 200, headers: new Headers({ "content-type": "application/json" }), json: async () => wire(state) } as Response
   }))
 }
 
@@ -126,13 +126,13 @@ describe("variants", () => {
 describe("extra headers", () => {
   const provider = async () => (await save()).providers.local
 
-  it("keeps the headers that were not touched by name and sends only the new value", async () => {
+  it("sends a header that was not touched without a value, and only the new value", async () => {
     await openProvider()
     click("Remplacer la valeur de X-Title")
     type("Nouvelle valeur de X-Title", "secret-new")
     click("Valider l’en-tête")
     expect(document.body.textContent).not.toContain("secret-new")
-    expect(await provider()).toMatchObject({ headers: { "X-Title": "secret-new" }, keep_headers: ["X-Old"] })
+    expect((await provider()).headers).toEqual({ "X-Old": null, "X-Title": "secret-new" })
   })
 
   it("adds a header and keeps the stored ones", async () => {
@@ -140,7 +140,7 @@ describe("extra headers", () => {
     type("Nom du nouvel en-tête", "X-New")
     type("Valeur du nouvel en-tête", "v")
     click("Ajouter l’en-tête")
-    expect(await provider()).toMatchObject({ headers: { "X-New": "v" }, keep_headers: ["X-Old", "X-Title"] })
+    expect((await provider()).headers).toEqual({ "X-New": "v", "X-Old": null, "X-Title": null })
   })
 
   it("replaces, never duplicates, a stored header added again in another case", async () => {
@@ -148,15 +148,14 @@ describe("extra headers", () => {
     type("Nom du nouvel en-tête", "x-title")
     type("Valeur du nouvel en-tête", "v")
     click("Ajouter l’en-tête")
-    expect(await provider()).toMatchObject({ headers: { "x-title": "v" }, keep_headers: ["X-Old"] })
+    expect((await provider()).headers).toEqual({ "X-Old": null, "x-title": "v" })
   })
 
-  it("removes one header, and all of them explicitly", async () => {
+  it("leaves out the headers removed", async () => {
     await openProvider()
     click("Retirer l’en-tête X-Old")
     click("Retirer l’en-tête X-Title")
-    const sent = await provider()
-    expect([sent.headers, sent.keep_headers]).toEqual([{}, []])
+    expect((await provider()).headers).toBeUndefined()
   })
 
   it("keeps a removal reversible", async () => {
@@ -166,13 +165,12 @@ describe("extra headers", () => {
     expect(saveBar()).toBeNull()
   })
 
-  it("asks to keep every stored header by name on a save that did not touch them, so a rename cannot drop them", async () => {
+  it("names every stored header of a renamed connection, so a rename cannot drop them unsaid", async () => {
     await openProvider()
     type("Identifiant", "renamed")
     expect(screen.getByText(/ne peuvent pas suivre/)).toBeTruthy()
     const { providers } = await save()
-    expect(providers.renamed.keep_headers).toEqual(["X-Old", "X-Title"])
-    expect(providers.renamed.headers).toBeUndefined()
+    expect(providers.renamed.headers).toEqual({ "X-Old": null, "X-Title": null })
   })
 
   it("refuses a header name the service would refuse, next to the field", async () => {
@@ -194,8 +192,7 @@ describe("headers and a connection that is added again, moved or renamed", () =>
     fireEvent.click(await screen.findByRole("button", { name: "Formulaire vide" }))
     type("Identifiant", "local")
     type("URL de base", "https://local.example/v1")
-    const sent = (await save()).providers.local
-    expect([sent.headers, sent.keep_headers]).toEqual([{}, undefined])
+    expect((await save()).providers.local.headers).toBeUndefined()
   })
 
   it.each(["X-Title", "x-title"])("asks for consent when the address moves and %s is typed again", async (header) => {
@@ -296,11 +293,11 @@ describe("controls that cannot be used on Rôles", () => {
 })
 
 describe("redirectsCredential", () => {
-  const saved = { id: "p", base_url: "https://a.example/v1", credential: "missing", header_names: ["X-Auth"] } as AdminProvider
-  const draft = { id: "p", base_url: "https://b.example/v1", header_names: ["X-Auth"] } as ProviderDraft
+  const saved = { base_url: "https://a.example/v1", headers: { "X-Auth": null } } as unknown as Provider
+  const draft = { id: "p", base_url: "https://b.example/v1", headers: { "X-Auth": null } } as unknown as ProviderDraft
   it("asks before a stored header follows a new address, even without a key", () => {
-    expect(redirectsCredential(draft, saved)).toBe(true)
-    expect(redirectsCredential({ ...draft, base_url: saved.base_url }, saved)).toBe(false)
-    expect(redirectsCredential({ ...draft, keep_headers: [] }, saved)).toBe(false)
+    expect(redirectsCredential(draft, saved, "missing")).toBe(true)
+    expect(redirectsCredential({ ...draft, base_url: saved.base_url }, saved, "missing")).toBe(false)
+    expect(redirectsCredential({ ...draft, headers: undefined }, saved, "missing")).toBe(false)
   })
 })

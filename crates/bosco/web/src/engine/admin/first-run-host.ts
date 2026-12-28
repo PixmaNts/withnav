@@ -1,4 +1,5 @@
 import { vi } from "vitest"
+import { wire } from "./wire"
 
 /**
  * A fake administration host for the first-run tests: it keeps the catalogue, the assignments and the credentials
@@ -75,9 +76,9 @@ export function fakeHome(options: Options = {}) {
     revision: home.revision,
     providers: home.providers.map((p) => ({ ...p, models: home.models.filter((m) => m.provider === p.id).length })),
     models: home.models, agents: home.agents, layers: home.layers, default_agent: home.default_agent,
-    workflow_decision: home.workflow_decision, workflow_decision_default: "", files_in_sync: true, gone_models: [],
+    workflow_decision: home.workflow_decision, workflow_decision_default: "", gone_models: [],
   })
-  const stale = (body: Raw) => (body.revision !== home.revision ? json(409, { code: "settings_changed", state: view() }) : null)
+  const stale = (body: Raw) => (body.revision !== `sha256:${home.revision}` ? json(409, { code: "settings_changed" }) : null)
 
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input), "http://127.0.0.1:8711")
@@ -85,7 +86,7 @@ export function fakeHome(options: Options = {}) {
     calls.push(call)
     const body = call.body ?? {}
     const { path, method } = call
-    if (method === "GET" && path === "/api/v1/admin") return json(200, view())
+    if (method === "GET" && path === "/api/v1/admin") return json(200, wire(view()))
     if (method === "GET" && path === "/api/v1/admin/presets") return options.presets === "fail" ? json(500, { code: "boom" }) : json(200, options.presets ?? PRESETS)
     if (method === "POST" && path === "/api/v1/admin/catalogue") {
       const conflict = stale(body)
@@ -96,13 +97,13 @@ export function fakeHome(options: Options = {}) {
       if (options.consent && fresh.length > 0 && body.confirm_redirect !== true) {
         return json(422, { code: "redirect_unconfirmed", errors: [{ code: "redirect_unconfirmed", path: `/providers/${fresh[0]}/base_url`, message: "a usable key would be sent to a new address" }] })
       }
-      home.providers = Object.entries(catalogue.providers).map(([id, p]) => ({
-        header_names: [], connect_timeout_ms: 5000, request_timeout_ms: 600000, ...p, id,
+      home.providers = Object.entries(catalogue.providers).map(([id, { headers, ...p }]) => ({
+        header_names: Object.keys((headers as Raw | undefined) ?? {}), ...p, id,
         credential: home.providers.find((old) => old.id === id)?.credential ?? "missing", models: 0,
       }))
       home.models = catalogue.models.map((m) => ({ ...m, alias: `${m.provider}/${m.model}`, supports_tools: m.supports_tools === true, variants: m.variants ?? {}, provider_enabled: true, used_by: [] }))
       home.revision += 1
-      return json(200, view())
+      return json(200, wire(view()))
     }
     if (method === "POST" && path === "/api/v1/admin/assignments") {
       const conflict = stale(body)
@@ -113,7 +114,7 @@ export function fakeHome(options: Options = {}) {
       home.layers = Object.entries(doc.layers).map(([role, a]) => ({ role, ...a }))
       home.workflow_decision = doc.workflow_decision ?? null
       home.revision += 1
-      return json(200, view())
+      return json(200, wire(view()))
     }
     const key = path.match(/^\/api\/v1\/admin\/providers\/([^/]+)\/key$/)
     if (method === "POST" && key) {
@@ -144,7 +145,7 @@ export function fakeHome(options: Options = {}) {
     const models = path.match(/^\/api\/v1\/admin\/providers\/([^/]+)\/models$/)
     if (method === "GET" && models) {
       const announced = (options.announced ?? ANNOUNCED) as Raw[]
-      return json(200, { provider: models[1], ok: true, status: 200, models: announced, fetched_at: "2026-12-21T09:00:00Z", new: announced.map((m) => m.id), gone: [] })
+      return json(200, { provider: models[1], models: announced, fetched_at: "2026-12-21T09:00:00Z", new: announced.map((m) => m.id), gone: [] })
     }
     return options.other?.(call) ?? json(404, { code: "not_found" })
   }))

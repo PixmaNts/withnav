@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { Admin } from "../admin"
+import { wire } from "./wire"
 
 type Call = { method: string; path: string; body: any }
 let calls: Call[] = []
@@ -19,7 +20,7 @@ function serve(route: (call: Call) => Reply | undefined) {
     return {
       ok, status: reply.status,
       headers: new Headers({ "content-type": ok ? "application/json" : "application/problem+json" }),
-      json: async () => reply.body ?? null,
+      json: async () => wire(reply.body ?? null),
     } as Response
   }))
 }
@@ -87,9 +88,9 @@ describe("declaring a decision model from Rôles", () => {
     declare()
     await waitFor(() => expect(writes()).toHaveLength(2))
     const [catalogue, assignments] = writes()
-    expect(catalogue.body.revision).toBe(7)
+    expect(catalogue.body.revision).toBe("sha256:7")
     expect(catalogue.body.catalogue.models.find((m: any) => m.model === "spare")).toMatchObject({ api: "systemone", enabled: true })
-    expect(assignments.body.revision).toBe(8)
+    expect(assignments.body.revision).toBe("sha256:8")
     expect(assignments.body.assignments.layers).toEqual({ instinct: { model: SPARE } })
     expect(assignments.body.assignments.agents).toEqual({ bosco: { model: CHAT } })
     await waitFor(() => expect(toast()).toContain(`Enregistré : ${SPARE} est déclaré et affecté`))

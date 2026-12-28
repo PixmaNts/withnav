@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { Admin } from "../admin"
+import { wire } from "./wire"
 
 /** Réglages is long: its parts are ordered from everyday to rare and each one has an address of its own. */
 const STATE = {
@@ -28,7 +29,7 @@ function serve(configured = true) {
   vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
     const path = new URL(String(input), "http://127.0.0.1:8711").pathname
     const body = path === "/api/v1/admin/telegram" && !configured ? { ...TELEGRAM, configured: false, owner_user_id: null, chat_id: null } : BODIES[path]
-    return new Response(JSON.stringify(body ?? { code: "not_found" }), { status: body ? 200 : 404, headers: { "content-type": body ? "application/json" : "application/problem+json" } })
+    return new Response(JSON.stringify(wire(body ?? { code: "not_found" })), { status: body ? 200 : 404, headers: { "content-type": body ? "application/json" : "application/problem+json" } })
   }))
 }
 

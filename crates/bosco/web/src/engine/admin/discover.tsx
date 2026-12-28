@@ -7,9 +7,9 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Loading, Pill, plural } from "../../ui"
 import { EngineError } from "../api"
-import { discoverModels, type AdminDiscoveredModel, type AdminDiscovery, type AdminGoneModel, type AdminState, type ModelDraft, type ProviderDraft } from "../admin-api"
+import { discoverModels, type AdminDiscoveredModel, type AdminDiscovery, type AdminState, type ModelDraft, type ProviderDraft } from "../admin-api"
 import { Banner, ConsumerLinks, EmptyState, SELECT, type Notify } from "./parts"
-import { lacksKey, API_LABEL, MAX_MODELS, aliasFor, consumerOf, declareDiscovered, explain, prefixOf, providerName, thousands, tooManyModels, usedAs, usedBy } from "./shared"
+import { lacksKey, API_LABEL, MAX_MODELS, aliasFor, consumerOf, declareDiscovered, explain, prefixOf, providerName, thousands, tooManyModels, usedAs, usedBy, goneModels, namedBy } from "./shared"
 
 /** A group shows this many ids, then the rest on request: a catalogue of hundreds stays readable. */
 export const GROUP_LIMIT = 20
@@ -76,9 +76,9 @@ export function Discover(props: DiscoverProps) {
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
   const asked = useRef(new Set<string>())
 
-  const saved = state.providers.find((provider) => provider.id === pid)
+  const saved = state.catalogue.providers[pid]
   const name = providerName(providers, pid)
-  const noKey = saved !== undefined && lacksKey(saved)
+  const noKey = lacksKey(state, pid)
   const listable = saved !== undefined && !noKey
   const listing = listings[pid]
 
@@ -86,8 +86,8 @@ export function Discover(props: DiscoverProps) {
     setListings((current) => ({ ...current, [id]: { ...current[id], failure: undefined, loading: true } }))
     try {
       const data = await discoverModels(id)
-      setListings((current) => ({ ...current, [id]: { data: data.ok ? data : undefined, failure: data.ok ? undefined : `Découverte impossible : ${[data.status, data.error].filter((part) => part !== undefined && part !== "").join(" ") || "sans réponse"}`, loading: false } }))
-      if (refreshed && data.ok) setDiff({ provider: id, added: data.models.length > 1 && data.new.length === data.models.length ? 0 : data.new.length, gone: data.gone.length })
+      setListings((current) => ({ ...current, [id]: { data, loading: false } }))
+      if (refreshed) setDiff({ provider: id, added: data.models.length > 1 && data.new.length === data.models.length ? 0 : data.new.length, gone: data.gone.length })
     } catch (error) {
       if (error instanceof EngineError && error.status === 401) {
         onSignedOut()
@@ -108,7 +108,7 @@ export function Discover(props: DiscoverProps) {
   const data = listing?.data
   const rows = useMemo(() => (data ? rowsOf(data) : []), [data])
   const declared = (id: string) => models.findIndex((model) => model.provider.trim() === pid && model.model.trim() === id)
-  const goneOf = (id: string): AdminGoneModel | undefined => state.gone_models.find((entry) => entry.alias === aliasFor(pid, id))
+  const goneOf = (id: string) => goneModels(state).find((entry) => entry.alias === aliasFor(pid, id))
 
   const counts = {
     selected: rows.filter((row) => declared(row.id) >= 0).length,
@@ -133,7 +133,7 @@ export function Discover(props: DiscoverProps) {
   const filtering = needle !== "" || filter !== null
 
   /** Removing a model a role still names would break its next call: refuse, name who, change nothing. */
-  const usersOf = (id: string) => state.models.find((model) => model.alias === aliasFor(pid, id))?.used_by.map((entry) => consumerOf(entry).label) ?? []
+  const usersOf = (id: string) => namedBy(state, aliasFor(pid, id)).map((entry) => consumerOf(entry).label)
 
   const select = (row: Row, on: boolean, next: ModelDraft[]): ModelDraft[] | null => {
     const at = next.findIndex((model) => model.provider.trim() === pid && model.model.trim() === row.id)

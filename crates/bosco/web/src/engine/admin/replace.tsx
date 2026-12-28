@@ -7,7 +7,7 @@ import { plural } from "../../ui"
 import { EngineError } from "../api"
 import { previewReplacement, type AdminState, type ReplacementDone, type ReplacementExclusion, type ReplacementPreview } from "../admin-api"
 import { Banner, SELECT } from "./parts"
-import { API_LABEL, describe, roleLabel } from "./shared"
+import { API_LABEL, describe, roleLabel, aliasFor, findModel, isOn } from "./shared"
 
 /** The pending approval proposals (a workflow proposal waits there) are decided from « Aujourd’hui », where every card is. */
 const PROPOSALS_HREF = "#aujourdhui"
@@ -89,10 +89,12 @@ export function ReplaceDialog({ alias, state, busy, blocked, onClose, onApply, o
   onApply: (to: string, variant: string | null) => Promise<string | null>
   onSignedOut: () => void
 }) {
-  const source = state.models.find((model) => model.alias === alias)
+  const source = findModel(state.catalogue, alias)
   // Same API kind only: a role of one kind cannot call a model of another. Disabled models and models of a disabled
   // connection cannot serve a call either, and the model itself is no replacement.
-  const candidates = state.models.filter((model) => source !== undefined && model.api === source.api && model.enabled && model.provider_enabled && model.alias !== alias)
+  const candidates = state.catalogue.models
+    .map((model) => ({ ...model, alias: aliasFor(model.provider, model.model) }))
+    .filter((model) => source !== undefined && model.api === source.api && isOn(state.catalogue, model) && model.alias !== alias)
   const [to, setTo] = useState("")
   const [variant, setVariant] = useState("")
   const [plan, setPlan] = useState<Plan>({ status: "idle" })

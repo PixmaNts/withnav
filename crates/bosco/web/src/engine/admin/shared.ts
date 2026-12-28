@@ -1,9 +1,8 @@
 import { plural } from "../../ui"
 import { EngineError, reasonOf } from "../api"
-import { CAPABILITIES } from "../admin-api"
 import type {
-  AdminAssignment, AdminConnectionTest, AdminState, AdminDiscoveredModel, AdminModel, AdminProvider, AssignmentsDocument, CapabilityKey, CapabilitySource, CapabilitySources, CatalogueDocument, ModelDraft,
-  ProviderDraft,
+  AdminConnectionTest, AdminCredential, AdminState, AdminDiscoveredModel, CapabilityKey, CapabilitySource, CapabilitySources, Catalogue, ModelDraft,
+  Provider, ProviderDraft,
 } from "../admin-api"
 
 /** The screens of the Administration sub-navigation, in the order the owner reads them. */
@@ -37,33 +36,23 @@ export function explain(e: unknown, placed: ReadonlySet<string> = new Set()): Re
   return { text: `Refusé (${describe(e)}). Rien n’a été écrit.`, fields: [] }
 }
 
-/** The connection a provider draft becomes in the document. */
-export function providerOf(draft: ProviderDraft): CatalogueDocument["providers"][string] {
+/** The connections of a catalogue as the form edits them. */
+export const providerDrafts = (catalogue: Catalogue): ProviderDraft[] =>
+  Object.entries(catalogue.providers).map(([id, provider]) => ({ id, ...provider }))
+
+/** The connection a draft becomes in the document, its fields in one order so that two can be compared. */
+export function providerOf(draft: ProviderDraft): Provider {
   return {
-    label: draft.label?.trim() ? draft.label.trim() : undefined,
+    label: draft.label?.trim() || undefined,
     base_url: draft.base_url.trim(),
-    api_key_env: draft.api_key_env?.trim() ? draft.api_key_env.trim() : undefined,
+    api_key_env: draft.api_key_env?.trim() || undefined,
     connect_timeout_ms: draft.connect_timeout_ms,
     request_timeout_ms: draft.request_timeout_ms,
     catalog_format: draft.catalog_format,
-    // Written only when true: a direct connection carries no flag, as in the file the engine keeps.
-    proxy: draft.proxy ? true : undefined,
+    // Written only when true: a direct connection carries no flag.
+    proxy: draft.proxy || undefined,
     enabled: draft.enabled,
-    // New values only. `{}` drops what is not named below; `undefined` with no name below keeps all.
-    headers: draft.headers ?? (draft.keep_headers ? {} : undefined),
-    // Stored values are asked for by name, even untouched ones: a renamed connection then gets a
-    // refusal from the engine instead of losing them quietly.
-    keep_headers: draft.keep_headers ?? (draft.header_names?.length ? draft.header_names : undefined),
-  }
-}
-
-export function draftOf(provider: AdminProvider): ProviderDraft {
-  return {
-    id: provider.id, label: provider.label, base_url: provider.base_url, api_key_env: provider.api_key_env,
-    connect_timeout_ms: provider.connect_timeout_ms, request_timeout_ms: provider.request_timeout_ms,
-    catalog_format: provider.catalog_format === "omniroute" ? "omniroute" : undefined,
-    proxy: provider.proxy ? true : undefined,
-    enabled: provider.enabled, header_names: provider.header_names,
+    headers: draft.headers,
   }
 }
 
@@ -85,31 +74,6 @@ export function withCapability<K extends CapabilityKey>(model: ModelDraft, key: 
   if (value === undefined) delete sources[key]
   else sources[key] = "owner"
   return { ...model, [key]: value, capability_sources: Object.keys(sources).length ? sources : undefined }
-}
-
-export function modelDraftOf(model: AdminModel): ModelDraft {
-  const known = model.capability_sources
-  // `supports_tools` is a plain flag in the state, so only its source tells "cannot call tools" from "nobody knows".
-  const toolsUnknown = known !== undefined && (known.supports_tools ?? "unknown") === "unknown"
-  const sources: CapabilitySources = {}
-  for (const key of CAPABILITIES) {
-    const source = known?.[key]
-    if (source && source !== "unknown" && !(key === "supports_tools" && toolsUnknown)) sources[key] = source
-  }
-  return {
-    provider: model.provider, model: model.model, label: model.label,
-    api: model.api === "fim" ? "fim" : model.api === "systemone" ? "systemone" : "chat",
-    context_window: model.context_window, max_input_tokens: model.max_input_tokens,
-    max_message_tokens: model.max_message_tokens, max_output_tokens: model.max_output_tokens,
-    supports_tools: toolsUnknown ? undefined : model.supports_tools,
-    capability_sources: Object.keys(sources).length ? sources : undefined,
-    // Fields the form does not edit are carried through verbatim: a save never drops them.
-    supports_parallel_tool_calls: model.supports_parallel_tool_calls, thinking: model.thinking,
-    reasoning_history: model.reasoning_history,
-    images: model.images, default_variant: model.default_variant, enabled: model.enabled,
-    // The form does not edit a variant's body, so it is carried through untouched.
-    variants: Object.keys(model.variants).length ? model.variants : undefined,
-  }
 }
 
 /**
@@ -222,23 +186,11 @@ export function catalogueProblems(providers: ProviderDraft[], models: ModelDraft
 export const hasProblems = (problems: CatalogueProblems) => Object.keys(problems.providers).length + Object.keys(problems.models).length > 0
 
 /** The document the drafts become; call it only on drafts `catalogueProblems` accepted. */
-export function catalogueOf(providers: ProviderDraft[], models: ModelDraft[]): CatalogueDocument {
-  const catalogue: CatalogueDocument["providers"] = {}
-  for (const draft of providers) catalogue[draft.id.trim()] = providerOf(draft)
+export function catalogueOf(providers: ProviderDraft[], models: ModelDraft[]): Catalogue {
   return {
-    version: 1,
-    providers: catalogue,
+    providers: Object.fromEntries(providers.map((draft) => [draft.id.trim(), providerOf(draft)])),
     models: models.map((model) => ({ ...model, provider: model.provider.trim(), model: model.model.trim() })),
   }
-}
-
-export function assignmentsOf(agents: AdminAssignment[], layers: AdminAssignment[], defaultAgent: string, workflowDecision: string): AssignmentsDocument {
-  const document: AssignmentsDocument = { version: 1, default_agent: defaultAgent, agents: {}, layers: {} }
-  // Omitted rather than empty: the engine then keeps the built-in decision model for new workflows.
-  if (workflowDecision) document.workflow_decision = workflowDecision
-  for (const agent of agents) document.agents[agent.role] = { model: agent.model, variant: agent.variant }
-  for (const layer of layers) document.layers[layer.role] = { model: layer.model, variant: layer.variant }
-  return document
 }
 
 /**
@@ -247,15 +199,14 @@ export function assignmentsOf(agents: AdminAssignment[], layers: AdminAssignment
  * variable that may be set. The engine refuses those saves without consent; the screen offers the
  * consent where the edit is.
  */
-export function redirectsCredential(draft: ProviderDraft, saved: AdminProvider | undefined): boolean {
+export function redirectsCredential(draft: ProviderDraft, saved: Provider | undefined, credential: AdminCredential | undefined): boolean {
   if (!saved) return Boolean(draft.api_key_env?.trim())
-  // A stored header can hold a secret too, and it follows the address.
-  const keepsHeader = (draft.keep_headers ?? draft.header_names ?? []).length > 0
-  // A stored name typed again may carry the same value, which the page cannot tell and the engine does.
-  const stored = saved.header_names.map((name) => name.toLowerCase())
-  const retypes = Object.keys(draft.headers ?? {}).some((name) => stored.includes(name.toLowerCase()))
-  if ((keepsHeader || retypes) && draft.base_url.trim() !== saved.base_url) return true
-  if (saved.credential === "missing") return false
+  // A stored header can hold a secret too, and it follows the address: kept, or typed again with what may be the same
+  // value, which the page cannot tell and the engine does.
+  const stored = Object.keys(saved.headers ?? {}).map((name) => name.toLowerCase())
+  const follows = Object.keys(draft.headers ?? {}).some((name) => stored.includes(name.toLowerCase()))
+  if (follows && draft.base_url.trim() !== saved.base_url) return true
+  if ((credential ?? "missing") === "missing") return false
   return draft.base_url.trim() !== saved.base_url || (draft.api_key_env?.trim() || undefined) !== (saved.api_key_env || undefined)
 }
 
@@ -307,33 +258,53 @@ export function consumerOf(entry: string): Consumer {
   return { kind: "role", name: entry, label: roleLabel(entry) }
 }
 
+export const findModel = (catalogue: Catalogue, alias: string) =>
+  catalogue.models.find((model) => aliasFor(model.provider, model.model) === alias)
+
+/** Who names the saved alias, as the service read it. */
+export const namedBy = (state: AdminState, alias: string) => state.used_by[alias] ?? []
+
+/** A declared model its provider's last successful listing no longer announces, with who names it. */
+export type GoneModel = { alias: string; provider: string; model: string; used_by: string[] }
+
+export const goneModels = (state: AdminState): GoneModel[] => state.gone.flatMap((alias) => {
+  const model = findModel(state.catalogue, alias)
+  return model ? [{ alias, provider: model.provider, model: model.model, used_by: namedBy(state, alias) }] : []
+})
+
+/** Whether a model is switched on, with its connection. */
+export const isOn = (catalogue: Catalogue, model: ModelDraft) => model.enabled && catalogue.providers[model.provider]?.enabled === true
+
+/** A connection whose ids are aliases, so what they hide cannot be known. */
+export const isProxy = (provider: Provider | undefined) => provider?.proxy === true || provider?.catalog_format === "omniroute"
+
 /**
  * Why a model a role names cannot serve a call: absent from the catalogue, or switched off, alone or with its
  * connection. `null` when it can. The same words are used on the Rôles screen and in the navigation badge.
  */
-export function modelProblem(models: AdminModel[], alias: string): string | null {
-  const model = models.find((entry) => entry.alias === alias)
+export function modelProblem(catalogue: Catalogue, alias: string): string | null {
+  const model = findModel(catalogue, alias)
   if (!model) return "Modèle absent du catalogue"
   if (!model.enabled) return "Modèle désactivé"
-  if (!model.provider_enabled) return "Fournisseur désactivé"
+  if (!isOn(catalogue, model)) return "Fournisseur désactivé"
   return null
 }
+
+/** A connection that says it needs a key and has none; one that names no key variable needs none. */
+export const lacksKey = (state: AdminState, id: string) =>
+  state.credentials[id] === "missing" && Boolean(state.catalogue.providers[id]?.api_key_env)
 
 /**
  * A connection a conversation can reach: switched on, and either holding a credential or naming no key variable at
  * all. A keyless local server has no credential to show, so its absence only counts against a connection that
  * says it needs one.
  */
-export const reachable = (provider: AdminProvider) => provider.enabled && !lacksKey(provider)
-
-/** A connection that says it needs a key and has none; one that names no key variable needs none. */
-export const lacksKey = (provider: AdminProvider) => provider.credential === "missing" && Boolean(provider.api_key_env)
+export const reachable = (state: AdminState, id: string) => state.catalogue.providers[id]?.enabled === true && !lacksKey(state, id)
 
 /** Whether a call to `alias` can be served as a chat turn: declared, a chat model, switched on, on a reachable connection. */
 export function servesChat(state: AdminState, alias: string): boolean {
-  const model = state.models.find((entry) => entry.alias === alias)
-  const provider = model && state.providers.find((entry) => entry.id === model.provider)
-  return model !== undefined && model.api === "chat" && model.enabled && model.provider_enabled && provider !== undefined && reachable(provider)
+  const model = findModel(state.catalogue, alias)
+  return model !== undefined && model.api === "chat" && model.enabled && reachable(state, model.provider)
 }
 
 /**
@@ -341,6 +312,6 @@ export function servesChat(state: AdminState, alias: string): boolean {
  * is asked: the decision layer, the other roles and the other connections are never a condition.
  */
 export function needsFirstRun(state: AdminState): boolean {
-  const role = state.agents.find((agent) => agent.role === state.default_agent)
+  const role = state.assignments.agents[state.assignments.default_agent]
   return !role || !servesChat(state, role.model)
 }

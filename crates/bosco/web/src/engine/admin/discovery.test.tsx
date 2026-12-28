@@ -2,6 +2,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { Admin } from "../admin"
+import { wire } from "./wire"
 
 // Discovery, disappeared models, capability sources and presets of the Administration. The shared safety behaviours
 // (redirect consent, in-use refusals, revision conflicts) stay in admin.test.tsx.
@@ -28,7 +29,7 @@ function serve(route: Route) {
       ok: reply.status >= 200 && reply.status < 300,
       status: reply.status,
       headers: new Headers(reply.problem ? { "content-type": "application/problem+json" } : { "content-type": "application/json" }),
-      json: async () => reply.body ?? null,
+      json: async () => wire(reply.body ?? null),
       text: async () => JSON.stringify(reply.body ?? null),
     } as Response
   }))
@@ -38,8 +39,7 @@ const FLASH = "omniroute/combo/deepseek-v4-flash"
 const SONNET = "omniroute/combo/claude-sonnet-5-5"
 const TERRA = "omniroute/cx/gpt-5.6-terra-high"
 
-const KNOWN = { context_window: "provider", max_output_tokens: "models_dev", supports_tools: "owner", images: "unknown", thinking: "unknown" }
-const UNKNOWN = { context_window: "unknown", max_output_tokens: "unknown", supports_tools: "unknown", images: "unknown", thinking: "unknown" }
+const KNOWN = { context_window: "provider", max_output_tokens: "models_dev", supports_tools: "owner" }
 
 const STATE = {
   revision: 7,
@@ -49,8 +49,8 @@ const STATE = {
   ],
   models: [
     { alias: FLASH, provider: "omniroute", model: "combo/deepseek-v4-flash", api: "chat", context_window: 1000000, max_output_tokens: 128000, supports_tools: true, variants: {}, enabled: true, provider_enabled: true, used_by: ["agents.bosco"], capability_sources: KNOWN },
-    { alias: SONNET, provider: "omniroute", model: "combo/claude-sonnet-5-5", api: "chat", supports_tools: false, variants: {}, enabled: true, provider_enabled: true, used_by: [], capability_sources: UNKNOWN },
-    { alias: TERRA, provider: "omniroute", model: "cx/gpt-5.6-terra-high", api: "chat", context_window: 400000, supports_tools: true, variants: {}, enabled: true, provider_enabled: true, used_by: ["agents.planner", "workflow classer-factures"], capability_sources: { ...KNOWN, max_output_tokens: "unknown" } },
+    { alias: SONNET, provider: "omniroute", model: "combo/claude-sonnet-5-5", api: "chat", variants: {}, enabled: true, provider_enabled: true, used_by: [] },
+    { alias: TERRA, provider: "omniroute", model: "cx/gpt-5.6-terra-high", api: "chat", context_window: 400000, supports_tools: true, variants: {}, enabled: true, provider_enabled: true, used_by: ["agents.planner", "workflow classer-factures"], capability_sources: { context_window: "provider", supports_tools: "owner" } },
   ],
   agents: [
     { role: "bosco", model: FLASH },
@@ -74,7 +74,7 @@ const ANNOUNCED = [
   announce("openrouter/typesafe/jev-1.14"),
   announce("gpt-6-astra", { supports_tools: true }),
 ]
-const DISCOVERY = { provider: "omniroute", ok: true, fetched_at: "2026-12-21T14:31:00Z", models: ANNOUNCED, new: ["combo/alpha"], gone: ["cx/gpt-5.6-terra-high"] }
+const DISCOVERY = { provider: "omniroute", fetched_at: "2026-12-21T14:31:00Z", models: ANNOUNCED, new: ["combo/alpha"], gone: ["cx/gpt-5.6-terra-high"] }
 
 // The same catalogue with its connection as a direct vendor: the one place a models.dev lookup is offered.
 const DIRECT = { ...STATE, providers: STATE.providers.map((provider) => (provider.id === "omniroute" ? { ...provider, catalog_format: undefined, proxy: false } : provider)) }
@@ -275,9 +275,9 @@ describe("Modèles › Découvrir", () => {
 
   it("says why a connection cannot be listed, and writes nothing", async () => {
     await openDiscover((call) => (call.path === "/api/v1/admin/providers/omniroute/models"
-      ? { status: 200, body: { provider: "omniroute", ok: false, status: 401, error: "Unauthorized", models: [], new: [], gone: [] } }
+      ? { status: 503, problem: true, body: { code: "admin_host", errors: [{ code: "admin_host", path: "", message: "the model list could not be read: 401" }] } }
       : readState(call)))
-    expect(screen.getByText("Découverte impossible : 401 Unauthorized")).toBeTruthy()
+    expect(screen.getByText(/^Découverte impossible : /)).toBeTruthy()
     expect(screen.getByRole("button", { name: "Voir le fournisseur" })).toBeTruthy()
     expect(catalogueWrites()).toHaveLength(0)
   })
@@ -494,7 +494,7 @@ describe("Capacités et leur source", () => {
     fireEvent.click(sonnet.getByRole("button", { name: "Chercher sur models.dev" }))
     fireEvent.click(within(await screen.findByRole("region", { name: "Proposition de models.dev" })).getByRole("button", { name: "Accepter" }))
     await waitFor(() => expect(catalogueWrites()).toHaveLength(1))
-    expect((catalogueWrites()[0].body as { revision: number }).revision).toBe(7)
+    expect((catalogueWrites()[0].body as { revision: string }).revision).toBe("sha256:7")
     // What the file held, plus what was accepted: the unsaved 123456 is nowhere in the document.
     expect(catalogueModels().find((model) => model.model === "combo/deepseek-v4-flash")!.context_window).toBe(1000000)
     expect(catalogueModels().find((model) => model.model === "combo/claude-sonnet-5-5")).toMatchObject({ context_window: 200000, supports_tools: true })

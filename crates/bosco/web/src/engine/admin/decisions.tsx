@@ -6,14 +6,14 @@ import { Input } from "@/components/ui/input"
 import { EngineError } from "../api"
 import { testDecisionModel, type AdminState, type DecisionTestReason } from "../admin-api"
 import { FoldSummary, ConsumerLinks, FieldError, SELECT } from "./parts"
-import { aliasFor, describe, roleLabel } from "./shared"
+import { aliasFor, describe, roleLabel, findModel, isOn, namedBy, providerDrafts } from "./shared"
 
 /** The assignment a decision model is declared for. */
 export type DecisionUse = "instinct" | "workflow"
 
 /** Whether a decision can be taken on `alias` now: declared, of the decision type and switched on. */
 export const speaksDecision = (state: AdminState, alias: string) =>
-  state.models.some((model) => model.alias === alias && model.api === "systemone" && model.enabled && model.provider_enabled)
+  state.catalogue.models.some((model) => aliasFor(model.provider, model.model) === alias && model.api === "systemone" && isOn(state.catalogue, model))
 
 const REASON: Record<DecisionTestReason, string> = {
   unknown_alias: "Ce modèle n’est pas dans le catalogue enregistré. Choisissez-en un autre, ou déclarez-le ci-dessous.",
@@ -32,7 +32,7 @@ export function DecisionTest({ label, alias, unsaved, disabled, revision, onSign
   alias: string
   unsaved: boolean
   disabled?: boolean
-  revision: number
+  revision: string
   onSignedOut: () => void
 }) {
   const [running, setRunning] = useState(false)
@@ -78,9 +78,10 @@ export function DecisionTest({ label, alias, unsaved, disabled, revision, onSign
 
 /** The approved workflows that decide on each decision model, with the one way to move them: the replacement dialog. */
 export function DecisionUses({ state, busy, onReplace, goRoles }: { state: AdminState; busy: boolean; onReplace: (alias: string) => void; goRoles: () => void }) {
-  const used = state.models
+  const used = state.catalogue.models
     .filter((model) => model.api === "systemone")
-    .map((model) => ({ alias: model.alias, workflows: model.used_by.filter((entry) => entry.startsWith("workflow ")) }))
+    .map((model) => aliasFor(model.provider, model.model))
+    .map((alias) => ({ alias, workflows: namedBy(state, alias).filter((entry) => entry.startsWith("workflow ")) }))
     .filter((model) => model.workflows.length > 0)
   return (
     <div className="flex flex-col gap-2 px-4 py-3 text-meta" data-section="admin-decision-uses">
@@ -106,15 +107,17 @@ export function DeclareDecision({ state, busy, blocked, onDeclare, goModels }: {
   goModels: () => void
 }) {
   // Open from the start when there is nothing to choose; afterwards the owner opens and closes it.
-  const [initiallyOpen] = useState(() => !state.models.some((model) => speaksDecision(state, model.alias)))
+  const [initiallyOpen] = useState(() => !state.catalogue.models.some((model) => model.api === "systemone" && isOn(state.catalogue, model)))
   const [use, setUse] = useState<DecisionUse>("instinct")
   const [alias, setAlias] = useState("")
   const [provider, setProvider] = useState("")
   const [remote, setRemote] = useState("")
   const [error, setError] = useState<string | null>(null)
   // A model something already uses keeps its type: turning it into a decision model would break that use.
-  const candidates = state.models.filter((model) => model.used_by.length === 0 && model.provider_enabled && !(model.api === "systemone" && model.enabled))
-  const connections = state.providers.filter((entry) => entry.enabled)
+  const candidates = state.catalogue.models
+    .map((model) => ({ ...model, alias: aliasFor(model.provider, model.model) }))
+    .filter((model) => namedBy(state, model.alias).length === 0 && state.catalogue.providers[model.provider]?.enabled && !(model.api === "systemone" && model.enabled))
+  const connections = providerDrafts(state.catalogue).filter((entry) => entry.enabled)
   const declared = candidates.find((model) => model.alias === alias)
   const connection = provider || connections[0]?.id || ""
 
@@ -124,9 +127,10 @@ export function DeclareDecision({ state, busy, blocked, onDeclare, goModels }: {
       setError("Choisissez un modèle, ou une connexion et son identifiant distant.")
       return
     }
-    const existing = state.models.find((model) => model.alias === aliasFor(target.provider, target.model))
-    if (existing && existing.api !== "systemone" && existing.used_by.length > 0) {
-      setError(`Le modèle ${existing.alias} sert déjà (${existing.used_by.map(roleLabel).join(", ")}) : il ne peut pas devenir un modèle de décision.`)
+    const wanted = aliasFor(target.provider, target.model)
+    const existing = findModel(state.catalogue, wanted)
+    if (existing && existing.api !== "systemone" && namedBy(state, wanted).length > 0) {
+      setError(`Le modèle ${wanted} sert déjà (${namedBy(state, wanted).map(roleLabel).join(", ")}) : il ne peut pas devenir un modèle de décision.`)
       return
     }
     setError(null)

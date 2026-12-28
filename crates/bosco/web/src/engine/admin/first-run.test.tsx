@@ -5,6 +5,7 @@ import { FirstRun } from "./first-run"
 import { needsFirstRun } from "./shared"
 import { adminState } from "../admin-api"
 import { OMNIROUTE, chatModel, fakeHome, type Call, type Options } from "./first-run-host"
+import { wire } from "./wire"
 
 const signedOut = vi.fn()
 const done = vi.fn()
@@ -49,7 +50,7 @@ async function testedOmniroute(options: Options = {}) {
 const working = { providers: [{ ...OMNIROUTE, credential: "stored" }], models: [chatModel("omniroute", "m")], agents: [{ role: "bosco", model: "omniroute/m" }] }
 
 describe("when the first-run flow is needed", () => {
-  const state = (patch: Record<string, unknown>) => adminState({ revision: 1, providers: [], models: [], agents: [], layers: [], default_agent: "bosco", ...patch })!
+  const state = (patch: Record<string, unknown>) => adminState(wire({ revision: 1, providers: [], models: [], agents: [], layers: [], default_agent: "bosco", ...patch }))!
 
   it("is needed on an empty home and on one whose default role has no usable chat model", () => {
     expect(needsFirstRun(state({}))).toBe(true)
@@ -78,8 +79,8 @@ describe("the first-run flow", () => {
     expect(sent(calls)).toEqual(["POST /catalogue", "POST /providers/omniroute/key", "POST /providers/omniroute/test"])
     const [catalogue] = post(calls, "/catalogue")
     expect(catalogue.body).toMatchObject({
-      revision: 1, confirm_redirect: false,
-      catalogue: { version: 1, providers: { omniroute: { label: "OmniRoute", base_url: "https://omniroute.example/v1", api_key_env: "OMNIROUTE_API_KEY", catalog_format: "omniroute", proxy: true, enabled: true } }, models: [] },
+      revision: "sha256:1", confirm_redirect: false,
+      catalogue: { providers: { omniroute: { label: "OmniRoute", base_url: "https://omniroute.example/v1", api_key_env: "OMNIROUTE_API_KEY", catalog_format: "omniroute", proxy: true, enabled: true } }, models: [] },
     })
     const [key] = post(calls, "/providers/omniroute/key")
     expect(key.body).toEqual({ api_key: "sk-test-123" })
@@ -102,14 +103,14 @@ describe("the first-run flow", () => {
 
     expect(sent(calls).slice(4)).toEqual(["POST /catalogue", "POST /assignments"])
     const [, saveModel] = post(calls, "/catalogue")
-    expect(saveModel.body).toMatchObject({ revision: 2, confirm_redirect: false })
+    expect(saveModel.body).toMatchObject({ revision: "sha256:2", confirm_redirect: false })
     const saved = (saveModel.body as { catalogue: { providers: Record<string, unknown>; models: Record<string, unknown>[] } }).catalogue
     expect(Object.keys(saved.providers)).toEqual(["omniroute"])
     // Only what the provider announced is written: the other capabilities stay unknown.
     expect(saved.models).toEqual([{ provider: "omniroute", model: "combo/claude-sonnet-5-5", api: "chat", enabled: true, context_window: 200000, supports_tools: true, capability_sources: { context_window: "provider", supports_tools: "provider" } }])
     expect(post(calls, "/assignments")[0].body).toEqual({
-      revision: 3,
-      assignments: { version: 1, default_agent: "bosco", agents: { bosco: { model: SONNET } }, layers: {} },
+      revision: "sha256:3",
+      assignments: { default_agent: "bosco", agents: { bosco: { model: SONNET } }, layers: {} },
     })
   })
 

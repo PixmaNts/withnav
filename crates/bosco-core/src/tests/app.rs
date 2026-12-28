@@ -182,13 +182,18 @@ fn a_schema_is_numbered_steps() {
     );
 }
 
+/// The rights of `manifest` as they are said.
+fn said(manifest: &Manifest, tools: &Tools) -> Vec<String> {
+    rights(manifest, tools).iter().map(Right::words).collect()
+}
+
 // Given two versions, the second without one of the sites
 // When their rights are compared
 // Then nothing is announced as added
 #[test]
 fn a_site_taken_away_is_no_new_right() {
     let of = |sites: &str| {
-        rights(
+        said(
             &crate::app::read(
                 "garden",
                 &files(&TOML.replace("\"https://api.example.org\"", sites)),
@@ -234,7 +239,7 @@ fn every_right_is_listed() {
         ("maison__meteo".to_owned(), pin(false)),
     ]);
     assert_eq!(
-        rights(&manifest, &tools),
+        said(&manifest, &tools),
         [
             "montrer la page « Jardin »",
             "montrer le widget « Arrosage » sur Aujourd’hui",
@@ -560,14 +565,15 @@ fn an_answer_is_held_to_the_form_of_the_manifest() {
 fn a_new_or_changed_trigger_is_an_added_right() {
     let read = |text: &str| crate::app::read("garden", &with_trigger(text)).unwrap();
     let old = read(DIGEST);
-    let had = rights(&old, &Tools::new());
+    let (tools, files) = (Tools::new(), Files::new());
+    let had = said(&old, &tools);
     let added = |new: &Manifest| -> Vec<String> {
-        let mut added: Vec<String> = rights(new, &Tools::new())
-            .into_iter()
-            .filter(|right| !had.contains(right))
-            .collect();
-        added.extend(changed_triggers(&old, new).0);
-        added
+        let of = |manifest| Version {
+            manifest,
+            tools: &tools,
+            files: &files,
+        };
+        change(of(&old), of(new)).added
     };
     assert_eq!(added(&old), Vec::<String>::new());
     assert_eq!(
@@ -585,7 +591,7 @@ fn a_new_or_changed_trigger_is_an_added_right() {
         .to_owned();
     let before = read(&without);
     assert!(
-        !rights(&before, &Tools::new())
+        !said(&before, &Tools::new())
             .iter()
             .any(|right| right.contains("modèle"))
     );
@@ -612,7 +618,7 @@ fn handing_files_is_declared_and_said() {
     };
     let read = crate::app::read("docs", &manifest("a__read")).unwrap();
     let tools = Tools::new();
-    assert!(rights(&read, &tools).contains(
+    assert!(said(&read, &tools).contains(
         &"confier les fichiers que vous lui donnez à l’outil « read » du serveur a".to_owned()
     ));
     assert!(abilities(&read, &tools, &|_| None).iter().any(|ability| {
@@ -633,7 +639,7 @@ fn a_request_to_send_is_a_right_more() {
     );
     let rights = |text: &str| {
         let manifest = crate::app::read("garden", &files(text)).unwrap();
-        crate::app::rights(&manifest, &Tools::new())
+        said(&manifest, &Tools::new())
     };
     let added: Vec<String> = rights(&act)
         .into_iter()
@@ -802,6 +808,6 @@ fn the_question_says_what_the_page_receives_and_keeps_the_no_access_to_the_progr
         .collect();
     assert_eq!(none, ["Son programme n’a pas accès à Internet."]);
     assert!(
-        rights(&manifest, &Tools::new()).contains(&"montrer sa propre page « Jardin »".to_owned())
+        said(&manifest, &Tools::new()).contains(&"montrer sa propre page « Jardin »".to_owned())
     );
 }

@@ -10,7 +10,7 @@ use super::manifest::origin;
 const METHODS: [&str; 4] = ["POST", "PUT", "PATCH", "DELETE"];
 
 /// One declared request.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Sends {
     pub method: String,
     /// `https://host[:port]/path`; a segment written `*` stands for any one segment.

@@ -160,25 +160,40 @@ impl Apps {
             rules::read(&proposed.id, files).ok()
         };
         let (new, old) = (read(&proposed.files), read(&proposed.old));
-        let rights = |manifest: &Option<Manifest>, tools: &Pins| {
-            let manifest = manifest.as_ref();
-            manifest
-                .map(|manifest| rules::rights(manifest, tools))
-                .unwrap_or_default()
-        };
-        let has = rights(&new, &proposed.tools);
-        let had = rights(&old, &proposed.old_tools);
-        let apart = |all: &[String], from: &[String]| -> Vec<String> {
-            all.iter()
-                .filter(|right| !from.contains(right))
-                .cloned()
-                .collect()
-        };
         let (new_files, old_files) = (
             proposed.files.clone().unwrap_or_default(),
             proposed.old.clone().unwrap_or_default(),
         );
+        let change = match (&old, &new) {
+            (Some(old), Some(new)) => rules::change(
+                rules::Version {
+                    manifest: old,
+                    tools: &proposed.old_tools,
+                    files: &old_files,
+                },
+                rules::Version {
+                    manifest: new,
+                    tools: &proposed.tools,
+                    files: &new_files,
+                },
+            ),
+            _ => rules::Change::default(),
+        };
         let models = |persona: &str| self.engine.persona_model(persona);
+        let mut abilities = change.warnings;
+        if let Some(manifest) = &new {
+            abilities.extend(rules::abilities(manifest, &proposed.tools, &models));
+        }
+        if new.is_some() || proposed.files.is_none() {
+            // What it would break comes first: he reads it before he presses.
+            for used in self.used_by(&proposed.id, new.as_ref(), true) {
+                if used.warn {
+                    abilities.insert(0, used);
+                } else {
+                    abilities.push(used);
+                }
+            }
+        }
         let names: std::collections::BTreeSet<&String> =
             new_files.keys().chain(old_files.keys()).collect();
         ShownApp {
@@ -189,54 +204,9 @@ impl Apps {
             sentence: proposed.sentence.clone(),
             hash: proposed.hash,
             removal: proposed.files.is_none(),
-            abilities: new
-                .as_ref()
-                .map(|manifest| {
-                    let mut all = rules::abilities(manifest, &proposed.tools, &models);
-                    if let Some(old) = &old {
-                        all.splice(0..0, rules::renamed_triggers(old, manifest));
-                    }
-                    if let Some(old) = &old
-                        && let Some(warning) =
-                            rules::changed_program((old, &old_files), (manifest, &new_files))
-                    {
-                        all.insert(0, warning);
-                    }
-                    // What it would break comes first: he reads it before he presses.
-                    for used in self.used_by(&proposed.id, Some(manifest), true) {
-                        if used.warn {
-                            all.insert(0, used);
-                        } else {
-                            all.push(used);
-                        }
-                    }
-                    all
-                })
-                .unwrap_or_else(|| {
-                    if proposed.files.is_none() {
-                        self.used_by(&proposed.id, None, true)
-                    } else {
-                        Vec::new()
-                    }
-                }),
-            added: if let (Some(old), Some(new)) = (&old, &new) {
-                let mut added = apart(&has, &had);
-                added.extend(rules::changed_triggers(old, new).0);
-                added
-            } else if old.is_some() {
-                apart(&has, &had)
-            } else {
-                Vec::new()
-            },
-            dropped: if let (Some(old), Some(new)) = (&old, &new) {
-                let mut dropped = apart(&had, &has);
-                dropped.extend(rules::changed_triggers(old, new).1);
-                dropped
-            } else if new.is_some() {
-                apart(&had, &has)
-            } else {
-                Vec::new()
-            },
+            abilities,
+            added: change.added,
+            dropped: change.dropped,
             files: names
                 .into_iter()
                 .filter(|name| {

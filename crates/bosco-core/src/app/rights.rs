@@ -1,15 +1,44 @@
 //! What an app may do, in the owner's words, written by Bosco from the manifest alone: the
 //! author of the program has no say in these sentences.
+//!
+//! Each right is one value, granted beside its sentence. Two versions are compared on these
+//! values, never on sentences: comparing sentences announced one more right when a site had been
+//! removed (trial of 2026-12-23).
 
 use bosco_api::app::Ability;
 
 use super::act::Sends;
 use super::input::Kind;
 use super::manifest::{Header, Manifest, Place, origin};
-use super::trigger::Trigger;
+use super::trigger::{Trigger, When};
 use super::workflow::Access;
 use super::{Files, ModelNow, PROGRAM, Tools};
 use crate::display::exact;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Right {
+    /// Its title, as for the two below.
+    Page(String),
+    Widget(String),
+    OwnPage(String),
+    /// A trigger's title and hour.
+    Runs(String, When),
+    Writes(String),
+    /// A trigger's title, the persona that reads and the most calls a day.
+    Reads(String, String, u32),
+    Web(String),
+    Machine(String),
+    /// `server__tool`, and whether it may act.
+    Tool(String, bool),
+    Send(Sends),
+    HandsFiles(String),
+    /// What a workflow may do, and the tool's label.
+    Workflow(Access, String),
+    /// A secret, the origin it goes to and the header that carries it.
+    Secret(String, String, String),
+    TakesFiles,
+    Keeps,
+}
 
 /// The site of `origin` as the owner reads it. The scheme of an address without encryption is part
 /// of it: the same site read over http is another right.
@@ -17,40 +46,23 @@ fn host(origin: &str) -> &str {
     origin.strip_prefix("https://").unwrap_or(origin)
 }
 
-fn takes_files(manifest: &Manifest) -> bool {
-    manifest
-        .tools
-        .iter()
-        .any(|tool| tool.input.iter().any(|input| input.kind == Kind::File))
-}
-
 fn tool_words(tool: &str) -> (&str, &str) {
     tool.split_once("__").unwrap_or(("?", tool))
 }
 
-/// « Authorization : Bearer + votre secret « x » », the fixed text around it as written.
-fn carried(header: &Header) -> Option<String> {
-    let fixed = |text: &str| Some(exact(text.trim())).filter(|text| !text.is_empty());
-    let (before, after) = (fixed(&header.before), fixed(&header.after));
-    if before.is_none() && after.is_none() {
-        return None;
+/// « l’outil « add » du serveur demo ».
+fn named_tool(tool: &str) -> String {
+    let (server, tool) = tool_words(tool);
+    format!("l’outil « {tool} » du serveur {server}")
+}
+
+/// « Bosco », or the persona by its id.
+fn thinker(persona: &str) -> String {
+    if persona == "bosco" {
+        "le modèle de Bosco".to_owned()
+    } else {
+        format!("le modèle du persona « {persona} »")
     }
-    let secret = format!("votre secret « {} »", header.secret);
-    let parts: Vec<String> = [before, Some(secret), after]
-        .into_iter()
-        .flatten()
-        .collect();
-    Some(format!("{} : {}", header.name, parts.join(" + ")))
-}
-
-/// « api.example.org/off (POST) ».
-fn address(sends: &Sends) -> String {
-    format!("{} ({})", host(&sends.url), sends.method)
-}
-
-/// A tool nobody looked at is one that may act.
-fn acts(tools: &Tools, name: &str) -> bool {
-    tools.get(name).is_none_or(|pin| pin.acts)
 }
 
 /// « le modèle de Bosco, aujourd’hui X (chez Y) »: what reads for `persona` now.
@@ -68,225 +80,386 @@ pub fn reader(persona: &str, now: Option<&ModelNow>) -> String {
     out
 }
 
-/// « Bosco », or the persona by its id.
-fn thinker(persona: &str) -> String {
-    if persona == "bosco" {
-        "le modèle de Bosco".to_owned()
-    } else {
-        format!("le modèle du persona « {persona} »")
-    }
-}
-
-fn runs(trigger: &Trigger) -> String {
-    format!(
-        "lancer seule « {} » {}",
-        trigger.title,
-        trigger.when.words()
-    )
-}
-
-fn reads_for(trigger: &Trigger) -> Option<String> {
-    let model = trigger.model.as_ref()?;
-    Some(format!(
-        "faire lire ce que « {} » collecte par {}, au plus {} appels par jour",
-        trigger.title,
-        thinker(&model.persona),
-        trigger.calls_a_day()
-    ))
-}
-
-fn writes_to_him(trigger: &Trigger) -> Option<String> {
-    trigger
-        .writes
-        .then(|| format!("vous écrire quand « {} » passe", trigger.title))
-}
-
-/// The triggers that changed their name and kept their words: each old one with the one new one
-/// of which the question would say the same. What they do may differ ([`changed_triggers`]).
-fn renamed_alone<'a>(old: &'a Manifest, new: &'a Manifest) -> Vec<(&'a Trigger, &'a Trigger)> {
-    let mut left: Vec<&Trigger> = new
-        .triggers
-        .iter()
-        .filter(|trigger| old.trigger(&trigger.name).is_none())
-        .collect();
-    old.triggers
-        .iter()
-        .filter(|trigger| new.trigger(&trigger.name).is_none())
-        .filter_map(|had| {
-            let at = left.iter().position(|now| {
-                runs(now) == runs(had)
-                    && reads_for(now) == reads_for(had)
-                    && now.writes == had.writes
-            })?;
-            Some((had, left.remove(at)))
-        })
-        .collect()
-}
-
-/// What the question says of a trigger that only changed its name: no right comes or goes, but its
-/// clock is a new one. Unsaid, a trigger the owner had paused ran again (found on 2026-12-23).
-pub fn renamed_triggers(old: &Manifest, new: &Manifest) -> Vec<Ability> {
-    renamed_alone(old, new)
-        .into_iter()
-        .map(|(had, now)| Ability {
-            about: "trigger".to_owned(),
-            text: format!(
-                "Le déclencheur « {} » s’appelle maintenant « {} ». Il repart de zéro : une pause ou une collecte en attente ne suit pas.",
-                had.name, now.name
+impl Right {
+    /// As the lists of what a version adds and drops say it.
+    pub fn words(&self) -> String {
+        match self {
+            Self::Page(title) => format!("montrer la page « {title} »"),
+            Self::Widget(title) => format!("montrer le widget « {title} » sur Aujourd’hui"),
+            Self::OwnPage(title) => format!("montrer sa propre page « {title} »"),
+            Self::Runs(title, when) => format!("lancer seule « {title} » {}", when.words()),
+            Self::Writes(title) => format!("vous écrire quand « {title} » passe"),
+            Self::Reads(title, persona, calls) => format!(
+                "faire lire ce que « {title} » collecte par {}, au plus {calls} appels par jour",
+                thinker(persona)
             ),
-            warn: true,
-        })
-        .collect()
-}
-
-/// What [`rights`] cannot tell of the triggers, compared as whole versions: the rights added and
-/// dropped beside theirs. One renamed reads as the old one dropped and the new one added; one that
-/// keeps its words and does something else is said to change.
-pub fn changed_triggers(old: &Manifest, new: &Manifest) -> (Vec<String>, Vec<String>) {
-    let said = |trigger: &Trigger| {
-        [
-            Some(runs(trigger)),
-            reads_for(trigger),
-            writes_to_him(trigger),
-        ]
-    };
-    let alone: Vec<&str> = renamed_alone(old, new)
-        .into_iter()
-        .flat_map(|(had, now)| [had.name.as_str(), now.name.as_str()])
-        .collect();
-    // Those of another name whose words the other version had too: comparing words misses them.
-    let renamed = |from: &Manifest, other: &Manifest| -> Vec<String> {
-        let had: Vec<String> = other.triggers.iter().flat_map(said).flatten().collect();
-        from.triggers
-            .iter()
-            .filter(|trigger| other.trigger(&trigger.name).is_none())
-            .filter(|trigger| !alone.contains(&trigger.name.as_str()))
-            .flat_map(said)
-            .flatten()
-            .filter(|right| had.contains(right))
-            .collect()
-    };
-    let mut added = renamed(new, old);
-    added.extend(
-        new.triggers
-            .iter()
-            .filter(|trigger| {
-                old.trigger(&trigger.name)
-                    .is_some_and(|had| had != *trigger && said(had) == said(trigger))
-            })
-            .map(|trigger| format!("changer ce que fait le déclencheur « {} »", trigger.title)),
-    );
-    added.extend(
-        renamed_alone(old, new)
-            .into_iter()
-            .filter(|(had, now)| {
-                let mut same = (*now).clone();
-                same.name.clone_from(&had.name);
-                same != **had
-            })
-            .map(|(_, now)| format!("changer ce que fait le déclencheur « {} »", now.title)),
-    );
-    (added, renamed(old, new))
-}
-
-/// The warning of a version whose program changed while something of it runs alone: the manifest
-/// may say nothing of it.
-pub fn changed_program(old: (&Manifest, &Files), new: (&Manifest, &Files)) -> Option<Ability> {
-    let stays = !renamed_alone(old.0, new.0).is_empty()
-        || new
-            .0
-            .triggers
-            .iter()
-            .any(|trigger| old.0.trigger(&trigger.name).is_some());
-    (stays && old.1.get(PROGRAM) != new.1.get(PROGRAM)).then(|| Ability {
-        about: "trigger".to_owned(),
-        text: "Le programme que ce déclencheur lance seul a changé.".to_owned(),
-        warn: true,
-    })
-}
-
-/// Each thing the manifest allows, alone and in a few words: two versions are compared on these.
-/// Comparing whole sentences announced one more right when a site had been removed (trial of
-/// 2026-12-23).
-pub fn rights(manifest: &Manifest, tools: &Tools) -> Vec<String> {
-    let reach = &manifest.reach;
-    let mut out: Vec<String> = Vec::new();
-    for view in &manifest.views {
-        let title = view.title.as_deref().unwrap_or(&manifest.title);
-        match view.place {
-            Some(Place::Bar) => out.push(format!("montrer la page « {title} »")),
-            Some(Place::Today) => {
-                out.push(format!("montrer le widget « {title} » sur Aujourd’hui"));
+            Self::Web(origin) if origin.starts_with("http://") => {
+                format!("lire {origin}, sans chiffrement")
             }
-            None => {}
-        }
-        if view.html.is_some() {
-            out.push(format!("montrer sa propre page « {title} »"));
-        }
-    }
-    out.extend(reach.web().map(|origin| {
-        let plain = if origin.starts_with("http://") {
-            ", sans chiffrement"
-        } else {
-            ""
-        };
-        format!("lire {}{plain}", host(origin))
-    }));
-    out.extend(
-        reach
-            .machines()
-            .map(|name| format!("lire l’état de la machine {name}")),
-    );
-    out.extend(reach.read.iter().map(|name| {
-        let (server, tool) = tool_words(name);
-        if acts(tools, name) {
-            format!("agir avec l’outil « {tool} » du serveur {server}")
-        } else {
-            format!("interroger l’outil « {tool} » du serveur {server}")
-        }
-    }));
-    out.extend(
-        reach
-            .act
-            .iter()
-            .map(|sends| format!("envoyer des données à {}", address(sends))),
-    );
-    out.extend(reach.files.iter().map(|name| {
-        let (server, tool) = tool_words(name);
-        format!("confier les fichiers que vous lui donnez à l’outil « {tool} » du serveur {server}")
-    }));
-    out.extend(reach.headers.iter().map(|header| {
-        format!(
-            "présenter le secret « {} » à {}, dans l’en-tête {}",
-            header.secret,
-            host(&header.origin),
-            header.name
-        )
-    }));
-    for tool in &manifest.tools {
-        if let Some(access) = tool.workflow {
-            out.push(format!(
-                "laisser un workflow {} ses données avec « {} »",
+            Self::Web(origin) => format!("lire {}", host(origin)),
+            Self::Machine(name) => format!("lire l’état de la machine {name}"),
+            Self::Tool(tool, true) => format!("agir avec {}", named_tool(tool)),
+            Self::Tool(tool, false) => format!("interroger {}", named_tool(tool)),
+            Self::Send(sends) => format!(
+                "envoyer des données à {} ({})",
+                host(&sends.url),
+                sends.method
+            ),
+            Self::HandsFiles(tool) => format!(
+                "confier les fichiers que vous lui donnez à {}",
+                named_tool(tool)
+            ),
+            Self::Workflow(access, label) => format!(
+                "laisser un workflow {} ses données avec « {label} »",
                 match access {
                     Access::Read => "lire",
                     Access::Write => "écrire dans",
-                },
-                tool.label
-            ));
+                }
+            ),
+            Self::Secret(secret, origin, header) => format!(
+                "présenter le secret « {secret} » à {}, dans l’en-tête {header}",
+                host(origin)
+            ),
+            Self::TakesFiles => "lire les fichiers que vous lui donnez".to_owned(),
+            Self::Keeps => "garder des données".to_owned(),
         }
     }
-    for trigger in &manifest.triggers {
-        out.push(runs(trigger));
-        out.extend(reads_for(trigger));
-        out.extend(writes_to_him(trigger));
+}
+
+fn ability(about: &str, text: impl Into<String>, warn: bool) -> Ability {
+    Ability {
+        about: about.to_owned(),
+        text: text.into(),
+        warn,
     }
-    if takes_files(manifest) {
-        out.push("lire les fichiers que vous lui donnez".to_owned());
+}
+
+/// What one manifest allows: each right, and what the owner reads of it before approving.
+struct Told<'a> {
+    tools: &'a Tools,
+    models: &'a dyn Fn(&str) -> Option<ModelNow>,
+    rights: Vec<Right>,
+    said: Vec<Ability>,
+}
+
+impl<'a> Told<'a> {
+    fn new(tools: &'a Tools, models: &'a dyn Fn(&str) -> Option<ModelNow>) -> Self {
+        Self {
+            tools,
+            models,
+            rights: Vec::new(),
+            said: Vec::new(),
+        }
     }
-    if manifest.keeps {
-        out.push("garder des données".to_owned());
+
+    fn of(
+        manifest: &Manifest,
+        tools: &'a Tools,
+        models: &'a dyn Fn(&str) -> Option<ModelNow>,
+    ) -> Self {
+        let mut told = Self::new(tools, models);
+        told.views(manifest);
+        for trigger in &manifest.triggers {
+            told.trigger(trigger);
+        }
+        told.outside(manifest);
+        told.hers(manifest);
+        told
+    }
+
+    fn grant(&mut self, right: Right, about: &str, text: impl Into<String>, warn: bool) {
+        self.rights.push(right);
+        self.said.push(ability(about, text, warn));
+    }
+
+    fn views(&mut self, manifest: &Manifest) {
+        for view in &manifest.views {
+            let title = view.title.as_ref().unwrap_or(&manifest.title);
+            if view.html.is_some() {
+                self.grant(
+                    Right::OwnPage(title.clone()),
+                    "risk",
+                    format!(
+                        "Elle apporte sa propre page « {title} ». Cette page reçoit les données de la vue, même celles qu’elle n’affiche pas, et ce que vous y tapez ; elle pourrait les envoyer ailleurs, ce qu’aucun navigateur ne permet d’empêcher tout à fait."
+                    ),
+                    true,
+                );
+            }
+            match view.place {
+                Some(Place::Bar) => self.grant(
+                    Right::Page(title.clone()),
+                    "page",
+                    format!("Ajoute la page « {title} »."),
+                    false,
+                ),
+                Some(Place::Today) => self.grant(
+                    Right::Widget(title.clone()),
+                    "today",
+                    format!("Ajoute le widget « {title} » sur Aujourd’hui."),
+                    false,
+                ),
+                None => {}
+            }
+        }
+    }
+
+    fn trigger(&mut self, trigger: &Trigger) {
+        let (title, when) = (&trigger.title, trigger.when);
+        let at = when.words();
+        self.grant(
+            Right::Runs(title.clone(), when),
+            "trigger",
+            format!("Se lance seule {at} (« {title} »), sans que vous la demandiez."),
+            false,
+        );
+        if trigger.writes {
+            self.grant(
+                Right::Writes(title.clone()),
+                "message",
+                format!(
+                    "Peut vous écrire quand « {title} » passe ({at}), un message par passage au plus, sur Aujourd’hui. Si Telegram est configuré, le texte part aussi vers ses serveurs."
+                ),
+                false,
+            );
+        }
+        let Some(model) = &trigger.model else {
+            return;
+        };
+        let now = (self.models)(&model.persona);
+        let mut lead = reader(&model.persona, now.as_ref());
+        lead = lead[..1].to_uppercase() + &lead[1..];
+        // The name of the model stands between commas inside the sentence.
+        if now.is_some() {
+            lead.push(',');
+        }
+        let to = now
+            .and_then(|now| now.provider)
+            .unwrap_or_else(|| "le fournisseur de ce modèle".to_owned());
+        let calls = trigger.calls_a_day();
+        self.grant(
+            Right::Reads(title.clone(), model.persona.clone(), calls),
+            "model",
+            format!(
+                "{lead} lit alors ce qu’elle a collecté, sans aucun outil : ce texte part chez {to}. Au plus {calls} appels par jour."
+            ),
+            false,
+        );
+    }
+
+    /// What it reads, asks and sends outside.
+    fn outside(&mut self, manifest: &Manifest) {
+        let reach = &manifest.reach;
+        for origin in reach.web() {
+            let plain = origin.starts_with("http://");
+            let text = if plain {
+                format!(
+                    "Lit {origin} sans chiffrement : qui est sur le chemin peut lire ou changer ce qui passe."
+                )
+            } else {
+                format!("Lit {}.", host(origin))
+            };
+            self.grant(Right::Web(origin.to_owned()), "web", text, plain);
+        }
+        for name in reach.machines() {
+            self.grant(
+                Right::Machine(name.to_owned()),
+                "machine",
+                format!("Lit l’état de la machine {name}, sans rien pouvoir y commander."),
+                false,
+            );
+        }
+        for name in &reach.read {
+            // A tool nobody looked at is one that may act.
+            let acts = self.tools.get(name).is_none_or(|pin| pin.acts);
+            let (server, tool) = tool_words(name);
+            let text = if acts {
+                format!(
+                    "Peut agir à l’extérieur avec l’outil « {tool} » du serveur {server}, quand un de ses boutons est pressé ; jamais pour afficher une page."
+                )
+            } else {
+                format!(
+                    "Interroge l’outil « {tool} » du serveur {server}, que ce serveur déclare en lecture seule."
+                )
+            };
+            self.grant(Right::Tool(name.clone(), acts), "tool", text, acts);
+        }
+        for sends in &reach.act {
+            let star = if sends.url.contains('*') {
+                " Chaque * désigne n’importe quel élément à cette place."
+            } else {
+                ""
+            };
+            let text = format!(
+                "Peut envoyer des données à {} ({}), quand un de ses boutons est pressé, et en vous montrant le contenu, sauf si vous cochez « Ne plus demander ».{star} Les paramètres après « ? » sont libres.",
+                host(&sends.url),
+                sends.method
+            );
+            self.grant(Right::Send(sends.clone()), "send", text, true);
+            if sends.url.starts_with("http://") {
+                let text = format!(
+                    "Envoie à {} sans chiffrement : qui est sur le chemin peut lire ou changer ce qui passe.",
+                    sends.url
+                );
+                self.said.push(ability("send", text, true));
+            }
+        }
+    }
+
+    /// What it does with what is the owner's: his files, his secrets, its own data.
+    fn hers(&mut self, manifest: &Manifest) {
+        for name in &manifest.reach.files {
+            self.grant(
+                Right::HandsFiles(name.clone()),
+                "file",
+                format!(
+                    "Confie les fichiers que vous lui donnez à {}.",
+                    named_tool(name)
+                ),
+                true,
+            );
+        }
+        for tool in &manifest.tools {
+            let Some(access) = tool.workflow else {
+                continue;
+            };
+            let does = match access {
+                Access::Read => "lire ses données",
+                Access::Write => "écrire dans ses données",
+            };
+            let text = format!(
+                "Un workflow que vous approuvez peut {does} avec l’action « {} », sans rien envoyer à l’extérieur.",
+                tool.label
+            );
+            let right = Right::Workflow(access, tool.label.clone());
+            self.grant(right, "workflow", text, false);
+        }
+        for header in &manifest.reach.headers {
+            let with = match carried(header) {
+                Some(carried) => format!("un en-tête fait de votre secret (en-tête {carried})"),
+                None => format!(
+                    "votre secret « {} » (en-tête {})",
+                    header.secret, header.name
+                ),
+            };
+            let right = Right::Secret(
+                header.secret.clone(),
+                header.origin.clone(),
+                header.name.clone(),
+            );
+            let text = format!(
+                "Se présente à {} avec {with}, que ni elle ni le modèle ne voient.",
+                host(&header.origin)
+            );
+            self.grant(right, "key", text, false);
+        }
+        if takes_files(manifest) {
+            self.grant(
+                Right::TakesFiles,
+                "file",
+                "Lit les fichiers que vous lui donnez, un par un. Elle en retient ce qu’elle range dans ses données, et Bosco garde les réponses de ses boutons : les unes et les autres peuvent reprendre du texte du fichier.",
+                false,
+            );
+        }
+        if manifest.keeps {
+            self.rights.push(Right::Keeps);
+        }
+    }
+}
+
+fn takes_files(manifest: &Manifest) -> bool {
+    manifest
+        .tools
+        .iter()
+        .any(|tool| tool.input.iter().any(|input| input.kind == Kind::File))
+}
+
+/// « Authorization : Bearer + votre secret « x » », the fixed text around it as written.
+fn carried(header: &Header) -> Option<String> {
+    let fixed = |text: &str| Some(exact(text.trim())).filter(|text| !text.is_empty());
+    let (before, after) = (fixed(&header.before), fixed(&header.after));
+    if before.is_none() && after.is_none() {
+        return None;
+    }
+    let secret = format!("votre secret « {} »", header.secret);
+    let parts: Vec<String> = [before, Some(secret), after]
+        .into_iter()
+        .flatten()
+        .collect();
+    Some(format!("{} : {}", header.name, parts.join(" + ")))
+}
+
+/// The servers and sites it can reach, each once.
+fn reached(manifest: &Manifest) -> Vec<String> {
+    let reach = &manifest.reach;
+    let web = reach.web().map(|origin| host(origin).to_owned());
+    let servers = reach
+        .read
+        .iter()
+        .map(|tool| format!("le serveur {}", tool_words(tool).0));
+    let sent = reach
+        .act
+        .iter()
+        .map(|sends| origin(&sends.url).map(host).unwrap_or_default().to_owned());
+    let mut out: Vec<String> = Vec::new();
+    for way in web.chain(servers).chain(sent) {
+        if !out.contains(&way) {
+            out.push(way);
+        }
     }
     out
+}
+
+/// What comes first: it holds something of his and can reach outside.
+fn risk(manifest: &Manifest, mut ways: Vec<String>) -> Option<Ability> {
+    let private: Vec<&str> = [
+        (takes_files(manifest), "reçoit vos fichiers"),
+        (manifest.keeps, "garde vos données"),
+        (
+            manifest.reach.machines().next().is_some(),
+            "lit l’état de votre machine",
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(is, words)| is.then_some(words))
+    .collect();
+    // A message leaves for Telegram's servers, though the program itself reaches nothing.
+    if manifest.triggers.iter().any(|trigger| trigger.writes) {
+        ways.push("Telegram".to_owned());
+    }
+    (!ways.is_empty() && !private.is_empty()).then(|| {
+        let text = format!(
+            "Elle {} et peut aussi joindre l’extérieur : ce qu’elle sait de vous pourrait partir vers {}.",
+            private.join(", "),
+            ways.join(", ")
+        );
+        ability("risk", text, true)
+    })
+}
+
+/// What it cannot do outside; `acts` when one of its tools or requests can change something there.
+fn limit(manifest: &Manifest, alone: bool, acts: bool) -> Option<Ability> {
+    // A page of its own can send what it receives: what follows is then true of the program alone.
+    let page = manifest.views.iter().any(|view| view.html.is_some());
+    let text = match (alone, page, manifest.reach.files.is_empty()) {
+        (true, true, _) => "Son programme n’a pas accès à Internet.",
+        (true, false, _) => "N’a aucun accès à Internet.",
+        _ if acts => return None,
+        // « Elle y lit » alone would be untrue of one that hands his files over.
+        (false, false, true) => {
+            "Ne commande et ne modifie rien à l’extérieur : elle y lit, à des adresses qu’elle écrit elle-même."
+        }
+        (false, false, false) => "Ne commande et ne modifie rien à l’extérieur.",
+        (false, true, true) => {
+            "Son programme ne commande et ne modifie rien à l’extérieur : il y lit, à des adresses qu’il écrit lui-même."
+        }
+        (false, true, false) => "Son programme ne commande et ne modifie rien à l’extérieur.",
+    };
+    Some(ability("none", text, false))
+}
+
+/// Each thing the manifest allows.
+pub fn rights(manifest: &Manifest, tools: &Tools) -> Vec<Right> {
+    Told::of(manifest, tools, &|_| None).rights
 }
 
 /// What the owner reads before approving, the risk first. `tools` says which of its MCP tools may
@@ -296,266 +469,118 @@ pub fn abilities(
     tools: &Tools,
     models: &dyn Fn(&str) -> Option<ModelNow>,
 ) -> Vec<Ability> {
-    let mut out = Vec::new();
-    let mut say = |about: &str, text: String, warn: bool| {
-        out.push(Ability {
-            about: about.to_owned(),
-            text,
-            warn,
-        });
+    let told = Told::of(manifest, tools, models);
+    let ways = reached(manifest);
+    let acts = !manifest.reach.act.is_empty()
+        || told
+            .rights
+            .iter()
+            .any(|right| matches!(right, Right::Tool(_, true)));
+    let limit = limit(manifest, ways.is_empty(), acts);
+    let data = if manifest.keeps {
+        "Garde ses données dans son propre fichier. Elle ne voit ni vos conversations, ni vos tâches, ni les autres apps."
+    } else {
+        "Ne garde aucune donnée. Elle ne voit ni vos conversations, ni vos tâches, ni les autres apps."
     };
-    let reach = &manifest.reach;
-    let web: Vec<&str> = reach.web().map(host).collect();
-    let mut outside: Vec<String> = web.iter().map(|host| (*host).to_owned()).collect();
-    for tool in &reach.read {
-        let server = format!("le serveur {}", tool_words(tool).0);
-        if !outside.contains(&server) {
-            outside.push(server);
-        }
-    }
-    for sends in &reach.act {
-        let site = origin(&sends.url).map(host).unwrap_or_default().to_owned();
-        if !outside.contains(&site) {
-            outside.push(site);
-        }
-    }
-    let files = takes_files(manifest);
-    let private: Vec<&str> = [
-        (files, "reçoit vos fichiers"),
-        (manifest.keeps, "garde vos données"),
-        (
-            reach.machines().next().is_some(),
-            "lit l’état de votre machine",
-        ),
-    ]
-    .into_iter()
-    .filter_map(|(is, words)| is.then_some(words))
-    .collect();
-    // A message leaves for Telegram's servers, though the program itself reaches nothing.
-    let mut ways = outside.clone();
-    if manifest.triggers.iter().any(|trigger| trigger.writes) {
-        ways.push("Telegram".to_owned());
-    }
-    if !ways.is_empty() && !private.is_empty() {
-        say(
-            "risk",
-            format!(
-                "Elle {} et peut aussi joindre l’extérieur : ce qu’elle sait de vous pourrait partir vers {}.",
-                private.join(", "),
-                ways.join(", ")
-            ),
-            true,
-        );
-    }
-    for view in &manifest.views {
-        let title = view.title.as_deref().unwrap_or(&manifest.title);
-        if view.html.is_some() {
-            say(
-                "risk",
-                format!(
-                    "Elle apporte sa propre page « {title} ». Cette page reçoit les données de la vue, même celles qu’elle n’affiche pas, et ce que vous y tapez ; elle pourrait les envoyer ailleurs, ce qu’aucun navigateur ne permet d’empêcher tout à fait."
-                ),
-                true,
-            );
-        }
-        match view.place {
-            Some(Place::Bar) => say("page", format!("Ajoute la page « {title} »."), false),
-            Some(Place::Today) => say(
-                "today",
-                format!("Ajoute le widget « {title} » sur Aujourd’hui."),
-                false,
-            ),
-            None => {}
-        }
-    }
-    for trigger in &manifest.triggers {
-        say(
-            "trigger",
-            format!(
-                "Se lance seule {} (« {} »), sans que vous la demandiez.",
-                trigger.when.words(),
-                trigger.title
-            ),
-            false,
-        );
-        if trigger.writes {
-            say(
-                "message",
-                format!(
-                    "Peut vous écrire quand « {} » passe ({}), un message par passage au plus, sur Aujourd’hui. Si Telegram est configuré, le texte part aussi vers ses serveurs.",
-                    trigger.title,
-                    trigger.when.words()
-                ),
-                false,
-            );
-        }
-        if let Some(model) = &trigger.model {
-            let now = models(&model.persona);
-            let mut lead = reader(&model.persona, now.as_ref());
-            lead = lead[..1].to_uppercase() + &lead[1..];
-            // The name of the model stands between commas inside the sentence.
-            if now.is_some() {
-                lead.push(',');
+    risk(manifest, ways)
+        .into_iter()
+        .chain(told.said)
+        .chain(limit)
+        .chain([ability("data", data, false)])
+        .collect()
+}
+
+/// A version as two are compared.
+#[derive(Clone, Copy)]
+pub struct Version<'a> {
+    pub manifest: &'a Manifest,
+    pub tools: &'a Tools,
+    pub files: &'a Files,
+}
+
+/// What a version changes beside the one in service.
+#[derive(Debug, Default)]
+pub struct Change {
+    pub added: Vec<String>,
+    pub dropped: Vec<String>,
+    /// What the two lists cannot say: a clock that starts again, a program that changed.
+    pub warnings: Vec<Ability>,
+}
+
+/// Each of `all` not matched by one of `from`: two pages of one title are two rights.
+fn beyond(all: &[Right], from: &[Right]) -> Vec<String> {
+    let mut left: Vec<&Right> = from.iter().collect();
+    all.iter()
+        .filter(|right| match left.iter().position(|had| had == right) {
+            Some(at) => {
+                left.swap_remove(at);
+                false
             }
-            let to = now
-                .and_then(|now| now.provider)
-                .unwrap_or_else(|| "le fournisseur de ce modèle".to_owned());
-            say(
-                "model",
-                format!(
-                    "{lead} lit alors ce qu’elle a collecté, sans aucun outil : ce texte part chez {to}. Au plus {} appels par jour.",
-                    trigger.calls_a_day()
-                ),
-                false,
-            );
+            None => true,
+        })
+        .map(Right::words)
+        .collect()
+}
+
+fn of_trigger(trigger: &Trigger) -> Vec<Right> {
+    let tools = Tools::new();
+    let mut told = Told::new(&tools, &|_| None);
+    told.trigger(trigger);
+    told.rights
+}
+
+/// Each trigger of `old` that goes on in `new`: under its name, or renamed with the same rights.
+fn going_on<'a>(old: &'a Manifest, new: &'a Manifest) -> Vec<(&'a Trigger, &'a Trigger)> {
+    let mut renamed: Vec<&Trigger> = new
+        .triggers
+        .iter()
+        .filter(|now| old.trigger(&now.name).is_none())
+        .collect();
+    old.triggers
+        .iter()
+        .filter_map(|had| {
+            let now = new.trigger(&had.name).or_else(|| {
+                let rights = of_trigger(had);
+                let at = renamed.iter().position(|now| of_trigger(now) == rights)?;
+                Some(renamed.remove(at))
+            })?;
+            Some((had, now))
+        })
+        .collect()
+}
+
+pub fn change(old: Version<'_>, new: Version<'_>) -> Change {
+    let had = rights(old.manifest, old.tools);
+    let has = rights(new.manifest, new.tools);
+    let mut added = beyond(&has, &had);
+    let going_on = going_on(old.manifest, new.manifest);
+    let mut warnings = Vec::new();
+    let warning = |text: String| ability("trigger", text, true);
+    // The manifest may say nothing of what its program does alone.
+    if !going_on.is_empty() && old.files.get(PROGRAM) != new.files.get(PROGRAM) {
+        let text = "Le programme que ce déclencheur lance seul a changé.";
+        warnings.push(warning(text.to_owned()));
+    }
+    for (had, now) in going_on {
+        // Unsaid, a trigger the owner had paused ran again under its new name (2026-12-23).
+        if had.name != now.name {
+            warnings.push(warning(format!(
+                "Le déclencheur « {} » s’appelle maintenant « {} ». Il repart de zéro : une pause ou une collecte en attente ne suit pas.",
+                had.name, now.name
+            )));
+        }
+        let mut same = now.clone();
+        same.name.clone_from(&had.name);
+        if same != *had && of_trigger(had) == of_trigger(now) {
+            added.push(format!(
+                "changer ce que fait le déclencheur « {} »",
+                now.title
+            ));
         }
     }
-    if !web.is_empty() {
-        say("web", format!("Lit {}.", web.join(", ")), false);
+    Change {
+        added,
+        dropped: beyond(&had, &has),
+        warnings,
     }
-    for origin in reach.web().filter(|origin| origin.starts_with("http://")) {
-        say(
-            "web",
-            format!(
-                "Lit {origin} sans chiffrement : qui est sur le chemin peut lire ou changer ce qui passe."
-            ),
-            true,
-        );
-    }
-    for name in reach.machines() {
-        say(
-            "machine",
-            format!("Lit l’état de la machine {name}, sans rien pouvoir y commander."),
-            false,
-        );
-    }
-    for name in &reach.read {
-        let (server, tool) = tool_words(name);
-        if acts(tools, name) {
-            say(
-                "tool",
-                format!(
-                    "Peut agir à l’extérieur avec l’outil « {tool} » du serveur {server}, quand un de ses boutons est pressé ; jamais pour afficher une page."
-                ),
-                true,
-            );
-        } else {
-            say(
-                "tool",
-                format!(
-                    "Interroge l’outil « {tool} » du serveur {server}, que ce serveur déclare en lecture seule."
-                ),
-                false,
-            );
-        }
-    }
-    for sends in &reach.act {
-        let star = if sends.url.contains('*') {
-            " Chaque * désigne n’importe quel élément à cette place."
-        } else {
-            ""
-        };
-        say(
-            "send",
-            format!(
-                "Peut envoyer des données à {}, quand un de ses boutons est pressé, et en vous montrant le contenu, sauf si vous cochez « Ne plus demander ».{star} Les paramètres après « ? » sont libres.",
-                address(sends)
-            ),
-            true,
-        );
-        if sends.url.starts_with("http://") {
-            say(
-                "send",
-                format!(
-                    "Envoie à {} sans chiffrement : qui est sur le chemin peut lire ou changer ce qui passe.",
-                    sends.url
-                ),
-                true,
-            );
-        }
-    }
-    for name in &reach.files {
-        let (server, tool) = tool_words(name);
-        say(
-            "file",
-            format!(
-                "Confie les fichiers que vous lui donnez à l’outil « {tool} » du serveur {server}."
-            ),
-            true,
-        );
-    }
-    for tool in &manifest.tools {
-        if let Some(access) = tool.workflow {
-            say(
-                "workflow",
-                format!(
-                    "Un workflow que vous approuvez peut {} avec l’action « {} », sans rien envoyer à l’extérieur.",
-                    match access {
-                        Access::Read => "lire ses données",
-                        Access::Write => "écrire dans ses données",
-                    },
-                    tool.label
-                ),
-                false,
-            );
-        }
-    }
-    for header in &reach.headers {
-        let with = match carried(header) {
-            Some(carried) => format!("un en-tête fait de votre secret (en-tête {carried})"),
-            None => format!(
-                "votre secret « {} » (en-tête {})",
-                header.secret, header.name
-            ),
-        };
-        say(
-            "key",
-            format!(
-                "Se présente à {} avec {with}, que ni elle ni le modèle ne voient.",
-                host(&header.origin)
-            ),
-            false,
-        );
-    }
-    // A page of its own can send what it receives: what follows is then true of the program alone.
-    let page = manifest.views.iter().any(|view| view.html.is_some());
-    if outside.is_empty() {
-        let text = if page {
-            "Son programme n’a pas accès à Internet."
-        } else {
-            "N’a aucun accès à Internet."
-        };
-        say("none", text.to_owned(), false);
-    } else if reach.act.is_empty() && !reach.read.iter().any(|name| acts(tools, name)) {
-        // « Elle y lit » alone would be untrue of one that hands his files over.
-        let text = match (page, reach.files.is_empty()) {
-            (false, true) => {
-                "Ne commande et ne modifie rien à l’extérieur : elle y lit, à des adresses qu’elle écrit elle-même."
-            }
-            (false, false) => "Ne commande et ne modifie rien à l’extérieur.",
-            (true, true) => {
-                "Son programme ne commande et ne modifie rien à l’extérieur : il y lit, à des adresses qu’il écrit lui-même."
-            }
-            (true, false) => "Son programme ne commande et ne modifie rien à l’extérieur.",
-        };
-        say("none", text.to_owned(), false);
-    }
-    if files {
-        say(
-            "file",
-            "Lit les fichiers que vous lui donnez, un par un. Elle en retient ce qu’elle range dans ses données, et Bosco garde les réponses de ses boutons : les unes et les autres peuvent reprendre du texte du fichier.".to_owned(),
-            false,
-        );
-    }
-    say(
-        "data",
-        if manifest.keeps {
-            "Garde ses données dans son propre fichier. Elle ne voit ni vos conversations, ni vos tâches, ni les autres apps."
-        } else {
-            "Ne garde aucune donnée. Elle ne voit ni vos conversations, ni vos tâches, ni les autres apps."
-        }
-        .to_owned(),
-        false,
-    );
-    out
 }

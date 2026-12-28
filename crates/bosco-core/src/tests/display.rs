@@ -501,7 +501,7 @@ fn a_drawing_is_one_well_formed_svg_with_a_view_box() {
 /// The page's `display/values.test.ts` reads the same file, so the two write a value alike.
 #[test]
 fn values_read_as_in_french() {
-    let cases: Value = serde_json::from_str(include_str!("values.json")).unwrap();
+    let cases: Value = serde_json::from_str(include_str!("../display/values.json")).unwrap();
     for case in cases["numbers"].as_array().unwrap() {
         let (value, unit, wanted) = (case[0].as_f64().unwrap(), case[1].as_str(), &case[2]);
         assert_eq!(&json!(number(value, unit)), wanted);

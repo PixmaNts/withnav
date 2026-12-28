@@ -154,8 +154,9 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
         onSignedOut()
         return
       }
-      if (loaded.current) notify({ tone: "bad", text: `Lecture impossible (${describe(error)}) : la vue garde vos modifications en cours.` })
-      else setLoad({ status: "error", error: describe(error) })
+      const message = error instanceof EngineError ? error.fields[0]?.message ?? describe(error) : describe(error)
+      if (loaded.current) notify({ tone: "bad", text: `Lecture impossible (${message}) : la vue garde vos modifications en cours.` })
+      else setLoad({ status: "error", error: message })
     }
   }, [adopt, onSignedOut, notify])
 

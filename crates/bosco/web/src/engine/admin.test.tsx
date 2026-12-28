@@ -121,11 +121,11 @@ describe("the administration shell", () => {
     serve((call) => {
       if (call.path !== "/api/v1/admin") return undefined
       attempts += 1
-      return attempts === 1 ? { status: 500, problem: true, body: { code: "config_unreadable" } } : { status: 200, body: STATE }
+      return attempts === 1 ? { status: 500, problem: true, body: { code: "config_unreadable", errors: [{ code: "unreadable", path: "models.json", message: "models.json: line 2 column 3" }] } } : { status: 200, body: STATE }
     })
     render(<Admin onSignedOut={signedOut} />)
     expect(await screen.findByText("Impossible de lire la configuration")).toBeTruthy()
-    expect(screen.getByText("config_unreadable")).toBeTruthy()
+    expect(screen.getByText("unreadable : models.json: line 2 column 3")).toBeTruthy()
     expect(calls.every((call) => call.method === "GET")).toBe(true)
     fireEvent.click(screen.getByRole("button", { name: /Réessayer/ }))
     expect(await screen.findByText("OmniRoute du homelab")).toBeTruthy()

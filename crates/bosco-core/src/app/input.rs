@@ -1,6 +1,6 @@
 //! The inputs of a view or a tool: their types, and reading the values given for them.
 
-use crate::api::app::Field;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 /// The words an author writes for a type, beside a fixed list of choices.
@@ -15,7 +15,8 @@ const TYPES: [(&str, Kind); 8] = [
     ("file", Kind::File),
 ];
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", content = "choices", rename_all = "snake_case")]
 pub enum Kind {
     String,
     /// Several lines.
@@ -33,11 +34,13 @@ pub enum Kind {
     Choice(Vec<String>),
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Input {
     pub name: String,
     pub label: Option<String>,
+    #[serde(flatten)]
     pub kind: Kind,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub optional: bool,
 }
 
@@ -61,7 +64,7 @@ impl Input {
         };
         Some(Self {
             name: name.to_owned(),
-            label: label.map(str::to_owned),
+            label: Some(label.unwrap_or(name).to_owned()),
             kind,
             optional,
         })
@@ -71,24 +74,11 @@ impl Input {
         TYPES.map(|(name, _)| name).join(", ")
     }
 
-    pub fn field(&self) -> Field {
-        let (kind, choices) = match &self.kind {
-            Kind::Choice(choices) => ("choice", choices.clone()),
-            kind => (
-                TYPES
-                    .iter()
-                    .find(|(_, known)| known == kind)
-                    .map_or("string", |(name, _)| *name),
-                Vec::new(),
-            ),
-        };
-        Field {
-            name: self.name.clone(),
-            label: self.label.clone().unwrap_or_else(|| self.name.clone()),
-            kind: kind.to_owned(),
-            choices,
-            optional: self.optional,
-        }
+    pub(crate) fn word(&self) -> &'static str {
+        TYPES
+            .iter()
+            .find(|(_, kind)| *kind == self.kind)
+            .map_or("choice", |(name, _)| *name)
     }
 
     /// Why `value` is not one this input takes.

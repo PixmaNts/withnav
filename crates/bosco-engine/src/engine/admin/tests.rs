@@ -479,6 +479,7 @@ async fn a_header_kept_by_name_moves_only_with_consent() {
 //   reports the connection as reachable without storing anything
 #[tokio::test]
 async fn capability_sources_round_trip_without_changing_runtime_files() {
+    use bosco_core::admin::{Capability, CapabilitySource};
     let (_dir, engine, admin) = engine();
     let mut document = catalogue();
     engine
@@ -488,18 +489,21 @@ async fn capability_sources_round_trip_without_changing_runtime_files() {
     let written = admin.writes().catalogue;
     let legacy = engine.admin_state().unwrap();
     assert_eq!(
-        legacy.models[0].capability_sources["supports_tools"],
-        "owner"
+        legacy.models[0].capability_sources[&Capability::SupportsTools],
+        CapabilitySource::Owner
     );
-    assert_eq!(legacy.models[0].capability_sources["images"], "unknown");
+    assert_eq!(
+        legacy.models[0].capability_sources[&Capability::Images],
+        CapabilitySource::Unknown
+    );
     document["models"][0]["capability_sources"] = json!({"supports_tools": "models_dev"});
     engine
         .write_catalogue(1, document, CatalogueConsent::default())
         .await
         .unwrap();
     assert_eq!(
-        engine.admin_state().unwrap().models[0].capability_sources["supports_tools"],
-        "models_dev"
+        engine.admin_state().unwrap().models[0].capability_sources[&Capability::SupportsTools],
+        CapabilitySource::ModelsDev
     );
     assert_eq!(admin.writes().catalogue, written);
 }

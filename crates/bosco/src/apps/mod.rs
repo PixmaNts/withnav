@@ -43,7 +43,9 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 #[cfg(test)]
 use std::time::Duration;
 
-use bosco_core::api::app::{AppDetail, AppItem, FileChange, ShownApp, ToolItem, ViewItem, ViewShown};
+use bosco_core::api::app::{
+    AppDetail, AppItem, FileChange, ShownApp, ToolItem, ViewItem, ViewShown,
+};
 use bosco_core::app::{
     self as rules, Files, Kind, Manifest, PROGRAM, Place, SCHEMA, Tools as Pins, arguments,
 };

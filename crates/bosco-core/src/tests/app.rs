@@ -49,17 +49,27 @@ fn a_manifest_keeps_the_order_of_its_author() {
     let fields: Vec<_> = manifest.tools[0]
         .input
         .iter()
-        .map(|input| (input.name.as_str(), input.field().kind))
+        .map(|input| (input.name.as_str(), input.word()))
         .collect();
     assert_eq!(
         fields,
         [
-            ("name", "string".to_owned()),
-            ("place", "choice".to_owned()),
-            ("bought", "date".to_owned()),
-            ("price", "money".to_owned())
+            ("name", "string"),
+            ("place", "choice"),
+            ("bought", "date"),
+            ("price", "money")
         ]
     );
+}
+
+#[test]
+fn input_serialization_keeps_the_page_contract() {
+    let manifest = crate::app::read("garden", &files(TOML)).unwrap();
+    let fields = serde_json::to_value(&manifest.tools[0].input).unwrap();
+    assert_eq!(fields[0]["kind"], "string");
+    assert_eq!(fields[0]["label"], "Nom");
+    assert_eq!(fields[1]["kind"], "choice");
+    assert!(fields[1]["choices"].is_array());
 }
 
 // Given manifests that ask for what Bosco cannot do yet
@@ -328,8 +338,11 @@ fn a_button_asks_for_the_inputs_it_leaves_out() {
         .map(|field| {
             (
                 field.name.as_str(),
-                field.kind.as_str(),
-                field.choices.len(),
+                field.word(),
+                match &field.kind {
+                    crate::app::Kind::Choice(choices) => choices.len(),
+                    _ => 0,
+                },
             )
         })
         .collect();

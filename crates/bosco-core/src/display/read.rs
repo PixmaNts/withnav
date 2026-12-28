@@ -488,10 +488,9 @@ impl Problems<'_> {
                     .flatten()
                     .filter_map(|choice| choice.as_str().map(str::to_owned))
                     .collect();
-                let mut field = input.field();
+                let mut field = (*input).clone();
                 if input.kind == Kind::String && !offered.is_empty() {
-                    field.kind = "choice".to_owned();
-                    field.choices = offered;
+                    field.kind = Kind::Choice(offered);
                 }
                 field
             })

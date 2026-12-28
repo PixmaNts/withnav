@@ -1039,8 +1039,9 @@ async fn the_proposal_says_a_changed_program_and_a_renamed_trigger() {
         .propose(Some(veille(&rdv.feed.origin, "v2", true)), &[APPROVE])
         .await;
     let seen = &proposal.app;
-    let warned =
-        |all: &bosco_core::api::app::ShownApp| all.abilities.iter().any(|a| a.text == CHANGED && a.warn);
+    let warned = |all: &bosco_core::api::app::ShownApp| {
+        all.abilities.iter().any(|a| a.text == CHANGED && a.warn)
+    };
     assert!(warned(seen), "{:?}", seen.abilities);
     rdv.home.answer(&proposal, APPROVE).await.unwrap();
 

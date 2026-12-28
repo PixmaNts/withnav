@@ -61,7 +61,8 @@ pub struct AdminProvider {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct AdminModel {
     #[serde(default)]
-    pub capability_sources: std::collections::BTreeMap<String, String>,
+    pub capability_sources:
+        std::collections::BTreeMap<crate::admin::Capability, crate::admin::CapabilitySource>,
     /// The alias the runtime resolves (`gateway/upstream-id`).
     pub alias: String,
     pub provider: String,

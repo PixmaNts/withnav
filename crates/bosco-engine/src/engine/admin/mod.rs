@@ -811,10 +811,7 @@ fn models_of(
                     .map(|workflow| format!("workflow {workflow}")),
             );
             AdminModel {
-                capability_sources: serde_json::from_value(serde_json::json!(
-                    model.capability_sources()
-                ))
-                .unwrap_or_default(),
+                capability_sources: model.capability_sources(),
                 alias: alias.clone(),
                 provider: model.provider.clone(),
                 model: model.model.clone(),

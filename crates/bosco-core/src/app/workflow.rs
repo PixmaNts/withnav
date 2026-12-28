@@ -41,11 +41,11 @@ fn taken(input: &Input) -> Value {
     match &input.kind {
         Kind::Choice(choices) => json!(choices),
         _ => {
-            let word = input.field().kind;
+            let word = input.word();
             json!(if input.optional {
                 format!("{word}?")
             } else {
-                word
+                word.to_owned()
             })
         }
     }

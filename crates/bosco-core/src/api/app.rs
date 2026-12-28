@@ -5,19 +5,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
 use crate::api::display::Display;
-
-/// One input Bosco asks the owner for, or that a button, a person or a workflow gives.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct Field {
-    pub name: String,
-    pub label: String,
-    /// `string`, `text`, `number`, `integer`, `boolean`, `date`, `money`, `file` or `choice`.
-    pub kind: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub choices: Vec<String>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub optional: bool,
-}
+use crate::app::Input;
 
 /// Opens a view of the same app with these inputs. Nothing is written, no model is called.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -40,7 +28,7 @@ pub struct Press {
     pub label: Option<String>,
     /// The inputs the button leaves out: the page asks the owner for them.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub asks: Vec<Field>,
+    pub asks: Vec<Input>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub task: Option<TaskOffer>,
 }
@@ -150,7 +138,7 @@ pub struct ToolItem {
     pub name: String,
     pub label: String,
     pub description: String,
-    pub fields: Vec<Field>,
+    pub fields: Vec<Input>,
 }
 
 /// A view as it is now.

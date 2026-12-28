@@ -428,7 +428,7 @@ fn drops(manifest: &Manifest) -> Vec<ToolItem> {
             name: tool.name.clone(),
             label: tool.label.clone(),
             description: tool.description.clone(),
-            fields: tool.input.iter().map(rules::Input::field).collect(),
+            fields: tool.input.clone(),
         })
         .collect()
 }

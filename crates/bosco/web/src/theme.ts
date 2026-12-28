@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react"
+import { createChannel } from "./store"
 
 /**
  * The page's theme: one of the four WithNav palettes (styles/themes.css) and a mode, chosen apart. « Système » follows
@@ -19,11 +20,11 @@ export const MODES = [
 ] as const
 export type Family = (typeof FAMILIES)[number]["id"]
 export type Mode = (typeof MODES)[number]["id"]
-export type ThemeChoice = { family: Family; mode: Mode }
+type ThemeChoice = { family: Family; mode: Mode }
 
 /** The browser key the choice is kept under; index.html reads the same one. */
 export const THEME_KEY = "bosco.theme"
-export const DEFAULT_THEME: ThemeChoice = { family: "moss", mode: "system" }
+const DEFAULT_THEME: ThemeChoice = { family: "moss", mode: "system" }
 
 const isFamily = (v: unknown): v is Family => FAMILIES.some((f) => f.id === v)
 const isMode = (v: unknown): v is Mode => MODES.some((m) => m.id === v)
@@ -48,7 +49,7 @@ export function resolve(choice: ThemeChoice, systemDark = darkQuery()?.matches ?
 }
 
 let current: ThemeChoice = DEFAULT_THEME
-const listeners = new Set<() => void>()
+const channel = createChannel()
 
 /** Sets the page's theme, its color-scheme and the browser's theme color from the palette's panel. */
 function apply() {
@@ -64,7 +65,7 @@ function apply() {
 export function initTheme() {
   current = readChoice()
   apply()
-  darkQuery()?.addEventListener("change", () => { if (current.mode === "system") { apply(); listeners.forEach((l) => l()) } })
+  darkQuery()?.addEventListener("change", () => { if (current.mode === "system") { apply(); channel.emit() } })
 }
 
 /** Changes the palette or the mode, keeps it in this browser when it can, and applies it at once. */
@@ -72,8 +73,7 @@ export function setTheme(next: Partial<ThemeChoice>) {
   current = { family: next.family && isFamily(next.family) ? next.family : current.family, mode: next.mode && isMode(next.mode) ? next.mode : current.mode }
   try { localStorage.setItem(THEME_KEY, JSON.stringify(current)) } catch { /* private mode or full: kept for this page only */ }
   apply()
-  listeners.forEach((l) => l())
+  channel.emit()
 }
 
-const subscribe = (l: () => void) => { listeners.add(l); return () => { listeners.delete(l) } }
-export const useTheme = () => useSyncExternalStore(subscribe, () => current, () => current)
+export const useTheme = () => useSyncExternalStore(channel.subscribe, () => current, () => current)

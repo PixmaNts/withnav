@@ -5,18 +5,12 @@ import * as SheetPrimitive from "@ui-sdk/react/dialog"
 import { cn } from "cn"
 
 import { Button } from "@/components/ui/button"
-import { IconPlaceholder } from "@/components/icon-placeholder"
+import { XIcon } from "@phosphor-icons/react"
 
 function Sheet({
   ...props
 }: React.ComponentProps<typeof SheetPrimitive.Dialog>) {
   return <SheetPrimitive.Dialog {...props} />
-}
-
-function SheetTrigger({
-  ...props
-}: React.ComponentProps<typeof SheetPrimitive.DialogTrigger>) {
-  return <SheetPrimitive.DialogTrigger {...props} />
 }
 
 function SheetClose({
@@ -77,13 +71,7 @@ function SheetContent({
               />
             }
           >
-            <IconPlaceholder
-              lucide="XIcon"
-              tabler="IconX"
-              hugeicons="Cancel01Icon"
-              phosphor="XIcon"
-              remixicon="RiCloseLine"
-            />
+            <XIcon data-slot="icon" aria-hidden="true" />
             <span className="sr-only">Close</span>
           </SheetPrimitive.DialogClose>
         )}
@@ -102,16 +90,6 @@ function SheetHeader({ className, ...props }: React.ComponentProps<"div">) {
   )
 }
 
-function SheetFooter({ className, ...props }: React.ComponentProps<"div">) {
-  return (
-    <div
-      data-slot="sheet-footer"
-      className={cn("cn-sheet-footer mt-auto flex flex-col", className)}
-      {...props}
-    />
-  )
-}
-
 function SheetTitle({
   className,
   ...props
@@ -124,25 +102,4 @@ function SheetTitle({
   )
 }
 
-function SheetDescription({
-  className,
-  ...props
-}: React.ComponentProps<typeof SheetPrimitive.DialogDescription>) {
-  return (
-    <SheetPrimitive.DialogDescription
-      className={cn("cn-sheet-description", className)}
-      {...props}
-    />
-  )
-}
-
-export {
-  Sheet,
-  SheetTrigger,
-  SheetClose,
-  SheetContent,
-  SheetHeader,
-  SheetFooter,
-  SheetTitle,
-  SheetDescription,
-}
+export { Sheet, SheetClose, SheetContent, SheetHeader, SheetTitle }

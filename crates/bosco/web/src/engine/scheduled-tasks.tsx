@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, useSyncExternalStore, type FormEvent } from "react"
+import { useEffect, useId, useState, type FormEvent } from "react"
 import { ArrowRightIcon, RobotIcon, StopCircleIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
 import { Button } from "@/components/ui/button"
@@ -12,6 +12,7 @@ import { PersonaAvatar, nameOf } from "./persona"
 import { AFTER_DUE_MS, REMINDERS_POLL_MS } from "./reminders"
 import { amountOf, atFr, durationFr, everyFr, inFr, localInput, timingOfValue, TimingFields, type TimingValue } from "./reminder-views"
 import { stateFr, taskHref } from "./task-words"
+import { createStore } from "../store"
 
 /**
  * The owner's scheduled scheduled tasks (crates/bosco/src/scheduled tasks.rs), apart from passive reminders: at each deadline,
@@ -19,13 +20,10 @@ import { stateFr, taskHref } from "./task-words"
  * in a new conversation of its own, and is recorded as a task. The page only reads them, schedules one when the owner
  * sends the form, and stops one when the owner asks; opening Travail or a task never schedules, stops or runs anything.
  */
-export type ScheduledTasks = { scheduled_tasks: EngineScheduledTask[]; at: Date | null; error: string | null }
+type ScheduledTasks = { scheduled_tasks: EngineScheduledTask[]; at: Date | null; error: string | null }
 
-let state: ScheduledTasks = { scheduled_tasks: [], at: null, error: null }
-const listeners = new Set<() => void>()
-const emit = (next: ScheduledTasks) => { state = next; listeners.forEach((l) => l()) }
-const subscribe = (l: () => void) => { listeners.add(l); return () => { listeners.delete(l) } }
-export const useScheduledTasks = () => useSyncExternalStore(subscribe, () => state, () => state)
+const store = createStore<ScheduledTasks>({ scheduled_tasks: [], at: null, error: null })
+export const useScheduledTasks = store.use
 
 let signedOut: () => void = () => {}
 let inflight: Promise<void> | null = null
@@ -36,16 +34,16 @@ let running = 0
 export function refreshScheduledTasks(): Promise<void> {
   inflight ??= (async () => {
     try {
-      emit({ scheduled_tasks: await listScheduledTasks(), at: new Date(), error: null })
+      store.set({ scheduled_tasks: await listScheduledTasks(), at: new Date(), error: null })
     } catch (e) {
       if (e instanceof EngineError && e.status === 401) { signedOut(); return }
-      emit({ ...state, error: reasonOf(e) })
+      store.set({ ...store.get(), error: reasonOf(e) })
     } finally {
       inflight = null
       if (timer) clearTimeout(timer)
       timer = null
       if (running > 0) {
-        const due = state.scheduled_tasks.map((m) => (m.next_due_at ? Date.parse(m.next_due_at) : NaN)).filter((d) => !Number.isNaN(d))
+        const due = store.get().scheduled_tasks.map((m) => (m.next_due_at ? Date.parse(m.next_due_at) : NaN)).filter((d) => !Number.isNaN(d))
         const wait = Math.max(1_000, Math.min(REMINDERS_POLL_MS, (due.length ? Math.min(...due) : Infinity) - Date.now() + AFTER_DUE_MS))
         timer = setTimeout(() => void refreshScheduledTasks(), wait)
       }
@@ -55,7 +53,7 @@ export function refreshScheduledTasks(): Promise<void> {
 }
 
 /** Keeps the scheduled tasks read while a view shows them: a minute apart at most, a moment after the next firing. */
-export function useScheduledTasksPolling(onSignedOut: () => void) {
+function useScheduledTasksPolling(onSignedOut: () => void) {
   useEffect(() => {
     signedOut = onSignedOut
     running++
@@ -66,8 +64,6 @@ export function useScheduledTasksPolling(onSignedOut: () => void) {
 
 const SCHEDULE_FR: Record<string, string> = { active: "Programmée", done: "Programme terminé", stopped: "Arrêtée" }
 const LAST_TONE: Record<string, "ok" | "warn" | "bad" | undefined> = { done: "ok", blocked: "warn", failure: "bad", cancelled: "warn" }
-
-const say = (e: unknown) => reasonOf(e)
 
 /** The French field name for a refused path. */
 const FIELD_FR: Record<string, string> = { persona: "Persona", goal: "But", title: "Titre", in_minutes: "Quand", at: "Quand", every_minutes: "Quand" }
@@ -141,7 +137,7 @@ export function ScheduledTaskForm({ personas, initial, onSignedOut, send = sched
         ? `Refusée : ${err.fields.map((f) => `${FIELD_FR[f.path] ?? f.path ?? ""}${f.path ? " — " : ""}${f.message}`).join(" ; ") || "valeurs invalides"}.`
         : err instanceof EngineError && err.unknown
           ? "Résultat inconnu : la tâche a peut-être été programmée. Regardez la liste avant de recommencer ; rien n’est renvoyé tout seul."
-          : `Non programmée : ${say(err)}.`)
+          : `Non programmée : ${reasonOf(err)}.`)
     } finally {
       setBusy(false)
       void refreshScheduledTasks()
@@ -193,7 +189,7 @@ function repeatFr(t: TimingValue): string {
 }
 
 /** One scheduled task: its title, persona, schedule, how its last firing went and a link to that task, and Arrêter. */
-export function ScheduledTaskLine({ scheduled_task: m }: { scheduled_task: EngineScheduledTask }) {
+function ScheduledTaskLine({ scheduled_task: m }: { scheduled_task: EngineScheduledTask }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const stop = async () => {
@@ -201,7 +197,7 @@ export function ScheduledTaskLine({ scheduled_task: m }: { scheduled_task: Engin
     try { await stopScheduledTask(m.id); setError(null) } catch (e) {
       setError(e instanceof EngineError && e.code === "scheduled_task_not_active" ? "Cette tâche programmée était déjà terminée ou arrêtée."
         : e instanceof EngineError && e.status === 404 ? "Cette tâche programmée n’existe plus."
-          : e instanceof EngineError && e.unknown ? "Résultat inconnu : relisez la liste." : `Non arrêtée : ${say(e)}.`)
+          : e instanceof EngineError && e.unknown ? "Résultat inconnu : relisez la liste." : `Non arrêtée : ${reasonOf(e)}.`)
     } finally { setBusy(false); void refreshScheduledTasks() }
   }
   const last = m.last_task

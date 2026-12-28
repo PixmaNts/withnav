@@ -2,7 +2,7 @@ import { useEffect, useState } from "react"
 import { Button } from "@/components/ui/button"
 
 /** The one sentence for a change that waits for a restart. */
-export const RESTART = "Redémarrez Bosco pour appliquer ce changement."
+const RESTART = "Redémarrez Bosco pour appliquer ce changement."
 
 type Turn = { persona: string; name: string | null; state: "working" | "waiting_for_you" }
 type State = { instance: string; available: boolean; why?: string; detail?: string; waiting: boolean; turns: Turn[] }
@@ -38,7 +38,7 @@ type Step = { at: "idle" } | { at: "asking"; state: State } | { at: "going"; fro
  * « Redémarrer Bosco »: it says which turns are under way and offers to wait or to restart anyway, then reads the host
  * until another process answers and reloads the page.
  */
-export function RestartButton({ reload = () => window.location.reload() }: { reload?: () => void }) {
+function RestartButton({ reload = () => window.location.reload() }: { reload?: () => void }) {
   const [step, setStep] = useState<Step>({ at: "idle" })
   const failed = () => setStep({ at: "refused", text: "Bosco n’a pas répondu. Vérifiez qu’il tourne, puis recommencez." })
 

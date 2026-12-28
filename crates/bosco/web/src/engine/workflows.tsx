@@ -17,7 +17,8 @@ import { loopLimits } from "./loop-words"
 import { CreationFacts, FIND_TASKS_ROUTES, FindFacts, SettingJson } from "./task-step-facts"
 import { RunCancel, RunEnd } from "./run-cancel"
 import { ErasedNotice, ErasedPill } from "./runs"
-import { branchWords, definitionPlaces, definitionSteps, layoutGraph, objectValue, branchInto, portsOf, runTrace, takenBranch, recordedDecision, decisionUsageWords, type ObjectValue, type Place, type Point, type RunTrace, type WorkflowGraph } from "./workflow-graph"
+import { branchWords, definitionPlaces, definitionSteps, layoutGraph, branchInto, portsOf, runTrace, takenBranch, recordedDecision, decisionUsageWords, type ObjectValue, type Place, type Point, type RunTrace, type WorkflowGraph } from "./workflow-graph"
+import { objectValue } from "../json"
 import { usePersonaIds } from "./persona-names"
 import { positionKey, readPositions, writePositions } from "./workflow-positions"
 import { WorkflowPause } from "./workflow-pause"
@@ -103,7 +104,7 @@ export function EngineWorkflows({ onSignedOut, proposals }: { onSignedOut: () =>
             {load.status === "loading" ? <Loading rows={2} label="Lecture des workflows" />
               : load.status === "error" ? <Failed error={load.error} retry={() => void retry()} />
                 : <Empty className="border bg-card">
-                  <EmptyHeader><EmptyMedia variant="icon"><FlowArrowIcon /></EmptyMedia><EmptyTitle>Aucun workflow</EmptyTitle>
+                  <EmptyHeader><EmptyMedia><FlowArrowIcon /></EmptyMedia><EmptyTitle>Aucun workflow</EmptyTitle>
                     <EmptyDescription>Demandez-en un à Bosco : il vous le proposera, et rien ne tourne avant que vous l’ayez accepté.</EmptyDescription>
                   </EmptyHeader>
                 </Empty>}
@@ -349,7 +350,7 @@ const runLabel = (run: RunItem) => `${RUN_STATE[run.state] ?? run.state}${run.oc
 const unavailable = (w: WorkflowDetail) => w.active_version === undefined ? "Aucune version active : rien à lire." : "La définition de la version active est illisible : rien à montrer."
 
 /** A workflow's last seen key as its page shows it: at most 80 characters, then an ellipsis. */
-export function clipSeenKey(key: string): string {
+function clipSeenKey(key: string): string {
   const characters = Array.from(key)
   return characters.length <= 80 ? key : `${characters.slice(0, 80).join("")}…`
 }
@@ -757,7 +758,6 @@ function DecisionFacts({ step, decision, branches, run }: { step?: ObjectValue; 
   const rawInputs = decision?.arguments
   const validInputs = rawInputs === undefined || (objectValue(rawInputs) !== undefined && Object.values(objectValue(rawInputs)!).every((value) => typeof value === "string"))
   const paths = validInputs ? Object.entries(objectValue(rawInputs) ?? {}).map(([name, expression]) => `${name} ← ${expression as string}`) : []
-  const model = decision?.model
   const decisionModel = step?.model
   const question = decision?.question
   const usable = !!decision && validInputs && typeof question === "string" && question.trim() !== ""

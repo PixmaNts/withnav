@@ -1,4 +1,5 @@
-import { definitionSteps, objectValue, type ObjectValue } from "./workflow-graph"
+import { definitionSteps, type ObjectValue } from "./workflow-graph"
+import { objectValue } from "../json"
 
 /**
  * One `tool` step that keeps its tool's answer as text: an MCP tool, or a native tool that only reads

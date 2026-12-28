@@ -1,3 +1,4 @@
+import { isObject } from "../json"
 import { dateTimeFr } from "./owner-zone"
 import { nameOf } from "./persona-names"
 import { useMemo } from "react"
@@ -27,7 +28,7 @@ function Additions({ text }: { text: string }) {
   )
 }
 
-export type DefinitionDiffLine = { kind: "same" | "add" | "remove"; text: string }
+type DefinitionDiffLine = { kind: "same" | "add" | "remove"; text: string }
 
 /** A readable line diff: common prefix and suffix stay context, the middle is compared by LCS when small enough. */
 export function definitionDiff(before: string, after: string): DefinitionDiffLine[] {
@@ -175,7 +176,7 @@ export function TransformAskFacts({ ask }: { ask: TransformAsk }) {
 }
 
 /** The cross-run sets a change proposal's workflow reads or adds keys to, or why the page cannot show them. */
-function SeenRequest({ reading: { change, proposed }, part }: RequestProps) {
+function SeenRequest({ reading: { proposed }, part }: RequestProps) {
   const read = seenSteps(proposed)
   if (!read) return part === "alert" ? <p role="alert" data-seen-check="unreadable" className="m-0 text-meta text-destructive">Mémoire entre exécutions illisible : cette page ne peut pas montrer les ensembles de clés du workflow.</p> : null
   if (!read.steps.length) return null
@@ -201,7 +202,7 @@ function SeenRequest({ reading: { change, proposed }, part }: RequestProps) {
   )
 }
 
-function TransformRequest({ reading: { change, proposed }, part }: RequestProps) {
+function TransformRequest({ reading: { proposed }, part }: RequestProps) {
   const read = transformAsks(proposed)
   if (!read) return part === "alert" ? <p role="alert" data-transform-check="unreadable" className="m-0 text-meta text-destructive">Transformation N1 illisible : cette page ne peut pas montrer son programme, ses données, sa sortie ou ses limites. Cette proposition ne peut pas être activée.</p> : null
   if (!read.asks.length) return null
@@ -248,7 +249,7 @@ export const agentLimits = (asks: AgentAsk[]) => asks.some((ask) => ask.tools.le
 
 export const DECIDE_LIMITS = "« unsure » est un choix explicite du modèle, pas un score de confiance ni un seuil automatique. L’appel au modèle peut être facturé. Le prix, le coût réel et tout budget financier sont indisponibles ici ; choisir le modèle ne fixe pas de budget."
 
-function DecisionRequest({ reading: { change, proposed }, part }: RequestProps) {
+function DecisionRequest({ reading: { proposed }, part }: RequestProps) {
   const parsed = decisions(proposed)
   if (!proposed?.steps.some((item) => isObject(item) && "decide" in item)) return null
   if (!parsed) return part === "alert" ? <p role="alert" data-decision-check="unreadable" className="m-0 text-meta text-destructive">Décision illisible : cette page ne peut pas vérifier son modèle, sa question, ses données ou ses branches. Cette proposition ne peut pas être activée.</p> : null
@@ -295,7 +296,7 @@ function WebhookRequest({ reading: { change, proposed }, part }: RequestProps) {
 }
 
 /** When a clock workflow would start, as its definition writes it, or why the page cannot say. */
-function ClockRequest({ reading: { change, proposed }, part }: RequestProps) {
+function ClockRequest({ reading: { proposed }, part }: RequestProps) {
   const at = clockAt(proposed)
   if (at === undefined) return null
   if (at === null) return part === "alert" ? <p data-clock-check="unreadable" className="m-0 text-meta text-destructive">Instant de départ illisible : cette page ne peut pas dire quand ce workflow partirait, ni activer cette proposition.</p> : null
@@ -310,7 +311,7 @@ function ClockRequest({ reading: { change, proposed }, part }: RequestProps) {
 }
 
 /** When a recurring workflow would start, as its definition writes it, or why the page cannot say. */
-function CronRequest({ reading: { change, proposed }, part }: RequestProps) {
+function CronRequest({ reading: { proposed }, part }: RequestProps) {
   const schedule = cronSchedule(proposed)
   if (schedule === undefined) return null
   if (schedule === null) return part === "alert" ? <p data-cron-check="unreadable" className="m-0 text-meta text-destructive">Planification illisible : cette page ne peut pas dire quand ce workflow partirait, ni activer cette proposition.</p> : null
@@ -328,7 +329,7 @@ function CronRequest({ reading: { change, proposed }, part }: RequestProps) {
 /** What a start on the owner's completion of one task does and does not do; shown before activation and on the workflow. */
 export const OWNER_DONE_LIMITS = "Une seule exécution, quand vous faites passer cette tâche de « À faire » à « Fait », par le bouton Terminer ou en la déplaçant sur le tableau, depuis cette révision. Toute modification de la tâche avant cela rend la règle caduque, et la rouvrir ne la réarme pas. Si le workflow est désactivé ou son persona en pause au moment où vous la terminez, l’occasion est perdue : elle n’est pas rattrapée. Il n’y a pas de commande pour annuler cette attente. Ce déclencheur ne transmet pas le contenu de la tâche et ne donne aucun droit de la lire."
 
-function LoopRequest({ reading: { change, proposed }, part }: RequestProps) {
+function LoopRequest({ reading: { proposed }, part }: RequestProps) {
   const loops: { id: string; loop: Record<string, unknown> }[] = []
   for (const raw of proposed?.steps ?? []) {
     if (!isObject(raw)) continue
@@ -365,7 +366,7 @@ export function OwnerDoneTask({ task, revision }: { task: string; revision: numb
 }
 
 /** Which task a workflow would wait for, as its definition writes it, or why the page cannot say. */
-function OwnerDoneRequest({ reading: { change, proposed }, part }: RequestProps) {
+function OwnerDoneRequest({ reading: { proposed }, part }: RequestProps) {
   const binding = ownerDoneBinding(proposed)
   if (binding === undefined) return null
   if (binding === null) return part === "alert" ? <p data-owner-done-check="unreadable" className="m-0 text-meta text-destructive">Tâche attendue illisible : cette page ne peut pas dire quelle tâche lancerait ce workflow, ni activer cette proposition.</p> : null
@@ -401,7 +402,7 @@ function AgentRequest({ reading: { change, proposed }, part }: RequestProps) {
 }
 
 /** What waits and task searches a change proposal would activate, or why the page cannot show them. */
-function WaitsRequest({ reading: { change, proposed }, part }: RequestProps) {
+function WaitsRequest({ reading: { proposed }, part }: RequestProps) {
   const read = taskWaits(proposed)
   if (!read) return part === "alert" ? <p role="alert" data-waits-check="unreadable" className="m-0 text-meta text-destructive">Attentes et recherches de tâches illisibles : cette page ne peut pas dire ce que ce workflow attendrait. Cette proposition ne peut pas être activée.</p> : null
   if (!read.creations.length && !read.finds.length && !read.autoStarts.length && !read.resultRequests.length) return null
@@ -447,7 +448,7 @@ export const CHOOSE_LIMITS = "Pour une liste : ce que vous choisissez est l’é
 /** What a workflow's `ask` steps wait for and how answers resume the run. */
 export const ASK_STEPS_LIMITS = "Quand l’exécution arrive à une étape « demander », elle s’arrête et attend votre réponse dans Aujourd’hui : une seule question en attente à la fois. Choisir une option reprend l’exécution dans la branche de cette option ; refuser, ignorer ou laisser la question expirer la reprend dans la branche de refus. Dans une boucle, chaque élément pose sa question l’un après l’autre, dans l’ordre."
 
-function AskStepsRequest({ reading: { change, proposed }, part }: RequestProps) {
+function AskStepsRequest({ reading: { proposed }, part }: RequestProps) {
   const read = askSteps(proposed)
   if (read?.asks.length === 0) return null
   if (!read) {
@@ -630,9 +631,6 @@ export function ProposedDefinition({ offered, busy = false, blocked = false, ans
   )
 }
 
-function isObject(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value)
-}
 
 /** What an answer did, in words; `workflow` names the workflow an approval activated, to open it. */
 export type Outcome = { text: string; bad: boolean; workflow?: string; page?: string }

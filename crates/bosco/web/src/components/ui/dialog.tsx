@@ -5,24 +5,12 @@ import * as DialogPrimitive from "@ui-sdk/react/dialog"
 import { cn } from "cn"
 
 import { Button } from "@/components/ui/button"
-import { IconPlaceholder } from "@/components/icon-placeholder"
+import { XIcon } from "@phosphor-icons/react"
 
 function Dialog({
   ...props
 }: React.ComponentProps<typeof DialogPrimitive.Dialog>) {
   return <DialogPrimitive.Dialog {...props} />
-}
-
-function DialogTrigger({
-  ...props
-}: React.ComponentProps<typeof DialogPrimitive.DialogTrigger>) {
-  return <DialogPrimitive.DialogTrigger {...props} />
-}
-
-function DialogClose({
-  ...props
-}: React.ComponentProps<typeof DialogPrimitive.DialogClose>) {
-  return <DialogPrimitive.DialogClose {...props} />
 }
 
 function DialogOverlay({
@@ -73,13 +61,7 @@ function DialogContent({
               />
             }
           >
-            <IconPlaceholder
-              lucide="XIcon"
-              tabler="IconX"
-              hugeicons="Cancel01Icon"
-              phosphor="XIcon"
-              remixicon="RiCloseLine"
-            />
+            <XIcon data-slot="icon" aria-hidden="true" />
             <span className="sr-only">Close</span>
           </DialogPrimitive.DialogClose>
         )}
@@ -151,12 +133,9 @@ function DialogDescription({
 
 export {
   Dialog,
-  DialogClose,
   DialogContent,
   DialogDescription,
   DialogFooter,
   DialogHeader,
-  DialogOverlay,
   DialogTitle,
-  DialogTrigger,
 }

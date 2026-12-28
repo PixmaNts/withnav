@@ -4,7 +4,7 @@ import { isRasterImage } from "@withnav/chat"
 // drawing carries pixels only, so the place, the date and the device a photo was taken with are not in the new file.
 
 /** Longest side of a redrawn image, in pixels. */
-export const LONGEST_SIDE = 2048
+const LONGEST_SIDE = 2048
 const QUALITIES = [0.9, 0.82, 0.74, 0.66, 0.58, 0.5]
 /** How much smaller each new attempt is once no quality fits. */
 const STEP = 0.75

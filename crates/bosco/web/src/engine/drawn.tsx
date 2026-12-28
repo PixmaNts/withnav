@@ -23,10 +23,7 @@ type Drawn = { call: string; answer: Answer }
 /** A box the persona prepared because the owner said « garde ça » (`display_keep`): what he said, and nothing kept. */
 type Prepared = { call: string; of: string; wishes: Wishes }
 
-const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v)
-const str = (v: unknown) => (typeof v === "string" ? v : undefined)
-
-export function drawnIn(view: SessionView): Drawn[] {
+function drawnIn(view: SessionView): Drawn[] {
   return Object.values(view.tools).flatMap((call) => {
     const answer = call.name === "display" && call.status === "ok" ? answerOf(call.metadata?.display) : undefined
     return answer ? [{ call: call.id, answer }] : []
@@ -35,19 +32,17 @@ export function drawnIn(view: SessionView): Drawn[] {
 
 function preparedIn(view: SessionView): Prepared[] {
   return Object.values(view.tools).flatMap((call) => {
-    const keep: unknown = call.name === "display_keep" && call.status === "ok" ? call.metadata?.keep : undefined
-    if (!isObject(keep) || typeof keep.call !== "string") return []
-    const rhythm = isObject(keep.rhythm) && ["hour", "day", "week"].includes(keep.rhythm.every as string)
-      ? { every: keep.rhythm.every as Rhythm["every"], at: str(keep.rhythm.at), day: str(keep.rhythm.day) } : undefined
-    return [{ call: call.id, of: keep.call, wishes: { name: str(keep.name), place: keep.place === "page" || keep.place === "today" ? keep.place as KeepPlace : undefined, rhythm } }]
+    const keep = call.name === "display_keep" && call.status === "ok"
+      ? call.metadata?.keep as { call: string; name?: string; place?: KeepPlace; rhythm?: Rhythm } | undefined : undefined
+    return keep ? [{ call: call.id, of: keep.call, wishes: { name: keep.name, place: keep.place, rhythm: keep.rhythm } }] : []
   })
 }
 
 /** The calls that left a proposal, each with its id. */
 export function proposedIn(view: SessionView): { call: string; id: string }[] {
   return Object.values(view.tools).flatMap((call) => {
-    const id = call.status === "ok" ? call.metadata?.proposal : undefined
-    return typeof id === "string" ? [{ call: call.id, id }] : []
+    const id = call.status === "ok" ? call.metadata?.proposal as string | undefined : undefined
+    return id ? [{ call: call.id, id }] : []
   })
 }
 

@@ -4,10 +4,10 @@
  */
 export type Folder = { folder: string; name: string; pages: string[] }
 export type Item = { page: string } | Folder
-export type Arrangement = { items: Item[] }
+type Arrangement = { items: Item[] }
 
 export const isFolder = (item: Item): item is Folder => "folder" in item
-export const keyOf = (item: Item) => (isFolder(item) ? item.folder : item.page)
+const keyOf = (item: Item) => (isFolder(item) ? item.folder : item.page)
 
 /** The list with the pages it does not name yet at its end. */
 export function settle<A extends Arrangement>(a: A, pages: string[]): A {

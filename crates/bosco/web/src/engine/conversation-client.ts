@@ -19,16 +19,14 @@ export type PersonaEntry = { id: string }
  * (`mcp_server`: `name` is `mcp__<server>`, the prefix of every tool of it, and there is no `tool`). An MCP grant carries
  * its server's state in the persona's service. A kind this page does not know yet is shown by its name.
  */
-export type GrantedTool = { name: string; kind: "native" | "mcp" | "mcp_server" | (string & {}); server?: string; tool?: string; server_state?: string }
+type GrantedTool = { name: string; kind: "native" | "mcp" | "mcp_server" | (string & {}); server?: string; tool?: string; server_state?: string }
 /**
  * What one conversation's model is offered now, as the host reads it from the running session: `advertised` is `null`
  * when the conversation is stopped, `[]` when it runs and offers nothing. Informational: each call is still checked.
  */
-export type ConversationOffer = { id: string; live: boolean; advertised: string[] | null }
+type ConversationOffer = { id: string; live: boolean; advertised: string[] | null }
 /** `root`: the folder the persona's file tools work in. */
 export type PersonaTools = { persona: string; root: string; tools: GrantedTool[]; conversation: ConversationOffer | null }
-
-const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v)
 
 /** The refusals the owner can put right, or must not take for a success, said as this page says things. */
 function ownWords(code: string | undefined, body: unknown): string | null {
@@ -40,22 +38,16 @@ function ownWords(code: string | undefined, body: unknown): string | null {
 }
 
 /** The model a refusal says the context size of is missing or too small; null for any other refusal. */
-export function modelToSize(code: string | undefined, body: unknown): string | null {
+function modelToSize(code: string | undefined, body: unknown): string | null {
   if (code !== "no_context_window" && code !== "impossible_context_budget") return null
-  const first = isObject(body) && Array.isArray(body.errors) ? body.errors.find(isObject) : undefined
-  const path = typeof first?.path === "string" ? first.path.match(/^\/models\/(.+)\/context_window$/) : null
-  return path ? path[1] : null
+  const first = (body as { errors?: { path?: string }[] } | null)?.errors?.[0]
+  return first?.path?.match(/^\/models\/(.+)\/context_window$/)?.[1] ?? null
 }
 
 /** A refusal's words: the problem's first diagnostic, else its title, else its code. */
 function problemMessage(body: unknown, status: number): string {
-  if (isObject(body)) {
-    const first = Array.isArray(body.errors) ? body.errors.find(isObject) : undefined
-    if (first && typeof first.message === "string" && first.message) return first.message
-    if (typeof body.title === "string" && body.title) return body.title
-    if (typeof body.code === "string") return body.code
-  }
-  return `HTTP ${status}`
+  const problem = body as { errors?: { message?: string }[]; title?: string; code?: string } | null
+  return problem?.errors?.[0]?.message || problem?.title || problem?.code || `HTTP ${status}`
 }
 
 /** One request with the paired cookie, a `Blob` sent as its bytes; a 401 calls `onUnauthorized`, a refusal throws its problem's words. */
@@ -87,7 +79,7 @@ async function answered(onUnauthorized: () => void, method: string, path: string
     const text = await response.text()
     let parsed: unknown
     try { parsed = text ? JSON.parse(text) : undefined } catch { parsed = undefined }
-    const code = isObject(parsed) && typeof parsed.code === "string" ? parsed.code : undefined
+    const code = (parsed as { code?: string } | null)?.code
     noteRefusal(code)
     throw new HttpError(response.status, ownWords(code, parsed) ?? problemMessage(parsed, response.status), code, parsed)
   }
@@ -157,14 +149,14 @@ function alwaysFr(label: string, tool: string): string {
 function asShown(line: string): string {
   if (!line.startsWith("data:")) return line
   try {
-    const event: unknown = JSON.parse(line.slice(5))
-    if (!isObject(event) || !isObject(event.payload)) return line
-    const payload = event.payload
+    const event = JSON.parse(line.slice(5)) as { kind?: string; payload?: { name?: string; tool?: string; always_label?: string } } | null
+    const payload = event?.payload
+    if (!event || !payload) return line
     if (event.kind === "command.result" && payload.name === "mcp_tools") payload.name = "tools_changed"
-    else if (event.kind === "permission.requested" && typeof payload.tool === "string") {
+    else if (event.kind === "permission.requested" && payload.tool) {
       const tool = payload.tool
       const label = payload.always_label
-      if (typeof label === "string") payload.always_label = alwaysFr(label, tool)
+      if (label) payload.always_label = alwaysFr(label, tool)
       payload.tool = toolName(tool)
       if (payload.tool === tool && payload.always_label === label) return line
     } else return line
@@ -173,7 +165,7 @@ function asShown(line: string): string {
 }
 
 /** `response`'s event stream, line by line through `asShown`; a refusal passes untouched. */
-export function shownEvents(response: Response): Response {
+function shownEvents(response: Response): Response {
   if (!response.ok || !response.body) return response
   const decoder = new TextDecoder()
   const encoder = new TextEncoder()
@@ -217,7 +209,7 @@ export const personaWorkflowTools = (persona: string, onUnauthorized: () => void
   request<{ persona: string; tools: WorkflowTool[] }>(onUnauthorized, "GET", `${personaPath(persona)}/workflow-tools`).then((b) => b.tools)
 
 /** One native tool of a group, as the definition grants it to the persona; `reason` says why it cannot be granted. */
-export type DefinitionTool = { name: string; granted: boolean; available: boolean; reason?: string }
+type DefinitionTool = { name: string; granted: boolean; available: boolean; reason?: string }
 /** A native tool group: `whole` grants every member, later ones included; `whole_allowed` whether this persona may. */
 export type DefinitionGroup = { id: string; whole: boolean; whole_allowed: boolean; tools: DefinitionTool[]; note?: string }
 /**

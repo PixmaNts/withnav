@@ -170,7 +170,7 @@ function NoTasks() {
   return (
     <Empty className="border">
       <EmptyHeader>
-        <EmptyMedia variant="icon"><KanbanIcon /></EmptyMedia>
+        <EmptyMedia><KanbanIcon /></EmptyMedia>
         <EmptyTitle>Aucune tâche</EmptyTitle>
         <EmptyDescription>Une tâche apparaît quand un workflow, un persona ou vous en créez une : une facture à payer, un formulaire, un incident.</EmptyDescription>
       </EmptyHeader>

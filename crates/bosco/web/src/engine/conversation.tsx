@@ -27,7 +27,7 @@ import { DEFAULT_PERSONA, PersonaAvatar, colorOf, nameOf } from "./persona"
 import { setNames } from "./persona-names"
 import type { OwnerQuestion } from "../apps/client"
 import { modelHref } from "./admin/shared"
-import { taskHref } from "./task-words"
+import { stateFr, taskHref } from "./task-words"
 import { askedIn, Drawings, placed, proposedIn, secretsIn } from "./drawn"
 import { useReminders } from "./reminders"
 import { FiringCard, ReminderLine } from "./reminder-views"
@@ -453,7 +453,7 @@ function mentioned<B extends { type: string; text?: string }>(about: { id: strin
 }
 
 /** The request a « Change it » link prepares: the workflow by its id, for the owner to finish and send. */
-export const workflowDraft = (workflow: string) => `Je voudrais modifier le workflow « ${workflow} » : `
+const workflowDraft = (workflow: string) => `Je voudrais modifier le workflow « ${workflow} » : `
 
 /**
  * Opened from a workflow's « Change it » link (`#conversation/bosco?workflow=<id>`): says which workflow the
@@ -558,9 +558,8 @@ function Threads({ asking, persona, personas, rows, selected, listFailed, onDele
   )
 }
 
-const TASK_STATE_FR: Record<string, string> = { todo: "à faire", running: "en cours", waiting: "en attente", blocked: "bloquée", done: "terminée", failure: "échouée", cancelled: "annulée" }
 /** A linked task's state as the last engine read gives it; never guessed when that read does not hold it. */
-const linkedState = (l: Linked) => (l.now ? `Tâche · ${TASK_STATE_FR[l.now.state] ?? l.now.state}` : "Tâche · état à relire dans Travail")
+const linkedState = (l: Linked) => (l.now ? `Tâche · ${stateFr(l.now.state).toLowerCase()}` : "Tâche · état à relire dans Travail")
 
 /**
  * What waits on the owner in this conversation, the work it created, and its persona: read from the conversation's
@@ -639,7 +638,7 @@ function Context({ delegations, tasks, proposals, persona, conversation, model, 
           <p className="m-0 text-muted-foreground">Un rappel vous prévient ; il ne relance pas la conversation.</p>
         </section>
       )}
-      <PersonaSection persona={persona} conversation={conversation} model={model} tools={tools} onUnauthorized={onUnauthorized} />
+      <PersonaSection persona={persona} model={model} tools={tools} onUnauthorized={onUnauthorized} />
     </div>
   )
 }
@@ -669,7 +668,7 @@ function usePersonaTools(persona: string, conversation: string | null, revision:
  * server offers; for a server it cannot reach, from the live conversation's offer (the names under `mcp__<server>__`)
  * when that names some. A server whose tools are known nowhere counts as one and makes the count a lower bound.
  */
-export function countTools(body: PersonaTools, servers: DefinitionServer[] | null): { n: number; atLeast: boolean } {
+function countTools(body: PersonaTools, servers: DefinitionServer[] | null): { n: number; atLeast: boolean } {
   const live = body.conversation?.live ? body.conversation.advertised : null
   let n = 0, atLeast = false
   for (const t of body.tools) {
@@ -699,7 +698,7 @@ function useWholeServers(persona: string, body: PersonaTools | null, onUnauthori
 }
 
 /** The persona of the thread: model, folder and tools, read-only; nothing here grants or removes a tool. */
-function PersonaSection({ persona, conversation, model, tools, onUnauthorized }: { persona: string; conversation: string | null; model: string | null; tools: ToolsRead; onUnauthorized: () => void }) {
+function PersonaSection({ persona, model, tools, onUnauthorized }: { persona: string; model: string | null; tools: ToolsRead; onUnauthorized: () => void }) {
   const { body, error } = tools
   const servers = useWholeServers(persona, body, onUnauthorized)
   const count = body && servers !== "reading" ? countTools(body, servers) : null
@@ -765,7 +764,8 @@ function DeleteConversation({ row, root, untitled, onDelete, onClose }: { row: S
   )
 }
 
-const DELEGATION_STATE_FR: Record<string, string> = { running: "en cours", done: "terminée", blocked: "bloquée", failure: "échouée", cancelled: "annulée", unrecorded: "fin non enregistrée", todo: "à faire", waiting: "en attente" }
+const TASK_STATES: Record<string, true> = { running: true, done: true, blocked: true, failure: true, cancelled: true, todo: true, waiting: true }
+const delegationStateFr = (state: string) => (state === "unrecorded" ? "fin non enregistrée" : state in TASK_STATES ? stateFr(state).toLowerCase() : state)
 
 /**
  * One delegation, from its call's result and, when the board holds it, the task as it is now: who ran it, on which
@@ -782,7 +782,7 @@ function DelegationItem({ delegation: d, task, persona }: { delegation: Delegati
         <span className="min-w-0 flex-1 font-medium [overflow-wrap:anywhere]">{task?.title ?? `Tâche ${d.taskId}`}</span>
       </div>
       <div className="text-muted-foreground" data-delegation-state={state}>
-        {nameOf(d.persona)} · {DELEGATION_STATE_FR[state] ?? state}{d.model && <> · <span className="font-mono">{d.model}</span></>}
+        {nameOf(d.persona)} · {delegationStateFr(state)}{d.model && <> · <span className="font-mono">{d.model}</span></>}
       </div>
       {d.callerOnlyModel && <div className="text-warn">{nameOf(persona)} n’utilise que son modèle ; ce travail est lu par {d.model ?? `celui de ${nameOf(d.persona)}`}.</div>}
       {text && (

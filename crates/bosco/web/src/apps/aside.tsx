@@ -1,11 +1,10 @@
 import { useCallback, useEffect, useState } from "react"
-import { DownloadSimpleIcon } from "@phosphor-icons/react"
 import { Button } from "@/components/ui/button"
 import { typo, visible } from "../display/values"
 import { Loading, plural } from "../ui"
 import { why } from "./ask"
 import { askRestore, eraseAside, readAside, type Aside } from "./client"
-import { Reason } from "./words"
+import { Download, Reason } from "./words"
 
 /** « 40 Ko », « 1,2 Mo ». */
 const weight = (bytes: number) => (bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} Ko` : `${(bytes / 1024 / 1024).toLocaleString("fr-FR", { maximumFractionDigits: 1 })} Mo`)
@@ -45,8 +44,8 @@ export function AsideScreen() {
         <li key={item.folder} className="flex min-w-0 flex-col gap-2 rounded-xl border bg-card px-3.5 py-3">
           <p className="m-0 [overflow-wrap:anywhere]"><b className="font-medium">{visible(item.title)}</b> <span className="text-muted-foreground">{typo(`Mises de côté le ${when(item)}, ${weight(item.size)}. ${item.version ? `Version ${item.version}.` : "Origine inconnue."}`)}</span></p>
           <span className="flex flex-wrap gap-2">
-            <Download href={at(item, "/export")}>Tout, en SQLite</Download>
-            {item.tables.map(([name, rows]) => <Download key={name} href={at(item, `/export/${encodeURIComponent(name)}`)}>{`${name}, en CSV (${plural(rows, "ligne")})`}</Download>)}
+            <Download wrap href={at(item, "/export")}>Tout, en SQLite</Download>
+            {item.tables.map(([name, rows]) => <Download wrap key={name} href={at(item, `/export/${encodeURIComponent(name)}`)}>{`${name}, en CSV (${plural(rows, "ligne")})`}</Download>)}
           </span>
           {item.state === "none" && !item.back && <p className="m-0 text-meta">{typo(`Aucune app « ${item.id} » n’est en service. Demandez à Bosco de la réécrire : il vous proposera de reprendre ces données.`)}</p>}
           <span className="flex flex-wrap gap-2">
@@ -70,6 +69,3 @@ export function AsideScreen() {
 }
 
 const at = (item: Aside, what: string) => `/api/v1/apps-aside/${encodeURIComponent(item.folder)}${what}`
-const Download = ({ href, children }: { href: string; children: string }) => (
-  <a href={href} download className="inline-flex min-h-7 items-center gap-1.5 rounded-md border px-2.5 text-meta text-foreground no-underline [overflow-wrap:anywhere] hover:bg-muted pointer-coarse:min-h-11"><DownloadSimpleIcon aria-hidden className="size-3.5 shrink-0" />{children}</a>
-)

@@ -1,5 +1,6 @@
-import { useEffect, useSyncExternalStore } from "react"
+import { useEffect } from "react"
 import { EngineError, listFirings, listReminders, reasonOf, type EngineFiring, type EngineReminder } from "./api"
+import { createStore } from "../store"
 
 /**
  * The page's one read of the reminders: active reminders and unread firings, shared by Aujourd'hui, Travail and the
@@ -17,10 +18,7 @@ export const REMINDERS_POLL_MS = 60_000
 /** How long after a reminder's due time the page reads again: the server fires it on its own clock. */
 export const AFTER_DUE_MS = 2_000
 
-let state: Reminders = { reminders: [], firings: [], at: null, error: null }
-const listeners = new Set<() => void>()
-const emit = (next: Reminders) => { state = next; listeners.forEach((l) => l()) }
-const subscribe = (l: () => void) => { listeners.add(l); return () => { listeners.delete(l) } }
+const store = createStore<Reminders>({ reminders: [], firings: [], at: null, error: null })
 
 let signedOut: () => void = () => {}
 let inflight: Promise<void> | null = null
@@ -41,10 +39,10 @@ export function refreshReminders(): Promise<void> {
   inflight ??= (async () => {
     try {
       const [reminders, firings] = await Promise.all([listReminders(), listFirings()])
-      emit({ reminders, firings: onePerReminder(firings), at: new Date(), error: null })
+      store.set({ reminders, firings: onePerReminder(firings), at: new Date(), error: null })
     } catch (e) {
       if (e instanceof EngineError && e.status === 401) { signedOut(); return }
-      emit({ ...state, error: reasonOf(e) })
+      store.set({ ...store.get(), error: reasonOf(e) })
     } finally {
       inflight = null
       schedule()
@@ -64,7 +62,7 @@ function schedule() {
   if (timer) clearTimeout(timer)
   timer = null
   if (running === 0) return
-  timer = setTimeout(() => void refreshReminders(), nextDelay(state.reminders))
+  timer = setTimeout(() => void refreshReminders(), nextDelay(store.get().reminders))
 }
 
 const onVisible = () => { if (document.visibilityState === "visible") void refreshReminders() }
@@ -84,4 +82,4 @@ export function useRemindersPolling(onSignedOut: () => void) {
   }, [onSignedOut])
 }
 
-export const useReminders = () => useSyncExternalStore(subscribe, () => state, () => state)
+export const useReminders = store.use

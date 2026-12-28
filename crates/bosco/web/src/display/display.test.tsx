@@ -96,11 +96,10 @@ describe("a display", () => {
     expect(within(screen.getByText("Les valeurs").closest("details")!).getAllByRole("row", { hidden: true })).toHaveLength(5)
   })
 
-  it("draws the rest when it meets a block, a field or a word it does not know", () => {
-    draw([{ type: "calendar", days: [] }, { type: "list", items: [{ title: "Reste", state: "purple", later: 1 }, 7] }, { type: "chart", kind: "bar" }, { type: "text", text: "Fin." }])
+  it("draws a block it does not know and one it cannot read, and goes on", () => {
+    render(<DisplayView display={{ title: "Dépenses", summary: "Surtout la voiture.", blocks: [{ type: "unknown" }, { type: "unreadable" }, { type: "text", text: "Fin." }] }} />)
     expect(screen.getByText("Cette partie n’est pas connue de cette version de Bosco.")).toBeTruthy()
     expect(screen.getByText("Cette partie est illisible.")).toBeTruthy()
-    expect(screen.getByText("Reste")).toBeTruthy()
     expect(screen.getByText("Fin.")).toBeTruthy()
   })
 

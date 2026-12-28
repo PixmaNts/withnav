@@ -1,5 +1,6 @@
 import type { ProposedChange } from "./api"
-import { armsOf, objectValue, type ObjectValue } from "./workflow-graph"
+import { armsOf, type ObjectValue } from "./workflow-graph"
+import { objectValue } from "../json"
 
 /** A parsed definition text. Every question a proposal asks of it starts from this; null is unreadable. */
 export type Definition = {

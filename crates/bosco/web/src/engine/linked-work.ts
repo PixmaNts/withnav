@@ -6,16 +6,13 @@ import type { EngineTask } from "./api"
  * `{result: {created, task}}`. A task merely read there, or one with a similar title, is not this conversation's work and
  * is never shown as linked.
  */
-export type Created = { id: string; title: string }
+type Created = { id: string; title: string }
 
-const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v)
+type CreatedResult = { created?: boolean; task?: { id: string; title?: string } }
 
-function resultOf(output: string | undefined): Record<string, unknown> | null {
+function resultOf(output: string | undefined): CreatedResult | null {
   if (!output) return null
-  try {
-    const parsed: unknown = JSON.parse(output)
-    return isObject(parsed) && isObject(parsed.result) ? parsed.result : null
-  } catch { return null }
+  try { return (JSON.parse(output) as { result?: CreatedResult }).result ?? null } catch { return null }
 }
 
 /** The tasks this conversation's tool calls created, oldest first, each once. */
@@ -24,8 +21,9 @@ export function createdIn(view: SessionView): Created[] {
   for (const call of Object.values(view.tools)) {
     if (call.status !== "ok" || call.name !== "task_create") continue
     const result = resultOf(call.output)
-    if (result?.created !== true || !isObject(result.task) || typeof result.task.id !== "string" || out.has(result.task.id)) continue
-    out.set(result.task.id, { id: result.task.id, title: typeof result.task.title === "string" ? result.task.title : result.task.id })
+    const task = result?.created === true ? result.task : undefined
+    if (!result || !task || out.has(task.id)) continue
+    out.set(task.id, { id: task.id, title: task.title ?? task.id })
   }
   return [...out.values()]
 }
@@ -63,21 +61,23 @@ export type Delegation = {
   toolsUsed: string[]
 }
 
+type DelegatedResult = {
+  task_id?: string; persona?: string; conversation_id?: string; model?: string; caller_only_model?: boolean
+  state?: string; answer?: string; reason?: string; tools_used?: string[]
+}
+
 export function delegationsIn(view: SessionView): Delegation[] {
   const out: Delegation[] = []
   for (const call of Object.values(view.tools)) {
     if (call.name !== "persona_delegate" || call.status === "running" || !call.output) continue
-    let r: unknown
+    let r: DelegatedResult
     try { r = JSON.parse(call.output) } catch { continue }
-    if (!isObject(r) || typeof r.task_id !== "string" || !r.task_id || typeof r.persona !== "string" || typeof r.conversation_id !== "string") continue
+    if (!r.task_id || !r.persona || !r.conversation_id) continue
     out.push({
       call: call.id, taskId: r.task_id, persona: r.persona, conversation: r.conversation_id,
-      model: typeof r.model === "string" ? r.model : null,
-      callerOnlyModel: r.caller_only_model === true,
-      state: typeof r.state === "string" ? r.state : call.status === "ok" ? "done" : "failure",
-      answer: typeof r.answer === "string" ? r.answer : null,
-      reason: typeof r.reason === "string" ? r.reason : null,
-      toolsUsed: Array.isArray(r.tools_used) ? r.tools_used.filter((t): t is string => typeof t === "string") : [],
+      model: r.model ?? null, callerOnlyModel: r.caller_only_model ?? false,
+      state: r.state ?? (call.status === "ok" ? "done" : "failure"),
+      answer: r.answer ?? null, reason: r.reason ?? null, toolsUsed: r.tools_used ?? [],
     })
   }
   return out

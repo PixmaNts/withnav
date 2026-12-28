@@ -1,18 +1,17 @@
 import { useCallback, useId, useRef, useState } from "react"
 import { ArrowCounterClockwiseIcon, ClockCountdownIcon, PauseIcon, PlayIcon, TrashIcon, WarningIcon } from "@phosphor-icons/react"
 import { Button } from "@/components/ui/button"
+import { plural } from "../ui"
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import {
-  EngineError, deletePersona, pausePersona, personaDeletion, restorePersona, resumePersona,
+  EngineError, deletePersona, pausePersona, personaDeletion, reasonOf, restorePersona, resumePersona,
   type DeletionBlocker, type KeptFolder, type PersonaChange, type PersonaDeletion,
 } from "./api"
 import { FoldSummary } from "./admin/parts"
 import { DEFAULT_PERSONA } from "./persona"
 import { nameOf } from "./persona-names"
 
-const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n > 1 ? many : one}`
-const reasonOf = (e: unknown) => (e instanceof EngineError ? (e.code ?? (e.status === null ? "réseau" : `HTTP ${e.status}`)) : String(e))
 const signedOut = (e: unknown) => e instanceof EngineError && e.status === 401
 
 /** Pausing and resuming a persona. Acts at once, apart from the definition's Save, and says exactly what a pause does. */

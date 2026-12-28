@@ -79,7 +79,7 @@ export const waitingPairs = (t: EngineTask) => t.kind === "task" && t.state === 
 export const waitingPairsLine = (pairs: Record<string, string>) => Object.entries(pairs).map(([key, value]) => `${key} = ${value}`).join(", ")
 
 /** The predecessors not yet done; the task waits for each of them. */
-export const pendingAfter = (t: EngineTask) => (t.after ?? []).filter((dependency) => dependency.state !== "done")
+const pendingAfter = (t: EngineTask) => (t.after ?? []).filter((dependency) => dependency.state !== "done")
 const AFTER_STATE_FR: Record<string, string> = { failure: "échouée", cancelled: "annulée" }
 /** What the task still waits for, as the card and the detail show it: « Attend : Devis (échouée) ». */
 export const afterWords = (t: EngineTask) => {
@@ -122,7 +122,7 @@ export const interruptionWords = (t: EngineTaskDetail) => {
 }
 
 /** Who started a running turn, as the board card and task detail show it; absent for other tasks. */
-export const STARTED_BY_FR: Record<string, string> = {
+const STARTED_BY_FR: Record<string, string> = {
   board: "Lancée automatiquement",
   owner: "Lancée par vous",
   scheduled_task: "Lancée par une tâche programmée",
@@ -131,7 +131,7 @@ export const STARTED_BY_FR: Record<string, string> = {
 export const startedByWords = (t: EngineTask) => (t.state === "running" && t.started_by ? STARTED_BY_FR[t.started_by] ?? null : null)
 
 /** Why an ordinary todo task assigned to a persona waits, as the server's code reads in French. */
-export const AUTO_HOLD_FR: Record<string, string> = {
+const AUTO_HOLD_FR: Record<string, string> = {
   workflow_task: "créée par un workflow : à lancer à la main",
   required_rights: "demande des droits : à lancer à la main",
   waiting_dependency: "attend qu’une tâche précédente soit terminée",

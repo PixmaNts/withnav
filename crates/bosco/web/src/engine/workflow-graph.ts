@@ -1,9 +1,8 @@
 import type { GraphEdge, GraphNode, RunDetail, WorkflowDetail } from "./api"
+import { objectValue } from "../json"
 
 export type WorkflowGraph = NonNullable<WorkflowDetail["graph"]>
 export type ObjectValue = Record<string, unknown>
-export const objectValue = (value: unknown): ObjectValue | undefined =>
-  value !== null && typeof value === "object" && !Array.isArray(value) ? value as ObjectValue : undefined
 
 /**
  * The blocks a step branches into, by branch name, in the order the engine draws them: the one answer the graph, the

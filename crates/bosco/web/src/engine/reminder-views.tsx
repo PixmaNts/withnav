@@ -51,23 +51,21 @@ export function inFr(iso: string | undefined, now = Date.now()): string {
 const byFr = (p: Party) => (p.kind === "owner" ? "vous" : p.kind === "persona" && p.id ? nameOf(p.id) : p.id ?? p.kind)
 
 /** The conversation a persona's reminder came from, when it says which. */
-export const originHref = (x: { created_by: Party; conversation?: string }) =>
+const originHref = (x: { created_by: Party; conversation?: string }) =>
   x.created_by.kind === "persona" && x.created_by.id && x.conversation
     ? `#conversation/${encodeURIComponent(x.created_by.id)}/${encodeURIComponent(x.conversation)}` : null
-
-const say = (e: unknown) => reasonOf(e)
 
 /** Marks one firing read; the reminder is left as it is. */
 async function ack(n: EngineFiring): Promise<string | null> {
   try { await ackFiring(n.id); return null } catch (e) {
-    return e instanceof EngineError && e.status === 404 ? "Ce rappel n’existe plus." : `Non marqué comme lu : ${say(e)}.`
+    return e instanceof EngineError && e.status === 404 ? "Ce rappel n’existe plus." : `Non marqué comme lu : ${reasonOf(e)}.`
   } finally { void refreshReminders() }
 }
 
 /** Stops one reminder; its firing, if any, stays unread. */
 async function stop(t: { id: string }): Promise<string | null> {
   try { await cancelReminder(t.id); return null } catch (e) {
-    return e instanceof EngineError && e.code === "reminder_not_active" ? "Ce rappel était déjà terminé ou arrêté." : `Non arrêté : ${say(e)}.`
+    return e instanceof EngineError && e.code === "reminder_not_active" ? "Ce rappel était déjà terminé ou arrêté." : `Non arrêté : ${reasonOf(e)}.`
   } finally { void refreshReminders() }
 }
 
@@ -165,12 +163,12 @@ export function ReminderLine({ reminder, showOrigin = true }: { reminder: Engine
 }
 
 /** The largest wait the server takes, in minutes: one year. */
-export const MAX_MINUTES = 527_040
+const MAX_MINUTES = 527_040
 
 export type Mode = "in" | "every" | "at"
-export type Unit = "min" | "h"
+type Unit = "min" | "h"
 /** When something fires: once in some time, every some time, or once at a date and time. */
-export type Timing = { in_minutes?: number; at?: string; every_minutes?: number }
+type Timing = { in_minutes?: number; at?: string; every_minutes?: number }
 
 /** Minutes from an amount and its unit; null unless a whole number of minutes from 1 to a year. */
 export function toMinutes(amount: string, unit: Unit): number | null {
@@ -207,10 +205,10 @@ export function reminderRequest(label: string, mode: Mode, amount: string, unit:
  * period: in some time or at a date, then every period.
  */
 export type TimingValue = { mode: Mode; amount: string; unit: Unit; at: string; exactAt?: string; first?: FirstFiring }
-export type FirstFiring = { mode: "in" | "at"; amount: string; unit: Unit; at: string; exactAt?: string }
+type FirstFiring = { mode: "in" | "at"; amount: string; unit: Unit; at: string; exactAt?: string }
 
 /** An RFC 3339 instant with its offset, as the server reads one. */
-export const RFC3339 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/i
+const RFC3339 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/i
 
 /** An instant as a datetime-local field shows it, in this browser's zone, seconds kept when there are any. */
 export function localInput(iso: string): string {
@@ -331,7 +329,7 @@ function ExactInstant({ id, iso }: { id: string; iso: string }) {
 }
 
 /** Setting a reminder: a label, and once in some time, every some time, or at a date and time. */
-export function ReminderForm({ onSignedOut }: { onSignedOut: () => void }) {
+function ReminderForm({ onSignedOut }: { onSignedOut: () => void }) {
   const [label, setLabel] = useState("")
   const [timing, setTiming] = useState<TimingValue>({ mode: "in", amount: "4", unit: "h", at: "" })
   const { mode, amount, unit, at } = timing
@@ -354,7 +352,7 @@ export function ReminderForm({ onSignedOut }: { onSignedOut: () => void }) {
       setError(err instanceof EngineError && err.code === "invalid"
         ? `Refusé : ${err.fields.map((f) => f.message).join(" ; ") || "valeurs invalides"}.`
         : err instanceof EngineError && err.unknown ? "Résultat inconnu : le rappel a peut-être été posé. Regardez la liste avant de recommencer."
-          : `Non posé : ${say(err)}.`)
+          : `Non posé : ${reasonOf(err)}.`)
     } finally {
       setBusy(false)
       void refreshReminders()

@@ -3,7 +3,8 @@ import { ArrowsSplitIcon, BellIcon, CheckIcon, CheckSquareIcon, ClockIcon, CodeI
 import { cn } from "cn"
 import { colorOf, nameOf } from "./persona"
 import { causeCode, failureDetail, stepFailureWords, type GraphNode, type RunDetail } from "./api"
-import { branchWords, CARD_WIDTH, cardPosition, layoutGraph, takenBranch, objectValue, type CanvasLayout, type ObjectValue, type Point, type Positions, type RunTrace, type WorkflowGraph } from "./workflow-graph"
+import { branchWords, CARD_WIDTH, cardPosition, layoutGraph, takenBranch, type CanvasLayout, type ObjectValue, type Point, type Positions, type RunTrace, type WorkflowGraph } from "./workflow-graph"
+import { objectValue } from "../json"
 import { callsNative } from "./workflow-tool-text"
 
 const KINDS = new Map([
@@ -86,7 +87,7 @@ const AGENT_FAILURE: Record<string, string> = {
 }
 
 /** The latest effect a run recorded at `node`, for a tool step. */
-export const toolEffect = (node: GraphNode, trace: RunTrace, run: RunDetail | undefined) =>
+const toolEffect = (node: GraphNode, trace: RunTrace, run: RunDetail | undefined) =>
   node.kind === "tool" && trace && run ? run.effects.findLast((effect) => effect.node_id === node.id) : undefined
 
 /** Why a `fetch` was refused its address, first or after a redirect, and what would allow it. */

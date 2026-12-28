@@ -2,10 +2,12 @@ import type { ReactNode } from "react"
 import { BookOpenIcon, CalculatorIcon, CheckSquareIcon, GaugeIcon, HandPointingIcon, HourglassIcon, LightningIcon, PlugIcon, ProhibitIcon, RepeatIcon, RobotIcon, SparkleIcon, TextAlignLeftIcon, type Icon } from "@phosphor-icons/react"
 import { appInServer, agentAsks, agentToolActsOutside, agentToolWords, callableContract, decisions, proposedSource, taskWaits, type AgentAsk } from "./api"
 import { typo, words } from "../display/values"
+import { plural } from "../ui"
 import type { Reading } from "./definition"
 import { loopTotals } from "./loop-words"
 import { nameOf } from "./persona-names"
-import { objectValue, type ObjectValue } from "./workflow-graph"
+import { type ObjectValue } from "./workflow-graph"
+import { objectValue } from "../json"
 
 /**
  * What approving a version lets it do, in short sentences Bosco derives from the definition: never from what its
@@ -19,14 +21,12 @@ const B = ({ children }: { children: ReactNode }) => <strong className="font-sem
 /** A value a definition always writes the same, as it reads; else the expression that gives it, as it is written. */
 const written = (expression: unknown) => /^'([^'\\]*)'$/.exec(String(expression))?.[1] ?? String(expression)
 
-const count = (n: number, one: string, many = `${one}s`) => `${n} ${n > 1 ? many : one}`
-
 /** How long a `schedule` step holds the run. */
 function wait(schedule: ObjectValue): string {
   const total = schedule.in_minutes
   if (typeof total === "number") {
     const parts = [[Math.floor(total / 1440), "jour"], [Math.floor(total % 1440 / 60), "heure"], [total % 60, "minute"]] as const
-    return `Attend ${list(parts.filter(([n]) => n > 0).map(([n, unit]) => count(n, unit)))} avant de continuer.`
+    return `Attend ${list(parts.filter(([n]) => n > 0).map(([n, unit]) => plural(n, unit)))} avant de continuer.`
   }
   const at = /^'([^'\\]*)'$/.exec(String(schedule.at))?.[1]
   const day = at && words(at)
@@ -34,7 +34,7 @@ function wait(schedule: ObjectValue): string {
 }
 
 const ceilings = (ask: AgentAsk) =>
-  `${ask.maxTurns === 1 ? "un seul tour" : `${ask.maxTurns} tours au plus`}, ${count(ask.maxOutputTokens, "jeton")} de réponse, ${ask.timeoutS} s${ask.result ? ", réponse redemandée deux fois au plus" : ""}`
+  `${ask.maxTurns === 1 ? "un seul tour" : `${ask.maxTurns} tours au plus`}, ${plural(ask.maxOutputTokens, "jeton")} de réponse, ${ask.timeoutS} s${ask.result ? ", réponse redemandée deux fois au plus" : ""}`
 
 function abilities(reading: Reading): Ability[] {
   const change = reading.change, definition = reading.proposed

@@ -3,11 +3,12 @@ import { WITHHELD } from "../display/display"
 import { displayOf, fieldOf, type DisplayData, type Field, type With } from "../display/read"
 import { runQuestionOf, EngineError, type AgentDecision, type AgentQuestion, type RunQuestion } from "../engine/api"
 import { PROPOSAL_ANSWERED } from "../engine/proposal"
+import { isObject, type Json } from "../json"
 
 /** What the page knows of the owner's apps: read on its own clock, and again after each thing he does. */
-export type ViewItem = { name: string; title: string; place: string; icon?: string; color?: string; held?: boolean; html?: boolean }
-export type ToolItem = { name: string; label: string; description: string; fields: Field[] }
-export type Trigger = { name: string; title: string; when: string; model?: string; paused: boolean; writes?: boolean; running: boolean; next_at?: string; last_at?: string; published_at?: string; trouble?: string }
+type ViewItem = { name: string; title: string; place: string; icon?: string; color?: string; held?: boolean; html?: boolean }
+type ToolItem = { name: string; label: string; description: string; fields: Field[] }
+type Trigger = { name: string; title: string; when: string; model?: string; paused: boolean; writes?: boolean; running: boolean; next_at?: string; last_at?: string; published_at?: string; trouble?: string }
 export type AppItem = { id: string; title: string; state: string; version?: number; written?: number; reason?: string; proposal?: string; views: ViewItem[]; drops: ToolItem[]; triggers?: Trigger[] }
 export type Ability = { about: string; text: string; warn: boolean }
 export type Version = { version: number; hash: string; sentence: string; state: string; at: string; active: boolean }
@@ -32,33 +33,25 @@ export type OwnerQuestion = { id: string; from: string; text: string; href?: str
   { kind: "run"; detail: RunQuestion } | { kind: "app"; detail: SendAsk } | { kind: "agent"; detail: AgentQuestion } | { kind: "conversation" })
 export type Reply = { reply: "option"; option: string } | { reply: "allow"; always?: boolean } | { reply: "refuse" } | { reply: "ignore" }
 
-type Json = Record<string, unknown>
-const isObject = (v: unknown): v is Json => typeof v === "object" && v !== null && !Array.isArray(v)
-const str = (v: unknown) => (typeof v === "string" ? v : undefined)
-const text = (v: unknown) => str(v) ?? ""
-const num = (v: unknown) => (typeof v === "number" ? v : undefined)
-const list = <T,>(v: unknown, read: (o: Json) => T): T[] => (Array.isArray(v) ? v.filter(isObject).map(read) : [])
-const strings = (v: unknown) => (Array.isArray(v) ? v.filter((s): s is string => typeof s === "string") : [])
-
-const item = (o: Json): AppItem => ({
-  id: text(o.id), title: text(o.title), state: text(o.state), version: num(o.version), written: num(o.written), reason: str(o.reason), proposal: str(o.proposal),
-  views: list(o.views, (v) => ({ name: text(v.name), title: text(v.title), place: text(v.place), icon: str(v.icon), color: str(v.color), held: v.held === true, html: v.html === true })),
-  triggers: list(o.triggers, (m) => ({ name: text(m.name), title: text(m.title), when: text(m.when), model: str(m.model), paused: m.paused === true, writes: m.writes === true, running: m.running === true, next_at: str(m.next_at), last_at: str(m.last_at), published_at: str(m.published_at), trouble: str(m.trouble) })),
-  drops: list(o.drops, (t) => ({ name: text(t.name), label: text(t.label), description: text(t.description), fields: list(t.fields, fieldOf).filter((f) => f !== null) })),
+const item = (o: AppItem): AppItem => ({
+  ...o,
+  views: o.views ?? [],
+  triggers: o.triggers ?? [],
+  drops: (o.drops ?? []).map((t) => ({ ...t, fields: t.fields.map(fieldOf) })),
 })
-const ability = (o: Json): Ability => ({ about: text(o.about), text: text(o.text), warn: o.warn === true })
+const ability = (a: Ability): Ability => ({ ...a, warn: a.warn ?? false })
 
 /** Why the server refused, in the words it wrote for the owner when it wrote some. */
 async function read(response: Response): Promise<Json> {
   const body: unknown = await response.json().catch(() => null)
   if (response.ok) { if (isObject(body)) return body; throw new EngineError(response.status, "réponse illisible") }
-  const problem = isObject(body) ? body : {}
-  const told = list(problem.errors, (e) => str(e.message)).find((m) => m)
+  const problem = isObject(body) ? body as { code?: string; errors?: { message?: string }[] } : {}
+  const told = problem.errors?.find((e) => e.message)?.message
   if (told && problem.code === "app_refused") throw new Error(told)
   // A question settled elsewhere: what became of it is the answer to read.
   if (told && problem.code === "question_gone") return { warn: told }
   if (told && problem.code === "allow_refused") throw new Error(told)
-  throw new EngineError(response.status, str(problem.code) ?? null)
+  throw new EngineError(response.status, problem.code ?? null)
 }
 
 const get = (path: string) => fetch(path, { credentials: "same-origin" }).then(read)
@@ -66,12 +59,12 @@ const post = (path: string, body?: object) => fetch(path, { method: "POST", cred
 const of = (id: string, what = "") => `/api/v1/apps/${encodeURIComponent(id)}${what}`
 
 export async function openView(id: string, view: string, given: With, again = false): Promise<ViewShown> {
-  const o = await post(of(id, "/view"), { view, with: given, again }).then(read)
-  return { version: num(o.version) ?? 0, display: displayOf(o.display), at: str(o.at), error: str(o.error), new: Array.isArray(o.new) ? strings(o.new) : undefined, data: o.data }
+  const o = await post(of(id, "/view"), { view, with: given, again }).then(read) as unknown as ViewShown
+  return { ...o, display: displayOf(o.display) }
 }
 
 /** An address that serves the app's own page once, to this browser. */
-export const openPage = (id: string, view: string, version: number) => post(of(id, "/page"), { view, version }).then(read).then((o) => text(o.address))
+export const openPage = (id: string, view: string, version: number) => post(of(id, "/page"), { view, version }).then(read).then((o) => o.address as string)
 
 /** A name for one press. `crypto.randomUUID` is missing where Bosco is reached without https, as at home. */
 const callName = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, "0")).join("")
@@ -94,7 +87,8 @@ async function once(path: string, body: object): Promise<Pressed> {
     if (!refused && (lost || !answered)) throw new Unknown("La réponse de Bosco s’est perdue : on ne sait pas si c’est fait. Regardez avant de recommencer.")
     throw e
   }
-  return { sent: str(o.sent), said: str(o.said), display: displayOf(o.display), warn: str(o.warn), question: questionOf(o.question) ?? undefined }
+  const pressed = o as unknown as Pressed
+  return { sent: pressed.sent, said: pressed.said, display: displayOf(pressed.display), warn: pressed.warn, question: pressed.question && questionOf(pressed.question) }
 }
 
 /** Calls a tool under a name of its own. `version` is that of the page it was pressed on: Bosco refuses it when
@@ -110,73 +104,60 @@ export const answerQuestion = (id: string, reply: Reply) => once(`/api/v1/questi
 /** What waits for the owner; with `task`, that task's agent questions and what it was answered. */
 export async function listQuestions(task?: string): Promise<{ items: OwnerQuestion[]; decided: AgentDecision[] }> {
   const o = await get(`/api/v1/questions${task === undefined ? "" : `?task=${encodeURIComponent(task)}`}`)
-  if (!Array.isArray(o.items)) throw new EngineError(200, "réponse illisible")
-  return { items: o.items.map(questionOf).filter((q) => q !== null), decided: Array.isArray(o.decided) ? o.decided as AgentDecision[] : [] }
+  return { items: (o.items as unknown as OwnerQuestion[]).map(questionOf), decided: (o.decided as AgentDecision[] | undefined) ?? [] }
 }
 
-function questionOf(o: unknown): OwnerQuestion | null {
-  if (!isObject(o) || typeof o.id !== "string") return null
-  const of = { id: o.id, from: text(o.from), text: text(o.text), href: str(o.href), expires_at: str(o.expires_at) }
-  if (o.kind === "conversation") return { ...of, kind: o.kind }
-  if (!isObject(o.detail)) return null
-  if (o.kind === "app") return { ...of, kind: o.kind, detail: sendAsk(o.detail) }
-  if (o.kind === "agent") return { ...of, kind: o.kind, detail: o.detail as unknown as AgentQuestion }
-  const proposal = o.kind === "run" ? runQuestionOf(o.detail) : null
-  return proposal && { ...of, kind: "run", detail: proposal }
+function questionOf(q: OwnerQuestion): OwnerQuestion {
+  const of = { id: q.id, from: q.from, text: q.text, href: q.href, expires_at: q.expires_at }
+  if (q.kind === "conversation" || q.kind === "agent") return { ...of, ...q }
+  if (q.kind === "app") return { ...of, kind: "app", detail: sendAsk(q.detail) }
+  return { ...of, kind: "run", detail: runQuestionOf(q.detail) }
 }
 
-const sendAsk = (o: Json): SendAsk => ({
-  id: text(o.id), app: text(o.app), button: text(o.button), target: text(o.target), changed: o.changed === true, over: str(o.over),
-  request: isObject(o.request) ? { covers: text(o.request.covers), secrets: list(o.request.secrets, (s) => ({ header: text(s.header), secret: text(s.secret), before: text(s.before), after: text(s.after) })) } : undefined,
-  fields: list(o.fields, (f) => ({ name: text(f.name), value: text(f.value), data: f.data === true })),
+const sendAsk = (o: SendAsk): SendAsk => ({
+  ...o, changed: o.changed ?? false,
+  fields: o.fields.map((f) => ({ ...f, data: f.data ?? false })),
 })
 
 export async function sendFile(file: File): Promise<string> {
   const o = await fetch(`/api/v1/app-files?name=${encodeURIComponent(file.name)}`, { method: "POST", credentials: "same-origin", headers: { "x-bosco-request": "1" }, body: file }).then(read)
-  return text(o.token)
+  return o.token as string
 }
-
-const counts = (v: unknown) => (Array.isArray(v) ? v.filter((t): t is [string, number] => Array.isArray(t) && typeof t[0] === "string" && typeof t[1] === "number") : [])
 
 export async function readAside(): Promise<Aside[]> {
   const o = await get("/api/v1/apps-aside")
-  return list(o.items, (a) => ({ folder: text(a.folder), id: text(a.id), title: text(a.title), at: text(a.at), size: num(a.size) ?? 0, version: num(a.version), tables: counts(a.tables), state: text(a.state), reason: str(a.reason), back: num(a.back) }))
+  return o.items as Aside[]
 }
 const aside = (folder: string, what: string) => `/api/v1/apps-aside/${encodeURIComponent(folder)}${what}`
-export const askRestore = (folder: string) => post(aside(folder, "/restore")).then(read).then((o) => text(o.proposal))
+export const askRestore = (folder: string) => post(aside(folder, "/restore")).then(read).then((o) => o.proposal as string)
 export async function eraseAside(folder: string): Promise<void> {
   const response = await post(aside(folder, "/erase"))
   if (!response.ok) await read(response)
 }
 
 export async function readDetail(id: string): Promise<Detail> {
-  const o = await get(of(id))
-  return {
-    item: item(isObject(o.item) ? o.item : {}), abilities: list(o.abilities, ability), copies: strings(o.copies), silenced: typeof o.silenced === "boolean" ? o.silenced : undefined,
-    tables: counts(o.tables),
-    versions: list(o.versions, (v) => ({ version: num(v.version) ?? 0, hash: text(v.hash), sentence: text(v.sentence), state: text(v.state), at: text(v.at), active: v.active === true })),
-  }
+  const o = await get(of(id)) as unknown as Detail
+  return { ...o, item: item(o.item), abilities: o.abilities.map(ability) }
 }
 
 /** The `app` of a proposal, every list it may omit made empty. */
 export function appOf(o: unknown): ShownApp | undefined {
   if (!isObject(o)) return undefined
-  const e = isObject(o.evidence) ? o.evidence : {}
+  const a = o as unknown as ShownApp
+  const e = a.evidence ?? ({} as Evidence)
   return {
-    id: text(o.id), title: text(o.title), version: num(o.version) ?? 0, base_version: num(o.base_version), sentence: text(o.sentence), hash: text(o.hash), removal: o.removal === true,
-    abilities: list(o.abilities, ability), added: strings(o.added), dropped: strings(o.dropped),
+    ...a, removal: a.removal ?? false, abilities: (a.abilities ?? []).map(ability), added: a.added ?? [], dropped: a.dropped ?? [], files: a.files ?? [],
     evidence: {
-      shows: list(e.shows, (s) => ({ label: text(s.label), view: text(s.view), from: text(s.from), display: displayOf(s.display) })).filter((s): s is Shown => !!s.display),
-      tests: strings(e.tests), rehearsals: strings(e.rehearsals), tried: e.tried === true, made_up: e.made_up === true, withheld: strings(e.withheld), missing_secrets: strings(e.missing_secrets),
-      data: isObject(e.data) ? { title: text(e.data.title), changes: list(e.data.changes, (c) => ({ text: text(c.text), rows: strings(c.rows), warn: c.warn === true })) } : undefined,
+      ...e, shows: (e.shows ?? []).map((s) => ({ ...s, display: displayOf(s.display)! })), tests: e.tests ?? [],
+      rehearsals: e.rehearsals ?? [], tried: e.tried ?? false, made_up: e.made_up ?? false, withheld: e.withheld ?? [], missing_secrets: e.missing_secrets ?? [],
+      data: e.data && { ...e.data, changes: (e.data.changes ?? []).map((c) => ({ ...c, rows: c.rows ?? [], warn: c.warn ?? false })) },
     },
-    files: list(o.files, (f) => ({ name: text(f.name), text: str(f.text), old: str(f.old) })),
   }
 }
 
 /** Proposes to bring a version back or to take the app away: the owner answers it like any other. */
-export const askBack = (id: string, version: number) => post(of(id, "/back"), { version }).then(read).then((o) => text(o.proposal))
-export const askRemoval = (id: string) => post(of(id, "/removal")).then(read).then((o) => text(o.proposal))
+export const askBack = (id: string, version: number) => post(of(id, "/back"), { version }).then(read).then((o) => o.proposal as string)
+export const askRemoval = (id: string) => post(of(id, "/removal")).then(read).then((o) => o.proposal as string)
 /** Starts a trigger now, pauses or resumes it. A run goes on after the answer: the list says when it ends. */
 export async function askTrigger(id: string, name: string, action: "run" | "pause" | "resume"): Promise<void> {
   const response = await post(of(id, "/trigger"), { name, action })
@@ -200,7 +181,8 @@ const listeners = new Set<() => void>()
 export async function refreshApps(): Promise<void> {
   clearTimeout(timer)
   try {
-    const next = list((await get("/api/v1/apps")).items, item)
+    const body = await get("/api/v1/apps")
+    const next = (body.items as AppItem[]).map(item)
     if (JSON.stringify(next) !== JSON.stringify(known)) { known = next; listeners.forEach((l) => l()) }
   } catch { /* said by what the owner opens */ }
   clearTimeout(timer)

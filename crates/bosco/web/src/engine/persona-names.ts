@@ -1,4 +1,5 @@
 import { useEffect, useSyncExternalStore } from "react"
+import { createChannel } from "../store"
 import { listPersonas, type PersonaEntry } from "./conversation-client"
 
 /**
@@ -11,9 +12,8 @@ type Named = PersonaEntry & { name?: string | null }
 const NAMES: Record<string, string> = { bosco: "Bosco", budget: "Budget", ops: "Ops", shopper: "Shopper" }
 const given = new Map<string, string>()
 let version = 0
-const readers = new Set<() => void>()
-const subscribe = (reader: () => void) => { readers.add(reader); return () => { readers.delete(reader) } }
-const changed = () => { version++; for (const reader of readers) reader() }
+const channel = createChannel()
+const changed = () => { version++; channel.emit() }
 
 export function setNames(personas: Named[]) {
   given.clear()
@@ -33,7 +33,7 @@ let ids: string[] = []
 let roster: Promise<void> | null = null
 /** The personas served, their names loaded for {@link nameOf}; the caller is drawn again when either changes. */
 export function usePersonaIds(onSignedOut: () => void): string[] {
-  useSyncExternalStore(subscribe, () => version, () => version)
+  useSyncExternalStore(channel.subscribe, () => version, () => version)
   useEffect(() => {
     roster ??= listPersonas(onSignedOut).then((list) => { ids = list.map((p) => p.id); setNames(list) }, () => { roster = null })
   }, [onSignedOut])

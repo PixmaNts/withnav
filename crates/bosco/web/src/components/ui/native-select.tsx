@@ -1,7 +1,7 @@
 import * as React from "react"
 import { cn } from "cn"
 
-import { IconPlaceholder } from "@/components/icon-placeholder"
+import { CaretDownIcon } from "@phosphor-icons/react"
 
 type NativeSelectProps = Omit<React.ComponentProps<"select">, "size"> & {
   size?: "sm" | "default"
@@ -27,12 +27,7 @@ function NativeSelect({
         className="cn-native-select outline-none disabled:pointer-events-none disabled:cursor-not-allowed"
         {...props}
       />
-      <IconPlaceholder
-        lucide="ChevronDownIcon"
-        tabler="IconSelector"
-        hugeicons="UnfoldMoreIcon"
-        phosphor="CaretDownIcon"
-        remixicon="RiArrowDownSLine"
+      <CaretDownIcon
         className="cn-native-select-icon pointer-events-none absolute select-none"
         aria-hidden="true"
         data-slot="native-select-icon"

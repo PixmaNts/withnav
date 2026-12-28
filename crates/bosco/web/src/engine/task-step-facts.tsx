@@ -1,6 +1,7 @@
 import type { ReactNode } from "react"
 import { Facts } from "../ui"
-import { objectValue, type ObjectValue } from "./workflow-graph"
+import { type ObjectValue } from "./workflow-graph"
+import { objectValue } from "../json"
 
 /**
  * The task step facts the workflow inspector and the approval proposal both show: what a task creation asks for, what a

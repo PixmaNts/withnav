@@ -1,8 +1,6 @@
-/**
- * A display as the page draws it. The engine has already refused what the format does not hold
- * (`bosco_core::display::read`); this reading only makes sure that a page older than the engine draws what it
- * knows, and says so for the rest.
- */
+import { isObject } from "../json"
+
+/** A display as the page draws it. The engine has already refused what the format does not hold (`bosco_core::display::read`). */
 export type State = "ok" | "warn" | "bad" | "info" | "off"
 export type Scalar = number | string
 export type Item = { title: string; text?: string; quote?: string; value?: Scalar; unit?: string; state?: State; state_text?: string; image?: string; url?: string; group?: string; do?: Press[]; open?: Open }
@@ -26,47 +24,34 @@ export type Block =
   | { type: "unknown" | "unreadable" }
 export type DisplayData = { title: string; summary: string; blocks: Block[]; do?: Press[] }
 
-const isObject = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v)
-const str = (v: unknown) => (typeof v === "string" ? v : undefined)
-const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : undefined)
-const scalar = (v: unknown) => num(v) ?? str(v)
-const STATES: readonly string[] = ["ok", "warn", "bad", "info", "off"]
-const state = (v: unknown) => (typeof v === "string" && STATES.includes(v) ? (v as State) : undefined)
 /** A web address, or nothing: one with a name before its site would lead elsewhere than it reads. */
-const address = (v: unknown) => {
-  if (typeof v !== "string" || !/^https?:\/\//i.test(v) || !URL.canParse(v)) return undefined
+const address = (v?: string) => {
+  if (!v || !/^https?:\/\//i.test(v) || !URL.canParse(v)) return undefined
   const url = new URL(v)
   return url.username || url.password ? undefined : url.href
 }
-/** `read` over a list; null when it is no list. An entry `read` cannot make out is left out. */
-const each = <T,>(v: unknown, read: (entry: unknown) => T | null) =>
-  Array.isArray(v) ? v.map(read).filter((entry): entry is T => entry !== null) : null
+const opener = (o?: Open | null): Open | null => o ? { ...o, with: o.with ?? {} } : null
+
+export const fieldOf = (f: unknown): Field => {
+  const raw = f as Field
+  return { ...raw, label: raw.label ?? raw.name, choices: raw.choices ?? [], optional: raw.optional ?? false }
+}
+const press = (p: Press): Press => ({ ...p, with: p.with ?? {}, asks: (p.asks ?? []).map(fieldOf) })
+const item = (it: Item): Item => ({
+  ...it, url: address(it.url), ...(it.do?.length ? { do: it.do.map(press) } : {}), ...(it.open ? { open: opener(it.open)! } : {}),
+})
+const opens = (all?: (Open | null)[]) => all?.map(opener)
+
+function block(raw: Block): Block {
+  if (raw.type === "list") return { ...raw, numbered: raw.numbered ?? false, items: raw.items.map(item) }
+  if (raw.type === "table" || raw.type === "chart") return { ...raw, open: opens(raw.open) }
+  return raw
+}
 
 export function displayOf(v: unknown): DisplayData | undefined {
-  if (!isObject(v) || !Array.isArray(v.blocks)) return undefined
-  return { title: str(v.title) ?? "", summary: str(v.summary) ?? "", blocks: v.blocks.map(block), ...some("do", each(v.do, press)) }
-}
-
-/** A field that is there only when it holds something: most displays have no button. */
-const some = <K extends string, T>(name: K, all: T[] | null) => (all?.length ? { [name]: all } as Record<K, T[]> : {})
-const given = (v: unknown): With => (isObject(v) ? v : {})
-
-function open(v: unknown): Open | null {
-  return isObject(v) && typeof v.view === "string" ? { view: v.view, with: given(v.with) } : null
-}
-const opens = (v: unknown) => (Array.isArray(v) ? v.map(open) : null)
-
-export function fieldOf(v: unknown): Field | null {
-  if (!isObject(v) || typeof v.name !== "string" || typeof v.kind !== "string") return null
-  return { name: v.name, label: str(v.label) ?? v.name, kind: v.kind, choices: each(v.choices, (c) => str(c) ?? null) ?? [], optional: v.optional === true }
-}
-
-function press(v: unknown): Press | null {
-  if (!isObject(v)) return null
-  const label = str(v.label), more = { with: given(v.with), asks: each(v.asks, fieldOf) ?? [] }
-  if (typeof v.tool === "string") return { tool: v.tool, ...(label ? { label } : {}), ...more }
-  const due = isObject(v.task) ? str(v.task.due) : undefined
-  return isObject(v.task) && typeof v.task.title === "string" ? { task: { title: v.task.title, ...(due ? { due } : {}) }, ...more } : null
+  if (!isObject(v)) return undefined
+  const raw = v as unknown as DisplayData
+  return { title: raw.title ?? "", summary: raw.summary ?? "", blocks: (raw.blocks ?? []).map(block), ...(raw.do?.length ? { do: raw.do.map(press) } : {}) }
 }
 
 /**
@@ -75,43 +60,8 @@ function press(v: unknown): Press | null {
  */
 export type Answer = { display: DisplayData; reads: (string | null)[]; author: string; model: string; at: string }
 export function answerOf(v: unknown): Answer | undefined {
-  const display = isObject(v) ? displayOf(v.display) : undefined
-  if (!isObject(v) || !display) return undefined
-  const reads = Array.isArray(v.reads) ? v.reads : []
-  return { display, reads: display.blocks.map((_, i) => str(reads[i]) ?? null), author: str(v.author) ?? "", model: str(v.model) ?? "", at: str(v.at) ?? "" }
-}
-
-function block(v: unknown): Block {
-  if (!isObject(v)) return { type: "unreadable" }
-  const label = str(v.label)
-  switch (v.type) {
-    case "text": return typeof v.text === "string" ? { type: "text", label, text: v.text, tone: v.tone === "warning" ? "warning" : undefined } : { type: "unreadable" }
-    case "list": {
-      const items = each(v.items, item)
-      return items ? { type: "list", label, numbered: v.numbered === true, ...(v.exact === true ? { exact: true } : {}), items } : { type: "unreadable" }
-    }
-    case "table": {
-      const columns = each(v.columns, (c) => (isObject(c) ? { label: str(c.label) ?? "", unit: str(c.unit) } : null))
-      const rows = each(v.rows, (row) => (Array.isArray(row) ? row.map((cell) => scalar(cell) ?? null) : null))
-      return columns?.length && rows ? { type: "table", label, columns, rows, ...some("open", opens(v.open)) } : { type: "unreadable" }
-    }
-    case "chart": return chart(v, label)
-    case "drawing": return typeof v.svg === "string" && typeof v.alt === "string" ? { type: "drawing", label, svg: v.svg, alt: v.alt } : { type: "unreadable" }
-    default: return { type: "unknown" }
-  }
-}
-
-function item(v: unknown): Item | null {
-  if (!isObject(v) || typeof v.title !== "string") return null
-  return { title: v.title, text: str(v.text), quote: str(v.quote), value: scalar(v.value), unit: str(v.unit), state: state(v.state), state_text: str(v.state_text), image: str(v.image), url: address(v.url), group: str(v.group), ...some("do", each(v.do, press)), ...(open(v.open) ? { open: open(v.open)! } : {}) }
-}
-
-function chart(v: Record<string, unknown>, label?: string): Block {
-  const x = each(v.x, (entry) => scalar(entry) ?? null)
-  const series = each(v.series, (s): Series | null =>
-    isObject(s) && Array.isArray(s.y) ? { name: str(s.name) ?? "", y: s.y.map((y) => num(y) ?? null) } : null)
-  if (!x?.length || !series?.length || (v.kind !== "bar" && v.kind !== "line")) return { type: "unreadable" }
-  const goal = isObject(v.goal) && num(v.goal.value) !== undefined ? { value: num(v.goal.value)!, label: str(v.goal.label) ?? "" } : undefined
-  const zone = isObject(v.zone) ? { from: num(v.zone.from), to: num(v.zone.to), label: str(v.zone.label) ?? "", state: state(v.zone.state) } : undefined
-  return { type: "chart", label, kind: v.kind, unit: str(v.unit), x, series, goal, zone: zone?.from === undefined && zone?.to === undefined ? undefined : zone, ...some("open", opens(v.open)) }
+  if (!isObject(v)) return undefined
+  const raw = v as unknown as Answer
+  const display = displayOf(raw.display)
+  return display && { display, reads: raw.reads ?? [], author: raw.author ?? "", model: raw.model ?? "", at: raw.at ?? "" }
 }

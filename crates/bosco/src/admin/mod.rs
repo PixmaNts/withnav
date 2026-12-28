@@ -48,8 +48,7 @@ pub enum AdminError {
     Moved(Vec<Diagnostic>),
     /// No such connection, key or replacement.
     Missing,
-    /// The stored key is not the one the caller wanted to clear: it was left.
-    KeyChanged,
+    /// The key could not be stored or cleared.
     KeyRefused(String),
     /// The connection did not give its list of models.
     Unreachable(String),
@@ -236,9 +235,8 @@ impl HostAdmin {
         Ok(replaced)
     }
 
-    /// Removes one connection's stored key, or only the key `only` when it is given. The
-    /// environment variable the connection may name keeps working.
-    pub fn clear_key(&self, provider: &str, only: Option<&str>) -> Result<(), AdminError> {
+    /// Removes one connection's stored key. Its environment variable keeps working.
+    pub fn clear_key(&self, provider: &str) -> Result<(), AdminError> {
         let _keys = self
             .keys
             .lock()
@@ -247,13 +245,6 @@ impl HostAdmin {
         let failed = |error: ProviderError| {
             AdminError::KeyRefused(format!("the key could not be cleared: {error}"))
         };
-        if let Some(only) = only {
-            let store = auth::load_store(config).map_err(failed)?;
-            let stored = store.providers.get(provider);
-            if stored.map(|entry| entry.api_key.as_str()) != Some(only.trim()) {
-                return Err(AdminError::KeyChanged);
-            }
-        }
         match auth::remove_key(config, provider) {
             Ok(()) => Ok(()),
             Err(ProviderError::MissingApiKey) => Err(AdminError::Missing),

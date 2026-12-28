@@ -78,7 +78,6 @@ impl From<AdminError> for Refusal {
             AdminError::Unconfirmed(errors) => conflict("redirect_unconfirmed", errors),
             AdminError::Moved(errors) => conflict("replacement_changed", errors),
             AdminError::Missing => problem::not_found(),
-            AdminError::KeyChanged => conflict("key_changed", vec![]),
             AdminError::KeyRefused(message) => {
                 issue(StatusCode::BAD_REQUEST, "key_refused", message)
             }
@@ -150,19 +149,13 @@ pub(super) async fn store_key(
     .into_response())
 }
 
-/// `POST /api/v1/admin/providers/{id}/key/clear`: forget one connection's stored key; with a body
-/// `{"api_key"}`, only while that key is the one stored.
+/// `POST /api/v1/admin/providers/{id}/key/clear`: forget one connection's stored key.
 pub(super) async fn clear_key(
     State(state): State<HostState>,
     id: Result<Path<String>, PathRejection>,
-    body: Result<Bytes, BytesRejection>,
 ) -> Result<Response, Refusal> {
     let id = params(id)?;
-    let only = match body {
-        Ok(body) if body.is_empty() => None,
-        body => Some(object::<AdminKeyRequest>(body, MAX_KEY_BYTES)?.api_key),
-    };
-    blocking(&state, move |admin| admin.clear_key(&id, only.as_deref())).await?;
+    blocking(&state, move |admin| admin.clear_key(&id)).await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 

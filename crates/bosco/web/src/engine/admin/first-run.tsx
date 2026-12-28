@@ -195,32 +195,12 @@ function ProviderStep({ state, onState, onSignedOut, connected, onTested, onNext
 
   const edit = (patch: Partial<ProviderDraft>) => { setDraft((current) => current && { ...current, ...patch }); setResult(null) }
 
-  /**
-   * Takes back the connection this test had to save, so that a failed one leaves nothing in Fournisseurs. One that is no
-   * longer as this form saved it, or that a model uses, was taken up elsewhere meanwhile: it stays, with its key.
-   */
-  const takeBack = async (added: AdminState, stored: boolean) => {
+  /** Takes back the connection this test had to save after a failed test. */
+  const takeBack = async (stored: boolean) => {
     const now = await getAdmin()
-    const written = (state: AdminState) => JSON.stringify(state.catalogue.providers[id])
-    const hasKey = (state: AdminState) => state.credentials[id] === "stored"
-    const keyed = !stored && hasKey(now) && !hasKey(added)
-    if (written(now) !== written(added) || keyed || now.catalogue.models.some((model) => model.provider === id)) return onState(now)
-    try {
-      if (stored) await clearAdminKey(id, key)
-    } catch (error) {
-      if (error instanceof EngineError && error.code === "key_changed") return onState(now)
-      throw error
-    }
-    try {
-      const { [id]: _, ...providers } = now.catalogue.providers
-      onState(await writeCatalogue(now.revision, { ...now.catalogue, providers }))
-    } catch (error) {
-      if (!(error instanceof EngineError && error.code === "settings_changed")) throw error
-      // Edited elsewhere since it was read: the connection stays, and gets back the key just cleared.
-      const left = await getAdmin()
-      if (stored && left.catalogue.providers[id] && !hasKey(left)) await storeAdminKey(id, key)
-      onState(await getAdmin())
-    }
+    if (stored) await clearAdminKey(id)
+    const { [id]: _, ...providers } = now.catalogue.providers
+    onState(await writeCatalogue(now.revision, { ...now.catalogue, providers }))
   }
 
   const run = async () => {
@@ -253,11 +233,11 @@ function ProviderStep({ state, onState, onSignedOut, connected, onTested, onNext
         // Typed once: the page keeps nothing of a key that works.
         setKey("")
         onTested(id)
-      } else if (added) await takeBack(added, stored)
+      } else if (added) await takeBack(stored)
     } catch (error) {
       if (error instanceof EngineError && error.code === "redirect_unconfirmed") setConsentAsked(true)
       // What cannot be taken back stays saved, and the next try reuses it.
-      if (added) await takeBack(added, stored).catch(() => {})
+      if (added) await takeBack(stored).catch(() => {})
       await fail(error)
     } finally {
       setRunning(false)

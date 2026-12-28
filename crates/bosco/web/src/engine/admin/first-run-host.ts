@@ -129,7 +129,6 @@ export function fakeHome(options: Options = {}) {
     if (method === "POST" && clear) {
       const provider = home.providers.find((p) => p.id === clear[1])
       if (provider?.credential !== "stored") return json(404, { code: "not_found" })
-      if (body.api_key !== undefined && body.api_key !== keys[clear[1]]) return json(409, { code: "key_changed" })
       provider.credential = "missing"
       delete keys[clear[1]]
       options.afterClear?.(home, keys)

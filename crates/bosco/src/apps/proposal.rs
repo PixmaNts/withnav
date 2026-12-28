@@ -1,14 +1,12 @@
-//! From a draft to its proposal: what it shows of it, and the drafts the owner writes in his own
-//! editor. One thing at a time is done on a draft: what a proposal shows is what was checked, and
-//! the data it offers is the data it showed.
+//! From a draft to its proposal: what it shows of it. One thing at a time is done on a draft:
+//! what a proposal shows is what was checked, and the data it offers is the data it showed.
 
 use std::path::Path;
 use std::sync::Arc;
 
 use bosco_api::app::{Evidence, Shown};
-use bosco_core::app::{self as rules, ToolPin, Tools as Pins};
+use bosco_core::app::{ToolPin, Tools as Pins};
 use bosco_engine::apps::{APPROVE, APPROVE_KEPT, APPROVE_TRIED, NewApp};
-use serde::{Deserialize, Serialize};
 
 use super::call::Call;
 use super::check::opened;
@@ -276,44 +274,6 @@ impl Apps {
         let proposed = self.engine.propose_app(new).await;
         proposed.map_err(|error| error.to_string())
     }
-
-    /// Proposes what the owner left in the inbox (`bosco ext propose`), and writes beside each what
-    /// became of it. The program that writes there runs as Bosco's own user.
-    pub async fn watch_inbox(self: Arc<Self>) {
-        loop {
-            for folder in drafts::inbox(&self.dirs) {
-                let answer = match self.from_owner(&folder).await {
-                    Ok(proposal) => InboxAnswer {
-                        proposal: Some(proposal),
-                        error: None,
-                    },
-                    Err(why) => InboxAnswer {
-                        proposal: None,
-                        error: Some(why),
-                    },
-                };
-                drafts::answered(&folder, &answer);
-            }
-            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
-        }
-    }
-
-    async fn from_owner(self: &Arc<Self>, folder: &std::path::Path) -> Result<String, String> {
-        let request: InboxRequest = std::fs::read(folder.join(drafts::REQUEST))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .ok_or("the request cannot be read")?;
-        if !rules::valid_id(&request.id) {
-            return Err("the id of the app is not one".to_owned());
-        }
-        let files = drafts::read(&folder.join("files")).map_err(|error| error.to_string())?;
-        let held = self.drafting(&request.id).await;
-        let dir = drafts::dir(&self.dirs, &request.id);
-        crate::dirs::create_private(&dir).map_err(|error| error.to_string())?;
-        drafts::write(&dir.join("files"), &files)?;
-        let proposed = self.propose_draft(&request.id, &request.sentence, None, &held);
-        Ok(proposed.await?.proposal)
-    }
 }
 
 /// The answers a proposal that installs a version offers, the one Bosco advises first. `kept`:
@@ -329,19 +289,6 @@ pub(super) fn install_options(kept: bool, tried: Option<bool>) -> Vec<String> {
         options.insert(0, APPROVE_KEPT);
     }
     options.into_iter().map(str::to_owned).collect()
-}
-
-/// What `bosco ext propose` asks a running Bosco.
-#[derive(Debug, Serialize, Deserialize)]
-pub(super) struct InboxRequest {
-    pub id: String,
-    pub sentence: String,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct InboxAnswer {
-    pub proposal: Option<String>,
-    pub error: Option<String>,
 }
 
 /// What the proposal says of the trials of one trigger.

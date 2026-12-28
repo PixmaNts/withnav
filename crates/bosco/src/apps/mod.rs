@@ -18,7 +18,6 @@ mod check;
 mod data;
 mod drafts;
 mod files;
-mod folder;
 mod given;
 mod handover;
 mod page;
@@ -41,6 +40,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
+#[cfg(test)]
 use std::time::Duration;
 
 use bosco_api::app::{AppDetail, AppItem, FileChange, ShownApp, ToolItem, ViewItem, ViewShown};
@@ -63,7 +63,6 @@ use call::{Call, Done, World};
 use data::Data;
 pub(crate) use files::copy as copy_data;
 use files::{copy, erase, replace};
-pub use folder::{check_folder, propose_folder};
 pub(crate) use given::{Giver, received};
 pub(crate) use handover::COPIES as HANDOVER;
 pub(crate) use page::POLICY as PAGE_POLICY;

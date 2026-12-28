@@ -83,15 +83,4 @@ For a slider or a filter, an app may bring its own HTML page. The proposal warns
 - **« Voir sans mise en page »** (see without the layout) goes back to Bosco’s display, **« Toujours sans mise en page »** (always without the layout) keeps it.
 - A blocked page may freeze the tab, especially in Firefox: close the browser and open it again.
 
-## Write your own
-
-An app is a folder: `app.toml`, `main.py`, `schema.sql` if it keeps data, tests in `tests/`. The instructions Bosco follows, with a whole example, are in its configuration: `personas/bosco/.agents/skills/app-authoring/SKILL.md`.
-
-```sh
-bosco app check ~/jardin
-bosco app propose ~/jardin --sentence "Suit mes plantes."
-```
-
-Add `--home` and Bosco’s folder after `bosco` if it is not in its default place. The proposal waits for you like the others.
-
 Next: [Telegram](telegram.md).

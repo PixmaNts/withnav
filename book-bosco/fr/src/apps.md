@@ -83,15 +83,4 @@ Pour un curseur ou un filtre, une app peut apporter sa propre page HTML. La prop
 - « Voir sans mise en page » revient à l’affichage de Bosco, « Toujours sans mise en page » le retient.
 - Une page bloquée peut figer l’onglet, surtout dans Firefox : fermez le navigateur et rouvrez-le.
 
-## Écrire la vôtre
-
-Une app est un dossier : `app.toml`, `main.py`, `schema.sql` si elle garde des données, des essais dans `tests/`. Le mode d’emploi que suit Bosco, avec un exemple entier, est dans sa configuration : `personas/bosco/.agents/skills/app-authoring/SKILL.md`.
-
-```sh
-bosco app check ~/jardin
-bosco app propose ~/jardin --sentence "Suit mes plantes."
-```
-
-Ajoutez `--home` et le dossier de Bosco après `bosco` s’il n’est pas à sa place par défaut. La proposition vous attend comme les autres.
-
 Suite : [Telegram](telegram.md).

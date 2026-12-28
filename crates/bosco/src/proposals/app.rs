@@ -1,6 +1,6 @@
-//! An app version, or its removal, as `app_propose`, the app's screens and `bosco ext
-//! propose` propose it. The engine keeps it and puts the version in service as it settles it; what
-//! the owner reads of it is read again each time.
+//! An app version, or its removal, as `app_propose` and the app's screens propose it. The engine
+//! keeps it and puts the version in service as it settles it; what the owner reads of it is read
+//! again each time.
 
 use std::sync::Arc;
 

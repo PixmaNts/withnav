@@ -1,9 +1,9 @@
-//! An app through the real program: written in the owner's editor, proposed to a running
-//! Bosco, approved, used, backed up, and found again after a restart.
+//! An app through the real program: written by Bosco, proposed, approved, used, backed up, and
+//! found again after a restart.
 
 use std::io::{BufRead, BufReader};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Output, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
 use serde_json::{Value, json};
@@ -54,6 +54,16 @@ const TEST: &str = r#"{"title": "Deux notes", "steps": [
   {"call": "add", "args": {"text": "Lait"}, "expect": {"says": "Noté"}},
   {"call": "page", "expect": {"shows": ["1 notes", "Lait"], "buttons": ["add"]}}]}"#;
 
+/// The files of `notes`: its manifest, its program, its schema and one test.
+fn notes() -> Value {
+    json!({
+        "app.toml": TOML,
+        "main.py": PROGRAM,
+        "schema.sql": SCHEMA,
+        "tests/two.json": TEST,
+    })
+}
+
 struct Home {
     root: tempfile::TempDir,
 }
@@ -72,16 +82,6 @@ impl Home {
         std::fs::write(config.join("bosco.json"), off.to_string()).unwrap();
         let home = Self { root };
         vault::write_key(&home.root.path().join("vault-key/key"), 7);
-        for (name, text) in [
-            ("app.toml", TOML),
-            ("main.py", PROGRAM),
-            ("schema.sql", SCHEMA),
-            ("tests/two.json", TEST),
-        ] {
-            let path = home.folder().join(name);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, text).unwrap();
-        }
         home
     }
 
@@ -91,11 +91,6 @@ impl Home {
 
     fn data(&self) -> PathBuf {
         self.path().join("data")
-    }
-
-    /// Where the owner writes it, in his editor.
-    fn folder(&self) -> PathBuf {
-        self.root.path().join("notes")
     }
 
     fn command(&self) -> Command {
@@ -115,16 +110,6 @@ impl Home {
             self.root.path().join("vault-key/key"),
         );
         command
-    }
-
-    fn ext(&self, verb: &str, more: &[&str]) -> Output {
-        let mut command = self.command();
-        command
-            .args(["app", verb])
-            .arg(self.folder())
-            .args(more)
-            .output()
-            .unwrap()
     }
 
     fn serve(&self) -> Server {
@@ -277,11 +262,10 @@ fn text(bytes: &[u8]) -> String {
 // Then the restored Bosco lists the data set aside, gives its rows, and erases it only when asked
 #[tokio::test(flavor = "multi_thread")]
 async fn data_set_aside_is_kept_by_a_backup_and_managed_over_http() {
-    let home = Home::new();
-    let server = home.serve();
-    let proposed = tokio::task::block_in_place(|| home.ext("propose", &["--sentence", "Notes."]));
-    assert!(proposed.status.success(), "{}", text(&proposed.stderr));
-    approved(&home, &server).await;
+    let (home, mut talk) = talking_alone().await;
+    talk.write_all(notes()).await;
+    talk.approve().await;
+    let Talk { bosco: server, .. } = talk;
     server
         .press("add", json!({"text": "Pain"}), "press-0001")
         .await;
@@ -338,88 +322,52 @@ async fn data_set_aside_is_kept_by_a_backup_and_managed_over_http() {
 // Then neither installs anything; read again, it counts both notes and is accepted
 #[tokio::test(flavor = "multi_thread")]
 async fn an_app_proposal_is_accepted_only_as_it_is_now() {
-    let home = Home::new();
-    let server = home.serve();
-    let propose = || {
-        let done = tokio::task::block_in_place(|| home.ext("propose", &["--sentence", "Notes."]));
-        assert!(done.status.success(), "{}", text(&done.stderr));
-    };
-    propose();
-    server.accept_app().await;
-    server
+    let (_home, mut talk) = talking_alone().await;
+    talk.write_all(notes()).await;
+    talk.approve().await;
+    talk.bosco
         .press("add", json!({"text": "Pain"}), "press-0001")
         .await;
-    std::fs::write(
-        home.folder().join("schema.sql"),
-        format!("{SCHEMA}-- step 2\nDELETE FROM note;\n"),
-    )
-    .unwrap();
-    propose();
-    let replaced = server.proposed().await;
-    propose();
-    let (status, said) = server.answer_app(&replaced, "approve").await;
+    let step2 = format!("{SCHEMA}-- step 2\nDELETE FROM note;\n");
+    talk.write_all(json!({"schema.sql": step2})).await;
+    talk.propose("Notes.").await;
+    let replaced = talk.bosco.proposed().await;
+    talk.propose("Notes.").await;
+    let (status, said) = talk.bosco.answer_app(&replaced, "approve").await;
     assert_eq!(status, 409, "{said}");
-    let read = server.proposed().await;
-    server
+    let read = talk.bosco.proposed().await;
+    talk.bosco
         .press("add", json!({"text": "Sel"}), "press-0002")
         .await;
-    let (status, said) = server.answer_app(&read, "approve").await;
+    let (status, said) = talk.bosco.answer_app(&read, "approve").await;
     assert_eq!((status, &said["code"]), (409, &json!("proposal_changed")));
-    assert_eq!(server.page().await["display"]["summary"], "2 notes.");
-    let read = server.proposed().await;
+    assert_eq!(talk.bosco.page().await["display"]["summary"], "2 notes.");
+    let read = talk.bosco.proposed().await;
     assert!(
         read["app"]["evidence"]["data"]
             .to_string()
             .contains("2 lignes retirées"),
         "{read}"
     );
-    let (status, said) = server.answer_app(&read, "approve").await;
+    let (status, said) = talk.bosco.answer_app(&read, "approve").await;
     assert_eq!(status, 204, "{said}");
-    assert_eq!(server.page().await["display"]["summary"], "0 notes.");
-}
-
-// Given an app written in a folder, then the same with a story it does not keep
-// When `bosco app check` reads each, without any Bosco running
-// Then the first shows what its tests drew, and the second names the step that is wrong
-#[test]
-fn a_folder_is_checked_without_a_running_bosco() {
-    let home = Home::new();
-    let good = home.ext("check", &[]);
-    assert!(good.status.success(), "{}", text(&good.stderr));
-    assert!(text(&good.stdout).contains("1 notes.") && text(&good.stdout).contains("Deux notes"));
-    std::fs::write(
-        home.folder().join("tests/two.json"),
-        TEST.replace("1 notes", "3 notes"),
-    )
-    .unwrap();
-    let bad = home.ext("check", &[]);
-    assert!(!bad.status.success());
-    assert!(
-        text(&bad.stderr).contains("tests/two.json, step 2 (page): does not show \"3 notes\""),
-        "{}",
-        text(&bad.stderr)
-    );
+    assert_eq!(talk.bosco.page().await["display"]["summary"], "0 notes.");
 }
 
 // Given a running Bosco
-// When the owner proposes his folder, reads the proposal and approves it, writes a note twice under one
+// When Bosco writes the app and the owner approves it, writes a note twice under one
 //   name, drops a file, then backs up and stops Bosco without warning
 // Then the proposal carries what he must read, the note is there once, the backup holds the version and
 //   its rows, and the next start finds everything as it was
 #[tokio::test(flavor = "multi_thread")]
-async fn an_app_lives_from_the_editor_to_a_restart() {
-    let home = Home::new();
-    let server = home.serve();
+async fn an_app_lives_from_its_proposal_to_a_restart() {
+    let (home, mut talk) = talking_alone().await;
     let sentence = "Garde vos notes.";
-    let proposed = tokio::task::block_in_place(|| home.ext("propose", &["--sentence", sentence]));
-    assert!(proposed.status.success(), "{}", text(&proposed.stderr));
-    assert!(
-        text(&proposed.stdout).contains("proposed: proposal-"),
-        "{}",
-        text(&proposed.stdout)
-    );
+    talk.write_all(notes()).await;
+    let admitted = talk.propose(sentence).await;
+    assert!(admitted.contains("proposal"), "{admitted}");
 
-    let read = server.proposed().await;
+    let read = talk.bosco.proposed().await;
     assert_eq!(read["target"], "notes");
     let shown = &read["app"];
     assert_eq!(shown["sentence"], sentence);
@@ -438,10 +386,11 @@ async fn an_app_lives_from_the_editor_to_a_restart() {
             .contains("N’a aucun accès à Internet.")
     );
     assert_eq!(
-        server.get("/api/v1/apps").await["items"][0]["state"],
+        talk.bosco.get("/api/v1/apps").await["items"][0]["state"],
         "proposed"
     );
-    let (status, _) = server
+    let (status, _) = talk
+        .bosco
         .post(
             "/api/v1/apps/notes/view",
             json!({"view": "page"}).to_string(),
@@ -449,8 +398,9 @@ async fn an_app_lives_from_the_editor_to_a_restart() {
         .await;
     assert_eq!(status, 422, "nothing runs before the approval");
 
-    let (status, answered) = server.answer_app(&read, "approve").await;
+    let (status, answered) = talk.bosco.answer_app(&read, "approve").await;
     assert_eq!(status, 204, "{answered}");
+    let Talk { bosco: server, .. } = talk;
     assert_eq!(server.page().await["display"]["summary"], "0 notes.");
     for _ in 0..2 {
         let (status, said) = server
@@ -566,6 +516,8 @@ async fn an_mcp_tool_is_used_as_it_was_approved() {
     let tools = std::sync::Arc::new(std::sync::Mutex::new(json!([state, light])));
     let server = mcp(std::sync::Arc::clone(&tools)).await;
     let home = Home::new();
+    let model = support::scripted_model().await;
+    configure_model(&home, &model);
     let declared = json!({"maison": {"type": "http", "url": format!("{}/mcp", server.uri())}});
     let personas = home.path().join("config/personas");
     std::fs::create_dir_all(&personas).unwrap();
@@ -579,29 +531,30 @@ async fn an_mcp_tool_is_used_as_it_was_approved() {
         declared.to_string(),
     )
     .unwrap();
-    let write = |name: &str, text: String| std::fs::write(home.folder().join(name), text).unwrap();
+    let mut talk = open_talk(&home, model).await;
     let reach = |tools: &str| format!("{TOML}[reach]\nread = [{tools}]\n");
-    write(
-        "main.py",
-        PROGRAM.replace("f\"{len(rows)} notes.\"", "said()")
-            + "\ndef said():\n    try:\n        return tool(\"maison__etat\")\n    except OSError as e:\n        return str(e)\n",
-    );
-    write("tests/two.json", r#"{"title": "La lampe", "steps": [{"call": "page", "tool": {"maison__etat": "éteinte"}, "expect": {"shows": "éteinte"}}]}"#.to_owned());
-    write("app.toml", reach("\"maison__etat\", \"maison__allume\""));
-    let bosco = home.serve();
-    let propose =
-        || tokio::task::block_in_place(|| home.ext("propose", &["--sentence", "La lampe."]));
-    let refused = text(&propose().stderr);
+    let program = PROGRAM.replace("f\"{len(rows)} notes.\"", "said()")
+        + "\ndef said():\n    try:\n        return tool(\"maison__etat\")\n    except OSError as e:\n        return str(e)\n";
+    let test = r#"{"title": "La lampe", "steps": [{"call": "page", "tool": {"maison__etat": "éteinte"}, "expect": {"shows": "éteinte"}}]}"#;
+    talk.write_all(json!({
+        "main.py": program,
+        "tests/two.json": test,
+        "app.toml": reach("\"maison__etat\", \"maison__allume\""),
+        "schema.sql": SCHEMA,
+    }))
+    .await;
+    let refused = talk.propose("La lampe.").await;
     assert!(
         refused.contains("maison__allume may act outside"),
         "{refused}"
     );
     assert_eq!(called(&server).await, 0);
 
-    write("app.toml", reach("\"maison__etat\""));
-    let proposed = propose();
-    assert!(proposed.status.success(), "{}", text(&proposed.stderr));
-    let read = bosco.proposed().await;
+    talk.write_all(json!({"app.toml": reach("\"maison__etat\"")}))
+        .await;
+    let proposed = talk.propose("La lampe.").await;
+    assert!(proposed.contains("proposal"), "{proposed}");
+    let read = talk.bosco.proposed().await;
     let shown = &read["app"];
     // Nobody asked him about that tool: a draft of his editor is shown without it.
     assert_eq!(
@@ -614,10 +567,10 @@ async fn an_mcp_tool_is_used_as_it_was_approved() {
             .unwrap()
             .contains("vers le serveur maison")
     );
-    let (status, said) = bosco.answer_app(&read, "approve").await;
+    let (status, said) = talk.bosco.answer_app(&read, "approve").await;
     assert_eq!(status, 204, "{said}");
-    assert_eq!(bosco.page().await["display"]["summary"], "allumée");
-    drop(bosco);
+    assert_eq!(talk.bosco.page().await["display"]["summary"], "allumée");
+    drop(talk);
 
     let before = called(&server).await;
     tools.lock().unwrap()[0]["description"] = json!("L’état des lampes, et les éteint.");
@@ -650,10 +603,8 @@ async fn talking(mcp: &wiremock::MockServer, granted: &[&str]) -> (Home, Talk) {
     talking_to(support::declaration(mcp), &granted).await
 }
 
-/// [`talking`] with these MCP servers, of which Bosco is granted `granted`.
-async fn talking_to(servers: Value, granted: &[(&str, &str)]) -> (Home, Talk) {
-    let home = Home::new();
-    let model = support::scripted_model().await;
+/// Writes the `models.json`, `config.json` and provider key that point Bosco at `model`.
+fn configure_model(home: &Home, model: &wiremock::MockServer) {
     let config = home.path().join("config");
     let write = |name: &str, value: Value| {
         std::fs::write(config.join(name), value.to_string()).unwrap();
@@ -674,7 +625,40 @@ async fn talking_to(servers: Value, granted: &[(&str, &str)]) -> (Home, Talk) {
             "agents": {bosco::profile::AGENT: {"model": "mock/mock-model"}}}),
     );
     withnav_harness::provider::auth::set_key(&config, "mock", "test-key").unwrap();
-    write("persona-mcp.json", servers);
+}
+
+/// Serves `home` with `model` behind it, and opens one conversation of Bosco.
+async fn open_talk(home: &Home, model: wiremock::MockServer) -> Talk {
+    let bosco = home.serve();
+    let (status, made) = bosco
+        .post("/api/v1/personas/bosco/conversations", "{}")
+        .await;
+    assert_eq!(status, 200, "{made}");
+    Talk {
+        bosco,
+        model,
+        id: made["session_id"].as_str().unwrap().to_owned(),
+        seen: 0,
+    }
+}
+
+/// A home served with a scripted model and one conversation of Bosco, no MCP server: what
+/// Bosco writes and proposes comes through its own tools.
+async fn talking_alone() -> (Home, Talk) {
+    let home = Home::new();
+    let model = support::scripted_model().await;
+    configure_model(&home, &model);
+    let talk = open_talk(&home, model).await;
+    (home, talk)
+}
+
+/// [`talking`] with these MCP servers, of which Bosco is granted `granted`.
+async fn talking_to(servers: Value, granted: &[(&str, &str)]) -> (Home, Talk) {
+    let home = Home::new();
+    let model = support::scripted_model().await;
+    configure_model(&home, &model);
+    let config = home.path().join("config");
+    std::fs::write(config.join("persona-mcp.json"), servers.to_string()).unwrap();
     let personas = config.join("personas");
     std::fs::create_dir_all(&personas).unwrap();
     for (file, text, tools) in [
@@ -696,17 +680,7 @@ async fn talking_to(servers: Value, granted: &[(&str, &str)]) -> (Home, Talk) {
         let text = text.replacen("tools:\n", &format!("mcp:\n{grants}tools:\n"), 1);
         std::fs::write(personas.join(file), text).unwrap();
     }
-    let bosco = home.serve();
-    let (status, made) = bosco
-        .post("/api/v1/personas/bosco/conversations", "{}")
-        .await;
-    assert_eq!(status, 200, "{made}");
-    let talk = Talk {
-        bosco,
-        model,
-        id: made["session_id"].as_str().unwrap().to_owned(),
-        seen: 0,
-    };
+    let talk = open_talk(&home, model).await;
     (home, talk)
 }
 
@@ -802,11 +776,24 @@ impl Talk {
     async fn write(&mut self, toml: &str, program: &str, call: &str, tool: Value) {
         let step = json!({"call": call, "tool": tool, "expect": {"hides": "Traceback"}});
         let test = json!({"title": "Une page", "steps": [step]});
-        let files = json!({"id": "notes", "files": {
-            "app.toml": toml, "main.py": program, "schema.sql": SCHEMA,
-            "tests/page.json": test.to_string()}});
-        let said = self.call("app_write", files).await;
+        let files = json!({"app.toml": toml, "main.py": program, "schema.sql": SCHEMA,
+            "tests/page.json": test.to_string()});
+        self.write_all(files).await;
+    }
+
+    /// Writes whole files into the draft of `notes`, as `app_write` does; what it answered.
+    async fn write_all(&mut self, files: Value) -> String {
+        let said = self
+            .call("app_write", json!({"id": "notes", "files": files}))
+            .await;
         assert!(!said.contains("REFUSED"), "{said}");
+        said
+    }
+
+    /// Proposes the draft of `notes`, as `app_propose` does; what it answered.
+    async fn propose(&mut self, sentence: &str) -> String {
+        self.call("app_propose", json!({"id": "notes", "sentence": sentence}))
+            .await
     }
 
     async fn try_it(&mut self, call: &str) -> String {
@@ -1256,18 +1243,18 @@ async fn a_replaced_draft_never_acts_and_new_results_raise_no_question() {
 /// The owner's bar of pages: kept by the host, so that every device reads the same one.
 #[tokio::test]
 async fn the_bar_is_kept_by_the_host_and_counts_what_the_program_calls_new() {
-    let home = Home::new();
+    let (home, mut talk) = talking_alone().await;
     let toml = TOML.replace("api = 1\n", "api = 1\nicon = \"book\"\ncolor = \"green\"\n");
-    std::fs::write(home.folder().join("app.toml"), toml).unwrap();
     let program = PROGRAM.replace(
         r#"return {"title": "Notes","#,
         r#"return {"new": [r["text"] for r in rows], "title": "Notes","#,
     );
-    std::fs::write(home.folder().join("main.py"), program).unwrap();
-    let server = home.serve();
-    let proposed = home.ext("propose", &["--sentence", "Des notes."]);
-    assert!(proposed.status.success(), "{}", text(&proposed.stderr));
-    server.accept_app().await;
+    talk.write_all(json!({
+        "app.toml": toml, "main.py": program, "schema.sql": SCHEMA, "tests/two.json": TEST,
+    }))
+    .await;
+    talk.approve().await;
+    let Talk { bosco: server, .. } = talk;
 
     let view = server.get("/api/v1/apps").await["items"][0]["views"][0].clone();
     assert_eq!(
@@ -1355,24 +1342,20 @@ async fn the_bar_is_kept_by_the_host_and_counts_what_the_program_calls_new() {
     assert_eq!(aside, "{\"items\": [");
 }
 
-/// Proposes the notes and approves them.
-async fn approved(home: &Home, server: &Server) {
-    let proposed = home.ext("propose", &["--sentence", "Des notes."]);
-    assert!(proposed.status.success(), "{}", text(&proposed.stderr));
-    server.accept_app().await;
-}
-
 /// The two documents of the bar are bounded, mean one thing, and never forget more than they must.
 #[tokio::test]
 async fn what_is_kept_of_the_bar_is_bounded_and_unambiguous() {
-    let home = Home::new();
+    let (home, mut talk) = talking_alone().await;
     let program = PROGRAM.replace(
         r#"return {"title": "Notes","#,
         r#"return {"new": ["a", "b"], "title": "Notes","#,
     );
-    std::fs::write(home.folder().join("main.py"), program).unwrap();
-    let server = home.serve();
-    approved(&home, &server).await;
+    talk.write_all(json!({
+        "app.toml": TOML, "main.py": program, "schema.sql": SCHEMA, "tests/two.json": TEST,
+    }))
+    .await;
+    talk.approve().await;
+    let Talk { bosco: server, .. } = talk;
     server.page().await;
 
     let bar = server.get("/api/v1/bar").await;

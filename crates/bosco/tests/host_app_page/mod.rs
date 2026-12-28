@@ -4,22 +4,20 @@ use super::*;
 
 const HTML: &str = "<!doctype html>\n<p id=n></p>\n<script>bosco((d) => { n.textContent = d.data.count })</script>\n";
 
-/// The notes with a page of their own.
-fn with_page() -> Home {
-    let home = Home::new();
+/// The notes with a page of their own, as `app_write` takes them.
+fn with_page() -> Value {
     let toml = TOML.replace("place = \"bar\"", "place = \"bar\"\nhtml = \"page.html\"");
     let program = PROGRAM.replace(
         r#"return {"title": "Notes","#,
         r#"return {"data": {"count": len(rows)}, "title": "Notes","#,
     );
-    for (name, text) in [
-        ("app.toml", toml.as_str()),
-        ("main.py", program.as_str()),
-        ("page.html", HTML),
-    ] {
-        std::fs::write(home.folder().join(name), text).unwrap();
-    }
-    home
+    json!({
+        "app.toml": toml,
+        "main.py": program,
+        "schema.sql": SCHEMA,
+        "tests/two.json": TEST,
+        "page.html": HTML,
+    })
 }
 
 async fn mint(server: &Server, view: &str, version: i64) -> (u16, Value) {
@@ -39,9 +37,10 @@ async fn load(server: &Server, address: &str) -> reqwest::Response {
 // Then the data stands beside the native display, and the document loads once under its own policy
 #[tokio::test(flavor = "multi_thread")]
 async fn a_page_gets_its_data_and_is_served_once_under_its_own_policy() {
-    let home = with_page();
-    let server = home.serve();
-    approved(&home, &server).await;
+    let (_home, mut talk) = talking_alone().await;
+    talk.write_all(with_page()).await;
+    talk.approve().await;
+    let Talk { bosco: server, .. } = talk;
 
     let listed = server.get("/api/v1/apps").await;
     assert_eq!(listed["items"][0]["views"][0]["html"], true, "{listed}");
@@ -80,44 +79,57 @@ async fn a_page_gets_its_data_and_is_served_once_under_its_own_policy() {
 // Given what a view hands to its page
 // When a test of the app expects it, or it is too large
 // Then neither is accepted: `shows` is about the display, and a page receives 256 KiB at most
-#[test]
-fn the_data_of_a_page_is_bounded_and_is_not_what_is_shown() {
-    let home = with_page();
-    assert!(home.ext("check", &[]).status.success());
+#[tokio::test(flavor = "multi_thread")]
+async fn the_data_of_a_page_is_bounded_and_is_not_what_is_shown() {
+    let (_home, mut talk) = talking_alone().await;
+    let written = talk
+        .call("app_write", json!({"id": "notes", "files": with_page()}))
+        .await;
+    assert!(!written.contains("fault(s) to correct"), "{written}");
     let test = TEST.replace(r#""1 notes", "Lait""#, r#""count""#);
-    std::fs::write(home.folder().join("tests/two.json"), test).unwrap();
-    let checked = home.ext("check", &[]);
+    let mut files = with_page();
+    files["tests/two.json"] = json!(test);
+    let said = talk
+        .call("app_write", json!({"id": "notes", "files": files}))
+        .await;
     assert!(
-        text(&checked.stderr).contains("does not show \"count\""),
-        "{}",
-        text(&checked.stderr)
+        said.contains("does not show") && said.contains("count"),
+        "{said}"
     );
-    std::fs::write(home.folder().join("tests/two.json"), TEST).unwrap();
-    let program = std::fs::read_to_string(home.folder().join("main.py")).unwrap();
-    let program = program.replace(r#"{"count": len(rows)}"#, r#"{"count": "x" * 300000}"#);
-    std::fs::write(home.folder().join("main.py"), program).unwrap();
-    let checked = home.ext("check", &[]);
+    let mut files = with_page();
+    let program = files["main.py"]
+        .as_str()
+        .unwrap()
+        .replace(r#"{"count": len(rows)}"#, r#"{"count": "x" * 300000}"#);
+    files["main.py"] = json!(program);
+    let said = talk
+        .call("app_write", json!({"id": "notes", "files": files}))
+        .await;
     assert!(
-        text(&checked.stderr).contains("data: a page receives at most 256 KiB"),
-        "{}",
-        text(&checked.stderr)
+        said.contains("data: a page receives at most 256 KiB"),
+        "{said}"
     );
 }
 
 // A view without a page keeps the display's own rule: `data` is no part of it.
-#[test]
-fn a_view_without_a_page_still_refuses_data() {
-    let home = Home::new();
+#[tokio::test(flavor = "multi_thread")]
+async fn a_view_without_a_page_still_refuses_data() {
+    let (_home, mut talk) = talking_alone().await;
     let program = PROGRAM.replace(
         r#"return {"title": "Notes","#,
         r#"return {"data": 1, "title": "Notes","#,
     );
-    std::fs::write(home.folder().join("main.py"), program).unwrap();
-    let checked = home.ext("check", &[]);
-    assert!(!checked.status.success());
+    let files = json!({
+        "app.toml": TOML,
+        "main.py": program,
+        "schema.sql": SCHEMA,
+        "tests/two.json": TEST,
+    });
+    let said = talk
+        .call("app_write", json!({"id": "notes", "files": files}))
+        .await;
     assert!(
-        text(&checked.stderr).contains("data"),
-        "{}",
-        text(&checked.stderr)
+        said.contains("fault(s) to correct") && said.contains("data"),
+        "{said}"
     );
 }

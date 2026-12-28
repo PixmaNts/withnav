@@ -121,7 +121,7 @@ async fn mute() -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
 }
 
 struct Sending {
-    home: Home,
+    _home: Home,
     talk: Talk,
     server: MockServer,
     base: String,
@@ -185,7 +185,7 @@ impl Sending {
             .await;
         assert_eq!(status, 204, "{said}");
         let mut sending = Self {
-            home,
+            _home: home,
             talk,
             server,
             base,
@@ -645,20 +645,17 @@ async fn the_proposal_the_trial_and_the_standing_word_name_the_address() {
     assert_eq!(s.received().await, []);
 
     // A test of the draft answers `send` itself.
-    let folder = s.home.folder();
-    std::fs::write(folder.join("app.toml"), s.toml()).unwrap();
-    std::fs::write(folder.join("main.py"), PROGRAM).unwrap();
     let step = json!({"title": "Envoi", "steps": [{"call": "ring",
         "args": {"url": echo, "method": "PUT", "kind": "none"},
         "send": {format!("PUT {echo}"): {"fait": 1}}, "expect": {"says": "fait"}}]});
-    std::fs::write(folder.join("tests/two.json"), step.to_string()).unwrap();
-    let checked = s.home.ext("check", &[]);
-    assert!(
-        checked.status.success(),
-        "{}{}",
-        text(&checked.stdout),
-        text(&checked.stderr)
-    );
+    let files = json!({
+        "app.toml": toml,
+        "main.py": program,
+        "schema.sql": SCHEMA,
+        "tests/two.json": step.to_string(),
+    });
+    let said = s.talk.write_all(files).await;
+    assert!(said.contains("Checks and tests pass"), "{said}");
     assert_eq!(s.received().await, []);
 
     s.send("/items/1/close", "POST", "none", "call-first", true)

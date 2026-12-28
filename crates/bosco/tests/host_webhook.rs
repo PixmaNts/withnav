@@ -1,7 +1,7 @@
-//! The home's webhook source through the web host's router and the command line: its own
-//! credential class, the bounds of its body, the owner's stop, the offline provisioning and one
-//! event sent to a real `serve` on loopback. Every home is temporary, every token minted for
-//! the test; nothing is sent beyond 127.0.0.1.
+//! The home's webhook source through the web host's router: its own credential class, the bounds
+//! of its body, the owner's stop, the page's creation and one event sent to a real `serve` on
+//! loopback. Every home is temporary, every token minted for the test; nothing is sent beyond
+//! 127.0.0.1.
 
 #[cfg(unix)]
 use std::io::{Read, Write};
@@ -599,28 +599,6 @@ fn bosco(home: &Path) -> Command {
 }
 
 #[cfg(unix)]
-fn provision(
-    home: &Path,
-    workflow: &str,
-    token_file: &Path,
-    replace: bool,
-) -> std::process::Output {
-    let mut command = bosco(home);
-    command.args([
-        "webhook",
-        "provision",
-        "--workflow",
-        workflow,
-        "--token-file",
-    ]);
-    command.arg(token_file);
-    if replace {
-        command.arg("--replace");
-    }
-    command.output().unwrap()
-}
-
-#[cfg(unix)]
 /// `serve` on an ephemeral loopback port; returns the child and its address once it listens.
 fn serve(home: &Path) -> (Child, String) {
     use std::io::BufRead;
@@ -676,110 +654,6 @@ fn post(address: &str, path: &str, token: &str, body: &str) -> (u16, String) {
     (status, body)
 }
 
-// Given a fresh home
-// When the source is provisioned offline into a new file outside the home, then again without
-//   and with replacement, into a file inside the home, over an existing file and while `serve`
-//   holds the home
-// Then the token is 64 hex digits in a file only its user reads, never printed, never in
-//   engine.db; each refusal leaves no new file; a replacement moves to generation 2
-#[cfg(unix)]
-#[test]
-fn provisioning_writes_the_token_to_a_new_private_file_only() {
-    use std::os::unix::fs::PermissionsExt;
-    let root = tempfile::tempdir().unwrap();
-    let home = root.path().join("home");
-    let tokens = root.path().join("tokens");
-    std::fs::create_dir_all(&tokens).unwrap();
-    let first = tokens.join("webhook-1.token");
-    let output = provision(&home, "relance", &first, false);
-    assert!(output.status.success(), "{output:?}");
-    let token = std::fs::read_to_string(&first).unwrap();
-    assert_eq!(token.len(), 64);
-    assert!(token.bytes().all(|b| b.is_ascii_hexdigit()));
-    assert_eq!(
-        std::fs::metadata(&first).unwrap().permissions().mode() & 0o777,
-        0o600
-    );
-    let stdout = String::from_utf8(output.stdout.clone()).unwrap();
-    let stderr = String::from_utf8(output.stderr.clone()).unwrap();
-    assert!(!stdout.contains(&token) && !stderr.contains(&token));
-    let report: Value = serde_json::from_str(&stdout).unwrap();
-    assert_eq!(
-        (
-            &report["source"],
-            &report["generation"],
-            &report["workflow"],
-            &report["state"],
-            &report["approved"]
-        ),
-        (
-            &json!("webhook"),
-            &json!(1),
-            &json!("relance"),
-            &json!("active"),
-            &json!(false)
-        )
-    );
-    let db = std::fs::read(home.join("data/engine.db")).unwrap();
-    let db = String::from_utf8_lossy(&db);
-    assert!(!db.contains(&token));
-    assert!(db.contains(&verifier(&token)));
-
-    let again = tokens.join("webhook-again.token");
-    let refused = provision(&home, "relance", &again, false);
-    assert!(!refused.status.success());
-    assert!(String::from_utf8_lossy(&refused.stderr).contains("--replace"));
-    assert!(!again.exists(), "a refused provisioning keeps no token");
-    let inside = home.join("data/webhook.token");
-    let refused = provision(&home, "relance", &inside, true);
-    assert!(!refused.status.success());
-    assert!(!inside.exists());
-    let refused = provision(&home, "relance", &first, true);
-    assert!(!refused.status.success());
-    let written = std::fs::read_to_string(&first).unwrap();
-    assert!(
-        written == token,
-        "the first token file was never overwritten{}",
-        redacted(&written)
-    );
-
-    let (mut child, _) = serve(&home);
-    let busy = tokens.join("webhook-busy.token");
-    let refused = provision(&home, "relance", &busy, true);
-    child.kill().unwrap();
-    child.wait().unwrap();
-    assert!(!refused.status.success(), "{refused:?}");
-    assert!(!busy.exists());
-
-    let second = tokens.join("webhook-2.token");
-    let replaced = provision(&home, "relance-2", &second, true);
-    assert!(replaced.status.success(), "{replaced:?}");
-    let report: Value = serde_json::from_slice(&replaced.stdout).unwrap();
-    assert_eq!(report["generation"], 2);
-    let replaced = std::fs::read_to_string(&second).unwrap();
-    assert_ne!(
-        replaced,
-        token,
-        "the replacement minted a new token{}",
-        redacted(&replaced)
-    );
-    assert_eq!(
-        file_names(&tokens),
-        ["webhook-1.token", "webhook-2.token"],
-        "no token left behind by a refusal"
-    );
-}
-
-#[cfg(unix)]
-fn file_names(folder: &Path) -> Vec<String> {
-    let mut names: Vec<String> = std::fs::read_dir(folder)
-        .unwrap()
-        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
-        .collect();
-    names.sort();
-    names
-}
-
 /// Describes a string that may carry a secret without revealing it: length and a
 /// short prefix, so a failure message still identifies which value leaked.
 fn redacted(value: &str) -> String {
@@ -791,20 +665,8 @@ fn redacted(value: &str) -> String {
     )
 }
 
-#[cfg(unix)]
-fn stored_configuration(home: &Path) -> String {
-    rusqlite::Connection::open(home.join("data/engine.db"))
-        .unwrap()
-        .query_row(
-            "SELECT configuration FROM source WHERE id='webhook'",
-            [],
-            |r| r.get(0),
-        )
-        .unwrap()
-}
-
-// Given a home provisioned offline and its workflow approved before serving
-// When `serve` runs on loopback and the token from the file posts one event, then again
+// Given a home whose source is provisioned and whose workflow is approved before serving
+// When `serve` runs on loopback and the source token posts one event, then again
 // Then the first is 202, the second 202 with the same admission id, marked duplicate, and the
 //   workflow's run has finished once the server stops
 #[cfg(unix)]
@@ -812,13 +674,14 @@ fn stored_configuration(home: &Path) -> String {
 fn a_served_loopback_host_admits_the_provisioned_event() {
     let root = tempfile::tempdir().unwrap();
     let home = root.path().join("home");
-    let file = root.path().join("webhook.token");
-    let output = provision(&home, "relance", &file, false);
-    assert!(output.status.success(), "{output:?}");
-    let token = std::fs::read_to_string(&file).unwrap();
+    std::fs::create_dir_all(home.join("data")).unwrap();
     let runtime = tokio::runtime::Runtime::new().unwrap();
     runtime.block_on(async {
         let engine = open_engine(&home.join("data/engine.db")).await;
+        engine
+            .provision_webhook("relance", &verifier(SOURCE_TOKEN), false)
+            .await
+            .unwrap();
         let Proposal::Proposed { proposal, .. } = engine
             .propose_workflow(serde_json::to_vec(&wake_workflow("relance", 1)).unwrap())
             .await
@@ -831,8 +694,8 @@ fn a_served_loopback_host_admits_the_provisioned_event() {
         engine.close();
     });
     let (mut child, address) = serve(&home);
-    let (status, first) = post(&address, "/api/v1/events", &token, &event("e-1"));
-    let (again_status, again) = post(&address, "/api/v1/events", &token, &event("e-1"));
+    let (status, first) = post(&address, "/api/v1/events", SOURCE_TOKEN, &event("e-1"));
+    let (again_status, again) = post(&address, "/api/v1/events", SOURCE_TOKEN, &event("e-1"));
     let mut finished = false;
     for _ in 0..100 {
         std::thread::sleep(Duration::from_millis(50));
@@ -861,19 +724,6 @@ fn a_served_loopback_host_admits_the_provisioned_event() {
         finished,
         "the run was driven by the server's webhook worker"
     );
-
-    // « relance » exists now: replacing the source for it could never be approved again.
-    let before = stored_configuration(&home);
-    let other = root.path().join("webhook-again.token");
-    let refused = provision(&home, "relance", &other, true);
-    assert!(!refused.status.success());
-    assert!(
-        String::from_utf8_lossy(&refused.stderr).contains("use a fresh workflow id"),
-        "{refused:?}"
-    );
-    let stored = stored_configuration(&home);
-    assert!(stored == before, "the binding is kept{}", redacted(&stored));
-    assert_eq!(file_names(root.path()), ["home", "webhook.token"]);
 }
 
 /// One number read from the home's engine database by a second, test-only connection.

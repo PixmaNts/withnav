@@ -24,8 +24,8 @@ use super::problem::Refusal;
 use super::request::is_digest;
 use super::request::params;
 use super::request::{NO_OWN_LIMIT, object};
+use super::webhook::verifier;
 use super::{HostState, problem};
-use crate::webhook::verifier;
 
 /// The largest body the endpoint reads: a data-free wake is far smaller.
 pub const MAX_EVENT_BODY: usize = 1024;

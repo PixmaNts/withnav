@@ -6,7 +6,7 @@ import socket
 import threading
 
 from harness.browser import drive
-from harness.fakes import Model
+from harness.fakes import Call, Model
 from harness.world import Bosco, write_config
 
 
@@ -214,14 +214,6 @@ def probe_program(sink, bosco):
 """
 
 
-def write(folder, files):
-    for name, text in files.items():
-        path = folder / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text)
-    return folder
-
-
 def run(report, world):
     sink = world.fake(Sink())
     model = world.fake(Model())
@@ -234,9 +226,15 @@ def run(report, world):
         "udp": f"127.0.0.1:{sink.port(sink.udp)}",
     }
 
+    def call(name, args):
+        text = f"Test {name} {args['id']}"
+        model.replies[text] = Call(name, args)
+        return bosco.say("bosco", text)
+
     def propose(files, name):
-        code, out, err = bosco.run("app", "propose", write(world.folder / name, files), "--sentence", "Une page.")
-        report.equal(f"{name} is proposed", (code, err), (0, ""))
+        call("app_write", {"id": name, "files": files})
+        _, results = call("app_propose", {"id": name, "sentence": "Une page."})
+        report.equal(f"{name} is proposed", results["app_propose"]["status"], "ok")
 
     def approve():
         proposal = bosco.get("proposals")["proposals"][0]
@@ -250,9 +248,13 @@ def run(report, world):
     two["page.html"] = two["page.html"].replace("<h1>Le voyage</h1>", "<h1>Version deux</h1>")
 
     # A file from outside is a fault of the check, with its line.
-    bad = write(world.folder / "bad", {**TRIP, "page.html": "<!doctype html>\n<script src=\"https://cdn.example.org/a.js\"></script>"})
-    code, _, err = bosco.run("app", "check", bad)
-    report.equal("an outside script is refused with its line", (code != 0, "page.html, line 2:" in err), (True, True))
+    bad = {**TRIP, "page.html": "<!doctype html>\n<script src=\"https://cdn.example.org/a.js\"></script>"}
+    _, results = call("app_write", {"id": "trip", "files": bad})
+    report.equal(
+        "an outside script is refused with its line",
+        "page.html, line 2:" in json.dumps(results["app_write"]),
+        True,
+    )
 
     probe = dict(PROBE)
     probe["main.py"] = probe_program(at, bosco.url)

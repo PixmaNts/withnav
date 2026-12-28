@@ -770,12 +770,7 @@ created stay. Its history says that the owner cancelled it and when it ended.
 
 An **app** is a small program (a subset of Python, run by Monty) that adds pages, widgets on
 Aujourd'hui and buttons, with a SQLite file of its own. Bosco writes it from the owner's
-request (the `apps` tools and the `app-authoring` skill), or the owner does in his editor:
-
-```sh
-bosco app check <folder>                         # manifest, schema, views, tests; needs no running Bosco
-bosco app propose <folder> --sentence "…"        # the same check, then a proposal in the Bosco of this home
-```
+request (the `apps` tools and the `app-authoring` skill).
 
 - **The folder**: `app.toml` (`id`, `title`, `api = 1`, `[reach]`, `[views.<name>]`,
   `[tools.<name>]`), `main.py`, `schema.sql` in numbered steps, `tests/*.json`; 256 KiB at most. The
@@ -858,22 +853,11 @@ disabled pending target-host verification (ADR 0017, ADR 0032).
 
 One source per home, `webhook`, wakes one workflow each time a program on this machine signals an event,
 with no business data. The owner creates it from the web app (Administration › Réglages), which
-shows the token once and can replace or stop it while the server runs, or provisions it offline,
-while no server holds that home:
-
-```sh
-bosco --home <dir> webhook provision --workflow <new id> --token-file <new file> [--replace]
-```
-
-The command mints a 256-bit token and writes it to that new file, readable by its user alone
-(`0600`), in an existing folder outside Bosco's own folders, every persona's root and any
-Git checkout; an existing file and those folders are refused. `engine.db` keeps only the token's
-SHA-256, with the generation and the target. That file is the one handoff to the sending service:
-it stays out of the conversation and the logs, and nothing in Bosco shows the token again,
-so a lost one is replaced with `--replace`, which moves to the next generation and mints a new
-token. The target must be an id no workflow has yet: an existing workflow is never modified, so it
-could never be approved again. The command holds the engine's writer lock, so it is refused while
-`serve` holds the home.
+shows the token once and can replace or stop it while the server runs. `engine.db` keeps only the
+token's SHA-256, with the generation and the target; the token stays out of the conversation and
+the logs, and nothing in Bosco shows it again, so a lost one is replaced, which moves to the next
+generation and mints a new token. The target must be an id no workflow has yet: an existing
+workflow is never modified, so it could never be approved again.
 
 Nothing is admitted until the owner accepts a new workflow whose only subscription
 names that source at that generation:

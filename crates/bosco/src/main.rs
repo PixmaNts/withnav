@@ -50,16 +50,6 @@ enum Commands {
         #[arg(long, conflicts_with = "url")]
         revoke_all: bool,
     },
-    /// The home's webhook source. Offline only: refused while `serve` holds the home.
-    Webhook {
-        #[command(subcommand)]
-        command: WebhookCommand,
-    },
-    /// The apps you write in your own editor.
-    App {
-        #[command(subcommand)]
-        command: AppCommand,
-    },
     /// Start the session service, check the persona definitions and roots, print where it keeps
     /// its data, and stop.
     Health,
@@ -135,26 +125,6 @@ enum Commands {
     },
 }
 
-/// How browsers reach the host through a proxy. Each option wins over the same setting of
-/// `config/bosco.json`, which the page writes.
-#[derive(Debug, Subcommand)]
-enum AppCommand {
-    /// Check the app in a folder: its manifest, its schema on empty data and on a copy of
-    /// yours, its views and its tests. Reads nothing outside and changes nothing.
-    Check {
-        /// The folder holding `app.toml` and `main.py`.
-        folder: PathBuf,
-    },
-    /// Check it, then propose it to you in Bosco service of this home. Nothing is in service
-    /// before you accept the proposal.
-    Propose {
-        folder: PathBuf,
-        /// What it does, or what this version changes, in one sentence of the proposal.
-        #[arg(long)]
-        sentence: String,
-    },
-}
-
 #[derive(Debug, clap::Args)]
 struct AccessArgs {
     /// The address browsers open, behind an HTTPS proxy (`https://bosco.example`): the only
@@ -186,27 +156,6 @@ enum VaultCommand {
     /// Print the vault state (`unlocked`, `locked:key_missing`, `locked:key_wrong`) and where
     /// its key is looked for; never a value.
     Status,
-}
-
-#[derive(Debug, Subcommand)]
-enum WebhookCommand {
-    /// Provision the home's one webhook source for a new workflow: a 256-bit token is written to
-    /// a new private file, never printed; engine.db keeps only its SHA-256, the generation and
-    /// the target. No event is admitted until the owner approves that workflow, subscribed to
-    /// `webhook.wake@1` at this source and generation. Prints the source, never the token.
-    Provision {
-        /// The id of the new workflow the source wakes; it must not exist yet.
-        #[arg(long)]
-        workflow: String,
-        /// The new file the token is written to, readable by the user alone; outside
-        /// Bosco's own folders, the personas' roots and any Git checkout.
-        #[arg(long)]
-        token_file: PathBuf,
-        /// Replace the provisioned source: a new generation and token; the old token and any
-        /// approval of the old generation admit nothing more.
-        #[arg(long)]
-        replace: bool,
-    },
 }
 
 /// The home named by `--home` or `BOSCO_HOME`, made absolute, if any.
@@ -310,19 +259,6 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             }
             Ok(ExitCode::SUCCESS)
         }
-        Commands::Webhook {
-            command:
-                WebhookCommand::Provision {
-                    workflow,
-                    token_file,
-                    replace,
-                },
-        } => {
-            let report =
-                bosco::webhook::provision(dirs(cli.home)?, &workflow, &token_file, replace).await?;
-            println!("{}", serde_json::to_string(&report)?);
-            Ok(ExitCode::SUCCESS)
-        }
         Commands::SchemaVersion => {
             println!("{}", bosco_engine::SCHEMA_VERSION);
             Ok(ExitCode::SUCCESS)
@@ -344,43 +280,6 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                 ExitCode::SUCCESS
             } else {
                 ExitCode::FAILURE
-            })
-        }
-        Commands::App { command } => {
-            let dirs = dirs(cli.home)?;
-            let told = |faults: Vec<String>| {
-                eprintln!("{} fault(s) to correct:", faults.len());
-                for fault in &faults {
-                    eprintln!("- {fault}");
-                }
-                ExitCode::FAILURE
-            };
-            Ok(match command {
-                AppCommand::Check { folder } => match bosco::apps::check_folder(&dirs, &folder) {
-                    Ok(shows) => {
-                        println!("{}", shows.join("\n"));
-                        println!("checks and tests pass");
-                        ExitCode::SUCCESS
-                    }
-                    Err(faults) => told(faults),
-                },
-                AppCommand::Propose { folder, sentence } => {
-                    let patience = Duration::from_secs(120);
-                    let done = bosco::apps::propose_folder(&dirs, &folder, &sentence, patience);
-                    match done {
-                        Ok(Some(proposal)) => {
-                            println!("proposed: {proposal} waits for you on Aujourd'hui");
-                            ExitCode::SUCCESS
-                        }
-                        Ok(None) => {
-                            println!(
-                                "left for Bosco: no running Bosco took it yet; its proposal comes once `bosco serve` runs on this home"
-                            );
-                            ExitCode::SUCCESS
-                        }
-                        Err(faults) => told(faults),
-                    }
-                }
             })
         }
         Commands::Backup { dir } => {

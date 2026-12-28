@@ -232,9 +232,9 @@ and alone settles it. A conversation's is listed here and answered on its conver
 - **OwnerAct**: a `GET` that does more than read. As Owner, and it needs `X-Bosco-Request: 1`
   (else `403 csrf`), which another website cannot make a browser send.
 - **Source**: `POST /api/v1/events` alone, with the provisioned source's own bearer token, the
-  64 lowercase hex digits `webhook provision` wrote to its file. The read bearer and the browser
-  cookie are no credential there, and that token opens no other route. Its own budget of 120
-  requests per minute per client address applies (`429 rate_limited` with `Retry-After`).
+  64 lowercase hex digits the page showed once when it created the source. The read bearer and the
+  browser cookie are no credential there, and that token opens no other route. Its own budget of
+  120 requests per minute per client address applies (`429 rate_limited` with `Retry-After`).
 
 ### MCP servers
 
@@ -659,11 +659,10 @@ starting this workflow. It will not catch up or rearm. Only an owner `POST .../d
 run in the task transaction. If admission fails, the task update is rolled back too.
 The event carries no task contents. Reading the task still requires its own authorization.
 
-**Webhook source.** One source per home, `webhook`, provisioned offline by the owner for one new
-workflow: `bosco webhook provision --workflow <id> --token-file <new file> [--replace]` writes
-a 256-bit token to that new `0600` file, never to the terminal or a log, and keeps only its SHA-256
-in `engine.db` with the generation and the target (README, Webhook wake). Nothing is admitted until
-the owner approves, by proposal, a new workflow whose only subscription is
+**Webhook source.** One source per home, `webhook`, created by the owner from the page for one new
+workflow: `POST /api/v1/sources/webhook` answers a 256-bit token, shown once and never to a log,
+and keeps only its SHA-256 in `engine.db` with the generation and the target (README, Webhook wake).
+Nothing is admitted until the owner approves, by proposal, a new workflow whose only subscription is
 `{"event": "webhook.wake@1", "source": "webhook", "generation": <n>}`: a proposal for another
 workflow id, another generation or a second subscription is refused (`source_target_mismatch`,
 `source_generation_changed`, `source_binding_not_alone`), and a source stopped or replaced since the

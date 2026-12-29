@@ -29,6 +29,7 @@ tokio-util = { workspace = true, features = ["rt"] }
 serde.workspace = true
 serde_json.workspace = true
 serde_path_to_error = "0.1"
+serde-saphyr = "2.0"
 toml.workspace = true
 # The same SQLite build as the harness's conversation history.
 rusqlite = { version = "0.42", features = ["backup", "bundled", "hooks", "limits"] }

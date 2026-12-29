@@ -45,8 +45,12 @@ fn next_start(state: &HostState) -> Result<(), String> {
         .map_err(|e| said(&e))?;
     for persona in roster.personas() {
         if let Some(definition) = roster.definition(persona) {
-            crate::persona_mcp::scope(&dirs.config_dir, &definition.mcp, &definition.mcp_servers)
-                .map_err(|e| said(&e))?;
+            crate::persona_mcp::scope(
+                &dirs.config_dir,
+                &definition.header.mcp,
+                &definition.header.mcp_servers,
+            )
+            .map_err(|e| said(&e))?;
         }
     }
     Ok(())

@@ -546,8 +546,8 @@ impl HostCore {
             }
             let scope = crate::persona_mcp::scope(
                 &self.dirs.config_dir,
-                &definition.mcp,
-                &definition.mcp_servers,
+                &definition.header.mcp,
+                &definition.header.mcp_servers,
             );
             (service, scope)
         };
@@ -665,7 +665,7 @@ impl HostCore {
             .filter(|persona| {
                 roster
                     .definition(*persona)
-                    .is_some_and(|definition| definition.auto_tasks)
+                    .is_some_and(|definition| definition.header.auto_tasks)
             })
             .map(|persona| persona.id().to_owned())
             .collect()
@@ -692,14 +692,14 @@ impl HostCore {
             .personas()
             .filter_map(|persona| {
                 let definition = roster.definition(persona)?;
-                (definition.auto_tasks_concurrent.is_some()
-                    || definition.auto_tasks_per_hour.is_some())
+                (definition.header.auto_tasks_concurrent.is_some()
+                    || definition.header.auto_tasks_per_hour.is_some())
                 .then(|| {
                     (
                         persona.id().to_owned(),
                         PersonaAutoTaskLimits {
-                            concurrent: definition.auto_tasks_concurrent,
-                            per_hour: definition.auto_tasks_per_hour,
+                            concurrent: definition.header.auto_tasks_concurrent,
+                            per_hour: definition.header.auto_tasks_per_hour,
                         },
                     )
                 })
@@ -730,7 +730,7 @@ impl HostCore {
     /// persona keeps to it.
     fn may_read(&self, persona: &Persona, reader: &Reader, model: &str) -> Result<bool, String> {
         let live = self.live.current();
-        let Some(definition) = live.definition(persona).filter(|d| d.only_model) else {
+        let Some(definition) = live.definition(persona).filter(|d| d.header.only_model) else {
             return Ok(false);
         };
         let only = self
@@ -766,7 +766,7 @@ impl HostCore {
             Arc::clone(&self.grants),
             self.served(persona),
         );
-        if let Some(definition) = roster.definition(persona).filter(|d| d.only_model) {
+        if let Some(definition) = roster.definition(persona).filter(|d| d.header.only_model) {
             let own = self.model_view(persona, definition).effective;
             // With no model at all, the empty name resolves to none: nothing else reads.
             Arc::make_mut(&mut host).only_model = Some(own.unwrap_or_default());
@@ -813,7 +813,7 @@ impl PersonaGrants for LiveRoster {
                 declared
                     .agents
                     .iter()
-                    .any(|agent| agent.enabled && definition.agents.contains(&agent.id))
+                    .any(|agent| agent.enabled && definition.header.agents.contains(&agent.id))
             })
         {
             granted.remove(crate::agent_work::AGENT_DELEGATE);

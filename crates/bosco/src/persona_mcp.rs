@@ -494,11 +494,15 @@ pub fn start_service(
             grants,
             served,
         }) => {
-            let (grants_of, whole) = roster
-                .definition(&persona)
-                .map_or((&[][..], &[][..]), |definition| {
-                    (definition.mcp.as_slice(), definition.mcp_servers.as_slice())
-                });
+            let (grants_of, whole) =
+                roster
+                    .definition(&persona)
+                    .map_or((&[][..], &[][..]), |definition| {
+                        (
+                            definition.header.mcp.as_slice(),
+                            definition.header.mcp_servers.as_slice(),
+                        )
+                    });
             (
                 crate::persona_host::service_composition(roster, &persona, grants, Some(served)),
                 scope(&config.config_dir, grants_of, whole)?,

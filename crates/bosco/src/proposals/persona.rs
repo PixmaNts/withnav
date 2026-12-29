@@ -173,7 +173,7 @@ pub(crate) async fn prepare(host: &Arc<HostCore>, args: Value) -> Result<Prepare
             .as_ref()
             .and_then(|persona| {
                 let live = host.live.current();
-                live.definition(persona).map(|d| d.agents.clone())
+                live.definition(persona).map(|d| d.header.agents.clone())
             })
             .unwrap_or_default();
         for (label, of, without) in [
@@ -227,7 +227,9 @@ pub(crate) async fn prepare(host: &Arc<HostCore>, args: Value) -> Result<Prepare
         line("Outils retirés", args.remove_tools.join(", "));
     }
     for server in args.mcp {
-        let value = if server.whole == Some(true) {
+        // The proposed grant replaces the held one: a list alone never stays a whole server.
+        let whole = server.whole == Some(true);
+        let value = if whole {
             "serveur entier".to_owned()
         } else if server.tools.is_empty() {
             "retiré".to_owned()
@@ -236,8 +238,11 @@ pub(crate) async fn prepare(host: &Arc<HostCore>, args: Value) -> Result<Prepare
         };
         line(&format!("MCP {}", server.server), value);
         edit.mcp.retain(|s| s.server != server.server);
-        if server.whole == Some(true) || !server.tools.is_empty() {
-            edit.mcp.push(server);
+        if whole || !server.tools.is_empty() {
+            edit.mcp.push(ServerEdit {
+                whole: Some(whole),
+                ..server
+            });
         }
     }
     if lines.is_empty() && !create {

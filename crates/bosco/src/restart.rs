@@ -81,7 +81,9 @@ pub(crate) async fn turns(core: &HostCore) -> Vec<Turn> {
         if let Some(state) = state {
             found.push(Turn {
                 persona: persona.id().to_owned(),
-                name: roster.definition(&persona).and_then(|d| d.name.clone()),
+                name: roster
+                    .definition(&persona)
+                    .and_then(|d| d.header.name.clone()),
                 state,
             });
         }

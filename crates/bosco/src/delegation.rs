@@ -191,7 +191,7 @@ async fn delegate(
             .live
             .current()
             .definition(&Persona::Bosco)
-            .is_some_and(|definition| definition.only_model),
+            .is_some_and(|definition| definition.header.only_model),
         "tools_used": report.tools,
         "delegated_from": caller.to_string(),
         "state": report.state,

@@ -34,7 +34,9 @@ pub(super) async fn status(
         PersonaAutoTasksStatus {
             persona: id.to_owned(),
             served: host.serves_in(&roster, id),
-            on: roster.definition(persona).is_some_and(|d| d.auto_tasks),
+            on: roster
+                .definition(persona)
+                .is_some_and(|d| d.header.auto_tasks),
             paused: counts.is_some_and(|counts| counts.paused),
             running: counts.map_or(0, |counts| counts.running),
             started_this_hour: counts.map_or(0, |counts| counts.started_this_hour),

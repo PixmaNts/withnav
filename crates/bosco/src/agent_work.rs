@@ -135,7 +135,7 @@ fn entrusted(host: &HostCore) -> Vec<Declared> {
         .map(|(_, declared)| declared.agents)
         .unwrap_or_default()
         .into_iter()
-        .filter(|agent| agent.enabled && definition.agents.contains(&agent.id))
+        .filter(|agent| agent.enabled && definition.header.agents.contains(&agent.id))
         .collect()
 }
 
@@ -207,14 +207,14 @@ fn entrusted_agent<'a>(
     let id = args.agent.trim();
     let roster = host.live.current();
     let definition = roster.definition(&Persona::Bosco);
-    if !definition.is_some_and(|d| d.agents.iter().any(|a| a == id)) {
+    if !definition.is_some_and(|d| d.header.agents.iter().any(|a| a == id)) {
         return Err((
             "not_granted",
             format!("the owner did not grant you the agent {id:?}"),
         ));
     }
     // The goal and the owner's words would be read by the agent's own model.
-    if definition.is_some_and(|d| d.only_model) {
+    if definition.is_some_and(|d| d.header.only_model) {
         return Err((
             "other_model",
             "the owner set « N’utiliser que ce modèle » on you: an outside agent calls its own \

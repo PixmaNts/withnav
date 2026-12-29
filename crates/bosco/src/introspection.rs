@@ -119,16 +119,16 @@ fn grants(host: &HostCore, persona: &Persona) -> Value {
         return json!({});
     };
     let mut mcp = serde_json::Map::new();
-    for server in &definition.mcp_servers {
+    for server in &definition.header.mcp_servers {
         mcp.insert(server.clone(), json!("all"));
     }
-    for grant in &definition.mcp {
+    for grant in &definition.header.mcp {
         let entry = mcp.entry(grant.server.clone()).or_insert_with(|| json!([]));
         if let Some(tools) = entry.as_array_mut() {
             tools.push(json!(grant.tool));
         }
     }
-    json!({"native": definition.tools, "mcp": mcp, "agents": definition.agents})
+    json!({"native": definition.tools, "mcp": mcp, "agents": definition.header.agents})
 }
 
 fn personas(host: &Arc<HostCore>) -> Value {
@@ -218,8 +218,8 @@ async fn servers(host: &Arc<HostCore>) -> Value {
     let mut ids: Vec<String> = declared.clone();
     for persona in live.personas() {
         if let Some(definition) = live.definition(persona) {
-            ids.extend(definition.mcp_servers.iter().cloned());
-            ids.extend(definition.mcp.iter().map(|g| g.server.clone()));
+            ids.extend(definition.header.mcp_servers.iter().cloned());
+            ids.extend(definition.header.mcp.iter().map(|g| g.server.clone()));
         }
     }
     ids.sort();
@@ -249,10 +249,11 @@ async fn servers(host: &Arc<HostCore>) -> Value {
                 .personas()
                 .filter_map(|persona| {
                     let definition = live.definition(persona)?;
-                    if definition.mcp_servers.contains(id) {
+                    if definition.header.mcp_servers.contains(id) {
                         return Some((persona.clone(), None));
                     }
                     let tools: Vec<String> = definition
+                        .header
                         .mcp
                         .iter()
                         .filter(|g| &g.server == id)

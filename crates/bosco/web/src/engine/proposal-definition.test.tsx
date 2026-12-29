@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import type { Offered } from "./definition"
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { cleanup, render, screen } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import type { ProposedChange, RunQuestion } from "./api"
 import { AGENT_FETCH, AGENT_LIMITS, AGENT_TOOLS_LIMITS, acceptedDefinition, ASK_STEPS_LIMITS, ProposedDefinition, CHOOSE_LIMITS, CLOCK_LIMITS, CRON_CATCH_UP, CRON_LIMITS, DECIDE_LIMITS, APP_LIMITS, FETCH_LIMITS, FETCH_RULES, NATIVE_LIMITS, OWNER_DONE_LIMITS, TOOL_LIMITS, TRANSFORM_LIMITS, WEBHOOK_LIMITS } from "./proposed-definition"
@@ -263,20 +263,5 @@ describe("a change proposal, for every kind of definition", () => {
     const proposal = runQuestionOf(workflow([output], { subscribe: [start] }))
     vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify({ ...proposal, state: "approved" }), { status: 200, headers: { "content-type": "application/json" } })))
     expect((acceptedDefinition(proposal.change!))?.text).toMatchSnapshot()
-  })
-
-  it.each([
-    ["a new trigger", workflow([output], { subscribe: [{ event: "other@1" }] }), workflow([output]), true],
-    ["a clock", workflow([output], { subscribe: [{ event: "clock.once@1" }] }), workflow([output], { subscribe: [{ event: "clock.once@1" }] }), true],
-    ["the same trigger", workflow([tool]), workflow([output]), false],
-    ["an unreadable base", workflow([output]), "{", true],
-    ["no list of triggers", "{}", workflow([output]), false],
-  ])("says the preview replays actions only for %s", async (_, definition, base, only) => {
-    const preview = { proposal: "proposal-1", workflow: "jardin", partial: false, base_version: 1, proposed_version: 2, snapshot_at: "2026-12-23T07:00:00Z", events: [], truncated: false, history_truncated: false }
-    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(preview), { status: 200, headers: { "content-type": "application/json" } })))
-    render(<ProposedDefinition offered={modified(definition as string, base as string)} answer={async () => {}} />)
-    fireEvent.click(screen.getByRole("button", { name: "Prévisualiser sur les derniers événements" }))
-    await waitFor(() => expect(document.querySelector("[data-preview-panel]")).not.toBeNull())
-    expect(document.querySelector("[data-preview-actions-only]") !== null).toBe(only)
   })
 })

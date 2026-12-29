@@ -157,16 +157,16 @@ async fn the_owner_finishing_the_task_wakes_its_workflow_once() {
         engine
             .store
             .text_for_test(
-                "SELECT event_id || ' ' || kind || '@' || kind_version || ' ' || payload || ' ' || COALESCE(evidence,'-')
+                "SELECT event_id || ' ' || kind || '@' || kind_version || ' ' || payload
                  FROM event WHERE source_id='kanban'"
             )
             .unwrap(),
-        format!("owner_done:{task}:1 kanban.owner_done@1 {{}} -")
+        format!("owner_done:{task}:1 kanban.owner_done@1 {{}}")
     );
     assert_eq!(
         count(
             &engine,
-            "SELECT COUNT(*) FROM event WHERE payload LIKE '%Secret%' OR evidence LIKE '%Secret%'
+            "SELECT COUNT(*) FROM event WHERE payload LIKE '%Secret%'
                OR payload LIKE '%private-category%'"
         ),
         0,

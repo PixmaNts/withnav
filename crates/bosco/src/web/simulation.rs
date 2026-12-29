@@ -1,72 +1,16 @@
-//! The owner's tries of a proposed workflow: a replay of a modification on its most recent
-//! retained events, and test cases with canned results, each in a private copy answering a
-//! bounded report. Nothing is activated, persisted or executed outside that copy.
+//! The owner's tries of a proposed workflow: test cases with canned results, each in a private
+//! copy, answering a bounded report. Nothing is activated, persisted or executed outside it.
 
 use axum::Json;
 use axum::extract::State;
 use axum::http::StatusCode;
-use axum::response::{IntoResponse, Response};
+use axum::response::IntoResponse;
 use bosco_core::api::web::{Diagnostic, MAX_TEST_CASES, TestCasesRequest};
-use bosco_engine::{ReplayInputUnavailable, ReplayOutcome, TestCasesOutcome};
+use bosco_engine::TestCasesOutcome;
 
 use super::HostState;
 use super::problem::{self, Refusal};
-use super::request::{ByOwner, Empty, Object, PathOf};
-
-/// `200` with the bounded offline report (or no events), `404 not_found` for no open proposal,
-/// `409 change_invalid` when it can no longer be accepted, `422` for one that modifies no
-/// workflow (`not_modification`), an unavailable retained input (`input_unavailable`) or
-/// oversized state (`state_too_large`), `409 preview_in_progress` while another preview runs on
-/// this host, which bounds the private copy's memory.
-pub(super) async fn preview(
-    _: ByOwner,
-    State(state): State<HostState>,
-    PathOf(id): PathOf,
-    _: Empty,
-) -> Result<Response, Refusal> {
-    let Ok(_one) = state.previews.clone().try_acquire_owned() else {
-        return Err(problem::conflict("preview_in_progress").into());
-    };
-    preview_response(state.engine.replay_pending_modification(&id).await?)
-}
-
-/// The answer for a preview outcome; refusals use stable problem codes.
-fn preview_response(outcome: ReplayOutcome) -> Result<Response, Refusal> {
-    let refused = match outcome {
-        ReplayOutcome::Preview(report) => return Ok(Json(*report).into_response()),
-        ReplayOutcome::InputUnavailable { reason, .. } => problem::problem(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            "input_unavailable",
-            vec![Diagnostic {
-                code: input_reason_code(reason).to_owned(),
-                path: "events".to_owned(),
-                step_id: None,
-                message: "a selected retained event cannot be replayed as it was admitted"
-                    .to_owned(),
-            }],
-        ),
-        ReplayOutcome::Missing => problem::not_found(),
-        ReplayOutcome::NotModification => {
-            problem::problem(StatusCode::UNPROCESSABLE_ENTITY, "not_modification", vec![])
-        }
-        ReplayOutcome::Blocked(why) => {
-            problem::problem(StatusCode::CONFLICT, "change_invalid", why)
-        }
-        ReplayOutcome::StateTooLarge => {
-            problem::problem(StatusCode::UNPROCESSABLE_ENTITY, "state_too_large", vec![])
-        }
-    };
-    Err(refused.into())
-}
-
-/// The closed code for an input that cannot be replayed as admitted.
-fn input_reason_code(reason: ReplayInputUnavailable) -> &'static str {
-    match reason {
-        ReplayInputUnavailable::MissingPayload => "missing_payload",
-        ReplayInputUnavailable::InvalidEventTime => "invalid_event_time",
-        ReplayInputUnavailable::ChangedContent => "changed_content",
-    }
-}
+use super::request::{ByOwner, Object, PathOf};
 
 /// The most bytes a test-case body may take: at most 20 cases with their events and fixtures.
 const MAX_TEST_CASES_BYTES: usize = 256 * 1024;

@@ -155,37 +155,6 @@ export type RunQuestion = {
   display?: DisplayData
 }
 
-/** One event's outcome in an offline preview of a pending workflow modification. */
-type PreviewOutcome =
-  | { state: "completed" }
-  | { state: "failed"; step?: string; code?: string }
-  | { state: "would_ask"; step: string; options: string[] }
-  | { state: "partial"; step: string; reason: string }
-
-export type PreviewEvent = {
-  admission_sequence: number
-  occurred: string
-  kind: string
-  outcome: PreviewOutcome
-  outputs: { name: string; value?: unknown }[]
-  tasks: { id: string; action: string; state: string }[]
-  seen: { set: string; mode: string; result: boolean }[]
-  truncated: boolean
-}
-
-/** The offline report `POST /api/v1/proposals/{id}/preview` answers for a waiting workflow modification. */
-export type ProposalPreview = {
-  proposal: string
-  workflow: string
-  base_version: number
-  proposed_version: number
-  snapshot_at: string
-  history_truncated: boolean
-  partial: boolean
-  truncated: boolean
-  events: PreviewEvent[]
-}
-
 export type WebhookStatus = {
   status: "unprovisioned" | "stopped" | "awaiting_approval" | "listener_ineligible" | "accepting" | string
   configured: boolean
@@ -1367,7 +1336,6 @@ export const createReminder = (reminder: NewReminder) => ask("POST", "/api/v1/re
 export const cancelReminder = (id: string) => ask("POST", `/api/v1/reminders/${encodeURIComponent(id)}/cancel`).then(reminderOf)
 
 /** Replays a proposal on its workflow's most recent retained events offline; never activates it. */
-export const previewProposal = (id: string) => ask<ProposalPreview>("POST", `/api/v1/proposals/${encodeURIComponent(id)}/preview`, {})
 /** Marks a firing read; the reminder itself is untouched. */
 /** Runs again the cases last run on a workflow proposal (the server kept them with the report). */
 export const rerunTestCases = (id: string) =>

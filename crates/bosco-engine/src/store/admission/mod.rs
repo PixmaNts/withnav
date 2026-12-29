@@ -132,9 +132,8 @@ pub(super) fn persist_new(
     let (kind, version) = event.kind();
     let payload = serde_json::to_string(&event.envelope().payload)
         .map_err(|e| rusqlite::Error::ToSqlConversionFailure(Box::new(e)))?;
-    let evidence = event.envelope().evidence.as_ref().and_then(|e| e.as_ref());
     let sequence = next_admission_sequence(tx)?;
-    tx.execute("INSERT INTO event (admission_id,source_id,event_id,kind,kind_version,trust,occurred,received,admission_sequence,content_hash,payload,evidence) VALUES (?1,?2,?3,?4,?5,'external',?6,?7,?1,?8,?9,?10)", params![sequence,proof.source_id,event.envelope().id,kind,version,event.envelope().occurred,now,event.digest(),payload,evidence])?;
+    tx.execute("INSERT INTO event (admission_id,source_id,event_id,kind,kind_version,trust,occurred,received,admission_sequence,content_hash,payload) VALUES (?1,?2,?3,?4,?5,'external',?6,?7,?1,?8,?9)", params![sequence,proof.source_id,event.envelope().id,kind,version,event.envelope().occurred,now,event.digest(),payload])?;
     let id = sequence;
     let mut query = tx.prepare("SELECT w.id,w.state,w.active_version,p.state FROM subscription s JOIN workflow w ON w.id=s.workflow_id LEFT JOIN persona p ON p.id=w.persona_id WHERE s.kind=?1 AND s.kind_version=?2 ORDER BY w.id")?;
     let mut rows = query.query(params![kind, version])?;

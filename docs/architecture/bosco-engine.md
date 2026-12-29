@@ -415,9 +415,6 @@ Status: **in service**.
   events, with canned answers for models, tools, called workflows and questions. The real engine runs
   them in a private copy in memory: nothing is sent. A pass proves the wiring, not the quality of the
   real answers.
-- **Preview of a change.** A proposed change is replayed on the latest real events of its workflow, on
-  a copy of the current tasks. It stops before the first step that would call a tool, a model or a
-  transform. It is not offered for a new workflow, which has no past event.
 
 There is no universal simulator, by the owner's choice (2026-12-20).
 

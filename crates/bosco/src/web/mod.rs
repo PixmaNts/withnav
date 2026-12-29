@@ -171,8 +171,6 @@ pub struct HostState {
     settings_lock: Arc<tokio::sync::Mutex<()>>,
     /// The tries of outside agents.
     acp: Arc<crate::acp_agents::Tries>,
-    /// At most one offline preview runs at a time per host, bounding the private copy's memory.
-    previews: Arc<tokio::sync::Semaphore>,
     /// At most one decision-model test runs at a time per host.
     decision_tests: Arc<tokio::sync::Semaphore>,
     /// `POST /api/v1/events` is served: a loopback listener and no public origin.
@@ -232,7 +230,6 @@ impl HostState {
             auto_turns: Default::default(),
             settings_lock: Arc::new(tokio::sync::Mutex::new(())),
             acp: Default::default(),
-            previews: Arc::new(tokio::sync::Semaphore::new(1)),
             decision_tests: Arc::new(tokio::sync::Semaphore::new(1)),
             events_eligible: config.listen.ip().is_loopback() && config.public_origin.is_none(),
             events_limit: Arc::new(limit::RateLimit::new(PUBLIC_BUDGET, PUBLIC_WINDOW)),

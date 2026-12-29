@@ -37,7 +37,6 @@ mod rights;
 mod runs;
 mod scheduled_tasks;
 mod serving;
-pub(crate) mod simulation;
 mod source;
 mod tasks;
 mod test_cases;
@@ -71,7 +70,6 @@ pub use runs::{NoteRun, NoteSubmitted};
 pub use scheduled_tasks::{
     CheckedScheduledTask, ClaimedScheduledTask, MAX_ACTIVE_SCHEDULED_TASKS, StopScheduledTask,
 };
-pub use simulation::{ReplayInputUnavailable, ReplayOutcome};
 pub use tasks::{ASK_AGAIN, Edit, Finish, NewTask, TaskEdit, local_today};
 pub use test_cases::TestCasesOutcome;
 pub use webhook::{WebhookEvent, WebhookProvisioned, WebhookStop};

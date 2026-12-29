@@ -182,7 +182,6 @@ fn displays_and_proposals() -> Vec<Declared> {
         Owner.get("/api/v1/proposals/{id}", proposals::one),
         Owner.post("/api/v1/proposals/{id}/answer", proposals::answer),
         Owner.put("/api/v1/proposals/{id}/secret", proposals::secret),
-        Owner.post("/api/v1/proposals/{id}/preview", simulation::preview),
         Owner.post("/api/v1/proposals/{id}/test-cases", simulation::test_cases),
     ]
 }

@@ -15,7 +15,6 @@ import { PersonaMark } from "./workflow-canvas"
 import { loopLimits } from "./loop-words"
 import { taskHref } from "./task-words"
 import { CreationFacts, FIND_TASKS_ROUTES, FindFacts } from "./task-step-facts"
-import { WorkflowPreview } from "./workflow-simulation"
 import { WorkflowTestReport } from "./workflow-test-report"
 import { textCalls, textRight, toolWords, type TextCall } from "./workflow-tool-text"
 
@@ -625,7 +624,6 @@ export function ProposedDefinition({ offered, busy = false, blocked = false, ans
           <Button size="sm" variant="outline" data-action="proposal-refuse" disabled={busy} aria-label={`Écarter ${named}`} onClick={() => answer("refuse")}>Écarter</Button>
         </div>
       )}
-      {!blocked && change.target_kind === "workflow" && change.base_version !== undefined && <WorkflowPreview key={offered.id} reading={reading} />}
       {change.test_report && <WorkflowTestReport key={change.test_report.ran_at} proposal={offered.id} report={change.test_report} />}
     </>
   )

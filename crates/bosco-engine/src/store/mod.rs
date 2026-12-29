@@ -92,8 +92,8 @@ pub(crate) mod retire;
 pub(crate) mod runs;
 pub(crate) mod scheduled_tasks;
 pub(crate) mod seen;
-pub(crate) mod simulation;
 pub(crate) mod source;
+pub(crate) mod test_cases;
 pub(crate) mod views;
 pub(crate) mod webhook;
 pub(crate) mod workflow_models;
@@ -101,7 +101,7 @@ pub(crate) mod workflow_views;
 
 /// The number of `schema.sql`: change it with every change of that file. A database of another
 /// number is refused, never converted.
-pub const SCHEMA_VERSION: i64 = 55;
+pub const SCHEMA_VERSION: i64 = 57;
 const SCHEMA: &str = include_str!("schema.sql");
 
 const QUEUE_CAPACITY: usize = 64;
@@ -175,7 +175,7 @@ impl Store {
         Self::open_with_capacity(path, QUEUE_CAPACITY)
     }
 
-    /// Open a private in-memory engine with the production schema, for a replayed preview: no
+    /// Open a private in-memory engine with the production schema, for a test case: no
     /// path, sidecar, writer lock or WAL exists, and all access uses this one connection.
     pub(crate) fn open_memory() -> Result<Self> {
         let mut connection = Connection::open_in_memory()?;

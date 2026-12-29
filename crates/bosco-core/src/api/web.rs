@@ -612,118 +612,6 @@ pub struct DefinitionChange {
     pub reading_tools: Vec<String>,
 }
 
-/// What asking for an offline preview found: the bound candidate and, per replayed event, only
-/// its outcome and bounded effects. Never an event payload, task title or data, or internal error
-/// text; nothing is persisted and no live step runs.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct ProposalPreview {
-    pub proposal: String,
-    pub workflow: String,
-    pub base_version: i64,
-    pub proposed_version: i64,
-    /// When the current state was snapshotted, RFC 3339 UTC.
-    pub snapshot_at: String,
-    /// More matching retained events existed before the oldest included event.
-    pub history_truncated: bool,
-    /// At least one event stopped before the end of the proposed definition.
-    pub partial: bool,
-    /// At least one event's effect list or output value was cut by the bounds.
-    pub truncated: bool,
-    /// The replayed events in ascending admission order.
-    pub events: Vec<ProposalPreviewEvent>,
-}
-
-/// One replayed event, in admission order, with only its outcome and bounded effects.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct ProposalPreviewEvent {
-    pub admission_sequence: i64,
-    /// The event's own time, as admitted, RFC 3339: the clock of its replay.
-    pub occurred: String,
-    /// The event kind name, never its payload.
-    pub kind: String,
-    pub outcome: ProposalPreviewOutcome,
-    pub outputs: Vec<ProposalPreviewOutput>,
-    pub tasks: Vec<ProposalPreviewTaskEffect>,
-    pub seen: Vec<ProposalPreviewSeenEffect>,
-    /// This event's effect list or output value was cut by the bounds.
-    pub truncated: bool,
-}
-
-/// How one replayed event ended on the proposed definition.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "state", rename_all = "snake_case")]
-pub enum ProposalPreviewOutcome {
-    /// The production driver finished the run on the proposed definition.
-    Completed,
-    /// A deterministic step failed; `code` is a closed stable code when one was recorded.
-    Failed {
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        step: Option<String>,
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        code: Option<String>,
-    },
-    /// The run reached an `ask` step: it would ask the owner; no question was created.
-    WouldAsk { step: String, options: Vec<String> },
-    /// The run stopped before external or unsupported work; earlier effects were kept.
-    Partial {
-        step: String,
-        reason: ProposalPreviewPartialReason,
-    },
-}
-
-/// What a replayed event stopped before, when it did not reach the end of the definition.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ProposalPreviewPartialReason {
-    WouldWait,
-    Tool,
-    Model,
-    Persona,
-    Transform,
-    Unsupported,
-}
-
-/// One declared output written by a replayed event; `value` is absent when its JSON exceeded the
-/// bound.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-pub struct ProposalPreviewOutput {
-    pub name: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub value: Option<Value>,
-}
-
-/// What a task step did on the private copy: identity, action and state only.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ProposalPreviewTaskEffect {
-    pub id: String,
-    pub action: ProposalPreviewTaskAction,
-    pub state: String,
-}
-
-/// The task write a replayed step made on the private copy.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ProposalPreviewTaskAction {
-    Created,
-    Updated,
-}
-
-/// One seen-key check or add on the private copy: set, mode and boolean result, never the key.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ProposalPreviewSeenEffect {
-    pub set: String,
-    pub mode: ProposalPreviewSeenMode,
-    pub result: bool,
-}
-
-/// Whether the seen step checked the key or added it.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ProposalPreviewSeenMode {
-    Check,
-    Add,
-}
-
 /// The most test cases one request may carry.
 pub const MAX_TEST_CASES: usize = 20;
 
@@ -743,7 +631,7 @@ pub struct TestCasesRequest {
 }
 
 /// One test case: a synthetic event, canned results keyed by step id, and what the run must
-/// come to. Nothing outside the private simulation is ever called.
+/// come to. Nothing outside the private store is ever called.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TestCase {
@@ -807,7 +695,7 @@ pub struct ExpectedTask {
 pub enum TestVerdict {
     Pass,
     Fail,
-    /// The run reached a step the simulation cannot run; nothing was checked past it.
+    /// The run reached a step a test cannot run; nothing was checked past it.
     Partial,
 }
 

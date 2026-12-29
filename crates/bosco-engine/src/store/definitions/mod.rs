@@ -36,7 +36,7 @@ use crate::run_questions;
 use crate::source::{self, Configuration, SourceState};
 
 pub(crate) mod callable;
-pub(crate) mod simulation;
+mod test_cases;
 
 /// A definition as stored: canonical JSON text and its SHA-256 in lowercase hex.
 pub(crate) struct StoredDefinition {

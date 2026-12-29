@@ -71,6 +71,9 @@ requests land in `develop`.
 - Bosco: `bosco app check`, `bosco app propose` and `bosco webhook provision` are removed. Bosco
   writes and proposes apps itself (`app_write`, `app_propose`), and the webhook source is created
   from the page (Administration › Réglages).
+- Bosco: a waiting change of a workflow no longer offers « Prévisualiser sur les derniers
+  événements », which stopped before the first tool, model or persona. Bosco's test cases run the
+  whole workflow with simulated answers.
 
 ### Changed
 

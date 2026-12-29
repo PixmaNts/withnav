@@ -10,7 +10,7 @@ use bosco_core::time::instant;
 use super::query::diagnostic;
 use super::{Engine, EngineError};
 use crate::store::RUN_STATES;
-use crate::store::simulation::ReplaySnapshotOutcome;
+use crate::store::test_cases::Untestable;
 use bosco_core::api::web::Diagnostic;
 
 /// The reports kept per engine; the oldest is forgotten first.
@@ -80,16 +80,9 @@ impl Engine {
             .proposal_snapshot(id.to_owned(), self.host(), now_ms)?
         {
             Ok(snapshot) => snapshot,
-            Err(refusal) => {
-                return match refusal {
-                    ReplaySnapshotOutcome::Missing => Ok(TestCasesOutcome::Missing),
-                    ReplaySnapshotOutcome::NotWorkflow => Ok(TestCasesOutcome::NotWorkflow),
-                    ReplaySnapshotOutcome::Blocked(why) => Ok(TestCasesOutcome::Blocked(why)),
-                    other => Err(EngineError::Store(format!(
-                        "a proposal snapshot refused with {other:?}"
-                    ))),
-                };
-            }
+            Err(Untestable::Missing) => return Ok(TestCasesOutcome::Missing),
+            Err(Untestable::NotWorkflow) => return Ok(TestCasesOutcome::NotWorkflow),
+            Err(Untestable::Blocked(why)) => return Ok(TestCasesOutcome::Blocked(why)),
         };
         let cases = match given {
             Some(cases) => cases.to_vec(),
@@ -119,7 +112,7 @@ impl Engine {
         };
         let report = TestCasesReport {
             proposal: id.to_owned(),
-            workflow: snapshot.candidate.workflow_id.clone(),
+            workflow: snapshot.workflow_id.clone(),
             ran_at: instant::text(now_ms).unwrap_or_default(),
             passed: count(TestVerdict::Pass),
             failed: count(TestVerdict::Fail),
@@ -185,3 +178,6 @@ fn valid_cases(cases: &[TestCase]) -> Result<(), EngineError> {
         Err(EngineError::Invalid(errors))
     }
 }
+
+#[cfg(test)]
+mod tests;

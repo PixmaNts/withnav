@@ -103,7 +103,6 @@ CREATE TABLE event (
     admission_sequence INTEGER NOT NULL UNIQUE CHECK (admission_sequence > 0),
     content_hash TEXT NOT NULL CHECK (length(content_hash) > 0),
     payload TEXT,
-    evidence TEXT,
     UNIQUE (source_id, event_id)
 ) STRICT;
 

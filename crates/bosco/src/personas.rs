@@ -474,6 +474,9 @@ pub struct Definition {
     pub contract: String,
     /// The native tools the file grants, by name or by group, in name order.
     pub tools: Vec<String>,
+    /// Whether the file declares `mode: primary`: nav's reader takes an absent mode as `all`, a
+    /// subagent too, so the file is written back as it was.
+    pub declares_mode: bool,
     pub header: Header,
 }
 
@@ -568,8 +571,8 @@ impl Definition {
         #[derive(serde::Serialize)]
         struct Written<'a> {
             description: &'a str,
-            /// Always written: nav's reader takes an absent mode as `all`, a subagent too.
-            mode: AgentMode,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            mode: Option<AgentMode>,
             #[serde(skip_serializing_if = "Option::is_none")]
             model: Option<&'a str>,
             /// Written when it narrows: `full` is what an absent key means.
@@ -582,7 +585,7 @@ impl Definition {
         }
         let header = serde_saphyr::to_string(&Written {
             description: &self.agent.description,
-            mode: self.agent.mode,
+            mode: self.declares_mode.then_some(self.agent.mode),
             model: self.agent.model.as_deref(),
             access: Some(self.agent.access).filter(|access| *access == AgentAccess::ReadOnly),
             tools: &self.agent.tools,
@@ -1051,6 +1054,7 @@ pub(crate) fn parse_definition(
     if agent.mode == AgentMode::Subagent || written_all {
         return Err(refused("mode", "a persona is a primary agent".into()));
     }
+    let declares_mode = agent.mode == AgentMode::Primary;
     agent.mode = AgentMode::Primary;
     let header = read_header(std::mem::take(&mut agent.extra))
         .map_err(|(field, reason)| refused(&field, reason))?;
@@ -1171,6 +1175,7 @@ pub(crate) fn parse_definition(
         agent,
         contract,
         tools,
+        declares_mode,
         header,
     })
 }
@@ -1636,7 +1641,8 @@ mod tests {
         );
     }
 
-    // Given a definition with every header key, and words YAML could take for something else
+    // Given a definition with every header key, its mode declared or left out, and words YAML
+    //   could take for something else
     // When it is written and read again
     // Then it is the same definition, and nav's reader, to which an absent mode means a
     //   subagent too, reads the same agent
@@ -1647,9 +1653,12 @@ mod tests {
         let harness = |text: &str| {
             AgentDefinition::from_file_text("bosco", text, AgentSource::Builtin).unwrap()
         };
-        for access in ["full", "read-only"] {
+        for (mode, access, said) in [
+            ("mode: primary\n", "full", AgentMode::Primary),
+            ("", "read-only", AgentMode::All),
+        ] {
             let text = format!(
-                "---\ndescription: d\nmode: primary\nmodel: local/qwen\naccess: {access}\n\
+                "---\ndescription: d\n{mode}model: local/qwen\naccess: {access}\n\
                  tools:\n  read: true\n  bash: false\ngroups: [tasks]\n\
                  mcp:\n  - {{server: \"null\", tool: \"-\"}}\n  - {{server: \"1\", tool: \"true\"}}\n\
                  mcp_servers: [\"no\", \"2\"]\nagents: [\"null\", \"7\"]\nroot: \"/srv/a: #b\"\n\
@@ -1662,7 +1671,7 @@ mod tests {
             let written = definition.file_text().unwrap();
             assert_eq!(read(&written), definition);
             assert_eq!(harness(&written), harness(&text));
-            assert_eq!(harness(&written).mode, AgentMode::Primary);
+            assert_eq!(harness(&written).mode, said);
             let long = "mot ".repeat(400);
             for value in ["null", "1e3", "- x", "a: b #c", "---", long.trim()] {
                 definition.agent.description = value.to_owned();

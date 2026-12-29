@@ -973,7 +973,7 @@ A `PUT` carries every field and the revision it was made on: a file changed sinc
 save or by hand) answers `409 definition_changed`; an invalid field `422 definition_invalid`
 naming it (`/model`, `/tools/<group>`, `/root`…). Either way the file and the running host are
 unchanged. A saved file is written whole through a private sibling renamed over it; a tool set to
-`false` is kept, `mode: primary` is always written (nav reads an absent mode as a subagent too),
+`false` is kept, as is a written `mode: primary` (nav reads an absent mode as a subagent too),
 `access: full`, the default, is not rewritten, and a selection stays a list of names unless the
 owner grants the group whole.
 

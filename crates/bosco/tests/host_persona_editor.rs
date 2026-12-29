@@ -27,7 +27,7 @@ const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 const ORIGIN: &str = "http://127.0.0.1:8711";
 const BUDGET: &str = "/api/v1/personas/budget/definition";
 /// Budget's definition in the editor's canonical output shape, carrying other header fields.
-const BUDGET_AUTO: &str = "---\ndescription: Budgets du foyer\nmode: primary\nmodel: mock/mock-model\ntools:\n  grep: true\n  read: true\n---\nTiens les comptes du foyer.\n";
+const BUDGET_AUTO: &str = "---\ndescription: Budgets du foyer\nmodel: mock/mock-model\ntools:\n  grep: true\n  read: true\n---\nTiens les comptes du foyer.\n";
 
 // Given a role and a persona sharing a model
 // When the owner replaces it, then undoes the replacement

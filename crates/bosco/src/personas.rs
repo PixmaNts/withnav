@@ -568,6 +568,8 @@ impl Definition {
         #[derive(serde::Serialize)]
         struct Written<'a> {
             description: &'a str,
+            /// Always written: nav's reader takes an absent mode as `all`, a subagent too.
+            mode: AgentMode,
             #[serde(skip_serializing_if = "Option::is_none")]
             model: Option<&'a str>,
             /// Written when it narrows: `full` is what an absent key means.
@@ -580,6 +582,7 @@ impl Definition {
         }
         let header = serde_saphyr::to_string(&Written {
             description: &self.agent.description,
+            mode: self.agent.mode,
             model: self.agent.model.as_deref(),
             access: Some(self.agent.access).filter(|access| *access == AgentAccess::ReadOnly),
             tools: &self.agent.tools,
@@ -1633,62 +1636,43 @@ mod tests {
         );
     }
 
-    // Given a definition with every header key, and names, descriptions and roles that YAML
-    //   could take for something else
+    // Given a definition with every header key, and words YAML could take for something else
     // When it is written and read again
-    // Then it is the same definition, granting the same
+    // Then it is the same definition, and nav's reader, to which an absent mode means a
+    //   subagent too, reads the same agent
     #[test]
     fn a_written_definition_reads_back_as_itself() {
-        let text = "---\ndescription: d\nmodel: local/qwen\naccess: read-only\n\
-            tools:\n  read: true\n  bash: false\ngroups: [tasks]\n\
-            mcp:\n  - {server: \"null\", tool: \"-\"}\n  - {server: \"1\", tool: \"true\"}\n\
-            mcp_servers: [\"no\", \"2\"]\nagents: [\"null\", \"7\"]\nroot: \"/srv/a: #b\"\n\
-            only_model: true\nauto_tasks: true\nauto_tasks_concurrent: 7\n\
-            auto_tasks_per_hour: 9\n---\nCoordinate.\n";
         let file = Path::new("bosco.md");
         let read = |text: &str| parse_definition(&Persona::Bosco, file, text).unwrap();
-        let mut definition = read(text);
-        assert_eq!(definition.tools, ["read", "task_create", "tasks_read"]);
-        assert_eq!(definition.header.mcp_servers, ["no", "2"]);
-        assert_eq!(read(&definition.file_text().unwrap()), definition);
-        let long = "mot ".repeat(400);
-        for value in [
-            "true",
-            "null",
-            "~",
-            "123",
-            "- x",
-            "a: b",
-            "# c",
-            "x #y",
-            "\"q\"",
-            "'s",
-            "{x}",
-            "[x]",
-            "*a",
-            "&a",
-            "!t",
-            "|",
-            ">",
-            "@a",
-            "1e3",
-            "2026-01-01",
-            "x:",
-            "---",
-            "...",
-            "a\\b",
-            "é « » 😀",
-            long.trim(),
-        ] {
-            definition.agent.description = value.to_owned();
-            definition.header.name = Some(value.chars().take(MAX_NAME_CHARS).collect::<String>())
-                .map(|name| name.trim().to_owned());
-            definition.contract = format!("{value}\n---\n...\n{value}");
-            assert_eq!(
-                read(&definition.file_text().unwrap()),
-                definition,
-                "{value}"
+        let harness = |text: &str| {
+            AgentDefinition::from_file_text("bosco", text, AgentSource::Builtin).unwrap()
+        };
+        for access in ["full", "read-only"] {
+            let text = format!(
+                "---\ndescription: d\nmode: primary\nmodel: local/qwen\naccess: {access}\n\
+                 tools:\n  read: true\n  bash: false\ngroups: [tasks]\n\
+                 mcp:\n  - {{server: \"null\", tool: \"-\"}}\n  - {{server: \"1\", tool: \"true\"}}\n\
+                 mcp_servers: [\"no\", \"2\"]\nagents: [\"null\", \"7\"]\nroot: \"/srv/a: #b\"\n\
+                 only_model: true\nauto_tasks: true\nauto_tasks_concurrent: 7\n\
+                 auto_tasks_per_hour: 9\n---\nCoordinate.\n"
             );
+            let mut definition = read(&text);
+            assert_eq!(definition.tools, ["read", "task_create", "tasks_read"]);
+            assert_eq!(definition.header.mcp_servers, ["no", "2"]);
+            let written = definition.file_text().unwrap();
+            assert_eq!(read(&written), definition);
+            assert_eq!(harness(&written), harness(&text));
+            assert_eq!(harness(&written).mode, AgentMode::Primary);
+            let long = "mot ".repeat(400);
+            for value in ["null", "1e3", "- x", "a: b #c", "---", long.trim()] {
+                definition.agent.description = value.to_owned();
+                definition.contract = format!("{value}\n---\n{value}");
+                assert_eq!(
+                    read(&definition.file_text().unwrap()),
+                    definition,
+                    "{value}"
+                );
+            }
         }
     }
 

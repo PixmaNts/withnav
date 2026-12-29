@@ -4,7 +4,8 @@ import { Field, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
 import { typo } from "../../display/values"
-import { AcpError, tryAcp, type AcpDeclared, type AcpFailed, type AcpTested, type AcpTried } from "./acp-api"
+import { EngineError } from "../api"
+import { tryAcp, type AcpDeclared, type AcpFailed, type AcpTested, type AcpTried } from "./acp-api"
 import { visible } from "./mcp"
 
 /** What is true of any outside agent, said wherever one is declared. */
@@ -35,17 +36,17 @@ const PROBLEMS: Record<string, string> = {
   vault_locked: "Le coffre des secrets était verrouillé.",
 }
 export function acpRefusal(e: unknown): string {
-  if (!(e instanceof AcpError)) return "Pas de réponse de Bosco."
-  if (e.code === "acp_invalid") return REASONS[e.details[0]?.message ?? ""] ?? "La déclaration n’est pas acceptée."
+  if (!(e instanceof EngineError) || e.status === null || e.unknown) return "Pas de réponse de Bosco."
+  if (e.code === "acp_invalid") return REASONS[e.fields[0]?.message ?? ""] ?? "La déclaration n’est pas acceptée."
   return ({
     acp_changed: "Les agents ont changé depuis votre lecture. Rien n’a été écrit.",
     acp_exists: "Cet identifiant est déjà utilisé.",
     acp_busy: "Un autre essai est en cours.",
     acp_linked: "acp-agents.json est un lien symbolique : modifiez le fichier qu’il désigne.",
-    acp_unreadable: `Le fichier acp-agents.json ne peut pas être lu ; il n’a pas été modifié. ${e.details[0]?.message ?? ""}`,
-    secret_missing: `Le secret « ${e.details[0]?.message ?? ""} » n’est pas enregistré : ajoutez-le dans Administration › Secrets.`,
+    acp_unreadable: `Le fichier acp-agents.json ne peut pas être lu ; il n’a pas été modifié. ${e.fields[0]?.message ?? ""}`,
+    secret_missing: `Le secret « ${e.fields[0]?.message ?? ""} » n’est pas enregistré : ajoutez-le dans Administration › Secrets.`,
     vault_locked: "Le coffre des secrets est verrouillé : ouvrez Administration › Secrets.",
-  } as Record<string, string>)[e.code] ?? "Refusé."
+  } as Record<string, string>)[e.code ?? ""] ?? "Refusé."
 }
 
 export function triedLine(tried: AcpTried | null | undefined): string {
@@ -134,7 +135,7 @@ export function AgentForm({ initial, existing, label, busy, onSave, onUnauthoriz
       if (!asked.signal.aborted) setResult(answer)
     } catch (e) {
       if (asked.signal.aborted) return
-      if (e instanceof AcpError && e.status === 401) onUnauthorized()
+      if (e instanceof EngineError && e.status === 401) onUnauthorized()
       else setResult({ refused: acpRefusal(e) })
     } finally { if (running.current === asked) setTesting(false) }
   }

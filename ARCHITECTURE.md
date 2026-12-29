@@ -911,6 +911,10 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   `Object`, `Empty`, `IfMatch`; `web/conversations.rs`: `Chat`, `Conversation`), stops short with
   `?` or `Err` (`Refusal`), and takes the answers several routes share from `web/problem.rs`.
 
+- A call of that page to its host is `ask` in `crates/bosco/web/src/engine/api.ts` (a conversation's
+  is `conversation-client.ts`): it sends the page's header and throws `EngineError`, whose `unknown`
+  says a change may have been made.
+
 - Chat UI shared by nav web and Bosco's page goes in `webui/src`, exported from
   `webui/src/chat.ts`, and talks to the server only through the `SessionClient` it is given; a
   product-only action (nav's bypass, secrets, commands) stays in that product's wrapper

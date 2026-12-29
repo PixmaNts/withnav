@@ -118,7 +118,7 @@ describe("a workflow's version history", () => {
   })
 
   it("reports an unreadable or missing history instead of inventing one, and a 401 signs out", async () => {
-    serve(() => ({ status: 500, problem: "internal" }), () => ({ items: "nope" }))
+    serve(() => ({ status: 500, problem: "internal" }), () => undefined)
     render(<WorkflowVersions id="matin" activeVersion={3} onSignedOut={() => {}} />)
     await waitFor(() => expect(screen.getByRole("alert").textContent).toContain("Lecture des versions échouée"))
     cleanup()

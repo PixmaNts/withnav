@@ -322,7 +322,8 @@ describe("a step on an app", () => {
 
 describe("a workflow whose app no longer fits", () => {
   it("says so on its page, in words", async () => {
-    vi.stubGlobal("fetch", vi.fn(async (path: string) => path.startsWith("/api/v1/workflows/fixture-note")
+    vi.stubGlobal("fetch", vi.fn(async (path: string) => path.endsWith("/pause") ? jsonReply({ paused: false, sentences: [], catch_up: [] })
+      : path.startsWith("/api/v1/workflows/fixture-note")
       ? jsonReply({ ...workflow, problem: "L’action « add » de l’app « Veille » demande maintenant « day »." })
       : path.startsWith("/api/v1/workflows") ? jsonReply({ items: [workflow] }) : jsonReply({ items: [] })))
     window.location.hash = "#workflows/fixture-note"

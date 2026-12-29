@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button"
 import { Field, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { Callout, Loading } from "../../ui"
-import { EngineError } from "../api"
+import { EngineError, coded } from "../api"
 import { getAdminSettings, writeAdminSettings, type AdminAutoTaskSettings, type AdminSettingsState, type AdminTelegramSettings } from "../admin-api"
 import { Banner, FieldError, Group, PageHead, ReadError, SaveBar, type Notify } from "./parts"
 import { RetentionSection } from "./retention"
@@ -156,7 +156,7 @@ export function SettingsScreen({ onSignedOut, notify, onDirty }: { onSignedOut: 
           for (const field of error.fields) {
             const target = FIELD_OF[field.path.split("/").pop() ?? ""]
             if (!target) continue
-            placed[target] = field.message
+            placed[target] = coded(field)
             paths.add(field.path)
           }
         }

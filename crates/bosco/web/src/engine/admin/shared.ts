@@ -1,5 +1,5 @@
 import { plural } from "../../ui"
-import { EngineError, reasonOf } from "../api"
+import { EngineError, reasonOf, coded } from "../api"
 import type {
   AdminConnectionTest, AdminCredential, AdminState, AdminDiscoveredModel, CapabilityKey, CapabilitySource, CapabilitySources, Catalogue, ModelDraft,
   Provider, ProviderDraft,
@@ -28,7 +28,7 @@ export function explain(e: unknown, placed: ReadonlySet<string> = new Set()): Re
   if ((e.status === 422 || e.status === 400) && e.fields.length > 0) {
     const rest = e.fields.filter((field) => !placed.has(field.path))
     const inPlace = e.fields.length - rest.length
-    const details = rest.slice(0, 6).map((field) => `${field.path || "document"} : ${field.message}`).join(" · ")
+    const details = rest.slice(0, 6).map((field) => `${field.path || "document"} : ${coded(field)}`).join(" · ")
     const placedNote = inPlace > 0 ? ` ${plural(inPlace, "champ est signalé", "champs sont signalés")} à sa place.` : ""
     return { text: `${details ? `Refusé — ${details}.` : "Refusé."}${placedNote} Rien n’a été écrit.`, fields: e.fields }
   }

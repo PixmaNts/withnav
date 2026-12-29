@@ -3,7 +3,7 @@ import { ArrowClockwiseIcon } from "@phosphor-icons/react"
 import { cn } from "cn"
 import { Button } from "@/components/ui/button"
 import { plural } from "../ui"
-import { EngineError } from "./api"
+import { EngineError, coded } from "./api"
 import {
   applyReplacement, getAdmin, testConnection, undoReplacement, writeAssignments, writeCatalogue,
   type AdminConnectionTest, type AdminState, type Assignments, type ModelDraft, type ProviderDraft,
@@ -154,7 +154,7 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
         onSignedOut()
         return
       }
-      const message = error instanceof EngineError ? error.fields[0]?.message ?? describe(error) : describe(error)
+      const message = error instanceof EngineError ? (error.fields[0] ? coded(error.fields[0]) : describe(error)) : describe(error)
       if (loaded.current) notify({ tone: "bad", text: `Lecture impossible (${message}) : la vue garde vos modifications en cours.` })
       else setLoad({ status: "error", error: message })
     }
@@ -324,7 +324,7 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
       // A problem the engine names under a connection's address or key variable is written beside that input.
       const known = new Set(providers.flatMap((provider) => [providerFieldPath(provider.id, "base_url"), providerFieldPath(provider.id, "api_key_env")]))
       const placed: Record<string, string> = {}
-      if (error instanceof EngineError) for (const field of error.fields) if (known.has(field.path)) placed[field.path] = field.message
+      if (error instanceof EngineError) for (const field of error.fields) if (known.has(field.path)) placed[field.path] = coded(field)
       setFieldErrors(placed)
       notify({ tone: "bad", text: explain(error, new Set(Object.keys(placed))).text })
     } finally {

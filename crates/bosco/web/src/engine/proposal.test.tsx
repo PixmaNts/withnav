@@ -28,7 +28,7 @@ beforeEach(() => {
       const sent = JSON.parse(String(init.body)) as { choice: string }
       posted.push(sent)
       if (answer.status === 204) view = { ...view, state: sent.choice === "refuse" ? "refused" : "accepted" }
-      return new Response(answer.status === 204 ? null : JSON.stringify(answer.body), { status: answer.status })
+      return new Response(answer.status === 204 ? null : JSON.stringify(answer.body), { status: answer.status, headers: { "content-type": answer.status < 400 ? "application/json" : "application/problem+json" } })
     }
     if (path === "/api/v1/proposals/proposal-1") return new Response(JSON.stringify(view), { status: 200 })
     const body = answers(path.split("?")[0])

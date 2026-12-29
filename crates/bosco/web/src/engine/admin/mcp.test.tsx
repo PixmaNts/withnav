@@ -12,7 +12,7 @@ const local = {
   headers: [], env: [{ name: "TOKEN", set: true }, { name: "MODE", set: true }], startup_timeout_ms: null, call_timeout_ms: null,
 }
 const listing = (servers: object[] = [http, local], revision = "first") => ({ revision, applies: "next_message", servers })
-const reply = (value: object, status = 200) => new Response(JSON.stringify(value), { status })
+const reply = (value: object, status = 200) => new Response(JSON.stringify(value), { status, headers: { "content-type": status < 400 ? "application/json" : "application/problem+json" } })
 /** A refusal exactly as the service writes it: an RFC 9457 problem whose `errors` hold the reason or the users. */
 const refusal = (status: number, code: string, ...errors: { code: string; message: string }[]) =>
   reply({ status, title: "Refused", code, errors: errors.map((entry) => ({ path: "", ...entry })) }, status)

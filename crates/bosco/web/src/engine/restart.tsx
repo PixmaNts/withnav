@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react"
 import { Button } from "@/components/ui/button"
+import { ask } from "./api"
 
 /** The one sentence for a change that waits for a restart. */
 const RESTART = "Redémarrez Bosco pour appliquer ce changement."
@@ -7,15 +8,7 @@ const RESTART = "Redémarrez Bosco pour appliquer ce changement."
 type Turn = { persona: string; name: string | null; state: "working" | "waiting_for_you" }
 type State = { instance: string; available: boolean; why?: string; detail?: string; waiting: boolean; turns: Turn[] }
 
-async function call(method: "GET" | "POST" | "DELETE", body?: object): Promise<State> {
-  const response = await fetch("/api/v1/admin/restart", {
-    method, credentials: "same-origin",
-    headers: { accept: "application/json", "x-bosco-request": "1", ...(body ? { "content-type": "application/json" } : {}) },
-    body: body ? JSON.stringify(body) : undefined,
-  })
-  if (!response.ok) throw new Error(String(response.status))
-  return (await response.json()) as State
-}
+const call = (method: "GET" | "POST" | "DELETE", body?: object) => ask<State>(method, "/api/v1/admin/restart", body)
 
 function unavailable(state: State): string {
   switch (state.why) {

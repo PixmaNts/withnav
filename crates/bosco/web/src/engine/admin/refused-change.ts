@@ -30,8 +30,7 @@ export async function answerRefusedChange(error: unknown, screen: {
   if (known?.status === 401) return screen.onSignedOut()
   const placed: Record<string, string> = {}
   for (const field of known?.fields ?? []) {
-    // `message` starts with the problem's code.
-    const text = screen.fields[`${field.path} ${field.message.split(" ")[0]}`]
+    const text = screen.fields[`${field.path} ${field.code}`]
     if (text) placed[field.path] = text
   }
   if (Object.keys(placed).length > 0) {

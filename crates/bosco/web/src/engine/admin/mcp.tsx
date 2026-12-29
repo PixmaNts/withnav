@@ -6,10 +6,11 @@ import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
 import { Callout, Loading } from "../../ui"
 import { TokenTarget } from "./address"
-import { McpError, mcpRequest, type McpDetail, type McpServer, type McpState } from "./mcp-api"
+import { EngineError, type Diagnostic, type Method } from "../api"
+import { mcpRequest, type McpServer, type McpState } from "./mcp-api"
 import { EmptyState, Hint, PageHead, type Notify } from "./parts"
 
-type Pending = { method: string; id?: string; body: Record<string, unknown> }
+type Pending = { method: Method; id?: string; body: Record<string, unknown> }
 type Editing = McpServer | "http" | "stdio"
 type Confirmation = { title: string; body: ReactNode; action: string; destructive?: boolean; request: Pending }
 
@@ -35,7 +36,7 @@ const REASONS: Record<string, string> = {
   duplicate_name: "Un même nom est indiqué deux fois. Pour changer une valeur, saisissez sa nouvelle référence sans cocher son retrait.",
   unknown_name: "Un nom à retirer n’existe plus. Rechargez la liste.",
 }
-const reasonOf = (details: McpDetail[]) => (REASONS[details[0]?.code ?? ""] ?? "La déclaration ne respecte pas le format attendu.")
+const reasonOf = (details: Diagnostic[]) => (REASONS[details[0]?.code ?? ""] ?? "La déclaration ne respecte pas le format attendu.")
   + (details[0]?.path ? ` Serveur concerné : ${details[0].path.slice(1)}.` : "")
 
 /** A letter drawn as it is: a basic Latin one with its accents in one character, or a French ligature. */
@@ -76,12 +77,12 @@ export function McpScreen({ onSignedOut, notify, goSecrets }: { onSignedOut: () 
   const [reload, setReload] = useState(0)
   const [confirmation, setConfirmation] = useState<Confirmation>()
 
-  const unreadable = (reason: McpError) => {
+  const unreadable = (reason: EngineError) => {
     setState(undefined)
     setEdit(undefined)
     setError({
-      text: `Le fichier persona-mcp.json ne peut pas être utilisé ; il n’a pas été modifié. ${reason.details[0]?.code === "mcp_unreadable" ? "Il n’a pas pu être lu." : reasonOf(reason.details)} Corrigez-le, puis rechargez la liste.`,
-      reload: true, secrets: reason.details[0]?.code.startsWith("secret_"),
+      text: `Le fichier persona-mcp.json ne peut pas être utilisé ; il n’a pas été modifié. ${reason.fields[0]?.code === "mcp_unreadable" ? "Il n’a pas pu être lu." : reasonOf(reason.fields)} Corrigez-le, puis rechargez la liste.`,
+      reload: true, secrets: reason.fields[0]?.code.startsWith("secret_"),
     })
   }
 
@@ -94,15 +95,15 @@ export function McpScreen({ onSignedOut, notify, goSecrets }: { onSignedOut: () 
     setConfirmation(undefined)
     void mcpRequest().then((value) => { if (active) setState(value) }, (reason) => {
       if (!active) return
-      if (reason instanceof McpError && reason.status === 401) onSignedOut()
-      else if (reason instanceof McpError && reason.code === "mcp_unreadable") unreadable(reason)
+      if (reason instanceof EngineError && reason.status === 401) onSignedOut()
+      else if (reason instanceof EngineError && reason.code === "mcp_unreadable") unreadable(reason)
       else setError({ text: "Impossible de charger les serveurs MCP.", reload: true })
     })
     return () => { active = false }
   }, [onSignedOut, reload])
 
   /** The confirmation a refusal asks for, or none when it is a plain refusal. */
-  function confirmationFor(reason: McpError, request: Pending): Confirmation | undefined {
+  function confirmationFor(reason: EngineError, request: Pending): Confirmation | undefined {
     const again = (flag: string) => ({ ...request, body: { ...request.body, [flag]: true } })
     const server = state?.servers.find((item) => item.id === request.id)
     if (reason.code === "mcp_confirm_command") {
@@ -117,9 +118,9 @@ export function McpScreen({ onSignedOut, notify, goSecrets }: { onSignedOut: () 
       }
     }
     if (reason.code === "mcp_in_use") {
-      const named = (code: string) => reason.details.filter((item) => item.code === code).map((item) => item.message).join(", ")
+      const named = (code: string) => reason.fields.filter((item) => item.code === code).map((item) => item.message).join(", ")
       const personas = named("persona"), workflows = named("workflow")
-      const incomplete = reason.details.some((item) => item.code === "incomplete")
+      const incomplete = reason.fields.some((item) => item.code === "incomplete")
       return {
         title: personas || workflows ? "Ce serveur est utilisé" : "Usage impossible à vérifier", action: "Confirmer quand même", destructive: true, request: again("confirm_in_use"),
         body: <>
@@ -152,7 +153,7 @@ export function McpScreen({ onSignedOut, notify, goSecrets }: { onSignedOut: () 
           ? { tone: "warn", text: `Enregistré, mais non mis en service : ${[...new Set(refused.map((r) => `${r.server ?? "déclarations"} (${r.why})`))].join(" ; ")}.${refused.every((r) => r.kept_former) ? " L’ancienne connexion reste en service." : ""}` }
           : { tone: "ok", text: "Enregistré. Les conversations ont ce changement dès leur prochain message." })
     } catch (reason) {
-      if (!(reason instanceof McpError)) setError({ text: "Réponse perdue : l’enregistrement a peut-être abouti. Rechargez la liste avant de recommencer.", reload: true })
+      if (!(reason instanceof EngineError) || reason.unknown) setError({ text: "Réponse perdue : l’enregistrement a peut-être abouti. Rechargez la liste avant de recommencer.", reload: true })
       else if (reason.status === 401) onSignedOut()
       else if (reason.code === "mcp_unreadable") unreadable(reason)
       else {
@@ -162,7 +163,7 @@ export function McpScreen({ onSignedOut, notify, goSecrets }: { onSignedOut: () 
         else if (reason.code === "mcp_exists") setError({ text: "Cet identifiant est déjà utilisé. Choisissez-en un autre ou modifiez le serveur existant.", reload: false })
         else if (reason.code === "vault_locked") setError({ text: "Le coffre des secrets est verrouillé : rien n’a été écrit.", reload: false, secrets: true })
         else if (reason.code === "mcp_linked") setError({ text: "persona-mcp.json est un lien symbolique : cette page ne le remplace pas. Modifiez directement le fichier qu’il désigne.", reload: false })
-        else if (reason.code === "mcp_invalid") setError({ text: `${reasonOf(reason.details)} Rien n’a été écrit.`, reload: reason.details[0]?.code === "unknown_name", secrets: reason.details[0]?.code.startsWith("secret_") })
+        else if (reason.code === "mcp_invalid") setError({ text: `${reasonOf(reason.fields)} Rien n’a été écrit.`, reload: reason.fields[0]?.code === "unknown_name", secrets: reason.fields[0]?.code.startsWith("secret_") })
         else if (reason.code === "malformed") setError({ text: "La demande est trop longue ou mal formée. Rien n’a été écrit.", reload: false })
         else setError({ text: "Impossible d’enregistrer ce serveur MCP. Rechargez la liste pour vérifier son état.", reload: true })
       }

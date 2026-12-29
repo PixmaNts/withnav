@@ -1074,7 +1074,7 @@ describe("Explicit task launch", () => {
     [409, "transition_refused", /persona est en pause/, true],
     [202, null, /Résultat inconnu/, true],
   ] as const)("does not retry a %s launch response (%s)", async (status, code, text, verify) => {
-    const task = host((c) => c.path.endsWith("/start") ? { status, body: code ? { code } : { accepted: true } } : undefined).find((x) => x.id === "t-mine")!
+    const task = host((c) => c.path.endsWith("/start") ? { status, body: code ? { code } : {} } : undefined).find((x) => x.id === "t-mine")!
     task.assignee = assigned
     await open("taches/t-mine")
     fireEvent.click(await detailStart())
@@ -1101,7 +1101,7 @@ describe("Explicit task launch", () => {
     const task = host((c) => {
       if (!c.path.endsWith("/relaunch")) return undefined
       if (status === null) throw new TypeError("network unavailable")
-      return { status, body: code ? { code } : { accepted: true } }
+      return { status, body: code ? { code } : {} }
     }).find((x) => x.id === "t-mine")!
     Object.assign(task, { assignee: assigned, state: "failure", revision: 5, result: { error: "Modèle inaccessible." } })
     await open("taches/t-mine")

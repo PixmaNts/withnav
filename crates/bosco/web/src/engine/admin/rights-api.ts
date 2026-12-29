@@ -1,4 +1,4 @@
-import { EngineError } from "../api"
+import { ask } from "../api"
 
 // The rights granted beyond the personas' definitions (`crates/bosco-api/src/web.rs`): read, and taken back one at
 // a time. There is deliberately no call here that grants or restores one.
@@ -56,45 +56,11 @@ export type Rights = { rules_available: boolean; rules: RuleGrant[]; workflows: 
 
 const BASE = "/api/v1/admin/rights"
 
-async function call(path: string, init: RequestInit): Promise<unknown> {
-  let response: Response
-  try {
-    response = await fetch(path, { credentials: "same-origin", ...init })
-  } catch {
-    const lost = new EngineError(null, null)
-    lost.unknown = init.method !== "GET"
-    throw lost
-  }
-  const body: unknown = response.status === 204 ? null : await response.json().catch(() => null)
-  if (!response.ok) {
-    const code = typeof body === "object" && body !== null && "code" in body && typeof body.code === "string" ? body.code : null
-    const failure = new EngineError(response.status, code)
-    failure.unknown = init.method !== "GET" && [502, 504].includes(response.status)
-    throw failure
-  }
-  return body
-}
+export const getRights = () => ask<Rights>("GET", BASE)
 
-export async function getRights(): Promise<Rights> {
-  const body = await call(BASE, { method: "GET", headers: { accept: "application/json" } })
-  const rights = body as Partial<Rights> | null
-  if (!rights || typeof rights.rules_available !== "boolean" || !Array.isArray(rights.rules) || !Array.isArray(rights.workflows) || !Array.isArray(rights.agent_tools) || !Array.isArray(rights.apps))
-    throw new EngineError(200, "réponse illisible")
-  return rights as Rights
-}
+export const withdrawRule = (id: number) => ask<void>("DELETE", `${BASE}/rules/${id}`)
 
-export async function withdrawRule(id: number): Promise<void> {
-  await call(`${BASE}/rules/${id}`, { method: "DELETE", headers: { "x-bosco-request": "1" } })
-}
+export const withdrawWaiver = (id: number) => ask<void>("DELETE", `${BASE}/apps/${id}`)
 
-export async function withdrawWaiver(id: number): Promise<void> {
-  await call(`${BASE}/apps/${id}`, { method: "DELETE", headers: { "x-bosco-request": "1" } })
-}
-
-export async function withdrawWorkflowRight(right: WorkflowRight): Promise<void> {
-  await call(`${BASE}/workflows/${encodeURIComponent(right.workflow)}/withdraw`, {
-    method: "POST",
-    headers: { "content-type": "application/json", "x-bosco-request": "1" },
-    body: JSON.stringify({ kind: right.kind, target: right.target }),
-  })
-}
+export const withdrawWorkflowRight = (right: WorkflowRight) =>
+  ask<void>("POST", `${BASE}/workflows/${encodeURIComponent(right.workflow)}/withdraw`, { kind: right.kind, target: right.target })

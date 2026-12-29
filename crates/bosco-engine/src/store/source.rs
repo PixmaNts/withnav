@@ -185,28 +185,19 @@ fn set_failing(
     Ok(())
 }
 
-/// Count one more failed check. Release 0.12.0 kept only the last failure: a source already
-/// failing when this count first runs has failed at least that once.
+/// Count one more failed check, and date the first of a run of them.
 fn count_failure(tx: &Transaction<'_>, source_id: &str, now: i64) -> rusqlite::Result<()> {
-    let number = |kind: &str, key: &str| {
-        tx.query_row(
+    let checks: i64 = tx
+        .query_row(
             "SELECT CAST(value AS INTEGER) FROM kv_entry
-             WHERE owner_kind=?1 AND owner_id=?2 AND key=?3",
-            params![kind, source_id, key],
-            |row| row.get::<_, i64>(0),
+             WHERE owner_kind='source.failing' AND owner_id=?1 AND key='checks'",
+            [source_id],
+            |row| row.get(0),
         )
-        .optional()
-    };
-    let (checks, since) = match number("source.failing", "checks")? {
-        Some(0) => (0, Some(now)),
-        Some(checks) => (checks, None),
-        None => match number("source.last_error_at", "at")? {
-            Some(at) => (1, Some(at)),
-            None => (0, Some(now)),
-        },
-    };
-    if let Some(since) = since {
-        set_failing(tx, source_id, "since", since)?;
+        .optional()?
+        .unwrap_or(0);
+    if checks == 0 {
+        set_failing(tx, source_id, "since", now)?;
     }
     set_failing(tx, source_id, "checks", checks.saturating_add(1))
 }

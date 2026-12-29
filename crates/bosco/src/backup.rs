@@ -436,7 +436,7 @@ fn write_backup(
         not_included: not_included.clone(),
     };
     let manifest = Manifest {
-        bosco_version: env!("CARGO_PKG_VERSION").to_owned(),
+        bosco_version: crate::VERSION.to_owned(),
         engine_schema_version,
         created_at: now.format(&Rfc3339)?,
         source_home: recorded_source_home(dirs),

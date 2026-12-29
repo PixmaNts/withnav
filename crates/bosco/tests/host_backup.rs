@@ -91,7 +91,7 @@ fn verify_manifest(
 ) -> std::collections::BTreeSet<String> {
     let manifest: Value =
         serde_json::from_slice(&std::fs::read(target.join("manifest.json")).unwrap()).unwrap();
-    assert_eq!(manifest["bosco_version"], json!(env!("CARGO_PKG_VERSION")));
+    assert_eq!(manifest["bosco_version"], json!(bosco::VERSION));
     assert_eq!(
         manifest["engine_schema_version"],
         json!(engine_schema_version)

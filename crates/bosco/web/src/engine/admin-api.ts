@@ -172,7 +172,8 @@ export type AdminState = {
 export const adminState = (state: AdminState): AdminState =>
   ({ ...state, assignments: { ...state.assignments, layers: state.assignments.layers ?? {} } })
 
-const writeState = (path: string, body: unknown) => ask<AdminState>("POST", path, body).then(adminState)
+const writeState = (path: string, body: unknown) =>
+  ask<AdminState>("POST", path, body, { receipt: (state) => !!state.assignments }).then(adminState)
 
 /** The whole administration state: providers, models, assignments, and whether the files still match. */
 export const getAdmin = (signal?: AbortSignal) => ask<AdminState>("GET", "/api/v1/admin", undefined, { signal }).then(adminState)

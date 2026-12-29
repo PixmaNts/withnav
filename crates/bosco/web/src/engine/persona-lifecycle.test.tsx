@@ -270,8 +270,8 @@ describe("Supprimer un persona", () => {
     await waitFor(() => expect(within(screen.getByRole("navigation", { name: "Personas" })).queryByText("Shopper")).toBeNull())
     expect(screen.getByRole("region", { name: "Changements en attente" }).textContent).toMatch(/shopper.*supprimé, mais sa suppression n’est pas terminée/)
   })
-  it("dit que le résultat est inconnu quand la suppression répond sans état lisible", async () => {
-    host({ override: (c) => c.method === "POST" && /deletion$/.test(c.path) ? { status: 202, body: {} } : undefined })
+  it.each([{}, null])("dit que le résultat est inconnu quand la suppression répond sans état lisible (%o)", async (body) => {
+    host({ override: (c) => c.method === "POST" && /deletion$/.test(c.path) ? { status: 202, body } : undefined })
     await open("#personas/shopper")
     const section = await unfold()
     type(/pour confirmer/, "shopper", within(section))

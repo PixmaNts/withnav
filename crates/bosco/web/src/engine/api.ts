@@ -204,12 +204,9 @@ export const stopWebhook = (generation: number) => act("POST", "/api/v1/sources/
 /** A workflow's pause: what the gesture offered now does, and the missed due times a resume catches up. */
 export type WorkflowPauseState = { paused: boolean; sentences: string[]; catch_up: string[] }
 
-const workflowPause = (p: Partial<WorkflowPauseState>): WorkflowPauseState =>
-  ({ paused: p.paused ?? false, sentences: p.sentences ?? [], catch_up: p.catch_up ?? [] })
-
-export const getWorkflowPause = (id: string) => ask<Partial<WorkflowPauseState>>("GET", `/api/v1/workflows/${encodeURIComponent(id)}/pause`).then(workflowPause)
+export const getWorkflowPause = (id: string) => ask<WorkflowPauseState>("GET", `/api/v1/workflows/${encodeURIComponent(id)}/pause`)
 export const setWorkflowPaused = (id: string, paused: boolean) =>
-  ask<Partial<WorkflowPauseState>>("POST", `/api/v1/workflows/${encodeURIComponent(id)}/${paused ? "pause" : "resume"}`).then(workflowPause)
+  ask<WorkflowPauseState>("POST", `/api/v1/workflows/${encodeURIComponent(id)}/${paused ? "pause" : "resume"}`)
 
 /** What retiring a workflow, or bringing a retired one back, would act on; `refusal` is the code it would get now. */
 export type WorkflowRetirement = { state: string; active_version: number | null; sentences: string[]; refusal: string | null; reason?: string | null }
@@ -290,13 +287,18 @@ export class EngineError extends Error {
 }
 
 export type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE"
-type Asking = { headers?: Record<string, string>; signal?: AbortSignal }
+type Asking<T> = {
+  headers?: Record<string, string>
+  signal?: AbortSignal
+  /** Whether a success's body says what was asked for: a change it does not prove may or may not have been made. */
+  receipt?: (answer: T) => boolean
+}
 
 /**
  * One call of the host with the paired cookie: what it answered, `null` for no content. A `Blob` is sent as its bytes,
- * anything else as JSON. Throws an `EngineError`.
+ * anything else as JSON. A success that is not an object, or that `receipt` refuses, is unreadable. Throws an `EngineError`.
  */
-export async function ask<T = unknown>(method: Method, path: string, body?: unknown, { headers, signal }: Asking = {}): Promise<T> {
+export async function ask<T = unknown>(method: Method, path: string, body?: unknown, { headers, signal, receipt }: Asking<T> = {}): Promise<T> {
   const changes = method !== "GET"
   const bytes = body instanceof Blob
   /** No answer to read: what a change did is not known. */
@@ -312,13 +314,15 @@ export async function ask<T = unknown>(method: Method, path: string, body?: unkn
   } catch {
     throw lost(new EngineError(null, null))
   }
-  if (response.status === 204) return null as T
+  if (response.status === 204 && !receipt) return null as T
   const answer: unknown = await response.json().catch(() => undefined)
   if (response.ok) {
-    if (answer === undefined) throw lost(new EngineError(response.status, "réponse illisible"))
+    if (typeof answer !== "object" || answer === null || (receipt && !receipt(answer as T))) throw lost(new EngineError(response.status, "réponse illisible"))
     return answer as T
   }
-  const problem = isObject(answer) && typeof answer.code === "string" ? answer as { code: string; errors?: Partial<Diagnostic>[] } : null
+  // Only the host's own problem is its refusal: a proxy in between may answer JSON with a code of its own.
+  const problem = (response.headers.get("content-type") ?? "").startsWith("application/problem+json") && isObject(answer) && typeof answer.code === "string"
+    ? answer as { code: string; errors?: Partial<Diagnostic>[] } : null
   const error = new EngineError(response.status, problem?.code ?? null)
   error.fields = problem?.errors?.map((e) => ({ path: e.path ?? "", code: e.code ?? "invalide", message: e.message ?? "" })) ?? []
   error.retryAfter = Number(response.headers.get("retry-after")) || undefined
@@ -327,7 +331,7 @@ export async function ask<T = unknown>(method: Method, path: string, body?: unkn
 }
 
 /** A change after which any failure of the server leaves open that it was made: the record is read again. */
-const act = <T = void>(...call: Parameters<typeof ask>) => ask<T>(...call).catch((error: EngineError) => {
+const act = <T = void>(...call: Parameters<typeof ask<T>>) => ask<T>(...call).catch((error: EngineError) => {
   if ((error.status ?? 0) >= 500 && error.code !== "conversations_unavailable") error.unknown = true
   throw error
 })
@@ -1230,13 +1234,16 @@ export const editTask = (task: { id: string; revision: number }, patch: TaskPatc
   ask<EngineTaskDetail>("PATCH", `/api/v1/tasks/${encodeURIComponent(task.id)}`, patch, atRevision(task.revision)).then(taskDetail)
 
 /** Starts or stops a persona's run of `task`: a slow answer is given up, and read again like a lost one. */
-const run = <T>(task: EngineTaskDetail, action: "start" | "relaunch" | "stop") =>
-  act<T>("POST", `/api/v1/tasks/${encodeURIComponent(task.id)}/${action}`, undefined, { ...atRevision(task.revision), signal: AbortSignal.timeout(15_000) })
+const run = (task: EngineTaskDetail, action: "start" | "relaunch" | "stop") =>
+  act<EngineTaskDetail>("POST", `/api/v1/tasks/${encodeURIComponent(task.id)}/${action}`, undefined, {
+    ...atRevision(task.revision), signal: AbortSignal.timeout(15_000),
+    receipt: (claimed) => claimed.id === task.id && (action === "stop" || claimed.state === "running"),
+  })
 
-export const startTask = (task: EngineTaskDetail) => run<EngineTaskDetail>(task, "start").then(taskDetail)
+export const startTask = (task: EngineTaskDetail) => run(task, "start").then(taskDetail)
 
 /** Claims one failed persona task for a relaunch at its revision; 202 with the running task. */
-export const relaunchTask = (task: EngineTaskDetail) => run<EngineTaskDetail>(task, "relaunch").then(taskDetail)
+export const relaunchTask = (task: EngineTaskDetail) => run(task, "relaunch").then(taskDetail)
 
 export const canStopTask = (task: EngineTaskDetail) => task.state === "running" && task.stoppable === true
 
@@ -1345,10 +1352,10 @@ export async function personaDeletion(persona: string): Promise<PersonaDeletion>
 }
 /** Deletes `persona`: `confirm` is its id as typed, `folder` the folder shown as erased. */
 export async function deletePersona(persona: string, confirm: string, folder: string | null): Promise<{ tasks: number }> {
-  const v = await ask<{ state?: string; tasks?: number }>("POST", `${personaPath(persona)}/deletion`, { confirm, folder })
   // Never said done on an answer that does not say so.
-  if (v.state !== "deleted" && v.state !== "failed") throw Object.assign(new EngineError(202, "réponse illisible"), { unknown: true })
-  return { tasks: v.tasks ?? 0 }
+  const done = await ask<{ state: string; tasks?: number }>("POST", `${personaPath(persona)}/deletion`, { confirm, folder },
+    { receipt: ({ state }) => state === "deleted" || state === "failed" })
+  return { tasks: done.tasks ?? 0 }
 }
 /** A deleted built-in persona is served again, with its default definition. */
 export const restorePersona = (persona: string) => ask("POST", `${personaPath(persona)}/restore`)

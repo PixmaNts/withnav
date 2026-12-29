@@ -40,6 +40,8 @@ pub struct AdminState {
     /// When the documents were last written, absent before the first file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub changed_at: Option<String>,
+    /// The installed version of Bosco.
+    pub version: String,
 }
 
 /// What a discovery run found on one connection.

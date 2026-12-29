@@ -31,12 +31,11 @@ assert lib.assertMsg (lib.versionAtLeast pkgs.rustc.version rustVersion)
   };
 
   # Bosco and the worker it looks for beside its own file. Its page is embedded from
-  # the committed bundle. Without a release version in its environment the program knows it is not a
-  # release, and never offers to replace itself: the system's configuration does that.
+  # the committed bundle.
   bosco = rustPlatform.buildRustPackage {
     pname = "bosco";
     inherit version;
-    # What `bosco --version` says; not the release version, which would offer updates.
+    # What `bosco --version` says.
     env.BOSCO_PACKAGE_VERSION = version;
     # Only what Cargo reads, so that a change of the module or of a document compiles nothing again.
     src = lib.fileset.toSource {

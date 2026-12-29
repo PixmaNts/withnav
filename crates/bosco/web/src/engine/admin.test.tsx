@@ -45,6 +45,7 @@ const STATE = {
   layers: [{ role: "instinct", model: "omniroute/openrouter/typesafe/jev-1.14" }],
   default_agent: "bosco",
   changed_at: "2026-12-16T09:00:00Z",
+  version: "0.16.0",
 }
 
 const readState = (call: Call): Reply | undefined => (call.path === "/api/v1/admin" ? { status: 200, body: STATE } : undefined)
@@ -82,9 +83,9 @@ describe("the administration shell", () => {
     render(<Admin onSignedOut={signedOut} />)
     await screen.findByText("OmniRoute du homelab")
     const menu = within(screen.getByRole("navigation", { name: "Administration" }))
-    expect(menu.getAllByRole("button").map((button) => button.textContent?.replace(/\d+$/, ""))).toEqual(["Fournisseurs", "Modèles", "Rôles", "Secrets", "Droits", "Serveurs MCP", "Agents extérieurs", "Appareils", "Connexion", "Données de côté", "Réglages", "Mises à jour"])
+    expect(menu.getAllByRole("button").map((button) => button.textContent?.replace(/\d+$/, ""))).toEqual(["Fournisseurs", "Modèles", "Rôles", "Secrets", "Droits", "Serveurs MCP", "Agents extérieurs", "Appareils", "Connexion", "Données de côté", "Réglages"])
     expect(menu.getByRole("button", { name: /^Fournisseurs/ }).getAttribute("aria-current")).toBe("page")
-    for (const title of ["Modèles", "Rôles", "Secrets", "Droits", "Appareils", "Réglages", "Mises à jour", "Fournisseurs"]) {
+    for (const title of ["Modèles", "Rôles", "Secrets", "Droits", "Appareils", "Réglages", "Fournisseurs"]) {
       nav(title)
       expect(screen.getByRole("heading", { level: 1, name: title })).toBeTruthy()
       expect(menu.getByRole("button", { name: new RegExp(`^${title}`) }).getAttribute("aria-current")).toBe("page")
@@ -98,6 +99,13 @@ describe("the administration shell", () => {
     expect(document.querySelector("[data-section=admin-last-change]")).toBeTruthy()
     nav("Données de côté")
     expect(document.querySelector("[data-section=admin-last-change]")).toBeNull()
+  })
+
+  it("says the installed version", async () => {
+    serve(readState)
+    render(<Admin onSignedOut={signedOut} />)
+    await screen.findByText("OmniRoute du homelab")
+    expect(document.querySelector("[data-section=installed-version]")?.textContent).toBe("Version installée : 0.16.0.")
   })
 
   it("opens the devices from their own address", async () => {
@@ -157,7 +165,7 @@ describe("the administration shell", () => {
     render(<div style={{ width: 360 }}><Admin onSignedOut={signedOut} /></div>)
     await screen.findByText("OmniRoute du homelab")
     const menu = screen.getByRole("navigation", { name: "Administration" })
-    expect(within(menu).getAllByRole("button")).toHaveLength(12)
+    expect(within(menu).getAllByRole("button")).toHaveLength(11)
     expect(menu.querySelector("ul")!.className).toContain("overflow-x-auto")
     // The tabs are no-wrap, so their min-content is wide: without a zero-minimum column (and a nav that may shrink) the
     // one-column grid grew to fit them and pushed the screen past the viewport, clipped on the right (seen at 360 px, 2026-12-21).

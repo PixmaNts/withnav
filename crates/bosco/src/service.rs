@@ -8,9 +8,9 @@
 //! `LoadCredentialEncrypted=`; nothing is sealed here.
 //!
 //! The unit starts the binary through the home's stable launch pointer `<home>/bin/current`, a
-//! symlink to the folder of the release to run: the updater installs a release beside the others
-//! and switches that pointer, so the unit never has to be rewritten for an update. The first
-//! install points it at the folder of the binary running the command.
+//! symlink to the folder of the release to run: a release unpacked beside the others is put in
+//! service by switching that pointer, without rewriting the unit. The first install points it at
+//! the folder of the binary running the command.
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -27,8 +27,8 @@ use crate::dirs::{BoscoDirs, create_private};
 use crate::public_access::{PublicAccess, parse_origin};
 use crate::telegram;
 
-/// The systemd user unit `install-service` writes and the updater restarts.
-pub const UNIT_NAME: &str = "bosco.service";
+/// The systemd user unit `install-service` writes.
+const UNIT_NAME: &str = "bosco.service";
 const ENV_DIR: &str = crate::dirs::APP_NAME;
 pub(crate) const ENV_FILE: &str = "env";
 pub(crate) const CREDENTIALS_DIR: &str = "credentials";
@@ -170,18 +170,18 @@ pub fn install(
 }
 
 /// The home's stable launch pointer: a symlink to the folder of the release the unit runs.
-pub fn launch_pointer(home: &Path) -> PathBuf {
+fn launch_pointer(home: &Path) -> PathBuf {
     home.join("bin").join("current")
 }
 
 /// The binary the unit starts: `bosco` in the folder [`launch_pointer`] names.
-pub fn pointer_binary(home: &Path) -> PathBuf {
+fn pointer_binary(home: &Path) -> PathBuf {
     launch_pointer(home).join("bosco")
 }
 
 /// Creates `<home>/bin/current` pointing at the folder of the running binary, unless a pointer
-/// already exists: the updater owns it from then on, and replacing it here would silently move the
-/// service back to whatever binary ran `install-service`.
+/// already exists: the owner switches it from then on, and replacing it here would silently move
+/// the service back to whatever binary ran `install-service`.
 fn ensure_launch_pointer(home: &Path) -> anyhow::Result<()> {
     let pointer = launch_pointer(home);
     match fs::symlink_metadata(&pointer) {

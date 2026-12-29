@@ -31,9 +31,8 @@ const QUICK_CHECK_ERROR_CHARS: usize = 200;
 
 #[derive(Debug, Clone, Serialize)]
 pub struct HealthDetail {
+    /// [`crate::VERSION`].
     pub version: &'static str,
-    /// The release this binary was built for, or `dev` ([`crate::update::RELEASE`]).
-    pub release: &'static str,
     pub engine_schema: i64,
     pub quick_check: String,
     pub pending_questions: u64,
@@ -195,8 +194,7 @@ pub fn detail(engine_db: &Path, config_dir: &Path, data_dir: &Path, now_ms: i64)
             );
             let last_cron_admission = last_cron_admission(&connection);
             HealthDetail {
-                version: env!("CARGO_PKG_VERSION"),
-                release: crate::update::RELEASE,
+                version: crate::VERSION,
                 engine_schema,
                 quick_check,
                 pending_questions,
@@ -215,8 +213,7 @@ pub fn detail(engine_db: &Path, config_dir: &Path, data_dir: &Path, now_ms: i64)
             }
         }
         Err(error) => HealthDetail {
-            version: env!("CARGO_PKG_VERSION"),
-            release: crate::update::RELEASE,
+            version: crate::VERSION,
             engine_schema: 0,
             quick_check: safe_quick_check(error.to_string()),
             pending_questions: 0,
@@ -271,7 +268,6 @@ pub fn report(dirs: &BoscoDirs, detail: &HealthDetail) -> Value {
     let config = dirs.session_config();
     let mut report = json!({
         "product": "bosco",
-        "version": env!("CARGO_PKG_VERSION"),
         "status": if healthy(detail) { "ok" } else { "degraded" },
         "config_dir": config.config_dir,
         "data_dir": config.data_dir,

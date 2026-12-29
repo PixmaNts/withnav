@@ -857,7 +857,7 @@ Status: **in service**. The six screens of release 0.11.0:
 4. **Conversation**: with any persona.
 5. **Personas**: role, model, tools, folder, automatic tasks.
 6. **Administration**: models and providers, secrets, MCP servers, rights, devices, Telegram, webhook,
-   backups, retention, time zone, updates.
+   backups, retention, time zone.
 
 Planned, with N2: the page that creates an extension. Later: a workflow may ship its **own web UI**, so
 the interface grows without designing everything upfront.

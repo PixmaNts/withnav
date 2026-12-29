@@ -52,8 +52,8 @@ impl OwnNames {
             });
         }
         if ip.is_unspecified() {
-            // Where the updater asks a host on every interface whether the new release works: a
-            // refusal would undo every update. No website can put an address in place of its name.
+            // A host on every interface also answers this machine's own requests. No website can
+            // put an address in place of its name.
             names.push(listening(match ip {
                 IpAddr::V4(_) => Ipv4Addr::LOCALHOST.into(),
                 IpAddr::V6(_) => Ipv6Addr::LOCALHOST.into(),

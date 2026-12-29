@@ -6,7 +6,7 @@ import type {
 } from "../admin-api"
 
 /** The screens of the Administration sub-navigation, in the order the owner reads them. */
-export type Screen = "providers" | "models" | "roles" | "secrets" | "settings" | "updates"
+export type Screen = "providers" | "models" | "roles" | "secrets" | "settings"
 
 export const describe = (e: unknown) => reasonOf(e)
 

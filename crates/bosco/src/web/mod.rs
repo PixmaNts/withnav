@@ -62,7 +62,6 @@ mod simulation;
 mod sources;
 mod tasks;
 mod telegram;
-mod update;
 mod workflows;
 
 use conversation_attachments::ConfirmedFolders;
@@ -179,8 +178,6 @@ pub struct HostState {
     events_eligible: bool,
     /// The webhook source's request budget per client address, apart from the public routes'.
     events_limit: Arc<limit::RateLimit>,
-    /// Administration › Mises à jour: the channel, the release offered and the install.
-    updates: Arc<crate::update::check::Updater>,
     /// What Administration needs to set the Telegram channel up; `None` answers those routes
     /// `503 telegram_unavailable`, so a host built without it never contacts Telegram.
     telegram: Option<Arc<crate::telegram::TelegramRuntime>>,
@@ -236,7 +233,6 @@ impl HostState {
             decision_tests: Arc::new(tokio::sync::Semaphore::new(1)),
             events_eligible: config.listen.ip().is_loopback() && config.public_origin.is_none(),
             events_limit: Arc::new(limit::RateLimit::new(PUBLIC_BUDGET, PUBLIC_WINDOW)),
-            updates: Arc::new(crate::update::check::Updater::unconfigured()),
             telegram: None,
             restarter: None,
         })
@@ -260,12 +256,6 @@ impl HostState {
     /// Let the owner restart the process from the page.
     pub fn with_restarter(mut self, restarter: Arc<crate::restart::Restarter>) -> Self {
         self.restarter = Some(restarter);
-        self
-    }
-
-    /// Serve Administration › Mises à jour from `updates`.
-    pub fn with_updates(mut self, updates: Arc<crate::update::check::Updater>) -> Self {
-        self.updates = updates;
         self
     }
 

@@ -148,6 +148,7 @@ impl HostAdmin {
             gone,
             workflow_decision_default: DEFAULT_DECISION_MODEL.to_owned(),
             changed_at: self.changed_at(),
+            version: crate::VERSION.to_owned(),
         })
     }
 

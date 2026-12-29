@@ -48,7 +48,7 @@ afterEach(() => { cleanup(); vi.unstubAllGlobals(); location.hash = "" })
 describe("the address of a screen", () => {
   it("follows the menu, so that a reload comes back to the same screen", async () => {
     serve()
-    for (const [label, address] of [["Mises à jour", "mises-a-jour"], ["Modèles", "modeles"], ["Réglages", "reglages"], ["Droits", "droits"], ["Fournisseurs", "fournisseurs"]]) {
+    for (const [label, address] of [["Modèles", "modeles"], ["Réglages", "reglages"], ["Droits", "droits"], ["Fournisseurs", "fournisseurs"]]) {
       render(<Admin onSignedOut={() => {}} />)
       fireEvent.click(within(await screen.findByRole("navigation", { name: "Administration" })).getByRole("button", { name: label }))
       expect(location.hash).toBe(`#administration/${address}`)
@@ -67,17 +67,6 @@ describe("the address of a screen", () => {
     const nav = await screen.findByRole("navigation", { name: "Administration" })
     await follow("#administration/inconnu")
     expect(within(nav).getByRole("button", { name: "Fournisseurs" }).getAttribute("aria-current")).toBe("page")
-  })
-
-  it("says the version in use after an update started from the menu reloaded the page", async () => {
-    BODIES["/api/v1/admin/update"] = { current: "0.2.0", channel: { state: "enabled" }, latest: null, available: false, checked_at: null, error: null }
-    BODIES["/api/v1/admin/update/status"] = { step: "done", version: "0.2.0", from: "0.1.0" }
-    serve()
-    render(<Admin onSignedOut={() => {}} />)
-    fireEvent.click(within(await screen.findByRole("navigation", { name: "Administration" })).getByRole("button", { name: "Mises à jour" }))
-    cleanup()
-    render(<Admin onSignedOut={() => {}} />)
-    expect(await screen.findByText("Vous utilisez maintenant 0.2.0.")).toBeTruthy()
   })
 })
 

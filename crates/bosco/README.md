@@ -1077,65 +1077,27 @@ Telegram routing were removed with it.
 
 ## Releases and their signature
 
-`bosco --version` and `GET /api/v1/health/detail` (`release`) name the build: the release
-version for a binary built by the release workflow from a tag (`BOSCO_RELEASE_VERSION`, set at
-compile time), `dev` for any other build, which `--version` prints as `bosco <crate version>
-(dev)`. A `dev` build is never offered updates. The release workflow verifies each signature with
-`crates/bosco/release.pub` right after signing, so a tag signed with another key fails instead of publishing archives every installed copy would
-refuse.
+`bosco --version`, `GET /api/v1/health/detail` (`version`) and the foot of Administration name the
+build: the release version for a binary built by the release workflow from a tag
+(`BOSCO_RELEASE_VERSION`, set at compile time), the version a package was made from
+(`BOSCO_PACKAGE_VERSION`, set by the Nix package), else `<crate version> (dev)`.
 
-A tag `vX.Y.Z` publishes `bosco-X.Y.Z-<target>.tar.gz` (the `bosco` and
-`bosco-n1-worker` binaries) for `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl`,
-each with a minisign signature `.minisig` whose trusted comment is
-`version:X.Y.Z target:<target> file:<archive>`. An archive is trusted only when its signature
-verifies against the public key embedded at build time from `crates/bosco/release.pub`.
+A tag `vX.Y.Z` publishes `bosco-X.Y.Z-<target>.tar.gz` (the `bosco` and `bosco-n1-worker`
+binaries) for `x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl`, each with a minisign
+signature `.minisig` whose trusted comment is `version:X.Y.Z target:<target> file:<archive>`. The
+owner checks it with `minisign` against `crates/bosco/release.pub` before installing.
 
-- **The public key** is `crates/bosco/release.pub` (the `minisign.pub` that `minisign -G` writes). A
-  build whose file holds no key reports « no release key configured » and keeps updates disabled.
+- **The public key** is `crates/bosco/release.pub` (the `minisign.pub` that `minisign -G` writes).
+  The release workflow verifies each signature with it right after signing, so a tag signed with
+  another key fails instead of publishing.
 - **The secret key never enters the repository.** The owner keeps it, signs locally with
   `scripts/sign-bosco-release.sh`, and gives the release workflow its content and password as
   the repository secrets `ASSISTANT_MINISIGN_KEY` and `ASSISTANT_MINISIGN_PASSWORD`. A tagged
   release without them fails rather than publish an unsigned archive; manual and pull-request
   runs build unsigned archives and never publish.
 
-### Updating from the web app
-
-Administration › **Mises à jour** shows the release offered, its changelog (the release notes),
-**Installer** and **Plus tard** (which hides the header's notice for that version only). Updates
-are offered only when all of these hold; otherwise the screen says which one does not:
-
-- a release build (never `dev`) with the owner's key in `release.pub`;
-- `serve` runs under `bosco.service` (its cgroup), not from a terminal or tmux, where
-  a release is installed and restarted by hand;
-- the unit starts `<home>/bin/current/bosco`. `install-service` writes it that way and creates
-  the launch pointer `<home>/bin/current` once, pointing at the folder of the binary that ran it;
-  an older unit is reported with the exact `install-service --force` command to run once.
-
-The host checks the GitHub Releases API of PixmaNts/withnav once a day and when the screen opens
-(answers cached six hours): stable releases only, strictly newer, never a downgrade. Installing
-starts `bosco update-apply` in a transient user unit (`systemd-run --user
---unit=bosco-update`), because a process of Bosco's own unit dies with it at
-the restart. The helper writes each step to `data/update/status.json`, which the page follows:
-
-1. downloads the archive (at most 256 MiB) and its `.minisig` for this target;
-2. verifies the signature before extracting anything, and requires the signed trusted comment to
-   name this version, this target and this archive;
-3. extracts only `bosco` and `bosco-n1-worker` into `<home>/bin/<version>/` (replacing what an
-   update cut off or rolled back left there), asks the new binary which database schema it reads,
-   and switches `bin/current` to it in one rename;
-4. `systemctl --user restart bosco`, then waits up to 60 s for the health route to
-   answer from the new binary (the unit's main process must run from that folder).
-
-The helper's end is one line of its own journal (`journalctl --user -u bosco-update`), with both
-versions: `update from 0.12.0 to 0.12.1 done`, or `… failed at <step>: <reason>` and what runs now.
-
-Downloads are HTTPS only. A release that reads another database schema could not open the home: it
-is not installed, and the status says it needs new data and configuration directories. If the
-restart fails or the new release never answers, the helper points `bin/current` back, restarts the
-previous release and reports what it put back and where `bin/current` points. Previous release
-folders are kept; removing old ones is left to the owner. When no helper runs any more (a reboot, a
-killed helper) and the new release is not the one running, the screen says where the install stopped
-and offers it again.
+Bosco does not replace itself. The owner unpacks a release into `<home>/bin/<version>/`, points
+`<home>/bin/current` at it and restarts `bosco.service`; the NixOS module is updated by NixOS.
 
 ## Administration
 

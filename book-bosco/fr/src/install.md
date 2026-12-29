@@ -33,7 +33,7 @@ tar -xzf bosco-0.16.0-x86_64-unknown-linux-musl.tar.gz -C ~/bosco-home/bin/0.16.
 ln -s 0.16.0 ~/bosco-home/bin/current
 ```
 
-L’archive contient deux programmes, `bosco` et `bosco-n1-worker`. Gardez-les ensemble. Le lien `bin/current` désigne la version utilisée : une mise à jour le changera, vos commandes resteront les mêmes.
+L’archive contient deux programmes, `bosco` et `bosco-n1-worker`. Gardez-les ensemble. Le lien `bin/current` désigne la version utilisée : vous le changerez pour [mettre à jour](backup-update.md#mettre-à-jour), vos commandes resteront les mêmes.
 
 ## 4. Préparer le service
 
@@ -96,6 +96,6 @@ Faites les étapes 1 à 3, puis lancez Bosco dans un terminal :
 BOSCO_TOKEN=$(openssl rand -hex 32) ~/bosco-home/bin/current/bosco --home ~/bosco-home serve
 ```
 
-Laissez ce terminal ouvert. `Ctrl-C` arrête Bosco, et avec lui tous les départs prévus. La page ne propose pas non plus les mises à jour dans ce mode.
+Laissez ce terminal ouvert. `Ctrl-C` arrête Bosco, et avec lui tous les départs prévus.
 
 Suite : [ouvrir la page et connecter un modèle](first-start.md).

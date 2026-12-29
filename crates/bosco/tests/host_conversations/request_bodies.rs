@@ -157,13 +157,6 @@ pub(super) fn object_only() -> Vec<Case> {
         .within(16 * 1024),
         case(
             "POST",
-            "/api/v1/admin/update/install",
-            json!({"version": "9.9.9"}),
-            json!(["9.9.9"]),
-        )
-        .within(1024),
-        case(
-            "POST",
             "/api/v1/sources/webhook",
             json!({"workflow": "bad id"}),
             json!(["bad id"]),

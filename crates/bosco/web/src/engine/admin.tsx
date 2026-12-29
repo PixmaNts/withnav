@@ -22,7 +22,6 @@ import { McpScreen } from "./admin/mcp"
 import { AsideScreen } from "../apps/aside"
 import { DevicesScreen } from "./admin/devices"
 import { SignInScreen } from "./admin/sign-in"
-import { UpdatesScreen, useUpdateOffer } from "./admin/updates"
 import { useHashArg } from "../app"
 import {
   aliasFor, catalogueOf, catalogueProblems, describe, explain, hasProblems, lacksKey, modelProblem, providerDrafts,
@@ -35,7 +34,7 @@ type Screen = ModelScreen | "mcp" | "acp"
 /**
  * Administration: the owner adds a provider, stores its key, declares or imports its models, assigns them to the
  * Bosco's roles and tests each connection — from this page, without editing a file or restarting the service.
- * Screens under one sub-navigation: Fournisseurs, Modèles, Rôles, Secrets, Droits, Serveurs MCP, Agents extérieurs, Appareils, Connexion, Réglages, Mises à jour.
+ * Screens under one sub-navigation: Fournisseurs, Modèles, Rôles, Secrets, Droits, Serveurs MCP, Agents extérieurs, Appareils, Connexion, Réglages.
  *
  * The page never sees a key twice: a connection reports where its credential comes from, and a key is sent once when
  * it is entered. Every document write names the revision the page read, so two screens cannot silently overwrite each
@@ -59,13 +58,12 @@ const NAV: { id: Tab; label: string }[] = [
   { id: "sign-in", label: "Connexion" },
   { id: "aside", label: "Données de côté" },
   { id: "settings", label: "Réglages" },
-  { id: "updates", label: "Mises à jour" },
 ]
 
 /** What follows `#administration/` while each screen shows, so that a reload comes back to it. */
 const ADDRESS: Record<Tab, string> = {
   providers: "fournisseurs", models: "modeles", roles: "roles", secrets: "secrets", rights: "droits", mcp: "serveurs-mcp", acp: "agents-exterieurs",
-  devices: "appareils", "sign-in": "connexion", aside: "donnees-de-cote", settings: "reglages", updates: "mises-a-jour",
+  devices: "appareils", "sign-in": "connexion", aside: "donnees-de-cote", settings: "reglages",
 }
 /** The screen at an address, the first one for an unknown address, and what follows its name: a part of Réglages, a model of Modèles. */
 function screenAt(arg: string): { screen: Tab; rest: string } {
@@ -200,7 +198,6 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
     setSelectedModel(at)
     setSizing({ index: at })
   }, [arg, load.status, models])
-  const update = useUpdateOffer(onSignedOut)
   // On a phone the sub-navigation scrolls sideways: a screen opened by its address still shows its own entry.
   const current = useRef<HTMLButtonElement>(null)
   useEffect(() => { current.current?.scrollIntoView?.({ block: "nearest", inline: "nearest" }) }, [screen, load.status])
@@ -479,11 +476,10 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
   const unusable = [...Object.values(agents), ...Object.values(layers)].filter((assignment) => modelProblem(state.catalogue, assignment.model) !== null).length
     + (workflow_decision && modelProblem(state.catalogue, workflow_decision) !== null ? 1 : 0)
   const goneUsed = state.gone.filter((alias) => (state.used_by[alias] ?? []).length > 0).length
-  const badges: Partial<Record<Tab, { count: number; tone: "bad" | "warn" | "acc"; what: string }>> = {
+  const badges: Partial<Record<Tab, { count: number; tone: "bad" | "warn"; what: string }>> = {
     providers: missingKeys > 0 ? { count: missingKeys, tone: "warn", what: "sans clé" } : undefined,
     models: goneUsed > 0 ? { count: goneUsed, tone: "bad", what: "modèle disparu encore utilisé" } : undefined,
     roles: unusable > 0 ? { count: unusable, tone: "bad", what: "modèle indisponible" } : undefined,
-    updates: update.version ? { count: 1, tone: "acc", what: "version disponible" } : undefined,
   }
   const edited: Partial<Record<Tab, boolean>> = { providers: catalogueDirty, models: catalogueDirty, roles: assignmentsDirty, settings: settingsDirty }
 
@@ -506,7 +502,7 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
                       here ? "bg-card font-medium shadow-[0_0_0_1px_var(--border)]" : "bg-transparent")}>
                     <span className="min-w-0 flex-1 whitespace-nowrap">{label}</span>
                     {badge && (
-                      <span className={cn("num min-w-[1.125rem] rounded-full px-1.5 text-center text-meta leading-[1.125rem] font-semibold", badge.tone === "bad" ? "bg-destructive text-white" : badge.tone === "acc" ? "bg-primary text-primary-foreground" : "bg-warn/18 text-warn")}>{badge.count}</span>
+                      <span className={cn("num min-w-[1.125rem] rounded-full px-1.5 text-center text-meta leading-[1.125rem] font-semibold", badge.tone === "bad" ? "bg-destructive text-white" : "bg-warn/18 text-warn")}>{badge.count}</span>
                     )}
                     {edited[id] && <span role="img" aria-label="modifications non enregistrées" className="size-2 shrink-0 rounded-full bg-primary" />}
                   </button>
@@ -577,7 +573,6 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
           {/* Read at each opening: a removal answered elsewhere adds to it. */}
           {screen === "aside" && <AsideScreen />}
           {panel("settings", <SettingsScreen onSignedOut={onSignedOut} notify={notify} onDirty={setSettingsDirty} />)}
-          {panel("updates", <UpdatesScreen onSignedOut={onSignedOut} notify={notify} />)}
 
           {catalogueDirty && (screen === "providers" || screen === "models") && (
             <SaveBar saving={busy} saveLabel="Enregistrer les fournisseurs et les modèles" discardLabel="Annuler les modifications des fournisseurs et des modèles"
@@ -597,6 +592,7 @@ export function Admin({ onSignedOut }: { onSignedOut: () => void }) {
               Dernière écriture : {momentFr(state.changed_at)}.
             </p>
           )}
+          <p className="m-0 text-meta text-muted-foreground" data-section="installed-version">Version installée : {state.version}.</p>
         </div>
       </div>
       {replacing && (

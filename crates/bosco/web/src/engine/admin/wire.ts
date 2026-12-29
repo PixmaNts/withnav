@@ -20,5 +20,6 @@ export function wire(body: unknown): unknown {
     gone: (flat.gone_models ?? []).map((model: Raw) => model.alias),
     workflow_decision_default: flat.workflow_decision_default ?? "",
     changed_at: flat.changed_at,
+    version: flat.version,
   }
 }

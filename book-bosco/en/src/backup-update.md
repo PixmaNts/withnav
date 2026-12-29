@@ -108,21 +108,38 @@ mv -n ~/bosco-before/backups/* ~/bosco-home/backups/
 
 ## Update
 
-1. Open « Administration », then **« Mises à jour »** (updates).
-2. Read what is new.
-3. Make a [backup](#back-up).
-4. Click the **« Installer »** (install) button followed by the version number.
+Bosco does not update itself: you replace the program. With NixOS, [follow the NixOS page](nixos.md#update).
 
-Bosco checks the signature, restarts and reloads the page. If the new version does not answer, it puts the old one back.
+1. Read what is new on the [releases page](https://github.com/PixmaNts/withnav/releases).
+2. Make a [backup](#back-up).
+3. Download the new version and check its signature. Replace `NEW_VERSION` with its number, such as the one in the release title, and set `ARCH` to your machine:
 
-**If the new version keeps its data another way**, Bosco does not install it and says so, in English (`another format`). It needs a new installation, with a new folder and a new configuration: follow [Install Bosco](install.md) with another name than `~/bosco-home`, and keep the old folder. Nothing is converted there nor erased.
+   ```sh
+   cd ~
+   VERSION=NEW_VERSION
+   ARCH=x86_64    # or aarch64
+   ARCHIVE=bosco-$VERSION-$ARCH-unknown-linux-musl.tar.gz
+   curl -LO https://github.com/PixmaNts/withnav/releases/download/v$VERSION/$ARCHIVE
+   curl -LO https://github.com/PixmaNts/withnav/releases/download/v$VERSION/$ARCHIVE.minisig
+   minisign -Vm $ARCHIVE -P RWSZh+WDP4xWzggxBg2MWicj0UsxCu0Y8QCN9JvK7YMpPq2rZW6Azih1
+   ```
 
-If the machine lost power during the installation and Bosco no longer starts, put the old version back yourself. `ls ~/bosco-home/bin` lists the versions present. Replace `OLD_VERSION` with the previous one:
+   If the check fails, do not install this archive.
+
+4. In the same terminal, unpack it beside the old one, change the link and restart:
+
+   ```sh
+   mkdir -p ~/bosco-home/bin/$VERSION
+   tar -xzf $ARCHIVE -C ~/bosco-home/bin/$VERSION --strip-components=1
+   ln -sfn $VERSION ~/bosco-home/bin/current && systemctl --user restart bosco
+   ```
+
+If the new version does not start, put the old one back. `ls ~/bosco-home/bin` lists the versions present. Replace `OLD_VERSION` with the previous one:
 
 ```sh
 ln -sfn OLD_VERSION ~/bosco-home/bin/current && systemctl --user restart bosco
 ```
 
-The page looks for a new version once a day and never installs anything without you. Updates are offered only if Bosco runs as a [service](install.md#4-prepare-the-service).
+**If the new version keeps its data another way**, it refuses to start, without touching the database, and the journal says so (`comes from another version of Bosco`). It needs a new installation: follow [Install Bosco](install.md) with another name than `~/bosco-home`, and keep the old folder. Nothing is converted there nor erased.
 
 Next: [troubleshooting and limits](troubleshooting.md).

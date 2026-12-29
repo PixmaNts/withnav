@@ -125,9 +125,7 @@ async fn health_detail_reports_counts_and_never_leaks_titles_or_ids() {
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let body = json_body(response).await;
-    assert_eq!(body["version"], env!("CARGO_PKG_VERSION"));
-    // Test builds never carry BOSCO_RELEASE_VERSION, so they identify as a dev build.
-    assert_eq!(body["release"], "dev");
+    assert_eq!(body["version"], installed_version());
     assert_eq!(body["engine_schema"], bosco_engine::SCHEMA_VERSION);
     assert_eq!(body["quick_check"], "ok");
     assert_eq!(body["pending_questions"], 1);
@@ -190,8 +188,7 @@ fn assistant_health_reports_the_schema_and_counts_without_starting_personas() {
     );
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["product"], "bosco");
-    assert_eq!(report["version"], env!("CARGO_PKG_VERSION"));
-    assert_eq!(report["release"], "dev");
+    assert_eq!(report["version"], installed_version());
     assert_eq!(report["status"], "ok");
     assert_eq!(report["engine_schema"], bosco_engine::SCHEMA_VERSION);
     assert_eq!(report["quick_check"], "ok");
@@ -262,6 +259,15 @@ fn assistant_health_reports_the_vault_state_and_never_a_secret() {
     assert_eq!(health(&key)["vault"]["state"], "locked:key_missing");
 }
 
+// Test builds never carry BOSCO_RELEASE_VERSION: the crate version marked `(dev)` keeps two local
+// builds apart, and a package (Nix) names the version it was made from instead.
+fn installed_version() -> String {
+    option_env!("BOSCO_PACKAGE_VERSION").map_or_else(
+        || concat!(env!("CARGO_PKG_VERSION"), " (dev)").to_owned(),
+        str::to_owned,
+    )
+}
+
 #[test]
 fn the_version_names_a_dev_build_without_a_release_version() {
     let output = Command::new(BIN)
@@ -270,27 +276,18 @@ fn the_version_names_a_dev_build_without_a_release_version() {
         .output()
         .unwrap();
     assert!(output.status.success());
-    // The crate version keeps two dev builds apart; `(dev)` says it is no release. A package
-    // (Nix) names the version it was made from instead.
-    let said = option_env!("BOSCO_PACKAGE_VERSION").map_or_else(
-        || concat!(env!("CARGO_PKG_VERSION"), " (dev)").to_owned(),
-        str::to_owned,
-    );
     assert_eq!(
         String::from_utf8_lossy(&output.stdout),
-        format!("bosco {said}\n")
+        format!("bosco {}\n", installed_version())
     );
     assert!(output.stderr.is_empty());
 }
 
-// A Nix build said `bosco 0.1.0 (dev)` on 0.13.0. It names its version without becoming a
-// release build, which would offer to replace the program the system's configuration installed.
+// A Nix build said `bosco 0.1.0 (dev)` on 0.13.0.
 #[test]
-fn the_nix_package_names_its_version_and_stays_a_dev_build() {
+fn the_nix_package_names_its_version() {
     let nix = include_str!("../../../nix/packages.nix");
     assert!(nix.contains("env.BOSCO_PACKAGE_VERSION = version;"));
-    assert!(!nix.contains("BOSCO_RELEASE_VERSION"));
-    assert_eq!(bosco::update::RELEASE, bosco::update::DEV_RELEASE);
 }
 
 // Given a home whose channel is turned off, then on with a server holding the running mark

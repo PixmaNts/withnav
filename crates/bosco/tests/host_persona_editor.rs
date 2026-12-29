@@ -2386,6 +2386,40 @@ fn dirs_have_history(dirs: &BoscoDirs, id: &str) -> bool {
     dirs.data_dir.join(format!("personas/{id}.db")).is_file()
 }
 
+// Given Budget granted an MCP server whole
+// When Bosco proposes exact tools of it without saying `whole`, and the owner accepts
+// Then Budget holds the tools the proposal showed, not the whole server
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_proposed_list_of_mcp_tools_replaces_a_whole_grant() {
+    let mcp = fixture(&[support::SEARCH, support::SIBLING]).await;
+    let model = support::scripted_model().await;
+    let host = Host::with_provider(model, Some(support::declaration(&mcp))).await;
+    host.grant_introspection().await;
+    let view = host.definition_of("budget").await;
+    let whole = json!([{"server": "searxng", "whole": true, "tools": []}]);
+    host.save("budget", &with_mcp(&view, whole)).await;
+
+    let conversation = host.create("bosco").await;
+    let id = host
+        .propose(
+            &conversation,
+            r#"call persona_propose {"persona": "budget", "mcp": [{"server": "searxng", "tools": ["searxng_web_search"]}]}"#,
+        )
+        .await;
+    let proposal = host.proposal(&id).await;
+    assert_eq!(line(&proposal, "MCP searxng"), "searxng_web_search");
+    let accepted = host.answer(&id, &proposal["shown"], "accept").await;
+    assert_eq!(accepted.status(), StatusCode::NO_CONTENT);
+
+    let server = host.definition_of("budget").await["mcp"]["servers"][0].clone();
+    assert_eq!(
+        (&server["whole"], &server["granted"]),
+        (&json!(false), &json!(["searxng_web_search"])),
+        "{server}"
+    );
+    host.personas.close().await;
+}
+
 // Given Bosco granted introspection
 // When it proposes a new persona and a change to one, and Bosco restarts
 // Then both wait, nothing is written; the owner alone accepts, each once, on the version shown

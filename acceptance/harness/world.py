@@ -144,7 +144,7 @@ class Bosco:
         if fixture.exists() and not self.configured:
             self.pair()
             state = self.get("admin")
-            if not state["models"]:
+            if not state["catalogue"]["models"]:
                 provider = json.loads(fixture.read_text())
                 catalogue = {"version": 1, "providers": {"fake": provider}, "models": [
                     {"provider": "fake", "model": "chat", "api": "chat", "supports_tools": True, "context_window": 128000},

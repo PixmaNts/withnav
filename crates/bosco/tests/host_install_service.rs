@@ -400,7 +400,7 @@ fn install_service_quotes_paths_with_spaces_and_takes_the_listen_address() {
 // Given a home without a launch pointer
 // When `install-service` runs
 // Then `<home>/bin/current` points at the folder of the binary that ran it, and the unit starts
-//   `<home>/bin/current/bosco`; a second forced install keeps a pointer the updater moved
+//   `<home>/bin/current/bosco`; a second forced install keeps a pointer moved by hand
 #[cfg(unix)]
 #[test]
 fn install_service_creates_the_launch_pointer_once_and_keeps_an_existing_one() {

@@ -260,6 +260,7 @@ async fn a_proxy_alias_is_never_looked_up_and_only_the_owner_may_ask() {
     let home = Home::new("http://127.0.0.1:9/v1").await;
     let cookie = home.cookie().await;
     let state = body(home.read(&cookie, "/api/v1/admin").await).await;
+    assert_eq!(state["version"], bosco::VERSION);
     let mut document = catalogue("http://127.0.0.1:9/v1");
     document["providers"]["local"]["proxy"] = json!(true);
     let written = home

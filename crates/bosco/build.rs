@@ -21,11 +21,6 @@ fn copy_files(source: &Path, destination: &Path) -> std::io::Result<()> {
 }
 
 fn main() -> std::io::Result<()> {
-    // The updater installs the release archive built for this binary's own target.
-    println!(
-        "cargo:rustc-env=BOSCO_TARGET={}",
-        std::env::var("TARGET").expect("cargo sets TARGET")
-    );
     // The shared Bosco web app; its committed bundle is rebuilt by `npm run build` there.
     let source = Path::new("web/dist-single");
     println!("cargo:rerun-if-changed=web/dist-single");

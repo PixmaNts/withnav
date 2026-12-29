@@ -12,7 +12,6 @@
 //! - [`restore`]: restore a backup into a fresh home after verifying every file.
 //! - [`service`]: write the systemd user unit and private env template.
 //! - [`health`]: engine counts, schema and quick check for the owner and the CLI.
-//! - [`update`]: the build's release identity and release signature verification.
 //! - [`profile`]: its contract, agent, tool ceiling and flow catalogue.
 //! - [`host`]: the session service started over both, answering the owner or analysing an
 //!   external observation.
@@ -84,10 +83,21 @@ mod task_run;
 pub mod task_turns;
 pub mod telegram;
 mod tools;
-pub mod update;
 pub mod vault;
 pub mod web;
 pub mod workflow_tools;
+
+/// What `bosco --version`, the health facts and the administration call the installed version: the
+/// release the workflow built (`BOSCO_RELEASE_VERSION`), the version a Nix package was made from
+/// (`BOSCO_PACKAGE_VERSION`; the crate's own number is not the product's), else the crate's marked
+/// `(dev)`, so two local builds can still be told apart.
+pub const VERSION: &str = match (
+    option_env!("BOSCO_RELEASE_VERSION"),
+    option_env!("BOSCO_PACKAGE_VERSION"),
+) {
+    (Some(version), _) | (_, Some(version)) if !version.is_empty() => version,
+    _ => concat!(env!("CARGO_PKG_VERSION"), " (dev)"),
+};
 
 pub use dirs::BoscoDirs;
 pub use host::{Bosco, HostError, Reply};

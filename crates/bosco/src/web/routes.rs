@@ -267,9 +267,6 @@ fn administration() -> Vec<Declared> {
         Owner.post("/api/v1/admin/backups", backups::create),
         Owner.put("/api/v1/admin/backups", settings::put_backups),
         Owner.delete("/api/v1/admin/backups/{name}", backups::delete),
-        OwnerAct.get("/api/v1/admin/update", update::view),
-        Owner.post("/api/v1/admin/update/install", update::install),
-        Owner.get("/api/v1/admin/update/status", update::status),
     ]
 }
 

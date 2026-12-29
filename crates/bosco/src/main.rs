@@ -13,7 +13,7 @@ use time::OffsetDateTime;
 
 /// Bosco, the personal assistant, on the WithNav session harness.
 #[derive(Debug, Parser)]
-#[command(name = "bosco", version = bosco::update::DISPLAY_VERSION)]
+#[command(name = "bosco", version = bosco::VERSION)]
 struct Cli {
     /// Keep configuration, data and the personas' working folders under this folder
     /// (`config/`, `data/`, `personas/`) instead of the user's directories. `BOSCO_HOME`
@@ -53,9 +53,6 @@ enum Commands {
     /// Start the session service, check the persona definitions and roots, print where it keeps
     /// its data, and stop.
     Health,
-    /// Print the database schema this binary reads; the updater asks a new release.
-    #[command(hide = true)]
-    SchemaVersion,
     /// Write a consistent copy of the home into a new directory: every SQLite database with
     /// `VACUUM INTO`, the configuration, state files, workspace and persona roots, and a
     /// manifest. Refused if the directory exists; safe while `serve` runs.
@@ -88,24 +85,6 @@ enum Commands {
         /// Replace an existing unit file.
         #[arg(long)]
         force: bool,
-    },
-    /// The detached helper the web host starts to install one release (download, signature,
-    /// install, restart, health, rollback); it reports to the home's update status file. Not
-    /// meant to be run by hand.
-    #[command(hide = true)]
-    UpdateApply {
-        #[arg(long)]
-        version: String,
-        /// The release running when the update started.
-        #[arg(long)]
-        from: String,
-        #[arg(long)]
-        archive_url: String,
-        #[arg(long)]
-        signature_url: String,
-        /// The host's public health route, checked after the restart.
-        #[arg(long)]
-        health_url: String,
     },
     /// Create the encrypted secrets vault's key (never overwriting one) or report its state.
     Vault {
@@ -197,36 +176,11 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             access,
             dangerously_disable_authentication,
         } => {
-            let home = home_of(cli.home.clone())?;
             let mut dirs = dirs(cli.home)?;
             dirs.authentication_off |= dangerously_disable_authentication;
-            let restart = bosco::web::serve(dirs, home, listen, access.into()).await?;
+            let restart = bosco::web::serve(dirs, listen, access.into()).await?;
             RESTART.store(restart, Ordering::Release);
             Ok(ExitCode::SUCCESS)
-        }
-        Commands::UpdateApply {
-            version,
-            from,
-            archive_url,
-            signature_url,
-            health_url,
-        } => {
-            let home = home_of(cli.home)?
-                .ok_or_else(|| anyhow::anyhow!("update-apply requires an explicit --home"))?;
-            let plan = bosco::update::apply::Plan {
-                version,
-                from,
-                target: bosco::update::TARGET.to_owned(),
-                archive_url,
-                signature_url,
-            };
-            Ok(
-                if bosco::update::apply::run(&home, plan, health_url).await? {
-                    ExitCode::SUCCESS
-                } else {
-                    ExitCode::FAILURE
-                },
-            )
         }
         Commands::Pair { url, revoke_all } => {
             let dirs = dirs(cli.home)?;
@@ -257,10 +211,6 @@ async fn run(cli: Cli) -> anyhow::Result<ExitCode> {
                     eprintln!("authentication is off: this link is of no use until it is back on");
                 }
             }
-            Ok(ExitCode::SUCCESS)
-        }
-        Commands::SchemaVersion => {
-            println!("{}", bosco_engine::SCHEMA_VERSION);
             Ok(ExitCode::SUCCESS)
         }
         Commands::Health => {

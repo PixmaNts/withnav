@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { HttpError } from "@withnav/chat"
-import { getUpdate, discoverModels } from "./admin-api"
+import { discoverModels } from "./admin-api"
 import { answerSecret, boscoSessionClient, getDefinition, listPersonas, personaTools } from "./conversation-client"
 
 /**
@@ -40,9 +40,7 @@ it("sends the header with the reads that make the host act, which it refuses wit
   serve(json({}))
   await getDefinition("bosco", signedOut)
   await discoverModels("mock").catch(() => {})
-  await getUpdate().catch(() => {})
-  await getUpdate(true).catch(() => {})
-  expect(calls.map((c) => c.path)).toEqual(["/api/v1/personas/bosco/definition", "/api/v1/admin/providers/mock/models", "/api/v1/admin/update", "/api/v1/admin/update?refresh=1"])
+  expect(calls.map((c) => c.path)).toEqual(["/api/v1/personas/bosco/definition", "/api/v1/admin/providers/mock/models"])
   for (const call of calls) {
     expect(call.method).toBe("GET")
     expectCookieOnly(call, true)

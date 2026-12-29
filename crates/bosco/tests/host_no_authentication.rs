@@ -876,7 +876,7 @@ fn a_get_that_acts_asks_for_the_pages_header() {
         }
     }
     assert_eq!(outside.calls(), before);
-    assert_eq!(acting.len(), 3);
+    assert_eq!(acting.len(), 2);
     for path in acting {
         let answer = server.get_as(&path, ("x-bosco-request", "1"));
         assert_ne!(answer.status, 403, "{path}");

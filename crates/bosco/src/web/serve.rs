@@ -13,17 +13,13 @@ use crate::persona_host::PersonaHost;
 use crate::public_access::{self, PublicAccess};
 use crate::restart::Restarter;
 use crate::telegram::TelegramRuntime;
-use crate::update::check::Updater;
 
 /// Open engine.db (creating it in a new home), start one session service per conversational
 /// persona, and serve the web app and API on `listen`. On a signal, the personas' sessions are
-/// closed first (each ends its event stream), then the listener drains. `home` is the explicit
-/// `--home` (or `BOSCO_HOME`) the host runs on: only such a host, under the systemd unit
-/// `install-service` wrote for it, may update itself. `flags` holds the public address and the
-/// trusted proxies given on the command line: each wins over `bosco.json`.
+/// closed first (each ends its event stream), then the listener drains. `flags` holds the public
+/// address and the trusted proxies given on the command line: each wins over `bosco.json`.
 pub async fn serve(
     dirs: BoscoDirs,
-    home: Option<std::path::PathBuf>,
     listen: SocketAddr,
     flags: PublicAccess,
 ) -> anyhow::Result<bool> {
@@ -36,8 +32,6 @@ pub async fn serve(
     let personas = PersonaHost::start(&dirs, None, &engine)?;
     let telegram = telegram_runtime();
     let (listener, config) = bind(listen, &access).await?;
-    let updates = Updater::for_host(home.as_deref(), &dirs.data_dir, config.listen);
-    let updates = Arc::new(updates);
     // Held as long as this host lets everybody in, for `health` in another process.
     let _open_mark = warn_if_open(&dirs, &config)?;
     let restarter = Restarter::of_this_process();
@@ -48,7 +42,6 @@ pub async fn serve(
         .with_bosco_dirs(&dirs)
         .with_telegram(telegram.clone())
         .with_restarter(restarter.clone())
-        .with_updates(updates.clone())
         .with_trusted_proxies(access.trusted_proxies.clone(), flags.clone());
     if dirs.authentication_off {
         state = state
@@ -58,7 +51,7 @@ pub async fn serve(
     // A failed startup must not consume an update or start a billable persona turn: nothing
     // runs before this point.
     let acting = start_acting(&engine, &state);
-    let lingering = start_lingering(&engine, &state, &personas, telegram, updates);
+    let lingering = start_lingering(&engine, &state, &personas, telegram);
     print_address(&config, &access, &flags, dirs.authentication_off);
     let restart = restarter.clone();
     listen_until_stopped(listener, state, restart, acting, personas).await?;
@@ -231,7 +224,6 @@ fn start_lingering(
     state: &HostState,
     personas: &PersonaHost,
     telegram: Arc<TelegramRuntime>,
-    updates: Arc<Updater>,
 ) -> JoinSet<()> {
     let mut lingering = JoinSet::new();
     lingering.spawn(engine.clone().run_reminders());
@@ -242,8 +234,6 @@ fn start_lingering(
     if let Some(backups) = state.automatic_backups() {
         lingering.spawn(backups.run());
     }
-    // Once a day, only when this host may update itself; a failed check is logged, never fatal.
-    lingering.spawn(updates.run_daily());
     // The owner's Telegram places, only when config/telegram.json opts in; the bot token is
     // never printed. Polled only once the listener is bound, so a host that fails to start never
     // reads or answers a Telegram message.

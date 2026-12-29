@@ -166,6 +166,8 @@ export type AdminState = {
   workflow_decision_default: string
   /** When the files were last written. */
   changed_at?: string
+  /** The installed version of Bosco. */
+  version: string
 }
 
 /** An empty set of layers is not written. */
@@ -332,103 +334,6 @@ export async function writeRetention(revision: number, enabled: boolean, days: n
     if (Number.isSafeInteger(runs) && runs > 0) return { unconfirmed: runs }
     throw error
   }
-}
-
-// Administration › Mises à jour (`crates/bosco/API.md`, /api/v1/admin/update). The page reads whether this host
-// may update itself and the release offered, starts the install, and follows the helper's steps; the helper itself
-// runs apart from the service, so the page keeps reading its status across the restart.
-
-/** Why this host never updates itself. */
-export type UpdateDisabledReason = "dev_build" | "nix_package" | "no_release_key" | "not_under_service"
-
-export type UpdateChannel =
-  | { state: "enabled" }
-  | { state: "disabled"; reason: UpdateDisabledReason | string; detail: string }
-
-export type UpdateOffer = { version: string; notes: string; published_at: string | null; size: number }
-
-export type UpdateView = {
-  current: string
-  channel: UpdateChannel
-  latest: UpdateOffer | null
-  available: boolean
-  checked_at: string | null
-  error: string | null
-}
-
-export type UpdateStep = "idle" | "download" | "signature" | "install" | "restart" | "health" | "done" | "failed"
-
-export type UpdateStatus = {
-  step: UpdateStep | string
-  version?: string
-  from?: string
-  failed_step?: UpdateStep | string
-  reason?: string
-  restored?: { pointer: boolean; previous_running: boolean }
-  /** Where `bin/current` points once the helper stopped, as read from the disk. */
-  pointer?: string
-  /** An in-progress step whose helper no longer runs: it will never move, and the install is offered again. */
-  stale?: boolean
-  updated_at?: string
-}
-
-const objectValue = (value: unknown): Record<string, unknown> | undefined =>
-  typeof value === "object" && value !== null && !Array.isArray(value) ? value as Record<string, unknown> : undefined
-const str = (value: unknown) => (typeof value === "string" ? value : undefined)
-const num = (value: unknown) => (typeof value === "number" && Number.isFinite(value) ? value : undefined)
-
-export function updateView(v: unknown): UpdateView | null {
-  const o = objectValue(v)
-  const channel = objectValue(o?.channel)
-  if (!o || typeof o.current !== "string" || !channel || typeof channel.state !== "string") return null
-  const latest = objectValue(o.latest)
-  return {
-    current: o.current,
-    channel: channel.state === "enabled"
-      ? { state: "enabled" }
-      : { state: "disabled", reason: str(channel.reason) ?? "", detail: str(channel.detail) ?? "", ...(typeof channel.command === "string" ? { command: channel.command } : {}) },
-    latest: latest && typeof latest.version === "string"
-      ? { version: latest.version, notes: str(latest.notes) ?? "", published_at: str(latest.published_at) ?? null, size: num(latest.size) ?? 0 }
-      : null,
-    available: o.available === true,
-    checked_at: str(o.checked_at) ?? null,
-    error: str(o.error) ?? null,
-  }
-}
-
-export function updateStatus(v: unknown): UpdateStatus | null {
-  const o = objectValue(v)
-  if (!o || typeof o.step !== "string") return null
-  const restored = objectValue(o.restored)
-  return {
-    step: o.step,
-    version: str(o.version), from: str(o.from), failed_step: str(o.failed_step), reason: str(o.reason), updated_at: str(o.updated_at),
-    pointer: str(o.pointer), stale: o.stale === true,
-    restored: restored ? { pointer: restored.pointer === true, previous_running: restored.previous_running === true } : undefined,
-  }
-}
-
-/** Whether this host may update itself and the release offered; `refresh` asks the releases API again. */
-export async function getUpdate(refresh = false): Promise<UpdateView> {
-  const view = updateView(await ask("GET", refresh ? "/api/v1/admin/update?refresh=1" : "/api/v1/admin/update"))
-  if (view) return view
-  throw new EngineError(200, "réponse illisible")
-}
-
-/** Start installing `version`, the release offered: the service answers with the first step. */
-export async function installUpdate(version: string): Promise<UpdateStatus> {
-  const status = updateStatus(await ask("POST", "/api/v1/admin/update/install", { version }))
-  if (status) return status
-  const unreadable = new EngineError(200, "réponse illisible")
-  unreadable.unknown = true
-  throw unreadable
-}
-
-/** Where the running update stands, `idle` when none was started. */
-export async function getUpdateStatus(): Promise<UpdateStatus> {
-  const status = updateStatus(await ask("GET", "/api/v1/admin/update/status"))
-  if (status) return status
-  throw new EngineError(200, "réponse illisible")
 }
 
 // The Telegram channel's setup (`/api/v1/admin/telegram`). The bot token is sent once and never read back.

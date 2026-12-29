@@ -36,7 +36,7 @@ assert lib.assertMsg (lib.versionAtLeast pkgs.rustc.version rustVersion)
   bosco = rustPlatform.buildRustPackage {
     pname = "bosco";
     inherit version;
-    # What `bosco --version` says; not the release version, which would offer updates.
+    # What `bosco --version` says.
     env.BOSCO_PACKAGE_VERSION = version;
     # Only what Cargo reads, so that a change of the module or of a document compiles nothing again.
     src = lib.fileset.toSource {

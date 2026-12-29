@@ -14,9 +14,8 @@ machine. A password removes that need, and gives anyone who reaches the page som
 - **Off until the owner turns it on** in Administration › Connexion. While it is off, the sign-in
   route answers `404` like any unknown path, and the page is the pairing screen. The link always
   works, with the password on or off.
-- **One account, in a table of its own** in `browser.db`, whose row exists only while the password is
-  on. How each session was opened is in another new table. The tables release 0.11.0 knows are
-  unchanged, because it inserts into some without naming columns: it can open the file after a rollback.
+- **One account** in `browser.db`, whose row exists only while the password is on. Each session keeps
+  how it was opened.
 - **Argon2id, 19 MiB, 2 passes, 1 lane** (OWASP's minimum), with a random salt. The figures are stored
   with the hash, so raising them leaves the current password valid. 12 characters at least, no rule on
   which ones, 1,024 bytes at most.

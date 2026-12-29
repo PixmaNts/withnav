@@ -8,6 +8,7 @@ requests land in `develop`.
 
 ### After updating
 
+- Bosco: connect your browsers again once. The password and the identity provider are kept.
 - Bosco: `models.json` and `config.json` are now the model settings themselves; `engine.db` holds no
   copy. What only the database held is not carried over: the display labels, what was switched off,
   the proxy marks and the workflow decision model. Set them again in Administration.

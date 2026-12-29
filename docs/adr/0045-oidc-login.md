@@ -42,7 +42,7 @@ factor. An owner who runs an identity provider at home already has an account th
   into a sentence and removes. The code and the state are left in no address bar nor history, and nothing in
   the request can choose where the browser goes.
 - **The client's secret is in the vault**, as `oidc_client_secret`, in one value with the issuer and the
-  client it was given for; the rest is one row of a new table of `browser.db`. A crash between the two
+  client it was given for; the rest is one row of a table of `browser.db`. A crash between the two
   writes, or a backup made then, can leave them at two moments: the secret is used only for the client it
   names, and is otherwise as missing. Changing the address or the client asks for the secret again.
 - **Only Administration › Connexion handles that secret**, because only it asks for the proof above. The
@@ -81,8 +81,7 @@ be protected accordingly. Signing out at the provider does not disconnect the br
 last 30 days and are ended in Administration › Appareils.
 
 A backup holds the provider's address, the client identifier and the owner's `sub`, and the secret only
-inside the encrypted vault. A restore keeps the linked identity. An older release opens the same
-`browser.db` and ignores the new table; its secret then stays in the vault until this version is back.
+inside the encrypted vault. A restore keeps the linked identity.
 
 The access log of a proxy holds the address of the callback, with its code and state. The code serves once,
 and only with what the server remembers and the cookie of the browser that asked: who reads the log later can

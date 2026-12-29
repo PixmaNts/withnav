@@ -1,6 +1,5 @@
 //! The paired browsers seen and managed from the owner's page: minting, cancelling and using a
-//! pairing link, listing the browsers, disconnecting one or all the others, and sharing
-//! `browser.db` with a release that knows none of this.
+//! pairing link, listing the browsers, and disconnecting one or all the others.
 
 use std::path::PathBuf;
 
@@ -203,7 +202,7 @@ async fn an_expired_link_pairs_nobody_and_is_not_listed() {
     let link = home.link(&owner).await;
     let changed = Connection::open(home.db())
         .unwrap()
-        .execute("UPDATE pairing_codes SET expires_at = ?1", [now_ms() - 1])
+        .execute("UPDATE links SET expires_at = ?1", [now_ms() - 1])
         .unwrap();
     assert_eq!(changed, 1);
     assert_eq!(home.list(&owner).await["pending_links"], json!([]));
@@ -332,7 +331,7 @@ async fn last_use_is_written_at_most_once_per_some_minutes() {
     let set = |at: i64| {
         Connection::open(home.db())
             .unwrap()
-            .execute("UPDATE browser_devices SET last_used_at = ?1", [at])
+            .execute("UPDATE sessions SET last_used_at = ?1", [at])
             .unwrap()
     };
     let recent = now_ms() - 60_000;
@@ -518,7 +517,7 @@ async fn a_link_ends_with_the_browser_that_made_it() {
         // The maker is the oldest session, so the first one evicted.
         Connection::open(home.db())
             .unwrap()
-            .execute("UPDATE browser_sessions SET created_at = 1", [])
+            .execute("UPDATE sessions SET created_at = 1", [])
             .unwrap();
         let owner = home.pair(None).await;
         let doomed = home.link(&maker).await;
@@ -532,7 +531,7 @@ async fn a_link_ends_with_the_browser_that_made_it() {
                 // In the same transaction: nothing else has run since.
                 let left: i64 = Connection::open(home.db())
                     .unwrap()
-                    .query_row("SELECT count(*) FROM pairing_codes", [], |row| row.get(0))
+                    .query_row("SELECT count(*) FROM links", [], |row| row.get(0))
                     .unwrap();
                 assert_eq!(left, 2);
             }
@@ -540,7 +539,7 @@ async fn a_link_ends_with_the_browser_that_made_it() {
                 Connection::open(home.db())
                     .unwrap()
                     .execute(
-                        "UPDATE browser_sessions SET expires_at = ?1 WHERE hash = ?2",
+                        "UPDATE sessions SET expires_at = ?1 WHERE hash = ?2",
                         params![now_ms() - 1, sha(secret_of(&maker))],
                     )
                     .unwrap();
@@ -565,7 +564,7 @@ async fn a_link_ends_with_the_browser_that_made_it() {
     }
 }
 
-// Given codes printed by the terminal, one by the previous release, among sixteen pending
+// Given codes printed by the terminal among sixteen pending
 // When browsers mint more links, then the terminal one more code
 // Then only links made by browsers are dropped, oldest first
 #[tokio::test]

@@ -548,12 +548,11 @@ async fn a_public_address_closes_the_webhook_whatever_way_an_event_comes() {
     }
 }
 
-// Given browsers opened through a trusted proxy by a link and by the password, and one session an
-//   older release opened
+// Given browsers opened through a trusted proxy by a link and by the password
 // When they are used from other addresses, at once then once their last use is old enough to be
 //   written again
 // Then the list gives the address each was opened from and the one last seen, written with the
-//   date; nothing for the older one, and nothing is left of a browser disconnected
+//   date, and nothing is left of a browser disconnected
 #[tokio::test]
 async fn the_list_of_devices_gives_the_clients_addresses() {
     let (_root, home) = home();
@@ -596,24 +595,14 @@ async fn the_list_of_devices_gives_the_clients_addresses() {
     let phone = phone.split_once("; ").unwrap().0;
 
     let database = || rusqlite::Connection::open(home.join("data/browser.db")).unwrap();
-    database()
-        .execute(
-            "INSERT INTO browser_sessions VALUES ('0110', 1, 4102444800000)",
-            [],
-        )
-        .unwrap();
     let addresses = async || {
         let devices = server.devices(&owner).await;
-        let pair = |way: Value| {
+        let pair = |way: &str| {
             let listed = devices.as_array().unwrap();
             let device = listed.iter().find(|d| d["opened_with"] == way).unwrap();
             (device["opened_from"].clone(), device["last_from"].clone())
         };
-        (
-            pair(json!("terminal_link")),
-            pair(json!("password")),
-            pair(Value::Null),
-        )
+        (pair("terminal_link"), pair("password"))
     };
     let use_phone = async |address: &'static str| {
         let headers = [&at(address)[..], &[("cookie", phone)]].concat();
@@ -621,20 +610,19 @@ async fn the_list_of_devices_gives_the_clients_addresses() {
         assert_eq!(used.await.status(), StatusCode::OK);
     };
     use_phone("2001:db8::5").await;
-    let nothing = (Value::Null, Value::Null);
     let first = (json!("203.0.113.7"), json!("203.0.113.7"));
     let same = (json!("198.51.100.9"), json!("198.51.100.9"));
-    assert_eq!(addresses().await, (first.clone(), same, nothing.clone()));
+    assert_eq!(addresses().await, (first.clone(), same));
     database()
         .execute(
-            "UPDATE browser_devices SET last_used_at = last_used_at - 600000
-             WHERE hash IN (SELECT hash FROM browser_openings WHERE way = 'password')",
+            "UPDATE sessions SET last_used_at = last_used_at - 600000
+             WHERE opened_with = 'password'",
             [],
         )
         .unwrap();
     use_phone("2001:db8::5").await;
     let moved = (json!("198.51.100.9"), json!("2001:db8::5"));
-    assert_eq!(addresses().await, (first, moved, nothing));
+    assert_eq!(addresses().await, (first, moved));
 
     let others = server
         .send(
@@ -646,9 +634,7 @@ async fn the_list_of_devices_gives_the_clients_addresses() {
         .await;
     assert_eq!(others.status(), StatusCode::OK);
     let left: i64 = database()
-        .query_row("SELECT count(*) FROM browser_openings", [], |row| {
-            row.get(0)
-        })
+        .query_row("SELECT count(*) FROM sessions", [], |row| row.get(0))
         .unwrap();
     assert_eq!(left, 1);
 }

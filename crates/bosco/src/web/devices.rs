@@ -131,10 +131,10 @@ fn shown(listing: Listing, now: i64) -> AdminDevices {
         id: device.id,
         name: device.name,
         paired_at: instant::text_or_empty(device.paired_at),
-        last_used_at: device.last_used_at.map(instant::text_or_empty),
+        last_used_at: instant::text_or_empty(device.last_used_at),
         expires_at: instant::text_or_empty(device.expires_at),
         current: device.current,
-        opened_with: device.opened_with.map(|way| way.as_str().to_owned()),
+        opened_with: device.opened_with.as_str().to_owned(),
         opened_from: device.opened_from,
         last_from: device.last_from,
     };

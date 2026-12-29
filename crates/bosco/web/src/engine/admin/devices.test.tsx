@@ -8,10 +8,10 @@ type Reply = { status: number; body?: unknown }
 let calls: Call[] = []
 
 const CODE = "c0de".repeat(16)
-const HERE = { id: "a1", name: "Firefox sur Linux", paired_at: "2026-12-01T10:00:00Z", last_used_at: "2026-12-22T09:00:00Z", expires_at: "2026-12-31T10:00:00Z", current: true }
+const HERE = { id: "a1", name: "Firefox sur Linux", paired_at: "2026-12-01T10:00:00Z", last_used_at: "2026-12-22T09:00:00Z", expires_at: "2026-12-31T10:00:00Z", current: true, opened_with: "terminal_link" }
 const PHONE = { ...HERE, id: "b2", name: "Chrome sur Android", current: false }
-const OLD = { ...HERE, id: "c3", name: null, last_used_at: null, current: false }
-const LISTED = { devices: [HERE, PHONE, OLD], pending_links: [] as { id: string; expires_in_seconds: number }[] }
+const UNKNOWN = { ...HERE, id: "c3", name: null, current: false }
+const LISTED = { devices: [HERE, PHONE, UNKNOWN], pending_links: [] as { id: string; expires_in_seconds: number }[] }
 /** The same list once a link is minted. */
 const WITH_LINK = { ...LISTED, pending_links: [{ id: "l1", expires_in_seconds: 300 }] }
 const LINK = { id: "l1", code: CODE, expires_in_seconds: 300 }
@@ -51,7 +51,7 @@ describe("devices", () => {
   })
 
   it("says which browsers signed in with the password", async () => {
-    serve(() => ({ ...LISTED, devices: [{ ...HERE, opened_with: "terminal_link" }, { ...PHONE, opened_with: "password" }, OLD] }))
+    serve(() => ({ ...LISTED, devices: [HERE, { ...PHONE, opened_with: "password" }, UNKNOWN] }))
     await open()
     expect(document.querySelector("[data-device=a1]")!.textContent).toMatch(/Appairé le/)
     expect(document.querySelector("[data-device=b2]")!.textContent).toMatch(/Connecté avec le mot de passe le .*2026/)
@@ -66,7 +66,7 @@ describe("devices", () => {
   })
 
   it("says where each browser was opened from and last seen, and nothing when it is not known", async () => {
-    serve(() => ({ ...LISTED, devices: [{ ...HERE, opened_from: "203.0.113.7", last_from: "2001:db8::5" }, { ...PHONE, opened_from: null, last_from: null }, OLD] }))
+    serve(() => ({ ...LISTED, devices: [{ ...HERE, opened_from: "203.0.113.7", last_from: "2001:db8::5" }, { ...PHONE, opened_from: null, last_from: null }, UNKNOWN] }))
     await open()
     const said = (id: string) => document.querySelector(`[data-device=${id}]`)!.textContent!
     expect(said("a1")).toMatch(/Appairé le .*2026.* depuis 203\.0\.113\.7\. Dernière utilisation : .*à quelques minutes près, depuis 2001:db8::5\. Expire le/)
@@ -207,7 +207,7 @@ describe("devices", () => {
     let devices = LISTED.devices
     serve(() => ({ ...LISTED, devices }), (call) => {
       if (call.method !== "DELETE") return undefined
-      devices = [HERE, OLD]
+      devices = [HERE, UNKNOWN]
       return { status: 204 }
     })
     await open()

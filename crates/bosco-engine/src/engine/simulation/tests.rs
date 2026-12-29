@@ -1753,8 +1753,8 @@ fn simulation_snapshot_state_row_bound_is_exact_and_unused_tasks_are_skipped() {
     home.execute(format!(
         "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<{})
          INSERT INTO task(id,title,description,kind,category,state,assignee_kind,creator_kind,
-                          required_rights,evidence)
-         SELECT 'memo:'||i,'Other','Description','task','memo','todo','owner','owner','[]','[]' FROM n;",
+                          evidence)
+         SELECT 'memo:'||i,'Other','Description','task','memo','todo','owner','owner','[]' FROM n;",
         max - 1
     ));
     let exact = ready(home.snapshot(&read));
@@ -1952,8 +1952,8 @@ fn simulation_snapshot_refuses_oversized_current_state_explicitly() {
     home.execute(format!(
         "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x <= {count})
          INSERT INTO task(id,title,description,kind,category,state,assignee_kind,creator_kind,
-                          required_rights,evidence)
-         SELECT 'bulk-'||x,'t','d','task','c','todo','owner','owner','[]','[]' FROM n;"
+                          evidence)
+         SELECT 'bulk-'||x,'t','d','task','c','todo','owner','owner','[]' FROM n;"
     ));
     let proposal = home.proposed(&note_close_workflow("big"));
     let before = home.live("big");

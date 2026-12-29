@@ -658,7 +658,7 @@ fn task_binding_checks(tx: &Transaction<'_>, value: &Value) -> rusqlite::Result<
         None => Some(("unknown_task", format!("no task {task:?}"))),
         Some((kind, _, _)) if kind != "task" => Some((
             "unsupported_task",
-            format!("{task:?} is not an ordinary task (a suggestion or an incident)"),
+            format!("{task:?} is not an ordinary task (an incident)"),
         )),
         Some((_, state, _)) if state != "todo" => {
             Some(("task_not_todo", format!("{task:?} is {state}, not to do")))

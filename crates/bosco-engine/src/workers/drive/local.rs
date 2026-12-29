@@ -1,12 +1,11 @@
 //! The steps that read and write the home alone: nothing they do leaves it.
 
 use super::super::failure::FailureCode;
-use super::BOSCO;
 use super::reading::{Origin, Reading, condition, evaluate};
 use super::step::{Step, StepDone, StepEnd};
 use crate::kanban::{CreateTask, TaskFind, TaskStepUpdate};
 use crate::store::Store;
-use crate::store::checkpoint::{NodeOutput, NodeTask};
+use crate::store::checkpoint::NodeOutput;
 use crate::store::runs::FinishOutcome;
 use crate::store::seen::{SeenMode, SeenOperation};
 use bosco_core::definitions::workflow::{
@@ -14,10 +13,9 @@ use bosco_core::definitions::workflow::{
     Start, Update,
 };
 use bosco_core::definitions::{blocks, origin};
-use bosco_core::kanban::task::Task;
 use bosco_core::kanban::{
     Assignee, Creator, MAX_CATEGORY, MAX_TITLE, MAX_WAITING_FOR_KEYS, MAX_WAITING_FOR_VALUE,
-    TaskKind, TaskState, fits,
+    TaskState, fits,
 };
 use bosco_core::n0::eval;
 use serde_json::{Map, Value, json};
@@ -29,7 +27,7 @@ const MAX_SEEN_KEY: usize = 200;
 /// The task and result a step commits, and nothing else.
 fn task_done(
     result: Value,
-    task: Option<NodeTask>,
+    task: Option<CreateTask>,
     task_update: Option<TaskStepUpdate>,
 ) -> StepDone {
     StepDone {
@@ -109,7 +107,6 @@ fn create_step(
         .map(|waiting| evaluate_waiting(waiting, &env))
         .transpose()?;
     let after = after_list(create.after.as_deref(), &env)?;
-    let waiting_for = waiting_for.map(Value::Object);
     Ok(build_task(
         node,
         create,
@@ -175,7 +172,7 @@ fn build_task(
     env: &eval::Env,
     origin: &Origin<'_>,
     iteration: i64,
-    waiting_for: Option<Value>,
+    waiting_for: Option<Map<String, Value>>,
     after: Vec<String>,
 ) -> Option<StepDone> {
     let assignee = match create.assignee.as_str() {
@@ -212,50 +209,23 @@ fn build_task(
     let auto_start = create.start == Some(Start::Auto);
     let result_request = create.send_result == Some(SendResult::Telegram);
     let task_id = crate::ids::step_task(origin.run_id, node, iteration);
-    let creator = Creator::Workflow {
-        linked_persona: origin.persona.to_owned(),
-    };
-    let state = if waiting_for.is_some() {
-        TaskState::Waiting
-    } else {
-        TaskState::Todo
-    };
-    let task = Task {
+    let task = CreateTask {
         id: task_id.clone(),
         title,
         description: format!("Créée par le workflow « {} ».", origin.workflow_id),
-        kind: TaskKind::Task,
         category: create.category.trim().to_owned(),
-        state,
         assignee,
-        creator: creator.clone(),
-        parent: None,
-        required_rights: vec![],
+        creator: Creator::Workflow {
+            linked_persona: origin.persona.to_owned(),
+        },
         due_at_ms: None,
-        expires_at_ms: None,
         data: Some(Value::Object(data)),
         source_label: origin.label.clone(),
-        result: None,
-        evidence: vec![],
         waiting_for,
-        block_reason: None,
-        trigger_reason: None,
-        lock: None,
-        last_lock_generation: 0,
-        ever_terminal: false,
-        revision: 0,
-    };
-    let task = NodeTask {
-        create: CreateTask {
-            task,
-            creator,
-            bosco: BOSCO.into(),
-            incident: None,
-            result_request,
-            after,
-        },
+        after,
         external_text,
         auto_start,
+        result_request,
     };
     Some(task_done(
         json!({"task_id": task_id, "revision": 0}),

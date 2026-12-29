@@ -129,7 +129,7 @@ fn schema(name: &str) -> Value {
             "Read the owner's task board in the engine, newest first, or one task with `id`. Use an `incident_task_id` from runs_read to inspect that incident directly without paging. The result also gives today's date in the owner's zone, and that zone's name (`timezone`).",
             page(json!({
                 "state": {"type": "string", "enum": ["todo", "running", "waiting", "blocked", "done", "failure", "cancelled"]},
-                "assignee": {"type": "string", "description": "owner, unassigned or persona:<id>"},
+                "assignee": {"type": "string", "description": "owner or persona:<id>"},
                 "category": {"type": "string"}
             })),
         ),

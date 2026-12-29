@@ -196,46 +196,25 @@ async fn a_checkpoint_outside_its_fence_writes_no_output() {
     assert_eq!(snapshot(&observer), ("first".into(), 0, 50, vec![]));
 }
 
-fn node_task(id: &str, title: &str) -> NodeTask {
-    use bosco_core::kanban::{Assignee, Creator, TaskKind, TaskState, task::Task};
-    let creator = Creator::Workflow {
-        linked_persona: "budget".into(),
-    };
-    NodeTask {
-        create: CreateTask {
-            task: Task {
-                id: id.into(),
-                title: title.into(),
-                description: String::new(),
-                kind: TaskKind::Task,
-                category: "factures".into(),
-                state: TaskState::Todo,
-                assignee: Assignee::Owner,
-                creator: creator.clone(),
-                parent: None,
-                required_rights: vec![],
-                due_at_ms: None,
-                expires_at_ms: None,
-                data: Some(serde_json::json!({"reference": "F-1"})),
-                source_label: Some("synthétique".into()),
-                result: None,
-                evidence: vec![],
-                waiting_for: None,
-                block_reason: None,
-                trigger_reason: None,
-                lock: None,
-                last_lock_generation: 0,
-                ever_terminal: false,
-                revision: 0,
-            },
-            creator,
-            bosco: "bosco".into(),
-            incident: None,
-            result_request: false,
-            after: vec![],
+fn node_task(id: &str, title: &str) -> CreateTask {
+    use bosco_core::kanban::{Assignee, Creator};
+    CreateTask {
+        id: id.into(),
+        title: title.into(),
+        description: String::new(),
+        category: "factures".into(),
+        assignee: Assignee::Owner,
+        creator: Creator::Workflow {
+            linked_persona: "budget".into(),
         },
+        due_at_ms: None,
+        data: Some(serde_json::json!({"reference": "F-1"})),
+        source_label: Some("synthétique".into()),
+        waiting_for: None,
+        after: vec![],
         external_text: true,
         auto_start: false,
+        result_request: false,
     }
 }
 
@@ -308,18 +287,13 @@ async fn a_task_commits_with_its_checkpoint() {
 }
 
 // Given a claimed run at a task step
-// When its fence went stale, its task id is already taken, or its task breaks the task rules
+// When its fence went stale or its task waits for a task that is not there
 // Then no task is written, no node result either, and the run keeps its position
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_refused_or_unfenced_task_writes_nothing_and_does_not_advance() {
     let dir = tempfile::tempdir().unwrap();
     let store = claimed_store(&dir.path().join("engine.db")).await;
-    let position = || {
-        store.text_for_test(
-            "SELECT next_node || ':' || (SELECT count(*) FROM node_result) FROM run WHERE id='run'",
-        )
-    };
-    let with = |task: NodeTask| {
+    let with = |task: CreateTask| {
         let mut checkpoint = request("worker", 1, "first", "$end", 40);
         checkpoint.task = Some(task);
         checkpoint
@@ -332,38 +306,22 @@ async fn a_refused_or_unfenced_task_writes_nothing_and_does_not_advance() {
             .unwrap(),
         CheckpointOutcome::Moved
     );
+    let mut held = node_task("t-held", "x");
+    held.after = vec!["absent".into()];
+    held.auto_start = true;
+    assert_eq!(
+        store.checkpoint(with(held), clock_at(99)).await.unwrap(),
+        CheckpointOutcome::TaskRefused
+    );
     assert_eq!(task_count(&store).as_deref(), Some("0:0"));
-    store
-        .execute_batch_for_test(
-            "INSERT INTO task(id,title,description,kind,category,state,assignee_kind,creator_kind,required_rights,evidence)
-             VALUES ('taken','x','','task','x','todo','owner','owner','[]','[]');"
-                .into(),
-        )
-        .await;
-    let mut duplicate = node_task("taken", "x");
-    duplicate.auto_start = true;
     assert_eq!(
         store
-            .checkpoint(with(duplicate), clock_at(99))
-            .await
-            .unwrap(),
-        CheckpointOutcome::TaskRefused(CreateResult::DuplicateId)
-    );
-    let mut persona = node_task("t-persona", "x");
-    persona.create.task.assignee = bosco_core::kanban::Assignee::Persona(String::new());
-    assert_eq!(
-        store.checkpoint(with(persona), clock_at(99)).await.unwrap(),
-        CheckpointOutcome::TaskRefused(CreateResult::Refused)
-    );
-    assert_eq!(task_count(&store).as_deref(), Some("1:0"));
-    assert_eq!(
-        store
-            .text_for_test("SELECT count(*) || '' FROM task_auto_start")
+            .text_for_test(
+                "SELECT next_node || ':' || (SELECT count(*) FROM node_result) FROM run WHERE id='run'",
+            )
             .as_deref(),
-        Some("0"),
-        "a refused task writes no automatic-start mark"
+        Some("first:0")
     );
-    assert_eq!(position().as_deref(), Some("first:0"));
 }
 
 /// A claimed store with one workflow task, `t1`, in `state` at the default revision 0.
@@ -371,8 +329,8 @@ async fn claimed_store_with_task(path: &std::path::Path, state: &str) -> Store {
     let store = claimed_store(path).await;
     store
         .execute_batch_for_test(format!(
-            "INSERT INTO task(id,title,description,kind,category,state,assignee_kind,creator_kind,creator_id,required_rights,evidence)
-               VALUES ('t1','Facture','','task','factures','{state}','owner','workflow','budget','[]','[]');"
+            "INSERT INTO task(id,title,description,kind,category,state,assignee_kind,creator_kind,creator_id,evidence)
+               VALUES ('t1','Facture','','task','factures','{state}','owner','workflow','budget','[]');"
         ))
         .await;
     store

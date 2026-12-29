@@ -6,6 +6,7 @@
 //! restore, tells a second pass that the first one committed.
 #![allow(clippy::disallowed_macros)]
 
+use super::kanban::Incident;
 use std::sync::Arc;
 
 use bosco_core::execution::EffectClass;
@@ -203,7 +204,18 @@ impl Store {
             }
             text.push_str("\n\nPour refaire ce qui compte encore, vérifiez d’abord que le Bosco d’origine ne l’a pas fait. Une exécution ne se reprend pas : son workflow tournera à son prochain événement ou à son prochain horaire. Ce qui est urgent est à faire à la main. Une tâche bloquée se remet à faire depuis sa fiche. Une tâche programmée d’une seule fois se recrée. Les prochains horaires partent normalement.");
             text.push_str("\n\nCe qui est arrivé après la sauvegarde (messages, articles d’une source) est inconnu de celui-ci : un workflow qui le relit le traitera comme nouveau.");
-            super::kanban::insert_owner_incident(tx, &incident, CATEGORY, &title(runs.len()), &text)?;
+            super::kanban::insert_incident(tx, Incident {
+                id: &incident,
+                // The creator the schema keeps for what the engine opens on its own; the
+                // category says what it is about.
+                creator: "effect_recovery",
+                persona: None,
+                category: CATEGORY,
+                title: &title(runs.len()),
+                description: &text,
+                evidence: &[],
+                interrupted: None,
+            })?;
             Ok(RestoreSettled::Stopped(runs.len()))
         })
         .await

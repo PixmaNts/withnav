@@ -2588,17 +2588,15 @@ async fn a_failed_task_relaunch_is_one_explicit_owner_write_with_its_own_precond
     ];
     let db = rusqlite::Connection::open(host.dir.path().join("engine.db")).unwrap();
     db.execute_batch(
-        r#"INSERT INTO task(id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,required_rights,evidence,result,ever_terminal,revision,last_lock_generation) VALUES
-               ('relaunch-failed','Essayée','', 'task','test','failure','persona','budget','owner','[]','[]','{"error":"previous failure"}',1,2,0),
-               ('relaunch-rights','Droits','', 'task','test','failure','persona','budget','owner','["send_mail"]','[]','{"error":"previous failure"}',1,2,0),
-               ('relaunch-owner','À moi','', 'task','test','failure','owner',NULL,'owner','[]','[]','{"error":"previous failure"}',1,2,0),
-               ('relaunch-todo','À faire','', 'task','test','todo','persona','budget','owner','[]','[]',NULL,0,2,0),
-               ('relaunch-suggestion','Suggestion','', 'suggestion','test','failure','persona','budget','owner','[]','[]','{"error":"previous failure"}',1,2,0),
-               ('relaunch-source','Source','', 'task','test','todo','owner',NULL,'owner','[]','[]',NULL,0,1,1),
-               ('relaunch-dep','Dépend','', 'task','test','failure','persona','budget','owner','[]','[]','{"error":"previous failure"}',1,2,0),
-               ('relaunch-pre','Prédécesseur','', 'task','test','todo','owner',NULL,'owner','[]','[]',NULL,0,0,0);
-           INSERT INTO task(id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,required_rights,evidence,result,ever_terminal,revision,last_lock_generation,interrupted_task_id,interrupted_generation)
-               VALUES ('relaunch-incident','Incident','', 'incident','test','failure','persona','budget','watchdog','[]','[]','{"error":"previous failure"}',1,2,1,'relaunch-source',1);
+        r#"INSERT INTO task(id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,evidence,result,ever_terminal,revision,last_lock_generation) VALUES
+               ('relaunch-failed','Essayée','', 'task','test','failure','persona','budget','owner','[]','{"error":"previous failure"}',1,2,0),
+               ('relaunch-owner','À moi','', 'task','test','failure','owner',NULL,'owner','[]','{"error":"previous failure"}',1,2,0),
+               ('relaunch-todo','À faire','', 'task','test','todo','persona','budget','owner','[]',NULL,0,2,0),
+               ('relaunch-source','Source','', 'task','test','todo','owner',NULL,'owner','[]',NULL,0,1,1),
+               ('relaunch-dep','Dépend','', 'task','test','failure','persona','budget','owner','[]','{"error":"previous failure"}',1,2,0),
+               ('relaunch-pre','Prédécesseur','', 'task','test','todo','owner',NULL,'owner','[]',NULL,0,0,0);
+           INSERT INTO task(id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,evidence,result,ever_terminal,revision,last_lock_generation,interrupted_task_id,interrupted_generation)
+               VALUES ('relaunch-incident','Incident','', 'incident','test','failure','persona','budget','watchdog','[]','{"error":"previous failure"}',1,2,1,'relaunch-source',1);
            INSERT INTO task_dependency(task_id,depends_on) VALUES ('relaunch-dep','relaunch-pre');"#,
     )
     .unwrap();
@@ -2678,17 +2676,7 @@ async fn a_failed_task_relaunch_is_one_explicit_owner_write_with_its_own_precond
     let at = |tag| [owner[0], owner[1], owner[2], ("if-match", tag)];
     for (id, expected_status, expected_code) in [
         ("relaunch-todo", StatusCode::CONFLICT, "transition_refused"),
-        (
-            "relaunch-rights",
-            StatusCode::CONFLICT,
-            "transition_refused",
-        ),
         ("relaunch-owner", StatusCode::CONFLICT, "transition_refused"),
-        (
-            "relaunch-suggestion",
-            StatusCode::CONFLICT,
-            "transition_refused",
-        ),
         (
             "relaunch-incident",
             StatusCode::CONFLICT,
@@ -2963,8 +2951,8 @@ async fn the_task_list_shows_a_workflow_wait_as_structured_pairs() {
     ];
     let db = rusqlite::Connection::open(host.dir.path().join("engine.db")).unwrap();
     db.execute_batch(
-        r#"INSERT INTO task(id,title,description,kind,category,state,assignee_kind,creator_kind,creator_id,required_rights,evidence,waiting_for)
-               VALUES ('wf-wait','Facture F-1','','task','factures','waiting','owner','workflow','budget','[]','[]','{"reference":"F-1","supplier":"EDF"}');
+        r#"INSERT INTO task(id,title,description,kind,category,state,assignee_kind,creator_kind,creator_id,evidence,waiting_for)
+               VALUES ('wf-wait','Facture F-1','','task','factures','waiting','owner','workflow','budget','[]','{"reference":"F-1","supplier":"EDF"}');
            INSERT INTO waiting_task_key(task_id,key,value) VALUES ('wf-wait','reference','F-1'),('wf-wait','supplier','EDF');"#,
     )
     .unwrap();
@@ -2998,9 +2986,9 @@ async fn the_owner_moves_a_workflow_wait_to_done_but_cannot_edit_its_fields() {
     ];
     let db = rusqlite::Connection::open(host.dir.path().join("engine.db")).unwrap();
     db.execute_batch(
-        r#"INSERT INTO task(id,title,description,kind,category,state,assignee_kind,creator_kind,creator_id,required_rights,evidence,waiting_for) VALUES
-               ('wf-close','Facture F-1','','task','factures','waiting','owner','workflow','budget','[]','[]','{"reference":"F-1","supplier":"EDF"}'),
-               ('wf-edit','Facture F-2','','task','factures','waiting','owner','workflow','budget','[]','[]','{"reference":"F-2"}');
+        r#"INSERT INTO task(id,title,description,kind,category,state,assignee_kind,creator_kind,creator_id,evidence,waiting_for) VALUES
+               ('wf-close','Facture F-1','','task','factures','waiting','owner','workflow','budget','[]','{"reference":"F-1","supplier":"EDF"}'),
+               ('wf-edit','Facture F-2','','task','factures','waiting','owner','workflow','budget','[]','{"reference":"F-2"}');
            INSERT INTO waiting_task_key(task_id,key,value) VALUES
                ('wf-close','reference','F-1'),('wf-close','supplier','EDF'),('wf-edit','reference','F-2');"#,
     )
@@ -3076,8 +3064,8 @@ async fn the_owner_finishes_a_workflow_wait_by_post_done() {
     ];
     let db = rusqlite::Connection::open(host.dir.path().join("engine.db")).unwrap();
     db.execute_batch(
-        r#"INSERT INTO task(id,title,description,kind,category,state,assignee_kind,creator_kind,creator_id,required_rights,evidence,waiting_for) VALUES
-               ('wf-done','Facture F-3','','task','factures','waiting','owner','workflow','budget','[]','[]','{"reference":"F-3"}');
+        r#"INSERT INTO task(id,title,description,kind,category,state,assignee_kind,creator_kind,creator_id,evidence,waiting_for) VALUES
+               ('wf-done','Facture F-3','','task','factures','waiting','owner','workflow','budget','[]','{"reference":"F-3"}');
            INSERT INTO waiting_task_key(task_id,key,value) VALUES ('wf-done','reference','F-3');"#,
     )
     .unwrap();
@@ -4553,8 +4541,8 @@ async fn preview_maps_blocked_unavailable_and_oversized_previews() {
     db.execute_batch(
         "WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x <= 20001)
          INSERT INTO task(id,title,description,kind,category,state,assignee_kind,creator_kind,
-                          required_rights,evidence)
-         SELECT 'bulk-'||x,'t','d','task','c','todo','owner','owner','[]','[]' FROM n;",
+                          evidence)
+         SELECT 'bulk-'||x,'t','d','task','c','todo','owner','owner','[]' FROM n;",
     )
     .unwrap();
     drop(db);

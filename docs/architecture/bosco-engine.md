@@ -21,7 +21,7 @@ Each section starts with one status line:
 | **Postponed** | planned, and put off by a dated decision of the owner |
 
 Product principles: assist, don't replace; reduce mental load; no nagging; one
-question is answered once on any surface; suggestions expire silently; ask when ambiguous; a
+question is answered once on any surface; ask when ambiguous; a
 one-off approval is rechecked against current state. One owner, self-hosted.
 
 ## Owner decisions since the first version
@@ -491,7 +491,7 @@ that persona; General and the private chat go to Bosco.
 
 ### 6.1 The shared kanban
 
-Status: **in service in part**. Planned: suggestions (a task type that expires silently).
+Status: **in service**.
 
 One board shared by the owner and the personas. The owner sees it in the web app, adds tasks for a
 persona, and personas and workflows can assign tasks to the owner ("pay EDF, €82"). A task records

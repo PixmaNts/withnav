@@ -618,14 +618,6 @@ fn a_workflow_wait_refuses_other_edits_and_a_stale_revision() {
             waiting_for: Some("Raison manuelle".into()),
             ..TaskEdit::default()
         },
-        TaskEdit {
-            state: Some("waiting".into()),
-            ..TaskEdit::default()
-        },
-        TaskEdit {
-            state: Some("running".into()),
-            ..TaskEdit::default()
-        },
     ] {
         let outcome = rt
             .block_on(engine.edit_task_as_owner(&id, 1, edit.clone(), morning()))
@@ -699,7 +691,7 @@ fn the_owner_creates_tasks_for_itself_or_a_persona() {
 //   old revision, an invalid field, a move to running, an empty edit
 // Then each applied edit bumps the revision once and is read back; the old revision is
 //   Changed, an invalid field or empty edit is Invalid, running is not even a word, and a
-//   running or waiting task, a suggestion or an incident is refused untouched
+//   running or waiting task, an incident is refused untouched
 #[test]
 fn the_owner_edits_and_moves_an_ordinary_task() {
     let (_dir, engine) = engine();

@@ -167,7 +167,7 @@ pub struct TaskItem {
     pub id: String,
     pub title: String,
     pub description: String,
-    /// `task`, `suggestion` or `incident`.
+    /// `task` or `incident`.
     pub kind: String,
     pub category: String,
     /// `todo`, `running`, `waiting`, `blocked`, `done`, `failure` or `cancelled`.
@@ -175,11 +175,7 @@ pub struct TaskItem {
     pub assignee: Party,
     pub creator: Party,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub parent_id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub due_at: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub expires_at: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_label: Option<String>,
     /// Present only while the owner has manually put this task on hold.
@@ -474,7 +470,6 @@ pub struct FiringApp {
 pub struct TaskDetail {
     #[serde(flatten)]
     pub item: TaskItem,
-    pub required_rights: Vec<String>,
     pub evidence: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub data: Option<Value>,
@@ -878,7 +873,7 @@ pub struct TestCasesReport {
 #[serde(deny_unknown_fields)]
 pub struct TaskQuery {
     pub state: Option<String>,
-    /// `owner`, `unassigned` or `persona:<id>`.
+    /// `owner` or `persona:<id>`.
     pub assignee: Option<String>,
     pub category: Option<String>,
     pub cursor: Option<String>,
@@ -1799,9 +1794,7 @@ mod tests {
                     kind: "persona".into(),
                     id: Some("budget".into()),
                 },
-                parent_id: None,
                 due_at: Some("2026-12-08T07:00:00Z".into()),
-                expires_at: None,
                 source_label: None,
                 provenance: Provenance::Persona,
                 started_by: None,
@@ -1812,7 +1805,6 @@ mod tests {
                 agent: None,
                 revision: 3,
             },
-            required_rights: vec![],
             evidence: vec![],
             data: None,
             result: None,
@@ -1828,7 +1820,7 @@ mod tests {
                 "category": "bills", "state": "todo", "assignee": {"kind": "owner"},
                 "creator": {"kind": "persona", "id": "budget"},
                 "due_at": "2026-12-08T07:00:00Z", "provenance": "persona", "revision": 3,
-                "required_rights": [], "evidence": []
+                "evidence": []
             })
         );
     }

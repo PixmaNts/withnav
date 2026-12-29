@@ -52,3 +52,7 @@ widened a rule that was already correct.
 
 2026-12-22. A workflow may now also create a task for another persona ([0023](0023-task-steps-composable.md)) and
 ask for its automatic start ([0029](0029-automatic-tasks.md)). The close rule is unchanged.
+
+2026-12-29. The actor matrix is gone: nothing but a workflow asked the store which moves it may
+make. The rule is one function, `workflow_may_move(from, to, own)`, where `own` means this
+workflow created the task for the persona it acts for. What a workflow may do is unchanged.

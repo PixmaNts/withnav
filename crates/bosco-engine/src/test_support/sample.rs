@@ -8,14 +8,14 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-use bosco_core::kanban::{Assignee, Creator, TaskKind, TaskState, task::Task};
+use bosco_core::kanban::{Assignee, Creator};
 use bosco_core::time::instant;
 use rusqlite::{Transaction, params};
 use serde_json::{Value, json};
 
 use crate::admission::ParsedEvent;
 use crate::engine::EngineError;
-use crate::kanban::{CreateResult, CreateTask};
+use crate::kanban::CreateTask;
 use crate::notes::SOURCE;
 use crate::ports::clock::{Clock, Wait};
 use crate::store::Store;
@@ -201,40 +201,27 @@ async fn seed_tasks(store: &Store, now: SystemTime) -> Result<usize, EngineError
     for (id, title, description, category, creator, assignee, due_in_days) in tasks {
         let due_at_ms = due_in_days
             .and_then(|days| instant::since_epoch_ms(now + Duration::from_secs(days * 24 * 3600)));
-        let task = Task {
+        let task = CreateTask {
             id: id.into(),
             title: title.into(),
             description: description.into(),
-            kind: TaskKind::Task,
             category: category.into(),
-            state: TaskState::Todo,
             assignee,
-            creator: creator.clone(),
-            parent: None,
-            required_rights: vec![],
+            creator,
             due_at_ms,
-            expires_at_ms: None,
             data: Some(json!({"demo": true})),
             source_label: Some(TASK_LABEL.into()),
-            result: None,
-            evidence: vec![],
             waiting_for: None,
-            block_reason: None,
-            trigger_reason: None,
-            lock: None,
-            last_lock_generation: 0,
-            ever_terminal: false,
-            revision: 0,
-        };
-        let request = CreateTask {
-            task,
-            creator,
-            bosco: "bosco".into(),
-            incident: None,
-            result_request: false,
             after: vec![],
+            external_text: false,
+            auto_start: false,
+            result_request: false,
         };
-        if let CreateResult::Created = store.create_task(request).await? {
+        // Seeded once: the ids are fixed, so a second seeding finds them there.
+        if store.task_detail(id.to_owned())?.is_some() {
+            continue;
+        }
+        if store.create_task(task).await?.is_ok() {
             created += 1;
         }
     }

@@ -46,9 +46,8 @@ too broadly.
   `owner`, or `persona:<id>` where `<id>` is a persona the host serves. The engine checks it at
   proposal and again at approval (`unknown_assignee` otherwise). The task stays in `todo`, the
   creator remains `Creator::Workflow { linked_persona }` (the workflow's own persona), and
-  assignment grants no transition rights: the close rule of ADR 0020 and the board's transition
-  matrix are unchanged. `may_create` accepts a non-empty persona assignee for a workflow; the
-  host's roster check is what restricts it to served personas.
+  assignment grants no transition rights: the close rule of ADR 0020 is unchanged. The host's
+  roster check is what restricts the assignee to served personas.
 - **Documentation and skill** state the payload-less behavior, the exposed revision and the
   required update revision, and the assignee choices; existing examples and tests now carry
   `revision`.

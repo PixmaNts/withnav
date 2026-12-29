@@ -102,7 +102,6 @@ erDiagram
 
 ```mermaid
 erDiagram
-    task ||--o{ task : "parent"
     task ||--o{ delegation_attempt : ""
     delegation_attempt ||--o{ delegation_attempt_call : ""
     task ||--o{ task_dependency : ""
@@ -125,7 +124,7 @@ Also: `workflow_call` and `nested_call` (a run calling another), `seen_key`, `ke
 | `AgentState` | `withnav-harness/src/agent/actor.rs` | where the agent stands |
 | `Question` | `withnav-harness/src/agent/question.rs` | what a yielded agent waits for: a text or a choice, a secret, a permission |
 | `Verdict`, `Decision` | `withnav-harness/src/permission/decide.rs` | run, deny or ask, plus a trace |
-| `TaskState`, `Actor`, `may_transition` | `bosco-core/src/kanban.rs` | the board's pure transition table |
+| `TaskState`, `workflow_may_move` | `bosco-core/src/kanban.rs` | a task's states, and the moves a workflow may make |
 | `RunState`, `run_transition` | `bosco-core/src/execution.rs` | a workflow run's states |
 | `EffectState`, `effect_transition` | `bosco-core/src/execution.rs` | an external call's states |
 | `CardState` | `bosco-engine/src/cards/mod.rs` | an authorization card's states |

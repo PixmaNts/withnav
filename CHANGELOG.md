@@ -117,6 +117,8 @@ requests land in `develop`.
 
 ### Fixed
 
+- Bosco: the apps in service are tried again after another version is installed. Bosco compared a
+  number that never changed from one release to the next, so they never were.
 - Bosco: a workflow step could never read a web page, as it waited for a rule nothing writes.
   Accepting the workflow now lets it read the public sites its `url` writes in plain, shown among
   its rights; `+` joins two texts, so a path or a query can come from data.

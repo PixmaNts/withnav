@@ -756,6 +756,29 @@ async fn a_change_of_zone_does_not_suspend_an_app_whose_test_names_an_hour() {
     assert!(!known[0].suspended, "{:?}", known[0].reason);
 }
 
+// Given an app in service, where no test can run any more: whoever is asked to is suspended
+// When Bosco starts again as the same version, then as one installed after another
+// Then only the second tries it again; every earlier release had recorded the crate's number
+#[tokio::test]
+async fn another_installed_version_runs_the_tests_again() {
+    let home = Home::new();
+    home.approve(garden()).await;
+    Arc::clone(&home.apps).start().await;
+    let unable = || {
+        let worker = Err("essais impossibles".into());
+        Arc::new(Apps::new(&home.dirs, home.engine.clone(), worker))
+    };
+    unable().start().await;
+    assert!(!home.engine.known_apps().unwrap()[0].suspended);
+    home.engine
+        .trust_app("garden", 1, env!("CARGO_PKG_VERSION"))
+        .await
+        .unwrap();
+    unable().start().await;
+    let known = home.engine.known_apps().unwrap().remove(0);
+    assert_eq!(known.reason.as_deref(), Some("essais impossibles"));
+}
+
 // Given an owner in Tokyo
 // When the same draft is checked on its own bench and for its proposal
 // Then both find the same faults

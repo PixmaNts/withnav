@@ -83,9 +83,6 @@ pub(crate) const MAX_BINARY: usize = 10_000_000;
 const GIVEN: usize = 20;
 /// The copies of the data kept, newest last.
 const COPIES: usize = 5;
-/// The build whose tests passed is remembered by this name.
-const BUILD: &str = env!("CARGO_PKG_VERSION");
-
 /// An error as the sentence it gives.
 fn why(error: impl std::fmt::Display) -> String {
     error.to_string()
@@ -358,7 +355,8 @@ impl Apps {
         match checked {
             Ok(checked) if checked.faults.is_empty() => None,
             Ok(checked) => Some(format!(
-                "Ses vérifications ne passent plus avec Bosco {BUILD} : {}",
+                "Ses vérifications ne passent plus avec Bosco {} : {}",
+                crate::VERSION,
                 check::cut(&checked.faults[0], 400)
             )),
             Err(why) => Some(why),
@@ -370,7 +368,7 @@ impl Apps {
     }
 
     /// Looks at every app in service, once at the start of Bosco: a broken one is suspended
-    /// with its reason, and never stops the start. The tests run again only after an update.
+    /// with its reason, and never stops the start. The tests run again only under another installed version.
     pub async fn start(self: Arc<Self>) {
         drafts::forget_checks(&self.dirs);
         handover::forget_copies(&self.dirs.data_dir);
@@ -402,7 +400,7 @@ impl Apps {
             let Some(version) = known.version else {
                 continue;
             };
-            let again = known.checked_with.as_deref() != Some(BUILD);
+            let again = known.checked_with.as_deref() != Some(crate::VERSION);
             if let Err(why) = self
                 .look(&known.id, version, again || known.suspended)
                 .await
@@ -421,7 +419,7 @@ impl Apps {
             .unwrap_or_else(Some);
         let marked = match &faults {
             Some(reason) => self.engine.suspend_app(id, version, reason).await,
-            None => self.engine.trust_app(id, version, BUILD).await,
+            None => self.engine.trust_app(id, version, crate::VERSION).await,
         };
         marked.map_err(why)?;
         faults.map_or(Ok(()), Err)

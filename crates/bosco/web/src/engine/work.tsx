@@ -472,11 +472,7 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
   }
   const move = (state: "todo" | "done" | "cancelled") => write({ state }, (t) => `« ${t.title} » : ${stateFr(t.state).toLowerCase()}.`)
   const finishIncident = () => write({}, (t) => `« ${t.title} » : ${stateFr(t.state).toLowerCase()}.`, async () => {
-    await finishTask(task).catch((e: unknown) => {
-      // No answer at all: the host may have closed it.
-      if (e instanceof EngineError && e.status === null) e.unknown = true
-      throw e
-    })
+    await finishTask(task)
     // Closed: a reading that fails now must not say otherwise.
     return (await getTask(task.id).catch(() => null)) ?? { ...task, state: "done", revision: task.revision + 1 }
   })

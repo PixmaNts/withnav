@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react"
 import { WITHHELD } from "../display/display"
 import { displayOf, fieldOf, type DisplayData, type Field, type With } from "../display/read"
-import { runQuestionOf, EngineError, type AgentDecision, type AgentQuestion, type RunQuestion } from "../engine/api"
+import { ask, runQuestionOf, EngineError, type AgentDecision, type AgentQuestion, type RunQuestion } from "../engine/api"
 import { PROPOSAL_ANSWERED } from "../engine/proposal"
 import { isObject, type Json } from "../json"
 
@@ -41,30 +41,26 @@ const item = (o: AppItem): AppItem => ({
 })
 const ability = (a: Ability): Ability => ({ ...a, warn: a.warn ?? false })
 
-/** Why the server refused, in the words it wrote for the owner when it wrote some. */
-async function read(response: Response): Promise<Json> {
-  const body: unknown = await response.json().catch(() => null)
-  if (response.ok) { if (isObject(body)) return body; throw new EngineError(response.status, "réponse illisible") }
-  const problem = isObject(body) ? body as { code?: string; errors?: { message?: string }[] } : {}
-  const told = problem.errors?.find((e) => e.message)?.message
-  if (told && problem.code === "app_refused") throw new Error(told)
+/** A refusal in Bosco's own words, when it wrote some for the owner, is thrown as they are. */
+const call = (method: "GET" | "POST", path: string, body?: unknown) => ask<Json>(method, path, body).catch((error: EngineError): Json => {
+  const told = error.fields.find((e) => e.message)?.message
+  if (told && (error.code === "app_refused" || error.code === "allow_refused")) throw new Error(told)
   // A question settled elsewhere: what became of it is the answer to read.
-  if (told && problem.code === "question_gone") return { warn: told }
-  if (told && problem.code === "allow_refused") throw new Error(told)
-  throw new EngineError(response.status, problem.code ?? null)
-}
+  if (told && error.code === "question_gone") return { warn: told }
+  throw error
+})
 
-const get = (path: string) => fetch(path, { credentials: "same-origin" }).then(read)
-const post = (path: string, body?: object) => fetch(path, { method: "POST", credentials: "same-origin", headers: { "content-type": "application/json", "x-bosco-request": "1" }, body: JSON.stringify(body ?? {}) })
+const get = (path: string) => call("GET", path)
+const post = (path: string, body?: object) => call("POST", path, body ?? {})
 const of = (id: string, what = "") => `/api/v1/apps/${encodeURIComponent(id)}${what}`
 
 export async function openView(id: string, view: string, given: With, again = false): Promise<ViewShown> {
-  const o = await post(of(id, "/view"), { view, with: given, again }).then(read) as unknown as ViewShown
+  const o = await post(of(id, "/view"), { view, with: given, again }) as unknown as ViewShown
   return { ...o, display: displayOf(o.display) }
 }
 
 /** An address that serves the app's own page once, to this browser. */
-export const openPage = (id: string, view: string, version: number) => post(of(id, "/page"), { view, version }).then(read).then((o) => o.address as string)
+export const openPage = (id: string, view: string, version: number) => post(of(id, "/page"), { view, version }).then((o) => o.address as string)
 
 /** A name for one press. `crypto.randomUUID` is missing where Bosco is reached without https, as at home. */
 const callName = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), (b) => b.toString(16).padStart(2, "0")).join("")
@@ -78,7 +74,12 @@ async function once(path: string, body: object): Promise<Pressed> {
   let lost = false
   let o: Json
   try {
-    o = await send().catch(() => { lost = true; return send() }).then(read)
+    o = await send().catch((e: unknown) => {
+      // Only a reply that never came is asked for again.
+      if (!(e instanceof EngineError) || e.status !== null) throw e
+      lost = true
+      return send()
+    })
   } catch (e) {
     // A refusal in Bosco's own words is given after he looked at what this press had sent. Anything else leaves open
     // that a sending was done: a first one that was lost, or a reply that says nothing readable.
@@ -119,21 +120,16 @@ const sendAsk = (o: SendAsk): SendAsk => ({
   fields: o.fields.map((f) => ({ ...f, data: f.data ?? false })),
 })
 
-export async function sendFile(file: File): Promise<string> {
-  const o = await fetch(`/api/v1/app-files?name=${encodeURIComponent(file.name)}`, { method: "POST", credentials: "same-origin", headers: { "x-bosco-request": "1" }, body: file }).then(read)
-  return o.token as string
-}
+export const sendFile = async (file: File) =>
+  (await call("POST", `/api/v1/app-files?name=${encodeURIComponent(file.name)}`, file)).token as string
 
 export async function readAside(): Promise<Aside[]> {
   const o = await get("/api/v1/apps-aside")
   return o.items as Aside[]
 }
 const aside = (folder: string, what: string) => `/api/v1/apps-aside/${encodeURIComponent(folder)}${what}`
-export const askRestore = (folder: string) => post(aside(folder, "/restore")).then(read).then((o) => o.proposal as string)
-export async function eraseAside(folder: string): Promise<void> {
-  const response = await post(aside(folder, "/erase"))
-  if (!response.ok) await read(response)
-}
+export const askRestore = (folder: string) => post(aside(folder, "/restore")).then((o) => o.proposal as string)
+export const eraseAside = (folder: string) => post(aside(folder, "/erase"))
 
 export async function readDetail(id: string): Promise<Detail> {
   const o = await get(of(id)) as unknown as Detail
@@ -156,21 +152,12 @@ export function appOf(o: unknown): ShownApp | undefined {
 }
 
 /** Proposes to bring a version back or to take the app away: the owner answers it like any other. */
-export const askBack = (id: string, version: number) => post(of(id, "/back"), { version }).then(read).then((o) => o.proposal as string)
-export const askRemoval = (id: string) => post(of(id, "/removal")).then(read).then((o) => o.proposal as string)
+export const askBack = (id: string, version: number) => post(of(id, "/back"), { version }).then((o) => o.proposal as string)
+export const askRemoval = (id: string) => post(of(id, "/removal")).then((o) => o.proposal as string)
 /** Starts a trigger now, pauses or resumes it. A run goes on after the answer: the list says when it ends. */
-export async function askTrigger(id: string, name: string, action: "run" | "pause" | "resume"): Promise<void> {
-  const response = await post(of(id, "/trigger"), { name, action })
-  if (!response.ok) await read(response)
-}
-export async function askSilence(id: string, silenced: boolean): Promise<void> {
-  const response = await post(of(id, "/messages"), { silenced })
-  if (!response.ok) await read(response)
-}
-export async function lookAgain(id: string): Promise<void> {
-  const response = await post(of(id, "/retry"))
-  if (!response.ok) await read(response)
-}
+export const askTrigger = (id: string, name: string, action: "run" | "pause" | "resume") => post(of(id, "/trigger"), { name, action })
+export const askSilence = (id: string, silenced: boolean) => post(of(id, "/messages"), { silenced })
+export const lookAgain = (id: string) => post(of(id, "/retry"))
 
 const EVERY_MS = 15_000
 let known: AppItem[] | null = null

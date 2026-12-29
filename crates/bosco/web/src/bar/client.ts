@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react"
-import { EngineError, reasonOf } from "../engine/api"
+import { ask, EngineError, reasonOf } from "../engine/api"
 import type { Look } from "./looks"
 import type { Item } from "./model"
 
@@ -18,27 +18,14 @@ let state: State = { bar: null, badges: {}, notice: null }
 const listeners = new Set<() => void>()
 const emit = (next: Partial<State>) => { state = { ...state, ...next }; listeners.forEach((l) => l()) }
 
-async function call(path: string, method = "GET", body?: object): Promise<unknown> {
-  const response = await fetch(path, {
-    method, credentials: "same-origin",
-    ...(body && { headers: { "content-type": "application/json", "x-bosco-request": "1" }, body: JSON.stringify(body) }),
-  })
-  if (response.status === 204) return null
-  const answer = await response.json().catch(() => null) as { code?: string } | null
-  if (!response.ok || !answer) throw new EngineError(response.status, answer?.code ?? null)
-  return answer
-}
-
-const isBar = (v: unknown): v is KeptBar => !!v && typeof v === "object" && Array.isArray((v as KeptBar).items) && typeof (v as KeptBar).revision === "string"
-
 /** Counts reads and writes: an answer older than the last change is dropped. */
 let asked = 0
 
 async function read() {
   const mine = ++asked
   try {
-    const bar = await call("/api/v1/bar")
-    if (mine === asked && isBar(bar)) emit({ bar })
+    const bar = await ask<KeptBar>("GET", "/api/v1/bar")
+    if (mine === asked) emit({ bar })
   } catch { /* the bar keeps what it had; the screens say when the host does not answer */ }
 }
 
@@ -49,7 +36,7 @@ const openedAt = new Map<string, number>()
 async function readBadges() {
   const since = opened
   try {
-    const { badges } = await call("/api/v1/bar/badges") as { badges?: Record<string, number> }
+    const { badges } = await ask<{ badges?: Record<string, number> }>("GET", "/api/v1/bar/badges")
     if (badges) emit({ badges: Object.fromEntries(Object.entries(badges).map(([page, n]) => [page, (openedAt.get(page) ?? 0) > since ? 0 : n])) })
   } catch { /* no badge is better than an invented one; the last ones stay */ }
 }
@@ -58,7 +45,7 @@ async function readBadges() {
 export async function markSeen(page: string, keys: string[], version: number) {
   openedAt.set(page, ++opened)
   if (state.badges[page]) emit({ badges: { ...state.badges, [page]: 0 } })
-  try { await call("/api/v1/bar/seen", "POST", { page, keys, version }) } catch { /* counted again at the next reading */ }
+  try { await ask("POST", "/api/v1/bar/seen", { page, keys, version }) } catch { /* counted again at the next reading */ }
 }
 
 let queue: Promise<unknown> = Promise.resolve()
@@ -74,9 +61,9 @@ export function changeBar(change: (bar: KeptBar) => KeptBar): Promise<void> {
     const { revision, items, looks } = change(had)
     asked++
     try {
-      const kept = await call("/api/v1/bar", "PUT", { revision, items, looks })
+      const kept = await ask<KeptBar>("PUT", "/api/v1/bar", { revision, items, looks })
       asked++
-      if (isBar(kept)) emit({ bar: kept, notice: null })
+      emit({ bar: kept, notice: null })
     } catch (e) {
       await read()
       const conflict = e instanceof EngineError && e.status === 409

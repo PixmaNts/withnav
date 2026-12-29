@@ -198,48 +198,34 @@ export type WebhookStatus = {
   webhook?: { source: string; kind: string; generation: number; workflow: string; state: string; approved: boolean }
 }
 
-export async function getWebhookStatus(): Promise<WebhookStatus> {
-  const body = await getOne<WebhookStatus>("/api/v1/sources/webhook")
-  if (!body) throw new EngineError(200, "réponse illisible")
-  return body
-}
+export const getWebhookStatus = () => ask<WebhookStatus>("GET", "/api/v1/sources/webhook")
 
-export const stopWebhook = (generation: number) => postWrite("/api/v1/sources/webhook/stop", { generation })
+export const stopWebhook = (generation: number) => act("POST", "/api/v1/sources/webhook/stop", { generation })
 /** A workflow's pause: what the gesture offered now does, and the missed due times a resume catches up. */
 export type WorkflowPauseState = { paused: boolean; sentences: string[]; catch_up: string[] }
 
-const workflowPause = (v: unknown): WorkflowPauseState => {
-  const p = v as Partial<WorkflowPauseState>
-  return { paused: p.paused ?? false, sentences: p.sentences ?? [], catch_up: p.catch_up ?? [] }
-}
+const workflowPause = (p: Partial<WorkflowPauseState>): WorkflowPauseState =>
+  ({ paused: p.paused ?? false, sentences: p.sentences ?? [], catch_up: p.catch_up ?? [] })
 
-export async function getWorkflowPause(id: string): Promise<WorkflowPauseState> {
-  const read = await getOne<Partial<WorkflowPauseState>>(`/api/v1/workflows/${encodeURIComponent(id)}/pause`)
-  if (!read || typeof read.paused !== "boolean") throw new EngineError(200, "réponse illisible")
-  return workflowPause(read)
-}
+export const getWorkflowPause = (id: string) => ask<Partial<WorkflowPauseState>>("GET", `/api/v1/workflows/${encodeURIComponent(id)}/pause`).then(workflowPause)
 export const setWorkflowPaused = (id: string, paused: boolean) =>
-  ownerPost(`/api/v1/workflows/${encodeURIComponent(id)}/${paused ? "pause" : "resume"}`, undefined, workflowPause)
+  ask<Partial<WorkflowPauseState>>("POST", `/api/v1/workflows/${encodeURIComponent(id)}/${paused ? "pause" : "resume"}`).then(workflowPause)
 
 /** What retiring a workflow, or bringing a retired one back, would act on; `refusal` is the code it would get now. */
 export type WorkflowRetirement = { state: string; active_version: number | null; sentences: string[]; refusal: string | null; reason?: string | null }
 
 /** Starts a scheduled workflow before its hour; `already` when an earlier press stands for this one. */
-export const startWorkflow = (id: string) => ownerPost(`/api/v1/workflows/${encodeURIComponent(id)}/run`, undefined,
-  (v) => { const r = v as { run_id: string; already?: boolean }; return { runId: r.run_id, already: r.already ?? false } })
+export const startWorkflow = (id: string) => ask<{ run_id: string; already?: boolean }>("POST", `/api/v1/workflows/${encodeURIComponent(id)}/run`)
+  .then((r) => ({ runId: r.run_id, already: r.already ?? false }))
 
 /** Why it was not started. */
 export const startRefusal = (code: string | null) => ({ paused: "Il est en pause.", persona_paused: "Son persona est en pause.", runs_per_day_reached: "Son plafond d’exécutions par jour est atteint.", not_in_service: "Il n’est pas en service." } as Record<string, string>)[code ?? ""] ?? "Le lancement n’a pas pu être confirmé."
 
-export async function getWorkflowRetirement(id: string): Promise<WorkflowRetirement> {
-  const body = await getOne<WorkflowRetirement>(`/api/v1/workflows/${encodeURIComponent(id)}/retirement`)
-  if (!body) throw new EngineError(200, "réponse illisible")
-  return body
-}
+export const getWorkflowRetirement = (id: string) => ask<WorkflowRetirement>("GET", `/api/v1/workflows/${encodeURIComponent(id)}/retirement`)
 
 /** Confirm with the state and version read; never sent again after an unclear answer. */
-export const confirmWorkflowRetirement = (id: string, action: "retire" | "restore", read: WorkflowRetirement): Promise<void> =>
-  postWrite(`/api/v1/workflows/${encodeURIComponent(id)}/${action}`, { state: read.state, active_version: read.active_version })
+export const confirmWorkflowRetirement = (id: string, action: "retire" | "restore", read: WorkflowRetirement) =>
+  act("POST", `/api/v1/workflows/${encodeURIComponent(id)}/${action}`, { state: read.state, active_version: read.active_version })
 
 export type EngineSource = {
   id: string
@@ -253,11 +239,7 @@ export type EngineSource = {
 }
 
 /** The home's approved HTTP input sources, from `GET /api/v1/sources`. */
-export async function listSources(): Promise<EngineSource[]> {
-  const body = await getOne<{ sources?: EngineSource[] }>("/api/v1/sources")
-  if (!body) throw new EngineError(404, "not_found")
-  return body.sources ?? []
-}
+export const listSources = async () => (await ask<{ sources?: EngineSource[] }>("GET", "/api/v1/sources")).sources ?? []
 
 /** What does not work now: services and sources that do not answer, workflows at their runs of the day, a failed backup. */
 export type EngineOutages = {
@@ -269,13 +251,12 @@ export type EngineOutages = {
 
 /** What does not work now, from `GET /api/v1/outages`. */
 export async function listOutages(): Promise<EngineOutages> {
-  const body = await getOne<Partial<EngineOutages>>("/api/v1/outages")
-  if (!body) throw new EngineError(404, "not_found")
+  const body = await ask<Partial<EngineOutages>>("GET", "/api/v1/outages")
   return { ...body, workflows: body.workflows ?? [], sources: body.sources ?? [], capped: body.capped ?? [] }
 }
 
 /** Stops HTTP input source `id` at `generation`; a moved generation is `409 generation_changed`. */
-export const stopSource = (id: string, generation: number) => postWrite(`/api/v1/sources/${encodeURIComponent(id)}/stop`, { generation })
+export const stopSource = (id: string, generation: number) => act("POST", `/api/v1/sources/${encodeURIComponent(id)}/stop`, { generation })
 
 export type Page<T> = { items: T[]; next_cursor?: string; watermark: number }
 
@@ -285,64 +266,83 @@ export type Backend =
   | { kind: "engine"; paired: false }
   | { kind: "unreachable"; reason: string }
 
+/** One thing a refusal names: where, its own code and its words. */
+export type Diagnostic = { path: string; code: string; message: string }
+
+/** A diagnostic as the administration screens write it. */
+export const coded = (field: Diagnostic) => `${field.code} : ${field.message}`
+
 /** A refusal with the problem's stable code, or a request that got no usable answer. */
 export class EngineError extends Error {
   /**
-   * The request may or may not have taken effect: no response, an unreadable success, or a gateway error (502, 503,
+   * A change may or may not have been made: no response, an unreadable success, or a gateway error (502, 503,
    * 504) without the host's problem body. The caller reads the record again; it never sends the request again.
    */
   unknown = false
-  /** Why an answer changed nothing, in the words the server wrote for the owner. */
-  told?: string
   /** For a try refused for now, the seconds the server asks to wait. */
   retryAfter?: number
   /** For a refused write, each field the server names. */
-  fields: { path: string; message: string }[] = []
+  fields: Diagnostic[] = []
   constructor(readonly status: number | null, readonly code: string | null) {
     super(code ?? (status === null ? "réseau" : `HTTP ${status}`))
     noteRefusal(code)
   }
 }
 
+export type Method = "GET" | "POST" | "PUT" | "PATCH" | "DELETE"
+type Asking = { headers?: Record<string, string>; signal?: AbortSignal }
+
+/**
+ * One call of the host with the paired cookie: what it answered, `null` for no content. A `Blob` is sent as its bytes,
+ * anything else as JSON. Throws an `EngineError`.
+ */
+export async function ask<T = unknown>(method: Method, path: string, body?: unknown, { headers, signal }: Asking = {}): Promise<T> {
+  const changes = method !== "GET"
+  const bytes = body instanceof Blob
+  /** No answer to read: what a change did is not known. */
+  const lost = (error: EngineError) => Object.assign(error, { unknown: changes })
+  let response: Response
+  try {
+    response = await fetch(path, {
+      method, credentials: "same-origin", signal,
+      // The header no other website can send: the host asks for it on every change and on the reads that act.
+      headers: { "x-bosco-request": "1", ...(body !== undefined && !bytes ? { "content-type": "application/json" } : {}), ...headers },
+      body: body === undefined || bytes ? body as Blob | undefined : JSON.stringify(body),
+    })
+  } catch {
+    throw lost(new EngineError(null, null))
+  }
+  if (response.status === 204) return null as T
+  const answer: unknown = await response.json().catch(() => undefined)
+  if (response.ok) {
+    if (answer === undefined) throw lost(new EngineError(response.status, "réponse illisible"))
+    return answer as T
+  }
+  const problem = isObject(answer) && typeof answer.code === "string" ? answer as { code: string; errors?: Partial<Diagnostic>[] } : null
+  const error = new EngineError(response.status, problem?.code ?? null)
+  error.fields = problem?.errors?.map((e) => ({ path: e.path ?? "", code: e.code ?? "invalide", message: e.message ?? "" })) ?? []
+  error.retryAfter = Number(response.headers.get("retry-after")) || undefined
+  error.unknown = changes && !problem && [502, 503, 504].includes(response.status)
+  throw error
+}
+
+/** A change after which any failure of the server leaves open that it was made: the record is read again. */
+const act = <T = void>(...call: Parameters<typeof ask>) => ask<T>(...call).catch((error: EngineError) => {
+  if ((error.status ?? 0) >= 500 && error.code !== "conversations_unavailable") error.unknown = true
+  throw error
+})
+
+/** A read of one resource, `null` for 404. */
+const found = <T>(path: string, signal?: AbortSignal) => ask<T>("GET", path, undefined, { signal }).catch((error: EngineError) => {
+  if (error.status === 404) return null
+  throw error
+})
+
 /** Why a request failed, as the page's sentences take it: the refusal's code, or the few words that say it better. */
 const UNREAD_FR = "la conversation n’a pas pu être lue, réessayez dans un instant"
 
 export const reasonOf = (e: unknown): string =>
   e instanceof EngineError ? (e.code === "conversation_unread" ? UNREAD_FR : e.code ?? e.message) : String(e)
-
-async function problemCode(response: Response): Promise<string | null> {
-  if (!(response.headers.get("content-type") ?? "").startsWith("application/problem+json")) return null
-  try {
-    const body: unknown = await response.json()
-    return isObject(body) && typeof body.code === "string" ? body.code : null
-  } catch { return null }
-}
-
-/** A POST of the owner routes: its failure keeps the server's code, and `unknown` when the write may have taken effect. */
-async function postWrite(path: string, body?: unknown, onFailure: (error: EngineError, status: number | null) => void = markServerError): Promise<void> {
-  let response: Response
-  try {
-    response = await fetch(path, {
-      method: "POST", credentials: "same-origin",
-      headers: body === undefined ? { "x-bosco-request": "1" } : { "content-type": "application/json", "x-bosco-request": "1" },
-      body: body === undefined ? undefined : JSON.stringify(body),
-    })
-  } catch {
-    const error = new EngineError(null, null)
-    onFailure(error, null)
-    throw error
-  }
-  if (!response.ok) {
-    const error = new EngineError(response.status, await problemCode(response))
-    onFailure(error, response.status)
-    throw error
-  }
-}
-
-/** A network or server failure may have let the write take effect; a refusal from the host did not. */
-function markServerError(error: EngineError, status: number | null) {
-  error.unknown = status === null || status >= 500
-}
 
 /** How long each request the first screen waits for may take, before the page goes on without its answer. */
 const FIRST_SCREEN_MS = 8000
@@ -362,36 +362,31 @@ export const probe = (): Promise<Backend> => withinFirstScreen(askSession)
 
 async function askSession(signal: AbortSignal): Promise<Backend> {
   sessionSilent = false
-  let response: Response
   try {
-    response = await fetch("/api/v1/session", { credentials: "same-origin", headers: { accept: "application/json" }, signal })
-  } catch {
-    // Not proof that the server is gone: the link and a new try are more use than an error.
-    if (signal.aborted) { sessionSilent = true; return { kind: "engine", paired: false } }
-    return { kind: "unreachable", reason: "le serveur ne répond pas" }
-  }
-  if (response.status === 401 && (await problemCode(response)) === "unauthenticated") {
-    setAuthenticationOff(false)
-    return { kind: "engine", paired: false }
-  }
-  if (response.ok) {
-    const body = await response.json().catch(() => null) as { timezone?: string; via?: string; expires_at?: string } | null
-    if (body?.timezone) setOwnerZone(body.timezone)
-    if (body?.via === "cookie" || body?.via === "bearer" || body?.via === "no_authentication") {
-      setAuthenticationOff(body.via === "no_authentication")
-      return { kind: "engine", paired: true, expiresAt: body.expires_at ?? null }
+    const session = await ask<{ timezone?: string; via?: string; expires_at?: string }>("GET", "/api/v1/session", undefined, { signal })
+    if (session.timezone) setOwnerZone(session.timezone)
+    setAuthenticationOff(session.via === "no_authentication")
+    return { kind: "engine", paired: true, expiresAt: session.expires_at ?? null }
+  } catch (error) {
+    const { status, code, message } = error as EngineError
+    if (status === null) {
+      // Not proof that the server is gone: the link and a new try are more use than an error.
+      if (signal.aborted) { sessionSilent = true; return { kind: "engine", paired: false } }
+      return { kind: "unreachable", reason: "le serveur ne répond pas" }
     }
-    return { kind: "unreachable", reason: `réponse de session illisible (HTTP ${response.status})` }
+    if (status === 401 && code === "unauthenticated") {
+      setAuthenticationOff(false)
+      return { kind: "engine", paired: false }
+    }
+    return { kind: "unreachable", reason: message }
   }
-  const code = await problemCode(response)
-  return { kind: "unreachable", reason: code ?? `HTTP ${response.status}` }
 }
 
 /** Notices a server started again with authentication turned off or on while this page stays open. Never throws. */
 export async function followAuthentication(): Promise<void> {
   try {
-    const session = await withinFirstScreen((signal) => getOne("/api/v1/session", signal))
-    if (typeof session?.via === "string") setAuthenticationOff(session.via === "no_authentication")
+    const session = await withinFirstScreen((signal) => ask<{ via?: string }>("GET", "/api/v1/session", undefined, { signal }))
+    if (session.via !== undefined) setAuthenticationOff(session.via === "no_authentication")
   } catch (error) {
     // Asked for a session: authentication is back. Any other failure says nothing.
     if (error instanceof EngineError && error.status === 401) setAuthenticationOff(false)
@@ -410,77 +405,25 @@ export function takePairingCode(): string | null {
 }
 
 /** Trade a pairing code for the session cookie (set by the server, unreadable by the page). */
-export async function exchange(code: string): Promise<void> {
-  let response: Response
-  try {
-    response = await withinFirstScreen((signal) => fetch("/api/v1/pair/exchange", {
-      method: "POST",
-      credentials: "same-origin",
-      headers: { "content-type": "application/json", "x-bosco-request": "1" },
-      body: JSON.stringify({ code }),
-      signal,
-    }))
-  } catch { throw new EngineError(null, null) }
-  if (response.status !== 204) throw new EngineError(response.status, await problemCode(response))
-}
+export const exchange = (code: string) =>
+  withinFirstScreen((signal) => ask<void>("POST", "/api/v1/pair/exchange", { code }, { signal }))
 
 /** One way to sign in, with the name the owner gave it when it has one. */
 export type SignInWay = { kind: string; name?: string }
 
 /** The ways a browser can sign in now; one this page does not know is the caller's to ignore. */
-export async function signInWays(): Promise<SignInWay[]> {
-  const body = await withinFirstScreen((signal) => getOne<{ ways: SignInWay[] }>("/api/v1/sign-in", signal))
-  if (!body) throw new EngineError(200, "réponse illisible")
-  return body.ways
-}
-
-/** A `POST` of the sign-in screen; throws with the delay to respect unless it succeeded. */
-async function postSignIn(path: string, body?: unknown): Promise<Response> {
-  let response: Response
-  try {
-    response = await fetch(path, {
-      method: "POST",
-      credentials: "same-origin",
-      headers: { "content-type": "application/json", "x-bosco-request": "1" },
-      body: body === undefined ? undefined : JSON.stringify(body),
-    })
-  } catch { throw new EngineError(null, null) }
-  if (response.ok) return response
-  const error = new EngineError(response.status, await problemCode(response))
-  error.retryAfter = Number(response.headers.get("retry-after")) || undefined
-  throw error
-}
+export const signInWays = async () =>
+  (await withinFirstScreen((signal) => ask<{ ways: SignInWay[] }>("GET", "/api/v1/sign-in", undefined, { signal }))).ways
 
 /** Trade the owner's e-mail and password for the session cookie. */
-export async function signInWithPassword(email: string, password: string): Promise<void> {
-  await postSignIn("/api/v1/sign-in/password", { email, password })
-}
+export const signInWithPassword = (email: string, password: string) => ask<void>("POST", "/api/v1/sign-in/password", { email, password })
 
 /** Start signing in at the identity provider; returns where the browser goes for that. */
-export async function startOidc(): Promise<string> {
-  const body: unknown = await (await postSignIn("/api/v1/sign-in/oidc")).json().catch(() => null)
-  if (isObject(body) && typeof body.location === "string") return body.location
-  throw new EngineError(200, "réponse illisible")
-}
+export const startOidc = async () => (await ask<{ location: string }>("POST", "/api/v1/sign-in/oidc")).location
 
-export async function logout(): Promise<void> {
-  let response: Response
-  try {
-    response = await fetch("/api/v1/logout", { method: "POST", credentials: "same-origin", headers: { "x-bosco-request": "1" } })
-  } catch { throw new EngineError(null, null) }
-  if (response.status !== 204) throw new EngineError(response.status, await problemCode(response))
-}
+export const logout = () => ask<void>("POST", "/api/v1/logout")
 
-async function getPage<T = unknown>(path: string): Promise<Page<T>> {
-  let response: Response
-  try {
-    response = await fetch(path, { credentials: "same-origin", headers: { accept: "application/json" } })
-  } catch { throw new EngineError(null, null) }
-  if (!response.ok) throw new EngineError(response.status, await problemCode(response))
-  const body: unknown = await response.json().catch(() => null)
-  if (!isObject(body) || !Array.isArray(body.items)) throw new EngineError(response.status, "réponse illisible")
-  return { items: body.items as T[], next_cursor: body.next_cursor as string | undefined, watermark: (body.watermark as number | undefined) ?? 0 }
-}
+const getPage = <T>(path: string) => ask<Page<T>>("GET", path)
 
 /** Every page of a list, following next_cursor (a bounded number of pages). `path` may carry filters. */
 async function all<T = unknown>(path: string): Promise<T[]> {
@@ -531,20 +474,11 @@ export function runQuestionOf(v: unknown): RunQuestion {
 
 export const listTasks = async () => (await all<EngineTask>("/api/v1/tasks")).map(task)
 /**
- * The owner marks `task` done at the revision the page shows (If-Match), with the CSRF header; the browser adds the
- * Origin. A task that moved since is refused with 412 task_changed and left as it was.
+ * The owner marks `task` done at the revision the page shows. A task that moved since is refused with 412
+ * task_changed and left as it was.
  */
-export async function finishTask(task: EngineTask): Promise<void> {
-  let response: Response
-  try {
-    response = await fetch(`/api/v1/tasks/${encodeURIComponent(task.id)}/done`, {
-      method: "POST",
-      credentials: "same-origin",
-      headers: { "x-bosco-request": "1", "if-match": `"${task.revision}"` },
-    })
-  } catch { throw new EngineError(null, null) }
-  if (!response.ok) throw new EngineError(response.status, await problemCode(response))
-}
+export const finishTask = (task: EngineTask) => ask<void>("POST", `/api/v1/tasks/${encodeURIComponent(task.id)}/done`, undefined, atRevision(task.revision))
+const atRevision = (revision: number) => ({ headers: { "if-match": `"${revision}"` } })
 
 /** One of the options a question's question offers, or `refuse`. */
 export type QuestionChoice = string
@@ -565,38 +499,20 @@ export type ProposalView = ProposalItem & {
 }
 
 /** The proposals waiting for the owner, oldest first. */
-export async function listProposals(): Promise<ProposalItem[]> {
-  const body = await getOne<{ proposals: ProposalItem[] }>("/api/v1/proposals")
-  if (!body) throw new EngineError(200, "réponse illisible")
-  return body.proposals
-}
+export const listProposals = async () => (await ask<{ proposals: ProposalItem[] }>("GET", "/api/v1/proposals")).proposals
 
 export async function getProposal(id: string): Promise<ProposalView | null> {
-  const view = await getOne<ProposalView>(`/api/v1/proposals/${encodeURIComponent(id)}`)
+  const view = await found<ProposalView>(`/api/v1/proposals/${encodeURIComponent(id)}`)
   return view && { ...view, definition: proposedChange(view.definition), app: appOf(view.app) }
 }
 
 /** Answers the version `shown`: a choice of the proposal or `refuse`, with what was corrected. */
-export const answerProposal = (id: string, shown: string, choice: string, edited?: unknown): Promise<void> =>
-  writeProposal("POST", `${encodeURIComponent(id)}/answer`, { shown, choice, edited })
+export const answerProposal = (id: string, shown: string, choice: string, edited?: unknown) =>
+  ask<void>("POST", `/api/v1/proposals/${encodeURIComponent(id)}/answer`, { shown, choice, edited })
 
 /** Sends a proposal's token to the vault; the proposal keeps its name. */
-export const storeProposalSecret = (id: string, value: string): Promise<void> =>
-  writeProposal("PUT", `${encodeURIComponent(id)}/secret`, { value })
-
-/** A refusal carries the server's reason in `told`. */
-async function writeProposal(method: "POST" | "PUT", path: string, sent: object): Promise<void> {
-  let response: Response
-  try {
-    response = await fetch(`/api/v1/proposals/${path}`, { method, credentials: "same-origin",
-      headers: { "content-type": "application/json", "x-bosco-request": "1" }, body: JSON.stringify(sent) })
-  } catch { throw new EngineError(null, null) }
-  if (response.ok) return
-  const body = await response.json().catch(() => null) as { code?: string; errors?: { message?: string }[] } | null
-  const error = new EngineError(response.status, body?.code ?? null)
-  error.told = body?.errors?.[0]?.message
-  throw error
-}
+export const storeProposalSecret = (id: string, value: string) =>
+  ask<void>("PUT", `/api/v1/proposals/${encodeURIComponent(id)}/secret`, { value })
 
 /**
  * The clock instant of a definition subscribed to `clock.once@1`, as written: undefined when it has no such
@@ -1201,20 +1117,6 @@ export type RunDetail = RunItem & {
     needed_rule?: string }[]
 }
 
-/** One resource, or null for 404 not_found. */
-async function getOne<T = Record<string, unknown>>(path: string, signal?: AbortSignal): Promise<T | null> {
-  let response: Response
-  try {
-    response = await fetch(path, { credentials: "same-origin", headers: { accept: "application/json" }, signal,
-      ...(signal ? { cache: "no-store" as const } : {}) })
-  } catch { throw new EngineError(null, null) }
-  if (response.status === 404) return null
-  if (!response.ok) throw new EngineError(response.status, await problemCode(response))
-  const body: unknown = await response.json().catch(() => null)
-  if (!isObject(body)) throw new EngineError(response.status, "réponse illisible")
-  return body as unknown as T
-}
-
 function workflowItem(v: unknown): WorkflowItem {
   const w = v as WorkflowItem
   return {
@@ -1245,12 +1147,10 @@ function runDetail(v: unknown): RunDetail {
 
 export const listWorkflows = async () => (await all<WorkflowItem>("/api/v1/workflows")).map(workflowItem)
 export async function getWorkflow(id: string): Promise<WorkflowDetail | null> {
-  const body = await getOne<WorkflowDetail>(`/api/v1/workflows/${encodeURIComponent(id)}`)
+  const body = await found<WorkflowDetail>(`/api/v1/workflows/${encodeURIComponent(id)}`)
   return body && workflowDetail(body)
 }
-export async function getWorkflowDefinition(id: string): Promise<WorkflowDefinition | null> {
-  return await getOne<WorkflowDefinition>(`/api/v1/workflows/${encodeURIComponent(id)}/definition`)
-}
+export const getWorkflowDefinition = (id: string) => found<WorkflowDefinition>(`/api/v1/workflows/${encodeURIComponent(id)}/definition`)
 /** One stored version of a workflow as its history shows it: metadata only, never the definition. */
 export type WorkflowVersion = {
   version: number
@@ -1265,42 +1165,23 @@ export type WorkflowVersion = {
 export type WorkflowVersions = { items: WorkflowVersion[]; active_version?: number }
 
 /** Workflow `id`'s stored versions, newest first; null for 404 (no such workflow). */
-export async function getWorkflowVersions(id: string): Promise<WorkflowVersions | null> {
-  const body = await getOne<WorkflowVersions>(`/api/v1/workflows/${encodeURIComponent(id)}/versions`)
-  if (body && !Array.isArray(body.items)) throw new EngineError(200, "réponse illisible")
-  return body
-}
+export const getWorkflowVersions = (id: string) => found<WorkflowVersions>(`/api/v1/workflows/${encodeURIComponent(id)}/versions`)
 
 /**
  * The owner proposes version `version` of workflow `id` again as a new version: the proposal the owner
  * answers like any other. Nothing activates here. Refused with the problem's code (not_found, unknown_version,
  * already_active, invalid with each diagnostic in `fields`, malformed); a lost answer sets `unknown`.
  */
-export async function proposeRollback(id: string, version: number): Promise<{ proposal: string; version: number }> {
-  let response: Response
-  try {
-    response = await fetch(`/api/v1/workflows/${encodeURIComponent(id)}/rollback`, {
-      method: "POST", credentials: "same-origin",
-      headers: { "content-type": "application/json", "x-bosco-request": "1" }, body: JSON.stringify({ version }),
-    })
-  } catch { const lost = new EngineError(null, null); lost.unknown = true; throw lost }
-  const body = await response.json().catch(() => null) as { proposal?: string; version?: number; code?: string; errors?: { path?: string; code?: string; message?: string }[] } | null
-  if (response.ok && typeof body?.proposal === "string" && typeof body.version === "number") return { proposal: body.proposal, version: body.version }
-  const problem = !response.ok && (response.headers.get("content-type") ?? "").startsWith("application/problem+json") ? body : null
-  const error = new EngineError(response.status, problem?.code ?? (response.ok ? "réponse illisible" : null))
-  if (problem?.errors) {
-    error.fields = problem.errors.map((e) => ({ path: e.path ?? "", message: `${e.code ?? "invalide"} : ${e.message ?? ""}` }))
-  }
-  error.unknown = response.ok || (problem === null && [502, 503, 504].includes(response.status))
-  throw error
-}
+export const proposeRollback = (id: string, version: number) =>
+  ask<{ proposal: string; version: number }>("POST", `/api/v1/workflows/${encodeURIComponent(id)}/rollback`, { version })
+
 /** The `limit` newest runs of `workflow`, one page; `more` when older runs exist. */
 export async function recentRuns(workflow: string, limit: number): Promise<{ runs: RunItem[]; more: boolean }> {
   const page = await getPage<RunItem>(`/api/v1/runs?workflow=${encodeURIComponent(workflow)}&limit=${limit}`)
   return { runs: page.items.map(runItem), more: page.next_cursor !== undefined }
 }
 export async function getRun(id: string): Promise<RunDetail | null> {
-  const body = await getOne<RunDetail>(`/api/v1/runs/${encodeURIComponent(id)}`)
+  const body = await found<RunDetail>(`/api/v1/runs/${encodeURIComponent(id)}`)
   return body && runDetail(body)
 }
 
@@ -1309,12 +1190,12 @@ export type RunCancellation = { state: string; cancel_requested: boolean; senten
 
 /** Null when the run is unknown, or on a host that cannot cancel one. */
 export async function getRunCancellation(id: string): Promise<RunCancellation | null> {
-  const body = await getOne<RunCancellation>(`/api/v1/runs/${encodeURIComponent(id)}/cancellation`)
+  const body = await found<RunCancellation>(`/api/v1/runs/${encodeURIComponent(id)}/cancellation`)
   return body && { ...body, cancel_requested: body.cancel_requested ?? false, refusal: body.refusal ?? null }
 }
 
 /** Sent once; after an unclear answer the run is read again, never asked again. */
-export const cancelRun = (id: string) => postWrite(`/api/v1/runs/${encodeURIComponent(id)}/cancel`)
+export const cancelRun = (id: string) => act("POST", `/api/v1/runs/${encodeURIComponent(id)}/cancel`)
 
 function taskDetail(v: unknown): EngineTaskDetail {
   const t = v as EngineTaskDetail
@@ -1322,15 +1203,11 @@ function taskDetail(v: unknown): EngineTaskDetail {
 }
 
 /** `GET /api/v1/auto-tasks`, the host's automatic-start bounds and per-persona live counts. */
-export async function getAutoTasks(signal?: AbortSignal): Promise<AutoTasksStatus> {
-  const body = await getOne<AutoTasksStatus>("/api/v1/auto-tasks", signal)
-  if (!body) throw new EngineError(404, "not_found")
-  return body
-}
+export const getAutoTasks = (signal?: AbortSignal) => ask<AutoTasksStatus>("GET", "/api/v1/auto-tasks", undefined, { signal })
 
 /** Task `id` with its detail, or null for 404. Its `revision` is the one an edit names (the ETag says the same). */
 export async function getTask(id: string, signal?: AbortSignal): Promise<EngineTaskDetail | null> {
-  const body = await getOne<EngineTaskDetail>(`/api/v1/tasks/${encodeURIComponent(id)}`, signal)
+  const body = await found<EngineTaskDetail>(`/api/v1/tasks/${encodeURIComponent(id)}`, signal)
   return body && taskDetail(body)
 }
 
@@ -1341,39 +1218,8 @@ export type TaskPatch = { title?: string; description?: string; category?: strin
   { state?: "todo" | "done" | "cancelled"; waiting_for?: never } | { state: "waiting"; waiting_for: string }
 )
 
-/** A write's answer: the task, or the refusal with its code and each refused field (422 `invalid`). */
-async function taskWrite(path: string, method: string, body: unknown, revision?: number, startedId?: string): Promise<EngineTaskDetail> {
-  const headers: Record<string, string> = { "x-bosco-request": "1" }
-  if (body !== undefined) headers["content-type"] = "application/json"
-  if (revision !== undefined) headers["if-match"] = `"${revision}"`
-  let response: Response
-  try {
-    response = await fetch(path, { method, credentials: "same-origin", headers, body: JSON.stringify(body),
-      ...(startedId !== undefined ? { signal: AbortSignal.timeout(15_000), redirect: "error" as const } : {}) })
-  } catch {
-    const lost = new EngineError(null, null)
-    lost.unknown = true
-    throw lost
-  }
-  const parsed = await response.json().catch(() => null)
-  if (response.ok) {
-    const detail = taskDetail(parsed)
-    if (startedId === undefined || (response.status === 202 && detail.id === startedId && detail.state === "running"
-      && detail.revision > (revision ?? -1) && response.headers.get("etag") === `"${detail.revision}"`)) return detail
-    const unreadable = new EngineError(response.status, "réponse illisible")
-    unreadable.unknown = true
-    throw unreadable
-  }
-  const problem = (response.headers.get("content-type") ?? "").startsWith("application/problem+json") && isObject(parsed) ? parsed as { code?: string; errors?: { path?: string; message?: string }[] } : null
-  const error = new EngineError(response.status, problem?.code ?? null)
-  error.fields = problem?.errors?.map((e) => ({ path: e.path ?? "", message: e.message ?? "" })) ?? []
-  error.unknown = startedId !== undefined ? response.status >= 500 && error.code !== "conversations_unavailable"
-    : problem === null && [502, 503, 504].includes(response.status)
-  throw error
-}
-
 /** Creates `task` for the owner or a persona; 201 with the task. Refused 422 `invalid` with one entry per field. */
-export const createTask = (task: NewTask) => taskWrite("/api/v1/tasks", "POST", task)
+export const createTask = (task: NewTask) => ask<EngineTaskDetail>("POST", "/api/v1/tasks", task).then(taskDetail)
 
 /**
  * Changes exactly the fields of `patch` on `task`, at the revision the page shows. 412 `task_changed` when it moved
@@ -1381,36 +1227,23 @@ export const createTask = (task: NewTask) => taskWrite("/api/v1/tasks", "POST", 
  * its allowed moves, 422 `invalid`.
  */
 export const editTask = (task: { id: string; revision: number }, patch: TaskPatch) =>
-  taskWrite(`/api/v1/tasks/${encodeURIComponent(task.id)}`, "PATCH", patch, task.revision)
+  ask<EngineTaskDetail>("PATCH", `/api/v1/tasks/${encodeURIComponent(task.id)}`, patch, atRevision(task.revision)).then(taskDetail)
 
-const claimTask = (task: EngineTaskDetail, action: "start" | "relaunch") =>
-  taskWrite(`/api/v1/tasks/${encodeURIComponent(task.id)}/${action}`, "POST", undefined, task.revision, task.id)
+/** Starts or stops a persona's run of `task`: a slow answer is given up, and read again like a lost one. */
+const run = <T>(task: EngineTaskDetail, action: "start" | "relaunch" | "stop") =>
+  act<T>("POST", `/api/v1/tasks/${encodeURIComponent(task.id)}/${action}`, undefined, { ...atRevision(task.revision), signal: AbortSignal.timeout(15_000) })
 
-export const startTask = (task: EngineTaskDetail) => claimTask(task, "start")
+export const startTask = (task: EngineTaskDetail) => run<EngineTaskDetail>(task, "start").then(taskDetail)
 
 /** Claims one failed persona task for a relaunch at its revision; 202 with the running task. */
-export const relaunchTask = (task: EngineTaskDetail) => claimTask(task, "relaunch")
+export const relaunchTask = (task: EngineTaskDetail) => run<EngineTaskDetail>(task, "relaunch").then(taskDetail)
 
 export const canStopTask = (task: EngineTaskDetail) => task.state === "running" && task.stoppable === true
 
 /** The receipt is not a task outcome. Only a subsequent task read can settle it. */
 export async function stopTask(task: EngineTaskDetail): Promise<void> {
   if (!canStopTask(task)) throw new EngineError(409, "transition_refused")
-  let response: Response
-  try {
-    response = await fetch(`/api/v1/tasks/${encodeURIComponent(task.id)}/stop`, {
-      method: "POST", credentials: "same-origin", redirect: "error", signal: AbortSignal.timeout(15_000),
-      headers: { "x-bosco-request": "1", "if-match": `"${task.revision}"` },
-    })
-  } catch {
-    const lost = new EngineError(null, null)
-    lost.unknown = true
-    throw lost
-  }
-  if (response.status === 202) return
-  const error = new EngineError(response.status, await problemCode(response))
-  error.unknown = response.ok || response.status >= 500
-  throw error
+  await run(task, "stop")
 }
 
 /** Whether the owner may edit `t` here: an ordinary task that is neither running nor waiting. */
@@ -1453,11 +1286,7 @@ function firingOf(v: unknown): EngineFiring {
   return { ...f, due_at: f.due_at ?? "", fired_at: f.fired_at ?? "", occurrences: Math.max(1, f.occurrences ?? 1), created_by: party(f.created_by) }
 }
 
-async function getList<T = unknown>(path: string, key: string): Promise<T[]> {
-  const body = await getOne<Record<string, unknown>>(path)
-  if (!body || !Array.isArray(body[key])) throw new EngineError(200, "réponse illisible")
-  return body[key] as T[]
-}
+const getList = async <T>(path: string, key: string) => (await ask<Record<string, T[]>>("GET", path))[key]
 
 /** The active reminders, newest first. */
 export const listReminders = async () => (await getList<EngineReminder>("/api/v1/reminders?state=active", "reminders")).map(reminderOf)
@@ -1466,32 +1295,6 @@ export const listFirings = async () => (await getList<EngineFiring>("/api/v1/rem
 
 /** A reminder the owner sets: once in `in_minutes` or at `at` (RFC 3339), or every `every_minutes`. */
 export type NewReminder = { label: string; in_minutes?: number; at?: string; every_minutes?: number }
-
-async function ownerPost<T>(path: string, body: unknown, read: (v: unknown) => T | null | undefined = (v) => v as T, method: "POST" | "DELETE" | "PATCH" = "POST"): Promise<T> {
-  const headers: Record<string, string> = { "x-bosco-request": "1" }
-  if (body !== undefined) headers["content-type"] = "application/json"
-  let response: Response
-  try {
-    response = await fetch(path, { method, credentials: "same-origin", headers, body: body === undefined ? undefined : JSON.stringify(body) })
-  } catch {
-    const lost = new EngineError(null, null)
-    lost.unknown = true
-    throw lost
-  }
-  const parsed: unknown = await response.json().catch(() => null)
-  if (response.ok) {
-    const value = read(parsed)
-    if (value !== null && value !== undefined) return value
-    const unreadable = new EngineError(response.status, "réponse illisible")
-    unreadable.unknown = true
-    throw unreadable
-  }
-  const problem = (response.headers.get("content-type") ?? "").startsWith("application/problem+json") && isObject(parsed) ? parsed as { code?: string; errors?: { path?: string; message?: string }[] } : null
-  const error = new EngineError(response.status, problem?.code ?? null)
-  error.fields = problem?.errors?.map((e) => ({ path: e.path ?? "", message: e.message ?? "" })) ?? []
-  error.unknown = problem === null && [502, 503, 504].includes(response.status)
-  throw error
-}
 
 const personaPath = (persona: string) => `/api/v1/personas/${encodeURIComponent(persona)}`
 
@@ -1516,13 +1319,12 @@ const paused = (v: unknown) => {
   return { paused: p.paused, released: p.released_runs ?? 0 }
 }
 /** Nothing new starts as the persona until it is resumed; at once, and across restarts. */
-export const pausePersona = (persona: string) => ownerPost(`${personaPath(persona)}/pause`, undefined, paused)
-export const resumePersona = (persona: string) => ownerPost(`${personaPath(persona)}/resume`, undefined, paused)
+export const pausePersona = (persona: string) => ask("POST", `${personaPath(persona)}/pause`).then(paused)
+export const resumePersona = (persona: string) => ask("POST", `${personaPath(persona)}/resume`).then(paused)
 
 /** What deleting `persona` would do now; an answer it cannot read whole is refused, never shown in part. */
 export async function personaDeletion(persona: string): Promise<PersonaDeletion> {
-  const v = await getOne<Record<string, unknown>>(`${personaPath(persona)}/deletion`)
-  if (!v) throw new EngineError(404, "not_found")
+  const v = await ask<Record<string, unknown>>("GET", `${personaPath(persona)}/deletion`)
   const folder = isObject(v.folder) ? v.folder : null
   if (typeof v.conversations !== "number" || typeof v.open_tasks !== "number" || !Array.isArray(v.blockers) || !Array.isArray(v.kept)
     || (v.folder !== null && (!folder || typeof folder.path !== "string" || typeof folder.files !== "number" || typeof folder.bytes !== "number"))) {
@@ -1542,33 +1344,32 @@ export async function personaDeletion(persona: string): Promise<PersonaDeletion>
   }
 }
 /** Deletes `persona`: `confirm` is its id as typed, `folder` the folder shown as erased. */
-export const deletePersona = (persona: string, confirm: string, folder: string | null) =>
-  ownerPost(`${personaPath(persona)}/deletion`, { confirm, folder }, (v) => (isObject(v) && (v.state === "deleted" || v.state === "failed")
-    ? { tasks: typeof v.tasks === "number" ? v.tasks : 0 } : null))
+export async function deletePersona(persona: string, confirm: string, folder: string | null): Promise<{ tasks: number }> {
+  const v = await ask<{ state?: string; tasks?: number }>("POST", `${personaPath(persona)}/deletion`, { confirm, folder })
+  // Never said done on an answer that does not say so.
+  if (v.state !== "deleted" && v.state !== "failed") throw Object.assign(new EngineError(202, "réponse illisible"), { unknown: true })
+  return { tasks: v.tasks ?? 0 }
+}
 /** A deleted built-in persona is served again, with its default definition. */
-export const restorePersona = (persona: string) => ownerPost(`${personaPath(persona)}/restore`, undefined, (v) => (isObject(v) ? true : null))
+export const restorePersona = (persona: string) => ask("POST", `${personaPath(persona)}/restore`)
 /** The deletions that are not finished, and the built-in personas that can be restored. */
 export async function personaChanges(): Promise<PersonaChange[]> {
-  const body = await getOne<{ changes?: PersonaChange[] }>("/api/v1/persona-changes")
-  return (body?.changes ?? []).map((c) => ({ ...c, builtin: c.builtin ?? false }))
+  const body = await ask<{ changes?: PersonaChange[] }>("GET", "/api/v1/persona-changes")
+  return (body.changes ?? []).map((c) => ({ ...c, builtin: c.builtin ?? false }))
 }
 
 /** Sets a reminder for the owner; 201 with it, 422 `invalid` with each refused field. */
-export const createReminder = (reminder: NewReminder) => ownerPost("/api/v1/reminders", reminder, reminderOf)
+export const createReminder = (reminder: NewReminder) => ask("POST", "/api/v1/reminders", reminder).then(reminderOf)
 /** Stops an active reminder; its unread firing stays. 409 `reminder_not_active` once it fired or was stopped. */
-export const cancelReminder = (id: string) => ownerPost(`/api/v1/reminders/${encodeURIComponent(id)}/cancel`, undefined, reminderOf)
+export const cancelReminder = (id: string) => ask("POST", `/api/v1/reminders/${encodeURIComponent(id)}/cancel`).then(reminderOf)
 
-const previewOf = (v: unknown) => v as ProposalPreview
 /** Replays a proposal on its workflow's most recent retained events offline; never activates it. */
-export const previewProposal = (id: string) => ownerPost(`/api/v1/proposals/${encodeURIComponent(id)}/preview`, {}, previewOf)
+export const previewProposal = (id: string) => ask<ProposalPreview>("POST", `/api/v1/proposals/${encodeURIComponent(id)}/preview`, {})
 /** Marks a firing read; the reminder itself is untouched. */
 /** Runs again the cases last run on a workflow proposal (the server kept them with the report). */
-export const rerunTestCases = (id: string) => ownerPost(
-  `/api/v1/proposals/${encodeURIComponent(id)}/test-cases`,
-  { rerun: true },
-  (v) => testReport(v),
-)
-export const ackFiring = (id: string) => ownerPost(`/api/v1/reminder-firings/${encodeURIComponent(id)}/ack`, undefined, firingOf)
+export const rerunTestCases = (id: string) =>
+  ask("POST", `/api/v1/proposals/${encodeURIComponent(id)}/test-cases`, { rerun: true }).then((v) => testReport(v)!)
+export const ackFiring = (id: string) => ask("POST", `/api/v1/reminder-firings/${encodeURIComponent(id)}/ack`).then(firingOf)
 
 /**
  * A scheduled task the owner scheduled (crates/bosco/src/web/scheduled tasks.rs): at each deadline, while the host serves, one
@@ -1633,22 +1434,22 @@ function keptDisplayOf(v: unknown): KeptDisplay {
 export const listKept = async () => (await getList<KeptDisplay>("/api/v1/displays", "displays")).map(keptDisplayOf)
 
 export async function getKeepOffer(source: AnswerRef): Promise<KeepOffer | null> {
-  const v = await getOne<KeepOffer>("/api/v1/displays/offer?" + new URLSearchParams(source))
+  const v = await found<KeepOffer>("/api/v1/displays/offer?" + new URLSearchParams(source))
   if (!v) return null
   return { ...v, recomputed: { ...v.recomputed, reads: v.recomputed.reads ?? [] }, asked: { ...v.asked, reads: v.asked.reads ?? [] }, gone: v.gone ?? [], preview: answerOf(v.preview) }
 }
 /** Keeps an answer; 422 `invalid` names what is refused, 404 when its conversation is gone. */
-export const keepAnswer = (keep: { source: AnswerRef; name: string; place: KeepPlace; mode: KeepMode; question?: string; rhythm?: Rhythm }) => ownerPost("/api/v1/displays", keep, keptDisplayOf)
+export const keepAnswer = (keep: { source: AnswerRef; name: string; place: KeepPlace; mode: KeepMode; question?: string; rhythm?: Rhythm }) => ask("POST", "/api/v1/displays", keep).then(keptDisplayOf)
 const keptPath = (id: string) => `/api/v1/displays/${encodeURIComponent(id)}`
-export const changeKept = (id: string, change: { name?: string; place?: KeepPlace }) => ownerPost(keptPath(id), change, keptDisplayOf, "PATCH")
+export const changeKept = (id: string, change: { name?: string; place?: KeepPlace }) => ask("PATCH", keptPath(id), change).then(keptDisplayOf)
 /** Starts reading it again; the list then says what came of it. */
-export const refreshKept = (id: string) => ownerPost(`${keptPath(id)}/refresh`, undefined, keptDisplayOf)
-/** Removes it; its question is no longer asked. A 204 has no body. */
-export const removeKept = (id: string) => ownerPost(keptPath(id), undefined, () => true as const, "DELETE")
+export const refreshKept = (id: string) => ask("POST", `${keptPath(id)}/refresh`).then(keptDisplayOf)
+/** Removes it; its question is no longer asked. */
+export const removeKept = (id: string) => ask<void>("DELETE", keptPath(id))
 
 /** What the owner schedules: a persona's turn on `goal`, timed as a reminder. */
 export type NewScheduledTask = { persona: string; goal: string; title?: string; in_minutes?: number; at?: string; every_minutes?: number }
 /** Schedules a scheduled task; 201 with it, 422 `invalid` with each refused field (persona, goal, title, timing, too many active). */
-export const createScheduledTask = (scheduled_task: NewScheduledTask) => ownerPost("/api/v1/scheduled-tasks", scheduled_task, scheduledTaskOf)
+export const createScheduledTask = (scheduled_task: NewScheduledTask) => ask("POST", "/api/v1/scheduled-tasks", scheduled_task).then(scheduledTaskOf)
 /** Stops future firings; a task already running goes on. 409 `scheduled_task_not_active` once done or stopped. */
-export const stopScheduledTask = (id: string) => ownerPost(`/api/v1/scheduled-tasks/${encodeURIComponent(id)}/stop`, undefined, scheduledTaskOf)
+export const stopScheduledTask = (id: string) => ask("POST", `/api/v1/scheduled-tasks/${encodeURIComponent(id)}/stop`).then(scheduledTaskOf)

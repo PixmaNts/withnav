@@ -2,7 +2,8 @@ import { useCallback, useEffect, useState } from "react"
 import { ArrowClockwiseIcon, RobotIcon } from "@phosphor-icons/react"
 import { Button } from "@/components/ui/button"
 import { Callout, Loading } from "../../ui"
-import { acpRequest, AcpError, type AcpAgent, type AcpDeclared, type AcpState } from "./acp-api"
+import { acpRequest, type AcpAgent, type AcpDeclared, type AcpState } from "./acp-api"
+import { EngineError, type Method } from "../api"
 import { acpRefusal, AgentForm, Argv, FailedTry, LIMITS, triedLine } from "./acp-form"
 import { visible } from "./mcp"
 import { EmptyState, Hint, PageHead, type Notify } from "./parts"
@@ -27,7 +28,7 @@ export function AcpScreen({ onSignedOut, notify }: { onSignedOut: () => void; no
   const [busy, setBusy] = useState(false)
 
   const failed = useCallback((e: unknown) => {
-    if (e instanceof AcpError && e.status === 401) onSignedOut()
+    if (e instanceof EngineError && e.status === 401) onSignedOut()
     else setError(acpRefusal(e))
   }, [onSignedOut])
 
@@ -40,7 +41,7 @@ export function AcpScreen({ onSignedOut, notify }: { onSignedOut: () => void; no
   }, [failed])
   useEffect(load, [load])
 
-  async function send(method: string, id: string | undefined, body: object) {
+  async function send(method: Method, id: string | undefined, body: object) {
     if (!state || busy) return
     setBusy(true)
     setError(null)

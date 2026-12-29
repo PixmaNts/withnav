@@ -3,7 +3,7 @@ import { Button } from "@/components/ui/button"
 import { Field, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { Loading } from "../../ui"
-import { EngineError } from "../api"
+import { EngineError, coded } from "../api"
 import { getConversationSettings, writeConversationSettings, type ConversationSettingsState } from "../admin-api"
 import { FieldError, Group, SELECT } from "./parts"
 import { describe } from "./shared"
@@ -115,7 +115,7 @@ export function ConversationSettings({ onSignedOut, onDirty }: { onSignedOut: ()
         setMoved(true)
         setNote({ bad: true, text: "Rien n’a été enregistré : la configuration a changé depuis votre lecture." })
       } else {
-        if (error instanceof EngineError) setErrors(Object.fromEntries(error.fields.map((f) => [f.path.slice(1), f.message])))
+        if (error instanceof EngineError) setErrors(Object.fromEntries(error.fields.map((f) => [f.path.slice(1), coded(f)])))
         setNote({ bad: true, text: `Rien n’a été enregistré : ${describe(error)}` })
       }
     } finally {

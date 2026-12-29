@@ -14,12 +14,6 @@ const PROPOSALS_HREF = "#aujourdhui"
 
 type Phase = "preview" | "apply" | "undo"
 
-/** One refused write's diagnostics: the engine's code and message, which the admin client joins as « code : message ». */
-const diagnostics = (error: EngineError) => error.fields.map((field) => {
-  const cut = field.message.indexOf(" : ")
-  return cut < 0 ? { code: "", message: field.message } : { code: field.message.slice(0, cut), message: field.message.slice(cut + 3) }
-})
-
 /**
  * What a refused replacement, preview or undo means to the owner. A refusal of the engine (422) names its reason by
  * diagnostic code; a revision that moved (409 `settings_changed`) and an undo that no longer fits (409
@@ -42,7 +36,7 @@ export function replacementRefusal(error: unknown, phase: Phase): string {
   if (error.status === 409 && error.code === "settings_changed") {
     return ["Les réglages ont changé ailleurs.", nothing, "La vue les a relus : vérifiez, puis recommencez."].filter(Boolean).join(" ")
   }
-  const found = diagnostics(error)
+  const found = error.fields
   const has = (code: string) => found.find((entry) => entry.code === code)
   if (phase === "undo" && error.status === 422) {
     return "Annulation impossible : l’ancien modèle n’est plus au catalogue. Rien n’a été restauré ; l’annulation reste possible jusqu’à la fin du délai."

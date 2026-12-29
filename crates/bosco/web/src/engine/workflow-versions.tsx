@@ -3,7 +3,7 @@ import { useCallback, useEffect, useRef, useState } from "react"
 import { ArrowClockwiseIcon, ClockCounterClockwiseIcon } from "@phosphor-icons/react"
 import { Button } from "@/components/ui/button"
 import { Loading, Pill } from "../ui"
-import { EngineError, getWorkflowVersions, proposeRollback, reasonOf, type WorkflowVersion } from "./api"
+import { EngineError, getWorkflowVersions, proposeRollback, reasonOf, type WorkflowVersion, coded } from "./api"
 import { Proposal } from "./proposal"
 
 type Read = { status: "loading" } | { status: "ready"; items: WorkflowVersion[] } | { status: "missing" } | { status: "error"; error: string }
@@ -20,7 +20,7 @@ function refusal(e: unknown, version: number): string {
   if (e.status === 404 && e.code === "unknown_version") return `La version ${version} n’existe pas pour ce workflow.`
   if (e.status === 404) return "Ce workflow n’existe plus."
   if (e.status === 422) {
-    const why = e.fields.map((f) => f.message).join(" ; ")
+    const why = e.fields.map(coded).join(" ; ")
     return `La version ${version} n’est plus valide avec ce que Bosco propose aujourd’hui${why ? ` (${why})` : ""}. Rien n’a été enregistré.`
   }
   if (e.status === 403) return "Action refusée : cette session n’a pas le droit de la faire. Rien n’a été enregistré."

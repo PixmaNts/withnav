@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { FirstRun } from "./first-run"
 import { needsFirstRun } from "./shared"
-import { adminState } from "../admin-api"
+import { adminState, type AdminState } from "../admin-api"
 import { OMNIROUTE, chatModel, fakeHome, type Call, type Options } from "./first-run-host"
 import { wire } from "./wire"
 
@@ -50,7 +50,7 @@ async function testedOmniroute(options: Options = {}) {
 const working = { providers: [{ ...OMNIROUTE, credential: "stored" }], models: [chatModel("omniroute", "m")], agents: [{ role: "bosco", model: "omniroute/m" }] }
 
 describe("when the first-run flow is needed", () => {
-  const state = (patch: Record<string, unknown>) => adminState(wire({ revision: 1, providers: [], models: [], agents: [], layers: [], default_agent: "bosco", ...patch }))!
+  const state = (patch: Record<string, unknown>) => adminState(wire({ revision: 1, providers: [], models: [], agents: [], layers: [], default_agent: "bosco", ...patch }) as AdminState)
 
   it("is needed on an empty home and on one whose default role has no usable chat model", () => {
     expect(needsFirstRun(state({}))).toBe(true)

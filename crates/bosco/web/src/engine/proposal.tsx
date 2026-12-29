@@ -71,7 +71,7 @@ export function Proposal({ id, away = false, pending, onAnswered }: { id: string
     } catch (e) {
       const why = e instanceof EngineError ? e : null
       setNotice(why?.code === "proposal_changed" ? "Elle a changé depuis son affichage : la voici telle qu’elle est."
-        : why?.told ? `Refusé : ${REASONS[why.told] ?? why.told}` : `Réponse non confirmée (${reasonOf(e)}) : voici son état.`)
+        : why?.fields[0]?.message ? `Refusé : ${REASONS[why.fields[0].message] ?? why.fields[0].message}` : `Réponse non confirmée (${reasonOf(e)}) : voici son état.`)
     }
     // What happened is what Bosco says.
     await read()

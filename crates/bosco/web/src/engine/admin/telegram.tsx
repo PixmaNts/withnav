@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button"
 import { Field, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { Callout, Loading } from "../../ui"
-import { EngineError } from "../api"
+import { EngineError, coded } from "../api"
 import {
   detectTelegram, getAdminTelegram, removeTelegramToken, secretUsers, type TelegramTokenApplied, storeTelegramToken, testTelegram, writeAdminTelegram,
   type AdminTelegramCandidate, type AdminTelegramState, type TelegramProbeFailure,
@@ -124,7 +124,7 @@ export function TelegramSetup({ settingsSaves, onSignedOut, onSaved, onDirty }: 
       if (error instanceof EngineError && error.code === "settings_changed") setConflict(true)
       else if (error instanceof EngineError && error.fields.length > 0) {
         const placed: Record<string, string> = {}
-        for (const field of error.fields) placed[field.path] = field.message
+        for (const field of error.fields) placed[field.path] = coded(field)
         setErrors(placed)
         setSaid({ where, bad: true, text: "Refusé : rien n’a été écrit." })
       } else setSaid({ where, bad: true, text: `Refusé (${describe(error)}).` })

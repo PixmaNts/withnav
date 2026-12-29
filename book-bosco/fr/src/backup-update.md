@@ -112,13 +112,26 @@ Bosco ne se met pas à jour tout seul : vous remplacez le programme. Avec NixOS
 
 1. Lisez les nouveautés sur la [page des versions](https://github.com/PixmaNts/withnav/releases).
 2. Faites une [sauvegarde](#sauvegarder).
-3. Téléchargez l’archive de la nouvelle version et vérifiez sa signature : étapes 1 et 2 de l’[installation](install.md).
-4. Dépliez-la à côté de l’ancienne, changez le lien et redémarrez. Remplacez `NOUVELLE_VERSION` par le numéro de version :
+3. Téléchargez la nouvelle version et vérifiez sa signature. Remplacez `NOUVELLE_VERSION` par son numéro, celui du titre de la publication, et réglez `ARCH` sur votre machine :
 
    ```sh
-   mkdir -p ~/bosco-home/bin/NOUVELLE_VERSION
-   tar -xzf ~/bosco-NOUVELLE_VERSION-x86_64-unknown-linux-musl.tar.gz -C ~/bosco-home/bin/NOUVELLE_VERSION --strip-components=1
-   ln -sfn NOUVELLE_VERSION ~/bosco-home/bin/current && systemctl --user restart bosco
+   cd ~
+   VERSION=NOUVELLE_VERSION
+   ARCH=x86_64    # ou aarch64
+   ARCHIVE=bosco-$VERSION-$ARCH-unknown-linux-musl.tar.gz
+   curl -LO https://github.com/PixmaNts/withnav/releases/download/v$VERSION/$ARCHIVE
+   curl -LO https://github.com/PixmaNts/withnav/releases/download/v$VERSION/$ARCHIVE.minisig
+   minisign -Vm $ARCHIVE -P RWSZh+WDP4xWzggxBg2MWicj0UsxCu0Y8QCN9JvK7YMpPq2rZW6Azih1
+   ```
+
+   Si la vérification échoue, n’installez pas cette archive.
+
+4. Dans le même terminal, dépliez-la à côté de l’ancienne, changez le lien et redémarrez :
+
+   ```sh
+   mkdir -p ~/bosco-home/bin/$VERSION
+   tar -xzf $ARCHIVE -C ~/bosco-home/bin/$VERSION --strip-components=1
+   ln -sfn $VERSION ~/bosco-home/bin/current && systemctl --user restart bosco
    ```
 
 Si la nouvelle version ne démarre pas, remettez l’ancienne. `ls ~/bosco-home/bin` donne les versions présentes. Remplacez `ANCIENNE_VERSION` par la précédente :

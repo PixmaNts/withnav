@@ -470,10 +470,10 @@ fn the_public_address_is_served_beside_the_one_listened_on() {
 }
 
 // Given authentication off on every interface
-// When the update's health check asks at the loopback address, as it does after an install
-// Then it is answered, or a good release would be taken for a broken one
+// When this machine asks at the loopback address
+// Then it is answered; a name that only leads here is not
 #[test]
-fn a_host_on_every_interface_still_answers_its_own_health_check() {
+fn a_host_on_every_interface_still_answers_its_own_machine() {
     let home = Home::with(json!(OFF));
     let server = home.serve_with("0.0.0.0:0", &[]);
     assert_eq!(server.get("/api/v1/health").status, 200);

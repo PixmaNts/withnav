@@ -13,7 +13,8 @@ requests land in `develop`.
   replaces or rolls back itself. NixOS updates the module; elsewhere, unpack the release into
   `<home>/bin/<version>/`, point `<home>/bin/current` at it and restart the service. The installed
   version is at the foot of Administration, and `version` in the health facts now names it (`release`
-  is gone).
+  is gone). A service unit that starts a fixed program path instead of `bin/current` needs
+  `bosco install-service --force` once.
 
 ### After updating
 
@@ -47,9 +48,9 @@ requests land in `develop`.
   `mcp_draft` are now `persona_propose`, `scheduled_task_propose`, `settings_propose`,
   `acp_agent_propose` and `mcp_propose`. A persona definition you keep that ticks an old name is
   refused: write the new one in its `tools`.
-- Bosco: this version no longer upgrades its data. A release whose database format differs is not
-  installed by the update page and refuses the old data, which it leaves untouched: it needs a new
-  data directory and a new configuration directory. `bosco vault init` no longer imports `config/secrets.json`.
+- Bosco: this version no longer upgrades its data. A release whose database format differs refuses
+  the old data, which it leaves untouched: it needs a new data directory and a new configuration
+  directory. `bosco vault init` no longer imports `config/secrets.json`.
 - Bosco: deleting a persona no longer leaves a report to read or a persona « à garder »: what stays
   is listed before the confirmation, and a deletion cut short is finished by the next start.
 - Bosco: a nightly backup is due when none succeeded since the chosen hour last passed, so a night
@@ -59,9 +60,6 @@ requests land in `develop`.
 - Bosco: a backup made by an earlier version is not restored by this one, and the page says another
   version made it. A restore copies the backup and refuses one with bytes missing: file checksums
   are no longer kept or checked. Links are named once a backup is written, no longer before.
-- Bosco: the update page no longer recognises a unit that starts a fixed binary path instead of
-  `bin/current` (run `bosco install-service --force` once if yours does). A failed release stays
-  under `bin/` and is replaced by the next install of that version.
 - Bosco: nothing is refused ahead of time when the disk is nearly full, attached files included,
   and no sentence names a full disk. It shows as the error of the write that met it.
 - Bosco: `models.json` and `config.json` written by hand are no longer imported: set up the models

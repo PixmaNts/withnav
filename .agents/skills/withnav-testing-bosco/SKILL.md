@@ -74,10 +74,10 @@ window or another profile, or it replaces the owner's session.
 
 ## Short pass (about ten minutes, after an installation or an update)
 
-- **A1 Version.** `A --version`, and `release` in `GET /api/v1/health/detail` for the running
-  server; the owner reads « Version installée : » in Administration › Mises à jour. PASS when the
-  three name the expected version. For a local build, `--version` reads `<version> (dev)` and `release`
-  reads `dev`: record the commit the owner gives.
+- **A1 Version.** `A --version`, and `version` in `GET /api/v1/health/detail` for the running
+  server; the owner reads « Version installée : » at the foot of Administration. PASS when the
+  three name the expected version. For a local build they read `<version> (dev)`: record the commit
+  the owner gives.
 - **A2 Health.** `A health`. PASS on exit 0, `status` `ok`, `quick_check` `ok` (or `skipped`),
   and `telegram.running` true when
   Telegram is configured. When a vault is used, read `vault.state` from `GET /api/v1/health/detail`:
@@ -203,6 +203,6 @@ In this order, keeping whatever predates the run:
    « Supprimer définitivement », or `rm -r`).
 7. Disconnect your browser (« Déconnecter ce navigateur »), then `A health` once more.
 
-The report ends with what was not covered (the update itself and its rollback, webhook and HTTP
+The report ends with what was not covered (the replacement of the program and going back, webhook and HTTP
 sources, providers and secrets screens, forum topics, reminders and missions), what was left behind,
 and the way back recorded in A9.

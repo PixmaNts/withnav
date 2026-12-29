@@ -170,28 +170,6 @@ waiting. One question per button and content: pressed again, it replaces the one
 version, a removal or a restored home withdraws it. A press that carried a file that is no text
 cannot be replayed after a restart: the owner is asked to drop the file again.
 
-## Update — `Step` in `crates/bosco/src/update/status.rs`, `apply.rs`
-
-```mermaid
-stateDiagram-v2
-    [*] --> idle
-    idle --> download
-    download --> signature
-    signature --> install
-    install --> restart
-    restart --> health
-    health --> done
-    download --> failed
-    signature --> failed
-    install --> failed
-    restart --> failed : rolled back
-    health --> failed : rolled back
-    done --> download : next update
-    failed --> download : retry
-```
-
-An in-progress step whose helper died is reported `stale`.
-
 ## Proposed test (not written)
 
 Enumerate every `(actor, from, to)`, call `may_transition`, and compare with the first diagram

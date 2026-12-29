@@ -6,6 +6,15 @@ requests land in `develop`.
 
 ## [Unreleased]
 
+### Removed
+
+- Bosco: the page no longer updates it. Administration › Mises à jour, the notice in the header, the
+  daily check of GitHub and the `update-apply` command are gone: Bosco no longer downloads,
+  replaces or rolls back itself. NixOS updates the module; elsewhere, unpack the release into
+  `<home>/bin/<version>/`, point `<home>/bin/current` at it and restart the service. The installed
+  version is at the foot of Administration, and `version` in the health facts now names it (`release`
+  is gone).
+
 ### After updating
 
 - Bosco: `models.json` and `config.json` are now the model settings themselves; `engine.db` holds no

@@ -55,8 +55,8 @@ because a browser never sends it under another name.
 
 ## Consequences
 
-A host that listens on every interface answers a browser only on its own machine, at the loopback address
-where the updater checks a new release. It is no protection: any program on any machine that reaches it can
+A host that listens on every interface answers a browser only on its own machine, at the loopback
+address. It is no protection: any program on any machine that reaches it can
 send that `Host`. Listen on the one address to use instead.
 
 A proxy must pass the public name on as `Host`, or the address it connects to.

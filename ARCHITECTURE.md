@@ -19,7 +19,7 @@ and the files it was read from:
 | [`overview.md`](docs/architecture/overview.md) | What runs and who talks to whom (nav, Bosco, clients, models, MCP, Telegram)? |
 | [`crates.md`](docs/architecture/crates.md) | Which crate owns what; the workspace dependency graph (from `cargo metadata`). |
 | [`entities.md`](docs/architecture/entities.md) | What the SQLite databases store; the central types. |
-| [`states.md`](docs/architecture/states.md) | The states of a task, run, effect, card, session, turn, outside agent work, app, update. |
+| [`states.md`](docs/architecture/states.md) | The states of a task, run, effect, card, session, turn, outside agent work, app. |
 | [`phases.md`](docs/architecture/phases.md) | The sequences: turn, permission, automatic task, workflow run, app button, outside agent, restart, backup. |
 
 Below this map: the principles, the module tables, what lives on disk, the selection contract, and

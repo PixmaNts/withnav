@@ -108,21 +108,25 @@ mv -n ~/bosco-before/backups/* ~/bosco-home/backups/
 
 ## Mettre à jour
 
-1. Ouvrez « Administration », puis « Mises à jour ».
-2. Lisez les nouveautés.
-3. Faites une [sauvegarde](#sauvegarder).
-4. Cliquez sur le bouton « Installer » suivi du numéro de version.
+Bosco ne se met pas à jour tout seul : vous remplacez le programme. Avec NixOS, [suivez la page NixOS](nixos.md#mettre-à-jour).
 
-Bosco vérifie la signature, redémarre et recharge la page. Si la nouvelle version ne répond pas, il remet l’ancienne.
+1. Lisez les nouveautés sur la [page des versions](https://github.com/PixmaNts/withnav/releases).
+2. Faites une [sauvegarde](#sauvegarder).
+3. Téléchargez l’archive de la nouvelle version et vérifiez sa signature : étapes 1 et 2 de l’[installation](install.md).
+4. Dépliez-la à côté de l’ancienne, changez le lien et redémarrez. Remplacez `NOUVELLE_VERSION` par le numéro de version :
 
-**Si la nouvelle version garde ses données autrement**, Bosco ne l’installe pas et le dit, en anglais (`another format`). Elle demande une installation neuve, avec un dossier et une configuration neufs : suivez [Installer Bosco](install.md) avec un autre nom que `~/bosco-home`, et gardez l’ancien dossier. Rien n’y est converti ni effacé.
+   ```sh
+   mkdir -p ~/bosco-home/bin/NOUVELLE_VERSION
+   tar -xzf ~/bosco-NOUVELLE_VERSION-x86_64-unknown-linux-musl.tar.gz -C ~/bosco-home/bin/NOUVELLE_VERSION --strip-components=1
+   ln -sfn NOUVELLE_VERSION ~/bosco-home/bin/current && systemctl --user restart bosco
+   ```
 
-Si la machine a perdu le courant pendant l’installation et que Bosco ne démarre plus, remettez l’ancienne version vous-même. `ls ~/bosco-home/bin` donne les versions présentes. Remplacez `ANCIENNE_VERSION` par la précédente :
+Si la nouvelle version ne démarre pas, remettez l’ancienne. `ls ~/bosco-home/bin` donne les versions présentes. Remplacez `ANCIENNE_VERSION` par la précédente :
 
 ```sh
 ln -sfn ANCIENNE_VERSION ~/bosco-home/bin/current && systemctl --user restart bosco
 ```
 
-La page cherche une nouvelle version une fois par jour et n’installe jamais rien sans vous. Les mises à jour ne sont proposées que si Bosco tourne comme [service](install.md#4-préparer-le-service).
+**Si la nouvelle version garde ses données autrement**, elle refuse de démarrer, sans toucher à la base, et le journal le dit, en anglais (`comes from another version of Bosco`). Elle demande une installation neuve : suivez [Installer Bosco](install.md) avec un autre nom que `~/bosco-home`, et gardez l’ancien dossier. Rien n’y est converti ni effacé.
 
 Suite : [dépannage et limites](troubleshooting.md).

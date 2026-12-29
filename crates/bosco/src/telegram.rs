@@ -786,7 +786,7 @@ pub(crate) mod tests {
         let _key = crate::vault::install_test_key(p);
         crate::secrets::set(p, "a", "FAKE_SENTINEL_930").unwrap();
         std::fs::write(
-            crate::secrets::path(p),
+            crate::vault::path(p),
             r#"{"version":1,"secrets":{"a":"FAKE_SENTINEL_930"}}"#,
         )
         .unwrap();
@@ -827,7 +827,7 @@ pub(crate) mod tests {
             "{error}"
         );
         std::fs::set_permissions(
-            crate::secrets::path(p),
+            crate::vault::path(p),
             std::fs::Permissions::from_mode(0o640),
         )
         .unwrap();

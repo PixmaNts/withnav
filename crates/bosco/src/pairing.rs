@@ -398,12 +398,7 @@ impl PairingStore {
         Ok(existed)
     }
 
-    /// Remove all sessions and pending codes, returning the total removed.
-    pub fn revoke_all(&mut self) -> anyhow::Result<usize> {
-        self.clear().map(|(sessions, codes)| sessions + codes)
-    }
-
-    /// Remove all credentials and return separate (session, code) counts for the CLI.
+    /// Removes all sessions and pending codes; returns (sessions, codes) removed.
     pub fn clear(&mut self) -> anyhow::Result<(usize, usize)> {
         let tx = self.write()?;
         let sessions = tx.execute("DELETE FROM browser_sessions", [])?;
@@ -635,12 +630,12 @@ mod tests {
     }
 
     #[test]
-    fn revoke_all_removes_sessions_and_codes() {
+    fn clear_removes_sessions_and_codes() {
         let (_dir, mut store) = setup();
         let code = store.mint_code(10).unwrap();
         let (session, _) = store.exchange(&code, 11).unwrap().unwrap();
         let pending = store.mint_code(12).unwrap();
-        assert_eq!(store.revoke_all().unwrap(), 2);
+        assert_eq!(store.clear().unwrap(), (1, 1));
         assert!(!store.session_valid(&session, 13).unwrap());
         assert!(store.exchange(&pending, 13).unwrap().is_none());
     }

@@ -372,16 +372,6 @@ pub enum RequestError {
     Io(io::Error),
 }
 
-/// Parses a request document, or returns the reply the worker should send.
-pub fn parse_request(bytes: &[u8]) -> Result<Task, Reply> {
-    serde_json::from_slice::<Task>(bytes).map_err(|error| {
-        Reply::fail(
-            ErrorCode::InvalidTask,
-            format!("request is not a task: {error}"),
-        )
-    })
-}
-
 /// Validates the limits of a parsed task: zero would run nothing, and above the
 /// documented ceiling the caller is asking for a bound this worker does not offer.
 pub fn check_limits(task: &Task) -> Result<Limits, Reply> {

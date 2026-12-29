@@ -4,7 +4,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use serde_json::{Value, json};
+use serde_json::Value;
 use withnav_harness::bus::command::{Command, ContentBlock, DeliveryMode};
 use withnav_harness::bus::event::ROOT_ACTOR_ID;
 use withnav_harness::provider::openai::ClientCache;
@@ -257,60 +257,8 @@ impl Bosco {
         Ok(Self { dirs, service })
     }
 
-    pub fn dirs(&self) -> &BoscoDirs {
-        &self.dirs
-    }
-
     pub fn service(&self) -> &Service {
         &self.service
-    }
-
-    /// Each conversational persona's definition file and working root, its definitions read
-    /// (the built-ins written where absent) and its root checked and created as a persona host's
-    /// start does.
-    pub fn personas(&self) -> Result<Value, HostError> {
-        let roster = crate::personas::Roster::load(&self.dirs.personas_dir)?;
-        let roots = roster.roots(&self.dirs, &crate::dirs::withnav_dirs())?;
-        Ok(roots
-            .into_iter()
-            .map(|(persona, root)| {
-                let definition =
-                    crate::personas::definition_file(&self.dirs.personas_dir, &persona);
-                (
-                    persona.id().to_owned(),
-                    json!({"definition": definition, "root": root}),
-                )
-            })
-            .collect::<serde_json::Map<_, _>>()
-            .into())
-    }
-
-    /// What is running and where it keeps its data.
-    pub fn health(&self) -> Value {
-        let host = profile::composition();
-        let config = self.service.config();
-        json!({
-            "product": "bosco",
-            "version": env!("CARGO_PKG_VERSION"),
-            "status": "ok",
-            "config_dir": config.config_dir,
-            "data_dir": config.data_dir,
-            "history_db": config.history_db,
-            "workspace": self.dirs.workspace,
-            "personas_dir": self.dirs.personas_dir,
-            "persona_roots": self.dirs.persona_roots,
-            "models": {
-                "path": self.dirs.models_path(),
-                "present": self.dirs.models_path().is_file(),
-            },
-            "agents": host.agents.iter().flat_map(|a| a.all()).map(|a| a.id.to_string()).collect::<Vec<_>>(),
-            "tools": [],
-            "local_instructions": host.local_instructions,
-            "flows": {
-                "triggers": host.flows.catalogue.triggers.iter().map(|t| t.name.clone()).collect::<Vec<_>>(),
-                "builtins": (host.flows.builtins)().into_iter().map(|(d, _)| d.flow.name).collect::<Vec<_>>(),
-            },
-        })
     }
 
     /// Opens a session as Bosco agent, sends `prompt` as the owner and waits for the

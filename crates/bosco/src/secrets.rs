@@ -5,12 +5,9 @@
 
 use bosco_core::time::instant;
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use bosco_core::api::admin::AdminSecret;
-
-/// The vault file that holds the secrets, in Bosco's configuration directory.
-pub const FILE: &str = crate::vault::FILE;
 
 /// The largest secret value accepted, in bytes.
 pub const MAX_VALUE_BYTES: usize = 4096;
@@ -61,11 +58,6 @@ pub enum SecretError {
     Locked(crate::vault::VaultState),
     #[error("{0}")]
     Store(String),
-}
-
-/// The vault's path under `config_dir`.
-pub fn path(config_dir: &Path) -> PathBuf {
-    crate::vault::path(config_dir)
 }
 
 /// The stored names and the time each was set, in name order; never a value. Available while

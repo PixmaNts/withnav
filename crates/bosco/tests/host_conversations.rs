@@ -10536,7 +10536,7 @@ async fn an_open_stream_closes_once_its_session_is_revoked() {
 
     PairingStore::open(&host.dirs.browser_db())
         .unwrap()
-        .revoke_all()
+        .clear()
         .unwrap();
     assert!(ends(own_stream, Duration::from_secs(10)).await);
     assert!(!ends(bearer_stream, Duration::from_secs(4)).await);

@@ -256,11 +256,6 @@ impl PersonaHost {
         self.core.live.current()
     }
 
-    /// Where the definitions in effect are read.
-    pub fn live_roster(&self) -> Arc<LiveRoster> {
-        Arc::clone(&self.core.live)
-    }
-
     /// Fires the owner's scheduled scheduled tasks as they come due on `engine`, until the host is
     /// dropped: the loop `bosco serve` runs ([`crate::scheduled tasks`]).
     pub fn run_scheduled_tasks(
@@ -792,12 +787,8 @@ pub struct LiveRoster(
 );
 
 impl LiveRoster {
-    pub fn new(roster: Arc<Roster>) -> Self {
-        Self(std::sync::RwLock::new(roster), None)
-    }
-
-    /// [`Self::new`] offering `agent_delegate` only while one of the persona's agents is
-    /// declared and enabled in `config_dir`.
+    /// Offers `agent_delegate` only while one of the persona's agents is declared and enabled in
+    /// `config_dir`.
     pub(crate) fn reading_agents(roster: Arc<Roster>, config_dir: std::path::PathBuf) -> Self {
         Self(std::sync::RwLock::new(roster), Some(config_dir))
     }

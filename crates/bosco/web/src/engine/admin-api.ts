@@ -335,7 +335,7 @@ export async function writeRetention(revision: number, enabled: boolean, days: n
   }
 }
 
-// Administration › Mises à jour (`crates/bosco/API.md`, /api/v1/admin/update). The page reads whether this host
+// Administration › Mises à jour (/api/v1/admin/update). The page reads whether this host
 // may update itself and the release offered, starts the install, and follows the helper's steps; the helper itself
 // runs apart from the service, so the page keeps reading its status across the restart.
 

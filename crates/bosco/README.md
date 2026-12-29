@@ -972,9 +972,9 @@ not apply yet. The models a definition may name are those of `GET .../models`.
 A `PUT` carries every field and the revision it was made on: a file changed since (by another
 save or by hand) answers `409 definition_changed`; an invalid field `422 definition_invalid`
 naming it (`/model`, `/tools/<group>`, `/root`…). Either way the file and the running host are
-unchanged. A saved file is written whole through a private sibling renamed over it; settings the
-editor does not show (a tool set to `false`, a written `mode`) are kept, and a selection stays a
-list of names unless the owner grants the group whole.
+unchanged. A saved file is written whole through a private sibling renamed over it; a tool set to
+`false` is kept, keys that only repeat a default (`mode: primary`, `access: full`) are not
+rewritten, and a selection stays a list of names unless the owner grants the group whole.
 
 The description, role, model, access and native tools apply to the persona's new conversations
 without a restart; a stopped conversation resumed later is rebuilt with the new role and tools but

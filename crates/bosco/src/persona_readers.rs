@@ -63,7 +63,7 @@ pub(crate) fn readers(core: &Arc<HostCore>, persona: &Persona, definition: &Defi
     };
     let instinct = layer(Layer::Instinct);
     let meta = layer(Layer::Metacognition);
-    let only = definition.only_model;
+    let only = definition.header.only_model;
 
     let mut lines: Vec<Reader> = Vec::new();
     let mut not_run = Vec::new();
@@ -176,13 +176,13 @@ pub(crate) fn readers(core: &Arc<HostCore>, persona: &Persona, definition: &Defi
             );
         }
     }
-    if !definition.agents.is_empty() {
+    if !definition.header.agents.is_empty() {
         let declared = crate::acp_agents::Agents::read(config)
             .map(|(_, declared)| declared.agents)
             .unwrap_or_default();
         for agent in declared
             .iter()
-            .filter(|agent| agent.enabled && definition.agents.contains(&agent.id))
+            .filter(|agent| agent.enabled && definition.header.agents.contains(&agent.id))
         {
             if only {
                 not_run.push(format!(

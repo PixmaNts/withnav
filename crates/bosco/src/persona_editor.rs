@@ -28,12 +28,12 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
-use withnav_harness::agent::definitions::{AgentAccess, AgentDefinition};
+use withnav_harness::agent::definitions::AgentAccess;
 
 use crate::persona_host::HostCore;
 use crate::personas::{
-    Definition, DefinitionError, McpGrant, Persona, TOOL_GROUPS, ToolGroup, definition_file,
-    parse_definition, refusal,
+    Definition, DefinitionError, Header, McpGrant, Persona, TOOL_GROUPS, ToolGroup,
+    auto_task_limit, definition_file, parse_definition, refusal,
 };
 use crate::private_file::{replace_unchanged, write_atomically};
 
@@ -684,10 +684,11 @@ impl PersonaEditor {
                 }
             }
         }
-        if before.auto_tasks != after.auto_tasks
-            || before.auto_tasks_concurrent != after.auto_tasks_concurrent
-            || before.auto_tasks_per_hour != after.auto_tasks_per_hour
-        {
+        let limits = |d: &Definition| {
+            let h = &d.header;
+            (h.auto_tasks, h.auto_tasks_concurrent, h.auto_tasks_per_hour)
+        };
+        if limits(&before) != limits(&after) {
             self.core.engine.notify_board_changed();
         }
         let mut view = self.render_view(
@@ -903,9 +904,7 @@ impl PersonaEditor {
         }
         let file = self.file(persona);
         let before = parse_definition(persona, &file, &text).map_err(EditError::OnDisk)?;
-        let header_keys = AgentDefinition::header_keys(&text)
-            .map_err(|e| EditError::OnDisk(definition_error(&file, e)))?;
-        self.prepare_from(persona, file, before, &header_keys, edit, offers)
+        self.prepare_from(persona, file, before, edit, offers)
     }
 
     fn prepare_from(
@@ -913,13 +912,20 @@ impl PersonaEditor {
         persona: &Persona,
         file: PathBuf,
         before: Definition,
-        header_keys: &std::collections::BTreeSet<String>,
         edit: &DefinitionEdit,
         offers: &BTreeMap<String, Vec<String>>,
     ) -> Result<Prepared, EditError> {
-        let rendered = self.render_edit(persona, &before, header_keys, edit, offers)?;
+        let rendered = self
+            .edited(persona, &before, edit, offers)?
+            .file_text()
+            .map_err(|why| EditError::invalid("definition", why))?;
+        if rendered.len() > withnav_harness::agent::definitions::MAX_FILE_BYTES {
+            return Err(EditError::invalid(
+                "role",
+                "the definition would be too large",
+            ));
+        }
         let after = parse_definition(persona, &file, &rendered).map_err(field_error)?;
-        faithful(&after, edit)?;
         let mut roster = (*self.core.live.current()).clone();
         roster.replace(persona, after.clone());
         roster
@@ -991,14 +997,7 @@ impl PersonaEditor {
         }
         let (persona, file) = self.new_persona(id)?;
         let blank = parse_definition(&persona, &file, BLANK).map_err(field_error)?;
-        let prepared = self.prepare_from(
-            &persona,
-            file,
-            blank,
-            &std::collections::BTreeSet::new(),
-            edit,
-            offers,
-        )?;
+        let prepared = self.prepare_from(&persona, file, blank, edit, offers)?;
         Ok((persona, prepared))
     }
 
@@ -1061,27 +1060,29 @@ impl PersonaEditor {
         let limit = withnav_harness::agent::definitions::MAX_FILE_BYTES;
         let bytes = std::fs::read(&file).map_err(|e| EditError::Io(e.to_string()))?;
         if bytes.len() > limit {
-            return Err(EditError::OnDisk(definition_error(
+            return Err(EditError::OnDisk(DefinitionError::new(
                 &file,
+                None,
                 "the file is too large",
             )));
         }
         let revision = digest(&bytes);
-        let text = String::from_utf8(bytes)
-            .map_err(|e| EditError::OnDisk(definition_error(&file, format!("not UTF-8: {e}"))))?;
+        let text = String::from_utf8(bytes).map_err(|e| {
+            EditError::OnDisk(DefinitionError::new(&file, None, format!("not UTF-8: {e}")))
+        })?;
         Ok((text, revision))
     }
 
-    /// The file's new text: `before`'s header with the edit applied, every setting the editor
-    /// does not show kept (a tool set to `false`, a written `mode`), then the role.
-    fn render_edit(
+    /// The definition `edit` asks for: `before` with what the editor shows replaced, every
+    /// setting it does not show kept (a tool set to `false`). Its `tools` stay `before`'s: they
+    /// are read back from the file.
+    fn edited(
         &self,
         persona: &Persona,
         before: &Definition,
-        header_keys: &std::collections::BTreeSet<String>,
         edit: &DefinitionEdit,
         offers: &BTreeMap<String, Vec<String>>,
-    ) -> Result<String, EditError> {
+    ) -> Result<Definition, EditError> {
         let description = edit.description.trim();
         if description.contains(['\n', '\r']) {
             return Err(EditError::invalid("description", "one line only"));
@@ -1115,22 +1116,23 @@ impl PersonaEditor {
                 });
                 self.check_model(&workspace, model)
                     .map_err(|why| EditError::invalid("model", why))?;
-                Some(model)
+                Some(model.to_owned())
             }
         };
         let (tools, groups) = edit_tools(persona, &before.agent.tools, &edit.tools)?;
         let declared = crate::persona_mcp::declared_servers(&self.core.dirs.config_dir)
             .map_err(|e| EditError::invalid("mcp", e.to_string()))?;
-        let (mcp, mcp_servers) = edit_mcp(before, &edit.mcp, &declared, offers)?;
+        let held = &before.header;
+        let (mcp, mcp_servers) = edit_mcp(held, &edit.mcp, &declared, offers)?;
         crate::persona_mcp::scope(&self.core.dirs.config_dir, &mcp, &mcp_servers)
             .map_err(|e| EditError::invalid("mcp", e.to_string()))?;
-        let agents = edit.agents.as_ref().unwrap_or(&before.agents);
-        if agents.iter().any(|id| !before.agents.contains(id)) {
+        let agents = edit.agents.as_ref().unwrap_or(&held.agents);
+        if agents.iter().any(|id| !held.agents.contains(id)) {
             // A newly ticked agent must be declared; one since removed stays as written.
             let (_, declared) = crate::acp_agents::Agents::read(&self.core.dirs.config_dir)
                 .map_err(|why| EditError::invalid("agents", why))?;
             if let Some(unknown) = agents.iter().find(|id| {
-                !before.agents.contains(id) && !declared.agents.iter().any(|a| &a.id == *id)
+                !held.agents.contains(id) && !declared.agents.iter().any(|a| &a.id == *id)
             }) {
                 return Err(EditError::invalid(
                     "agents",
@@ -1138,105 +1140,40 @@ impl PersonaEditor {
                 ));
             }
         }
-        let auto_tasks = edit.auto_tasks.unwrap_or(before.auto_tasks);
-        let auto_tasks_concurrent = edit_auto_task_limit(
-            "auto_tasks_concurrent",
-            edit.auto_tasks_concurrent,
-            before.auto_tasks_concurrent,
-        )?;
-        let auto_tasks_per_hour = edit_auto_task_limit(
-            "auto_tasks_per_hour",
-            edit.auto_tasks_per_hour,
-            before.auto_tasks_per_hour,
-        )?;
         let name = match &edit.name {
-            None => before.name.as_deref(),
-            Some(name) => name.as_deref().map(str::trim).filter(|n| !n.is_empty()),
+            None => held.name.clone(),
+            Some(name) => (name.as_deref().map(str::trim))
+                .filter(|n| !n.is_empty())
+                .map(str::to_owned),
         };
-        if let Some(why) = name.and_then(crate::personas::invalid_name) {
-            return Err(EditError::invalid("name", why));
-        }
-        let mut header = String::new();
-        let line = |header: &mut String, key: &str, value: &str| {
-            header.push_str(&format!("{key}: {}\n", quoted(value)));
+        let header = Header {
+            name,
+            groups,
+            mcp,
+            mcp_servers,
+            agents: agents.clone(),
+            root: edit.root.clone(),
+            only_model: edit.only_model.unwrap_or(held.only_model),
+            auto_tasks: edit.auto_tasks.unwrap_or(held.auto_tasks),
+            auto_tasks_concurrent: edit_limit(
+                "auto_tasks_concurrent",
+                edit.auto_tasks_concurrent,
+                held.auto_tasks_concurrent,
+            )?,
+            auto_tasks_per_hour: edit_limit(
+                "auto_tasks_per_hour",
+                edit.auto_tasks_per_hour,
+                held.auto_tasks_per_hour,
+            )?,
         };
-        if let Some(name) = name {
-            line(&mut header, "name", name);
-        }
-        line(&mut header, "description", description);
-        if header_keys.contains("mode") {
-            header.push_str("mode: primary\n");
-        }
-        if let Some(model) = model {
-            line(&mut header, "model", model);
-        }
-        if header_keys.contains("access") || access == AgentAccess::ReadOnly {
-            let access = match access {
-                AgentAccess::Full => "full",
-                AgentAccess::ReadOnly => "read-only",
-            };
-            header.push_str(&format!("access: {access}\n"));
-        }
-        if !tools.is_empty() {
-            header.push_str("tools:\n");
-            for (name, granted) in &tools {
-                header.push_str(&format!("  {}: {granted}\n", quoted(name)));
-            }
-        }
-        if !groups.is_empty() {
-            header.push_str("groups:\n");
-            for group in &groups {
-                header.push_str(&format!("  - {}\n", quoted(group)));
-            }
-        }
-        if !mcp.is_empty() {
-            header.push_str("mcp:\n");
-            for grant in &mcp {
-                header.push_str(&format!(
-                    "  - server: {}\n    tool: {}\n",
-                    quoted(&grant.server),
-                    quoted(&grant.tool)
-                ));
-            }
-        }
-        if !mcp_servers.is_empty() {
-            header.push_str("mcp_servers:\n");
-            for server in &mcp_servers {
-                header.push_str(&format!("  - {}\n", quoted(server)));
-            }
-        }
-        if !agents.is_empty() {
-            header.push_str("agents:\n");
-            for id in agents {
-                header.push_str(&format!("  - {}\n", quoted(id)));
-            }
-        }
-        if let Some(root) = &edit.root {
-            let Some(root) = root.to_str() else {
-                return Err(EditError::invalid("root", "the path is not UTF-8"));
-            };
-            line(&mut header, "root", root);
-        }
-        if edit.only_model.unwrap_or(before.only_model) {
-            header.push_str("only_model: true\n");
-        }
-        if auto_tasks {
-            header.push_str("auto_tasks: true\n");
-        }
-        if let Some(limit) = auto_tasks_concurrent {
-            header.push_str(&format!("auto_tasks_concurrent: {limit}\n"));
-        }
-        if let Some(limit) = auto_tasks_per_hour {
-            header.push_str(&format!("auto_tasks_per_hour: {limit}\n"));
-        }
-        let text = format!("---\n{header}---\n{role}\n");
-        if text.len() > withnav_harness::agent::definitions::MAX_FILE_BYTES {
-            return Err(EditError::invalid(
-                "role",
-                "the definition would be too large",
-            ));
-        }
-        Ok(text)
+        let mut after = before.clone();
+        after.agent.description = description.to_owned();
+        after.agent.model = model;
+        after.agent.access = access;
+        after.agent.tools = tools;
+        after.contract = role.to_owned();
+        after.header = header;
+        Ok(after)
     }
 
     /// Why `model` cannot be a definition's model: it must name a chat model of the catalogue
@@ -1272,7 +1209,7 @@ impl PersonaEditor {
         let pending_restart = self.pending_restart(persona, definition);
         DefinitionView {
             persona: persona.id().to_owned(),
-            name: definition.name.clone(),
+            name: definition.header.name.clone(),
             file,
             revision,
             description: definition.agent.description.clone(),
@@ -1284,7 +1221,7 @@ impl PersonaEditor {
                 AgentAccess::ReadOnly => "read-only",
             },
             root: RootView {
-                configured: definition.root.clone(),
+                configured: definition.header.root.clone(),
                 default: self.core.dirs.persona_roots.join(persona.id()),
                 running: self
                     .core
@@ -1294,7 +1231,7 @@ impl PersonaEditor {
             tools: group_views(persona, definition),
             mcp: self.mcp_view(persona, definition, offers),
             pending_restart,
-            agents: definition.agents.clone(),
+            agents: definition.header.agents.clone(),
             declared_agents: if persona.is_bosco() {
                 crate::acp_agents::Agents::read(&self.core.dirs.config_dir)
                     .map(|(_, declared)| declared.agents)
@@ -1309,13 +1246,13 @@ impl PersonaEditor {
             } else {
                 Vec::new()
             },
-            auto_tasks: definition.auto_tasks,
-            auto_tasks_concurrent: definition.auto_tasks_concurrent,
-            auto_tasks_per_hour: definition.auto_tasks_per_hour,
+            auto_tasks: definition.header.auto_tasks,
+            auto_tasks_concurrent: definition.header.auto_tasks_concurrent,
+            auto_tasks_per_hour: definition.header.auto_tasks_per_hour,
             auto_tasks_note: AUTO_TASKS_NOTE,
             decision_model: crate::persona_readers::decision_model(&self.core),
             applied,
-            only_model: definition.only_model,
+            only_model: definition.header.only_model,
             readers: crate::persona_readers::readers(&self.core, persona, definition),
             not_in_service: Vec::new(),
         }
@@ -1365,10 +1302,11 @@ impl PersonaEditor {
             .map(|service| service.mcp_status());
         let mut servers: BTreeMap<String, ServerView> = BTreeMap::new();
         let ids = definition
+            .header
             .mcp
             .iter()
             .map(|grant| grant.server.as_str())
-            .chain(definition.mcp_servers.iter().map(String::as_str))
+            .chain(definition.header.mcp_servers.iter().map(String::as_str))
             .chain(declared.iter().map(String::as_str));
         for id in ids {
             servers.entry(id.to_owned()).or_insert_with(|| ServerView {
@@ -1382,11 +1320,11 @@ impl PersonaEditor {
                         .map(|s| s.state.clone())
                 }),
                 granted: Vec::new(),
-                whole: definition.mcp_servers.iter().any(|s| s == id),
+                whole: definition.header.mcp_servers.iter().any(|s| s == id),
                 offered: offers.get(id).cloned(),
             });
         }
-        for grant in &definition.mcp {
+        for grant in &definition.header.mcp {
             if let Some(server) = servers.get_mut(&grant.server) {
                 server.granted.push(grant.tool.clone());
             }
@@ -1406,7 +1344,7 @@ fn group_views(persona: &Persona, definition: &Definition) -> Vec<GroupView> {
             let whole_allowed = group.whole && (!group.bosco_only || persona.is_bosco());
             GroupView {
                 id: group.id,
-                whole: definition.groups.iter().any(|g| g == group.id),
+                whole: definition.header.groups.iter().any(|g| g == group.id),
                 whole_allowed,
                 tools: group
                     .tools()
@@ -1513,7 +1451,7 @@ fn edit_tools(
 /// offers when its offer is known; a name already granted stays, even while the server is
 /// offline or no longer offers it.
 fn edit_mcp(
-    before: &Definition,
+    before: &Header,
     edit: &[ServerEdit],
     declared: &[String],
     offers: &BTreeMap<String, Vec<String>>,
@@ -1579,71 +1517,39 @@ fn edit_mcp(
     Ok((grants, whole))
 }
 
-/// The automatic-task limit an edit writes: absent keeps `before`; `null` inherits the shared
-/// default; a signed integer must fall from 1 to [`crate::dirs::AUTO_TASK_BOUND_MAX`] before
-/// conversion to `usize`.
-fn edit_auto_task_limit(
+/// The automatic-task limit an edit writes: absent keeps `before`, `null` inherits the shared
+/// default, and a number must be in range.
+fn edit_limit(
     field: &str,
     edit: Option<Option<i64>>,
     before: Option<usize>,
 ) -> Result<Option<usize>, EditError> {
-    let max = i64::try_from(crate::dirs::AUTO_TASK_BOUND_MAX).unwrap_or(i64::MAX);
-    let limit = match edit {
-        Some(None) => None,
-        Some(Some(value)) => {
-            let invalid = || {
-                EditError::invalid(
-                    field,
-                    format!(
-                        "{field} must be an integer from 1 to {}",
-                        crate::dirs::AUTO_TASK_BOUND_MAX
-                    ),
-                )
-            };
-            if !(1..=max).contains(&value) {
-                return Err(invalid());
-            }
-            Some(usize::try_from(value).map_err(|_| invalid())?)
-        }
-        None => before,
+    let Some(written) = edit else {
+        return Ok(before);
     };
-    Ok(limit)
-}
-
-/// Refuses a written definition that does not read back as the edit asked: the file would say
-/// something else than what the owner saw.
-fn faithful(after: &Definition, edit: &DefinitionEdit) -> Result<(), EditError> {
-    if after.contract != edit.role.trim() {
-        return Err(EditError::invalid(
-            "role",
-            "the role cannot be written as given; check its first and last lines",
-        ));
-    }
-    if after.agent.description != edit.description.trim() {
-        return Err(EditError::invalid(
-            "description",
-            "the description cannot be written as given",
-        ));
-    }
-    Ok(())
+    written
+        .map(auto_task_limit)
+        .transpose()
+        .map_err(|why| EditError::invalid(field, format!("{field} {why}")))
 }
 
 /// Whether `field` differs between two definitions.
 fn differs(field: &str, a: &Definition, b: &Definition) -> bool {
+    let (x, y) = (&a.header, &b.header);
     match field {
-        "name" => a.name != b.name,
+        "name" => x.name != y.name,
         "description" => a.agent.description != b.agent.description,
         "role" => a.contract != b.contract,
         "model" => a.agent.model != b.agent.model,
         "access" => a.agent.access != b.agent.access,
-        "tools" => a.tools != b.tools || a.groups != b.groups || a.agent.tools != b.agent.tools,
-        "mcp" => a.mcp != b.mcp || a.mcp_servers != b.mcp_servers,
-        "agents" => a.agents != b.agents,
-        "root" => a.root != b.root,
-        "only_model" => a.only_model != b.only_model,
-        "auto_tasks" => a.auto_tasks != b.auto_tasks,
-        "auto_tasks_concurrent" => a.auto_tasks_concurrent != b.auto_tasks_concurrent,
-        "auto_tasks_per_hour" => a.auto_tasks_per_hour != b.auto_tasks_per_hour,
+        "tools" => a.tools != b.tools || x.groups != y.groups || a.agent.tools != b.agent.tools,
+        "mcp" => x.mcp != y.mcp || x.mcp_servers != y.mcp_servers,
+        "agents" => x.agents != y.agents,
+        "root" => x.root != y.root,
+        "only_model" => x.only_model != y.only_model,
+        "auto_tasks" => x.auto_tasks != y.auto_tasks,
+        "auto_tasks_concurrent" => x.auto_tasks_concurrent != y.auto_tasks_concurrent,
+        "auto_tasks_per_hour" => x.auto_tasks_per_hour != y.auto_tasks_per_hour,
         _ => false,
     }
 }
@@ -1658,19 +1564,6 @@ fn field_error(error: DefinitionError) -> EditError {
         None => "definition",
     };
     EditError::invalid(field, error.reason)
-}
-
-fn definition_error(file: &Path, reason: impl Into<String>) -> DefinitionError {
-    DefinitionError {
-        file: file.to_path_buf(),
-        field: None,
-        reason: reason.into(),
-    }
-}
-
-/// `value` as a YAML double-quoted scalar: a JSON string is one.
-fn quoted(value: &str) -> String {
-    serde_json::to_string(value).expect("a string serializes")
 }
 
 /// The revision of a file's bytes.

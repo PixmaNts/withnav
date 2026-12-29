@@ -169,8 +169,12 @@ fn holders(host: &HostCore, id: &str) -> Vec<Persona> {
         .personas()
         .filter(|persona| {
             roster.definition(*persona).is_some_and(|definition| {
-                definition.mcp_servers.iter().any(|server| server == id)
-                    || definition.mcp.iter().any(|grant| grant.server == id)
+                definition
+                    .header
+                    .mcp_servers
+                    .iter()
+                    .any(|server| server == id)
+                    || definition.header.mcp.iter().any(|grant| grant.server == id)
             })
         })
         .cloned()

@@ -378,7 +378,7 @@ pub fn not_included(dirs: &BoscoDirs) -> Vec<NotIncluded> {
             let text = fs::read_to_string(&file).ok()?;
             crate::personas::parse_definition(&persona, &file, &text).ok()
         });
-        match definition.map(|definition| definition.root) {
+        match definition.map(|definition| definition.header.root) {
             Some(Some(root)) if !root.starts_with(&dirs.persona_roots) => {
                 out.push(left_out("persona_root", &root));
             }

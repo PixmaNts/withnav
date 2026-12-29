@@ -307,7 +307,7 @@ fn working_folders(core: &HostCore) -> Vec<(Persona, PathBuf)> {
     let live = core.live.current();
     live.personas()
         .flat_map(|persona| {
-            let named = live.definition(persona).and_then(|d| d.root.clone());
+            let named = live.definition(persona).and_then(|d| d.header.root.clone());
             named
                 .into_iter()
                 .chain(core.root(persona))

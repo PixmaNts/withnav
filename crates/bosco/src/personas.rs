@@ -464,45 +464,89 @@ pub(crate) fn invalid_server(server: &str) -> Option<String> {
 /// agent file, read by the harness's own parser ([`AgentDefinition::from_file_text`]): its
 /// header's `description`, `model`, `mode` (primary only), `access` and `tools` map mean what
 /// they mean for a nav agent, `tools` granting the names set to `true`; its body is the
-/// persona's contract. Other header keys are the persona's own: `name`, how the owner sees the
-/// persona called (its id when absent; the id never changes); `groups`, the native tool
-/// groups granted whole ([`ToolGroup`]); `mcp`, a list of `{server, tool}` pairs granting
-/// those exact tools; `mcp_servers`, servers granted whole: every tool the server offers,
-/// including tools it adds later; and `root`, the absolute folder it works in
-/// (`<persona_roots>/<id>` when absent). Nothing else reaches its sessions.
+/// persona's contract. The other header keys are the persona's own ([`Header`]). Nothing else
+/// reaches its sessions.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Definition {
     /// The persona's agent, as its file defines it, with [`BLOCKED_ACTION_RULE`] as its prompt.
     pub agent: AgentDefinition,
-    /// The name the owner reads instead of the id, from `name`; nothing but display uses it.
-    pub name: Option<String>,
     /// The file's body: the first system message of the persona's sessions.
     pub contract: String,
-    /// The native tools the file grants, in name order.
+    /// The native tools the file grants, by name or by group, in name order.
     pub tools: Vec<String>,
-    /// The groups granted whole ([`ToolGroup`]), as written; their members are in `tools`.
+    pub header: Header,
+}
+
+/// The header keys that are the persona's own, as a definition is read and written.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize, serde::Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Header {
+    /// The name the owner reads instead of the id; nothing but display uses it.
+    #[serde(deserialize_with = "written", skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The native tool groups granted whole ([`ToolGroup`]), members added later included.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub groups: Vec<String>,
+    /// The exact MCP tools granted.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub mcp: Vec<McpGrant>,
+    /// The MCP servers granted whole: every tool they offer, later ones included. A server is
+    /// granted whole or by name, never both.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub mcp_servers: Vec<String>,
     /// The declared outside agents this persona may entrust work to, by id. One no longer
     /// declared or disabled stays written and grants nothing.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub agents: Vec<String>,
-    /// The MCP servers granted whole, as written; a server is granted whole or by name, never
-    /// both.
-    pub mcp_servers: Vec<String>,
+    /// The absolute folder it works in; `<persona_roots>/<id>` when absent.
+    #[serde(deserialize_with = "written", skip_serializing_if = "Option::is_none")]
     pub root: Option<PathBuf>,
+    /// Whether only the persona's own model may read what it reads.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub only_model: bool,
     /// Whether the persona runs the ordinary tasks assigned to it that the owner or the
     /// Bosco created, and a workflow's task whose step asked for an automatic start, one
-    /// unattended turn each; off unless the header says `auto_tasks: true`.
+    /// unattended turn each.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub auto_tasks: bool,
-    /// Whether only the persona's own model may read what it reads; off unless the header says
-    /// `only_model: true`.
-    pub only_model: bool,
-    /// The persona's own concurrent automatic-task limit, from `auto_tasks_concurrent`; `None`
-    /// inherits the shared default from `bosco.json`.
+    /// The persona's own concurrent automatic-task limit; absent, blank or `null` inherits the
+    /// shared default from `bosco.json`.
+    #[serde(
+        deserialize_with = "header_limit",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub auto_tasks_concurrent: Option<usize>,
-    /// The persona's own UTC-hour automatic-start limit, from `auto_tasks_per_hour`; `None`
-    /// inherits the shared default from `bosco.json`.
+    /// The persona's own UTC-hour automatic-start limit, inherited the same way.
+    #[serde(
+        deserialize_with = "header_limit",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub auto_tasks_per_hour: Option<usize>,
+}
+
+/// A key that is written holds a value: `name:` or `root:` left blank is refused.
+fn written<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
+    deserializer: D,
+) -> Result<Option<T>, D::Error> {
+    T::deserialize(deserializer).map(Some)
+}
+
+fn header_limit<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<usize>, D::Error> {
+    // Any value is read first, so that a string or a fraction gets the range refusal too.
+    Option::<serde_json::Value>::deserialize(deserializer)?
+        .map(|value| auto_task_limit(value.as_u64().unwrap_or_default()))
+        .transpose()
+        .map_err(serde::de::Error::custom)
+}
+
+/// An automatic-task limit, from 1 to [`crate::dirs::AUTO_TASK_BOUND_MAX`].
+pub(crate) fn auto_task_limit(value: impl TryInto<usize>) -> Result<usize, String> {
+    let max = crate::dirs::AUTO_TASK_BOUND_MAX;
+    (value.try_into().ok())
+        .filter(|limit| (1..=max).contains(limit))
+        .ok_or_else(|| format!("must be an integer from 1 to {max}"))
 }
 
 impl Definition {
@@ -510,11 +554,39 @@ impl Definition {
     /// server. Two grants can share a wire name (`a`/`_b` and `a_`/`b` are both `mcp__a___b`),
     /// so a call outside a conversation is matched on the pair, never on the wire name alone.
     pub fn grants_mcp(&self, server: &str, tool: &str) -> bool {
-        self.mcp_servers.iter().any(|whole| whole == server)
+        self.header.mcp_servers.iter().any(|whole| whole == server)
             || self
+                .header
                 .mcp
                 .iter()
                 .any(|grant| grant.server == server && grant.tool == tool)
+    }
+
+    /// The definition file that reads back as this one: nav's agent fields, the persona's own,
+    /// then the contract.
+    pub(crate) fn file_text(&self) -> Result<String, String> {
+        #[derive(serde::Serialize)]
+        struct Written<'a> {
+            description: &'a str,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            model: Option<&'a str>,
+            /// Written when it narrows: `full` is what an absent key means.
+            #[serde(skip_serializing_if = "Option::is_none")]
+            access: Option<AgentAccess>,
+            #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+            tools: &'a BTreeMap<String, bool>,
+            #[serde(flatten)]
+            header: &'a Header,
+        }
+        let header = serde_saphyr::to_string(&Written {
+            description: &self.agent.description,
+            model: self.agent.model.as_deref(),
+            access: Some(self.agent.access).filter(|access| *access == AgentAccess::ReadOnly),
+            tools: &self.agent.tools,
+            header: &self.header,
+        })
+        .map_err(|e| e.to_string())?;
+        Ok(format!("---\n{header}---\n{}\n", self.contract))
     }
 }
 
@@ -529,7 +601,7 @@ pub struct DefinitionError {
 }
 
 impl DefinitionError {
-    fn new(file: &Path, field: Option<&str>, reason: impl Into<String>) -> Self {
+    pub(crate) fn new(file: &Path, field: Option<&str>, reason: impl Into<String>) -> Self {
         Self {
             file: file.to_path_buf(),
             field: field.map(str::to_owned),
@@ -551,7 +623,7 @@ impl Roster {
             .iter()
             .map(|(persona, text)| {
                 let file = PathBuf::from(format!("{}.md", persona.id()));
-                let definition = parse(persona, &file, text)
+                let definition = parse_definition(persona, &file, text)
                     .unwrap_or_else(|e| panic!("a built-in definition is valid: {e}"));
                 (persona.clone(), definition)
             })
@@ -638,7 +710,7 @@ impl Roster {
         for persona in builtin.chain(added) {
             let file = definition_file(personas_dir, &persona);
             let text = read_bounded(&file)?;
-            let definition = parse(&persona, &file, &text)?;
+            let definition = parse_definition(&persona, &file, &text)?;
             definitions.insert(persona, definition);
         }
         Ok(Self { definitions })
@@ -663,7 +735,7 @@ impl Roster {
     pub(crate) fn shown_name(&self, id: &str) -> String {
         let given = self
             .persona(id)
-            .and_then(|persona| self.definition(persona)?.name.clone());
+            .and_then(|persona| self.definition(persona)?.header.name.clone());
         given.unwrap_or_else(|| {
             let mut letters = id.chars();
             letters.next().map_or_else(String::new, |first| {
@@ -691,9 +763,9 @@ impl Roster {
                     .tools
                     .iter()
                     .cloned()
-                    .chain(definition.mcp.iter().map(McpGrant::wire))
+                    .chain(definition.header.mcp.iter().map(McpGrant::wire))
                     .chain(
-                        (!definition.agents.is_empty())
+                        (!definition.header.agents.is_empty())
                             .then(|| crate::agent_work::AGENT_DELEGATE.to_owned()),
                     )
                     .collect()
@@ -705,7 +777,7 @@ impl Roster {
     /// `mcp__<server>__<tool>`, is granted.
     pub fn whole_servers(&self, persona: impl std::borrow::Borrow<Persona>) -> BTreeSet<String> {
         self.definition(persona)
-            .map(|definition| definition.mcp_servers.iter().cloned().collect())
+            .map(|definition| definition.header.mcp_servers.iter().cloned().collect())
             .unwrap_or_default()
     }
 
@@ -754,6 +826,7 @@ impl Roster {
             .iter()
             .map(|(persona, definition)| {
                 let root = definition
+                    .header
                     .root
                     .clone()
                     .unwrap_or_else(|| dirs.persona_roots.join(persona.id()));
@@ -763,12 +836,12 @@ impl Roster {
         // A root the owner wrote in a definition is checked first, so an overlap it causes with
         // a default root is reported in the definition that names it.
         let mut order: Vec<&Persona> = roots.keys().collect();
-        order.sort_by_key(|persona| self.definitions[*persona].root.is_none());
+        order.sort_by_key(|persona| self.definitions[*persona].header.root.is_none());
         let settings = dirs.config_dir.join(crate::dirs::SETTINGS_FILE);
         let check = || -> Result<(), DefinitionError> {
             for persona in &order {
                 let root = &roots[*persona];
-                let explicit = self.definitions[*persona].root.is_some();
+                let explicit = self.definitions[*persona].header.root.is_some();
                 let refused = |reason: String| {
                     // An explicit root is its definition's; a default one is set, whether or
                     // not the file exists yet, by bosco.json's persona_roots.
@@ -953,113 +1026,46 @@ pub(crate) fn model_of(text: &str) -> Option<String> {
 }
 
 /// `text` as `persona`'s definition from `file`, refused when anything in it is not allowed.
+/// The harness parses the agent file; the persona's rules are checked on top: a tool name must
+/// be one the harness's sessions can be offered, or an engine tool in Bosco's file
+/// (anything else is a typo), and the granted names must not be excluded.
 pub(crate) fn parse_definition(
     persona: &Persona,
     file: &Path,
     text: &str,
 ) -> Result<Definition, DefinitionError> {
-    parse(persona, file, text)
-}
-
-/// `text` as `persona`'s definition from `file`, refused when anything in it is not allowed.
-/// The harness parses the agent file; the persona's rules are checked on top: a tool name must
-/// be one the harness's sessions can be offered, or an engine tool in Bosco's file
-/// (anything else is a typo), and the granted names must not be excluded.
-fn parse(persona: &Persona, file: &Path, text: &str) -> Result<Definition, DefinitionError> {
     let refused = |field: &str, reason: String| DefinitionError::new(file, Some(field), reason);
     if text.len() > withnav_harness::agent::definitions::MAX_FILE_BYTES {
         return Err(DefinitionError::new(file, None, "the file is too large"));
     }
     let mut agent = AgentDefinition::from_file_text(persona.id(), text, AgentSource::Builtin)
         .map_err(|e| DefinitionError::new(file, None, e))?;
-    match agent.mode {
-        AgentMode::Subagent => {
-            return Err(refused("mode", "a persona is a primary agent".into()));
-        }
-        // An absent mode parses as `all`; a written `all` would make the persona a subagent too.
-        AgentMode::All
-            if AgentDefinition::header_keys(text)
-                .map_err(|e| DefinitionError::new(file, None, e))?
-                .contains("mode") =>
-        {
-            return Err(refused("mode", "a persona is a primary agent".into()));
-        }
-        AgentMode::All | AgentMode::Primary => agent.mode = AgentMode::Primary,
+    // An absent mode parses as `all`; a written `all` would make the persona a subagent too.
+    let written_all = agent.mode == AgentMode::All
+        && AgentDefinition::header_keys(text)
+            .map_err(|e| DefinitionError::new(file, None, e))?
+            .contains("mode");
+    if agent.mode == AgentMode::Subagent || written_all {
+        return Err(refused("mode", "a persona is a primary agent".into()));
     }
-    let mut extra = std::mem::take(&mut agent.extra);
-    let mcp: Vec<McpGrant> = match extra.remove("mcp") {
-        None => Vec::new(),
-        Some(value) => serde_json::from_value(value).map_err(|e| refused("mcp", e.to_string()))?,
-    };
-    let root: Option<PathBuf> = extra
-        .remove("root")
-        .map(serde_json::from_value)
-        .transpose()
-        .map_err(|e| refused("root", e.to_string()))?;
-    let name: Option<String> = extra
-        .remove("name")
-        .map(serde_json::from_value)
-        .transpose()
-        .map_err(|e| refused("name", e.to_string()))?;
-    if let Some(why) = name.as_deref().and_then(invalid_name) {
+    agent.mode = AgentMode::Primary;
+    let header = read_header(std::mem::take(&mut agent.extra))
+        .map_err(|(field, reason)| refused(&field, reason))?;
+    if let Some(why) = header.name.as_deref().and_then(invalid_name) {
         return Err(refused("name", why));
     }
-    let auto_tasks: bool = extra
-        .remove("auto_tasks")
-        .map(serde_json::from_value)
-        .transpose()
-        .map_err(|e| refused("auto_tasks", e.to_string()))?
-        .unwrap_or(false);
-    let auto_tasks_concurrent =
-        persona_auto_task_limit(&mut extra, "auto_tasks_concurrent", &refused)?;
-    let auto_tasks_per_hour = persona_auto_task_limit(&mut extra, "auto_tasks_per_hour", &refused)?;
-    let only_model: bool = extra
-        .remove("only_model")
-        .map(serde_json::from_value)
-        .transpose()
-        .map_err(|e| refused("only_model", e.to_string()))?
-        .unwrap_or(false);
-    let mcp_servers: Vec<String> = extra
-        .remove("mcp_servers")
-        .map(serde_json::from_value)
-        .transpose()
-        .map_err(|e| refused("mcp_servers", e.to_string()))?
-        .unwrap_or_default();
-    let agents: Vec<String> = extra
-        .remove("agents")
-        .map(serde_json::from_value)
-        .transpose()
-        .map_err(|e| refused("agents", e.to_string()))?
-        .unwrap_or_default();
-    if !agents.is_empty() && !persona.is_bosco() {
+    if !header.agents.is_empty() && !persona.is_bosco() {
         return Err(refused(
             "agents",
             "entrusting work to an outside agent is granted to Bosco only for now".into(),
         ));
     }
-    if agents
-        .iter()
-        .enumerate()
-        .any(|(at, id)| !crate::acp_agents::valid_id(id) || agents[..at].contains(id))
+    if (header.agents.iter().enumerate())
+        .any(|(at, id)| !crate::acp_agents::valid_id(id) || header.agents[..at].contains(id))
     {
         return Err(refused(
             "agents",
             "each id is a declared agent's, named once".into(),
-        ));
-    }
-    let groups: Vec<String> = extra
-        .remove("groups")
-        .map(serde_json::from_value)
-        .transpose()
-        .map_err(|e| refused("groups", e.to_string()))?
-        .unwrap_or_default();
-    if let Some(key) = extra.keys().next() {
-        return Err(refused(
-            key,
-            "not a persona header field; the fields are name, description, model, mode, access, \
-             tools, groups, mcp, mcp_servers, agents, auto_tasks, auto_tasks_concurrent, \
-             auto_tasks_per_hour, only_model and root"
-                .into(),
         ));
     }
     let contract = std::mem::replace(&mut agent.prompt, BLOCKED_ACTION_RULE.to_owned());
@@ -1086,7 +1092,7 @@ fn parse(persona: &Persona, file: &Path, text: &str) -> Result<Definition, Defin
             tools.push(name.clone());
         }
     }
-    for (at, id) in groups.iter().enumerate() {
+    for (at, id) in header.groups.iter().enumerate() {
         let why = match ToolGroup::named(id) {
             None => Some(format!(
                 "unknown group {id:?}; the groups are {}",
@@ -1098,7 +1104,7 @@ fn parse(persona: &Persona, file: &Path, text: &str) -> Result<Definition, Defin
             Some(group) if group.bosco_only && !persona.is_bosco() => {
                 Some(format!("{id} holds engine tools, granted to Bosco only"))
             }
-            Some(_) if groups[..at].contains(id) => Some(format!("{id} is named twice")),
+            Some(_) if header.groups[..at].contains(id) => Some(format!("{id} is named twice")),
             Some(group) => group
                 .tools()
                 .into_iter()
@@ -1119,7 +1125,7 @@ fn parse(persona: &Persona, file: &Path, text: &str) -> Result<Definition, Defin
     tools.sort();
     tools.dedup();
     let mut wires = BTreeSet::new();
-    for grant in &mcp {
+    for grant in &header.mcp {
         if let Some(why) = grant.invalid() {
             return Err(refused("mcp", why));
         }
@@ -1130,23 +1136,24 @@ fn parse(persona: &Persona, file: &Path, text: &str) -> Result<Definition, Defin
             ));
         }
     }
-    for (at, server) in mcp_servers.iter().enumerate() {
-        let why = invalid_server(server)
-            .or_else(|| {
-                mcp_servers[..at]
-                    .contains(server)
-                    .then(|| format!("{server} is named twice"))
-            })
-            .or_else(|| {
-                mcp.iter().any(|grant| &grant.server == server).then(|| {
+    for (at, server) in header.mcp_servers.iter().enumerate() {
+        let why =
+            invalid_server(server)
+                .or_else(|| {
+                    header.mcp_servers[..at]
+                        .contains(server)
+                        .then(|| format!("{server} is named twice"))
+                })
+                .or_else(|| {
+                    header.mcp.iter().any(|grant| &grant.server == server).then(|| {
                     format!("{server} is granted whole and by name in \"mcp\"; keep one of the two")
                 })
-            });
+                });
         if let Some(why) = why {
             return Err(refused("mcp_servers", why));
         }
     }
-    if let Some(root) = &root
+    if let Some(root) = &header.root
         && (!root.is_absolute()
             || root
                 .components()
@@ -1159,49 +1166,30 @@ fn parse(persona: &Persona, file: &Path, text: &str) -> Result<Definition, Defin
     }
     Ok(Definition {
         agent,
-        name,
         contract,
         tools,
-        groups,
-        mcp,
-        mcp_servers,
-        agents,
-        root,
-        auto_tasks,
-        auto_tasks_concurrent,
-        auto_tasks_per_hour,
-        only_model,
+        header,
     })
 }
 
-/// The optional positive automatic-task bound `key` in a persona header: absent or blank
-/// inherits the shared default; any other value must be an integer from 1 to
-/// [`crate::dirs::AUTO_TASK_BOUND_MAX`] and is refused naming `key`.
-fn persona_auto_task_limit(
-    extra: &mut BTreeMap<String, serde_json::Value>,
-    key: &str,
-    refused: &impl Fn(&str, String) -> DefinitionError,
-) -> Result<Option<usize>, DefinitionError> {
-    let Some(value) = extra.remove(key) else {
-        return Ok(None);
-    };
-    if value.is_null() {
-        return Ok(None);
-    }
-    let message = || {
-        format!(
-            "{key} must be an integer from 1 to {}",
-            crate::dirs::AUTO_TASK_BOUND_MAX
-        )
-    };
-    let Some(number) = value.as_u64() else {
-        return Err(refused(key, message()));
-    };
-    let value = usize::try_from(number).map_err(|_| refused(key, message()))?;
-    if !(1..=crate::dirs::AUTO_TASK_BOUND_MAX).contains(&value) {
-        return Err(refused(key, message()));
-    }
-    Ok(Some(value))
+/// The persona's own keys among those the harness left, or the refused key and why.
+fn read_header(extra: BTreeMap<String, serde_json::Value>) -> Result<Header, (String, String)> {
+    let keys = serde_json::Value::Object(extra.into_iter().collect());
+    serde_path_to_error::deserialize(keys).map_err(|error| {
+        let mut path = error.path().iter();
+        let key = match path.next() {
+            Some(serde_path_to_error::Segment::Map { key }) => key.clone(),
+            _ => String::new(),
+        };
+        let mut reason = error.inner().to_string();
+        if path.next().is_none() && reason.starts_with("unknown field") {
+            reason = "not a persona header field; the fields are name, description, model, mode, \
+                      access, tools, groups, mcp, mcp_servers, agents, auto_tasks, \
+                      auto_tasks_concurrent, auto_tasks_per_hour, only_model and root"
+                .into();
+        }
+        (key, reason)
+    })
 }
 
 /// What a conversational persona says of an action its tools do not allow. It says it to the owner
@@ -1269,7 +1257,7 @@ mod tests {
             assert_eq!(definition.tools, sorted, "{persona:?}");
             assert_eq!(definition.agent.mode, AgentMode::Primary);
             assert_eq!(definition.agent.prompt, BLOCKED_ACTION_RULE);
-            assert_eq!(definition.root, None, "{persona:?}");
+            assert_eq!(definition.header.root, None, "{persona:?}");
             let search: &[&str] = if persona == Persona::Shopper {
                 &["mcp__searxng__searxng_web_search"]
             } else {
@@ -1385,15 +1373,15 @@ mod tests {
         let file = std::path::Path::new("ops.md");
         let definition = |value: Option<&str>| {
             let line = value.map_or_else(String::new, |value| format!("auto_tasks: {value}\n"));
-            parse(
+            parse_definition(
                 &Persona::Ops,
                 file,
                 &format!("---\ndescription: Plans\n{line}---\nPlan.\n"),
             )
         };
-        assert!(!definition(None).unwrap().auto_tasks);
-        assert!(definition(Some("true")).unwrap().auto_tasks);
-        assert!(!definition(Some("false")).unwrap().auto_tasks);
+        assert!(!definition(None).unwrap().header.auto_tasks);
+        assert!(definition(Some("true")).unwrap().header.auto_tasks);
+        assert!(!definition(Some("false")).unwrap().header.auto_tasks);
         for value in ["\"yes\"", "1", "[]", "null"] {
             let error = definition(Some(value)).unwrap_err();
             assert_eq!(
@@ -1413,7 +1401,7 @@ mod tests {
     fn automatic_task_limits_are_optional_positive_integers() {
         let file = std::path::Path::new("ops.md");
         let definition = |header: &str| {
-            parse(
+            parse_definition(
                 &Persona::Ops,
                 file,
                 &format!("---\ndescription: Plans\n{header}---\nPlan.\n"),
@@ -1421,7 +1409,10 @@ mod tests {
         };
         let base = definition("").unwrap();
         assert_eq!(
-            (base.auto_tasks_concurrent, base.auto_tasks_per_hour),
+            (
+                base.header.auto_tasks_concurrent,
+                base.header.auto_tasks_per_hour
+            ),
             (None, None)
         );
         for header in [
@@ -1432,14 +1423,17 @@ mod tests {
         ] {
             let parsed = definition(header).unwrap();
             assert_eq!(
-                (parsed.auto_tasks_concurrent, parsed.auto_tasks_per_hour),
+                (
+                    parsed.header.auto_tasks_concurrent,
+                    parsed.header.auto_tasks_per_hour
+                ),
                 (None, None),
                 "{header}"
             );
         }
         let both = definition("auto_tasks_concurrent: 100\nauto_tasks_per_hour: 1\n").unwrap();
-        assert_eq!(both.auto_tasks_concurrent, Some(100));
-        assert_eq!(both.auto_tasks_per_hour, Some(1));
+        assert_eq!(both.header.auto_tasks_concurrent, Some(100));
+        assert_eq!(both.header.auto_tasks_per_hour, Some(1));
         for (key, value) in [
             ("auto_tasks_concurrent", "0"),
             ("auto_tasks_concurrent", "101"),
@@ -1639,6 +1633,65 @@ mod tests {
         );
     }
 
+    // Given a definition with every header key, and names, descriptions and roles that YAML
+    //   could take for something else
+    // When it is written and read again
+    // Then it is the same definition, granting the same
+    #[test]
+    fn a_written_definition_reads_back_as_itself() {
+        let text = "---\ndescription: d\nmodel: local/qwen\naccess: read-only\n\
+            tools:\n  read: true\n  bash: false\ngroups: [tasks]\n\
+            mcp:\n  - {server: \"null\", tool: \"-\"}\n  - {server: \"1\", tool: \"true\"}\n\
+            mcp_servers: [\"no\", \"2\"]\nagents: [\"null\", \"7\"]\nroot: \"/srv/a: #b\"\n\
+            only_model: true\nauto_tasks: true\nauto_tasks_concurrent: 7\n\
+            auto_tasks_per_hour: 9\n---\nCoordinate.\n";
+        let file = Path::new("bosco.md");
+        let read = |text: &str| parse_definition(&Persona::Bosco, file, text).unwrap();
+        let mut definition = read(text);
+        assert_eq!(definition.tools, ["read", "task_create", "tasks_read"]);
+        assert_eq!(definition.header.mcp_servers, ["no", "2"]);
+        assert_eq!(read(&definition.file_text().unwrap()), definition);
+        let long = "mot ".repeat(400);
+        for value in [
+            "true",
+            "null",
+            "~",
+            "123",
+            "- x",
+            "a: b",
+            "# c",
+            "x #y",
+            "\"q\"",
+            "'s",
+            "{x}",
+            "[x]",
+            "*a",
+            "&a",
+            "!t",
+            "|",
+            ">",
+            "@a",
+            "1e3",
+            "2026-01-01",
+            "x:",
+            "---",
+            "...",
+            "a\\b",
+            "é « » 😀",
+            long.trim(),
+        ] {
+            definition.agent.description = value.to_owned();
+            definition.header.name = Some(value.chars().take(MAX_NAME_CHARS).collect::<String>())
+                .map(|name| name.trim().to_owned());
+            definition.contract = format!("{value}\n---\n...\n{value}");
+            assert_eq!(
+                read(&definition.file_text().unwrap()),
+                definition,
+                "{value}"
+            );
+        }
+    }
+
     // Given a definition granting the files and agentic groups whole, and Bosco's
     //   granting the engine's groups whole
     // When the roster loads
@@ -1659,7 +1712,7 @@ mod tests {
         .unwrap();
         let roster = Roster::load(dir.path()).unwrap();
         let ops = roster.definition(Persona::Ops).unwrap();
-        assert_eq!(ops.groups, ["files", "agentic"]);
+        assert_eq!(ops.header.groups, ["files", "agentic"]);
         let mut expected = vec![
             "ask",
             "decide_subagent",

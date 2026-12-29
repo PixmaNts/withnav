@@ -967,11 +967,11 @@ mod tests {
         };
         assert_eq!((old.invalid(), new.invalid()), (None, None));
         assert_eq!(old.wire(), new.wire());
-        definition.mcp = vec![new];
-        definition.mcp_servers = vec![];
+        definition.header.mcp = vec![new];
+        definition.header.mcp_servers = vec![];
         assert!(definition.grants_mcp("a_", "b"));
         assert!(!definition.grants_mcp("a", "_b"));
-        definition.mcp_servers = vec!["a".into()];
+        definition.header.mcp_servers = vec!["a".into()];
         assert!(definition.grants_mcp("a", "_b"));
     }
 }

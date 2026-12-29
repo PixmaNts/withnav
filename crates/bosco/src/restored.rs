@@ -103,7 +103,11 @@ async fn settle_marked(
     let roster = Roster::load(&dirs.personas_dir)?;
     let automatic = roster
         .personas()
-        .filter(|persona| roster.definition(*persona).is_some_and(|d| d.auto_tasks))
+        .filter(|persona| {
+            roster
+                .definition(*persona)
+                .is_some_and(|d| d.header.auto_tasks)
+        })
         .map(|persona| persona.id().to_owned())
         .collect();
     let home = RestoredHome {

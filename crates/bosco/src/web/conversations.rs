@@ -369,7 +369,7 @@ pub(super) async fn personas(State(state): State<HostState>) -> Result<impl Into
             let definition = live.definition(&chat.persona)?;
             Some(Listed {
                 id: chat.persona.id(),
-                name: definition.name.as_deref(),
+                name: definition.header.name.as_deref(),
                 paused: paused.contains(chat.persona.id()),
             })
         })
@@ -410,20 +410,24 @@ fn granted<'d>(definition: &'d Definition, service: &Service) -> Vec<GrantedTool
         tool: None,
         server_state: None,
     });
-    let mcp = definition.mcp.iter().map(|grant| GrantedTool {
+    let mcp = definition.header.mcp.iter().map(|grant| GrantedTool {
         name: grant.wire(),
         kind: "mcp",
         server: Some(&grant.server),
         tool: Some(&grant.tool),
         server_state: state_of(&grant.server),
     });
-    let servers = definition.mcp_servers.iter().map(|server| GrantedTool {
-        name: format!("mcp__{server}"),
-        kind: "mcp_server",
-        server: Some(server),
-        tool: None,
-        server_state: state_of(server),
-    });
+    let servers = definition
+        .header
+        .mcp_servers
+        .iter()
+        .map(|server| GrantedTool {
+            name: format!("mcp__{server}"),
+            kind: "mcp_server",
+            server: Some(server),
+            tool: None,
+            server_state: state_of(server),
+        });
     native.chain(mcp).chain(servers).collect()
 }
 

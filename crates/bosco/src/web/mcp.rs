@@ -457,8 +457,12 @@ async fn users(state: &HostState, id: &str) -> Result<Vec<Diagnostic>, Refusal> 
         {
             for persona in roster.personas() {
                 if roster.definition(persona).is_some_and(|definition| {
-                    definition.mcp_servers.iter().any(|server| server == id)
-                        || definition.mcp.iter().any(|grant| grant.server == id)
+                    definition
+                        .header
+                        .mcp_servers
+                        .iter()
+                        .any(|server| server == id)
+                        || definition.header.mcp.iter().any(|grant| grant.server == id)
                 }) {
                     personas.insert(persona.id().to_owned());
                 }

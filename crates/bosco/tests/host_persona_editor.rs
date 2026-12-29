@@ -27,7 +27,7 @@ const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 const ORIGIN: &str = "http://127.0.0.1:8711";
 const BUDGET: &str = "/api/v1/personas/budget/definition";
 /// Budget's definition in the editor's canonical output shape, carrying other header fields.
-const BUDGET_AUTO: &str = "---\ndescription: \"Budgets du foyer\"\nmodel: \"mock/mock-model\"\naccess: full\ntools:\n  \"grep\": true\n  \"read\": true\n---\nTiens les comptes du foyer.\n";
+const BUDGET_AUTO: &str = "---\ndescription: Budgets du foyer\nmodel: mock/mock-model\ntools:\n  grep: true\n  read: true\n---\nTiens les comptes du foyer.\n";
 
 // Given a role and a persona sharing a model
 // When the owner replaces it, then undoes the replacement
@@ -1029,7 +1029,7 @@ async fn a_saved_edit_reaches_new_and_open_conversations_without_a_restart() {
     let file = definition_file(&host.dirs.personas_dir, Persona::Budget);
     let text = std::fs::read_to_string(&file).unwrap();
     assert!(text.contains("Tiens le budget du foyer"), "{text}");
-    assert!(text.contains("\"mock/other-model\""), "{text}");
+    assert!(text.contains("model: mock/other-model\n"), "{text}");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -1206,8 +1206,8 @@ async fn tools_root_and_mcp_are_in_effect_once_saved() {
     assert_eq!(saved["root"]["running"], json!(elsewhere));
     let text =
         std::fs::read_to_string(definition_file(&host.dirs.personas_dir, Persona::Budget)).unwrap();
-    assert!(text.contains("groups:\n  - \"files\"\n"), "{text}");
-    assert!(!text.contains("\"read\": true"), "{text}");
+    assert!(text.contains("groups:\n- files\n"), "{text}");
+    assert!(!text.contains("read: true"), "{text}");
     assert_eq!(saved["tools"][0]["whole"], true);
     assert_eq!(
         saved["mcp"]["servers"],
@@ -1337,7 +1337,7 @@ async fn mcp_grants_are_exact_or_whole_down_to_dispatch() {
     assert_eq!(saved["mcp"]["servers"][0]["granted"], json!([]));
     let text = std::fs::read_to_string(definition_file(&host.dirs.personas_dir, Persona::Shopper))
         .unwrap();
-    assert!(text.contains("mcp_servers:\n  - \"searxng\"\n"), "{text}");
+    assert!(text.contains("mcp_servers:\n- searxng\n"), "{text}");
     assert!(!text.contains("mcp:\n"), "{text}");
     let mut unrelated = with_mcp(&saved, json!([{"server": "searxng", "tools": []}]));
     unrelated["description"] = json!("Compares shopping choices, carefully");
@@ -1474,7 +1474,7 @@ async fn a_persona_granted_the_task_board_creates_and_reads_real_tasks() {
     let file = definition_file(&host.dirs.personas_dir, Persona::Shopper);
     let text = std::fs::read_to_string(&file).unwrap();
     assert!(
-        text.contains("\"task_create\": true") && !text.contains("workflow"),
+        text.contains("task_create: true") && !text.contains("workflow"),
         "{text}"
     );
 
@@ -2063,7 +2063,7 @@ async fn the_owner_switches_automatic_tasks_on_and_off() {
     assert_eq!(saved["auto_tasks"], true, "{saved}");
     let text = std::fs::read_to_string(&file).unwrap();
     assert!(
-        text.contains("auto_tasks: true") && text.contains("\"Budgets du mois\""),
+        text.contains("auto_tasks: true") && text.contains("description: Budgets du mois\n"),
         "{text}"
     );
     host.personas.close().await;
@@ -2147,7 +2147,7 @@ async fn the_owner_sets_and_clears_per_persona_automatic_task_limits() {
     let text = std::fs::read_to_string(&file).unwrap();
     assert!(
         text.contains("auto_tasks_concurrent: 100\nauto_tasks_per_hour: 1\n")
-            && text.contains("\"Budgets du mois\""),
+            && text.contains("description: Budgets du mois\n"),
         "{text}"
     );
 
@@ -2493,8 +2493,8 @@ async fn the_bosco_proposes_personas_and_only_the_owner_accepts_them() {
     assert!(
         text.contains("Household budget")
             && text.contains("chiffres du propriétaire")
-            && text.contains("\"tasks_read\": true")
-            && !text.contains("\"write\": true"),
+            && text.contains("tasks_read: true")
+            && !text.contains("write: true"),
         "{text}"
     );
     let again = host.answer(&change, &edit["shown"], "accept").await;

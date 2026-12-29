@@ -173,7 +173,7 @@ pub(crate) async fn prepare(host: &Arc<HostCore>, args: Value) -> Result<Prepare
             .as_ref()
             .and_then(|persona| {
                 let live = host.live.current();
-                live.definition(persona).map(|d| d.agents.clone())
+                live.definition(persona).map(|d| d.header.agents.clone())
             })
             .unwrap_or_default();
         for (label, of, without) in [

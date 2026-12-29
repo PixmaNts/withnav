@@ -928,9 +928,10 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
 - A served persona is `persona_host.rs` (start, add, moved folder, put in service, retire, close);
   what a session gets as it opens is `session_tools.rs`, and a call or a turn outside any
   conversation `off_conversation.rs`.
-- A conversational persona's definition is its `.md` file, read by `personas.rs`
-  (`Roster`, native tool groups); the owner's web editor (`crates/bosco/src/persona_editor.rs`,
-  routes in `web/persona_definition.rs`) writes that file and installs the result through
+- A conversational persona's definition is its `.md` file, read and written by `personas.rs`
+  (`Roster`, `Definition` and its `Header`, native tool groups); the owner's web editor
+  (`crates/bosco/src/persona_editor.rs`, routes in `web/persona_definition.rs`) applies an edit to
+  it, writes that file and installs the result through
   `PersonaHost`'s shared state: `LiveRoster` for the gates and
   `withnav_harness::session::Service::replace_composition` for its sessions. Nothing the owner
   changes waits for a restart: `HostCore::put_in_service` stages the persona's MCP servers beside

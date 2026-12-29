@@ -91,7 +91,7 @@ fn auto_hold(
     let on = roster
         .persona(persona)
         .and_then(|persona| roster.definition(persona))
-        .is_some_and(|definition| definition.auto_tasks);
+        .is_some_and(|definition| definition.header.auto_tasks);
     if !on {
         return Some("switched_off");
     }

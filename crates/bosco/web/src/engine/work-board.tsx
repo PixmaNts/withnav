@@ -5,7 +5,7 @@ import { EngineError, editTask, editable, getTask, reasonOf, type EngineTask, ty
 import { colorOf, nameOf } from "./persona"
 import { TaskStartDialog, TaskTurnWatch } from "./task-start"
 import { TaskWaitDialog } from "./task-wait"
-import { KIND_FR, StateBadge, afterWords, canLaunch, canStartWait, dateFr, dayOf, dueSoon, isClosed, manualWait, nextMove, partyFr, partyInline, personaTask, relaunchRefusal, startedByWords, startCandidate, stateFr, taskHref, waitingPairs, waitingPairsLine } from "./task-words"
+import { KIND_FR, StateBadge, afterWords, canLaunch, canStartWait, dateFr, dayOf, dueSoon, isClosed, manualWait, nextMove, partyFr, partyInline, personaTask, relaunchRefusal, startedByWords, stateFr, taskHref, waitingPairs, waitingPairsLine } from "./task-words"
 
 /**
  * Travail as a board: four columns read from the engine's seven
@@ -42,13 +42,12 @@ function actorOf(t: EngineTask): string {
   if (t.state === "waiting") return manualWait(t) ? "owner" : "event"
   return partyKey(t.assignee)
 }
-const partyKey = (p: EngineTask["assignee"]) => p.kind === "owner" ? "owner" : p.kind === "persona" && p.id ? `persona:${p.id}` : p.kind === "unassigned" ? "nobody" : `${p.kind}:${p.id ?? ""}`
+const partyKey = (p: EngineTask["assignee"]) => p.kind === "owner" ? "owner" : p.kind === "persona" && p.id ? `persona:${p.id}` : `${p.kind}:${p.id ?? ""}`
 
 function actorName(key: string): string {
   if (key === "owner") return "Vous"
   if (key === "event") return "Un événement"
   if (key === "blocked") return "À déterminer"
-  if (key === "nobody") return "Personne"
   if (key.startsWith("persona:")) return nameOf(key.slice("persona:".length))
   const [kind, id] = key.split(":")
   return partyFr({ kind, id: id || undefined })
@@ -258,7 +257,7 @@ export function WorkBoard({ tasks, asks, personas, reread, onSignedOut }: Props)
                         }}
                         onDragEnd={() => { setDrag(null); setOver(null) }}
                          onReread={() => void reload(t.id)} onMove={(m) => void move(t, m, true)} onEditWait={() => { setNotice(null); setWait(t) }}
-                         onStart={("required_rights" in t ? canLaunch(t, personas) : startCandidate(t, personas))
+                         onStart={canLaunch(t, personas)
                            ? () => { if (!inFlight.current && !needsRead(t)) { setNotice(null); setStart(t) } } : undefined}
                          relaunchWhy={t.state === "failure" && !t.agent && personaTask(t) ? relaunchRefusal(t, personas) : null}
                          onRelaunch={t.state === "failure" && !t.agent && personaTask(t) && !relaunchRefusal(t, personas)
@@ -380,7 +379,7 @@ function Card({ task, asking, busy, unavailable, needsRead, dragging, onDragStar
           <i aria-hidden className="size-2 shrink-0 rounded-full" style={{ background: key === "owner" ? "var(--wn-bg)" : actorColor(key) }} />
           <span className="sr-only">{closed ? "Destinataire : " : "Prochaine étape : "}</span><span className="[overflow-wrap:anywhere]">{actorName(key)}</span>
         </span>
-        {assignee !== key && task.assignee.kind !== "unassigned" && <span className="text-[11px] text-muted-foreground [overflow-wrap:anywhere]">pour {partyInline(task.assignee)}</span>}
+        {assignee !== key && <span className="text-[11px] text-muted-foreground [overflow-wrap:anywhere]">pour {partyInline(task.assignee)}</span>}
         {flagged && <StateBadge state={task.state} className="h-5 px-1.5 text-[11px]" />}
         {due && <time dateTime={dayOf(task.due_at) || undefined} className={cn("ml-auto text-[11px] text-muted-foreground", !closed && dueSoon(task.due_at) && "font-medium text-warn")}>pour le {due}</time>}
       </div>

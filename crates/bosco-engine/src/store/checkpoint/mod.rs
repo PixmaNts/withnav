@@ -8,9 +8,7 @@ use rusqlite::{OptionalExtension, params};
 
 use super::seen::{SeenMode, SeenOperation};
 use super::{Store, claim::map_store_error};
-use crate::kanban::{
-    CreateResult, CreateTask, StateUpdate, TaskStepUpdate, TaskUpdateRefusal, UpdateResult,
-};
+use crate::kanban::{CreateTask, TaskStepUpdate, TaskUpdateRefusal};
 use crate::{
     ports::clock::Clock,
     run::{ClaimToken, RunError, RunPosition, clock_ms},
@@ -29,21 +27,12 @@ pub(crate) struct Checkpoint {
     /// Workflow outputs the node wrote, committed with its result or not at all.
     pub(crate) outputs: Vec<NodeOutput>,
     /// The task the node creates, inserted with its result or not at all.
-    pub(crate) task: Option<NodeTask>,
+    pub(crate) task: Option<CreateTask>,
     /// The task the node updates, written with its result or not at all.
     pub(crate) task_update: Option<TaskStepUpdate>,
     /// The seen step's membership operation, computed in the transaction and returned as its
     /// committed result.
     pub(crate) seen: Option<SeenOperation>,
-}
-
-/// A task a node creates. `external_text` marks a title or data computed from outside the workflow;
-/// `auto_start` records that the task's workflow asked for an automatic start.
-#[derive(Clone, Debug)]
-pub(crate) struct NodeTask {
-    pub(crate) create: CreateTask,
-    pub(crate) external_text: bool,
-    pub(crate) auto_start: bool,
 }
 
 /// One declared workflow output a node wrote. The run supplies its workflow, admission sequence
@@ -66,8 +55,8 @@ pub(crate) enum CheckpointOutcome {
     Committed(String),
     /// The claim or the position no longer holds: the run is not the caller's to advance.
     Moved,
-    /// The node's task was refused: already there, or against the task rules.
-    TaskRefused(CreateResult),
+    /// The node's task named a predecessor that is not there.
+    TaskRefused,
     /// The node's task update was refused.
     TaskUpdateRefused(TaskUpdateRefusal),
 }
@@ -101,22 +90,13 @@ impl Store {
         request: Checkpoint,
         clock: Arc<dyn Clock>,
     ) -> Result<CheckpointOutcome, RunError> {
-        let task = match request.task.clone() {
-            None => None,
-            Some(task) => {
-                match super::kanban::check_task(task.create, task.external_text, task.auto_start) {
-                    Ok(checked) => Some(checked),
-                    Err(refused) => return Ok(CheckpointOutcome::TaskRefused(refused)),
-                }
-            }
-        };
         self.write(move |tx| {
             let now = match clock_ms(clock.as_ref()) {
                 Ok(now) => now,
                 Err(error) => return Ok(Err(error)),
             };
             tx.execute_batch("SAVEPOINT step")?;
-            let outcome = commit_step(tx, request, task, now)?;
+            let outcome = commit_step(tx, request, now)?;
             if !matches!(outcome, CheckpointOutcome::Committed(_)) {
                 tx.execute_batch("ROLLBACK TO step")?;
             }
@@ -131,7 +111,6 @@ impl Store {
 fn commit_step(
     tx: &rusqlite::Transaction<'_>,
     request: Checkpoint,
-    task: Option<super::kanban::CheckedTask>,
     now: i64,
 ) -> rusqlite::Result<CheckpointOutcome> {
     let run_id = request.token.run_id();
@@ -154,14 +133,13 @@ fn commit_step(
     if advanced == 0 {
         return Ok(CheckpointOutcome::Moved);
     }
-    if let Some(task) = &task {
-        match super::kanban::insert_task(tx, task)? {
-            CreateResult::Created => {}
-            refused => return Ok(CheckpointOutcome::TaskRefused(refused)),
-        }
+    if let Some(task) = &request.task
+        && super::kanban::insert_task(tx, task)?.is_err()
+    {
+        return Ok(CheckpointOutcome::TaskRefused);
     }
     if let Some(update) = &request.task_update
-        && let Err(refusal) = apply_task_update(tx, update)?
+        && let Err(refusal) = super::kanban::move_task_for_workflow(tx, update)?
     {
         return Ok(CheckpointOutcome::TaskUpdateRefused(refusal));
     }
@@ -204,74 +182,6 @@ fn commit_step(
         )?;
     }
     Ok(CheckpointOutcome::Committed(result))
-}
-
-/// Apply one workflow step's update inside the node's transaction. The stored revision is read
-/// here and the transition write is the store's single one ([`super::kanban::apply_state_update_inner`]),
-/// so a workflow never restates a transition rule: an update the domain forbids writes nothing.
-fn apply_task_update(
-    tx: &rusqlite::Transaction<'_>,
-    update: &TaskStepUpdate,
-) -> rusqlite::Result<Result<u64, TaskUpdateRefusal>> {
-    let row: Option<(String, i64)> = tx
-        .query_row(
-            "SELECT state, revision FROM task WHERE id=?1",
-            [&update.task_id],
-            |row| Ok((row.get(0)?, row.get(1)?)),
-        )
-        .optional()?;
-    let Some((state, current)) = row else {
-        return Ok(Err(TaskUpdateRefusal::NotFound));
-    };
-    let current =
-        u64::try_from(current).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(1, current))?;
-    if update
-        .expected_revision
-        .is_some_and(|expected| expected != current)
-    {
-        return Ok(Err(TaskUpdateRefusal::RevisionChanged));
-    }
-    if bosco_core::kanban::TaskState::from_name(&state).is_none() {
-        return Err(rusqlite::Error::InvalidQuery);
-    }
-    let applied = super::kanban::apply_state_update_inner(
-        tx,
-        StateUpdate {
-            task_id: update.task_id.clone(),
-            expected_revision: current,
-            target: update.target,
-            actor: bosco_core::kanban::Actor::Workflow,
-        },
-        None,
-        Some(&update.acting_persona),
-    )?;
-    match applied {
-        UpdateResult::Applied { revision } => {
-            if let Some(result) = &update.result {
-                tx.execute(
-                    "UPDATE task SET result=?1 WHERE id=?2 AND revision=?3",
-                    params![
-                        serde_json::Value::String(result.clone()).to_string(),
-                        update.task_id,
-                        i64::try_from(revision).unwrap_or(i64::MAX)
-                    ],
-                )?;
-                // Kept for good, as at a creation: the title beside it is then shown as outside
-                // text too, which costs the owner nothing and never the reverse.
-                if update.external_text {
-                    tx.execute(
-                        "INSERT OR IGNORE INTO task_external_text(task_id) VALUES (?1)",
-                        [&update.task_id],
-                    )?;
-                }
-            }
-            Ok(Ok(revision))
-        }
-        UpdateResult::Missing => Ok(Err(TaskUpdateRefusal::NotFound)),
-        UpdateResult::Refused => Ok(Err(TaskUpdateRefusal::TransitionRefused)),
-        UpdateResult::Stale => Ok(Err(TaskUpdateRefusal::RevisionChanged)),
-        UpdateResult::RevisionExhausted => Ok(Err(TaskUpdateRefusal::RevisionExhausted)),
-    }
 }
 
 #[cfg(test)]

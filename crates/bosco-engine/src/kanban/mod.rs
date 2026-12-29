@@ -1,26 +1,33 @@
-//! Task-store value types. Actor authentication is separate from the rule matrix.
+//! Task-store value types: what a creator, the owner or a workflow step asks, and what the store
+//! answers.
 
-use bosco_core::kanban::TaskState;
+use bosco_core::api::web::Diagnostic;
+use bosco_core::kanban::{Assignee, Creator, TaskState};
+use serde_json::{Map, Value};
 
-/// Only task-session interruption identity is specified here. Other incident
-/// identities require their own domain decisions.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum IncidentIdentity {
-    TaskInterruption { task_id: String, generation: u64 },
-}
-
-/// The creator must be derived from the authenticated caller, not request data.
+/// A new task: what its creator sets. The creator is derived from the authenticated caller, never
+/// from request data. Everything else of the row starts empty.
 #[derive(Clone, Debug)]
 pub struct CreateTask {
-    pub task: bosco_core::kanban::task::Task,
-    pub creator: bosco_core::kanban::Creator,
-    pub bosco: String,
-    pub incident: Option<IncidentIdentity>,
-    /// The creating workflow or the engine asked for the task's result to be sent to the owner
-    /// on Telegram when the task ends done.
-    pub result_request: bool,
+    pub id: String,
+    pub title: String,
+    pub description: String,
+    pub category: String,
+    pub assignee: Assignee,
+    pub creator: Creator,
+    pub due_at_ms: Option<i64>,
+    pub data: Option<Value>,
+    pub source_label: Option<String>,
+    /// A task given pairs is created `waiting` for them, `todo` otherwise.
+    pub waiting_for: Option<Map<String, Value>>,
     /// The tasks the created task waits for, each named by id.
     pub after: Vec<String>,
+    /// The title and description come from outside text (an event), whoever created the task.
+    pub external_text: bool,
+    /// The task's workflow asked for an automatic start.
+    pub auto_start: bool,
+    /// The task's creation asked for its result to be sent to the owner on Telegram.
+    pub result_request: bool,
 }
 
 /// Why a predecessor list was refused inside the store transaction.
@@ -44,44 +51,48 @@ impl DependencyRefusal {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum CreateResult {
-    Created,
-    Refused,
-    DuplicateId,
-    DuplicateIncident,
-    Invalid,
-    /// A predecessor was missing, the task itself, or closed a cycle.
-    Dependency(DependencyRefusal),
+/// What the owner asks of one task, each field already checked on its own.
+#[derive(Clone, Debug)]
+pub enum OwnerChange {
+    /// Mark done a task or an incident that is to do or blocked, or a task waiting.
+    Finish,
+    /// The fields, or what is wrong with them: the store reports that only for the task the
+    /// owner saw, so a stale form is told to read again before it is told to correct itself.
+    Edit(Result<TaskFields, Vec<Diagnostic>>),
 }
 
-/// The owner's edit of a task: its new fields, written together with one revision. The caller
-/// checked the owner's authority and the transition; the store checks the revision and that the
-/// task is still an ordinary one and not running. A workflow's structured wait accepts only a
-/// move to done, cancelled or todo with its other fields unchanged; a manual wait is edited as
-/// before.
-#[derive(Clone, Debug)]
+/// The fields the owner sets on an ordinary task; each one absent is kept.
+#[derive(Clone, Debug, Default)]
 pub struct TaskFields {
-    pub id: String,
-    pub expected_revision: u64,
-    pub title: String,
-    pub description: String,
-    pub category: String,
-    pub due_at_ms: Option<i64>,
-    pub assignee: bosco_core::kanban::Assignee,
-    pub state: TaskState,
-    pub owner_wait_reason: Option<String>,
-    /// The predecessors to set, replacing the stored list; `None` leaves them unchanged.
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub category: Option<String>,
+    /// `Some(None)` removes the due date.
+    pub due_at_ms: Option<Option<i64>>,
+    pub assignee: Option<Assignee>,
+    pub state: Option<TaskState>,
+    /// The reason of a manual wait, only with `state` waiting.
+    pub wait_reason: Option<String>,
+    /// The predecessors to set, replacing the stored list.
     pub after: Option<Vec<String>>,
 }
 
-/// The store's answer to one owner edit: an ordinary update outcome, or a predecessor list the
-/// transaction refused before writing anything.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum EditTaskOutcome {
-    Updated(UpdateResult),
+/// The store's answer to an [`OwnerChange`]; anything but `Applied` wrote nothing.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum OwnerOutcome {
+    Applied,
+    Missing,
+    /// The task is no longer at the revision the owner saw.
+    Changed,
+    /// Not a change the owner may make now.
+    Refused(String),
+    Invalid(Vec<Diagnostic>),
     Dependency(DependencyRefusal),
 }
+
+/// What the owner reads when he tries to start again work given to an outside agent.
+pub const ASK_AGAIN: &str =
+    "Bosco ne relance jamais un travail confié à un agent : redemandez-le dans la conversation.";
 
 /// The owner can record a brief single-line reason for a manual wait.
 pub(crate) const MAX_OWNER_WAIT_REASON: usize = 200;
@@ -104,23 +115,13 @@ pub(crate) fn owner_wait_reason(value: &serde_json::Value) -> Option<&str> {
         .filter(|reason| valid_owner_wait_reason(reason))
 }
 
-/// A narrowly scoped state update; actor authority must be checked by the caller.
-#[derive(Clone, Debug)]
-pub struct StateUpdate {
-    pub task_id: String,
-    pub expected_revision: u64,
-    pub target: TaskState,
-    pub actor: bosco_core::kanban::Actor,
-}
-
-/// A workflow step's update of one task. Its `expected_revision` is `Some` only when the
-/// definition quotes the revision it computed the update from; the store then refuses a task that
-/// moved since, and reads the stored revision inside the same transaction otherwise.
+/// A workflow step's update of one task. The definition quotes the revision it computed the update
+/// from, and the store refuses a task that moved since.
 #[derive(Clone, Debug)]
 pub struct TaskStepUpdate {
     pub task_id: String,
     pub target: TaskState,
-    pub expected_revision: Option<u64>,
+    pub expected_revision: u64,
     /// A short result to record on the task, or nothing to leave the stored one alone.
     pub result: Option<String>,
     /// Whether that result was computed from outside the workflow: the task is then marked as
@@ -152,9 +153,7 @@ pub enum TaskUpdateRefusal {
     NotFound,
     /// The task moved since the definition quoted its revision.
     RevisionChanged,
-    /// The revision cannot be bumped again.
-    RevisionExhausted,
-    /// The domain's transition rules do not allow this actor to move that task there.
+    /// The domain's transition rules do not allow a workflow to move that task there.
     TransitionRefused,
 }
 
@@ -163,17 +162,7 @@ impl TaskUpdateRefusal {
         match self {
             Self::NotFound => "task_not_found",
             Self::RevisionChanged => "task_revision_changed",
-            Self::RevisionExhausted => "task_revision_exhausted",
             Self::TransitionRefused => "task_transition_refused",
         }
     }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum UpdateResult {
-    Applied { revision: u64 },
-    Missing,
-    Stale,
-    RevisionExhausted,
-    Refused,
 }

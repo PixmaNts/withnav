@@ -326,24 +326,20 @@ CREATE TABLE task (
     id TEXT PRIMARY KEY NOT NULL,
     title TEXT NOT NULL,
     description TEXT NOT NULL,
-    kind TEXT NOT NULL CHECK (kind IN ('task', 'suggestion', 'incident')),
+    kind TEXT NOT NULL CHECK (kind IN ('task', 'incident')),
     category TEXT NOT NULL,
     state TEXT NOT NULL CHECK (state IN ('todo', 'running', 'waiting', 'blocked', 'done', 'failure', 'cancelled')),
-    assignee_kind TEXT NOT NULL CHECK (assignee_kind IN ('owner', 'unassigned', 'persona')),
+    assignee_kind TEXT NOT NULL CHECK (assignee_kind IN ('owner', 'persona')),
     assignee_id TEXT,
     creator_kind TEXT NOT NULL CHECK (creator_kind IN ('owner', 'persona', 'workflow', 'watchdog', 'effect_recovery', 'workflow_failure')),
     creator_id TEXT,
-    parent_id TEXT REFERENCES task(id),
-    required_rights TEXT NOT NULL,
     due_at INTEGER,
-    expires_at INTEGER,
     data TEXT,
     source_label TEXT,
     result TEXT,
     evidence TEXT NOT NULL,
     waiting_for TEXT,
     block_reason TEXT,
-    trigger_reason TEXT,
     lock_owner TEXT,
     lock_expiry INTEGER,
     last_lock_generation INTEGER NOT NULL DEFAULT 0 CHECK (last_lock_generation >= 0),
@@ -359,8 +355,7 @@ CREATE TABLE task (
     CHECK ((creator_kind IN ('persona', 'workflow')) = (creator_id IS NOT NULL)),
     CHECK ((interrupted_task_id IS NULL) = (interrupted_generation IS NULL)),
     CHECK (creator_kind <> 'watchdog' OR interrupted_task_id IS NOT NULL),
-    CHECK (interrupted_task_id IS NULL OR (kind = 'incident' AND creator_kind = 'watchdog' AND interrupted_task_id <> id)),
-    CHECK (kind = 'suggestion' OR expires_at IS NULL)
+    CHECK (interrupted_task_id IS NULL OR (kind = 'incident' AND creator_kind = 'watchdog' AND interrupted_task_id <> id))
 ) STRICT;
 
 CREATE UNIQUE INDEX task_interruption_incident ON task(interrupted_task_id, interrupted_generation)

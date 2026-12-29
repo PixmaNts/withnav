@@ -7,6 +7,7 @@
 //! is recorded as `unknown`, its run stopped with an incident, and is never sent again.
 #![allow(clippy::disallowed_macros)]
 
+use super::kanban::Incident;
 use std::sync::Arc;
 
 use bosco_core::definitions::rights;
@@ -396,12 +397,16 @@ pub(super) fn insert_unknown_incident(
     let incident = crate::ids::effect_recovery(effect_id);
     super::kanban::insert_incident(
         tx,
-        &incident,
-        "effect_recovery",
-        bosco,
-        "Effect outcome unknown",
-        reason,
-        &format!("run={run_id} effect={effect_id}"),
+        Incident {
+            id: &incident,
+            creator: "effect_recovery",
+            persona: Some(bosco),
+            category: "effect_recovery",
+            title: "Effect outcome unknown",
+            description: reason,
+            evidence: &[format!("run={run_id} effect={effect_id}")],
+            interrupted: None,
+        },
     )?;
     Ok(incident)
 }

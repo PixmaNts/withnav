@@ -54,9 +54,9 @@ fn home_with_health_conditions(home: &Path) -> Engine {
          INSERT INTO workflow(id,mode,state) VALUES ('secret-retired-id','parallel','disabled');
          INSERT INTO run(id,workflow_id,definition_version,state,admission_sequence,claim_owner,claim_generation,claim_expiry,remaining_allowance_ms)
            VALUES ('secret-run-id','secret-workflow-id',1,'running',1,'worker',1,{old_claim},60000);
-         INSERT INTO task(id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,required_rights,evidence)
+         INSERT INTO task(id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,evidence)
            VALUES ('secret-task-id','{SECRET_TITLE}','hidden description','incident','effect_recovery','todo',
-                   'persona','bosco','effect_recovery','[]','[]');
+                   'persona','bosco','effect_recovery','[]');
          INSERT INTO event(admission_id,source_id,event_id,kind,kind_version,trust,occurred,received,admission_sequence,content_hash)
            VALUES (1,'clock','cron:secret-workflow-id:1:2026-12-09T09:05:00Z','clock.cron',1,'external',
                    '2026-12-09T09:05:00Z',{},1,'digest');",

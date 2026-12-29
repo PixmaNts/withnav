@@ -74,7 +74,6 @@ function useOutages(at: Date, onSignedOut: () => void) {
 export function EngineToday({ data, reread, onSignedOut }: { data: Data; reread: () => void; onSignedOut: () => void }) {
   const mine = data.tasks.filter(ownerTodo).sort((a, b) => (a.due_at ?? "\uffff").localeCompare(b.due_at ?? "\uffff"))
   const stuck = data.tasks.filter((t) => t.state === "blocked" || t.state === "failure" || (t.kind === "incident" && t.state !== "done" && t.state !== "cancelled"))
-  const suggestions = data.tasks.filter((t) => t.kind === "suggestion" && t.state === "todo")
   const waiting = data.tasks.filter((t) => t.state === "waiting")
   const team = data.tasks.filter((t) => t.kind === "task" && t.assignee.kind !== "owner" && (t.state === "todo" || t.state === "running"))
   const done = data.tasks.filter((t) => t.state === "done").slice(0, 5)
@@ -166,12 +165,6 @@ export function EngineToday({ data, reread, onSignedOut }: { data: Data; reread:
           </section></Tile>
         )}
 
-        {suggestions.length > 0 && (
-          <Tile><section aria-labelledby="e-sugg" className="flex flex-col gap-2">
-            <H2 id="e-sugg" aside="elles expirent d’elles-mêmes">À voir</H2>
-            <ul className="m-0 flex list-none flex-col divide-y rounded-xl border bg-card p-0">{suggestions.map((t) => <TaskLine key={t.id} task={t} line={t.expires_at ? `jusqu’au ${dateFr(t.expires_at)}` : undefined} />)}</ul>
-          </section></Tile>
-        )}
         <aside aria-label="Le reste du travail" className="contents">
         <Side id="e-team" title="L’équipe s’en occupe" count={team.length} empty="Rien en cours pour un persona.">
           {team.map((t) => <TaskLine key={t.id} task={t} />)}

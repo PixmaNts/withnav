@@ -139,9 +139,9 @@ async fn find_exposes_its_revision_and_a_stale_update_is_refused_without_overwri
     engine
         .store
         .execute_batch_for_test(
-            "INSERT INTO task(id,title,description,kind,category,state,assignee_kind,creator_kind,required_rights,evidence)
-             VALUES ('t-a','Facture A','','task','rapport-a','waiting','owner','owner','[]','[]'),
-                    ('t-b','Facture B','','task','rapport-b','waiting','owner','owner','[]','[]');"
+            "INSERT INTO task(id,title,description,kind,category,state,assignee_kind,creator_kind,evidence)
+             VALUES ('t-a','Facture A','','task','rapport-a','waiting','owner','owner','[]'),
+                    ('t-b','Facture B','','task','rapport-b','waiting','owner','owner','[]');"
                 .into(),
         )
         .await;

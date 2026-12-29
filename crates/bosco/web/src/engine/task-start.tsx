@@ -35,7 +35,7 @@ export function TaskStartDialog({ task, detail, personas, onClose, onStarted, on
     cancel.current?.focus()
   }, [])
 
-  // Rights are only available on the task detail; never dispatch from a list snapshot alone.
+  // Never dispatch from a list snapshot alone.
   const check = useEffectEvent(async (signal: AbortSignal) => {
     try {
       const fresh = await getTask(task.id, AbortSignal.any([signal, AbortSignal.timeout(10_000)]))
@@ -43,7 +43,6 @@ export function TaskStartDialog({ task, detail, personas, onClose, onStarted, on
       if (fresh && (fresh.id !== task.id || fresh.revision < task.revision)) { setError("Impossible de vérifier cette version. Fermez cette fenêtre et relisez la tâche."); return }
       setLatest(fresh)
       if (!fresh) setError("Cette tâche n’existe plus.")
-      else if (fresh.required_rights.length) setError("Cette tâche exige des droits et ne peut pas être lancée en arrière-plan.")
       else if (!canLaunch(fresh, personas) && !canRelaunch(fresh, personas)) setError(`Cette tâche ne peut plus être lancée. État actuel : ${stateFr(fresh.state)}.`)
     } catch (e) {
       if (signal.aborted) return

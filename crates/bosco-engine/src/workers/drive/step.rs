@@ -10,11 +10,11 @@ use super::tool::tool_step;
 use super::waits::{ask_step, call_step, wait_until};
 use super::{Driven, HostPorts};
 use crate::engine::EngineError;
-use crate::kanban::TaskStepUpdate;
+use crate::kanban::{CreateTask, TaskStepUpdate};
 use crate::ports::clock::Clock;
 use crate::run::{ClaimToken, RunPosition};
 use crate::store::Store;
-use crate::store::checkpoint::{NodeOutput, NodeTask};
+use crate::store::checkpoint::NodeOutput;
 use crate::store::definitions::{Handed, other_reader, other_reader_words};
 use crate::store::drive::Pinned;
 use crate::store::runs::FinishOutcome;
@@ -130,7 +130,7 @@ impl<'d> Step<'_, 'd> {
 pub(super) struct StepDone {
     pub(super) result: Value,
     pub(super) outputs: Vec<NodeOutput>,
-    pub(super) task: Option<NodeTask>,
+    pub(super) task: Option<CreateTask>,
     pub(super) task_update: Option<TaskStepUpdate>,
     pub(super) seen: Option<SeenOperation>,
 }

@@ -1,50 +1,64 @@
-//! Task persistence primitives. Caller authority and task fencing are not wired.
+//! The writes of a task: incidents, a find step's read, the owner's change and a workflow's move.
+//! Each reads, decides and writes in one transaction.
 #![allow(clippy::disallowed_macros)]
 
 use super::owner_done::{OwnerDoneTrigger, wake_on_owner_done};
 use super::{Store, StoreError};
 use crate::kanban::{
-    EditTaskOutcome, StateUpdate, TaskFields, TaskFind, UpdateResult, owner_wait_reason,
-    valid_owner_wait_reason,
+    ASK_AGAIN, OwnerChange, OwnerOutcome, TaskFields, TaskFind, TaskStepUpdate, TaskUpdateRefusal,
 };
-use bosco_core::kanban::{
-    Actor, Assignee, Creator, TaskState, may_transition, may_transition_as, task::next_revision,
-};
+use bosco_core::api::web::TaskItem;
+use bosco_core::kanban::{Assignee, TaskState, workflow_may_move};
 use rusqlite::{OptionalExtension, Transaction, params};
 
-/// Insert a bosco incident within its owning domain transaction.
-pub(super) fn insert_incident(
-    tx: &Transaction<'_>,
-    id: &str,
-    creator: &str,
-    bosco: &str,
-    title: &str,
-    description: &str,
-    evidence: &str,
-) -> rusqlite::Result<()> {
-    if bosco.is_empty() || !matches!(creator, "effect_recovery" | "workflow_failure") {
-        return Err(rusqlite::Error::InvalidQuery);
-    }
-    let evidence = serde_json::json!([evidence]).to_string();
-    tx.execute("INSERT INTO task(id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,required_rights,evidence) VALUES (?1,?2,?3,'incident',?4,'todo','persona',?5,?4,'[]',?6)", params![id,title,description,creator,bosco,evidence])?;
-    Ok(())
+/// What the owner reads when a failed persona task is put back to todo instead of being
+/// relaunched: it may already have called an outside tool.
+const RELAUNCH_NOT_REOPEN: &str = "une tâche échouée d’un persona se relance, elle ne redevient pas « à faire » : utilisez « Relancer ».";
+const BUSY: &str = "a running or waiting task belongs to its session or to the event it waits on";
+
+/// A task the engine opens on its own to report what needs attention.
+pub(super) struct Incident<'a> {
+    pub id: &'a str,
+    /// `watchdog`, `effect_recovery` or `workflow_failure`.
+    pub creator: &'a str,
+    /// The persona it is assigned to; `None` for the owner.
+    pub persona: Option<&'a str>,
+    pub category: &'a str,
+    pub title: &'a str,
+    pub description: &'a str,
+    pub evidence: &'a [String],
+    /// The task attempt that was interrupted: one incident each.
+    pub interrupted: Option<(&'a str, i64)>,
 }
 
-/// Insert an incident assigned to the owner. `effect_recovery` is the creator the schema keeps for
-/// an incident the engine opens on its own; its category says what it is about.
-pub(super) fn insert_owner_incident(
+/// Insert `incident` within its owning domain transaction.
+pub(super) fn insert_incident(
     tx: &Transaction<'_>,
-    id: &str,
-    category: &str,
-    title: &str,
-    description: &str,
+    incident: Incident<'_>,
 ) -> rusqlite::Result<()> {
-    tx.execute("INSERT INTO task(id,title,description,kind,category,state,assignee_kind,creator_kind,required_rights,evidence) VALUES (?1,?2,?3,'incident',?4,'todo','owner','effect_recovery','[]','[]')", params![id,title,description,category])?;
+    let evidence = serde_json::json!(incident.evidence).to_string();
+    let (task, generation) = incident.interrupted.unzip();
+    tx.execute(
+        "INSERT INTO task(id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,evidence,interrupted_task_id,interrupted_generation)
+         VALUES (?1,?2,?3,'incident',?4,'todo',?5,?6,?7,?8,?9,?10)",
+        params![
+            incident.id,
+            incident.title,
+            incident.description,
+            incident.category,
+            if incident.persona.is_some() { "persona" } else { "owner" },
+            incident.persona,
+            incident.creator,
+            evidence,
+            task,
+            generation
+        ],
+    )?;
     Ok(())
 }
 
 mod records;
-pub(super) use records::{CheckedTask, check_task, insert_task};
+pub(super) use records::insert_task;
 mod delegation;
 mod dependency;
 pub(crate) use delegation::{
@@ -52,30 +66,6 @@ pub(crate) use delegation::{
     OWNER_TASK_LOCK, SCHEDULED_TASK_LOCK, auto_task_usage_bucket, started_by,
 };
 pub(in crate::store) use delegation::{block_auto_tasks, start_locked, task_interruption};
-
-fn index_waiting(
-    tx: &Transaction<'_>,
-    task_id: &str,
-    value: &serde_json::Value,
-) -> rusqlite::Result<()> {
-    let object = value.as_object().ok_or(rusqlite::Error::InvalidQuery)?;
-    for (key, value) in object {
-        let value = value.as_str().ok_or(rusqlite::Error::InvalidQuery)?;
-        tx.execute(
-            "INSERT INTO waiting_task_key(task_id,key,value) VALUES (?1,?2,?3)",
-            params![task_id, key, value],
-        )?;
-    }
-    Ok(())
-}
-
-fn state_name(state: TaskState) -> &'static str {
-    state.name()
-}
-
-fn parse_state(state: &str) -> Option<TaskState> {
-    TaskState::from_name(state)
-}
 
 impl Store {
     /// The ids of the ordinary tasks a find step's literal fields select, in id order, at most
@@ -94,7 +84,7 @@ impl Store {
             if let Some(assignee) = find.assignee {
                 // A persona's id is any text; the two named assignees are the domain's own.
                 match assignee.as_str() {
-                    "owner" | "unassigned" => {
+                    "owner" => {
                         sql.push_str(" AND assignee_kind=?");
                         values.push(assignee);
                     }
@@ -143,285 +133,239 @@ impl Store {
 const MAX_FIND: usize = 33;
 
 impl Store {
-    /// The owner's request to finish a task: [`apply_state_update`] by the owner to done,
-    /// and, in the same transaction, the wake of every workflow owed this transition
-    /// ([`wake_on_owner_done`]), or nothing of either.
-    pub(crate) async fn finish_task_as_owner(
+    /// Applies the owner's `change` to task `id` if it is still at `expected_revision`, bumping the
+    /// revision once. A move from to do to done wakes, in the same transaction, every workflow
+    /// owed this transition ([`wake_on_owner_done`]), or writes nothing.
+    pub(crate) async fn change_task_as_owner(
         &self,
-        task_id: String,
+        id: String,
         expected_revision: u64,
+        change: OwnerChange,
         wake: OwnerDoneTrigger,
-    ) -> Result<UpdateResult, StoreError> {
+    ) -> Result<OwnerOutcome, StoreError> {
         self.write(move |tx| {
-            let before: Option<(String, String)> = tx
-                .query_row(
-                    "SELECT kind, state FROM task WHERE id=?1",
-                    [&task_id],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
-                )
-                .optional()?;
-            let result = apply_state_update(
-                tx,
-                StateUpdate {
-                    task_id: task_id.clone(),
-                    expected_revision,
-                    target: TaskState::Done,
-                    actor: Actor::Owner,
-                },
-            )?;
-            if let (UpdateResult::Applied { revision }, Some((kind, from))) = (&result, before) {
-                wake_on_owner_done(
-                    tx,
-                    &wake,
-                    &task_id,
-                    &kind,
-                    &from,
-                    TaskState::Done,
-                    expected_revision,
-                    *revision,
-                )?;
-            }
-            Ok(result)
-        })
-        .await
-    }
-
-    /// Writes the owner's edit of an ordinary task, if it is still at the expected revision and
-    /// not running, and bumps the revision once. A manual wait is edited as before; a workflow's
-    /// structured wait accepts only a move to done, cancelled or todo with its other fields
-    /// unchanged, applied through [`apply_state_update_inner`] in the same transaction so its
-    /// waiting index rows are removed. An edit from to do to done wakes, in the same transaction,
-    /// every workflow owed this transition ([`wake_on_owner_done`]), or writes nothing.
-    pub(crate) async fn edit_task(
-        &self,
-        edit: TaskFields,
-        wake: OwnerDoneTrigger,
-    ) -> Result<EditTaskOutcome, StoreError> {
-        self.write(move |tx| {
-            let row = tx
-                .query_row(
-                    "SELECT kind, state, revision, waiting_for, lock_owner IS NOT NULL,
-                            EXISTS(SELECT 1 FROM waiting_task_key WHERE task_id=task.id),
-                            title, description, category, due_at, assignee_kind, assignee_id
-                     FROM task WHERE id=?1",
-                    [&edit.id],
-                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, i64>(2)?,
-                              row.get::<_, Option<String>>(3)?, row.get::<_, bool>(4)?, row.get::<_, bool>(5)?,
-                              row.get::<_, String>(6)?, row.get::<_, String>(7)?, row.get::<_, String>(8)?,
-                              row.get::<_, Option<i64>>(9)?, row.get::<_, String>(10)?, row.get::<_, Option<String>>(11)?)),
-                )
-                .optional()?;
-            let Some((kind, state, current, waiting, locked, indexed, title, description, category, due_at, assignee_kind, assignee_id)) = row else {
-                return Ok(EditTaskOutcome::Updated(UpdateResult::Missing));
+            let Some(task) = super::views::task_by_id(tx, &id)? else {
+                return Ok(OwnerOutcome::Missing);
             };
-            let current = u64::try_from(current)
-                .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(2, current))?;
-            if current != edit.expected_revision {
-                return Ok(EditTaskOutcome::Updated(UpdateResult::Stale));
+            if task.revision != expected_revision {
+                return Ok(OwnerOutcome::Changed);
             }
-            let Ok(next) = next_revision(current, edit.expected_revision) else {
-                return Ok(EditTaskOutcome::Updated(UpdateResult::RevisionExhausted));
-            };
-            let next_stored = i64::try_from(next).map_err(|_| rusqlite::Error::InvalidQuery)?;
-            let waiting_value = waiting
-                .as_deref()
-                .and_then(|text| serde_json::from_str::<serde_json::Value>(text).ok());
-            let manual_marker = waiting_value
-                .as_ref()
-                .is_some_and(|marker| owner_wait_reason(marker).is_some());
-            let manual_wait = state == "waiting" && !indexed && manual_marker;
-            let workflow_wait = state == "waiting" && indexed && !manual_marker;
-            if kind != "task" || locked || state == "running" || edit.state == TaskState::Running {
-                return Ok(EditTaskOutcome::Updated(UpdateResult::Refused));
-            }
-            // A failed task of a persona is relaunched, which warns that it may have acted: to do,
-            // automatic tasks would start it without a word.
-            if matches!(edit.state, TaskState::Todo | TaskState::Waiting)
-                && state_name(edit.state) != state
-                && (delegation::entrusted(tx, &edit.id)?
-                    || (state == "failure" && matches!(edit.assignee, Assignee::Persona(_))))
-            {
-                return Ok(EditTaskOutcome::Updated(UpdateResult::Refused));
-            }
-            if state == "waiting" && !manual_wait && !workflow_wait {
-                return Ok(EditTaskOutcome::Updated(UpdateResult::Refused));
-            }
-            if workflow_wait {
-                let stored_assignee = match assignee_kind.as_str() {
-                    "owner" => Some(Assignee::Owner),
-                    "unassigned" => Some(Assignee::Unassigned),
-                    "persona" => assignee_id.map(Assignee::Persona),
-                    _ => None,
-                };
-                let fields_unchanged = edit.title == title
-                    && edit.description == description
-                    && edit.category == category
-                    && edit.due_at_ms == due_at
-                    && stored_assignee.as_ref() == Some(&edit.assignee);
-                if !fields_unchanged
-                    || edit.after.is_some()
-                    || edit.owner_wait_reason.is_some()
-                    || !matches!(
-                        edit.state,
-                        TaskState::Done | TaskState::Cancelled | TaskState::Todo
-                    )
-                {
-                    return Ok(EditTaskOutcome::Updated(UpdateResult::Refused));
+            let fields = match change {
+                OwnerChange::Finish => {
+                    if !is_waiting_on_owner(&task)
+                        && !matches!(task.state.as_str(), "todo" | "blocked")
+                    {
+                        return Ok(OwnerOutcome::Refused("the task cannot be finished".into()));
+                    }
+                    TaskFields {
+                        state: Some(TaskState::Done),
+                        ..TaskFields::default()
+                    }
                 }
-                // No workflow is woken here: the owner-done wake is owed only for a task that
-                // goes from to do to done, and this one leaves a wait.
-                return apply_state_update_inner(
-                    tx,
-                    StateUpdate {
-                        task_id: edit.id.clone(),
-                        expected_revision: current,
-                        target: edit.state,
-                        actor: Actor::Owner,
-                    },
-                    None,
-                    None,
-                )
-                .map(EditTaskOutcome::Updated);
-            }
-            let entering_or_editing_wait = edit.state == TaskState::Waiting;
-            if (entering_or_editing_wait && (indexed || !(state == "todo" || manual_wait)))
-                || entering_or_editing_wait != edit.owner_wait_reason.as_deref().is_some_and(valid_owner_wait_reason)
-            {
-                return Ok(EditTaskOutcome::Updated(UpdateResult::Refused));
-            }
-            if let Some(after) = &edit.after
-                && let Some(refusal) = dependency::check_dependencies(tx, &edit.id, after)?
-            {
-                return Ok(EditTaskOutcome::Dependency(refusal));
-            }
-            let (assignee_kind, assignee_id) = match &edit.assignee {
-                Assignee::Owner => ("owner", None),
-                Assignee::Unassigned => ("unassigned", None),
-                Assignee::Persona(id) => ("persona", Some(id.as_str())),
+                OwnerChange::Edit(Err(errors)) => return Ok(OwnerOutcome::Invalid(errors)),
+                OwnerChange::Edit(Ok(fields)) => {
+                    if let Some(refusal) = refused_edit(&task, &fields) {
+                        return Ok(OwnerOutcome::Refused(refusal));
+                    }
+                    fields
+                }
             };
-            let changed = tx.execute(
-                "UPDATE task SET title=?1, description=?2, category=?3, due_at=?4,
-                    assignee_kind=?5, assignee_id=?6, state=?7, revision=?8,
-                    waiting_for=CASE WHEN ?11 THEN ?12 ELSE waiting_for END,
-                    block_reason=CASE WHEN ?7 NOT IN ('blocked','failure') THEN NULL ELSE block_reason END,
-                    ever_terminal=CASE WHEN ?7 IN ('done','failure','cancelled') THEN 1 ELSE ever_terminal END
-                 WHERE id=?9 AND revision=?10",
-                params![
-                    edit.title,
-                    edit.description,
-                    edit.category,
-                    edit.due_at_ms,
-                    assignee_kind,
-                    assignee_id,
-                    state_name(edit.state),
-                    next_stored,
-                    edit.id,
-                    i64::try_from(current).expect("stored revision"),
-                    manual_wait || entering_or_editing_wait,
-                    edit.owner_wait_reason.map(|reason| serde_json::json!({"kind":"owner", "reason":reason}).to_string()),
-                ],
-            )?;
-            if changed != 1 {
-                return Ok(EditTaskOutcome::Updated(UpdateResult::Stale));
+            if let Some(after) = &fields.after
+                && let Some(refusal) = dependency::check_dependencies(tx, &id, after)?
+            {
+                return Ok(OwnerOutcome::Dependency(refusal));
             }
-            if let Some(after) = &edit.after {
-                dependency::replace_dependencies(tx, &edit.id, after)?;
-            }
-            wake_on_owner_done(tx, &wake, &edit.id, &kind, &state, edit.state, current, next)?;
-            Ok(EditTaskOutcome::Updated(UpdateResult::Applied {
-                revision: next,
-            }))
+            write_owner_change(tx, &task, &fields, &wake)?;
+            Ok(OwnerOutcome::Applied)
         })
         .await
     }
 }
 
-/// This partial operation rejects running session/recovery writes even when a
-/// caller has checked a fence. Future fenced operations must replace that check.
-fn apply_state_update(tx: &Transaction<'_>, update: StateUpdate) -> rusqlite::Result<UpdateResult> {
-    apply_state_update_inner(tx, update, None, None)
+/// Whether the task waits on the owner's say: his own manual wait, or a workflow's wait he may
+/// end himself.
+fn is_waiting_on_owner(task: &TaskItem) -> bool {
+    task.wait_reason.is_some()
+        || task
+            .waiting_pairs
+            .as_ref()
+            .is_some_and(|pairs| !pairs.is_empty())
 }
 
-/// The one state-transition write both the owner's and the workflow's paths use: it reads the
-/// stored revision, checks the domain's actor/state matrix and writes the next revision, so a
-/// caller never re-implements a transition rule. A stale expected revision writes nothing.
-pub(super) fn apply_state_update_inner(
+/// Why the owner may not make this edit of `task` now.
+fn refused_edit(task: &TaskItem, fields: &TaskFields) -> Option<String> {
+    if task.kind != "task" {
+        return Some("only an ordinary task is edited here, not an incident".into());
+    }
+    let waiting = task.state == "waiting";
+    if task.state == "running" || (waiting && !is_waiting_on_owner(task)) {
+        return Some(BUSY.into());
+    }
+    // A workflow's wait only moves to done, cancelled or todo, its other fields untouched.
+    if waiting && task.wait_reason.is_none() {
+        let only_state = fields.title.is_none()
+            && fields.description.is_none()
+            && fields.category.is_none()
+            && fields.due_at_ms.is_none()
+            && fields.assignee.is_none()
+            && fields.after.is_none();
+        let leaves = matches!(
+            fields.state,
+            Some(TaskState::Done | TaskState::Cancelled | TaskState::Todo)
+        );
+        if !only_state || !leaves {
+            return Some(BUSY.into());
+        }
+    }
+    let target = fields
+        .state
+        .filter(|target| target.name() != task.state)
+        .filter(|target| matches!(target, TaskState::Todo | TaskState::Waiting))?;
+    if task.agent.is_some() {
+        return Some(ASK_AGAIN.into());
+    }
+    // To do, automatic tasks would start a failed persona task again without a word.
+    let to_persona = match &fields.assignee {
+        Some(assignee) => matches!(assignee, Assignee::Persona(_)),
+        None => task.assignee.kind == "persona",
+    };
+    if target == TaskState::Todo && task.state == "failure" && to_persona {
+        return Some(RELAUNCH_NOT_REOPEN.into());
+    }
+    if target == TaskState::Waiting && task.state != "todo" {
+        return Some(format!(
+            "a task cannot go from {} to {}",
+            task.state,
+            target.name()
+        ));
+    }
+    None
+}
+
+fn write_owner_change(
     tx: &Transaction<'_>,
-    update: StateUpdate,
-    waiting: Option<&serde_json::Value>,
-    acting_persona: Option<&str>,
-) -> rusqlite::Result<UpdateResult> {
-    let row: Option<(String, i64, String, Option<String>)> = tx
+    task: &TaskItem,
+    fields: &TaskFields,
+    wake: &OwnerDoneTrigger,
+) -> rusqlite::Result<()> {
+    let state = match fields.state {
+        Some(target) => target.name(),
+        None => &task.state,
+    };
+    // A manual wait's reason is replaced with it and dropped on leaving it; kept when the edit
+    // leaves the state alone. A workflow's waiting pairs stay recorded.
+    let kept = task
+        .wait_reason
+        .as_deref()
+        .filter(|_| fields.state.is_none());
+    let reason = fields.wait_reason.as_deref().or(kept);
+    let writes_wait = task.wait_reason.is_some() || state == "waiting";
+    let marker =
+        reason.map(|reason| serde_json::json!({"kind":"owner", "reason":reason}).to_string());
+    let (assignee_kind, assignee_id) = match &fields.assignee {
+        None => (None, None),
+        Some(Assignee::Owner) => (Some("owner"), None),
+        Some(Assignee::Persona(id)) => (Some("persona"), Some(id.as_str())),
+    };
+    let next = i64::try_from(task.revision + 1).map_err(|_| rusqlite::Error::InvalidQuery)?;
+    tx.execute(
+        "UPDATE task SET title=COALESCE(?1,title), description=COALESCE(?2,description),
+            category=COALESCE(?3,category), due_at=CASE WHEN ?4 THEN ?5 ELSE due_at END,
+            assignee_kind=COALESCE(?6,assignee_kind),
+            assignee_id=CASE WHEN ?6 IS NULL THEN assignee_id ELSE ?7 END,
+            state=?8, revision=?9, waiting_for=CASE WHEN ?10 THEN ?11 ELSE waiting_for END,
+            block_reason=CASE WHEN ?8 IN ('blocked','failure') THEN block_reason END,
+            ever_terminal=CASE WHEN ?8 IN ('done','failure','cancelled') THEN 1 ELSE ever_terminal END
+         WHERE id=?12",
+        params![
+            fields.title,
+            fields.description,
+            fields.category,
+            fields.due_at_ms.is_some(),
+            fields.due_at_ms.flatten(),
+            assignee_kind,
+            assignee_id,
+            state,
+            next,
+            writes_wait,
+            marker,
+            task.id,
+        ],
+    )?;
+    if task.state == "waiting" && state != "waiting" {
+        tx.execute("DELETE FROM waiting_task_key WHERE task_id=?1", [&task.id])?;
+    }
+    if let Some(after) = &fields.after {
+        dependency::replace_dependencies(tx, &task.id, after)?;
+    }
+    if let Some(target) = fields.state {
+        wake_on_owner_done(
+            tx,
+            wake,
+            &task.id,
+            &task.kind,
+            &task.state,
+            target,
+            task.revision,
+            task.revision + 1,
+        )?;
+    }
+    Ok(())
+}
+
+/// Applies one workflow step's update inside the step's transaction; a move the domain forbids
+/// writes nothing.
+pub(super) fn move_task_for_workflow(
+    tx: &Transaction<'_>,
+    update: &TaskStepUpdate,
+) -> rusqlite::Result<Result<(), TaskUpdateRefusal>> {
+    let row: Option<(String, i64, bool)> = tx
         .query_row(
-            "SELECT state, revision, creator_kind, creator_id FROM task WHERE id=?1",
-            [&update.task_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            "SELECT state, revision, creator_kind='workflow' AND creator_id=?2 FROM task WHERE id=?1",
+            params![update.task_id, update.acting_persona],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get::<_, Option<bool>>(2)?.unwrap_or(false))),
         )
         .optional()?;
-    let Some((state, current, creator_kind, creator_id)) = row else {
-        return Ok(UpdateResult::Missing);
+    let Some((state, revision, own)) = row else {
+        return Ok(Err(TaskUpdateRefusal::NotFound));
     };
-    let current =
-        u64::try_from(current).map_err(|_| rusqlite::Error::IntegralValueOutOfRange(1, current))?;
-    if current != update.expected_revision {
-        return Ok(UpdateResult::Stale);
+    if i64::try_from(update.expected_revision) != Ok(revision) {
+        return Ok(Err(TaskUpdateRefusal::RevisionChanged));
     }
-    let Ok(next) = next_revision(current, update.expected_revision) else {
-        return Ok(UpdateResult::RevisionExhausted);
-    };
-    let Ok(next_stored) = i64::try_from(next) else {
-        return Ok(UpdateResult::RevisionExhausted);
-    };
-    let Some(from) = parse_state(&state) else {
-        return Err(rusqlite::Error::InvalidQuery);
-    };
-    // A creator kind the schema allows but the domain has no variant for means the row is
-    // corrupt; refuse it rather than guess a creator the transition rules would read.
-    let Some(creator) = Creator::from_stored(&creator_kind, creator_id) else {
-        return Err(rusqlite::Error::InvalidQuery);
-    };
-    if update.target == TaskState::Running
-        || update.target == TaskState::Blocked
-        || (update.target == TaskState::Waiting && waiting.is_none())
-        || (from == TaskState::Running
-            && matches!(update.actor, Actor::AssignedPersona | Actor::Recovery))
-        || !may_transition_as(update.actor, from, update.target, &creator, acting_persona)
-        // Work given to an outside agent is never asked of it again: it may have been done.
-        || (matches!(update.target, TaskState::Todo | TaskState::Waiting)
-            && delegation::entrusted(tx, &update.task_id)?)
-    {
-        return Ok(UpdateResult::Refused);
+    let from = TaskState::from_name(&state).ok_or(rusqlite::Error::InvalidQuery)?;
+    if !workflow_may_move(from, update.target, own) {
+        return Ok(Err(TaskUpdateRefusal::TransitionRefused));
     }
-    let changed = tx.execute(
-                "UPDATE task SET state=?1, revision=?4,
-                    block_reason=CASE WHEN ?1 NOT IN ('blocked','failure') THEN NULL ELSE block_reason END,
-                    ever_terminal=CASE WHEN ?1 IN ('done','failure','cancelled') THEN 1 ELSE ever_terminal END,
-                    lock_owner=CASE WHEN state='running' THEN NULL ELSE lock_owner END,
-                    lock_expiry=CASE WHEN state='running' THEN NULL ELSE lock_expiry END
-                 WHERE id=?2 AND revision=?3",
-                params![state_name(update.target), update.task_id, i64::try_from(current).expect("stored revision"), next_stored],
+    tx.execute(
+        "UPDATE task SET state=?2, revision=revision+1,
+            ever_terminal=CASE WHEN ?2='done' THEN 1 ELSE ever_terminal END
+         WHERE id=?1",
+        params![update.task_id, update.target.name()],
+    )?;
+    if from == TaskState::Waiting {
+        tx.execute(
+            "DELETE FROM waiting_task_key WHERE task_id=?1",
+            [&update.task_id],
+        )?;
+    }
+    if let Some(result) = &update.result {
+        tx.execute(
+            "UPDATE task SET result=?2 WHERE id=?1",
+            params![
+                update.task_id,
+                serde_json::Value::from(result.as_str()).to_string()
+            ],
+        )?;
+        // Kept for good, as at a creation: the title beside it is then shown as outside text
+        // too, which costs the owner nothing and never the reverse.
+        if update.external_text {
+            tx.execute(
+                "INSERT OR IGNORE INTO task_external_text(task_id) VALUES (?1)",
+                [&update.task_id],
             )?;
-    if changed == 1 && from == TaskState::Waiting && update.target != TaskState::Waiting {
-        tx.execute(
-            "DELETE FROM waiting_task_key WHERE task_id=?1",
-            [&update.task_id],
-        )?;
+        }
     }
-    if changed == 1 && update.target == TaskState::Waiting {
-        tx.execute(
-            "DELETE FROM waiting_task_key WHERE task_id=?1",
-            [&update.task_id],
-        )?;
-        tx.execute(
-            "UPDATE task SET waiting_for=?1 WHERE id=?2",
-            params![waiting.map(serde_json::Value::to_string), update.task_id],
-        )?;
-    }
-    Ok(if changed == 1 {
-        UpdateResult::Applied { revision: next }
-    } else {
-        UpdateResult::Stale
-    })
+    Ok(Ok(()))
 }
 
 #[cfg(test)]

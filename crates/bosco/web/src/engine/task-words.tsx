@@ -27,7 +27,7 @@ export const STATE_HINT: Record<string, string> = {
 }
 export const stateFr = (s: string) => STATE_FR[s] ?? s
 
-export const KIND_FR: Record<string, string> = { task: "Tâche", suggestion: "Suggestion", incident: "Incident" }
+export const KIND_FR: Record<string, string> = { task: "Tâche", incident: "Incident" }
 
 /** Done and cancelled: nothing more to do. A failure stays open: it still needs a decision. */
 export const isClosed = (t: EngineTask) => t.state === "done" || t.state === "cancelled"
@@ -46,17 +46,16 @@ export function StateBadge({ state, className }: { state: string; className?: st
   return <Badge variant="outline" data-state={state} className={cn(TONE[state] ?? "", className)}>{stateFr(state)}</Badge>
 }
 
-/** A party as the owner reads it: « Vous », a persona's name, a workflow, or nobody. */
+/** A party as the owner reads it: « Vous », a persona's name or a workflow. */
 export function partyFr(p: Party): string {
   if (p.kind === "owner") return "Vous"
   if (p.kind === "persona") return p.id ? nameOf(p.id) : "un persona"
   if (p.kind === "workflow") return p.id ? `Workflow ${p.id}` : "un workflow"
-  if (p.kind === "unassigned") return "Personne"
   return p.id ?? p.kind
 }
 
 /** The same, inside a sentence: « pour vous », « créée par Budget ». */
-export const partyInline = (p: Party) => (p.kind === "owner" ? "vous" : p.kind === "unassigned" ? "personne" : partyFr(p))
+export const partyInline = (p: Party) => (p.kind === "owner" ? "vous" : partyFr(p))
 
 /** The face beside a party: a persona's avatar, else a neutral dot. */
 export function PartyMark({ party }: { party: Party }) {
@@ -91,26 +90,22 @@ export const afterWords = (t: EngineTask) => {
 
 /** Whether a task is an ordinary task assigned to a persona.
  * The owner may launch it by hand whatever created it (owner, Bosco, workflow, or a scheduled task whose task was
- * reopened: starting it again is a plain rerun on its title and description), unless it requires rights or waits for
- * a predecessor not yet done. */
+ * reopened: starting it again is a plain rerun on its title and description), unless it waits for a predecessor not
+ * yet done. */
 export const personaTask = (t: EngineTask) => t.kind === "task" && t.assignee.kind === "persona" && !!t.assignee.id
 const startEligible = (t: EngineTask, personas: string[]) => personaTask(t)
   && personas.includes(t.assignee.id ?? "") && pendingAfter(t).length === 0
-export const startCandidate = (t: EngineTask, personas: string[]) => startEligible(t, personas) && t.state === "todo"
-export const canLaunch = (t: EngineTaskDetail, personas: string[]) => startCandidate(t, personas) && t.required_rights.length === 0
-/** Whether the owner may relaunch a failed persona task: the same target, rights and prerequisite
- * checks as a start, with the failure state the relaunch claim replaces directly. */
-export const canRelaunch = (t: EngineTaskDetail, personas: string[]) => startEligible(t, personas)
-  && t.state === "failure" && t.required_rights.length === 0
+export const canLaunch = (t: EngineTask, personas: string[]) => startEligible(t, personas) && t.state === "todo"
+/** Whether the owner may relaunch a failed persona task: the same target and prerequisite checks as a start, with the
+ * failure state the relaunch claim replaces directly. */
+export const canRelaunch = (t: EngineTask, personas: string[]) => startEligible(t, personas) && t.state === "failure"
 
 /** Why a failed persona task cannot be relaunched now, from what the caller knows of it, or
- * null when nothing blocks it (or it is not a persona task). The board list lacks required_rights
- * and learns of a right at the dialog. */
-export const relaunchRefusal = (t: EngineTask & { required_rights?: string[] }, personas: string[]): string | null => {
+ * null when nothing blocks it (or it is not a persona task). */
+export const relaunchRefusal = (t: EngineTask, personas: string[]): string | null => {
   if (t.kind !== "task" || t.assignee.kind !== "persona" || !t.assignee.id) return null
   if (!personas.includes(t.assignee.id)) return `Le persona ${nameOf(t.assignee.id)} n’est pas servi par cette instance.`
   if (pendingAfter(t).length) return "Une tâche précédente n’est pas encore terminée."
-  if (t.required_rights?.length) return "Cette tâche exige des droits : elle ne peut pas être relancée en arrière-plan."
   return null
 }
 
@@ -133,7 +128,6 @@ export const startedByWords = (t: EngineTask) => (t.state === "running" && t.sta
 /** Why an ordinary todo task assigned to a persona waits, as the server's code reads in French. */
 const AUTO_HOLD_FR: Record<string, string> = {
   workflow_task: "créée par un workflow : à lancer à la main",
-  required_rights: "demande des droits : à lancer à la main",
   waiting_dependency: "attend qu’une tâche précédente soit terminée",
   not_served: "persona non servi par cette instance",
   switched_off: "désactivé pour ce persona",

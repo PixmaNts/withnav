@@ -8,7 +8,7 @@ use bosco_core::api::web::{
     TaskDetail, TaskItem,
 };
 use bosco_core::time::instant;
-use rusqlite::{OptionalExtension, Row, Transaction, params, types::Type};
+use rusqlite::{OptionalExtension, Row, RowIndex, Transaction, params, types::Type};
 use std::collections::BTreeMap;
 
 /// Validated task list filters. `after` is the creation sequence of the last item already read.
@@ -33,7 +33,14 @@ pub(crate) struct QuestionFilter {
 // The creation sequence is the row id. Tasks and questions are never deleted, and the store never
 // runs a plain VACUUM (only incremental vacuum and VACUUM INTO a backup), the one operation that
 // may renumber row ids of a table keyed by text; a renumbering would reorder pages.
-const TASK_COLUMNS: &str = "rowid,id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,creator_id,parent_id,due_at,expires_at,source_label,revision,required_rights,evidence,data,result,waiting_for,block_reason,trigger_reason,EXISTS(SELECT 1 FROM task_external_text x WHERE x.task_id=task.id),EXISTS(SELECT 1 FROM waiting_task_key WHERE task_id=task.id),lock_owner,EXISTS(SELECT 1 FROM task_auto_start a WHERE a.task_id=task.id),last_lock_generation,EXISTS(SELECT 1 FROM task_result_request r WHERE r.task_id=task.id)";
+const TASK_COLUMNS: &str =
+    "rowid,id,title,description,kind,category,state,assignee_kind,assignee_id,
+    creator_kind,creator_id,due_at,source_label,revision,evidence,data,result,waiting_for,
+    block_reason,lock_owner,last_lock_generation,
+    EXISTS(SELECT 1 FROM task_external_text x WHERE x.task_id=task.id) AS external,
+    EXISTS(SELECT 1 FROM waiting_task_key WHERE task_id=task.id) AS indexed,
+    EXISTS(SELECT 1 FROM task_auto_start a WHERE a.task_id=task.id) AS auto_start,
+    EXISTS(SELECT 1 FROM task_result_request r WHERE r.task_id=task.id) AS result_request";
 const QUESTION_COLUMNS: &str = "run_question.rowid,run_question.id,run_question.state,run_question.run_id,run_question.node_id,run_question.iteration,run_question.request,run_question.options,run_question.binding,run_question.created_at,run_question.expires_at,run_question.answered_at,run_question.answer,run_question.client,w.reason";
 const QUESTION_FROM: &str =
     "run_question LEFT JOIN run_question_withdrawal w ON w.question_id=run_question.id";
@@ -71,9 +78,7 @@ impl Store {
                      ORDER BY rowid DESC"
                 ))?
                 .query_map([i64::from(limit)], |row| {
-                    let generation = u64::try_from(row.get::<_, i64>(27)?)
-                        .map_err(|_| invalid(27, "negative lock generation"))?;
-                    Ok((task_item(row)?, generation))
+                    Ok((task_item(row)?, unsigned(row, "last_lock_generation")?))
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
             for (item, _) in &mut items {
@@ -123,13 +128,11 @@ impl Store {
                     |row| {
                         Ok(TaskDetail {
                             item: task_item(row)?,
-                            required_rights: strings(row, 16)?,
-                            evidence: strings(row, 17)?,
-                            data: optional_json(row, 18)?,
-                            result: optional_json(row, 19)?,
-                            waiting_for: optional_json(row, 20)?,
-                            block_reason: row.get(21)?,
-                            trigger_reason: row.get(22)?,
+                            evidence: strings(row, "evidence")?,
+                            data: optional_json(row, "data")?,
+                            result: optional_json(row, "result")?,
+                            waiting_for: optional_json(row, "waiting_for")?,
+                            block_reason: row.get("block_reason")?,
                             interruption: None,
                         })
                     },
@@ -213,9 +216,14 @@ pub(super) fn occurred_text(now: i64) -> rusqlite::Result<String> {
     instant::text(now).ok_or(rusqlite::Error::InvalidQuery)
 }
 
-pub(super) fn instant(row: &Row<'_>, column: usize) -> rusqlite::Result<Option<String>> {
+/// A revision or generation column, never negative.
+fn unsigned(row: &Row<'_>, column: &str) -> rusqlite::Result<u64> {
+    u64::try_from(row.get::<_, i64>(column)?).map_err(|_| invalid(0, "negative counter"))
+}
+
+pub(super) fn instant(row: &Row<'_>, column: impl RowIndex) -> rusqlite::Result<Option<String>> {
     row.get::<_, Option<i64>>(column)?
-        .map(|ms| instant::text(ms).ok_or_else(|| invalid(column, "instant out of range")))
+        .map(|ms| instant::text(ms).ok_or_else(|| invalid(0, "instant out of range")))
         .transpose()
 }
 
@@ -224,19 +232,33 @@ fn json(row: &Row<'_>, column: usize) -> rusqlite::Result<serde_json::Value> {
         .map_err(|e| rusqlite::Error::FromSqlConversionFailure(column, Type::Text, Box::new(e)))
 }
 
-fn strings(row: &Row<'_>, column: usize) -> rusqlite::Result<Vec<String>> {
+fn strings(row: &Row<'_>, column: impl RowIndex) -> rusqlite::Result<Vec<String>> {
     serde_json::from_str(&row.get::<_, String>(column)?)
-        .map_err(|e| rusqlite::Error::FromSqlConversionFailure(column, Type::Text, Box::new(e)))
+        .map_err(|e| rusqlite::Error::FromSqlConversionFailure(0, Type::Text, Box::new(e)))
 }
 
-fn optional_json(row: &Row<'_>, column: usize) -> rusqlite::Result<Option<serde_json::Value>> {
+fn optional_json(row: &Row<'_>, column: &str) -> rusqlite::Result<Option<serde_json::Value>> {
     row.get::<_, Option<String>>(column)?
         .map(|text| {
-            serde_json::from_str(&text).map_err(|e| {
-                rusqlite::Error::FromSqlConversionFailure(column, Type::Text, Box::new(e))
-            })
+            serde_json::from_str(&text)
+                .map_err(|e| rusqlite::Error::FromSqlConversionFailure(0, Type::Text, Box::new(e)))
         })
         .transpose()
+}
+
+/// Task `id` as `tx` sees it, so that a write decides on what it is about to change.
+pub(super) fn task_by_id(tx: &Transaction<'_>, id: &str) -> rusqlite::Result<Option<TaskItem>> {
+    let mut item = tx
+        .query_row(
+            &format!("SELECT {TASK_COLUMNS} FROM task WHERE id=?1"),
+            [id],
+            task_item,
+        )
+        .optional()?;
+    if let Some(item) = &mut item {
+        relate(tx, item)?;
+    }
+    Ok(item)
 }
 
 /// Fills what of a task lives in other tables: what it waits for and whom it was given to.
@@ -282,8 +304,8 @@ fn dependencies(tx: &Transaction<'_>, task_id: &str) -> rusqlite::Result<Vec<Tas
 }
 
 fn task_item(row: &Row<'_>) -> rusqlite::Result<TaskItem> {
-    let creator_kind: String = row.get(9)?;
-    let external: bool = row.get(23)?;
+    let creator_kind: String = row.get("creator_kind")?;
+    let external: bool = row.get("external")?;
     let provenance = match creator_kind.as_str() {
         // Text taken from an event is outside text, whoever wrote the task.
         _ if external => Provenance::External,
@@ -292,17 +314,16 @@ fn task_item(row: &Row<'_>) -> rusqlite::Result<TaskItem> {
         // Workflows and the engine's own incident writers.
         _ => Provenance::Workflow,
     };
-    let revision: i64 = row.get(15)?;
-    let kind: String = row.get(4)?;
-    let state: String = row.get(6)?;
+    let kind: String = row.get("kind")?;
+    let state: String = row.get("state")?;
     let task_waiting = kind == "task" && state == "waiting";
     let stored_wait = if task_waiting {
-        row.get::<_, Option<String>>(20)?
+        row.get::<_, Option<String>>("waiting_for")?
             .and_then(|text| serde_json::from_str(&text).ok())
     } else {
         None
     };
-    let wait_reason = if task_waiting && !row.get::<_, bool>(24)? {
+    let wait_reason = if task_waiting && !row.get::<_, bool>("indexed")? {
         stored_wait
             .as_ref()
             .and_then(|marker| crate::kanban::owner_wait_reason(marker).map(str::to_owned))
@@ -315,48 +336,45 @@ fn task_item(row: &Row<'_>) -> rusqlite::Result<TaskItem> {
         None
     };
     let started_by = if state == "running" {
-        row.get::<_, Option<String>>(25)?
+        row.get::<_, Option<String>>("lock_owner")?
             .as_deref()
             .and_then(crate::store::kanban::started_by)
             .map(str::to_owned)
     } else {
         None
     };
-    let last_generation = u64::try_from(row.get::<_, i64>(27)?)
-        .map_err(|_| invalid(27, "negative lock generation"))?;
+    let last_generation = unsigned(row, "last_lock_generation")?;
     let board_mark = format!("start:board:{last_generation}");
-    let board_start = strings(row, 17)?
+    let board_start = strings(row, "evidence")?
         .contains(&board_mark)
         .then_some(last_generation);
     Ok(TaskItem {
-        id: row.get(1)?,
-        title: row.get(2)?,
-        description: row.get(3)?,
+        id: row.get("id")?,
+        title: row.get("title")?,
+        description: row.get("description")?,
         kind,
-        category: row.get(5)?,
+        category: row.get("category")?,
         state,
         assignee: Party {
-            kind: row.get(7)?,
-            id: row.get(8)?,
+            kind: row.get("assignee_kind")?,
+            id: row.get("assignee_id")?,
         },
         creator: Party {
             kind: creator_kind,
-            id: row.get(10)?,
+            id: row.get("creator_id")?,
         },
-        parent_id: row.get(11)?,
-        due_at: instant(row, 12)?,
-        expires_at: instant(row, 13)?,
-        source_label: row.get(14)?,
+        due_at: instant(row, "due_at")?,
+        source_label: row.get("source_label")?,
         wait_reason,
         waiting_pairs,
         provenance,
         started_by,
         board_start,
-        auto_start: row.get(26)?,
-        result_request: row.get(28)?,
+        auto_start: row.get("auto_start")?,
+        result_request: row.get("result_request")?,
         after: Vec::new(),
         agent: None,
-        revision: u64::try_from(revision).map_err(|_| invalid(15, "negative revision"))?,
+        revision: unsigned(row, "revision")?,
     })
 }
 

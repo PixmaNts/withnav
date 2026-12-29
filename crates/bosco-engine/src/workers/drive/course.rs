@@ -269,7 +269,7 @@ impl Course<'_> {
                 return Ok(Turn::Continue(()));
             }
             CheckpointOutcome::Moved => Stop::Left(Driven::Lost),
-            CheckpointOutcome::TaskRefused(_) => Stop::Finish(FinishOutcome::Failed),
+            CheckpointOutcome::TaskRefused => Stop::Finish(FinishOutcome::Failed),
             // The update's name is the run's last node result, so the owner reads which rule
             // stopped the step, not only that one did.
             CheckpointOutcome::TaskUpdateRefused(refusal) => {

@@ -29,8 +29,6 @@ export type EngineTask = {
   assignee: Party
   creator: Party
   due_at?: string
-  expires_at?: string
-  parent_id?: string
   source_label?: string
   provenance: Provenance | string
   /** Who started the running turn (`board`, `owner`, `scheduled task`, `bosco`), present while it runs. */
@@ -45,7 +43,6 @@ export type EngineTask = {
 }
 /** One task with what only its detail shows (`GET /api/v1/tasks/{id}`). */
 export type EngineTaskDetail = EngineTask & {
-  required_rights: string[]
   evidence: string[]
   stoppable?: true
   /** Why an ordinary todo task assigned to a persona waits, or `queued` when eligible. */
@@ -54,7 +51,6 @@ export type EngineTaskDetail = EngineTask & {
   result?: unknown
   waiting_for?: unknown
   block_reason?: string
-  trigger_reason?: string
   /** How the latest persona attempt was cut short; absent when it never was or runs again. */
   interruption?: EngineInterruption
 }
@@ -1203,7 +1199,7 @@ export const cancelRun = (id: string) => act("POST", `/api/v1/runs/${encodeURICo
 
 function taskDetail(v: unknown): EngineTaskDetail {
   const t = v as EngineTaskDetail
-  return { ...task(t), required_rights: t.required_rights ?? [], evidence: t.evidence ?? [] }
+  return { ...task(t), evidence: t.evidence ?? [] }
 }
 
 /** `GET /api/v1/auto-tasks`, the host's automatic-start bounds and per-persona live counts. */
@@ -1227,7 +1223,7 @@ export const createTask = (task: NewTask) => ask<EngineTaskDetail>("POST", "/api
 
 /**
  * Changes exactly the fields of `patch` on `task`, at the revision the page shows. 412 `task_changed` when it moved
- * since, 409 `transition_refused` for a running task, a suggestion, an incident or an edit of a waiting task outside
+ * since, 409 `transition_refused` for a running task, an incident or an edit of a waiting task outside
  * its allowed moves, 422 `invalid`.
  */
 export const editTask = (task: { id: string; revision: number }, patch: TaskPatch) =>

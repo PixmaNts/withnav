@@ -92,8 +92,7 @@ sequenceDiagram
     Note over T: an interrupted attempt with calls of unknown outcome opens a watchdog incident for Bosco
 ```
 
-The store checks `may_transition` and the lock generation before closing, so a stale session
-cannot write.
+The store checks the lock and its generation before closing, so a stale session cannot write.
 
 ## A workflow run
 

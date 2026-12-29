@@ -577,8 +577,8 @@ fn boscos_own_fields_are_named_in_french() {
     );
 }
 
-// `parent_id` or `trigger_reason` stayed in English beside French names: the fields are read from the
-// types the reads serialize, so that a new one cannot be forgotten.
+// Fields of a task stayed in English beside French names: they are read from the types the reads
+// serialize, so that a new one cannot be forgotten.
 #[test]
 fn every_field_of_boscos_reads_has_a_french_name() {
     let source = include_str!("../api/web.rs");

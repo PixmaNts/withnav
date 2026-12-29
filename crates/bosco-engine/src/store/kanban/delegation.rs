@@ -1,13 +1,12 @@
 //! A task Bosco delegates to another persona's live turn: started under that turn's
 //! session as its lock, then closed by the host with the turn's outcome. Every transition is
-//! the kanban's own ([`may_transition`]), fenced by the lock the start took.
+//! fenced by the lock the start took.
 
 use super::*;
-use crate::kanban::{CreateResult, CreateTask, IncidentIdentity};
+use crate::kanban::CreateTask;
 use crate::ports::clock::Clock;
 use crate::run::clock_ms;
 use bosco_core::api::web::{TaskInterruption, UncertainCall};
-use bosco_core::kanban::may_claim;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -111,8 +110,8 @@ fn lock_owner(session_id: &str) -> String {
     format!("{LOCK_PREFIX}{session_id}")
 }
 
-/// Bosco incident task of an attempt whose outside effect is in doubt: one per task and
-/// attempt, so a second closing of the same attempt finds it instead of raising another.
+/// Bosco's incident task of an attempt whose outside effect is in doubt: one per task and
+/// attempt.
 fn incident_task_id(task: &str, generation: i64) -> String {
     format!("persona-attempt:{task}:{generation}")
 }
@@ -224,46 +223,21 @@ fn close_attempt(
         "outcome_unknown: {}. Check outside before relaunching by hand.",
         calls.join(", ")
     );
-    let bosco = "bosco";
-    let creator = Creator::Watchdog;
-    let incident = check_task(CreateTask {
-        task: bosco_core::kanban::task::Task {
-            id: incident_task_id(task, generation),
-            title: format!("Outcome unknown: {title} ({task}, {persona}, attempt {generation})"),
-            description: format!("Task {title} ({task}), persona {persona}, attempt {generation}; {conversation}. {detail}"),
-            category: "persona_attempt".into(),
-            kind: bosco_core::kanban::TaskKind::Incident,
-            state: TaskState::Todo,
-            assignee: Assignee::Persona(bosco.into()),
-            creator: creator.clone(),
-            parent: None,
-            required_rights: vec![],
-            due_at_ms: None,
-            expires_at_ms: None,
-            data: None,
-            source_label: None,
-            result: None,
-            evidence: vec![conversation],
-            waiting_for: None,
-            block_reason: None,
-            trigger_reason: None,
-            lock: None,
-            last_lock_generation: 0,
-            ever_terminal: false,
-            revision: 0,
+    insert_incident(
+        tx,
+        Incident {
+            id: &incident_task_id(task, generation),
+            creator: "watchdog",
+            persona: Some("bosco"),
+            category: "persona_attempt",
+            title: &format!("Outcome unknown: {title} ({task}, {persona}, attempt {generation})"),
+            description: &format!(
+                "Task {title} ({task}), persona {persona}, attempt {generation}; {conversation}. {detail}"
+            ),
+            evidence: &[conversation],
+            interrupted: Some((task, generation)),
         },
-        creator,
-        bosco: bosco.into(),
-        incident: Some(IncidentIdentity::TaskInterruption { task_id: task.into(), generation: u64::try_from(generation).map_err(|_| rusqlite::Error::InvalidQuery)? }),
-        result_request: false,
-        after: vec![],
-    }, false, false).map_err(|_| rusqlite::Error::InvalidQuery)?;
-    if !matches!(
-        insert_task(tx, &incident)?,
-        CreateResult::Created | CreateResult::DuplicateIncident
-    ) {
-        return Err(rusqlite::Error::InvalidQuery);
-    }
+    )?;
     Ok(Some(detail))
 }
 
@@ -278,9 +252,6 @@ pub(in crate::store) fn fail_running_delegations(
     alive: &[String],
     now: i64,
 ) -> rusqlite::Result<usize> {
-    if !may_transition(Actor::System, TaskState::Running, TaskState::Failure) {
-        return Ok(0);
-    }
     let spared = serde_json::json!(alive).to_string();
     let running = {
         let mut stmt = tx.prepare(
@@ -353,7 +324,6 @@ pub(crate) struct DelegationClose {
     pub session_id: String,
     pub generation: u64,
     pub target: TaskState,
-    pub actor: Actor,
     pub result: Option<serde_json::Value>,
     pub evidence: Vec<String>,
     pub block_reason: Option<String>,
@@ -367,12 +337,6 @@ pub(crate) struct DelegationClose {
 pub(crate) enum DelegationStart {
     /// The task was inserted and started under the delegation lock at this generation.
     Started(u64),
-    /// The drawn id was already taken; nothing was written.
-    DuplicateId,
-    /// The store refused the checked task; nothing was written.
-    Refused(CreateResult),
-    /// The lock lease could not be taken; nothing was written.
-    NotStarted,
     /// The persona it is assigned to is paused; nothing was written.
     PersonaPaused,
     /// The agent already works on this task; nothing was written.
@@ -410,9 +374,6 @@ fn start_from_locked(
         .checked_add(lease_ms)
         .filter(|_| lease_ms > 0 && !session_id.is_empty())
         .ok_or(rusqlite::Error::InvalidQuery)?;
-    if !may_claim(Actor::Dispatcher, from) {
-        return Ok(None);
-    }
     if entrusted(tx, task_id)? {
         return Ok(None);
     }
@@ -420,7 +381,7 @@ fn start_from_locked(
         .query_row(
             "SELECT last_lock_generation, revision FROM task WHERE id=?1 AND state=?2 AND kind='task' AND assignee_kind='persona'
              AND NOT EXISTS(SELECT 1 FROM persona p WHERE p.id=task.assignee_id AND p.state='paused')",
-            params![task_id, state_name(from)],
+            params![task_id, from.name()],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
@@ -443,7 +404,7 @@ fn start_from_locked(
             stored,
             next,
             task_id,
-            state_name(from),
+            from.name(),
             revision
         ],
     )?;
@@ -468,14 +429,14 @@ fn claim_owner_task_from(
     let eligible: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM task t WHERE t.id=?1 AND t.revision=?2 AND t.kind='task'
           AND t.state=?3 AND t.assignee_kind='persona'
-          AND t.assignee_id=?4 AND t.required_rights='[]' AND t.lock_owner IS NULL
+          AND t.assignee_id=?4 AND t.lock_owner IS NULL
           AND NOT EXISTS(SELECT 1 FROM task_dependency d JOIN task p ON p.id=d.depends_on
                          WHERE d.task_id=t.id AND p.state<>'done')
           AND NOT EXISTS(SELECT 1 FROM persona p WHERE p.id=?4 AND p.state='paused'))",
         params![
             id,
             i64::try_from(revision).map_err(|_| rusqlite::Error::InvalidQuery)?,
-            state_name(from),
+            from.name(),
             persona
         ],
         |row| row.get(0),
@@ -489,7 +450,7 @@ fn claim_owner_task_from(
 /// A task `t` the automatic loop may start by itself, its persona, its predecessors and the bounds
 /// aside.
 const STARTS_ALONE: &str = "t.kind='task' AND t.state='todo' AND t.lock_owner IS NULL
-    AND t.required_rights='[]' AND t.assignee_kind='persona'
+    AND t.assignee_kind='persona'
     AND NOT EXISTS(SELECT 1 FROM task_agent g WHERE g.task_id=t.id)
     AND (t.creator_kind IN ('owner','persona')
          OR (t.creator_kind='workflow'
@@ -860,10 +821,8 @@ impl Store {
         .await
     }
 
-    /// Inserts `input`, checked as at creation, as a `todo` task and starts it under
-    /// `session_id`'s delegation lock from the clock's time for `lease_ms`, in one
-    /// transaction, returning the lock's generation. Nothing is written when the store
-    /// refuses the task, the drawn id is taken, or the lease cannot be taken.
+    /// Inserts `input` and starts it under `session_id`'s delegation lock from the clock's time
+    /// for `lease_ms`, in one transaction, returning the lock's generation.
     pub(crate) async fn create_delegated_task(
         &self,
         input: CreateTask,
@@ -872,24 +831,13 @@ impl Store {
         agent: Option<AgentRecord>,
         clock: Arc<dyn Clock>,
     ) -> Result<DelegationStart, StoreError> {
-        let assignee = match &input.task.assignee {
-            Assignee::Persona(id) => Some(id.clone()),
-            _ => None,
-        };
-        let checked = match check_task(input, false, false) {
-            Ok(checked) => checked,
-            Err(result) => return Ok(DelegationStart::Refused(result)),
-        };
         self.write(move |tx| {
-            if let Some(assignee) = &assignee
+            if let Assignee::Persona(assignee) = &input.assignee
                 && crate::store::persona::paused(tx, assignee)?
             {
                 return Ok(DelegationStart::PersonaPaused);
             }
             let now = clock_ms(clock.as_ref()).map_err(|_| rusqlite::Error::InvalidQuery)?;
-            if lease_ms <= 0 || session_id.is_empty() || now.checked_add(lease_ms).is_none() {
-                return Ok(DelegationStart::NotStarted);
-            }
             // Asked and written in one transaction: two calls at once give one work.
             if let Some(agent) = &agent {
                 let running: Option<String> = tx
@@ -904,12 +852,10 @@ impl Store {
                     return Ok(DelegationStart::AgentBusy(running));
                 }
             }
-            match insert_task(tx, &checked)? {
-                CreateResult::Created => {}
-                CreateResult::DuplicateId => return Ok(DelegationStart::DuplicateId),
-                other => return Ok(DelegationStart::Refused(other)),
+            if insert_task(tx, &input)?.is_err() {
+                return Err(rusqlite::Error::InvalidQuery);
             }
-            let generation = start_locked(tx, checked.id(), &session_id, now, lease_ms)?
+            let generation = start_locked(tx, &input.id, &session_id, now, lease_ms)?
                 .ok_or(rusqlite::Error::InvalidQuery)?;
             // After the start, which refuses a task already entrusted. What the agent answers
             // is outside text: every reader of the task sees it quoted and tainted.
@@ -917,11 +863,11 @@ impl Store {
                 tx.execute(
                     "INSERT INTO task_agent(task_id,agent_id,agent_name,mode_wanted)
                      VALUES (?1,?2,?3,?4)",
-                    params![checked.id(), agent.id, agent.name, agent.mode_wanted],
+                    params![input.id, agent.id, agent.name, agent.mode_wanted],
                 )?;
                 tx.execute(
                     "INSERT INTO task_external_text(task_id) VALUES (?1)",
-                    [checked.id()],
+                    [&input.id],
                 )?;
             }
             Ok(DelegationStart::Started(generation))
@@ -958,11 +904,11 @@ impl Store {
     }
 
     /// Closes a delegated task as `close` says, if `close.session_id` still holds its lock at
-    /// `close.generation` and `close.actor` may move a running task to `close.target`.
+    /// `close.generation`; `false` when it no longer does, nothing written.
     pub(crate) async fn close_delegation(
         &self,
         close: DelegationClose,
-    ) -> Result<UpdateResult, StoreError> {
+    ) -> Result<bool, StoreError> {
         self.write(move |tx| {
             let generation =
                 i64::try_from(close.generation).map_err(|_| rusqlite::Error::InvalidQuery)?;
@@ -974,11 +920,8 @@ impl Store {
                 )
                 .optional()?;
             let Some((revision, prior_result, prior_evidence)) = current else {
-                return Ok(UpdateResult::Stale);
+                return Ok(false);
             };
-            if !may_transition(close.actor, TaskState::Running, close.target) {
-                return Ok(UpdateResult::Refused);
-            }
             let next = revision.checked_add(1).ok_or(rusqlite::Error::InvalidQuery)?;
             let terminal = matches!(
                 close.target,
@@ -1020,7 +963,7 @@ impl Store {
             tx.execute(
                 "UPDATE task SET state=?1,lock_owner=NULL,lock_expiry=NULL,result=?2,evidence=?3,block_reason=?4,ever_terminal=CASE WHEN ?5 THEN 1 ELSE ever_terminal END,revision=?6 WHERE id=?7 AND revision=?8",
                 params![
-                    state_name(close.target),
+                    close.target.name(),
                     result,
                     evidence,
                     reason,
@@ -1036,9 +979,7 @@ impl Store {
                     params![close.task_id, mode, version],
                 )?;
             }
-            Ok(UpdateResult::Applied {
-                revision: u64::try_from(next).map_err(|_| rusqlite::Error::InvalidQuery)?,
-            })
+            Ok(true)
         })
         .await
     }

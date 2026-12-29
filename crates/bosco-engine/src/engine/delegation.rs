@@ -8,12 +8,11 @@ use std::collections::BTreeMap;
 use std::time::{Duration, SystemTime};
 
 use bosco_core::api::web::{TaskDetail, TaskItem};
-use bosco_core::kanban::{Actor, Creator, TaskState};
+use bosco_core::kanban::{Creator, TaskState};
 use serde_json::json;
 
-use super::tasks::{ID_ATTEMPTS, task_id};
 use super::{Engine, EngineError, NewTask};
-use crate::kanban::UpdateResult;
+use crate::kanban::CreateTask;
 use crate::store::kanban::{
     AGENT_LOCK, AgentRecord, AutoTaskBounds, AutoTaskClaim, DelegationClose, DelegationStart,
     OWNER_TASK_LOCK,
@@ -477,69 +476,49 @@ impl Engine {
         }
         Self::check_creator(creator)?;
         let creator = Creator::Persona(creator.to_owned());
-        let fields = self.checked_new_task(task, Vec::new(), now)?;
-        match self
-            .create_started(&creator, &fields, session_id, lease, None, now)
-            .await?
-        {
+        let fields = self.checked_new_task(creator, task, Vec::new(), now)?;
+        match self.create_started(fields, session_id, lease, None).await? {
             Ok(task) => Ok(task),
             Err(_) => Err(EngineError::Store("no agent was named".into())),
         }
     }
 
-    /// Inserts and starts a checked task under `session_id`'s lock, in one store transaction,
-    /// drawing another id when one is taken. The inner error is the task `agent` already runs.
+    /// Inserts and starts a checked task under `session_id`'s lock, in one store transaction.
+    /// The inner error is the task `agent` already runs.
     async fn create_started(
         &self,
-        creator: &Creator,
-        fields: &super::tasks::NewTaskFields,
+        create: CreateTask,
         session_id: &str,
         lease: Duration,
         agent: Option<AgentRecord>,
-        now: SystemTime,
     ) -> Result<Result<DelegatedTask, String>, EngineError> {
         let lease_ms = i64::try_from(lease.as_millis()).unwrap_or(i64::MAX);
-        for _ in 0..ID_ATTEMPTS {
-            let id = task_id(now);
-            let input = Self::create_input(creator, fields, id.clone());
-            match self
-                .store
-                .create_delegated_task(
-                    input,
-                    session_id.to_owned(),
-                    lease_ms,
-                    agent.clone(),
-                    self.clock.clone(),
-                )
-                .await?
-            {
-                DelegationStart::Started(generation) => {
-                    let task = self.task(&id)?.ok_or_else(|| {
-                        EngineError::Store("a started task could not be read back".into())
-                    })?;
-                    return Ok(Ok(DelegatedTask { task, generation }));
-                }
-                DelegationStart::DuplicateId => continue,
-                DelegationStart::AgentBusy(task) => return Ok(Err(task)),
-                DelegationStart::Refused(result) => {
-                    return Err(EngineError::Store(format!(
-                        "the task store refused a checked task: {result:?}"
-                    )));
-                }
-                DelegationStart::PersonaPaused => {
-                    return Err(EngineError::Invalid(vec![super::tasks::invalid(
-                        "assignee",
-                        "this persona is paused by the owner: nothing starts for it until it is resumed",
-                    )]));
-                }
-                DelegationStart::NotStarted => {
-                    return Err(EngineError::Store(
-                        "a created task could not be started".into(),
-                    ));
-                }
+        let id = create.id.clone();
+        match self
+            .store
+            .create_delegated_task(
+                create,
+                session_id.to_owned(),
+                lease_ms,
+                agent,
+                self.clock.clone(),
+            )
+            .await?
+        {
+            DelegationStart::Started(generation) => {
+                let task = self.task(&id)?.ok_or_else(|| {
+                    EngineError::Store("a started task could not be read back".into())
+                })?;
+                Ok(Ok(DelegatedTask { task, generation }))
+            }
+            DelegationStart::AgentBusy(task) => Ok(Err(task)),
+            DelegationStart::PersonaPaused => {
+                Err(EngineError::Invalid(vec![super::tasks::invalid(
+                    "assignee",
+                    "this persona is paused by the owner: nothing starts for it until it is resumed",
+                )]))
             }
         }
-        Err(EngineError::Store("no free task id".into()))
     }
 
     /// Creates the task of work given to an outside agent, assigned to `persona` who gives it,
@@ -560,6 +539,7 @@ impl Engine {
         Self::check_creator(persona)?;
         let creator = Creator::Persona(persona.to_owned());
         let fields = self.checked_new_task(
+            creator,
             NewTask {
                 title: work.title,
                 description: work.goal,
@@ -578,7 +558,7 @@ impl Engine {
             mode_wanted: work.mode_wanted,
         };
         let started = self
-            .create_started(&creator, &fields, &lock, lease, Some(record), now)
+            .create_started(fields, &lock, lease, Some(record))
             .await?;
         Ok(match started {
             Ok(task) => {
@@ -623,11 +603,6 @@ impl Engine {
         end: AgentEnd,
     ) -> Result<bool, EngineError> {
         let target = end.state;
-        let actor = match target {
-            TaskState::Done => Actor::AssignedPersona,
-            TaskState::Cancelled => Actor::Creator,
-            _ => Actor::System,
-        };
         let closed = self
             .store
             .close_delegation(DelegationClose {
@@ -635,7 +610,6 @@ impl Engine {
                 session_id: lock.to_owned(),
                 generation,
                 target,
-                actor,
                 result: Some(end.result),
                 evidence: Vec::new(),
                 block_reason: None,
@@ -643,11 +617,10 @@ impl Engine {
                 now: self.clock_now_ms()?,
             })
             .await?;
-        let applied = matches!(closed, UpdateResult::Applied { .. });
-        if applied {
+        if closed {
             self.notify_board_changed();
         }
-        Ok(applied)
+        Ok(closed)
     }
 
     /// Fails every delegated task left running by a host that stopped during its turn, with a
@@ -699,31 +672,24 @@ impl Engine {
         generation: u64,
         end: DelegationEnd,
     ) -> Result<Option<TaskDetail>, EngineError> {
-        let (target, actor, result, block_reason, evidence) = match end {
+        let (target, result, block_reason, evidence) = match end {
             DelegationEnd::Done { answer, evidence } => (
                 TaskState::Done,
-                Actor::AssignedPersona,
                 Some(json!({"answer": answer})),
                 None,
                 evidence,
             ),
-            DelegationEnd::Blocked { reason, evidence } => (
-                TaskState::Blocked,
-                Actor::AssignedPersona,
-                None,
-                Some(reason),
-                evidence,
-            ),
+            DelegationEnd::Blocked { reason, evidence } => {
+                (TaskState::Blocked, None, Some(reason), evidence)
+            }
             DelegationEnd::Failed { reason, evidence } => (
                 TaskState::Failure,
-                Actor::System,
                 Some(json!({"error": reason})),
                 None,
                 evidence,
             ),
             DelegationEnd::Cancelled { reason, evidence } => (
                 TaskState::Cancelled,
-                Actor::Creator,
                 Some(json!({"error": reason})),
                 None,
                 evidence,
@@ -736,7 +702,6 @@ impl Engine {
                 session_id: session_id.to_owned(),
                 generation,
                 target,
-                actor,
                 result,
                 evidence,
                 block_reason,
@@ -744,13 +709,11 @@ impl Engine {
                 now: self.clock_now_ms()?,
             })
             .await?;
-        match closed {
-            UpdateResult::Applied { .. } => {
-                self.notify_board_changed();
-                Ok(self.task(task_id)?)
-            }
-            _ => Ok(None),
+        if !closed {
+            return Ok(None);
         }
+        self.notify_board_changed();
+        self.task(task_id)
     }
 }
 

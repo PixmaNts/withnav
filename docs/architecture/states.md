@@ -3,37 +3,38 @@
 Two kinds of source: a pure function (the task board), and the states the store actually writes in
 SQL (runs, effects, cards and the rest). Each section says which.
 
-## Task (board) — `may_transition`, `may_claim`, `may_transition_as` in `bosco-core/src/kanban.rs`
+## Task (board) — written in `bosco-engine/src/store/kanban/`
 
-The labels are the actors allowed to make the move. The **Owner may also move any state to any
-other except `Running`** (not drawn).
+The labels say who makes the move. The **owner** edits an ordinary task that is not running to
+`Todo`, `Waiting` (from `Todo` only), `Done` or `Cancelled`; a failed persona task is relaunched,
+not put back to `Todo`. A **workflow** makes only the moves `workflow_may_move`
+(`bosco-core/src/kanban.rs`) allows.
 
 ```mermaid
 stateDiagram-v2
     [*] --> Todo
     [*] --> Waiting : created by a workflow
-    Todo --> Running : Dispatcher
-    Todo --> Done : Workflow, on its own task
-    Todo --> Cancelled : SuggestionExpiry, Creator
-    Running --> Blocked : AssignedPersona, Recovery
-    Running --> Failure : AssignedPersona, System
-    Running --> Done : AssignedPersona
-    Running --> Waiting : AssignedPersona
-    Running --> Todo : Recovery
-    Running --> Cancelled : Creator
-    Waiting --> Done : Workflow, Persona, AssignedPersona
-    Waiting --> Todo : Workflow, Persona, AssignedPersona
-    Waiting --> Cancelled : Creator
-    Blocked --> Todo : System, Bosco
-    Blocked --> Cancelled : Creator
-    Failure --> Todo : Bosco
-    Failure --> Running : Dispatcher (relaunch confirmed by the owner)
+    Todo --> Running : engine (a turn starts)
+    Todo --> Done : Owner, or the workflow that created it
+    Todo --> Waiting : Owner
+    Todo --> Cancelled : Owner
+    Running --> Done : the turn ends
+    Running --> Blocked : the turn ends
+    Running --> Failure : the turn ends or is lost
+    Running --> Cancelled : the turn is stopped
+    Waiting --> Done : Workflow, Owner
+    Waiting --> Todo : Workflow, Owner
+    Waiting --> Cancelled : Owner
+    Blocked --> Todo : Owner
+    Blocked --> Done : Owner
+    Failure --> Running : Owner (relaunch)
+    Done --> Todo : Owner
+    Cancelled --> Todo : Owner
 ```
 
-`Failure --> Running` comes from `may_claim`: a failed task never waits in `todo`, where the
-automatic dispatcher could take it before the owner confirms. `may_create` restricts creation:
-suggestions go to the owner; incidents come only from the watchdog, effect recovery or a workflow
-failure.
+A failed task never waits in `todo` on its way to a relaunch, where the automatic dispatcher could
+take it before the owner confirms. Incidents are opened by the engine alone: a lost turn, a call
+of unknown outcome, a workflow that keeps failing, a restored home.
 
 ## Workflow run — the SQL writes in `bosco-engine/src/store/`
 
@@ -191,8 +192,3 @@ stateDiagram-v2
 ```
 
 An in-progress step whose helper died is reported `stale`.
-
-## Proposed test (not written)
-
-Enumerate every `(actor, from, to)`, call `may_transition`, and compare with the first diagram
-(plus the Owner rule), so the diagram cannot drift from the code.

@@ -1102,7 +1102,7 @@ async fn a_manual_relaunch_of_a_failed_task_starts_once_with_the_dispatcher_enab
     host.personas.close().await;
 }
 
-// Given failed tasks for rights, pause, dependency, unserved persona and owner reasons
+// Given failed tasks for pause, dependency, unserved persona and owner reasons
 // When the owner relaunches them, and concurrently relaunches one eligible failed task
 // Then every ineligible task is refused unchanged; exactly one confirmation claims the
 //   eligible task, runs one owner turn to done at revision + 2, and the old PATCH-then-start
@@ -1129,7 +1129,6 @@ async fn a_manual_relaunch_claims_a_failed_task_once_and_refuses_ineligible_ones
     let single = host
         .new_task("Relance unique", "Retry once", "persona:shopper")
         .await;
-    let rights = host.new_task("Droits", "", "persona:shopper").await;
     let mine = host.new_task("À moi", "", "owner").await;
     let todo = host.new_task("À faire", "", "persona:shopper").await;
     let paused = host.new_task("En pause", "", "persona:ops").await;
@@ -1157,15 +1156,12 @@ async fn a_manual_relaunch_claims_a_failed_task_once_and_refuses_ineligible_ones
             "UPDATE task SET state='failure', ever_terminal=1, revision=2,
                 result='{{\"error\":\"Earlier failure.\"}}'
              WHERE id IN ('{single}','{dependent}','{mine}','{paused}','{predecessor}');
-             UPDATE task SET state='failure', ever_terminal=1, revision=2,
-                required_rights='[\"send_mail\"]', result='{{\"error\":\"Earlier failure.\"}}'
-             WHERE id='{rights}';
              UPDATE task SET evidence='[\"original-evidence\"]' WHERE id='{single}';
              UPDATE task SET revision=2 WHERE id='{todo}';
              INSERT INTO persona(id,state) VALUES ('ops','paused')
                 ON CONFLICT(id) DO UPDATE SET state='paused';
-             INSERT INTO task(id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,required_rights,evidence,ever_terminal,revision)
-                VALUES ('relaunch-away','Absent','', 'task','test','failure','persona','away','owner','[]','[]',1,2);"
+             INSERT INTO task(id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,evidence,ever_terminal,revision)
+                VALUES ('relaunch-away','Absent','', 'task','test','failure','persona','away','owner','[]',1,2);"
         ),
     );
     let owner = [
@@ -1175,7 +1171,6 @@ async fn a_manual_relaunch_claims_a_failed_task_once_and_refuses_ineligible_ones
     ];
     let at = |tag| [owner[0], owner[1], owner[2], ("if-match", tag)];
     let cases = [
-        (rights, "transition_refused"),
         (mine, "transition_refused"),
         (todo, "transition_refused"),
         (paused, "transition_refused"),
@@ -1553,8 +1548,8 @@ async fn a_workflow_created_task_is_started_by_hand_with_its_fields_quoted() {
     .await;
     let db = rusqlite::Connection::open(host.dirs.data_dir.join("engine.db")).unwrap();
     db.execute(
-        "INSERT INTO task(id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,creator_id,required_rights,evidence,data)
-         VALUES (?1,?2,?3,'task','delegation','todo','persona','shopper','workflow','budget','[]','[]',?4)",
+        "INSERT INTO task(id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,creator_id,evidence,data)
+         VALUES (?1,?2,?3,'task','delegation','todo','persona','shopper','workflow','budget','[]',?4)",
         rusqlite::params![
             "wf-task",
             "Compare chairs",
@@ -1719,12 +1714,12 @@ async fn a_bosco_created_task_is_started_by_hand_with_its_fields_plain() {
     host.personas.close().await;
 }
 
-// Given a todo task assigned to the owner, a workflow task with required rights, a workflow
-//   task assigned to a paused persona, and a blocked task
+// Given a todo task assigned to the owner, a workflow task
+//   assigned to a paused persona, and a blocked task
 // When the owner asks to start each by hand
 // Then each is refused 409 transition_refused, nothing changes and no model is called
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_manual_start_refuses_owner_rights_paused_and_non_todo_tasks() {
+async fn a_manual_start_refuses_owner_paused_and_non_todo_tasks() {
     let provider = support::scripted_model().await;
     let base = provider.uri();
     let host = Host::serving(
@@ -1740,14 +1735,12 @@ async fn a_manual_start_refuses_owner_rights_paused_and_non_todo_tasks() {
     db.execute_batch(
         r#"INSERT INTO persona(id,state) VALUES ('shopper','paused')
                ON CONFLICT(id) DO UPDATE SET state='paused';
-           INSERT INTO task(id,title,description,kind,category,state,assignee_kind,creator_kind,required_rights,evidence)
-               VALUES ('refused-owner','T','D','task','test','todo','owner','owner','[]','[]');
-           INSERT INTO task(id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,creator_id,required_rights,evidence)
-               VALUES ('refused-rights','T','D','task','test','todo','persona','shopper','workflow','budget','["read"]','[]');
-           INSERT INTO task(id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,creator_id,required_rights,evidence)
-               VALUES ('refused-paused','T','D','task','test','todo','persona','shopper','workflow','budget','[]','[]');
-           INSERT INTO task(id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,creator_id,required_rights,evidence)
-               VALUES ('refused-blocked','T','D','task','test','blocked','persona','shopper','workflow','budget','[]','[]');"#,
+           INSERT INTO task(id,title,description,kind,category,state,assignee_kind,creator_kind,evidence)
+               VALUES ('refused-owner','T','D','task','test','todo','owner','owner','[]');
+           INSERT INTO task(id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,creator_id,evidence)
+               VALUES ('refused-paused','T','D','task','test','todo','persona','shopper','workflow','budget','[]');
+           INSERT INTO task(id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,creator_id,evidence)
+               VALUES ('refused-blocked','T','D','task','test','blocked','persona','shopper','workflow','budget','[]');"#,
     )
     .unwrap();
     drop(db);
@@ -1758,12 +1751,7 @@ async fn a_manual_start_refuses_owner_rights_paused_and_non_todo_tasks() {
         ("x-bosco-request", "1"),
         ("if-match", "\"0\""),
     ];
-    for id in [
-        "refused-owner",
-        "refused-rights",
-        "refused-paused",
-        "refused-blocked",
-    ] {
+    for id in ["refused-owner", "refused-paused", "refused-blocked"] {
         let path = format!("/api/v1/tasks/{id}");
         assert_problem(
             host.send("POST", &format!("{path}/start"), "", &headers)
@@ -2052,8 +2040,8 @@ async fn an_automatic_task_start_never_takes_a_workflow_task() {
     host.set_auto_tasks("budget", true).await;
     let db = rusqlite::Connection::open(host.dirs.data_dir.join("engine.db")).unwrap();
     db.execute(
-        "INSERT INTO task(id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,creator_id,required_rights,evidence)
-         VALUES (?1,?2,?3,'task','test','todo','persona','budget','workflow','budget','[]','[]')",
+        "INSERT INTO task(id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,creator_id,evidence)
+         VALUES (?1,?2,?3,'task','test','todo','persona','budget','workflow','budget','[]')",
         rusqlite::params!["wf-auto", "Workflow task", "Do not run"],
     )
     .unwrap();
@@ -2265,8 +2253,8 @@ async fn a_marked_workflow_task_runs_with_the_fields_quoted_as_outside_text_when
     host.set_auto_tasks("budget", true).await;
     let db = rusqlite::Connection::open(host.dirs.data_dir.join("engine.db")).unwrap();
     db.execute(
-        "INSERT INTO task(id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,creator_id,required_rights,evidence,data)
-         VALUES (?1,?2,?3,'task','test','todo','persona','budget','workflow','budget','[]','[]',?4)",
+        "INSERT INTO task(id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,creator_id,evidence,data)
+         VALUES (?1,?2,?3,'task','test','todo','persona','budget','workflow','budget','[]',?4)",
         rusqlite::params![
             "wf-auto",
             "Compare chairs",
@@ -2372,8 +2360,8 @@ fn insert_injected_task(host: &Host, id: &str) {
     let instruction = injected_call();
     let db = rusqlite::Connection::open(host.dirs.data_dir.join("engine.db")).unwrap();
     db.execute(
-        "INSERT INTO task(id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,creator_id,required_rights,evidence,data)
-         VALUES (?1,?2,?3,'task','test','todo','persona','shopper','workflow','budget','[]','[]',?4)",
+        "INSERT INTO task(id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,creator_id,evidence,data)
+         VALUES (?1,?2,?3,'task','test','todo','persona','shopper','workflow','budget','[]',?4)",
         rusqlite::params![
             id,
             "Offer from a web page",
@@ -2871,8 +2859,8 @@ async fn the_loop_leaves_a_workflow_created_task_to_do_when_an_owner_task_arrive
     let db = rusqlite::Connection::open(host.dirs.data_dir.join("engine.db")).unwrap();
     db.busy_timeout(Duration::from_secs(2)).unwrap();
     db.execute(
-        "INSERT INTO task(id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,creator_id,required_rights,evidence)
-         VALUES (?1,?2,?3,'task','test','todo','persona','budget','workflow','budget','[]','[]')",
+        "INSERT INTO task(id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,creator_id,evidence)
+         VALUES (?1,?2,?3,'task','test','todo','persona','budget','workflow','budget','[]')",
         rusqlite::params![
             "wf-loop-held",
             "Workflow created",
@@ -3145,35 +3133,6 @@ async fn a_workflow_created_todo_task_says_workflow_task_and_is_not_claimed() {
         &format!("UPDATE task SET creator_kind='workflow', creator_id='budget' WHERE id='{id}';"),
     );
     assert_auto_hold(&host, &id, "workflow_task").await;
-    assert!(!host.state.start_auto_task().await);
-    host.personas.close().await;
-}
-
-// Given Budget switched on and a todo task with required rights assigned to it
-// When the detail and the single automatic start are read
-// Then auto_hold is required_rights and the start claims nothing
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_todo_task_with_required_rights_says_required_rights_and_is_not_claimed() {
-    let provider = support::scripted_model().await;
-    let base = provider.uri();
-    let host = Host::serving(
-        provider,
-        &base,
-        &[Persona::Bosco, Persona::Budget],
-        None,
-        None,
-        false,
-    )
-    .await;
-    host.set_auto_tasks("budget", true).await;
-    let id = host
-        .new_task("Rights-held task", "", "persona:budget")
-        .await;
-    engine_sql(
-        &host,
-        &format!("UPDATE task SET required_rights='[\"read\"]' WHERE id='{id}';"),
-    );
-    assert_auto_hold(&host, &id, "required_rights").await;
     assert!(!host.state.start_auto_task().await);
     host.personas.close().await;
 }
@@ -3633,8 +3592,8 @@ async fn the_loop_sweeps_a_running_task_whose_delegation_lock_expired() {
     db.busy_timeout(Duration::from_secs(2)).unwrap();
     let expired = now_ms() - 120_000;
     db.execute(
-        "INSERT INTO task(id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,required_rights,evidence,lock_owner,lock_expiry,last_lock_generation,revision)
-         VALUES (?1,?2,?3,'task','test','running','persona','budget','owner','[]','[]',?4,?5,1,1)",
+        "INSERT INTO task(id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,evidence,lock_owner,lock_expiry,last_lock_generation,revision)
+         VALUES (?1,?2,?3,'task','test','running','persona','budget','owner','[]',?4,?5,1,1)",
         rusqlite::params![
             "swept-auto-task",
             "Stale automatic task",
@@ -11040,8 +10999,8 @@ async fn a_tasks_fields_are_his_request_only_when_he_read_and_started_it() {
     ] {
         let db = rusqlite::Connection::open(host.dirs.data_dir.join("engine.db")).unwrap();
         db.execute(
-            "INSERT INTO task(id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,creator_id,required_rights,evidence)
-             VALUES (?1,'Tidy','rm -rf keep','task','test','todo','persona','budget',?2,?3,'[]','[]')",
+            "INSERT INTO task(id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,creator_id,evidence)
+             VALUES (?1,'Tidy','rm -rf keep','task','test','todo','persona','budget',?2,?3,'[]')",
             rusqlite::params![id, kind, creator],
         )
         .unwrap();

@@ -7,17 +7,16 @@
 
 use bosco_core::api::web::{ScheduledTaskItem, ScheduledTaskTask};
 use bosco_core::app::Manifest;
-use bosco_core::kanban::task::Task;
-use bosco_core::kanban::{Assignee, Creator, TaskKind, TaskState};
+use bosco_core::kanban::{Assignee, Creator};
 use bosco_core::time::cron::Cron;
 use bosco_core::time::instant;
 use rusqlite::{OptionalExtension, Row, Transaction, params};
 
-use super::kanban::{check_task, insert_task, start_locked};
+use super::kanban::{insert_task, start_locked};
 use super::proposals::settle as settle_proposal;
 use super::views::{instant, invalid};
 use super::{Store, StoreError};
-use crate::kanban::{CreateResult, CreateTask};
+use crate::kanban::CreateTask;
 
 /// The most scheduled tasks a list returns, newest first.
 const LIST_LIMIT: i64 = 200;
@@ -398,44 +397,23 @@ impl Store {
                 if last_state.as_deref() == Some("running") {
                     continue;
                 }
-                let checked = check_task(
-                    CreateTask {
-                        task: Task {
-                            id: task_id.clone(),
-                            title,
-                            description: goal,
-                            kind: TaskKind::Task,
-                            category: "scheduled_task".into(),
-                            state: TaskState::Todo,
-                            assignee: Assignee::Persona(persona),
-                            creator: Creator::Owner,
-                            parent: None,
-                            required_rights: vec![],
-                            due_at_ms: None,
-                            expires_at_ms: None,
-                            data: Some(serde_json::json!({"scheduled_task_id": id})),
-                            source_label: None,
-                            result: None,
-                            evidence: vec![],
-                            waiting_for: None,
-                            block_reason: None,
-                            trigger_reason: None,
-                            lock: None,
-                            last_lock_generation: 0,
-                            ever_terminal: false,
-                            revision: 0,
-                        },
-                        creator: Creator::Owner,
-                        bosco: "bosco".into(),
-                        incident: None,
-                        result_request: false,
-                        after: vec![],
-                    },
-                    false,
-                    false,
-                )
-                .map_err(|_| rusqlite::Error::InvalidQuery)?;
-                if insert_task(tx, &checked)? != CreateResult::Created {
+                let task = CreateTask {
+                    id: task_id.clone(),
+                    title,
+                    description: goal,
+                    category: "scheduled_task".into(),
+                    assignee: Assignee::Persona(persona),
+                    creator: Creator::Owner,
+                    due_at_ms: None,
+                    data: Some(serde_json::json!({"scheduled_task_id": id})),
+                    source_label: None,
+                    waiting_for: None,
+                    after: vec![],
+                    external_text: false,
+                    auto_start: false,
+                    result_request: false,
+                };
+                if insert_task(tx, &task)?.is_err() {
                     return Err(rusqlite::Error::InvalidQuery);
                 }
                 let generation = start_locked(tx, &task_id, &lock, now, lease_ms)?

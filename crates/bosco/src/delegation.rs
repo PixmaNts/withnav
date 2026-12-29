@@ -342,9 +342,7 @@ mod tests {
                     id: Some("shopper".into()),
                 },
                 creator,
-                parent_id: None,
                 due_at: None,
-                expires_at: None,
                 source_label: None,
                 wait_reason: None,
                 waiting_pairs: None,
@@ -357,13 +355,11 @@ mod tests {
                 agent: None,
                 revision: 0,
             },
-            required_rights: vec![],
             evidence: vec![],
             data,
             result: None,
             waiting_for: None,
             block_reason: None,
-            trigger_reason: None,
             interruption: None,
         }
     }

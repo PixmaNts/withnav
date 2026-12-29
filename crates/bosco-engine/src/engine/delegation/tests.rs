@@ -477,24 +477,11 @@ async fn relaunch_owner_task_claims_only_failed_eligible_tasks_once() {
     }
     engine
         .store
-        .execute_batch_for_test(format!(
-            r#"UPDATE task SET required_rights='["read"]' WHERE id='{id}'"#
-        ))
-        .await;
-    assert!(
-        engine
-            .relaunch_owner_task(&id, 1, "shopper", "rights", lease)
-            .await
-            .unwrap()
-            .is_none()
-    );
-    engine
-        .store
-        .execute_batch_for_test(format!(
-            r#"UPDATE task SET required_rights='[]' WHERE id='{id}';
-                   INSERT INTO persona(id,state) VALUES ('shopper','paused')
+        .execute_batch_for_test(
+            r#"INSERT INTO persona(id,state) VALUES ('shopper','paused')
                      ON CONFLICT(id) DO UPDATE SET state='paused';"#
-        ))
+                .into(),
+        )
         .await;
     assert!(
         engine
@@ -1000,7 +987,7 @@ async fn workflow_task(engine: &Engine, id: &str, persona: &str, state: &str, ma
     engine
         .store
         .execute_batch_for_test(format!(
-            "INSERT INTO task(id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,creator_id,required_rights,evidence) VALUES ('{id}','Workflow task','D','task','test','{state}','persona','{persona}','workflow','budget','[]','[]');{mark}"
+            "INSERT INTO task(id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,creator_id,evidence) VALUES ('{id}','Workflow task','D','task','test','{state}','persona','{persona}','workflow','budget','[]');{mark}"
         ))
         .await;
 }
@@ -1548,7 +1535,7 @@ async fn the_oldest_task_across_personas_starts_first() {
     assert_eq!(usage(&engine, "shopper", TEST_HOUR), None);
 }
 
-// Given workflow-created, rights-required, owner-assigned, unassigned, unlisted-persona,
+// Given workflow-created, owner-assigned, unlisted-persona,
 //   paused-persona, non-todo and locked tasks older than one eligible Shopper task
 // When one automatic claim is made for Shopper and Budget
 // Then only the eligible Shopper task starts, every other row is untouched, and only
@@ -1561,16 +1548,14 @@ async fn an_automatic_claim_never_takes_an_ineligible_task() {
         .execute_batch_for_test(
             r#"INSERT INTO persona(id,state) VALUES ('budget','paused')
                        ON CONFLICT(id) DO UPDATE SET state='paused';
-                   INSERT INTO task(id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,creator_id,required_rights,evidence) VALUES
-                     ('bad-wf','Workflow task','D','task','test','todo','persona','shopper','workflow','budget','[]','[]'),
-                     ('bad-rights','Rights task','D','task','test','todo','persona','shopper','owner',NULL,'["read"]','[]'),
-                     ('bad-owner','Owner task','D','task','test','todo','owner',NULL,'owner',NULL,'[]','[]'),
-                     ('bad-unassigned','Nobody task','D','task','test','todo','unassigned',NULL,'owner',NULL,'[]','[]'),
-                     ('bad-unlisted','Ops task','D','task','test','todo','persona','ops','owner',NULL,'[]','[]'),
-                     ('bad-paused','Paused task','D','task','test','todo','persona','budget','owner',NULL,'[]','[]'),
-                     ('bad-blocked','Blocked task','D','task','test','blocked','persona','shopper','owner',NULL,'[]','[]');
-                   INSERT INTO task(id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,required_rights,evidence,lock_owner,lock_expiry,last_lock_generation,revision) VALUES
-                     ('bad-locked','Locked task','D','task','test','running','persona','shopper','owner','[]','[]','delegation:owner-task:manual',9999999999999,1,1);"#
+                   INSERT INTO task(id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,creator_id,evidence) VALUES
+                     ('bad-wf','Workflow task','D','task','test','todo','persona','shopper','workflow','budget','[]'),
+                     ('bad-owner','Owner task','D','task','test','todo','owner',NULL,'owner',NULL,'[]'),
+                     ('bad-unlisted','Ops task','D','task','test','todo','persona','ops','owner',NULL,'[]'),
+                     ('bad-paused','Paused task','D','task','test','todo','persona','budget','owner',NULL,'[]'),
+                     ('bad-blocked','Blocked task','D','task','test','blocked','persona','shopper','owner',NULL,'[]');
+                   INSERT INTO task(id,title,description,kind,category,state,assignee_kind,assignee_id,creator_kind,evidence,lock_owner,lock_expiry,last_lock_generation,revision) VALUES
+                     ('bad-locked','Locked task','D','task','test','running','persona','shopper','owner','[]','delegation:owner-task:manual',9999999999999,1,1);"#
                 .into(),
         )
         .await;
@@ -1587,14 +1572,7 @@ async fn an_automatic_claim_never_takes_an_ineligible_task() {
             1
         )
     );
-    for id in [
-        "bad-wf",
-        "bad-rights",
-        "bad-owner",
-        "bad-unassigned",
-        "bad-unlisted",
-        "bad-paused",
-    ] {
+    for id in ["bad-wf", "bad-owner", "bad-unlisted", "bad-paused"] {
         assert_eq!(
             task_row(&engine, id),
             ("todo".to_owned(), String::new(), 0),
@@ -2558,13 +2536,6 @@ async fn entrusted_work_is_never_started_again() {
             .unwrap();
         assert!(matches!(outcome, Edit::Refused(_)), "{state}: {outcome:?}");
     }
-    // The actor matrix refuses a creator's move out of failure, whoever asks: the shared
-    // transition write owns that rule, and `edit_task_as_owner` goes through it.
-    assert!(!bosco_core::kanban::may_transition(
-        Actor::Creator,
-        TaskState::Failure,
-        TaskState::Todo
-    ));
     assert!(
         auto_claim(&engine, &["bosco"], 4, 4, 4, "auto")
             .await

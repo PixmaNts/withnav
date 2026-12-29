@@ -215,8 +215,8 @@ async fn a_run_something_still_needs_is_kept_until_it_is_settled() {
     home.run("parent", 50, "waiting", None).await;
     let task = |id: &str, kind: &str, creator: &str| {
         format!(
-            "INSERT INTO task(id,title,description,kind,category,state,assignee_kind,creator_kind,creator_id,required_rights,evidence)
-             VALUES ('{id}','t','d','{kind}','c','todo','owner',{creator},'[]','[]');"
+            "INSERT INTO task(id,title,description,kind,category,state,assignee_kind,creator_kind,creator_id,evidence)
+             VALUES ('{id}','t','d','{kind}','c','todo','owner',{creator},'[]');"
         )
     };
     let recovery = "'effect_recovery',NULL";

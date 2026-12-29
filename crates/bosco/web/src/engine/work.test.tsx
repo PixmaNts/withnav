@@ -26,11 +26,10 @@ function board(): Task[] {
     t("t-running", { title: "Chercher une lampe", state: "running", assignee: { kind: "persona", id: "shopper" } }),
     t("t-done", { title: "Classer les relevés", state: "done", revision: 2 }),
     t("t-cancelled", { title: "Ancienne idée", state: "cancelled" }),
-    t("t-sugg", { title: "Vélo à 229 €", kind: "suggestion", assignee: { kind: "persona", id: "shopper" }, expires_at: "2099-12-03T18:00:00Z" }),
     t("t-ext", { title: "Facture EDF", provenance: "external", source_label: "boîte familiale", state: "todo", assignee: { kind: "persona", id: "budget" } }),
   ]
 }
-const detailOf = (x: Task) => ({ required_rights: [], evidence: x.id === "t-blocked" ? ["mail:abc"] : [], ...x,
+const detailOf = (x: Task) => ({ evidence: x.id === "t-blocked" ? ["mail:abc"] : [], ...x,
   ...(x.id === "t-blocked" ? { block_reason: "Il faut une photo d’identité récente." } : {}),
   ...(x.wait_reason ? { waiting_for: { kind: "owner", reason: x.wait_reason } }
     : x.waiting_pairs ? { waiting_for: x.waiting_pairs }
@@ -54,7 +53,7 @@ function host(override?: (c: Call, tasks: Task[]) => Reply | undefined | Promise
     const o = await override?.(c, tasks)
     if (o) return json(o)
     if (c.path === "/api/v1/session") return json({ status: 200, body: { via: "cookie", expires_at: "2027-01-08T09:00:00Z" } })
-    if (c.path.startsWith("/api/v1/tasks?")) return json({ status: 200, body: { items: tasks.map(({ required_rights, evidence, result, block_reason, stoppable, auto_hold, interruption, ...item }) => item), watermark: 0 } })
+    if (c.path.startsWith("/api/v1/tasks?")) return json({ status: 200, body: { items: tasks.map(({ evidence, result, block_reason, stoppable, auto_hold, interruption, ...item }) => item), watermark: 0 } })
     if (c.path === "/api/v1/proposals") return json({ status: 200, body: { proposals: [] } })
     if (c.path === "/api/v1/questions") return json({ status: 200, body: { items: [] } })
     if (c.path === "/api/v1/personas") return json({ status: 200, body: { personas: ["bosco", "budget", "ops", "shopper"].map((id) => ({ id })) } })
@@ -150,7 +149,7 @@ describe("Travail", () => {
     tasks.push(t("t-voyage", { assignee: { kind: "persona", id: "voyage" } }))
     await open("taches")
     expect(screen.getByRole("button", { name: "Tableau" }).getAttribute("aria-pressed")).toBe("true")
-    expect(columnCards("todo")).toEqual(["t-mine", "t-blocked", "t-failed", "t-team", "t-sugg", "t-ext", "t-voyage"])
+    expect(columnCards("todo")).toEqual(["t-mine", "t-blocked", "t-failed", "t-team", "t-ext", "t-voyage"])
     expect(columnCards("running")).toEqual(["t-running"])
     expect(columnCards("waiting")).toEqual(["t-waiting"])
     expect(columnCards("closed")).toEqual(["t-done", "t-cancelled"])
@@ -209,9 +208,10 @@ describe("Travail", () => {
   })
 
   it("offers a touch and keyboard move disclosure, restores focus, and explains locked cards", async () => {
-    host()
+    const tasks = host()
+    tasks.push(t("t-incident", { kind: "incident" }))
     await open("taches")
-    for (const [id, reason] of [["t-sugg", /Seules les tâches ordinaires/], ["t-running", /liée à une conversation/], ["t-waiting", /arrivée de l’événement/]] as const) {
+    for (const [id, reason] of [["t-incident", /Seules les tâches ordinaires/], ["t-running", /liée à une conversation/], ["t-waiting", /arrivée de l’événement/]] as const) {
       expect(within(card(id)).getByText(reason)).toBeTruthy()
       expect(within(card(id)).queryByRole("button", { name: /^Déplacer/ })).toBeNull()
       expect(dragHandle(id)).toBeNull()
@@ -264,10 +264,10 @@ describe("Travail", () => {
     await open("taches")
     expect(await screen.findByRole("heading", { level: 1, name: "Travail" })).toBeTruthy()
     fireEvent.click(screen.getByRole("button", { name: "Liste" }))
-    expect(screen.getByRole("tab", { name: "Ouvertes · 8" })).toBeTruthy()
+    expect(screen.getByRole("tab", { name: "Ouvertes · 7" })).toBeTruthy()
     expect(screen.getByRole("tab", { name: "Terminées · 2" })).toBeTruthy()
     // The owner's task first, then what is stuck, then the team, then what is expected.
-    expect(rowTitles()).toEqual(["t-mine", "t-blocked", "t-failed", "t-running", "t-team", "t-sugg", "t-ext", "t-waiting"])
+    expect(rowTitles()).toEqual(["t-mine", "t-blocked", "t-failed", "t-running", "t-team", "t-ext", "t-waiting"])
     expect(within(screen.getByRole("list", { name: "Tâches" })).getAllByRole("link")[0].getAttribute("href")).toBe("#taches/t-mine")
     fireEvent.click(screen.getByRole("tab", { name: "Terminées · 2" }))
     expect(rowTitles()).toEqual(["t-done", "t-cancelled"])
@@ -275,7 +275,7 @@ describe("Travail", () => {
     expect(rowTitles()).toEqual(["t-blocked"])
     expect(screen.getByText(/Bloquée\. La raison dit ce qui manque/)).toBeTruthy()
     fireEvent.change(screen.getByLabelText("État"), { target: { value: "all" } })
-    await waitFor(() => expect(screen.getByLabelText("Pour").querySelectorAll("option").length).toBe(7))
+    await waitFor(() => expect(screen.getByLabelText("Pour").querySelectorAll("option").length).toBe(6))
     fireEvent.change(screen.getByLabelText("Pour"), { target: { value: "persona:budget" } })
     expect(rowTitles()).toEqual(["t-team", "t-ext", "t-waiting"])
     expect(writes()).toEqual([])
@@ -385,13 +385,14 @@ describe("Travail", () => {
     expect(screen.getByRole("alert").textContent).toBe("Refusé : a task cannot go from blocked to cancelled.")
   })
 
-  it("offers no change on a running task or a suggestion, and says why", async () => {
-    host()
+  it("offers no change on a running task or an incident, and says why", async () => {
+    const tasks = host()
+    tasks.push(t("t-incident", { kind: "incident", assignee: { kind: "persona", id: "ops" } }))
     await open("taches/t-running")
     expect(await screen.findByText(/appartient à sa conversation ou à l’événement qu’elle attend/)).toBeTruthy()
     expect(screen.queryByRole("button", { name: /Terminer|Modifier|Annuler la tâche|Rouvrir/ })).toBeNull()
-    await go("taches/t-sugg")
-    expect(await screen.findByText(/Suggestion ne se modifie pas d’ici/)).toBeTruthy()
+    await go("taches/t-incident")
+    expect(await screen.findByText(/Incident ne se modifie pas d’ici/)).toBeTruthy()
     expect(screen.queryByRole("button", { name: /Terminer|Modifier/ })).toBeNull()
   })
 
@@ -598,12 +599,12 @@ describe("Manual task waits", () => {
     expect(screen.queryByText(/F-0|kind : receipt/)).toBeNull()
   })
 
-  it("keeps the board draft but does not overwrite a new automatic wait, and excludes incidents and suggestions", async () => {
+  it("keeps the board draft but does not overwrite a new automatic wait, and excludes incidents", async () => {
     const tasks = host()
     tasks.push(t("t-incident", { kind: "incident" }))
     await open("taches")
     expect(within(card("t-waiting")).getByText(/Attente automatique/)).toBeTruthy()
-    for (const id of ["t-waiting", "t-running", "t-sugg", "t-incident"]) {
+    for (const id of ["t-waiting", "t-running", "t-incident"]) {
       expect(within(card(id)).queryByRole("button", { name: /Déplacer|Modifier le motif/ })).toBeNull()
     }
     waitOnBoard("t-mine")
@@ -675,18 +676,14 @@ describe("Workflow task waits", () => {
 })
 
 describe("Automatic task reporting", () => {
-  it("offers launch on a workflow-created todo task and a reopened scheduled_task task, never for required rights", async () => {
+  it("offers launch on a workflow-created todo task and a reopened scheduled_task task", async () => {
     const tasks = host()
     tasks.push(t("wf-start", { title: "Tâche de workflow", assignee: { kind: "persona", id: "budget" }, creator: { kind: "workflow", id: "budget" } }),
-      t("detail-rights", { title: "Tâche avec droits", assignee: { kind: "persona", id: "budget" }, required_rights: ["send_mail"] }),
       t("detail-scheduled-task", { title: "Tâche programmée", assignee: { kind: "persona", id: "budget" }, data: { scheduled_task_id: "m-1" } }))
     await open("taches")
     expect(within(card("wf-start")).getByRole("button", { name: /^Lancer/ })).toBeTruthy()
     await go("taches/wf-start")
     expect(await screen.findByRole("button", { name: "Lancer" })).toBeTruthy()
-    await go("taches/detail-rights")
-    expect(await screen.findByText("send_mail")).toBeTruthy()
-    expect(screen.queryByRole("button", { name: "Lancer" })).toBeNull()
     await go("taches/detail-scheduled-task")
     expect(await screen.findByRole("heading", { level: 1, name: "Tâche programmée" })).toBeTruthy()
     expect(await screen.findByRole("button", { name: "Lancer" })).toBeTruthy()
@@ -729,7 +726,6 @@ describe("Automatic task reporting", () => {
 
   it.each([
     ["workflow_task", "créée par un workflow : à lancer à la main"],
-    ["required_rights", "demande des droits : à lancer à la main"],
     ["not_served", "persona non servi par cette instance"],
     ["switched_off", "désactivé pour ce persona"],
     ["paused", "persona en pause"],
@@ -792,23 +788,18 @@ describe("Explicit task launch", () => {
   const confirm = () => launchBox().getByRole<HTMLButtonElement>("button", { name: "Lancer" })
   const detailStart = () => screen.findByRole("button", { name: "Lancer" })
 
-  it("offers launch for assigned work whatever its creator, checks detail rights on board, and cancels without writing", async () => {
+  it("offers launch for assigned work whatever its creator, and cancels without writing", async () => {
     const tasks = host()
     tasks.push(t("startable", { title: "Expliquer le devis", description: "Relire les frais récurrents", assignee: assigned }),
-      t("rights", { assignee: assigned, required_rights: ["send_mail"] }), t("unserved", { assignee: { kind: "persona", id: "away" } }),
+      t("unserved", { assignee: { kind: "persona", id: "away" } }),
       t("automatic", { assignee: assigned, creator: { kind: "workflow" } }), t("incident", { assignee: assigned, kind: "incident" }))
     await open("taches")
-    for (const id of ["t-mine", "t-sugg", "t-running", "t-waiting", "unserved", "incident"]) {
+    for (const id of ["t-mine", "t-running", "t-waiting", "unserved", "incident"]) {
       expect(within(card(id)).queryByRole("button", { name: /^Lancer/ })).toBeNull()
     }
     for (const id of ["t-team", "automatic"]) {
       expect(within(card(id)).getByRole("button", { name: /^Lancer/ })).toBeTruthy()
     }
-    fireEvent.click(within(card("rights")).getByRole("button", { name: /^Lancer/ }))
-    expect(await launchBox().findByRole("alert")).toHaveProperty("textContent", "Cette tâche exige des droits et ne peut pas être lancée en arrière-plan.")
-    expect(confirm().disabled).toBe(true)
-    fireEvent.click(launchBox().getByRole("button", { name: "Fermer" }))
-    expect(within(card("rights")).queryByRole("button", { name: /^Lancer/ })).toBeNull()
     fireEvent.click(within(card("startable")).getByRole("button", { name: /^Lancer/ }))
     await waitFor(() => expect(confirm().disabled).toBe(false))
     expect(launchBox().getByText("Relire les frais récurrents")).toBeTruthy()
@@ -817,9 +808,6 @@ describe("Explicit task launch", () => {
     fireEvent.click(launchBox().getByRole("button", { name: "Annuler" }))
     expect(screen.queryByRole("dialog")).toBeNull()
     expect(writes()).toEqual([])
-    await go("taches/rights")
-    expect(await screen.findByText("send_mail")).toBeTruthy()
-    expect(screen.queryByRole("button", { name: "Lancer" })).toBeNull()
   })
 
   it("starts once on the board with the exact empty-body request and follows the same card to blocked", async () => {
@@ -1032,19 +1020,18 @@ describe("Explicit task launch", () => {
       after: [{ id: "t-done", title: "Classer les relevés", state: "done" }] })
     const pending = t("relaunch-dep", { title: "Dépend d’une tâche", assignee: assigned, state: "failure", revision: 2, result: { error: "Échec." },
       after: [{ id: "t-failed", title: "Synchroniser les photos", state: "failure" }] })
-    const rights = t("relaunch-rights", { title: "Avec droits", assignee: assigned, state: "failure", revision: 2, required_rights: ["send_mail"] })
     const away = t("relaunch-away", { title: "Persona absent", assignee: { kind: "persona", id: "away" }, state: "failure", revision: 2, result: { error: "Échec." } })
     const mine = t("relaunch-owner", { title: "Tâche à moi", state: "failure", revision: 2 })
     const incident = t("relaunch-incident", { title: "Incident", kind: "incident", assignee: assigned, state: "failure", revision: 2 })
     const done = t("relaunch-done", { title: "Terminée", assignee: assigned, state: "done", revision: 2 })
-    tasks.push(eligible, pending, rights, away, mine, incident, done)
+    tasks.push(eligible, pending, away, mine, incident, done)
     await open("taches/relaunch-ok")
     expect(await screen.findByRole("heading", { level: 1, name: "À relancer" })).toBeTruthy()
     expect(screen.getByText("Échouée")).toBeTruthy()
     expect(screen.getByRole("button", { name: "Relancer" })).toBeTruthy()
     expect(screen.queryByRole("button", { name: "Rouvrir" })).toBeNull()
     for (const [id, title, reason] of [["relaunch-dep", "Dépend d’une tâche", /tâche précédente/],
-      ["relaunch-rights", "Avec droits", /droits/], ["relaunch-away", "Persona absent", /n’est pas servi/]] as const) {
+      ["relaunch-away", "Persona absent", /n’est pas servi/]] as const) {
       await go(`taches/${id}`)
       expect(await screen.findByRole("heading", { level: 1, name: title })).toBeTruthy()
       expect(screen.queryByRole("button", { name: "Relancer" })).toBeNull()
@@ -1278,7 +1265,6 @@ describe("Aujourd’hui", () => {
     expect([...section("En attente").querySelectorAll("[data-task-id]")].map((a) => a.getAttribute("data-task-id"))).toEqual(["t-waiting"])
     expect([...section("L’équipe s’en occupe").querySelectorAll("[data-task-id]")].map((a) => a.getAttribute("data-task-id"))).toEqual(["t-team", "t-running", "t-ext"])
     expect([...section("Tâches terminées").querySelectorAll("[data-task-id]")].map((a) => a.getAttribute("data-task-id"))).toEqual(["t-done"])
-    expect([...section("À voir").querySelectorAll("[data-task-id]")].map((a) => a.getAttribute("data-task-id"))).toEqual(["t-sugg"])
     fireEvent.click(screen.getByRole("button", { name: "Tout le travail terminé" }))
     await settle()
     expect(location.hash).toBe("#taches")

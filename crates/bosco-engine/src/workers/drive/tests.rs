@@ -257,10 +257,6 @@ async fn each_failure_code_writes_its_cause_record_and_streak() {
             "task_revision_changed",
         ),
         (
-            FailureCode::TaskUpdateRefused(TaskUpdateRefusal::RevisionExhausted),
-            "task_revision_exhausted",
-        ),
-        (
             FailureCode::TaskUpdateRefused(TaskUpdateRefusal::TransitionRefused),
             "task_transition_refused",
         ),

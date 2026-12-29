@@ -75,9 +75,6 @@ fn auto_hold(
     if item.creator.kind == "workflow" && !item.auto_start {
         return Some("workflow_task");
     }
-    if !task.required_rights.is_empty() {
-        return Some("required_rights");
-    }
     if item.after.iter().any(|before| before.state != "done") {
         return Some("waiting_dependency");
     }
@@ -249,7 +246,7 @@ pub(super) async fn create(
 /// due date or assignee, and may wait, cancel, reopen or finish it, at the revision `If-Match`
 /// names. A workflow's structured wait accepts only a move to done, cancelled or todo. `200` with
 /// the task and its new `ETag`; `412 task_changed`, `409 transition_refused` (a running task, a
-/// suggestion or an incident, a workflow wait edited in any other way, or a move the owner may
+/// incident, a workflow wait edited in any other way, or a move the owner may
 /// not make), `422 invalid`, `428 precondition_required`.
 pub(super) async fn edit(
     State(state): State<HostState>,
@@ -300,7 +297,7 @@ enum TaskClaim {
 }
 
 /// `POST /api/v1/tasks/{id}/start`: claim one existing ordinary `todo` task, whoever created
-/// it, assigned to a served, unpaused persona with no required rights, before opening a
+/// it, assigned to a served, unpaused persona, before opening a
 /// conversation.
 pub(super) async fn start(
     State(state): State<HostState>,
@@ -313,7 +310,7 @@ pub(super) async fn start(
 }
 
 /// `POST /api/v1/tasks/{id}/relaunch`: claim one existing ordinary failed task, assigned to a
-/// served, unpaused persona with no required rights and every predecessor done, directly into
+/// served, unpaused persona with every predecessor done, directly into
 /// a running owner turn before opening a conversation. The failed task is never reopened to
 /// `todo`, so the automatic dispatcher cannot claim it before confirmation or after a cancel.
 pub(super) async fn relaunch(
@@ -365,11 +362,7 @@ fn claimable(task: &TaskDetail, revision: u64, claim: TaskClaim) -> Result<(), R
         TaskClaim::Start => "todo",
         TaskClaim::Relaunch => "failure",
     };
-    if item.state != from
-        || item.kind != "task"
-        || item.assignee.kind != "persona"
-        || !task.required_rights.is_empty()
-    {
+    if item.state != from || item.kind != "task" || item.assignee.kind != "persona" {
         return Err(transition_refused());
     }
     let Some(before) = item.after.iter().find(|before| before.state != "done") else {

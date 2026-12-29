@@ -97,7 +97,7 @@ fn tasks_are_listed_newest_first_and_no_question() {
     let detail = engine.task("demo-task-edf").unwrap().unwrap();
     assert_eq!(&detail.item, edf);
     assert_eq!(detail.data, Some(serde_json::json!({"demo": true})));
-    assert!(detail.required_rights.is_empty() && detail.evidence.is_empty());
+    assert!(detail.evidence.is_empty());
 }
 
 #[test]
@@ -122,11 +122,6 @@ fn filters_are_equality_on_list_fields() {
             query(|q| q.assignee = Some("persona:shopper".into()))
         )),
         ["demo-task-parcel"]
-    );
-    assert!(
-        list(query(|q| q.assignee = Some("unassigned".into())))
-            .items
-            .is_empty()
     );
     assert_eq!(
         ids(&list(query(|q| q.category = Some("maison".into())))),

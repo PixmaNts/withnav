@@ -246,18 +246,14 @@ impl BoscoDirs {
                     )));
                 }
                 // A backup copies these folders whole.
-                let resolved = resolve(&value)?;
-                for secret in service_secrets() {
-                    let real = resolve(&secret)?;
-                    if [(&value, &secret), (&resolved, &real)]
-                        .iter()
-                        .any(|(ours, secret)| secret.starts_with(ours) || ours.starts_with(secret))
-                    {
-                        return Err(invalid(format!(
-                            "{field} must not hold the service's secrets, such as {}",
-                            secret.display()
-                        )));
-                    }
+                if let Some(secret) = service_secrets()
+                    .iter()
+                    .find(|secret| secret.starts_with(&value) || value.starts_with(secret))
+                {
+                    return Err(invalid(format!(
+                        "{field} must not hold the service's secrets, such as {}",
+                        secret.display()
+                    )));
                 }
                 *slot = value;
             }

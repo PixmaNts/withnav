@@ -7,8 +7,7 @@
 //! wrong one. The key is delivered by `$CREDENTIALS_DIRECTORY/vault-key` (a systemd
 //! credential), else the file `$BOSCO_VAULT_KEY_FILE` names, else the user's
 //! `~/.config/bosco/vault.key`; it must be a regular 32-byte file in an owner-only
-//! mode (0400 or 0600: systemd credentials are 0400), owned by the user and outside the
-//! Bosco home backups copy. A key file that cannot be read, has other permissions or lives
+//! mode (0400 or 0600: systemd credentials are 0400) and outside the Bosco home backups copy. A key file that cannot be read, has other permissions or lives
 //! in the home is refused, naming the path and never the bytes.
 //!
 //! A missing or wrong key does not stop the host: [`status`] and [`startup`] report
@@ -135,8 +134,6 @@ pub enum VaultError {
         "the vault key file {path} has insecure permissions {mode:o}; it must be readable by its owner alone (0400 or 0600)"
     )]
     KeyPermissions { path: PathBuf, mode: u32 },
-    #[error("the vault key file {path} is not owned by this user")]
-    KeyOwner { path: PathBuf },
     #[error("the vault key file {path} is not a regular file holding 32 bytes")]
     KeyShape { path: PathBuf },
     #[error("the vault key file {path} must be outside the home that backups copy")]
@@ -478,20 +475,13 @@ fn load_key(path: &Path, config_dir: &Path) -> Result<Option<[u8; KEY_BYTES]>, V
     }
     #[cfg(unix)]
     {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
+        use std::os::unix::fs::PermissionsExt;
         let mode = metadata.permissions().mode() & 0o777;
         // Owner-only, not exactly 0600: a systemd credential is delivered 0400.
         if mode & 0o077 != 0 {
             return Err(VaultError::KeyPermissions {
                 path: path.to_path_buf(),
                 mode,
-            });
-        }
-        if let Some(uid) = current_uid()
-            && metadata.uid() != uid
-        {
-            return Err(VaultError::KeyOwner {
-                path: path.to_path_buf(),
             });
         }
     }
@@ -509,35 +499,11 @@ fn load_key(path: &Path, config_dir: &Path) -> Result<Option<[u8; KEY_BYTES]>, V
     Ok(Some(key))
 }
 
-#[cfg(target_os = "linux")]
-pub(crate) fn current_uid() -> Option<u32> {
-    use std::os::unix::fs::MetadataExt;
-    std::fs::metadata("/proc/self")
-        .ok()
-        .map(|metadata| metadata.uid())
-}
-
-#[cfg(all(unix, not(target_os = "linux")))]
-pub(crate) fn current_uid() -> Option<u32> {
-    None
-}
-
 fn key_in_home(path: &Path, config_dir: &Path) -> bool {
     let key = absolute(path);
-    let key_resolved = resolved(&key);
-    for root in protected_roots(config_dir) {
-        let root = absolute(&root);
-        let root_resolved = resolved(&root);
-        let key_inside_root = key.starts_with(&root)
-            || key_resolved.as_ref().is_some_and(|k| k.starts_with(&root))
-            || root_resolved.as_ref().is_some_and(|r| {
-                key.starts_with(r) || key_resolved.as_ref().is_some_and(|k| k.starts_with(r))
-            });
-        if key_inside_root {
-            return true;
-        }
-    }
-    false
+    protected_roots(config_dir)
+        .iter()
+        .any(|root| key.starts_with(absolute(root)))
 }
 
 fn protected_roots(config_dir: &Path) -> Vec<PathBuf> {
@@ -553,29 +519,6 @@ fn protected_roots(config_dir: &Path) -> Vec<PathBuf> {
         roots.extend([user.config_dir, user.data_dir, user.persona_roots]);
     }
     roots
-}
-
-/// `path` with its longest existing ancestor canonicalized and the missing components appended;
-/// lexical `..` is resolved without consulting the file system.
-fn resolved(path: &Path) -> Option<PathBuf> {
-    let absolute = absolute(path);
-    let mut existing = absolute.as_path();
-    let mut missing = Vec::new();
-    loop {
-        match std::fs::symlink_metadata(existing) {
-            Ok(_) => break,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                let parent = existing.parent()?;
-                let name = existing.file_name()?;
-                missing.push(name.to_os_string());
-                existing = parent;
-            }
-            Err(_) => return None,
-        }
-    }
-    let mut resolved = std::fs::canonicalize(existing).ok()?;
-    resolved.extend(missing.into_iter().rev());
-    Some(resolved)
 }
 
 fn load_body(file: &Path) -> Result<Option<VaultBody>, VaultError> {

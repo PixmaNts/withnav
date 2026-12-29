@@ -513,7 +513,7 @@ mod tests {
     use crate::time::zone::Zone;
     use ::time::{Duration, OffsetDateTime};
 
-    use crate::time::zone::PARIS;
+    use crate::time::zone::paris;
     use ::time::format_description::well_known::Rfc3339;
 
     fn at(text: &str) -> OffsetDateTime {
@@ -566,22 +566,6 @@ mod tests {
                 Some(at(expected)),
                 "{name}"
             );
-        }
-    }
-
-    #[test]
-    fn previous_zones_keep_hourly_occurrences_from_2020_through_2040() {
-        let cron = Cron::parse("0 * * * *").unwrap();
-        let start = at("2020-01-01T00:00:00Z");
-        let end = at("2041-01-01T00:00:00Z");
-        for (name, old) in [("Europe/Paris", &PARIS as &dyn Zone), ("UTC", &Utc)] {
-            let occurrences = |zone| {
-                cron.firings_after(start, zone)
-                    .map(Result::unwrap)
-                    .take_while(|instant| *instant < end)
-                    .collect::<Vec<_>>()
-            };
-            assert_eq!(occurrences(named_zone(name).unwrap()), occurrences(old));
         }
     }
 
@@ -668,7 +652,7 @@ mod tests {
         assert_eq!(
             texts(
                 "0 14 * * *",
-                &PARIS,
+                paris(),
                 "2026-12-14T00:00:00Z",
                 "2026-12-16T00:00:00Z"
             ),
@@ -677,7 +661,7 @@ mod tests {
         assert_eq!(
             texts(
                 "0 14 * * *",
-                &PARIS,
+                paris(),
                 "2026-07-01T00:00:00Z",
                 "2026-07-02T23:00:00Z"
             ),
@@ -690,11 +674,11 @@ mod tests {
         let cron = Cron::parse("0 14 * * *").unwrap();
         let fired = at("2026-12-15T14:00:00+01:00");
         assert_eq!(
-            cron.next_after(fired, &PARIS).unwrap(),
+            cron.next_after(fired, paris()).unwrap(),
             Some(at("2026-12-16T14:00:00+01:00"))
         );
         assert_eq!(
-            cron.next_after(fired - Duration::seconds(1), &PARIS)
+            cron.next_after(fired - Duration::seconds(1), paris())
                 .unwrap(),
             Some(fired)
         );
@@ -889,7 +873,7 @@ mod tests {
         // Every five minutes: 01:55 CET, then 03:00 CEST, five real minutes later.
         let five = texts(
             "*/5 * * * *",
-            &PARIS,
+            paris(),
             "2027-03-28T00:50:00Z",
             "2027-03-28T01:10:00Z",
         );
@@ -907,7 +891,7 @@ mod tests {
         assert_eq!(
             texts(
                 "0 * * * *",
-                &PARIS,
+                paris(),
                 "2027-03-27T23:30:00Z",
                 "2027-03-28T03:30:00Z"
             ),
@@ -922,7 +906,7 @@ mod tests {
         assert_eq!(
             texts(
                 "30 2 * * *",
-                &PARIS,
+                paris(),
                 "2027-03-26T12:00:00Z",
                 "2027-03-29T12:00:00Z"
             ),
@@ -936,7 +920,7 @@ mod tests {
         assert_eq!(
             texts(
                 "10,40 2 * * *",
-                &PARIS,
+                paris(),
                 "2027-03-28T00:00:00Z",
                 "2027-03-28T12:00:00Z"
             ),
@@ -946,7 +930,7 @@ mod tests {
         assert_eq!(
             texts(
                 "0 14 * * *",
-                &PARIS,
+                paris(),
                 "2027-03-27T00:00:00Z",
                 "2027-03-29T23:00:00Z"
             ),
@@ -964,7 +948,7 @@ mod tests {
         assert_eq!(
             texts(
                 "*/5 * * * *",
-                &PARIS,
+                paris(),
                 "2026-10-25T00:50:00Z",
                 "2026-10-25T01:10:00Z"
             ),
@@ -979,7 +963,7 @@ mod tests {
         assert_eq!(
             texts(
                 "0 * * * *",
-                &PARIS,
+                paris(),
                 "2026-10-24T22:30:00Z",
                 "2026-10-25T03:30:00Z"
             ),
@@ -995,7 +979,7 @@ mod tests {
         assert_eq!(
             texts(
                 "30 2 * * *",
-                &PARIS,
+                paris(),
                 "2026-10-24T12:00:00Z",
                 "2026-10-26T12:00:00Z"
             ),
@@ -1005,7 +989,7 @@ mod tests {
         assert_eq!(
             texts(
                 "0 14 * * *",
-                &PARIS,
+                paris(),
                 "2026-10-24T00:00:00Z",
                 "2026-10-26T23:00:00Z"
             ),
@@ -1027,7 +1011,7 @@ mod tests {
                 let mut previous: Option<OffsetDateTime> = None;
                 let mut count = 0;
                 let end = at(from) + Duration::days(days);
-                for firing in cron.firings_after(at(from), &PARIS) {
+                for firing in cron.firings_after(at(from), paris()) {
                     let firing = firing.unwrap();
                     if firing > end {
                         break;
@@ -1053,7 +1037,7 @@ mod tests {
         let cron = Cron::parse("* * * * *").unwrap();
         for from in ["2027-03-27T00:00:00Z", "2026-10-24T00:00:00Z"] {
             let mut previous = at(from);
-            for firing in cron.firings_after(at(from), &PARIS).take(3 * 24 * 60) {
+            for firing in cron.firings_after(at(from), paris()).take(3 * 24 * 60) {
                 let firing = firing.unwrap();
                 assert!(
                     firing - previous >= Duration::minutes(1),
@@ -1068,19 +1052,19 @@ mod tests {
     fn the_latest_occurrence_is_found_backwards() {
         let cron = Cron::parse("0 14 * * *").unwrap();
         assert_eq!(
-            cron.last_at_or_before(at("2026-12-15T13:00:00Z"), &PARIS)
+            cron.last_at_or_before(at("2026-12-15T13:00:00Z"), paris())
                 .unwrap(),
             Some(at("2026-12-15T13:00:00Z"))
         );
         assert_eq!(
-            cron.last_at_or_before(at("2026-12-15T12:59:00Z"), &PARIS)
+            cron.last_at_or_before(at("2026-12-15T12:59:00Z"), paris())
                 .unwrap(),
             Some(at("2026-12-14T13:00:00Z"))
         );
         let hourly = Cron::parse("0 * * * *").unwrap();
         assert_eq!(
             hourly
-                .last_at_or_before(at("2026-10-25T01:30:00Z"), &PARIS)
+                .last_at_or_before(at("2026-10-25T01:30:00Z"), paris())
                 .unwrap(),
             Some(at("2026-10-25T01:00:00Z")),
             "the second pass of the repeated hour"

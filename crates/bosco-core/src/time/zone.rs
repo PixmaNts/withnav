@@ -4,7 +4,7 @@
 //!
 //! Named zones use the database bundled in the binary, independent of the host's zoneinfo.
 
-use ::time::{Date, Duration, Month, OffsetDateTime, PrimitiveDateTime, Time, UtcOffset};
+use ::time::{Duration, OffsetDateTime, PrimitiveDateTime, UtcOffset};
 use std::fmt::Debug;
 use std::sync::{Arc, LazyLock, OnceLock, PoisonError, RwLock};
 
@@ -78,8 +78,8 @@ pub struct OwnerZone(Arc<RwLock<(&'static str, &'static dyn Zone)>>);
 
 impl Default for OwnerZone {
     fn default() -> Self {
-        let paris = named_zone(DEFAULT_ZONE).unwrap_or((DEFAULT_ZONE, &PARIS));
-        Self(Arc::new(RwLock::new(paris)))
+        let zone = named_zone(DEFAULT_ZONE).expect("the bundled database has the default zone");
+        Self(Arc::new(RwLock::new(zone)))
     }
 }
 
@@ -108,51 +108,6 @@ impl OwnerZone {
 impl Zone for OwnerZone {
     fn offset_at(&self, utc: OffsetDateTime) -> Option<UtcOffset> {
         self.get().1.offset_at(utc)
-    }
-}
-
-/// A zone following the European Union's summer-time rule, in force since 1996: summer time from
-/// 01:00 UTC on the last Sunday of March to 01:00 UTC on the last Sunday of October. Instants
-/// before 1996 are refused: Europe/Paris followed other rules then (summer time ended in
-/// September until 1995), and only the tz database records them.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct EuSummerTime {
-    pub standard: UtcOffset,
-    pub summer: UtcOffset,
-}
-
-/// Europe/Paris, the default configured zone: UTC+1, UTC+2 in summer.
-pub(crate) const PARIS: EuSummerTime = EuSummerTime {
-    standard: hours(1),
-    summer: hours(2),
-};
-
-const fn hours(h: i8) -> UtcOffset {
-    match UtcOffset::from_hms(h, 0, 0) {
-        Ok(offset) => offset,
-        Err(_) => panic!("offset in range"),
-    }
-}
-
-fn last_sunday_at_one_utc(year: i32, month: Month) -> Option<OffsetDateTime> {
-    let last = Date::from_calendar_date(year, month, month.length(year)).ok()?;
-    let back = last.weekday().number_days_from_sunday();
-    let sunday = last.checked_sub(Duration::days(i64::from(back)))?;
-    Some(sunday.with_time(Time::from_hms(1, 0, 0).ok()?).assume_utc())
-}
-
-impl Zone for EuSummerTime {
-    fn offset_at(&self, utc: OffsetDateTime) -> Option<UtcOffset> {
-        if utc.year() < 1996 {
-            return None;
-        }
-        let start = last_sunday_at_one_utc(utc.year(), Month::March)?;
-        let end = last_sunday_at_one_utc(utc.year(), Month::October)?;
-        Some(if start <= utc && utc < end {
-            self.summer
-        } else {
-            self.standard
-        })
     }
 }
 
@@ -248,6 +203,11 @@ pub fn resolve(local: PrimitiveDateTime, zone: &dyn Zone) -> Result<Resolved, Zo
             Resolved::Skipped { next: at(high)? }
         }
     })
+}
+
+#[cfg(test)]
+pub(crate) fn paris() -> &'static dyn Zone {
+    named_zone(DEFAULT_ZONE).expect("bundled").1
 }
 
 #[cfg(test)]

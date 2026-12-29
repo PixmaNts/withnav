@@ -85,10 +85,9 @@ impl Daily {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::time::zone::ZoneError;
     use ::time::{OffsetDateTime, Time};
 
-    use crate::time::zone::PARIS;
+    use crate::time::zone::paris;
     use ::time::format_description::well_known::Rfc3339;
 
     fn at(text: &str) -> OffsetDateTime {
@@ -106,7 +105,7 @@ mod tests {
         let firings = |schedule: Daily, from: &str, to: &str| -> Vec<OffsetDateTime> {
             let to = at(to);
             schedule
-                .firings_after(at(from), &PARIS)
+                .firings_after(at(from), paris())
                 .map(Result::unwrap)
                 .take_while(|t| *t <= to)
                 .collect()
@@ -133,18 +132,14 @@ mod tests {
         let digest = daily(8, 0);
         let fired = at("2026-12-09T08:00:00+01:00");
         assert_eq!(
-            digest.next_after(fired, &PARIS).unwrap(),
+            digest.next_after(fired, paris()).unwrap(),
             at("2026-12-10T08:00:00+01:00")
         );
         assert_eq!(
             digest
-                .next_after(at("2026-12-09T07:59:59+01:00"), &PARIS)
+                .next_after(at("2026-12-09T07:59:59+01:00"), paris())
                 .unwrap(),
             fired
         );
-
-        // Before the zone's rules, nothing is guessed.
-        let early = at("1995-06-01T12:00:00Z");
-        assert_eq!(digest.next_after(early, &PARIS), Err(ZoneError::NoRule));
     }
 }

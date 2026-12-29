@@ -742,7 +742,7 @@ mod tests {
         let env = Env::new(
             BTreeMap::from([("fields".to_owned(), fields)]),
             now(),
-            &crate::time::zone::PARIS,
+            crate::time::zone::paris(),
         );
         evaluate(&expr, &env, limits)
     }
@@ -965,7 +965,7 @@ mod tests {
 
         // Only the given values are reachable; an unbound name fails the step.
         let os = parse("os is None", &SyntaxLimits::default()).unwrap();
-        let empty = Env::new(BTreeMap::new(), now(), &crate::time::zone::PARIS);
+        let empty = Env::new(BTreeMap::new(), now(), crate::time::zone::paris());
         let diagnostic = evaluate(&os, &empty, &Limits::default()).unwrap_err();
         assert_eq!(diagnostic.code, Code::Input);
         let clock = parse("now == now", &SyntaxLimits::default()).unwrap();

@@ -82,12 +82,6 @@ impl fmt::Display for CronError {
 
 impl std::error::Error for CronError {}
 
-/// The rules of zone `name`, if this build has them.
-#[must_use]
-pub fn named_zone(name: &str) -> Option<&'static dyn Zone> {
-    zone::named_zone(name).map(|(_, rules)| rules)
-}
-
 /// One field's accepted values, as bits.
 struct Field {
     mask: u64,
@@ -586,7 +580,7 @@ mod tests {
                 schedule.cron.next_after(from, schedule.zone).unwrap(),
                 schedule
                     .cron
-                    .next_after(from, named_zone(target).unwrap())
+                    .next_after(from, zone::named_zone(target).unwrap().1)
                     .unwrap(),
                 "{link}"
             );

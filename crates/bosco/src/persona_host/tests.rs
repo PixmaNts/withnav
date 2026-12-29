@@ -1195,6 +1195,60 @@ async fn automatic_task_personas_are_the_served_ones_switched_on() {
     host.close().await;
 }
 
+// Given Bosco's definition granting by name, by group and by MCP server
+// When the editor shows it, then saves it unchanged
+// Then what it shows is what the file grants, before and after, and the grants are the same
+#[tokio::test]
+async fn the_editor_shows_and_keeps_exactly_the_grants_the_file_reads() {
+    let (_root, dirs, engine) = home();
+    crate::dirs::create_private(&dirs.personas_dir).unwrap();
+    std::fs::write(
+        crate::personas::definition_file(&dirs.personas_dir, Persona::Bosco),
+        "---\ndescription: d\ntools:\n  read: true\n  bash: false\ngroups: [tasks]\n\
+         mcp:\n  - {server: searxng, tool: web}\nmcp_servers: [notes]\nagents: [claude]\n\
+         only_model: true\nauto_tasks: true\nauto_tasks_per_hour: 4\n---\nrole\n",
+    )
+    .unwrap();
+    let host = PersonaHost::start_only(&dirs, None, &[Persona::Bosco], &engine).unwrap();
+    let editor = host.editor();
+    let before = editor.on_disk(&Persona::Bosco).unwrap();
+    let shown = editor.view(&Persona::Bosco).await.unwrap();
+    let saved = editor.save(&Persona::Bosco, shown.as_edit()).await.unwrap();
+    assert_eq!(editor.on_disk(&Persona::Bosco).unwrap(), before);
+    for view in [shown, saved] {
+        let mut granted: Vec<&str> = (view.tools.iter())
+            .flat_map(|group| &group.tools)
+            .filter(|tool| tool.granted)
+            .map(|tool| tool.name.as_str())
+            .collect();
+        granted.sort_unstable();
+        assert_eq!(granted, ["read", "task_create", "tasks_read"]);
+        let whole: Vec<&str> = (view.tools.iter())
+            .filter(|group| group.whole)
+            .map(|group| group.id)
+            .collect();
+        assert_eq!(whole, ["tasks"]);
+        let servers: Vec<(&str, bool, &[String])> = (view.mcp.servers.iter())
+            .map(|s| (s.id.as_str(), s.whole, s.granted.as_slice()))
+            .collect();
+        assert_eq!(
+            servers,
+            [
+                ("notes", true, &[][..]),
+                ("searxng", false, &["web".to_owned()][..]),
+            ]
+        );
+        assert_eq!(view.agents, ["claude"]);
+        assert_eq!(view.access, "full");
+        assert!(view.only_model && view.auto_tasks);
+        assert_eq!(
+            (view.auto_tasks_concurrent, view.auto_tasks_per_hour),
+            (None, Some(4))
+        );
+    }
+    host.close().await;
+}
+
 // Given a running host
 // When the owner's limits of automatic tasks are saved
 // Then the next look at the board counts with them

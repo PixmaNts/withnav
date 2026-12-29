@@ -42,12 +42,3 @@ impl RunState {
         }
     }
 }
-
-/// A fence is valid only for the current owner and generation, strictly before expiry.
-/// Times are Unix milliseconds; generation changes are persisted atomically by the store.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Claim {
-    pub owner: String,
-    pub generation: u64,
-    pub expires_at: i64,
-}

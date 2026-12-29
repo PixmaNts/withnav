@@ -110,8 +110,8 @@ fn lock_owner(session_id: &str) -> String {
     format!("{LOCK_PREFIX}{session_id}")
 }
 
-/// Bosco incident task of an attempt whose outside effect is in doubt: one per task and
-/// attempt, so a second closing of the same attempt finds it instead of raising another.
+/// Bosco's incident task of an attempt whose outside effect is in doubt: one per task and
+/// attempt.
 fn incident_task_id(task: &str, generation: i64) -> String {
     format!("persona-attempt:{task}:{generation}")
 }

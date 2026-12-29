@@ -2,8 +2,8 @@
 //! `kanban.owner_done@1` kind, and the admission of one transition inside the task write that
 //! makes it, for the workflows whose approved version names that task at the revision it left.
 //!
-//! The owner's two ways of finishing a task (the finish request and an edit to `done`) call
-//! [`wake_on_owner_done`] in their own transaction, after their update applied. With no
+//! The owner's change of a task (the finish request or an edit to `done`) calls
+//! [`wake_on_owner_done`] in its own transaction, after its update applied. With no
 //! eligible workflow it writes nothing and the write is exactly what it was. With one or more,
 //! one event and one run per eligible workflow are stored with the task's new revision, or the
 //! whole write is rolled back: a task is never left done without the wakes it owed.

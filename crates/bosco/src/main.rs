@@ -501,7 +501,7 @@ fn main() -> ExitCode {
                 )
                 .add_directive("rmcp=off".parse().expect("static log directive")),
         )
-        .with_writer(std::io::stderr)
+        .with_writer(bosco::journal::Journal::stderr())
         // Colour codes are noise in the journal of a service or in a file.
         .with_ansi(
             std::io::IsTerminal::is_terminal(&std::io::stderr())

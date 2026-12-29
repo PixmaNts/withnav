@@ -44,6 +44,7 @@ pub mod grants;
 pub mod health;
 pub mod host;
 pub mod introspection;
+pub mod journal;
 pub mod n1;
 pub mod note_runs;
 pub mod off_conversation;

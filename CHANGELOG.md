@@ -74,7 +74,6 @@ requests land in `develop`.
 
 ### Changed
 
-- Bosco: a warning or an error whose cause lasts is now written to the log at each attempt.
 - Bosco asks no permission for what stays with it: reading its own data, drawing an answer and
   proposing. A new home with no decision model asks you one thing for a new persona: the proposal.
   A written rule still asks or denies.

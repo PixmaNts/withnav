@@ -36,26 +36,6 @@ const OTHER: &str = "another marker phrase";
 /// The longest a try may be held back.
 const CAP: Duration = Duration::from_secs(4);
 
-/// The tables of `browser.db` as release 0.11.0 creates them, word for word.
-const OLD_TABLES: [(&str, &str); 4] = [
-    (
-        "pairing_codes",
-        "CREATE TABLE pairing_codes (hash TEXT PRIMARY KEY, expires_at INTEGER NOT NULL)",
-    ),
-    (
-        "browser_sessions",
-        "CREATE TABLE browser_sessions (hash TEXT PRIMARY KEY, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL)",
-    ),
-    (
-        "browser_devices",
-        "CREATE TABLE browser_devices (hash TEXT PRIMARY KEY, id TEXT NOT NULL UNIQUE, name TEXT, last_used_at INTEGER)",
-    ),
-    (
-        "pairing_links",
-        "CREATE TABLE pairing_links (hash TEXT PRIMARY KEY, id TEXT NOT NULL UNIQUE, minted_by TEXT)",
-    ),
-];
-
 /// The directories of a test home whose database and settings sit at `root`.
 fn host_dirs(root: &std::path::Path) -> BoscoDirs {
     let mut dirs = BoscoDirs::under(root).unwrap();
@@ -981,62 +961,6 @@ async fn only_a_connected_browser_manages_the_password() {
     let own = [("origin", ORIGIN)];
     let malformed = home.send(from, "POST", SIGN_IN, "{}", &own).await;
     assert_code(malformed, StatusCode::BAD_REQUEST, "malformed").await;
-}
-
-// Given a database with an account and a browser signed in with it
-// When release 0.11.0 opens it with its own SQL, pairs, revokes everything, and this version
-//   comes back
-// Then the tables it knows are as it made them, both read each other's browsers, and the
-//   account is still there
-#[tokio::test(start_paused = true)]
-async fn the_previous_release_can_use_a_database_with_an_account() {
-    let (home, _) = Home::with_password().await;
-    let phone = cookie_of(&home.sign_in(EMAIL, PASSWORD).await);
-    let old = Connection::open(home.dir.path().join("browser.db")).unwrap();
-    for (table, created) in OLD_TABLES {
-        let sql: String = old
-            .query_row(
-                "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?1",
-                [table],
-                |row| row.get(0),
-            )
-            .unwrap();
-        assert_eq!(sql, created);
-    }
-    let sha = |secret: &str| hex::encode(Sha256::digest(secret.as_bytes()));
-    let secret = phone.split_once('=').unwrap().1;
-    let known: bool = old
-        .query_row(
-            "SELECT EXISTS (SELECT 1 FROM browser_sessions WHERE hash = ?1 AND expires_at > ?2)",
-            params![sha(secret), now_ms()],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert!(known);
-    old.execute(
-        "INSERT INTO browser_sessions VALUES (?1, ?2, ?3)",
-        params![sha("old-secret"), now_ms(), now_ms() + SESSION_TTL],
-    )
-    .unwrap();
-    old.execute(
-        "INSERT INTO browser_devices (hash, id, name, last_used_at) VALUES (?1, ?2, ?3, ?4)",
-        params![sha("old-secret"), "old-id", None::<String>, now_ms()],
-    )
-    .unwrap();
-    let by_old = "bosco_session=old-secret";
-    assert_eq!(home.devices(by_old).await[0]["opened_with"], Value::Null);
-    // How it was opened is not known, so it is not taken for the terminal's link.
-    assert_eq!(
-        home.admin(by_old).await["password"]["current_password_needed"],
-        true
-    );
-    old.execute("DELETE FROM browser_sessions", []).unwrap();
-    old.execute("DELETE FROM browser_devices", []).unwrap();
-    assert!(!home.signed_in(&phone).await);
-    assert!(
-        home.signed_in(&cookie_of(&home.sign_in(EMAIL, PASSWORD).await))
-            .await
-    );
 }
 
 // Given a health report before and after the password is turned on

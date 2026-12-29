@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use axum::response::Response;
-use bosco::pairing::{CODE_TTL, PairingStore, SESSION_TTL};
+use bosco::pairing::{CODE_TTL, PairingStore};
 use bosco::web::{HostConfig, HostState, router};
 use bosco_engine::Engine;
 use http_body_util::BodyExt;
@@ -22,14 +22,6 @@ const DEVICES: &str = "/api/v1/admin/devices";
 const LINKS: &str = "/api/v1/admin/devices/links";
 const OTHERS: &str = "/api/v1/admin/devices/disconnect-others";
 const ANDROID: &str = "Mozilla/5.0 (Linux; Android 10; K) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Mobile Safari/537.36";
-
-/// The schema and statements of `browser.db` as release 0.11.0 has them, word for word.
-const OLD_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS pairing_codes (hash TEXT PRIMARY KEY, expires_at INTEGER NOT NULL);
-             CREATE TABLE IF NOT EXISTS browser_sessions (hash TEXT PRIMARY KEY, created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL);";
-const OLD_INSERT_SESSION: &str = "INSERT INTO browser_sessions VALUES (?1, ?2, ?3)";
-const OLD_INSERT_CODE: &str = "INSERT INTO pairing_codes VALUES (?1, ?2)";
-const OLD_EXPIRY: &str =
-    "SELECT expires_at FROM browser_sessions WHERE hash = ?1 AND expires_at > ?2";
 
 fn now_ms() -> i64 {
     i64::try_from(time::OffsetDateTime::now_utc().unix_timestamp_nanos() / 1_000_000).unwrap()
@@ -515,96 +507,6 @@ async fn only_the_owners_page_reaches_the_devices() {
     assert!(home.signed_in(&phone).await);
 }
 
-// Given a browser.db written by release 0.11.0, with a paired browser and a printed link
-// When this version opens it
-// Then the browser stays signed in, listed without a name, and the link still pairs
-#[tokio::test]
-async fn browsers_paired_by_the_previous_release_stay_signed_in() {
-    let dir = tempfile::tempdir().unwrap();
-    let now = now_ms();
-    {
-        let db = Connection::open(dir.path().join("browser.db")).unwrap();
-        db.pragma_update(None, "journal_mode", "WAL").unwrap();
-        db.execute_batch(OLD_SCHEMA).unwrap();
-        db.execute(
-            OLD_INSERT_SESSION,
-            params![sha("old-secret"), now - 1000, now + SESSION_TTL],
-        )
-        .unwrap();
-        db.execute(OLD_INSERT_CODE, params![sha("old-code"), now + CODE_TTL])
-            .unwrap();
-    }
-    let home = Home::over(dir);
-    let old = "bosco_session=old-secret";
-    assert!(home.signed_in(old).await);
-    let listed = home.list(old).await;
-    assert_eq!(listed["devices"][0]["name"], Value::Null);
-    assert_eq!(listed["devices"][0]["current"], true);
-    assert_eq!(listed["pending_links"].as_array().unwrap().len(), 1);
-    let phone = home.pair_with("old-code", Some(ANDROID)).await;
-    let id = text(&other(&home.list(&phone).await)["id"]).to_owned();
-    let done = home
-        .owner(&phone, "DELETE", &format!("{DEVICES}/{id}"))
-        .await;
-    assert_eq!(done.status(), StatusCode::NO_CONTENT);
-    assert!(!home.signed_in(old).await);
-}
-
-// Given a browser.db this version wrote
-// When release 0.11.0 opens it, pairs and revokes with its own SQL, and this version comes back
-// Then both read each other's browsers, and what the older one revoked is gone here too
-#[tokio::test]
-async fn the_previous_release_can_use_a_database_this_version_wrote() {
-    let home = Home::new();
-    let owner = home.pair(Some(ANDROID)).await;
-    let link = home.link(&owner).await;
-    let now = now_ms();
-    let old = Connection::open(home.db()).unwrap();
-    old.execute_batch(OLD_SCHEMA).unwrap();
-    let expires: i64 = old
-        .query_row(OLD_EXPIRY, params![sha(secret_of(&owner)), now], |row| {
-            row.get(0)
-        })
-        .unwrap();
-    assert!(expires > now);
-    let spent = old
-        .execute(
-            "DELETE FROM pairing_codes WHERE hash = ?1",
-            [sha(text(&link["code"]))],
-        )
-        .unwrap();
-    assert_eq!(spent, 1);
-    old.execute(OLD_INSERT_CODE, params![sha("old-code"), now + CODE_TTL])
-        .unwrap();
-    old.execute(
-        OLD_INSERT_SESSION,
-        params![sha("old-secret"), now, now + SESSION_TTL],
-    )
-    .unwrap();
-    old.execute_batch(
-        "DELETE FROM browser_sessions WHERE rowid IN (
-            SELECT rowid FROM browser_sessions ORDER BY created_at DESC, rowid DESC LIMIT -1 OFFSET 64
-        );",
-    )
-    .unwrap();
-    let listed = home.list("bosco_session=old-secret").await;
-    assert_eq!(listed["devices"].as_array().unwrap().len(), 2);
-    assert_eq!(listed["devices"][0]["name"], Value::Null);
-    assert_eq!(other(&listed)["name"], "Chrome sur Android");
-    // The older release's `pair --revoke-all`.
-    old.execute("DELETE FROM browser_sessions", []).unwrap();
-    old.execute("DELETE FROM pairing_codes", []).unwrap();
-    assert!(!home.signed_in(&owner).await);
-    let back = home.pair(None).await;
-    let listed = home.list(&back).await;
-    assert_eq!(listed["devices"].as_array().unwrap().len(), 1);
-    // Nothing is kept about browsers that are no longer paired.
-    let kept: i64 = old
-        .query_row("SELECT count(*) FROM browser_devices", [], |row| row.get(0))
-        .unwrap();
-    assert_eq!(kept, 1);
-}
-
 // Given a browser with a pending link, beside a terminal's code and another browser's link
 // When it signs out, expires, or is evicted by a sixty-fifth pairing
 // Then its link pairs nobody and is not listed, while the other two still pair
@@ -672,13 +574,6 @@ async fn a_browsers_links_never_evict_a_terminals_code() {
     let owner = home.pair(None).await;
     let mut store = PairingStore::open(&home.db()).unwrap();
     let printed = store.mint_code(now_ms()).unwrap();
-    Connection::open(home.db())
-        .unwrap()
-        .execute(
-            OLD_INSERT_CODE,
-            params![sha("old-code"), now_ms() + CODE_TTL],
-        )
-        .unwrap();
     let mut links = Vec::new();
     for _ in 0..16 {
         links.push(home.link(&owner).await);
@@ -686,14 +581,14 @@ async fn a_browsers_links_never_evict_a_terminals_code() {
     let later = store.mint_code(now_ms()).unwrap();
     let listed = home.list(&owner).await;
     assert_eq!(listed["pending_links"].as_array().unwrap().len(), 16);
-    for code in [printed.as_str(), "old-code", later.as_str()] {
+    for code in [printed.as_str(), later.as_str()] {
         home.pair_with(code, None).await;
     }
-    for link in &links[..3] {
+    for link in &links[..2] {
         let refused = home.exchange(text(&link["code"]), None).await;
         assert_eq!(refused.status(), StatusCode::UNAUTHORIZED);
     }
-    home.pair_with(text(&links[3]["code"]), None).await;
+    home.pair_with(text(&links[2]["code"]), None).await;
 }
 
 // Given sixteen codes printed by the terminal

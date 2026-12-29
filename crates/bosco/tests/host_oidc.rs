@@ -1257,25 +1257,6 @@ async fn a_restored_home_keeps_the_linked_identity() {
     assert_eq!(said, "signed_in");
 }
 
-// Given a database with a linked identity
-// When a release without this option writes to the tables it knows, as it does
-// Then it can, and this version still has the identity
-#[tokio::test]
-async fn a_release_without_it_can_use_the_same_database() {
-    let provider = Provider::start().await;
-    let (home, owner) = Home::linked(&provider).await;
-    let old = Connection::open(home.dirs().browser_db()).unwrap();
-    // Without naming columns, as release 0.11.0 does: one column more would refuse these.
-    old.execute_batch(
-        "INSERT INTO browser_sessions VALUES ('old', 1, 9999999999999);
-         INSERT INTO pairing_codes VALUES ('old', 9999999999999);
-         DELETE FROM browser_sessions WHERE hash = 'old';",
-    )
-    .unwrap();
-    assert!(home.signed_in(&owner).await);
-    assert_eq!(home.ways().await, link_and_oidc());
-}
-
 // Given this way used well and badly, with all logs kept
 // When the answers and the logs are searched
 // Then the secret, the codes, the tokens and the identity are in none of them

@@ -167,13 +167,6 @@ async fn admission_deduplicates_and_conflicts() {
         Outcome::Conflict(1)
     );
     let reader = open_reader(&store.path).unwrap();
-    assert_eq!(
-        reader
-            .query_row("SELECT count(*) FROM event_conflict", [], |r| r
-                .get::<_, i64>(0))
-            .unwrap(),
-        1
-    );
     store
         .write(|tx| {
             tx.execute("UPDATE fixture_credentials SET active=0", [])?;
@@ -234,13 +227,6 @@ async fn admission_deduplicates_and_conflicts() {
             .await
             .unwrap(),
         Outcome::Duplicate(1)
-    );
-    assert_eq!(
-        reader
-            .query_row("SELECT count(*) FROM event_conflict", [], |r| r
-                .get::<_, i64>(0))
-            .unwrap(),
-        1
     );
     clock.0.store(1_000_000, Ordering::SeqCst);
     let new =
@@ -405,13 +391,9 @@ async fn committed_duplicate_survives_policy_change_but_not_revocation() {
     );
     let db = open_reader(&path).unwrap();
     assert_eq!(
-        db.query_row(
-            "SELECT (SELECT count(*) FROM event), (SELECT count(*) FROM event_conflict)",
-            [],
-            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
-        )
-        .unwrap(),
-        (1, 0)
+        db.query_row("SELECT count(*) FROM event", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        1
     );
 }
 
@@ -481,12 +463,6 @@ fn conflict_rolls_back_with_its_caller_transaction() {
         Outcome::Conflict(1)
     );
     tx.rollback().unwrap();
-    assert_eq!(
-        db.query_row("SELECT count(*) FROM event_conflict", [], |r| r
-            .get::<_, i64>(0))
-            .unwrap(),
-        0
-    );
 }
 
 #[tokio::test]
@@ -664,13 +640,9 @@ async fn batch_preserves_input_order_and_commits_duplicate_and_conflict_outcomes
     );
     let db = open_reader(&path).unwrap();
     assert_eq!(
-        db.query_row(
-            "SELECT (SELECT count(*) FROM event),(SELECT count(*) FROM event_conflict)",
-            [],
-            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
-        )
-        .unwrap(),
-        (2, 1)
+        db.query_row("SELECT count(*) FROM event", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        2
     );
 }
 

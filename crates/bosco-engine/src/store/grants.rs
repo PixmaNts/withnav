@@ -46,7 +46,7 @@ pub(super) fn withdrawn_at(
         .query_row(
             "SELECT revoked_at FROM grant_right
              WHERE holder_kind=?1 AND holder_id=?2 AND target_kind=?3 AND target_id=?4
-               AND right_name=?5 AND provenance='definition' AND definition_kind='workflow'
+               AND right_name=?5 AND definition_kind='workflow'
                AND definition_id=?6
              ORDER BY definition_version DESC LIMIT 1",
             params![
@@ -136,14 +136,13 @@ fn held(tx: &Transaction<'_>, workflow: &str) -> rusqlite::Result<Vec<Held>> {
             (SELECT h.revoked_at FROM grant_right h
              WHERE h.holder_kind=g.holder_kind AND h.holder_id=g.holder_id
                AND h.target_kind=g.target_kind AND h.target_id=g.target_id
-               AND h.right_name=g.right_name AND h.provenance='definition'
-               AND h.definition_kind='workflow' AND h.definition_id=?1
+               AND h.right_name=g.right_name AND h.definition_kind='workflow' AND h.definition_id=?1
              ORDER BY h.definition_version DESC LIMIT 1) AS withdrawn_at,
             MIN((SELECT v.approved_at FROM definition_version v
                  WHERE v.target_kind='workflow' AND v.target_id=g.definition_id
                    AND v.version=g.definition_version))
          FROM grant_right g
-         WHERE g.provenance='definition' AND g.definition_kind='workflow' AND g.definition_id=?1
+         WHERE g.definition_kind='workflow' AND g.definition_id=?1
            AND ((g.target_kind IN (?2,?4) AND g.right_name=?3 AND g.holder_kind='workflow')
              OR (g.target_kind='workflow' AND g.right_name='execute' AND g.holder_kind='persona'))
          GROUP BY g.holder_kind, g.holder_id, g.target_kind, g.target_id
@@ -538,7 +537,7 @@ impl Store {
             let revoked = tx.execute(
                 "UPDATE grant_right SET revoked_at=?6
                  WHERE holder_kind=?1 AND holder_id=?2 AND target_kind=?3 AND target_id=?4
-                   AND right_name=?5 AND provenance='definition' AND definition_kind='workflow'
+                   AND right_name=?5 AND definition_kind='workflow'
                    AND definition_id=?7 AND revoked_at IS NULL",
                 params![
                     right[0], right[1], right[2], right[3], right[4], now_ms, workflow

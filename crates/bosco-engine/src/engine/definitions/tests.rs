@@ -1266,10 +1266,6 @@ fn source_admission_dedupes_by_id_and_checks_generation_state_and_health() {
         home.count("SELECT CAST(COUNT(*) AS TEXT) FROM event WHERE source_id='source.prices'"),
         1
     );
-    assert_eq!(
-        home.count("SELECT CAST(COUNT(*) AS TEXT) FROM event_conflict"),
-        0
-    );
 
     let stale = home
         .rt
@@ -1430,7 +1426,7 @@ fn a_callable_contract_activates_execute_grants_and_round_trips_persona_visibili
         home.count(
             "SELECT CAST(COUNT(*) AS TEXT) FROM grant_right
              WHERE holder_kind='persona' AND target_kind='workflow' AND target_id='classeur'
-               AND right_name='execute' AND provenance='definition' AND definition_version=1
+               AND right_name='execute' AND definition_version=1
                AND revoked_at IS NULL"
         ),
         2

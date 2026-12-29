@@ -48,12 +48,10 @@ impl Home {
         self.sql(&format!(
             "INSERT INTO event(admission_id,source_id,event_id,kind,kind_version,trust,occurred,received,admission_sequence,content_hash,payload,evidence)
                VALUES ({n},'src','e{n}','demo.x',1,'external','2026-01-01T00:00:00Z',1,{n},'hash{n}','{{\"text\":\"{SECRET}\"}}','mail:{n}');
-             INSERT INTO event_conflict(admission_id,original_hash,conflicting_hash,received,original_content,conflicting_content)
-               VALUES ({n},'hash{n}','other',1,'{SECRET}','{SECRET}');
              INSERT INTO run(id,event_admission_id,workflow_id,definition_version,state,admission_sequence,remaining_allowance_ms,failure_cause,finished_at)
                VALUES ('{id}',{n},'w',1,'{state}',{n},5,'cause',{finished});
-             INSERT INTO node_result(run_id,node_id,iteration,result,masked_input,duration_ms)
-               VALUES ('{id}','step',0,'\"{SECRET}\"','{SECRET}',12);
+             INSERT INTO node_result(run_id,node_id,iteration,result,duration_ms)
+               VALUES ('{id}','step',0,'\"{SECRET}\"',12);
              INSERT INTO output(run_id,workflow_id,name,triggering_time,admission_sequence,schema_version,value)
                VALUES ('{id}','w','out',1,{n},1,'\"journal\"');
              INSERT INTO effect(id,run_id,node_id,iteration,attempt,effect_class,state,outcome)
@@ -120,9 +118,7 @@ fn holding(home: &Home, id: &str) -> Vec<String> {
     let event = format!("admission_id=(SELECT event_admission_id FROM run WHERE id='{id}') AND");
     [
         format!("SELECT 'event' FROM event WHERE {event} payload IS NOT NULL"),
-        format!("SELECT 'conflict' FROM event_conflict WHERE {event} (original_content IS NOT NULL OR conflicting_content IS NOT NULL)"),
         format!("SELECT 'result' FROM node_result WHERE run_id='{id}' AND result IS NOT NULL"),
-        format!("SELECT 'input' FROM node_result WHERE run_id='{id}' AND masked_input IS NOT NULL"),
         format!("SELECT 'outcome' FROM effect WHERE run_id='{id}' AND outcome IS NOT NULL"),
     ]
     .iter()
@@ -157,15 +153,15 @@ async fn only_final_runs_ended_more_than_thirty_days_ago_are_erased_by_default()
     assert_eq!(home.purge().await, 5);
     old.sort();
     assert_eq!(home.erased(), old);
-    assert_eq!(holding(&home, "failed-edge").len(), 5);
-    assert_eq!(holding(&home, "live-waiting").len(), 5);
+    assert_eq!(holding(&home, "failed-edge").len(), 3);
+    assert_eq!(holding(&home, "live-waiting").len(), 3);
 }
 
 // Given an old finished run with content in every column
 // When it is erased
 // Then no content is left, in the rows or in the bytes of the database and its log, while the
-//   run, its event's identity and digest, the conflict's digests, the path, the effect's
-//   identity and the declared output are what they were
+//   run, its event's identity and digest, the path, the effect's identity and the declared
+//   output are what they were
 #[tokio::test]
 async fn erasing_blanks_every_content_and_keeps_every_identity() {
     let home = home().await;
@@ -173,7 +169,6 @@ async fn erasing_blanks_every_content_and_keeps_every_identity() {
     let kept = [
         "SELECT json_array(id,event_admission_id,workflow_id,definition_version,state,failure_cause,finished_at,admission_sequence) FROM run",
         "SELECT json_array(source_id,event_id,kind,kind_version,occurred,received,admission_sequence,content_hash,evidence) FROM event",
-        "SELECT json_array(admission_id,original_hash,conflicting_hash,received) FROM event_conflict",
         "SELECT json_array(run_id,node_id,iteration,duration_ms) FROM node_result",
         "SELECT json_array(id,run_id,node_id,iteration,attempt,effect_class,state) FROM effect",
         "SELECT json_array(run_id,workflow_id,name,triggering_time,value) FROM output",
@@ -198,7 +193,7 @@ async fn erasing_blanks_every_content_and_keeps_every_identity() {
 
 // Given old finished runs something still needs: a call being sent, an unknown outcome whose
 //   incident is open or missing, an agent's tool call in doubt, a pending question, a waiting
-//   caller, an open task the run created, an open incident naming the run, a live owning task
+//   caller, an open task the run created, an open incident naming the run
 // When the purge runs, then the owner settles each, then it runs again
 // Then nothing is erased the first time, and everything the second
 #[tokio::test]
@@ -213,7 +208,6 @@ async fn a_run_something_still_needs_is_kept_until_it_is_settled() {
         "child",
         "created",
         "incident",
-        "owned",
     ];
     for (n, id) in ids.iter().enumerate() {
         home.run(id, n as i64 + 1, "failed", Some(day(1))).await;
@@ -228,26 +222,24 @@ async fn a_run_something_still_needs_is_kept_until_it_is_settled() {
     let recovery = "'effect_recovery',NULL";
     home.sql(&format!(
         "UPDATE effect SET state='dispatching' WHERE id='effect-dispatching';
-         {}{}{}{}{}
+         {}{}{}{}
          UPDATE effect SET state='unknown',incident_task_id='effect-recovery:effect-unknown' WHERE id='effect-unknown';
          UPDATE effect SET state='unknown' WHERE id='effect-unnamed';
          INSERT INTO agent_call VALUES ('agent','step',1,0,'mail',0,1,1,'ok'),('agent','step',2,0,'mail',0,1,NULL,NULL),('agent','step',3,0,'mail',0,1,2,'interrupted');
          INSERT INTO run_question(id,request_id,run_id,node_id,iteration,binding,request,options,state,created_at,expires_at)
            VALUES ('c','c','question','step',0,'{}','{{}}','[]','pending',1,2);
-         INSERT INTO nested_call VALUES ('parent','step','child',1,1);
-         UPDATE run SET owning_task_id='owner-task' WHERE id='owned';",
+         INSERT INTO nested_call VALUES ('parent','step','child',1,1);",
         task("effect-recovery:effect-unknown", "incident", recovery),
         task("effect-recovery:agent:agent:step:2", "incident", recovery),
         task("run:created:step:0", "task", "'workflow','w'"),
         task("workflow-failure:w:incident", "incident", "'workflow_failure',NULL"),
-        task("owner-task", "task", "'owner',NULL"),
         "a".repeat(64),
     ))
     .await;
     assert_eq!(home.purge().await, 0, "{:?}", home.erased());
     assert_eq!(home.erased(), Vec::<String>::new());
     for id in ids {
-        assert_eq!(holding(&home, id).len(), 5, "{id}");
+        assert_eq!(holding(&home, id).len(), 3, "{id}");
     }
 
     home.sql(
@@ -273,7 +265,7 @@ async fn an_event_keeps_its_payload_while_one_of_its_runs_may_read_it() {
     home.sql("INSERT INTO run(id,event_admission_id,workflow_id,state,admission_sequence) VALUES ('b',1,'w2','held',1);")
         .await;
     assert_eq!(home.purge().await, 1);
-    assert_eq!(holding(&home, "a"), ["event", "conflict"]);
+    assert_eq!(holding(&home, "a"), ["event"]);
     home.sql("UPDATE run SET state='cancelled',finished_at=2 WHERE id='b';")
         .await;
     assert_eq!(home.purge().await, 1);
@@ -387,7 +379,7 @@ async fn a_batch_is_checked_again_when_it_is_erased() {
     };
     assert_eq!(
         home.store
-            .write_retention(0, off, 0, "owner".into(), home.now())
+            .write_retention(0, off, 0, home.now())
             .await
             .unwrap(),
         RetentionWrite::Applied
@@ -410,13 +402,7 @@ async fn the_setting_is_checked_against_its_revision_and_a_shorter_one_asks_firs
     home.run("forty", 2, "succeeded", Some(day(60))).await;
     let write = async |revision: u64, enabled: bool, days: u64, confirmed: u64| {
         home.store
-            .write_retention(
-                revision,
-                Retention { enabled, days },
-                confirmed,
-                "owner".into(),
-                home.now(),
-            )
+            .write_retention(revision, Retention { enabled, days }, confirmed, home.now())
             .await
             .unwrap()
     };
@@ -436,14 +422,6 @@ async fn the_setting_is_checked_against_its_revision_and_a_shorter_one_asks_firs
     assert_eq!(write(2, true, 30, 1).await, RetentionWrite::Applied);
     assert_eq!(home.purge().await, 1);
     assert_eq!(home.erased(), ["forty"]);
-    assert_eq!(
-        home.rows("SELECT revision || new_value FROM settings_audit WHERE key='retention' AND actor='owner' ORDER BY id"),
-        [
-            r#"1{"days":60,"enabled":true}"#,
-            r#"2{"days":5,"enabled":false}"#,
-            r#"3{"days":30,"enabled":true}"#
-        ]
-    );
 
     home.sql("UPDATE setting SET value='{\"days\":0,\"enabled\":true}'; DELETE FROM run_erasure;")
         .await;
@@ -529,7 +507,7 @@ async fn a_run_stored_on_the_same_event_during_a_batch_keeps_its_payload() {
     hold.await.unwrap();
     admission.await.unwrap();
     assert_eq!(erasing.await.unwrap(), 1);
-    assert_eq!(holding(&home, "a"), ["event", "conflict"]);
+    assert_eq!(holding(&home, "a"), ["event"]);
 }
 
 // Given 60 old runs and the daily purge under way
@@ -546,9 +524,7 @@ async fn a_daily_purge_and_a_save_at_the_same_time_count_each_run_once() {
         enabled: true,
         days: 5,
     };
-    let save = home
-        .store
-        .write_retention(0, shorter, 60, "owner".into(), home.now());
+    let save = home.store.write_retention(0, shorter, 60, home.now());
     let (daily, saved, again) = tokio::join!(home.purge(), save, home.purge());
     assert_eq!(saved.unwrap(), RetentionWrite::Applied);
     assert_eq!(daily + again, 60);

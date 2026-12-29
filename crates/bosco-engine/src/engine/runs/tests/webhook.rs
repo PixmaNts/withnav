@@ -297,10 +297,6 @@ async fn an_approved_source_wakes_its_one_workflow_each_time_without_data() {
         send(&engine, VERIFIER, &event("e-1", "2026-12-09T09:00:01Z")).await,
         WebhookEvent::Conflict
     );
-    assert_eq!(
-        text(&engine, "SELECT CAST(COUNT(*) AS TEXT) FROM event_conflict"),
-        "1"
-    );
     assert_eq!(runs_of(&engine, "relance").len(), 1);
     admitted(send(&engine, VERIFIER, &event("e-2", "2026-12-09T09:05:00Z")).await);
     assert_eq!(engine.drive_webhook().await.unwrap(), 1);

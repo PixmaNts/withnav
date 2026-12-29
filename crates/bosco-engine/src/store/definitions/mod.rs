@@ -1380,8 +1380,8 @@ fn activate(
             grants::withdrawn_at(tx, target_id, kind, &name)?
         };
         tx.execute(
-            "INSERT INTO grant_right(id,holder_kind,holder_id,target_kind,target_id,right_name,provenance,definition_kind,definition_id,definition_version,revoked_at)
-             VALUES (?1,'workflow',?2,?3,?4,?5,'definition','workflow',?2,?6,?7)",
+            "INSERT INTO grant_right(id,holder_kind,holder_id,target_kind,target_id,right_name,definition_kind,definition_id,definition_version,revoked_at)
+             VALUES (?1,'workflow',?2,?3,?4,?5,'workflow',?2,?6,?7)",
             params![
                 format!("workflow:{}@{}:{}:{tool}", target_id, version, target_kind),
                 target_id,

@@ -230,10 +230,9 @@ impl Store {
                    ON g.holder_kind='workflow' AND g.holder_id=r.workflow_id
                   AND g.definition_kind='workflow' AND g.definition_id=r.workflow_id
                   AND g.definition_version=r.definition_version
-                 WHERE r.id=?1 AND g.provenance='definition' AND g.target_kind=?2
-                   AND g.target_id=?3 AND g.right_name=?4 AND g.revoked_at IS NULL
-                   AND (g.expires_at IS NULL OR g.expires_at>?5))",
-                params![run, target_kind, target, CALL, now],
+                 WHERE r.id=?1 AND g.target_kind=?2
+                   AND g.target_id=?3 AND g.right_name=?4 AND g.revoked_at IS NULL)",
+                params![run, target_kind, target, CALL],
                 |r| r.get(0),
             )?;
             if !granted {

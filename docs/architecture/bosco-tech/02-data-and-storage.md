@@ -43,14 +43,14 @@ text, readable with `sqlite3`; the fields that are searched are columns.
 | --- | --- |
 | Definitions | `definition_version`, `subscription`, `workflow` |
 | Rights | `grant_right`, `persona` (enabled or paused only: a persona's definition is a file) |
-| Events | `source`, `event`, `event_conflict` |
+| Events | `source`, `event` |
 | Runs | `run`, `node_result`, `output`, `run_schedule`, `seen_key` |
 | Tool calls | `effect`, `agent_call` |
 | Calls of workflows | `workflow_call`, `workflow_call_output_contract`, `nested_call` |
 | Cards | `card`, `card_withdrawal` |
 | Kanban | `task`, `waiting_task_key`, `task_dependency`, `task_auto_start`, `task_result_request`, `task_external_text`, `delegation_attempt`, `delegation_attempt_call`, `dispatcher_usage` |
 | Reminders and missions | `timer`, `timer_notice`, `mission` |
-| Settings | `setting`, `settings_audit`, `kv_entry` (the engine's own small values) |
+| Settings | `setting`, `kv_entry` (the engine's own small values) |
 | Retention | `run_erasure`, `run_end_seen`, `retention_pass` |
 | Journal of changes | `change_log` |
 

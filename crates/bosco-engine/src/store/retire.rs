@@ -248,15 +248,15 @@ fn callers(tx: &Transaction<'_>, callee: &str) -> rusqlite::Result<Vec<String>> 
 }
 
 /// The personas holding an execute right on the workflow now.
-fn runners(tx: &Transaction<'_>, workflow: &str, now_ms: i64) -> rusqlite::Result<Vec<String>> {
+fn runners(tx: &Transaction<'_>, workflow: &str) -> rusqlite::Result<Vec<String>> {
     tx.prepare(
         "SELECT DISTINCT g.holder_id FROM grant_right g JOIN workflow w ON w.id=g.target_id
          WHERE g.holder_kind='persona' AND g.target_kind='workflow' AND g.target_id=?1
            AND g.right_name='execute' AND g.definition_version=w.active_version
-           AND g.revoked_at IS NULL AND (g.expires_at IS NULL OR g.expires_at>?2)
+           AND g.revoked_at IS NULL
          ORDER BY g.holder_id",
     )?
-    .query_map(params![workflow, now_ms], |r| r.get(0))?
+    .query_map(params![workflow], |r| r.get(0))?
     .collect()
 }
 
@@ -419,7 +419,7 @@ fn sentences(
             }
         }
     }
-    let runners = runners(tx, workflow, now_ms)?;
+    let runners = runners(tx, workflow)?;
     let then = match action {
         Action::Retire => Some("Il ne leur sera plus proposé."),
         Action::Restore => (!facts.returns_invalid()).then_some("Il leur sera de nouveau proposé."),

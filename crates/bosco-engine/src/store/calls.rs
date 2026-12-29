@@ -294,10 +294,10 @@ fn admit_call(
     let granted: bool = tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM grant_right
          WHERE holder_kind='persona' AND holder_id=?1 AND target_kind='workflow'
-           AND target_id=?2 AND right_name='execute' AND provenance='definition'
+           AND target_id=?2 AND right_name='execute'
            AND definition_kind='workflow' AND definition_id=?2 AND definition_version=?3
-           AND revoked_at IS NULL AND (expires_at IS NULL OR expires_at>?4))",
-        params![caller, workflow, active_version, now],
+           AND revoked_at IS NULL)",
+        params![caller, workflow, active_version],
         |row| row.get(0),
     )?;
     if !granted {

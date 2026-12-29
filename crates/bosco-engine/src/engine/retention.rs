@@ -96,7 +96,6 @@ impl Engine {
                     write.revision,
                     retention,
                     write.confirmed_runs,
-                    "owner".into(),
                     self.now_ms(),
                 )
                 .await?

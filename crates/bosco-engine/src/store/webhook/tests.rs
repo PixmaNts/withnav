@@ -106,7 +106,6 @@ fn webhook_transaction_visibility_duplicate_and_conflict() {
     tx.commit().unwrap();
     assert_eq!(count(&reader, "event"), 1);
     assert_eq!(count(&reader, "run"), 1);
-    assert_eq!(count(&reader, "event_conflict"), 1);
 }
 
 #[test]

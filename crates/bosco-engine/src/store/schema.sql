@@ -68,27 +68,13 @@ CREATE TABLE grant_right (
     target_kind TEXT NOT NULL,
     target_id TEXT NOT NULL,
     right_name TEXT NOT NULL,
-    provenance TEXT NOT NULL CHECK (provenance IN ('definition', 'question')),
-    definition_kind TEXT,
-    definition_id TEXT,
-    definition_version INTEGER,
-    question_id TEXT,
-    task_id TEXT,
-    expires_at INTEGER,
+    definition_kind TEXT NOT NULL,
+    definition_id TEXT NOT NULL,
+    definition_version INTEGER NOT NULL,
     revoked_at INTEGER,
-    conditions TEXT,
-    CHECK (
-        (provenance = 'definition' AND definition_kind IS NOT NULL AND definition_id IS NOT NULL
-         AND definition_version IS NOT NULL AND question_id IS NULL AND task_id IS NULL)
-        OR
-        (provenance = 'question' AND holder_kind = 'persona' AND definition_kind IS NULL AND definition_id IS NULL
-         AND definition_version IS NULL AND question_id IS NOT NULL AND expires_at IS NOT NULL)
-    ),
     FOREIGN KEY (definition_kind, definition_id, definition_version)
         REFERENCES definition_version(target_kind, target_id, version)
 ) STRICT;
-
-CREATE INDEX grant_by_expiry ON grant_right(expires_at) WHERE expires_at IS NOT NULL;
 
 CREATE INDEX grant_by_holder ON grant_right(holder_kind, holder_id, target_kind, target_id, right_name);
 
@@ -121,18 +107,6 @@ CREATE TABLE event (
     UNIQUE (source_id, event_id)
 ) STRICT;
 
-CREATE TABLE event_conflict (
-    id INTEGER PRIMARY KEY,
-    admission_id INTEGER NOT NULL REFERENCES event(admission_id),
-    original_hash TEXT NOT NULL CHECK (length(original_hash) > 0),
-    conflicting_hash TEXT NOT NULL CHECK (length(conflicting_hash) > 0),
-    received INTEGER NOT NULL,
-    original_content TEXT,
-    conflicting_content TEXT
-) STRICT;
-
-CREATE INDEX event_conflict_by_admission ON event_conflict(admission_id);
-
 -- Runs and their calls
 
 -- `finished_sequence` is the place in finish order: the purge and the outages read it.
@@ -151,9 +125,7 @@ CREATE TABLE run (
     iteration INTEGER NOT NULL DEFAULT 0 CHECK (iteration >= 0),
     wait_reason TEXT,
     cancel_requested INTEGER NOT NULL DEFAULT 0 CHECK (cancel_requested IN (0, 1)),
-    call_depth INTEGER NOT NULL DEFAULT 0 CHECK (call_depth BETWEEN 0 AND 5),
     parent_run_id TEXT REFERENCES run(id),
-    owning_task_id TEXT,
     remaining_allowance_ms INTEGER CHECK (remaining_allowance_ms >= 0),
     failure_cause TEXT,
     finished_sequence INTEGER,
@@ -178,11 +150,9 @@ CREATE TABLE node_result (
     node_id TEXT NOT NULL,
     iteration INTEGER NOT NULL CHECK (iteration >= 0),
     result TEXT,
-    masked_input TEXT,
     model TEXT,
     input_tokens INTEGER CHECK (input_tokens >= 0),
     output_tokens INTEGER CHECK (output_tokens >= 0),
-    cost TEXT,
     duration_ms INTEGER CHECK (duration_ms >= 0),
     PRIMARY KEY (run_id, node_id, iteration)
 ) STRICT;
@@ -646,17 +616,6 @@ CREATE TABLE setting (
     key TEXT PRIMARY KEY NOT NULL,
     value TEXT NOT NULL,
     revision INTEGER NOT NULL CHECK (revision >= 0)
-) STRICT;
-
-CREATE TABLE settings_audit (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    revision INTEGER NOT NULL CHECK (revision > 0),
-    key TEXT NOT NULL,
-    changed_at INTEGER NOT NULL,
-    actor TEXT NOT NULL,
-    old_value TEXT,
-    new_value TEXT,
-    UNIQUE (revision, key)
 ) STRICT;
 
 CREATE TABLE change_log (

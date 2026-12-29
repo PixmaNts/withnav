@@ -88,8 +88,8 @@ pub(crate) fn activate(
         };
         tx.execute(
             "INSERT INTO grant_right(id,holder_kind,holder_id,target_kind,target_id,right_name,
-                provenance,definition_kind,definition_id,definition_version,revoked_at)
-             VALUES (?1,'persona',?2,'workflow',?3,'execute','definition','workflow',?3,?4,?5)",
+                definition_kind,definition_id,definition_version,revoked_at)
+             VALUES (?1,'persona',?2,'workflow',?3,'execute','workflow',?3,?4,?5)",
             params![
                 format!("persona:{persona}:workflow:{workflow_id}@{version}:execute"),
                 persona,
@@ -122,7 +122,6 @@ impl Store {
     pub(crate) fn persona_callables(
         &self,
         persona: String,
-        now_ms: i64,
     ) -> Result<Vec<CallableWorkflowItem>, StoreError> {
         self.read(move |tx| {
             let rows = tx
@@ -132,14 +131,13 @@ impl Store {
                        AND v.target_id=w.id AND v.version=w.active_version
                      JOIN grant_right g ON g.holder_kind='persona' AND g.holder_id=?1
                        AND g.target_kind='workflow' AND g.target_id=w.id
-                       AND g.right_name='execute' AND g.provenance='definition'
+                       AND g.right_name='execute'
                        AND g.definition_kind='workflow' AND g.definition_id=w.id
                        AND g.definition_version=w.active_version AND g.revoked_at IS NULL
-                       AND (g.expires_at IS NULL OR g.expires_at>?2)
                      WHERE w.state='enabled'
                      ORDER BY w.id",
                 )?
-                .query_map(params![persona, now_ms], |row| {
+                .query_map(params![persona], |row| {
                     Ok((
                         row.get::<_, String>(0)?,
                         row.get::<_, i64>(1)?,

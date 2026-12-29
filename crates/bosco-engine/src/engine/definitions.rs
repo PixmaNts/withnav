@@ -424,9 +424,7 @@ impl Engine {
         &self,
         persona: &str,
     ) -> Result<Vec<CallableWorkflowItem>, EngineError> {
-        Ok(self
-            .store
-            .persona_callables(persona.to_owned(), self.now_ms())?)
+        Ok(self.store.persona_callables(persona.to_owned())?)
     }
 
     /// Answer question `question_id` with `option` (one of its options, or `refuse`), naming the binding

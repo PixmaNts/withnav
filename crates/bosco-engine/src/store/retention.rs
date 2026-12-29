@@ -94,9 +94,9 @@ const ELIGIBLE: &str = concat!(
     "
           AND t.state NOT IN ('done','failure','cancelled'))
     AND NOT EXISTS (SELECT 1 FROM task t
-        WHERE t.id IN (r.owning_task_id, ",
+        WHERE t.id=",
     sql_workflow_failure!("r.workflow_id", "r.id"),
-    ")
+    "
           AND t.state NOT IN ('done','failure','cancelled'))"
 );
 
@@ -166,10 +166,7 @@ fn erase_run(tx: &Transaction<'_>, id: &str, cutoff: i64, now: i64) -> rusqlite:
         return Ok(false);
     }
     keep_usage(tx, id)?;
-    tx.execute(
-        "UPDATE node_result SET result=NULL,masked_input=NULL WHERE run_id=?1",
-        [id],
-    )?;
+    tx.execute("UPDATE node_result SET result=NULL WHERE run_id=?1", [id])?;
     // The declared outputs keep their values: they are the workflow's journal, kept as long as it
     // declares and not as long as its traces, and what a repeated call of the same request reads.
     tx.execute("UPDATE effect SET outcome=NULL WHERE run_id=?1", [id])?;
@@ -178,20 +175,14 @@ fn erase_run(tx: &Transaction<'_>, id: &str, cutoff: i64, now: i64) -> rusqlite:
         params![id, now],
     )?;
     // An event is read by every run it started: its content goes with the last of them.
-    for blank in [
-        "UPDATE event SET payload=NULL",
-        "UPDATE event_conflict SET original_content=NULL,conflicting_content=NULL",
-    ] {
-        tx.execute(
-            &format!(
-                "{blank} WHERE admission_id=(SELECT event_admission_id FROM run WHERE id=?1)
-                 AND NOT EXISTS (SELECT 1 FROM run o
-                    WHERE o.event_admission_id=(SELECT event_admission_id FROM run WHERE id=?1)
-                      AND NOT EXISTS (SELECT 1 FROM run_erasure x WHERE x.run_id=o.id))"
-            ),
-            [id],
-        )?;
-    }
+    tx.execute(
+        "UPDATE event SET payload=NULL
+         WHERE admission_id=(SELECT event_admission_id FROM run WHERE id=?1)
+           AND NOT EXISTS (SELECT 1 FROM run o
+              WHERE o.event_admission_id=(SELECT event_admission_id FROM run WHERE id=?1)
+                AND NOT EXISTS (SELECT 1 FROM run_erasure x WHERE x.run_id=o.id))",
+        [id],
+    )?;
     Ok(true)
 }
 
@@ -281,10 +272,9 @@ impl Store {
         expected: u64,
         retention: Retention,
         confirmed: u64,
-        actor: String,
         now: i64,
     ) -> Result<RetentionWrite, StoreError> {
-        if !retention.is_valid() || actor.is_empty() {
+        if !retention.is_valid() {
             return Err(StoreError::Input("invalid retention"));
         }
         self.write(move |tx| {
@@ -303,21 +293,11 @@ impl Store {
                 .ok()
                 .and_then(|revision| revision.checked_add(1))
                 .ok_or(rusqlite::Error::InvalidQuery)?;
-            let old: Option<String> = tx
-                .query_row("SELECT value FROM setting WHERE key=?1", [KEY], |r| {
-                    r.get(0)
-                })
-                .optional()?;
             let new = json!({"enabled": retention.enabled, "days": retention.days}).to_string();
             tx.execute(
                 "INSERT INTO setting(key,value,revision) VALUES(?1,?2,?3)
                  ON CONFLICT(key) DO UPDATE SET value=excluded.value,revision=excluded.revision",
                 params![KEY, new, revision],
-            )?;
-            tx.execute(
-                "INSERT INTO settings_audit(revision,key,changed_at,actor,old_value,new_value)
-                 VALUES(?1,?2,?3,?4,?5,?6)",
-                params![revision, KEY, now, actor, old, new],
             )?;
             tx.execute(
                 "INSERT INTO change_log(entity_type,revision,projection) VALUES('retention',?1,?2)",

@@ -129,9 +129,9 @@ impl Store {
                 let (target_kind, tool) = target.right();
                 tx.execute(
                     "INSERT INTO grant_right(id,holder_kind,holder_id,target_kind,target_id,
-                                             right_name,provenance,definition_kind,definition_id,
+                                             right_name,definition_kind,definition_id,
                                              definition_version)
-                     VALUES (?1,'workflow',?2,?3,?4,?5,'definition','workflow',?2,?6)",
+                     VALUES (?1,'workflow',?2,?3,?4,?5,'workflow',?2,?6)",
                     params![
                         format!("workflow:{workflow_id}@{version}:{tool}"),
                         workflow_id,

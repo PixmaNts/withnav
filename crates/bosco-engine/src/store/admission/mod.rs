@@ -208,11 +208,6 @@ pub(super) fn resolve_identity(
         if hash == event.digest() {
             return Ok(Outcome::Duplicate(id));
         }
-        tx.execute(
-            "INSERT INTO event_conflict (admission_id,original_hash,conflicting_hash,received)
-             VALUES (?1,?2,?3,?4)",
-            params![id, hash, event.digest(), now],
-        )?;
         return Ok(Outcome::Conflict(id));
     }
     let errors = policy.accepts_new(tx, &proof.source_id, event, now)?;

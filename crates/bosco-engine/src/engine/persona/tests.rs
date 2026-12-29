@@ -476,8 +476,8 @@ async fn retiring_a_persona_moves_its_open_tasks_and_revokes_its_rights() {
             ["shopper", "ops"]
                 .map(|p| {
                     format!(
-                        "INSERT INTO grant_right(id,holder_kind,holder_id,target_kind,target_id,right_name,provenance,definition_kind,definition_id,definition_version)
-                         VALUES ('g-{p}','persona','{p}','workflow','callable','execute','definition','workflow','callable',1);"
+                        "INSERT INTO grant_right(id,holder_kind,holder_id,target_kind,target_id,right_name,definition_kind,definition_id,definition_version)
+                         VALUES ('g-{p}','persona','{p}','workflow','callable','execute','workflow','callable',1);"
                     )
                 })
                 .concat(),

@@ -5,7 +5,7 @@ import { nextDelay, onePerReminder } from "./reminders"
 import { durationFr, everyFr, reminderRequest, toMinutes } from "./reminder-views"
 
 /**
- * Reminders on the engine host (crates/bosco/API.md): GET /api/v1/reminders (active), GET /api/v1/reminder-firings (unread),
+ * Reminders on the engine host: GET /api/v1/reminders (active), GET /api/v1/reminder-firings (unread),
  * POST /api/v1/reminders, POST /api/v1/reminders/{id}/cancel, POST /api/v1/reminder-firings/{id}/ack. A fake host keeps both lists.
  */
 type Call = { method: string; path: string; headers: Record<string, string>; body: string | null }

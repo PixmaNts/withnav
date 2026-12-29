@@ -68,8 +68,8 @@ bosco --home <dir> ask "<question>" [--model <alias>] [--timeout-secs 600]
   provider key delivered as a systemd credential named by a provider's `api_key_env` is placed
   in the process environment, overriding any value already there. It recovers unfinished runs at
   startup and wakes approved clock workflows while it serves. `--public-origin` and
-  `--trusted-proxy` are described in [Behind a proxy](#behind-a-proxy). See [`API.md`](API.md) for the
-  routes, their classes and the wire contract. `--dangerously-disable-authentication` gives
+  `--trusted-proxy` are described in [Behind a proxy](#behind-a-proxy). The routes and their classes are
+  listed in [`src/web/routes.rs`](src/web/routes.rs). `--dangerously-disable-authentication` gives
   Bosco to whoever reaches it, for that run (see Turn authentication off).
 - `pair` prints a single-use link (`<url>/#pair=<code>`, five minutes) that pairs the browser
   opening it; `--revoke-all` signs out every browser. Once one browser is paired, Administration ›
@@ -549,7 +549,7 @@ predecessor is `done`; a failed or cancelled predecessor keeps it held and the b
 name which predecessor blocks it, with its state. Nothing cascades: finishing a predecessor only
 makes the waiting task eligible at the next automatic pass or manual start, and removing the
 dependency in an edit releases it at once. The API shows the predecessors as `after` on list
-items and detail, and the hold reason `waiting_dependency`, see `API.md`.
+items and detail, and the hold reason `waiting_dependency`.
 
 Both ways run the same task turn as a delegation, refusals included, sent as `task:owner` or
 `task:auto`; a task the owner wrote, or started by hand, is taken as his request. The instruction gives the task's title, description and data, and
@@ -559,7 +559,7 @@ owner stops it with `POST .../stop`); nothing is retried by itself. A task left 
 stopped server is failed at the next start; one whose turn lost its worker is failed by the loop
 a minute after its lock expired. `GET /api/v1/auto-tasks` reads each persona's switch, running
 tasks and starts this hour; a running task says who started it (`started_by`) and a `todo` task
-assigned to a persona why it does not start (`auto_hold`), see `API.md`. Each automatic task is
+assigned to a persona why it does not start (`auto_hold`). Each automatic task is
 one model turn the owner does not watch, which may incur charges.
 
 The Personas screen also creates, names, pauses and deletes whole personas. A new persona starts
@@ -882,7 +882,7 @@ that token opens no other route. The owner stops the source from the web
 (`POST /api/v1/sources/webhook/stop`), and the stop is persisted: a restart never undoes it, and
 after it the source acknowledges nothing, duplicates included, until a new provisioning at
 a new generation, with its own token and its own approval. Runs already admitted go on to their
-end. See [`API.md`](API.md) for the routes, bodies and status codes.
+end.
 
 ## Personas
 
@@ -1056,8 +1056,7 @@ call a tool, a model, a persona or a transform stops the preview before it (« n
 `ask` step says it would ask, and each event's own time is the replay clock. When the candidate
 starts on a clock or changes the trigger, the panel says it replays past events to test the
 actions, not the new schedule or trigger. Only one preview runs at a time on a host; the preview
-never replaces or blocks accepting the proposal. See [`API.md`](API.md) for the body and the refusal
-codes.
+never replaces or blocks accepting the proposal.
 
 What is per persona and what is not: the harness gives one service one composition (contract,
 tool ceiling, agent roster) and one MCP manager for all its sessions, so each persona is its own

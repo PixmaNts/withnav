@@ -3,8 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 
 /**
- * Travail and Aujourd'hui on the engine host. A fake host keeps the board and answers as Bosco does
- * (crates/bosco/API.md): POST /api/v1/tasks 201, GET /api/v1/tasks/{id} with its revision, PATCH with If-Match
+ * Travail and Aujourd'hui on the engine host. A fake host keeps the board and answers as Bosco does:
+ * POST /api/v1/tasks 201, GET /api/v1/tasks/{id} with its revision, PATCH with If-Match
  * (412 task_changed, 409 transition_refused, 422 invalid), POST .../done. Every request is recorded.
  */
 type Call = { method: string; path: string; headers: Record<string, string>; body: string | null }

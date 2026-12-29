@@ -8,10 +8,10 @@ Admission: [execution core](01-execution-core.md), section 3.
 | Input | Reference |
 | --- | --- |
 | Clock, finished task, owner's note, call of a workflow | admitted inside the program ([product specification](../bosco-engine.md#31-one-api)) |
-| Webhook: `POST /api/v1/events` accepts one signal without data, for one workflow, on the local machine only | [HTTP API](../../../crates/bosco/API.md) |
+| Webhook: `POST /api/v1/events` accepts one signal without data, for one workflow, on the local machine only | [routes](../../../crates/bosco/src/web/routes.rs) |
 | HTTP source: the host reads a public JSON address on a schedule | [ADR 0032](../../adr/0032-http-input-sources.md) |
 
-The page's own routes are in the [HTTP API](../../../crates/bosco/API.md). Only conversations have a live
+The page's own routes are in [`web/routes.rs`](../../../crates/bosco/src/web/routes.rs). Only conversations have a live
 stream.
 
 ## 2. Planned: a general input API

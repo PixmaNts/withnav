@@ -15,7 +15,7 @@ type Confirmation = { title: string; body: ReactNode; action: string; destructiv
 
 const HOST_WARNING = "Ce programme s’exécute sur la machine qui héberge Bosco, avec ses droits. Une fois activé, il démarre dès l’enregistrement ou à l’ouverture de la définition d’un persona."
 
-/** Why the service refuses a declaration, by the stable code of its reason (`crates/bosco/API.md`). */
+/** Why the service refuses a declaration, by the stable code of its reason. */
 const REASONS: Record<string, string> = {
   not_json: "Le fichier n’est pas un objet JSON valide.",
   server_id: "L’identifiant contient 1 à 24 lettres minuscules, chiffres, « - » ou « _ », sans « __ ».",

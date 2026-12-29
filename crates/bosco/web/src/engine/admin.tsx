@@ -75,7 +75,7 @@ function screenAt(arg: string): { screen: Tab; rest: string } {
   return { screen, rest: cut < 0 ? "" : arg.slice(cut + 1) }
 }
 
-/** How long the service keeps the undo of a replacement (`crates/bosco/API.md`, replace/{token}/undo). */
+/** How long the service keeps the undo of a replacement (replace/{token}/undo). */
 const UNDO_MS = 10 * 60 * 1000
 
 /** The documents a revision conflict can concern: the page reloads only the one whose save lost its revision. */

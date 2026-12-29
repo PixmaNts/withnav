@@ -16,5 +16,5 @@ reasons for the choices are in the [ADRs](../../adr/).
 The kanban and its automatic tasks are in the [product specification](../bosco-engine.md#6-kanban-waking-and-incidents)
 and in [ADR 0028](../../adr/0028-waiting-tasks-across-runs.md) and
 [ADR 0029](../../adr/0029-automatic-tasks.md). The page and Telegram are in the
-[README](../../../crates/bosco/README.md) and the [HTTP API](../../../crates/bosco/API.md). The
+[README](../../../crates/bosco/README.md), the routes in [`web/routes.rs`](../../../crates/bosco/src/web/routes.rs). The
 crates and where new code goes are in [ARCHITECTURE.md](../../../ARCHITECTURE.md).

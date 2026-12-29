@@ -42,7 +42,7 @@ fn done_at(task_id: &str, revision: u64) -> TaskStepUpdate {
     TaskStepUpdate {
         task_id: task_id.into(),
         target: TaskState::Done,
-        expected_revision: Some(revision),
+        expected_revision: revision,
         result: None,
         external_text: false,
         acting_persona: "budget".into(),

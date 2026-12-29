@@ -479,8 +479,6 @@ pub struct TaskDetail {
     pub waiting_for: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub block_reason: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub trigger_reason: Option<String>,
     /// How the task's latest persona attempt was interrupted; absent when it never was, or is
     /// running again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1810,7 +1808,6 @@ mod tests {
             result: None,
             waiting_for: None,
             block_reason: None,
-            trigger_reason: None,
             interruption: None,
         };
         assert_eq!(

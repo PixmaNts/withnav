@@ -340,7 +340,7 @@ fn moving(task_id: &str, target: bosco_core::kanban::TaskState) -> TaskStepUpdat
     TaskStepUpdate {
         task_id: task_id.into(),
         target,
-        expected_revision: None,
+        expected_revision: 0,
         result: None,
         external_text: false,
         acting_persona: "budget".into(),
@@ -379,7 +379,6 @@ async fn a_task_update_writes_the_task_and_the_position_or_neither() {
     let store = claimed_store_with_task(&dir.path().join("engine.db"), "waiting").await;
     let mut checkpoint = request("worker", 1, "first", "second", 40);
     checkpoint.task_update = Some(TaskStepUpdate {
-        expected_revision: Some(0),
         result: Some("traitée".into()),
         ..moving("t1", TaskState::Done)
     });
@@ -412,7 +411,7 @@ async fn a_task_update_whose_revision_moved_writes_nothing() {
         .await;
     let mut checkpoint = request("worker", 1, "first", "second", 40);
     checkpoint.task_update = Some(TaskStepUpdate {
-        expected_revision: Some(2),
+        expected_revision: 2,
         ..moving("t1", TaskState::Done)
     });
     assert_eq!(

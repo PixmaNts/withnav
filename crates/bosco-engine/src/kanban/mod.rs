@@ -1,6 +1,7 @@
 //! Task-store value types: what a creator, the owner or a workflow step asks, and what the store
 //! answers.
 
+use bosco_core::api::web::Diagnostic;
 use bosco_core::kanban::{Assignee, Creator, TaskState};
 use serde_json::{Map, Value};
 
@@ -55,7 +56,9 @@ impl DependencyRefusal {
 pub enum OwnerChange {
     /// Mark done a task or an incident that is to do or blocked, or a task waiting.
     Finish,
-    Edit(TaskFields),
+    /// The fields, or what is wrong with them: the store reports that only for the task the
+    /// owner saw, so a stale form is told to read again before it is told to correct itself.
+    Edit(Result<TaskFields, Vec<Diagnostic>>),
 }
 
 /// The fields the owner sets on an ordinary task; each one absent is kept.
@@ -83,6 +86,7 @@ pub enum OwnerOutcome {
     Changed,
     /// Not a change the owner may make now.
     Refused(String),
+    Invalid(Vec<Diagnostic>),
     Dependency(DependencyRefusal),
 }
 
@@ -111,14 +115,13 @@ pub(crate) fn owner_wait_reason(value: &serde_json::Value) -> Option<&str> {
         .filter(|reason| valid_owner_wait_reason(reason))
 }
 
-/// A workflow step's update of one task. Its `expected_revision` is `Some` only when the
-/// definition quotes the revision it computed the update from; the store then refuses a task that
-/// moved since, and reads the stored revision inside the same transaction otherwise.
+/// A workflow step's update of one task. The definition quotes the revision it computed the update
+/// from, and the store refuses a task that moved since.
 #[derive(Clone, Debug)]
 pub struct TaskStepUpdate {
     pub task_id: String,
     pub target: TaskState,
-    pub expected_revision: Option<u64>,
+    pub expected_revision: u64,
     /// A short result to record on the task, or nothing to leave the stored one alone.
     pub result: Option<String>,
     /// Whether that result was computed from outside the workflow: the task is then marked as

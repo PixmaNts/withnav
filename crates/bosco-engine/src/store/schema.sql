@@ -370,7 +370,6 @@ CREATE TABLE task (
     evidence TEXT NOT NULL,
     waiting_for TEXT,
     block_reason TEXT,
-    trigger_reason TEXT,
     lock_owner TEXT,
     lock_expiry INTEGER,
     last_lock_generation INTEGER NOT NULL DEFAULT 0 CHECK (last_lock_generation >= 0),

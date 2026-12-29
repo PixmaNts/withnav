@@ -51,7 +51,6 @@ export type EngineTaskDetail = EngineTask & {
   result?: unknown
   waiting_for?: unknown
   block_reason?: string
-  trigger_reason?: string
   /** How the latest persona attempt was cut short; absent when it never was or runs again. */
   interruption?: EngineInterruption
 }

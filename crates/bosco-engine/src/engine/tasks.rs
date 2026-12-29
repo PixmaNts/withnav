@@ -204,18 +204,20 @@ impl Engine {
         after: Vec<String>,
         now: SystemTime,
     ) -> Result<CreateTask, EngineError> {
-        let fields = self.checked_fields(
-            &TaskEdit {
-                title: Some(task.title),
-                description: Some(task.description),
-                category: Some(task.category),
-                due_at: task.due_at.map(Some),
-                assignee: Some(task.assignee),
-                after: Some(after),
-                ..TaskEdit::default()
-            },
-            now,
-        )?;
+        let fields = self
+            .checked_fields(
+                &TaskEdit {
+                    title: Some(task.title),
+                    description: Some(task.description),
+                    category: Some(task.category),
+                    due_at: task.due_at.map(Some),
+                    assignee: Some(task.assignee),
+                    after: Some(after),
+                    ..TaskEdit::default()
+                },
+                now,
+            )
+            .map_err(EngineError::Invalid)?;
         let Some(assignee) = fields.assignee else {
             return Err(EngineError::Store("a checked task has no assignee".into()));
         };
@@ -239,7 +241,11 @@ impl Engine {
 
     /// Check each field `edit` gives, the one way for a new task and for an edit; every refused
     /// field is reported.
-    fn checked_fields(&self, edit: &TaskEdit, now: SystemTime) -> Result<TaskFields, EngineError> {
+    fn checked_fields(
+        &self,
+        edit: &TaskEdit,
+        now: SystemTime,
+    ) -> Result<TaskFields, Vec<Diagnostic>> {
         let mut errors = Vec::new();
         let title = checked_text(&mut errors, "title", &edit.title, MAX_TITLE);
         if let Some(description) = &edit.description
@@ -301,7 +307,7 @@ impl Engine {
             (_, None) => {}
         }
         if !errors.is_empty() {
-            return Err(EngineError::Invalid(errors));
+            return Err(errors);
         }
         Ok(fields)
     }
@@ -372,6 +378,7 @@ impl Engine {
             OwnerOutcome::Missing => Edit::Missing,
             OwnerOutcome::Changed => Edit::Changed,
             OwnerOutcome::Refused(why) => Edit::Refused(why),
+            OwnerOutcome::Invalid(errors) => return Err(EngineError::Invalid(errors)),
             OwnerOutcome::Dependency(refusal) => return Err(refused_dependency(refusal)),
         })
     }
@@ -430,7 +437,7 @@ impl Engine {
                 "nothing to change: give at least one field",
             )]));
         }
-        let fields = self.checked_fields(&edit, now)?;
+        let fields = self.checked_fields(&edit, now);
         self.change_as_owner(id, expected_revision, OwnerChange::Edit(fields))
             .await
     }

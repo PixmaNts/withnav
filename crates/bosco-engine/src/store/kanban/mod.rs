@@ -162,7 +162,8 @@ impl Store {
                         ..TaskFields::default()
                     }
                 }
-                OwnerChange::Edit(fields) => {
+                OwnerChange::Edit(Err(errors)) => return Ok(OwnerOutcome::Invalid(errors)),
+                OwnerChange::Edit(Ok(fields)) => {
                     if let Some(refusal) = refused_edit(&task, &fields) {
                         return Ok(OwnerOutcome::Refused(refusal));
                     }
@@ -328,10 +329,7 @@ pub(super) fn move_task_for_workflow(
     let Some((state, revision, own)) = row else {
         return Ok(Err(TaskUpdateRefusal::NotFound));
     };
-    if update
-        .expected_revision
-        .is_some_and(|expected| i64::try_from(expected) != Ok(revision))
-    {
+    if i64::try_from(update.expected_revision) != Ok(revision) {
         return Ok(Err(TaskUpdateRefusal::RevisionChanged));
     }
     let from = TaskState::from_name(&state).ok_or(rusqlite::Error::InvalidQuery)?;

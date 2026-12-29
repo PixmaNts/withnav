@@ -321,7 +321,7 @@ fn update_step(update: &Update, env: &eval::Env, origin: &Origin<'_>) -> Option<
     let update = TaskStepUpdate {
         task_id: task_id.clone(),
         target: TaskState::from_name(&state)?,
-        expected_revision: Some(expected_revision),
+        expected_revision,
         result,
         external_text,
         acting_persona: origin.persona.to_owned(),

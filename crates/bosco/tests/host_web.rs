@@ -3252,6 +3252,13 @@ async fn the_owner_creates_and_edits_a_task() {
             StatusCode::PRECONDITION_FAILED,
             "task_changed",
         ),
+        // A due date that went past in an open form: the page must offer to read the task again.
+        (
+            json!({"due_at": "2000-01-01"}),
+            0,
+            StatusCode::PRECONDITION_FAILED,
+            "task_changed",
+        ),
         (
             json!({"state": "running"}),
             1,

@@ -36,7 +36,7 @@ pub(crate) struct QuestionFilter {
 const TASK_COLUMNS: &str =
     "rowid,id,title,description,kind,category,state,assignee_kind,assignee_id,
     creator_kind,creator_id,due_at,source_label,revision,evidence,data,result,waiting_for,
-    block_reason,trigger_reason,lock_owner,last_lock_generation,
+    block_reason,lock_owner,last_lock_generation,
     EXISTS(SELECT 1 FROM task_external_text x WHERE x.task_id=task.id) AS external,
     EXISTS(SELECT 1 FROM waiting_task_key WHERE task_id=task.id) AS indexed,
     EXISTS(SELECT 1 FROM task_auto_start a WHERE a.task_id=task.id) AS auto_start,
@@ -133,7 +133,6 @@ impl Store {
                             result: optional_json(row, "result")?,
                             waiting_for: optional_json(row, "waiting_for")?,
                             block_reason: row.get("block_reason")?,
-                            trigger_reason: row.get("trigger_reason")?,
                             interruption: None,
                         })
                     },

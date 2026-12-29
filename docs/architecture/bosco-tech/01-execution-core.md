@@ -35,7 +35,7 @@ One database transaction:
 
 1. checks that the source may still send;
 2. looks up the event's identity, (source, id). Same content: the first admission is returned. Other
-   content: a conflict is recorded;
+   content: it is refused as a conflict;
 3. stores a new event with an **admission sequence number**, which fixes the order;
 4. creates one run per subscribed workflow, pinned to its active version.
 

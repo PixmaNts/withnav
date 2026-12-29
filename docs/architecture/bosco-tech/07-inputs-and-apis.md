@@ -58,7 +58,7 @@ The webhook follows these rules today, and the general API must too:
 
 - the identity (source, id) is looked up **before** the kind and the shape are checked, so a retry is still
   recognised after the kind changed;
-- the same content returns the first admission; other content is a conflict, recorded for the owner. The
+- the same content returns the first admission; other content is refused as a conflict. The
   comparison is made on the canonical JSON of the sender's fields only;
 - the answer is sent **after the commit**. A `202` means "stored with its run", not "done";
 - a sender in doubt sends the same event again.

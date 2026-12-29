@@ -808,7 +808,7 @@ What Bosco keeps, in one SQLite file (`engine.db`) unless said otherwise:
 
 | Store | Holds |
 | --- | --- |
-| Events | admitted events, once per source and id; conflicts |
+| Events | admitted events, once per source and id |
 | Kanban | tasks, incidents, waiting keys, dependencies |
 | Workflow outputs | outputs with dates: latest = current fact, history = journal |
 | Schedules | waits of runs, reminders, missions. A cron schedule needs no row: it is computed from its definition and the last admission |

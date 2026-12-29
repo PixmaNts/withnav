@@ -81,7 +81,7 @@ function WorkList({ tasks, asks, at, reread, onSignedOut }: Props) {
   const done = tasks.filter(isClosed)
   const inTab = current === "open" ? open : current === "done" ? done : tasks
   const rows = inTab
-    .filter((t) => (state === "all" || t.state === state) && (kind === "all" || t.kind === kind) && (who === WHO_ALL || assigneeValue(t.assignee) === who || (who === "unassigned" && t.assignee.kind === "unassigned")))
+    .filter((t) => (state === "all" || t.state === state) && (kind === "all" || t.kind === kind) && (who === WHO_ALL || assigneeValue(t.assignee) === who))
     .map((t, i) => ({ t, i, move: nextMove(t) }))
     .sort((a, b) => a.move.rank - b.move.rank || (a.t.due_at ?? "\uffff").localeCompare(b.t.due_at ?? "\uffff") || a.i - b.i)
   const filtered = state !== "all" || who !== WHO_ALL || kind !== "all"
@@ -131,7 +131,6 @@ function WorkList({ tasks, asks, at, reread, onSignedOut }: Props) {
             <NativeSelectOption value={WHO_ALL}>Tout le monde</NativeSelectOption>
             <NativeSelectOption value="owner">Vous</NativeSelectOption>
             {personas.map((p) => <NativeSelectOption key={p} value={`persona:${p}`}>{nameOf(p)}</NativeSelectOption>)}
-            <NativeSelectOption value="unassigned">Personne</NativeSelectOption>
           </NativeSelect>
           <NativeSelect aria-label="Type" size="sm" value={kind} className="@max-[40rem]:w-full" onChange={(e) => setKind(e.currentTarget.value)}>
             <NativeSelectOption value="all">Tous les types</NativeSelectOption>
@@ -518,7 +517,6 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
     } finally { inFlight.current = false }
   }
   const set = (k: keyof Draft) => (v: string) => setEdits((e) => ({ ...e, [k]: v }))
-  const parent = task.parent_id ? tasks.find((t) => t.id === task.parent_id) : undefined
   const delegated = isDelegated(task)
   // A delegated turn's result is `{answer}`: the persona's text, shown as such rather than as data.
   const answer = !task.agent && task.result && typeof task.result === "object" && !Array.isArray(task.result) && Object.keys(task.result).length === 1
@@ -616,7 +614,6 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
                 : pairs ? <><dt className="text-muted-foreground">En attente de</dt><dd data-section="waiting-pairs" className="m-0 text-meta [overflow-wrap:anywhere]"><ul className="m-0 flex list-none flex-col gap-0.5 p-0">{Object.entries(pairs).map(([key, value]) => <li key={key}><code className="font-mono">{key}</code> = {value}</li>)}</ul><p data-section="waiting-note" className="m-0 mt-1 text-muted-foreground">Un workflow peut clore cette tâche quand ce qu’elle attend arrive. Vous pouvez aussi la terminer ou l’annuler vous-même.</p></dd></>
                   : task.state === "waiting" && task.waiting_for !== undefined && task.waiting_for !== null && <><dt className="text-muted-foreground">En attente de</dt><dd className="m-0 font-mono text-meta [overflow-wrap:anywhere]">{waitingFr(task.waiting_for)}</dd></>}
               {task.trigger_reason && <><dt className="text-muted-foreground">Déclenchée par</dt><dd className="m-0 [overflow-wrap:anywhere]">{task.trigger_reason}</dd></>}
-              {task.expires_at && <><dt className="text-muted-foreground">Expire</dt><dd className="m-0">{dateTimeFr(task.expires_at)}, sans rappel</dd></>}
                {following && <><dt className="text-muted-foreground">Exécution</dt><dd className="m-0" data-section="task-turn-running" role={currentStop ? (currentStop.phase === "verify" ? "alert" : "status") : undefined}>{currentStop?.text ?? `${task.agent ? `L’agent ${task.agent.name}` : partyFr(task.assignee)} travaille en arrière-plan. Le résultat apparaîtra ici.`}</dd></>}
             </dl>
             {can || held || !!pairs ? (
@@ -718,8 +715,6 @@ function TaskDetailPage({ id, reread, onSignedOut, tasks }: Props & { id: string
             ["Type", KIND_FR[task.kind] ?? task.kind],
             ["Provenance", PROVENANCE_FR[task.provenance] ?? task.provenance],
             ...(task.source_label ? [["Source", task.source_label] as [string, ReactNode]] : []),
-            ...(task.required_rights.length ? [["Droits requis", <span key="r" className="font-mono">{task.required_rights.join(", ")}</span>] as [string, ReactNode]] : []),
-            ...(task.parent_id ? [["Tâche parente", <a key="p" href={taskHref(task.parent_id)} className="text-info">{parent?.title ?? task.parent_id}</a>] as [string, ReactNode]] : []),
             ["Identifiant", <span key="i" className="font-mono [overflow-wrap:anywhere]">{task.id} · rév. {task.revision}</span>],
           ]} />
           {task.agent && <AgentWork task={task} />}

@@ -24,22 +24,6 @@ const MAX_COMMAND: usize = 200;
 /// The most characters of one command in a blocked task's reason.
 const MAX_SHOWN: usize = 80;
 
-// The calls that, cut short, are known to have changed nothing: local reads only, since fetch
-// reaches a server even with GET. `Tool::approval` cannot say it: the gate sees a name, the
-// harness's own readers are `Decided`, and a proposal, which writes, is `Unasked`.
-const READ_ONLY: &[&str] = &[
-    "read",
-    "grep",
-    "glob",
-    "skill",
-    "tasks_read",
-    "workflows_read",
-    "runs_read",
-    "questions_read",
-    "reminders_read",
-    "workflow_search",
-];
-
 /// The task turns of one persona in service, by session. Kept while it is served, so that a
 /// conversation never gains the owner's presence later.
 #[derive(Debug, Default)]
@@ -147,9 +131,7 @@ impl TaskTurn {
     /// journal cannot take it, so it must not leave.
     pub(crate) fn departs(&self, query: &GateQuery<'_>) -> bool {
         if let Some(journal) = self.journal.get()
-            && !query
-                .call_id
-                .is_some_and(|id| journal.departs(id, query.tool))
+            && !query.call_id.is_some_and(|id| journal.departs(id, query))
         {
             return false;
         }
@@ -158,7 +140,7 @@ impl TaskTurn {
                 let what = command_of(query.args).unwrap_or_default();
                 let command = format!("{} : {what}", query.tool);
                 work.running.insert(id.to_owned(), command);
-            } else if query.tool.starts_with("mcp__") {
+            } else if query.tool.starts_with("mcp__") && !query.only_reads {
                 let call = (query.tool.to_owned(), query.args.clone());
                 work.sent.insert(id.to_owned(), call);
             }
@@ -212,9 +194,9 @@ struct Refused {
 #[derive(Default)]
 struct Work {
     opening: Opening,
-    /// The MCP calls on their way, by call id: the tool and its arguments.
+    /// The MCP calls that may act on their way, by call id: the tool and its arguments.
     sent: BTreeMap<String, (String, serde_json::Value)>,
-    /// Those that may have acted and got no answer: never sent again in this turn.
+    /// Those that got no answer: never sent again in this turn.
     unanswered: Vec<(String, serde_json::Value)>,
     refused: Vec<Refused>,
     /// A call was refused and nothing has succeeded since.
@@ -245,7 +227,7 @@ impl Work {
     fn finished(&mut self, call_id: &str, result: &ToolResult) {
         self.stuck &= result.status != ToolStatus::Ok;
         if let Some(call) = self.sent.remove(call_id)
-            && result.may_have_acted
+            && result.unanswered
         {
             let unknown = (call.0.clone(), "résultat inconnu".to_owned(), String::new());
             self.ran.push(unknown);
@@ -427,17 +409,17 @@ struct Journal {
 
 impl Journal {
     /// `false` when the call cannot be recorded.
-    fn departs(&self, call_id: &str, tool: &str) -> bool {
+    fn departs(&self, call_id: &str, query: &GateQuery<'_>) -> bool {
         let mut pending = lock(&self.pending);
         if self.failed.load(Ordering::Relaxed) {
             return false;
         }
         let (engine, task, generation) = (self.engine.clone(), self.task.clone(), self.generation);
-        let (call, name) = (call_id.to_owned(), tool.to_owned());
-        let read_only = READ_ONLY.contains(&tool);
+        let (call, name) = (call_id.to_owned(), query.tool.to_owned());
+        let only_reads = query.only_reads;
         let recorded = committed(async move {
             engine
-                .record_attempt_call_dispatched(&task, generation, &call, &name, read_only)
+                .record_attempt_call_dispatched(&task, generation, &call, &name, only_reads)
                 .await
         });
         if recorded.is_none() {
@@ -446,7 +428,7 @@ impl Journal {
         }
         let recorded = matches!(recorded, Some(Ok(true)));
         if recorded {
-            pending.insert(call_id.to_owned(), tool == "task");
+            pending.insert(call_id.to_owned(), query.tool == "task");
         }
         recorded
     }
@@ -460,7 +442,7 @@ impl Journal {
             // TaskTool returns a running child ID, not the result of its outside work.
             ToolStatus::Ok if background => AttemptCallOutcome::Interrupted,
             ToolStatus::Ok => AttemptCallOutcome::Ok,
-            ToolStatus::Error if result.may_have_acted => AttemptCallOutcome::Interrupted,
+            ToolStatus::Error if result.unanswered => AttemptCallOutcome::Interrupted,
             ToolStatus::Error
                 if result.error.as_ref().is_some_and(|error| {
                     error.code == "tool_error" && error.message == ToolError::Canceled.to_string()

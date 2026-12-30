@@ -394,13 +394,23 @@ fn workflow_tool(caller: Caller, name: String, kind: Kind) -> Box<dyn Tool> {
             }),
         ),
     };
+    let only_reads = matches!(kind, Kind::Search);
     let state = WorkflowState {
         caller,
         name: name.clone(),
         kind,
         call_id: Arc::new(Mutex::new(None)),
     };
-    guarded!(state, &name, approval, schema, None, Some(note_call), run)
+    guarded!(
+        state,
+        &name,
+        approval,
+        only_reads,
+        schema,
+        None,
+        Some(note_call),
+        run
+    )
 }
 
 fn note_call(state: &WorkflowState) {

@@ -191,6 +191,13 @@ impl AgentActor {
         self.tool_allowed_for_role(name, self.role.as_deref())
     }
 
+    /// Whether the tool `name` says that its calls change nothing.
+    pub(crate) fn only_reads(&self, name: &str) -> bool {
+        self.registry
+            .get(name)
+            .is_some_and(crate::tools::Tool::only_reads)
+    }
+
     /// The host gate's refusal of `call` at `point`, for this session and its current agent;
     /// `None` when it may go on, and always `None` without a gate. The reason is the host's
     /// text, so the session's secrets are hidden in it before it reaches an event, the
@@ -208,6 +215,7 @@ impl AgentActor {
             point,
             call_id: Some(&call.id),
             tool: &call.name,
+            only_reads: self.only_reads(&call.name),
             args: &call.args,
             target,
         })?;
@@ -264,6 +272,7 @@ impl AgentActor {
                 point: super::host::GatePoint::Offer,
                 call_id: None,
                 tool: name,
+                only_reads: false,
                 args: &serde_json::Value::Null,
                 target: None,
             })

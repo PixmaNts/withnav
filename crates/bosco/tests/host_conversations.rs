@@ -7941,7 +7941,7 @@ async fn an_agent_steps_fetch_obeys_the_same_rules() {
     };
     struct Recorded;
     impl AgentCallObserver for Recorded {
-        fn dispatched<'a>(&'a self, _: &'a str, _: &'a str) -> CallRecord<'a> {
+        fn dispatched<'a>(&'a self, _: &'a str, _: &'a str, _: bool) -> CallRecord<'a> {
             Box::pin(std::future::ready(true))
         }
         fn settled<'a>(&'a self, _: &'a str, _: &'a str, _: AgentCallOutcome) -> CallRecord<'a> {
@@ -10494,7 +10494,7 @@ impl Host {
         };
         struct Unrecorded;
         impl AgentCallObserver for Unrecorded {
-            fn dispatched<'a>(&'a self, _: &'a str, _: &'a str) -> CallRecord<'a> {
+            fn dispatched<'a>(&'a self, _: &'a str, _: &'a str, _: bool) -> CallRecord<'a> {
                 Box::pin(std::future::ready(true))
             }
             fn settled<'a>(

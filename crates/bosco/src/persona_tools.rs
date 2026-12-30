@@ -10,8 +10,8 @@
 //! that server, under an unambiguous wire name, and the persona is granted it now: that exact
 //! (server, tool) pair or its whole server in the definition in effect, and its wire name by
 //! the grants the service's gate reads. The call itself checks everything again, live, and runs
-//! only on a written `allow` rule. Every call is reported as non-idempotent: nothing about a
-//! tool's effects is inferred from its name or metadata.
+//! only on a written `allow` rule. Whether it only reads is what the tool says of itself: a native
+//! one in its code, an MCP one through what its server declares (`readOnlyHint`).
 //!
 //! A native tool is one of the closed list a workflow step may name, all of which only read. It is
 //! called without a session: the persona's definition and grants must hold it now, its host gate
@@ -21,7 +21,6 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use bosco_core::app::WORKFLOW_SERVER;
@@ -32,7 +31,7 @@ use crate::apps::Refused;
 use bosco_engine::Permit;
 use bosco_engine::ports::actuator::{Actuator, ActuatorFuture, EffectOutcome};
 use bosco_engine::ports::tools::{
-    PersonaTools, TextAnswer, ToolAnswer, ToolDescription, ToolFailure, ToolRequest,
+    PersonaTools, Ready, TextAnswer, ToolAnswer, ToolDescription, ToolFailure, ToolRequest,
 };
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
@@ -42,7 +41,7 @@ use withnav_harness::mcp::{DirectOutcome, DirectText};
 use withnav_harness::permission::floor::{self, FloorContext};
 use withnav_harness::permission::rules::{Rule, names_host};
 use withnav_harness::session::{AdmittedMcpTool, AloneCall, Consent, UnattendedRefusal, Withheld};
-use withnav_harness::tools::fetch::{FetchGuard, FetchTool, FetchVerdict, UNAVAILABLE};
+use withnav_harness::tools::fetch::{FetchGuard, FetchTool, FetchVerdict};
 use withnav_harness::tools::{Approval, Tool, ToolContext, ToolResult, ToolStatus};
 
 use crate::grants::{Confinement, WorkflowGate};
@@ -194,6 +193,7 @@ impl NativeCall<'_> {
             point: GatePoint::Dispatch,
             call_id: None,
             tool: name,
+            only_reads: true,
             args: &self.args,
             target: self.target.as_deref(),
         };
@@ -324,8 +324,8 @@ struct StepState {
     /// Its name in a session.
     name: String,
     schema: Value,
-    /// Raised for the step's observer when a call's outcome is unknown.
-    unknown: Arc<AtomicBool>,
+    /// Its server declared, when the turn began, that it changes nothing.
+    only_reads: bool,
     /// The arguments of the calls that may have been done: never sent again.
     in_doubt: Arc<Mutex<Vec<Value>>>,
 }
@@ -338,7 +338,6 @@ pub(crate) async fn agent_step_mcp(
     requester: &str,
     server: &str,
     name: &str,
-    unknown: &Arc<AtomicBool>,
 ) -> Box<dyn Tool> {
     let service = core.service(persona);
     let mut admitted = service
@@ -361,18 +360,19 @@ pub(crate) async fn agent_step_mcp(
         requester: requester.to_owned(),
         server: server.to_owned(),
         tool: name.to_owned(),
+        only_reads: admitted.as_ref().is_some_and(|tool| tool.read_only),
         name: admitted.map_or_else(|| format!("mcp__{server}__{name}"), |tool| tool.wire),
         schema: schema.unwrap_or_else(|| {
             json!({"description": format!("{name} of the server {server}, which does not answer now"),
                 "parameters": {"type": "object"}})
         }),
-        unknown: Arc::clone(unknown),
         in_doubt: Arc::new(Mutex::default()),
     };
     guarded!(
         state.clone(),
         &state.name,
         Approval::Decided,
+        state.only_reads,
         state.schema.clone(),
         None,
         None,
@@ -409,7 +409,7 @@ impl StepState {
                 .unwrap_or_else(|e| e.into_inner())
                 .contains(&args)
         };
-        if !admitted.read_only && in_doubt(&self.in_doubt) {
+        if in_doubt(&self.in_doubt) {
             return Err("this same call may already have been done: do not repeat it".into());
         }
         let (Some(service), Some(root)) = (core.service(&self.persona), core.root(&self.persona))
@@ -425,8 +425,14 @@ impl StepState {
             target: None,
         };
         let named = (self.server.as_str(), self.tool.as_str());
+        // Noted as a read, it reaches only a tool that still says so.
+        let consent = if self.only_reads {
+            Consent::Read
+        } else {
+            Consent::Listed
+        };
         let outcome = service
-            .call_alone(call, named, Consent::Listed, cancel)
+            .call_alone(call, named, consent, cancel)
             .await
             .map_err(|refusal| format!("nothing was sent: {}", reason(&refusal)))?;
         match outcome {
@@ -466,19 +472,17 @@ impl StepState {
                 "the server refused the request ({code}): check the names of its arguments"
             )),
             DirectOutcome::Unknown(_) => {
-                self.unknown.store(true, Ordering::SeqCst);
-                // The owner may have replaced the server since the look above: the tool that was
-                // called is the one of that name now, which may act.
-                let reads_now = matches!(
-                    lookup(&core, self.persona.id(), &self.server, &self.tool),
-                    Lookup::Granted(_, now) if now.read_only
-                );
-                if admitted.read_only && reads_now {
-                    return Err("no answer came: ask again or go on without it".into());
-                }
-                let mut calls = self.in_doubt.lock().unwrap_or_else(|e| e.into_inner());
-                calls.push(args.clone());
-                Err("no usable answer came: it may have been done, so do not repeat it; go on without it".into())
+                let said = if self.only_reads {
+                    "no answer came, however often it was asked: go on without it"
+                } else {
+                    let mut calls = self.in_doubt.lock().unwrap_or_else(|e| e.into_inner());
+                    calls.push(args.clone());
+                    "no usable answer came: it may have been done, so do not repeat it; go on without it"
+                };
+                Ok(ToolResult {
+                    unanswered: true,
+                    ..ToolResult::error("tool_unavailable", said)
+                })
             }
         }
     }
@@ -685,12 +689,12 @@ async fn prepare_native<'a>(
 /// declare. An address `fetch` was not allowed to reach is a refusal, not an answer, and a service
 /// that did not answer it is an outage: neither is the workflow's failure.
 fn native_answer(result: ToolResult) -> Result<TextAnswer, ToolFailure> {
+    if result.unanswered {
+        return Err(ToolFailure::NoAnswer(
+            "the outside service did not answer".into(),
+        ));
+    }
     if let Some(error) = &result.error {
-        if result.metadata[UNAVAILABLE] == true {
-            return Err(ToolFailure::NoAnswer(
-                "the outside service did not answer".into(),
-            ));
-        }
         match error.code.as_str() {
             "destination_refused" => {
                 return Err(match result.metadata["needed_rule"].as_str() {
@@ -781,15 +785,7 @@ impl HostTools {
         let Some(core) = self.core.upgrade() else {
             return unavailable("Bosco's personas are stopped");
         };
-        let mut found = lookup(&core, &request.persona, &request.server, &request.name);
-        // A server still starting (just after the host started) is waited for, within the
-        // call's own time, before the tool is taken as unreachable.
-        if let Lookup::NotAdmitted(persona) = &found
-            && let Some(service) = core.service(persona)
-        {
-            let _ = tokio::time::timeout(request.timeout, service.wait_for_mcp()).await;
-            found = lookup(&core, &request.persona, &request.server, &request.name);
-        }
+        let found = lookup(&core, &request.persona, &request.server, &request.name);
         let (persona, admitted) = match found {
             Lookup::Granted(persona, admitted) => (persona, admitted),
             Lookup::NotGranted => {
@@ -813,7 +809,11 @@ impl HostTools {
             },
             request.arguments,
             &cancel,
-            Consent::Written,
+            if request.only_reads {
+                Consent::WrittenRead
+            } else {
+                Consent::Written
+            },
         );
         tokio::pin!(call);
         let outcome = tokio::select! {
@@ -871,10 +871,24 @@ impl PersonaTools for HostTools {
         }
     }
 
+    fn ready<'a>(&'a self, persona: &'a str, server: &'a str, name: &'a str) -> Ready<'a> {
+        Box::pin(async move {
+            if let Some(core) = self.core.upgrade()
+                && let Lookup::NotAdmitted(persona) = lookup(&core, persona, server, name)
+                && let Some(service) = core.service(&persona)
+            {
+                service.wait_for_mcp().await;
+            }
+        })
+    }
+
     fn only_reads(&self, persona: &str, server: &str, name: &str) -> bool {
         let Some(core) = self.core.upgrade() else {
             return false;
         };
+        if server == NATIVE_SERVER {
+            return native_tool(name).is_some_and(|tool| tool.only_reads());
+        }
         matches!(lookup(&core, persona, server, name), Lookup::Granted(_, tool) if tool.read_only)
     }
 

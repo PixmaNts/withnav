@@ -252,6 +252,7 @@ fn native(persona: &Persona, call: &ReadCall) -> ToolRequest {
         server: bosco_core::definitions::rights::NATIVE_SERVER.to_owned(),
         name: call.tool.clone(),
         arguments: call.args.as_object().cloned().unwrap_or_default(),
+        only_reads: true,
         requester: REQUESTER.to_owned(),
         sites: Default::default(),
         timeout: TIMEOUT,

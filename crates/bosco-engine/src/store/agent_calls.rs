@@ -52,10 +52,34 @@ impl Store {
             "SELECT MIN(seq) FROM agent_call WHERE run_id=?1 AND step_id=?2 AND iteration=?3 AND read_only=0 AND (?4 OR outcome IS NULL OR outcome='interrupted')",
             params![run, step, iteration, resume], |row| row.get(0)))
     }
+
+    /// How many times this step's turn was cut during a read: a turn makes one call at a time.
+    pub(crate) fn cut_reads(
+        &self,
+        run: String,
+        step: String,
+        iteration: i64,
+    ) -> Result<u32, super::StoreError> {
+        self.read(move |tx| {
+            tx.query_row(
+                "SELECT count(*) FROM agent_call
+                 WHERE run_id=?1 AND step_id=?2 AND iteration=?3 AND read_only=1 AND outcome IS NULL",
+                params![run, step, iteration],
+                |row| row.get(0),
+            )
+        })
+    }
+}
+
+/// What the journal keeps of a call.
+#[derive(Clone, Copy)]
+enum Noted {
+    Leaves { only_reads: bool },
+    Settled(i64, AgentCallOutcome),
 }
 
 impl Journal {
-    async fn record(&self, tool: &str, settlement: Option<(i64, AgentCallOutcome)>) -> Option<i64> {
+    async fn record(&self, tool: &str, noted: Noted) -> Option<i64> {
         let token = self.token.clone();
         let generation = token.generation();
         let step = self.step.clone();
@@ -64,17 +88,18 @@ impl Journal {
         let clock = self.clock.clone();
         let result = self.store.write(move |tx| {
             let refused = |reason| Ok(Err(reason));
+            let leaves = matches!(noted, Noted::Leaves { .. });
             let Ok(now) = clock_ms(clock.as_ref()) else { return refused(Pinned::Stale) };
             let state: Option<(bool, bool)> = tx.query_row(
                 "SELECT cancel_requested=1, EXISTS (SELECT 1 FROM workflow w JOIN definition_version v ON v.target_kind='workflow' AND v.target_id=w.id AND v.version=r.definition_version WHERE w.id=r.workflow_id AND w.state<>'invalid' AND NOT EXISTS(SELECT 1 FROM persona p WHERE p.id=w.persona_id AND p.state='paused')) FROM run r WHERE id=?1 AND state='running' AND claim_owner=?2 AND claim_generation=?3 AND claim_expiry>?4 AND next_node=?5 AND iteration=?6",
                 params![token.run_id(), token.owner(), generation, now, step, iteration], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
             match state {
                 None => return refused(Pinned::Stale),
-                Some((true, _)) if settlement.is_none() => return refused(Pinned::CancelRequested),
-                Some((_, false)) if settlement.is_none() => return refused(Pinned::Withdrawn),
+                Some((true, _)) if leaves => return refused(Pinned::CancelRequested),
+                Some((_, false)) if leaves => return refused(Pinned::Withdrawn),
                 _ => {}
             }
-            if let Some((seq, outcome)) = settlement {
+            if let Noted::Settled(seq, outcome) = noted {
                 let outcome = match outcome {
                     AgentCallOutcome::Ok => "ok",
                     AgentCallOutcome::Error => "error",
@@ -85,8 +110,8 @@ impl Journal {
                 let changed = tx.execute("UPDATE agent_call SET settled_at=?1,outcome=?2 WHERE run_id=?3 AND step_id=?4 AND seq=?5 AND iteration=?6 AND tool=?7 AND outcome IS NULL", params![now, outcome, token.run_id(), step, seq, iteration, tool])?;
                 return Ok(if changed == 1 { Ok(seq) } else { Err(Pinned::Stale) });
             }
-            let read_only = bosco_core::definitions::validator::AGENT_READ_ONLY_TOOLS.contains(&tool.as_str());
-            let seq = tx.query_row("INSERT INTO agent_call(run_id,step_id,seq,iteration,tool,read_only,dispatched_at) VALUES (?1,?2,(SELECT COALESCE(MAX(seq),0)+1 FROM agent_call WHERE run_id=?1 AND step_id=?2),?3,?4,?5,?6) RETURNING seq", params![token.run_id(), step, iteration, tool, read_only, now], |r| r.get(0))?;
+            let only_reads = matches!(noted, Noted::Leaves { only_reads: true });
+            let seq = tx.query_row("INSERT INTO agent_call(run_id,step_id,seq,iteration,tool,read_only,dispatched_at) VALUES (?1,?2,(SELECT COALESCE(MAX(seq),0)+1 FROM agent_call WHERE run_id=?1 AND step_id=?2),?3,?4,?5,?6) RETURNING seq", params![token.run_id(), step, iteration, tool, only_reads, now], |r| r.get(0))?;
             Ok(Ok(seq))
         }).await.ok()?;
         match result {
@@ -143,9 +168,9 @@ impl AgentCallObserver for Journal {
     fn sequence(&self) -> Option<i64> {
         *self.active.lock().ok()?
     }
-    fn dispatched<'a>(&'a self, _: &'a str, tool: &'a str) -> CallRecord<'a> {
+    fn dispatched<'a>(&'a self, _: &'a str, tool: &'a str, only_reads: bool) -> CallRecord<'a> {
         Box::pin(async move {
-            let Some(seq) = self.record(tool, None).await else {
+            let Some(seq) = self.record(tool, Noted::Leaves { only_reads }).await else {
                 return false;
             };
             self.active.lock().is_ok_and(|mut active| {
@@ -165,7 +190,9 @@ impl AgentCallObserver for Journal {
             let Some(seq) = self.active.lock().ok().and_then(|mut active| active.take()) else {
                 return false;
             };
-            self.record(tool, Some((seq, outcome))).await.is_some()
+            self.record(tool, Noted::Settled(seq, outcome))
+                .await
+                .is_some()
         })
     }
 }

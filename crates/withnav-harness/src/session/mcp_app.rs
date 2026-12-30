@@ -81,6 +81,7 @@ impl Service {
                 point,
                 call_id: Some(&decided.id),
                 tool: &decided.name,
+                only_reads: tool.only_reads(),
                 args: &decided.args,
                 target: None,
             });

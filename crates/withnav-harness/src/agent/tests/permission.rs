@@ -3147,6 +3147,104 @@ impl crate::agent::host::ToolGate for OpenGate {
     }
 }
 
+/// A tool that never gets an answer: whether it only reads, and how often it was called.
+struct Silent {
+    only_reads: bool,
+    calls: Arc<AtomicUsize>,
+}
+
+impl crate::tools::Tool for Silent {
+    fn only_reads(&self) -> bool {
+        self.only_reads
+    }
+    fn name(&self) -> &str {
+        "peek"
+    }
+    fn schema(&self) -> serde_json::Value {
+        json!({"description": "peek", "parameters": {"type": "object"}})
+    }
+    fn call<'a>(
+        &'a self,
+        _: serde_json::Value,
+        _: CancellationToken,
+        _: &'a crate::tools::ToolContext,
+    ) -> futures::future::BoxFuture<'a, Result<crate::tools::ToolResult, crate::error::ToolError>>
+    {
+        use crate::tools::ToolResult;
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        Box::pin(async {
+            Ok(ToolResult {
+                unanswered: true,
+                ..ToolResult::error("timeout", "no answer")
+            })
+        })
+    }
+}
+
+/// A host that lets a silent read leave three times, and may withdraw the tool once it was called.
+#[derive(Debug)]
+struct Again {
+    withdraws: bool,
+    calls: Arc<AtomicUsize>,
+}
+
+impl crate::agent::host::ToolGate for Again {
+    fn check(&self, _: &crate::agent::host::GateQuery<'_>) -> crate::agent::host::GateVerdict {
+        use crate::agent::host::GateVerdict;
+        if self.withdraws && self.calls.load(Ordering::SeqCst) > 0 {
+            GateVerdict::Refuse("withdrawn".into())
+        } else {
+            GateVerdict::Run
+        }
+    }
+
+    fn leaves_again(&self, only_reads: bool, sent: u32) -> Option<std::time::Duration> {
+        (only_reads && sent < 3).then_some(std::time::Duration::ZERO)
+    }
+}
+
+// Given a tool that gets no answer, in a session with no host policy as nav's, or with one that
+//   lets a read leave again
+// When the model calls it once
+// Then it leaves again only under that policy, only when it says that it reads, and no more once
+//   the host has withdrawn it
+#[tokio::test]
+async fn a_silent_call_leaves_again_only_as_the_host_allows() {
+    for (case, only_reads, gated, withdraws, expected) in [
+        ("a read", true, true, false, 3),
+        ("a read, no host policy", true, false, false, 1),
+        ("a call that may act", false, true, false, 1),
+        ("a read withdrawn meanwhile", true, true, true, 1),
+    ] {
+        let calls_made = Arc::new(AtomicUsize::new(0));
+        let mut actor = actor_with(None);
+        actor.yolo = true;
+        actor.registry.register(Box::new(Silent {
+            only_reads,
+            calls: Arc::clone(&calls_made),
+        }));
+        if gated {
+            let mut host = (*actor.host).clone();
+            host.gate = Some(Arc::new(Again {
+                withdraws,
+                calls: Arc::clone(&calls_made),
+            }));
+            actor.host = Arc::new(host);
+        }
+        let _server = script(
+            &mut actor,
+            vec![calls(&[("p1", "peek", json!({}))]), done("ok")],
+        )
+        .await;
+        let outcome = run(&mut actor).await;
+        assert!(
+            matches!(outcome, RunOutcome::Done(_)),
+            "{case}: {outcome:?}"
+        );
+        assert_eq!(calls_made.load(Ordering::SeqCst), expected, "{case}");
+    }
+}
+
 /// An actor of a gated host that keeps its questions, waiting on the write of `path`, then
 /// forgetting the request and finding it again from what its event said.
 async fn restored_write(actor: &mut AgentActor, path: &str) -> ulid::Ulid {

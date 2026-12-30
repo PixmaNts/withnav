@@ -3,12 +3,11 @@
 //!
 //! The host decides, at every call, whether the persona may call the tool (its live grants,
 //! its tool ceiling, the permission rules); the engine decides whether the workflow's approved
-//! version may ([`crate::store`]'s first effect commit). Nothing here says whether a tool
-//! changes anything: the engine records every MCP call as non-idempotent and never repeats one
-//! whose outcome is unknown. A native tool a step may name only reads (the closed list of
-//! `bosco_core::definitions::validator::STEP_NATIVE_TOOLS`), so its call may be repeated
-//! after a crash.
+//! version may ([`crate::store`]'s first effect commit). The host also says whether a tool only reads
+//! ([`PersonaTools::only_reads`]), as the tool itself does: the engine notes it with the call, and
+//! repeats a call left without an answer only as `bosco_core::execution::EffectClass` allows.
 
+use std::pin::Pin;
 use std::time::Duration;
 
 use bosco_core::definitions::blocks;
@@ -32,6 +31,8 @@ pub struct ToolRequest {
     /// what each value it gives means and what it keeps of the answer.
     pub step: Option<Value>,
     pub arguments: Map<String, Value>,
+    /// The call is noted as a read: the host sends it only to a tool that says so as it leaves.
+    pub only_reads: bool,
     /// For a `fetch`, the sites the accepted definition writes in plain: its approval lets
     /// them be read.
     pub sites: BTreeSet<String>,
@@ -117,6 +118,9 @@ pub(crate) fn first_unfit(tools: &dyn PersonaTools, steps: &[Step]) -> Option<St
         })
 }
 
+/// The end of a server's start ([`PersonaTools::ready`]).
+pub type Ready<'a> = Pin<Box<dyn Future<Output = ()> + Send + 'a>>;
+
 /// The host's tools. `describe` is read while a definition is checked (proposal and
 /// approval), so it never waits on anything.
 pub trait PersonaTools:
@@ -126,8 +130,14 @@ pub trait PersonaTools:
     /// is granted it now.
     fn describe(&self, persona: &str, server: &str, name: &str) -> Option<ToolDescription>;
 
-    /// Whether the tool is known to change nothing: what a question says of it otherwise is that it
-    /// may act outside.
+    /// Waits for the tool's server when it is still starting: until then nothing is known of the
+    /// tool, not even whether it only reads.
+    fn ready<'a>(&'a self, _persona: &'a str, _server: &'a str, _name: &'a str) -> Ready<'a> {
+        Box::pin(std::future::ready(()))
+    }
+
+    /// Whether the tool is known to change nothing: a call of it may then be made again, and what a
+    /// question says of it otherwise is that it may act outside.
     fn only_reads(&self, _persona: &str, _server: &str, _name: &str) -> bool {
         false
     }

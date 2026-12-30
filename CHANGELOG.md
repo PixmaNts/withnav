@@ -111,7 +111,11 @@ To go back, stop Bosco and give the old home its name again, with 0.16.0 as the 
   service. A persona step's command that names a credential is refused.
 - Bosco: in a scheduled task, a call that would need your agreement no longer stops the turn: it is
   refused to the persona, which goes on. A scheduled task still has no `bash` nor `fetch`. A task
-  does not send again a call whose answer never came.
+  does not send again a call that may have acted and whose answer never came.
+- Bosco: a read cut before its answer (a web page, or an MCP tool its server declares as only
+  reading) is made again by itself, three times at most, in a workflow, a task or a conversation;
+  then it says that no answer came. It no longer stops a workflow with an incident. A call that may
+  have acted is still never sent again by itself.
 - Bosco no longer checks who owns the vault key or a service credential: their mode says who
   reads them.
 - Bosco: Administration › Serveurs MCP edits a server's headers and variables as they are, with the

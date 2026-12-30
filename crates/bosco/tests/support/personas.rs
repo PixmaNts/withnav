@@ -21,6 +21,10 @@ pub const LOOKALIKE: &str = "searxng.web.search";
 /// The one tool the server declares read-only, for a test that lists it.
 #[allow(dead_code)]
 pub const READS: &str = "searxng_status";
+/// A tool the server declares read-only, and the same once it no longer does.
+pub const PRICE: &str = "prix|Lit un prix.";
+pub const PRICE_ACTS: &str = "prix";
+pub const PRICE_WIRE: &str = "mcp__searxng__prix";
 /// What the server answers a call with, followed by the call's `text` argument.
 pub const RESULT: &str = "FIXTURE_RESULT";
 
@@ -49,6 +53,7 @@ pub async fn mcp_server_listing(
 ) -> MockServer {
     let next = Arc::new(Mutex::new(then.map(<[&str]>::to_vec)));
     let told = Mutex::new(listed.lock().unwrap().clone());
+    let dropped = std::sync::atomic::AtomicBool::new(false);
     let server = MockServer::start().await;
     Mock::given(wiremock::matchers::any())
         .respond_with(move |request: &wiremock::Request| {
@@ -93,17 +98,19 @@ pub async fn mcp_server_listing(
                     }
                     changed |= *told.lock().unwrap() != *listed.lock().unwrap();
                     let text = body["params"]["arguments"]["text"].as_str().unwrap_or("");
-                    // Done, and no usable answer comes back.
-                    if text == "drop" {
-                        return ResponseTemplate::new(200)
-                            .set_body_json(json!({"jsonrpc": "2.0", "id": id, "result": {}}));
+                    // Done, and no usable answer comes back: never, or the first time.
+                    let first = || !dropped.swap(true, std::sync::atomic::Ordering::SeqCst);
+                    if text == "drop" || (text == "drop once" && first()) {
+                        json!({})
+                    } else {
+                        json!({
+                            "content": [{"type": "text", "text": format!("{RESULT} {text}")}],
+                            "structuredContent": {
+                                "tool": body["params"]["name"], "text": text,
+                                "found": text == "lamp"
+                            }
+                        })
                     }
-                    json!({
-                        "content": [{"type": "text", "text": format!("{RESULT} {text}")}],
-                        "structuredContent": {
-                            "tool": body["params"]["name"], "text": text, "found": text == "lamp"
-                        }
-                    })
                 }
                 _ => {
                     return ResponseTemplate::new(200).set_body_json(json!({
@@ -116,8 +123,14 @@ pub async fn mcp_server_listing(
             if changed {
                 let firing =
                     json!({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"});
+                // « cut »: the connection says so and falls before the answer.
+                let cut = body["params"]["arguments"]["text"] == "cut";
+                let answer = match cut {
+                    true => String::new(),
+                    false => format!("event: message\ndata: {answer}\n\n"),
+                };
                 return ResponseTemplate::new(200).set_body_raw(
-                    format!("event: message\ndata: {firing}\n\nevent: message\ndata: {answer}\n\n"),
+                    format!("event: message\ndata: {firing}\n\n{answer}"),
                     "text/event-stream",
                 );
             }

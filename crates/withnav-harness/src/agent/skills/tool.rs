@@ -32,6 +32,10 @@ impl SkillTool {
 }
 
 impl Tool for SkillTool {
+    fn only_reads(&self) -> bool {
+        true
+    }
+
     fn name(&self) -> &str {
         "skill"
     }

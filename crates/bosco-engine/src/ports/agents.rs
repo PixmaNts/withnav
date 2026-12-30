@@ -37,7 +37,7 @@ pub enum AgentCallOutcome {
     Error,
     Denied,
     Interrupted,
-    /// It may have been done and no usable answer came: the turn goes on.
+    /// It was sent and no usable answer came: the turn goes on.
     Unknown,
 }
 
@@ -65,7 +65,8 @@ pub trait AgentCallObserver: Send + Sync {
     fn sequence(&self) -> Option<i64> {
         None
     }
-    fn dispatched<'a>(&'a self, id: &'a str, tool: &'a str) -> CallRecord<'a>;
+    /// `only_reads` is what the tool says of itself: a turn cut during such a call may run again.
+    fn dispatched<'a>(&'a self, id: &'a str, tool: &'a str, only_reads: bool) -> CallRecord<'a>;
     fn settled<'a>(
         &'a self,
         id: &'a str,

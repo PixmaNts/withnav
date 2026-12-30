@@ -237,7 +237,8 @@ impl PersonaAgents for PausedBetweenCalls {
         use crate::ports::agents::{AgentCallOutcome, AgentFailure};
         Box::pin(async move {
             let tool = &request.tools[0];
-            assert!(request.observer.dispatched("a", tool).await);
+            let only_reads = tool == "read";
+            assert!(request.observer.dispatched("a", tool, only_reads).await);
             assert!(
                 request
                     .observer
@@ -247,7 +248,7 @@ impl PersonaAgents for PausedBetweenCalls {
             *self.turns.lock().unwrap() += 1;
             if *self.turns.lock().unwrap() == 1 {
                 self.store.pause_persona("budget".into(), 1).await.unwrap();
-                assert!(!request.observer.dispatched("b", tool).await);
+                assert!(!request.observer.dispatched("b", tool, only_reads).await);
                 return Err(AgentFailure::Cancelled);
             }
             Ok("answer".into())

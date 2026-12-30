@@ -90,6 +90,10 @@ impl Tool for AppTool {
         }
     }
 
+    fn only_reads(&self) -> bool {
+        matches!(self.name, SOURCES | LOOK | READ)
+    }
+
     fn refusal<'a>(
         &'a self,
         args: &'a Value,

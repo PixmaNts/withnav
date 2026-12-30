@@ -133,6 +133,7 @@ type Runner<S> =
 pub(crate) struct Adapter<S> {
     name: String,
     approval: Approval,
+    only_reads: bool,
     schema: Value,
     refusal: Option<fn(&S, &Value) -> Option<Refusal>>,
     /// Run before the cancellation check, for a tool that must consume what its dispatch noted.
@@ -149,21 +150,45 @@ pub(crate) fn adapter<S, F, Fut>(
     refusal: Option<fn(&S, &Value) -> Option<Refusal>>,
     before: Option<fn(&S)>,
     run: F,
-) -> Box<dyn Tool>
+) -> Adapter<S>
 where
     S: Clone + Send + Sync + 'static,
     F: Fn(S, Value, CancellationToken) -> Fut + Send + Sync + 'static,
     Fut: Future<Output = Result<ToolResult, Failure>> + Send + 'static,
 {
-    Box::new(Adapter {
+    Adapter {
         name: name.to_owned(),
         approval,
+        only_reads: false,
         schema,
         refusal,
         before,
         state,
         run: Box::new(move |state, args, cancel| Box::pin(run(state, args, cancel))),
-    })
+    }
+}
+
+impl<S: Clone + Send + Sync + 'static> Adapter<S> {
+    /// The tool, which says whether its calls change nothing.
+    pub(crate) fn tool(self, only_reads: bool) -> Box<dyn Tool> {
+        Box::new(Self { only_reads, ..self })
+    }
+}
+
+/// A tool that reads what Bosco holds: nobody is asked, and a call may be made again.
+macro_rules! reading {
+    ($state:expr, $name:expr, $schema:expr, $run:path $(,)?) => {
+        crate::tools::adapter(
+            $state,
+            $name,
+            withnav_harness::tools::Approval::Unasked,
+            $schema,
+            None,
+            None,
+            move |s, a, _| $run(s, a),
+        )
+        .tool(true)
+    };
 }
 
 macro_rules! unasked {
@@ -177,6 +202,7 @@ macro_rules! unasked {
             None,
             move |s, a, _| $run(s, a),
         )
+        .tool(false)
     };
 }
 
@@ -191,6 +217,7 @@ macro_rules! decided {
             None,
             move |s, a, _| $run(s, a),
         )
+        .tool(false)
     };
 }
 
@@ -205,20 +232,26 @@ macro_rules! refusing {
             None,
             move |s, a, _| $run(s, a),
         )
+        .tool(false)
     };
 }
 
 macro_rules! guarded {
-    ($state:expr, $name:expr, $approval:expr, $schema:expr, $refusal:expr, $before:expr, $run:path $(,)?) => {
+    ($state:expr, $name:expr, $approval:expr, $only_reads:expr, $schema:expr, $refusal:expr, $before:expr, $run:path $(,)?) => {
         crate::tools::adapter($state, $name, $approval, $schema, $refusal, $before, $run)
+            .tool($only_reads)
     };
 }
 
-pub(crate) use {decided, guarded, refusing, unasked};
+pub(crate) use {decided, guarded, reading, refusing, unasked};
 
 impl<S: Clone + Send + Sync> Tool for Adapter<S> {
     fn approval(&self) -> Approval {
         self.approval
+    }
+
+    fn only_reads(&self) -> bool {
+        self.only_reads
     }
 
     fn name(&self) -> &str {

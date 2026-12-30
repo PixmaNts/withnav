@@ -187,7 +187,7 @@ pub(super) async fn take_step<'d>(
         return Ok(StepEnd::unfit(reason, step.started));
     }
     Ok(match &step.node.kind {
-        StepKind::Tool(tool) => tool_step(step, tool, steps, loop_step, *expires_at).await?,
+        StepKind::Tool(tool) => tool_step(step, tool, steps, loop_step, expires_at).await?,
         StepKind::Agent(agent) => agent_step(step, agent, expires_at).await?,
         StepKind::Ask(ask) => ask_step(step, ask).await?,
         StepKind::Schedule(schedule) => wait_until(step, schedule).await?,

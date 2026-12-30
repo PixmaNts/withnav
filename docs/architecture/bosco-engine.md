@@ -361,9 +361,10 @@ When Bosco restarts in the middle of a run:
 - A node interrupted **before** anything left Bosco (no message sent, no outside call) is
   run again.
 - A node interrupted **after** an outside effect started gets the "unknown outcome" treatment
-  (6.5): never resent automatically.
+  (6.5): never resent automatically, unless it only reads.
 - A finished LLM call or decision is not called again: its saved result is reused.
-- An interrupted **`agent` step** starts again only if none of its tool calls may have acted.
+- An interrupted **`agent` step** starts again only if none of its tool calls may have acted, and at
+  most twice when it was cut during a read.
   Otherwise the run ends with an unknown outcome (6.5).
 - An interrupted **persona task** is failed and never started again by itself; the owner relaunches it
   ([ADR 0029](../adr/0029-automatic-tasks.md)).
@@ -623,8 +624,11 @@ Status: **in service in part**. Planned: an incident that wakes Bosco, with tool
 Status: **in service**.
 
 A call whose outcome is unknown (e.g. a power cut while an MCP tool runs) is never sent again
-automatically. The run stops, one incident records the call, and the owner decides. A tool that only
-reads is the exception: it is called again.
+automatically. The run stops, one incident records the call, and the owner decides.
+
+A tool that only reads is the exception: a page, one of Bosco's own reads, or an MCP tool its server
+declares as only reading. Cut by the network or by a restart, a step's read is called again by itself,
+three times at most; then the step fails saying that no answer came, without an incident.
 
 ## 7. Rights, secrets and the guard
 
@@ -712,11 +716,11 @@ flowchart TD
     r4 -- yes --> send["Effect recorded, then sent"]
     send --> sent["Sent"]
     send --> failed["Failed"]
-    send --> unknown["Unknown:<br/>never resent,<br/>owner told once"]
+    send --> unknown["Unknown (may have acted):<br/>never resent,<br/>owner told once"]
 ```
 
-An MCP tool is always treated as one that may act: the engine knows of no tool that is safe to repeat,
-except its own reading tools.
+An MCP tool is treated as one that may act, unless its server declares that it only reads. Only a tool
+that only reads is safe to repeat (6.5).
 
 ### 7.4 Fixed floor
 

@@ -2937,7 +2937,7 @@ async fn an_agent_steps_command_never_sees_the_hosts_environment() {
     };
     struct Recorded;
     impl AgentCallObserver for Recorded {
-        fn dispatched<'a>(&'a self, _: &'a str, _: &'a str) -> CallRecord<'a> {
+        fn dispatched<'a>(&'a self, _: &'a str, _: &'a str, _: bool) -> CallRecord<'a> {
             Box::pin(std::future::ready(true))
         }
         fn settled<'a>(&'a self, _: &'a str, _: &'a str, _: AgentCallOutcome) -> CallRecord<'a> {
@@ -3397,8 +3397,8 @@ async fn a_delegation_fails_cleanly() {
     host.personas.close().await;
 }
 
-/// A host whose Shopper holds `bash`, `fetch` and the search tool of `mcp`, which may act, and
-/// whose model answers its turn with `calls`, then « done »; the permission judge says no to
+/// A host whose Shopper holds `bash`, `fetch` and two tools of `mcp`, the search, which may act, and
+/// the one declared as only reading, and whose model answers its turn with `calls`, then « done »; the permission judge says no to
 /// everything.
 async fn scheduling_shopper(mcp: &MockServer, calls: Vec<(&'static str, Value)>) -> Host {
     let judge = support::Judge {
@@ -3424,8 +3424,13 @@ async fn scheduling_shopper(mcp: &MockServer, calls: Vec<(&'static str, Value)>)
         .await;
     let declared = json!({"searxng": {"type": "http", "url": format!("{}/mcp", mcp.uri()),
         "call_timeout_ms": 1000}});
-    let shopper = include_str!("../assets/personas/shopper.md")
-        .replace("tools:\n", "tools:\n  bash: true\n  fetch: true\n");
+    let shopper = include_str!("../assets/personas/shopper.md").replace(
+        "tools:\n",
+        &format!(
+            "  - server: searxng\n    tool: {}\n  - server: searxng\n    tool: prix\ntools:\n  bash: true\n  fetch: true\n",
+            support::READS
+        ),
+    );
     Host::build(model, Some(declared), &[("shopper.md", &shopper)], true).await
 }
 
@@ -3536,6 +3541,78 @@ async fn a_send_with_no_answer_is_not_sent_again_by_a_task() {
     let requests = support::model_requests(&host.provider).await;
     let read = requests.last().unwrap().to_string();
     assert!(read.contains("do not repeat it"), "{read}");
+    host.personas.close().await;
+}
+
+// Given a scheduled task whose model calls a tool its server declares as only reading
+// When the server leaves its first call without an answer, or every one
+// Then the call leaves again by itself, three times at most; the task is done, notes a read, and
+//   says nothing of an unknown outcome
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_read_with_no_answer_is_asked_again_by_a_task() {
+    use withnav_harness::permission::rules::{Effect, RuleOrigin, RuleScope};
+    let wire = "mcp__searxng__searxng_status";
+    for (cuts, sent, heard) in [(1, 2, support::RESULT), (9, 3, "timed out")] {
+        let mcp = support::mcp_server_changing(&[support::SEARCH, support::READS], None).await;
+        wiremock::Mock::given(wiremock::matchers::body_string_contains("tools/call"))
+            .respond_with(ResponseTemplate::new(200).set_delay(Duration::from_secs(5)))
+            .up_to_n_times(cuts)
+            .with_priority(1)
+            .mount(&mcp)
+            .await;
+        let host = scheduling_shopper(&mcp, vec![(wire, json!({"text": "un"}))]).await;
+        withnav_harness::permission::store::PermissionStore::open(&host.dirs.data_dir)
+            .unwrap()
+            .add(
+                wire,
+                "*",
+                Effect::Allow,
+                RuleScope::Global,
+                RuleOrigin::Manual,
+            )
+            .unwrap();
+        let task = scheduled(&host, "Lis.").await;
+        assert_eq!(task["state"], "done", "{cuts}: {task}");
+        assert_eq!(support::calls(&mcp).await.len(), sent, "{cuts}");
+        let evidence = task["evidence"].to_string();
+        assert!(!evidence.contains("inconnu"), "{cuts}: {evidence}");
+        let requests = support::model_requests(&host.provider).await;
+        let read = requests.last().unwrap().to_string();
+        assert!(read.contains(heard), "{cuts}: {read}");
+        let db = rusqlite::Connection::open(host.dirs.data_dir.join("engine.db")).unwrap();
+        let noted = "SELECT read_only FROM delegation_attempt_call WHERE tool_name=?1";
+        assert!(
+            db.query_row(noted, [wire], |row| row.get::<_, bool>(0))
+                .unwrap(),
+            "{cuts}"
+        );
+        host.personas.close().await;
+    }
+}
+
+// Given a scheduled task whose model calls a tool its server declares as only reading
+// When the server is updated as it cuts the call, and no longer declares it
+// Then the call does not leave again, and the task goes on
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_task_does_not_ask_again_a_read_that_may_now_act() {
+    use withnav_harness::permission::rules::{Effect, RuleOrigin, RuleScope};
+    let then: &[&str] = &[support::SEARCH, support::PRICE_ACTS];
+    let mcp = support::mcp_server_changing(&[support::SEARCH, support::PRICE], Some(then)).await;
+    let call = (support::PRICE_WIRE, json!({"text": "cut"}));
+    let host = scheduling_shopper(&mcp, vec![call]).await;
+    withnav_harness::permission::store::PermissionStore::open(&host.dirs.data_dir)
+        .unwrap()
+        .add(
+            support::PRICE_WIRE,
+            "*",
+            Effect::Allow,
+            RuleScope::Global,
+            RuleOrigin::Manual,
+        )
+        .unwrap();
+    let task = scheduled(&host, "Lis.").await;
+    assert_eq!(support::calls(&mcp).await, ["prix"]);
+    assert_eq!(task["state"], "done", "{task}");
     host.personas.close().await;
 }
 
@@ -6513,7 +6590,7 @@ async fn bounded_turn_restricts_requests_and_awaits_the_dispatch_record() {
         events: std::sync::Mutex<Vec<String>>,
     }
     impl AgentCallObserver for Observer {
-        fn dispatched<'a>(&'a self, id: &'a str, tool: &'a str) -> CallRecord<'a> {
+        fn dispatched<'a>(&'a self, id: &'a str, tool: &'a str, _: bool) -> CallRecord<'a> {
             Box::pin(async move {
                 self.events.lock().unwrap().push(format!("{id}:{tool}"));
                 self.allow

@@ -1480,6 +1480,7 @@ impl Service {
                         point: crate::agent::host::GatePoint::Offer,
                         call_id: None,
                         tool,
+                        only_reads: false,
                         args: &serde_json::Value::Null,
                         target: None,
                     })
@@ -1627,6 +1628,7 @@ impl Service {
                 point: crate::agent::host::GatePoint::SkillLookup,
                 call_id: None,
                 tool: "skill",
+                only_reads: true,
                 args: &serde_json::json!({ "name": name }),
                 target: None,
             }) {

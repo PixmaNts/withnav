@@ -161,9 +161,9 @@ fn layout_of(kept: &Kept) -> Option<Layout> {
 
 fn revision(kept: &Kept) -> String {
     match kept {
-        Kept::Absent => revision_of(None, None),
-        Kept::Bytes(bytes) => revision_of(Some(bytes), None),
-        Kept::TooLarge(size) => revision_of(Some(format!("too large: {size}").as_bytes()), None),
+        Kept::Absent => revision_of(None),
+        Kept::Bytes(bytes) => revision_of(Some(bytes)),
+        Kept::TooLarge(size) => revision_of(Some(format!("too large: {size}").as_bytes())),
     }
 }
 

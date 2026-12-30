@@ -347,19 +347,22 @@ async fn the_channel_is_created_from_the_page_as_a_private_file() {
 }
 
 #[tokio::test]
-async fn saving_the_channel_keeps_the_other_fields_of_the_file() {
+async fn the_web_link_is_saved_with_the_channel() {
     let host = Host::new(Start {
         file: Some(
-            json!({"owner_user_id": 1, "chat_id": 1, "web_url": "https://a.example"}).to_string(),
+            json!({"owner_user_id": 1, "chat_id": 1, "web_url": "https://a.example/"}).to_string(),
         ),
         ..Start::default()
     })
     .await;
-    let (status, body) = host.save(channel()).await;
+    assert_eq!(host.state().await["web_url"], "https://a.example");
+    let mut document = channel();
+    document["web_url"] = json!("https://b.example/");
+    let (status, body) = host.save(document).await;
     assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["web_url"], "https://b.example");
     let file = host.file().unwrap();
     assert_eq!(file["owner_user_id"], 4242);
-    assert_eq!(file["web_url"], "https://a.example");
     assert!(file.get("enabled").is_none(), "{file}");
 }
 
@@ -370,6 +373,7 @@ async fn a_document_the_loader_would_refuse_is_never_written() {
     for (field, value) in [
         ("owner_user_id", json!(0)),
         ("chat_id", json!(7)),
+        ("web_url", json!("ftp://elsewhere")),
         ("forum", json!({"chat_id": 100, "topics": []})),
         ("forum", topics(json!([{"topic": 1, "persona": "budget"}]))),
         ("forum", topics(json!([{"topic": 3, "persona": ""}]))),
@@ -388,6 +392,9 @@ async fn a_document_the_loader_would_refuse_is_never_written() {
             "{field} {value}"
         );
         assert_eq!(host.file(), None, "{field} {value}");
+        if field == "web_url" {
+            assert_eq!(body["errors"][0]["path"], "/web_url");
+        }
     }
     let mut nowhere = channel();
     nowhere["chat_id"] = Value::Null;

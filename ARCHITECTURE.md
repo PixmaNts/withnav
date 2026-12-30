@@ -1007,8 +1007,8 @@ their own routes (`server/settings.rs`, `server/flows.rs`), outside this contrac
   `telegram/agent_questions.rs`, which keeps no copy of the question.
 
 - A setting of Bosco the owner edits from the page is read and written by the code that
-  reads it at start, never by a second parser: `settings.rs` (`config/telegram.json`,
-  `config/bosco.json`), `admin.rs` (models), `web/mcp.rs` (`persona-mcp.json`),
+  reads it at start, never by a second parser: `settings.rs` (`config/bosco.json`,
+  `config.json`), `admin.rs` (models), `web/mcp.rs` (`persona-mcp.json`),
   `telegram/admin.rs` (Telegram set-up). Each write carries the revision of what the page read, is
   atomic, keeps the fields the page does not show and leaves alone a file the start would refuse.
   A secret goes to the vault and never comes back in an answer. The route is an `Owner` line of

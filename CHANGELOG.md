@@ -6,6 +6,11 @@ requests land in `develop`.
 
 ## [Unreleased]
 
+### Changed
+
+- Bosco: the web interface's address that Telegram messages link to is now set in « Configurer
+  Telegram » and saved with the channel; « Lien dans Telegram » is gone.
+
 ### Removed
 
 - Bosco: the page no longer updates it. Administration › Mises à jour, the notice in the header, the

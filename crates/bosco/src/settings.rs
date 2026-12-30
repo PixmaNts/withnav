@@ -1,30 +1,27 @@
-//! The owner's settings kept in `config/telegram.json` and `config/bosco.json`: read them for
-//! the Administration screen and write them atomically, preserving the fields the screen does not
-//! edit. Both files are plain JSON and stay hand-editable; the revision is the SHA-256 of their
-//! bytes, so a hand edit or another save is seen as a stale form.
+//! The owner's settings kept in `config/bosco.json` and `config.json`: read them for the
+//! Administration screen and write them atomically, preserving the fields the screen does not
+//! edit. Both files stay hand-editable; the revision is the SHA-256 of their bytes, so a hand
+//! edit or another save is seen as a stale form.
 
 use std::path::Path;
 
 use bosco_core::api::admin::{
     AdminAutoTaskSettings, AdminAutomaticBackupsWrite, AdminConversationSettings,
-    AdminConversationValues, AdminConversationWrite, AdminPublicAccessWrite, AdminSettingsState,
-    AdminSettingsWrite, AdminTelegramSettings, AdminTimeZoneWrite,
+    AdminConversationValues, AdminConversationWrite, AdminPublicAccessWrite, AdminSettings,
+    AdminTimeZoneWrite,
 };
 use bosco_core::api::web::Diagnostic;
 use bosco_core::time::zone::{DEFAULT_ZONE, named_zone};
 use sha2::{Digest, Sha256};
 use withnav_harness::settings::{ReviewMode, Settings, SettingsError};
 
-use crate::dirs::{AutoTaskSettings, SETTINGS_FILE, parse_auto_tasks};
-use crate::private_file::{Pending, write_atomically, write_private};
+use crate::dirs::{SETTINGS_FILE, parse_auto_tasks};
+use crate::private_file::write_private;
 use crate::public_access::{Network, PublicAccess, parse_origin};
-use crate::telegram::{self, CONFIG_FILE};
+use crate::telegram;
 
 /// The public address and the trusted proxies are bound at start: a save applies at the next.
 pub const APPLIES_RESTART: &str = "restart";
-/// A save is in effect once written.
-const APPLIES_NOW: &str = "now";
-
 /// The `bosco.json` key that turns authentication off. Written by hand only: no route of the
 /// page reads or changes it.
 pub(crate) const AUTHENTICATION: &str = "authentication";
@@ -46,30 +43,87 @@ pub(crate) fn authentication_off(value: Option<&serde_json::Value>) -> Result<bo
 
 /// Whether the file as it is now turns authentication off; `false` for one no host would start on.
 pub(crate) fn read_authentication_off(config_dir: &Path) -> bool {
-    read_optional(&config_dir.join(SETTINGS_FILE))
-        .ok()
-        .flatten()
-        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-        .is_some_and(|document| authentication_off(document.get(AUTHENTICATION)) == Ok(true))
+    read_document(config_dir)
+        .is_ok_and(|(document, _)| authentication_off(document.get(AUTHENTICATION)) == Ok(true))
 }
 
 /// The `bosco.json` key holding the owner's zone.
 const TIMEZONE: &str = "timezone";
 
+/// Why a setting was not saved: nothing is written.
+#[derive(Debug)]
+pub enum NotSaved {
+    /// The file moved since it was read; the revision it is at now.
+    Stale(String),
+    Refused(Vec<Diagnostic>),
+    /// The review would change to `off` or `on` without the owner's confirmation.
+    Unconfirmed,
+    /// The retention would erase this many runs at once, more than the owner confirmed.
+    WouldErase(u64),
+    /// `config.json` cannot be used.
+    Unreadable(String),
+    Failed(String),
+}
+
+impl From<String> for NotSaved {
+    fn from(error: String) -> Self {
+        Self::Failed(error)
+    }
+}
+
+impl From<SettingsError> for NotSaved {
+    fn from(error: SettingsError) -> Self {
+        Self::Unreadable(error.to_string())
+    }
+}
+
+/// `bosco.json` as it is now, `null` without the file, and its revision.
+fn read_document(config_dir: &Path) -> Result<(serde_json::Value, String), String> {
+    let text = read_optional(&config_dir.join(SETTINGS_FILE))?;
+    let document = match &text {
+        Some(text) => serde_json::from_str(text)
+            .map_err(|error| format!("{SETTINGS_FILE}: cannot parse: {error}"))?,
+        None => serde_json::Value::Null,
+    };
+    Ok((document, revision_of(text.as_deref().map(str::as_bytes))))
+}
+
+/// Writes `key` of `bosco.json`, or removes it, at the revision read; other keys are kept and
+/// a file that would not change is not written.
+fn write_key(
+    config_dir: &Path,
+    revision: &str,
+    key: &str,
+    value: Option<serde_json::Value>,
+) -> Result<(), NotSaved> {
+    let (document, current) = read_document(config_dir)?;
+    if revision != current {
+        return Err(NotSaved::Stale(current));
+    }
+    let mut object = match document {
+        serde_json::Value::Null => serde_json::Map::new(),
+        serde_json::Value::Object(object) => object,
+        _ => return Err(format!("{SETTINGS_FILE} is not a JSON object").into()),
+    };
+    if object.get(key) == value.as_ref() {
+        return Ok(());
+    }
+    match value {
+        Some(value) => object.insert(key.to_owned(), value),
+        None => object.remove(key),
+    };
+    let bytes = serde_json::to_vec_pretty(&object)
+        .map_err(|error| format!("{SETTINGS_FILE}: cannot encode: {error}"))?;
+    crate::dirs::create_private(config_dir).map_err(|error| error.to_string())?;
+    write_private(&config_dir.join(SETTINGS_FILE), &bytes)?;
+    Ok(())
+}
+
 /// The owner's zone as `bosco.json` names it, the default one without the key, and the
 /// file's revision.
 pub fn read_time_zone(config_dir: &Path) -> Result<(&'static str, String), String> {
-    let text = read_optional(&config_dir.join(SETTINGS_FILE))?;
-    let zone = match &text {
-        Some(text) => {
-            let document: serde_json::Value = serde_json::from_str(text)
-                .map_err(|error| format!("{SETTINGS_FILE}: cannot parse: {error}"))?;
-            time_zone_of(document.get(TIMEZONE))?
-        }
-        None => DEFAULT_ZONE,
-    };
-    let revision = revision_of(text.as_deref().map(str::as_bytes), None);
-    Ok((zone, revision))
+    let (document, revision) = read_document(config_dir)?;
+    Ok((time_zone_of(document.get(TIMEZONE))?, revision))
 }
 
 /// The zone a `timezone` value names, by the lookup schedules use.
@@ -84,71 +138,20 @@ pub(crate) fn time_zone_of(value: Option<&serde_json::Value>) -> Result<&'static
     }
 }
 
-/// What one write of the time zone came to.
-#[derive(Clone, Debug, PartialEq)]
-pub enum TimeZoneWriteOutcome {
-    Applied(&'static str),
-    Stale { current: String },
-    Refused(Vec<Diagnostic>),
-}
-
-/// Writes the owner's zone in `bosco.json` at the revision read; other keys are kept.
+/// Writes the owner's zone in `bosco.json` at the revision read; returns the zone written.
 pub fn write_time_zone(
     config_dir: &Path,
     request: &AdminTimeZoneWrite,
-) -> Result<TimeZoneWriteOutcome, String> {
+) -> Result<&'static str, NotSaved> {
     let Some((name, _)) = named_zone(&request.timezone) else {
-        return Ok(TimeZoneWriteOutcome::Refused(vec![diagnostic(
+        return Err(NotSaved::Refused(vec![diagnostic(
             "/timezone",
             format!("timezone must be an IANA name such as {DEFAULT_ZONE}, or UTC"),
         )]));
     };
-    if let Some(current) = write_key(
-        config_dir,
-        &request.revision,
-        TIMEZONE,
-        Some(serde_json::json!(name)),
-    )? {
-        return Ok(TimeZoneWriteOutcome::Stale { current });
-    }
-    Ok(TimeZoneWriteOutcome::Applied(name))
-}
-
-/// Writes `key` of `bosco.json`, or removes it, at the revision read; other keys are kept and
-/// a file that would not change is not written. `Some(current)` when the file is at another
-/// revision, nothing written.
-fn write_key(
-    config_dir: &Path,
-    revision: &str,
-    key: &str,
-    value: Option<serde_json::Value>,
-) -> Result<Option<String>, String> {
-    let path = config_dir.join(SETTINGS_FILE);
-    let old = read_optional(&path)?;
-    let current = revision_of(old.as_deref().map(str::as_bytes), None);
-    if revision != current {
-        return Ok(Some(current));
-    }
-    let mut document: serde_json::Value = match &old {
-        Some(text) => serde_json::from_str(text)
-            .map_err(|error| format!("{SETTINGS_FILE}: cannot parse: {error}"))?,
-        None => serde_json::json!({}),
-    };
-    let Some(object) = document.as_object_mut() else {
-        return Err(format!("{SETTINGS_FILE} is not a JSON object"));
-    };
-    if object.get(key) == value.as_ref() {
-        return Ok(None);
-    }
-    match value {
-        Some(value) => object.insert(key.to_owned(), value),
-        None => object.remove(key),
-    };
-    let bytes = serde_json::to_vec_pretty(&document)
-        .map_err(|error| format!("{SETTINGS_FILE}: cannot encode: {error}"))?;
-    crate::dirs::create_private(config_dir).map_err(|error| error.to_string())?;
-    write_private(&path, &bytes)?;
-    Ok(None)
+    let value = Some(serde_json::json!(name));
+    write_key(config_dir, &request.revision, TIMEZONE, value)?;
+    Ok(name)
 }
 
 /// The `bosco.json` key holding the automatic backups' settings. A release that does not know
@@ -195,43 +198,18 @@ pub(crate) fn backups_of(value: Option<&serde_json::Value>) -> Result<BackupSett
 
 /// The automatic backups' settings as `bosco.json` holds them now, and the file's revision.
 pub fn read_backups(config_dir: &Path) -> Result<(BackupSettings, String), String> {
-    let text = read_optional(&config_dir.join(SETTINGS_FILE))?;
-    let settings = match &text {
-        Some(text) => {
-            let document: serde_json::Value = serde_json::from_str(text)
-                .map_err(|error| format!("{SETTINGS_FILE}: cannot parse: {error}"))?;
-            backups_of(document.get(BACKUPS))?
-        }
-        None => BackupSettings::default(),
-    };
-    let revision = revision_of(text.as_deref().map(str::as_bytes), None);
-    Ok((settings, revision))
-}
-
-/// What one write of the automatic backups' settings came to.
-#[derive(Clone, Debug, PartialEq)]
-pub enum BackupsWriteOutcome {
-    Applied,
-    Stale { current: String },
-    Refused(Vec<Diagnostic>),
+    let (document, revision) = read_document(config_dir)?;
+    Ok((backups_of(document.get(BACKUPS))?, revision))
 }
 
 /// Writes the automatic backups' settings in `bosco.json` at the revision read.
 pub fn write_backups(
     config_dir: &Path,
     request: &AdminAutomaticBackupsWrite,
-) -> Result<BackupsWriteOutcome, String> {
-    let settings = match check_backups(request) {
-        Ok(settings) => settings,
-        Err(errors) => return Ok(BackupsWriteOutcome::Refused(errors)),
-    };
+) -> Result<(), NotSaved> {
+    let settings = check_backups(request).map_err(NotSaved::Refused)?;
     let value = (settings != BackupSettings::default()).then(|| serde_json::json!(settings));
-    Ok(
-        match write_key(config_dir, &request.revision, BACKUPS, value)? {
-            Some(current) => BackupsWriteOutcome::Stale { current },
-            None => BackupsWriteOutcome::Applied,
-        },
-    )
+    write_key(config_dir, &request.revision, BACKUPS, value)
 }
 
 /// The settings a write asks for, or every value it would refuse.
@@ -260,6 +238,9 @@ pub(crate) fn check_backups(
         keep,
     })
 }
+
+/// The `bosco.json` key holding the automatic-task bounds.
+const AUTO_TASKS: &str = "auto_tasks";
 
 /// The `bosco.json` key holding the public address and the trusted proxies. Like the backups'
 /// one, it is there only while something is set, so that an older release can start again.
@@ -338,29 +319,15 @@ fn access_of(value: Option<&serde_json::Value>) -> SavedAccess {
 /// The public address and the trusted proxies as `bosco.json` holds them now, and the file's
 /// revision.
 pub fn read_public_access(config_dir: &Path) -> Result<(SavedAccess, String), String> {
-    let text = read_optional(&config_dir.join(SETTINGS_FILE))?;
-    let document: serde_json::Value = match &text {
-        Some(text) => serde_json::from_str(text)
-            .map_err(|error| format!("{SETTINGS_FILE}: cannot parse: {error}"))?,
-        None => serde_json::Value::Null,
-    };
-    let revision = revision_of(text.as_deref().map(str::as_bytes), None);
+    let (document, revision) = read_document(config_dir)?;
     Ok((access_of(document.get(PUBLIC_ACCESS)), revision))
-}
-
-/// What one write of the public address and the trusted proxies came to.
-#[derive(Clone, Debug, PartialEq)]
-pub enum AccessWriteOutcome {
-    Applied,
-    Stale { current: String },
-    Refused(Vec<Diagnostic>),
 }
 
 /// Writes both settings in `bosco.json` at the revision read, as they were understood.
 pub fn write_public_access(
     config_dir: &Path,
     request: &AdminPublicAccessWrite,
-) -> Result<AccessWriteOutcome, String> {
+) -> Result<(), NotSaved> {
     let mut errors = Vec::new();
     let origin = match request.public_origin.as_deref().map(parse_origin) {
         Some(Err(message)) => {
@@ -383,7 +350,7 @@ pub fn write_public_access(
         }
     }
     if !errors.is_empty() {
-        return Ok(AccessWriteOutcome::Refused(errors));
+        return Err(NotSaved::Refused(errors));
     }
     let mut value = serde_json::Map::new();
     if let Some(origin) = origin {
@@ -393,114 +360,33 @@ pub fn write_public_access(
         value.insert("trusted_proxies".to_owned(), serde_json::json!(proxies));
     }
     let value = (!value.is_empty()).then_some(serde_json::Value::Object(value));
-    Ok(
-        match write_key(config_dir, &request.revision, PUBLIC_ACCESS, value)? {
-            Some(current) => AccessWriteOutcome::Stale { current },
-            None => AccessWriteOutcome::Applied,
-        },
-    )
+    write_key(config_dir, &request.revision, PUBLIC_ACCESS, value)
 }
 
-/// What one settings write came to.
-#[derive(Clone, Debug, PartialEq)]
-pub enum SettingsWriteOutcome {
-    Applied(AdminSettingsState),
-    Stale { current: String },
-    Refused(Vec<Diagnostic>),
-}
-
-/// The owner's settings as the files hold them now, with defaults when a file or key is absent.
-pub fn read(config_dir: &Path) -> Result<AdminSettingsState, String> {
-    let bosco_text = read_optional(&config_dir.join(SETTINGS_FILE))?;
-    let telegram_text = read_optional(&config_dir.join(CONFIG_FILE))?;
-    let auto_tasks = match &bosco_text {
-        Some(text) => auto_tasks_of(text)?,
-        None => AutoTaskSettings::default(),
-    };
-    let telegram = if telegram_text.is_some() {
-        telegram::config(config_dir)?.map(|config| AdminTelegramSettings {
-            web_url: config.web_url,
-        })
-    } else {
-        None
-    };
-    let revision = revision_of(
-        bosco_text.as_deref().map(str::as_bytes),
-        telegram_text.as_deref().map(str::as_bytes),
-    );
-    Ok(AdminSettingsState {
+/// The automatic-task bounds as `bosco.json` holds them now, defaults without them, and the
+/// file's revision.
+pub fn read(config_dir: &Path) -> Result<AdminSettings, String> {
+    let (document, revision) = read_document(config_dir)?;
+    let auto = parse_auto_tasks(document.get(AUTO_TASKS).cloned())?;
+    Ok(AdminSettings {
         revision,
-        telegram,
-        auto_tasks: wire_auto(auto_tasks),
-        applies: APPLIES_NOW.to_owned(),
+        auto_tasks: AdminAutoTaskSettings {
+            per_persona: auto.per_persona as u64,
+            total: auto.total as u64,
+            per_hour: auto.per_hour as u64,
+        },
     })
 }
 
-/// Validates and writes the settings named by `request` at the revision read. Both files are
-/// written atomically; the fields the screen does not edit are kept.
-pub fn write(
-    config_dir: &Path,
-    request: &AdminSettingsWrite,
-) -> Result<SettingsWriteOutcome, String> {
-    let mut errors = Vec::new();
-    let auto_tasks = validate_auto_tasks(&request.auto_tasks, &mut errors);
-    let telegram = match &request.telegram {
-        Some(settings) => validate_telegram(settings, &mut errors),
-        None => None,
-    };
+/// Writes the automatic-task bounds in `bosco.json` at the revision read.
+pub fn write(config_dir: &Path, request: &AdminSettings) -> Result<AdminSettings, NotSaved> {
+    let errors = check_auto_tasks(&request.auto_tasks);
     if !errors.is_empty() {
-        return Ok(SettingsWriteOutcome::Refused(errors));
+        return Err(NotSaved::Refused(errors));
     }
-    let auto_tasks = auto_tasks.expect("validated automatic-task bounds");
-    let telegram_path = config_dir.join(CONFIG_FILE);
-    let bosco_path = config_dir.join(SETTINGS_FILE);
-    let bosco_old = read_optional(&bosco_path)?;
-    let telegram_old = read_optional(&telegram_path)?;
-    match (&telegram_old, &request.telegram) {
-        (Some(_), None) => {
-            return Ok(SettingsWriteOutcome::Refused(vec![diagnostic(
-                "/telegram",
-                "telegram settings are required while config/telegram.json exists",
-            )]));
-        }
-        (None, Some(_)) => {
-            return Ok(SettingsWriteOutcome::Refused(vec![diagnostic(
-                "/telegram",
-                "Telegram is not set up yet: set it up first, then these settings",
-            )]));
-        }
-        _ => {}
-    }
-    let current = revision_of(
-        bosco_old.as_deref().map(str::as_bytes),
-        telegram_old.as_deref().map(str::as_bytes),
-    );
-    if request.revision != current {
-        return Ok(SettingsWriteOutcome::Stale { current });
-    }
-    let bosco_bytes = bosco_bytes(bosco_old.as_deref(), auto_tasks)?;
-    let telegram_bytes = match (&telegram_old, &telegram) {
-        (Some(text), Some(settings)) => Some(telegram_bytes(text, settings)?),
-        _ => None,
-    };
-    crate::dirs::create_private(config_dir).map_err(|error| error.to_string())?;
-    let telegram_file = telegram_bytes
-        .as_deref()
-        .filter(|_| telegram_old.is_some())
-        .map(|bytes| (telegram_path.as_path(), bytes));
-    write_pair(
-        &bosco_path,
-        &bosco_bytes,
-        telegram_file,
-        bosco_old.as_deref(),
-    )?;
-    let revision = revision_of(Some(&bosco_bytes), telegram_bytes.as_deref());
-    Ok(SettingsWriteOutcome::Applied(AdminSettingsState {
-        revision,
-        telegram,
-        auto_tasks: wire_auto(auto_tasks),
-        applies: APPLIES_NOW.to_owned(),
-    }))
+    let value = Some(serde_json::json!(request.auto_tasks));
+    write_key(config_dir, &request.revision, AUTO_TASKS, value)?;
+    Ok(read(config_dir)?)
 }
 
 /// A save applies to new conversations and, from their next message, to the open ones.
@@ -518,31 +404,6 @@ const CONVERSATION_KEYS: [(&str, &str); 3] = [
     ("compaction_writer", "compaction.writer"),
     ("chunk_tokens", "compaction.chunk_tokens"),
 ];
-
-/// What one write of the conversation settings came to.
-#[derive(Debug)]
-pub enum ConversationWriteOutcome {
-    Applied(AdminConversationSettings),
-    Stale {
-        current: String,
-    },
-    Refused(Vec<Diagnostic>),
-    /// The review would change to `off` or `on` without the owner's confirmation.
-    Unconfirmed,
-}
-
-enum ConversationWriteError {
-    Stale(String),
-    Refused(Vec<Diagnostic>),
-    Unconfirmed,
-    File(SettingsError),
-}
-
-impl From<SettingsError> for ConversationWriteError {
-    fn from(error: SettingsError) -> Self {
-        Self::File(error)
-    }
-}
 
 /// The values the harness's own getters accept, a refused one reported at its field. A refused
 /// review is off, as a session reads it; the others stop a session from starting, and show
@@ -642,148 +503,47 @@ pub(crate) fn check_conversations(
 pub fn write_conversations(
     config_dir: &Path,
     request: &AdminConversationWrite,
-) -> Result<ConversationWriteOutcome, SettingsError> {
-    let written = withnav_harness::settings::update(config_dir, |settings, revision| {
+) -> Result<AdminConversationSettings, NotSaved> {
+    withnav_harness::settings::update(config_dir, |settings, revision| {
         if request.revision != revision {
-            return Err(ConversationWriteError::Stale(revision.to_owned()));
+            return Err(NotSaved::Stale(revision.to_owned()));
         }
         let before = conversation_values(settings).0.review;
-        set_conversations(settings, request).map_err(ConversationWriteError::Refused)?;
+        set_conversations(settings, request).map_err(NotSaved::Refused)?;
         let (after, _) = conversation_values(settings);
         // `on` lets a model allow a call the owner would have been asked about; `off` drops the
         // second opinion altogether. `shadow` never answers a question.
         if after.review != before && after.review != "shadow" && !request.confirm_review {
-            return Err(ConversationWriteError::Unconfirmed);
+            return Err(NotSaved::Unconfirmed);
         }
         Ok(())
-    });
-    Ok(match written {
-        Ok(()) => ConversationWriteOutcome::Applied(read_conversations(config_dir)?),
-        Err(ConversationWriteError::Stale(current)) => ConversationWriteOutcome::Stale { current },
-        Err(ConversationWriteError::Refused(errors)) => ConversationWriteOutcome::Refused(errors),
-        Err(ConversationWriteError::Unconfirmed) => ConversationWriteOutcome::Unconfirmed,
-        Err(ConversationWriteError::File(error)) => return Err(error),
+    })?;
+    Ok(read_conversations(config_dir)?)
+}
+
+/// Every automatic-task bound the save would refuse.
+pub(crate) fn check_auto_tasks(settings: &AdminAutoTaskSettings) -> Vec<Diagnostic> {
+    [
+        ("per_persona", settings.per_persona),
+        ("total", settings.total),
+        ("per_hour", settings.per_hour),
+    ]
+    .into_iter()
+    .filter(|(_, value)| !(1..=100).contains(value))
+    .map(|(field, _)| {
+        diagnostic(
+            &format!("/auto_tasks/{field}"),
+            format!("auto_tasks.{field} must be an integer from 1 to 100"),
+        )
     })
+    .collect()
 }
 
-pub(crate) fn validate_telegram(
-    settings: &AdminTelegramSettings,
-    errors: &mut Vec<Diagnostic>,
-) -> Option<AdminTelegramSettings> {
-    let before = errors.len();
-    let web_url = match settings.web_url.as_deref() {
-        Some(url) => match telegram::web_app_url(url) {
-            Ok(normalized) => Some(normalized),
-            Err(message) => {
-                errors.push(diagnostic("/telegram/web_url", message));
-                None
-            }
-        },
-        None => None,
-    };
-    if errors.len() != before {
-        return None;
+pub(crate) fn revision_of(bytes: Option<&[u8]>) -> String {
+    match bytes {
+        Some(bytes) => format!("sha256:{}", hex::encode(Sha256::digest(bytes))),
+        None => "absent".to_owned(),
     }
-    Some(AdminTelegramSettings { web_url })
-}
-
-pub(crate) fn validate_auto_tasks(
-    settings: &AdminAutoTaskSettings,
-    errors: &mut Vec<Diagnostic>,
-) -> Option<AutoTaskSettings> {
-    let bound = |field: &str, value: u64, errors: &mut Vec<Diagnostic>| -> Option<usize> {
-        if (1..=100).contains(&value) {
-            Some(usize::try_from(value).unwrap_or(100))
-        } else {
-            errors.push(diagnostic(
-                &format!("/auto_tasks/{field}"),
-                format!("auto_tasks.{field} must be an integer from 1 to 100"),
-            ));
-            None
-        }
-    };
-    let per_persona = bound("per_persona", settings.per_persona, errors);
-    let total = bound("total", settings.total, errors);
-    let per_hour = bound("per_hour", settings.per_hour, errors);
-    match (per_persona, total, per_hour) {
-        (Some(per_persona), Some(total), Some(per_hour)) => Some(AutoTaskSettings {
-            per_persona,
-            total,
-            per_hour,
-        }),
-        _ => None,
-    }
-}
-
-fn bosco_bytes(existing: Option<&str>, auto_tasks: AutoTaskSettings) -> Result<Vec<u8>, String> {
-    let mut document: serde_json::Value = match existing {
-        Some(text) => serde_json::from_str(text)
-            .map_err(|error| format!("{SETTINGS_FILE}: cannot parse: {error}"))?,
-        None => serde_json::json!({}),
-    };
-    let Some(object) = document.as_object_mut() else {
-        return Err(format!("{SETTINGS_FILE} is not a JSON object"));
-    };
-    object.insert(
-        "auto_tasks".to_owned(),
-        serde_json::json!({
-            "per_persona": auto_tasks.per_persona,
-            "total": auto_tasks.total,
-            "per_hour": auto_tasks.per_hour,
-        }),
-    );
-    serde_json::to_vec_pretty(&document)
-        .map_err(|error| format!("{SETTINGS_FILE}: cannot encode: {error}"))
-}
-
-fn telegram_bytes(existing: &str, settings: &AdminTelegramSettings) -> Result<Vec<u8>, String> {
-    let mut document: serde_json::Value = serde_json::from_str(existing)
-        .map_err(|error| format!("{CONFIG_FILE}: cannot parse: {error}"))?;
-    let Some(object) = document.as_object_mut() else {
-        return Err(format!("{CONFIG_FILE} is not a JSON object"));
-    };
-    match &settings.web_url {
-        Some(url) => {
-            object.insert("web_url".to_owned(), serde_json::json!(url));
-        }
-        None => {
-            object.remove("web_url");
-        }
-    }
-    serde_json::to_vec_pretty(&document)
-        .map_err(|error| format!("{CONFIG_FILE}: cannot encode: {error}"))
-}
-
-fn auto_tasks_of(text: &str) -> Result<AutoTaskSettings, String> {
-    let document: serde_json::Value = serde_json::from_str(text)
-        .map_err(|error| format!("{SETTINGS_FILE}: cannot parse: {error}"))?;
-    let object = document
-        .as_object()
-        .ok_or_else(|| format!("{SETTINGS_FILE} is not a JSON object"))?;
-    parse_auto_tasks(object.get("auto_tasks").cloned())
-}
-
-fn wire_auto(auto_tasks: AutoTaskSettings) -> AdminAutoTaskSettings {
-    AdminAutoTaskSettings {
-        per_persona: auto_tasks.per_persona as u64,
-        total: auto_tasks.total as u64,
-        per_hour: auto_tasks.per_hour as u64,
-    }
-}
-
-pub(crate) fn revision_of(bosco: Option<&[u8]>, telegram: Option<&[u8]>) -> String {
-    let mut hasher = Sha256::new();
-    for bytes in [bosco, telegram] {
-        match bytes {
-            Some(bytes) => {
-                hasher.update([1u8]);
-                hasher.update((bytes.len() as u64).to_be_bytes());
-                hasher.update(bytes);
-            }
-            None => hasher.update([0u8]),
-        }
-    }
-    format!("sha256:{}", hex::encode(hasher.finalize()))
 }
 
 fn read_optional(path: &Path) -> Result<Option<String>, String> {
@@ -796,70 +556,4 @@ fn read_optional(path: &Path) -> Result<Option<String>, String> {
 
 pub(crate) fn diagnostic(path: &str, message: impl Into<String>) -> Diagnostic {
     Diagnostic::new("invalid", path, message)
-}
-
-/// Writes both files of the settings: both siblings are written first, then renamed over their
-/// targets. If the second rename fails, the first target is put back as it was, so a failed save
-/// leaves both files unchanged.
-fn write_pair(
-    bosco_path: &Path,
-    bosco_bytes: &[u8],
-    telegram: Option<(&Path, &[u8])>,
-    bosco_old: Option<&str>,
-) -> Result<(), String> {
-    let bosco = Pending::stage_private(bosco_path, bosco_bytes)?;
-    let telegram = match telegram {
-        Some((path, bytes)) => Some(Pending::stage_private(path, bytes)?),
-        None => None,
-    };
-    bosco.commit_private()?;
-    if let Some(telegram) = telegram
-        && let Err(error) = telegram.commit_private()
-    {
-        match bosco_old {
-            Some(old) => {
-                if let Err(restore) = write_atomically(bosco_path, old.as_bytes()) {
-                    tracing::error!(%restore, "putting the settings file back failed");
-                }
-            }
-            None => {
-                if let Err(restore) = std::fs::remove_file(bosco_path) {
-                    tracing::error!(%restore, "removing the settings file failed");
-                }
-            }
-        }
-        return Err(error);
-    }
-    Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    // Given a settings pair whose second target cannot be renamed over (a folder in its place)
-    // When both files are written
-    // Then the write fails and the first file still holds its earlier bytes
-    #[test]
-    fn a_failed_second_rename_leaves_the_first_file_unchanged() {
-        let dir = tempfile::tempdir().unwrap();
-        let bosco = dir.path().join(SETTINGS_FILE);
-        std::fs::write(&bosco, "old settings").unwrap();
-        let telegram = dir.path().join(CONFIG_FILE);
-        std::fs::create_dir(&telegram).unwrap();
-        let outcome = write_pair(
-            &bosco,
-            br#"{"auto_tasks":{"per_persona":2,"total":4,"per_hour":6}}"#,
-            Some((&telegram, br#"{"owner_user_id":7,"chat_id":7}"#)),
-            Some("old settings"),
-        );
-        assert!(outcome.is_err(), "{outcome:?}");
-        assert_eq!(std::fs::read_to_string(&bosco).unwrap(), "old settings");
-        let leftovers: Vec<_> = std::fs::read_dir(dir.path())
-            .unwrap()
-            .map(|entry| entry.unwrap().file_name())
-            .filter(|name| name.to_string_lossy().ends_with(".new"))
-            .collect();
-        assert!(leftovers.is_empty(), "{leftovers:?}");
-    }
 }

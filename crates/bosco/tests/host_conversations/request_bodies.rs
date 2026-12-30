@@ -93,8 +93,8 @@ pub(super) fn object_only() -> Vec<Case> {
         case(
             "PUT",
             "/api/v1/admin/settings",
-            json!({"revision": "r", "telegram": null, "auto_tasks": auto}),
-            json!(["r", null, auto]),
+            json!({"revision": "r", "auto_tasks": auto}),
+            json!(["r", auto]),
         )
         .within(64 * 1024),
         case(
@@ -137,8 +137,8 @@ pub(super) fn object_only() -> Vec<Case> {
             "PUT",
             "/api/v1/admin/telegram",
             json!({"revision": "r", "enabled": false, "owner_user_id": 1, "chat_id": null,
-                    "forum": null}),
-            json!(["r", false, 1, null, null]),
+                    "forum": null, "web_url": null}),
+            json!(["r", false, 1, null, null, null]),
         )
         .within(16 * 1024),
         case(
@@ -345,30 +345,17 @@ async fn a_body_is_one_json_object_within_its_route_limit() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn each_stale_write_says_which_setting_moved() {
     let reading = Reading::new().await;
-    let bosco = (
-        "bosco.json is at revision ",
-        "; read it again before writing",
-    );
     let settings = (
-        "settings are at revision ",
+        "the settings are at revision ",
         "; read them again before writing",
     );
     let said = [
         ("/api/v1/admin/settings", settings),
-        ("/api/v1/admin/timezone", bosco),
-        ("/api/v1/admin/backups", bosco),
-        ("/api/v1/admin/public-access", bosco),
-        (
-            "/api/v1/admin/conversations",
-            ("config.json is at revision ", "; read it again"),
-        ),
-        (
-            "/api/v1/admin/retention",
-            (
-                "the retention setting is at revision ",
-                "; read it again before writing",
-            ),
-        ),
+        ("/api/v1/admin/timezone", settings),
+        ("/api/v1/admin/backups", settings),
+        ("/api/v1/admin/public-access", settings),
+        ("/api/v1/admin/conversations", settings),
+        ("/api/v1/admin/retention", settings),
         (
             "/api/v1/admin/telegram",
             (

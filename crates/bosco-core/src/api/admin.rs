@@ -176,13 +176,6 @@ pub struct AdminSecretRequest {
     pub value: String,
 }
 
-/// The Telegram settings as the owner's screen reads and writes them: never the bot token.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct AdminTelegramSettings {
-    pub web_url: Option<String>,
-}
-
 /// Where the bot token the next start would use comes from.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -238,6 +231,8 @@ pub struct AdminTelegramState {
     pub owner_user_id: Option<i64>,
     pub chat_id: Option<i64>,
     pub forum: Option<AdminTelegramForum>,
+    /// The web interface's address, put in the messages.
+    pub web_url: Option<String>,
     pub token: AdminTelegramToken,
     /// Whether this process started the channel.
     pub channel_running: bool,
@@ -256,6 +251,7 @@ pub struct AdminTelegramChannelWrite {
     pub owner_user_id: i64,
     pub chat_id: Option<i64>,
     pub forum: Option<AdminTelegramForum>,
+    pub web_url: Option<String>,
 }
 
 /// Storing the bot token once; it is never echoed back or returned.
@@ -396,27 +392,12 @@ pub struct AdminPublicAccessWrite {
     pub trusted_proxies: Vec<String>,
 }
 
-/// The settings state: its file revision, the two sections and when a save applies.
+/// The automatic-task settings and `bosco.json`'s revision; written back at the revision read.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AdminSettingsState {
-    pub revision: String,
-    pub telegram: Option<AdminTelegramSettings>,
-    pub auto_tasks: AdminAutoTaskSettings,
-    pub applies: String,
-}
-
-/// A settings write: the revision read and both sections. The Telegram part is `null` until
-/// `config/telegram.json` exists. `applies` may be sent back when the document read from
-/// [`AdminSettingsState`] is written as is; it is ignored since a save always applies at the
-/// next start.
-#[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct AdminSettingsWrite {
+pub struct AdminSettings {
     pub revision: String,
-    pub telegram: Option<AdminTelegramSettings>,
     pub auto_tasks: AdminAutoTaskSettings,
-    #[serde(default)]
-    pub applies: Option<String>,
 }
 
 /// The conversation settings of `config.json` Bosco's sessions read.

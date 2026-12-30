@@ -82,18 +82,10 @@ export type AdminSecretItem = { name: string; set_at: string }
 /** The named secrets and the vault state (`unlocked`, `locked:key_missing`, `locked:key_wrong`). */
 export type AdminSecrets = { items: AdminSecretItem[]; state: string }
 
-export type AdminTelegramSettings = {
-  web_url: string | null
-}
-
 export type AdminAutoTaskSettings = { per_persona: number; total: number; per_hour: number }
 
-export type AdminSettingsState = {
-  revision: string
-  telegram: AdminTelegramSettings | null
-  auto_tasks: AdminAutoTaskSettings
-  applies: string
-}
+/** The automatic-task bounds and the revision they were read at. */
+export type AdminSettings = { revision: string; auto_tasks: AdminAutoTaskSettings }
 
 /**
  * A connection as `models.json` states it. `headers` holds each stored name with `null`: a value is never read back,
@@ -268,12 +260,10 @@ export const storeAdminSecret = async (name: string, value: string) =>
 export const deleteAdminSecret = (name: string, confirmed = false) =>
   ask<void>("DELETE", `/api/v1/admin/secrets/${encodeURIComponent(name)}${confirmed ? "?confirm=true" : ""}`)
 
-/** The Telegram settings (when `telegram.json` exists), the automatic-task bounds and their revision. */
-export const getAdminSettings = () => ask<AdminSettingsState>("GET", "/api/v1/admin/settings")
+export const getAdminSettings = () => ask<AdminSettings>("GET", "/api/v1/admin/settings")
 
-/** Replace both settings sections at the revision read. */
-export const writeAdminSettings = (revision: string, telegram: AdminTelegramSettings | null, auto_tasks: AdminAutoTaskSettings) =>
-  ask<AdminSettingsState>("PUT", "/api/v1/admin/settings", { revision, telegram, auto_tasks })
+/** Replace the automatic-task bounds at the revision read. */
+export const writeAdminSettings = (settings: AdminSettings) => ask<AdminSettings>("PUT", "/api/v1/admin/settings", settings)
 
 export type AdminZone = { name: string; offset_minutes: number }
 
@@ -351,6 +341,7 @@ export type AdminTelegramState = {
   owner_user_id: number | null
   chat_id: number | null
   forum: AdminTelegramForum | null
+  web_url: string | null
   token: { source: TelegramTokenSource; editable: boolean; stored: boolean; vault: string; problem: string | null }
   channel_running: boolean
   /** Why the channel did not start, when it should have. */
@@ -362,6 +353,7 @@ export type AdminTelegramChannel = {
   owner_user_id: number
   chat_id: number | null
   forum: AdminTelegramForum | null
+  web_url: string | null
 }
 export type TelegramProbeFailure = "no_token" | "token_unreadable" | "unauthorized" | "conflict" | "rate_limited" | "unreachable" | "refused"
 export type AdminTelegramCandidate = {

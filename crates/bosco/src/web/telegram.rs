@@ -128,7 +128,7 @@ pub(super) async fn put(
     setup: Setup,
     Object(request): Object<AdminTelegramChannelWrite, MAX_BODY_BYTES>,
 ) -> Response {
-    // The settings save writes the same file.
+    // Two saves must not both read one revision.
     let _guard = state.settings_lock.lock().await;
     let personas = personas(&state);
     match setup.runtime.write(&setup.config_dir, &request, &personas) {

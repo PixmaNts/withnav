@@ -15,7 +15,7 @@ The secrets vault must exist: [step 6 of the installation](install.md#6-create-t
 
 Anyone can write to a bot and give any name: trust the code.
 
-For the bot’s messages to lead to the page, give its address in « Réglages », **« Lien dans Telegram »** (link in Telegram).
+For the bot’s messages to lead to the page, give its address in **« URL de l’interface web »** (web interface URL), on the same form, then save Telegram.
 
 ## What you can do
 

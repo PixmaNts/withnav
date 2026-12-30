@@ -84,7 +84,7 @@ fn view(dir: &Path, text: Option<&str>, agents: &Agents) -> Value {
             shown
         })
         .collect();
-    json!({"revision": revision_of(text.map(str::as_bytes), None), "agents": listed})
+    json!({"revision": revision_of(text.map(str::as_bytes)), "agents": listed})
 }
 
 fn config_dir(state: &HostState) -> Result<&Path, Refusal> {

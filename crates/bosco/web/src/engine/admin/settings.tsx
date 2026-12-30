@@ -3,9 +3,9 @@ import { ArrowClockwiseIcon } from "@phosphor-icons/react"
 import { Button } from "@/components/ui/button"
 import { Field, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
-import { Callout, Loading } from "../../ui"
+import { Loading } from "../../ui"
 import { EngineError, coded } from "../api"
-import { getAdminSettings, writeAdminSettings, type AdminAutoTaskSettings, type AdminSettingsState, type AdminTelegramSettings } from "../admin-api"
+import { getAdminSettings, writeAdminSettings, type AdminAutoTaskSettings, type AdminSettings } from "../admin-api"
 import { Banner, FieldError, Group, PageHead, ReadError, SaveBar, type Notify } from "./parts"
 import { RetentionSection } from "./retention"
 import { describe, explain } from "./shared"
@@ -15,19 +15,16 @@ import { PublicAccessSection } from "./public-access"
 import { TimeZoneSection } from "./timezone"
 import { TelegramSetup } from "./telegram"
 import { WebhookSetup } from "./webhook"
-import { Part, PartNav, partHref } from "./settings-parts"
+import { Part, PartNav } from "./settings-parts"
 
 type LimitsDraft = {
-  web_url: string
   auto_per_persona: string
   auto_total: string
   auto_per_hour: string
 }
 
-function draftFromSettings(settings: AdminSettingsState): LimitsDraft {
-  const telegram = settings.telegram
+function draftFromSettings(settings: AdminSettings): LimitsDraft {
   return {
-    web_url: telegram?.web_url ?? "",
     auto_per_persona: String(settings.auto_tasks.per_persona),
     auto_total: String(settings.auto_tasks.total),
     auto_per_hour: String(settings.auto_tasks.per_hour),
@@ -36,22 +33,19 @@ function draftFromSettings(settings: AdminSettingsState): LimitsDraft {
 
 /** The input each field problem of the settings document belongs to, by the last segment of the engine's path. */
 const FIELD_OF: Record<string, string> = {
-  web_url: "web_url",
   per_persona: "auto_per_persona", total: "auto_total", per_hour: "auto_per_hour",
 }
 
 /**
- * Réglages: the web link of Telegram messages, beside the automatic-task bounds. A save
- * names the revision read and replaces both files; the answer says when it applies, and the screen tells the owner
- * it is in effect at once. Edits wait in a bar until saved or given up; a revision that moved under the page
+ * Réglages: the automatic-task bounds, above the other documents of the screen. A save names the revision read
+ * and is in effect at once. Edits wait in a bar until saved or given up; a revision that moved under the page
  * refuses every save until the owner reloads, so nothing newer is overwritten.
  */
 export function SettingsScreen({ onSignedOut, notify, onDirty }: { onSignedOut: () => void; notify: Notify; onDirty: (dirty: boolean) => void }) {
   const [status, setStatus] = useState<"loading" | "ready" | "error">("loading")
   const [loadError, setLoadError] = useState<string | null>(null)
-  const [settings, setSettings] = useState<AdminSettingsState | null>(null)
+  const [settings, setSettings] = useState<AdminSettings | null>(null)
   const [draft, setDraft] = useState<LimitsDraft | null>(null)
-  const [applies, setApplies] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [conflict, setConflict] = useState(false)
   const [errors, setErrors] = useState<Record<string, string>>({})
@@ -64,7 +58,6 @@ export function SettingsScreen({ onSignedOut, notify, onDirty }: { onSignedOut: 
       const next = await getAdminSettings()
       setSettings(next)
       setDraft(draftFromSettings(next))
-      setApplies(null)
       setConflict(false)
       setErrors({})
       setStatus("ready")
@@ -82,7 +75,6 @@ export function SettingsScreen({ onSignedOut, notify, onDirty }: { onSignedOut: 
 
   const dirty = settings !== null && draft !== null && JSON.stringify(draft) !== JSON.stringify(draftFromSettings(settings))
   const [channelDirty, setChannelDirty] = useState(false)
-  const [saves, setSaves] = useState(0)
   const [conversationsDirty, setConversationsDirty] = useState(false)
   const [zoneDirty, setZoneDirty] = useState(false)
   const [backupsDirty, setBackupsDirty] = useState(false)
@@ -90,8 +82,8 @@ export function SettingsScreen({ onSignedOut, notify, onDirty }: { onSignedOut: 
   const anyDirty = dirty || channelDirty || conversationsDirty || retentionDirty || zoneDirty || backupsDirty || accessDirty
   useEffect(() => { onDirty(anyDirty) }, [anyDirty, onDirty])
 
-  // Saving the channel or the time zone writes a file these settings share: take its new revision, keep the fields being edited.
-  const channelSaved = async () => {
+  // Saving the time zone, the backups or the address writes the file these settings share: take its new revision, keep the fields being edited.
+  const sharedFileSaved = async () => {
     try {
       const next = await getAdminSettings()
       setDraft((current) => {
@@ -109,7 +101,7 @@ export function SettingsScreen({ onSignedOut, notify, onDirty }: { onSignedOut: 
       else notify({ tone: "bad", text: `Lecture impossible (${describe(error)}) : rechargez la page.` })
     }
   }
-  const channel = <TelegramSetup settingsSaves={saves} onSignedOut={onSignedOut} onSaved={() => void channelSaved()} onDirty={setChannelDirty} />
+  const channel = <TelegramSetup onSignedOut={onSignedOut} onDirty={setChannelDirty} />
 
   const update = (patch: Partial<LimitsDraft>) => {
     setErrors({})
@@ -122,9 +114,6 @@ export function SettingsScreen({ onSignedOut, notify, onDirty }: { onSignedOut: 
       notify({ tone: "bad", text: "Rien n’a été enregistré : rechargez d’abord, les réglages ont changé ailleurs." })
       return
     }
-    const telegram: AdminTelegramSettings | null = settings.telegram === null ? null : {
-      web_url: draft.web_url.trim() ? draft.web_url.trim() : null,
-    }
     const auto_tasks: AdminAutoTaskSettings = {
       per_persona: Number(draft.auto_per_persona) || 0,
       total: Number(draft.auto_total) || 0,
@@ -133,13 +122,11 @@ export function SettingsScreen({ onSignedOut, notify, onDirty }: { onSignedOut: 
     setBusy(true)
     notify(null)
     try {
-      const next = await writeAdminSettings(settings.revision, telegram, auto_tasks)
+      const next = await writeAdminSettings({ revision: settings.revision, auto_tasks })
       setSettings(next)
       setDraft(draftFromSettings(next))
-      setApplies(next.applies)
-      setSaves((count) => count + 1)
       setErrors({})
-      notify({ tone: "ok", text: "Réglages enregistrés." })
+      notify({ tone: "ok", text: "Réglages enregistrés, appliqués immédiatement." })
     } catch (error) {
       if (error instanceof EngineError && error.status === 401) {
         onSignedOut()
@@ -187,12 +174,8 @@ export function SettingsScreen({ onSignedOut, notify, onDirty }: { onSignedOut: 
       {errors[key] && <FieldError id={`settings-${key}-error`}>{errors[key]}</FieldError>}
     </Field>
   )
-  const text = (key: keyof LimitsDraft, placeholder: string, extra: Record<string, unknown> = {}) => (props: Record<string, unknown>) => (
-    <Input {...props} {...extra} data-setting={key} value={draft[key] as string} placeholder={placeholder}
-      onChange={(event: { target: { value: string } }) => update({ [key]: event.target.value })} />
-  )
   const number = (key: keyof LimitsDraft) => (props: Record<string, unknown>) => (
-    <Input {...props} type="number" data-setting={key} value={draft[key] as string}
+    <Input {...props} type="number" data-setting={key} value={draft[key]}
       onChange={(event: { target: { value: string } }) => update({ [key]: event.target.value })} />
   )
 
@@ -207,21 +190,7 @@ export function SettingsScreen({ onSignedOut, notify, onDirty }: { onSignedOut: 
         </Banner>
       )}
       <Part id="fuseau">
-        <TimeZoneSection onSignedOut={onSignedOut} notify={notify} onDirty={setZoneDirty} onSaved={() => void channelSaved()} />
-      </Part>
-      <Part id="lien">
-      <Group title="Lien dans Telegram" help="L’adresse de l’interface web, mise dans les messages Telegram.">
-        <div className="flex flex-col gap-3 px-4 py-3">
-          {settings.telegram === null ? (
-            <Callout tone="muted" title="Telegram n’est pas configuré">
-              <p className="m-0">
-                Ce lien se règle une fois Telegram enregistré dans{" "}
-                <a className="text-info underline" href={partHref("telegram")}>Configurer Telegram</a>.
-              </p>
-            </Callout>
-          ) : field("web_url", "URL de l’interface web (facultative)", text("web_url", "https://bosco.example", { className: "font-mono" }))}
-        </div>
-      </Group>
+        <TimeZoneSection onSignedOut={onSignedOut} notify={notify} onDirty={setZoneDirty} onSaved={() => void sharedFileSaved()} />
       </Part>
       <Part id="taches">
       <Group title="Tâches automatiques" help="Ce que les personas lancent sans vous. Au-delà, les tâches restent à faire et partent dès qu’une place se libère.">
@@ -236,9 +205,6 @@ export function SettingsScreen({ onSignedOut, notify, onDirty }: { onSignedOut: 
           </p>
         </div>
       </Group>
-      {applies === "now" && (
-        <p className="m-0" data-applies="now">Appliqué immédiatement.</p>
-      )}
       </Part>
       <Part id="conversations">
         <ConversationSettings onSignedOut={onSignedOut} onDirty={setConversationsDirty} />
@@ -247,10 +213,10 @@ export function SettingsScreen({ onSignedOut, notify, onDirty }: { onSignedOut: 
         <RetentionSection onSignedOut={onSignedOut} notify={notify} onDirty={setRetentionDirty} />
       </Part>
       <Part id="sauvegardes">
-        <BackupList onSignedOut={onSignedOut} onDirty={setBackupsDirty} onSaved={() => void channelSaved()} />
+        <BackupList onSignedOut={onSignedOut} onDirty={setBackupsDirty} onSaved={() => void sharedFileSaved()} />
       </Part>
       <Part id="adresse">
-        <PublicAccessSection onSignedOut={onSignedOut} notify={notify} onDirty={setAccessDirty} onSaved={() => void channelSaved()} />
+        <PublicAccessSection onSignedOut={onSignedOut} notify={notify} onDirty={setAccessDirty} onSaved={() => void sharedFileSaved()} />
       </Part>
       <Part id="telegram">{channel}</Part>
       <Part id="webhook">

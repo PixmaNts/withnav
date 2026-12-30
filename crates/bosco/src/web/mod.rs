@@ -301,7 +301,6 @@ impl HostState {
             engine: self.engine.clone(),
             config_dir: self.config_dir.clone()?,
             lock: Arc::clone(&self.settings_lock),
-            telegram: self.telegram.clone(),
             personas: self.conversations.as_ref().map(|c| c.host.clone()),
             tries: Arc::clone(&self.acp),
         })

@@ -286,9 +286,9 @@ pub(crate) fn shown(key: &str, value: &Value, defaults: &Map<String, Value>) -> 
 pub(crate) fn left_out(key: &str) -> &'static str {
     let key = key.to_ascii_lowercase();
     let has = |words: &[&str]| words.iter().any(|word| key.contains(word));
-    if has(&["web_url", "public", "origin", "prox"]) {
+    if has(&["public", "origin", "prox"]) {
         "Administration › Réglages › Adresse publique"
-    } else if has(&["telegram", "owner", "chat"]) {
+    } else if has(&["web_url", "telegram", "owner", "chat"]) {
         "Administration › Réglages › Telegram"
     } else if has(&["webhook"]) {
         "Administration › Réglages › Webhook"
@@ -334,7 +334,7 @@ pub(crate) fn check(
     match document {
         "settings" => {
             let auto: AdminAutoTaskSettings = serde_json::from_value(all).map_err(read)?;
-            crate::settings::validate_auto_tasks(&auto, &mut errors);
+            errors = crate::settings::check_auto_tasks(&auto);
         }
         "timezone" => {
             if let Err(message) = crate::settings::time_zone_of(values.get("timezone")) {

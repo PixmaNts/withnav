@@ -202,6 +202,17 @@ describe("a page of an app", () => {
     expect(sent.find((s) => s.path.endsWith("/press"))!.body).toMatchObject({ tool: "load", with: { file: "t1" } })
   })
 
+  it("says of a file whose upload reply is lost only that no answer came, as nothing is kept of it", async () => {
+    answers["/api/v1/app-files"] = () => new TypeError("network")
+    await open()
+    const page = (await screen.findByRole("heading", { level: 1 })).closest("[data-app]")!
+    fireEvent.drop(page, { dataTransfer: { files: [new File(["a;b"], "novembre.csv")], types: ["Files"] } })
+    const dialog = await popup("[role=dialog]")
+    await act(async () => { fireEvent.click(dialog.getByRole("button", { name: "Importer", hidden })) })
+    expect((await dialog.findByRole("alert", { hidden })).textContent).toContain("Bosco n’a pas donné de réponse lisible (réseau).")
+    expect(sent.some((s) => s.path.endsWith("/press"))).toBe(false)
+  })
+
   it("keeps the last good display when a reading fails, and says of when it is", async () => {
     answers["/api/v1/apps/budget/view"] = () => ({ body: { version: 1, display: PAGE, at: "2026-12-20T06:30:00Z", error: "Traceback\nOSError: pas de réponse de a.example" } })
     await open()

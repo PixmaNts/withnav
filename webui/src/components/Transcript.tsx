@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { McpAppDescriptor } from "../api/types";
 import { readDelegation, readEditorContext } from "../lib/compose";
 import type { Item, Permission, SessionView, Turn } from "../session/reducer";
-import { FileLink, Markdown } from "./Markdown";
+import { DiffLines, FileLink, Markdown } from "./Markdown";
 import { PermissionCard } from "./PermissionCard";
 import { QuestionCard } from "./QuestionCard";
 import { SecretCard, type SecretActions } from "./SecretCard";
@@ -144,9 +144,10 @@ function TurnView({ turn, found, view, fallbackAgent, onAnswer, onAnswerQuestion
   const words = useChatWords();
   const agent = turn.agent ?? view.agent ?? fallbackAgent;
   const childCalls: Record<string, number> = {};
+  const took = turn.status !== "running" && turn.status !== "yielded" && turn.durationMs !== undefined ? words.transcript.duration?.(turn.durationMs) : undefined;
   return (
     <div className={`msg-cog${agent === "plan" ? " plan" : ""}`} data-found={found}>
-      <div className="byline"><Who id={agent ?? "nav"} /></div>
+      <div className="byline"><Who id={agent ?? "nav"} />{took && ` · ${took}`}</div>
       {turn.parts.map((part, i) => {
         switch (part.type) {
           case "reasoning": {
@@ -225,11 +226,7 @@ function Wake({ item }: { item: Extract<Item, { kind: "wake" }> }) {
         <div style={{ marginTop: 6 }}>
           {note.diff && (
             <div className="preview">
-              {note.diff.split("\n").map((line, i) => (
-                <div key={i} className={line.startsWith("+") && !line.startsWith("+++") ? "add" : line.startsWith("-") && !line.startsWith("---") ? "del" : "ctx"}>
-                  {line || " "}
-                </div>
-              ))}
+              <DiffLines diff={note.diff} />
             </div>
           )}
           {note.intent && (

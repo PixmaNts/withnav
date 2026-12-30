@@ -395,7 +395,7 @@ export function reduce(view: SessionView, envelope: Envelope): SessionView {
       // A turn yielded to a waiting permission is not over for the Captain.
       const waiting = status === "yielded" && Object.values(next.permissions).some((perm) => !perm.resolution);
       next.activity = next.activity === "stopped" ? "stopped" : waiting ? "running" : "idle";
-      const updated = updateTurn(next, turnId, (turn) => ({ ...turn, status, error, durationMs: typeof p.duration_ms === "number" ? p.duration_ms : undefined }));
+      const updated = updateTurn(next, turnId, (turn) => ({ ...turn, status, error, durationMs: typeof p.duration_ms === "number" ? (turn.durationMs ?? 0) + p.duration_ms : turn.durationMs }));
       updated.tools = mapRecord(updated.tools, (call) => (call.status === "running" && status !== "done" && status !== "yielded" ? { ...call, status: "interrupted" } : call));
       return updated;
     }

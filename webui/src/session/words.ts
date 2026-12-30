@@ -17,10 +17,14 @@ const SOURCE_LABEL: Record<string, string> = {
   override: "a session override",
 };
 
+import { elapsed } from "../lib/format";
+
 export const NAV_WORDS = {
   /** An agent's name where the product has its own; null keeps nav's crew badge. */
   agentName: (_id: string): string | null => null,
   cancel: "Cancel",
+  /** A code block's button, colours and label; null: the block stays plain. */
+  code: { copy: "Copy", copied: "Copied", mermaid: "Mermaid diagram source" } as { copy: string; copied: string; mermaid: string } | null,
   composer: {
     commands: "Commands",
     commandRows: {
@@ -105,6 +109,8 @@ export const NAV_WORDS = {
     openChild: (agent: string) => `Open @${agent}`,
   },
   transcript: {
+    /** How long a finished turn took; null: not shown. */
+    duration: elapsed as ((ms: number) => string) | null,
     delegation: "Delegation",
     skill: (name: string) => `skill ${name}`,
     thinking: "Thinking. This can take a minute.",

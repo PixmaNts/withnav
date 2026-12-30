@@ -23,6 +23,7 @@ export function permissionReasonFr(reason: string): string {
 export const CHAT_WORDS_FR: ChatWords = {
   agentName: (id) => (id === "captain" ? "Vous" : nameOf(id)),
   cancel: "Annuler",
+  code: null,
   composer: {
     commands: "Commandes",
     commandRows: {
@@ -102,6 +103,7 @@ export const CHAT_WORDS_FR: ChatWords = {
     openChild: (agent) => `Ouvrir ${agent}`,
   },
   transcript: {
+    duration: null,
     delegation: "Délégation",
     skill: (name) => `skill ${name}`,
     thinking: "Réflexion en cours. Cela peut prendre une minute.",

@@ -800,10 +800,12 @@ a:hover {
   max-height: 260px;
   overflow: auto;
 }
-.preview .add {
+.preview .add,
+.md pre .add {
   color: var(--gr);
 }
-.preview .del {
+.preview .del,
+.md pre .del {
   color: var(--rd);
 }
 .preview .ctx {
@@ -1004,6 +1006,16 @@ a:hover {
   padding: 8px 10px;
   overflow: auto;
   line-height: 1.6;
+}
+.code-head {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  align-items: center;
+  font-size: 11px;
+}
+.code-head span {
+  margin-right: auto;
 }
 .md pre code {
   color: var(--tx);

@@ -1,6 +1,7 @@
-import { createContext, memo, useContext } from "react";
+import { createContext, memo, useContext, useState, type ReactElement, type ReactNode } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { useChatWords } from "../session/labels";
 
 /** Opens a file in the editor beside the chat. Absent (nav web, Bosco): paths stay plain text. */
 export const OpenFileContext = createContext<((path: string, line?: number) => void) | null>(null);
@@ -55,9 +56,43 @@ function linkPaths() {
   return walk;
 }
 
+/** The lines of a diff, the added and the removed ones coloured. */
+export function DiffLines({ diff }: { diff: string }) {
+  return diff.split("\n").map((line, i) => (
+    <div key={i} className={line.startsWith("+") && !line.startsWith("+++") ? "add" : line.startsWith("-") && !line.startsWith("---") ? "del" : "ctx"}>
+      {line || " "}
+    </div>
+  ));
+}
+
+/** A fenced block: copied by its button; a diff is coloured, a diagram's source is named. */
+function CodeBlock({ children }: { children?: ReactNode }) {
+  const words = useChatWords().code;
+  const [copied, setCopied] = useState(false);
+  if (!words) return <pre>{children}</pre>;
+  const code = (children as ReactElement<{ className?: string; children?: ReactNode }>).props;
+  const source = String(code.children ?? "").replace(/\n$/, "");
+  const language = /language-(\S+)/.exec(code.className ?? "")?.[1];
+  return (
+    <div className="code-block">
+      <div className="code-head">
+        {language === "mermaid" && <span className="muted">{words.mermaid}</span>}
+        {/* No clipboard on a page served over plain HTTP to another machine. */}
+        {navigator.clipboard && (
+          <button type="button" className="link-btn" onMouseLeave={() => setCopied(false)} onClick={() => void navigator.clipboard.writeText(source).then(() => setCopied(true))}>
+            {copied ? words.copied : words.copy}
+          </button>
+        )}
+      </div>
+      <pre>{language === "diff" ? <DiffLines diff={source} /> : children}</pre>
+    </div>
+  );
+}
+
 // Raw HTML in model output is never rendered: react-markdown escapes it unless
 // a rehype-raw plugin is added, and none is. Links to addresses open outside the app.
 const components: Components = {
+  pre: CodeBlock,
   a: function Link({ href, children }) {
     const file = useContext(OpenFileContext) && href ? fileRef(decodeURI(href)) : null;
     if (file) return <FileLink {...file}>{children}</FileLink>;

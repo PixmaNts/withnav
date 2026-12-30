@@ -14,3 +14,8 @@ it("keeps Bosco's tool lines silent about who allowed a call", () => {
   const call = { id: "c", name: "bash", args: { command: "ls" }, status: "ok" as const, metadata: { permission_gate: { policy_version: 3, source: "captain" } } }
   expect(toolLine(call, CHAT_WORDS_FR.tools).meta).toBe("")
 })
+
+it("leaves code blocks plain and says nothing of a turn's duration", () => {
+  expect(CHAT_WORDS_FR.code).toBeNull()
+  expect(CHAT_WORDS_FR.transcript.duration).toBeNull()
+})

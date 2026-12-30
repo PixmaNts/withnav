@@ -153,6 +153,8 @@ function alwaysFr(label: string, tool: string): string {
   return rules === `${tool} *` ? "Toujours autoriser" : `Toujours autoriser : ${toolName(rules)}`
 }
 
+const NOT_SAVED = "Ce tour n’a pas pu être enregistré : après un redémarrage, Bosco peut avoir oublié ce qu’il a fait. Vérifiez avant de le redemander."
+
 /**
  * One SSE line as the page shows it: a permission card names its tool and its answers as the owner reads them, and a
  * server's own change of tools is the page's one line of tools. Any other as it came; the server decides which cards
@@ -161,10 +163,11 @@ function alwaysFr(label: string, tool: string): string {
 function asShown(line: string): string {
   if (!line.startsWith("data:")) return line
   try {
-    const event = JSON.parse(line.slice(5)) as { kind?: string; payload?: { name?: string; tool?: string; always_label?: string } } | null
+    const event = JSON.parse(line.slice(5)) as { kind?: string; payload?: { name?: string; tool?: string; always_label?: string; error?: string } } | null
     const payload = event?.payload
     if (!event || !payload) return line
     if (event.kind === "command.result" && payload.name === "mcp_tools") payload.name = "tools_changed"
+    else if (event.kind === "command.result" && payload.name === "save") payload.error = NOT_SAVED
     else if (event.kind === "permission.requested" && payload.tool) {
       const tool = payload.tool
       const label = payload.always_label

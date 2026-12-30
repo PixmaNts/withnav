@@ -889,6 +889,38 @@ async fn a_task_that_may_have_sent_is_never_started_by_itself_after_reassignment
     host.personas.close().await;
 }
 
+// Given a conversation whose transcript can no longer be written
+// When a turn ends
+// Then the conversation says that the turn was not saved
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_turn_that_cannot_be_saved_says_so() {
+    let provider = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(reply("Hel", "lo"))
+        .mount(&provider)
+        .await;
+    let base = provider.uri();
+    let host = Host::with_provider(provider, &base).await;
+    let id = host.create_for("bosco").await;
+    rusqlite::Connection::open(host.dirs.data_dir.join("personas/bosco.db"))
+        .unwrap()
+        .execute_batch(
+            "CREATE TRIGGER no_room BEFORE UPDATE OF transcript ON sessions
+             BEGIN SELECT RAISE(ABORT, 'disk is full'); END",
+        )
+        .unwrap();
+    host.turn("bosco", &id, "Hello").await;
+    let frames = host
+        .frames_of("bosco", &id, Some(0), |f| {
+            f.kind() == Some("command.result")
+        })
+        .await;
+    let said = &frames.last().unwrap().data.as_ref().unwrap()["payload"];
+    assert_eq!(said["ok"], false, "{said}");
+    assert_eq!(said["name"], "save", "{said}");
+    host.personas.close().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_owner_stop_refuses_a_running_task_without_a_local_handle() {
     let host = Host::new().await;

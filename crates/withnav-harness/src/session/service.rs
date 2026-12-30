@@ -3622,14 +3622,25 @@ impl Service {
         let (inbox_tx, inbox) = ActorInbox::channel();
         let permissions = inbox.permission_sender();
         let saver_history = history.clone();
-        let on_turn_end: Option<crate::bus::runtime::TurnEndHook> =
-            Some(Box::new(move |transcript: &[ChatMessage]| {
+        let said = sequencer.clone();
+        let on_turn_end: Option<crate::bus::runtime::TurnEndHook> = Some(Box::new(
+            move |transcript: &[ChatMessage]| {
                 let history = history.clone();
                 let transcript = transcript.to_vec();
+                let said = said.clone();
                 Box::pin(async move {
-                    let _ = history.save_transcript(session_id, transcript).await;
+                    let Err(error) = history.save_transcript(session_id, transcript).await else {
+                        return;
+                    };
+                    tracing::error!(session = %session_id, %error, "the transcript could not be saved");
+                    let _ = said.publish(Candidate::new(
+                        EventKind::CommandResult,
+                        serde_json::json!({"operation_id": Ulid::generate(), "name": "save", "ok": false,
+                            "error": "this turn could not be saved: what it did may be forgotten after a restart"}),
+                    ));
                 })
-            }));
+            },
+        ));
         let completion: Option<crate::bus::runtime::CompletionHook> =
             if let Some(parent) = child_parent {
                 let service = self.clone();

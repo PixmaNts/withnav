@@ -297,6 +297,12 @@ describe("transcript projection", () => {
     expect(view.items).toEqual([{ kind: "notice", key: "n:0", text: "/agent · the agent is working", tone: "error" }]);
   });
 
+  it("says that a turn could not be saved, as no command", () => {
+    seq = 0;
+    const view = reduceAll(emptyView(), [env("command.result", { operation_id: "o", name: "save", ok: false, error: "this turn could not be saved" })]);
+    expect(view.items).toEqual([{ kind: "notice", key: "n:0", text: "this turn could not be saved", tone: "error" }]);
+  });
+
   it("shows a watchdog notice, and the limit of steps that paused a turn", () => {
     seq = 0;
     const view = reduceAll(emptyView(), [

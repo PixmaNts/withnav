@@ -388,7 +388,6 @@ pub struct Service {
     pub(crate) child_operations: Arc<Mutex<HashMap<SessionId, CancellationToken>>>,
     catalog: crate::provider::catalog::ModelCatalog,
     pub client_cache: Arc<crate::provider::openai::ClientCache>,
-    preparation_snapshot: Option<Arc<resolve::PreparationConfig>>,
     /// The shadow goal checks of every root session: the one running, the recent starts.
     pub(super) goal_checks: Arc<super::goal_check::GoalChecks>,
     #[cfg_attr(not(any(test, feature = "test-support")), allow(dead_code))]
@@ -809,7 +808,7 @@ impl Service {
         host: Arc<crate::agent::host::HostComposition>,
         client_cache: Arc<crate::provider::openai::ClientCache>,
     ) -> Result<Self, ServerError> {
-        Self::start_composed(config, hooks, host, client_cache, None, None)
+        Self::start_composed(config, hooks, host, client_cache, None)
     }
 
     /// Uses an explicit tool-only MCP scope instead of `config.json`'s MCP servers.
@@ -820,7 +819,7 @@ impl Service {
         client_cache: Arc<crate::provider::openai::ClientCache>,
         scope: crate::mcp::config::ToolScope,
     ) -> Result<Self, ServerError> {
-        Self::start_composed(config, hooks, host, client_cache, Some(scope), None)
+        Self::start_composed(config, hooks, host, client_cache, Some(scope))
     }
 
     fn start_composed(
@@ -829,7 +828,6 @@ impl Service {
         host: Arc<crate::agent::host::HostComposition>,
         client_cache: Arc<crate::provider::openai::ClientCache>,
         scope: Option<crate::mcp::config::ToolScope>,
-        snapshot: Option<resolve::PreparationConfig>,
     ) -> Result<Self, ServerError> {
         // No fallback: a conversation that cannot be saved is not served.
         let mut history =
@@ -854,9 +852,6 @@ impl Service {
         let catalog = crate::provider::catalog::ModelCatalog::new(Some(config.data_dir.clone()));
         let mcp = match scope {
             Some(scope) => crate::mcp::McpManager::start_tool_scope(scope),
-            None if snapshot.is_some() => {
-                crate::mcp::McpManager::start(&crate::settings::Settings::default())
-            }
             None => crate::mcp::McpManager::start(
                 &crate::settings::load(&config.config_dir).unwrap_or_default(),
             ),
@@ -897,7 +892,6 @@ impl Service {
             child_operations: Arc::default(),
             catalog,
             client_cache,
-            preparation_snapshot: snapshot.map(Arc::new),
             goal_checks: Arc::default(),
             permission_reviews: Arc::default(),
             #[cfg(test)]
@@ -3166,7 +3160,7 @@ impl Service {
                 session_id: session_id.to_string(),
             }) as crate::agent::images::SharedLoader
         });
-        if self.preparation_snapshot.is_none() && self.host().only_model.is_none() {
+        if self.host().only_model.is_none() {
             actor.compaction_decision = compaction_decision(
                 self.config.models_path.as_deref(),
                 &workspace,
@@ -3307,8 +3301,7 @@ impl Service {
         workspace: &Path,
     ) -> Result<(), ServerError> {
         actor.compaction_writer = None;
-        if self.preparation_snapshot.is_none()
-            && self.host().only_model.is_none()
+        if self.host().only_model.is_none()
             && let Ok((models, _)) = crate::provider::config::load_models(
                 self.config.models_path.as_deref(),
                 workspace,
@@ -3518,7 +3511,7 @@ impl Service {
         {
             emitter = emitter.with_permission_mirror(session_id, parent_id, parent.sequencer);
         }
-        let root_watchdog = if child_parent.is_none() && self.preparation_snapshot.is_none() {
+        let root_watchdog = if child_parent.is_none() {
             Some(self.prepare_root_watchdog(&workspace, session_id)?)
         } else {
             None
@@ -3854,15 +3847,11 @@ impl Service {
         }));
         // A new workspace entry loads its flows and reads their validations
         // from the permission database: built on the blocking pool.
-        let runtime = if self.preparation_snapshot.is_some() {
-            None
-        } else {
-            let (host, workspace) = (self.flows.clone(), workspace.clone());
-            tokio::task::spawn_blocking(move || host.runtime(&workspace))
-                .await
-                .ok()
-                .flatten()
-        };
+        let (host, its_workspace) = (self.flows.clone(), workspace.clone());
+        let runtime = tokio::task::spawn_blocking(move || host.runtime(&its_workspace))
+            .await
+            .ok()
+            .flatten();
         let flows = child_parent.is_none().then(|| runtime.clone()).flatten();
         actor.tool_flows = match &flows {
             Some(runtime) => Some(super::flows::hook(
@@ -3922,7 +3911,7 @@ impl Service {
             Arc::clone(&actor.host.contract),
         );
         let skills = actor.skills.clone();
-        if child_parent.is_none() && self.preparation_snapshot.is_none() {
+        if child_parent.is_none() {
             let session = super::recompose::OpenSession {
                 id: session_id,
                 editor,
@@ -3933,7 +3922,7 @@ impl Service {
             status.install_recomposer(self.recomposer(session, built_with));
         }
         // Installed before the runtime starts, so the first question already finds it.
-        if child_parent.is_none() && self.preparation_snapshot.is_none() {
+        if child_parent.is_none() {
             self.install_permission_review(
                 &status,
                 &sequencer,
@@ -3975,7 +3964,7 @@ impl Service {
         let sender = SessionSender::new(handle.clone());
         super::flows::settled(handle.clone(), session_id.to_string()).await;
         // Children never hold a goal, so only a root gets the completion-check watcher.
-        if child_parent.is_none() && self.preparation_snapshot.is_none() {
+        if child_parent.is_none() {
             self.watch_goal_checks(&handle, session_id).await;
         }
         let cancel = handle.session_cancel.clone();

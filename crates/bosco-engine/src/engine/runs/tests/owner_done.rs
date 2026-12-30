@@ -20,7 +20,7 @@ fn done_workflow(id: &str, task: &str, revision: u64) -> Value {
 }
 
 /// An ordinary task for the owner, with a title and description no event may carry; its id.
-async fn owner_task(engine: &Engine, clock: &ControlledClock) -> String {
+pub(super) async fn owner_task(engine: &Engine, clock: &ControlledClock) -> String {
     engine
         .create_owner_task(
             NewTask {

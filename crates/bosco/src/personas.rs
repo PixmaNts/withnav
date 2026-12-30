@@ -390,9 +390,11 @@ pub fn refusal(persona: &Persona, name: &str) -> Option<String> {
         .then(|| format!("{name} is never granted to a persona"))
 }
 
-/// Engine tools an earlier version had. A persona file that still names one is read as if it did
-/// not.
-const RETIRED_TOOLS: [&str; 1] = ["source_propose"];
+/// Whether `name` is an engine tool an earlier version had. A persona file or a waiting proposal
+/// that still names one is read as if it did not.
+pub(crate) fn retired(name: &str) -> bool {
+    ["source_propose"].contains(&name)
+}
 
 /// The file tools. A granted one acts on the target its call is bound to, checked by the
 /// persona's gate ([`crate::grants::Confinement`]): inside its root, outside it only in the
@@ -1062,9 +1064,7 @@ pub(crate) fn parse_definition(
         return Err(refused(("mode", "a persona is a primary agent".into())));
     }
     let declares_mode = agent.mode == AgentMode::Primary;
-    agent
-        .tools
-        .retain(|name, _| !RETIRED_TOOLS.contains(&name.as_str()));
+    agent.tools.retain(|name, _| !retired(name));
     agent.mode = AgentMode::Primary;
     let header = read_header(std::mem::take(&mut agent.extra))
         .map_err(|(field, reason)| DefinitionError::new(file, Some(&field), reason))?;

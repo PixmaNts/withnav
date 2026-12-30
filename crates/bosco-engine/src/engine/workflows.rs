@@ -122,8 +122,8 @@ impl Engine {
     }
 
     /// What does not work now: the enabled workflows whose last finished run met an outside
-    /// service that did not answer or that reached their runs of the day, and
-    /// [`Engine::source_outages`]. The backups are the host's to add.
+    /// service that did not answer or that reached their runs of the day. The backups are the
+    /// host's to add.
     pub fn outages(&self) -> Result<Outages, EngineError> {
         Ok(Outages {
             workflows: self.store.workflow_outages()?,

@@ -711,8 +711,7 @@ occurrences are caught up at resume as its `catch_up` says (`once` one run, `all
 occurrence up to the bound of 24 and then one for the latest, `skip` none of the missed ones
 while an on-time occurrence still runs; a daily cap (`limits.runs_per_day`) limits what resume
 starts); a one-off instant that passed runs once at resume; a note is refused (`workflow_paused`,
-which Bosco reports); a task closure is missed and never replayed (the task still
-closes and other workflows still wake). A run waiting for an answer, a date or another run goes on only after the resume. The page
+which Bosco reports). A run waiting for an answer, a date or another run goes on only after the resume. The page
 says this for the workflow's own triggers before the press, and, while paused, what waits and which
 missed due times the resume catches up.
 

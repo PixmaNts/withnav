@@ -35,7 +35,7 @@ that shaped it:
 
 1. **Sources converge at one admission boundary** as events with a common envelope (source, unique
    id, kind@version, dates, trust from the authenticated channel, validated payload, evidence).
-   Source health (checked / couldn't check) is separate from events. Suspected injection in mail
+   Suspected injection in mail
    is rejected before admission. Only a reference, sanitized reason and limited header preview
    are kept for owner review or dismissal; no raw mail is persisted.
 2. **A workflow is a tool composed of tools** (branches, loops, decision model, fixed-prompt LLM

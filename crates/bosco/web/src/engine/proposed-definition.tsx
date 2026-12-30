@@ -292,8 +292,6 @@ function CronRequest({ reading: { proposed } }: RequestProps) {
   )
 }
 
-/** What a start on the owner's completion of one task does and does not do; shown before activation and on the workflow. */
-
 function LoopRequest({ reading: { proposed } }: RequestProps) {
   return proposed.steps.map(({ id, loop }) => loop && <section key={id} data-section="proposal-loop" aria-label="Boucle sur une liste" className="flex flex-col gap-1 rounded-lg border bg-background p-3">
     <p className="m-0 font-medium">Boucle sur une liste</p>

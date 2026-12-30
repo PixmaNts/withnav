@@ -33,7 +33,7 @@ use withnav_harness::agent::definitions::AgentAccess;
 use crate::persona_host::HostCore;
 use crate::personas::{
     Definition, DefinitionError, Header, McpGrant, Persona, TOOL_GROUPS, ToolGroup,
-    auto_task_limit, definition_file, parse_definition, refusal,
+    auto_task_limit, definition_file, parse_definition, refusal, retired,
 };
 use crate::private_file::{replace_unchanged, write_atomically};
 
@@ -1408,7 +1408,7 @@ fn edit_tools(
             groups.push(group.id.to_owned());
             continue;
         }
-        for name in &choice.granted {
+        for name in choice.granted.iter().filter(|name| !retired(name)) {
             if !members.contains(name) {
                 return Err(EditError::invalid(
                     &field,

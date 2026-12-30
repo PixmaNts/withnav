@@ -12,7 +12,7 @@ version or proposal ([README](../../../crates/bosco/README.md#personas)).
 
 ## 1. Format and hash
 
-- **JSON**, read into types (`crates/bosco-core/src/definitions/workflow.rs` and `source.rs`), which
+- **JSON**, read into types (`crates/bosco-core/src/definitions/workflow.rs`), which
   refuse an unknown or missing field. The canonical text stays the accepted version; the types only read
   it. A model writes JSON with fewer shape errors than YAML, and YAML allows several spellings of the same
   data.

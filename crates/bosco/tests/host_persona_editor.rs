@@ -3722,6 +3722,37 @@ async fn a_read_with_no_answer_is_asked_again_by_a_task() {
     }
 }
 
+// Given a persona proposal prepared before an update that removed `source_propose`, a tool its
+//   edit still names
+// When the owner reads it, then accepts it
+// Then nothing blocks it, and it is saved without the tool
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_persona_proposal_naming_a_removed_tool_is_not_blocked() {
+    let host = Host::with_provider(support::scripted_model().await, None).await;
+    let id = host.create("bosco").await;
+    let change = r#"call persona_propose {"persona": "bosco", "description": "Mon Bosco"}"#;
+    let change = host.propose(&id, change).await;
+    let db = rusqlite::Connection::open(host.dirs.data_dir.join("engine.db")).unwrap();
+    let older = db
+        .execute(
+            r#"UPDATE proposal SET content=replace(content,'"workflow_propose"',
+                 '"workflow_propose","source_propose"') WHERE id=?1"#,
+            [&change],
+        )
+        .unwrap();
+    assert_eq!(older, 1);
+
+    let shown = host.proposal(&change).await;
+    assert_eq!(shown["blocked"], Value::Null, "{shown}");
+    let accepted = host.answer(&change, &shown["shown"], "accept").await;
+    assert_eq!(accepted.status(), StatusCode::NO_CONTENT);
+    let saved = std::fs::read_to_string(host.dirs.personas_dir.join("bosco.md")).unwrap();
+    assert!(
+        saved.contains("Mon Bosco") && !saved.contains("source_propose"),
+        "{saved}"
+    );
+}
+
 // Given a scheduled task whose model calls a tool its server declares as only reading
 // When the server is updated as it cuts the call, and no longer declares it
 // Then the call does not leave again, and the task goes on

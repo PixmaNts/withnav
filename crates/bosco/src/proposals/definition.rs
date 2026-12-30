@@ -58,9 +58,6 @@ fn why(problems: &[Diagnostic]) -> Option<String> {
         "unknown_persona" | "unknown_callable_persona" | "unavailable_persona" => {
             "un persona qu’il nomme n’est plus servi"
         }
-        "unknown_task" | "task_not_todo" | "task_revision_changed" => {
-            "la tâche qu’il attend a changé"
-        }
         _ => return Some(format!("elle n’est plus valide ({})", problem.message)),
     };
     Some(words.to_owned())

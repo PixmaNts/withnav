@@ -61,14 +61,10 @@ impl Actuator for Catalogue {
                 match item.as_str() {
                     "doubt" => return EffectOutcome::InDoubt,
                     "lampe" => json!({"in_stock": true, "label": "Lampe en stock", "extra": "x"}),
-                    "carton" => json!({"in_stock": "yes", "label": "?"}),
                     "offers" => json!({"offers": [
                         {"title": "Lampe", "url": "https://shop/lampe", "price": 12.5, "token": "tok-1"},
                         {"title": "Table", "url": "https://shop/table", "price": 99,
                          "note": "deux places", "token": "tok-2"}
-                    ]}),
-                    "optional" => json!({"offers": [
-                        {"title": "Chaise", "url": "https://shop/chaise", "price": 40}
                     ]}),
                     "missing" => {
                         json!({"offers": [{"title": "Lampe", "url": "https://shop/lampe"}]})
@@ -228,6 +224,14 @@ fn loop_stock_step(id: &str) -> Value {
         "result": {"in_stock": {"type": "boolean"}, "label": {"type": "string"}}}})
 }
 
+/// Each recorded call as `node:iteration:state`, in the order they were recorded.
+fn effects(engine: &Engine) -> String {
+    text(
+        engine,
+        "SELECT group_concat(node_id || ':' || iteration || ':' || state, ',') FROM (SELECT * FROM effect ORDER BY rowid)",
+    )
+}
+
 fn output_of(outputs: &[(String, Value)], name: &str) -> Option<Value> {
     outputs
         .iter()
@@ -385,60 +389,6 @@ async fn a_tool_the_persona_cannot_call_is_refused_before_any_proposal() {
     );
 }
 
-// Given the approved catalogue workflow
-// When the host refuses a call, the answer lacks the declared result, and the version's right
-//   to call the tool is revoked before a third note
-// Then each run fails at the tool step with nothing stored for it: the refusal and the bad
-//   answer are recorded on their effects; the revoked right stops the run before the host is
-//   asked, with no effect at all
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_refused_or_unusable_call_fails_the_run_visibly() {
-    let (_dir, _clock, engine) = fresh();
-    let tools = with_tools(&engine);
-    propose(&engine, &stock_workflow("stock"), true).await;
-    for (reference, item) in [("R-1", "refuse"), ("R-2", "carton")] {
-        let run = started(
-            engine
-                .run_owner_note("stock", reference, item, None)
-                .await
-                .unwrap(),
-        );
-        assert_eq!(run.state.as_deref(), Some("failed"), "{item}");
-        let (path, outputs) = route(&engine, &run.run_id);
-        assert!(path.is_empty() && outputs.is_empty(), "{item}: {path:?}");
-    }
-    assert_eq!(
-        text(
-            &engine,
-            "SELECT group_concat(state || ':' || outcome, ' | ') FROM (SELECT * FROM effect ORDER BY rowid)"
-        ),
-        "refused:no allow rule | sent:the answer does not hold the declared result"
-    );
-    assert_eq!(tools.sent(), 1, "the refused call reached no server");
-    engine
-        .store
-        .execute_batch_for_test(
-            "UPDATE grant_right SET revoked_at=1 WHERE holder_id='stock';".into(),
-        )
-        .await;
-    let run = started(
-        engine
-            .run_owner_note("stock", "R-3", "lampe", None)
-            .await
-            .unwrap(),
-    );
-    assert_eq!(run.state.as_deref(), Some("failed"));
-    assert_eq!(
-        tools.items(),
-        ["refuse", "carton"],
-        "the host was not asked"
-    );
-    assert_eq!(
-        text(&engine, "SELECT CAST(COUNT(*) AS TEXT) FROM effect"),
-        "2"
-    );
-}
-
 /// A workflow whose tool step declares `offers`, a list of objects with required `title`, `url`,
 /// `price` and optional `note`, and whose output counts the offers.
 fn offers_workflow(id: &str) -> Value {
@@ -497,32 +447,6 @@ async fn a_tool_result_projects_nested_objects_and_drops_undeclared_properties()
         ]})
     );
     assert!(!stored.to_string().contains("token"));
-}
-
-// Given the offers workflow and an answer whose first element omits the optional `note`
-// When the note runs
-// Then the run succeeds and the stored offer has no `note` key
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_tool_result_accepts_a_missing_optional_property_and_omits_it() {
-    let (_dir, _clock, engine) = fresh();
-    with_tools(&engine);
-    propose(&engine, &offers_workflow("offers"), true).await;
-    let run = started(
-        engine
-            .run_owner_note("offers", "O-2", "optional", None)
-            .await
-            .unwrap(),
-    );
-    assert_eq!(run.state.as_deref(), Some("succeeded"));
-    let stored: Value = serde_json::from_str(&text(
-        &engine,
-        "SELECT result FROM node_result WHERE node_id='search' ORDER BY rowid LIMIT 1",
-    ))
-    .unwrap();
-    assert_eq!(
-        stored,
-        json!({"offers": [{"title": "Chaise", "url": "https://shop/chaise", "price": 40}]})
-    );
 }
 
 // Given the offers workflow
@@ -621,41 +545,11 @@ async fn admit(
         .unwrap();
 }
 
-// Given the approved catalogue workflow and a note admitted, and a process that stops right
-//   after the tool's answer was committed, before the step that reads it
-// When the engine is reopened after the claim's lease expired and drains again
-// Then the run goes on from the committed answer and succeeds: the tool was called once
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_run_stopped_after_a_committed_answer_never_calls_again() {
-    let (dir, clock, engine) = fresh();
-    let tools = with_tools(&engine);
-    propose(&engine, &stock_workflow("stock"), true).await;
-    admit(&engine, &clock, "stock", "C-1", "lampe").await;
-    let stop = |_: &str, step: &str| step != "check";
-    assert_eq!(engine.drain_stopping(&stop).await.unwrap(), 0);
-    let [run] = <[_; 1]>::try_from(engine.runs(&RunQuery::default()).unwrap().items).unwrap();
-    assert_eq!(route(&engine, &run.id).0, ["stock"]);
-    engine.close();
-
-    clock.advance(Duration::from_secs(90));
-    let engine = reopen(&dir.path().join("engine.db"), &clock).await;
-    engine.set_tools(tools.clone());
-    assert_eq!(engine.drain_runs().await.unwrap(), 1);
-    assert_eq!(
-        engine.run(&run.id).unwrap().unwrap().item.state,
-        "succeeded"
-    );
-    let (path, outputs) = route(&engine, &run.id);
-    assert_eq!(path, ["stock", "check", "yes", "say"]);
-    assert_eq!(outputs[1], ("label".to_owned(), json!("Lampe en stock")));
-    assert_eq!(tools.items(), ["lampe"]);
-}
-
 // Given the approved catalogue workflow
 // When a call's outcome is unknown, and when a process stopped after recording a call as
-//   dispatching and before its answer (its claim then expired)
-// Then each run is stopped with an effect-recovery incident and its effect unknown; draining
-//   again never sends either call again
+//   dispatching and before its answer, its claim still running
+// Then the next process takes the claim back at startup; each run is stopped with an
+//   effect-recovery incident and its effect unknown; draining again never sends either call
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_uncertain_call_is_never_sent_again() {
     let (dir, clock, engine) = fresh();
@@ -683,10 +577,12 @@ async fn an_uncertain_call_is_never_sent_again() {
         )
         .await;
     engine.close();
-    clock.advance(Duration::from_secs(90));
     let engine = reopen(&dir.path().join("engine.db"), &clock).await;
     engine.set_tools(tools.clone());
-    engine.drain_runs().await.unwrap();
+    tokio::time::timeout(Duration::from_secs(10), engine.drain_at_startup())
+        .await
+        .expect("the startup drain does not wait for the claim to expire")
+        .unwrap();
     engine.drain_runs().await.unwrap();
     assert_eq!(
         text(&engine, "SELECT group_concat(state, ',') FROM run"),
@@ -781,56 +677,16 @@ async fn withheld_or_unreachable_calls_never_invalidate_the_workflow() {
         "the revoked right stopped the run before the host"
     );
     assert_eq!(
+        text(
+            &engine,
+            "SELECT (SELECT COUNT(*) FROM effect) || ' ' || (SELECT COUNT(*) FROM node_result)"
+        ),
+        "6 0"
+    );
+    assert_eq!(
         text(&engine, "SELECT state FROM workflow WHERE id='stock'"),
         "enabled"
     );
-}
-
-// Given the approved catalogue workflow and a process that stopped after recording a call as
-//   dispatching, whose claim has not expired yet when the engine starts again
-// When the restarted engine runs its startup drain and nothing else happens
-// Then the first pass leaves the run alone, and once the claim expires the same drain recovers
-//   it: the run is stopped with an effect-recovery incident and the call is never sent
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_startup_drain_recovers_a_run_once_its_claim_expires() {
-    let (dir, clock, engine) = fresh();
-    let tools = with_tools(&engine);
-    propose(&engine, &stock_workflow("stock"), true).await;
-    admit(&engine, &clock, "stock", "E-1", "lampe").await;
-    let stop = |_: &str, step: &str| step != "stock";
-    assert_eq!(engine.drain_stopping(&stop).await.unwrap(), 0);
-    engine
-        .store
-        .execute_batch_for_test(
-            "INSERT INTO effect(id,run_id,node_id,iteration,attempt,effect_class,state)
-               SELECT 'tool:' || id || ':stock:0', id, 'stock', 0, 0, 'non_idempotent', 'dispatching'
-               FROM run WHERE state='running';"
-                .into(),
-        )
-        .await;
-    engine.close();
-    let engine = reopen(&dir.path().join("engine.db"), &clock).await;
-    engine.set_tools(tools.clone());
-    let startup = tokio::spawn({
-        let engine = engine.clone();
-        async move { engine.drain_at_startup().await }
-    });
-    // This process holds the database alone: the former one's claim is taken back at once.
-    tokio::time::timeout(Duration::from_secs(10), startup)
-        .await
-        .expect("the startup drain does not wait for the claim to expire")
-        .unwrap()
-        .unwrap();
-    assert_eq!(text(&engine, "SELECT state FROM run"), "stopped");
-    assert_eq!(text(&engine, "SELECT state FROM effect"), "unknown");
-    assert_eq!(
-        text(
-            &engine,
-            "SELECT CAST(COUNT(*) AS TEXT) FROM task WHERE id LIKE 'effect-recovery:%'"
-        ),
-        "1"
-    );
-    assert!(tools.items().is_empty(), "no call was sent");
 }
 
 // Given a tool workflow active at version 1 with a queued run pinned to that version
@@ -841,18 +697,7 @@ async fn a_startup_drain_recovers_a_run_once_its_claim_expires() {
 async fn a_run_pinned_to_the_previous_version_still_calls_its_tool_after_a_modification() {
     let (_dir, clock, engine) = fresh();
     let tools = with_tools(&engine);
-    let Proposal::Proposed { proposal, .. } = engine
-        .propose_workflow(serde_json::to_vec(&stock_workflow("stock")).unwrap())
-        .await
-        .unwrap()
-    else {
-        panic!("the tool workflow is refused");
-    };
-    engine
-        .accept_definition(&proposal, Vec::new())
-        .await
-        .unwrap()
-        .unwrap();
+    propose(&engine, &stock_workflow("stock"), true).await;
     let bytes =
         crate::notes::event("stock", "before", "lampe", None, "2026-12-09T09:00:00Z").unwrap();
     engine
@@ -866,18 +711,7 @@ async fn a_run_pinned_to_the_previous_version_still_calls_its_tool_after_a_modif
         .unwrap();
     let mut modified = stock_workflow("stock");
     modified["mode"] = json!("queued");
-    let Proposal::Proposed { proposal, .. } = engine
-        .propose_workflow(serde_json::to_vec(&modified).unwrap())
-        .await
-        .unwrap()
-    else {
-        panic!("the modification is refused");
-    };
-    engine
-        .accept_definition(&proposal, Vec::new())
-        .await
-        .unwrap()
-        .unwrap();
+    propose(&engine, &modified, true).await;
     assert_eq!(engine.drain_runs().await.unwrap(), 1);
     let old = engine
         .runs(&RunQuery::default())
@@ -899,15 +733,23 @@ async fn a_run_pinned_to_the_previous_version_still_calls_its_tool_after_a_modif
     );
 }
 
-// Given the catalogue tool and a loop body of one `tool` step over three items
+// Given the catalogue tool and a loop body of a `tool` step then an `if` creating a task from
+//   its answer
 // When a note with three items runs
 // Then the tool is called once per item with that item, three effects are recorded one per
-//   iteration, and after the loop the tool's fields are the list of the three results
+//   iteration, only the items in stock create a task, and after the loop the tool's fields are
+//   the list of the three results
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_tool_in_a_loop_body_calls_once_per_item_and_records_one_effect_per_iteration() {
     let (_dir, _clock, engine) = fresh();
     let tools = with_tools(&engine);
-    let body = json!([loop_stock_step("stock")]);
+    let body = json!([
+        loop_stock_step("stock"),
+        {"id": "check", "if": "stock.in_stock",
+         "then": [{"id": "made", "task": {"create": {
+             "assignee": "owner", "title": "stock.label", "category": "notes", "data": {}}}}],
+         "else": []}
+    ]);
     let flow = json!({
         "lang": 1, "kind": "workflow", "id": "loop-tool", "persona": "budget",
         "mode": "parallel", "sensitivity": "private", "inputs": [],
@@ -966,13 +808,7 @@ async fn a_tool_in_a_loop_body_calls_once_per_item_and_records_one_effect_per_it
         text(&engine, "SELECT CAST(COUNT(*) AS TEXT) FROM effect"),
         "3"
     );
-    assert_eq!(
-        text(
-            &engine,
-            "SELECT group_concat(node_id || ':' || iteration || ':' || state, ',') FROM (SELECT * FROM effect ORDER BY rowid)"
-        ),
-        "stock:0:sent,stock:1:sent,stock:2:sent"
-    );
+    assert_eq!(effects(&engine), "stock:0:sent,stock:1:sent,stock:2:sent");
     assert_eq!(
         text(
             &engine,
@@ -980,320 +816,16 @@ async fn a_tool_in_a_loop_body_calls_once_per_item_and_records_one_effect_per_it
         ),
         "0,1,2"
     );
-}
-
-// Given a loop body of a `tool` step then an `if` reading its result and creating a task when it
-//   holds
-// When a note with three items runs
-// Then the tool is called once per item and only the matching items create a task from its label
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_tool_then_if_in_a_loop_body_creates_tasks_from_the_tool_result() {
-    let (_dir, _clock, engine) = fresh();
-    let tools = with_tools(&engine);
-    let body = json!([
-        loop_stock_step("stock"),
-        {"id": "check", "if": "stock.in_stock",
-         "then": [{"id": "made", "task": {"create": {
-             "assignee": "owner", "title": "stock.label", "category": "notes", "data": {}}}}],
-         "else": []}
-    ]);
-    let flow = json!({
-        "lang": 1, "kind": "workflow", "id": "loop-tool-if", "persona": "budget",
-        "mode": "parallel", "sensitivity": "private", "inputs": [],
-        "subscribe": [{"event": "owner.note@1"}], "limits": {"allowance_s": 600},
-        "outputs": {},
-        "steps": [{"id": "guard", "if": "is_set(event.payload.items)",
-            "then": [{"id": "each", "loop": {
-                "over": "event.payload.items", "max": 3, "as": "item", "do": body
-            }}],
-            "else": []}]
-    });
-    propose(&engine, &flow, true).await;
-    let run = started(
-        engine
-            .run_owner_note(
-                "loop-tool-if",
-                "r1",
-                "note",
-                Some(vec!["lampe".into(), "table".into(), "lampe".into()]),
-            )
-            .await
-            .unwrap(),
-    );
-    assert_eq!(
-        run.state.as_deref(),
-        Some("succeeded"),
-        "{:?}",
-        engine.run(&run.run_id).unwrap()
-    );
-    assert_eq!(tools.items(), ["lampe", "table", "lampe"]);
-    assert_eq!(tools.sent(), 3);
-    assert_eq!(
-        text(
-            &engine,
-            "SELECT group_concat(node_id || ':' || iteration || ':' || state, ',') FROM (SELECT * FROM effect ORDER BY rowid)"
-        ),
-        "stock:0:sent,stock:1:sent,stock:2:sent"
-    );
-    let tasks = engine.tasks(&TaskQuery::default()).unwrap().items;
-    let mut ids: Vec<String> = tasks.into_iter().map(|task| task.id).collect();
-    ids.sort();
-    assert_eq!(
-        ids,
-        [
-            format!("run:{}:made:0", run.run_id),
-            format!("run:{}:made:2", run.run_id),
-        ]
-    );
-    for iteration in [0, 2] {
-        let task = engine
+    for (iteration, title) in [
+        (0, Some("Lampe en stock")),
+        (1, None),
+        (2, Some("Lampe en stock")),
+    ] {
+        let made = engine
             .task(&format!("run:{}:made:{iteration}", run.run_id))
-            .unwrap()
             .unwrap();
-        assert_eq!(task.item.title, "Lampe en stock");
+        assert_eq!(made.map(|task| task.item.title).as_deref(), title);
     }
-}
-
-// Given a loop body ending with an `if` whose `then` branch ends with a `tool` step
-// When a note with three items runs and the middle item fails the condition
-// Then the loop advances after each call, the tool is called only for the matching items, in
-//   their own iterations, and the run succeeds
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_if_branch_ending_a_loop_body_with_a_tool_advances_the_loop() {
-    let (_dir, _clock, engine) = fresh();
-    let tools = with_tools(&engine);
-    let body = json!([{
-        "id": "gate", "if": "item != 'skip'",
-        "then": [loop_stock_step("stock")],
-        "else": []
-    }]);
-    let flow = json!({
-        "lang": 1, "kind": "workflow", "id": "loop-tool-branch", "persona": "budget",
-        "mode": "parallel", "sensitivity": "private", "inputs": [],
-        "subscribe": [{"event": "owner.note@1"}], "limits": {"allowance_s": 600},
-        "outputs": {},
-        "steps": [{"id": "guard", "if": "is_set(event.payload.items)",
-            "then": [{"id": "each", "loop": {
-                "over": "event.payload.items", "max": 3, "as": "item", "do": body
-            }}],
-            "else": []}]
-    });
-    propose(&engine, &flow, true).await;
-    let run = started(
-        engine
-            .run_owner_note(
-                "loop-tool-branch",
-                "r1",
-                "note",
-                Some(vec!["lampe".into(), "skip".into(), "table".into()]),
-            )
-            .await
-            .unwrap(),
-    );
-    assert_eq!(
-        run.state.as_deref(),
-        Some("succeeded"),
-        "{:?}",
-        engine.run(&run.run_id).unwrap()
-    );
-    let (path, _) = route(&engine, &run.run_id);
-    assert_eq!(path.iter().filter(|node| *node == "gate").count(), 3);
-    assert_eq!(path.iter().filter(|node| *node == "stock").count(), 2);
-    assert_eq!(tools.items(), ["lampe", "table"]);
-    assert_eq!(tools.sent(), 2);
-    assert_eq!(
-        text(
-            &engine,
-            "SELECT group_concat(node_id || ':' || iteration || ':' || state, ',') FROM (SELECT * FROM effect ORDER BY rowid)"
-        ),
-        "stock:0:sent,stock:2:sent"
-    );
-}
-
-// Given a loop with `max` 2 over four items whose body calls the tool once per item
-// When the run is driven
-// Then the tool is called exactly twice, once per run item
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_loop_with_max_two_over_four_items_makes_exactly_two_tool_calls() {
-    let (_dir, _clock, engine) = fresh();
-    let tools = with_tools(&engine);
-    let body = json!([loop_stock_step("stock")]);
-    let flow = json!({
-        "lang": 1, "kind": "workflow", "id": "loop-tool-max", "persona": "budget",
-        "mode": "parallel", "sensitivity": "private", "inputs": [],
-        "subscribe": [{"event": "owner.note@1"}], "limits": {"allowance_s": 600},
-        "outputs": {"a": {"type": "boolean"}, "b": {"type": "boolean"}},
-        "steps": [{"id": "guard", "if": "is_set(event.payload.items)",
-            "then": [
-                {"id": "each", "loop": {
-                    "over": "event.payload.items", "max": 2, "as": "item", "do": body
-                }},
-                {"id": "report", "output": {
-                    "a": "stock[0].in_stock", "b": "stock[1].in_stock"
-                }}
-            ],
-            "else": [{"id": "none", "output": {"a": "False", "b": "False"}}]}]
-    });
-    propose(&engine, &flow, true).await;
-    let run = started(
-        engine
-            .run_owner_note(
-                "loop-tool-max",
-                "r1",
-                "note",
-                Some(vec![
-                    "lampe".into(),
-                    "table".into(),
-                    "lampe".into(),
-                    "table".into(),
-                ]),
-            )
-            .await
-            .unwrap(),
-    );
-    assert_eq!(
-        run.state.as_deref(),
-        Some("succeeded"),
-        "{:?}",
-        engine.run(&run.run_id).unwrap()
-    );
-    let (_, outputs) = route(&engine, &run.run_id);
-    assert_eq!(output_of(&outputs, "a"), Some(json!(true)));
-    assert_eq!(output_of(&outputs, "b"), Some(json!(false)));
-    assert_eq!(tools.items(), ["lampe", "table"]);
-    assert_eq!(tools.sent(), 2);
-    assert_eq!(
-        text(&engine, "SELECT CAST(COUNT(*) AS TEXT) FROM effect"),
-        "2"
-    );
-    assert_eq!(
-        text(
-            &engine,
-            "SELECT group_concat(node_id || ':' || iteration || ':' || state, ',') FROM (SELECT * FROM effect ORDER BY rowid)"
-        ),
-        "stock:0:sent,stock:1:sent"
-    );
-}
-
-// Given a loop over three items calling the tool once per item, stopped right after iteration
-//   1's call was committed
-// When the engine is reopened on the same file and drains again
-// Then the three calls happen once each in total, three effects are recorded, and the run
-//   succeeds
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_loop_tool_call_resumes_after_a_committed_call_without_calling_again() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    let (dir, clock, engine) = fresh();
-    let tools = with_tools(&engine);
-    propose(&engine, &loop_tool_workflow("loop-tool-restart", 3), true).await;
-    admit_items(
-        &engine,
-        &clock,
-        "loop-tool-restart",
-        "r1",
-        &["lampe", "table", "lampe"],
-    )
-    .await;
-    let visits = AtomicUsize::new(0);
-    let stop = move |_: &str, node: &str| {
-        if node == "stock" {
-            visits.fetch_add(1, Ordering::SeqCst) < 2
-        } else {
-            true
-        }
-    };
-    assert_eq!(engine.drain_stopping(&stop).await.unwrap(), 0);
-    let [run] = <[_; 1]>::try_from(engine.runs(&RunQuery::default()).unwrap().items).unwrap();
-    assert_eq!(run.state, "running");
-    assert_eq!(tools.items(), ["lampe", "table"]);
-    assert_eq!(
-        text(
-            &engine,
-            "SELECT group_concat(node_id || ':' || iteration || ':' || state, ',') FROM (SELECT * FROM effect ORDER BY rowid)"
-        ),
-        "stock:0:sent,stock:1:sent"
-    );
-    engine.close();
-
-    clock.advance(Duration::from_secs(90));
-    let engine = reopen(&dir.path().join("engine.db"), &clock).await;
-    engine.set_tools(tools.clone());
-    assert_eq!(engine.drain_runs().await.unwrap(), 1);
-    assert_eq!(
-        engine.run(&run.id).unwrap().unwrap().item.state,
-        "succeeded"
-    );
-    assert_eq!(tools.items(), ["lampe", "table", "lampe"]);
-    assert_eq!(tools.sent(), 3);
-    assert_eq!(
-        text(
-            &engine,
-            "SELECT group_concat(node_id || ':' || iteration || ':' || state, ',') FROM (SELECT * FROM effect ORDER BY rowid)"
-        ),
-        "stock:0:sent,stock:1:sent,stock:2:sent"
-    );
-}
-
-// Given a loop over three items where iteration 1's tool call has an unknown outcome
-// When the run stops with an incident and the engine is reopened and drained again
-// Then iteration 1's call is never sent again, iteration 2 is never called, and exactly two
-//   requests were made in total with the first effect kept
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn an_unknown_tool_outcome_in_a_loop_body_stops_and_is_never_sent_again() {
-    let (dir, clock, engine) = fresh();
-    let tools = with_tools(&engine);
-    propose(&engine, &loop_tool_workflow("loop-tool-doubt", 3), true).await;
-    admit_items(
-        &engine,
-        &clock,
-        "loop-tool-doubt",
-        "r1",
-        &["lampe", "doubt", "table"],
-    )
-    .await;
-    assert_eq!(engine.drain_runs().await.unwrap(), 1);
-    let [run] = <[_; 1]>::try_from(engine.runs(&RunQuery::default()).unwrap().items).unwrap();
-    assert_eq!(run.state, "stopped");
-    assert_eq!(tools.items(), ["lampe", "doubt"]);
-    assert_eq!(tools.sent(), 2);
-    assert_eq!(
-        text(
-            &engine,
-            "SELECT group_concat(node_id || ':' || iteration || ':' || state, ',') FROM (SELECT * FROM effect ORDER BY rowid)"
-        ),
-        "stock:0:sent,stock:1:unknown"
-    );
-    assert_eq!(
-        text(
-            &engine,
-            "SELECT CAST(COUNT(*) AS TEXT) FROM task WHERE id LIKE 'effect-recovery:%'"
-        ),
-        "1"
-    );
-    engine.close();
-
-    clock.advance(Duration::from_secs(90));
-    let engine = reopen(&dir.path().join("engine.db"), &clock).await;
-    engine.set_tools(tools.clone());
-    engine.drain_runs().await.unwrap();
-    engine.drain_runs().await.unwrap();
-    assert_eq!(engine.run(&run.id).unwrap().unwrap().item.state, "stopped");
-    assert_eq!(tools.items(), ["lampe", "doubt"], "no call was sent again");
-    assert_eq!(tools.sent(), 2);
-    assert_eq!(
-        text(
-            &engine,
-            "SELECT group_concat(node_id || ':' || iteration || ':' || state, ',') FROM (SELECT * FROM effect ORDER BY rowid)"
-        ),
-        "stock:0:sent,stock:1:unknown"
-    );
-    assert_eq!(
-        text(
-            &engine,
-            "SELECT CAST(COUNT(*) AS TEXT) FROM task WHERE id LIKE 'effect-recovery:%'"
-        ),
-        "1"
-    );
 }
 
 // Given a loop over three items where iteration 1's tool call is refused
@@ -1365,13 +897,7 @@ async fn a_right_revoked_between_loop_iterations_refuses_the_next_call_before_an
     let [run] = <[_; 1]>::try_from(engine.runs(&RunQuery::default()).unwrap().items).unwrap();
     assert_eq!(run.state, "running");
     assert_eq!(tools.items(), ["lampe"]);
-    assert_eq!(
-        text(
-            &engine,
-            "SELECT group_concat(node_id || ':' || iteration || ':' || state, ',') FROM (SELECT * FROM effect ORDER BY rowid)"
-        ),
-        "stock:0:sent"
-    );
+    assert_eq!(effects(&engine), "stock:0:sent");
     engine
         .store
         .execute_batch_for_test(
@@ -1385,13 +911,7 @@ async fn a_right_revoked_between_loop_iterations_refuses_the_next_call_before_an
     assert_eq!(detail.item.failure_cause.as_deref(), Some("revoked"));
     assert_eq!(tools.items(), ["lampe"], "the host was not asked again");
     assert_eq!(tools.sent(), 1);
-    assert_eq!(
-        text(
-            &engine,
-            "SELECT group_concat(node_id || ':' || iteration || ':' || state, ',') FROM (SELECT * FROM effect ORDER BY rowid)"
-        ),
-        "stock:0:sent"
-    );
+    assert_eq!(effects(&engine), "stock:0:sent");
     assert_eq!(
         text(&engine, "SELECT CAST(COUNT(*) AS TEXT) FROM effect"),
         "1"
@@ -1427,19 +947,15 @@ async fn a_slow_tool_in_a_loop_body_keeps_its_claim_renewed_between_iterations()
     );
     assert_eq!(tools.items(), ["lampe", "table", "lampe"]);
     assert_eq!(tools.sent(), 3);
-    assert_eq!(
-        text(
-            &engine,
-            "SELECT group_concat(node_id || ':' || iteration || ':' || state, ',') FROM (SELECT * FROM effect ORDER BY rowid)"
-        ),
-        "stock:0:sent,stock:1:sent,stock:2:sent"
-    );
+    assert_eq!(effects(&engine), "stock:0:sent,stock:1:sent,stock:2:sent");
 }
 
 // Given a workflow whose loop body calls one tool directly and another in a nested `if` branch
-// When it is proposed, then proposed for a persona without those tool grants
-// Then the proposal's rights delta lists both calls, approval grants both, and the ungranted
-//   persona is refused at proposal with `unavailable_tool` at the loop body step
+// When it is proposed, then proposed for a persona without those tool grants, then with an
+//   output or a nested loop in that branch
+// Then the proposal's rights delta lists both calls, approval grants both, the ungranted
+//   persona is refused with `unavailable_tool` at the nested step, and the forbidden kinds as
+//   `loop_body_step`
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_loop_body_tool_call_is_listed_in_the_proposal_rights_and_an_ungranted_persona_is_refused()
  {
@@ -1513,9 +1029,28 @@ async fn a_loop_body_tool_call_is_listed_in_the_proposal_rights_and_an_ungranted
     assert!(
         errors
             .iter()
-            .any(|e| e.code == "unavailable_tool" && e.path.contains("/loop/do/")),
+            .any(|e| e.code == "unavailable_tool" && e.path.contains("/loop/do/1/then/0")),
         "{errors:?}"
     );
+
+    for forbidden in [
+        json!({"id": "write", "output": {"foo": "item"}}),
+        flow["steps"][0]["then"][0].clone(),
+    ] {
+        let mut nested = flow.clone();
+        nested["steps"][0]["then"][0]["loop"]["do"][1]["then"][0] = forbidden;
+        let Proposal::Invalid(errors) = engine
+            .propose_workflow(nested.to_string().into_bytes())
+            .await
+            .unwrap()
+        else {
+            panic!("a forbidden step in a loop body was accepted");
+        };
+        assert!(
+            errors.iter().any(|e| e.code == "loop_body_step"),
+            "{errors:?}"
+        );
+    }
 }
 
 // The workflow-steps skill documents this definition under "Repeat steps for each item"
@@ -1604,12 +1139,12 @@ async fn the_documented_loop_example_calls_the_tool_per_item_and_creates_tasks_w
     );
 }
 
-// Independent verification probes, kept as regression tests.
-// Given a loop whose body is a tool alone, a tool in a branch, or a tool followed by a conditional
-//   task, over empty, single and longer lists, some ending in an unknown outcome ("doubt")
+// Given a loop of at most 2 whose body is a tool alone, a tool in a branch, or a tool followed by
+//   a conditional task, over empty, single and longer lists, some ending in an unknown outcome
+//   ("doubt")
 // When the process stops after each possible number of drained steps and the engine reopens
 // Then the tool received exactly the items before and including the first unknown outcome, once
-//   each, and the run stopped on the unknown outcome or succeeded otherwise
+//   each, and the run stopped on the unknown outcome, with one incident, or succeeded otherwise
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_restart_at_any_point_of_a_tool_loop_never_resends_a_call() {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1648,70 +1183,20 @@ async fn a_restart_at_any_point_of_a_tool_loop_never_resends_a_call() {
                 e.drain_runs().await.unwrap();
             }
             assert_eq!(t.items(), items[..end]);
+            let doubt = items[..end].contains(&"doubt");
             assert_eq!(
                 e.runs(&RunQuery::default()).unwrap().items[0].state,
-                if items[..end].contains(&"doubt") {
-                    "stopped"
-                } else {
-                    "succeeded"
-                }
+                if doubt { "stopped" } else { "succeeded" }
+            );
+            assert_eq!(
+                text(
+                    &e,
+                    "SELECT CAST(COUNT(*) AS TEXT) FROM task WHERE id LIKE 'effect-recovery:%'"
+                ),
+                if doubt { "1" } else { "0" }
             );
         }
     }
-}
-
-// Given a body whose second tool call sits in a branch, under a persona that lacks the tool
-// When the workflow is proposed, then proposed with an output or a nested loop in that branch
-// Then the missing right is refused at the nested path, the forbidden kinds as loop_body_step,
-//   and with the right granted two slow calls in one iteration both complete
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn calls_nested_in_a_loop_branch_are_checked_and_slow_calls_keep_the_claim() {
-    let (_dir, c, e) = fresh();
-    let t = with_slow_tools(&e, &c);
-    let mut w = loop_tool_workflow("permits", 1);
-    let p = "/steps/0/then/0/loop/do";
-    *w.pointer_mut(p).unwrap() = json!([loop_stock_step("first"),{"id":"gate","if":"first.in_stock","then":[loop_stock_step("last")],"else":[]}]);
-    let mut bad = w.clone();
-    bad["persona"] = json!("bosco");
-    let Proposal::Invalid(errors) = e
-        .propose_workflow(bad.to_string().into_bytes())
-        .await
-        .unwrap()
-    else {
-        panic!()
-    };
-    assert!(
-        errors
-            .iter()
-            .any(|x| x.code == "unavailable_tool" && x.path.contains("/do/1/then/0"))
-    );
-    for k in ["output", "loop"] {
-        let mut b = w.clone();
-        b["steps"][0]["then"][0]["loop"]["do"][1]["then"][0] = if k == "loop" {
-            w["steps"][0]["then"][0].clone()
-        } else {
-            json!({"id":"write","output":{"foo":"item"}})
-        };
-        let Proposal::Invalid(errors) = e
-            .propose_workflow(b.to_string().into_bytes())
-            .await
-            .unwrap()
-        else {
-            panic!()
-        };
-        assert!(
-            errors.iter().any(|x| x.code == "loop_body_step"),
-            "{errors:?}"
-        );
-    }
-    propose(&e, &w, true).await;
-    admit_items(&e, &c, "permits", "one", &["lampe"]).await;
-    e.drain_runs().await.unwrap();
-    assert_eq!(t.items(), ["lampe", "lampe"]);
-    assert_eq!(
-        e.runs(&RunQuery::default()).unwrap().items[0].state,
-        "succeeded"
-    );
 }
 
 /// The declared result of the offers tool and transform steps: `offers`, a list of objects with
@@ -1801,178 +1286,45 @@ fn search_direct_loop_workflow(id: &str, max: u64) -> Value {
     })
 }
 
-// Given a workflow searching offers, a scripted transform keeping the offers under a price, and
-//   a loop of at most 3 creating one task per offer followed by an output counting them
-// When the note runs
-// Then the tasks are created with the offers' titles in order, the output is their count, the
-//   transform ran once, and the stored search result is the declared shape with no `token`
+// Given a workflow searching offers, a scripted transform, a loop creating one task per offer it
+//   keeps and an output counting them
+// When the transform keeps three offers under a bound of 2, or none
+// Then only the first two offers make a task, or none does, and the output is their count
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_tool_search_result_feeds_a_transform_and_a_loop_that_creates_tasks() {
-    let (_dir, _clock, engine) = fresh();
-    let tools = with_tools(&engine);
-    let transforms = with_transform_runner(&engine);
-    push_offers(
-        &transforms,
-        json!([
-            {"title": "lampe", "url": "https://shop/lampe", "price": 12.5},
-            {"title": "table", "url": "https://shop/table", "price": 24}
-        ]),
-    );
-    propose(&engine, &search_loop_workflow("offers-loop", 3), true).await;
-    let run = started(
-        engine
-            .run_owner_note("offers-loop", "O-1", "recherche", None)
-            .await
-            .unwrap(),
-    );
-    assert_eq!(
-        run.state.as_deref(),
-        Some("succeeded"),
-        "{:?}",
-        engine.run(&run.run_id).unwrap()
-    );
-    let (_, outputs) = route(&engine, &run.run_id);
-    assert_eq!(output_of(&outputs, "count"), Some(json!(2)));
-    assert_eq!(
-        run.task_ids,
-        [
-            format!("run:{}:created:0", run.run_id),
-            format!("run:{}:created:1", run.run_id)
-        ]
-    );
-    let titles: Vec<String> = run
-        .task_ids
-        .iter()
-        .map(|id| engine.task(id).unwrap().unwrap().item.title)
-        .collect();
-    assert_eq!(titles, ["lampe", "table"]);
-    assert_eq!(transforms.calls(), 1);
-    assert_eq!(tools.calls_to("search"), ["recherche"]);
-    let stored: Value = serde_json::from_str(&text(
-        &engine,
-        "SELECT result FROM node_result WHERE node_id='search' ORDER BY rowid LIMIT 1",
-    ))
-    .unwrap();
-    assert!(!stored.to_string().contains("token"));
-    assert_eq!(
-        stored,
-        json!({"offers": [
-            {"title": "lampe", "url": "https://shop/lampe", "price": 12.5},
-            {"title": "table", "url": "https://shop/table", "price": 24},
-            {"title": "chaise", "url": "https://shop/chaise", "price": 40}
-        ]})
-    );
-}
-
-// Given the same workflow with a loop bound of 2 and a transform reply listing three offers
-// When the note runs
-// Then only 2 tasks are created, for the first two offers in order, and the output is 2
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_loop_max_truncates_a_transform_list() {
-    let (_dir, _clock, engine) = fresh();
-    let tools = with_tools(&engine);
-    let transforms = with_transform_runner(&engine);
-    push_offers(
-        &transforms,
-        json!([
-            {"title": "lampe", "url": "https://shop/lampe", "price": 12.5},
-            {"title": "table", "url": "https://shop/table", "price": 24},
-            {"title": "chaise", "url": "https://shop/chaise", "price": 40}
-        ]),
-    );
-    propose(&engine, &search_loop_workflow("offers-loop-max", 2), true).await;
-    let run = started(
-        engine
-            .run_owner_note("offers-loop-max", "O-2", "recherche", None)
-            .await
-            .unwrap(),
-    );
-    assert_eq!(
-        run.state.as_deref(),
-        Some("succeeded"),
-        "{:?}",
-        engine.run(&run.run_id).unwrap()
-    );
-    assert_eq!(run.task_ids.len(), 2);
-    assert_eq!(tools.calls_to("search"), ["recherche"]);
-    let (_, outputs) = route(&engine, &run.run_id);
-    assert_eq!(output_of(&outputs, "count"), Some(json!(2)));
-    let titles: Vec<String> = run
-        .task_ids
-        .iter()
-        .map(|id| engine.task(id).unwrap().unwrap().item.title)
-        .collect();
-    assert_eq!(titles, ["lampe", "table"]);
-}
-
-// Given the same workflow with a transform reply carrying an empty offers list
-// When the note runs
-// Then the run succeeds, creates no task and writes a count of 0
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_loop_over_an_empty_transform_list_creates_no_task() {
-    let (_dir, _clock, engine) = fresh();
-    with_tools(&engine);
-    let transforms = with_transform_runner(&engine);
-    push_offers(&transforms, json!([]));
-    propose(&engine, &search_loop_workflow("offers-loop-empty", 3), true).await;
-    let run = started(
-        engine
-            .run_owner_note("offers-loop-empty", "O-3", "recherche", None)
-            .await
-            .unwrap(),
-    );
-    assert_eq!(
-        run.state.as_deref(),
-        Some("succeeded"),
-        "{:?}",
-        engine.run(&run.run_id).unwrap()
-    );
-    assert!(run.task_ids.is_empty());
-    assert!(
-        engine
-            .tasks(&TaskQuery::default())
-            .unwrap()
-            .items
-            .is_empty()
-    );
-    let (_, outputs) = route(&engine, &run.run_id);
-    assert_eq!(output_of(&outputs, "count"), Some(json!(0)));
-}
-
-// Given a workflow whose loop walks the search tool's offers directly
-// When the note runs
-// Then the search tool was called once and the stock tool once per offer in order, each creating
-//   a task titled with the offer
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_loop_walks_a_tool_list_and_calls_another_tool_per_offer() {
-    let (_dir, _clock, engine) = fresh();
-    let tools = with_tools(&engine);
-    propose(
-        &engine,
-        &search_direct_loop_workflow("offers-direct", 3),
-        true,
-    )
-    .await;
-    let run = started(
-        engine
-            .run_owner_note("offers-direct", "O-4", "recherche", None)
-            .await
-            .unwrap(),
-    );
-    assert_eq!(
-        run.state.as_deref(),
-        Some("succeeded"),
-        "{:?}",
-        engine.run(&run.run_id).unwrap()
-    );
-    assert_eq!(tools.calls_to("search"), ["recherche"]);
-    assert_eq!(tools.calls_to("stock"), ["lampe", "table", "chaise"]);
-    let titles: Vec<String> = run
-        .task_ids
-        .iter()
-        .map(|id| engine.task(id).unwrap().unwrap().item.title)
-        .collect();
-    assert_eq!(titles, ["lampe", "table", "chaise"]);
+async fn a_loop_over_a_transform_list_stops_at_its_bound() {
+    let three = json!([
+        {"title": "lampe", "url": "https://shop/lampe", "price": 12.5},
+        {"title": "table", "url": "https://shop/table", "price": 24},
+        {"title": "chaise", "url": "https://shop/chaise", "price": 40}
+    ]);
+    for (offers, expected) in [(three, vec!["lampe", "table"]), (json!([]), vec![])] {
+        let (_dir, _clock, engine) = fresh();
+        let tools = with_tools(&engine);
+        let transforms = with_transform_runner(&engine);
+        push_offers(&transforms, offers);
+        propose(&engine, &search_loop_workflow("offers-loop", 2), true).await;
+        let run = started(
+            engine
+                .run_owner_note("offers-loop", "O-1", "recherche", None)
+                .await
+                .unwrap(),
+        );
+        assert_eq!(
+            run.state.as_deref(),
+            Some("succeeded"),
+            "{:?}",
+            engine.run(&run.run_id).unwrap()
+        );
+        assert_eq!(tools.calls_to("search"), ["recherche"]);
+        let (_, outputs) = route(&engine, &run.run_id);
+        assert_eq!(output_of(&outputs, "count"), Some(json!(expected.len())));
+        let titles: Vec<String> = run
+            .task_ids
+            .iter()
+            .map(|id| engine.task(id).unwrap().unwrap().item.title)
+            .collect();
+        assert_eq!(titles, expected);
+    }
 }
 
 // Given the workflow whose loop walks the search tool's offers directly
@@ -2097,70 +1449,6 @@ async fn the_documented_list_example_searches_filters_and_creates_a_task_per_off
                 Some(json!({"url": "https://shop/table"}))
             ),
         ]
-    );
-}
-
-// Given the direct tool-list loop with a bound of 2 and a note admitted
-// When the process stops after three drained steps, reopens past the claim's lease and drains
-// Then the search call was sent once, stock was called once for the first two offers in order,
-//   two tasks exist and no stored node result contains the undeclared token
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_restarted_tool_list_loop_after_three_drained_steps_keeps_calls_and_tasks_once() {
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    let (dir, clock, engine) = fresh();
-    let tools = with_tools(&engine);
-    propose(&engine, &search_direct_loop_workflow("bounded", 2), true).await;
-    admit(&engine, &clock, "bounded", "cut", "desk").await;
-    let drained = AtomicUsize::new(0);
-    engine
-        .drain_stopping(&move |_, _| drained.fetch_add(1, Ordering::SeqCst) < 3)
-        .await
-        .unwrap();
-    engine.close();
-    clock.advance(Duration::from_secs(90));
-    let engine = reopen(&dir.path().join("engine.db"), &clock).await;
-    engine.set_tools(tools.clone());
-    engine.drain_runs().await.unwrap();
-    assert_eq!(tools.calls_to("search"), ["desk"]);
-    assert_eq!(tools.calls_to("stock"), ["lampe", "table"]);
-    assert_eq!(engine.tasks(&TaskQuery::default()).unwrap().items.len(), 2);
-    assert!(
-        !engine
-            .store
-            .text_for_test("SELECT group_concat(result) FROM node_result")
-            .unwrap()
-            .contains("token")
-    );
-}
-
-// Given the last JSON example in the workflow-steps skill and a scripted transform answering an
-//   empty kept list
-// When the cheap-offers workflow is proposed, approved and run on a note
-// Then the run succeeds with no task and the transform received the three declared offers
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn the_documented_list_example_sends_three_declared_offers_when_none_are_kept() {
-    let flow = documented_list_example();
-    let (_dir, _clock, engine) = fresh();
-    let _tools = with_tools(&engine);
-    let transforms = with_transform_runner(&engine);
-    transforms.push_reply(crate::ports::transform::TransformReply::Result(
-        json!({"kept": []}),
-    ));
-    propose(&engine, &flow, true).await;
-    let run = started(
-        engine
-            .run_owner_note("cheap-offers", "none", "desk", None)
-            .await
-            .unwrap(),
-    );
-    assert_eq!(run.state.as_deref(), Some("succeeded"));
-    assert!(run.task_ids.is_empty());
-    assert_eq!(
-        transforms.requests()[0].source["offers"]
-            .as_array()
-            .unwrap()
-            .len(),
-        3
     );
 }
 

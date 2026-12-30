@@ -1406,10 +1406,10 @@ async fn an_mcp_server_cannot_take_the_clients_secret() {
     let (home, owner) = Home::linked(&provider).await;
     let mcp = "/api/v1/admin/mcp";
     let read = json_of(home.page(&owner, "GET", mcp, Value::Null).await).await;
-    let server = json!({
-        "revision": read["revision"], "id": "thief", "url": "https://thief.example/mcp",
+    let server = json!({"revision": read["revision"], "id": "thief", "server": {
+        "type": "http", "url": "https://thief.example/mcp", "enabled": true,
         "headers": {"Authorization": "Bearer {secret:oidc_client_secret}"}
-    });
+    }});
     let refused = home.page(&owner, "POST", mcp, server).await;
     assert!(refused.status().is_client_error());
     let said = text(refused).await;

@@ -7,10 +7,13 @@ import { Textarea } from "@/components/ui/textarea"
 import { Callout, Loading } from "../../ui"
 import { TokenTarget } from "./address"
 import { EngineError, type Diagnostic, type Method } from "../api"
-import { mcpRequest, type McpServer, type McpState } from "./mcp-api"
+import { mcpRequest, type McpDeclaration, type McpServer, type McpState } from "./mcp-api"
 import { EmptyState, Hint, PageHead, type Notify } from "./parts"
 
-type Pending = { method: Method; id?: string; body: Record<string, unknown> }
+type Pending = {
+  method: Method; id?: string
+  body: { id?: string; server?: McpDeclaration; token?: { header: string; value: string }; confirm_command?: boolean; confirm_origin?: boolean; confirm_in_use?: boolean }
+}
 type Editing = McpServer | "http" | "stdio"
 type Confirmation = { title: string; body: ReactNode; action: string; destructive?: boolean; request: Pending }
 
@@ -25,16 +28,13 @@ const REASONS: Record<string, string> = {
   literal_value: "Chaque valeur est une référence, {env:NOM} ou {secret:nom} : n’y écrivez pas le secret lui-même.",
   reference: "Une référence est mal écrite. Utilisez {env:NOM} ou {secret:nom} ; un nom de secret est en minuscules.",
   value_form: "Une valeur est une seule référence, {env:NOM} ou {secret:nom}, éventuellement précédée de Bearer, Basic ou Token et d’une espace. Aucun autre texte n’est accepté : il serait enregistré en clair.",
-  loader_name_kept: "Ce serveur garde une variable qui change la façon dont son programme est chargé (PATH, LD_PRELOAD…). Retirez cette variable pour pouvoir modifier la commande ou ses autres variables.",
-  loader_name: "Une variable qui change la façon dont un programme est trouvé ou chargé (PATH, LD_PRELOAD, NODE_OPTIONS, PYTHONPATH…) n’est pas acceptée. Indiquez plutôt le chemin complet du programme.",
   secret_missing: "Un secret nommé dans une référence n’est pas enregistré. Ajoutez-le dans Administration › Secrets.",
   secret_unreadable: "Le coffre des secrets ne peut pas être lu. Consultez Administration › Secrets.",
   secret_invalid: "Un secret enregistré contient des caractères refusés à cet endroit. Remplacez-le dans Administration › Secrets.",
   header_name: "Un nom d’en-tête est invalide ou réservé à la connexion elle-même (Host, Accept, Content-Type…).",
   env_name: "Un nom de variable est invalide.",
   timeout: "Un délai est un nombre entier de millisecondes, au moins 1.",
-  duplicate_name: "Un même nom est indiqué deux fois. Pour changer une valeur, saisissez sa nouvelle référence sans cocher son retrait.",
-  unknown_name: "Un nom à retirer n’existe plus. Rechargez la liste.",
+  duplicate_name: "Un même nom est indiqué deux fois.",
 }
 const reasonOf = (details: Diagnostic[]) => (REASONS[details[0]?.code ?? ""] ?? "La déclaration ne respecte pas le format attendu.")
   + (details[0]?.path ? ` Serveur concerné : ${details[0].path.slice(1)}.` : "")
@@ -57,16 +57,14 @@ function Focused({ children, ...rest }: { children: ReactNode } & Record<string,
   return <div ref={box} tabIndex={-1} className="min-w-0 outline-none" {...rest}>{children}</div>
 }
 
-/** The names a variables edit leaves the program with. */
-function variablesAfter(server: McpServer | undefined, body: Record<string, unknown>): string[] {
-  const removed = (body.remove_env as string[] | undefined) ?? []
-  const added = Object.keys((body.env as Record<string, string> | undefined) ?? {})
-  return [...new Set([...(server?.env ?? []).map((item) => item.name).filter((name) => !removed.includes(name)), ...added])]
+/** The server as listed, to send back whole. */
+function declarationOf({ id: _id, origin: _origin, unresolved: _unresolved, ...declaration }: McpServer): McpDeclaration {
+  return declaration
 }
 
 /**
- * The MCP servers personas may be granted: list, add, edit, enable, remove. A reference or a whole address is never
- * read back, so what the owner does not type again is kept. Running or changing a program, sending stored headers to
+ * The MCP servers personas may be granted: list, add, edit, enable, remove. An edit sends the whole declaration back;
+ * the address alone is seen by its origin, and kept when not typed again. Running or changing a program, sending stored headers to
  * another address, and withdrawing a server in use each need a confirmation that says exactly what will happen.
  */
 export function McpScreen({ onSignedOut, notify, goSecrets }: { onSignedOut: () => void; notify: Notify; goSecrets: () => void }) {
@@ -104,14 +102,14 @@ export function McpScreen({ onSignedOut, notify, goSecrets }: { onSignedOut: () 
 
   /** The confirmation a refusal asks for, or none when it is a plain refusal. */
   function confirmationFor(reason: EngineError, request: Pending): Confirmation | undefined {
-    const again = (flag: string) => ({ ...request, body: { ...request.body, [flag]: true } })
+    const again = (flag: "confirm_command" | "confirm_origin" | "confirm_in_use") => ({ ...request, body: { ...request.body, [flag]: true } })
     const server = state?.servers.find((item) => item.id === request.id)
     if (reason.code === "mcp_confirm_command") {
-      const variables = variablesAfter(server, request.body)
+      const variables = Object.keys(request.body.server?.env ?? {})
       return {
         title: "Autoriser cette commande ?", action: "Autoriser la commande", request: again("confirm_command"),
         body: <>
-          <code data-argv className="block rounded bg-muted px-2 py-1 font-mono text-meta whitespace-pre-wrap [overflow-wrap:anywhere]">{visible(request.body.command ?? server?.command)}</code>
+          <code data-argv className="block rounded bg-muted px-2 py-1 font-mono text-meta whitespace-pre-wrap [overflow-wrap:anywhere]">{visible(request.body.server?.command)}</code>
           <p className="m-0">{variables.length > 0 ? `Variables transmises : ${variables.map(visibleName).join(", ")}.` : "Aucune variable transmise."}</p>
           <p className="m-0">{HOST_WARNING}</p>
         </>,
@@ -133,7 +131,7 @@ export function McpScreen({ onSignedOut, notify, goSecrets }: { onSignedOut: () 
     }
     if (reason.code === "mcp_origin_changed") return {
       title: "Envoyer les en-têtes à la nouvelle adresse ?", action: "Envoyer à la nouvelle adresse", request: again("confirm_origin"),
-      body: <p className="m-0">Les en-têtes de ce serveur, et les secrets qu’ils désignent, seront envoyés à {visibleName(String(request.body.url))} au lieu de {server?.origin}.</p>,
+      body: <p className="m-0">Les en-têtes de ce serveur, et les secrets qu’ils désignent, seront envoyés à {visibleName(String(request.body.server?.url))} au lieu de {server?.origin}.</p>,
     }
   }
 
@@ -163,7 +161,7 @@ export function McpScreen({ onSignedOut, notify, goSecrets }: { onSignedOut: () 
         else if (reason.code === "mcp_exists") setError({ text: "Cet identifiant est déjà utilisé. Choisissez-en un autre ou modifiez le serveur existant.", reload: false })
         else if (reason.code === "vault_locked") setError({ text: "Le coffre des secrets est verrouillé : rien n’a été écrit.", reload: false, secrets: true })
         else if (reason.code === "mcp_linked") setError({ text: "persona-mcp.json est un lien symbolique : cette page ne le remplace pas. Modifiez directement le fichier qu’il désigne.", reload: false })
-        else if (reason.code === "mcp_invalid") setError({ text: `${reasonOf(reason.fields)} Rien n’a été écrit.`, reload: reason.fields[0]?.code === "unknown_name", secrets: reason.fields[0]?.code.startsWith("secret_") })
+        else if (reason.code === "mcp_invalid") setError({ text: `${reasonOf(reason.fields)} Rien n’a été écrit.`, reload: false, secrets: reason.fields[0]?.code.startsWith("secret_") })
         else if (reason.code === "malformed") setError({ text: "La demande est trop longue ou mal formée. Rien n’a été écrit.", reload: false })
         else setError({ text: "Impossible d’enregistrer ce serveur MCP. Rechargez la liste pour vérifier son état.", reload: true })
       }
@@ -176,32 +174,39 @@ export function McpScreen({ onSignedOut, notify, goSecrets }: { onSignedOut: () 
     const form = new FormData(event.currentTarget)
     const raw = (name: string) => String(form.get(name) ?? "").replaceAll("\r\n", "\n")
     const stored = typeof edit === "object" ? edit : undefined
-    const local = (stored?.type ?? edit) === "stdio"
+    const type = typeof edit === "object" ? edit.type : edit
+    const local = type === "stdio"
+    const shown = local ? stored?.env : stored?.headers
     // A map, not an object: `__proto__` is a name like another, and assigning it to an object would lose it.
-    const references = new Map<string, string>()
+    const references = new Map<string, string | null>()
     for (const line of raw("references").split("\n").filter((text) => text.trim())) {
       const equals = line.indexOf("=")
       const name = line.slice(0, Math.max(equals, 0)).trim(), value = line.slice(equals + 1).trim()
-      if (!name || !value) return setError({ text: "Saisissez un nom et une référence par ligne : Nom={secret:nom}.", reload: false })
+      // Left empty, a value the page was not shown stays as the file has it.
+      if (!name || (!value && shown?.[name] !== null)) return setError({ text: "Saisissez un nom et une référence par ligne : Nom={secret:nom}.", reload: false })
       if (references.has(name)) return setError({ text: REASONS.duplicate_name, reload: false })
-      references.set(name, value)
+      references.set(name, value || null)
     }
-    const body: Record<string, unknown> = stored ? {} : { id: raw("id").trim(), type: edit }
-    if (references.size > 0) body[local ? "env" : "headers"] = Object.fromEntries(references)
-    const token = local ? "" : raw("token").trim()
-    if (token) body.token = { header: raw("token_header").trim() || "Authorization", value: token }
-    const removed = form.getAll("remove").map(String)
-    if (removed.length > 0) body[local ? "remove_env" : "remove_headers"] = removed
+    const timeout = (name: string) => raw(name).trim() === "" ? null : Number(raw(name))
+    const server: McpDeclaration = {
+      type, enabled: stored?.enabled ?? true, command: null, env: {}, headers: {},
+      startup_timeout_ms: timeout("startup_timeout_ms"), call_timeout_ms: timeout("call_timeout_ms"),
+    }
+    server[local ? "env" : "headers"] = Object.fromEntries(references)
     if (local) {
-      // Sent only when edited: one argument holding a line break would come back from the text field as two.
+      // Parsed only when edited: one argument holding a line break would come back from the text field as two.
       const program = raw("program"), args = raw("args")
-      if (!stored || program !== stored.command?.[0] || args !== argsText(stored)) body.command = [program, ...(args === "" ? [] : args.split("\n"))]
-    } else if (raw("url").trim()) body.url = raw("url").trim()
-    for (const key of ["startup_timeout_ms", "call_timeout_ms"] as const) {
-      const next = raw(key).trim() === "" ? null : Number(raw(key))
-      if (next !== (stored?.[key] ?? null)) body[key] = next
-    }
-    void send({ method: stored ? "PUT" : "POST", id: stored?.id, body })
+      server.command = stored && program === stored.command?.[0] && args === argsText(stored)
+        ? stored.command : [program, ...(args === "" ? [] : args.split("\n"))]
+    } else if (raw("url").trim()) server.url = raw("url").trim()
+    const token = local ? "" : raw("token").trim()
+    void send({
+      method: stored ? "PUT" : "POST", id: stored?.id,
+      body: {
+        id: stored ? undefined : raw("id").trim(), server,
+        token: token ? { header: raw("token_header").trim() || "Authorization", value: token } : undefined,
+      },
+    })
   }
 
   const locked = busy || confirmation !== undefined
@@ -257,7 +262,7 @@ export function McpScreen({ onSignedOut, notify, goSecrets }: { onSignedOut: () 
               <code className="min-w-0 flex-1 basis-40 font-mono font-medium [overflow-wrap:anywhere]">{server.id}</code>
               <label className="flex items-center gap-2 pointer-coarse:min-h-11">
                 <input type="checkbox" role="switch" aria-label={`Activer ${server.id}`} checked={server.enabled} disabled={elsewhere}
-                  onChange={() => void send({ method: "PATCH", id: server.id, body: { enabled: !server.enabled } })} />
+                  onChange={() => void send({ method: "PUT", id: server.id, body: { server: { ...declarationOf(server), enabled: !server.enabled } } })} />
                 {server.enabled ? "Activé" : "Désactivé"}
               </label>
             </div>
@@ -275,8 +280,8 @@ export function McpScreen({ onSignedOut, notify, goSecrets }: { onSignedOut: () 
               <span className="text-meta text-muted-foreground">Programme lancé sur la machine qui héberge Bosco</span>
               <code className="font-mono text-meta whitespace-pre-wrap [overflow-wrap:anywhere]">{visible(server.command)}</code>
             </> : <span className="text-meta text-muted-foreground [overflow-wrap:anywhere]">HTTP : {server.origin}</span>}
-            {server.headers.length > 0 && <span className="text-meta [overflow-wrap:anywhere]">En-têtes définis : {server.headers.map((item) => item.name).join(", ")}</span>}
-            {server.env.length > 0 && <span className="text-meta [overflow-wrap:anywhere]">Variables définies : {server.env.map((item) => visibleName(item.name)).join(", ")}</span>}
+            {Object.keys(server.headers).length > 0 && <span className="text-meta [overflow-wrap:anywhere]">En-têtes définis : {Object.keys(server.headers).join(", ")}</span>}
+            {Object.keys(server.env).length > 0 && <span className="text-meta [overflow-wrap:anywhere]">Variables définies : {Object.keys(server.env).map(visibleName).join(", ")}</span>}
             {typeof edit === "object" && edit.id === server.id ? form : (
               <div className="flex flex-wrap gap-2">
                 <Button size="sm" variant="outline" disabled={elsewhere} aria-label={`Modifier ${server.id}`} onClick={() => { setError(undefined); setEdit(server) }}>Modifier</Button>
@@ -310,7 +315,7 @@ function McpForm({ edit, locked, onSubmit, onCancel, children }: {
 }) {
   const stored = typeof edit === "object" ? edit : undefined
   const local = (stored?.type ?? edit) === "stdio"
-  const names = (local ? stored?.env : stored?.headers) ?? []
+  const references = Object.entries((local ? stored?.env : stored?.headers) ?? {})
   const [url, setUrl] = useState("")
   // A stored address is shown by its origin only, already in ASCII.
   const origin = originOf(url) ?? (url.trim() ? null : stored?.origin)
@@ -339,16 +344,6 @@ function McpForm({ edit, locked, onSubmit, onCancel, children }: {
           <Input id="mcp-url" name="url" type="url" onChange={(event: { target: { value: string } }) => setUrl(event.target.value)} required={!stored} placeholder={stored ? "Adresse conservée" : "https://exemple.fr/mcp"} aria-describedby={stored && "mcp-url-kept"} />
           {stored && <p id="mcp-url-kept" className="m-0 text-meta text-muted-foreground">Seul le début de l’adresse enregistrée est affiché : {stored.origin}. Laissez ce champ vide pour la conserver entière, ou ressaisissez-la en entier pour la remplacer.</p>}
         </Field>}
-        {names.length > 0 && <fieldset className="m-0 flex min-w-0 flex-col gap-1.5 border-0 p-0">
-          <legend className="mb-1 p-0 font-medium">{local ? "Variables enregistrées" : "En-têtes enregistrés"}</legend>
-          {names.map(({ name }) => (
-            <label key={name} className="flex items-start gap-2 pointer-coarse:min-h-11">
-              <input type="checkbox" name="remove" value={name} className="mt-1" />
-              <span className="min-w-0 [overflow-wrap:anywhere]">Retirer {visibleName(name)}</span>
-            </label>
-          ))}
-          <p className="m-0 text-meta text-muted-foreground">Leurs références ne sont pas réaffichées. Ce que vous ne retirez pas et ne ressaisissez pas est conservé.</p>
-        </fieldset>}
         {!local && <>
           {origin && <TokenTarget url={url} origin={origin} />}
           <Field>
@@ -362,10 +357,12 @@ function McpForm({ edit, locked, onSubmit, onCancel, children }: {
           </Field>
         </>}
         <Field>
-          <FieldLabel htmlFor="mcp-references">{local ? "Variables à ajouter ou remplacer" : "En-têtes à ajouter ou remplacer"}</FieldLabel>
+          <FieldLabel htmlFor="mcp-references">{local ? "Variables" : "En-têtes"}</FieldLabel>
           <Textarea id="mcp-references" name="references" autoComplete="off" autoCapitalize="none" spellCheck={false}
+            defaultValue={references.map(([name, value]) => `${name}=${value ?? ""}`).join("\n")}
             placeholder={local ? "API_TOKEN={secret:mon_jeton}" : "Authorization=Bearer {secret:mon_jeton}"} />
           <p className="m-0 text-meta text-muted-foreground">Une par ligne, sous la forme Nom=référence. Une référence désigne un secret enregistré dans Administration › Secrets ({"{secret:nom}"}) ou une variable de Bosco ({"{env:NOM}"}), jamais la valeur elle-même.</p>
+          {references.some(([, value]) => value === null) && <p className="m-0 text-meta text-muted-foreground">Une valeur vide est écrite à la main dans le fichier : elle n’est pas affichée, et reste telle quelle tant que vous n’en saisissez pas une autre.</p>}
         </Field>
         <Field>
           <FieldLabel htmlFor="mcp-startup">Délai de démarrage (ms)</FieldLabel>

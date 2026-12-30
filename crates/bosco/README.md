@@ -651,14 +651,14 @@ persona or a model. Nothing reads nav's `config.json` to fill this file.
 
 The owner edits this file from the page too, in Administration › Serveurs MCP: servers are listed,
 added, edited, enabled, disabled and removed there. The page shows an HTTP server's origin, a
-program's exact command and the names of the headers and variables, never a reference or the rest of
-an address. It asks for a confirmation before a program is added, changed (arguments or variables) or
-enabled, before stored headers go to another address, and before a server used by a persona or a
-workflow is disabled or removed. A value typed there is one reference, optionally after `Bearer`,
-`Basic` or `Token`, and variables such as `PATH` or `LD_PRELOAD` are refused. A server whose secret is
+program's exact command and each header and variable with the reference it names; a save sends the
+whole declaration back, and an address not typed again is kept. A value written by hand that is not
+one reference (optionally after `Bearer`, `Basic` or `Token`) is not shown, and stays unless another
+one is typed; only a reference can be typed. The page asks for a confirmation before a program is
+added, changed (arguments or variables) or enabled, before stored headers go to another address, and
+before a server used by a persona or a workflow is disabled or removed. A server whose secret is
 missing is marked, and can be disabled or removed; the personas start only once every reference
-resolves. A file the loader refuses, or one that is a symbolic link, is left
-untouched.
+resolves. A file the loader refuses, or one that is a symbolic link, is left untouched.
 
 A server is reached by a persona's service only when that persona is granted it, and by
 the owner's persona editor, which lists what every declared server offers (it starts when the

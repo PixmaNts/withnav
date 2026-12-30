@@ -81,6 +81,9 @@ requests land in `develop`.
 
 ### Changed
 
+- Bosco: Administration › Serveurs MCP edits a server's headers and variables as they are, with the
+  references they name, instead of adding and ticking off. Your own servers may set any variable,
+  `PATH` included; an agent a model proposes still may not.
 - Bosco asks no permission for what stays with it: reading its own data, drawing an answer and
   proposing. A new home with no decision model asks you one thing for a new persona: the proposal.
   A written rule still asks or denies.

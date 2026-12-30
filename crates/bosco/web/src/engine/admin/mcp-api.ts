@@ -1,10 +1,18 @@
 import { ask, type Method } from "../api"
 
-export type McpServer = {
-  id: string; type: "http" | "stdio"; enabled: boolean; origin: string | null; program: string | null
-  command: string[] | null
-  headers: { name: string; set: boolean }[]; env: { name: string; set: boolean }[]
+/** A server's declaration as the service takes it, whole. */
+export type McpDeclaration = {
+  type: "http" | "stdio"; enabled: boolean; command: string[] | null
+  /** Each value is a reference. `null`: the file holds something else, which is not shown and is kept. */
+  headers: Record<string, string | null>; env: Record<string, string | null>
   startup_timeout_ms: number | null; call_timeout_ms: number | null
+  /** Absent keeps the stored address. */
+  url?: string
+}
+
+/** A listed server: its declaration, the address seen by its origin only. */
+export type McpServer = Omit<McpDeclaration, "url"> & {
+  id: string; origin: string | null
   /** A reference of this server cannot be resolved now: why, and the secret it names when that is the cause. */
   unresolved?: { code: string; secret: string | null } | null
 }
